@@ -2031,7 +2031,7 @@ class DriftDiffusionRule:
             conductance=jnp.asarray(outputs["conductance"]),
             admittance=(
                 None
-                if outputs["admittance"] is None
+                if outputs.get("admittance") is None
                 else jnp.asarray(outputs["admittance"])
             ),
             doping=dataclasses.replace(

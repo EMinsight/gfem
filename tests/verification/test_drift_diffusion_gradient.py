@@ -1,4 +1,4 @@
-"""Gradients through the converged drift-diffusion state, against differences.
+r"""Gradients through the converged drift-diffusion state, against differences.
 
 `jax.grad` of a readout of a `gfem.DriftDiffusionResult` (a terminal charge or
 current) and of a `gfem.plasma_dispersion_shift` of its carriers runs through
@@ -6,22 +6,26 @@ current) and of a `gfem.plasma_dispersion_shift` of its carriers runs through
 the mobility law reach the converged states through the implicit-function
 theorem (one adjoint solve per bias point on the kept Jacobian factors).
 
-The strip is the one-dimensional junction of `test_drift_diffusion.py` (one
+The strip is the one-dimensional junction of `test_drift_diffusion.py`: one
 element across, 1e17 / 1e17 cm^-3, 10 nm cells over the depletion region of
--2 V). Its charge and current are checked against central differences; the
-rib is the plasma-dispersion recipe's section with a Gaussian donor implant.
+-2 V. Its terminal charge and current are checked against central differences;
+the rib is the plasma-dispersion recipe's section with a Gaussian donor implant.
 
-Differences are central, fourth order (`tests/finite_differences.py`): the step
-$h$ is relative to the input ($10^{-4}$ for densities, lifetimes, mobility and
-permittivity; $10^{-4}$ V for the bias), where the truncation $h^4 f^{(5)}/30$
-is below $10^{-15}$ of $f$ and the round-off, $1.5\\,\\varepsilon_f / h$ with the
-readout's relative noise $\\varepsilon_f$ (about $10^{-13}$ for a charge, set by the
-Newton tolerance; about $10^{-10}$ for a forward current, which cancels the
-majority flux), is $10^{-9}$ and $10^{-6}$ of the derivative.
+Differences are central, fourth order (`tests/finite_differences.py`) along the
+one input, written as the factor $x$ of its nominal value, so a relative step
+$h$ is the step of $x$ at $x = 1$ (the bias is its own variable, in V). A
+readout's relative noise $\varepsilon_f$ (the converged state's error, which
+depends on the continuation path) enters the difference as
+$\approx 1.5\,\varepsilon_f f / h$; the truncation is $h^4 f^{(5)}/30$.
+Measured on this strip (rms of a quadratic fit of nine solves 1e-6 apart, and
+the scatter of the four stencil points): $\varepsilon_f$ is $3\times10^{-14}$
+for the charge at -2 V and $4\times10^{-8}$ for the forward current, whose
+Newton solve stops at the round-off floor of its residual. Each step below is
+chosen where both terms stay below a tenth of the gate (measured by sweeping
+$h$ over $10^{-3}$ to $3\times10^{-2}$ before fixing it).
 """
 
 import dataclasses
-import warnings
 
 import jax
 import jax.numpy as jnp
@@ -29,17 +33,14 @@ import numpy as np
 import pytest
 import scipy.constants as sc
 import semiconductor_cases as cases
-from finite_differences import assert_gradient_matches, derivative
+from finite_differences import RTOL, assert_gradient_matches, derivative
 
 import gfem
 from gfem._engine import cache
 from gfem._engine import drift_diffusion as dd
 
 DENSITY = 1e23  # 1e17 cm^-3 in m^-3
-VT = sc.k * 300.0 / sc.e
-#: The strip's bias: forward, then reverse (the sweep reaches each by continuation).
-BIAS = [0.5, -2.0]
-FORWARD, REVERSE = 0, 1
+SILICON = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
 ANODE = 0
 
 # The depletion region of -2 V is 0.18 um per side at 1e17 / 1e17: 10 nm cells
@@ -60,13 +61,14 @@ def strip(tmp_path_factory):
     return gfem.Mesh.from_gmsh_cross_section(str(path), "um")
 
 
-def _model(strip, *, tau_n=None, mu_max_n=None, eps_r=None):
+def _model(strip, *, tau_n=None, mu_max_n=None, eps_r=None, extra=None):
     """Silicon in both regions; the given rows are traced `MaterialField` values.
 
     A `Material` is a constant, so a row `jax.grad` reaches goes through a
-    `MaterialField` on the region (the other rows come from the material).
+    `MaterialField` on the region, which carries every row the solve reads
+    (``extra`` adds rows the solve does not read).
     """
-    silicon = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+    silicon = SILICON
     rows = {
         name: getattr(silicon, name)
         for name in (
@@ -93,9 +95,11 @@ def _model(strip, *, tau_n=None, mu_max_n=None, eps_r=None):
         materials={"p": silicon, "n": silicon},
         boundaries=[gfem.Ohmic("anode"), gfem.Ohmic("cathode")],
     )
-    if len(rows) and (tau_n is not None or mu_max_n is not None or eps_r is not None):
+    if any(v is not None for v in (tau_n, eps_r, mu_max_n)) or extra:
         for region in ("p", "n"):
-            model = model.with_material(region, gfem.MaterialField(**rows))
+            model = model.with_material(
+                region, gfem.MaterialField(**rows, **(extra or {}))
+            )
     return model
 
 
@@ -110,7 +114,6 @@ def _result(strip, bias, *, na=DENSITY, nd=DENSITY, **material):
 
 #: The inputs, each as the factor ``x`` of its nominal value (so ``x = 1`` and a
 #: step relative to the input is the step of ``x``), by name.
-SILICON = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
 SCALES = {
     "na": ("na", DENSITY),
     "nd": ("nd", DENSITY),
@@ -136,9 +139,287 @@ def _objective(strip, name, readout, bias):
     return objective
 
 
+#: The inputs, each as the factor ``x`` of its nominal value.
+SCALES = {
+    "na": ("na", DENSITY),
+    "nd": ("nd", DENSITY),
+    "tau_n": ("tau_n", SILICON.electron_lifetime),
+    "mu_max_n": ("mu_max_n", SILICON.mobility.mu_max[0]),
+    "eps_r": ("eps_r", SILICON.eps_r),
+}
+
+
+def _objective(strip, name, readout, bias):
+    """``readout(result)`` as a function of the one input ``name``.
+
+    ``bias`` is the bias table; for the input ``"bias"`` the input is the one
+    anode voltage itself.
+    """
+
+    def objective(x):
+        if name == "bias":
+            return readout(_result(strip, [x]))
+        key, scale = SCALES[name]
+        return readout(_result(strip, bias, **{key: x * scale}))
+
+    return objective
+
+
 def charge(result):
     return result.charge[0, ANODE]
 
 
 def current(result):
     return result.current[0, ANODE]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def warm(strip):
+    """Compile the host solve and the backward once, before the timed tests."""
+    jax.grad(_objective(strip, "na", charge, [-2.0]))(1.0)
+
+
+# --- the charge: depletion charge at -2 V --------------------------------------------
+
+
+# The anode charge at -2 V is the junction's depletion charge, a smooth function
+# of the doping, the bias and the permittivity: the shared gate (1e-6) holds
+# with the step 1e-4 (the round-off $1.5\varepsilon_f/h$ is $5\times10^{-10}$ of the
+# derivative, the truncation below $10^{-12}$; measured agreement 1e-9 or better).
+@pytest.mark.parametrize("name", ["na", "nd", "bias", "eps_r"])
+def test_the_anode_charge_gradient_matches_differences(strip, name):
+    x0 = -2.0 if name == "bias" else 1.0
+    assert_gradient_matches(
+        _objective(strip, name, charge, [-2.0]),
+        jnp.asarray(x0),
+        [np.array(1.0)],
+        step=1e-4,
+    )
+
+
+def _gated(objective, x0, step, *, floor=1e-6):
+    """The gradient against the difference, within the current-style gate.
+
+    $|g_\\mathrm{IFT} - g_\\mathrm{FD}| \\le 10^{-5}|g_\\mathrm{IFT}| +
+    10^{-6}|f|/|\\theta|$ with $\\theta$ the input's own scale (1 for the factor
+    $x$, 1 V for the bias): the floor is what a readout's round-off hides.
+    """
+    g = float(jax.grad(objective)(jnp.asarray(x0)))
+    f = float(objective(x0))
+    fd = derivative(objective, x0, 1.0, step)
+    assert abs(g - fd) <= 1e-5 * abs(g) + floor * abs(f), (g, fd, f)
+    return g, f
+
+
+# At -2 V the anode charge does not depend on the lifetime or the mobility: the
+# junction is empty of carriers (log-derivative about 3e-14, round-off of the
+# solve). The gradient and the difference both sit under the floor
+# $10^{-6}|f|$: the round-off $1.5\varepsilon_f f/h$ is $5\times10^{-10}|f|$ at 1e-4.
+@pytest.mark.parametrize("name", ["tau_n", "mu_max_n"])
+def test_the_anode_charge_does_not_read_the_lifetime_or_the_mobility(strip, name):
+    g, f = _gated(_objective(strip, name, charge, [-2.0]), 1.0, 1e-4)
+    assert abs(g) <= 1e-6 * abs(f)
+
+
+# --- the currents ---------------------------------------------------------------------
+
+# Forward current at 0.5 V. The step is where noise and truncation are both small:
+# $\varepsilon_f = 4\times10^{-8}$ puts the round-off at $6\times10^{-8}/h$ of $f$,
+# against a gate of $10^{-5}|g|$ ($= 1.9\times10^{-4} f$ per V for the bias, where
+# $d\log f/dV = 19$; $10^{-5} f$ for the density). Sweeping $h$, the error over the
+# gate is 0.01 at 1e-3 V for the bias and 0.02 at 1e-2 for the density and the
+# mobility, and at least 0.1 on the other steps tried (1e-4 V: 1.5, the noise).
+# The lifetime is not checked here: $|d\log f/d\log\tau_n| = 10^{-3}$ is under
+# the 1e-2 below which the gate's floor, not the gradient, bounds the check.
+@pytest.mark.parametrize(
+    ("name", "x0", "step"),
+    [("bias", 0.5, 1e-3), ("na", 1.0, 1e-2), ("mu_max_n", 1.0, 1e-2)],
+)
+def test_the_forward_current_gradient_matches_differences(strip, name, x0, step):
+    objective = _objective(strip, name, current, [0.5])
+    g, f = _gated(objective, x0, step)
+    assert abs(g * x0 / f) >= 1e-2
+
+
+# Reverse current at -2 V, a generation current of 1e-21 A: the round-off is
+# $1.5\varepsilon_f f/h$ with $\varepsilon_f$ measured under 1e-9 here, and the
+# difference agrees to 0.00 of the gate at h = 1e-3 and 0.15 at 3e-3 (the truncation of
+# the depletion width's $x^{-1/2}$ grows as $h^4$: 19 at 1e-2). The step is 1e-3.
+@pytest.mark.parametrize("name", ["na", "tau_n"])
+def test_the_reverse_current_gradient_matches_differences(strip, name):
+    objective = _objective(strip, name, current, [-2.0])
+    g, f = _gated(objective, 1.0, 1e-3)
+    assert abs(g / f) >= 1e-2
+
+
+# --- unread inputs, refusals, kept factors --------------------------------------------
+
+
+@pytest.mark.parametrize("row", ["electron_affinity", "thermal_conductivity"])
+def test_an_input_the_solve_does_not_read_has_an_exact_zero_gradient(strip, row):
+    # an ohmic device reads no work-function offset, and no heat is solved
+    def objective(x):
+        model = _model(strip, extra={row: x * 4.05})
+        doping = [
+            gfem.Doping.uniform("p", dopant="acceptor", density=DENSITY),
+            gfem.Doping.uniform("n", dopant="donor", density=DENSITY),
+        ]
+        result = gfem.solve(model, gfem.DriftDiffusion(doping, bias={"anode": [-1.0]}))
+        return result.charge[0, ANODE] + result.current[0, ANODE]
+
+    assert float(jax.grad(objective)(1.0)) == 0.0
+
+
+def test_node_coordinates_are_refused_with_the_follow_up(strip):
+    model = _model(strip)
+    doping = [
+        gfem.Doping.uniform("p", dopant="acceptor", density=DENSITY),
+        gfem.Doping.uniform("n", dopant="donor", density=DENSITY),
+    ]
+    structure = jax.tree_util.tree_structure(model.mesh)
+
+    def objective(nodes):
+        moved = model.replace(mesh=jax.tree_util.tree_unflatten(structure, [nodes]))
+        result = gfem.solve(moved, gfem.DriftDiffusion(doping, bias={"anode": [-1.0]}))
+        return result.charge[0, ANODE]
+
+    with pytest.raises(gfem.NonDifferentiableError, match="shape gradients"):
+        jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
+
+
+def test_the_small_signal_matrices_are_not_differentiable_yet(strip):
+    def objective(x):
+        return _result(strip, [-1.0], na=x * DENSITY).capacitance[0, 0, 0]
+
+    with pytest.raises(gfem.NonDifferentiableError, match="capacitance"):
+        jax.make_jaxpr(jax.grad(objective))(1.0)
+
+
+def test_a_zero_column_of_the_converged_jacobian_raises(strip, monkeypatch):
+    # The backward factorizes the Jacobian at the converged state: a column
+    # that is exactly zero there (an unknown that touches no equation) is
+    # refused as the Newton solve refuses it, not factorized into a nonsense
+    # adjoint.
+    model = _model(strip)
+    doping = [
+        gfem.Doping.uniform("p", dopant="acceptor", density=DENSITY),
+        gfem.Doping.uniform("n", dopant="donor", density=DENSITY),
+    ]
+    section = dd.section_of(model)
+    resolved = dd.resolve(
+        model, gfem.DriftDiffusion(doping, bias={"anode": [0.0]}), section, ("anode", "cathode")
+    )
+    system = dd.System(section, resolved)
+    solver = dd.Solver(system)
+    u = np.zeros(system.n_dof)
+    real = system.jacobian(u).tolil()
+    free = int(np.flatnonzero(~solver.fixed)[0])
+    real[:, free] = 0.0
+    monkeypatch.setattr(system, "jacobian", lambda _u: real.tocsr())
+    with pytest.raises(dd.DriftDiffusionConvergenceError, match="zero column"):
+        dd._converged_factor(solver, u)
+
+
+def test_a_plain_solve_keeps_no_factor_and_a_gradient_frees_its_factors(
+    strip, monkeypatch
+):
+    made, freed = [], []
+    real_factor, real_free = dd._converged_factor, dd._Factorization.free
+
+    def factor(solver, u):
+        handle = real_factor(solver, u)
+        made.append(handle)
+        return handle
+
+    def free(self):
+        freed.append(self)
+        real_free(self)
+
+    monkeypatch.setattr(dd, "_converged_factor", factor)
+    monkeypatch.setattr(dd._Factorization, "free", free)
+    entries = len(cache.ENTRIES)
+    _result(strip, [-1.0, -2.0])
+    assert not made
+    assert len(cache.ENTRIES) == entries
+
+    def objective(x):
+        return _result(strip, [-1.0, -2.0], na=x * DENSITY).charge[1, ANODE]
+
+    jax.grad(objective)(1.0)
+    cache.ENTRIES.free_consumed()
+    # one factor per bias point, each freed once the pullback has consumed it
+    assert len(made) == 2
+    assert {id(h) for h in made} <= {id(h) for h in freed}
+    assert len(cache.ENTRIES) == entries
+
+
+# --- the rib: the plasma-dispersion shift in the implant ------------------------------
+
+COARSE = {"band": 0.1e-6, "h_silicon": 0.07e-6, "h_outer": 0.4e-6}
+IMPLANT = {"peak": 1e24, "depth": 0.1e-6, "straggle": 0.05e-6}
+
+
+@pytest.fixture(scope="module")
+def rib():
+    mesh = cases.rib_mesh(0.05e-6, **COARSE)
+    return cases.rib_electrical(mesh), cases.rib_optical(mesh)
+
+
+def _shift(rib, **factors):
+    """``(delta_n_eff, attenuation)`` at -2 V for the factors of the rib's inputs.
+
+    Acceptors on the left of the junction, donors of density ``nd`` on the right,
+    and a Gaussian donor implant (``peak``, ``depth``, ``straggle``) on the
+    right, from the rib's top face.
+    """
+    electrical, optical = rib
+    values = {**IMPLANT, "nd": cases.RIB_DOPING}
+    values = {k: factors.get(k, 1.0) * v for k, v in values.items()}
+    doping = [
+        gfem.Doping.uniform(
+            ["rib", "slab"],
+            dopant="acceptor",
+            density=cases.RIB_DOPING,
+            window=((None, 0.0), None),
+        ),
+        gfem.Doping.uniform(
+            ["rib", "slab"],
+            dopant="donor",
+            density=values["nd"],
+            window=((0.0, None), None),
+        ),
+        gfem.Doping.implant(
+            ["rib", "slab"],
+            dopant="donor",
+            peak=values["peak"],
+            depth=values["depth"],
+            straggle=values["straggle"],
+            surface=0.22e-6,
+            window=(0.0, None),
+        ),
+    ]
+    result = gfem.solve(electrical, gfem.DriftDiffusion(doping, bias={"anode": [-2.0]}))
+    shift = gfem.plasma_dispersion_shift(
+        optical, result, port="wg", frequency=cases.FREQUENCY
+    )
+    return jnp.stack([shift.delta_n_eff[0], shift.attenuation[0]])
+
+
+# One solve, one pullback per output: the gradient of each of the two shifts in
+# an input against the fourth-order difference of the solved shifts. The doping
+# enters through the carriers' densities; $\varepsilon_f$ is under 1e-9 here, so the
+# round-off at h = 1e-4 is below $10^{-5}$ of... the derivative, and measured
+# agreement at 1e-4 is 1e-10 to 1e-11 (the shared gate, 1e-6, has 1e4 to spare).
+@pytest.mark.parametrize("name", ["peak", "depth", "straggle", "nd"])
+def test_the_plasma_shift_gradient_matches_differences(rib, name):
+    step = 1e-4
+    shifts, pull = jax.vjp(lambda x: _shift(rib, **{name: x}), jnp.asarray(1.0))
+    grads = [float(pull(jnp.eye(2)[k])[0]) for k in range(2)]
+    samples = np.array(
+        [np.asarray(_shift(rib, **{name: 1.0 + k * step})) for k in (-2, -1, 1, 2)]
+    )
+    fd = (8 * (samples[2] - samples[1]) - (samples[3] - samples[0])) / (12 * step)
+    for k in range(2):
+        assert abs(grads[k] - fd[k]) <= RTOL * abs(fd[k]), (name, k, grads, fd)
+    assert np.all(np.abs(grads) > 0)
+    assert np.all(np.isfinite(shifts))
