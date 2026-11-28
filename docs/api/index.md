@@ -24,6 +24,8 @@ gfem/diffraction/index
 gfem/thermal/index
 gfem/thermo_optic/index
 gfem/electro_optic/index
+gfem/semiconductor/index
+gfem/plasma_dispersion/index
 gfem/acousto_optic/index
 gfem/optomechanics/index
 gfem/kerr/index

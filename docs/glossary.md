@@ -357,6 +357,46 @@ Clearance
 ```{glossary}
 :sorted:
 
+Drift-diffusion problem
+  Steady carrier transport in a semiconductor cross-section, the Poisson
+  equation and the electron and hole continuity equations, solved at given
+  contact voltages by `DriftDiffusion`. See {doc}`recipes/depletion-phase-shifter`.
+
+Doping profile
+  A donor or acceptor density over named regions: uniform, an implant, a
+  diffusion or a function of position, and profiles add up. See
+  {doc}`recipes/depletion-phase-shifter`.
+
+Contact
+  A surface where a semiconductor device meets a terminal: an ohmic contact, a
+  Schottky contact or a gate, given to the model as a boundary. See
+  {doc}`recipes/depletion-phase-shifter`.
+
+Bias point
+  One set of contact voltages a drift-diffusion problem is solved at; the
+  results index the bias points by row. See
+  {doc}`recipes/depletion-phase-shifter`.
+
+Plasma dispersion shift
+  The change of a mode's effective index and attenuation caused by the free
+  carriers of a drift-diffusion solve, to first order about the carrier-free
+  mode (`plasma_dispersion_shift`). See {doc}`recipes/depletion-phase-shifter`.
+
+Quasi-static capacitance
+  The low-frequency limit of $\mathrm{Im}\,Y/\omega$ of a device's small-signal
+  admittance, which includes the diffusion capacitance in forward bias. See
+  {doc}`recipes/depletion-phase-shifter`.
+
+Intrinsic RC bandwidth
+  $f_{RC} = 1/(2\pi R'C')$ of a junction per unit length, set by its own
+  capacitance and arm resistance, without source or electrodes. See
+  {doc}`recipes/depletion-phase-shifter`.
+
+Depletion phase shifter
+  A reverse-biased PN junction across a silicon rib waveguide, whose depletion
+  width, and so the phase of the mode, follows the bias. See
+  {doc}`recipes/depletion-phase-shifter`.
+
 Static permittivity
   The zero-frequency value of a {term}`permittivity law`: $\varepsilon_\infty$
   plus the strengths of its Lorentz, Debye and Djordjevic-Sarkar terms, which
