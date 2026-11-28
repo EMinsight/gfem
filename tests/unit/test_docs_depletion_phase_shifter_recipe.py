@@ -51,12 +51,13 @@ def test_the_shift_rises_and_the_loss_falls_with_reverse_bias(ran):
 
 def test_v_pi_l_follows_from_the_printed_shifts(ran):
     lines = _lines(ran, "The shift and $V_\\pi L$")
-    shifts = np.array([line[-3] for line in lines[1:6]])
+    shifts = np.array([line[-2] for line in lines[1:6]])
     for line, k in zip(lines[6:], (2, 4), strict=True):
-        # lambda |dV| / (2 |dn|), V cm; the printed dn has four digits and
-        # V_pi L three: 1e-3 relative holds both (1 / 6 digits of 1.0e-4).
+        # lambda |dV| / (2 |dn|), V cm. The printed V_pi L has three digits
+        # (half a unit in the last place is 0.005 / 1.44 = 3.5e-3) and dn four
+        # (5e-4 at worst), so 5e-3 holds both.
         expected = 100 * WAVELENGTH * abs(VOLTS[k]) / (2 * abs(shifts[k]))
-        assert line[-1] == pytest.approx(expected, rel=1e-3)
+        assert line[-1] == pytest.approx(expected, rel=5e-3)
     # Reed et al. 2014 report 1.4 to 1.9 V cm for slightly different junctions.
     assert 1.2 < lines[6][-1] < 2.1
     assert 1.2 < lines[7][-1] < 2.1
