@@ -413,6 +413,21 @@ PROPERTIES: dict[str, frozenset[str]] = {
     # a wave port's cross-section forms, mapped to the owner tetrahedra of the
     # port face (`gfem._engine.port_mode_sensitivity.integrated`)
     "port mode": frozenset({"eps_r", "tan_delta", "mu_r", "conductivity"}),
+    # the Poisson permittivity and the carrier model's rows (the mobility is a
+    # law, differentiated through its own leaves)
+    "drift_diffusion": frozenset(
+        {
+            "eps_r",
+            "intrinsic_carrier_density",
+            "electron_lifetime",
+            "hole_lifetime",
+            "trap_level",
+            "electron_auger_coefficient",
+            "hole_auger_coefficient",
+            "electron_affinity",
+            "intrinsic_level",
+        }
+    ),
 }
 
 

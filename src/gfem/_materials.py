@@ -17,6 +17,7 @@ from gfem._checks import is_traced
 from gfem._pytree import register_fields
 from gfem._raman_spectrum import RamanSpectrum
 from gfem.errors import NonDifferentiableError
+from gfem.semiconductor import Mobility
 
 if TYPE_CHECKING:
     from gfem.design import LayerDensity
@@ -32,7 +33,7 @@ class _Property:
 
     name: str
     unit: str
-    physics: Literal["em", "thermal", "mechanical"]
+    physics: Literal["em", "thermal", "mechanical", "semiconductor"]
     default: float | None
     strict: bool  # value > 0 (else >= 0)
     bounded: bool = True  # False: any finite real value (``strict`` unread)
@@ -58,6 +59,18 @@ PROPERTIES: tuple[_Property, ...] = (
     _Property("mechanical_quality_factor", "1", "mechanical", None, strict=True),
     _Property("nonlinear_index", "m^2/W", "em", None, strict=False, bounded=False),
     _Property("two_photon_absorption", "m/W", "em", None, strict=False),
+    _Property("intrinsic_carrier_density", "1/m^3", "semiconductor", None, strict=True),
+    _Property("electron_lifetime", "s", "semiconductor", None, strict=True),
+    _Property("hole_lifetime", "s", "semiconductor", None, strict=True),
+    _Property("trap_level", "V", "semiconductor", None, strict=False, bounded=False),
+    _Property(
+        "electron_auger_coefficient", "m^6/s", "semiconductor", None, strict=False
+    ),
+    _Property("hole_auger_coefficient", "m^6/s", "semiconductor", None, strict=False),
+    _Property(
+        "electron_affinity", "V", "semiconductor", None, strict=False, bounded=False
+    ),
+    _Property("intrinsic_level", "V", "semiconductor", None, strict=True),
 )
 PROPERTY_NAMES = tuple(p.name for p in PROPERTIES)
 _BY_NAME = {p.name: p for p in PROPERTIES}
@@ -1441,6 +1454,28 @@ class Material:
             ``symmetry`` is ``"cubic"`` for silicon, on this material's
             `axes`, or ``"isotropic"``). Read by `gfem.raman_gain` only,
             never by a solve. ``None`` means no Raman gain.
+        intrinsic_carrier_density: The intrinsic carrier density
+            :math:`n_i` in 1/m^3, > 0, read by `gfem.DriftDiffusion`
+            (required in the carrier regions). ``None`` means not given.
+        electron_lifetime: The Shockley-Read-Hall electron lifetime
+            :math:`\tau_n` in s, > 0. Give it with `hole_lifetime` or not
+            at all.
+        hole_lifetime: The Shockley-Read-Hall hole lifetime :math:`\tau_p`
+            in s, > 0.
+        trap_level: The Shockley-Read-Hall trap level
+            :math:`(E_t - E_i)/q` in V, any sign (0 when not given).
+        electron_auger_coefficient: The Auger coefficient :math:`C_n` in
+            m^6/s, :math:`\ge 0`.
+        hole_auger_coefficient: The Auger coefficient :math:`C_p` in m^6/s,
+            :math:`\ge 0`.
+        electron_affinity: The electron affinity :math:`\chi/q` in V, any
+            sign, read by a `gfem.Gate`.
+        intrinsic_level: The distance :math:`(E_c - E_i)/q` from the
+            intrinsic level to the conduction band edge, in V, > 0, read by
+            a `gfem.Gate` and a `gfem.Schottky`.
+        mobility: The low-field carrier mobility, a `gfem.Mobility` (a
+            law of the doping, not a number), read by `gfem.DriftDiffusion`
+            (required in the carrier regions). ``None`` means not given.
         electro_optic_tensor: The linear electro-optic (Pockels) tensor
             :math:`r_{Ik}` in m/V, contracted to a 6x3 matrix: rows
             :math:`I` in the order xx, yy, zz, yz, xz, xy, columns
@@ -1523,7 +1558,9 @@ class Material:
             tensor `mu_r` or `conductivity`; a law or term as `mu_r` (only
             eps_r depends on frequency); a thermal property <= 0; a
             thermal property, `thermo_optic_coefficient` or `nonlinear_index`
-            that is not one real number; a `two_photon_absorption` < 0; an
+            that is not one real number; a `two_photon_absorption` < 0; a
+            semiconductor row that is not one real number, a density, lifetime
+            or `intrinsic_level` <= 0, or an Auger coefficient < 0; an
             `electro_optic_tensor` that is not a real, finite 6x3 matrix, has
             an entry above 1e-8 m/V (a value in pm/V), or sits beside a
             matrix property, left-handed `axes`, a `PermittivityLaw` or an
@@ -1556,6 +1593,7 @@ class Material:
             or `piezoelectric_tensor`, a matrix property, left-handed `axes`
             or an `eps_r` of 1.
         TypeError: A `raman_spectrum` that is not a `gfem.RamanSpectrum`;
+            a `mobility` that is not a `gfem.Mobility`;
             `eps_r` is a bare dispersion term such as `Drude`; wrap
             it in a `PermittivityLaw`; ``density=`` beside ``mass_density=``.
         NonDifferentiableError: A constant value is computed inside
@@ -1576,6 +1614,14 @@ class Material:
     thermo_optic_coefficient: float | None = None
     nonlinear_index: float | None = None
     two_photon_absorption: float | None = None
+    intrinsic_carrier_density: float | None = None
+    electron_lifetime: float | None = None
+    hole_lifetime: float | None = None
+    trap_level: float | None = None
+    electron_auger_coefficient: float | None = None
+    hole_auger_coefficient: float | None = None
+    electron_affinity: float | None = None
+    intrinsic_level: float | None = None
     nonlinear_anisotropy: float | None = None
     electro_optic_tensor: tuple[tuple[float, float, float], ...] | None = None
     stiffness: tuple[tuple[float, ...], ...] | None = None
@@ -1584,6 +1630,7 @@ class Material:
     photoelastic_tensor: tuple[tuple[float, ...], ...] | None = None
     second_order_nonlinear_tensor: tuple[tuple[float, ...], ...] | None = None
     raman_spectrum: RamanSpectrum | None = None
+    mobility: Mobility | None = None
     name: str | None = None
 
     density = property(_no_density_attribute)
@@ -1627,6 +1674,7 @@ class Material:
             for name, value in _law_material_values(self, owner).items():
                 object.__setattr__(self, name, value)
             _check_raman(self, owner)
+            _check_mobility(self, owner)
             _check_anisotropy(self, owner)
             return
         values = {
@@ -1658,6 +1706,7 @@ class Material:
         if axes is not None:
             object.__setattr__(self, "axes", _axes(axes, owner))
         _check_raman(self, owner)
+        _check_mobility(self, owner)
         _check_anisotropy(self, owner)
 
     def __repr__(self) -> str:
@@ -1725,6 +1774,22 @@ def _check_anisotropy(material: Material, owner: str) -> None:
         )
 
 
+def _check_mobility(material: Material, owner: str) -> None:
+    """Raise if a ``mobility`` is not a constant `Mobility`."""
+    law = material.mobility
+    if law is None:
+        return
+    if not isinstance(law, Mobility):
+        raise TypeError(
+            f"{owner}: mobility must be a gfem.Mobility, got {type(law).__name__}."
+        )
+    if is_traced(law):
+        raise NonDifferentiableError(
+            f"{owner}: mobility holds a traced parameter, but Material values "
+            f"are fixed constants. {_TRACED_REMEDY}"
+        )
+
+
 def _check_raman(material: Material, owner: str) -> None:
     """Raise if a `RamanSpectrum` cannot sit beside the rest of the material."""
     spectrum = material.raman_spectrum
@@ -1754,6 +1819,24 @@ def _check_raman(material: Material, owner: str) -> None:
             "the Raman selection rules are the spectrum's symmetry, not the "
             "birefringence of the index."
         )
+
+
+#: The `Material` fields that cannot blend: their name and what they are.
+_NOT_BLENDED = (
+    ("mobility", "a law of the doping"),
+    ("raman_spectrum", "a tabulated curve"),
+)
+
+
+def _refuse_unblendable(*ends: Material) -> None:
+    """Raise if an end of an interpolation holds a field that cannot blend."""
+    for end in ends:
+        for name, what in _NOT_BLENDED:
+            if getattr(end, name) is not None:
+                raise ValueError(
+                    f"MaterialField.interpolate: a {name} is {what}, not a "
+                    "number that blends; give it on a Material region instead."
+                )
 
 
 _MATERIAL_FIELDS = tuple(f.name for f in dataclasses.fields(Material))
@@ -2464,6 +2547,12 @@ class MaterialField:
     (:math:`\beta_\mathrm{TPA}`, m/W, :math:`\ge 0`) are real too; only
     `gfem.kerr_nonlinearity` and `gfem.kerr_coupling` read them.
 
+    The semiconductor rows (`intrinsic_carrier_density`, `electron_lifetime`,
+    `hole_lifetime`, `trap_level`, `electron_auger_coefficient`,
+    `hole_auger_coefficient`, `electron_affinity`, `intrinsic_level`) are real,
+    in the units of `Material`; `mobility` is a `gfem.Mobility`, one law for
+    the whole region (per-element values raise).
+
     With `axes`, the field is an anisotropic material field: each of
     `eps_r`, `mu_r`, `tan_delta` and `conductivity` holds three principal
     values along the principal axes, shape ``(n_elements, 3)`` per element
@@ -2549,12 +2638,21 @@ class MaterialField:
     thermo_optic_coefficient: jax.Array | None = None
     nonlinear_index: jax.Array | None = None
     two_photon_absorption: jax.Array | None = None
+    intrinsic_carrier_density: jax.Array | None = None
+    electron_lifetime: jax.Array | None = None
+    hole_lifetime: jax.Array | None = None
+    trap_level: jax.Array | None = None
+    electron_auger_coefficient: jax.Array | None = None
+    hole_auger_coefficient: jax.Array | None = None
+    electron_affinity: jax.Array | None = None
+    intrinsic_level: jax.Array | None = None
     electro_optic_tensor: jax.Array | None = None
     stiffness: jax.Array | None = None
     piezoelectric_tensor: jax.Array | None = None
     mechanical_quality_factor: jax.Array | None = None
     photoelastic_tensor: jax.Array | None = None
     second_order_nonlinear_tensor: jax.Array | None = None
+    mobility: Mobility | None = None
     region: str | None = None
     axes: tuple[tuple[float, float, float], ...] | None = None
     blend: jax.Array | None = None
@@ -2587,6 +2685,7 @@ class MaterialField:
                 sizes.add(tensor.shape[0])
             if self.axes is not None:
                 _check_right_handed(self.axes, "MaterialField")
+        self._check_mobility()
         sizes |= self._check_solid()
         sizes |= self._check_photoelastic()
         sizes |= self._check_second_order()
@@ -2602,6 +2701,24 @@ class MaterialField:
             raise ValueError(
                 "MaterialField: every per-element property must have the same "
                 f"number of values (one per element), got {sorted(sizes)}."
+            )
+
+    def _check_mobility(self) -> None:
+        """Raise unless `mobility` is a `Mobility` of whole-region parameters."""
+        law = self.mobility
+        if law is None:
+            return
+        if not isinstance(law, Mobility):
+            raise TypeError(
+                f"MaterialField: mobility must be a gfem.Mobility, got "
+                f"{type(law).__name__}."
+            )
+        if any(np.ndim(leaf) > 0 for leaf in jax.tree.leaves(law)):
+            raise ValueError(
+                "MaterialField: mobility holds one law for the whole region, "
+                "not one value per element. A mobility that varies with doping "
+                "is the law itself: give a gfem.Mobility whose parameters are "
+                "numbers (the density it reads comes from the doping)."
             )
 
     def _check_solid(self) -> set[int]:
@@ -2732,7 +2849,7 @@ class MaterialField:
     @property
     def properties(self) -> tuple[str, ...]:
         """Names of the properties this field gives."""
-        names = (*PROPERTY_NAMES, *_FIELD_TENSORS)
+        names = (*PROPERTY_NAMES, *_FIELD_TENSORS, "mobility")
         return tuple(n for n in names if getattr(self, n) is not None)
 
     @classmethod
@@ -2841,13 +2958,7 @@ class MaterialField:
                 `Material` region instead.
         """
         _check_kerr_ends(void, solid)
-        for end in (void, solid):
-            if end.raman_spectrum is not None:
-                raise ValueError(
-                    "MaterialField.interpolate: a raman_spectrum is a "
-                    "tabulated curve, not a number that blends; give the "
-                    "spectrum on a Material region instead."
-                )
+        _refuse_unblendable(void, solid)
         if scheme not in _ALL_SCHEMES:
             raise ValueError(
                 f"Unknown interpolation scheme {scheme!r}; use one of "
@@ -3002,9 +3113,11 @@ class MaterialField:
 
         Raises:
             ValueError: The material has a ``nonlinear_anisotropy`` or a
-                ``raman_spectrum``, which a field does not carry.
+                ``raman_spectrum`` or a ``mobility``, which a field does not
+                carry here: build ``MaterialField(mobility=...)`` for a
+                differentiable mobility.
         """
-        for dropped in ("nonlinear_anisotropy", "raman_spectrum"):
+        for dropped in ("nonlinear_anisotropy", "raman_spectrum", "mobility"):
             if getattr(material, dropped) is not None:
                 raise ValueError(
                     f"MaterialField.uniform: the material has a {dropped}, which a "
@@ -3043,6 +3156,9 @@ class MaterialField:
         parts = []
         for name in self.properties:
             v = getattr(self, name)
+            if name == "mobility":
+                parts.append("mobility=<law>")
+                continue
             if is_traced(v):
                 parts.append(f"{name}=<traced>")
                 continue
@@ -3065,7 +3181,7 @@ class MaterialField:
         return f"MaterialField({size}{where}, {', '.join(parts)})"
 
 
-register_fields(MaterialField, (*PROPERTY_NAMES, *_FIELD_TENSORS, "blend"))
+register_fields(MaterialField, (*PROPERTY_NAMES, *_FIELD_TENSORS, "mobility", "blend"))
 
 
 def field_principal_values(

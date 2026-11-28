@@ -16,6 +16,8 @@ specimen, the accuracy and what goes wrong outside its fitted range.
   `lithium_niobate` is built at one frequency on the principal axes given,
   with its clamped electro-optic tensor, and `lithium_niobate_static` is
   its static permittivity for the electrostatic model.
+- `silicon_static` is the electrical silicon of a drift-diffusion model: its
+  static permittivity, carrier density, mobility and recombination.
 
 Every law carries its fitted range (`gfem.PermittivityLaw.frequency_range`):
 a solve that reads it outside warns `gfem.FittedRangeWarning`. The library
@@ -118,6 +120,14 @@ Sources:
      - none: a static value
      - none quoted here
      - 10.1063/1.1660528
+   * - `silicon_static`
+     - P. P. Altermatt et al. 2003 (intrinsic density); G. Masetti et al. 1983
+       (mobility); J. Dziewior and W. Schmid 1977 (Auger)
+     - crystalline silicon, 300 K
+     - the sources' values, verbatim
+     - none: a 300 K model
+     - none quoted here
+     - 10.1063/1.1529297, 10.1109/T-ED.1983.21207, 10.1063/1.89694
 """
 
 from __future__ import annotations
@@ -140,6 +150,7 @@ from gfem._materials import (
 )
 from gfem._text import hertz, hertz_band
 from gfem.errors import FittedRangeWarning, NonDifferentiableError
+from gfem.semiconductor import Mobility
 
 __all__ = [
     "aluminium",
@@ -150,6 +161,7 @@ __all__ = [
     "silica",
     "silicon",
     "silicon_nitride",
+    "silicon_static",
 ]
 
 _UM = 1e-6
@@ -706,3 +718,73 @@ def lithium_niobate_static(*, axes: Any) -> Material:
         ValueError: ``axes`` are not orthonormal.
     """
     return Material(eps_r=_SMITH_WELSH, axes=axes, name=_LITHIUM_NIOBATE_STATIC_TAG)
+
+
+#: Silicon at 300 K for the drift-diffusion model.
+_SILICON_STATIC_TAG = "silicon static (Altermatt 2003, Masetti 1983)"
+_SILICON_EPS_R = 11.7
+#: Altermatt's intrinsic carrier density, 9.65e9 cm^-3, in 1/m^3.
+_SILICON_NI = 9.65e15
+#: Dziewior and Schmid's Auger coefficients (2.8e-31 and 0.99e-31 cm^6/s), m^6/s.
+_SILICON_AUGER = (2.8e-43, 0.99e-43)
+#: The electron affinity, and the conduction band edge above the intrinsic
+#: level, in V.
+_SILICON_CHI = 4.05
+_SILICON_EC_EI = 0.561
+
+
+def silicon_static(
+    *,
+    lifetimes: tuple[float, float] | None = None,
+    saturation: bool = False,
+) -> Material:
+    r"""Silicon at 300 K for the electrical (drift-diffusion) model.
+
+    The static permittivity :math:`\varepsilon_r = 11.7`, the intrinsic carrier
+    density :math:`n_i = 9.65\times10^{15}\,\mathrm{m^{-3}}`
+    (P. P. Altermatt et al., J. Appl. Phys. 93, 1598 (2003),
+    doi:10.1063/1.1529297), the Masetti mobility
+    (`gfem.Mobility.masetti_silicon`; G. Masetti et al., IEEE Trans. Electron
+    Devices 30, 764 (1983), doi:10.1109/T-ED.1983.21207), the Auger
+    coefficients :math:`C_n = 2.8\times10^{-43}` and
+    :math:`C_p = 0.99\times10^{-43}\,\mathrm{m^6/s}` (J. Dziewior and
+    W. Schmid, Appl. Phys. Lett. 31, 346 (1977), doi:10.1063/1.89694), the
+    electron affinity :math:`\chi/q = 4.05` V and
+    :math:`(E_c - E_i)/q = 0.561` V. It is a separate model from the optical
+    `silicon`: the static and optical permittivities differ (11.7 and 12.1).
+    It has no default lifetime, because the lifetime belongs to the device.
+
+    Args:
+        lifetimes: The Shockley-Read-Hall lifetimes ``(electron, hole)`` in s,
+            both > 0; ``None``: no Shockley-Read-Hall recombination.
+        saturation: Add the high-field mobility saturation
+            (`gfem.Mobility.masetti_silicon` ``saturation=True``).
+
+    Returns:
+        A `gfem.Material` named ``"silicon static (Altermatt 2003, Masetti
+        1983)"``.
+
+    Raises:
+        ValueError: ``lifetimes`` is not a pair of numbers > 0.
+    """
+    extra: dict[str, Any] = {}
+    if lifetimes is not None:
+        try:
+            tau_n, tau_p = lifetimes
+        except (TypeError, ValueError):
+            raise ValueError(
+                "silicon_static: lifetimes is (electron, hole) in s, got "
+                f"{lifetimes!r}."
+            ) from None
+        extra = {"electron_lifetime": tau_n, "hole_lifetime": tau_p}
+    return Material(
+        eps_r=_SILICON_EPS_R,
+        intrinsic_carrier_density=_SILICON_NI,
+        mobility=Mobility.masetti_silicon(saturation=saturation),
+        electron_auger_coefficient=_SILICON_AUGER[0],
+        hole_auger_coefficient=_SILICON_AUGER[1],
+        electron_affinity=_SILICON_CHI,
+        intrinsic_level=_SILICON_EC_EI,
+        name=_SILICON_STATIC_TAG,
+        **extra,
+    )
