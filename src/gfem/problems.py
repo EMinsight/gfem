@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from gfem._boundaries import LumpedPort, _direction, _temperature
@@ -32,6 +33,7 @@ from gfem._sources import (
     Source,
 )
 from gfem._text import hertz_band
+from gfem.semiconductor import Doping
 from gfem.thermal import HeatSource, Trace, _check_finite
 
 if TYPE_CHECKING:
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DCConduction",
     "DampingFrame",
+    "DriftDiffusion",
     "Driven",
     "Eigenmode",
     "ElectricDipole",
@@ -607,6 +610,177 @@ class TransientThermal:
 
 
 register_fields(TransientThermal, ("heat", "traces", "_scales"))
+
+
+def _dopings(value: Any) -> tuple[Doping, ...]:
+    items = (value,) if isinstance(value, Doping) else value
+    if isinstance(items, (str, bytes, Mapping)) or not isinstance(items, Sequence):
+        raise TypeError(
+            "DriftDiffusion doping is a gfem.Doping or a sequence of them, got "
+            f"{type(value).__name__}."
+        )
+    for item in items:
+        if not isinstance(item, Doping):
+            raise TypeError(
+                "DriftDiffusion doping holds gfem.Doping profiles (Doping.uniform, "
+                f"Doping.implant, ...), got {type(item).__name__}."
+            )
+    return tuple(items)
+
+
+def _biases(bias: Any) -> tuple[tuple[str, ...], Any]:
+    """The contact names and the ``(n_contacts, n_points)`` voltages of ``bias``."""
+    if not isinstance(bias, Mapping):
+        raise TypeError(
+            "DriftDiffusion bias maps contact names to a voltage or a sequence of "
+            f"voltages, e.g. {{'anode': [0.0, -1.0]}}; got {type(bias).__name__}."
+        )
+    rows = {}
+    for name, value in bias.items():
+        if not isinstance(name, str):
+            raise TypeError(
+                f"DriftDiffusion bias keys are contact (surface) names, got {name!r}."
+            )
+        row = jnp.atleast_1d(jnp.asarray(value, dtype=jnp.float64))
+        if row.ndim != 1 or row.size == 0:
+            raise ValueError(
+                f"DriftDiffusion bias[{name!r}] is one voltage or a non-empty 1D "
+                f"sequence of voltages in V, got shape {row.shape}."
+            )
+        if not is_traced(row) and not np.isfinite(np.asarray(row)).all():
+            raise ValueError(
+                f"DriftDiffusion bias[{name!r}] must be finite, got {value!r}."
+            )
+        rows[name] = row
+    lengths = {row.shape[0] for row in rows.values() if row.shape[0] != 1}
+    if len(lengths) > 1:
+        raise ValueError(
+            "DriftDiffusion bias sequences must share one length (the bias "
+            "points); a single voltage broadcasts. Got "
+            + ", ".join(f"{n!r}: {r.shape[0]}" for n, r in rows.items())
+            + "."
+        )
+    if not rows:
+        return (), jnp.zeros((0, 1))
+    n_points = lengths.pop() if lengths else 1
+    voltages = jnp.stack([jnp.broadcast_to(r, (n_points,)) for r in rows.values()])
+    return tuple(rows), voltages
+
+
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
+class DriftDiffusion:
+    r"""The carriers and potential of a semiconductor device, at DC bias.
+
+    Solves the Poisson equation and the electron and hole continuity
+    equations (drift-diffusion, Boltzmann statistics, 300 K) on the
+    cross-section of a waveguide (`gfem.Mesh.from_gmsh_cross_section`): the
+    potential :math:`\psi` on the model's electromagnetic domain, the carriers
+    on the regions not excluded with ``excluded={"semiconductor": ...}``. The
+    contacts are the model's `gfem.Ohmic`, `gfem.Schottky` and `gfem.Gate`
+    boundaries; a surface that is no contact is insulating. The experiment is
+    the doping and the voltage on each contact.
+
+    The solve is at 300 K. Shockley-Read-Hall recombination is on when a
+    region gives both lifetimes, Auger recombination when it gives the
+    coefficients, and field saturation is part of the region's
+    `gfem.Mobility`. `gfem.SolverOptions.linear_solver` is read; ``order``
+    is not (the discretization is first order).
+
+    Example:
+        A reverse-biased PN junction::
+
+            si = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+            electrical = gfem.Model(
+                mesh,
+                materials={"si": si, "oxide": gfem.Material(eps_r=3.9)},
+                boundaries=[gfem.Ohmic("anode"), gfem.Ohmic("cathode")],
+                excluded={"semiconductor": ["oxide"]},
+            )
+            doping = [
+                gfem.Doping.uniform(
+                    "si", dopant="acceptor", density=5e23, window=((None, 0.0), None)
+                ),
+                gfem.Doping.uniform(
+                    "si", dopant="donor", density=5e23, window=((0.0, None), None)
+                ),
+            ]
+            problem = gfem.DriftDiffusion(doping, bias={"anode": [0.0, -1.0, -2.0]})
+
+    Args:
+        doping: A `gfem.Doping` or a sequence of them. Profiles superpose; a
+            carrier region with none is intrinsic.
+        bias: Contact name -> a voltage in V, or a sequence of voltages (the
+            bias points, solved in the order given). A single voltage
+            broadcasts; all sequences share one length. A contact not named
+            sits at 0 V. With no ``bias`` the result holds the equilibrium
+            point alone.
+        frequencies: Frequencies in Hz (> 0) of the small-signal admittance;
+            none by default.
+
+    Raises:
+        TypeError: ``doping`` is not a `gfem.Doping` or a sequence of them.
+        ValueError: Bias sequences of different lengths, an empty or
+            non-finite bias, or a frequency that is not finite and > 0.
+
+    `gfem.solve` raises ValueError when a ``bias`` key is not a contact of
+    the model, a doping region is not a carrier region, or the model has no
+    contact.
+    """
+
+    doping: tuple[Doping, ...]
+    frequencies: tuple[float, ...]
+    #: The contact names of ``bias``, in the order given.
+    _contacts: tuple[str, ...]
+    #: The voltages in V, a JAX array ``(n_contacts, n_points)`` (a leaf).
+    _voltages: Any
+    _rule: ClassVar[str] = "gfem._engine.drift_diffusion:DriftDiffusionRule"
+    _physics: ClassVar[str] = "semiconductor"
+
+    def __init__(
+        self,
+        doping: Doping | Sequence[Doping],
+        bias: Mapping[str, float | Sequence[float]] | None = None,
+        *,
+        frequencies: Sequence[float] = (),
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        set_ = object.__setattr__
+        set_(self, "doping", _dopings(doping))
+        contacts, voltages = _biases({} if bias is None else bias)
+        set_(self, "_contacts", contacts)
+        set_(self, "_voltages", voltages)
+        check_fixed(frequencies, "DriftDiffusion.frequencies must be fixed numbers")
+        freqs = np.atleast_1d(np.asarray(frequencies, dtype=float))
+        if freqs.ndim != 1 or not np.isfinite(freqs).all() or (freqs <= 0).any():
+            raise ValueError(
+                "DriftDiffusion.frequencies are finite frequencies in Hz > 0, "
+                f"got {frequencies!r}."
+            )
+        set_(self, "frequencies", tuple(float(f) for f in freqs))
+
+    @property
+    def bias(self) -> tuple[tuple[str, tuple[float, ...]], ...]:
+        """``(contact, voltages in V)`` pairs, one voltage per bias point."""
+        rows = (
+            tuple(float(v) for v in row) if not is_traced(row) else tuple(row)
+            for row in self._voltages
+        )
+        return tuple(zip(self._contacts, rows, strict=True))
+
+    @property
+    def n_points(self) -> int:
+        """The number of bias points (1 without a ``bias``: equilibrium)."""
+        return int(self._voltages.shape[1])
+
+    def __repr__(self) -> str:
+        try:
+            bias = {n: list(v) for n, v in self.bias}
+        except (TypeError, jax.errors.TracerArrayConversionError):
+            bias = list(self._contacts)
+        return f"DriftDiffusion(doping={list(self.doping)!r}, bias={bias!r})"
+
+
+register_fields(DriftDiffusion, ("doping", "_voltages"))
 
 
 def _frequencies(value: Any, owner: str = "PortMode") -> tuple[float, ...]:

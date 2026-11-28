@@ -22,12 +22,15 @@ from gfem._boundaries import (
     Convection,
     FixedTemperature,
     FloquetPort,
+    Gate,
     HeatFlux,
     Impedance,
     LumpedPort,
+    Ohmic,
     Periodic,
     Polarity,
     Port,
+    Schottky,
     WavePort,
     sheet_of,
     surfaces_of,
@@ -94,6 +97,7 @@ __all__ = [
     "EnclosedBy",
     "FixedTemperature",
     "FloquetPort",
+    "Gate",
     "HeatFlux",
     "Impedance",
     "Lorentz",
@@ -101,10 +105,12 @@ __all__ = [
     "Material",
     "MaterialField",
     "Model",
+    "Ohmic",
     "Periodic",
     "PermittivityFit",
     "PermittivityLaw",
     "Port",
+    "Schottky",
     "SheetField",
     "WavePort",
     "enclosed_by",
@@ -122,6 +128,9 @@ _BOUNDARY_TYPES = (
     FixedTemperature,
     Convection,
     HeatFlux,
+    Ohmic,
+    Schottky,
+    Gate,
 )
 #: The most periodic pairs a model takes (a 3D cell).
 _MAX_PERIODIC_PAIRS = 3
@@ -138,6 +147,7 @@ _PHYSICS_NAMES = {
     "thermal": "thermal",
     "dc_conduction": "DC conduction",
     "mechanical": "mechanical",
+    "semiconductor": "semiconductor",
 }
 _PHYSICS = tuple(_PHYSICS_NAMES)
 _KEYS = ", ".join(repr(k) for k in _PHYSICS)
@@ -303,8 +313,9 @@ class Model:
         materials: A `Material` or `MaterialField` per volume region name.
         boundaries: Boundary conditions (`PEC`, `PMC`, `Absorbing`,
             `Conductor`, `Impedance`), periodic pairs (`Periodic`, one to
-            three) and thermal conditions (`FixedTemperature`, `Convection`,
-            `HeatFlux`). At most one condition or port per physics and
+            three), thermal conditions (`FixedTemperature`, `Convection`,
+            `HeatFlux`) and semiconductor contacts (`Ohmic`, `Schottky`,
+            `Gate`). At most one condition or port per physics and
             surface, except several wave ports (`WavePort`), one mode each (a
             shared port surface); an electromagnetic and a thermal condition
             may share a surface.
@@ -315,9 +326,11 @@ class Model:
             problems, typically meshed conductors whose shell carries a
             `Conductor` or `PEC`: volume region names, or
             ``enclosed_by(*surfaces)`` (see `enclosed_by`). A mapping with
-            the keys ``"em"``, ``"thermal"``, ``"dc_conduction"`` and
-            ``"mechanical"`` sets the volumes removed for each physics (a
-            missing key removes nothing); a list or tuple is the ``"em"``
+            the keys ``"em"``, ``"thermal"``, ``"dc_conduction"``,
+            ``"mechanical"`` and ``"semiconductor"`` (the regions that carry
+            no carriers, which stay in the Poisson solve) sets the volumes
+            removed for each physics (a missing key removes nothing); a list
+            or tuple is the ``"em"``
             entry. The mechanical domain is the solid a piezoelectric
             problem solves the displacement on: every volume not excluded
             from it gives a `Material.stiffness` and a ``mass_density``, so
@@ -439,6 +452,10 @@ class Model:
         if domains is None:
             # physics with the same exclusions share one domain
             keys = [frozenset(_excluded_entities(mesh, e)) for e in by]
+            # carriers live in the Poisson (electromagnetic) domain only: what
+            # it excludes, the carrier domain excludes too
+            semi = _PHYSICS.index("semiconductor")
+            keys[semi] = keys[semi] | keys[0]
             built = {k: em_domain(mesh, set(k)) for k in dict.fromkeys(keys)}
             domains = tuple(built[k] for k in keys)
             if not any(d.active.any() for d in domains):
@@ -507,11 +524,13 @@ class Model:
         for item in (*self.boundaries, *self.ports):
             what = type(item).__name__
             physics = physics_of(item)
-            domain = self._domain_of(physics)
+            # a gate sits on the Poisson domain and must touch no carrier
+            where = "em" if isinstance(item, Gate) else physics
+            domain = self._domain_of(where)
             for surface in surfaces_of(item):
                 check_surface(mesh, surface, what)
                 if not domain.touches(surface):
-                    raise ValueError(_off_domain(what, surface, physics))
+                    raise ValueError(_off_domain(what, surface, where))
                 taken.setdefault((physics, surface), []).append(item)
             if isinstance(item, Convection) and domain.interior(item.surface):
                 raise ValueError(
@@ -548,6 +567,20 @@ class Model:
                     _check_polarity(item.name, item.polarity, mesh.dim)
         _check_one_per_surface(taken)
         self._check_fixed_temperatures()
+        self._check_gates()
+
+    def _check_gates(self) -> None:
+        """A `Gate` borders no carrier region: it sits on an insulator."""
+        carriers = self._domain_of("semiconductor")
+        for gate in self.boundaries:
+            if isinstance(gate, Gate) and carriers.touches(gate.surface):
+                raise ValueError(
+                    f"Gate on {gate.surface!r}: this surface borders a carrier "
+                    "region, but a gate sits on an insulator that carries no "
+                    "carriers. Exclude the insulator with "
+                    'excluded={"semiconductor": (...)}, or use a Schottky for a '
+                    "metal directly on the semiconductor."
+                )
 
     def _check_fixed_temperatures(self) -> None:
         """Two `FixedTemperature` surfaces with different values share no node.
@@ -718,8 +751,8 @@ class Model:
         """The ``excluded=`` entries of one physics.
 
         Args:
-            physics: ``"em"``, ``"thermal"``, ``"dc_conduction"`` or
-                ``"mechanical"``.
+            physics: ``"em"``, ``"thermal"``, ``"dc_conduction"``,
+                ``"mechanical"`` or ``"semiconductor"``.
 
         Raises:
             ValueError: An unknown physics.

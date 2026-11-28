@@ -524,6 +524,28 @@ class DeviceMemoryWarning(UserWarning):
     """
 
 
+class DriftDiffusionConvergenceError(RuntimeError):
+    """A bias point of a drift-diffusion solve did not converge.
+
+    `gfem.solve` returns no partial result. The message names the contact
+    voltages of the last bias point that converged. Take a smaller step
+    between bias points, or refine the mesh where the potential changes
+    fastest.
+    """
+
+
+class UnresolvedDebyeLengthWarning(UserWarning):
+    r"""The mesh of a drift-diffusion solve is coarser than the Debye length.
+
+    An element with non-negligible space charge at some bias point has its
+    largest edge above :math:`1.5\,L_D` of its net doping
+    :math:`|N_D - N_A|`, so the depletion region is resolved by too few
+    elements. The message gives the worst ratio, its position, the bias point
+    and the remedy: refine the mesh over the depletion region at the most
+    reverse bias.
+    """
+
+
 class EigenmodeConvergenceError(RuntimeError):
     r"""Fewer modes than ``Eigenmode.n_modes`` converged.
 
