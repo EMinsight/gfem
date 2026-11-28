@@ -112,7 +112,13 @@ def refused(key: str, directory: Path):  # noqa: PLR0911, PLR0912
             problem = gfem.DCConduction(terminals=TERMINALS)
             return stack(directory), problem, direct
         case "drift_diffusion":
-            return _strip(directory), _DRIFT_DIFFUSION, direct
+            problem = gfem.DriftDiffusion(
+                [
+                    gfem.Doping.uniform("p", dopant="acceptor", density=1e23),
+                    gfem.Doping.uniform("n", dopant="donor", density=1e23),
+                ]
+            )
+            return _strip(directory), problem, direct
         case "periodic":  # two pairs: one pair runs distributed
             return pc.c2(pc.c2_mesh(directory)), gfem.Driven(FREQUENCY), direct
         case "bloch":  # a Bloch driven solve runs distributed
@@ -147,17 +153,8 @@ def refused(key: str, directory: Path):  # noqa: PLR0911, PLR0912
     raise ValueError(key)
 
 
-#: A 1e17 cm^-3 PN junction with no bias beyond equilibrium.
-_DRIFT_DIFFUSION = gfem.DriftDiffusion(
-    [
-        gfem.Doping.uniform("p", dopant="acceptor", density=1e23),
-        gfem.Doping.uniform("n", dopant="donor", density=1e23),
-    ]
-)
-
-
 def _strip(directory: Path) -> gfem.Model:
-    """A strip PN junction of silicon with two ohmic contacts."""
+    """A strip PN junction of silicon with two ohmic contacts (1e17 cm^-3 sides)."""
     path = sc_cases.write_strip(
         Path(directory) / "strip.msh",
         np.linspace(-1.0, 1.0, 9),
