@@ -40,7 +40,11 @@ from gfem._engine.coefficients import element_values, p0
 from gfem._engine.fields import fe_space, vertex_dofs
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import factorize
-from gfem.errors import DriftDiffusionConvergenceError, MissingMaterialPropertyError
+from gfem.errors import (
+    DriftDiffusionConvergenceError,
+    MissingMaterialPropertyError,
+    UnresolvedDebyeLengthWarning,
+)
 from gfem.mesh import Mesh
 from gfem.model import Model
 from gfem.options import SolverOptions
@@ -70,6 +74,11 @@ REVERSE_STEP = 1.0
 STEP_FLOOR = 1e-3
 #: Newton iterations at or below which the continuation grows its step.
 GROW_ITERATIONS = 5
+#: The space charge, as a fraction of the net doping, above which an element
+#: holds a depletion region (see `unresolved_debye_length`).
+SPACE_CHARGE_FRACTION = 0.1
+#: The longest edge, in Debye lengths, that resolves a depletion region.
+DEBYE_RATIO = 1.5
 
 #: The degree-2 three-point rule of the triangle, barycentric.
 _RULE = np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
@@ -411,6 +420,35 @@ def _voltages(problem: DriftDiffusion, contacts: tuple[str, ...]) -> jax.Array:
 
 # --- the discrete system ------------------------------------------------------------
 
+#: The smallest padded batch of triangles (see `_Batch`).
+_MIN_BATCH = 64
+
+
+class _Batch:
+    """The triangles of one element function, padded to a power of two.
+
+    The vectorized element functions are compiled once per array shape, which
+    costs seconds; padding the batch (with copies of its first triangle,
+    whose results are dropped) lets meshes of similar size share one
+    compilation. Each triangle's result depends on its own inputs only, so
+    the padding does not change the others'.
+    """
+
+    def __init__(self, tris: np.ndarray, x: np.ndarray, coefficients: dict) -> None:
+        self.n = len(tris)
+        size = max(_MIN_BATCH, 1 << max(self.n - 1, 0).bit_length())
+        take = np.concatenate([np.arange(self.n), np.zeros(size - self.n, int)])
+        if not self.n:
+            take = take[:0]
+        self.tris = tris[take]
+        self.x = x[take]
+        self.coefficients = {k: v[take] for k, v in coefficients.items()}
+
+    def __call__(self, function: Any, u: np.ndarray) -> np.ndarray:
+        """``function`` of every triangle at the state ``u``, ``(n, ...)``."""
+        states = u.reshape(-1, 3)[self.tris]
+        return np.asarray(function(states, self.x, self.coefficients))[: self.n]
+
 
 class System:
     """The residual and Jacobian of the discretization on one `Section`."""
@@ -426,40 +464,35 @@ class System:
         self.x_p = np.asarray(resolved.coordinates_poisson)
         self.carrier = jax.tree.map(np.asarray, resolved.carrier)
         self.poisson = jax.tree.map(np.asarray, resolved.poisson)
+        self.batch_c = _Batch(self.tris_c, self.x_c, self.carrier)
+        self.batch_p = _Batch(self.tris_p, self.x_p, self.poisson)
         self.index_c = self._dofs(self.tris_c)
         self.index_p = self._dofs(self.tris_p)
         every = np.concatenate([self.index_c, self.index_p])
         self.rows = np.repeat(every, 9, axis=1).ravel()
         self.cols = np.tile(every, (1, 9)).ravel()
-        self.areas = np.asarray(
-            jax.vmap(lambda x: _stiffness(x)[0])(jnp.asarray(self.x_c))
-        )
+        a = self.x_c[:, 1] - self.x_c[:, 0]
+        b = self.x_c[:, 2] - self.x_c[:, 0]
+        self.areas = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2
 
     def _dofs(self, tris: np.ndarray) -> np.ndarray:
         return (tris[:, :, None] * 3 + np.arange(3)).reshape(len(tris), 9)
-
-    def element_states(self, u: np.ndarray, tris: np.ndarray) -> np.ndarray:
-        return u.reshape(-1, 3)[tris]
 
     def residual(self, u: np.ndarray) -> np.ndarray:
         """The residual summed over the vertices, no Dirichlet rows."""
         out = np.zeros(self.n_dof)
         if len(self.tris_c):
-            r = _VMAP_RESIDUAL(
-                self.element_states(u, self.tris_c), self.x_c, self.carrier
-            )
+            r = self.batch_c(_VMAP_RESIDUAL, u)
             out += np.bincount(
                 self.index_c.ravel(),
-                weights=np.asarray(r).ravel(),
+                weights=r.ravel(),
                 minlength=self.n_dof,
             )
         if len(self.tris_p):
-            r = _VMAP_POISSON(
-                self.element_states(u, self.tris_p), self.x_p, self.poisson
-            )
+            r = self.batch_p(_VMAP_POISSON, u)
             out += np.bincount(
                 self.index_p.ravel(),
-                weights=np.asarray(r).ravel(),
+                weights=r.ravel(),
                 minlength=self.n_dof,
             )
         return out
@@ -468,15 +501,11 @@ class System:
         """The assembled Jacobian of `residual`."""
         parts = []
         if len(self.tris_c):
-            j = _VMAP_JACOBIAN(
-                self.element_states(u, self.tris_c), self.x_c, self.carrier
-            )
-            parts.append(np.asarray(j).reshape(len(self.tris_c), -1))
+            j = self.batch_c(_VMAP_JACOBIAN, u)
+            parts.append(j.reshape(len(self.tris_c), -1))
         if len(self.tris_p):
-            j = _VMAP_POISSON_JACOBIAN(
-                self.element_states(u, self.tris_p), self.x_p, self.poisson
-            )
-            parts.append(np.asarray(j).reshape(len(self.tris_p), -1))
+            j = self.batch_p(_VMAP_POISSON_JACOBIAN, u)
+            parts.append(j.reshape(len(self.tris_p), -1))
         values = np.concatenate(parts).ravel()
         return sp.csr_matrix((values, (self.rows, self.cols)), shape=(self.n_dof,) * 2)
 
@@ -484,17 +513,13 @@ class System:
         """The scaled edge fluxes of the carrier triangles, ``(n, 3, 2)``."""
         if not len(self.tris_c):
             return np.zeros((0, 3, 2))
-        return np.asarray(
-            _VMAP_EDGES(self.element_states(u, self.tris_c), self.x_c, self.carrier)
-        )
+        return self.batch_c(_VMAP_EDGES, u)
 
     def current_density(self, u: np.ndarray) -> np.ndarray:
         """The in-plane current density of each carrier triangle, ``(n, 2)``."""
         if not len(self.tris_c):
             return np.zeros((0, 2))
-        return np.asarray(
-            _VMAP_CURRENT(self.element_states(u, self.tris_c), self.x_c, self.carrier)
-        )
+        return self.batch_c(_VMAP_CURRENT, u)
 
     def node_means(self, values: np.ndarray) -> np.ndarray:
         """The area-weighted mean over the adjacent carrier triangles, per vertex."""
@@ -710,6 +735,55 @@ def doping_components(
     return out
 
 
+def unresolved_debye_length(
+    system: System, states: list[np.ndarray], bias: np.ndarray, contacts: tuple
+) -> str | None:
+    r"""The message of an element that does not resolve its Debye length, or None.
+
+    An element holds space charge at a bias point when its mean
+    :math:`|\hat p - \hat n + \hat C_e|` reaches a tenth of its net doping
+    :math:`|\hat C_e|`; it is unresolved when its longest edge exceeds
+    :math:`1.5\,L_D`, with :math:`L_D = \sqrt{\varepsilon V_T / (q|C_e|)}`.
+    Quasi-neutral elements never count, however coarse: the Debye length
+    matters only where the potential bends.
+    """
+    carrier = system.carrier
+    net = carrier["net"]
+    x = system.x_c
+    edges = x[:, _EDGE_J] - x[:, _EDGE_I]
+    longest = np.sqrt(np.max(np.sum(edges**2, axis=2), axis=1))
+    # (L_D / L_0)^2 = lam2 / |C_e| in the scaled units of the residual
+    debye = np.sqrt(carrier["lam2"] / np.where(net != 0, np.abs(net), np.inf))
+    ratio = longest / np.where(debye > 0, debye, np.inf)
+    coarse = ratio > DEBYE_RATIO
+    if not coarse.any():
+        return None
+    first = np.full(len(net), -1)
+    for k, u in enumerate(states):
+        local = u[system.tris_c]
+        n = carrier["delta"][:, None] * np.exp(local[:, :, 0] - local[:, :, 1])
+        h = carrier["delta"][:, None] * np.exp(local[:, :, 2] - local[:, :, 0])
+        rho = np.mean(h - n, axis=1) + net
+        charged = coarse & (np.abs(rho) >= SPACE_CHARGE_FRACTION * np.abs(net))
+        first[charged & (first < 0)] = k
+    flagged = np.flatnonzero(first >= 0)
+    if not flagged.size:
+        return None
+    worst = flagged[np.argmax(ratio[flagged])]
+    where = x[worst].mean(axis=0) * L0 * 1e6
+    k = int(first[worst])
+    length = debye[worst] * L0 * 1e9
+    density = abs(net[worst]) * system.resolved.scale
+    return (
+        f"{flagged.size} elements with space charge are coarser than "
+        f"{DEBYE_RATIO} Debye lengths. The worst, at (x, y) = ({where[0]:.4g}, "
+        f"{where[1]:.4g}) um, has its longest edge {ratio[worst]:.3g} times "
+        f"L_D = {length:.3g} nm (net doping {density:.3g} m^-3) at bias point {k} "
+        f"({_volts(bias[k], contacts)}). Refine the mesh to at most "
+        f"{DEBYE_RATIO} L_D over the depletion region at the most reverse bias."
+    )
+
+
 @dataclasses.dataclass
 class _Readout:
     states: list[np.ndarray] = dataclasses.field(default_factory=list)
@@ -893,6 +967,9 @@ class DriftDiffusionRule:
 
         targets = np.asarray(resolved.voltages)
         solver.sweep(targets, record)
+        message = unresolved_debye_length(system, read.states, targets, self.contacts)
+        if message is not None:
+            warnings.warn(message, UnresolvedDebyeLengthWarning, stacklevel=5)
         return {
             "states": np.stack(read.states),
             "current": np.stack(read.current),

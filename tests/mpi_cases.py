@@ -13,6 +13,7 @@ from pathlib import Path
 import gradient_cases as cases
 import numpy as np
 import periodic_cases as pc
+import semiconductor_cases as sc_cases
 import thermal_cases as tc
 
 import gfem
@@ -110,6 +111,14 @@ def refused(key: str, directory: Path):  # noqa: PLR0911, PLR0912
         case "dc_conduction":
             problem = gfem.DCConduction(terminals=TERMINALS)
             return stack(directory), problem, direct
+        case "drift_diffusion":
+            problem = gfem.DriftDiffusion(
+                [
+                    gfem.Doping.uniform("p", dopant="acceptor", density=1e23),
+                    gfem.Doping.uniform("n", dopant="donor", density=1e23),
+                ]
+            )
+            return _strip(directory), problem, direct
         case "periodic":  # two pairs: one pair runs distributed
             return pc.c2(pc.c2_mesh(directory)), gfem.Driven(FREQUENCY), direct
         case "bloch":  # a Bloch driven solve runs distributed
@@ -144,6 +153,21 @@ def refused(key: str, directory: Path):  # noqa: PLR0911, PLR0912
     raise ValueError(key)
 
 
+def _strip(directory: Path) -> gfem.Model:
+    """A strip PN junction of silicon with two ohmic contacts (1e17 cm^-3 sides)."""
+    path = sc_cases.write_strip(
+        Path(directory) / "strip.msh",
+        np.linspace(-1.0, 1.0, 9),
+        [("p", -1.0, 0.0), ("n", 0.0, 1.0)],
+    )
+    silicon = gfem.materials.silicon_static()
+    return gfem.Model(
+        gfem.Mesh.from_gmsh_cross_section(str(path), "um"),
+        materials={"p": silicon, "n": silicon},
+        boundaries=[gfem.Ohmic(name) for name in sc_cases.CONTACTS],
+    )
+
+
 #: Every case of `refused`.
 KEYS = (
     "curved_mesh",
@@ -152,6 +176,7 @@ KEYS = (
     "thermal",
     "thermal_transient",
     "dc_conduction",
+    "drift_diffusion",
     "periodic",
     "bloch",
     "eigenmode_wave_port",
@@ -186,9 +211,13 @@ METHOD_KEYS = (
 GUARD_KEYS: tuple[str, ...] = ()
 
 
+#: The cases whose ``feature`` is not their key with its suffix removed.
+_FEATURES = {"drift_diffusion": "semiconductor"}
+
+
 def feature(key: str) -> str:
     """The ``feature`` a case raises."""
-    return key.removesuffix("_auto").removesuffix("_transient")
+    return _FEATURES.get(key, key.removesuffix("_auto").removesuffix("_transient"))
 
 
 def permuted(mesh: gfem.Mesh, seed: int = 7) -> gfem.Mesh:
