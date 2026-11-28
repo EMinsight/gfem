@@ -347,8 +347,9 @@ def _fine_over(lo, hi, *, fine, coarse, ratio, end):
 
 #: The C-V strip: 2.5 nm over the depletion region of both junctions at -4 V
 #: (0.18 um per side at 1e17/1e17; 0.23 um p side and 0.05 um n side at
-#: 1e17/5e17), grown by 1.1 to 40 nm, out to 2 um per side.
-CV_NODES = _fine_over(-0.3, 0.25, fine=0.0025, coarse=0.04, ratio=1.1, end=2.0)
+#: 1e17/5e17), grown by 1.15 to 50 nm, out to 1 um per side (over 50 Debye
+#: lengths beyond the depletion edge, where the space charge has vanished).
+CV_NODES = _fine_over(-0.25, 0.2, fine=0.0025, coarse=0.05, ratio=1.15, end=1.0)
 CV_VOLTAGES = (0.0, -1.0, -2.0, -4.0)
 #: The central-difference step (V): its truncation, (dV)^2 C''/(6C) with
 #: C \propto (V_{bi} - V - 2V_T)^{-1/2}, is 5e-7 at 0 V and smaller beyond;
@@ -412,7 +413,7 @@ def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
 
 
 def test_coarse_quasi_neutral_elements_do_not_count_as_unresolved(cv):
-    # The C-V strip's 40 nm cells are 3.1 Debye lengths at 1e17, yet its
+    # The C-V strip's 50 nm cells are 3.9 Debye lengths at 1e17, yet its
     # solve does not warn (the fixture turns the warning into an error):
     # they lie in the neutral regions, where the potential does not bend.
     debye = np.sqrt(EPS * VT / (sc.e * DENSITY))
