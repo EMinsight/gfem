@@ -73,8 +73,10 @@ def test_bias_table_covers_every_contact(junction):
     assert result.bias.shape == (3, 2)
     np.testing.assert_array_equal(np.asarray(result.bias)[:, 0], BIAS)
     np.testing.assert_array_equal(np.asarray(result.bias)[:, 1], 0.0)
-    for name in ("capacitance", "conductance", "admittance"):
-        assert getattr(result, name) is None
+    # the matrices of every bias point; the admittance needs frequencies
+    assert result.capacitance.shape == (3, 2, 2)
+    assert result.conductance.shape == (3, 2, 2)
+    assert result.admittance is None
 
 
 def test_the_terminal_currents_sum_to_zero_and_follow_the_diode(junction):
@@ -212,6 +214,15 @@ def test_the_xarray_dataset_holds_the_terminal_values(junction):
         "charge_per_length",
     ):
         assert data[name].shape == (3, 2)
+    for name in ("capacitance", "conductance_per_length"):
+        assert data[name].shape == (3, 2, 2)
+    # the junction was solved without frequencies
+    assert result.admittance is None
+    assert result.admittance_per_length is None
+    assert "admittance" not in data
+    np.testing.assert_array_equal(
+        data["capacitance_per_length"].values, np.asarray(result.capacitance_per_length)
+    )
     np.testing.assert_array_equal(data["current"].values, np.asarray(result.current))
     assert list(data["contact"].values) == ["anode", "cathode"]
 
@@ -421,6 +432,104 @@ def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
         assert abs(c / closed - 1) <= rtol, (v, c, closed)
 
 
+def _terminal_charge(model, problem, result, k, contact):
+    """The terminal charge (C) of ``contact`` at bias point ``k``.
+
+    The lumped space charge weighted by the contact's doping-connected
+    component, the weights of its terminal current. It equals ``result.charge``
+    under the terminal-charge definition.
+    """
+    section = dd.section_of(model)
+    resolved = dd.resolve(model, problem, section, ("anode", "cathode"))
+    system = dd.System(section, resolved)
+    weight = dd.doping_components(system, section.contact_nodes)[contact]
+    x = np.asarray(model.mesh.nodes)[section.node_ids, 0]
+    rho = np.asarray(result.holes(k).at(_mid(model, x))) - np.asarray(
+        result.electrons(k).at(_mid(model, x))
+    )
+    net = np.asarray(resolved.donor - resolved.acceptor)
+    tris = section.carrier_tris
+    # system.areas are in units of L_0^2
+    lumped = (
+        system.areas[:, None] * 1e-12 / 3 * weight[tris] * (rho[tris] + net[:, None])
+    )
+    return sc.e * model.mesh.section_thickness * lumped.sum()
+
+
+def test_the_quasi_static_capacitance_follows_the_depletion_form_and_the_charge(
+    cv_strip, cv
+):
+    nd, result = cv
+    na = DENSITY
+    n_eff = na * nd / (na + nd)
+    built_in = VT * np.log(na * nd / NI**2)
+    problem = gfem.DriftDiffusion(
+        _doping(n_density=nd),
+        bias={"anode": [v + s * CV_STEP for v in CV_VOLTAGES for s in (-1, 1)]},
+    )
+    c = np.asarray(result.capacitance)
+    for i, v in enumerate(CV_VOLTAGES):
+        below, above = c[2 * i, 0, 0], c[2 * i + 1, 0, 0]
+        mean = (below + above) / 2 / _area(cv_strip)
+        closed = np.sqrt(sc.e * EPS * n_eff / (2 * (built_in - v - 2 * VT)))
+        # the closed form's own error, as in the test of the charge
+        rtol = 5e-3 if (nd != na and v == 0.0) else 5e-4
+        assert abs(mean / closed - 1) <= rtol, (v, mean, closed)
+        # The terminal charge is the space charge weighted by the contact's
+        # doping component, cut at the junction vertex. The terminal current
+        # is the cut's particle flux plus the weighted charge's rate, so
+        # C_qs is the charge's derivative plus the cut flux's (the mean of
+        # the two points' C_qs stands for C(V); the central difference of the
+        # charge differs from it by (dV)^2 C''/3, 4e-7 at 0 V, with
+        # C''/C = 3/(4 x^2), x = V_bi - V - 2 V_T). The cut
+        # flux carries the density of the minority carriers at the junction
+        # vertex, e^{-drop/V_T} of the doping with `drop` the band bending
+        # on its side, times a factor measured 0.29 (0 V) and 0.18 (-1 V)
+        # at 1e17/5e17: 3.5e-3 of the doping at 0 V on the n side, which is
+        # only 3.3 Debye lengths wide. The charge's own error is the
+        # Newton tolerance over 2 mV, 1e-9. Measured 6.3e-7 at 0 V and below
+        # 2.2e-7 beyond -2 V on 1e17/1e17; the bound is 1e-6 and 0.5 times
+        # the carriers' fraction.
+        drop_n = (built_in - v) * na / (na + nd)
+        drop_p = (built_in - v) * nd / (na + nd)
+        rtol_q = 1e-6 + 0.5 * (np.exp(-drop_n / VT) + np.exp(-drop_p / VT))
+        for contact in (0, 1):
+            dq = _terminal_charge(
+                cv_strip, problem, result, 2 * i + 1, contact
+            ) - _terminal_charge(cv_strip, problem, result, 2 * i, contact)
+            mid = (c[2 * i, contact, contact] + c[2 * i + 1, contact, contact]) / 2
+            assert abs(abs(dq) / (2 * CV_STEP) / mid - 1) <= rtol_q, (v, contact)
+    # the matrix is Maxwell's: a row sums to zero, the diagonals agree
+    np.testing.assert_allclose(c[:, 0, 0], c[:, 1, 1], rtol=1e-8)
+    np.testing.assert_allclose(c[:, 0, 1], -c[:, 0, 0], rtol=1e-8)
+
+
+def test_the_series_resistance_follows_the_sheet_resistance(cv_strip):
+    problem = gfem.DriftDiffusion(_doping(), bias={"anode": [-2.0]}, frequencies=[1e9])
+    result = _resolved(cv_strip, problem)
+    y = np.asarray(result.admittance)[0, 0]
+    # The resistance of the strip's undepleted arms in series: Re(1/Y) times
+    # the slab thickness is R' of a section as high as the strip.
+    measured = (1 / y[0, 0]).real * cv_strip.mesh.section_thickness
+    n_eff = DENSITY / 2
+    v = -2.0
+    built_in = VT * np.log(DENSITY**2 / NI**2)
+    depletion = np.sqrt(2 * EPS * (built_in - v - 2 * VT) / (sc.e * n_eff)) / 2
+    # the contacts sit at +-1 um (CV_NODES), the depletion region is
+    # symmetric at equal doping
+    quasi_neutral = 1e-6 - depletion
+    mu_n = float(SILICON.mobility.electrons(DENSITY))
+    mu_p = float(SILICON.mobility.holes(DENSITY))
+    height = THIN * 1e-6
+    closed = quasi_neutral / (sc.e * DENSITY * height) * (1 / mu_n + 1 / mu_p)
+    # The depletion edges are smooth over a Debye length (13 nm) rather than
+    # sharp, and the 2 V_T of the depletion width is the majority tail's mean:
+    # the neutral length differs from the closed form's by under 0.1 nm of
+    # 0.9 um: measured 6.9e-5; the bound is 1e-3 for the closed form's
+    # approximation on another mesh (the lateral-strip recipe sees 2e-3).
+    assert abs(measured / closed - 1) <= 1e-3, (measured, closed)
+
+
 def test_coarse_quasi_neutral_elements_do_not_count_as_unresolved(cv):
     # The C-V strip's 50 nm cells are 3.9 Debye lengths at 1e17, yet its
     # solve does not warn (the fixture turns the warning into an error):
@@ -428,6 +537,55 @@ def test_coarse_quasi_neutral_elements_do_not_count_as_unresolved(cv):
     debye = np.sqrt(EPS * VT / (sc.e * DENSITY))
     assert np.diff(CV_NODES).max() * 1e-6 > 3 * debye
     assert cv[1].current.shape == (2 * len(CV_VOLTAGES), 2)
+
+
+#: The small-signal bias points of the thin strip: 0.4 V and its +-0.25 mV
+#: neighbours, then 0.6 V; the admittance is read at 1 kHz and 1 GHz.
+SMALL_STEP = 0.25e-3
+SMALL_FREQUENCIES = (1e3, 1e9)
+
+
+@pytest.fixture(scope="module")
+def small(thin):
+    bias = [0.4 - SMALL_STEP, 0.4, 0.4 + SMALL_STEP, 0.6]
+    problem = gfem.DriftDiffusion(
+        _doping(), bias={"anode": bias}, frequencies=SMALL_FREQUENCIES
+    )
+    return _resolved(thin, problem)
+
+
+def test_the_conductance_is_the_derivative_of_the_current(small):
+    current = np.asarray(small.current)
+    g = np.asarray(small.conductance)[1]
+    derivative = (current[2] - current[0]) / (2 * SMALL_STEP)
+    # The central difference's truncation, (dV/V_T)^2/6 of the conductance for
+    # an exponential current, is 1.6e-5 (measured 1.54e-5); the conductance is
+    # exact to the discretization. The bound is the ticket's 1e-4, 6 times the
+    # truncation.
+    np.testing.assert_allclose(g[:, 0], derivative, rtol=1e-4, atol=0)
+    # a row sums to zero: raising every contact changes nothing
+    np.testing.assert_allclose(g.sum(axis=1), 0.0, atol=1e-12 * abs(g).max())
+
+
+def test_the_admittance_balances_and_tends_to_the_low_frequency_expansion(small):
+    y = np.asarray(small.admittance)
+    g, c = np.asarray(small.conductance), np.asarray(small.capacitance)
+    # The current into the device through the contacts sums to zero: the
+    # column sums of Y. Measured 1e-10 of the largest entry at 0.6 V and 1 GHz
+    # (round-off of the factorization: the edge currents cancel in pairs); the
+    # bound is 1e-8.
+    column = np.abs(y[3, 1].sum(axis=0)).max()
+    assert column <= 1e-8 * np.abs(y[3, 1]).max()
+    # Y(w) = G + i w C + O(w^2): the next term is of relative size
+    # 1.3e-3 (w C / G)^2 (measured at 1 MHz: 1.4e-5 for w C / G = 0.106,
+    # scaling as w^2), so at 1 kHz (w C / G = 1.1e-4) 1.6e-11 of G in the real
+    # part; the factorization's round-off, measured 6e-11 and 3e-11 for the real
+    # and imaginary parts, dominates. The bound is 1e-9, 15 times the worst.
+    omega = 2 * np.pi * SMALL_FREQUENCIES[0]
+    low = y[3, 0]
+    scale = np.abs(g[3]).max()
+    assert np.abs(low.real - g[3]).max() <= 1e-9 * scale
+    assert np.abs(low.imag - omega * c[3]).max() <= 1e-9 * omega * np.abs(c[3]).max()
 
 
 #: The long-base diode: 200 um per side, so the bases are 2 and 3.7 diffusion
@@ -575,11 +733,16 @@ def test_a_graded_p_plus_transition_warns_only_when_coarse(tmp_path, nodes, warn
 
 
 def test_a_drift_diffusion_job_round_trips_its_problem_and_result(thin, tmp_path):
-    problem = gfem.DriftDiffusion(_doping(), bias={"anode": [0.0, 0.3]})
+    problem = gfem.DriftDiffusion(
+        _doping(), bias={"anode": [0.0, 0.3]}, frequencies=[1e6, 1e9]
+    )
     job = gfem.Job.from_json(gfem.Job(thin, problem).to_json(tmp_path / "job.json"))
     assert job.problem.doping == problem.doping
     assert job.problem.bias == problem.bias
+    assert job.problem.frequencies == problem.frequencies
     result = job.run(out=tmp_path / "out")
+    assert result.capacitance.shape == (2, 2, 2)
+    assert result.admittance.shape == (2, 2, 2, 2)
     loaded = gfem.load_result(tmp_path / "out")
     assert type(loaded) is gfem.DriftDiffusionResult
     assert repr(loaded) == repr(result)
@@ -589,6 +752,7 @@ def test_a_drift_diffusion_job_round_trips_its_problem_and_result(thin, tmp_path
     for (path, a), (_, b) in zip(ours, theirs, strict=True):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=str(path))
     assert loaded.contacts == result.contacts
+    assert loaded._frequencies == (1e6, 1e9)
 
 
 def test_a_function_doping_has_no_job_file_form(thin, tmp_path):
@@ -704,11 +868,21 @@ def _schottky_strip(path):
     )
 
 
-def test_a_schottky_diode_follows_the_thermionic_current(tmp_path):
-    model = _schottky_strip(tmp_path / "s.msh")
-    voltages = [-1.0, -0.5, 0.0, 0.15, 0.3]
+SCHOTTKY_VOLTAGES = [-1.0, -0.5, 0.0, 0.15, 0.3]
+
+
+@pytest.fixture(scope="module")
+def schottky(tmp_path_factory):
+    """The Schottky strip solved at `SCHOTTKY_VOLTAGES`, and its model."""
+    model = _schottky_strip(tmp_path_factory.mktemp("schottky") / "s.msh")
     doping = [gfem.Doping.uniform("n", dopant="donor", density=1e22)]
-    result = _resolved(model, gfem.DriftDiffusion(doping, bias={"anode": voltages}))
+    problem = gfem.DriftDiffusion(doping, bias={"anode": SCHOTTKY_VOLTAGES})
+    return model, _resolved(model, problem)
+
+
+def test_a_schottky_diode_follows_the_thermionic_current(schottky):
+    model, result = schottky
+    voltages = SCHOTTKY_VOLTAGES
     current = np.asarray(result.current)
     area = _area(model)
     # n_{0B}: the electron density at the metal at equilibrium
@@ -734,6 +908,27 @@ def test_a_schottky_diode_follows_the_thermionic_current(tmp_path):
     assert np.max(error) <= 1.7e-5, error
     # at 0 V no current flows, to round-off of the thermionic terms
     assert abs(current[~nonzero, 0][0]) <= 1e-8 * saturation
+
+
+def test_a_schottky_diode_capacitance_follows_the_depletion_form(schottky):
+    model, result = schottky
+    nd = 1e22
+    n0 = NI * np.exp((SILICON.intrinsic_level - BARRIER) / VT)
+    # the band bending of the equilibrium: n = N at the neutral edge, n_{0B}
+    # at the metal
+    built_in = VT * np.log(nd / n0)
+    v = np.array(SCHOTTKY_VOLTAGES)
+    closed = _area(model) * np.sqrt(sc.e * EPS * nd / (2 * (built_in - v - VT)))
+    c = np.asarray(result.capacitance)
+    # The form is the depletion approximation with the majority tail's V_T
+    # (the edge smoothed over a Debye length, 41 nm at 1e16, of a depletion
+    # region 0.2 to 0.5 um wide, narrowing toward forward bias). Measured
+    # relative errors 5.5e-4, 1.2e-3, 1.4e-4, 9.6e-4, 8.4e-4 from -1 to 0.3 V;
+    # the bound is 1.7 times the worst, and the mesh (5 nm at the metal)
+    # changes none of them at this level.
+    error = c[:, 0, 0] / closed - 1
+    assert np.all(np.abs(error) <= 2e-3), error
+    np.testing.assert_allclose(c[:, 1, 0], -c[:, 0, 0], rtol=1e-6)
 
 
 # A p-type body under 10 nm of oxide and a gate, Poisson only in the oxide.
@@ -789,9 +984,27 @@ def _mos_nodes():
     return np.concatenate([np.linspace(-0.01, 0, 11)[:-1], body])
 
 
-def test_the_mos_low_frequency_capacitance_follows_the_closed_form(tmp_path):
-    eps_si, eps_ox = SILICON.eps_r * sc.epsilon_0, 3.9 * sc.epsilon_0
-    cox = eps_ox / OXIDE
+#: The strong-inversion gate voltage above flat band of the high-frequency check.
+MOS_HIGH = 2.0
+#: The gate's central-difference step (V) of the low-frequency test: its
+#: truncation, (dv/V_T)^2/6 of the curvature, is at most 2e-4.
+MOS_STEP = 1e-3
+#: The frequency (Hz) of the MOS admittance: far above the inversion layer's
+#: generation rate for a 1 us lifetime, far below the dielectric relaxation.
+MOS_FREQUENCY = 1e6
+
+
+@pytest.fixture(scope="module")
+def mos(tmp_path_factory):
+    """The MOS strip, its bias points and its solve.
+
+    Each gate voltage of `mos_points` comes as the triplet ``g - dv, g, g + dv``
+    (the central difference of the charge and the point itself), then the
+    strong-inversion point 2 V above flat band.
+    """
+    tmp_path = tmp_path_factory.mktemp("mos")
+    eps_si = SILICON.eps_r * sc.epsilon_0
+    cox = 3.9 * sc.epsilon_0 / OXIDE
     # the flat-band gate voltage: work function minus the semiconductor's
     # Fermi level, both from the vacuum level
     vfb = (
@@ -826,16 +1039,22 @@ def test_the_mos_low_frequency_capacitance_follows_the_closed_form(tmp_path):
         excluded={"semiconductor": ["ox"]},
     )
     gate = [-1.0, 0.0, 0.5, vth, vth + 1.5]
-    dv = 1e-3
-    bias = [vfb + g + sign * dv for g in gate for sign in (-1, 1)]
+    bias = [vfb + g + s for g in gate for s in (-MOS_STEP, 0.0, MOS_STEP)]
+    bias.append(vfb + MOS_HIGH)
     problem = gfem.DriftDiffusion(
         [gfem.Doping.uniform("p", dopant="acceptor", density=BODY_DENSITY)],
         bias={"anode": bias},
+        frequencies=[MOS_FREQUENCY],
     )
-    result = gfem.solve(model, problem)
-    charge = np.asarray(result.charge)[:, 0]
+    return model, gate, vth, gfem.solve(model, problem)
+
+
+def test_the_mos_low_frequency_capacitance_follows_the_closed_form(mos):
+    model, gate, _, result = mos
+    eps_si, cox = SILICON.eps_r * sc.epsilon_0, 3.9 * sc.epsilon_0 / OXIDE
+    charge = np.asarray(result.charge)[:, 0][:-1]
     area = _area(model)
-    measured = (charge[1::2] - charge[::2]) / (2 * dv) / area
+    measured = (charge[2::3] - charge[::3]) / (2 * MOS_STEP) / area
     closed = np.array([_closed_low_frequency(g, cox, eps_si) for g in gate])
     # The gate charge is the image charge of the Poisson reaction, so a
     # positive gate on a depleted p body gains charge: C > 0. Measured
@@ -846,6 +1065,48 @@ def test_the_mos_low_frequency_capacitance_follows_the_closed_form(tmp_path):
     # is 2.3 times the worst.
     assert np.all(measured > 0)
     np.testing.assert_allclose(measured, closed, rtol=2e-3, atol=0)
+
+
+def test_the_mos_quasi_static_capacitance_follows_the_low_frequency_curve(mos):
+    model, gate, _, result = mos
+    eps_si, cox = SILICON.eps_r * sc.epsilon_0, 3.9 * sc.epsilon_0 / OXIDE
+    c = np.asarray(result.capacitance)[:, 0, 0][:-1][1::3] / _area(model)
+    closed = np.array([_closed_low_frequency(g, cox, eps_si) for g in gate])
+    # The quasi-static capacitance is the derivative that the central
+    # difference of the test above approximates, without its truncation: what
+    # remains is the 0.25 nm spacing at the oxide interface. Measured
+    # relative errors 4.8e-4, 1.8e-4, 1.6e-4, 8.6e-4, 8.1e-4 (accumulation,
+    # flat band, depletion, threshold, threshold + 1.5 V); the bound is the
+    # curve's.
+    np.testing.assert_allclose(c, closed, rtol=2e-3, atol=0)
+    # an ohmic body contact holds the opposite charge: the matrix sums to zero
+    matrix = np.asarray(result.capacitance)
+    np.testing.assert_allclose(matrix[:, 1, 0], -matrix[:, 0, 0], rtol=1e-6)
+
+
+def test_the_mos_admittance_follows_the_depletion_and_inversion_limits(mos):
+    model, _, _, result = mos
+    eps_si, cox = SILICON.eps_r * sc.epsilon_0, 3.9 * sc.epsilon_0 / OXIDE
+    area = _area(model)
+    omega = 2 * np.pi * MOS_FREQUENCY
+    c = np.asarray(result.admittance)[:, 0, 0, 0].imag / omega / area
+    qs = np.asarray(result.capacitance)[:, 0, 0] / area
+    # In depletion (0.5 V above flat band) nothing responds to the frequency:
+    # the capacitance is the quasi-static one, up to the O(w^2) remainder and
+    # the round-off of the factorization. Measured 3e-11; the bound is 1e-8.
+    assert abs(c[3 * 2 + 1] / qs[3 * 2 + 1] - 1) <= 1e-8
+    # In strong inversion the minority carriers (1 us lifetime) cannot follow
+    # 1 MHz: the capacitance is that of the depletion region at its maximum
+    # width, the textbook high-frequency minimum, from below. The textbook
+    # value freezes the inversion charge and lets the width follow the surface
+    # potential, which the full solution does not reproduce: measured 1.5 to
+    # 2.4 % below it at 2 V; the lower bound is 5 %.
+    phi_f = VT * np.log(BODY_DENSITY / NI)
+    w_max = np.sqrt(2 * eps_si * 2 * phi_f / (sc.e * BODY_DENSITY))
+    c_min = cox * (eps_si / w_max) / (cox + eps_si / w_max)
+    assert 0.95 * c_min <= c[-1] <= c_min, c[-1] / c_min - 1
+    # and sits far below the quasi-static curve, which the inversion layer follows
+    assert c[-1] < 0.5 * qs[-1]
 
 
 def _resistor(tmp_path, saturation_velocity, voltages, *, length=2.0):
