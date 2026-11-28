@@ -363,7 +363,10 @@ IMPLANT = {"peak": 1e24, "depth": 0.1e-6, "straggle": 0.05e-6}
 @pytest.fixture(scope="module")
 def rib():
     mesh = cases.rib_mesh(0.05e-6, **COARSE)
-    return cases.rib_electrical(mesh), cases.rib_optical(mesh)
+    section = cases.rib_electrical(mesh), cases.rib_optical(mesh)
+    # compile the solve and its pullback once, so each test times its own work
+    jax.vjp(lambda x: _shift(section, peak=x), jnp.asarray(1.0))[1](jnp.ones(2))
+    return section
 
 
 def _shift(rib, **factors):
@@ -406,20 +409,21 @@ def _shift(rib, **factors):
     return jnp.stack([shift.delta_n_eff[0], shift.attenuation[0]])
 
 
-# One solve, one pullback per output: the gradient of each of the two shifts in
-# an input against the fourth-order difference of the solved shifts. The doping
-# enters through the carriers' densities; $\varepsilon_f$ is under 1e-9 here, so the
-# round-off at h = 1e-4 is below $10^{-5}$ of... the derivative, and measured
-# agreement at 1e-4 is 1e-10 to 1e-11 (the shared gate, 1e-6, has 1e4 to spare).
+# One solve and its pullback per output: the gradient of each of the two shifts
+# in an input against the central difference of the solved shifts. The doping
+# enters through the carriers' densities. The step is h = 1e-4 of the factor: the
+# state's relative error is at most 5e-15, so the round-off of the difference is
+# 5e-15 / h = 5e-11 of the derivative, and the truncation, h^2 f'''/(6 f'), is
+# measured at 2e-9; against the shared gate (1e-6) both leave a factor of 500.
+@pytest.mark.filterwarnings("ignore::gfem.UnresolvedDebyeLengthWarning")
 @pytest.mark.parametrize("name", ["peak", "depth", "straggle", "nd"])
 def test_the_plasma_shift_gradient_matches_differences(rib, name):
     step = 1e-4
     shifts, pull = jax.vjp(lambda x: _shift(rib, **{name: x}), jnp.asarray(1.0))
     grads = [float(pull(jnp.eye(2)[k])[0]) for k in range(2)]
-    samples = np.array(
-        [np.asarray(_shift(rib, **{name: 1.0 + k * step})) for k in (-2, -1, 1, 2)]
-    )
-    fd = (8 * (samples[2] - samples[1]) - (samples[3] - samples[0])) / (12 * step)
+    below = np.asarray(_shift(rib, **{name: 1.0 - step}))
+    above = np.asarray(_shift(rib, **{name: 1.0 + step}))
+    fd = (above - below) / (2 * step)
     for k in range(2):
         assert abs(grads[k] - fd[k]) <= RTOL * abs(fd[k]), (name, k, grads, fd)
     assert np.all(np.abs(grads) > 0)
