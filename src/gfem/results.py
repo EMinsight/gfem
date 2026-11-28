@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DCConductionResult",
     "DiffractionOrderResult",
+    "DriftDiffusionResult",
     "DrivenResult",
     "EigenmodeResult",
     "ElectrostaticResult",
@@ -592,6 +593,202 @@ class TransientThermalResult:
 
 register_fields(
     TransientThermalResult, ("time", "traces", "_rises", "_source_free", "power")
+)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class DriftDiffusionResult:
+    """The result of a `gfem.DriftDiffusion` problem.
+
+    One state per bias point, found by continuation from equilibrium. On a
+    cross-section mesh the currents and charges are those of the slab the mesh
+    stands for (`gfem.Mesh.section_thickness`): read `current_per_length` and
+    `charge_per_length` rather than `current` and `charge`.
+
+    Attributes:
+        contacts: The contact names (static labels): every `gfem.Ohmic`
+            boundary of the model, in the model's order.
+        bias: The voltage in V on each contact at each point, shape
+            ``(n_points, n_contacts)`` (a contact the problem leaves out is
+            at 0 V).
+        current: The current in A flowing into the device through each
+            contact, shape ``(n_points, n_contacts)``. The sum over contacts
+            is zero up to round-off.
+        charge: The charge in C on each contact, shape ``(n_points,
+            n_contacts)``: the flux of the displacement field into the
+            device through it. Together with the charge in the device it
+            sums to zero.
+        doping: The net doping :math:`N_D - N_A` in 1/m^3, a `Field`
+            (quantity "N", the mean over each element) on the carrier
+            regions.
+        capacitance: The small-signal capacitance matrix, ``None`` (not
+            solved yet).
+        conductance: The small-signal conductance matrix, ``None``.
+        admittance: The small-signal admittance matrix, ``None``.
+    """
+
+    contacts: tuple[str, ...]
+    bias: jax.Array
+    current: jax.Array
+    charge: jax.Array
+    doping: Field
+    #: Field templates (their coefficients are zeros) of the potential
+    #: (h1), the carrier fields (h1) and the current density (l2).
+    _potential: Field
+    _carrier: Field
+    _carrier_l2: Field
+    #: The coefficients per point, ``(n_points, ndof)``.
+    _psi: jax.Array
+    _electrons: jax.Array
+    _holes: jax.Array
+    _phi_n: jax.Array
+    _phi_p: jax.Array
+    _jx: jax.Array
+    _jy: jax.Array
+    #: The slab thickness in m.
+    _thickness: float
+    capacitance: jax.Array | None = None
+    conductance: jax.Array | None = None
+    admittance: jax.Array | None = None
+
+    @property
+    def current_per_length(self) -> jax.Array:
+        """`current` per unit length along the section, in A/m."""
+        return self.current / self._thickness
+
+    @property
+    def charge_per_length(self) -> jax.Array:
+        """`charge` per unit length along the section, in C/m."""
+        return self.charge / self._thickness
+
+    def _point(self, point: int, name: str) -> int:
+        n = int(self.bias.shape[0])
+        k = int(point)
+        if not -n <= k < n:
+            raise ValueError(
+                f"DriftDiffusionResult.{name}({point}): the result has {n} bias "
+                f"point{'s' if n != 1 else ''}, so the index runs from 0 to {n - 1}."
+            )
+        return k % n
+
+    def _field(
+        self, template: Field, coefficients: jax.Array, k: int, **fixed
+    ) -> Field:
+        return dataclasses.replace(template, coefficients=coefficients[k], **fixed)
+
+    def potential(self, point: int) -> Field:
+        """The electrostatic potential at a bias point, a `Field` (quantity "V", in V).
+
+        The potential is the same on both faces of the slab.
+
+        Raises:
+            ValueError: ``point`` is not an index of the bias points.
+        """
+        k = self._point(point, "potential")
+        return self._field(self._potential, self._psi, k)
+
+    def electrons(self, point: int) -> Field:
+        """The electron density at a bias point, a `Field` (quantity "n", in 1/m^3).
+
+        Raises:
+            ValueError: ``point`` is not an index of the bias points.
+        """
+        k = self._point(point, "electrons")
+        return self._field(self._carrier, self._electrons, k, quantity="n")
+
+    def holes(self, point: int) -> Field:
+        """The hole density at a bias point, a `Field` (quantity "p", in 1/m^3).
+
+        Raises:
+            ValueError: ``point`` is not an index of the bias points.
+        """
+        k = self._point(point, "holes")
+        return self._field(self._carrier, self._holes, k, quantity="p")
+
+    def quasi_fermi(self, point: int) -> tuple[Field, Field]:
+        """The electron and hole quasi-Fermi potentials, `Field` objects in V.
+
+        Quantities "phi_n" and "phi_p". Both are zero at equilibrium, and
+        equal the contact voltage at an ohmic contact.
+
+        Raises:
+            ValueError: ``point`` is not an index of the bias points.
+        """
+        k = self._point(point, "quasi_fermi")
+        return (
+            self._field(self._carrier, self._phi_n, k, quantity="phi_n", unit="V"),
+            self._field(self._carrier, self._phi_p, k, quantity="phi_p", unit="V"),
+        )
+
+    def current_density(self, point: int) -> tuple[Field, Field]:
+        """The in-plane total current density ``(Jx, Jy)``, `Field` objects in A/m^2.
+
+        The Scharfetter-Gummel current of each element's edges reduced to one
+        vector per element (quantity "Jx" and "Jy", l2 order 0).
+
+        Raises:
+            ValueError: ``point`` is not an index of the bias points.
+        """
+        k = self._point(point, "current_density")
+        return (
+            self._field(self._carrier_l2, self._jx, k, quantity="Jx"),
+            self._field(self._carrier_l2, self._jy, k, quantity="Jy"),
+        )
+
+    def to_xarray(self) -> xarray.Dataset:
+        """The terminal values over the bias points as an `xarray.Dataset`.
+
+        Variables ``bias`` (V), ``current`` and ``charge`` (A, C) and their
+        per-length forms (A/m, C/m), each over ``(point, contact)``. Needs the
+        ``xarray`` extra: ``pip install "gfem[xarray]"``.
+
+        Raises:
+            ImportError: xarray is not installed.
+            TypeError: The result holds JAX tracers.
+        """
+        xr = _xarray(self)
+        dims = ("point", "contact")
+        data = {
+            "bias": _variable(dims, self.bias, "V"),
+            "current": _variable(dims, self.current, "A"),
+            "current_per_length": _variable(dims, self.current_per_length, "A/m"),
+            "charge": _variable(dims, self.charge, "C"),
+            "charge_per_length": _variable(dims, self.charge_per_length, "C/m"),
+        }
+        coords = {
+            "point": np.arange(self.bias.shape[0]),
+            "contact": np.asarray(self.contacts),
+        }
+        return xr.Dataset(data, coords=coords)
+
+    def __repr__(self) -> str:
+        return (
+            f"DriftDiffusionResult({self.bias.shape[0]} bias points, "
+            f"contacts={list(self.contacts)})"
+        )
+
+
+register_fields(
+    DriftDiffusionResult,
+    (
+        "bias",
+        "current",
+        "charge",
+        "doping",
+        "_potential",
+        "_carrier",
+        "_carrier_l2",
+        "_psi",
+        "_electrons",
+        "_holes",
+        "_phi_n",
+        "_phi_p",
+        "_jx",
+        "_jy",
+        "capacitance",
+        "conductance",
+        "admittance",
+    ),
 )
 
 

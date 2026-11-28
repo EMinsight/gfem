@@ -200,6 +200,7 @@ from gfem.refinement import (  # noqa: E402
 from gfem.results import (  # noqa: E402
     DCConductionResult,
     DiffractionOrderResult,
+    DriftDiffusionResult,
     DrivenResult,
     EigenmodeResult,
     ElectrostaticResult,
@@ -269,6 +270,7 @@ __all__ = [
     "Doping",
     "DriftDiffusion",
     "DriftDiffusionConvergenceError",
+    "DriftDiffusionResult",
     "Driven",
     "DrivenResult",
     "Drude",
