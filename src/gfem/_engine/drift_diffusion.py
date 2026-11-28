@@ -70,16 +70,20 @@ KAPPA = L0**2 / (MU0 * VT)
 NEWTON_TOLERANCE = 1e-10
 #: Newton iterations per solve before it counts as not converged.
 NEWTON_ITERATIONS = 60
-#: The row-scaled residual (in $V_T$: a row's residual over the sum of its
-#: Jacobian entries, the update that row alone would ask for) below which a
-#: Newton solve sits at its round-off floor. A quasi-Fermi potential of a
-#: nearly empty band is tied to its contact by a diffusion operator whose
-#: inverse gains the
-#: square of the cell count over a long layer, so round-off of $10^{-15}$ per
-#: row leaves updates of $10^{-7}$ that no further iteration reduces; they
-#: change no density that matters (each is weighted by a density of 1e-14);
-#: the solve then keeps the state it is at.
-FLOOR_RESIDUAL = 1e-11
+#: The residual, relative to its round-off scale, at or below which a Newton
+#: solve has converged whatever its update. The scale of a row is
+#: :math:`\sum_j |J_{ij}|\,(1 + |u_j|)`, the change of the row when every unknown
+#: moves by one unit of its magnitude (or of $V_T$), so the residual of the
+#: representable state nearest the solution is half an ulp of it, and the
+#: evaluation's round-off a few ulp per term. A state there satisfies its
+#: equations as well as double precision can tell; its update is round-off
+#: amplified, not a correction, wherever the Jacobian is nearly singular: the
+#: quasi-Fermi potential of an inversion layer is tied to its contact only
+#: through the nearly empty band of the depletion region below it, a
+#: conductance $10^{16}$ times smaller than the layer's own. 64 ulp leaves room
+#: for the dozens of terms a vertex row sums (six triangles, two edges each, the
+#: charge and the recombination).
+FLOOR_RESIDUAL = 64 * float(np.finfo(float).eps)
 #: The largest bias step (V) of the continuation, forward and reverse.
 FORWARD_STEP = 0.2
 REVERSE_STEP = 1.0
@@ -137,6 +141,8 @@ _PROPERTY_DEFAULTS = {p.name: p.default for p in PROPERTIES}
 #: The edges of a triangle by local vertex pair.
 _EDGE_I = np.array([0, 0, 1])
 _EDGE_J = np.array([1, 2, 2])
+# every ordered vertex pair of a triangle, row by column (the diagonal's flux is zero)
+_ROW, _COL = np.meshgrid(np.arange(3), np.arange(3), indexing="ij")
 
 
 # --- the element function ---------------------------------------------------------
@@ -211,18 +217,43 @@ def _densities(u: jax.Array, p: dict) -> tuple[jax.Array, jax.Array]:
     )
 
 
-def _recombination(n: jax.Array, h: jax.Array, p: dict) -> jax.Array:
+def _recombination(u: jax.Array, n: jax.Array, h: jax.Array, p: dict) -> jax.Array:
     r"""The scaled net recombination: Shockley-Read-Hall plus Auger.
 
     :math:`\hat R = (\hat n\hat p - \delta^2)\,[\,s / (\tau_p(\hat n + \hat n_1)
-    + \tau_n(\hat p + \hat p_1)) + a_n \hat n + a_p \hat p\,]`.
+    + \tau_n(\hat p + \hat p_1)) + a_n \hat n + a_p \hat p\,]`, with
+    :math:`\hat n\hat p - \delta^2 = \delta^2\,(e^{\phi_p - \phi_n} - 1)` formed
+    from the quasi-Fermi splitting, so it vanishes exactly in equilibrium.
     """
     delta, trap = p["delta"], p["trap"]
     srh = p["srh"] / (
         p["taup"] * (n + delta * jnp.exp(trap))
         + p["taun"] * (h + delta * jnp.exp(-trap))
     )
-    return (n * h - delta**2) * (srh + p["auger_n"] * n + p["auger_p"] * h)
+    excess = delta**2 * jnp.expm1(u[:, 2] - u[:, 1])
+    return excess * (srh + p["auger_n"] * n + p["auger_p"] * h)
+
+
+def _sg_fluxes(
+    u: jax.Array, n: jax.Array, h: jax.Array, i: Any, j: Any
+) -> tuple[jax.Array, jax.Array]:
+    r"""The Scharfetter-Gummel electron and hole fluxes from vertex ``i`` to ``j``.
+
+    :math:`\hat n_j B(\Delta\psi) - \hat n_i B(-\Delta\psi)
+    = -\hat n_j B(\Delta\psi)\,(e^{\phi_{n,j} - \phi_{n,i}} - 1)` and
+    :math:`\hat p_i B(\Delta\psi) - \hat p_j B(-\Delta\psi)
+    = -\hat p_i B(\Delta\psi)\,(e^{\phi_{p,j} - \phi_{p,i}} - 1)`, with
+    :math:`\Delta\psi = \psi_j - \psi_i`, unweighted. The drift and diffusion
+    terms of a full band cancel to the net flux, which the difference form would
+    leave at their round-off: through the nearly empty band of a depletion region
+    that round-off drives quasi-Fermi updates of order one. The product form
+    errs by the round-off of the net flux, and is exactly zero in equilibrium.
+    """
+    delta = u[j, 0] - u[i, 0]
+    plus = bernoulli(delta)
+    f_n = -n[j] * plus * jnp.expm1(u[j, 1] - u[i, 1])
+    f_p = -h[i] * plus * jnp.expm1(u[j, 2] - u[i, 2])
+    return f_n, f_p
 
 
 def element_residual(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
@@ -237,13 +268,12 @@ def element_residual(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     psi = u[:, 0]
     n, h = _densities(u, p)
     mun, mup = _mobilities(u, x, p)
-    delta_psi = psi[None, :] - psi[:, None]
     weight = -K * (1 - jnp.eye(3))
-    plus, minus = bernoulli(delta_psi), bernoulli(-delta_psi)
-    flux_n = (mun / MU0) * jnp.sum(weight * (n[None, :] * plus - n[:, None] * minus), 1)
-    flux_p = (mup / MU0) * jnp.sum(weight * (h[:, None] * plus - h[None, :] * minus), 1)
+    edge_n, edge_p = _sg_fluxes(u, n, h, _ROW, _COL)
+    flux_n = (mun / MU0) * jnp.sum(weight * edge_n, 1)
+    flux_p = (mup / MU0) * jnp.sum(weight * edge_p, 1)
     lumped = area / 3
-    rate = _recombination(n, h, p)
+    rate = _recombination(u, n, h, p)
     return jnp.stack(
         [
             p["lam2"] * _stiffness_sum(K, psi) - lumped * (h - n + p["net"]),
@@ -288,11 +318,8 @@ def element_edge_fluxes(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     n, h = _densities(u, p)
     mun, mup = _mobilities(u, x, p)
     weight = -K[_EDGE_I, _EDGE_J]
-    delta = u[_EDGE_J, 0] - u[_EDGE_I, 0]
-    plus, minus = bernoulli(delta), bernoulli(-delta)
-    f_n = (mun / MU0) * weight * (n[_EDGE_J] * plus - n[_EDGE_I] * minus)
-    f_p = (mup / MU0) * weight * (h[_EDGE_I] * plus - h[_EDGE_J] * minus)
-    return jnp.stack([f_n, f_p], 1)
+    f_n, f_p = _sg_fluxes(u, n, h, _EDGE_I, _EDGE_J)
+    return jnp.stack([(mun / MU0) * weight * f_n, (mup / MU0) * weight * f_p], 1)
 
 
 def element_current(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
@@ -306,12 +333,8 @@ def element_current(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     c0 = p["scale"]
     tangent = x[_EDGE_J] - x[_EDGE_I]
     length = jnp.sqrt(jnp.sum(tangent**2, 1))
-    delta = u[_EDGE_J, 0] - u[_EDGE_I, 0]
-    plus, minus = bernoulli(delta), bernoulli(-delta)
-    along = (Q * VT * c0 / (L0 * length)) * (
-        mun * (n[_EDGE_J] * plus - n[_EDGE_I] * minus)
-        + mup * (h[_EDGE_I] * plus - h[_EDGE_J] * minus)
-    )
+    f_n, f_p = _sg_fluxes(u, n, h, _EDGE_I, _EDGE_J)
+    along = (Q * VT * c0 / (L0 * length)) * (mun * f_n + mup * f_p)
     unit = tangent / length[:, None]
     return jnp.linalg.solve(unit.T @ unit, unit.T @ along)
 
@@ -1088,6 +1111,8 @@ class Solver:
             jacobian = system.jacobian(u)
             if not frozen:
                 _check_columns(jacobian, fixed)
+            if _at_floor(jacobian, residual, u, fixed):
+                return u, iteration, True
             matrix = (keep @ jacobian + pin).tocsc()
             update = -_solve(matrix, residual)
             # The pinned rows are identities with a zero right-hand side, but a
@@ -1098,10 +1123,6 @@ class Solver:
             if not np.all(np.isfinite(update)):
                 return u, iteration, False
             size = np.max(np.abs(update))
-            if size >= NEWTON_TOLERANCE and _at_floor(jacobian, residual, fixed):
-                # the update is round-off amplified, not a correction: keep the
-                # state it would only blur
-                return u, iteration, True
             done = size < NEWTON_TOLERANCE
             u = u + _damped(update)
             if done:
@@ -1260,10 +1281,12 @@ def _solve(matrix: sp.csc_matrix, rhs: np.ndarray) -> np.ndarray:
         factors.free()
 
 
-def _at_floor(jacobian: sp.csr_matrix, residual: np.ndarray, fixed: np.ndarray) -> bool:
-    """Whether every free row's scaled residual is below `FLOOR_RESIDUAL`."""
-    scale = np.asarray(abs(jacobian).sum(axis=1)).ravel()
-    free = ~fixed & (scale > 0)
+def _at_floor(
+    jacobian: sp.csr_matrix, residual: np.ndarray, u: np.ndarray, fixed: np.ndarray
+) -> bool:
+    """Whether every free row's residual is within `FLOOR_RESIDUAL` of its scale."""
+    scale = abs(jacobian) @ (1.0 + np.abs(u))
+    free = ~fixed
     return bool(np.all(np.abs(residual[free]) <= FLOOR_RESIDUAL * scale[free]))
 
 
