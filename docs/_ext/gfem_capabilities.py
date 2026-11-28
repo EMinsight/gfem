@@ -1212,6 +1212,7 @@ REFUSAL_LABELS = {
     "thermal": "`SteadyThermal`",
     "thermal_transient": "`TransientThermal`",
     "dc_conduction": "`DCConduction`",
+    "drift_diffusion": "`DriftDiffusion`",
     "periodic": (
         "`Periodic` pairs on two or three axes of a `Driven` or an `Eigenmode` "
         "problem; `Electrostatic` on a periodic model"

@@ -83,6 +83,9 @@ MESHES = {
     MESH_URL.replace("tutorials/data/line.msh", "recipes/resonator_meshes.py"): DOCS
     / "recipes"
     / "resonator_meshes.py",
+    MESH_URL.replace("tutorials/data/line.msh", "recipes/pn_rib_section.py"): DOCS
+    / "recipes"
+    / "pn_rib_section.py",
 }
 
 _FENCE = re.compile(
