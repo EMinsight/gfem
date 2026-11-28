@@ -943,6 +943,11 @@ class Solver:
                 _check_columns(jacobian, fixed)
             matrix = (keep @ jacobian + pin).tocsc()
             update = -_solve(matrix, residual)
+            # The pinned rows are identities with a zero right-hand side, but a
+            # perturbed-pivot LU (PARDISO) returns them at the badly scaled
+            # system's backward error, which would move the exact Dirichlet
+            # values by about 1e-8.
+            update[fixed] = 0.0
             if not np.all(np.isfinite(update)):
                 return u, iteration, False
             size = np.max(np.abs(update))
