@@ -1,15 +1,14 @@
 r"""Polarization sources as load columns, and the fields of a pump at their points.
 
 A `gfem.PolarizationSource` holds :math:`P` at the points of NGSolve's rule of
-degree :math:`2Q` (an ``IntegrationRuleSpace`` of order :math:`Q \le 5`: NGSolve's
-rule space is wrong above degree 10), element by element, on the elements
-``elements`` of the mesh. Two maps of the H(curl) coefficients to those points
-serve it. The maps of a rule of degree 10 on an order-3 space hold some
-:math:`3\times10^4` entries per element, tens of GiB on :math:`10^5` elements,
-so they are never assembled for the mesh. On a straight tetrahedron the field
-of the element's basis is the covariant Piola image
-:math:`E = J^{-\mathsf{T}}\hat E` of the reference field :math:`\hat E`, which
-depends on the order of the element's vertices only: `_tables` assembles a
+degree :math:`2Q` (an ``IntegrationRuleSpace`` of order :math:`Q \le 5`),
+element by element, on the elements ``elements`` of the mesh. Two maps of the
+H(curl) coefficients to those points serve it. The maps of a rule of degree 10
+on an order-3 space hold some :math:`3\times10^4` entries per element, tens of
+GiB on :math:`10^5` elements, so they are never assembled for the mesh. On a
+straight tetrahedron the field of the element's basis is the covariant Piola
+image :math:`E = J^{-\mathsf{T}}\hat E` of the reference field :math:`\hat E`,
+which depends on the order of the element's vertices only: `_tables` assembles a
 couple of elements per vertex order (`_Rule.chunks`, a few cells at a time),
 takes each element's :math:`J` from its points, and keeps one table per class
 (`_Tables`; a curved element keeps its own).
@@ -78,8 +77,8 @@ _EVAL_BYTES = 6 * 10**7
 _AFFINE = 1e-8
 #: Elements whose points `_straight` fits at once.
 _FIT_ELEMENTS = 4096
-#: The largest rule order: NGSolve's rule space returns wrong weights and
-#: points above degree 10 (measured from degree 12 on).
+#: The largest rule order, degree 10: the orders the second-order tests check
+#: against the pump's own point evaluation (pumps of order 4 at most).
 MAX_RULE_ORDER = 5
 
 
@@ -99,9 +98,8 @@ class _Rule:
         if order > MAX_RULE_ORDER:
             raise NotImplementedError(
                 f"the rule space of order {order} (degree {2 * order}) is not "
-                "supported: NGSolve's integration rule space is wrong above "
-                f"degree {2 * MAX_RULE_ORDER}, so the rule order is at most "
-                f"{MAX_RULE_ORDER}."
+                f"supported: the rule order is at most {MAX_RULE_ORDER} (degree "
+                f"{2 * MAX_RULE_ORDER})."
             )
         self.space = space
         self.order = order
@@ -147,20 +145,38 @@ class _Rule:
             bits.Clear()
             for c in group:
                 bits.Set(int(c))
-            dx = ngs.dx(intrules={ngs.ET.TET: self._rule}, definedonelements=bits)
             shape = (len(group) * n_q, int(space.ndof))
             maps = []
             for c in range(3):
                 form = ngs.BilinearForm(space, irs)
-                form += u[c] * v * dx
+                form += self._pointwise(u[c] * v, bits)
                 maps.append(_coo(form, local, n_q, shape))
             w = np.zeros(0)
             if weights:
                 mass = ngs.BilinearForm(irs)
-                mass += irs.TrialFunction() * v * dx
+                mass += self._pointwise(irs.TrialFunction() * v, bits)
                 w = _diagonal(mass, local, n_q, shape[0])
             local[group] = -1
             yield first * n_q, first * n_q + shape[0], maps, w
+
+    def _pointwise(self, integrand: Any, bits: Any) -> Any:
+        """The integrator of ``integrand`` on the rule, scalar evaluation.
+
+        NGSolve's SIMD assembly feeds an element's rule in blocks of 64 SIMD
+        vectors (128 points with the 2 lanes of arm64, 256 with the 4 of
+        AVX2), and the rule space's SIMD evaluator puts a block's points on
+        the DOFs from 0 and writes past the block for DOFs beyond it: a rule
+        of more points than a block (the 216 of degree 10 on arm64) gets the
+        points of one block on the DOFs of another, and stray values. The
+        scalar evaluator reads each point's number in the rule.
+        """
+        return ngs.SymbolicBFI(
+            integrand,
+            ngs.VOL,
+            intrule=self._rule,
+            definedonelements=bits,
+            simd_evaluate=False,
+        )
 
     def coordinates(self, cells: np.ndarray) -> np.ndarray:
         """``(len(cells) * per_cell, 3)``: the points of ``cells``, file units."""

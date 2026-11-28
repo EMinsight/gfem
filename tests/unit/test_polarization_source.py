@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
+import ngsolve as ngs
 import numpy as np
 import pytest
 import scipy.constants as const
@@ -479,7 +480,7 @@ def test_the_lattice_match_ignores_order_sign_and_roundoff():
 
 
 class TestRuleOrderLimit:
-    """NGSolve's rule space is wrong above degree 10: gfem refuses beyond it."""
+    """gfem refuses a rule above degree 10, and the rule maps hold above it too."""
 
     def test_an_order_four_pump_with_the_default_generated_order_is_refused(
         self, pump_model, pump4
@@ -499,6 +500,31 @@ class TestRuleOrderLimit:
             pump4.e_field(FREQUENCY, "z_min TM").at(np.asarray(source.points) * 1e-6)
         )
         _close(_px(source), EPS0 * D * e[:, 0] ** 2, REL_ROUTES)
+
+    def test_every_point_of_a_rule_of_many_simd_blocks_reads_its_own_value(
+        self, mesh, pump_model, monkeypatch
+    ):
+        # NGSolve's SIMD assembly feeds an element's rule in blocks of 64 SIMD
+        # lanes, and the rule space's SIMD evaluator puts every block on the
+        # DOFs from 0: the 729 points of degree 16 span more than one block at
+        # any SIMD width up to 8 (the 216 of degree 10 already do with the 2
+        # lanes of arm64). A linear field, which the order-2 space holds
+        # exactly, read at the points is the points' own coordinates, to
+        # round-off of sums of a few terms.
+        monkeypatch.setattr(volume_loads, "MAX_RULE_ORDER", 8)
+        space = fe_space(mesh, tuple(pump_model.materials), (), "hcurl", 2)[1]
+        rule = _Rule(space, 8)
+        cells = np.arange(int(space.mesh.ne))
+        points = rule.coordinates(cells)
+        gf = ngs.GridFunction(space)
+        gf.Set(ngs.CF((ngs.y, ngs.z, ngs.x)))
+        x = gf.vec.FV().NumPy()
+        values = np.empty_like(points)
+        for lo, hi, maps, w in rule.chunks(cells, weights=True):
+            assert (w > 0).all()
+            for c in range(3):
+                values[lo:hi, c] = np.real(maps[c] @ x) / w
+        _close(values, points[:, [1, 2, 0]], REL_ROUTES)
 
     def test_the_rule_space_refuses_a_rule_above_the_limit_too(self, mesh, pump_model):
         # the solve builds the rule from the source's order: a source built
