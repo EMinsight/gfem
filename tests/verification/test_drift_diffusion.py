@@ -154,11 +154,18 @@ def test_ohmic_contacts_hold_their_closed_form_densities(junction):
         n, p = result.electrons(k), result.holes(k)
         # Both sides evaluate exp(asinh(.)) of the same argument as the
         # Dirichlet value; the relative error is a few ulp of the exponent,
-        # about 1e-14, so rtol 1e-12 holds with margin.
-        np.testing.assert_allclose(n.at(anode[None]), minor, rtol=1e-12)
+        # about 1e-14, so rtol 1e-12 holds with margin. The point lookup adds
+        # its barycentric round-off, about eps |x| / h = 2.2e-16 * 2 um / 50 nm
+        # = 1e-14, times the neighbouring vertex's density relative to the
+        # contact's. That ratio is at most 1 except for the minority carrier
+        # under forward bias, where the injected density one cell inside is
+        # about e^{V/V_T} h / W = 1.2e10 * 50 nm / 2 um = 3e8 times the
+        # contact's: 3e-6, so rtol 1e-5 there (measured 2e-8 on one platform).
+        minority = 1e-5 if BIAS[k] > 0 else 1e-12
+        np.testing.assert_allclose(n.at(anode[None]), minor, rtol=minority)
         np.testing.assert_allclose(p.at(anode[None]), major, rtol=1e-12)
         np.testing.assert_allclose(n.at(cathode[None]), major, rtol=1e-12)
-        np.testing.assert_allclose(p.at(cathode[None]), minor, rtol=1e-12)
+        np.testing.assert_allclose(p.at(cathode[None]), minor, rtol=minority)
 
 
 def test_the_potential_is_the_same_on_both_faces(junction):
