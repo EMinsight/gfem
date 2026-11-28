@@ -847,17 +847,20 @@ class ResolvedLinearSolver:
         )
 
 
-def factorize(matrix) -> Handle:
+def factorize(matrix, *, general: bool = False) -> Handle:
     """A ``direct`` handle on a real symmetric positive definite SciPy matrix.
 
     Every DOF is free. The ``direct`` backend's factorization, as for `prepare`.
+    With ``general``, ``matrix`` may be nonsymmetric and real or complex: it is
+    factored by LU (PARDISO's unsymmetric type, or UMFPACK without MKL), and
+    ``solve(..., transpose=True)`` solves :math:`A^T x = b` on the same factors.
 
     Raises:
-        ValueError: ``matrix`` is not square.
+        ValueError: ``matrix`` is not square, or is complex without ``general``.
     """
     from gfem._linalg.direct import DirectHandle
 
-    return DirectHandle.from_scipy(matrix)
+    return DirectHandle.from_scipy(matrix, general=general)
 
 
 def low_rank_update(

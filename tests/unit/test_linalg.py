@@ -7,6 +7,8 @@ import threading
 import ngsolve as ngs
 import numpy as np
 import pytest
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
 import structured_meshes as sm
 from locks import Gate
 from preconditioners import coarse_columns, count_preconditioners
@@ -1276,3 +1278,44 @@ def test_an_infinite_shift_has_no_product(built):
     )
     with pytest.raises(ValueError, match="infinite"):
         handle.apply(np.ones(space.ndof, complex))
+
+
+def _nonsymmetric(complex_valued):
+    """A 40x40 sparse nonsymmetric matrix, diagonally dominant (condition ~ 5)."""
+    rng = np.random.default_rng(3)
+    n = 40
+    a = sp.random(n, n, density=0.15, random_state=3, format="csc")
+    if complex_valued:
+        a = a + 1j * sp.random(n, n, density=0.15, random_state=4, format="csc")
+    a = a + sp.diags(np.full(n, 6.0) + (1j if complex_valued else 0.0))
+    b = rng.standard_normal((n, 3))
+    if complex_valued:
+        b = b + 1j * rng.standard_normal((n, 3))
+    return a.tocsc(), b
+
+
+@pytest.mark.parametrize("complex_valued", [False, True], ids=["real", "complex"])
+def test_a_general_matrix_factorizes_with_its_transposed_solve(complex_valued):
+    # Diagonally dominant (diagonal 6, off-diagonal row sums about 3), so the
+    # condition number is below 10 and the LU's backward error about 1e-15: the
+    # solves agree with SuperLU's to a few 1e-15, and 1e-12 leaves two decades.
+    a, b = _nonsymmetric(complex_valued)
+    handle = factorize(a, general=True)
+    try:
+        np.testing.assert_allclose(
+            handle.solve(b), spla.spsolve(a, b), rtol=1e-12, atol=0
+        )
+        np.testing.assert_allclose(
+            handle.solve(b, transpose=True),
+            spla.spsolve(a.T.tocsc(), b),
+            rtol=1e-12,
+            atol=0,
+        )
+    finally:
+        handle.free()
+
+
+def test_a_complex_matrix_needs_general():
+    a, _ = _nonsymmetric(True)
+    with pytest.raises(ValueError, match="general=True"):
+        factorize(a)
