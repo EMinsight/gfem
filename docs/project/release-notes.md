@@ -59,6 +59,7 @@ Nonlinear and quantum optics:
 
 Electro-optics:
 
+- **Silicon depletion phase shifter.** `gfem.DriftDiffusion` solves a PN rib's carriers and small-signal capacitance, and `gfem.plasma_dispersion_shift` gives $V_\pi L$ and loss ({doc}`../recipes/depletion-phase-shifter`).
 - **The electro-optic shift.** `gfem.electro_optic_shift` gives the effective-index
   and phase change per volt on a terminal, through the crystal's electro-optic
   tensor, differentiable in the tensor, the drive and the electrostatic mesh

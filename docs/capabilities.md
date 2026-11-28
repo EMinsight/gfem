@@ -16,6 +16,7 @@ feature also runs in 2D.
 | {py:obj}`gfem.Driven` | S-parameters and fields over a uniform or adaptive sweep | Uniform sweep, one polarization | Yes | Matrix | {doc}`recipes/frequency-sweep` |
 | {py:obj}`gfem.Eigenmode` | Resonant frequencies and Q nearest a target | No | Yes | Matrix | {doc}`recipes/eigenmode-gradient` |
 | {py:obj}`gfem.Electrostatic` | Maxwell capacitance matrix | No | Yes | Matrix | {doc}`recipes/capacitance-gradient` |
+| {py:obj}`gfem.DriftDiffusion` | Carriers, potential and terminal currents at DC bias; capacitance, conductance and admittance per length | Cross-section | n/a | No | {doc}`recipes/depletion-phase-shifter` |
 | {py:obj}`gfem.PortMode` | $n_\mathrm{eff}$, $Z_{PV}$, group index, dispersion | Cross-section | n/a | Matrix; group index raises | {doc}`recipes/waveguide-dispersion` |
 | {py:func}`gfem.band_diagram` | Bands and {term}`band group velocity` | No | Yes | Band frequencies only | {doc}`recipes/periodic-cell` |
 | {py:obj}`gfem.SteadyThermal` | Temperature under heat sources | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
@@ -50,6 +51,7 @@ feature also runs in 2D.
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
 | Electro-optic shift, $V_\pi L$ | {py:obj}`gfem.electro_optic_shift` | No | Partial: not the optical model | {doc}`recipes/electro-optic-phase` |
+| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | No | {doc}`recipes/depletion-phase-shifter` |
 
 ### Heat and thermo-optics
 
@@ -202,6 +204,7 @@ returning a wrong value:
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
 | **Thermal problems** | Linear, constant isotropic properties; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
 | **Electro-optic shift** | Lossless section at DC, mode held constant; no 2D model | {doc}`recipes/electro-optic-phase` |
+| **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |
 | **Piezoelectric problems** | 2D sections, one process, direct solver; no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
 | **Mechanical eigenmodes** | 2D sections and 3D bodies; one process, direct solver; `group_velocity` NaN in 3D and refused under `jax.grad` | {doc}`recipes/mechanical-modes` |
 | **Layer patterns** | Width and spacing only; a pre-check, not foundry sign-off; layer grids only | {doc}`recipes/fabricable-layout` |

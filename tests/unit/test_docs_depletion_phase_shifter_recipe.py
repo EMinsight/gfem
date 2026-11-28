@@ -13,6 +13,8 @@ import docs_pages as dp
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.slow  # ~35 s: a 10 nm junction mesh and five biases
+
 PAGE = dp.DOCS / "recipes" / "depletion-phase-shifter.md"
 WAVELENGTH = 1.55e-6
 VOLTS = np.array([0.0, -1.0, -2.0, -3.0, -4.0])
@@ -78,12 +80,13 @@ def test_capacitance_and_bandwidth(ran):
     assert np.all(np.diff(c_nf) < 0)
     # 1/C^2 = 2 (V_bi - V) / (q eps N): a line in V once the junction is
     # depleted. The recipe prints the deviation from a fit (1.5 % measured);
-    # the 5 % bound is the ticket's, and the printed C has three digits.
+    # 5 % is three times that and well above the three printed digits of C.
     inverse_square = 1 / c_nf[1:] ** 2
     fit = np.polyval(np.polyfit(VOLTS[1:], inverse_square, 1), VOLTS[1:])
     assert np.max(np.abs(inverse_square / fit - 1)) < 0.05
     assert lines[5][-2] < 5.0  # percent, as printed
     # f_RC = 1 / (2 pi R' C') in GHz from nF/m and mohm m: R' C' = 1e-12 s
-    # per unit of the printed numbers, so 1e3 / (2 pi r c); f has 2 digits (1e-2 at 55 GHz).
+    # per unit of the printed numbers, so 1e3 / (2 pi r c). f has two digits:
+    # half a unit is 0.9 % at 55 GHz, plus 0.2 % from R' and C'; 2e-2 holds both.
     expected = 1e3 / (2 * np.pi * r_mohm * c_nf)
-    np.testing.assert_allclose(f_ghz, expected, rtol=1e-2)
+    np.testing.assert_allclose(f_ghz, expected, rtol=2e-2)
