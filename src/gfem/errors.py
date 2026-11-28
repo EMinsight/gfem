@@ -67,7 +67,11 @@ _EXAMPLES = {
     "stiffness": "gfem.isotropic_stiffness(72e9, 0.17)",
 }
 #: Units of the properties outside the property table.
-_UNITS = {"stiffness": "Pa, 6x6", "piezoelectric_tensor": "C/m^2, 3x6"}
+_UNITS = {
+    "stiffness": "Pa, 6x6",
+    "piezoelectric_tensor": "C/m^2, 3x6",
+    "mobility": "a gfem.Mobility",
+}
 #: Per physics: the problem that reads the properties, a material that gives
 #: them, and where the region is left out.
 _READERS = {
@@ -86,6 +90,15 @@ _READERS = {
             "mass_density=2200) for silica"
         ),
         "the mechanical domain (the air, for example)",
+    ),
+    "semiconductor": (
+        "A drift-diffusion problem",
+        (
+            "gfem.materials.silicon_static() for silicon, or "
+            "gfem.Material(intrinsic_carrier_density=9.65e15, "
+            "mobility=gfem.Mobility.constant(0.14, 0.045))"
+        ),
+        "the carrier domain (an oxide, for example)",
     ),
 }
 
