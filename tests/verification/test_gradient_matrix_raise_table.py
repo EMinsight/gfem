@@ -29,6 +29,7 @@ import periodic_cases as pc
 import piezo_cases as pz
 import pml_cases
 import pytest
+import semiconductor_cases as sdc
 import structured_meshes as sm
 import thermal_cases as tc
 from gradient_cases import (
@@ -1127,6 +1128,57 @@ EXPECTED |= {
     for kind in [*THERMAL_KINDS, *_PROBLEM_KINDS[name]]
 }
 
+# Drift-diffusion: the readouts and the kept fields differentiate with respect
+# to the doping amplitudes and the bias (the state follows both); the bias
+# readout is the voltage table alone, a doping field the amplitudes alone. The
+# small-signal outputs are not differentiable (they raise whatever the input),
+# and the node coordinates raise for every output (shape gradients through
+# the converged state are not supported).
+DD_AMPLITUDES = (
+    ("problem", ".doping[0].amplitude"),
+    ("problem", ".doping[1].amplitude"),
+)
+DD_VOLTAGES = ("problem", "._voltages")
+DD_KINDS = [("nodes",), *DD_AMPLITUDES, DD_VOLTAGES]
+DD_READS = {
+    "bias": {DD_VOLTAGES},
+    "current": {*DD_AMPLITUDES, DD_VOLTAGES},
+    "charge": {*DD_AMPLITUDES, DD_VOLTAGES},
+    "doping.coefficients": set(DD_AMPLITUDES),
+    "doping.mesh.nodes": set(),
+    **{
+        leaf: {*DD_AMPLITUDES, DD_VOLTAGES}
+        for leaf in (
+            "_psi",
+            "_electrons",
+            "_holes",
+            "_phi_n",
+            "_phi_p",
+            "_jx",
+            "_jy",
+        )
+    },
+    # the field templates the vertex arrays are read through carry no state
+    "_potential.coefficients": set(),
+    "_carrier.coefficients": set(),
+    "_carrier_l2.coefficients": set(),
+    "_potential.mesh.nodes": set(),
+    "_carrier.mesh.nodes": set(),
+    "_carrier_l2.mesh.nodes": set(),
+}
+EXPECTED |= {
+    ("drift_diffusion", out, kind): (
+        RAISES if kind == ("nodes",) else GRADIENT if kind in reads else ZERO
+    )
+    for out, reads in DD_READS.items()
+    for kind in DD_KINDS
+}
+EXPECTED |= {
+    ("drift_diffusion", out, kind): RAISES
+    for out in ("capacitance", "conductance")
+    for kind in DD_KINDS
+}
+
 # The piezoelectric problem on the film's field: the admittance, the kept
 # displacement and potential read the nodes and five properties (the clamped
 # capacitance only the permittivity), a kept field's mesh passes the nodes
@@ -1875,6 +1927,32 @@ def thermal_problem_cases(sheet_mesh):
 
 
 @pytest.fixture(scope="module")
+def drift_diffusion_case(tmp_path_factory):
+    """A silicon junction strip with two ohmic contacts, biased at -2 V."""
+    outer = sdc.graded([-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0)
+    nodes = np.union1d(
+        outer[(outer < -0.3) | (outer > 0.3)], np.linspace(-0.3, 0.3, 61)
+    )
+    path = tmp_path_factory.mktemp("drift_diffusion") / "strip.msh"
+    sdc.write_strip(path, nodes, [("p", -1, 0), ("n", 0, 1)], width=0.001)
+    mesh = gfem.Mesh.from_gmsh_cross_section(str(path), "um")
+    silicon = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+    model = gfem.Model(
+        mesh,
+        materials={"p": silicon, "n": silicon},
+        boundaries=[gfem.Ohmic("anode"), gfem.Ohmic("cathode")],
+    )
+    problem = gfem.DriftDiffusion(
+        [
+            gfem.Doping.uniform("p", dopant="acceptor", density=1e23),
+            gfem.Doping.uniform("n", dopant="donor", density=1e23),
+        ],
+        bias={"anode": [-2.0]},
+    )
+    return {"drift_diffusion": (model, problem)}
+
+
+@pytest.fixture(scope="module")
 def piezoelectric_case(tmp_path_factory):
     """The transducer section of the piezoelectric tests: lines on lithium niobate.
 
@@ -2370,6 +2448,7 @@ CASE_GROUPS = {
         "driven_blend",
     ),
     "thermal_problem_cases": ("steady_thermal", "transient_thermal", "dc_conduction"),
+    "drift_diffusion_case": ("drift_diffusion",),
     "piezoelectric_case": ("piezoelectric",),
     "eigen_pml_case": ("eigenmode_pml",),
     "planewave_case": ("driven_planewave",),
