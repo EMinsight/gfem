@@ -565,7 +565,7 @@ def _refusals(directory):
             seen[key] = None
         except gfem.DistributedUnsupportedError as err:
             seen[key] = err.feature
-    for key in ("thermal", "thermal_transient", "dc_conduction"):
+    for key in ("thermal", "thermal_transient", "dc_conduction", "drift_diffusion"):
         refused = mpi_cases.refused(key, Path(directory))
         try:
             gfem.solve(*refused[:2], options=refused[2])
