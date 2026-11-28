@@ -307,6 +307,20 @@ class DirectHandle(PlannedHandle):
         n, m = coo.shape
         if n != m:
             raise ValueError(f"factorize needs a square matrix, got shape {coo.shape}.")
+        if general:
+            # The PARDISO LU reads the entry at (j, i) for every stored (i, j):
+            # a structurally nonsymmetric pattern fails there, so explicit zeros
+            # complete it. Summing duplicates leaves the values unchanged.
+            coo = sp.coo_array(
+                (
+                    np.concatenate([coo.data, np.zeros_like(coo.data)]),
+                    (
+                        np.concatenate([coo.row, coo.col]),
+                        np.concatenate([coo.col, coo.row]),
+                    ),
+                ),
+                shape=coo.shape,
+            )
         if np.iscomplexobj(coo.data):
             if not general:
                 raise ValueError(
