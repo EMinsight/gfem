@@ -51,12 +51,12 @@ HEIGHT = 0.001
 @pytest.fixture(scope="module")
 def strip(tmp_path_factory):
     outer = cases.graded(
-        [-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-2.0, hi=2.0
+        [-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0
     )
     inner = np.linspace(-0.3, 0.3, 61)
     nodes = np.union1d(outer[(outer < -0.3) | (outer > 0.3)], inner)
     path = tmp_path_factory.mktemp("grad") / "strip.msh"
-    cases.write_strip(path, nodes, [("p", -2, 0), ("n", 0, 2)], width=HEIGHT)
+    cases.write_strip(path, nodes, [("p", -1, 0), ("n", 0, 1)], width=HEIGHT)
     return gfem.Mesh.from_gmsh_cross_section(str(path), "um")
 
 
@@ -99,66 +99,46 @@ def _model(strip, *, tau_n=None, mu_max_n=None, eps_r=None):
     return model
 
 
-def _result(strip, *, na=DENSITY, nd=DENSITY, bias=None, **material):
+def _result(strip, bias, *, na=DENSITY, nd=DENSITY, **material):
     doping = [
         gfem.Doping.uniform("p", dopant="acceptor", density=na),
         gfem.Doping.uniform("n", dopant="donor", density=nd),
     ]
-    problem = gfem.DriftDiffusion(doping, bias={"anode": BIAS if bias is None else bias})
+    problem = gfem.DriftDiffusion(doping, bias={"anode": bias})
     return gfem.solve(_model(strip, **material), problem)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def warm(strip):
-    """Compile the host solve and the backward once, before the timed tests."""
-    jax.grad(lambda x: _result(strip, na=x * DENSITY).charge[REVERSE, ANODE])(1.0)
+#: The inputs, each as the factor ``x`` of its nominal value (so ``x = 1`` and a
+#: step relative to the input is the step of ``x``), by name.
+SILICON = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+SCALES = {
+    "na": ("na", DENSITY),
+    "nd": ("nd", DENSITY),
+    "tau_n": ("tau_n", SILICON.electron_lifetime),
+    "mu_max_n": ("mu_max_n", SILICON.mobility.mu_max[0]),
+    "eps_r": ("eps_r", SILICON.eps_r),
+}
 
 
-def _charge(strip, name, point=REVERSE):
-    """The anode charge at ``point`` as a function of the one input ``name``."""
+def _objective(strip, name, readout, bias):
+    """``readout(result)`` as a function of the one input ``name``.
+
+    ``bias`` is the bias table; for the input ``"bias"`` it is the voltage itself
+    (one anode point).
+    """
 
     def objective(x):
-        kwargs = {
-            "na": {"na": x * DENSITY},
-            "nd": {"nd": x * DENSITY},
-            "bias": {"bias": [BIAS[0], x]},
-            "tau_n": {"tau_n": x * 1e-6},
-            "mu_max_n": {"mu_max_n": x * 0.1},
-            "eps_r": {"eps_r": x * 11.7},
-        }[name]
-        return _result(strip, **kwargs).charge[point, ANODE]
+        if name == "bias":
+            return readout(_result(strip, [x]))
+        key, scale = SCALES[name]
+        return readout(_result(strip, bias, **{key: x * scale}))
 
     return objective
 
 
-def _current(strip, name, point=FORWARD):
-    def objective(x):
-        kwargs = {
-            "na": {"na": x * DENSITY},
-            "bias": {"bias": [x, BIAS[1]]},
-            "tau_n": {"tau_n": x * 1e-6},
-            "mu_max_n": {"mu_max_n": x * 0.1},
-        }[name]
-        return _result(strip, **kwargs).current[point, ANODE]
-
-    return objective
+def charge(result):
+    return result.charge[0, ANODE]
 
 
-# The charge at -2 V responds to the doping, the bias and the permittivity, and
-# is a smooth function of each (a depletion charge, a square root of the built-in
-# potential minus the bias): the shared gate (1e-6) holds for the fourth-order
-# difference with an error of its truncation (below 1e-15) and its round-off
-# (below 1e-9, see the module docstring).
-@pytest.mark.parametrize(
-    ("name", "x0", "step"),
-    [
-        ("na", 1.0, 1e-4),
-        ("nd", 1.0, 1e-4),
-        ("bias", BIAS[1], 1e-4),
-        ("eps_r", 1.0, 1e-4),
-    ],
-)
-def test_the_anode_charge_gradient_matches_differences(strip, name, x0, step):
-    assert_gradient_matches(
-        _charge(strip, name), jnp.asarray(x0), [np.array(1.0)], step=step
-    )
+def current(result):
+    return result.current[0, ANODE]

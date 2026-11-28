@@ -495,7 +495,7 @@ def _material_values(
     keeps its dependence on the leaf. A property a region leaves out is NaN
     (or its default) and not given.
     """
-    if not is_traced(model.materials):
+    if not is_traced(list(model.materials.values())):
         values = element_values(model, name)[tets]
         return jnp.asarray(values), ~np.isnan(values)
     mesh = model.mesh
@@ -1811,7 +1811,7 @@ def _check_materials(
     structure says, and the host solve checks the values.
     """
     mesh = model.mesh
-    traced = is_traced(model.materials)
+    traced = is_traced(list(model.materials.values()))
     needed = ("intrinsic_carrier_density", "mobility")
     missing = []
     for region in regions:
