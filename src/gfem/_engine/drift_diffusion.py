@@ -411,6 +411,35 @@ def _voltages(problem: DriftDiffusion, contacts: tuple[str, ...]) -> jax.Array:
 
 # --- the discrete system ------------------------------------------------------------
 
+#: The smallest padded batch of triangles (see `_Batch`).
+_MIN_BATCH = 64
+
+
+class _Batch:
+    """The triangles of one element function, padded to a power of two.
+
+    The vectorized element functions are compiled once per array shape, which
+    costs seconds; padding the batch (with copies of its first triangle,
+    whose results are dropped) lets meshes of similar size share one
+    compilation. Each triangle's result depends on its own inputs only, so
+    the padding does not change the others'.
+    """
+
+    def __init__(self, tris: np.ndarray, x: np.ndarray, coefficients: dict) -> None:
+        self.n = len(tris)
+        size = max(_MIN_BATCH, 1 << max(self.n - 1, 0).bit_length())
+        take = np.concatenate([np.arange(self.n), np.zeros(size - self.n, int)])
+        if not self.n:
+            take = take[:0]
+        self.tris = tris[take]
+        self.x = x[take]
+        self.coefficients = {k: v[take] for k, v in coefficients.items()}
+
+    def __call__(self, function: Any, u: np.ndarray) -> np.ndarray:
+        """``function`` of every triangle at the state ``u``, ``(n, ...)``."""
+        states = u.reshape(-1, 3)[self.tris]
+        return np.asarray(function(states, self.x, self.coefficients))[: self.n]
+
 
 class System:
     """The residual and Jacobian of the discretization on one `Section`."""
@@ -426,40 +455,35 @@ class System:
         self.x_p = np.asarray(resolved.coordinates_poisson)
         self.carrier = jax.tree.map(np.asarray, resolved.carrier)
         self.poisson = jax.tree.map(np.asarray, resolved.poisson)
+        self.batch_c = _Batch(self.tris_c, self.x_c, self.carrier)
+        self.batch_p = _Batch(self.tris_p, self.x_p, self.poisson)
         self.index_c = self._dofs(self.tris_c)
         self.index_p = self._dofs(self.tris_p)
         every = np.concatenate([self.index_c, self.index_p])
         self.rows = np.repeat(every, 9, axis=1).ravel()
         self.cols = np.tile(every, (1, 9)).ravel()
-        self.areas = np.asarray(
-            jax.vmap(lambda x: _stiffness(x)[0])(jnp.asarray(self.x_c))
-        )
+        a = self.x_c[:, 1] - self.x_c[:, 0]
+        b = self.x_c[:, 2] - self.x_c[:, 0]
+        self.areas = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2
 
     def _dofs(self, tris: np.ndarray) -> np.ndarray:
         return (tris[:, :, None] * 3 + np.arange(3)).reshape(len(tris), 9)
-
-    def element_states(self, u: np.ndarray, tris: np.ndarray) -> np.ndarray:
-        return u.reshape(-1, 3)[tris]
 
     def residual(self, u: np.ndarray) -> np.ndarray:
         """The residual summed over the vertices, no Dirichlet rows."""
         out = np.zeros(self.n_dof)
         if len(self.tris_c):
-            r = _VMAP_RESIDUAL(
-                self.element_states(u, self.tris_c), self.x_c, self.carrier
-            )
+            r = self.batch_c(_VMAP_RESIDUAL, u)
             out += np.bincount(
                 self.index_c.ravel(),
-                weights=np.asarray(r).ravel(),
+                weights=r.ravel(),
                 minlength=self.n_dof,
             )
         if len(self.tris_p):
-            r = _VMAP_POISSON(
-                self.element_states(u, self.tris_p), self.x_p, self.poisson
-            )
+            r = self.batch_p(_VMAP_POISSON, u)
             out += np.bincount(
                 self.index_p.ravel(),
-                weights=np.asarray(r).ravel(),
+                weights=r.ravel(),
                 minlength=self.n_dof,
             )
         return out
@@ -468,15 +492,11 @@ class System:
         """The assembled Jacobian of `residual`."""
         parts = []
         if len(self.tris_c):
-            j = _VMAP_JACOBIAN(
-                self.element_states(u, self.tris_c), self.x_c, self.carrier
-            )
-            parts.append(np.asarray(j).reshape(len(self.tris_c), -1))
+            j = self.batch_c(_VMAP_JACOBIAN, u)
+            parts.append(j.reshape(len(self.tris_c), -1))
         if len(self.tris_p):
-            j = _VMAP_POISSON_JACOBIAN(
-                self.element_states(u, self.tris_p), self.x_p, self.poisson
-            )
-            parts.append(np.asarray(j).reshape(len(self.tris_p), -1))
+            j = self.batch_p(_VMAP_POISSON_JACOBIAN, u)
+            parts.append(j.reshape(len(self.tris_p), -1))
         values = np.concatenate(parts).ravel()
         return sp.csr_matrix((values, (self.rows, self.cols)), shape=(self.n_dof,) * 2)
 
@@ -484,17 +504,13 @@ class System:
         """The scaled edge fluxes of the carrier triangles, ``(n, 3, 2)``."""
         if not len(self.tris_c):
             return np.zeros((0, 3, 2))
-        return np.asarray(
-            _VMAP_EDGES(self.element_states(u, self.tris_c), self.x_c, self.carrier)
-        )
+        return self.batch_c(_VMAP_EDGES, u)
 
     def current_density(self, u: np.ndarray) -> np.ndarray:
         """The in-plane current density of each carrier triangle, ``(n, 2)``."""
         if not len(self.tris_c):
             return np.zeros((0, 2))
-        return np.asarray(
-            _VMAP_CURRENT(self.element_states(u, self.tris_c), self.x_c, self.carrier)
-        )
+        return self.batch_c(_VMAP_CURRENT, u)
 
     def node_means(self, values: np.ndarray) -> np.ndarray:
         """The area-weighted mean over the adjacent carrier triangles, per vertex."""
