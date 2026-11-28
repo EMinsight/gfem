@@ -678,7 +678,9 @@ def _band_value(
         raise MissingMaterialPropertyError(
             [(r, name) for r in missing], "semiconductor"
         )
-    if not is_traced(values) and not np.all(np.asarray(values) == np.asarray(values)[0]):
+    if not is_traced(values) and not np.all(
+        np.asarray(values) == np.asarray(values)[0]
+    ):
         host = np.asarray(values)
         by_region = {str(r): float(host[regions == r][0]) for r in np.unique(regions)}
         raise ValueError(
@@ -1858,9 +1860,7 @@ class DriftDiffusionRule:
             "capacitance": np.stack([c for c, _, _ in smalls]),
             "conductance": np.stack([g for _, g, _ in smalls]),
             "admittance": (
-                np.stack([y for _, _, y in smalls])
-                if self.spec.frequencies
-                else None
+                np.stack([y for _, _, y in smalls]) if self.spec.frequencies else None
             ),
             "resolved": resolved,
         }
@@ -1897,7 +1897,7 @@ class DriftDiffusionRule:
 
     def backward(
         self,
-        model: Model,
+        model: Model,  # noqa: ARG002
         entry: Entry,
         cotangents: dict[str, np.ndarray],
         *,
@@ -1911,7 +1911,7 @@ class DriftDiffusionRule:
         of :math:`\lambda` through the residual (`explicit_problem`). The form
         passes have nothing to contract: no pairs.
         """
-        from gfem._engine import drift_diffusion_jax as dj  # noqa: PLC0415
+        from gfem._engine import drift_diffusion_jax as dj
 
         wanted = wanted or frozenset()
         resolved = self.problem
@@ -1946,7 +1946,7 @@ class DriftDiffusionRule:
         The readouts are JAX functions of the states and of the coefficients,
         so a traced solve differentiates them (`gfem._engine.drift_diffusion_jax`).
         """
-        from gfem._engine import drift_diffusion_jax as dj  # noqa: PLC0415
+        from gfem._engine import drift_diffusion_jax as dj
 
         mesh = self._mesh
         section = self._section
@@ -1959,7 +1959,7 @@ class DriftDiffusionRule:
             jnp.asarray(outputs["fallback"]),
             resolved,
             section,
-            thickness,
+            thickness=thickness,
         )
         still = Mesh(mesh.imported_nodes, mesh._topology)  # noqa: SLF001
         n = section.n_section_nodes

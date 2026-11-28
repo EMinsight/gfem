@@ -149,9 +149,7 @@ def global_residual(
     net = node_means(resolved.carrier["net"], resolved, section)[nodes]
     delta = node_means(resolved.carrier["delta"], resolved, section)[nodes]
     v = resolved.voltages[point][which] / dd.VT
-    psi = jnp.where(
-        ohmic, jnp.arcsinh(net / (2 * delta)), resolved.offset[which]
-    )
+    psi = jnp.where(ohmic, jnp.arcsinh(net / (2 * delta)), resolved.offset[which])
     # a Schottky vertex pins its potential only; its quasi-Fermi rows are the
     # thermionic rows
     out = raw.at[nodes, 0].set(u[nodes, 0] - (psi + v))
@@ -219,6 +217,7 @@ def readouts(
     fallback: jax.Array,
     resolved: dd.Resolved,
     section: dd.Section,
+    *,
     thickness: float,
 ) -> Readouts:
     r"""The currents, charges, current density and carrier densities of ``states``.
@@ -299,4 +298,3 @@ def readouts(
         electrons=electrons,
         holes=holes,
     )
-

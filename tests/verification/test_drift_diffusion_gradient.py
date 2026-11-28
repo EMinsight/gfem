@@ -31,7 +31,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-import scipy.constants as sc
 import semiconductor_cases as cases
 from finite_differences import RTOL, assert_gradient_matches, derivative
 
@@ -51,9 +50,7 @@ HEIGHT = 0.001
 
 @pytest.fixture(scope="module")
 def strip(tmp_path_factory):
-    outer = cases.graded(
-        [-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0
-    )
+    outer = cases.graded([-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0)
     inner = np.linspace(-0.3, 0.3, 61)
     nodes = np.union1d(outer[(outer < -0.3) | (outer > 0.3)], inner)
     path = tmp_path_factory.mktemp("grad") / "strip.msh"
@@ -223,6 +220,7 @@ def test_the_anode_charge_does_not_read_the_lifetime_or_the_mobility(strip, name
 
 # --- the currents ---------------------------------------------------------------------
 
+
 # Forward current at 0.5 V. The step is where noise and truncation are both small:
 # $\varepsilon_f = 4\times10^{-8}$ puts the round-off at $6\times10^{-8}/h$ of $f$,
 # against a gate of $10^{-5}|g|$ ($= 1.9\times10^{-4} f$ per V for the bias, where
@@ -307,7 +305,10 @@ def test_a_zero_column_of_the_converged_jacobian_raises(strip, monkeypatch):
     ]
     section = dd.section_of(model)
     resolved = dd.resolve(
-        model, gfem.DriftDiffusion(doping, bias={"anode": [0.0]}), section, ("anode", "cathode")
+        model,
+        gfem.DriftDiffusion(doping, bias={"anode": [0.0]}),
+        section,
+        ("anode", "cathode"),
     )
     system = dd.System(section, resolved)
     solver = dd.Solver(system)

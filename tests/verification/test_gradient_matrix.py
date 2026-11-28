@@ -636,7 +636,10 @@ def _electrostatic_law_cells() -> list[Cell]:
 
 def _drift_diffusion_cells() -> list[Cell]:
     """The drift-diffusion terminal charge in the doping densities."""
-    return [Cell("drift_diffusion", "doping", "direct")]
+    return [
+        Cell("drift_diffusion", "doping", "direct"),
+        Cell("drift_diffusion", "eps_r", "direct"),
+    ]
 
 
 def _thermal_cells() -> list[Cell]:
@@ -3311,28 +3314,50 @@ def _thermal_options(cell: Cell, options):
     )
 
 
-def _drift_diffusion(d: Designs, _cell: Cell, options, seed: int) -> Case:
-    """The anode's terminal charge at -2 V, in the two dopings' factors."""
+def _drift_diffusion(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """The anode's terminal charge at -2 V, in the two dopings' factors or in eps_r.
+
+    The permittivity goes through a material field, which carries every row the
+    solve reads.
+    """
     mesh = d.junction_strip
     silicon = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
-    model = gfem.Model(
-        mesh,
-        materials={"p": silicon, "n": silicon},
-        boundaries=[gfem.Ohmic("anode"), gfem.Ohmic("cathode")],
-    )
+    rows = {
+        name: getattr(silicon, name)
+        for name in (
+            "eps_r",
+            "intrinsic_carrier_density",
+            "electron_lifetime",
+            "hole_lifetime",
+            "trap_level",
+            "electron_auger_coefficient",
+            "hole_auger_coefficient",
+            "mobility",
+        )
+    }
     rng = np.random.default_rng(13 + seed)
+    boundaries = [gfem.Ohmic("anode"), gfem.Ohmic("cathode")]
 
     def objective(x):
+        if cell.input == "eps_r":
+            field = gfem.MaterialField(**{**rows, "eps_r": x[0] * silicon.eps_r})
+            materials = {"p": field, "n": field}
+            amounts = (1e23, 1e23)
+        else:
+            materials = {"p": silicon, "n": silicon}
+            amounts = (x[0] * 1e23, x[1] * 1e23)
+        model = gfem.Model(mesh, materials=materials, boundaries=boundaries)
         doping = [
-            gfem.Doping.uniform("p", dopant="acceptor", density=x[0] * 1e23),
-            gfem.Doping.uniform("n", dopant="donor", density=x[1] * 1e23),
+            gfem.Doping.uniform("p", dopant="acceptor", density=amounts[0]),
+            gfem.Doping.uniform("n", dopant="donor", density=amounts[1]),
         ]
         problem = gfem.DriftDiffusion(doping, bias={"anode": [-2.0]})
         return gfem.solve(model, problem, options=options).charge[0, 0]
 
     # the charge's state error is 3e-14 relative: the step is the charge
     # tests' 1e-4, whose fourth-order truncation is far below the gate
-    return Case(objective, jnp.ones(2), rng, step=1e-4, taylor=1e-2)
+    size = 1 if cell.input == "eps_r" else 2
+    return Case(objective, jnp.ones(size), rng, step=1e-4, taylor=1e-2)
 
 
 def _steady_thermal(d: Designs, _cell: Cell, options, seed: int) -> Case:
@@ -3894,6 +3919,7 @@ BUILDERS = {
     ("piezoelectric", "nodes"): _piezoelectric,
     ("steady_thermal", "thermal_conductivity"): _steady_thermal,
     ("drift_diffusion", "doping"): _drift_diffusion,
+    ("drift_diffusion", "eps_r"): _drift_diffusion,
     **{
         ("transient_thermal", name): _transient_thermal
         for name in (*THERMAL_RANGES, "heat")
@@ -4393,6 +4419,7 @@ FAMILIES = [
     # trajectory, and the dissipation's adjoint
     Cell("steady_thermal", "thermal_conductivity", "direct"),
     Cell("drift_diffusion", "doping", "direct"),
+    Cell("drift_diffusion", "eps_r", "direct"),
     Cell("transient_thermal", "thermal_conductivity", "direct", variant="tr_bdf2-full"),
     Cell("transient_thermal", "heat", "direct", variant="theta-full-waveform"),
     Cell("dc_conduction", "conductivity", "direct", variant="dissipation"),

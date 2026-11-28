@@ -44,10 +44,11 @@ CLASSES = {
         "mass_density",
         "specific_heat",
         "thermo_optic_coefficient",
+        "semiconductor",
     ),
     "sheet fill": ("fill",),
     "sources": ("heat", "drive"),
-    None: ("lumped", "boundary_value"),
+    None: ("lumped", "boundary_value", "doping", "bias"),
 }
 
 
