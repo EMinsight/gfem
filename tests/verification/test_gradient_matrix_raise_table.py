@@ -1212,8 +1212,9 @@ EXPECTED |= {
     for out, reads in DD_READS.items()
     for kind in DD_KINDS
 }
+# (an input the coefficients never read has no path to the output to refuse)
 EXPECTED |= {
-    ("drift_diffusion", out, kind): RAISES
+    ("drift_diffusion", out, kind): ZERO if kind in DD_UNREAD else RAISES
     for out in ("capacitance", "conductance")
     for kind in DD_KINDS
 }
