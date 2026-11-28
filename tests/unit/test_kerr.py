@@ -295,26 +295,26 @@ def test_a_property_only_on_the_layer_is_refused_under_a_trace_too(strip):
 def _rule_points(space, raised=0):
     """Global points ``(n_el, n_q, 2 or 3)`` of the rule's points, in section order.
 
-    NGSolve itself maps the points: a coordinate function set into an
-    integration rule space holds the position of each of its points.
+    NGSolve itself maps the points: the coordinate functions evaluated on the
+    rule mapped to every element, element by element in rule order (a
+    coordinate set into the rule space would go through its SIMD evaluator,
+    which misplaces the points of a rule of more than one SIMD block).
     """
     import ngsolve as ngs
 
     section = space.section
     planar = len(section.normal) == 3
-    irs = ngs.comp.IntegrationRuleSpace(space.mesh, order=2 * space.order + raised)
-    local = []
-    for coordinate in (ngs.x, ngs.y) if planar else (ngs.x,):
-        gf = ngs.GridFunction(irs)
-        gf.Set(coordinate, ngs.VOL)
-        local.append(gf.vec.FV().NumPy().copy())
-    owner = np.array(
-        [list(irs.GetDofNrs(ngs.ElementId(ngs.VOL, e))) for e in range(space.mesh.ne)]
-    )
-    local = np.stack(local, axis=-1)[owner]  # (n_el, n_q, 2 or 1)
+    cell = ngs.ET.TRIG if planar else ngs.ET.SEGM
+    rule = ngs.IntegrationRule(cell, 2 * (2 * space.order + raised))
+    mapped = space.mesh.MapToAllElements({cell: rule}, ngs.VOL)
+    local = [
+        np.asarray(coordinate(mapped)).reshape(space.mesh.ne, len(rule.points))
+        for coordinate in ((ngs.x, ngs.y) if planar else (ngs.x,))
+    ]
+    local = np.stack(local, axis=-1)  # (n_el, n_q, 2 or 1)
     if not planar:
-        order = np.empty(len(owner), int)
-        order[np.asarray(space.element_segment)] = np.arange(len(owner))
+        order = np.empty(len(local), int)
+        order[np.asarray(space.element_segment)] = np.arange(len(local))
         local = local[order]
     shape = local.shape[:2]
     if planar:
@@ -322,7 +322,10 @@ def _rule_points(space, raised=0):
     return section.to_global(local.reshape(-1)).reshape(*shape, 2)
 
 
-@pytest.mark.parametrize("raised", [0, 2])
+# raised 12: the order-2 mode's rule of degree 32 holds 289 points per triangle,
+# more than one block of NGSolve's SIMD assembly at the 2 or 4 lanes of arm64
+# and AVX2, so that every point must read its own value across blocks
+@pytest.mark.parametrize("raised", [0, 2, 12])
 def test_the_planar_columns_are_the_field_at_the_rule_points(filled, raised):
     _, mode, _ = filled
     field = mode.e_field

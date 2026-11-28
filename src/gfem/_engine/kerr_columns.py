@@ -54,6 +54,20 @@ def _coo(form: Any, shape: tuple[int, int]) -> sp.csr_matrix:
     )
 
 
+def _pointwise(integrand: Any, rule: Any) -> Any:
+    """The integrator of ``integrand`` on ``rule``, scalar evaluation.
+
+    NGSolve's SIMD assembly feeds an element's rule in blocks of 64 SIMD
+    vectors (128 points with the 2 lanes of arm64, 256 with the 4 of AVX2),
+    and the rule space's SIMD evaluator puts a block's points on the DOFs from
+    0 and writes past the block for DOFs beyond it: a rule of more points than
+    a block (the 169 of degree 24 on arm64) gets the points of one block on
+    the DOFs of another, and stray values. The scalar evaluator reads each
+    point's number in the rule.
+    """
+    return ngs.SymbolicBFI(integrand, ngs.VOL, intrule=rule, simd_evaluate=False)
+
+
 def _point_maps(
     space: Any, raised: int
 ) -> tuple[list[sp.csr_matrix], np.ndarray, np.ndarray]:
@@ -77,7 +91,6 @@ def _point_maps(
             f"the integration rule space holds {irs.ndof} points, not {n_q} per "
             f"element on {n_el} elements."
         )
-    dx = ngs.dx(intrules={cell: rule})
     v = irs.TestFunction()
     if planar:
         et, en = space.space.TrialFunction()
@@ -87,10 +100,10 @@ def _point_maps(
     mats = []
     for comp in comps:
         form = ngs.BilinearForm(space.space, irs)
-        form += comp * v * dx
+        form += _pointwise(comp * v, rule)
         mats.append(_coo(form, (irs.ndof, space.space.ndof)))
     mass = ngs.BilinearForm(irs)
-    mass += irs.TrialFunction() * v * dx
+    mass += _pointwise(irs.TrialFunction() * v, rule)
     w = _coo(mass, (irs.ndof, irs.ndof)).diagonal()
     if np.abs(w.imag).max() > 1e-14 * np.abs(w.real).max():  # pragma: no cover
         raise RuntimeError("the quadrature weights of the mode space are complex.")
@@ -112,12 +125,11 @@ def _plane_points(space: Any, point_dofs: np.ndarray, raised: int) -> np.ndarray
     h1 = ngs.H1(mesh, order=1)
     with serial_spaces():
         irs = ngs.comp.IntegrationRuleSpace(mesh, order=q, complex=True)
-    cell = ngs.ET.TRIG
-    dx = ngs.dx(intrules={cell: ngs.IntegrationRule(cell, 2 * q)})
+    rule = ngs.IntegrationRule(ngs.ET.TRIG, 2 * q)
     form = ngs.BilinearForm(h1, irs)
-    form += h1.TrialFunction() * irs.TestFunction() * dx
+    form += _pointwise(h1.TrialFunction() * irs.TestFunction(), rule)
     mass = ngs.BilinearForm(irs)
-    mass += irs.TrialFunction() * irs.TestFunction() * dx
+    mass += _pointwise(irs.TrialFunction() * irs.TestFunction(), rule)
     w = _coo(mass, (irs.ndof, irs.ndof)).diagonal()
     at_vertices = np.array([v.point for v in mesh.vertices])[:, :2]
     nodal = _coo(form, (irs.ndof, h1.ndof)) @ at_vertices / w[:, None]
