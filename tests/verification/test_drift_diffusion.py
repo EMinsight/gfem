@@ -1,15 +1,21 @@
-"""Drift-diffusion on a strip PN junction: the ohmic DC solve and its refusals.
+"""Drift-diffusion on strip PN junctions: the ohmic DC solve, its closed forms.
 
-The strip is the slab of a one-dimensional 1e17/1e17 cm^-3 junction, 2 um per
-side, one element across, graded from 2.5 nm at the junction to 50 nm. Its
-terminal currents and contact charges satisfy two exact identities of the
-discretization (the contacts' weights partition unity; the Poisson stiffness
-rows sum to zero), and its vertex values at the contacts are the closed forms
-of an ohmic contact.
+The strip is the slab of a one-dimensional junction, one element across. The
+first group runs a 1e17/1e17 cm^-3 junction, 2 um per side, graded from 2.5 nm
+at the junction to 50 nm: its terminal currents and contact charges satisfy two
+exact identities of the discretization (the contacts' weights partition unity;
+the Poisson stiffness rows sum to zero), and its vertex values at the contacts
+are the closed forms of an ohmic contact. The closed-form group checks the
+built-in potential, the depletion capacitance, the long-base diode and current
+conservation on 1 nm high strips; then come the Debye-length warning, the job
+file and the refusals.
 """
 
+import dataclasses
+import re
 import warnings
 
+import jax
 import numpy as np
 import pytest
 import scipy.constants as sc
@@ -25,12 +31,12 @@ VT = sc.k * 300.0 / sc.e
 NI = SILICON.intrinsic_carrier_density
 
 
-def _model(path, regions, nodes, *, boundaries=None):
-    sc_cases.write_strip(path, nodes, regions)
+def _model(path, regions, nodes, *, boundaries=None, width=0.05, material=SILICON):
+    sc_cases.write_strip(path, nodes, regions, width=width)
     mesh = gfem.Mesh.from_gmsh_cross_section(str(path), "um")
     return gfem.Model(
         mesh,
-        materials={name: SILICON for name, _, _ in regions},
+        materials={name: material for name, _, _ in regions},
         boundaries=boundaries or [gfem.Ohmic(name) for name in sc_cases.CONTACTS],
     )
 
@@ -47,7 +53,10 @@ def junction(tmp_path_factory):
     path = tmp_path_factory.mktemp("pn") / "pn.msh"
     nodes = sc_cases.graded([0.0], fine=0.0025, coarse=0.05, ratio=1.3, lo=-2.0, hi=2.0)
     model = _model(path, [("p", -2, 0), ("n", 0, 2)], nodes)
-    result = gfem.solve(model, gfem.DriftDiffusion(_doping(), bias={"anode": BIAS}))
+    # 50 nm high, every diagonal is at least 50 nm: coarser than 1.5 Debye
+    # lengths (12.9 nm at 1e17) where the junction depletes.
+    with pytest.warns(gfem.UnresolvedDebyeLengthWarning):
+        result = gfem.solve(model, gfem.DriftDiffusion(_doping(), bias={"anode": BIAS}))
     return model, result
 
 
@@ -211,15 +220,277 @@ def test_an_undoped_region_solves_as_intrinsic(tmp_path):
         [("p", -1, -0.3), ("i", -0.3, 0.3), ("n", 0.3, 1)],
         nodes,
     )
-    result = gfem.solve(
-        model, gfem.DriftDiffusion(_doping(), bias={"anode": [0.0, 0.3]})
-    )
+    with pytest.warns(gfem.UnresolvedDebyeLengthWarning):  # 50 nm at 1e17
+        result = gfem.solve(
+            model, gfem.DriftDiffusion(_doping(), bias={"anode": [0.0, 0.3]})
+        )
     middle = _points(model, [0.0])
     # The intrinsic region between 1e17 sides is depleted at equilibrium, and
     # forward bias raises the carriers there; the doping there is exactly 0.
     assert float(result.doping.at(middle)[0]) == 0.0
     assert np.all(np.isfinite(np.asarray(result.potential(1).coefficients)))
     assert np.asarray(result.current)[1, 0] > 0
+
+
+# --- closed forms -----------------------------------------------------------------
+
+#: The height (um) of the closed-form strips: 1 nm, so a triangle's longest
+#: edge is its cell's width and the Debye-length check sees the cells.
+THIN = 0.001
+EPS = 11.7 * sc.epsilon_0
+JUNCTION = [("p", -2, 0), ("n", 0, 2)]
+
+
+def _resolved(model, problem):
+    """``problem`` solved on ``model``, which must resolve its Debye lengths."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.UnresolvedDebyeLengthWarning)
+        return gfem.solve(model, problem)
+
+
+def _triangles(model):
+    """The section's vertices ``(n, 3)``, front triangles and their areas (m^2)."""
+    mesh = model.mesh
+    n = len(mesh.imported_nodes) // 2
+    nodes = np.asarray(mesh.nodes)[:n]
+    tris = np.asarray(mesh.triangles)[mesh.elements("front")]
+    a = nodes[tris[:, 1]] - nodes[tris[:, 0]]
+    b = nodes[tris[:, 2]] - nodes[tris[:, 0]]
+    return nodes, tris, abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2
+
+
+def _mid(model, x):
+    """Points at ``x`` (m) half way up the strip, mid-thickness."""
+    y = np.asarray(model.mesh.nodes)[:, 1]
+    middle = y.min() + np.ptp(y) / 2
+    thickness = model.mesh.section_thickness
+    return np.array([[xi, middle, thickness / 2] for xi in x])
+
+
+def _area(model):
+    """The strip's cross-section normal to x (m^2): height times thickness."""
+    return THIN * 1e-6 * model.mesh.section_thickness
+
+
+@pytest.fixture(scope="module")
+def thin(tmp_path_factory):
+    """2 um per side, 2.5 nm at the junction grown by 1.1 to 50 nm, 1 nm high.
+
+    The growth of 1.1 keeps every depleted cell within 1.5 Debye lengths at
+    equilibrium and forward bias (1.15 leaves one cell at 1.58).
+    """
+    nodes = sc_cases.graded([0.0], fine=0.0025, coarse=0.05, ratio=1.1, lo=-2, hi=2)
+    path = tmp_path_factory.mktemp("thin") / "thin.msh"
+    return _model(path, JUNCTION, nodes, width=THIN)
+
+
+# Tests 1 and 6 compile the element functions for their mesh (about 2.5 s) and
+# solve, so they belong to this tier and not to the unit tier.
+
+
+def test_the_equilibrium_holds_the_built_in_potential(thin):
+    na, nd = DENSITY, 10 * DENSITY
+    result = _resolved(thin, gfem.DriftDiffusion(_doping(n_density=nd)))
+    # 1.5 um from the junction is over 100 Debye lengths (12.9 nm at 1e17)
+    # beyond the depletion edge, where neutrality holds to e^{-100}. The
+    # discrete neutral potential is V_T asinh(C/2n_i), which differs from the
+    # log form by (n_i/N)^2 = 1e-14; Newton stops at an update of 1e-10 V_T
+    # (3e-12 V). Measured 4e-14 V.
+    psi = np.asarray(result.potential(0).at(_mid(thin, [-1.5e-6, 1.5e-6])))
+    built_in = VT * np.log(na * nd / NI**2)
+    assert abs(psi[1] - psi[0] - built_in) <= 1e-9
+    # The equilibrium solve ends with one coupled Newton step at 0 V. Its
+    # exact answer is \phi = 0, but it starts from the continuity residuals at
+    # \phi = 0, which are the round-off of edge fluxes that cancel in pairs
+    # (each as large as the drift or the diffusion current, n_i e^{\psi/V_T}
+    # with \psi/V_T up to 20). Measured |\phi| = 1.5e-13 V; 1e-11 V keeps a
+    # margin of 65 for another platform's factorization order.
+    for phi in result.quasi_fermi(0):
+        assert np.abs(np.asarray(phi.coefficients)).max() <= 1e-11
+    # np / n_i^2 = e^{(\phi_p - \phi_n)/V_T}: its deviation is at most
+    # 2e-11 V / V_T = 8e-10 plus the exponentials' round-off (\epsilon times
+    # |\psi|/V_T, 1e-14). Measured 6e-12.
+    n = np.asarray(result.electrons(0).coefficients)
+    p = np.asarray(result.holes(0).coefficients)
+    np.testing.assert_allclose(n * p / NI**2, 1.0, rtol=1e-9, atol=0)
+
+
+def test_the_forward_current_is_conserved_along_the_strip(thin):
+    result = _resolved(thin, gfem.DriftDiffusion(_doping(), bias={"anode": [0.6]}))
+    current = np.asarray(result.current)[0]
+    # The contacts' weights are 1 - w and w: both sums hold the same edge
+    # fluxes, so the sum is round-off of one addition per edge (1e-16).
+    assert abs(current.sum()) <= 1e-7 * abs(current).max()
+    nodes = sc_cases.graded([0.0], fine=0.0025, coarse=0.05, ratio=1.1, lo=-2, hi=2)
+    cells = 0.5 * (nodes[1:] + nodes[:-1])
+    # A graded strip is not exactly one-dimensional: a vertex's lumped area is
+    # (h_{i-1} + 2 h_i)/6 times the height on the bottom row and
+    # (2 h_{i-1} + h_i)/6 on the top one, so where the space charge is large
+    # the two rows differ and the per-triangle current density varies by 1e-4
+    # around the junction. Away from it (|x| >= 0.3 um, over 20 Debye lengths
+    # beyond the 0.06 um depletion edge) it is constant to 1.6e-8 (measured),
+    # well inside the 1e-6 asked; the strip's integral is the terminal current.
+    far = np.abs(cells) >= 0.3
+    jx = np.asarray(result.current_density(0)[0].at(_mid(thin, 1e-6 * cells[far])))
+    assert np.ptp(jx) <= 1e-6 * abs(jx.mean())
+    assert abs(jx.mean() * _area(thin) / current[0] - 1) <= 1e-6
+
+
+#: The long-base diode: 200 um per side, so the bases are 2 and 3.7 diffusion
+#: lengths long, and the trap 0.5 V above the intrinsic level.
+LONG_SIDE = 200.0
+LIFETIME = 1e-7
+TRAP = 0.5
+
+
+def _long_base_nodes():
+    """2.5 nm within 0.15 um of the junction, then grown by 1.1 to SIDE / 100."""
+    half, h = [0.0], 0.0025
+    while half[-1] < LONG_SIDE:
+        half.append(min(half[-1] + h, LONG_SIDE))
+        if half[-1] > 0.15:
+            h = min(h * 1.1, LONG_SIDE / 100)
+    half = np.array(half)
+    return np.concatenate([-half[::-1], half[1:]])
+
+
+def test_the_long_base_diode_follows_the_shockley_closed_form(tmp_path):
+    material = dataclasses.replace(
+        gfem.materials.silicon_static(lifetimes=(LIFETIME, LIFETIME)),
+        mobility=gfem.Mobility.constant(0.14, 0.045),
+        electron_auger_coefficient=None,
+        hole_auger_coefficient=None,
+        trap_level=TRAP,
+    )
+    nodes = _long_base_nodes()
+    regions = [("p", -LONG_SIDE, 0), ("n", 0, LONG_SIDE)]
+    model = _model(tmp_path / "long.msh", regions, nodes, width=THIN, material=material)
+    voltages = [0.2, 0.3, 0.4, 0.5, 0.6, -0.5, -2.0]
+    result = _resolved(model, gfem.DriftDiffusion(_doping(), bias={"anode": voltages}))
+    # Shockley-Read-Hall at low injection in a base doped N:
+    # R = N\Delta/(\tau (N + n_1 + p_1)), so both sides have
+    # \tau_\mathrm{eff} = \tau (1 + (n_1 + p_1)/N) with n_1 = n_i e^{E_t/V_T}
+    # and p_1 = n_i e^{-E_t/V_T}.
+    n1, p1 = NI * np.exp(TRAP / VT), NI * np.exp(-TRAP / VT)
+    tau = LIFETIME * (1 + (n1 + p1) / DENSITY)
+    diffusivity = np.array([0.14, 0.045]) * VT
+    length = np.sqrt(diffusivity * tau)
+    built_in = VT * np.log(DENSITY**2 / NI**2)
+    current = np.asarray(result.current)[:, 0] / _area(model)
+    for k, v in enumerate(voltages):
+        depletion = np.sqrt(4 * EPS / (sc.e * DENSITY) * (built_in - v - 2 * VT))
+        base = LONG_SIDE * 1e-6 - depletion / 2  # each neutral base
+        saturation = (
+            sc.e
+            * NI**2
+            / DENSITY
+            * np.sum(diffusivity / length / np.tanh(base / length))
+        )
+        closed = saturation * np.expm1(v / VT)
+        # The closed form leaves out the depletion region's recombination
+        # (about 1e-3 of the diffusion current) and the minority carriers'
+        # drift in the bases: measured 8.9e-4 forward, 1.3e-3 at -0.5 V and
+        # 1.9e-3 at -2 V, and 5e-3 keeps a margin of 2.6.
+        assert abs(current[k] / closed - 1) <= 5e-3, (v, current[k], closed)
+
+
+# --- the Debye-length warning -------------------------------------------------------
+
+
+def _debye_warnings(model, problem):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        gfem.solve(model, problem)
+    return [
+        str(w.message)
+        for w in caught
+        if issubclass(w.category, gfem.UnresolvedDebyeLengthWarning)
+    ]
+
+
+def test_a_uniform_20_nm_strip_warns_once_for_its_depletion_region(tmp_path):
+    nodes = np.linspace(-2.0, 2.0, 201)
+    model = _model(tmp_path / "u20.msh", JUNCTION, nodes, width=THIN)
+    problem = gfem.DriftDiffusion(_doping(), bias={"anode": [0.0, -4.0]})
+    (message,) = _debye_warnings(model, problem)
+    ratio = float(re.search(r"longest edge ([0-9.]+) times", message).group(1))
+    # 20 nm cells against L_D = 12.9 nm at 1e17
+    assert ratio > 1.5
+    assert "Refine the mesh" in message
+    # Only the depleted cells count: the depletion region at -4 V spans
+    # 0.18 um per side, so at most the triangles within 0.25 um (50 of 400).
+    count = int(re.match(r"(\d+) elements", message).group(1))
+    assert 0 < count <= 2 * np.count_nonzero(np.abs(nodes[:-1] + 0.01) < 0.25)
+
+
+def _p_plus(window_start):
+    """1e17 cm^-3 p doping with a 1e19 cm^-3 edge about 100 nm wide."""
+    return [
+        gfem.Doping.uniform("p", dopant="acceptor", density=DENSITY),
+        gfem.Doping.diffusion(
+            "p",
+            dopant="acceptor",
+            surface_density=100 * DENSITY,
+            diffusion_length=1.0,
+            surface=THIN * 1e-6,
+            window=(window_start, None),
+            lateral_straggle=30e-9,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("nodes", "warns"),
+    [
+        # 5 nm over the transition (L_D is 1.3 nm at 1e19, but the space
+        # charge sits where the doping falls towards 1e17)
+        (np.unique(np.r_[0:0.3:0.1, 0.3:0.7:0.005, 0.7:1.01:0.1].round(9)), False),
+        (np.linspace(0, 1, 26), True),  # 40 nm everywhere
+    ],
+    ids=["resolved", "coarse"],
+)
+def test_a_graded_p_plus_transition_warns_only_when_coarse(tmp_path, nodes, warns):
+    model = _model(
+        tmp_path / "pp.msh",
+        [("p", 0, 1)],
+        nodes,
+        width=THIN,
+        boundaries=[gfem.Ohmic("anode")],
+    )
+    problem = gfem.DriftDiffusion(_p_plus(0.5e-6))
+    assert len(_debye_warnings(model, problem)) == int(warns)
+
+
+# --- the job file -------------------------------------------------------------------
+
+
+def test_a_drift_diffusion_job_round_trips_its_problem_and_result(thin, tmp_path):
+    problem = gfem.DriftDiffusion(_doping(), bias={"anode": [0.0, 0.3]})
+    job = gfem.Job.from_json(gfem.Job(thin, problem).to_json(tmp_path / "job.json"))
+    assert job.problem.doping == problem.doping
+    assert job.problem.bias == problem.bias
+    result = job.run(out=tmp_path / "out")
+    loaded = gfem.load_result(tmp_path / "out")
+    assert type(loaded) is gfem.DriftDiffusionResult
+    assert repr(loaded) == repr(result)
+    ours = jax.tree_util.tree_flatten_with_path(result)[0]
+    theirs = jax.tree_util.tree_flatten_with_path(loaded)[0]
+    assert [p for p, _ in ours] == [p for p, _ in theirs]
+    for (path, a), (_, b) in zip(ours, theirs, strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=str(path))
+    assert loaded.contacts == result.contacts
+
+
+def test_a_function_doping_has_no_job_file_form(thin, tmp_path):
+    doping = [
+        gfem.Doping.function("p", lambda x: DENSITY + 0 * x[:, 0], dopant="acceptor"),
+        gfem.Doping.uniform("n", dopant="donor", density=DENSITY),
+    ]
+    job = gfem.Job(thin, gfem.DriftDiffusion(doping))
+    with pytest.raises(
+        ValueError, match=r"Doping\.uniform, Doping\.implant or Doping\.diffusion"
+    ):
+        job.to_json(tmp_path / "job.json")
 
 
 # --- refusals ---------------------------------------------------------------------
