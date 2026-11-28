@@ -73,8 +73,10 @@ def test_bias_table_covers_every_contact(junction):
     assert result.bias.shape == (3, 2)
     np.testing.assert_array_equal(np.asarray(result.bias)[:, 0], BIAS)
     np.testing.assert_array_equal(np.asarray(result.bias)[:, 1], 0.0)
-    for name in ("capacitance", "conductance", "admittance"):
-        assert getattr(result, name) is None
+    # the matrices of every bias point; the admittance needs frequencies
+    assert result.capacitance.shape == (3, 2, 2)
+    assert result.conductance.shape == (3, 2, 2)
+    assert result.admittance is None
 
 
 def test_the_terminal_currents_sum_to_zero_and_follow_the_diode(junction):
