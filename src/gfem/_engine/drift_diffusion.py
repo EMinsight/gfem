@@ -556,8 +556,16 @@ def resolve(
     tris_c = section.carrier_tris
     tris_p = section.poisson_tris
     ids = section.node_ids
-    x_c = nodes[ids][tris_c] / L0
-    x_p = nodes[ids][tris_p] / L0
+    # the scaled coordinates are host values when the mesh is (a traced division
+    # by L0 may become a product by its reciprocal, one ulp away, and the strong
+    # inversion solves are sensitive to the last bit of the geometry)
+    xs = (
+        nodes
+        if is_traced(mesh.nodes)
+        else np.asarray(mesh.nodes)[: section.n_section_nodes, :2]
+    )
+    x_c = xs[ids][tris_c] / L0
+    x_p = xs[ids][tris_p] / L0
     tets = 3 * section.carrier_index
     region_of = _region_of(mesh, section.carrier_index)
     points = jnp.einsum("qv,evd->eqd", _RULE, nodes[ids][tris_c])
