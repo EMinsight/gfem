@@ -429,17 +429,23 @@ TRAP = 0.5
 
 
 def _long_base_nodes():
-    """2.5 nm within 0.15 um of the junction, then grown by 1.1 to SIDE / 100."""
-    half, h = [0.0], 0.0025
+    """5 nm within 0.15 um of the junction, then grown by 1.2 to 3 um.
+
+    252 cells: the 0.13 um depletion region at -2 V is within 0.15 um, and
+    5 nm is 0.4 Debye lengths. Against 440 cells (2.5 nm, grown by 1.1 to
+    2 um) the current moves by about 1e-4.
+    """
+    half, h = [0.0], 0.005
     while half[-1] < LONG_SIDE:
         half.append(min(half[-1] + h, LONG_SIDE))
         if half[-1] > 0.15:
-            h = min(h * 1.1, LONG_SIDE / 100)
+            h = min(h * 1.2, 3.0)
     half = np.array(half)
     return np.concatenate([-half[::-1], half[1:]])
 
 
-def test_the_long_base_diode_follows_the_shockley_closed_form(tmp_path):
+@pytest.fixture(scope="module")
+def long_base(tmp_path_factory):
     material = dataclasses.replace(
         gfem.materials.silicon_static(lifetimes=(LIFETIME, LIFETIME)),
         mobility=gfem.Mobility.constant(0.14, 0.045),
@@ -447,11 +453,13 @@ def test_the_long_base_diode_follows_the_shockley_closed_form(tmp_path):
         hole_auger_coefficient=None,
         trap_level=TRAP,
     )
-    nodes = _long_base_nodes()
+    path = tmp_path_factory.mktemp("long") / "long.msh"
     regions = [("p", -LONG_SIDE, 0), ("n", 0, LONG_SIDE)]
-    model = _model(tmp_path / "long.msh", regions, nodes, width=THIN, material=material)
-    voltages = [0.2, 0.3, 0.4, 0.5, 0.6, -0.5, -2.0]
-    result = _resolved(model, gfem.DriftDiffusion(_doping(), bias={"anode": voltages}))
+    return _model(path, regions, _long_base_nodes(), width=THIN, material=material)
+
+
+def _shockley(v):
+    """The long-base diode's current density (A/m^2) at ``v`` (V)."""
     # Shockley-Read-Hall at low injection in a base doped N:
     # R = N\Delta/(\tau (N + n_1 + p_1)), so both sides have
     # \tau_\mathrm{eff} = \tau (1 + (n_1 + p_1)/N) with n_1 = n_i e^{E_t/V_T}
@@ -461,21 +469,29 @@ def test_the_long_base_diode_follows_the_shockley_closed_form(tmp_path):
     diffusivity = np.array([0.14, 0.045]) * VT
     length = np.sqrt(diffusivity * tau)
     built_in = VT * np.log(DENSITY**2 / NI**2)
-    current = np.asarray(result.current)[:, 0] / _area(model)
+    depletion = np.sqrt(4 * EPS / (sc.e * DENSITY) * (built_in - v - 2 * VT))
+    base = LONG_SIDE * 1e-6 - depletion / 2  # each neutral base
+    saturation = (
+        sc.e * NI**2 / DENSITY * np.sum(diffusivity / length / np.tanh(base / length))
+    )
+    return saturation * np.expm1(v / VT)
+
+
+# The forward and reverse halves solve apart, so each stays a few seconds.
+@pytest.mark.parametrize(
+    "voltages", [[0.2, 0.3, 0.4, 0.5, 0.6], [-0.5, -2.0]], ids=["forward", "reverse"]
+)
+def test_the_long_base_diode_follows_the_shockley_closed_form(long_base, voltages):
+    problem = gfem.DriftDiffusion(_doping(), bias={"anode": voltages})
+    result = _resolved(long_base, problem)
+    current = np.asarray(result.current)[:, 0] / _area(long_base)
     for k, v in enumerate(voltages):
-        depletion = np.sqrt(4 * EPS / (sc.e * DENSITY) * (built_in - v - 2 * VT))
-        base = LONG_SIDE * 1e-6 - depletion / 2  # each neutral base
-        saturation = (
-            sc.e
-            * NI**2
-            / DENSITY
-            * np.sum(diffusivity / length / np.tanh(base / length))
-        )
-        closed = saturation * np.expm1(v / VT)
-        # The closed form leaves out the depletion region's recombination
-        # (about 1e-3 of the diffusion current) and the minority carriers'
-        # drift in the bases: measured 8.9e-4 forward, 1.3e-3 at -0.5 V and
-        # 1.9e-3 at -2 V, and 5e-3 keeps a margin of 2.6.
+        closed = _shockley(v)
+        # The closed form leaves out the depletion region's recombination and
+        # generation (about 1e-3 of the diffusion current) and the minority
+        # carriers' drift in the bases: measured 1e-3 forward, 1.4e-3 at
+        # -0.5 V and 2e-3 at -2 V (1.9e-3 on 440 cells); 5e-3 keeps a margin
+        # of 2.5.
         assert abs(current[k] / closed - 1) <= 5e-3, (v, current[k], closed)
 
 
