@@ -114,13 +114,16 @@ def _coefficients(
     return out
 
 
-def _element_rise(rise: Any, mesh: Mesh, tets: np.ndarray, owner: str) -> jax.Array:
+def _element_rise(
+    rise: Any, mesh: Mesh, tets: np.ndarray, owner: str, degree: int | None = None
+) -> jax.Array:
     """The mean of ``rise`` over each of ``tets`` of ``mesh``.
 
     On the rise's own mesh, the exact element mean (`gfem.element_mean`'s
     kernel). On another mesh, the quadrature mean of the rise at points of
-    each tetrahedron located in the rise's mesh, exact to the rise's order
-    when the meshes coincide. Linear in the rise's coefficients.
+    each tetrahedron located in the rise's mesh, of degree ``degree`` (the
+    rise's order by default), exact to the rise's order when the meshes
+    coincide. Linear in the rise's coefficients.
 
     Raises:
         TypeError: ``rise`` is not a scalar `gfem.Field`.
@@ -141,7 +144,7 @@ def _element_rise(rise: Any, mesh: Mesh, tets: np.ndarray, owner: str) -> jax.Ar
             f"{owner}: {{n}} of its elements are outside the rise's support (the "
             "thermal domain), where the rise has no value.",
         )
-    bary, weights = _probe.engine().tetrahedron_rule(rise.order)
+    bary, weights = _probe.engine().tetrahedron_rule(degree or rise.order)
     corners = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[tets]]
     points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
     try:

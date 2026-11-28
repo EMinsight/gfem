@@ -168,6 +168,10 @@ from gfem.photon_pairs import (  # noqa: E402
     sfwm,
     spdc,
 )
+from gfem.plasma_dispersion import (  # noqa: E402
+    PlasmaDispersionShift,
+    plasma_dispersion_shift,
+)
 from gfem.problems import (  # noqa: E402
     Bend,
     DampingFrame,
@@ -341,6 +345,7 @@ __all__ = [
     "Piezoelectric",
     "PiezoelectricResult",
     "PlaneWave",
+    "PlasmaDispersionShift",
     "PolarizationSource",
     "PortGeometryError",
     "PortMode",
@@ -427,6 +432,7 @@ __all__ = [
     "optical_force",
     "optomechanical_coupling",
     "optomechanical_overlap",
+    "plasma_dispersion_shift",
     "power_flow",
     "purcell_factor",
     "quantum",
