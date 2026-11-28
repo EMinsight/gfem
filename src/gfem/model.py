@@ -7,7 +7,7 @@ import itertools
 import math
 import types
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import jax
 import numpy as np
@@ -81,6 +81,7 @@ from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
     from gfem._field import Field
+    from gfem.results import DriftDiffusionResult
 
 __all__ = [
     "PEC",
@@ -979,6 +980,47 @@ class Model:
         from gfem.thermo_optic import with_temperature_rise
 
         return with_temperature_rise(self, rise)
+
+    def with_carriers(
+        self,
+        carriers: DriftDiffusionResult,
+        *,
+        point: int | None = None,
+        frequency: float,
+        law: Literal["nedeljkovic", "soref"] = "nedeljkovic",
+    ) -> Model:
+        r"""A new model whose permittivity follows the carriers of a bias point.
+
+        Each optical region that shares a name with a carrier region of
+        ``carriers`` gets a `MaterialField` with, per element,
+        :math:`\varepsilon_r = (n_0 + \Delta n_e - i\Delta\alpha_e/(2k_0))^2`:
+        :math:`n_0 = \sqrt{\varepsilon_r}` of its material (the carrier-free
+        index), :math:`\Delta n_e` and :math:`\Delta\alpha_e` the plasma-dispersion
+        ``law`` at the absolute electron and hole densities averaged over the
+        element (the exact element mean on the carriers' own mesh, else the
+        degree-4 quadrature mean at points located in it) and :math:`k_0 =
+        2\pi f/c`. Any optical solve then reads the carriers: a `gfem.PortMode`
+        re-solve checks `gfem.plasma_dispersion_shift`'s first order.
+
+        Args:
+            carriers: A `gfem.DriftDiffusionResult`.
+            point: The bias point, ``None`` for a result with one point.
+            frequency: The optical frequency, Hz, of a wavelength from 1.50 to
+                1.60 um.
+            law: ``"nedeljkovic"`` or ``"soref"``.
+
+        Raises:
+            ValueError: The wavelength is outside 1.50 to 1.60 um, ``law`` is
+                unknown, ``point`` is ``None`` with several bias points or out of
+                range, no region shares a name with a carrier region, or an
+                element lies outside the carriers' mesh or support (the message
+                names the point).
+            NotImplementedError: A carrier region is lossy, has a permittivity
+                law or is anisotropic.
+        """
+        from gfem.plasma_dispersion import with_carriers
+
+        return with_carriers(self, carriers, point, frequency, law)
 
     # --- pytree ---------------------------------------------------------------
 

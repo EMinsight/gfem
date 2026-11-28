@@ -7,9 +7,14 @@ intervals of $x$ and the two ends are named contact lines. Every cell is one
 element across, so the front triangles of the slab section carry the 1D device.
 """
 
+import functools
+import importlib.util
 from pathlib import Path
 
 import numpy as np
+import scipy.constants as sc
+
+import gfem
 
 #: The contact lines at the ends of a strip, left and right.
 CONTACTS = ("anode", "cathode")
@@ -88,3 +93,70 @@ def write_strip(path: Path, xs, regions, *, width: float = 0.05) -> Path:
     text += ["$EndElements", ""]
     path.write_text("\n".join(text), encoding="utf-8")
     return path
+
+
+#: The rib section of the plasma-dispersion recipe and its optical constants.
+N_SI, N_OX = 3.4777, 1.444
+LAMBDA = 1.55e-6
+FREQUENCY = sc.c / LAMBDA
+RIB_DOPING = 5e23
+
+
+@functools.cache
+def _rib_module():
+    """The recipe's netgen section builder, loaded by path."""
+    path = Path(__file__).parents[1] / "docs" / "recipes" / "pn_rib_section.py"
+    spec = importlib.util.spec_from_file_location("pn_rib_section", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def rib_mesh(h_junction, **lengths):
+    """The PN rib section meshed at ``h_junction`` (m) within ``band`` of the junction.
+
+    ``lengths`` are the recipe's other keyword lengths (``band``,
+    ``h_silicon``, ``half_width``, ...), in m.
+    """
+    return _rib_module().pn_rib_section(h_junction, **lengths)
+
+
+def rib_electrical(mesh, contacts=("anode", "cathode")):
+    """The electrical model of a rib mesh: silicon rib and slab, oxide excluded."""
+    si = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+    oxide = gfem.Material(eps_r=3.9)
+    return gfem.Model(
+        mesh,
+        materials={"rib": si, "slab": si, "box": oxide, "clad": oxide},
+        boundaries=[gfem.Ohmic(name) for name in contacts],
+        excluded={"semiconductor": ["box", "clad"]},
+    )
+
+
+def rib_doping():
+    """Acceptors left of the junction and donors right of it."""
+    return [
+        gfem.Doping.uniform(
+            ["rib", "slab"],
+            dopant="acceptor",
+            density=RIB_DOPING,
+            window=((None, 0.0), None),
+        ),
+        gfem.Doping.uniform(
+            ["rib", "slab"],
+            dopant="donor",
+            density=RIB_DOPING,
+            window=((0.0, None), None),
+        ),
+    ]
+
+
+def rib_optical(mesh, **core):
+    """The carrier-free optical model of a rib mesh, a wave port ``"wg"``."""
+    silicon = gfem.Material(eps_r=N_SI**2, **core)
+    oxide = gfem.Material(eps_r=N_OX**2)
+    return gfem.Model(
+        mesh,
+        materials={"rib": silicon, "slab": silicon, "box": oxide, "clad": oxide},
+        ports=[gfem.WavePort("wg", "front")],
+    )
