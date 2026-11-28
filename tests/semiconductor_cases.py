@@ -48,14 +48,17 @@ def graded(centers, *, fine, coarse, ratio, lo, hi):
     return np.array(keep)
 
 
-def write_strip(path: Path, xs, regions, *, width: float = 0.05) -> Path:
+def write_strip(
+    path: Path, xs, regions, *, width: float = 0.05, sheet: float | None = None
+) -> Path:
     """A strip over the nodes ``xs`` (um) of height ``width`` (um), as a msh 2.2 file.
 
     ``regions`` is a list of ``(name, x_min, x_max)``: a cell belongs to the region
     holding its midpoint. Lines ``"anode"`` (at ``xs[0]``) and ``"cathode"`` (at
     ``xs[-1]``) are the two ends. The triangles split each cell along the
     diagonal from its lower left to its upper right corner, so every angle is at
-    most a right angle.
+    most a right angle. ``sheet`` (a node of ``xs``) adds the interior line
+    ``"sheet"`` there, for a boundary the solve never reads.
     """
     xs = np.asarray(xs, dtype=float)
     n = len(xs)
@@ -81,6 +84,10 @@ def write_strip(path: Path, xs, regions, *, width: float = 0.05) -> Path:
     elements.append((1, line_tag + 1, (bottom(n - 1), top(n - 1))))
     names = [(2, tag, name) for name, tag in tags.items()]
     names += [(1, line_tag, CONTACTS[0]), (1, line_tag + 1, CONTACTS[1])]
+    if sheet is not None:
+        k = int(np.argmin(abs(xs - sheet)))
+        elements.append((1, line_tag + 2, (bottom(k), top(k))))
+        names.append((1, line_tag + 2, "sheet"))
     text = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$PhysicalNames"]
     text += [str(len(names))]
     text += [f'{dim} {tag} "{name}"' for dim, tag, name in names]

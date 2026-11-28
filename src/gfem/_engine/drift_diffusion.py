@@ -36,10 +36,13 @@ import scipy.sparse as sp
 import scipy.sparse.csgraph
 
 from gfem._boundaries import Gate, Ohmic, Schottky
+from gfem._checks import is_traced
+from gfem._engine.cache import Entry
 from gfem._engine.coefficients import element_values, p0
 from gfem._engine.fields import fe_space, vertex_dofs
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import factorize
+from gfem._materials import PROPERTIES, Blend, PermittivityLaw
 from gfem.errors import (
     DriftDiffusionConvergenceError,
     MissingMaterialPropertyError,
@@ -103,8 +106,34 @@ THERMIONIC_VELOCITY = (2.2e4, 5.8e3)
 #: $L_0 / (\mu_0 V_T)$.
 ROBIN_SCALE = L0 / (MU0 * VT)
 
-#: The degree-2 three-point rule of the triangle, barycentric.
-_RULE = np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
+
+def _degree_four_rule() -> tuple[np.ndarray, np.ndarray]:
+    """The degree-4 six-point rule of the triangle: barycentric points, weights.
+
+    Two orbits of three points (the closed forms of the symmetric rule), the
+    weights summing to one. A Gaussian implant varies on the element scale
+    near its peak, which the degree-2 rule misses.
+    """
+    root = np.sqrt(38 - 44 * np.sqrt(2 / 5))
+    a = (8 - np.sqrt(10) + root) / 18
+    b = (8 - np.sqrt(10) - root) / 18
+    spread = np.sqrt(213125 - 53320 * np.sqrt(10))
+    wa, wb = (620 + spread) / 3720, (620 - spread) / 3720
+    points, weights = [], []
+    for corner, weight in ((a, wa), (b, wb)):
+        rest = 1 - 2 * corner
+        for k in range(3):
+            row = np.full(3, corner)
+            row[k] = rest
+            points.append(row)
+            weights.append(weight)
+    return np.array(points), np.array(weights)
+
+
+#: The degree-4 rule the doping profiles are averaged by, barycentric.
+_RULE, _RULE_WEIGHTS = _degree_four_rule()
+#: The default of each material property (NaN: none).
+_PROPERTY_DEFAULTS = {p.name: p.default for p in PROPERTIES}
 #: The edges of a triangle by local vertex pair.
 _EDGE_I = np.array([0, 0, 1])
 _EDGE_J = np.array([1, 2, 2])
@@ -166,7 +195,7 @@ def _mobilities(u: jax.Array, x: jax.Array, p: dict) -> tuple[jax.Array, jax.Arr
         mu = p["mu" + name]
         slope = grad.T @ u[:, k] * (VT / L0)
         field = jnp.sqrt(jnp.sum(slope**2) + FIELD_FLOOR**2)
-        on = p["sat_" + name]
+        on = p["sat_" + name] > 0.5
         # the unselected branch reads a harmless 1, so no nan reaches its derivative
         ratio = jnp.where(on, mu * field * p["inv_vsat_" + name], 1.0)
         beta = p["beta_" + name]
@@ -432,6 +461,9 @@ _SRH = ("electron_lifetime", "hole_lifetime")
 class Resolved:
     """The solve's inputs as JAX arrays: what the element function reads.
 
+    A JAX pytree: under `jax.grad` its leaves are the traced coefficients,
+    the solve's differentiable inputs.
+
     Attributes:
         coordinates_carrier, coordinates_poisson: Vertex coordinates in units
             of $L_0$, ``(n, 3, 2)``.
@@ -440,7 +472,7 @@ class Resolved:
         poisson: The Poisson-only triangles' ``lam2``.
         donor, acceptor: The element means of the donor and acceptor densities,
             1/m^3, per carrier triangle.
-        scale: $C_0$, 1/m^3.
+        scale: $C_0$, 1/m^3, a scalar (fixed, so never differentiated).
         voltages: The bias, ``(n_points, n_contacts)`` over every contact of
             the model, in V.
         offset: The potential, in $V_T$, of each contact's Dirichlet value
@@ -448,7 +480,7 @@ class Resolved:
             barrier, the work-function difference of a gate (0 for an ohmic
             contact, whose value follows the doping).
         thermionic: The coefficient arrays of the Schottky vertices (see
-            `thermionic_terms`), plus ``node`` (solve vertex) and ``contact``.
+            `thermionic_terms`): floats only, in `thermionic_index` order.
     """
 
     coordinates_carrier: jax.Array
@@ -457,10 +489,56 @@ class Resolved:
     poisson: dict
     donor: jax.Array
     acceptor: jax.Array
-    scale: float
+    scale: jax.Array
     voltages: jax.Array
-    offset: np.ndarray
+    offset: jax.Array
     thermionic: dict
+
+
+jax.tree_util.register_dataclass(
+    Resolved,
+    data_fields=[f.name for f in dataclasses.fields(Resolved)],
+    meta_fields=[],
+)
+
+
+def _material_values(
+    model: Model, name: str, tets: np.ndarray
+) -> tuple[jax.Array, np.ndarray]:
+    """Property ``name`` on the tetrahedra ``tets``, and where the model gives it.
+
+    A model without traced leaves reads `element_values`; a traced one reads
+    each region's `Material` or `MaterialField` value in JAX, so the property
+    keeps its dependence on the leaf. A property a region leaves out is NaN
+    (or its default) and not given.
+    """
+    if not is_traced(list(model.materials.values())):
+        values = element_values(model, name)[tets]
+        return jnp.asarray(values), ~np.isnan(values)
+    mesh = model.mesh
+    default = _PROPERTY_DEFAULTS[name]
+    out = jnp.full(len(tets), np.nan if default is None else default)
+    given = np.zeros(len(tets), dtype=bool)
+    region_of = _region_of(mesh, tets // 3)
+    for region in np.unique(region_of):
+        value = getattr(model.materials[str(region)], name)
+        if value is None:
+            continue
+        if isinstance(value, PermittivityLaw | Blend | tuple):
+            raise NotImplementedError(
+                f"Region {region!r} holds {name} as a law or as principal values, "
+                "which a drift-diffusion solve does not read: give one number."
+            )
+        inside = region_of == region
+        value = jnp.asarray(value)
+        if value.ndim:
+            # a MaterialField's values, one per element of the region in mesh order
+            at = np.searchsorted(mesh.elements(str(region)), tets[inside])
+            out = out.at[np.flatnonzero(inside)].set(value[at])
+        else:
+            out = jnp.where(inside, value, out)
+        given |= inside
+    return out, given
 
 
 def resolve(
@@ -468,25 +546,34 @@ def resolve(
 ) -> Resolved:
     """Build the element coefficients from the model's materials and the doping.
 
-    The doping profiles are averaged over each carrier triangle by the degree-2
+    The doping profiles are averaged over each carrier triangle by the degree-4
     rule; the mobility law is evaluated at the element's net impurity density
-    $N_D + N_A$.
+    $N_D + N_A$. Every step is JAX, so the coefficients of a traced model and
+    problem carry their dependence on the leaves.
     """
     mesh = model.mesh
-    nodes = np.asarray(mesh.nodes)[: section.n_section_nodes, :2]
+    nodes = jnp.asarray(mesh.nodes)[: section.n_section_nodes, :2]
     tris_c = section.carrier_tris
     tris_p = section.poisson_tris
     ids = section.node_ids
-    x_c = jnp.asarray(nodes[ids][tris_c] / L0)
-    x_p = jnp.asarray(nodes[ids][tris_p] / L0)
+    # the scaled coordinates are host values when the mesh is (a traced division
+    # by L0 may become a product by its reciprocal, one ulp away, and the strong
+    # inversion solves are sensitive to the last bit of the geometry)
+    xs = (
+        nodes
+        if is_traced(mesh.nodes)
+        else np.asarray(mesh.nodes)[: section.n_section_nodes, :2]
+    )
+    x_c = xs[ids][tris_c] / L0
+    x_p = xs[ids][tris_p] / L0
     tets = 3 * section.carrier_index
     region_of = _region_of(mesh, section.carrier_index)
-    points = np.einsum("qv,evd->eqd", _RULE, nodes[ids][tris_c])
+    points = jnp.einsum("qv,evd->eqd", _RULE, nodes[ids][tris_c])
     donor = jnp.zeros(len(tets))
     acceptor = jnp.zeros(len(tets))
-    flat = jnp.asarray(points.reshape(-1, 2))
+    flat = points.reshape(-1, 2)
     for doping in problem.doping:
-        mean = jnp.mean(doping.density(flat).reshape(-1, 3), axis=1)
+        mean = doping.density(flat).reshape(-1, len(_RULE)) @ _RULE_WEIGHTS
         inside = jnp.asarray(np.isin(region_of, doping.regions))
         mean = jnp.where(inside, mean, 0.0)
         if doping.dopant == "donor":
@@ -495,10 +582,10 @@ def resolve(
             acceptor = acceptor + mean
     net = donor - acceptor
     both = donor + acceptor
-    ni = element_values(model, "intrinsic_carrier_density")[tets]
-    scale = float(jnp.max(jnp.abs(net)))
-    if not scale > 0:
-        scale = float(np.max(ni))
+    ni, _ = _material_values(model, "intrinsic_carrier_density", tets)
+    # the scaling is fixed, so no derivative flows through it
+    scale = jax.lax.stop_gradient(jnp.max(jnp.abs(net)))
+    scale = jnp.where(scale > 0, scale, jax.lax.stop_gradient(jnp.max(ni)))
     mun = jnp.zeros(len(tets))
     mup = jnp.zeros(len(tets))
     for region in np.unique(region_of):
@@ -508,31 +595,32 @@ def resolve(
         mun = jnp.where(inside, law.electrons(both), mun)
         mup = jnp.where(inside, law.holes(both), mup)
     sat = _saturation(model, region_of)
-    taun, taup = (element_values(model, name)[tets] for name in _SRH)
-    srh = ~np.isnan(taun)
-    trap = np.nan_to_num(element_values(model, "trap_level")[tets]) / VT
-    auger_n = np.nan_to_num(element_values(model, "electron_auger_coefficient")[tets])
-    auger_p = np.nan_to_num(element_values(model, "hole_auger_coefficient")[tets])
-    eps = element_values(model, "eps_r")
+    taun, srh = _material_values(model, "electron_lifetime", tets)
+    taup, _ = _material_values(model, "hole_lifetime", tets)
+    trap, _ = _material_values(model, "trap_level", tets)
+    auger_n, _ = _material_values(model, "electron_auger_coefficient", tets)
+    auger_p, _ = _material_values(model, "hole_auger_coefficient", tets)
+    eps, _ = _material_values(model, "eps_r", 3 * section.poisson_index)
+    eps_c, _ = _material_values(model, "eps_r", tets)
     lam = EPS0 * VT / (Q * scale * L0**2)
     carrier = {
         "net": net / scale,
-        "lam2": jnp.asarray(eps[tets] * lam),
-        "delta": jnp.asarray(ni / scale),
+        "lam2": eps_c * lam,
+        "delta": ni / scale,
         "mun": mun,
         "mup": mup,
         "srh": jnp.asarray(srh.astype(float)),
-        "taun": jnp.asarray(np.where(srh, taun, 1.0)),
-        "taup": jnp.asarray(np.where(srh, taup, 1.0)),
-        "trap": jnp.asarray(trap),
-        "auger_n": jnp.asarray(auger_n * scale**2),
-        "auger_p": jnp.asarray(auger_p * scale**2),
+        "taun": jnp.where(srh, taun, 1.0),
+        "taup": jnp.where(srh, taup, 1.0),
+        "trap": jnp.nan_to_num(trap) / VT,
+        "auger_n": jnp.nan_to_num(auger_n) * scale**2,
+        "auger_p": jnp.nan_to_num(auger_p) * scale**2,
         "scale": jnp.full(len(tets), scale),
         **sat,
     }
-    poisson = {"lam2": jnp.asarray(eps[3 * section.poisson_index] * lam)}
+    poisson = {"lam2": eps * lam}
     offset, thermionic = _contact_terms(
-        model, section, nodes[ids] / L0, np.asarray(carrier["delta"])
+        model, section, nodes[ids] / L0, carrier["delta"]
     )
     return Resolved(
         coordinates_carrier=x_c,
@@ -551,58 +639,85 @@ def resolve(
 def _saturation(model: Model, region_of: np.ndarray) -> dict:
     """The per-element saturation arrays of the mobility laws (``sat_n``, ...).
 
-    An element of a region without a saturation velocity is off: its
-    mobility is the law's, untouched.
+    An element of a region without a saturation velocity is off (``sat`` 0):
+    its mobility is the law's, untouched. The velocity and exponent are JAX
+    values, so a traced law keeps its dependence.
     """
-    out = {
-        f"{key}_{k}": np.zeros(len(region_of), dtype=dtype)
-        for key, dtype in (("sat", bool), ("inv_vsat", float))
-        for k in "np"
-    }
-    out |= {f"beta_{k}": np.ones(len(region_of)) for k in "np"}
+    n = len(region_of)
+    sat = {k: np.zeros(n) for k in "np"}
+    inv = {k: jnp.zeros(n) for k in "np"}
+    beta = {k: jnp.ones(n) for k in "np"}
     for region in np.unique(region_of):
         law = cast("Mobility", model.materials[str(region)].mobility)
         if law.saturation_velocity is None:
             continue
         inside = region_of == region
         for k, name in enumerate("np"):
-            out[f"sat_{name}"][inside] = True
-            out[f"inv_vsat_{name}"][inside] = 1.0 / float(law.saturation_velocity[k])
-            out[f"beta_{name}"][inside] = float(law.saturation_exponent[k])
-    return {k: jnp.asarray(v) for k, v in out.items()}
+            sat[name][inside] = 1.0
+            inv[name] = jnp.where(
+                inside, 1.0 / jnp.asarray(law.saturation_velocity[k]), inv[name]
+            )
+            beta[name] = jnp.where(
+                inside, jnp.asarray(law.saturation_exponent[k]), beta[name]
+            )
+    out: dict = {}
+    for name in "np":
+        out[f"sat_{name}"] = jnp.asarray(sat[name])
+        out[f"inv_vsat_{name}"] = inv[name]
+        out[f"beta_{name}"] = beta[name]
+    return out
 
 
 def _band_value(
     model: Model, name: str, tris: np.ndarray, section: Section, contact: Any
-) -> float:
+) -> jax.Array:
     """The material row ``name`` of the carrier regions at ``tris``: one value.
 
     Raises:
         ValueError: The regions disagree on the value, which a contact reads as
-            one number.
+            one number (checked on concrete values only).
         MissingMaterialPropertyError: A region lacks the row.
     """
     tets = 3 * section.carrier_index[tris]
-    values = element_values(model, name)[tets]
+    values, given = _material_values(model, name, tets)
     regions = _region_of(model.mesh, section.carrier_index[tris])
-    missing = sorted({str(r) for r in regions[np.isnan(values)]})
+    missing = sorted({str(r) for r in regions[~given]})
     if missing:
         raise MissingMaterialPropertyError(
             [(r, name) for r in missing], "semiconductor"
         )
-    if not np.all(values == values[0]):
-        by_region = {str(r): float(values[regions == r][0]) for r in np.unique(regions)}
+    if not is_traced(values) and not np.all(
+        np.asarray(values) == np.asarray(values)[0]
+    ):
+        host = np.asarray(values)
+        by_region = {str(r): float(host[regions == r][0]) for r in np.unique(regions)}
         raise ValueError(
             f"{type(contact).__name__} on {contact.surface!r} reads {name} from the "
             f"carrier regions, which disagree: {by_region}. Give the regions "
             "the same value."
         )
-    return float(values[0])
+    return values[0]
+
+
+def thermionic_index(section: Section) -> dict:
+    """The solve vertex and the contact of each Schottky vertex, in `Resolved` order."""
+    nodes = [
+        section.contact_nodes[c] for c, k in enumerate(section.kinds) if k == "schottky"
+    ]
+    which = [c for c, k in enumerate(section.kinds) if k == "schottky"]
+    return {
+        "node": np.concatenate(nodes) if nodes else np.zeros(0, int),
+        "contact": np.concatenate(
+            [np.full(len(n), c) for n, c in zip(nodes, which, strict=True)]
+        ).astype(int)
+        if nodes
+        else np.zeros(0, int),
+    }
 
 
 def _contact_terms(
-    model: Model, section: Section, coords: np.ndarray, delta: np.ndarray
-) -> tuple[np.ndarray, dict]:
+    model: Model, section: Section, coords: jax.Array, delta: jax.Array
+) -> tuple[jax.Array, dict]:
     r"""The Dirichlet offsets of the non-ohmic contacts and the Schottky vertices.
 
     In the potential referenced to the intrinsic level (:math:`n =
@@ -616,11 +731,14 @@ def _contact_terms(
     level at :math:`-V + \Phi_m/q` in both the metal and the semiconductor
     (:math:`E_\mathrm{vac}/q = -\psi + \chi + (E_c - E_i)`), so
     :math:`\psi = V - (\Phi_m/q - \chi - (E_c - E_i))`.
+
+    The arrays are JAX values (the thermionic dict holds floats only: the
+    vertices and contacts they belong to are `thermionic_index`).
     """
     contacts = _contacts(model)
-    offset = np.zeros(len(contacts))
+    offset = [jnp.zeros(())] * len(contacts)
     tris = section.carrier_tris
-    keys = ("node", "contact", "delta", "n0", "p0", "w", "sn", "sp")
+    keys = ("delta", "n0", "p0", "w", "sn", "sp")
     rows: dict[str, list] = {k: [] for k in keys}
     for c, contact in enumerate(contacts):
         if isinstance(contact, Ohmic):
@@ -637,35 +755,25 @@ def _contact_terms(
         velocity = contact.velocity or THERMIONIC_VELOCITY
         nodes = section.contact_nodes[c]
         # each edge's length, half to each end: the vertex's share of the surface
-        weight = np.zeros(section.n_nodes)
+        weight = jnp.zeros(section.n_nodes)
         pairs = section.contact_edges[c]
-        length = np.linalg.norm(coords[pairs[:, 0]] - coords[pairs[:, 1]], axis=1)
-        np.add.at(weight, pairs[:, 0], length / 2)
-        np.add.at(weight, pairs[:, 1], length / 2)
-        total = np.zeros(section.n_nodes)
+        length = jnp.linalg.norm(coords[pairs[:, 0]] - coords[pairs[:, 1]], axis=1)
+        weight = weight.at[pairs[:, 0]].add(length / 2).at[pairs[:, 1]].add(length / 2)
+        total = jnp.zeros(section.n_nodes)
         count = np.zeros(section.n_nodes)
         for k in range(3):
-            np.add.at(total, tris[:, k], delta)
+            total = total.at[tris[:, k]].add(delta)
             np.add.at(count, tris[:, k], 1.0)
         node_delta = (total / np.maximum(count, 1.0))[nodes]
-        surface = np.exp(offset[c])
-        rows["node"].append(nodes)
-        rows["contact"].append(np.full(len(nodes), c))
+        surface = jnp.exp(offset[c])
         rows["delta"].append(node_delta)
         rows["n0"].append(node_delta * surface)
         rows["p0"].append(node_delta / surface)
         rows["w"].append(weight[nodes])
-        rows["sn"].append(np.full(len(nodes), ROBIN_SCALE * velocity[0]))
-        rows["sp"].append(np.full(len(nodes), ROBIN_SCALE * velocity[1]))
-    out = {
-        k: (
-            np.concatenate(v)
-            if v
-            else np.zeros(0, dtype=int if k in keys[:2] else float)
-        )
-        for k, v in rows.items()
-    }
-    return offset, out
+        rows["sn"].append(jnp.full(len(nodes), ROBIN_SCALE * velocity[0]))
+        rows["sp"].append(jnp.full(len(nodes), ROBIN_SCALE * velocity[1]))
+    out = {k: jnp.concatenate(v) if v else jnp.zeros(0) for k, v in rows.items()}
+    return jnp.stack(offset) if offset else jnp.zeros(0), out
 
 
 def _region_of(mesh: Any, triangles: np.ndarray) -> np.ndarray:
@@ -693,6 +801,14 @@ def _voltages(problem: DriftDiffusion, contacts: tuple[str, ...]) -> jax.Array:
 _MIN_BATCH = 64
 
 
+def pad_take(n: int) -> np.ndarray:
+    """The triangles of a padded batch of ``n``: each once, then copies of the first."""
+    size = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
+    if not n:
+        return np.zeros(0, dtype=int)
+    return np.concatenate([np.arange(n), np.zeros(size - n, int)])
+
+
 class _Batch:
     """The triangles of one element function, padded to a power of two.
 
@@ -705,10 +821,7 @@ class _Batch:
 
     def __init__(self, tris: np.ndarray, x: np.ndarray, coefficients: dict) -> None:
         self.n = len(tris)
-        size = max(_MIN_BATCH, 1 << max(self.n - 1, 0).bit_length())
-        take = np.concatenate([np.arange(self.n), np.zeros(size - self.n, int)])
-        if not self.n:
-            take = take[:0]
+        take = pad_take(self.n)
         self.tris = tris[take]
         self.x = x[take]
         self.coefficients = {k: v[take] for k, v in coefficients.items()}
@@ -769,7 +882,7 @@ class System:
         a = self.x_c[:, 1] - self.x_c[:, 0]
         b = self.x_c[:, 2] - self.x_c[:, 0]
         self.areas = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2
-        self.robin = _Robin(resolved.thermionic)
+        self.robin = _Robin({**resolved.thermionic, **thermionic_index(section)})
         self.robin_index = (self.robin.nodes[:, None] * 3 + np.arange(3)).reshape(-1, 3)
         self.robin_rows = np.repeat(self.robin_index, 3, axis=1).ravel()
         self.robin_cols = np.tile(self.robin_index, (1, 3)).ravel()
@@ -1114,11 +1227,24 @@ class _Factorization:
         self._handle = factorize(scaled, general=True)
         self._rows, self._cols = rows, cols
 
-    def solve(self, rhs: np.ndarray) -> np.ndarray:
-        """``matrix @ x = rhs``; ``rhs`` is a vector or the columns of a matrix."""
+    @property
+    def nbytes(self) -> int:
+        """The factor's bytes."""
+        return int(self._handle.nbytes)
+
+    def solve(self, rhs: np.ndarray, *, transpose: bool = False) -> np.ndarray:
+        """``matrix @ x = rhs`` (or with the transpose); ``rhs`` is a vector or columns.
+
+        The scaled matrix is :math:`S = D_r M D_c`, so :math:`M^{-1} b =
+        D_c S^{-1} D_r b` and :math:`M^{-T} b = D_r S^{-T} D_c b`.
+        """
         if self._rows is None or self._cols is None:
-            return self._handle.solve(rhs)
+            return self._handle.solve(rhs, transpose=transpose)
         scale = (slice(None),) + (None,) * (rhs.ndim - 1)
+        if transpose:
+            return self._rows[scale] * self._handle.solve(
+                self._cols[scale] * rhs, transpose=True
+            )
         return self._cols[scale] * self._handle.solve(self._rows[scale] * rhs)
 
     def free(self) -> None:
@@ -1153,6 +1279,49 @@ def _check_columns(jacobian: sp.csr_matrix, fixed: np.ndarray) -> None:
             "the vertex touches no element of its equation. Check the bias range "
             "against the doping and the mesh around that vertex."
         )
+
+
+# --- the kept factors ---------------------------------------------------------------
+
+
+def _converged_factor(solver: Solver, u: np.ndarray) -> Any:
+    """The factorization of the Newton matrix at the converged state ``u``.
+
+    Built as `Solver.newton` builds it (the fixed unknowns pinned), so the
+    transposed solve on it is the adjoint of the converged state.
+    """
+    jacobian = solver.system.jacobian(u.ravel())
+    _check_columns(jacobian, solver.fixed)
+    keep = sp.diags((~solver.fixed).astype(float))
+    pin = sp.diags(solver.fixed.astype(float))
+    return _Factorization((keep @ jacobian + pin).tocsc())
+
+
+class _Factors:
+    """The factorization of each bias point, an `Entry`'s handle.
+
+    Attributes:
+        handles: The factors in bias-point order (empty once freed).
+    """
+
+    def __init__(self, handles: list[Any]) -> None:
+        self.handles = handles
+
+    @property
+    def nbytes(self) -> int:
+        """The factors' bytes."""
+        return sum(int(h.nbytes) for h in self.handles)
+
+    def shared(self) -> dict[int, int]:
+        """The factors share nothing with other entries."""
+        return {}
+
+    def free(self, *, return_plans: bool = False) -> None:
+        """Free every factor."""
+        del return_plans
+        for handle in self.handles:
+            handle.free()
+        self.handles = []
 
 
 # --- readouts -----------------------------------------------------------------------
@@ -1222,7 +1391,7 @@ def unresolved_debye_length(
     where = x[worst].mean(axis=0) * L0 * 1e6
     k = int(first[worst])
     length = debye[worst] * L0 * 1e9
-    density = abs(net[worst]) * system.resolved.scale
+    density = abs(net[worst]) * float(system.resolved.scale)
     return (
         f"{flagged.size} elements with space charge are coarser than "
         f"{DEBYE_RATIO} Debye lengths. The worst, at (x, y) = ({where[0]:.4g}, "
@@ -1410,15 +1579,18 @@ class _Readout:
 class DriftDiffusionRule:
     """Host-side forward of a `DriftDiffusion` problem on a `Model`.
 
-    Ohmic, Schottky and gate contacts at DC bias are solved, not
-    differentiated yet.
+    Ohmic, Schottky and gate contacts at DC bias are solved. A traced solve
+    differentiates through the converged states: `vjp_problem` resolves the
+    coefficients in JAX, the host solves them, and the backward is one adjoint
+    solve per bias point on the factorization the forward kept, contracted with
+    the JAX derivative of the residual against the coefficients.
     """
 
     #: The operator family (a key of `sensitivity.PROPERTIES`).
     form = "drift_diffusion"
     physics = "semiconductor"
     problem_name = "drift-diffusion"
-    differentiable_outputs: ClassVar[frozenset[str]] = frozenset()
+    differentiable_outputs: ClassVar[frozenset[str]] = frozenset({"states"})
 
     def __init__(
         self,
@@ -1464,10 +1636,16 @@ class DriftDiffusionRule:
                 "DriftDiffusion solves the cross-section of a waveguide: read the "
                 "mesh with gfem.Mesh.from_gmsh_cross_section."
             )
-        self.problem = problem
+        #: The problem, or its coefficients (`Resolved`) on a traced solve's host.
+        self.problem: Any = problem
+        #: The problem as built.
         self.spec = problem
         self.options = options
         self._mesh = mesh
+        # the model of a traced solve, for `vjp_problem` to resolve its leaves
+        self._model: Model | None = model
+        self._traced = is_traced((model, problem))
+        self._resolved: Resolved | None = None
         contacts = _contacts(model)
         if not contacts:
             raise ValueError(
@@ -1503,33 +1681,137 @@ class DriftDiffusionRule:
                     "with excluded={'semiconductor': ...} carries no carriers."
                 )
         _check_materials(model, self.regions, self.active)
+        self._section = section_of(model)
 
-    def vjp_problem(self, problem: Any) -> Any:
-        """Gradients through a drift-diffusion solve are not available yet."""
-        del problem
-        raise NotImplementedError(
-            "jax.grad through gfem.solve(model, gfem.DriftDiffusion(...)) is not "
-            "available in this version of gfem."
+    def vjp_problem(self, problem: Any) -> Resolved:
+        """The solve's coefficients, resolved in JAX from the traced model and problem.
+
+        The doping means, mobilities, lifetimes, trap, Auger and permittivity
+        rows and the bias table are the leaves of the host solve; the model's
+        own leaves reach them through ordinary JAX differentiation of this
+        resolution, so the solve's custom derivative sees coefficients only.
+        """
+        model, self._model = self._model, None
+        if model is None:  # pragma: no cover - a rule resolves once
+            raise RuntimeError("The drift-diffusion rule has resolved its leaves.")
+        self._resolved = resolve(model, problem, self._section, self.contacts)
+        return self._resolved
+
+    # --- the differentiation interface ----------------------------------------------
+
+    #: The coefficients that only the readouts read, outside the host solve.
+    _READOUT_LEAVES: ClassVar[frozenset[str]] = frozenset(
+        {
+            ".donor",
+            ".acceptor",
+            ".scale",
+            ".carrier['scale']",
+            ".coordinates_carrier",
+            ".coordinates_poisson",
+        }
+    )
+
+    def role(self, kind: tuple) -> str:
+        """``"read"`` if the host solve depends on input ``kind``.
+
+        The coefficients are the solve's leaves (`Resolved`), except those the
+        readouts alone read (`_READOUT_LEAVES`, differentiated by JAX outside
+        the solve); every model leaf reaches the solve through them, so the
+        model's own leaves are unread, and the node coordinates are read and
+        refused (`unsupported_input`).
+        """
+        if kind[0] == "nodes":
+            return "read"
+        if kind[0] == "problem":
+            return "unread" if kind[1] in self._READOUT_LEAVES else "read"
+        return "unread"
+
+    def unsupported_input(self, kind: tuple) -> str | None:
+        """Why a read input cannot be differentiated: the node coordinates."""
+        if kind[0] == "nodes":
+            return (
+                "gradients of drift-diffusion results with respect to mesh node "
+                "coordinates (shape gradients) are not available in this version "
+                "of gfem; they are a follow-up"
+            )
+        return None
+
+    def nondifferentiable_output(self, name: str) -> str:
+        """The error message for a cotangent on output ``name``."""
+        return (
+            f"gfem cannot differentiate the {self.problem_name} output {name!r} in "
+            "this version. Wrap it in jax.lax.stop_gradient to use its value "
+            "without its derivative."
         )
+
+    def output_specs(self, model: Model) -> dict[str, jax.ShapeDtypeStruct]:
+        """Shape and dtype of each forward output (from the mesh topology)."""
+        del model
+        n_nodes = self._section.n_nodes
+        n_contacts = len(self.contacts)
+        return {
+            "states": jax.ShapeDtypeStruct(
+                (self.spec.n_points, n_nodes, 3), jnp.float64
+            ),
+            "weights": jax.ShapeDtypeStruct((n_contacts, n_nodes), jnp.float64),
+            "fallback": jax.ShapeDtypeStruct((n_contacts,), jnp.float64),
+            # the small-signal matrices: outputs the backward does not
+            # differentiate yet, so a cotangent on one raises
+            "capacitance": jax.ShapeDtypeStruct(
+                (self.spec.n_points, n_contacts, n_contacts), jnp.float64
+            ),
+            "conductance": jax.ShapeDtypeStruct(
+                (self.spec.n_points, n_contacts, n_contacts), jnp.float64
+            ),
+            **(
+                {
+                    "admittance": jax.ShapeDtypeStruct(
+                        (
+                            self.spec.n_points,
+                            len(self.spec.frequencies),
+                            n_contacts,
+                            n_contacts,
+                        ),
+                        jnp.complex128,
+                    )
+                }
+                if self.spec.frequencies
+                else {}
+            ),
+        }
 
     # --- the forward ---------------------------------------------------------------
 
     def forward(
         self, model: Model, *, keep: bool, request: SolveRequest | None = None
-    ) -> tuple[dict[str, Any], None]:
-        """Solve every bias point and read the terminal currents and charges.
+    ) -> tuple[dict[str, Any], Entry | None]:
+        """Solve every bias point.
+
+        With ``keep`` (a traced solve) the Jacobian at each converged state is
+        factorized and kept for the backward pass; an untraced solve keeps
+        nothing.
 
         Returns:
-            The state per point, the terminal currents (A) and contact charges
-            (C) of the slab, the small-signal matrices, and the current density
-            per point, and ``None`` (no cache entry).
+            ``{"states": (n_points, n_nodes, 3)}`` in units of $V_T$, the
+            doping-component weights of each contact (the terminal currents
+            and charges' weights, ``(n_contacts, n_nodes)``) and which
+            contacts fall back to their own reaction, and, if ``keep``, the
+            cache entry holding the factors, and the coefficients, for
+            `result`. The small-signal matrices ride along
+            (not differentiated).
         """
-        del request, keep
+        del request
+        if self._traced:
+            # the host model holds the concrete rows the traced one could not check
+            _check_materials(model, self.regions, self.active)
         section = section_of(model)
-        resolved = resolve(model, self.problem, section, self.contacts)
+        resolved = (
+            self.problem
+            if isinstance(self.problem, Resolved)
+            else resolve(model, self.spec, section, self.contacts)
+        )
         system = System(section, resolved)
         solver = Solver(system)
-        thickness = float(model.mesh.section_thickness or 1.0)
         components = doping_components(system, section.contact_nodes)
         weights, fallback, shared = self._weights(components, section.kinds)
         if shared.any():
@@ -1542,9 +1824,11 @@ class DriftDiffusionRule:
                 UserWarning,
                 stacklevel=5,
             )
-        read = _Readout()
-        scale = resolved.scale
-
+        states: list[np.ndarray] = []
+        smalls: list[Any] = []
+        factors: list[Any] = []
+        thickness = float(model.mesh.section_thickness or 1.0)
+        scale = float(resolved.scale)
         charged = [
             section.contact_poisson[c] if k == "gate" else section.contact_nodes[c]
             for c, k in enumerate(section.kinds)
@@ -1554,68 +1838,48 @@ class DriftDiffusionRule:
             system,
             solver,
             charged=charged,
-            frequencies=self.problem.frequencies,
+            frequencies=self.spec.frequencies,
             thickness=thickness,
             scale=scale,
         )
 
         def record(u: np.ndarray, voltages: np.ndarray) -> None:
             del voltages
-            raw = system.residual(u)
-            flux = system.edge_fluxes(u)
-            cur = np.zeros(len(self.contacts))
-            q = Q * VT * scale * MU0
-            for c, nodes in enumerate(section.contact_nodes):
-                if section.kinds[c] != "ohmic":
-                    continue
-                if fallback[c]:
-                    reaction = raw[3 * nodes + 1] + raw[3 * nodes + 2]
-                    cur[c] = q * float(np.sum(reaction))
-                else:
-                    w = weights[c][system.tris_c]
-                    cut = w[:, _EDGE_I] - w[:, _EDGE_J]
-                    cur[c] = q * float(np.sum(cut[..., None] * flux))
-            # a Schottky contact's current is its thermionic flux, exactly the
-            # balance of the rows it closes
-            robin = system.thermionic_currents(u)
-            for c in range(len(self.contacts)):
-                if section.kinds[c] == "schottky":
-                    mine = system.robin.contact == c
-                    cur[c] = q * float(np.sum(robin[mine]))
-            # the charge of a contact is the Poisson reaction at its vertices;
-            # the reaction of a gate's vertices is the charge on the metal
-            # (positive for a positive gate over a depleted p body)
-            chg = np.array(
-                [Q * scale * L0**2 * float(np.sum(raw[3 * rows])) for rows in charged]
-            )
-            read.states.append(u.reshape(-1, 3).copy())
-            read.current.append(cur * thickness)
-            read.charge.append(chg * thickness)
-            read.density.append(system.current_density(u))
-            read.small.append(small(u))
+            states.append(u.reshape(-1, 3).copy())
+            smalls.append(small(u))
+            if keep:
+                factors.append(_converged_factor(solver, u))
 
         targets = np.asarray(resolved.voltages)
-        solver.sweep(targets, record)
-        message = unresolved_debye_length(system, read.states, targets, self.contacts)
-        if message is not None:
-            warnings.warn(message, UnresolvedDebyeLengthWarning, stacklevel=5)
-        return {
-            "states": np.stack(read.states),
-            "current": np.stack(read.current),
-            "charge": np.stack(read.charge),
-            "j": np.stack(read.density),
-            "capacitance": np.stack([c for c, _, _ in read.small]),
-            "conductance": np.stack([g for _, g, _ in read.small]),
+        try:
+            solver.sweep(targets, record)
+            message = unresolved_debye_length(system, states, targets, self.contacts)
+            if message is not None:
+                warnings.warn(message, UnresolvedDebyeLengthWarning, stacklevel=5)
+        except BaseException:
+            for handle in factors:
+                handle.free()
+            raise
+        stack = np.stack(states)
+        outputs = {
+            "states": stack,
+            "weights": np.stack(weights),
+            "fallback": fallback.astype(float),
+            "capacitance": np.stack([c for c, _, _ in smalls]),
+            "conductance": np.stack([g for _, g, _ in smalls]),
             "admittance": (
-                np.stack([y for _, _, y in read.small])
-                if self.problem.frequencies
-                else None
+                np.stack([y for _, _, y in smalls]) if self.spec.frequencies else None
             ),
-            "bias": targets,
-            "section": section,
             "resolved": resolved,
-            "delta_nodes": solver.delta_nodes,
-        }, None
+        }
+        if not keep:
+            return outputs, None
+        entry = Entry(
+            physics=self.physics,
+            handle=_Factors(factors),
+            fields={"states": stack},
+        )
+        return outputs, entry
 
     def _weights(
         self, components: list[np.ndarray], kinds: tuple[str, ...]
@@ -1637,17 +1901,77 @@ class DriftDiffusionRule:
                     shared[i] |= kinds[j] == "ohmic"
         return [c.astype(float) for c in components], fallback, shared
 
+    # --- the backward ----------------------------------------------------------------
+
+    def backward(
+        self,
+        model: Model,  # noqa: ARG002
+        entry: Entry,
+        cotangents: dict[str, np.ndarray],
+        *,
+        wanted: frozenset | None = None,
+    ) -> list:
+        r"""The coefficients' cotangents from the states' cotangent.
+
+        At each bias point the converged state solves :math:`F(U, P) = 0`, so
+        with :math:`J^T\lambda = \bar U` on the factorization the forward kept,
+        :math:`\bar P = -(\partial F/\partial P)^T\lambda`, the JAX pull-back
+        of :math:`\lambda` through the residual (`explicit_problem`). The form
+        passes have nothing to contract: no pairs.
+        """
+        from gfem._engine import drift_diffusion_jax as dj
+
+        wanted = wanted or frozenset()
+        resolved = self.problem
+        states = entry.fields["states"]
+        ubar = np.asarray(cotangents["states"], dtype=float)
+        total = jax.tree.map(jnp.zeros_like, jax.tree.map(jnp.asarray, resolved))
+        for k, handle in enumerate(entry.handle.handles):
+            if not ubar[k].any():
+                continue
+            adjoint = handle.solve(ubar[k].ravel(), transpose=True)
+            grad = dj.pullback(
+                states[k], adjoint.reshape(-1, 3), resolved, k, self._section
+            )
+            total = jax.tree.map(jnp.add, total, grad)
+        leaves, _ = jax.tree_util.tree_flatten_with_path(total)
+        self._explicit = {
+            ("problem", jax.tree_util.keystr(path)): np.asarray(leaf)
+            for path, leaf in leaves
+            if ("problem", jax.tree_util.keystr(path)) in wanted
+        }
+        return []
+
+    def explicit_problem(self) -> dict[tuple, np.ndarray]:
+        """The coefficients' cotangents of the last backward, by input kind."""
+        return getattr(self, "_explicit", {})
+
     # --- the result -----------------------------------------------------------------
 
     def result(self, outputs: dict[str, Any]) -> DriftDiffusionResult:
-        """The public result from the forward outputs."""
+        """The public result from the forward outputs.
+
+        The readouts are JAX functions of the states and of the coefficients,
+        so a traced solve differentiates them (`gfem._engine.drift_diffusion_jax`).
+        """
+        from gfem._engine import drift_diffusion_jax as dj
+
         mesh = self._mesh
-        section: Section = outputs["section"]
-        resolved: Resolved = outputs["resolved"]
+        section = self._section
+        resolved: Resolved = outputs.get("resolved", self._resolved)
+        thickness = float(mesh.section_thickness or 1.0)
+        states = jnp.asarray(outputs["states"])
+        read = dj.readouts(
+            states,
+            jnp.asarray(outputs["weights"]),
+            jnp.asarray(outputs["fallback"]),
+            resolved,
+            section,
+            thickness=thickness,
+        )
         still = Mesh(mesh.imported_nodes, mesh._topology)  # noqa: SLF001
         n = section.n_section_nodes
         ids = section.node_ids
-        states = outputs["states"]
 
         def space(regions, excluded, kind, order):
             built, fes, _ = fe_space(still, regions, excluded, kind, order)
@@ -1670,12 +1994,12 @@ class DriftDiffusionRule:
             """``values`` ``(points, len(ids))`` onto the h1 dofs, both faces."""
             built, fes = space(regions, excluded, "h1", 1)
             dofs = vertex_dofs(fes, built)
-            out = np.zeros((values.shape[0], fes.ndof))
+            out = jnp.zeros((values.shape[0], fes.ndof))
             for face in (ids, ids + n):
                 d = dofs[face]
                 keep = d >= 0
-                out[:, d[keep]] = values[:, keep]
-            return jnp.asarray(out)
+                out = out.at[:, d[keep]].set(values[:, keep])
+            return out
 
         def tet_fields(regions, excluded, values):
             """``values`` ``(points, n_carrier_triangles)`` onto the l2 order-0 dofs."""
@@ -1683,42 +2007,39 @@ class DriftDiffusionRule:
             gf = ngs.GridFunction(fes)
             gf.Set(p0(built, np.arange(len(still.tetrahedra), dtype=float)))
             tet = np.rint(gf.vec.FV().NumPy()).astype(np.int64)
-            per_tet = np.zeros((values.shape[0], len(still.tetrahedra)))
+            # the carrier triangle each tetrahedron stands for (-1: none)
+            source = np.full(len(still.tetrahedra), -1)
             for k in range(3):
-                per_tet[:, 3 * section.carrier_index + k] = values
-            return jnp.asarray(per_tet[:, tet])
+                source[3 * section.carrier_index + k] = np.arange(
+                    len(section.carrier_index)
+                )
+            pick = source[tet]
+            return jnp.where(pick >= 0, values[:, np.maximum(pick, 0)], 0.0)
 
-        scale = resolved.scale
-        u = states
-        # node delta: the vertex's own carrier density scale is its mean over triangles
-        system_delta = outputs["delta_nodes"]
         psi = vertex_fields(
-            self._poisson_regions, self._poisson_excluded, u[:, :, 0] * VT
+            self._poisson_regions, self._poisson_excluded, states[:, :, 0] * VT
         )
-        mask = section.carrier_nodes
-        electrons = scale * system_delta * np.exp(u[:, :, 0] - u[:, :, 1])
-        holes = scale * system_delta * np.exp(u[:, :, 2] - u[:, :, 0])
         carriers = (self.regions, self._carrier_excluded)
-        zero = np.where(mask, 1.0, 0.0)
-        e_coef = vertex_fields(*carriers, np.where(mask, electrons, 0.0) * zero)
-        h_coef = vertex_fields(*carriers, np.where(mask, holes, 0.0) * zero)
-        fn_coef = vertex_fields(*carriers, np.where(mask, u[:, :, 1] * VT, 0.0))
-        fp_coef = vertex_fields(*carriers, np.where(mask, u[:, :, 2] * VT, 0.0))
-        j = outputs["j"]
-        jx = tet_fields(*carriers, j[:, :, 0])
-        jy = tet_fields(*carriers, j[:, :, 1])
-        net = np.asarray(resolved.donor - resolved.acceptor)
+        mask = jnp.asarray(section.carrier_nodes)
+        e_coef = vertex_fields(*carriers, read.electrons)
+        h_coef = vertex_fields(*carriers, read.holes)
+        fn_coef = vertex_fields(*carriers, jnp.where(mask, states[:, :, 1] * VT, 0.0))
+        fp_coef = vertex_fields(*carriers, jnp.where(mask, states[:, :, 2] * VT, 0.0))
+        jx = tet_fields(*carriers, read.density[:, :, 0])
+        jy = tet_fields(*carriers, read.density[:, :, 1])
+        net = resolved.donor - resolved.acceptor
         doping = tet_fields(*carriers, net[None, :])[0]
+        bias = resolved.voltages
         return DriftDiffusionResult(
             contacts=self.contacts,
-            bias=jnp.asarray(outputs["bias"]),
-            current=jnp.asarray(outputs["current"]),
-            charge=jnp.asarray(outputs["charge"]),
+            bias=bias,
+            current=read.current,
+            charge=read.charge,
             capacitance=jnp.asarray(outputs["capacitance"]),
             conductance=jnp.asarray(outputs["conductance"]),
             admittance=(
                 None
-                if outputs["admittance"] is None
+                if outputs.get("admittance") is None
                 else jnp.asarray(outputs["admittance"])
             ),
             doping=dataclasses.replace(
@@ -1736,16 +2057,21 @@ class DriftDiffusionRule:
             _phi_p=fp_coef,
             _jx=jx,
             _jy=jy,
-            _thickness=float(mesh.section_thickness or 1.0),
-            _frequencies=tuple(self.problem.frequencies),
+            _thickness=thickness,
+            _frequencies=tuple(self.spec.frequencies),
         )
 
 
 def _check_materials(
     model: Model, regions: tuple[str, ...], active: np.ndarray
 ) -> None:
-    """Raise when a carrier region lacks a row, or gives one lifetime of two."""
+    """Raise when a carrier region lacks a row, or gives one lifetime of two.
+
+    A traced model's values are not read: whether a row is given is what the
+    structure says, and the host solve checks the values.
+    """
     mesh = model.mesh
+    traced = is_traced(list(model.materials.values()))
     needed = ("intrinsic_carrier_density", "mobility")
     missing = []
     for region in regions:
@@ -1755,22 +2081,27 @@ def _check_materials(
             for name in needed
             if material is None or getattr(material, name, None) is None
         ]
-    ni = element_values(model, "intrinsic_carrier_density")
-    for region in regions:
-        tets = mesh.elements(region)
-        tets = tets[active[tets]]
-        if (
-            np.isnan(ni[tets]).any()
-            and (region, "intrinsic_carrier_density") not in missing
-        ):
-            missing.append((region, "intrinsic_carrier_density"))
+    if not traced:
+        ni = element_values(model, "intrinsic_carrier_density")
+        for region in regions:
+            tets = mesh.elements(region)
+            tets = tets[active[tets]]
+            if (
+                np.isnan(ni[tets]).any()
+                and (region, "intrinsic_carrier_density") not in missing
+            ):
+                missing.append((region, "intrinsic_carrier_density"))
     if missing:
         raise MissingMaterialPropertyError(missing, "semiconductor")
-    taus = [element_values(model, name) for name in _SRH]
+    taus = [] if traced else [element_values(model, name) for name in _SRH]
     for region in regions:
         tets = mesh.elements(region)
         tets = tets[active[tets]]
-        given = [bool(~np.isnan(t[tets]).all()) for t in taus]
+        if traced:
+            material = model.materials[region]
+            given = [getattr(material, name) is not None for name in _SRH]
+        else:
+            given = [bool(~np.isnan(t[tets]).all()) for t in taus]
         if given[0] != given[1]:
             raise ValueError(
                 f"Region {region!r} gives one carrier lifetime only: give both "

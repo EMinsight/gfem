@@ -601,6 +601,10 @@ LAW_FORMS = frozenset({"driven", "eigenmode", "electrostatic", "port mode"})
 #: Operator families with a load pass: their problem leaves are
 #: read, the power density by the pass, the others by the rule's explicit terms.
 LOAD_FORMS = frozenset({"steady_thermal", "transient_thermal"})
+#: Operator families whose rule resolves its problem into coefficient leaves and
+#: contracts their cotangents itself (`explicit_problem`): every problem leaf is
+#: read, and none is a load's density.
+SELF_CONTRACTED_FORMS = frozenset({"drift_diffusion"})
 #: Operator families whose sources' leaves (a polarization's values) are read:
 #: the rule's explicit terms (`explicit_problem`) give them.
 SOURCE_FORMS = frozenset({"driven"})
@@ -689,7 +693,9 @@ def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911
             "(shape gradients) are not available in this version of gfem"
         )
     if kind[0] == "problem" and (
-        form in LOAD_FORMS or (form in SOURCE_FORMS and is_source_leaf(kind))
+        form in LOAD_FORMS
+        or form in SELF_CONTRACTED_FORMS
+        or (form in SOURCE_FORMS and is_source_leaf(kind))
     ):
         return None
     if kind == BEND_RADIUS_KIND and form == "port mode":

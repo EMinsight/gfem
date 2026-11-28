@@ -616,10 +616,18 @@ class DriftDiffusionResult:
         current: The current in A flowing into the device through each
             contact, shape ``(n_points, n_contacts)``. The sum over contacts
             is zero up to round-off.
-        charge: The charge in C on each contact, shape ``(n_points,
-            n_contacts)``: the flux of the displacement field into the
-            device through it. Together with the charge in the device it
-            sums to zero.
+        charge: The terminal charge in C of each contact, shape
+            ``(n_points, n_contacts)``, with the sign that makes the
+            capacitance :math:`C = \mathrm{d}Q_c/\mathrm{d}V_c` positive. A
+            contact on the semiconductor holds the space charge of its doping
+            component, :math:`Q_c = q\,t\sum_i w^c_i\hat\rho_i`, the lumped
+            space charge of each vertex weighted as the terminal current is
+            (the anode of a reverse-biased junction holds its negative
+            acceptor charge); a contact that shares its component holds its
+            own Poisson reaction. The contacts of a device in which every
+            vertex has one contact's weight sum to the device's space charge.
+            A gate holds the flux of the displacement field into the
+            device through its surface.
         doping: The net doping :math:`N_D - N_A` in 1/m^3, a `Field`
             (quantity "N", the mean over each element) on the carrier
             regions.

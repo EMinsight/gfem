@@ -98,6 +98,7 @@ import piezo_cases as pz
 import pml_cases
 import pytest
 import second_order_cases as so
+import semiconductor_cases as sdc
 import thermal_cases as tc
 from anisotropy import TILTED, turned
 from eigen_cases import steer_search
@@ -633,6 +634,14 @@ def _electrostatic_law_cells() -> list[Cell]:
     return [Cell("electrostatic", "law", "direct", variant="static")]
 
 
+def _drift_diffusion_cells() -> list[Cell]:
+    """The drift-diffusion terminal charge in the doping densities."""
+    return [
+        Cell("drift_diffusion", "doping", "direct"),
+        Cell("drift_diffusion", "eps_r", "direct"),
+    ]
+
+
 def _thermal_cells() -> list[Cell]:
     """Steady and transient heat conduction, and DC conduction.
 
@@ -860,6 +869,7 @@ CELLS = [
     *_face_cells(),
     *_electrostatic_law_cells(),
     *_thermal_cells(),
+    *_drift_diffusion_cells(),
     *_heat_cells(),
     *_energy_cells(),
     *_port_mode_cells(),
@@ -1063,6 +1073,19 @@ class Designs:
             (lambda p: abs(p[1] - 4.0) < 1e-9, "top"),
         ]
         return tc.section(self._dir("thermal_slab") / "slab.msh", rects, 0.6, edges)
+
+    @functools.cached_property
+    def junction_strip(self):
+        # a 1 nm high strip: 10 nm cells over the depletion region of -2 V
+        # at 1e17 / 1e17 cm^-3, growing to 100 nm in the neutral regions (um)
+        outer = sdc.graded(
+            [-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0
+        )
+        inner = np.linspace(-0.3, 0.3, 61)
+        nodes = np.union1d(outer[(outer < -0.3) | (outer > 0.3)], inner)
+        path = self._dir("junction_strip") / "strip.msh"
+        sdc.write_strip(path, nodes, [("p", -1, 0), ("n", 0, 1)], width=0.001)
+        return gfem.Mesh.from_gmsh_cross_section(str(path), "um")
 
     @functools.cached_property
     def dc_bar(self):
@@ -3291,6 +3314,52 @@ def _thermal_options(cell: Cell, options):
     )
 
 
+def _drift_diffusion(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """The anode's terminal charge at -2 V, in the two dopings' factors or in eps_r.
+
+    The permittivity goes through a material field, which carries every row the
+    solve reads.
+    """
+    mesh = d.junction_strip
+    silicon = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+    rows = {
+        name: getattr(silicon, name)
+        for name in (
+            "eps_r",
+            "intrinsic_carrier_density",
+            "electron_lifetime",
+            "hole_lifetime",
+            "trap_level",
+            "electron_auger_coefficient",
+            "hole_auger_coefficient",
+            "mobility",
+        )
+    }
+    rng = np.random.default_rng(13 + seed)
+    boundaries = [gfem.Ohmic("anode"), gfem.Ohmic("cathode")]
+
+    def objective(x):
+        if cell.input == "eps_r":
+            field = gfem.MaterialField(**{**rows, "eps_r": x[0] * silicon.eps_r})
+            materials = {"p": field, "n": field}
+            amounts = (1e23, 1e23)
+        else:
+            materials = {"p": silicon, "n": silicon}
+            amounts = (x[0] * 1e23, x[1] * 1e23)
+        model = gfem.Model(mesh, materials=materials, boundaries=boundaries)
+        doping = [
+            gfem.Doping.uniform("p", dopant="acceptor", density=amounts[0]),
+            gfem.Doping.uniform("n", dopant="donor", density=amounts[1]),
+        ]
+        problem = gfem.DriftDiffusion(doping, bias={"anode": [-2.0]})
+        return gfem.solve(model, problem, options=options).charge[0, 0]
+
+    # the charge's state error is 3e-14 relative: the step is the charge
+    # tests' 1e-4, whose fourth-order truncation is far below the gate
+    size = 1 if cell.input == "eps_r" else 2
+    return Case(objective, jnp.ones(size), rng, step=1e-4, taylor=1e-2)
+
+
 def _steady_thermal(d: Designs, _cell: Cell, options, seed: int) -> Case:
     """<w, T - 300> plus the heater's mean rise, in the per-element k."""
     mesh = d.thermal_slab
@@ -3849,6 +3918,8 @@ BUILDERS = {
     ("piezoelectric", "eps_r_axes"): _piezoelectric,
     ("piezoelectric", "nodes"): _piezoelectric,
     ("steady_thermal", "thermal_conductivity"): _steady_thermal,
+    ("drift_diffusion", "doping"): _drift_diffusion,
+    ("drift_diffusion", "eps_r"): _drift_diffusion,
     **{
         ("transient_thermal", name): _transient_thermal
         for name in (*THERMAL_RANGES, "heat")
@@ -4347,6 +4418,8 @@ FAMILIES = [
     # thermal and DC conduction: the reverse sweep's kept
     # trajectory, and the dissipation's adjoint
     Cell("steady_thermal", "thermal_conductivity", "direct"),
+    Cell("drift_diffusion", "doping", "direct"),
+    Cell("drift_diffusion", "eps_r", "direct"),
     Cell("transient_thermal", "thermal_conductivity", "direct", variant="tr_bdf2-full"),
     Cell("transient_thermal", "heat", "direct", variant="theta-full-waveform"),
     Cell("dc_conduction", "conductivity", "direct", variant="dissipation"),

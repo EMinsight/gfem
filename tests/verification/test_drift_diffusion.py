@@ -132,17 +132,16 @@ def test_the_contact_charges_balance_the_device_charge(junction):
             * np.sum(area[:, None] / 3 * np.abs(rho_nodes[tris] + c_tri[:, None]))
         )
         scale = max(scale, magnitude)
-        # The free vertices' Poisson residuals vanish at the converged state
-        # (update below 1e-10 V_T, quadratically convergent, so the residual
-        # is far smaller), and the stiffness rows sum to zero: the contact
-        # reactions are minus the lumped charge. The ohmic contacts sit in
-        # neutral regions, so their charges are round-off (1e-33 C against
-        # 6e-21 C of depletion charge) and cannot scale the bound: it is
-        # relative to the lumped |charge| sum instead. Round-off of the sum
-        # is about 1e-16 of it, and the free residuals' 1e-15 times the
-        # stiffness (some 360 times the depletion charge) give 1e-13 at
-        # worst; measured 2e-14, so 1e-12 keeps a margin of 50.
-        assert abs(q_total + charge) <= 1e-12 * magnitude
+        # The terminal charge of a contact is the lumped space charge weighted
+        # by the contact's doping component, and the components of the two
+        # contacts partition the vertices (each vertex has one sign of net
+        # doping, and the junction's interface vertex, of mean net doping
+        # of either sign, goes to one side): the weights sum to one at every
+        # vertex, so the charges sum to the total lumped charge. Both sides
+        # add the same terms in another order: the round-off is that of a sum
+        # of the magnitude, about 1e-16 of it per term; 1e-12 of the lumped
+        # |charge| sum keeps a margin of 1e3 over a sum of some 1e3 terms.
+        assert abs(q_total - charge) <= 1e-12 * magnitude
     assert scale > 0
 
 
@@ -393,33 +392,16 @@ def cv(request, cv_strip):
     return request.param, _resolved(cv_strip, problem)
 
 
-def _n_side_charge(model, result, k):
-    """The space charge (C) of the n side at bias point ``k``."""
-    nodes, tris, area = _triangles(model)
-    centroid = nodes[tris].mean(1)
-    centroid[:, 2] = model.mesh.section_thickness / 2
-    n_side = centroid[:, 0] > 0
-    vertex = _mid(model, nodes[:, 0])
-    rho = np.asarray(result.holes(k).at(vertex)) - np.asarray(
-        result.electrons(k).at(vertex)
-    )
-    c = np.asarray(result.doping.at(centroid))
-    lumped = area[:, None] / 3 * (rho[tris] + c[:, None])
-    return sc.e * model.mesh.section_thickness * lumped[n_side].sum()
-
-
 def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
     nd, result = cv
     na = DENSITY
-    # The contacts are ohmic and sit in neutral regions, so their Poisson
-    # reactions are round-off: the junction's charge is the n side's space
-    # charge, which the p side mirrors.
+    # The cathode's terminal charge is the space charge of the n side, which
+    # the anode's mirrors.
     n_eff = na * nd / (na + nd)
     built_in = VT * np.log(na * nd / NI**2)
     for i, v in enumerate(CV_VOLTAGES):
-        dq = _n_side_charge(cv_strip, result, 2 * i + 1) - _n_side_charge(
-            cv_strip, result, 2 * i
-        )
+        cathode = np.asarray(result.charge)[:, sc_cases.CONTACTS.index("cathode")]
+        dq = cathode[2 * i + 1] - cathode[2 * i]
         c = abs(dq) / (2 * CV_STEP) / _area(cv_strip)
         closed = np.sqrt(sc.e * EPS * n_eff / (2 * (built_in - v - 2 * VT)))
         # The closed form's error (depletion approximation with the 2 V_T
@@ -432,30 +414,6 @@ def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
         assert abs(c / closed - 1) <= rtol, (v, c, closed)
 
 
-def _terminal_charge(model, problem, result, k, contact):
-    """The terminal charge (C) of ``contact`` at bias point ``k``.
-
-    The lumped space charge weighted by the contact's doping-connected
-    component, the weights of its terminal current. It equals ``result.charge``
-    under the terminal-charge definition.
-    """
-    section = dd.section_of(model)
-    resolved = dd.resolve(model, problem, section, ("anode", "cathode"))
-    system = dd.System(section, resolved)
-    weight = dd.doping_components(system, section.contact_nodes)[contact]
-    x = np.asarray(model.mesh.nodes)[section.node_ids, 0]
-    rho = np.asarray(result.holes(k).at(_mid(model, x))) - np.asarray(
-        result.electrons(k).at(_mid(model, x))
-    )
-    net = np.asarray(resolved.donor - resolved.acceptor)
-    tris = section.carrier_tris
-    # system.areas are in units of L_0^2
-    lumped = (
-        system.areas[:, None] * 1e-12 / 3 * weight[tris] * (rho[tris] + net[:, None])
-    )
-    return sc.e * model.mesh.section_thickness * lumped.sum()
-
-
 def test_the_quasi_static_capacitance_follows_the_depletion_form_and_the_charge(
     cv_strip, cv
 ):
@@ -463,10 +421,6 @@ def test_the_quasi_static_capacitance_follows_the_depletion_form_and_the_charge(
     na = DENSITY
     n_eff = na * nd / (na + nd)
     built_in = VT * np.log(na * nd / NI**2)
-    problem = gfem.DriftDiffusion(
-        _doping(n_density=nd),
-        bias={"anode": [v + s * CV_STEP for v in CV_VOLTAGES for s in (-1, 1)]},
-    )
     c = np.asarray(result.capacitance)
     for i, v in enumerate(CV_VOLTAGES):
         below, above = c[2 * i, 0, 0], c[2 * i + 1, 0, 0]
@@ -494,9 +448,8 @@ def test_the_quasi_static_capacitance_follows_the_depletion_form_and_the_charge(
         drop_p = (built_in - v) * nd / (na + nd)
         rtol_q = 1e-6 + 0.5 * (np.exp(-drop_n / VT) + np.exp(-drop_p / VT))
         for contact in (0, 1):
-            dq = _terminal_charge(
-                cv_strip, problem, result, 2 * i + 1, contact
-            ) - _terminal_charge(cv_strip, problem, result, 2 * i, contact)
+            terminal = np.asarray(result.charge)[:, contact]
+            dq = terminal[2 * i + 1] - terminal[2 * i]
             mid = (c[2 * i, contact, contact] + c[2 * i + 1, contact, contact]) / 2
             assert abs(abs(dq) / (2 * CV_STEP) / mid - 1) <= rtol_q, (v, contact)
     # the matrix is Maxwell's: a row sums to zero, the diagonals agree
