@@ -40,7 +40,11 @@ from gfem._engine.coefficients import element_values, p0
 from gfem._engine.fields import fe_space, vertex_dofs
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import factorize
-from gfem.errors import DriftDiffusionConvergenceError, MissingMaterialPropertyError
+from gfem.errors import (
+    DriftDiffusionConvergenceError,
+    MissingMaterialPropertyError,
+    UnresolvedDebyeLengthWarning,
+)
 from gfem.mesh import Mesh
 from gfem.model import Model
 from gfem.options import SolverOptions
@@ -70,6 +74,11 @@ REVERSE_STEP = 1.0
 STEP_FLOOR = 1e-3
 #: Newton iterations at or below which the continuation grows its step.
 GROW_ITERATIONS = 5
+#: The space charge, as a fraction of the net doping, above which an element
+#: holds a depletion region (see `unresolved_debye_length`).
+SPACE_CHARGE_FRACTION = 0.1
+#: The longest edge, in Debye lengths, that resolves a depletion region.
+DEBYE_RATIO = 1.5
 
 #: The degree-2 three-point rule of the triangle, barycentric.
 _RULE = np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
@@ -726,6 +735,55 @@ def doping_components(
     return out
 
 
+def unresolved_debye_length(
+    system: System, states: list[np.ndarray], bias: np.ndarray, contacts: tuple
+) -> str | None:
+    r"""The message of an element that does not resolve its Debye length, or None.
+
+    An element holds space charge at a bias point when its mean
+    :math:`|\hat p - \hat n + \hat C_e|` reaches a tenth of its net doping
+    :math:`|\hat C_e|`; it is unresolved when its longest edge exceeds
+    :math:`1.5\,L_D`, with :math:`L_D = \sqrt{\varepsilon V_T / (q|C_e|)}`.
+    Quasi-neutral elements never count, however coarse: the Debye length
+    matters only where the potential bends.
+    """
+    carrier = system.carrier
+    net = carrier["net"]
+    x = system.x_c
+    edges = x[:, _EDGE_J] - x[:, _EDGE_I]
+    longest = np.sqrt(np.max(np.sum(edges**2, axis=2), axis=1))
+    # (L_D / L_0)^2 = lam2 / |C_e| in the scaled units of the residual
+    debye = np.sqrt(carrier["lam2"] / np.where(net != 0, np.abs(net), np.inf))
+    ratio = longest / np.where(debye > 0, debye, np.inf)
+    coarse = ratio > DEBYE_RATIO
+    if not coarse.any():
+        return None
+    first = np.full(len(net), -1)
+    for k, u in enumerate(states):
+        local = u[system.tris_c]
+        n = carrier["delta"][:, None] * np.exp(local[:, :, 0] - local[:, :, 1])
+        h = carrier["delta"][:, None] * np.exp(local[:, :, 2] - local[:, :, 0])
+        rho = np.mean(h - n, axis=1) + net
+        charged = coarse & (np.abs(rho) >= SPACE_CHARGE_FRACTION * np.abs(net))
+        first[charged & (first < 0)] = k
+    flagged = np.flatnonzero(first >= 0)
+    if not flagged.size:
+        return None
+    worst = flagged[np.argmax(ratio[flagged])]
+    where = x[worst].mean(axis=0) * L0 * 1e6
+    k = int(first[worst])
+    length = debye[worst] * L0 * 1e9
+    density = abs(net[worst]) * system.resolved.scale
+    return (
+        f"{flagged.size} elements with space charge are coarser than "
+        f"{DEBYE_RATIO} Debye lengths. The worst, at (x, y) = ({where[0]:.4g}, "
+        f"{where[1]:.4g}) um, has its longest edge {ratio[worst]:.3g} times "
+        f"L_D = {length:.3g} nm (net doping {density:.3g} m^-3) at bias point {k} "
+        f"({_volts(bias[k], contacts)}). Refine the mesh to at most "
+        f"{DEBYE_RATIO} L_D over the depletion region at the most reverse bias."
+    )
+
+
 @dataclasses.dataclass
 class _Readout:
     states: list[np.ndarray] = dataclasses.field(default_factory=list)
@@ -909,6 +967,9 @@ class DriftDiffusionRule:
 
         targets = np.asarray(resolved.voltages)
         solver.sweep(targets, record)
+        message = unresolved_debye_length(system, read.states, targets, self.contacts)
+        if message is not None:
+            warnings.warn(message, UnresolvedDebyeLengthWarning, stacklevel=5)
         return {
             "states": np.stack(read.states),
             "current": np.stack(read.current),
