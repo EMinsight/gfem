@@ -130,17 +130,16 @@ def test_the_contact_charges_balance_the_device_charge(junction):
             * np.sum(area[:, None] / 3 * np.abs(rho_nodes[tris] + c_tri[:, None]))
         )
         scale = max(scale, magnitude)
-        # The free vertices' Poisson residuals vanish at the converged state
-        # (update below 1e-10 V_T, quadratically convergent, so the residual
-        # is far smaller), and the stiffness rows sum to zero: the contact
-        # reactions are minus the lumped charge. The ohmic contacts sit in
-        # neutral regions, so their charges are round-off (1e-33 C against
-        # 6e-21 C of depletion charge) and cannot scale the bound: it is
-        # relative to the lumped |charge| sum instead. Round-off of the sum
-        # is about 1e-16 of it, and the free residuals' 1e-15 times the
-        # stiffness (some 360 times the depletion charge) give 1e-13 at
-        # worst; measured 2e-14, so 1e-12 keeps a margin of 50.
-        assert abs(q_total + charge) <= 1e-12 * magnitude
+        # The terminal charge of a contact is the lumped space charge weighted
+        # by the contact's doping component, and the components of the two
+        # contacts partition the vertices (each vertex has one sign of net
+        # doping, and the junction's interface vertex, of mean net doping
+        # of either sign, goes to one side): the weights sum to one at every
+        # vertex, so the charges sum to the total lumped charge. Both sides
+        # add the same terms in another order: the round-off is that of a sum
+        # of the magnitude, about 1e-16 of it per term; 1e-12 of the lumped
+        # |charge| sum keeps a margin of 1e3 over a sum of some 1e3 terms.
+        assert abs(q_total - charge) <= 1e-12 * magnitude
     assert scale > 0
 
 
@@ -375,33 +374,16 @@ def cv(request, cv_strip):
     return request.param, _resolved(cv_strip, problem)
 
 
-def _n_side_charge(model, result, k):
-    """The space charge (C) of the n side at bias point ``k``."""
-    nodes, tris, area = _triangles(model)
-    centroid = nodes[tris].mean(1)
-    centroid[:, 2] = model.mesh.section_thickness / 2
-    n_side = centroid[:, 0] > 0
-    vertex = _mid(model, nodes[:, 0])
-    rho = np.asarray(result.holes(k).at(vertex)) - np.asarray(
-        result.electrons(k).at(vertex)
-    )
-    c = np.asarray(result.doping.at(centroid))
-    lumped = area[:, None] / 3 * (rho[tris] + c[:, None])
-    return sc.e * model.mesh.section_thickness * lumped[n_side].sum()
-
-
 def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
     nd, result = cv
     na = DENSITY
-    # The contacts are ohmic and sit in neutral regions, so their Poisson
-    # reactions are round-off: the junction's charge is the n side's space
-    # charge, which the p side mirrors.
+    # The cathode's terminal charge is the space charge of the n side, which
+    # the anode's mirrors.
     n_eff = na * nd / (na + nd)
     built_in = VT * np.log(na * nd / NI**2)
     for i, v in enumerate(CV_VOLTAGES):
-        dq = _n_side_charge(cv_strip, result, 2 * i + 1) - _n_side_charge(
-            cv_strip, result, 2 * i
-        )
+        cathode = np.asarray(result.charge)[:, sc_cases.CONTACTS.index("cathode")]
+        dq = cathode[2 * i + 1] - cathode[2 * i]
         c = abs(dq) / (2 * CV_STEP) / _area(cv_strip)
         closed = np.sqrt(sc.e * EPS * n_eff / (2 * (built_in - v - 2 * VT)))
         # The closed form's error (depletion approximation with the 2 V_T
@@ -668,31 +650,268 @@ def test_one_lifetime_alone_raises(tiny):
         _solve(model)
 
 
-def test_schottky_and_gate_contacts_are_named_as_unsolved(tmp_path):
-    nodes = sc_cases.graded([0.0], fine=0.2, coarse=0.5, ratio=1.5, lo=-1, hi=1)
-    sc_cases.write_strip(tmp_path / "s.msh", nodes, [("p", -1, 0), ("ox", 0, 1)])
-    mesh = gfem.Mesh.from_gmsh_cross_section(str(tmp_path / "s.msh"), "um")
-    oxide = gfem.Material(eps_r=3.9)
-    kinds = {
-        "Schottky": ([gfem.Ohmic("anode"), gfem.Schottky("cathode", barrier=0.7)], ()),
-        "Gate": (
-            [gfem.Ohmic("anode"), gfem.Gate("cathode", work_function=4.1)],
-            ("ox",),
+# --- Schottky and gate contacts, field saturation -----------------------------------
+
+#: A mobility that keeps the carriers of a Schottky strip's bulk much faster
+#: than the thermionic emission, $v_R/v_D \\approx 10^{-4}$: the electron
+#: mobility is that of no real crystal, the hole mobility is silicon's.
+FAST_ELECTRONS = 2000.0
+HOLES = 0.045
+BARRIER = 0.7
+
+
+def _schottky_strip(path):
+    """A 1e16 cm^-3 n-type strip, a Schottky anode and an ohmic cathode."""
+    material = dataclasses.replace(
+        SILICON, mobility=gfem.Mobility.constant(FAST_ELECTRONS, HOLES)
+    )
+    nodes = sc_cases.graded([0.0], fine=0.005, coarse=0.05, ratio=1.2, lo=0.0, hi=2.0)
+    return _model(
+        path,
+        [("n", 0, 2)],
+        nodes,
+        boundaries=[
+            gfem.Schottky("anode", barrier=BARRIER),
+            gfem.Ohmic("cathode"),
+        ],
+        width=THIN,
+        material=material,
+    )
+
+
+def test_a_schottky_diode_follows_the_thermionic_current(tmp_path):
+    model = _schottky_strip(tmp_path / "s.msh")
+    voltages = [-1.0, -0.5, 0.0, 0.15, 0.3]
+    doping = [gfem.Doping.uniform("n", dopant="donor", density=1e22)]
+    result = _resolved(model, gfem.DriftDiffusion(doping, bias={"anode": voltages}))
+    current = np.asarray(result.current)
+    area = _area(model)
+    # n_{0B}: the electron density at the metal at equilibrium
+    n0 = NI * np.exp((SILICON.intrinsic_level - BARRIER) / VT)
+    saturation = sc.e * 2.2e4 * n0 * area
+    closed = saturation * np.expm1(np.array(voltages) / VT)
+    # The anode current is the thermionic flux itself, the cathode's the
+    # reaction of its vertices: they cancel to the Newton stopping criterion
+    # (1e-10 V_T on the quasi-Fermi potentials, which here fall by only 1e-7 V
+    # along the strip, so the cathode's conductance times that error is a
+    # relative 1e-5 of the current and an absolute 1e-18 A). Measured sums:
+    # 0.2 saturation currents at most below 0.3 V, 1.4e-5 of the current at
+    # 0.3 V; the bound is one saturation current plus 5e-5 of the current.
+    assert np.all(
+        np.abs(current.sum(axis=1)) <= saturation + 5e-5 * np.abs(current[:, 0])
+    )
+    nonzero = np.array(voltages) != 0.0
+    error = np.abs(current[nonzero, 0] / closed[nonzero] - 1)
+    # Measured 5.4e-6 at -1 V falling to 3e-7 at 0.3 V, the same on a mesh twice
+    # as fine: what remains is the hole minority current (silicon's hole
+    # mobility keeps it 1e-5 of the electron saturation) and v_R/v_D; the
+    # bound is 3 times the worst, rounded up.
+    assert np.max(error) <= 1.7e-5, error
+    # at 0 V no current flows, to round-off of the thermionic terms
+    assert abs(current[~nonzero, 0][0]) <= 1e-8 * saturation
+
+
+# A p-type body under 10 nm of oxide and a gate, Poisson only in the oxide.
+BODY_DENSITY = 1e23
+OXIDE = 10e-9
+WORK_FUNCTION = 4.6
+
+
+def _closed_low_frequency(vgs, cox, eps):
+    """The low-frequency capacitance (F/m^2) of the ideal MOS, depletion and
+    inversion with the minority carriers in equilibrium with the body (the
+    exact charge of the surface potential $\\psi_s$, solved from the gate
+    voltage)."""
+    from scipy.optimize import brentq
+
+    npp = NI**2 / BODY_DENSITY
+    ld = np.sqrt(eps * VT / (sc.e * BODY_DENSITY))
+    b = 1 / VT
+
+    def f(ps):
+        return np.sqrt(
+            (np.exp(-b * ps) + b * ps - 1)
+            + npp / BODY_DENSITY * (np.exp(b * ps) - b * ps - 1)
+        )
+
+    def charge(ps):
+        return -np.sign(ps) * np.sqrt(2) * eps * VT / ld * f(ps)
+
+    # at flat band the charge is zero and the depletion capacitance is the
+    # Debye one (the limit of the expression below)
+    ps = (
+        0.0
+        if vgs == 0.0
+        else brentq(lambda x: x - charge(x) / cox - vgs, -1.5, 1.5, xtol=1e-15)
+    )
+    if ps == 0.0:
+        cd = eps / ld
+    else:
+        cd = (
+            eps
+            / (np.sqrt(2) * ld)
+            * abs(1 - np.exp(-b * ps) + npp / BODY_DENSITY * (np.exp(b * ps) - 1))
+            / f(ps)
+        )
+    return cox * cd / (cox + cd)
+
+
+def _mos_nodes():
+    h, body = 0.25e-3, [0.0]
+    while body[-1] < 0.5:
+        body.append(min(body[-1] + h, 0.5))
+        h = min(h * 1.08, 5e-3)
+    return np.concatenate([np.linspace(-0.01, 0, 11)[:-1], body])
+
+
+def test_the_mos_low_frequency_capacitance_follows_the_closed_form(tmp_path):
+    eps_si, eps_ox = SILICON.eps_r * sc.epsilon_0, 3.9 * sc.epsilon_0
+    cox = eps_ox / OXIDE
+    # the flat-band gate voltage: work function minus the semiconductor's
+    # Fermi level, both from the vacuum level
+    vfb = (
+        WORK_FUNCTION
+        - SILICON.electron_affinity
+        - SILICON.intrinsic_level
+        - VT * np.arcsinh(BODY_DENSITY / (2 * NI))
+    )
+    phi_f = VT * np.log(BODY_DENSITY / NI)
+    vth = 2 * phi_f + np.sqrt(2 * eps_si * sc.e * BODY_DENSITY * 2 * phi_f) / cox
+    # lifetimes keep the depleted electron equation determined
+    body = dataclasses.replace(
+        SILICON,
+        mobility=gfem.Mobility.constant(0.14, 0.045),
+        electron_lifetime=1e-6,
+        hole_lifetime=1e-6,
+    )
+    sc_cases.write_strip(
+        tmp_path / "mos.msh",
+        _mos_nodes(),
+        [("ox", -0.01, 0), ("p", 0, 0.5)],
+        width=THIN,
+    )
+    mesh = gfem.Mesh.from_gmsh_cross_section(str(tmp_path / "mos.msh"), "um")
+    model = gfem.Model(
+        mesh,
+        materials={"ox": gfem.Material(eps_r=3.9), "p": body},
+        boundaries=[
+            gfem.Gate("anode", work_function=WORK_FUNCTION),
+            gfem.Ohmic("cathode"),
+        ],
+        excluded={"semiconductor": ["ox"]},
+    )
+    gate = [-1.0, 0.0, 0.5, vth, vth + 1.5]
+    dv = 1e-3
+    bias = [vfb + g + sign * dv for g in gate for sign in (-1, 1)]
+    problem = gfem.DriftDiffusion(
+        [gfem.Doping.uniform("p", dopant="acceptor", density=BODY_DENSITY)],
+        bias={"anode": bias},
+    )
+    result = gfem.solve(model, problem)
+    charge = np.asarray(result.charge)[:, 0]
+    area = _area(model)
+    measured = (charge[1::2] - charge[::2]) / (2 * dv) / area
+    closed = np.array([_closed_low_frequency(g, cox, eps_si) for g in gate])
+    # The gate charge is the image charge of the Poisson reaction, so a
+    # positive gate on a depleted p body gains charge: C > 0. Measured
+    # relative errors 4.8e-4, 1.8e-4, 1.6e-4, 8.7e-4, 8.1e-4 (accumulation,
+    # flat band, depletion, threshold, threshold + 1.5 V): the central
+    # difference over 2 mV (relative truncation (dv/V_T)^2/6 of the curvature,
+    # at most 2e-4) and the 0.25 nm spacing at the oxide interface; the bound
+    # is 2.3 times the worst.
+    assert np.all(measured > 0)
+    np.testing.assert_allclose(measured, closed, rtol=2e-3, atol=0)
+
+
+def _resistor(tmp_path, saturation_velocity, voltages, *, length=2.0):
+    """The currents (A) and area of an n-type 1e17 cm^-3 resistor strip."""
+    material = dataclasses.replace(
+        SILICON,
+        mobility=gfem.Mobility(
+            mu_max=(0.14, 0.045),
+            mu_min1=(0.14, 0.045),
+            mu_min2=(0.14, 0.045),
+            saturation_velocity=saturation_velocity,
         ),
-    }
-    for name, (boundaries, excluded) in kinds.items():
-        model = gfem.Model(
-            mesh,
-            materials={"p": SILICON, "ox": oxide},
-            boundaries=boundaries,
-            excluded={"semiconductor": excluded},
+    )
+    nodes = sc_cases.graded([0.0], fine=0.01, coarse=0.1, ratio=1.2, lo=0.0, hi=length)
+    model = _model(
+        tmp_path / "r.msh", [("n", 0, length)], nodes, width=THIN, material=material
+    )
+    doping = [gfem.Doping.uniform("n", dopant="donor", density=DENSITY)]
+    with warnings.catch_warnings():
+        # the resistor's two contacts share their region on purpose
+        warnings.simplefilter("ignore", UserWarning)
+        result = gfem.solve(
+            model, gfem.DriftDiffusion(doping, bias={"anode": voltages})
         )
-        problem = gfem.DriftDiffusion(
-            [gfem.Doping.uniform("p", dopant="acceptor", density=DENSITY)],
-            bias={"anode": [0.0]},
+    return np.asarray(result.current)[:, 0], _area(model)
+
+
+def test_the_saturated_resistor_follows_the_velocity_field_law(tmp_path):
+    voltages = [0.05, 0.5, 1.0]
+    length = 2.0e-6
+    vsat, beta = 1.07e5, 1.109
+    current, area = _resistor(tmp_path, (vsat, vsat), voltages)
+    field = np.array(voltages) / length
+    mu0 = 0.14
+    mu = mu0 / (1 + (mu0 * field / vsat) ** beta) ** (1 / beta)
+    closed = sc.e * DENSITY * mu * field * area
+    # In the neutral strip the field is uniform, $V/L$, and the electron
+    # density is the doping, so the current is the closed form up to the
+    # Newton stopping criterion (1e-10 V_T on the potentials) and the contact
+    # accumulation layers. Measured relative errors 2.3e-7, 2.3e-8, 8.5e-9 at
+    # 0.05, 0.5, 1 V; the bound is 4 times the worst.
+    np.testing.assert_allclose(current, closed, rtol=1e-6, atol=0)
+    # the saturation matters: measured 0.80 and 0.65 of the ohmic current at
+    # 0.25 and 0.5 V/um
+    ohmic = sc.e * DENSITY * mu0 * field * area
+    assert current[1] < 0.85 * ohmic[1]
+    assert current[2] < 0.7 * ohmic[2]
+
+
+def test_a_huge_saturation_velocity_reproduces_the_unsaturated_current(tmp_path):
+    voltages = [0.05, 0.5, 1.0]
+    free, _ = _resistor(tmp_path, None, voltages)
+    huge, _ = _resistor(tmp_path, (1e30, 1e30), voltages)
+    # $(\\mu_0 F / v_{sat})^\\beta < 10^{-40}$ at these fields, so the factor
+    # is exactly 1 in floating point and the two solves run the same
+    # operations: measured difference 0; the bound allows round-off of a
+    # different summation order on another platform (1e-12).
+    np.testing.assert_allclose(huge, free, rtol=1e-12, atol=0)
+
+
+def test_a_gate_on_a_carrier_region_raises(tmp_path):
+    nodes = sc_cases.graded([0.0], fine=0.2, coarse=0.5, ratio=1.5, lo=-1, hi=1)
+    with pytest.raises(ValueError, match="Gate on 'anode'"):
+        _model(
+            tmp_path / "g.msh",
+            [("n", -1, 1)],
+            nodes,
+            boundaries=[gfem.Gate("anode", work_function=4.1), gfem.Ohmic("cathode")],
         )
-        with pytest.raises(NotImplementedError, match=name):
-            gfem.solve(model, problem)
+
+
+def test_a_gate_over_regions_with_different_electron_affinities_raises(tmp_path):
+    nodes = np.concatenate([np.linspace(-0.01, 0, 6)[:-1], np.linspace(0, 0.5, 26)])
+    sc_cases.write_strip(
+        tmp_path / "h.msh",
+        nodes,
+        [("ox", -0.01, 0), ("p", 0, 0.25), ("n", 0.25, 0.5)],
+        width=THIN,
+    )
+    mesh = gfem.Mesh.from_gmsh_cross_section(str(tmp_path / "h.msh"), "um")
+    other = dataclasses.replace(
+        SILICON, electron_affinity=SILICON.electron_affinity + 0.1
+    )
+    model = gfem.Model(
+        mesh,
+        materials={"ox": gfem.Material(eps_r=3.9), "p": SILICON, "n": other},
+        boundaries=[gfem.Gate("anode", work_function=4.6), gfem.Ohmic("cathode")],
+        excluded={"semiconductor": ["ox"]},
+    )
+    with pytest.raises(ValueError, match="electron_affinity"):
+        gfem.solve(model, gfem.DriftDiffusion(_doping(), bias={"anode": [0.0]}))
 
 
 def test_a_linear_solver_other_than_direct_raises(tiny):

@@ -70,6 +70,16 @@ KAPPA = L0**2 / (MU0 * VT)
 NEWTON_TOLERANCE = 1e-10
 #: Newton iterations per solve before it counts as not converged.
 NEWTON_ITERATIONS = 60
+#: The row-scaled residual (in $V_T$: a row's residual over the sum of its
+#: Jacobian entries, the update that row alone would ask for) below which a
+#: Newton solve sits at its round-off floor. A quasi-Fermi potential of a
+#: nearly empty band is tied to its contact by a diffusion operator whose
+#: inverse gains the
+#: square of the cell count over a long layer, so round-off of $10^{-15}$ per
+#: row leaves updates of $10^{-7}$ that no further iteration reduces; they
+#: change no density that matters (each is weighted by a density of 1e-14);
+#: the solve then keeps the state it is at.
+FLOOR_RESIDUAL = 1e-11
 #: The largest bias step (V) of the continuation, forward and reverse.
 FORWARD_STEP = 0.2
 REVERSE_STEP = 1.0
@@ -82,6 +92,20 @@ GROW_ITERATIONS = 5
 SPACE_CHARGE_FRACTION = 0.1
 #: The longest edge, in Debye lengths, that resolves a depletion region.
 DEBYE_RATIO = 1.5
+
+#: The field (V/m) added in quadrature to $|\nabla\phi|$ before the saturation law
+#: reads it: far below any physical field (the law's knee sits near
+#: $v_\mathrm{sat}/\mu \approx 10^{5}$ V/m or more), where it changes the
+#: mobility by $(\mu\epsilon/v_\mathrm{sat})^\beta \lesssim 10^{-9}$, and it
+#: keeps the norm differentiable where the field vanishes (equilibrium).
+FIELD_FLOOR = 1e-3
+#: The thermionic velocities (m/s) of silicon's Schottky contacts, electrons
+#: and holes: $A^{**}T^2/(qN_{c,v})$ with $A^{**}$ 110 and 30 A/(cm^2 K^2).
+THERMIONIC_VELOCITY = (2.2e4, 5.8e3)
+#: The scale of a Robin (thermionic) row against the continuity rows:
+#: $L_0 / (\mu_0 V_T)$.
+ROBIN_SCALE = L0 / (MU0 * VT)
+
 
 def _degree_four_rule() -> tuple[np.ndarray, np.ndarray]:
     """The degree-4 six-point rule of the triangle: barycentric points, weights.
@@ -125,15 +149,58 @@ def bernoulli(x: jax.Array) -> jax.Array:
     return jnp.where(small, 1.0 - x / 2 + x * x / 12, safe / jnp.expm1(safe))
 
 
-def _stiffness(x: jax.Array) -> tuple[jax.Array, jax.Array]:
-    r"""The area and the P1 stiffness :math:`|e|\nabla\lambda_i\cdot\nabla\lambda_j`."""
+def _geometry(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    r"""The area and the gradients :math:`\nabla\lambda_i` of the P1 hat functions.
+
+    The gradients are ``(3, 2)``.
+    """
     a, b = x[1] - x[0], x[2] - x[0]
     det = a[0] * b[1] - a[1] * b[0]
     area = jnp.abs(det) / 2
     g1 = jnp.stack([b[1], -b[0]]) / det
     g2 = jnp.stack([-a[1], a[0]]) / det
-    grad = jnp.stack([-g1 - g2, g1, g2])
+    return area, jnp.stack([-g1 - g2, g1, g2])
+
+
+def _stiffness(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+    r"""The area and the P1 stiffness :math:`|e|\nabla\lambda_i\cdot\nabla\lambda_j`."""
+    area, grad = _geometry(x)
     return area, area * grad @ grad.T
+
+
+def _stiffness_sum(K: jax.Array, psi: jax.Array) -> jax.Array:
+    r"""The row sums of :math:`K_{ij}(\psi_j - \psi_i)` over :math:`j \ne i`.
+
+    Equal to :math:`(K\psi)_i` because the rows of $K$ sum to zero, but formed
+    from potential differences: a potential near $-16\,V_T$ over a neutral
+    region would otherwise leave a round-off of $10^{-16}\cdot16$ per row, which
+    the continuity rows' near-singular operators amplify to updates far above
+    the Newton tolerance.
+    """
+    return jnp.sum(K * (1 - jnp.eye(3)) * (psi[None, :] - psi[:, None]), 1)
+
+
+def _mobilities(u: jax.Array, x: jax.Array, p: dict) -> tuple[jax.Array, jax.Array]:
+    r"""The element's electron and hole mobilities, m^2/(V s), with field saturation.
+
+    :math:`\mu = \mu_0 / (1 + (\mu_0 F / v_\mathrm{sat})^\beta)^{1/\beta}` with
+    :math:`F = \sqrt{|\nabla\phi|^2 + \epsilon^2}` the field of the carrier's
+    quasi-Fermi potential, which is parallel to its current; an element
+    without a saturation velocity keeps :math:`\mu_0` exactly (the factor is
+    1.0, never a rounded value close to it).
+    """
+    _, grad = _geometry(x)
+    out = []
+    for k, name in ((1, "n"), (2, "p")):
+        mu = p["mu" + name]
+        slope = grad.T @ u[:, k] * (VT / L0)
+        field = jnp.sqrt(jnp.sum(slope**2) + FIELD_FLOOR**2)
+        on = p["sat_" + name] > 0.5
+        # the unselected branch reads a harmless 1, so no nan reaches its derivative
+        ratio = jnp.where(on, mu * field * p["inv_vsat_" + name], 1.0)
+        beta = p["beta_" + name]
+        out.append(mu * jnp.where(on, (1.0 + ratio**beta) ** (-1.0 / beta), 1.0))
+    return out[0], out[1]
 
 
 def _densities(u: jax.Array, p: dict) -> tuple[jax.Array, jax.Array]:
@@ -169,20 +236,17 @@ def element_residual(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     area, K = _stiffness(x)
     psi = u[:, 0]
     n, h = _densities(u, p)
+    mun, mup = _mobilities(u, x, p)
     delta_psi = psi[None, :] - psi[:, None]
     weight = -K * (1 - jnp.eye(3))
     plus, minus = bernoulli(delta_psi), bernoulli(-delta_psi)
-    flux_n = (p["mun"] / MU0) * jnp.sum(
-        weight * (n[None, :] * plus - n[:, None] * minus), 1
-    )
-    flux_p = (p["mup"] / MU0) * jnp.sum(
-        weight * (h[:, None] * plus - h[None, :] * minus), 1
-    )
+    flux_n = (mun / MU0) * jnp.sum(weight * (n[None, :] * plus - n[:, None] * minus), 1)
+    flux_p = (mup / MU0) * jnp.sum(weight * (h[:, None] * plus - h[None, :] * minus), 1)
     lumped = area / 3
     rate = _recombination(n, h, p)
     return jnp.stack(
         [
-            p["lam2"] * K @ psi - lumped * (h - n + p["net"]),
+            p["lam2"] * _stiffness_sum(K, psi) - lumped * (h - n + p["net"]),
             flux_n - KAPPA * lumped * rate,
             flux_p + KAPPA * lumped * rate,
         ],
@@ -193,8 +257,9 @@ def element_residual(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
 def poisson_residual(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     """The residual of a Poisson-only triangle, ``(3, 3)``: its psi column alone."""
     _, K = _stiffness(x)
+    psi = u[:, 0]
     zero = jnp.zeros(3)
-    return jnp.stack([p["lam2"] * K @ u[:, 0], zero, zero], 1)
+    return jnp.stack([p["lam2"] * _stiffness_sum(K, psi), zero, zero], 1)
 
 
 def element_edge_fluxes(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
@@ -206,11 +271,12 @@ def element_edge_fluxes(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     """
     _, K = _stiffness(x)
     n, h = _densities(u, p)
+    mun, mup = _mobilities(u, x, p)
     weight = -K[_EDGE_I, _EDGE_J]
     delta = u[_EDGE_J, 0] - u[_EDGE_I, 0]
     plus, minus = bernoulli(delta), bernoulli(-delta)
-    f_n = (p["mun"] / MU0) * weight * (n[_EDGE_J] * plus - n[_EDGE_I] * minus)
-    f_p = (p["mup"] / MU0) * weight * (h[_EDGE_I] * plus - h[_EDGE_J] * minus)
+    f_n = (mun / MU0) * weight * (n[_EDGE_J] * plus - n[_EDGE_I] * minus)
+    f_p = (mup / MU0) * weight * (h[_EDGE_I] * plus - h[_EDGE_J] * minus)
     return jnp.stack([f_n, f_p], 1)
 
 
@@ -221,17 +287,49 @@ def element_current(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     vector by least squares over the three edge tangents.
     """
     n, h = _densities(u, p)
+    mun, mup = _mobilities(u, x, p)
     c0 = p["scale"]
     tangent = x[_EDGE_J] - x[_EDGE_I]
     length = jnp.sqrt(jnp.sum(tangent**2, 1))
     delta = u[_EDGE_J, 0] - u[_EDGE_I, 0]
     plus, minus = bernoulli(delta), bernoulli(-delta)
     along = (Q * VT * c0 / (L0 * length)) * (
-        p["mun"] * (n[_EDGE_J] * plus - n[_EDGE_I] * minus)
-        + p["mup"] * (h[_EDGE_I] * plus - h[_EDGE_J] * minus)
+        mun * (n[_EDGE_J] * plus - n[_EDGE_I] * minus)
+        + mup * (h[_EDGE_I] * plus - h[_EDGE_J] * minus)
     )
     unit = tangent / length[:, None]
     return jnp.linalg.solve(unit.T @ unit, unit.T @ along)
+
+
+def thermionic_terms(u: jax.Array, p: dict) -> jax.Array:
+    r"""The thermionic rates of a Schottky vertex, ``(2,)``: electron, hole.
+
+    :math:`\hat b_n = s_n w (\hat n - \hat n_{0B})` and
+    :math:`\hat b_p = s_p w (\hat p - \hat p_{0B})`, the particle flux into
+    the metal through the vertex's share of the contact edges (``w``, in
+    units of $L_0$), scaled like the continuity rows. The electron current
+    into the device is :math:`q(b_n - b_p)`.
+
+    Args:
+        u: The vertex's unknowns, in $V_T$.
+        p: Its coefficients: ``delta``, the surface densities ``n0``, ``p0``,
+            the weight ``w`` and the scaled velocities ``sn``, ``sp``.
+    """
+    n = p["delta"] * jnp.exp(u[0] - u[1])
+    h = p["delta"] * jnp.exp(u[2] - u[0])
+    return jnp.stack(
+        [p["sn"] * p["w"] * (n - p["n0"]), p["sp"] * p["w"] * (h - p["p0"])]
+    )
+
+
+def thermionic_residual(u: jax.Array, p: dict) -> jax.Array:
+    """The Robin rows of a Schottky vertex, ``(3,)``.
+
+    Nothing in psi, minus the electron rate in the electron row, plus the hole
+    rate in the hole row.
+    """
+    rate = thermionic_terms(u, p)
+    return jnp.stack([jnp.zeros(()), -rate[0], rate[1]])
 
 
 _VMAP_RESIDUAL = jax.jit(jax.vmap(element_residual))
@@ -240,6 +338,9 @@ _VMAP_POISSON = jax.jit(jax.vmap(poisson_residual))
 _VMAP_POISSON_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(poisson_residual)))
 _VMAP_EDGES = jax.jit(jax.vmap(element_edge_fluxes))
 _VMAP_CURRENT = jax.jit(jax.vmap(element_current))
+_VMAP_ROBIN = jax.jit(jax.vmap(thermionic_residual))
+_VMAP_ROBIN_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(thermionic_residual)))
+_VMAP_ROBIN_TERMS = jax.jit(jax.vmap(thermionic_terms))
 
 
 # --- the section: front triangles, nodes, contacts ----------------------------------
@@ -256,7 +357,11 @@ class Section:
         carrier_index, poisson_index: The section triangle of each.
         carrier_nodes: Whether each vertex touches a carrier triangle.
         contacts: The contact names, in the model's boundary order.
-        contact_nodes: The carrier vertices of each contact.
+        kinds: ``"ohmic"``, ``"schottky"`` or ``"gate"`` of each contact.
+        contact_nodes: The carrier vertices of each contact (none for a gate).
+        contact_poisson: Every vertex of each contact's surface in the solve.
+        contact_edges: The surface's in-plane edges (pairs of carrier
+            vertices) of each contact, ``(m, 2)``.
     """
 
     node_ids: np.ndarray
@@ -266,7 +371,10 @@ class Section:
     poisson_index: np.ndarray
     carrier_nodes: np.ndarray
     contacts: tuple[str, ...]
+    kinds: tuple[str, ...]
     contact_nodes: tuple[np.ndarray, ...]
+    contact_poisson: tuple[np.ndarray, ...]
+    contact_edges: tuple[np.ndarray, ...]
     n_section_nodes: int
 
     @property
@@ -297,13 +405,20 @@ def section_of(model: Model) -> Section:
     carrier_nodes = np.zeros(len(ids), dtype=bool)
     carrier_nodes[local[tris[carrier_only]].ravel()] = True
     contacts = _contacts(model)
-    contact_nodes = []
+    contact_nodes, contact_poisson, contact_edges = [], [], []
     for contact in contacts:
-        nodes = np.unique(
-            np.asarray(mesh.triangles)[mesh.elements(contact.surface)] % n
-        )
-        nodes = local[nodes]
-        contact_nodes.append(nodes[(nodes >= 0) & carrier_nodes[np.maximum(nodes, 0)]])
+        corners = np.asarray(mesh.triangles)[mesh.elements(contact.surface)] % n
+        nodes = local[np.unique(corners)]
+        nodes = nodes[nodes >= 0]
+        contact_poisson.append(nodes)
+        contact_nodes.append(nodes[carrier_nodes[nodes]])
+        # the quadrilaterals of the slab's side face split into two triangles:
+        # their edges between distinct section vertices are the in-plane edges
+        pairs = local[corners[:, [[0, 1], [0, 2], [1, 2]]].reshape(-1, 2)]
+        pairs = np.sort(pairs, axis=1)
+        pairs = pairs[(pairs[:, 0] >= 0) & (pairs[:, 0] != pairs[:, 1])]
+        pairs = np.unique(pairs, axis=0)
+        contact_edges.append(pairs[carrier_nodes[pairs].all(axis=1)])
     return Section(
         node_ids=ids,
         carrier_tris=local[tris[flat]],
@@ -312,7 +427,10 @@ def section_of(model: Model) -> Section:
         poisson_index=other,
         carrier_nodes=carrier_nodes,
         contacts=tuple(c.surface for c in contacts),
+        kinds=tuple(type(c).__name__.lower() for c in contacts),
         contact_nodes=tuple(contact_nodes),
+        contact_poisson=tuple(contact_poisson),
+        contact_edges=tuple(contact_edges),
         n_section_nodes=n,
     )
 
@@ -340,6 +458,12 @@ class Resolved:
         scale: $C_0$, 1/m^3, a scalar (fixed, so never differentiated).
         voltages: The bias, ``(n_points, n_contacts)`` over every contact of
             the model, in V.
+        offset: The potential, in $V_T$, of each contact's Dirichlet value
+            at 0 V beyond the contact's own: the band offset of a Schottky
+            barrier, the work-function difference of a gate (0 for an ohmic
+            contact, whose value follows the doping).
+        thermionic: The coefficient arrays of the Schottky vertices (see
+            `thermionic_terms`): floats only, in `thermionic_index` order.
     """
 
     coordinates_carrier: jax.Array
@@ -350,6 +474,8 @@ class Resolved:
     acceptor: jax.Array
     scale: jax.Array
     voltages: jax.Array
+    offset: jax.Array
+    thermionic: dict
 
 
 jax.tree_util.register_dataclass(
@@ -443,6 +569,7 @@ def resolve(
         inside = jnp.asarray(region_of == region)
         mun = jnp.where(inside, law.electrons(both), mun)
         mup = jnp.where(inside, law.holes(both), mup)
+    sat = _saturation(model, region_of)
     taun, srh = _material_values(model, "electron_lifetime", tets)
     taup, _ = _material_values(model, "hole_lifetime", tets)
     trap, _ = _material_values(model, "trap_level", tets)
@@ -464,8 +591,12 @@ def resolve(
         "auger_n": jnp.nan_to_num(auger_n) * scale**2,
         "auger_p": jnp.nan_to_num(auger_p) * scale**2,
         "scale": jnp.full(len(tets), scale),
+        **sat,
     }
     poisson = {"lam2": eps * lam}
+    offset, thermionic = _contact_terms(
+        model, section, nodes[ids] / L0, carrier["delta"]
+    )
     return Resolved(
         coordinates_carrier=x_c,
         coordinates_poisson=x_p,
@@ -475,7 +606,147 @@ def resolve(
         acceptor=acceptor,
         scale=scale,
         voltages=_voltages(problem, contacts),
+        offset=offset,
+        thermionic=thermionic,
     )
+
+
+def _saturation(model: Model, region_of: np.ndarray) -> dict:
+    """The per-element saturation arrays of the mobility laws (``sat_n``, ...).
+
+    An element of a region without a saturation velocity is off (``sat`` 0):
+    its mobility is the law's, untouched. The velocity and exponent are JAX
+    values, so a traced law keeps its dependence.
+    """
+    n = len(region_of)
+    sat = {k: np.zeros(n) for k in "np"}
+    inv = {k: jnp.zeros(n) for k in "np"}
+    beta = {k: jnp.ones(n) for k in "np"}
+    for region in np.unique(region_of):
+        law = cast("Mobility", model.materials[str(region)].mobility)
+        if law.saturation_velocity is None:
+            continue
+        inside = region_of == region
+        for k, name in enumerate("np"):
+            sat[name][inside] = 1.0
+            inv[name] = jnp.where(
+                inside, 1.0 / jnp.asarray(law.saturation_velocity[k]), inv[name]
+            )
+            beta[name] = jnp.where(
+                inside, jnp.asarray(law.saturation_exponent[k]), beta[name]
+            )
+    out: dict = {}
+    for name in "np":
+        out[f"sat_{name}"] = jnp.asarray(sat[name])
+        out[f"inv_vsat_{name}"] = inv[name]
+        out[f"beta_{name}"] = beta[name]
+    return out
+
+
+def _band_value(
+    model: Model, name: str, tris: np.ndarray, section: Section, contact: Any
+) -> jax.Array:
+    """The material row ``name`` of the carrier regions at ``tris``: one value.
+
+    Raises:
+        ValueError: The regions disagree on the value, which a contact reads as
+            one number (checked on concrete values only).
+        MissingMaterialPropertyError: A region lacks the row.
+    """
+    tets = 3 * section.carrier_index[tris]
+    values, given = _material_values(model, name, tets)
+    regions = _region_of(model.mesh, section.carrier_index[tris])
+    missing = sorted({str(r) for r in regions[~given]})
+    if missing:
+        raise MissingMaterialPropertyError(
+            [(r, name) for r in missing], "semiconductor"
+        )
+    if not is_traced(values) and not np.all(np.asarray(values) == np.asarray(values)[0]):
+        host = np.asarray(values)
+        by_region = {str(r): float(host[regions == r][0]) for r in np.unique(regions)}
+        raise ValueError(
+            f"{type(contact).__name__} on {contact.surface!r} reads {name} from the "
+            f"carrier regions, which disagree: {by_region}. Give the regions "
+            "the same value."
+        )
+    return values[0]
+
+
+def thermionic_index(section: Section) -> dict:
+    """The solve vertex and the contact of each Schottky vertex, in `Resolved` order."""
+    nodes = [
+        section.contact_nodes[c] for c, k in enumerate(section.kinds) if k == "schottky"
+    ]
+    which = [c for c, k in enumerate(section.kinds) if k == "schottky"]
+    return {
+        "node": np.concatenate(nodes) if nodes else np.zeros(0, int),
+        "contact": np.concatenate(
+            [np.full(len(n), c) for n, c in zip(nodes, which, strict=True)]
+        ).astype(int)
+        if nodes
+        else np.zeros(0, int),
+    }
+
+
+def _contact_terms(
+    model: Model, section: Section, coords: jax.Array, delta: jax.Array
+) -> tuple[jax.Array, dict]:
+    r"""The Dirichlet offsets of the non-ohmic contacts and the Schottky vertices.
+
+    In the potential referenced to the intrinsic level (:math:`n =
+    n_i e^{\psi - \phi_n}`, :math:`E_i = -q\psi`), a metal of Fermi
+    level :math:`-qV` sets the following. A Schottky barrier
+    :math:`\phi_{Bn}` puts the band edge at :math:`E_c = -q\psi + q(E_c - E_i)`
+    a barrier above the metal's level, so :math:`\psi = V + (E_c - E_i) -
+    \phi_{Bn}`, with :math:`n_{0B} = n_i e^{((E_c-E_i) - \phi_{Bn})/V_T}`
+    the electron density there at equilibrium and :math:`p_{0B} =
+    n_i^2/n_{0B}`. A gate of work function :math:`\Phi_m/q` puts the vacuum
+    level at :math:`-V + \Phi_m/q` in both the metal and the semiconductor
+    (:math:`E_\mathrm{vac}/q = -\psi + \chi + (E_c - E_i)`), so
+    :math:`\psi = V - (\Phi_m/q - \chi - (E_c - E_i))`.
+
+    The arrays are JAX values (the thermionic dict holds floats only: the
+    vertices and contacts they belong to are `thermionic_index`).
+    """
+    contacts = _contacts(model)
+    offset = [jnp.zeros(())] * len(contacts)
+    tris = section.carrier_tris
+    keys = ("delta", "n0", "p0", "w", "sn", "sp")
+    rows: dict[str, list] = {k: [] for k in keys}
+    for c, contact in enumerate(contacts):
+        if isinstance(contact, Ohmic):
+            continue
+        if isinstance(contact, Gate):
+            every = np.arange(len(tris))
+            eci = _band_value(model, "intrinsic_level", every, section, contact)
+            chi = _band_value(model, "electron_affinity", every, section, contact)
+            offset[c] = -(contact.work_function - chi - eci) / VT
+            continue
+        touching = np.flatnonzero(np.isin(tris, section.contact_nodes[c]).any(axis=1))
+        eci = _band_value(model, "intrinsic_level", touching, section, contact)
+        offset[c] = (eci - contact.barrier) / VT
+        velocity = contact.velocity or THERMIONIC_VELOCITY
+        nodes = section.contact_nodes[c]
+        # each edge's length, half to each end: the vertex's share of the surface
+        weight = jnp.zeros(section.n_nodes)
+        pairs = section.contact_edges[c]
+        length = jnp.linalg.norm(coords[pairs[:, 0]] - coords[pairs[:, 1]], axis=1)
+        weight = weight.at[pairs[:, 0]].add(length / 2).at[pairs[:, 1]].add(length / 2)
+        total = jnp.zeros(section.n_nodes)
+        count = np.zeros(section.n_nodes)
+        for k in range(3):
+            total = total.at[tris[:, k]].add(delta)
+            np.add.at(count, tris[:, k], 1.0)
+        node_delta = (total / np.maximum(count, 1.0))[nodes]
+        surface = jnp.exp(offset[c])
+        rows["delta"].append(node_delta)
+        rows["n0"].append(node_delta * surface)
+        rows["p0"].append(node_delta / surface)
+        rows["w"].append(weight[nodes])
+        rows["sn"].append(jnp.full(len(nodes), ROBIN_SCALE * velocity[0]))
+        rows["sp"].append(jnp.full(len(nodes), ROBIN_SCALE * velocity[1]))
+    out = {k: jnp.concatenate(v) if v else jnp.zeros(0) for k, v in rows.items()}
+    return jnp.stack(offset) if offset else jnp.zeros(0), out
 
 
 def _region_of(mesh: Any, triangles: np.ndarray) -> np.ndarray:
@@ -534,6 +805,32 @@ class _Batch:
         return np.asarray(function(states, self.x, self.coefficients))[: self.n]
 
 
+class _Robin:
+    """The Schottky vertices' coefficients, padded like a `_Batch`."""
+
+    def __init__(self, terms: dict) -> None:
+        self.n = len(terms["node"])
+        size = max(8, 1 << max(self.n - 1, 0).bit_length())
+        take = np.concatenate([np.arange(self.n), np.zeros(size - self.n, int)])
+        if not self.n:
+            take = take[:0]
+        self.nodes = np.asarray(terms["node"])[take]
+        self.contact = np.asarray(terms["contact"])[: self.n]
+        self.coefficients = {
+            k: np.asarray(terms[k])[take]
+            for k in ("delta", "n0", "p0", "w", "sn", "sp")
+        }
+        # the padding repeats a vertex with no surface: it adds nothing
+        self.coefficients["w"] = np.where(
+            np.arange(len(take)) < self.n, self.coefficients["w"], 0.0
+        )
+
+    def __call__(self, function: Any, u: np.ndarray) -> np.ndarray:
+        """``function`` of every Schottky vertex, padding included (its rows are 0)."""
+        states = u.reshape(-1, 3)[self.nodes]
+        return np.asarray(function(states, self.coefficients))
+
+
 class System:
     """The residual and Jacobian of the discretization on one `Section`."""
 
@@ -558,6 +855,10 @@ class System:
         a = self.x_c[:, 1] - self.x_c[:, 0]
         b = self.x_c[:, 2] - self.x_c[:, 0]
         self.areas = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2
+        self.robin = _Robin({**resolved.thermionic, **thermionic_index(section)})
+        self.robin_index = (self.robin.nodes[:, None] * 3 + np.arange(3)).reshape(-1, 3)
+        self.robin_rows = np.repeat(self.robin_index, 3, axis=1).ravel()
+        self.robin_cols = np.tile(self.robin_index, (1, 3)).ravel()
 
     def _dofs(self, tris: np.ndarray) -> np.ndarray:
         return (tris[:, :, None] * 3 + np.arange(3)).reshape(len(tris), 9)
@@ -579,6 +880,11 @@ class System:
                 weights=r.ravel(),
                 minlength=self.n_dof,
             )
+        if self.robin.n:
+            r = self.robin(_VMAP_ROBIN, u)
+            out += np.bincount(
+                self.robin_index.ravel(), weights=r.ravel(), minlength=self.n_dof
+            )
         return out
 
     def jacobian(self, u: np.ndarray) -> sp.csr_matrix:
@@ -591,7 +897,21 @@ class System:
             j = self.batch_p(_VMAP_POISSON_JACOBIAN, u)
             parts.append(j.reshape(len(self.tris_p), -1))
         values = np.concatenate(parts).ravel()
-        return sp.csr_matrix((values, (self.rows, self.cols)), shape=(self.n_dof,) * 2)
+        rows, cols = self.rows, self.cols
+        if self.robin.n:
+            values = np.concatenate(
+                [values, self.robin(_VMAP_ROBIN_JACOBIAN, u).ravel()]
+            )
+            rows = np.concatenate([rows, self.robin_rows])
+            cols = np.concatenate([cols, self.robin_cols])
+        return sp.csr_matrix((values, (rows, cols)), shape=(self.n_dof,) * 2)
+
+    def thermionic_currents(self, u: np.ndarray) -> np.ndarray:
+        """The scaled current into the device at each Schottky vertex: $b_n - b_p$."""
+        if not self.robin.n:
+            return np.zeros(0)
+        rate = self.robin(_VMAP_ROBIN_TERMS, u)[: self.robin.n]
+        return rate[:, 0] - rate[:, 1]
 
     def edge_fluxes(self, u: np.ndarray) -> np.ndarray:
         """The scaled edge fluxes of the carrier triangles, ``(n, 3, 2)``."""
@@ -646,8 +966,28 @@ class Solver:
             [np.full(len(c), i) for i, c in enumerate(self.contact_nodes)]
         ).astype(int)
         self.cnodes, self.cwhich = nodes, which
+        # an ohmic vertex pins all three unknowns; a Schottky vertex only psi
+        # (its quasi-Fermi potentials follow the thermionic rows); a gate
+        # vertex, in the oxide, pins psi alone
+        self.hard = np.flatnonzero([section.kinds[w] == "ohmic" for w in which])
+        gates = [i for i, k in enumerate(section.kinds) if k == "gate"]
+        self.gates = gates
+        self.gnodes = (
+            np.concatenate([section.contact_poisson[i] for i in gates])
+            if gates
+            else np.zeros(0, int)
+        )
+        self.gwhich = (
+            np.concatenate(
+                [np.full(len(section.contact_poisson[i]), i) for i in gates]
+            ).astype(int)
+            if gates
+            else np.zeros(0, int)
+        )
         fixed = np.zeros(system.n_dof, dtype=bool)
-        fixed[(nodes[:, None] * 3 + np.arange(3)).ravel()] = True
+        fixed[nodes * 3] = True
+        fixed[(nodes[self.hard][:, None] * 3 + np.array([1, 2])).ravel()] = True
+        fixed[self.gnodes * 3] = True
         passive = ~section.carrier_nodes
         fixed[(np.flatnonzero(passive)[:, None] * 3 + np.array([1, 2])).ravel()] = True
         self.fixed = fixed
@@ -666,12 +1006,23 @@ class Solver:
         return u.ravel()
 
     def contact_values(self, voltages: np.ndarray) -> np.ndarray:
-        """The Dirichlet values at the contact vertices, ``(n, 3)``."""
+        """The Dirichlet values at the carrier contact vertices, ``(n, 3)``.
+
+        Only the ohmic rows' quasi-Fermi columns are Dirichlet values; the
+        potential column holds every carrier contact's.
+        """
         v = voltages[self.cwhich] / VT
+        offset = self.system.resolved.offset[self.cwhich]
         psi = np.arcsinh(
             self.net_nodes[self.cnodes] / (2 * self.delta_nodes[self.cnodes])
         )
-        return np.stack([psi + v, v, v], 1)
+        ohmic = np.array([k == "ohmic" for k in self.system.section.kinds])
+        return np.stack([np.where(ohmic[self.cwhich], psi, offset) + v, v, v], 1)
+
+    def gate_values(self, voltages: np.ndarray) -> np.ndarray:
+        """The Dirichlet potential at the gate vertices, in $V_T$."""
+        offset = self.system.resolved.offset[self.gwhich]
+        return offset + voltages[self.gwhich] / VT
 
     def newton(
         self, u: np.ndarray, voltages: np.ndarray, *, frozen: bool = False
@@ -679,7 +1030,10 @@ class Solver:
         """Newton from ``u`` at ``voltages``: the state, iterations, converged."""
         system = self.system
         u = u.copy().reshape(-1, 3)
-        u[self.cnodes] = self.contact_values(voltages)
+        values = self.contact_values(voltages)
+        u[self.cnodes, 0] = values[:, 0]
+        u[self.cnodes[self.hard], 1:] = values[self.hard, 1:]
+        u[self.gnodes, 0] = self.gate_values(voltages)
         u = u.ravel()
         fixed = self.fixed | self.potential_only if frozen else self.fixed
         keep = sp.diags((~fixed).astype(float))
@@ -691,14 +1045,15 @@ class Solver:
             if not frozen:
                 _check_columns(jacobian, fixed)
             matrix = (keep @ jacobian + pin).tocsc()
-            handle = factorize(matrix, general=True)
-            try:
-                update = -handle.solve(residual)
-            finally:
-                handle.free()
+            update = -_solve(matrix, residual)
             if not np.all(np.isfinite(update)):
                 return u, iteration, False
-            done = np.max(np.abs(update)) < NEWTON_TOLERANCE
+            size = np.max(np.abs(update))
+            if size >= NEWTON_TOLERANCE and _at_floor(jacobian, residual, fixed):
+                # the update is round-off amplified, not a correction: keep the
+                # state it would only blur
+                return u, iteration, True
+            done = size < NEWTON_TOLERANCE
             u = u + _damped(update)
             if done:
                 return u, iteration, True
@@ -719,6 +1074,25 @@ class Solver:
                 "a unit slip (it is in m^-3)."
             )
         return u
+
+    def _step(
+        self, u: np.ndarray, voltages: np.ndarray
+    ) -> tuple[np.ndarray, int, bool]:
+        """Newton at ``voltages``, after a gate's frozen-potential Poisson solve.
+
+        The Poisson solve at frozen quasi-Fermi potentials runs when a gate is
+        biased.
+
+        A coupled Newton from the previous bias stalls in strong inversion,
+        where the inversion layer's density is a steep function of the surface
+        potential; the Poisson solve moves the potential there first, and the
+        coupled iteration then starts at the answer's potential.
+        """
+        if self.gates:
+            pre, _, ok = self.newton(u, voltages, frozen=True)
+            if ok:
+                u = pre
+        return self.newton(u, voltages)
 
     def sweep(self, targets: np.ndarray, report: Any) -> list[np.ndarray]:
         """The converged state at each row of ``targets`` (``(n_points, n_contacts)``).
@@ -749,9 +1123,9 @@ class Solver:
                         guess = u + (u - previous[0]) * (
                             float((nxt - current) @ last) / denom
                         )
-                new, iterations, ok = self.newton(guess, nxt)
+                new, iterations, ok = self._step(guess, nxt)
                 if not ok and guess is not u:
-                    new, iterations, ok = self.newton(u, nxt)
+                    new, iterations, ok = self._step(u, nxt)
                 if not ok:
                     step = np.max(np.abs(nxt - current)) / 2
                     if step < STEP_FLOOR:
@@ -774,6 +1148,43 @@ class Solver:
 
 def _volts(values: np.ndarray, names: tuple[str, ...]) -> str:
     return ", ".join(f"{n} = {v:.6g} V" for n, v in zip(names, values, strict=True))
+
+
+def _solve(matrix: sp.csc_matrix, rhs: np.ndarray) -> np.ndarray:
+    """Solve ``matrix @ x = rhs`` directly, rescaled when called singular.
+
+    When the factorization calls the matrix singular, the solve is repeated
+    after scaling its rows and columns to unit largest entry.
+
+    The electron row of a depleted layer sits 13 decades under the row of an
+    inversion layer a few cells away, which the factorization's own pivot test
+    reads as singular; the scaled matrix carries the same solution.
+    """
+    try:
+        handle = factorize(matrix, general=True)
+    except Exception:  # noqa: BLE001 - the backend raises its own exception type
+        handle = None
+    if handle is not None:
+        try:
+            return handle.solve(rhs)
+        finally:
+            handle.free()
+    rows = 1.0 / np.maximum(abs(matrix).max(axis=1).toarray().ravel(), 1e-300)
+    scaled = sp.diags(rows) @ matrix
+    cols = 1.0 / np.maximum(abs(scaled).max(axis=0).toarray().ravel(), 1e-300)
+    scaled = (scaled @ sp.diags(cols)).tocsc()
+    handle = factorize(scaled, general=True)
+    try:
+        return cols * handle.solve(rows * rhs)
+    finally:
+        handle.free()
+
+
+def _at_floor(jacobian: sp.csr_matrix, residual: np.ndarray, fixed: np.ndarray) -> bool:
+    """Whether every free row's scaled residual is below `FLOOR_RESIDUAL`."""
+    scale = np.asarray(abs(jacobian).sum(axis=1)).ravel()
+    free = ~fixed & (scale > 0)
+    return bool(np.all(np.abs(residual[free]) <= FLOOR_RESIDUAL * scale[free]))
 
 
 def _check_columns(jacobian: sp.csr_matrix, fixed: np.ndarray) -> None:
@@ -803,7 +1214,42 @@ def _converged_factor(solver: Solver, u: np.ndarray) -> Any:
     _check_columns(jacobian, solver.fixed)
     keep = sp.diags((~solver.fixed).astype(float))
     pin = sp.diags(solver.fixed.astype(float))
-    return factorize((keep @ jacobian + pin).tocsc(), general=True)
+    matrix = (keep @ jacobian + pin).tocsc()
+    try:
+        return factorize(matrix, general=True)
+    except Exception:  # noqa: BLE001 - the backend raises its own exception type
+        # the rescaled retry of `_solve`: the same solution, a balanced matrix
+        rows = 1.0 / np.maximum(abs(matrix).max(axis=1).toarray().ravel(), 1e-300)
+        scaled = sp.diags(rows) @ matrix
+        cols = 1.0 / np.maximum(abs(scaled).max(axis=0).toarray().ravel(), 1e-300)
+        scaled = (scaled @ sp.diags(cols)).tocsc()
+        return _Scaled(factorize(scaled, general=True), rows, cols)
+
+
+class _Scaled:
+    r"""The factorization of :math:`D_r M D_c`, solving with :math:`M`.
+
+    :math:`M x = b` is :math:`x = D_c S^{-1} D_r b` and the transposed system
+    :math:`x = D_r S^{-T} D_c b`, with :math:`S = D_r M D_c`.
+    """
+
+    def __init__(self, handle: Any, rows: np.ndarray, cols: np.ndarray) -> None:
+        self.handle, self.rows, self.cols = handle, rows, cols
+
+    @property
+    def nbytes(self) -> int:
+        """The factor's bytes."""
+        return int(self.handle.nbytes)
+
+    def solve(self, rhs: np.ndarray, *, transpose: bool = False) -> np.ndarray:
+        """Solve with the matrix (or its transpose)."""
+        if transpose:
+            return self.rows * self.handle.solve(self.cols * rhs, transpose=True)
+        return self.cols * self.handle.solve(self.rows * rhs)
+
+    def free(self) -> None:
+        """Free the factor."""
+        self.handle.free()
 
 
 class _Factors:
@@ -922,11 +1368,11 @@ class _Readout:
 class DriftDiffusionRule:
     """Host-side forward of a `DriftDiffusion` problem on a `Model`.
 
-    Only ohmic contacts and DC bias are solved. A traced solve differentiates
-    through the converged states: `vjp_problem` resolves the coefficients in
-    JAX, the host solves them, and the backward is one adjoint solve per bias
-    point on the factorization the forward kept, contracted with the JAX
-    derivative of the residual against the coefficients.
+    Ohmic, Schottky and gate contacts at DC bias are solved. A traced solve
+    differentiates through the converged states: `vjp_problem` resolves the
+    coefficients in JAX, the host solves them, and the backward is one adjoint
+    solve per bias point on the factorization the forward kept, contracted with
+    the JAX derivative of the residual against the coefficients.
     """
 
     #: The operator family (a key of `sensitivity.PROPERTIES`).
@@ -951,7 +1397,7 @@ class DriftDiffusionRule:
                 model has no contact; a bias key is not a contact; a doping
                 region is not a carrier region; a region gives one lifetime.
             NotImplementedError: A mesh that is not a cross-section, a periodic
-                pair, a GPU, a `Schottky` or `Gate` contact.
+                pair, a GPU.
             MissingMaterialPropertyError: A carrier region lacks a row.
         """
         del comm
@@ -1000,12 +1446,6 @@ class DriftDiffusionRule:
                 "DriftDiffusion needs a contact: give the model gfem.Ohmic "
                 "boundaries on the surfaces that carry the bias."
             )
-        for contact in contacts:
-            if not isinstance(contact, Ohmic):
-                raise NotImplementedError(
-                    f"{type(contact).__name__} contacts (on {contact.surface!r}) are "
-                    "not solved yet: this version solves Ohmic contacts."
-                )
         self.contacts = tuple(c.surface for c in contacts)
         unknown = [n for n in problem._contacts if n not in self.contacts]  # noqa: SLF001
         if unknown:
@@ -1143,9 +1583,9 @@ class DriftDiffusionRule:
         system = System(section, resolved)
         solver = Solver(system)
         components = doping_components(system, section.contact_nodes)
-        weights, fallback = self._weights(components)
-        if fallback.any():
-            names = [c for c, f in zip(self.contacts, fallback, strict=True) if f]
+        weights, fallback, shared = self._weights(components, section.kinds)
+        if shared.any():
+            names = [c for c, f in zip(self.contacts, shared, strict=True) if f]
             warnings.warn(
                 f"Contacts {names} share a doping-connected region, so their "
                 "terminal current is each contact's own reaction, which loses "
@@ -1190,19 +1630,24 @@ class DriftDiffusionRule:
         return outputs, entry
 
     def _weights(
-        self, components: list[np.ndarray]
-    ) -> tuple[list[np.ndarray], np.ndarray]:
-        """The terminal-current weight of each contact, and which fall back.
+        self, components: list[np.ndarray], kinds: tuple[str, ...]
+    ) -> tuple[list[np.ndarray], np.ndarray, np.ndarray]:
+        """The terminal-current weight of each contact, which fall back, which warn.
 
-        A contact falls back to its own reaction when its component holds a
-        vertex of another contact's.
+        An ohmic contact falls back to its own reaction when its component
+        holds a vertex of another carrier contact's; only a clash between two
+        ohmic contacts is worth a warning (a Schottky contact reads its
+        thermionic flux, so the ohmic contact's reaction there is the
+        majority current).
         """
         fallback = np.zeros(len(components), dtype=bool)
+        shared = np.zeros(len(components), dtype=bool)
         for i, a in enumerate(components):
             for j, b in enumerate(components):
-                if i != j and (a & b).any():
+                if i != j and kinds[i] == "ohmic" and (a & b).any():
                     fallback[i] = True
-        return [c.astype(float) for c in components], fallback
+                    shared[i] |= kinds[j] == "ohmic"
+        return [c.astype(float) for c in components], fallback, shared
 
     # --- the backward ----------------------------------------------------------------
 
@@ -1401,11 +1846,4 @@ def _check_materials(
             raise ValueError(
                 f"Region {region!r} gives one carrier lifetime only: give both "
                 "electron_lifetime and hole_lifetime, or neither (no SRH)."
-            )
-    for region in regions:
-        law = model.materials[region].mobility
-        if getattr(law, "saturation_velocity", None) is not None:
-            raise NotImplementedError(
-                f"Region {region!r}: field saturation of the mobility is not "
-                "solved yet in this version of gfem: use saturation=False."
             )

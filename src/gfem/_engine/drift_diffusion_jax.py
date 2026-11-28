@@ -39,6 +39,8 @@ def _element_space_charge(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
 
 
 _VMAP_SPACE_CHARGE = jax.jit(jax.vmap(_element_space_charge))
+_VMAP_ROBIN = jax.jit(jax.vmap(dd.thermionic_residual))
+_VMAP_ROBIN_TERMS = jax.jit(jax.vmap(dd.thermionic_terms))
 
 
 def _apply(
@@ -84,6 +86,12 @@ def raw_residual(u: jax.Array, resolved: dd.Resolved, section: dd.Section) -> ja
             resolved.poisson,
         )
         out = out.at[_dofs(section.poisson_tris).ravel()].add(r.reshape(-1))
+    index = dd.thermionic_index(section)
+    if len(index["node"]):
+        r = _VMAP_ROBIN(u[index["node"]], resolved.thermionic)
+        out = out.at[(index["node"][:, None] * 3 + np.arange(3)).ravel()].add(
+            r.reshape(-1)
+        )
     return out.reshape(-1, 3)
 
 
@@ -136,11 +144,26 @@ def global_residual(
     """
     raw = raw_residual(u, resolved, section)
     nodes, which = contact_nodes(section)
+    kinds = np.array(section.kinds)
+    ohmic = kinds[which] == "ohmic"
     net = node_means(resolved.carrier["net"], resolved, section)[nodes]
     delta = node_means(resolved.carrier["delta"], resolved, section)[nodes]
     v = resolved.voltages[point][which] / dd.VT
-    g = jnp.stack([jnp.arcsinh(net / (2 * delta)) + v, v, v], 1)
-    return raw.at[nodes].set(u[nodes] - g)
+    psi = jnp.where(
+        ohmic, jnp.arcsinh(net / (2 * delta)), resolved.offset[which]
+    )
+    # a Schottky vertex pins its potential only; its quasi-Fermi rows are the
+    # thermionic rows
+    out = raw.at[nodes, 0].set(u[nodes, 0] - (psi + v))
+    hard = nodes[ohmic]
+    out = out.at[hard, 1].set(u[hard, 1] - v[ohmic])
+    out = out.at[hard, 2].set(u[hard, 2] - v[ohmic])
+    for c, kind in enumerate(section.kinds):
+        if kind == "gate":
+            gate = section.contact_poisson[c]
+            value = resolved.offset[c] + resolved.voltages[point][c] / dd.VT
+            out = out.at[gate, 0].set(u[gate, 0] - value)
+    return out
 
 
 def pullback(
@@ -227,21 +250,37 @@ def readouts(
     q_current = dd.Q * dd.VT * scale * dd.MU0
     q_charge = dd.Q * scale * dd.L0**2
     current, charge, density = [], [], []
+    index = dd.thermionic_index(section)
     for k in range(states.shape[0]):
         u = states[k]
         raw = raw_residual(u, resolved, section)
         flux = _apply(dd._VMAP_EDGES, u, tris, x, carrier)  # noqa: SLF001
         rho = _apply(_VMAP_SPACE_CHARGE, u, tris, x, carrier)
         nodal = jnp.zeros(section.n_nodes).at[tris.ravel()].add(rho.reshape(-1))
+        if len(index["node"]):
+            rate = _VMAP_ROBIN_TERMS(u[index["node"]], resolved.thermionic)
+            thermionic = rate[:, 0] - rate[:, 1]
         i_row, q_row = [], []
         for c, nodes in enumerate(section.contact_nodes):
-            w = weights[c][tris]
-            cut = w[:, dd._EDGE_I] - w[:, dd._EDGE_J]  # noqa: SLF001
-            cut_flux = jnp.sum(cut[..., None] * flux)
-            reaction = jnp.sum(raw[nodes, 1] + raw[nodes, 2])
-            i_row.append(q_current * jnp.where(fallback[c], reaction, cut_flux))
+            kind = section.kinds[c]
+            if kind == "gate":
+                # the charge on the metal is the Poisson reaction of its surface
+                i_row.append(jnp.zeros(()))
+                q_row.append(q_charge * jnp.sum(raw[section.contact_poisson[c], 0]))
+                continue
+            if kind == "schottky":
+                mine = index["contact"] == c
+                i_row.append(q_current * jnp.sum(thermionic[mine]))
+            else:
+                w = weights[c][tris]
+                cut = w[:, dd._EDGE_I] - w[:, dd._EDGE_J]  # noqa: SLF001
+                cut_flux = jnp.sum(cut[..., None] * flux)
+                reaction = jnp.sum(raw[nodes, 1] + raw[nodes, 2])
+                i_row.append(q_current * jnp.where(fallback[c], reaction, cut_flux))
             weighted = jnp.sum(weights[c] * nodal)
-            q_row.append(q_charge * jnp.where(fallback[c], jnp.sum(raw[nodes, 0]), weighted))
+            q_row.append(
+                q_charge * jnp.where(fallback[c], jnp.sum(raw[nodes, 0]), weighted)
+            )
         current.append(jnp.stack(i_row))
         charge.append(jnp.stack(q_row))
         density.append(_apply(dd._VMAP_CURRENT, u, tris, x, carrier))  # noqa: SLF001
