@@ -336,6 +336,90 @@ def test_the_forward_current_is_conserved_along_the_strip(thin):
     assert abs(jx.mean() * _area(thin) / current[0] - 1) <= 1e-6
 
 
+def _fine_over(lo, hi, *, fine, coarse, ratio, end):
+    """Nodes (um): ``fine`` over ``[lo, hi]``, growing by ``ratio`` to ``coarse``."""
+    outer = sc_cases.graded(
+        [lo, hi], fine=fine, coarse=coarse, ratio=ratio, lo=-end, hi=end
+    )
+    inner = np.linspace(lo, hi, round((hi - lo) / fine) + 1)
+    return np.union1d(outer[(outer < lo) | (outer > hi)], inner)
+
+
+#: The C-V strip: 2.5 nm over the depletion region of both junctions at -4 V
+#: (0.18 um per side at 1e17/1e17; 0.23 um p side and 0.05 um n side at
+#: 1e17/5e17), grown by 1.1 to 40 nm, out to 2 um per side.
+CV_NODES = _fine_over(-0.3, 0.25, fine=0.0025, coarse=0.04, ratio=1.1, end=2.0)
+CV_VOLTAGES = (0.0, -1.0, -2.0, -4.0)
+#: The central-difference step (V): its truncation, (dV)^2 C''/(6C) with
+#: C \propto (V_{bi} - V - 2V_T)^{-1/2}, is 5e-7 at 0 V and smaller beyond;
+#: its round-off is the Newton tolerance (1e-10 V_T on \psi) over 2 mV, 1e-9.
+CV_STEP = 1e-3
+
+
+@pytest.fixture(scope="module")
+def cv_strip(tmp_path_factory):
+    path = tmp_path_factory.mktemp("cv") / "cv.msh"
+    return _model(path, JUNCTION, CV_NODES, width=THIN)
+
+
+@pytest.fixture(scope="module", params=[DENSITY, 5 * DENSITY], ids=["1e17", "5e17"])
+def cv(request, cv_strip):
+    bias = [v + s * CV_STEP for v in CV_VOLTAGES for s in (-1, 1)]
+    problem = gfem.DriftDiffusion(
+        _doping(n_density=request.param), bias={"anode": bias}
+    )
+    # the mesh resolves the depletion region at the most reverse bias
+    return request.param, _resolved(cv_strip, problem)
+
+
+def _n_side_charge(model, result, k):
+    """The space charge (C) of the n side at bias point ``k``."""
+    nodes, tris, area = _triangles(model)
+    centroid = nodes[tris].mean(1)
+    centroid[:, 2] = model.mesh.section_thickness / 2
+    n_side = centroid[:, 0] > 0
+    vertex = _mid(model, nodes[:, 0])
+    rho = np.asarray(result.holes(k).at(vertex)) - np.asarray(
+        result.electrons(k).at(vertex)
+    )
+    c = np.asarray(result.doping.at(centroid))
+    lumped = area[:, None] / 3 * (rho[tris] + c[:, None])
+    return sc.e * model.mesh.section_thickness * lumped[n_side].sum()
+
+
+def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
+    nd, result = cv
+    na = DENSITY
+    # The contacts are ohmic and sit in neutral regions, so their Poisson
+    # reactions are round-off: the junction's charge is the n side's space
+    # charge, which the p side mirrors.
+    n_eff = na * nd / (na + nd)
+    built_in = VT * np.log(na * nd / NI**2)
+    for i, v in enumerate(CV_VOLTAGES):
+        dq = _n_side_charge(cv_strip, result, 2 * i + 1) - _n_side_charge(
+            cv_strip, result, 2 * i
+        )
+        c = abs(dq) / (2 * CV_STEP) / _area(cv_strip)
+        closed = np.sqrt(sc.e * EPS * n_eff / (2 * (built_in - v - 2 * VT)))
+        # The closed form's error (depletion approximation with the 2 V_T
+        # majority-tail correction) dominates: measured 5e-5 at 1e17/1e17 and
+        # 7e-5 at 1e17/5e17 from -1 V. At 0 V on 1e17/5e17 the n-side depletion
+        # is only 3.3 Debye lengths wide and the correction misses by 2.4e-3,
+        # the same on a 1.25 nm mesh: that point is checked against the
+        # closed form's own error, 5e-3.
+        rtol = 5e-3 if (nd != na and v == 0.0) else 5e-4
+        assert abs(c / closed - 1) <= rtol, (v, c, closed)
+
+
+def test_coarse_quasi_neutral_elements_do_not_count_as_unresolved(cv):
+    # The C-V strip's 40 nm cells are 3.1 Debye lengths at 1e17, yet its
+    # solve does not warn (the fixture turns the warning into an error):
+    # they lie in the neutral regions, where the potential does not bend.
+    debye = np.sqrt(EPS * VT / (sc.e * DENSITY))
+    assert np.diff(CV_NODES).max() * 1e-6 > 3 * debye
+    assert cv[1].current.shape == (2 * len(CV_VOLTAGES), 2)
+
+
 #: The long-base diode: 200 um per side, so the bases are 2 and 3.7 diffusion
 #: lengths long, and the trap 0.5 V above the intrinsic level.
 LONG_SIDE = 200.0
