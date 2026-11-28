@@ -18,9 +18,9 @@ import gfem
 
 F = cases.FREQUENCY
 K0 = 2 * np.pi * F / sc.c
-#: The recipe's coarse mesh (junction 50 nm within +-0.1 um, silicon 100 nm, oxide
+#: The recipe's coarse mesh (junction 50 nm within +-0.1 um, silicon 70 nm, oxide
 #: 400 nm) and the finer one the first-order-against-exact check runs on.
-COARSE = {"band": 0.1e-6, "h_silicon": 0.1e-6, "h_outer": 0.4e-6}
+COARSE = {"band": 0.1e-6, "h_silicon": 0.07e-6, "h_outer": 0.4e-6}
 DD_NARROW = {"band": 0.1e-6, "h_silicon": 0.05e-6}
 
 
