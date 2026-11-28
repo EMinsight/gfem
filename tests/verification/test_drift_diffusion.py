@@ -133,11 +133,13 @@ def test_the_contact_charges_balance_the_device_charge(junction):
         # The free vertices' Poisson residuals vanish at the converged state
         # (update below 1e-10 V_T, quadratically convergent, so the residual
         # is far smaller), and the stiffness rows sum to zero: the contact
-        # reactions are minus the lumped charge. The contact charges are the
-        # small difference of the large depletion charges (the device is
-        # neutral), so the bound is relative to those: round-off of the
-        # lumped sum is about 1e-16 of it and measured 2e-14 (the free
-        # residuals' 1e-15 times the stiffness), so 1e-12 keeps a margin of 50.
+        # reactions are minus the lumped charge. The ohmic contacts sit in
+        # neutral regions, so their charges are round-off (1e-33 C against
+        # 6e-21 C of depletion charge) and cannot scale the bound: it is
+        # relative to the lumped |charge| sum instead. Round-off of the sum
+        # is about 1e-16 of it, and the free residuals' 1e-15 times the
+        # stiffness (some 360 times the depletion charge) give 1e-13 at
+        # worst; measured 2e-14, so 1e-12 keeps a margin of 50.
         assert abs(q_total + charge) <= 1e-12 * magnitude
     assert scale > 0
 
