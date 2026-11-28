@@ -262,6 +262,21 @@ def poisson_residual(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     return jnp.stack([p["lam2"] * _stiffness_sum(K, psi), zero, zero], 1)
 
 
+def element_storage(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
+    r"""The carrier content of a carrier triangle, ``(3, 3)``: vertex by (psi, n, p).
+
+    The time derivative of the residual: the electron row of the vertex holds
+    :math:`-\kappa\,|b_i|\,\hat n_i` and the hole row :math:`+\kappa\,|b_i|\,\hat p_i`,
+    lumped at the vertex like the recombination, and the Poisson row nothing
+    (the potential is quasi-static). Its Jacobian is the storage matrix $M$ of the
+    small-signal system :math:`(J + i\omega M)\,\delta u`.
+    """
+    area, _ = _stiffness(x)
+    n, h = _densities(u, p)
+    lumped = KAPPA * area / 3
+    return jnp.stack([jnp.zeros(3), -lumped * n, lumped * h], 1)
+
+
 def element_edge_fluxes(u: jax.Array, x: jax.Array, p: dict) -> jax.Array:
     """The scaled electron and hole flux of each edge ``(i, j)``, ``(3, 2)``.
 
@@ -336,11 +351,13 @@ _VMAP_RESIDUAL = jax.jit(jax.vmap(element_residual))
 _VMAP_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(element_residual)))
 _VMAP_POISSON = jax.jit(jax.vmap(poisson_residual))
 _VMAP_POISSON_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(poisson_residual)))
+_VMAP_STORAGE_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(element_storage)))
 _VMAP_EDGES = jax.jit(jax.vmap(element_edge_fluxes))
 _VMAP_CURRENT = jax.jit(jax.vmap(element_current))
 _VMAP_ROBIN = jax.jit(jax.vmap(thermionic_residual))
 _VMAP_ROBIN_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(thermionic_residual)))
 _VMAP_ROBIN_TERMS = jax.jit(jax.vmap(thermionic_terms))
+_VMAP_ROBIN_TERMS_JACOBIAN = jax.jit(jax.vmap(jax.jacfwd(thermionic_terms)))
 
 
 # --- the section: front triangles, nodes, contacts ----------------------------------
@@ -913,6 +930,23 @@ class System:
         rate = self.robin(_VMAP_ROBIN_TERMS, u)[: self.robin.n]
         return rate[:, 0] - rate[:, 1]
 
+    def storage(self, u: np.ndarray) -> sp.csr_matrix:
+        """The carrier storage matrix $M$, the Jacobian of the carrier content."""
+        if not len(self.tris_c):
+            return sp.csr_matrix((self.n_dof,) * 2)
+        m = self.batch_c(_VMAP_STORAGE_JACOBIAN, u).reshape(len(self.tris_c), -1)
+        # the carrier triangles' entries lead the Jacobian's pattern
+        size = m.size
+        return sp.csr_matrix(
+            (m.ravel(), (self.rows[:size], self.cols[:size])), shape=(self.n_dof,) * 2
+        )
+
+    def thermionic_derivative(self, u: np.ndarray) -> np.ndarray:
+        """The derivative of each Schottky vertex's rates, ``(n, 2, 3)``."""
+        if not self.robin.n:
+            return np.zeros((0, 2, 3))
+        return self.robin(_VMAP_ROBIN_TERMS_JACOBIAN, u)[: self.robin.n]
+
     def edge_fluxes(self, u: np.ndarray) -> np.ndarray:
         """The scaled edge fluxes of the carrier triangles, ``(n, 3, 2)``."""
         if not len(self.tris_c):
@@ -1046,6 +1080,11 @@ class Solver:
                 _check_columns(jacobian, fixed)
             matrix = (keep @ jacobian + pin).tocsc()
             update = -_solve(matrix, residual)
+            # The pinned rows are identities with a zero right-hand side, but a
+            # perturbed-pivot LU (PARDISO) returns them at the badly scaled
+            # system's backward error, which would move the exact Dirichlet
+            # values by about 1e-8.
+            update[fixed] = 0.0
             if not np.all(np.isfinite(update)):
                 return u, iteration, False
             size = np.max(np.abs(update))
@@ -1150,34 +1189,65 @@ def _volts(values: np.ndarray, names: tuple[str, ...]) -> str:
     return ", ".join(f"{n} = {v:.6g} V" for n, v in zip(names, values, strict=True))
 
 
-def _solve(matrix: sp.csc_matrix, rhs: np.ndarray) -> np.ndarray:
-    """Solve ``matrix @ x = rhs`` directly, rescaled when called singular.
+class _Factorization:
+    """A direct factorization, rescaled when the matrix is called singular.
 
-    When the factorization calls the matrix singular, the solve is repeated
-    after scaling its rows and columns to unit largest entry.
+    When the factorization calls the matrix singular, it is repeated after
+    scaling the rows and columns to unit largest entry.
 
     The electron row of a depleted layer sits 13 decades under the row of an
     inversion layer a few cells away, which the factorization's own pivot test
     reads as singular; the scaled matrix carries the same solution.
     """
-    try:
-        handle = factorize(matrix, general=True)
-    except Exception:  # noqa: BLE001 - the backend raises its own exception type
-        handle = None
-    if handle is not None:
+
+    def __init__(self, matrix: sp.csc_matrix) -> None:
+        self._rows: np.ndarray | None = None
+        self._cols: np.ndarray | None = None
         try:
-            return handle.solve(rhs)
-        finally:
-            handle.free()
-    rows = 1.0 / np.maximum(abs(matrix).max(axis=1).toarray().ravel(), 1e-300)
-    scaled = sp.diags(rows) @ matrix
-    cols = 1.0 / np.maximum(abs(scaled).max(axis=0).toarray().ravel(), 1e-300)
-    scaled = (scaled @ sp.diags(cols)).tocsc()
-    handle = factorize(scaled, general=True)
+            handle = factorize(matrix, general=True)
+        except Exception:  # noqa: BLE001 - the backend raises its own exception type
+            handle = None
+        if handle is not None:
+            self._handle = handle
+            return
+        rows = 1.0 / np.maximum(abs(matrix).max(axis=1).toarray().ravel(), 1e-300)
+        scaled = sp.diags(rows) @ matrix
+        cols = 1.0 / np.maximum(abs(scaled).max(axis=0).toarray().ravel(), 1e-300)
+        scaled = (scaled @ sp.diags(cols)).tocsc()
+        self._handle = factorize(scaled, general=True)
+        self._rows, self._cols = rows, cols
+
+    @property
+    def nbytes(self) -> int:
+        """The factor's bytes."""
+        return int(self._handle.nbytes)
+
+    def solve(self, rhs: np.ndarray, *, transpose: bool = False) -> np.ndarray:
+        """``matrix @ x = rhs`` (or with the transpose); ``rhs`` is a vector or columns.
+
+        The scaled matrix is :math:`S = D_r M D_c`, so :math:`M^{-1} b =
+        D_c S^{-1} D_r b` and :math:`M^{-T} b = D_r S^{-T} D_c b`.
+        """
+        if self._rows is None or self._cols is None:
+            return self._handle.solve(rhs, transpose=transpose)
+        scale = (slice(None),) + (None,) * (rhs.ndim - 1)
+        if transpose:
+            return self._rows[scale] * self._handle.solve(
+                self._cols[scale] * rhs, transpose=True
+            )
+        return self._cols[scale] * self._handle.solve(self._rows[scale] * rhs)
+
+    def free(self) -> None:
+        self._handle.free()
+
+
+def _solve(matrix: sp.csc_matrix, rhs: np.ndarray) -> np.ndarray:
+    """Solve ``matrix @ x = rhs`` directly (see `_Factorization`)."""
+    factors = _Factorization(matrix)
     try:
-        return cols * handle.solve(rows * rhs)
+        return factors.solve(rhs)
     finally:
-        handle.free()
+        factors.free()
 
 
 def _at_floor(jacobian: sp.csr_matrix, residual: np.ndarray, fixed: np.ndarray) -> bool:
@@ -1214,42 +1284,7 @@ def _converged_factor(solver: Solver, u: np.ndarray) -> Any:
     _check_columns(jacobian, solver.fixed)
     keep = sp.diags((~solver.fixed).astype(float))
     pin = sp.diags(solver.fixed.astype(float))
-    matrix = (keep @ jacobian + pin).tocsc()
-    try:
-        return factorize(matrix, general=True)
-    except Exception:  # noqa: BLE001 - the backend raises its own exception type
-        # the rescaled retry of `_solve`: the same solution, a balanced matrix
-        rows = 1.0 / np.maximum(abs(matrix).max(axis=1).toarray().ravel(), 1e-300)
-        scaled = sp.diags(rows) @ matrix
-        cols = 1.0 / np.maximum(abs(scaled).max(axis=0).toarray().ravel(), 1e-300)
-        scaled = (scaled @ sp.diags(cols)).tocsc()
-        return _Scaled(factorize(scaled, general=True), rows, cols)
-
-
-class _Scaled:
-    r"""The factorization of :math:`D_r M D_c`, solving with :math:`M`.
-
-    :math:`M x = b` is :math:`x = D_c S^{-1} D_r b` and the transposed system
-    :math:`x = D_r S^{-T} D_c b`, with :math:`S = D_r M D_c`.
-    """
-
-    def __init__(self, handle: Any, rows: np.ndarray, cols: np.ndarray) -> None:
-        self.handle, self.rows, self.cols = handle, rows, cols
-
-    @property
-    def nbytes(self) -> int:
-        """The factor's bytes."""
-        return int(self.handle.nbytes)
-
-    def solve(self, rhs: np.ndarray, *, transpose: bool = False) -> np.ndarray:
-        """Solve with the matrix (or its transpose)."""
-        if transpose:
-            return self.rows * self.handle.solve(self.cols * rhs, transpose=True)
-        return self.cols * self.handle.solve(self.rows * rhs)
-
-    def free(self) -> None:
-        """Free the factor."""
-        self.handle.free()
+    return _Factorization((keep @ jacobian + pin).tocsc())
 
 
 class _Factors:
@@ -1357,11 +1392,177 @@ def unresolved_debye_length(
     )
 
 
+class SmallSignal:
+    r"""The linearized system at converged states: capacitance, conductance, admittance.
+
+    At a state $u$ the response $\delta u$ of the unknowns to a voltage
+    $\delta V$ on contact $j$ solves
+    $(J + i\omega M)\,\delta u = 0$ on the free rows, with
+    $\delta u = \delta V / V_T$ on the unknowns the contact pins (all three
+    at an ohmic contact, the potential at a Schottky contact and at a gate)
+    and 0 on the other contacts'. The admittance $Y_{ij}$ is the current
+    into the device through contact $i$: the linearized particle current
+    plus $i\omega$ times the linearized contact charge (the Poisson
+    reaction), the displacement current.
+
+    The expansion $\delta u = \delta u_0 + i\omega\,\delta u_1$ with
+    $J\delta u_0 = -J_D\,\delta u_D$ and $J\delta u_1 = -M\delta u_0$ on
+    the factors of the Newton matrix gives the conductance
+    $\mathrm{Re}\,Y(0)$ and the quasi-static capacitance
+    $C_\mathrm{qs} = \partial_{i\omega} Y|_0$ without a frequency; each
+    frequency costs one complex factorization.
+    """
+
+    def __init__(
+        self,
+        system: System,
+        solver: Solver,
+        *,
+        charged: list[np.ndarray],
+        frequencies: tuple[float, ...],
+        thickness: float,
+        scale: float,
+    ) -> None:
+        section = system.section
+        self.system = system
+        self.charged = charged
+        self.frequencies = frequencies
+        self.thickness = thickness
+        self.fixed = solver.fixed
+        self.n_contacts = len(section.contacts)
+        # the unknowns each contact pins
+        self.driven = []
+        for c, kind in enumerate(section.kinds):
+            if kind == "gate":
+                dofs = section.contact_poisson[c] * 3
+            else:
+                nodes = section.contact_nodes[c]
+                width = 3 if kind == "ohmic" else 1
+                dofs = (nodes[:, None] * 3 + np.arange(width)).ravel()
+            self.driven.append(dofs)
+        self.current_scale = Q * VT * scale * MU0
+        self.charge_scale = Q * scale * L0**2
+
+    def _terminal(
+        self, u: np.ndarray, rows: np.ndarray, du: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""The currents and charges on the contacts of the response ``du``.
+
+        ``rows`` is $J\delta u$ plus the storage term, ``(n_dof, n_drive)``;
+        the results are ``(n_contacts, n_drive)``, per volt of the drive.
+        """
+        section = self.system.section
+        robin = self.system.robin
+        current = np.zeros((self.n_contacts, rows.shape[1]), dtype=rows.dtype)
+        charge = np.zeros_like(current)
+        rate = np.zeros((0, 2, rows.shape[1]))
+        if robin.n:
+            drive = du.reshape(-1, 3, du.shape[1])[robin.nodes[: robin.n]]
+            rate = np.einsum(
+                "nab,nbk->nak", self.system.thermionic_derivative(u), drive
+            )
+        for c, kind in enumerate(section.kinds):
+            if kind == "ohmic":
+                nodes = section.contact_nodes[c]
+                current[c] = (rows[3 * nodes + 1] + rows[3 * nodes + 2]).sum(0)
+            elif kind == "schottky":
+                mine = robin.contact == c
+                current[c] = (rate[mine, 0] - rate[mine, 1]).sum(0)
+            charge[c] = rows[3 * self.charged[c]].sum(0)
+        # the drive is 1 V on the contact, as $\delta u = 1 / V_T$
+        return (
+            self.current_scale * self.thickness * current,
+            self.charge_scale * self.thickness * charge,
+        )
+
+    def __call__(
+        self, u: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """The capacitance (F), conductance (S) and admittance (S) per frequency.
+
+        Shapes ``(n_contacts, n_contacts)`` and, with frequencies,
+        ``(n_frequencies, n_contacts, n_contacts)`` (entry ``[i, j]``:
+        current into the device through ``i`` per volt on ``j``); the slab's.
+        """
+        system = self.system
+        jacobian = system.jacobian(u)
+        storage = system.storage(u)
+        keep = sp.diags((~self.fixed).astype(float))
+        pin = sp.diags(self.fixed.astype(float))
+        drive = np.zeros((system.n_dof, self.n_contacts))
+        for c, dofs in enumerate(self.driven):
+            drive[dofs, c] = 1.0 / VT
+        free_j = keep @ jacobian
+        factors = _Factorization((free_j + pin).tocsc())
+        try:
+            du0 = drive + factors.solve(-(free_j @ drive))
+            du1 = factors.solve(-(keep @ (storage @ du0)))
+        finally:
+            factors.free()
+        current0, charge0 = self._terminal(u, jacobian @ du0, du0)
+        current1, _ = self._terminal(u, jacobian @ du1 + storage @ du0, du1)
+        admittance = None
+        if self.frequencies:
+            admittance = []
+            for f in self.frequencies:
+                omega = 2 * np.pi * f
+                matrix = jacobian + 1j * omega * storage
+                free = keep @ matrix
+                factors = _Factorization((free + pin).tocsc())
+                try:
+                    du = drive + factors.solve(-(free @ drive))
+                finally:
+                    factors.free()
+                current, charge = self._terminal(u, matrix @ du, du)
+                admittance.append(current + 1j * omega * charge)
+            admittance = np.stack(admittance)
+        return (
+            self._consistent(current1 + charge0),
+            self._consistent(current0),
+            None if admittance is None else self._consistent(admittance),
+        )
+
+    def _consistent(self, matrix: np.ndarray) -> np.ndarray:
+        r"""``matrix`` with the entries that cancel large terms set by the gauge rules.
+
+        Raising every contact by the same voltage shifts all three unknowns
+        by that voltage and changes no residual, so a row of $Y$ sums to zero;
+        the current into the device sums to zero, so a column does.
+
+        - The diagonal entry of a contact that conducts is the sum of
+          cancelling edge currents, each as large as the contact's
+          conduction: round-off of $10^{-16}$ of it, a relative $10^{-4}$ of a
+          forward bias conductance and far above a reverse one. It is set to
+          minus the row's other entries, read at contacts that are not driven.
+        - A gate and one other contact, the MOS capacitor, have the matrix
+          $Y_{gg}\begin{pmatrix}1 & -1\\-1 & 1\end{pmatrix}$ by the two
+          rules, and $Y_{gg}$, the gate's displacement current, is read
+          without cancellation. In inversion the layer of minority carriers
+          floats, tied to the body only through generation: the equation of
+          its quasi-Fermi potential is singular to $10^{-19}$ of its
+          neighbours' and the response to the body's voltage and the
+          current of the body contact in the expansion in $\omega$ are
+          round-off.
+        """
+        out = matrix.copy()
+        kinds = self.system.section.kinds
+        conducting = [j for j, kind in enumerate(kinds) if kind != "gate"]
+        if len(kinds) == 2 and len(conducting) == 1:
+            g, c = 1 - conducting[0], conducting[0]
+            out[..., c, c] = out[..., g, g]
+            out[..., g, c] = out[..., c, g] = -out[..., g, g]
+            return out
+        for j in conducting:
+            out[..., j, j] = -(matrix[..., j, :].sum(-1) - matrix[..., j, j])
+        return out
+
+
 @dataclasses.dataclass
 class _Readout:
     states: list[np.ndarray] = dataclasses.field(default_factory=list)
     current: list[np.ndarray] = dataclasses.field(default_factory=list)
     charge: list[np.ndarray] = dataclasses.field(default_factory=list)
+    small: list[tuple] = dataclasses.field(default_factory=list)
     density: list[np.ndarray] = dataclasses.field(default_factory=list)
 
 
@@ -1408,11 +1609,6 @@ class DriftDiffusionRule:
                 "A DriftDiffusion solve factorizes its Jacobian directly: "
                 "linear_solver must be 'auto' or 'direct', got "
                 f"{options.linear_solver!r}."
-            )
-        if problem.frequencies:
-            raise NotImplementedError(
-                "DriftDiffusion small-signal frequencies are not solved yet in this "
-                "version of gfem: leave frequencies empty."
             )
         if options.device != "cpu":
             raise NotImplementedError(
@@ -1549,6 +1745,29 @@ class DriftDiffusionRule:
             ),
             "weights": jax.ShapeDtypeStruct((n_contacts, n_nodes), jnp.float64),
             "fallback": jax.ShapeDtypeStruct((n_contacts,), jnp.float64),
+            # the small-signal matrices: outputs the backward does not
+            # differentiate yet, so a cotangent on one raises
+            "capacitance": jax.ShapeDtypeStruct(
+                (self.spec.n_points, n_contacts, n_contacts), jnp.float64
+            ),
+            "conductance": jax.ShapeDtypeStruct(
+                (self.spec.n_points, n_contacts, n_contacts), jnp.float64
+            ),
+            **(
+                {
+                    "admittance": jax.ShapeDtypeStruct(
+                        (
+                            self.spec.n_points,
+                            len(self.spec.frequencies),
+                            n_contacts,
+                            n_contacts,
+                        ),
+                        jnp.complex128,
+                    )
+                }
+                if self.spec.frequencies
+                else {}
+            ),
         }
 
     # --- the forward ---------------------------------------------------------------
@@ -1568,7 +1787,8 @@ class DriftDiffusionRule:
             and charges' weights, ``(n_contacts, n_nodes)``) and which
             contacts fall back to their own reaction, and, if ``keep``, the
             cache entry holding the factors, and the coefficients, for
-            `result`.
+            `result`. The small-signal matrices ride along
+            (not differentiated).
         """
         del request
         if self._traced:
@@ -1595,11 +1815,28 @@ class DriftDiffusionRule:
                 stacklevel=5,
             )
         states: list[np.ndarray] = []
+        smalls: list[Any] = []
         factors: list[Any] = []
+        thickness = float(model.mesh.section_thickness or 1.0)
+        scale = float(resolved.scale)
+        charged = [
+            section.contact_poisson[c] if k == "gate" else section.contact_nodes[c]
+            for c, k in enumerate(section.kinds)
+        ]
+
+        small = SmallSignal(
+            system,
+            solver,
+            charged=charged,
+            frequencies=self.spec.frequencies,
+            thickness=thickness,
+            scale=scale,
+        )
 
         def record(u: np.ndarray, voltages: np.ndarray) -> None:
             del voltages
             states.append(u.reshape(-1, 3).copy())
+            smalls.append(small(u))
             if keep:
                 factors.append(_converged_factor(solver, u))
 
@@ -1618,6 +1855,13 @@ class DriftDiffusionRule:
             "states": stack,
             "weights": np.stack(weights),
             "fallback": fallback.astype(float),
+            "capacitance": np.stack([c for c, _, _ in smalls]),
+            "conductance": np.stack([g for _, g, _ in smalls]),
+            "admittance": (
+                np.stack([y for _, _, y in smalls])
+                if self.spec.frequencies
+                else None
+            ),
             "resolved": resolved,
         }
         if not keep:
@@ -1783,6 +2027,13 @@ class DriftDiffusionRule:
             bias=bias,
             current=read.current,
             charge=read.charge,
+            capacitance=jnp.asarray(outputs["capacitance"]),
+            conductance=jnp.asarray(outputs["conductance"]),
+            admittance=(
+                None
+                if outputs["admittance"] is None
+                else jnp.asarray(outputs["admittance"])
+            ),
             doping=dataclasses.replace(
                 template(*carriers, "N", "1/m^3", "l2", 0), coefficients=doping
             ),
@@ -1799,6 +2050,7 @@ class DriftDiffusionRule:
             _jx=jx,
             _jy=jy,
             _thickness=thickness,
+            _frequencies=tuple(self.spec.frequencies),
         )
 
 

@@ -601,9 +601,11 @@ class DriftDiffusionResult:
     r"""The result of a `gfem.DriftDiffusion` problem.
 
     One state per bias point, found by continuation from equilibrium. On a
-    cross-section mesh the currents and charges are those of the slab the mesh
-    stands for (`gfem.Mesh.section_thickness`): read `current_per_length` and
-    `charge_per_length` rather than `current` and `charge`.
+    cross-section mesh the currents, charges and small-signal matrices are those
+    of the slab the mesh stands for (`gfem.Mesh.section_thickness`): read
+    `current_per_length`, `charge_per_length`, `capacitance_per_length`,
+    `conductance_per_length` and `admittance_per_length` rather than the
+    totals.
 
     Attributes:
         contacts: The contact names (static labels): every `gfem.Ohmic`
@@ -629,10 +631,24 @@ class DriftDiffusionResult:
         doping: The net doping :math:`N_D - N_A` in 1/m^3, a `Field`
             (quantity "N", the mean over each element) on the carrier
             regions.
-        capacitance: The small-signal capacitance matrix, ``None`` (not
-            solved yet).
-        conductance: The small-signal conductance matrix, ``None``.
-        admittance: The small-signal admittance matrix, ``None``.
+        capacitance: The quasi-static capacitance matrix
+            :math:`C_\mathrm{qs} = \partial_{i\omega}Y|_{\omega=0}` in F at
+            every bias point, shape ``(n_points, n_contacts, n_contacts)``;
+            entry ``[k, i, j]`` is the charge that flows into the device
+            through contact ``i`` per volt on contact ``j``, in the limit of
+            low frequency (the diagonal is positive and a row sums to zero).
+            It includes the diffusion capacitance of a forward-biased
+            junction; a gate's entry is the derivative of its charge with the
+            bias.
+        conductance: The conductance matrix :math:`\mathrm{Re}\,Y(0)` in S,
+            the derivative of `current` with the bias; the shape and index
+            convention of `capacitance`.
+        admittance: The small-signal admittance :math:`Y(\omega)` in S at the
+            problem's ``frequencies``, shape ``(n_points, n_frequencies,
+            n_contacts, n_contacts)`` (complex, :math:`e^{+i\omega t}`: the
+            imaginary part is :math:`\omega C` for a capacitor), or ``None``
+            without ``frequencies``. The contacts' displacement current is
+            included, so a gate has an admittance and no conductance.
     """
 
     contacts: tuple[str, ...]
@@ -658,6 +674,8 @@ class DriftDiffusionResult:
     capacitance: jax.Array | None = None
     conductance: jax.Array | None = None
     admittance: jax.Array | None = None
+    #: The frequencies of `admittance`, Hz.
+    _frequencies: tuple[float, ...] = ()
 
     @property
     def current_per_length(self) -> jax.Array:
@@ -668,6 +686,21 @@ class DriftDiffusionResult:
     def charge_per_length(self) -> jax.Array:
         """`charge` per unit length along the section, in C/m."""
         return self.charge / self._thickness
+
+    @property
+    def capacitance_per_length(self) -> jax.Array | None:
+        """`capacitance` per unit length along the section, in F/m."""
+        return None if self.capacitance is None else self.capacitance / self._thickness
+
+    @property
+    def conductance_per_length(self) -> jax.Array | None:
+        """`conductance` per unit length along the section, in S/m."""
+        return None if self.conductance is None else self.conductance / self._thickness
+
+    @property
+    def admittance_per_length(self) -> jax.Array | None:
+        """`admittance` per unit length along the section, in S/m (``None`` without)."""
+        return None if self.admittance is None else self.admittance / self._thickness
 
     def _point(self, point: int, name: str) -> int:
         n = int(self.bias.shape[0])
@@ -747,7 +780,11 @@ class DriftDiffusionResult:
         """The terminal values over the bias points as an `xarray.Dataset`.
 
         Variables ``bias`` (V), ``current`` and ``charge`` (A, C) and their
-        per-length forms (A/m, C/m), each over ``(point, contact)``. Needs the
+        per-length forms (A/m, C/m), each over ``(point, contact)``;
+        ``capacitance`` and ``conductance`` (F, S) and their per-length forms
+        over ``(point, contact, excitation)``, and ``admittance`` (S) and its
+        per-length form over ``(point, frequency, contact, excitation)`` when
+        the problem has ``frequencies`` (Hz, a coordinate). Needs the
         ``xarray`` extra: ``pip install "gfem[xarray]"``.
 
         Raises:
@@ -763,10 +800,29 @@ class DriftDiffusionResult:
             "charge": _variable(dims, self.charge, "C"),
             "charge_per_length": _variable(dims, self.charge_per_length, "C/m"),
         }
+        matrix = ("point", "contact", "excitation")
+        data |= {
+            "capacitance": _variable(matrix, self.capacitance, "F"),
+            "capacitance_per_length": _variable(
+                matrix, self.capacitance_per_length, "F/m"
+            ),
+            "conductance": _variable(matrix, self.conductance, "S"),
+            "conductance_per_length": _variable(
+                matrix, self.conductance_per_length, "S/m"
+            ),
+        }
         coords = {
             "point": np.arange(self.bias.shape[0]),
             "contact": np.asarray(self.contacts),
+            "excitation": np.asarray(self.contacts),
         }
+        if self.admittance is not None:
+            full = ("point", "frequency", "contact", "excitation")
+            data["admittance"] = _variable(full, self.admittance, "S")
+            data["admittance_per_length"] = _variable(
+                full, self.admittance_per_length, "S/m"
+            )
+            coords["frequency"] = np.asarray(self._frequencies)
         return xr.Dataset(data, coords=coords)
 
     def __repr__(self) -> str:
