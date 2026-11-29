@@ -133,6 +133,31 @@ def test_every_form_is_the_scalar_law_along_a_principal_axis(form):
     np.testing.assert_allclose(law.polarization(e), want, rtol=1e-12)
 
 
+def test_a_birefringent_region_gives_n_squared_times_the_scalar_law(mesh):
+    # eps_r = (9, 10, 12) along rotated axes, E along principal axis k: the law
+    # gives P = eps_k kappa0 |E|^2 E with kappa0 = c eps_0 (n2 - i beta c/2w) (the
+    # index n_k = sqrt(eps_k) enters N twice per factor pair, so n_k^2 = eps_k).
+    # The mapping of the values to the axes, the square root and the frame
+    # rotation each change the result by at least 10 % (the values differ by
+    # 10 to 30 %). Exact algebra of a few products: rtol 1e-12 covers round-off.
+    from gfem._engine.cache import discretization
+
+    eps = (9.0, 10.0, 12.0)
+    material = gfem.Material(eps_r=eps, nonlinear_index=N2, axes=AXES)
+    model = line_model(mesh, design=material)
+    built = discretization(mesh, model._periodic).built
+    element = mesh.elements("design")[0]
+    cell = np.flatnonzero(built.cell_order == element)[:1]
+    law = k3.kerr_law(model, FREQUENCY, cell, built, 1)
+    assert law.index is not None
+    kappa0 = 299792458.0 * epsilon_0 * N2
+    amplitude = 0.7 + 0.2j
+    for k in range(3):
+        e = amplitude * np.asarray(AXES[k])[None, :]
+        want = eps[k] * kappa0 * abs(amplitude) ** 2 * e
+        np.testing.assert_allclose(law.polarization(e), want, rtol=1e-12)
+
+
 # --- the Newton Jacobian ----------------------------------------------------------
 
 
@@ -269,8 +294,10 @@ def waves(mesh):
 
 
 def test_the_rho_form_at_one_and_the_index_form_of_equal_values_are_isotropic(waves):
-    # The same polarization by another route: both reduce to the isotropic law
-    # algebraically (rho = 1 drops the cubic part; N = n I gives n^2 times it).
+    # The same polarization by another route: rho = 1 drops the cubic part, and
+    # three equal values of eps_r collapse to the scalar 10 (a single scalar
+    # permittivity, not the birefringent form: that is checked on its own in
+    # `test_a_birefringent_region_gives_n_squared_times_the_scalar_law`).
     # The two solves differ from the isotropic one by the Newton update
     # tolerance of 1e-10 relative on waves of order one, and by the round-off of
     # the other sum order, so 1e-8 holds with room.

@@ -87,7 +87,7 @@ $\varepsilon_r + \Delta\varepsilon_r$ with
 $\Delta\varepsilon_r = n^2 c\,\varepsilon_0\,\tilde n_2\,|u|^2$, the
 polarization $P_\mathrm{NL} = \tfrac34\varepsilon_0\chi|u|^2u$ taken at the
 solve's quadrature points. With $A$ the linear driven operator and $b$ the
-excited port's load for 1 W/m, the residual
+excited port's load for unit power (1 W/m in 2D, 1 W in 3D), the residual
 
 $$
 R(u; P) = A u - \omega^2\mu_0\,M^\mathsf{T} P_\mathrm{NL}(u) - \sqrt{P}\, b
@@ -109,7 +109,7 @@ on an even branch is not proven stable.
 
 The lost power $P-\sum_i|b_i|^2$ is the radiation and absorption of the
 linear model when the Kerr term is lossless. With two-photon absorption it is larger by
-$\tfrac12\omega\varepsilon_0\int(-\mathrm{Im}\,\Delta\varepsilon_r)|u|^2\,\mathrm{d}A$,
+$\tfrac12\omega\varepsilon_0\int(-\mathrm{Im}\,\Delta\varepsilon_r)|u|^2\,\mathrm{d}A$ in 2D ($\mathrm{d}V$ in 3D),
 evaluated with the solve's own quadrature, and the two agree to rounding.
 
 The response is the continuous-wave steady state. It holds Kerr and two-photon

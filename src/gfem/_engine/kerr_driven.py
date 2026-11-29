@@ -51,6 +51,7 @@ import scipy.sparse as sp
 
 from gfem import _mpi
 from gfem._boundaries import WavePort
+from gfem._checks import is_traced
 from gfem._engine import points
 from gfem._engine.cache import Entry, discretization
 from gfem._engine.domain import em_region
@@ -368,6 +369,10 @@ def _real_permittivity(material: Any, count: int, frequency: float, region: str)
         return np.full(
             count, float(np.real(np.asarray(eps(np.asarray([frequency])))[0]))
         )
+    if eps is None and getattr(material, "blend", None) is None:
+        # a region without a permittivity is vacuum-like for the linear solve
+        # (eps_r = 1), so n^2 = Re eps_r = 1
+        return np.ones(count)
     if eps is None:
         raise NotImplementedError(
             f"Region {region!r} carries a Kerr property but its permittivity is a "
@@ -511,21 +516,36 @@ class Export:
     system: Any
 
 
-def export_driven(model: Model, frequency: float, excite: str, order: int) -> Export:
+def export_driven(
+    model: Model,
+    frequency: float,
+    excite: str,
+    order: int,
+    options: SolverOptions | None = None,
+) -> Export:
     """Export the linear system of the driven rule: ``A``, ``W``, the load, the ports.
 
     The same objects the linear forward assembles
     (`DrivenSystemBuilder`): the Kerr solve differs from it only by the term
     added to the residual, so its linear limit is the linear solve. A 3D
     model is exported ungauged: the Newton Jacobian is not a gauged piece sum.
+    The user's ``options`` (port mode tolerance, threads, device) are kept; the
+    order, the direct solver and (3D) the gauge are set here.
     """
     if model.mesh.dim == 2:
         proxy = Driven((frequency,), excite=excite, polarization="Ez")
-        options = SolverOptions(order=order, linear_solver="direct")
+        options = dataclasses.replace(
+            options or SolverOptions(), order=order, linear_solver="direct"
+        )
         rule: DrivenRule = Driven2DRule(model, proxy, options)
     else:
         proxy = Driven((frequency,), excite=excite)
-        options = SolverOptions(order=order, linear_solver="direct", gauge="none")
+        options = dataclasses.replace(
+            options or SolverOptions(),
+            order=order,
+            linear_solver="direct",
+            gauge="none",
+        )
         rule = DrivenRule(model, proxy, options)
     system, ports = rule.system(model)
     omega = 2 * math.pi * frequency
@@ -641,7 +661,14 @@ class KerrSystem:
         return e.matrix @ x + self.port_term(x) - self.kerr_load(x) - a * e.load
 
     def row_scale(self, x: np.ndarray, a: float) -> np.ndarray:
-        """Per row, the sum of the magnitudes of the residual's terms."""
+        """Per row, the scale of the residual's terms, for the round-off floor.
+
+        The linear and port parts sum magnitudes. The Kerr part goes through
+        the signed mass entries and quadrature values (a quadratic basis
+        function can be negative), so cancellation can make a row's scale
+        smaller than the sum of magnitudes: the residual test is then stricter
+        on that row, never looser, and the update-norm test backs it up.
+        """
         left, coefficients, right = self._abs_term
         ax = np.abs(x)
         kerr = np.real(
@@ -792,7 +819,12 @@ class KerrSystem:
 
 
 def build_system(
-    model: Model, frequency: float, *, excite: str, order: int
+    model: Model,
+    frequency: float,
+    *,
+    excite: str,
+    order: int,
+    options: SolverOptions | None = None,
 ) -> KerrSystem:
     """Export the driven system and build the Kerr point field on its elements.
 
@@ -802,7 +834,7 @@ def build_system(
         NotImplementedError: A Kerr region has no per-element permittivity, or
             (3D) a form of the polarization this version does not solve.
     """
-    export = export_driven(model, frequency, excite, order)
+    export = export_driven(model, frequency, excite, order, options)
     built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
     if model.mesh.dim == 2:
         per_element = kerr_coefficients(model, frequency)
@@ -1116,7 +1148,8 @@ class RampState:
         x: The field on the free DOFs, :math:`\sqrt{\mathrm{W/m}}`-scaled (V/m).
         waves: ``(n_ports,)`` the port waves, :math:`\sqrt{\mathrm{W/m}}`.
         factor: The factored Jacobian at the state (real :math:`2n`, ports
-            included), for the adjoint; `free` releases it.
+            included), for the adjoint; `free` releases it. ``None`` when the
+            solve is forward-only (no backward pass will run).
         iterations: Newton iterations of the final fixed-power polish.
     """
 
@@ -1124,12 +1157,13 @@ class RampState:
     amplitude: float
     x: np.ndarray
     waves: np.ndarray
-    factor: Handle
+    factor: Handle | None
     iterations: int = 0
 
     def free(self) -> None:
-        """Release the kept factorization."""
-        self.factor.free()
+        """Release the kept factorization, if any."""
+        if self.factor is not None:
+            self.factor.free()
 
 
 def _polish(
@@ -1152,7 +1186,7 @@ def _polish(
 
 
 def ramp_states(
-    system: KerrSystem, curve: Curve, powers: np.ndarray
+    system: KerrSystem, curve: Curve, powers: np.ndarray, *, keep: bool = True
 ) -> list[tuple[RampState, RampState]]:
     r"""The up-ramp and down-ramp state at each requested power.
 
@@ -1161,7 +1195,9 @@ def ramp_states(
     from the largest requested power, since the curve stops where it first
     passes it rising). Each crossing is polished by Newton at fixed power
     from the interpolated curve point. When both are the same crossing the two
-    entries are the same object.
+    entries are the same object. The states carry their real :math:`2n`
+    factorization (the adjoint's) only with ``keep``: a forward-only solve
+    has no use for it, and one factor is the size of the Jacobian's LU.
     """
     a = curve.amplitude
     out = []
@@ -1180,7 +1216,7 @@ def ramp_states(
                     amplitude,
                     x,
                     system.waves(x, amplitude),
-                    system.factor(x),
+                    system.factor(x) if keep else None,
                     iterations,
                 )
             )
@@ -1200,14 +1236,18 @@ class KerrSolution:
 
     def free(self) -> None:
         """Release the kept factorizations."""
-        for up, down in zip(self.up, self.down, strict=True):
-            up.free()
-            if down is not up:
-                down.free()
+        freed: set[int] = set()
+        for state in (*self.up, *self.down):
+            if state.factor is not None and id(state.factor) not in freed:
+                freed.add(id(state.factor))
+                state.free()
 
 
-def solve_kerr(system: KerrSystem, powers: Any) -> KerrSolution:
+def solve_kerr(system: KerrSystem, powers: Any, *, keep: bool = True) -> KerrSolution:
     """Trace the response curve and read the ramp states at ``powers``, W/m.
+
+    With ``keep`` the states keep their factored Jacobians for the adjoint;
+    without it they keep none.
 
     Raises:
         ValueError: A power is negative or not finite.
@@ -1222,10 +1262,13 @@ def solve_kerr(system: KerrSystem, powers: Any) -> KerrSolution:
         zero = np.zeros(system.n, complex)
         waves = system.waves(zero, 0.0)
         curve = Curve(np.zeros(1), zero[None], waves[None], np.zeros(1, int), (), 0)
-        states = [RampState(0.0, 0.0, zero, waves, system.factor(zero)) for _ in powers]
+        factor = system.factor(zero) if keep else None
+        # one factor serves every power (the states are the same zero field);
+        # `KerrSolution.free` releases a shared handle once
+        states = [RampState(0.0, 0.0, zero, waves, factor) for _ in powers]
         return KerrSolution(system, powers, states, states, curve)
     curve = _Tracer(system).trace(a_max)
-    pairs = ramp_states(system, curve, powers)
+    pairs = ramp_states(system, curve, powers, keep=keep)
     return KerrSolution(
         system, powers, [u for u, _ in pairs], [d for _, d in pairs], curve
     )
@@ -1241,6 +1284,9 @@ _NO_NODES = (
 #: A requested power this close (relative, in the amplitude) to a turning
 #: point has no usable derivative: the Jacobian is singular there.
 FOLD_GUARD = 1e-6
+#: A state at that amplitude is on the turning point only if its field is also
+#: within this relative distance of the turning point's: ``10 * sqrt(FOLD_GUARD)``.
+FOLD_FIELD = 1e-2
 
 
 @dataclasses.dataclass(eq=False)
@@ -1261,7 +1307,7 @@ class _Kept:
         if self._freed:
             return 0
         return sum(
-            int(state.factor.nbytes) + int(state.x.nbytes)
+            int(state.factor.nbytes if state.factor else 0) + int(state.x.nbytes)
             for state in _distinct(self.solution)
         )
 
@@ -1300,8 +1346,8 @@ def refuse_unsolvable(
     """The refusals the 2D and 3D Kerr rules share, before anything is assembled.
 
     Raises:
-        NotImplementedError: A periodic pair, a Floquet port or an MPI
-            communicator.
+        NotImplementedError: A periodic pair, a Floquet port, a wave port
+            with a de-embedding offset or an MPI communicator.
         ValueError: ``excite`` is not a port, no region is nonlinear, a
             nonlinear region touches a port face, ``linear_solver`` is not
             ``"auto"`` or ``"direct"``, or ``frequency_workers`` is above 1.
@@ -1340,6 +1386,12 @@ def refuse_unsolvable(
     for port in model.ports:
         if not isinstance(port, WavePort):
             continue
+        if not is_traced(port.offset) and float(port.offset) != 0:
+            raise NotImplementedError(
+                f"KerrDriven does not de-embed WavePort {port.name!r} (offset="
+                f"{float(port.offset):.6g}): the port waves are read at the port "
+                "surface. Leave the offset at 0."
+            )
         touched = [
             r for r in model.mesh.adjacent_volumes(port.surface) if r in nonlinear
         ]
@@ -1392,9 +1444,13 @@ class _KerrRule(DrivenRule):
         problem = self.problem
         powers = np.atleast_1d(np.asarray(problem._powers, float))  # noqa: SLF001
         system = build_system(
-            model, problem.frequency, excite=problem.excite, order=self.options.order
+            model,
+            problem.frequency,
+            excite=problem.excite,
+            order=self.options.order,
+            options=self.options,
         )
-        solution = solve_kerr(system, powers)
+        solution = solve_kerr(system, powers, keep=keep)
         try:
             self._log(solution)
             waves = np.array(
@@ -1475,6 +1531,8 @@ class _KerrRule(DrivenRule):
                 "boundary and port values are not differentiated for KerrDriven in "
                 "this version"
             )
+        # a guard for a differentiable anisotropy leaf, which no material has
+        # today: a constant `Material` holds it as a static value
         if kind[0] == "material" and kind[2] == "nonlinear_anisotropy":
             return "the nonlinear anisotropy is a crystal constant"
         if kind[0] == "law" and kind[1] in _kerr_region_names(self._model):
@@ -1609,6 +1667,8 @@ class _KerrRule(DrivenRule):
         field_weights = system.field.weights
         for state, k, g, direct in loads.values():
             self._check_fold(solution, state)
+            if state.factor is None:  # a backward needs the kept factors
+                raise RuntimeError("the forward kept no factorization to differentiate")
             lam = state.factor.solve(np.concatenate([g.real, -g.imag]), transpose=True)
             adjoint = lam[: system.n] - 1j * lam[system.n :]
             full_adjoint = np.zeros(len(free), complex)
@@ -1651,7 +1711,15 @@ class _KerrRule(DrivenRule):
         # a guard on a bare curve (no system behind it) reads the 2D unit
         unit = getattr(getattr(solution, "system", None), "power_unit", "W/m")
         for point in solution.curve.turning_points:
-            if abs(state.amplitude - point.amplitude) <= FOLD_GUARD * point.amplitude:
+            if abs(state.amplitude - point.amplitude) > FOLD_GUARD * point.amplitude:
+                continue
+            # the same power on another branch is a regular state: the field
+            # tells them apart. Within FOLD_GUARD of the fold's amplitude a
+            # state on its branch is within O(sqrt(FOLD_GUARD)) of the fold's
+            # field (a is quadratic in the arclength there); FOLD_FIELD is a
+            # margin of 10 on that.
+            gap = np.linalg.norm(state.x - point.x)
+            if gap <= FOLD_FIELD * np.linalg.norm(point.x):
                 raise ValueError(
                     f"the state at {state.power:.6g} {unit} sits on the turning point "
                     f"at {point.power:.6g} {unit}, where it has no derivative; move "

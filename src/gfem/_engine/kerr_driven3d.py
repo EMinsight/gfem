@@ -495,7 +495,8 @@ class KerrDrivenRule(_KerrRule):
 
         The index matrix :math:`N` of a birefringent region carries its
         ``eps_r`` and its ``axes``, which the Kerr term reads through no
-        coefficient the engine differentiates.
+        coefficient the engine differentiates. A guard for a differentiable
+        permittivity leaf of a constant `Material`, which has none today.
         """
         if (
             kind[0] == "material"

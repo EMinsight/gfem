@@ -30,6 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import scipy.constants as const
 from finite_differences import assert_gradient_matches, unit_directions
 from kerr_driven_cases import (
     EPS,
@@ -189,20 +190,42 @@ def test_the_rule_refuses_what_it_cannot_differentiate(mesh, count):
     assert rule.unsupported_input(("problem", "._powers")) is None
 
 
-def test_a_state_on_a_turning_point_is_refused():
-    # the guard reads the kept curve only: a state 5e-7 (relative, in a) from
-    # a turning point is inside the 1e-6 guard, one at 5e-6 is outside
-    a = 0.2
+def _fold_fixture(a, x_fold):
+    """A bare curve with one turning point at amplitude ``a`` and field ``x_fold``."""
     solution = type("S", (), {})()
     solution.curve = type("C", (), {})()
-    solution.curve.turning_points = (type("T", (), {"amplitude": a, "power": a * a})(),)
-    near = type(
-        "R", (), {"amplitude": a * (1 + 5e-7), "power": (a * (1 + 5e-7)) ** 2}
-    )()
-    far = type("R", (), {"amplitude": a * (1 + 5e-6), "power": (a * (1 + 5e-6)) ** 2})()
+    solution.curve.turning_points = (
+        type("T", (), {"amplitude": a, "power": a * a, "x": x_fold})(),
+    )
+    return solution
+
+
+def _state(a, x):
+    return type("R", (), {"amplitude": a, "power": a * a, "x": x})()
+
+
+def test_a_state_on_a_turning_point_is_refused():
+    # the guard reads the kept curve only: a state 5e-7 (relative, in a) from
+    # a turning point, with its field, is inside the 1e-6 guard; one at 5e-6 is
+    # outside
+    a = 0.2
+    x_fold = np.array([1.0 + 0.5j, -0.3j, 0.2])
+    solution = _fold_fixture(a, x_fold)
+    near = _state(a * (1 + 5e-7), x_fold * (1 + 1e-4))
+    far = _state(a * (1 + 5e-6), x_fold * (1 + 1e-4))
     with pytest.raises(ValueError, match="sits on the turning point"):
         kd.KerrDriven2DRule._check_fold(solution, near)
     kd.KerrDriven2DRule._check_fold(solution, far)
+
+
+def test_a_regular_state_on_another_branch_at_a_fold_power_is_not_refused():
+    # the same amplitude on the other branch of the loop: its field differs from
+    # the fold's by order one (here 50 %, far above the 1e-2 relative field
+    # margin of the guard), so its derivative exists and the guard lets it pass
+    a = 0.2
+    x_fold = np.array([1.0 + 0.5j, -0.3j, 0.2])
+    solution = _fold_fixture(a, x_fold)
+    kd.KerrDriven2DRule._check_fold(solution, _state(a, 1.5 * x_fold))
 
 
 def test_a_zero_nonlinear_index_element_keeps_its_points(mesh, count):
@@ -225,5 +248,45 @@ def test_a_zero_nonlinear_index_element_keeps_its_points(mesh, count):
         excite="p1",
         order=2,
     )
-    per_cell = len(system.field.cell) // count
-    assert len(system.field.cell) == per_cell * count
+    # every element keeps its points, the zero-n2 half included: the distinct
+    # cells of the point field are all `count` elements, each with the same
+    # number of points
+    cells, per_cell = np.unique(system.field.cell, return_counts=True)
+    assert cells.size == count
+    assert np.all(per_cell == per_cell[0])
+
+
+def test_a_material_field_without_a_permittivity_takes_n_squared_as_one(mesh, count):
+    # The linear solve takes eps_r = 1 for a region without a permittivity, so
+    # n^2 = Re eps_r = 1 and kappa = c eps_0 n2 (exact arithmetic: rtol 1e-14
+    # covers the one product). The gradient by n2 then matches the fourth-order
+    # difference of the whole solve at the module's step and gate.
+    n2 = 1e-1
+
+    def model(m):
+        return gfem.Model(
+            mesh,
+            materials={
+                "feed": gfem.Material(eps_r=1.0),
+                "design": gfem.MaterialField(nonlinear_index=n2 * m * jnp.ones(count)),
+            },
+            ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+        )
+
+    kappa = kd.kerr_coefficients(model(1.0), FREQUENCY)
+    expected = const.c * const.epsilon_0 * n2
+    used = kappa[mesh.elements("design")]
+    np.testing.assert_allclose(used, expected, rtol=1e-14)
+
+    def objective(m):
+        problem = gfem.KerrDriven(
+            FREQUENCY, incident_power=POWERS[1], excite="p1", polarization="Ez"
+        )
+        result = gfem.solve(model(m[0]), problem, options=OPTIONS)
+        return jnp.abs(result.port_wave("p2")[0]) ** 2
+
+    # the response must feel n2 for the check to mean anything
+    assert abs(float(jax.grad(objective)(jnp.ones(1))[0])) > 1e-6
+    assert_gradient_matches(
+        objective, jnp.ones(1), [np.ones(1)], step=STEPS["nonlinear_index"]
+    )

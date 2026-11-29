@@ -64,8 +64,9 @@ def test_jacobian_matches_central_differences_of_the_residual(l1):
     # h^2 (measured 7e-10 at h = 1e-3, scaling as h^2); round-off is about
     # eps |R| / (h |J d|) (measured 1e-11 at h = 1e-5). h = 1e-4, relative to
     # |x| along a direction of the norm of x, balances them at 7e-12 measured; the
-    # gate is the 1e-7 of the ticket. A complex random direction exercises both
-    # the J_K and the conjugate K blocks.
+    # gate is 1e-7, four decades above the measured 7e-12 and three below a
+    # wrong block (an error of O(1) in J_K or K). A complex random direction
+    # exercises both the J_K and the conjugate K blocks.
     rng = np.random.default_rng(1)
     a = math.sqrt(0.5)  # a state at about 60 % Kerr shift
     noise = rng.standard_normal(l1.n) + 1j * rng.standard_normal(l1.n)
@@ -148,7 +149,8 @@ def test_bistable_line_has_the_exact_turning_points_ramp_states_and_balance(case
     curve = case_b.curve
     found = [point.power for point in curve.turning_points]
     # The FEM error of h = 2 mm, p = 3 is 5.7e-4 (measured, deterministic grid);
-    # the gate is the 2e-3 of the ticket
+    # the gate is 2e-3, 3.5 times the measured error (platform BLAS changes the
+    # factor at the 1e-12 level only)
     np.testing.assert_allclose(
         found, [0.107098450729, 0.0843345582149], rtol=2e-3, atol=0
     )
@@ -176,3 +178,24 @@ def test_bistable_line_has_the_exact_turning_points_ramp_states_and_balance(case
     assert abs(abs(down.waves[1]) ** 2 / power - 0.976812450540) <= 3e-3
     for state in (up, down):
         assert abs(1 - np.sum(np.abs(state.waves) ** 2) / power) <= 1e-9
+
+
+def test_a_forward_only_solve_keeps_no_factorization(l1):
+    # Only a backward pass reads a state's factored Jacobian, and one factor is
+    # the size of the Jacobian's LU: without keep, no state holds a handle and
+    # the solve factors only what the continuation itself uses.
+    before = l1.factorizations
+    forward = kd.solve_kerr(l1, [0.01, 0.03], keep=False)
+    used_forward = l1.factorizations - before
+    assert all(s.factor is None for s in (*forward.up, *forward.down))
+    forward.free()  # nothing to release: no error
+    before = l1.factorizations
+    kept = kd.solve_kerr(l1, [0.01, 0.03])
+    used_kept = l1.factorizations - before
+    assert all(s.factor is not None for s in (*kept.up, *kept.down))
+    # one factor per distinct state, two powers without a loop
+    assert used_kept - used_forward == len(kd._distinct(kept))
+    kept.free()
+    zero = kd.solve_kerr(l1, [0.0], keep=False)
+    assert zero.up[0].factor is None
+    zero.free()

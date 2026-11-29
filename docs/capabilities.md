@@ -203,7 +203,7 @@ returning a wrong value:
 | **Dispersive materials** | Isotropic laws only; a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process, non-periodic models | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
-| **Kerr driven problems** | $E_z$ on 2D models, one excited port and one frequency, direct solver on the CPU, one process; no periodic or Floquet models; a nonlinear region must not touch a wave port; continuous wave, no heating or free carriers | {doc}`recipes/kerr-ring-bistability` |
+| **Kerr driven problems** | $E_z$ on 2D models or the vector field on 3D ones (ungauged), one excited port and one frequency, direct solver on the CPU, one process; no periodic or Floquet models; a nonlinear region must not touch a wave port; continuous wave, no heating or free carriers | {doc}`recipes/kerr-ring-bistability` |
 | **Thermal problems** | Linear, constant isotropic properties; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
 | **Electro-optic shift** | Lossless section at DC, mode held constant; no 2D model | {doc}`recipes/electro-optic-phase` |
 | **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |

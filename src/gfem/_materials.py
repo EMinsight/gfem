@@ -2547,7 +2547,8 @@ class MaterialField:
     of `Material`; ``density=`` is the deprecated name of `mass_density`.
     `nonlinear_index` (:math:`n_2`, m^2/W, any sign) and `two_photon_absorption`
     (:math:`\beta_\mathrm{TPA}`, m/W, :math:`\ge 0`) are real too; only
-    `gfem.kerr_nonlinearity` and `gfem.kerr_coupling` read them.
+    `gfem.kerr_nonlinearity`, `gfem.kerr_coupling` and `gfem.KerrDriven` read
+    them (without `eps_r`, :math:`n^2 = 1` there, as in the linear solve).
 
     The semiconductor rows (`intrinsic_carrier_density`, `electron_lifetime`,
     `hole_lifetime`, `trap_level`, `electron_auger_coefficient`,

@@ -886,7 +886,9 @@ class KerrDriven:
 
     Raises:
         ValueError: ``frequency`` is not one finite number > 0, ``incident_power``
-            is empty, not finite, not > 0 or repeats a value, or
+            is empty, not finite, not > 0 or repeats a value (checked on
+            concrete powers only: a traced array is trusted, where a power of
+            0 is solved as zero drive and a repeat is solved twice), or
             ``polarization`` is not ``"Ez"``, ``"Hz"`` or ``None``.
             `gfem.solve` also raises it for no ``polarization`` on a 2D mesh,
             an ``excite`` that is not a port of the model, a model without
@@ -898,7 +900,8 @@ class KerrDriven:
             bool.
         NotImplementedError: ``polarization="Hz"`` (the Kerr permittivity then
             enters the curl term), or `gfem.solve` with periodic pairs, a
-            Floquet port or an MPI communicator.
+            Floquet port, a wave port with an ``offset`` or an MPI
+            communicator.
         NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; pass a number.
         KerrConvergenceError: `gfem.solve` raises it when Newton, a

@@ -206,7 +206,9 @@ def test_first_order_slope_matches_the_exact_slab(solved):
     # T(P) = T0 + T1 P + O(P^2); the FEM T1 against the exact 1D slab's, from the
     # difference of two powers. The second-order term is P T2 / T1 ~ 1e-6 of the
     # slope at 1e-6 W/m; the discretization error of the slope on this mesh is
-    # measured at 1.9e-6 and the gate is the 1e-2 of the ticket.
+    # measured at 1.9e-6; the gate is 1e-2, three decades above the measured
+    # error and well under any wrong-coefficient error (a factor 4/3 or 2 in kappa
+    # moves the slope by 33 % or more).
     slab = Slab(
         wavelength=c / FREQUENCY,
         thickness=(SECTION[1] - SECTION[0]) * 1e-3,
@@ -223,7 +225,8 @@ def test_first_order_slope_matches_the_exact_slab(solved):
 
 def test_lossless_balance_on_the_ramp_states_and_the_curve(solved):
     # n2 only: the identity P = sum |b|^2 holds to the Newton residual (measured
-    # 3e-13 on this line); the gate is the ticket's 1e-9
+    # 3e-13 on this line); the gate is 1e-9, three decades
+    # above that and far below any term of the physics (the Kerr shift is 1e-1)
     power = np.asarray(solved.incident_power)
     for ramp in (0, 1):
         total = np.sum(np.abs(np.asarray(solved.port_waves[ramp])) ** 2, axis=1)

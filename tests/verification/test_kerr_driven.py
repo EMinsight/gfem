@@ -69,9 +69,9 @@ def check_loop(result, turning_rtol, t_atol):
     # inside the loop the two ramps are the two stable branches
     assert abs(transmission(result, "up", 1) - T_UP) <= t_atol
     assert abs(transmission(result, "down", 1) - T_DOWN) <= t_atol
-    # outside it, below and above, the two ramps are one state: both polish the same
-    # crossing by Newton from the same curve point, so they agree to its update
-    # tolerance of 1e-10 relative; the waves are of order one, so 1e-10 absolute
+    # outside it, below and above, both ramps read the same state (one crossing),
+    # so they agree to rounding; the waves are of order one, 1e-10 absolute is a
+    # wide margin on that
     for k in (0, 2):
         up, down = result.port_waves[0, k], result.port_waves[1, k]
         assert np.max(np.abs(np.asarray(up) - np.asarray(down))) <= 1e-10
@@ -145,8 +145,10 @@ def test_two_photon_absorption_matches_the_exact_slab_at_h1(tmp_path_factory):
     # L1-TPA: eps 10, 5 GHz, beta = 1 m/W, 0.15 W/m on the width-6 mm line (no fold).
     # The T and the TPA share of the power, 1 - sum |b|^2 / P of a line whose only
     # loss is the TPA, against the exact slab. Measured 2.1e-8 on T and 3e-9 on the
-    # TPA share at h = 1 mm p = 3; the
-    # gate is the 2e-7 of the ticket (h = 2 mm measures 1.3e-6).
+    # TPA share at h = 1 mm p = 3. The gate is 2e-7: about 10 times the measured
+    # error, so a mesh-independent regression shows while round-off and the
+    # platform's BLAS do not (h = 2 mm measures 1.3e-6, so the gate separates
+    # the two meshes).
     mesh = line_mesh(tmp_path_factory.mktemp("tpa") / "line_h1.msh", 1.0)
     model = line_model(mesh, 10.0, two_photon_absorption=1.0)
     power = 0.15

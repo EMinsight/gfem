@@ -999,10 +999,12 @@ class KerrDrivenResult:
     def to_xarray(self) -> xarray.Dataset:
         r"""The states and the response curve as an `xarray.Dataset`.
 
-        ``port_waves`` (:math:`\sqrt{\mathrm{W/m}}`) over ``(ramp, power,
-        port)``, with the requested ``power`` (W/m) as a coordinate; when the
-        solve was eager also ``curve_power`` (W/m), ``curve_branch`` and
-        ``curve_wave`` over ``curve``, and ``turning_points`` (W/m) over
+        ``port_waves`` (:math:`\sqrt{\mathrm{W/m}}` on a 2D model,
+        :math:`\sqrt{\mathrm{W}}` on a 3D one) over ``(ramp, power,
+        port)``, with the requested ``power`` (W/m in 2D, W in 3D) as a
+        coordinate; when the solve was eager also ``curve_power`` (same unit),
+        ``curve_branch`` and
+        ``curve_wave`` over ``curve``, and ``turning_points`` (same unit) over
         ``fold``. The fields are not exported. Needs the ``xarray`` extra:
         ``pip install "gfem[xarray]"``.
 
@@ -1011,18 +1013,16 @@ class KerrDrivenResult:
             TypeError: The result holds JAX tracers.
         """
         xr = _xarray(self)
+        # a 3D model has no polarization; its power is a power, not per length
+        power, wave = ("W/m", "sqrt(W/m)") if self.polarization else ("W", "sqrt(W)")
         data = {
-            "port_waves": _variable(
-                ("ramp", "power", "port"), self.port_waves, "sqrt(W/m)"
-            )
+            "port_waves": _variable(("ramp", "power", "port"), self.port_waves, wave)
         }
         if self.curve_power is not None:
-            data["curve_power"] = _variable(("curve",), self.curve_power, "W/m")
+            data["curve_power"] = _variable(("curve",), self.curve_power, power)
             data["curve_branch"] = _variable(("curve",), self.curve_branch)
-            data["curve_wave"] = _variable(
-                ("curve", "port"), self._curve_waves, "sqrt(W/m)"
-            )
-            data["turning_points"] = _variable(("fold",), self.turning_points, "W/m")
+            data["curve_wave"] = _variable(("curve", "port"), self._curve_waves, wave)
+            data["turning_points"] = _variable(("fold",), self.turning_points, power)
         coords = {
             "ramp": np.asarray(_RAMPS),
             "power": np.asarray(self.incident_power),
