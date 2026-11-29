@@ -255,7 +255,6 @@ class Driven2DRule(DrivenRule):
         self.columns = tuple(self.excite)
         self.background = None
         self.layers = ()
-        self.truncation_designs = {}
 
     def operator(self, model: Model) -> DrivenOperator:
         """The model's scalar driven operator; the last model's is kept.

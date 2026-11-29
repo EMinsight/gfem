@@ -2692,10 +2692,12 @@ class DrivenResult:
         return (*self.s.excited, *self.sources)
 
     def port_wave(self, port: str, source: str) -> jax.Array:
-        """The outgoing wave at ``port`` for the column of ``source``, ``(n_freq,)``.
+        r"""The outgoing wave at ``port`` for the column of ``source``, ``(n_freq,)``.
 
         √W (`port_waves`); :math:`|b|^2` is the power in W the source sends
-        into the port on a real reference impedance.
+        into the port on a real reference impedance. For an incident
+        column it is the scattered field's wave, :math:`u - \chi\Pi w`:
+        the field the port's condition holds for.
 
         Raises:
             KeyError: ``port`` is not a port of the result, or ``source`` is

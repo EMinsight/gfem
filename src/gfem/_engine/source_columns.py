@@ -175,6 +175,22 @@ class SourceColumns:
                 return positions, loads
         return None
 
+    def scattered(self, omega: float, x: np.ndarray) -> np.ndarray:
+        r"""The source columns' solutions with each incident field taken out.
+
+        ``x`` is ``(N, n_sources)``, the solutions of the source columns.
+        An incident column becomes :math:`u - \chi\Pi w`, the scattered
+        field a wave port's condition holds for; the other kinds stay as
+        they are. A copy.
+        """
+        from gfem._engine.incident import IncidentColumns
+
+        out = np.array(x, complex)
+        for positions, loads in self.kinds:
+            if isinstance(loads, IncidentColumns):
+                out[:, positions] -= loads.coefficients(omega)
+        return out
+
     @property
     def polarization(self) -> tuple[list[int], VolumeLoads] | None:
         """The polarization sources' column positions and loads, or ``None``."""

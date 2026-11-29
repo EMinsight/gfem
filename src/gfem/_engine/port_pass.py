@@ -478,7 +478,10 @@ class PortPass:
 
         Collective: every rank calls it for every frequency. ``adjoint`` and
         ``x`` are the full adjoint and solution columns (excited ports, then
-        sources) with the undefined columns NaN.
+        sources) with the undefined columns NaN. An incident column of ``x``
+        holds the scattered field :math:`u - \chi\Pi w`, the field its port
+        waves and the port's condition read; the other columns are the
+        solutions.
         """
         omega = 2 * math.pi * self.rule.problem.frequency[n]
         safe = np.where(np.isfinite(adjoint), adjoint, 0.0)

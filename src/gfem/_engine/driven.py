@@ -141,7 +141,6 @@ from gfem._engine.incident import (
     check_contact,
     check_incident_model,
     layer_regions,
-    truncation_designs,
 )
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_network import (
@@ -1174,9 +1173,6 @@ class DrivenRule:
         #: kept fields of incident columns carry.
         self.background = model.background
         self.layers = layer_regions(model)
-        #: Per design region a truncation would make the incident load read,
-        #: why it cannot be differentiated (with incident columns only).
-        self.truncation_designs = truncation_designs(model) if self.incident else {}
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = self._nodes_unsupported(model)
 
@@ -1344,7 +1340,15 @@ class DrivenRule:
                                 sources.port_waves(omega, z)
                             )
                     elif n_ports:
-                        s[n], waves[n] = _outgoing(ports, n, omega, x, width)
+                        # an incident column's port waves are the scattered
+                        # field's: the ports' condition holds for u - chi Pi w
+                        x_read = x
+                        if sources is not None and self.incident:
+                            x_read = np.concatenate(
+                                [x[:, :width], sources.scattered(omega, x[:, width:])],
+                                axis=1,
+                            )
+                        s[n], waves[n] = _outgoing(ports, n, omega, x_read, width)
                     if sources is not None and self.emitting:
                         emitted[n] = sources.emitted_power(omega, x[:, width:])
                     row.advance(frequency=f, iterations=its)
@@ -1939,8 +1943,7 @@ class DrivenRule:
         reason = self._port_face_unsupported(kind)
         if reason is not None:
             return reason
-        if kind == ("nodes",) or kind[1:2] in [(r,) for r in self.truncation_designs]:
-            # nodes, or a design an incident load would read at the truncation
+        if kind == ("nodes",):
             return self._unsupported_with_sources(kind)
         return None
 
@@ -2008,12 +2011,8 @@ class DrivenRule:
         return terms.absorbing_shape_unsupported(model)
 
     def _unsupported_with_sources(self, kind: tuple) -> str | None:
-        """`unsupported_input` of the nodes, or of a region at the truncation."""
-        if kind == ("nodes",):
-            return self.nodes_unsupported
-        if kind[0] in ("material", "law"):
-            return self.truncation_designs[kind[1]]
-        return None
+        """`unsupported_input` of the nodes."""
+        return self.nodes_unsupported if kind == ("nodes",) else None
 
     def _law_unsupported(self) -> str | None:
         """Why a law parameter cannot be differentiated on this sweep, or None.
@@ -2068,7 +2067,7 @@ class DrivenRule:
             "its derivative."
         )
 
-    def backward(  # noqa: PLR0915 - one frequency loop with its adjoint columns
+    def backward(  # noqa: PLR0912, PLR0915 - one frequency loop, its adjoint columns
         self,
         model: Model,
         entry: Entry,
@@ -2169,6 +2168,7 @@ class DrivenRule:
                 or nodes
                 or polarized
                 or (self.reciprocal and ct_w is not None)
+                or (self.incident and port_pass.active)
             ):
                 sources = self._source_columns(model, system)
             domain = em_region(model, op.built)
@@ -2204,7 +2204,15 @@ class DrivenRule:
                         domain=domain,
                     )
                     if port_pass.active:
-                        port_pass.collect(n, adjoint, x, cotangents)
+                        # an incident column's port waves and port condition
+                        # read the scattered field, as the forward does
+                        x_s = x
+                        if self.incident and sources is not None:
+                            x_s = np.concatenate(
+                                [x[:, :width], sources.scattered(omega, x[:, width:])],
+                                axis=1,
+                            )
+                        port_pass.collect(n, adjoint, x_s, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
                     if nodes and sources is not None and reading is not None:

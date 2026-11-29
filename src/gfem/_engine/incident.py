@@ -25,8 +25,12 @@ value that could move with a design (a `gfem.MaterialField`, a permittivity
 law or an anisotropic material is always one, whatever its values), and
 the interior sheet and lumped terms.
 :math:`b` reads no scatterer material, so it does not depend on a material
-design. A `gfem.PEC` surface fixes the total field: a perfect conductor in
-the scatterer needs no lift.
+design, and none that touches the truncation: the background operator
+reads no design. It does read the wave ports' modes, which follow a design
+at a port face, so a port's wave is read on the scattered field
+:math:`u - \chi\Pi w` (the field the port's condition holds for), forward
+and backward alike. A `gfem.PEC` surface fixes the total field: a perfect
+conductor in the scatterer needs no lift.
 
 The solution holds the total field, the kept field; the scattered part is
 :math:`u - \chi\Pi w` and the incident part :math:`\chi\Pi w`, interpolated
@@ -96,7 +100,6 @@ __all__ = [
     "scatterer_elements",
     "scatterer_regions",
     "stack_layers",
-    "truncation_designs",
 ]
 
 #: The largest incident field, relative to its peak in the physical region,
@@ -449,43 +452,6 @@ class Faces:
         )
 
 
-def truncation_designs(model: Model) -> dict[str, str]:
-    """Why each region touching the truncation cannot be differentiated.
-
-    The regions with an element in the perfectly matched layer, sharing a
-    face with one, or on an `gfem.Absorbing` face: with an incident column
-    the load drops the incident field there, or reads the material behind
-    the face, so the load would depend on a design there.
-    """
-    mesh = model.mesh
-    faces = Faces.of(model)
-    layer = _elements_of(mesh, layer_regions(model))
-    a, b = faces.tets[:, 0], faces.tets[:, 1]
-    two = b >= 0
-    near = layer.copy()
-    crossing = two & (layer[a] != layer[np.maximum(b, 0)])
-    near[a[crossing]] = True
-    near[b[crossing]] = True
-    absorbing = {
-        s
-        for item in model.boundaries
-        if isinstance(item, Absorbing)
-        for s in surfaces_of(item)
-    }
-    on_absorbing = np.array([bool(absorbing & set(n)) for n in faces.surfaces], bool)
-    near[a[on_absorbing]] = True
-    out = {}
-    for region in model.materials:
-        if region in mesh.volumes and near[mesh.elements(region)].any():
-            out[region] = (
-                f"region {region!r} meets the PML layer or an Absorbing face, "
-                "where an incident column drops its field or reads the material "
-                "behind the face, so its load would depend on a design there; "
-                "keep the design region off the truncation"
-            )
-    return out
-
-
 def _face_points(nodes: np.ndarray, faces: np.ndarray) -> np.ndarray:
     """Vertices and edge midpoints of each face: ``(n, 6, 3)``, m."""
     x = nodes[faces]  # (n, 3, 3)
@@ -784,18 +750,27 @@ class IncidentColumns:
         self.operator = dataclasses.replace(bg, pieces=[*bg.pieces, *robin], fixed=None)
         self.system = system
         self.free = free_mask(op.space.FreeDofs(), op.space.ndof)
+        self._last: tuple[float, np.ndarray] | None = None
 
     def coefficients(self, omega: float) -> np.ndarray:
-        r""":math:`\chi\Pi w` of each source at ω, ``(N, n_sources)``."""
+        r""":math:`\chi\Pi w` of each source at ω, ``(N, n_sources)``.
+
+        The last frequency's is kept: the load and the scattered field a
+        port wave reads share one evaluation of :math:`w`. Do not modify it.
+        """
+        if self._last is not None and self._last[0] == omega:
+            return self._last[1]
         f = omega / (2 * math.pi)
         points = self.interpolant.points
-        return np.stack(
+        w = np.stack(
             [
                 self.interpolant(_incident.values(s, self.background, points, f))
                 for s in self.sources
             ],
             axis=1,
         )
+        self._last = (omega, w)
+        return w
 
     def __call__(self, omega: float) -> np.ndarray:
         """The loads at ω, ``(N, n_sources)``."""

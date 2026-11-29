@@ -20,7 +20,14 @@ slab, at order 2. Each gradient matches a fourth-order central difference to
   Gaussian beam, and the corrected power flow of its total field, by the
   cube's permittivity. Both read background elements, the load and the
   incident interpolant only, so the design reaches them through the solved
-  field alone, which a frozen-field check asserts.
+  field alone, which a frozen-field check asserts;
+- the scattered field of an incident column by a design that touches the
+  truncation (a slab reaching the PML or an `Absorbing` face; the background
+  operator reads no design, so the load is the same at every design), by
+  its permittivity and by a Lorentz law's parameters;
+- the scattered field and the port wave of an incident column by a design
+  that holds a wave port's face (the port's modes follow it, so the load
+  does, and the port's condition and wave read the scattered field).
 """
 
 import jax
@@ -313,3 +320,198 @@ def test_corrected_power_flow_by_the_absorber_permittivity(cube):
     eps = _start(model)
     directions = unit_directions(np.random.default_rng(7), eps.shape, 2)
     assert_gradient_matches(objective, eps, directions, step=1e-2)
+
+
+# --- incident columns: designs at the truncation and at a port face ---------------
+
+ALL_SIDES = ("-x", "+x", "-y", "+y", "-z", "+z")
+#: Scattered-field probe points (um to m), off the grid's faces and nodes.
+POINTS_TRUNCATION = np.array([[0.8, 0.45, 0.5], [0.9, 0.55, 0.45], [0.6, 0.5, 0.55]])
+POINTS_LEAD = np.array([[0.07, 0.13, 0.35], [0.12, 0.08, 0.7], [0.05, 0.11, 1.2]])
+
+
+def _gaussian_wave(width, centre, axis, polar):
+    """A wave along ``axis`` polarized along ``polar`` under a Gaussian envelope.
+
+    ``centre`` is in um, ``None`` along an axis the envelope does not depend
+    on (so the wave is exact on the PEC and PMC walls of the line, where E
+    is along y, normal to the PEC y walls).
+    """
+
+    def field(points, frequency):
+        k = 2 * np.pi * frequency / 299792458.0
+        r2 = sum(
+            (points[:, i] / 1e-6 - c) ** 2
+            for i, c in enumerate(centre)
+            if c is not None
+        )
+        e = np.exp(-1j * k * points[:, axis] - r2 / width**2)
+        return np.stack([e if i == polar else 0 * e for i in range(3)], axis=1)
+
+    return field
+
+
+def _slab_to_truncation(c):
+    inside = ((c > 0) & (c < 1)).all()
+    if not inside:
+        return "pml"
+    return "slab" if c[0] > 0.75 else "air"
+
+
+def _absorbing_face(c):
+    on = abs(c[0] - 1) < 1e-9 and ((c[1:] > 0) & (c[1:] < 1)).all()
+    return "abs" if on else ""
+
+
+@pytest.fixture(scope="module", params=["pml", "absorbing"])
+def truncated(request, tmp_path_factory):
+    """A unit cube whose slab at x > 0.75 touches the PML or an Absorbing face."""
+    tmp = tmp_path_factory.mktemp(request.param)
+    if request.param == "pml":
+        path = pc.box(tmp / "t.msh", ALL_SIDES, cells=4, volume=_slab_to_truncation)
+        boundaries = []
+    else:
+        path = pc.box(
+            tmp / "t.msh",
+            ALL_SIDES[:1] + ALL_SIDES[2:],
+            cells=4,
+            volume=_slab_to_truncation,
+            surface=_absorbing_face,
+        )
+        boundaries = [gfem.Absorbing("abs")]
+    mesh = gfem.Mesh.from_gmsh(path)
+    n = len(mesh.elements("slab"))
+    return gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.full(n, 2.0 - 0.2j)),
+        },
+        boundaries=boundaries,
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+
+
+def _scattered_at(model, problem, points):
+    result = gfem.solve(model, problem, options=OPTIONS)
+    field = result.e_field(pc.F0, part="scattered")
+    return jnp.sum(jnp.abs(field.at(points * 1e-6)) ** 2)
+
+
+# The load reads no design, so the gradient is the plain kernel on the total
+# field. The error is flat in the step at 1.5e-9 or below up to h = 0.1, so
+# the fourth-order truncation at h = 3e-2 is at most 1.5e-9 (0.3)^4 = 1e-11;
+# round-off 1.5 delta/h with delta = 1e-15 relative of the objective, over
+# a directional derivative that can sit a few times below |grad|, is
+# below 1e-9. The sum is far under the 1e-6 gate. A load that read the
+# design would show at the gate, since the contact bound it follows is 1e-3.
+TRUNCATION_STEP = 3e-2
+
+
+def test_a_scattered_field_by_a_design_touching_the_truncation(truncated):
+    model = truncated
+    problem = gfem.Driven(
+        pc.F0,
+        sources=gfem.IncidentField("g", _gaussian_wave(0.3, (0.1, 0.5, 0.5), 0, 2)),
+        keep_fields=True,
+    )
+
+    def objective(eps):
+        moved = model.with_material("slab", gfem.MaterialField(eps_r=eps - 0.2j))
+        return _scattered_at(moved, problem, POINTS_TRUNCATION)
+
+    eps = jnp.full(len(model.mesh.elements("slab")), 2.0)
+    directions = unit_directions(np.random.default_rng(11), eps.shape, 2)
+    assert_gradient_matches(objective, eps, directions, step=TRUNCATION_STEP)
+
+
+def test_a_scattered_field_by_a_law_touching_the_truncation(truncated):
+    model = truncated
+    problem = gfem.Driven(
+        pc.F0,
+        sources=gfem.IncidentField("g", _gaussian_wave(0.3, (0.1, 0.5, 0.5), 0, 2)),
+        keep_fields=True,
+    )
+
+    def objective(p):
+        law = gfem.PermittivityLaw(
+            eps_inf=p[0],
+            terms=[
+                gfem.Lorentz(
+                    delta_eps=p[1], resonance_frequency=2.0 * pc.F0, damping=0.2 * pc.F0
+                )
+            ],
+        )
+        moved = model.with_material("slab", gfem.Material(eps_r=law))
+        return _scattered_at(moved, problem, POINTS_TRUNCATION)
+
+    # the law's two leaves; the load reads neither, the step is a tenth of the
+    # parameters' scale: truncation h^4 J^(5)/30 and round-off as above, both
+    # under 1e-9 (the law's smooth parameter dependence has no short scale)
+    p = jnp.array([2.0, 1.0])
+    directions = [np.array([1.0, 0.0]), np.array([0.6, 0.8])]
+    assert_gradient_matches(objective, p, directions, step=1e-2)
+
+
+# --- a design at a wave port's face -----------------------------------------------
+
+LEAD = 0.2
+
+
+@pytest.fixture(scope="module")
+def lead_line(tmp_path_factory):
+    """The TEM line whose region "lead" (z < 0.2 um) holds the port's face."""
+    mesh = gfem.Mesh.from_gmsh(
+        pc.slab_line(tmp_path_factory.mktemp("lead") / "lead.msh", lead=LEAD)
+    )
+    nl = len(mesh.elements("lead"))
+    ns = len(mesh.elements("slab"))
+    return gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "lead": gfem.MaterialField(eps_r=np.full(nl, 1.5 - 0.05j)),
+            "slab": gfem.MaterialField(eps_r=np.full(ns, EPS_SLAB)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+
+
+def _port_objective(model, kind):
+    # E along y: exact on the PEC y walls and the PMC x walls. Waist 0.34 um at
+    # z = 0.9 um leaves a contact of 9.1e-4 on the port's face, inside the
+    # accepted 1e-3.
+    source = gfem.IncidentField("g", _gaussian_wave(0.34, (None, None, 0.9), 2, 1))
+    problem = gfem.Driven(pc.F0, excite=(), sources=source, keep_fields=True)
+
+    def objective(eps):
+        moved = model.with_material("lead", gfem.MaterialField(eps_r=eps - 0.05j))
+        result = gfem.solve(moved, problem, options=OPTIONS)
+        if kind == "port_wave":
+            return jnp.abs(result.port_wave("p1", "g")[0]) ** 2
+        field = result.e_field(pc.F0, "g", part="scattered")
+        return jnp.sum(jnp.abs(field.at(POINTS_LEAD * 1e-6)) ** 2)
+
+    return objective
+
+
+# The gradient matches the difference to at most 4.3e-9 flat in the step
+# (round-off 1.5 delta/h = 1.5e-13 at h = 1e-2 over a derivative a few times
+# below |grad|, and truncation h^4 J^(5)/30 under 1e-10 on this smooth
+# objective), while the gradient of a port that read the total field is off
+# by 10 c to 40 c = 6e-3 and more at the contact c = 9.1e-4, over 1e3 times
+# the gate.
+@pytest.mark.parametrize("kind", ["scattered_field", "port_wave"])
+def test_an_incident_column_by_a_design_at_a_wave_port_face(lead_line, kind):
+    model = lead_line
+    eps = jnp.full(len(model.mesh.elements("lead")), 1.5)
+    directions = unit_directions(np.random.default_rng(7), eps.shape, 2)
+    assert_gradient_matches(
+        _port_objective(model, kind), eps, directions, step=EPS_STEP
+    )

@@ -15,6 +15,10 @@ import pml_cases as pc
 import pytest
 
 import gfem
+from gfem._checks import is_traced
+from gfem._engine import driven as engine
+from gfem._engine.incident import background_model
+from gfem._engine.source_columns import SourceColumns
 
 ALL = ("-x", "+x", "-y", "+y", "-z", "+z")
 AIR = gfem.Material()
@@ -456,24 +460,6 @@ def test_node_coordinates_are_not_differentiable_with_an_incident_field(meshes):
         jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
 
 
-def test_a_design_touching_the_layer_is_not_differentiable(meshes):
-    n = len(meshes["slab"].elements("slab"))
-    model = _model(meshes["slab"], gfem.MaterialField(eps_r=np.ones(n)), region="slab")
-    problem = gfem.Driven(
-        F, sources=gfem.IncidentField("g", _envelope(0.2)), keep_fields=True
-    )
-
-    def objective(eps):
-        return _field_norm(
-            model.with_material("slab", gfem.MaterialField(eps_r=eps)), problem
-        )
-
-    with pytest.raises(
-        gfem.NonDifferentiableError, match="region 'slab' meets the PML"
-    ):
-        jax.make_jaxpr(jax.grad(objective))(jnp.ones(n))
-
-
 def test_the_incident_part_has_a_zero_gradient(meshes):
     n = len(meshes["scatterer"].elements("scat"))
     model = _model(meshes["scatterer"], gfem.MaterialField(eps_r=np.full(n, 4.0)))
@@ -525,3 +511,84 @@ def test_an_incident_field_on_a_wave_port_face_is_refused(meshes):
         r"1\.0e\+00 of its peak.*drive the port and use the far field",
     ):
         _solve(model, NORMAL_TM, excite=())
+
+
+def _holds_traced(model):
+    """Whether any value a material of the model holds is a JAX tracer."""
+    return any(
+        is_traced(value)
+        for material in model.materials.values()
+        for value in vars(material).values()
+    )
+
+
+def test_the_background_model_holds_no_traced_value(meshes):
+    # The background operator reads no design, so the incident load is the
+    # same at every design and the gradient needs no term for it.
+    n = len(meshes["slab"].elements("slab"))
+    model = _model(meshes["slab"], gfem.MaterialField(eps_r=np.ones(n)), region="slab")
+    seen = []
+
+    def objective(eps):
+        moved = model.with_material("slab", gfem.MaterialField(eps_r=eps))
+        bg = background_model(moved, moved.background)
+        seen.append((_holds_traced(moved), _holds_traced(bg)))
+        return jnp.sum(eps)
+
+    jax.make_jaxpr(jax.grad(objective))(jnp.ones(n))
+    # the model holds the design (the check is not vacuous), its background none
+    assert seen == [(True, False)]
+
+
+def _wave_along_z(points, frequency):
+    """E along y, uniform across the line's section, a Gaussian along z."""
+    k = 2 * np.pi * frequency / 299792458.0
+    z = points[:, 2] / 1e-6
+    e = np.exp(-1j * k * points[:, 2] - (z - 0.9) ** 2 / 0.34**2)
+    return np.stack([0 * e, e, 0 * e], axis=1)
+
+
+def test_a_port_wave_of_an_incident_column_is_read_on_the_scattered_field(tmp_path):
+    # A "slab" design equal to the background scatters nothing: u = chi Pi w,
+    # so the scattered field's port wave vanishes, where the total field's is
+    # the incident field's own overlap with the port mode, which does not.
+    mesh = gfem.Mesh.from_gmsh(pc.slab_line(tmp_path / "line.msh"))
+    n = len(mesh.elements("slab"))
+    model = gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.ones(n)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+    source = gfem.IncidentField("g", _wave_along_z)
+    problem = gfem.Driven(pc.F0, excite=(), sources=source, keep_fields=True)
+    total = {}
+    outgoing, scattered = engine._outgoing, SourceColumns.scattered
+
+    def spy_outgoing(ports, n, omega, x, width):
+        total["read"] = ports.deembedding[n][:, None] * ports.outgoing(
+            omega, total["x"][:, width:]
+        )
+        return outgoing(ports, n, omega, x, width)
+
+    def spy_scattered(self, omega, x):
+        total["x"] = np.array(x)
+        return scattered(self, omega, x)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine, "_outgoing", spy_outgoing)
+        patch.setattr(SourceColumns, "scattered", spy_scattered)
+        result = gfem.solve(model, problem, options=OPTIONS)
+    wave = complex(result.port_wave("p1", "g")[0])
+    reference = abs(complex(total["read"][0, 0]))
+    assert reference > 0
+    # u - chi Pi w of a direct solve of an unchanged operator: the solve's
+    # relative residual (a few 1e-14 times the condition number, well under
+    # 1e-10) times the field's norm, which the total read is of the order of
+    assert abs(wave) <= 1e-10 * reference
