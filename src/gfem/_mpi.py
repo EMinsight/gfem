@@ -145,6 +145,7 @@ _REFUSALS = {
     ),
     "thermal": f"A thermal solve has no distributed path: {_RUN_COPIES}.",
     "dc_conduction": f"A DC conduction solve has no distributed path: {_RUN_COPIES}.",
+    "semiconductor": f"A drift-diffusion solve has no distributed path: {_RUN_COPIES}.",
     "periodic": (
         "Periodic pairs on more than one axis, and an electrostatic solve on a "
         f"periodic model, have no distributed path: {_RUN_COPIES}."

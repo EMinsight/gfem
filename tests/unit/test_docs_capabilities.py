@@ -54,6 +54,9 @@ GRID = {
     "steady_thermal": (Z, Z, Z, R),
     "transient_thermal": (Z, Z, Z, R),
     "dc_conduction": (Z, V, Z, R),
+    # the permittivity enters the Poisson equation; the conductivity and a
+    # sheet are never read
+    "drift_diffusion": (V, Z, Z, R),
     # the held mode's solve reads a sheet's fill too: it raises
     "thermo_optic_shift": (R, R, R, R),
     "route_phase": (R, R, R, R),
@@ -171,6 +174,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             36,
         ),
         ("transient_thermal", ["heat-source amount and waveform scales"], 24),
+        ("drift_diffusion", ["doping densities"], 1),
     ]
     assert [e["text"] for e in derived["also"]] == [
         (
@@ -254,6 +258,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             "Transient thermal with respect to the heat-source amount and waveform "
             "scales (direct solver, BDDC + GMRES)"
         ),
+        "Drift-diffusion with respect to the doping densities (direct solver)",
     ]
 
 
@@ -421,7 +426,7 @@ def _derive(data, cells=None, expected=None, out_of_scope=None):
 
 
 def test_unchanged_data_derives(data):
-    assert len(_derive(data)["rows"]) == 22
+    assert len(_derive(data)["rows"]) == 23
 
 
 def test_a_new_problem_in_the_cells_fails(data):

@@ -20,7 +20,8 @@ def physics_of(item: Any) -> str:
     """The physics key of a boundary, port or problem (``"em"`` by default).
 
     Each of their classes names its physics as ``_physics``: ``"em"``,
-    ``"thermal"`` or ``"dc_conduction"``, the keys of ``excluded=``.
+    ``"thermal"``, ``"dc_conduction"``, ``"mechanical"`` or
+    ``"semiconductor"``, the keys of ``excluded=``.
     """
     return getattr(type(item), "_physics", "em")
 

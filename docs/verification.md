@@ -255,9 +255,30 @@ Observations, not checks: {doc}`recipes/photon-pair-sources` prints a lithium
 niobate ridge and a silicon wire beside the published numbers they follow.
 Not checked: a measured pair rate or brightness.
 
+## Drift-diffusion
+
+Carriers, potential and terminal currents of a semiconductor cross-section,
+and their small-signal matrices ({doc}`recipes/depletion-phase-shifter`).
+
+| Case | Compared with | Test | Runs |
+|---|---|---|---|
+| Equilibrium of a PN strip | Built-in potential and the ohmic contacts' closed-form densities | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| Abrupt PN junction, symmetric and asymmetric | Depletion capacitance $\sqrt{q\varepsilon N_\mathrm{eff}/[2(V_\mathrm{bi}-V-2V_T)]}$; central difference of the contact charge | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| Long-base diode | Shockley current with the coth form | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| MOS capacitor | Low-frequency C-V; high-frequency minimum; quasi-static equals the low-frequency curve | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| Schottky diode | Thermionic current; depletion capacitance | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| Terminal currents and contact charges | Kirchhoff sum; charge balance of the device | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| Conductance, and series resistance of a lateral strip | Central difference of the current; sheet-resistance closed form | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+| Admittance at low frequency | Quasi-static expansion $G + i\omega C$ | {gfem-test}`tests/verification/test_drift_diffusion.py` | Every change |
+
+Observations, not checks: the depletion phase shifter's $V_\pi L$ of 1.4 to
+1.7 V cm against the 1.4 to 1.9 V cm of Reed et al. (2014), whose device
+differs slightly ({doc}`recipes/depletion-phase-shifter`).
+
 ## Electro-optics
 
-The electro-optic shift ({doc}`recipes/electro-optic-phase`).
+The electro-optic shift ({doc}`recipes/electro-optic-phase`) and the plasma
+dispersion shift ({doc}`recipes/depletion-phase-shifter`).
 
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
@@ -270,10 +291,16 @@ The electro-optic shift ({doc}`recipes/electro-optic-phase`).
 | Gradients in the tensor and static permittivity | Fourth-order central differences | {gfem-test}`tests/unit/test_electro_optic.py` | Every change |
 | Gradient in the static mesh nodes: gap morph, optical window | Fourth-order central differences | {gfem-test}`tests/verification/test_electro_optic_gradient.py` | Every change |
 | Electro-optic phase of an arm: $e^{-i\beta L}$ and the push-pull $V_\pi L$ | Closed form ({doc}`multiphysics-couplings`) | {doc}`multiphysics-couplings` | Every change |
+| Plasma dispersion shift of a uniformly doped core | Modal overlap of `free_carriers` times the carrier law | {gfem-test}`tests/verification/test_plasma_dispersion.py` | Every change |
+| PN rib at 0 and -4 V, optical model on a second mesh | Mode re-solved with `Model.with_carriers` | {gfem-test}`tests/verification/test_plasma_dispersion.py` | Every change |
+| Optical model on a second copy of the carrier mesh | Same-mesh shift | {gfem-test}`tests/verification/test_plasma_dispersion.py` | Every change |
+| Depletion phase shifter recipe's printed figures | Its source | {gfem-test}`tests/unit/test_docs_depletion_phase_shifter_recipe.py` | Every change |
 
 Observations, not checks: the modulator of Wang et al. (2018)
-({doc}`tutorials/modulator`) and an optical window against the whole
-section ({doc}`recipes/electro-optic-phase`).
+({doc}`tutorials/modulator`), an optical window against the whole
+section ({doc}`recipes/electro-optic-phase`), and the depletion phase
+shifter's optical window, about 1 % in the shift at 20 nm
+({doc}`recipes/depletion-phase-shifter`).
 
 ## Thermal
 

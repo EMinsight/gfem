@@ -54,6 +54,7 @@ physics/electro-optics
 tutorials/modulator
 recipes/electro-optic-phase
 recipes/electro-optic-gradient
+recipes/depletion-phase-shifter
 ```
 
 ```{toctree}

@@ -223,6 +223,11 @@ ROWS = {
     "dc_conduction": Row(
         "DC conduction", "conductance, dissipation and potentials", front=False
     ),
+    "drift_diffusion": Row(
+        "Drift-diffusion",
+        "terminal charge, current and carrier fields; plasma dispersion shift",
+        front=False,
+    ),
     # measurements of a rise on a held mode: the mode's
     # inputs raise, the rise and the thermo-optic coefficient differentiate
     "thermo_optic_shift": Row(
@@ -309,6 +314,7 @@ PROBLEMS = {
     "dissipated_power_law": Problem("dissipated_power", "lower"),
     "dissipated_power_blend": Problem("dissipated_power", "lower"),
     "electromagnetic_heating": Problem("electromagnetic_heating", "rise.coefficients"),
+    "drift_diffusion": Problem("drift_diffusion", "charge"),
     # thermal and DC conduction; the heat through a sink and a cut, steady
     # and transient, on the thermal rows
     "steady_thermal": Problem("steady_thermal", "temperature.coefficients"),
@@ -356,11 +362,24 @@ OFF_GRID = {
     "specific_heat": "specific heat",
     "thermo_optic_coefficient": "thermo-optic coefficient",
     "heat": "heat-source amount and waveform scales",
+    # a drift-diffusion problem's doping amplitudes and bias table
+    "doping": "doping densities",
+    "bias": "bias voltages",
+    # the semiconductor rows of a drift-diffusion material
+    "semiconductor": "semiconductor material rows",
     # an electromagnetic heat source's drive, ("drive", ...)
     "drive": "incident powers and phases",
     # a thermal boundary's value, ("boundary", <index>, <value>)
     "boundary_value": "thermal boundary values",
 }
+#: The semiconductor rows of a material field among EXPECTED's input kinds.
+SEMICONDUCTOR_ROWS = (
+    "intrinsic_carrier_density",
+    "electron_lifetime",
+    "hole_lifetime",
+    "electron_auger_coefficient",
+    "hole_auger_coefficient",
+)
 #: The off-grid inputs listed together, one phrase per group and row.
 OFF_GRID_GROUPS = (
     ("mu_r", "tan_delta"),
@@ -370,6 +389,7 @@ OFF_GRID_GROUPS = (
     ("thermal_conductivity", "mass_density", "specific_heat"),
     ("thermo_optic_coefficient",),
     ("heat",),
+    ("doping", "bias", "semiconductor"),
     ("drive",),
     ("boundary_value",),
 )
@@ -414,6 +434,7 @@ GRID_LABELS = {
     "steady_thermal x node coordinates": ("steady_thermal", "nodes"),
     "transient_thermal x node coordinates": ("transient_thermal", "nodes"),
     "dc_conduction x node coordinates": ("dc_conduction", "nodes"),
+    "drift_diffusion x node coordinates": ("drift_diffusion", "nodes"),
 }
 #: What each raises row asks for, in the site's words, by the test's label (the
 #: match key). A row off the grid with no label here, or a label with no row,
@@ -822,6 +843,9 @@ def _input_column(kind) -> str | None:
         "drive",
         "rise",
         "boundary_value",
+        "doping",
+        "bias",
+        "semiconductor",
     ):
         return None
     raise CapabilitiesError(
@@ -834,13 +858,17 @@ def _input_column(kind) -> str | None:
 LEAF_INPUTS = {"problem": "heat", "drive": "drive"}
 
 
-def _off_grid_input(kind: tuple) -> str | None:
+def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
     """The `OFF_GRID` input of an EXPECTED input kind, or None."""
     # a law's ("law", region, "eps_inf") or ("law", region, term, parameter)
     if kind[0] == "law" and len(kind) in (3, 4):
         return "law"
     # a thermal problem's leaves (a heat source's amount, the waveform's
     # scales) and an electromagnetic heat source's incident powers and phases
+    if kind[0] == "problem" and kind[1].startswith(".doping"):
+        return "doping"
+    if kind[0] == "problem" and kind[1] == "._voltages":
+        return "bias"
     if kind[0] in LEAF_INPUTS:
         return LEAF_INPUTS[kind[0]]
     # the rise a thermo-optic measurement reads (no cell, no group)
@@ -850,6 +878,8 @@ def _off_grid_input(kind: tuple) -> str | None:
         return "lumped"
     if len(kind) == 3 and kind[0] == "material" and kind[2] in OFF_GRID:
         return kind[2]
+    if len(kind) == 3 and kind[0] == "material" and kind[2] in SEMICONDUCTOR_ROWS:
+        return "semiconductor"
     thermal_value = (
         len(kind) == 3 and kind[0] == "boundary" and kind[2] in THERMAL_BOUNDARY_VALUES
     )
@@ -1212,6 +1242,7 @@ REFUSAL_LABELS = {
     "thermal": "`SteadyThermal`",
     "thermal_transient": "`TransientThermal`",
     "dc_conduction": "`DCConduction`",
+    "drift_diffusion": "`DriftDiffusion`",
     "periodic": (
         "`Periodic` pairs on two or three axes of a `Driven` or an `Eigenmode` "
         "problem; `Electrostatic` on a periodic model"

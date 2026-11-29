@@ -211,6 +211,7 @@ ENTRIES: dict[str, tuple[str, str | None]] = {
     "optical_force": (GATED, "optical_force"),
     "optomechanical_coupling": (REFUSED, "cross_section"),
     "optomechanical_overlap": (REFUSED, "cross_section"),
+    "plasma_dispersion_shift": (GATED, "point_read"),
     "power_flow": (ACCEPTED, None),
     "purcell_factor": (GATED, "point_read"),
     "raman_gain": (ACCEPTED, None),

@@ -45,16 +45,20 @@ from gfem._boundaries import (
     Convection,
     FixedTemperature,
     FloquetPort,
+    Gate,
     HeatFlux,
     Impedance,
     LumpedPort,
+    Ohmic,
     Periodic,
+    Schottky,
     WavePort,
 )
 from gfem._checks import is_traced
 from gfem._incident import IncidentPart
 from gfem._line_section import LineSection
 from gfem._materials import (
+    PROPERTIES,
     Blend,
     Debye,
     DjordjevicSarkar,
@@ -100,6 +104,7 @@ from gfem.problems import (
     Bend,
     DampingFrame,
     DCConduction,
+    DriftDiffusion,
     Driven,
     Eigenmode,
     Electrostatic,
@@ -112,6 +117,7 @@ from gfem.problems import (
 from gfem.results import (
     DCConductionResult,
     DiffractionOrderResult,
+    DriftDiffusionResult,
     DrivenResult,
     EigenmodeResult,
     ElectrostaticResult,
@@ -126,6 +132,7 @@ from gfem.results import (
     SweepInfo,
     TransientThermalResult,
 )
+from gfem.semiconductor import Doping, Mobility
 from gfem.solve import _solve, _solve_cache, solve
 from gfem.thermal import HeatSource, _FieldTrace
 from gfem.thermo_optic import _RouteSampler, _RouteTrace, _ShiftTrace
@@ -733,14 +740,16 @@ class _Excluded:
     Only a model that excludes volumes from thermal, DC conduction or
     mechanical problems writes it; an electromagnetic-only model writes its
     list, as before. Being a tagged object, it stops an older gfem at the
-    unknown type by name. An empty mechanical entry is left out, so a file
-    without one is written as before; reading one, it defaults to empty.
+    unknown type by name. An empty mechanical or semiconductor entry is left
+    out, so a file without one is written as before; reading one, it defaults
+    to empty.
     """
 
     em: tuple
     thermal: tuple
     dc_conduction: tuple
     mechanical: tuple = ()
+    semiconductor: tuple = ()
 
 
 def _excluded_args(model: Model) -> tuple | _Excluded:
@@ -817,6 +826,18 @@ _TRANSIENT_NAMES = (
     "_switches",
     "_scales",
 )
+
+
+def _doping_args(doping: Doping, _: _codec.Context) -> dict[str, Any]:
+    """A profile's fields; a `Doping.function` profile has no file form."""
+    if doping.kind == "function":
+        raise ValueError(
+            f"A Doping.function profile (regions {list(doping.regions)}) cannot be "
+            "written to a job file: its callable has no file form. Give the "
+            "profile as Doping.uniform, Doping.implant or Doping.diffusion, or "
+            "solve it with gfem.solve."
+        )
+    return {f.name: getattr(doping, f.name) for f in dataclasses.fields(doping)}
 
 
 def _transient_args(problem: TransientThermal, _: _codec.Context) -> dict[str, Any]:
@@ -980,9 +1001,9 @@ _codec.register(
 _codec.register(
     _Excluded,
     tag="Excluded",
-    to_args=_unset_omitted(_Excluded, mechanical=()),
+    to_args=_unset_omitted(_Excluded, mechanical=(), semiconductor=()),
     from_args=lambda a, _: dict(a),
-    names=("em", "thermal", "dc_conduction", "mechanical"),
+    names=("em", "thermal", "dc_conduction", "mechanical", "semiconductor"),
 )
 _codec.register(
     EnclosedBy,
@@ -1003,6 +1024,7 @@ def _renamed_density_from_args(cls: type) -> _codec.FromArgs:
     return from_args
 
 
+_SEMICONDUCTOR_ROWS = tuple(p.name for p in PROPERTIES if p.physics == "semiconductor")
 for _cls in (Material, MaterialField):
     _codec.register(
         _cls,
@@ -1018,6 +1040,9 @@ for _cls in (Material, MaterialField):
             mechanical_quality_factor=None,
             photoelastic_tensor=None,
             second_order_nonlinear_tensor=None,
+            # no semiconductor row and no mobility law: as an older gfem wrote it
+            **dict.fromkeys(_SEMICONDUCTOR_ROWS),
+            mobility=None,
             # only a Material carries a Raman spectrum or a Kerr anisotropy
             **(
                 {"raman_spectrum": None, "nonlinear_anisotropy": None}
@@ -1053,6 +1078,11 @@ for _cls in (
     FixedTemperature,
     Convection,
     HeatFlux,
+    # the semiconductor contacts and a mobility law
+    Ohmic,
+    Schottky,
+    Gate,
+    Mobility,
     # a joule source's power density goes to the sidecar by its leaf path
     HeatSource,
     SteadyThermal,
@@ -1066,6 +1096,7 @@ for _cls in (
     DCConductionResult,
     SteadyThermalResult,
     TransientThermalResult,
+    DriftDiffusionResult,
 ):
     _codec.register(_cls)
 _codec.register(EigenmodeResult, to_args=_with_layer_args)
@@ -1183,6 +1214,19 @@ _codec.register(MechanicalEigenmode, to_args=_mechanical_eigenmode_args)
 _codec.register(MechanicalEigenmodeResult)
 _codec.register(Electrostatic, to_args=_terminal_args)
 _codec.register(DCConduction, to_args=_terminal_args)
+_codec.register(Doping, to_args=_doping_args)
+_codec.register(
+    DriftDiffusion,
+    to_args=lambda p, _: {
+        "doping": p.doping,
+        "bias": dict(p.bias),
+        "frequencies": p.frequencies,
+    },
+    from_args=lambda a, _: DriftDiffusion(
+        a["doping"], a["bias"], frequencies=a["frequencies"]
+    ),
+    names=("doping", "bias", "frequencies"),
+)
 _codec.register(
     TransientThermal,
     to_args=_transient_args,

@@ -67,7 +67,11 @@ _EXAMPLES = {
     "stiffness": "gfem.isotropic_stiffness(72e9, 0.17)",
 }
 #: Units of the properties outside the property table.
-_UNITS = {"stiffness": "Pa, 6x6", "piezoelectric_tensor": "C/m^2, 3x6"}
+_UNITS = {
+    "stiffness": "Pa, 6x6",
+    "piezoelectric_tensor": "C/m^2, 3x6",
+    "mobility": "a gfem.Mobility",
+}
 #: Per physics: the problem that reads the properties, a material that gives
 #: them, and where the region is left out.
 _READERS = {
@@ -86,6 +90,15 @@ _READERS = {
             "mass_density=2200) for silica"
         ),
         "the mechanical domain (the air, for example)",
+    ),
+    "semiconductor": (
+        "A drift-diffusion problem",
+        (
+            "gfem.materials.silicon_static() for silicon, or "
+            "gfem.Material(intrinsic_carrier_density=9.65e15, "
+            "mobility=gfem.Mobility.constant(0.14, 0.045))"
+        ),
+        "the carrier domain (an oxide, for example)",
     ),
 }
 
@@ -521,6 +534,28 @@ class DeviceMemoryWarning(UserWarning):
     environment variable ``XLA_PYTHON_CLIENT_PREALLOCATE=false`` (or
     ``XLA_PYTHON_CLIENT_MEM_FRACTION``) before importing JAX to leave room
     for the solver's factorization.
+    """
+
+
+class DriftDiffusionConvergenceError(RuntimeError):
+    """A bias point of a drift-diffusion solve did not converge.
+
+    `gfem.solve` returns no partial result. The message names the contact
+    voltages of the last bias point that converged. Take a smaller step
+    between bias points, or refine the mesh where the potential changes
+    fastest.
+    """
+
+
+class UnresolvedDebyeLengthWarning(UserWarning):
+    r"""The mesh of a drift-diffusion solve is coarser than the Debye length.
+
+    An element with non-negligible space charge at some bias point has its
+    largest edge above :math:`1.5\,L_D` of its net doping
+    :math:`|N_D - N_A|`, so the depletion region is resolved by too few
+    elements. The message gives the worst ratio, its position, the bias point
+    and the remedy: refine the mesh over the depletion region at the most
+    reverse bias.
     """
 
 

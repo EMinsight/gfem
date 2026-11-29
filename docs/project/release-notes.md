@@ -59,6 +59,7 @@ Nonlinear and quantum optics:
 
 Electro-optics:
 
+- **Silicon depletion phase shifter.** `gfem.DriftDiffusion` and `gfem.plasma_dispersion_shift` give a PN rib's voltage-length product, loss and RC bandwidth ({doc}`../recipes/depletion-phase-shifter`).
 - **The electro-optic shift.** `gfem.electro_optic_shift` gives the effective-index
   and phase change per volt on a terminal, through the crystal's electro-optic
   tensor, differentiable in the tensor, the drive and the electrostatic mesh

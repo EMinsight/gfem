@@ -28,6 +28,7 @@ ENTRIES = (
     "aluminium",
     "lithium_niobate",
     "lithium_niobate_static",
+    "silicon_static",
 )
 #: x-cut for a section in (x, y) with the guide along z.
 X_CUT = ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
@@ -42,7 +43,7 @@ def _build(entry):
     return getattr(materials, entry)()
 
 
-def test_the_module_holds_the_eight_entries_and_nothing_else():
+def test_the_module_holds_the_nine_entries_and_nothing_else():
     assert gfem.materials is materials
     assert "materials" in gfem.__all__
     assert sorted(materials.__all__) == sorted(ENTRIES)
@@ -86,6 +87,11 @@ SOURCES = {
     "lithium_niobate_static": (
         "lithium niobate static (Smith & Welsh 1971)",
         ["10.1063/1.1660528"],
+        [],
+    ),
+    "silicon_static": (
+        "silicon static (Altermatt 2003, Masetti 1983)",
+        ["10.1063/1.1529297", "10.1109/T-ED.1983.21207", "10.1063/1.89694"],
         [],
     ),
 }

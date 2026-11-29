@@ -295,12 +295,39 @@ class DirectHandle(PlannedHandle):
         )
 
     @classmethod
-    def from_scipy(cls, matrix: sp.sparray | sp.spmatrix) -> DirectHandle:
-        """Factorize a real symmetric SciPy matrix (see `gfem._linalg.factorize`)."""
+    def from_scipy(
+        cls, matrix: sp.sparray | sp.spmatrix, *, general: bool = False
+    ) -> DirectHandle:
+        """Factorize a SciPy matrix (see `gfem._linalg.factorize`).
+
+        Real symmetric by default; ``general`` factors any square matrix by
+        LU, real or complex, with a transposed solve on the same factors.
+        """
         coo = sp.coo_array(matrix)
         n, m = coo.shape
         if n != m:
             raise ValueError(f"factorize needs a square matrix, got shape {coo.shape}.")
+        if general:
+            # The PARDISO LU reads the entry at (j, i) for every stored (i, j):
+            # a structurally nonsymmetric pattern fails there, so explicit zeros
+            # complete it. Summing duplicates leaves the values unchanged.
+            coo = sp.coo_array(
+                (
+                    np.concatenate([coo.data, np.zeros_like(coo.data)]),
+                    (
+                        np.concatenate([coo.row, coo.col]),
+                        np.concatenate([coo.col, coo.row]),
+                    ),
+                ),
+                shape=coo.shape,
+            )
+        if np.iscomplexobj(coo.data):
+            if not general:
+                raise ValueError(
+                    "factorize takes a complex matrix only with general=True: it "
+                    "is factored by LU."
+                )
+            return ComplexGeneralHandle(coo)  # ty: ignore[invalid-return-type]
         assembled = _real_sparse_matrix().CreateFromCOO(
             coo.row.astype(np.int64),
             coo.col.astype(np.int64),
@@ -308,7 +335,9 @@ class DirectHandle(PlannedHandle):
             n,
             n,
         )
-        return cls(assembled, None, "hermitian", is_complex=False)
+        return cls(
+            assembled, None, "general" if general else "hermitian", is_complex=False
+        )
 
     def release_factors(self) -> None:
         """Drop the factors and keep the plan until the next `refactorize`.
@@ -542,3 +571,38 @@ class DirectHandle(PlannedHandle):
     def _release(self) -> None:
         """Drop the factors; under the lock."""
         self._factors = None
+
+
+class ComplexGeneralHandle:
+    r"""LU of a general complex SciPy matrix, solved through its real embedding.
+
+    NGSolve builds a complex sparse matrix from COO data in no Python
+    signature, so :math:`A = R + iI` is factored as the real matrix
+    :math:`\begin{pmatrix} R & -I \\ I & R \end{pmatrix}` by a `DirectHandle`
+    (PARDISO unsymmetric or UMFPACK). Its transpose is the embedding of
+    :math:`A^H`, so :math:`A^T y = b` is :math:`A^H \bar y = \bar b`: a
+    transposed solve on the same factors.
+    """
+
+    kind = "direct"
+    symmetry: Symmetry = "general"
+
+    def __init__(self, coo: sp.coo_array) -> None:
+        real, imag = coo.real, coo.imag
+        embedded = sp.bmat([[real, -imag], [imag, real]], format="coo")
+        self.ndof = coo.shape[0]
+        self._handle = DirectHandle.from_scipy(embedded, general=True)
+
+    def solve(self, B: np.ndarray, *, transpose: bool = False) -> np.ndarray:
+        """``A X = B`` (``transpose``: ``A^T X = B``), complex or real ``B``."""
+        B = np.asarray(B)
+        if transpose:
+            B = np.conj(B)
+        stacked = np.concatenate([B.real, B.imag], axis=0)
+        X = self._handle.solve(stacked, transpose=transpose)
+        X = X[: self.ndof] + 1j * X[self.ndof :]
+        return np.conj(X) if transpose else X
+
+    def free(self) -> None:
+        """Free the factors."""
+        self._handle.free()

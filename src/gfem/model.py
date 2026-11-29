@@ -7,7 +7,7 @@ import itertools
 import math
 import types
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import jax
 import numpy as np
@@ -22,12 +22,15 @@ from gfem._boundaries import (
     Convection,
     FixedTemperature,
     FloquetPort,
+    Gate,
     HeatFlux,
     Impedance,
     LumpedPort,
+    Ohmic,
     Periodic,
     Polarity,
     Port,
+    Schottky,
     WavePort,
     sheet_of,
     surfaces_of,
@@ -78,6 +81,7 @@ from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
     from gfem._field import Field
+    from gfem.results import DriftDiffusionResult
 
 __all__ = [
     "PEC",
@@ -94,6 +98,7 @@ __all__ = [
     "EnclosedBy",
     "FixedTemperature",
     "FloquetPort",
+    "Gate",
     "HeatFlux",
     "Impedance",
     "Lorentz",
@@ -101,10 +106,12 @@ __all__ = [
     "Material",
     "MaterialField",
     "Model",
+    "Ohmic",
     "Periodic",
     "PermittivityFit",
     "PermittivityLaw",
     "Port",
+    "Schottky",
     "SheetField",
     "WavePort",
     "enclosed_by",
@@ -122,6 +129,9 @@ _BOUNDARY_TYPES = (
     FixedTemperature,
     Convection,
     HeatFlux,
+    Ohmic,
+    Schottky,
+    Gate,
 )
 #: The most periodic pairs a model takes (a 3D cell).
 _MAX_PERIODIC_PAIRS = 3
@@ -138,6 +148,7 @@ _PHYSICS_NAMES = {
     "thermal": "thermal",
     "dc_conduction": "DC conduction",
     "mechanical": "mechanical",
+    "semiconductor": "semiconductor",
 }
 _PHYSICS = tuple(_PHYSICS_NAMES)
 _KEYS = ", ".join(repr(k) for k in _PHYSICS)
@@ -303,8 +314,9 @@ class Model:
         materials: A `Material` or `MaterialField` per volume region name.
         boundaries: Boundary conditions (`PEC`, `PMC`, `Absorbing`,
             `Conductor`, `Impedance`), periodic pairs (`Periodic`, one to
-            three) and thermal conditions (`FixedTemperature`, `Convection`,
-            `HeatFlux`). At most one condition or port per physics and
+            three), thermal conditions (`FixedTemperature`, `Convection`,
+            `HeatFlux`) and semiconductor contacts (`Ohmic`, `Schottky`,
+            `Gate`). At most one condition or port per physics and
             surface, except several wave ports (`WavePort`), one mode each (a
             shared port surface); an electromagnetic and a thermal condition
             may share a surface.
@@ -315,9 +327,11 @@ class Model:
             problems, typically meshed conductors whose shell carries a
             `Conductor` or `PEC`: volume region names, or
             ``enclosed_by(*surfaces)`` (see `enclosed_by`). A mapping with
-            the keys ``"em"``, ``"thermal"``, ``"dc_conduction"`` and
-            ``"mechanical"`` sets the volumes removed for each physics (a
-            missing key removes nothing); a list or tuple is the ``"em"``
+            the keys ``"em"``, ``"thermal"``, ``"dc_conduction"``,
+            ``"mechanical"`` and ``"semiconductor"`` (the regions that carry
+            no carriers, which stay in the Poisson solve) sets the volumes
+            removed for each physics (a missing key removes nothing); a list
+            or tuple is the ``"em"``
             entry. The mechanical domain is the solid a piezoelectric
             problem solves the displacement on: every volume not excluded
             from it gives a `Material.stiffness` and a ``mass_density``, so
@@ -439,6 +453,10 @@ class Model:
         if domains is None:
             # physics with the same exclusions share one domain
             keys = [frozenset(_excluded_entities(mesh, e)) for e in by]
+            # carriers live in the Poisson (electromagnetic) domain only: what
+            # it excludes, the carrier domain excludes too
+            semi = _PHYSICS.index("semiconductor")
+            keys[semi] = keys[semi] | keys[0]
             built = {k: em_domain(mesh, set(k)) for k in dict.fromkeys(keys)}
             domains = tuple(built[k] for k in keys)
             if not any(d.active.any() for d in domains):
@@ -507,11 +525,13 @@ class Model:
         for item in (*self.boundaries, *self.ports):
             what = type(item).__name__
             physics = physics_of(item)
-            domain = self._domain_of(physics)
+            # a gate sits on the Poisson domain and must touch no carrier
+            where = "em" if isinstance(item, Gate) else physics
+            domain = self._domain_of(where)
             for surface in surfaces_of(item):
                 check_surface(mesh, surface, what)
                 if not domain.touches(surface):
-                    raise ValueError(_off_domain(what, surface, physics))
+                    raise ValueError(_off_domain(what, surface, where))
                 taken.setdefault((physics, surface), []).append(item)
             if isinstance(item, Convection) and domain.interior(item.surface):
                 raise ValueError(
@@ -548,6 +568,20 @@ class Model:
                     _check_polarity(item.name, item.polarity, mesh.dim)
         _check_one_per_surface(taken)
         self._check_fixed_temperatures()
+        self._check_gates()
+
+    def _check_gates(self) -> None:
+        """A `Gate` borders no carrier region: it sits on an insulator."""
+        carriers = self._domain_of("semiconductor")
+        for gate in self.boundaries:
+            if isinstance(gate, Gate) and carriers.touches(gate.surface):
+                raise ValueError(
+                    f"Gate on {gate.surface!r}: this surface borders a carrier "
+                    "region, but a gate sits on an insulator that carries no "
+                    "carriers. Exclude the insulator with "
+                    'excluded={"semiconductor": (...)}, or use a Schottky for a '
+                    "metal directly on the semiconductor."
+                )
 
     def _check_fixed_temperatures(self) -> None:
         """Two `FixedTemperature` surfaces with different values share no node.
@@ -718,8 +752,8 @@ class Model:
         """The ``excluded=`` entries of one physics.
 
         Args:
-            physics: ``"em"``, ``"thermal"``, ``"dc_conduction"`` or
-                ``"mechanical"``.
+            physics: ``"em"``, ``"thermal"``, ``"dc_conduction"``,
+                ``"mechanical"`` or ``"semiconductor"``.
 
         Raises:
             ValueError: An unknown physics.
@@ -946,6 +980,47 @@ class Model:
         from gfem.thermo_optic import with_temperature_rise
 
         return with_temperature_rise(self, rise)
+
+    def with_carriers(
+        self,
+        carriers: DriftDiffusionResult,
+        *,
+        point: int | None = None,
+        frequency: float,
+        law: Literal["nedeljkovic", "soref"] = "nedeljkovic",
+    ) -> Model:
+        r"""A new model whose permittivity follows the carriers of a bias point.
+
+        Each optical region that shares a name with a carrier region of
+        ``carriers`` gets a `MaterialField` with, per element,
+        :math:`\varepsilon_r = (n_0 + \Delta n_e - i\Delta\alpha_e/(2k_0))^2`:
+        :math:`n_0 = \sqrt{\varepsilon_r}` of its material (the carrier-free
+        index), :math:`\Delta n_e` and :math:`\Delta\alpha_e` the plasma-dispersion
+        ``law`` at the absolute electron and hole densities averaged over the
+        element (the exact element mean on the carriers' own mesh, else the
+        degree-4 quadrature mean at points located in it) and :math:`k_0 =
+        2\pi f/c`. Any optical solve then reads the carriers: a `gfem.PortMode`
+        re-solve checks `gfem.plasma_dispersion_shift`'s first order.
+
+        Args:
+            carriers: A `gfem.DriftDiffusionResult`.
+            point: The bias point, ``None`` for a result with one point.
+            frequency: The optical frequency, Hz, of a wavelength from 1.50 to
+                1.60 um.
+            law: ``"nedeljkovic"`` or ``"soref"``.
+
+        Raises:
+            ValueError: The wavelength is outside 1.50 to 1.60 um, ``law`` is
+                unknown, ``point`` is ``None`` with several bias points or out of
+                range, no region shares a name with a carrier region, or an
+                element lies outside the carriers' mesh or support (the message
+                names the point).
+            NotImplementedError: A carrier region is lossy, has a permittivity
+                law or is anisotropic.
+        """
+        from gfem.plasma_dispersion import with_carriers
+
+        return with_carriers(self, carriers, point, frequency, law)
 
     # --- pytree ---------------------------------------------------------------
 

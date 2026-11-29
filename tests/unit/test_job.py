@@ -1478,3 +1478,61 @@ def test_a_field_writes_its_scattered_flag_only_when_set(model):
     # a field of 0.2.0 has no such key: it must encode as it did
     assert "_scattered" not in _field_args(field, None)
     assert _field_args(dataclasses.replace(field, _scattered=True), None)["_scattered"]
+
+
+def test_a_drift_diffusion_job_round_trips_contacts_mobility_and_the_semiconductor_key(
+    mesh_path, tmp_path
+):
+    silicon = gfem.materials.silicon_static(lifetimes=(1e-6, 2e-6), saturation=True)
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(mesh_path),
+        materials={"oxide": silicon, "nitride": gfem.Material(eps_r=7.5)},
+        boundaries=[
+            gfem.Ohmic("bottom"),
+            gfem.Schottky("oxide__nitride", barrier=0.7, velocity=(2e4, 5e3)),
+            gfem.Gate("top", work_function=4.1),
+        ],
+        excluded={"semiconductor": ["nitride"]},
+    )
+    doping = [
+        gfem.Doping.uniform(
+            "oxide", dopant="donor", density=1e24, window=((None, 1.0), None)
+        ),
+        gfem.Doping.implant(
+            "oxide",
+            dopant="acceptor",
+            dose=1e18,
+            depth=1e-7,
+            straggle=4e-8,
+            surface=0.0,
+        ),
+    ]
+    problem = gfem.DriftDiffusion(
+        doping, bias={"bottom": [0.0, -1.0]}, frequencies=[1e9]
+    )
+    job = _round_trip(gfem.Job(model, problem), tmp_path)
+    assert job.model.boundaries == model.boundaries
+    assert job.model.excluded_from("semiconductor") == ("nitride",)
+    assert job.model.materials["oxide"] == silicon
+    assert job.model.materials["oxide"].mobility == silicon.mobility
+    assert job.problem.doping == problem.doping
+    assert job.problem.bias == problem.bias
+    assert job.problem.frequencies == problem.frequencies
+    doc = json.loads((tmp_path / "job.json").read_text(encoding="utf-8"))
+    assert doc["job"]["model"]["excluded"]["$type"] == "Excluded"
+
+
+def test_a_model_without_semiconductor_input_is_written_as_before(model, tmp_path):
+    doc = json.loads(
+        gfem.Job(model, PROBLEM)
+        .to_json(tmp_path / "job.json")
+        .read_text(encoding="utf-8")
+    )
+    text = json.dumps(doc)
+    for name in (
+        "mobility",
+        "intrinsic_carrier_density",
+        "trap_level",
+        "semiconductor",
+    ):
+        assert name not in text

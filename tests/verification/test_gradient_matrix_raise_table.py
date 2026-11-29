@@ -19,6 +19,7 @@ v0.1's gradients (``pytest -m verification -k gradient_matrix``).
 import dataclasses
 import importlib
 import math
+import warnings
 from pathlib import Path
 
 import jax
@@ -29,6 +30,7 @@ import periodic_cases as pc
 import piezo_cases as pz
 import pml_cases
 import pytest
+import semiconductor_cases as sdc
 import structured_meshes as sm
 import thermal_cases as tc
 from gradient_cases import (
@@ -1127,6 +1129,97 @@ EXPECTED |= {
     for kind in [*THERMAL_KINDS, *_PROBLEM_KINDS[name]]
 }
 
+# Drift-diffusion: the readouts and the kept fields differentiate with respect
+# to the doping amplitudes, the bias and every material row the solve reads (the
+# permittivity, the semiconductor rows and the mobility law, but for its
+# saturation exponent, which only a saturating mobility reads); the bias
+# readout is the voltage table alone, a doping field the amplitudes alone, and
+# the field templates carry no state. A conductivity and a sheet's fill are
+# exact zeros. The small-signal outputs are not differentiable (they raise
+# whatever the input), and the node coordinates raise for every output (shape
+# gradients through the converged state are not supported).
+DD_AMPLITUDES = (
+    ("problem", ".doping[0].amplitude"),
+    ("problem", ".doping[1].amplitude"),
+)
+DD_VOLTAGES = ("problem", "._voltages")
+DD_MOBILITY = [
+    ("law", "p", name, carrier)
+    for name in (
+        "mu_max",
+        "mu_min1",
+        "mu_min2",
+        "mu_1",
+        "p_c",
+        "c_r",
+        "c_s",
+        "alpha",
+        "beta",
+    )
+    for carrier in (0, 1)
+]
+DD_MATERIAL = [
+    ("material", "p", name)
+    for name in (
+        "eps_r",
+        "intrinsic_carrier_density",
+        "electron_lifetime",
+        "hole_lifetime",
+        "electron_auger_coefficient",
+        "hole_auger_coefficient",
+    )
+]
+DD_UNREAD = [
+    ("material", "p", "conductivity"),
+    ("law", "p", "saturation_exponent", 0),
+    ("law", "p", "saturation_exponent", 1),
+    ("boundary", 2, "fill", "fill"),
+]
+DD_KINDS = [
+    ("nodes",),
+    *DD_AMPLITUDES,
+    DD_VOLTAGES,
+    *DD_MATERIAL,
+    *DD_MOBILITY,
+    *DD_UNREAD,
+]
+DD_STATE = {*DD_AMPLITUDES, DD_VOLTAGES, *DD_MATERIAL, *DD_MOBILITY}
+DD_READS = {
+    "bias": {DD_VOLTAGES},
+    "current": DD_STATE,
+    "charge": DD_STATE,
+    "doping.coefficients": set(DD_AMPLITUDES),
+    **dict.fromkeys(
+        ("_psi", "_electrons", "_holes", "_phi_n", "_phi_p", "_jx", "_jy"), DD_STATE
+    ),
+    # the field templates the vertex arrays are read through carry no state
+    **{
+        leaf: set()
+        for leaf in (
+            "_potential.coefficients",
+            "_carrier.coefficients",
+            "_carrier_l2.coefficients",
+            "doping.mesh.nodes",
+            "_potential.mesh.nodes",
+            "_carrier.mesh.nodes",
+            "_carrier_l2.mesh.nodes",
+        )
+    },
+}
+EXPECTED |= {
+    ("drift_diffusion", out, kind): (
+        RAISES if kind == ("nodes",) else GRADIENT if kind in reads else ZERO
+    )
+    for out, reads in DD_READS.items()
+    for kind in DD_KINDS
+}
+# (an input the coefficients never read has no path to the output to refuse)
+EXPECTED |= {
+    ("drift_diffusion", out, kind): ZERO if kind in DD_UNREAD else RAISES
+    for out in ("capacitance", "conductance")
+    for kind in DD_KINDS
+}
+
 # The piezoelectric problem on the film's field: the admittance, the kept
 # displacement and potential read the nodes and five properties (the clamped
 # capacitance only the permittivity), a kept field's mesh passes the nodes
@@ -1875,6 +1968,75 @@ def thermal_problem_cases(sheet_mesh):
 
 
 @pytest.fixture(scope="module")
+def drift_diffusion_case(tmp_path_factory):
+    """A silicon junction strip with two ohmic contacts, biased at -2 V.
+
+    The strip is coarse (29 nodes, 50 nm cells over the junction): a solve's
+    time is the Python overhead of its Newton loop, nearly the same on any mesh
+    but for the factorizations, so the table's several hundred solves need the
+    cheapest mesh the rows and the sheet can sit on. Its coarse cells are
+    warned about (the Debye length is not resolved), which no gradient reads.
+    """
+    outer = sdc.graded([-0.3, 0.3], fine=0.05, coarse=0.3, ratio=1.3, lo=-1.0, hi=1.0)
+    nodes = np.union1d(
+        outer[(outer < -0.3) | (outer > 0.3)], np.linspace(-0.3, 0.3, 13)
+    )
+    path = tmp_path_factory.mktemp("drift_diffusion") / "strip.msh"
+    sdc.write_strip(path, nodes, [("p", -1, 0), ("n", 0, 1)], width=0.001, sheet=0.0)
+    mesh = gfem.Mesh.from_gmsh_cross_section(str(path), "um")
+    silicon = gfem.materials.silicon_static(lifetimes=(1e-6, 1e-6))
+    # a material field carries every row the solve reads (a conductivity beside
+    # them, which it does not); the sheet is a boundary it never reads
+    rows = {
+        name: getattr(silicon, name)
+        for name in (
+            "eps_r",
+            "intrinsic_carrier_density",
+            "electron_lifetime",
+            "hole_lifetime",
+            "trap_level",
+            "electron_auger_coefficient",
+            "hole_auger_coefficient",
+            "mobility",
+        )
+    }
+    fill = gfem.SheetField(fill=np.linspace(0.2, 0.9, len(mesh.elements("sheet"))))
+    model = gfem.Model(
+        mesh,
+        materials={"p": gfem.MaterialField(**rows, conductivity=2.0), "n": silicon},
+        boundaries=[
+            gfem.Ohmic("anode"),
+            gfem.Ohmic("cathode"),
+            gfem.Conductor("sheet", 100.0, 1e-6, fill=fill),
+        ],
+    )
+    problem = gfem.DriftDiffusion(
+        [
+            gfem.Doping.uniform("p", dopant="acceptor", density=1e23),
+            gfem.Doping.uniform("n", dopant="donor", density=1e23),
+        ],
+        bias={"anode": [-2.0]},
+    )
+    # the first cell of each model row compiles the jitted kernels it reads (about
+    # 3 s a row, 20 s over the permittivity and the semiconductor rows, then none
+    # for the mobility law), and the first cell of each result leaf the readout
+    # it takes (about 45 s for the carrier template's): a backward through each,
+    # so the first items are not billed for them
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.UnresolvedDebyeLengthWarning)
+        for _, m, q, out, out_path, index, _ in _cells(
+            {"drift_diffusion": (model, problem)}
+        ):
+            # (the small-signal outputs raise for every input)
+            if out not in ("capacitance", "conductance") and (
+                0 < index < (10 if out == "charge" else 2)
+            ):
+                objective, x = _objective(m, q, out_path, index)
+                jax.grad(objective)(x)
+    return {"drift_diffusion": (model, problem)}
+
+
+@pytest.fixture(scope="module")
 def piezoelectric_case(tmp_path_factory):
     """The transducer section of the piezoelectric tests: lines on lithium niobate.
 
@@ -2370,6 +2532,7 @@ CASE_GROUPS = {
         "driven_blend",
     ),
     "thermal_problem_cases": ("steady_thermal", "transient_thermal", "dc_conduction"),
+    "drift_diffusion_case": ("drift_diffusion",),
     "piezoelectric_case": ("piezoelectric",),
     "eigen_pml_case": ("eigenmode_pml",),
     "planewave_case": ("driven_planewave",),
@@ -2558,15 +2721,20 @@ RAISE_TABLE_NAMES = tuple(
 
 
 #: The cases whose cells take over 15 minutes as one item: one item per result leaf.
-SPLIT_BY_LEAF = ("eigenmode_wave",)
+SPLIT_BY_LEAF = ("eigenmode_wave", "drift_diffusion")
+#: A drift-diffusion solve costs about a second whatever the mesh and a leaf's
+#: gradient cells are about thirty of them: a leaf's items each take the inputs
+#: whose index is one residue modulo this, so no item is over the 10 s budget.
+SPLIT_BY_INPUT = {"drift_diffusion": 16}
 RAISE_TABLE_ITEMS = tuple(
-    (name, leaf)
+    (name, leaf, part)
     for name in RAISE_TABLE_NAMES
     for leaf in (
         sorted({c[1] for c in EXPECTED if c[0] == name})
         if name in SPLIT_BY_LEAF
         else [None]
     )
+    for part in range(SPLIT_BY_INPUT.get(name, 1))
 )
 
 
@@ -2722,18 +2890,39 @@ def one_forward_per_state(monkeypatch):
     monkeypatch.setattr(module, "_forward", memoized)
 
 
+@pytest.fixture(autouse=True)
+def _drift_diffusion_built_in_setup(request):
+    """Build (and compile) the drift-diffusion case in setup, not in the item's call."""
+    callspec = getattr(request.node, "callspec", None)
+    if callspec is not None and callspec.params.get("name") == "drift_diffusion":
+        request.getfixturevalue("drift_diffusion_case")
+
+
 @pytest.mark.bitwise  # its low-Q lumped mode converges run to run only on one thread
 @pytest.mark.parametrize(
-    ("name", "leaf"),
+    ("name", "leaf", "part"),
     RAISE_TABLE_ITEMS,
-    ids=[n if leaf is None else f"{n}-{leaf}" for n, leaf in RAISE_TABLE_ITEMS],
+    ids=[
+        "-".join(
+            [n]
+            + ([] if leaf is None else [leaf])
+            + ([] if n not in SPLIT_BY_INPUT else [str(part)])
+        )
+        for n, leaf, part in RAISE_TABLE_ITEMS
+    ],
 )
+@pytest.mark.filterwarnings("ignore::gfem.UnresolvedDebyeLengthWarning")
 @pytest.mark.usefixtures("one_forward_per_state")
-def test_raise_table(request, name, leaf):
-    """One case (a slow one, one result leaf) per item: it builds only its fixtures."""
+def test_raise_table(request, name, leaf, part):
+    """One case (a slow one, one result leaf, some inputs) per item.
+
+    An item builds only its fixtures.
+    """
     only = {name: _case(request, name)}
     for _, model, problem, out_name, out_path, index, kind in _cells(only):
         if leaf is not None and out_name != leaf:
+            continue
+        if index % SPLIT_BY_INPUT.get(name, 1) != part:
             continue
         expected = EXPECTED[(name, out_name, kind)]
         objective, x = _objective(model, problem, out_path, index)
@@ -4347,6 +4536,18 @@ def _out_thermal_nodes(name):
     return call
 
 
+def _out_drift_diffusion_nodes(request):
+    model, problem = request.getfixturevalue("drift_diffusion_case")["drift_diffusion"]
+    structure = jax.tree_util.tree_structure(model.mesh)
+
+    def objective(nodes):
+        mesh = jax.tree_util.tree_unflatten(structure, [nodes])
+        result = gfem.solve(model.replace(mesh=mesh), problem)
+        return jnp.sum(result.charge)
+
+    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
+
+
 # (row, raising call, error, message): DegenerateModeError on one mode of a
 # degenerate eigenmode cluster is in tests/verification/test_gradient_matrix.py.
 HOST = jax.errors.JaxRuntimeError  # a gfem error raised in the backward pass
@@ -4905,6 +5106,12 @@ OUT_OF_SCOPE = [
             rf"{name} results with respect to the mesh node coordinates.*shape",
         )
         for name in ("steady_thermal", "transient_thermal", "dc_conduction")
+    ),
+    (
+        "drift_diffusion x node coordinates",
+        _out_drift_diffusion_nodes,
+        gfem.NonDifferentiableError,
+        r"drift-diffusion results with respect to mesh node coordinates.*shape",
     ),
     (
         "thermo-optic shift x optical permittivity",

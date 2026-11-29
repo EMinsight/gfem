@@ -440,6 +440,128 @@ class HeatFlux:
         _set_thermal(self, "HeatFlux")
 
 
+def _contact_value(value: Any, owner: str, name: str, *, positive: bool = False) -> Any:
+    """A contact's real number: a host float, or a traced value kept as it is."""
+    if is_traced(value):
+        return value
+    out = np.asarray(value)
+    if out.shape or np.iscomplexobj(out) or out.dtype.kind not in "iuf":
+        raise ValueError(f"{owner}.{name} must be a real number, got {value!r}.")
+    number = float(out)
+    if not np.isfinite(number) or (positive and number <= 0):
+        raise ValueError(
+            f"{owner}.{name} must be finite{' and > 0' if positive else ''}, "
+            f"got {number}."
+        )
+    return number
+
+
+@dataclasses.dataclass(frozen=True)
+class Ohmic:
+    r"""An ohmic contact of a semiconductor, for drift-diffusion problems.
+
+    The surface is held at the contact voltage with both quasi-Fermi
+    potentials equal to it and the carriers at charge-neutral equilibrium
+    density: :math:`\psi = V + V_T \operatorname{asinh}(C/2n_i)`,
+    :math:`\phi_n = \phi_p = V`. The voltage is given by
+    `gfem.DriftDiffusion`'s ``bias``. The surface must touch the carrier
+    domain (a volume not excluded by ``excluded={"semiconductor": ...}``).
+
+    Attributes:
+        surface: The surface region's name.
+    """
+
+    surface: str
+    _physics: ClassVar[str] = "semiconductor"
+
+    def __post_init__(self) -> None:
+        _surface_name(self.surface, "Ohmic")
+
+
+@dataclasses.dataclass(frozen=True)
+class Schottky:
+    r"""A Schottky (metal-semiconductor) contact, for drift-diffusion problems.
+
+    The metal sets the potential through the barrier height; the carriers
+    cross by thermionic emission, a current
+    :math:`\mathbf J\cdot\boldsymbol\nu = \mp q v (n - n_{0B})` with
+    :math:`v` the recombination velocity. The surface must touch the carrier
+    domain.
+
+    Attributes:
+        surface: The surface region's name.
+        barrier: The electron barrier height :math:`\phi_{Bn}` in V.
+        velocity: The recombination velocities ``(electron, hole)`` in m/s
+            (> 0); ``None`` gives silicon's thermionic values, 2.2e4 and
+            9.8e3 m/s. They follow from the thermionic-emission current
+            :math:`v_{n,p} = A^{**}_{n,p}T^2/(q N_{c,v})` with the effective
+            Richardson constants :math:`A^{**}_n \approx 110` and
+            :math:`A^{**}_p \approx 32\ \mathrm{A\,cm^{-2}K^{-2}}` of silicon
+            (Sze and Ng, *Physics of Semiconductor Devices*, ch. 3, from
+            Andrews and Lepselter, 1970, and Crowell, 1965) and Green's
+            (1990) :math:`N_c = 2.86\times10^{19}`,
+            :math:`N_v = 1.83\times10^{19}\ \mathrm{cm^{-3}}` at 300 K.
+    """
+
+    surface: str
+    _: dataclasses.KW_ONLY
+    barrier: float
+    velocity: tuple[float, float] | None = None
+    _physics: ClassVar[str] = "semiconductor"
+
+    def __post_init__(self) -> None:
+        _surface_name(self.surface, "Schottky")
+        object.__setattr__(
+            self, "barrier", _contact_value(self.barrier, "Schottky", "barrier")
+        )
+        if self.velocity is not None:
+            try:
+                v_n, v_p = self.velocity
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "Schottky.velocity is (electron, hole) in m/s, got "
+                    f"{self.velocity!r}."
+                ) from None
+            object.__setattr__(
+                self,
+                "velocity",
+                (
+                    _contact_value(v_n, "Schottky", "velocity", positive=True),
+                    _contact_value(v_p, "Schottky", "velocity", positive=True),
+                ),
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class Gate:
+    r"""A gate electrode over an insulator, for drift-diffusion problems.
+
+    The surface is a metal on an insulator that carries no carriers (a
+    region excluded with ``excluded={"semiconductor": ...}``), so the
+    Poisson equation alone sees it:
+    :math:`\psi = V - (\Phi_m - \chi - (E_c - E_i))/q` for a gate voltage
+    :math:`V`. The surface must touch the Poisson domain and no carrier
+    region; a metal directly on the semiconductor is a `Schottky`.
+
+    Attributes:
+        surface: The surface region's name.
+        work_function: The metal work function :math:`\Phi_m/q` in V.
+    """
+
+    surface: str
+    _: dataclasses.KW_ONLY
+    work_function: float
+    _physics: ClassVar[str] = "semiconductor"
+
+    def __post_init__(self) -> None:
+        _surface_name(self.surface, "Gate")
+        object.__setattr__(
+            self,
+            "work_function",
+            _contact_value(self.work_function, "Gate", "work_function"),
+        )
+
+
 def _set_rlc(obj: Any, owner: str, traced: tuple[str, ...]) -> None:
     """Check the lumped values of ``obj``; those named in ``traced`` may be traced.
 
@@ -488,12 +610,16 @@ for _cls in (PEC, PMC, Absorbing, Periodic):
 register_fields(FixedTemperature, ("temperature",))
 register_fields(Convection, ("coefficient", "ambient"))
 register_fields(HeatFlux, ("flux",))
+jax.tree_util.register_static(Ohmic)
+register_fields(Schottky, ("barrier", "velocity"))
+register_fields(Gate, ("work_function",))
 register_fields(Conductor, ("fill",))
 register_fields(Impedance, ("resistance", "inductance", "capacitance", "fill"))
 
 #: A boundary condition of a model: any one of the classes this union names
 #: (electromagnetic conditions and the thermal `FixedTemperature`,
-#: `Convection` and `HeatFlux`).
+#: `Convection` and `HeatFlux`, and the semiconductor contacts `Ohmic`,
+#: `Schottky` and `Gate`).
 Boundary = (
     PEC
     | PMC
@@ -504,6 +630,9 @@ Boundary = (
     | FixedTemperature
     | Convection
     | HeatFlux
+    | Ohmic
+    | Schottky
+    | Gate
 )
 
 

@@ -793,7 +793,9 @@ def test_the_shared_refusals_hold_for_every_problem(
     assert caught.value.feature == mpi_cases.feature(key)
 
 
-@pytest.mark.parametrize("key", ["thermal", "thermal_transient", "dc_conduction"])
+@pytest.mark.parametrize(
+    "key", ["thermal", "thermal_transient", "dc_conduction", "drift_diffusion"]
+)
 def test_a_refused_physics_raises_its_own_key_before_the_shared_ones(key, tmp_path):
     model, problem, _ = mpi_cases.refused(key, tmp_path)
     for options in SHARED_REFUSALS.values():
