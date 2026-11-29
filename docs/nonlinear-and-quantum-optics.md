@@ -78,7 +78,9 @@ and the {term}`group-velocity dispersion` far more.
 (theory-nonlinear-and-quantum-optics-kerr-driven)=
 ### Self-consistent driven response
 
-{py:obj}`gfem.KerrDriven` solves a 2D model in the $E_z$ polarization with
+{py:obj}`gfem.KerrDriven` solves a 2D model in the $E_z$ polarization, or a
+3D model of Nédélec elements with the vector law of its material (isotropic,
+crystal $\rho$ or birefringent index matrix), with
 the Kerr and two-photon terms in the field itself, not in a mode's overlap.
 In a nonlinear region the permittivity seen by the field $u$ is
 $\varepsilon_r + \Delta\varepsilon_r$ with

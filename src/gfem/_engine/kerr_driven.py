@@ -27,6 +27,12 @@ Newton runs on the real embedding :math:`(\Re x, \Im x)`. With
 Jacobian is :math:`\mathcal R_2(A + J_K, K) + \mathcal R(W)`. The response
 curve :math:`a(x)` is followed by pseudo-arclength continuation through its
 turning points, and the states a slow power ramp reaches are read off it.
+
+A 3D model (Nédélec elements) runs the same engine on a vector field: the
+polarization is :math:`P_\mathrm{NL} = \frac{\varepsilon_0\kappa}{3}
+[2(\bar E\cdot E)E + (E\cdot E)\bar E]` and its :math:`\rho` and birefringent
+:math:`N` forms (`gfem._engine.kerr_driven3d`), and the maps :math:`M` are the
+per-element tables of the elements' bases.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 import jax
 import jax.numpy as jnp
@@ -48,7 +54,7 @@ from gfem._boundaries import WavePort
 from gfem._engine import points
 from gfem._engine.cache import Entry, discretization
 from gfem._engine.domain import em_region
-from gfem._engine.driven import operator_terms
+from gfem._engine.driven import DrivenRule, operator_terms
 from gfem._engine.driven2d import Driven2DRule
 from gfem._engine.sensitivity import Derivative, FieldPair, Integrated, Term
 from gfem._floquet import floquet_ports_in
@@ -68,10 +74,12 @@ if TYPE_CHECKING:
 __all__ = [
     "Curve",
     "KerrDriven2DRule",
+    "KerrLaw",
     "KerrSolution",
     "KerrSystem",
     "PointField",
     "RampState",
+    "ScalarLaw",
     "ScalarPointField",
     "TurningPoint",
     "kerr_coefficients",
@@ -129,14 +137,25 @@ class PointField(Protocol):
 
     Attributes:
         weights: ``(n_points,)`` the rule weights times the element
-            Jacobians, in file units of area.
+            Jacobians, in file units of area (of volume in 3D).
         cell: ``(n_points,)`` the NGSolve element of each point.
         pattern: The structure of the blocks of `blocks`, as a COO matrix
             without duplicates.
+        dimension: 2 or 3: the weights' SI measure is the metres per file
+            unit to this power.
+        dual: The factor of the adjointness of `load` and `evaluate`,
+            :math:`\langle x, \mathrm{load}(v)\rangle = \mathrm{dual}
+            \sum_q w_q\,\mathrm{evaluate}(x)_q\cdot v_q`.
     """
 
     @property
     def weights(self) -> np.ndarray: ...
+
+    @property
+    def dimension(self) -> int: ...
+
+    @property
+    def dual(self) -> float: ...
 
     @property
     def cell(self) -> np.ndarray: ...
@@ -187,6 +206,8 @@ class ScalarPointField:
     cell: np.ndarray
     pattern: sp.coo_array
     pairs: sp.csr_array
+    dimension: ClassVar[int] = 2
+    dual: ClassVar[float] = 1.0
 
     @classmethod
     def build(
@@ -275,6 +296,60 @@ def _point_pairs(
         (values, (entry.ravel(), point[first])), shape=(len(keys), n_points)
     )
     return pattern, pairs
+
+
+# --- the Kerr law at the points ------------------------------------------------------
+
+
+class KerrLaw(Protocol):
+    r"""The polarization of the field at the points, per :math:`\varepsilon_0`.
+
+    ``q`` is the field `PointField.evaluate` returns: ``(n_points,)`` for a
+    scalar field, ``(n_points, 3)`` for a vector one. The arrays the law
+    returns are the coefficients `PointField.blocks` takes: ``(n_points,)``
+    for a scalar field, ``(n_points, 3, 3)`` for a vector one.
+    """
+
+    def polarization(self, q: np.ndarray) -> np.ndarray:
+        r""":math:`P_\mathrm{NL}/\varepsilon_0` at the points, the shape of ``q``."""
+        ...
+
+    def shape(self, q: np.ndarray) -> np.ndarray:
+        r""":math:`P_\mathrm{NL}/(\varepsilon_0\kappa)` per point.
+
+        The polarization per unit of the coefficient of its element.
+        """
+        ...
+
+    def slopes(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        r""":math:`\partial P/\partial q` and :math:`\partial P/\partial\bar q`."""
+        ...
+
+    def magnitude(self, q: np.ndarray) -> np.ndarray:
+        r"""A bound of the terms of :math:`|P|` from the magnitudes ``q`` (real)."""
+        ...
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class ScalarLaw:
+    r"""The 2D :math:`E_z` law, :math:`P/\varepsilon_0 = \kappa f_\rho|q|^2 q`.
+
+    ``kappa`` is :math:`\kappa f_\rho` at each point.
+    """
+
+    kappa: np.ndarray
+
+    def polarization(self, q: np.ndarray) -> np.ndarray:
+        return self.kappa * np.abs(q) ** 2 * q
+
+    def shape(self, q: np.ndarray) -> np.ndarray:
+        return np.abs(q) ** 2 * q
+
+    def slopes(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return 2 * self.kappa * np.abs(q) ** 2, self.kappa * q**2
+
+    def magnitude(self, q: np.ndarray) -> np.ndarray:
+        return np.abs(self.kappa) * q**3
 
 
 # --- the Kerr coefficient of each element -------------------------------------------
@@ -403,7 +478,7 @@ def kerr_derivatives(model: Model, frequency: float) -> dict[str, np.ndarray]:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Export:
-    r"""The linear driven system of a 2D model at one frequency, on the free DOFs.
+    r"""The linear driven system of a model at one frequency, on the free DOFs.
 
     Attributes:
         omega: Angular frequency.
@@ -415,7 +490,7 @@ class Export:
         left, coefficients, right: The wave-port correction
             :math:`W = U C V^\mathsf{T}` (``right`` is ``left`` when the
             rule gives none).
-        load: ``(n,)`` the 1 W/m column of the excited port.
+        load: ``(n,)`` the 1 W (1 W/m in 2D) column of the excited port.
         ports: The `PortNetwork`.
         excite: Index of the excited port among the ports.
         system: The `SystemOperator`, which the adjoint pairs read.
@@ -441,24 +516,37 @@ def export_driven(model: Model, frequency: float, excite: str, order: int) -> Ex
 
     The same objects the linear forward assembles
     (`DrivenSystemBuilder`): the Kerr solve differs from it only by the term
-    added to the residual, so its linear limit is the linear solve.
+    added to the residual, so its linear limit is the linear solve. A 3D
+    model is exported ungauged: the Newton Jacobian is not a gauged piece sum.
     """
-    problem = Driven((frequency,), excite=excite, polarization="Ez")
-    options = SolverOptions(order=order, linear_solver="direct")
-    system, ports = Driven2DRule(model, problem, options).system(model)
+    if model.mesh.dim == 2:
+        proxy = Driven((frequency,), excite=excite, polarization="Ez")
+        options = SolverOptions(order=order, linear_solver="direct")
+        rule: DrivenRule = Driven2DRule(model, proxy, options)
+    else:
+        proxy = Driven((frequency,), excite=excite)
+        options = SolverOptions(order=order, linear_solver="direct", gauge="none")
+        rule = DrivenRule(model, proxy, options)
+    system, ports = rule.system(model)
     omega = 2 * math.pi * frequency
     space = system.operator.space
     free = free_mask(space.FreeDofs(), space.ndof)
     pieces = system.operator_at(omega).piece_sum
-    assert pieces is not None  # noqa: S101 - the driven 2D operator is piece-built
+    assert pieces is not None  # noqa: S101 - the driven operator is piece-built
     stiffness = pieces.matrix()
     assert stiffness is not None  # noqa: S101
     r, c, v = stiffness.COO()  # ty: ignore[unresolved-attribute]
     full = sp.csr_array(
         (np.asarray(v), (np.asarray(r), np.asarray(c))), shape=(space.ndof, space.ndof)
     )
-    term = system.corrections(omega)
-    left = term.left[free]
+    if system.surfaces:
+        term = system.corrections(omega)
+        left = term.left[free]
+        coefficients = np.asarray(term.coefficients)
+        right = left if term.right is None else term.right[free]
+    else:  # lumped ports only: their Robin pieces are in A
+        left = np.zeros((int(free.sum()), 0), complex)
+        coefficients, right = np.zeros((0, 0), complex), left
     names = [p.name for p in model.ports]
     index = names.index(excite)
     load = ports.rhs(omega)
@@ -471,8 +559,8 @@ def export_driven(model: Model, frequency: float, excite: str, order: int) -> Ex
         free=free,
         matrix=sp.csr_matrix(full[free][:, free]),
         left=left,
-        coefficients=np.asarray(term.coefficients),
-        right=left if term.right is None else term.right[free],
+        coefficients=coefficients,
+        right=right,
         load=load[free][:, 0 if load.shape[1] == 1 else index],
         ports=ports,
         excite=index,
@@ -504,18 +592,27 @@ class KerrSystem:
 
     Attributes:
         n: Number of free DOFs.
-        kappa: ``(n_points,)`` :math:`\kappa f_\rho` at the Kerr points.
+        law: The `KerrLaw` at the Kerr points.
+        kappa: ``(n_points,)`` :math:`\kappa f_\rho` at the Kerr points of a
+            scalar law, else ``None``.
         scale_x: :math:`\|x_\mathrm{lin}\|` of the linear solve at ``a = 1``, the
             arclength scale of the field.
         factorizations: Real :math:`2n` factorizations so far.
     """
 
-    def __init__(self, export: Export, field: PointField, kappa: np.ndarray) -> None:
+    def __init__(
+        self, export: Export, field: PointField, law: KerrLaw | np.ndarray
+    ) -> None:
         self.export = export
         self.field = field
-        self.kappa = kappa
+        #: The law at the points; an array is the scalar law of those
+        #: coefficients.
+        self.law: KerrLaw = ScalarLaw(law) if isinstance(law, np.ndarray) else law
+        self.kappa = law if isinstance(law, np.ndarray) else None
         self.n = int(export.free.sum())
         self.factorizations = 0
+        #: The unit of the incident power.
+        self.power_unit = "W/m" if field.dimension == 2 else "W"
         self._abs_matrix = abs(export.matrix)
         self._abs_term = (abs(export.left), abs(export.coefficients), abs(export.right))
         self._abs_load = np.abs(export.load)
@@ -534,8 +631,9 @@ class KerrSystem:
 
     def kerr_load(self, x: np.ndarray) -> np.ndarray:
         r""":math:`k_0^2 M^\mathsf{T} w\,\kappa f |q|^2 q`: the Kerr term."""
-        q = self.field.evaluate(x)
-        return self.export.k0_squared * self.field.load(self.kappa * np.abs(q) ** 2 * q)
+        return self.export.k0_squared * self.field.load(
+            self.law.polarization(self.field.evaluate(x))
+        )
 
     def residual(self, x: np.ndarray, a: float) -> np.ndarray:
         """:math:`R(x, a)`, complex."""
@@ -546,8 +644,9 @@ class KerrSystem:
         """Per row, the sum of the magnitudes of the residual's terms."""
         left, coefficients, right = self._abs_term
         ax = np.abs(x)
-        q = np.abs(self.field.evaluate(x))
-        kerr = self.field.load(np.abs(self.kappa) * q**3)
+        kerr = np.real(
+            self.field.load(self.law.magnitude(np.abs(self.field.evaluate(x))))
+        )
         return (
             self._abs_matrix @ ax
             + left @ (coefficients @ (right.T @ ax))
@@ -612,8 +711,7 @@ class KerrSystem:
 
     def _slopes(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         r""":math:`\partial_q P` and :math:`\partial_{\bar q} P` per point."""
-        q = self.field.evaluate(x)
-        return 2 * self.kappa * np.abs(q) ** 2, self.kappa * q**2
+        return self.law.slopes(self.field.evaluate(x))
 
     def jacobian_matrix(self, x: np.ndarray, *, ports: bool = False) -> sp.csr_matrix:
         r""":math:`\mathcal R_2(A + J_K, K)` as real CSR.
@@ -675,17 +773,21 @@ class KerrSystem:
 
             P_\mathrm{TPA} = -\frac\omega2\mathrm{Im}\sum_q w_q\bar E_q P_{\mathrm{NL}q}
 
-        with :math:`P_\mathrm{NL} = \varepsilon_0\kappa f|q|^2 q`, the sum on the
+        with :math:`P_\mathrm{NL} = \varepsilon_0\kappa f|q|^2 q` (:math:`\bar q\cdot P`
+        a dot product on a vector field), the sum on the
         rule the residual uses (areas in file units squared times
-        :math:`L^2`), so the balance
+        :math:`L^2`, volumes times :math:`L^3`), so the balance
         :math:`P - \sum|b|^2 = P_\mathrm{lin} + P_\mathrm{TPA}` holds to the Newton
         residual.
         """
         e = self.export
         q = self.field.evaluate(x)
-        density = np.conj(q) * const.epsilon_0 * self.kappa * np.abs(q) ** 2 * q
+        density = np.conj(q) * const.epsilon_0 * self.law.polarization(q)
+        # the vector field's dot product
+        density = density.reshape(len(density), -1).sum(axis=1)
+        measure = e.scale**self.field.dimension
         return float(
-            -0.5 * e.omega * e.scale**2 * np.sum(self.field.weights * density.imag)
+            -0.5 * e.omega * measure * np.sum(self.field.weights * density.imag)
         )
 
 
@@ -697,24 +799,34 @@ def build_system(
     Raises:
         ValueError: No element outside a perfectly matched layer carries a
             Kerr property.
-        NotImplementedError: A Kerr region has no per-element permittivity.
+        NotImplementedError: A Kerr region has no per-element permittivity, or
+            (3D) a form of the polarization this version does not solve.
     """
     export = export_driven(model, frequency, excite, order)
-    per_element = kerr_coefficients(model, frequency)
     built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
-    kappa_cell = per_element[built.cell_order]
+    if model.mesh.dim == 2:
+        per_element = kerr_coefficients(model, frequency)
+        kappa_cell = per_element[built.cell_order]
+    else:
+        kappa_cell = None
     # every element of a nonlinear region carries points, even where its
     # coefficient is zero now: the gradient by n2 or beta of such an element
     # is not zero
-    in_region = np.zeros(len(per_element), bool)
+    in_region = np.zeros(len(model.mesh.volume_elements), bool)
     for region in _kerr_region_names(model):
         in_region[model.mesh.elements(region)] = True
-    cells = (kappa_cell != 0) | in_region[built.cell_order]
+    cells = in_region[built.cell_order]
+    if kappa_cell is not None:
+        cells |= kappa_cell != 0
     if not cells.any():
         raise ValueError(
             "No element outside a perfectly matched layer carries a Kerr property: "
             "give a region a nonlinear_index or a two_photon_absorption."
         )
+    if kappa_cell is None:
+        from gfem._engine.kerr_driven3d import vector_system
+
+        return vector_system(model, export, frequency, order, cells)
     field = ScalarPointField.build(model, order, export.space, export.free, cells)
     return KerrSystem(export, field, kappa_cell[field.cell])
 
@@ -905,16 +1017,17 @@ class _Tracer:
                 side = 1
             high, f_high = s, f_s
         raise KerrConvergenceError(
-            f"The turning point near an incident power of {a0**2:.6g} W/m was not "
+            f"The turning point near an incident power of {a0**2:.6g} "
+            f"{self.system.power_unit} was not "
             f"located to {FOLD_TOLERANCE:g} in {FOLD_EVALUATIONS} evaluations. "
             "Refine the mesh where the field is strongest."
         )
 
-    @staticmethod
-    def _lost(amplitude: float) -> KerrConvergenceError:
+    def _lost(self, amplitude: float) -> KerrConvergenceError:
         return KerrConvergenceError(
             f"The Newton corrector failed while locating a turning point near an "
-            f"incident power of {amplitude**2:.6g} W/m. Refine the mesh where the "
+            f"incident power of {amplitude**2:.6g} {self.system.power_unit}. "
+            "Refine the mesh where the "
             "field is strongest."
         )
 
@@ -942,7 +1055,7 @@ class _Tracer:
             if steps >= MAX_STEPS:
                 raise KerrConvergenceError(
                     f"The response curve did not reach an incident power of "
-                    f"{a_max**2:.6g} W/m in {MAX_STEPS} steps."
+                    f"{a_max**2:.6g} {sys_.power_unit} in {MAX_STEPS} steps."
                 )
             xc, ac, iterations, ok = self.corrector(x, a, t, step)
             if not ok:
@@ -950,7 +1063,8 @@ class _Tracer:
                 if step < STEP_FLOOR * a_max:
                     raise KerrConvergenceError(
                         f"The continuation step fell below its floor at an incident "
-                        f"power of {a**2:.6g} W/m. Refine the mesh where the field "
+                        f"power of {a**2:.6g} {sys_.power_unit}. Refine the mesh "
+                        "where the field "
                         "is strongest, or lower the largest requested power."
                     )
                 continue
@@ -1031,8 +1145,8 @@ def _polish(
     x, iterations, ok = newton(system, start, amplitude)
     if not ok:
         raise KerrConvergenceError(
-            f"Newton did not converge at an incident power of {amplitude**2:.6g} W/m "
-            f"in {iterations} iterations."
+            f"Newton did not converge at an incident power of {amplitude**2:.6g} "
+            f"{system.power_unit} in {iterations} iterations."
         )
     return x, iterations
 
@@ -1180,91 +1294,88 @@ def _kerr_region_names(model: Model) -> tuple[str, ...]:
     )
 
 
-class KerrDriven2DRule(Driven2DRule):
-    r"""Host-side forward of a `KerrDriven` problem on a 2D :math:`E_z` model.
+def refuse_unsolvable(
+    model: Model, problem: KerrDriven, options: SolverOptions, comm: Any = None
+) -> None:
+    """The refusals the 2D and 3D Kerr rules share, before anything is assembled.
 
-    The checks and the linear operator are the 2D driven rule's; the solve is
-    `solve_kerr`: the response curve from zero power, and the up-ramp and
-    down-ramp state at each requested power. Gradients are the implicit
-    function theorem's at those states (`backward`): one transposed real
-    :math:`2n` solve per state on the Jacobian its forward kept.
+    Raises:
+        NotImplementedError: A periodic pair, a Floquet port or an MPI
+            communicator.
+        ValueError: ``excite`` is not a port, no region is nonlinear, a
+            nonlinear region touches a port face, ``linear_solver`` is not
+            ``"auto"`` or ``"direct"``, or ``frequency_workers`` is above 1.
+    """
+    if model._periodic or floquet_ports_in(model.ports):  # noqa: SLF001
+        raise NotImplementedError(
+            "KerrDriven on a periodic cell (gfem.Periodic pairs or a "
+            "gfem.FloquetPort) comes later."
+        )
+    if comm is not None:
+        raise NotImplementedError(
+            "KerrDriven does not run across MPI ranks: its Newton Jacobian is "
+            "factored on one process. Solve without mpiexec or srun."
+        )
+    if options.linear_solver not in ("auto", "direct"):
+        raise ValueError(
+            "KerrDriven factors its Newton Jacobian with linear_solver='direct' "
+            f"on the CPU, got linear_solver={options.linear_solver!r}."
+        )
+    if options.frequency_workers > 1:
+        raise ValueError(
+            "KerrDriven solves one frequency in this process: leave "
+            f"frequency_workers at 1, got {options.frequency_workers}."
+        )
+    if problem.excite not in model.port_names:
+        raise ValueError(
+            f"KerrDriven.excite names port {problem.excite!r}, but the "
+            f"model's ports are {', '.join(map(repr, model.port_names))}."
+        )
+    nonlinear = _kerr_region_names(model)
+    if not nonlinear:
+        raise ValueError(
+            "No nonlinear region: solve gfem.Driven, or give a material "
+            "nonlinear_index or two_photon_absorption."
+        )
+    for port in model.ports:
+        if not isinstance(port, WavePort):
+            continue
+        touched = [
+            r for r in model.mesh.adjacent_volumes(port.surface) if r in nonlinear
+        ]
+        if touched:
+            raise ValueError(
+                f"Region {touched[0]!r} (nonlinear) touches port {port.name!r}: "
+                "the port mode would depend on intensity. Give the lead next to "
+                "the port its own region whose material has no nonlinear_index "
+                "or two_photon_absorption."
+            )
+
+
+class _KerrRule(DrivenRule):
+    r"""Host-side forward and backward of a `KerrDriven` problem, on any mesh.
+
+    The checks and the linear operator are the driven rule's of the mesh's
+    dimension (`Driven2DRule`, `DrivenRule`); the solve is `solve_kerr`: the
+    response curve from zero power, and the up-ramp and down-ramp state at
+    each requested power. Gradients are the implicit function theorem's at
+    those states (`backward`): one transposed real :math:`2n` solve per state
+    on the Jacobian its forward kept.
     """
 
     form = "kerr driven"
     differentiable_outputs = frozenset({"port_waves", "fields"})
     input_aware = False
     pieces = frozenset()
-
-    def __init__(
-        self,
-        model: Model,
-        problem: KerrDriven,
-        options: SolverOptions,
-        *,
-        comm: Any = None,
-    ) -> None:
-        """Check the model and problem (see `gfem.KerrDriven`).
-
-        Raises:
-            TypeError: ``problem`` is not a `gfem.KerrDriven`.
-            NotImplementedError: A 3D mesh, a periodic pair or a Floquet port.
-            ValueError: ``excite`` is not a port, no region is nonlinear, a
-                nonlinear region touches a port face, ``linear_solver`` is not
-                ``"auto"`` or ``"direct"``, or ``frequency_workers`` is above 1.
-        """
-        if not isinstance(problem, KerrDriven):
-            raise TypeError(f"Expected gfem.KerrDriven, got {problem!r}.")
-        if model.mesh.dim != 2:
-            raise NotImplementedError(
-                "KerrDriven solves 2D models (polarization='Ez') in this release."
-            )
-        if model._periodic or floquet_ports_in(model.ports):  # noqa: SLF001
-            raise NotImplementedError(
-                "KerrDriven on a periodic cell (gfem.Periodic pairs or a "
-                "gfem.FloquetPort) comes later."
-            )
-        if options.linear_solver not in ("auto", "direct"):
-            raise ValueError(
-                "KerrDriven factors its Newton Jacobian with linear_solver='direct' "
-                f"on the CPU, got linear_solver={options.linear_solver!r}."
-            )
-        if options.frequency_workers > 1:
-            raise ValueError(
-                "KerrDriven solves one frequency in this process: leave "
-                f"frequency_workers at 1, got {options.frequency_workers}."
-            )
-        if problem.excite not in model.port_names:
-            raise ValueError(
-                f"KerrDriven.excite names port {problem.excite!r}, but the "
-                f"model's ports are {', '.join(map(repr, model.port_names))}."
-            )
-        nonlinear = _kerr_region_names(model)
-        if not nonlinear:
-            raise ValueError(
-                "No nonlinear region: solve gfem.Driven, or give a material "
-                "nonlinear_index or two_photon_absorption."
-            )
-        for port in model.ports:
-            if not isinstance(port, WavePort):
-                continue
-            touched = [
-                r for r in model.mesh.adjacent_volumes(port.surface) if r in nonlinear
-            ]
-            if touched:
-                raise ValueError(
-                    f"Region {touched[0]!r} (nonlinear) touches port {port.name!r}: "
-                    "the port mode would depend on intensity. Give the lead next to "
-                    "the port its own region whose material has no nonlinear_index "
-                    "or two_photon_absorption."
-                )
-        proxy = Driven(problem.frequency, excite=problem.excite, polarization="Ez")
-        super().__init__(model, proxy, options, comm=comm)
-        #: The problem, or its values on a host call (`solve_vjp` replaces it).
-        self.problem: Any = problem
-        #: The problem as built: static shapes and flags.
-        self.spec = problem
-        self.keep_fields = problem.keep_fields
-        self._model = model
+    #: What a kept field is: its `Field` quantity, space and the problem's
+    #: polarization (``None`` on a 3D model).
+    field_kind: ClassVar[tuple[str, str, str | None]] = ("Ez", "h1", "Ez")
+    #: The Kerr problem and model, bound by the subclass's ``__init__`` beside
+    #: the driven proxy the base class was built on.
+    problem: Any
+    spec: KerrDriven
+    keep_fields: bool
+    _model: Model
 
     # --- the solve ------------------------------------------------------------------
 
@@ -1332,10 +1443,11 @@ class KerrDriven2DRule(Driven2DRule):
                 scale = system.row_scale(state.x, state.amplitude)
                 worst = float(np.max(np.abs(residual) / np.maximum(scale.real, 1e-300)))
                 _log.debug(
-                    "kerr driven %s-ramp state at %.6g W/m: %d iterations, "
+                    "kerr driven %s-ramp state at %.6g %s: %d iterations, "
                     "relative residual %.3g",
                     ramp,
                     state.power,
+                    system.power_unit,
                     state.iterations,
                     worst,
                 )
@@ -1445,7 +1557,9 @@ class KerrDriven2DRule(Driven2DRule):
         is the real inner product of the real adjoint with the real residual.
         The linear pieces take the pair :math:`(-\lambda, x)`. The Kerr term
         is contracted here: its per-element integral
-        :math:`I_e = k_0^2\sum_{q\in e} w_q |q_x|^2 q_x\,(M\lambda)_q` meets the
+        :math:`I_e = k_0^2\sum_{q\in e} w_q\,s(q_x)\cdot(M\lambda)_q`, with
+        :math:`s = P_\mathrm{NL}/(\varepsilon_0\kappa)` (:math:`|q|^2 q` in 2D), meets
+        the
         slope of :math:`\kappa` by each property in the kernel. The amplitude
         :math:`a` enters through the load (:math:`R` has :math:`-a b`) and the
         excited port's wave (:math:`-a`), so
@@ -1503,9 +1617,11 @@ class KerrDriven2DRule(Driven2DRule):
             full_x[free] = state.x
             adjoints.append(full_adjoint)
             solutions.append(full_x)
-            q = system.field.evaluate(state.x)
+            shape = system.law.shape(system.field.evaluate(state.x))
             m_adjoint = system.field.evaluate(adjoint)
-            weight = export.k0_squared * field_weights * np.abs(q) ** 2 * q * m_adjoint
+            # a vector field's dot product, without conjugation
+            inner = (shape * m_adjoint).reshape(len(shape), -1).sum(axis=1)
+            weight = export.k0_squared * system.field.dual * field_weights * inner
             np.add.at(integrals, owners, weight)
             if want_power:
                 if state.amplitude == 0:
@@ -1532,11 +1648,12 @@ class KerrDriven2DRule(Driven2DRule):
     @staticmethod
     def _check_fold(solution: KerrSolution, state: RampState) -> None:
         """Refuse a state on a turning point, where the Jacobian is singular."""
+        unit = solution.system.power_unit
         for point in solution.curve.turning_points:
             if abs(state.amplitude - point.amplitude) <= FOLD_GUARD * point.amplitude:
                 raise ValueError(
-                    f"the state at {state.power:.6g} W/m sits on the turning point "
-                    f"at {point.power:.6g} W/m, where it has no derivative; move "
+                    f"the state at {state.power:.6g} {unit} sits on the turning point "
+                    f"at {point.power:.6g} {unit}, where it has no derivative; move "
                     "the power"
                 )
 
@@ -1553,6 +1670,7 @@ class KerrDriven2DRule(Driven2DRule):
         solve returns the fixed-shape ramp states.
         """
         problem = self.spec
+        quantity, space, polarization = self.field_kind
         fields: tuple[Field, ...] = ()
         if "fields" in outputs:
             coefficients = outputs["fields"]
@@ -1561,14 +1679,17 @@ class KerrDriven2DRule(Driven2DRule):
                 Field(
                     coefficients=coefficients[r, k],
                     mesh=self._mesh,
-                    quantity="Ez",
+                    quantity=quantity,
                     unit="V/m",
-                    space="h1",
+                    space=space,
                     order=self.options.order,
                     support=self.regions,
                     omega=omega,
                     _excluded=self._excluded,
                     _comm=_mpi.static_comm(self.comm),
+                    _reference_frequency=None
+                    if space == "h1"
+                    else self._reference_frequency,
                 )
                 for r in range(2)
                 for k in range(problem.n_powers)
@@ -1581,9 +1702,48 @@ class KerrDriven2DRule(Driven2DRule):
             incident_power=problem._powers,  # noqa: SLF001
             port_waves=jnp.asarray(outputs["port_waves"]),
             e_fields=fields,
-            polarization="Ez",
+            polarization=polarization,
             curve_power=np.asarray(outputs["curve_power"]) if eager else None,
             curve_branch=np.asarray(outputs["curve_branch"]) if eager else None,
             turning_points=np.asarray(outputs["turning_points"]) if eager else None,
             _curve_waves=np.asarray(outputs["curve_waves"]) if eager else None,
         )
+
+
+class KerrDriven2DRule(_KerrRule, Driven2DRule):  # ty: ignore[invalid-method-override]
+    r"""`KerrDriven` on a 2D :math:`E_z` model: the scalar field normal to the plane."""
+
+    def __init__(
+        self,
+        model: Model,
+        problem: KerrDriven,
+        options: SolverOptions,
+        *,
+        comm: Any = None,
+    ) -> None:
+        """Check the model and problem (see `gfem.KerrDriven`).
+
+        Raises:
+            TypeError: ``problem`` is not a `gfem.KerrDriven`.
+            NotImplementedError: A 3D mesh (`KerrDrivenRule` solves those), a
+                periodic pair, a Floquet port or an MPI communicator.
+            ValueError: ``excite`` is not a port, no region is nonlinear, a
+                nonlinear region touches a port face, ``linear_solver`` is not
+                ``"auto"`` or ``"direct"``, or ``frequency_workers`` is above 1.
+        """
+        if not isinstance(problem, KerrDriven):
+            raise TypeError(f"Expected gfem.KerrDriven, got {problem!r}.")
+        if model.mesh.dim != 2:
+            raise NotImplementedError(
+                "KerrDriven2DRule solves 2D models (polarization='Ez'); a 3D "
+                "mesh is solved by KerrDrivenRule."
+            )
+        refuse_unsolvable(model, problem, options, comm)
+        proxy = Driven(problem.frequency, excite=problem.excite, polarization="Ez")
+        super().__init__(model, proxy, options, comm=comm)
+        #: The problem, or its values on a host call (`solve_vjp` replaces it).
+        self.problem: Any = problem
+        #: The problem as built: static shapes and flags.
+        self.spec = problem
+        self.keep_fields = problem.keep_fields
+        self._model = model

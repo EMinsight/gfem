@@ -892,16 +892,19 @@ class KerrDrivenResult:
         frequency: The frequency in Hz.
         excite: The port that was fed.
         ports: The port names (static labels), in model order.
-        incident_power: The requested powers in W/m, in the order given.
+        incident_power: The requested powers in W/m (W on a 3D model), in the
+            order given.
         port_waves: The outgoing wave at each port, shape
             ``(2, n_powers, n_ports)`` (complex): ``[0]`` is the up-ramp state,
             ``[1]`` the down-ramp state. At the excited port the incident wave
             is subtracted, so the entry is the reflected wave.
-        e_fields: The :math:`E_z` of the states, `Field` objects in V/m, ramp
+        e_fields: The :math:`E_z` of the states (the vector :math:`E` of a 3D
+            model), `Field` objects in V/m, ramp
             major (all up-ramp states in the order of ``incident_power``, then
             the down-ramp ones) when the problem kept fields; else ``()``.
-        polarization: ``"Ez"``.
-        curve_power: The incident powers of the response curve points in W/m,
+        polarization: ``"Ez"`` on a 2D model, ``None`` on a 3D one.
+        curve_power: The incident powers of the response curve points in W/m
+            (W in 3D),
             in curve order, from zero. ``None`` in a traced solve.
         curve_branch: The branch index of each curve point (integer): the
             turning points passed from zero. ``None`` in a traced solve.
@@ -944,7 +947,7 @@ class KerrDrivenResult:
 
         The incident wave is subtracted at the excited port, so
         :math:`|b|^2` is the power out of the port when its reference
-        impedance is real (in W/m on a 2D model).
+        impedance is real (in W/m on a 2D model, W on a 3D one).
 
         Raises:
             KeyError: ``port`` is not a port of the model.
@@ -953,10 +956,10 @@ class KerrDrivenResult:
         return self.port_waves[self._ramp(ramp), :, self._port(port)]
 
     def e_field(self, power: float, ramp: Literal["up", "down"] = "up") -> Field:
-        """The kept :math:`E_z` of a ramp state at a requested incident power.
+        """The kept field of a ramp state at a requested incident power.
 
         Args:
-            power: A requested power in W/m, matched to ``1e-9`` relative.
+            power: A requested power in W/m (W in 3D), matched to ``1e-9`` relative.
             ramp: ``"up"`` or ``"down"``.
 
         Raises:
@@ -973,7 +976,7 @@ class KerrDrivenResult:
         close = np.flatnonzero(np.abs(powers - power) <= 1e-9 * abs(power))
         if close.size == 0:
             raise KeyError(
-                f"KerrDrivenResult.e_field: {power:g} W/m was not requested; the "
+                f"KerrDrivenResult.e_field: {power:g} was not requested; the "
                 f"powers are {powers.tolist()}."
             )
         return self.e_fields[r * powers.size + int(close[0])]

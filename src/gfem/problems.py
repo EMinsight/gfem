@@ -854,8 +854,11 @@ class KerrDriven:
     A Kerr region must not touch a wave port face: the port mode is solved
     from linear materials. Give the lead next to each port its own region
     whose material has no ``nonlinear_index`` or ``two_photon_absorption``.
-    The solve is on 2D models in the :math:`E_z` polarization, with
-    ``linear_solver`` ``"auto"`` or ``"direct"`` on the CPU.
+    The solve is on 2D models in the :math:`E_z` polarization, or on 3D
+    models of Nedelec elements, ungauged, with ``linear_solver`` ``"auto"`` or
+    ``"direct"`` on the CPU. On a 3D model the polarization is the vector
+    form of the same Wirtinger law: isotropic, with ``nonlinear_anisotropy``
+    :math:`\rho`, or birefringent through the three-value ``eps_r``.
 
     Example:
         A ring resonator driven over its bistable range::
@@ -871,13 +874,14 @@ class KerrDriven:
     Args:
         frequency: Hz, one finite number > 0. Fixed (not differentiable).
         incident_power: The incident power of the excited port: W/m per metre
-            along :math:`z` on a 2D model. One number or a 1D sequence of
+            along :math:`z` on a 2D model, W on a 3D one. One number or a 1D sequence of
             finite, distinct numbers > 0; results keep the order given. The
             largest value sets the down ramp's start. Differentiable.
         excite: The one port fed, by name. Fields do not superpose under the
             Kerr effect, so ports are not solved in turn.
-        polarization: Required on a 2D mesh; only ``"Ez"`` is solved.
-        keep_fields: Whether the result keeps both ramp states' :math:`E_z`
+        polarization: Required on a 2D mesh, where only ``"Ez"`` is solved;
+            ``None`` on a 3D mesh.
+        keep_fields: Whether the result keeps both ramp states' fields
             at every requested power (16 bytes per DOF each).
 
     Raises:
@@ -893,8 +897,8 @@ class KerrDriven:
         TypeError: ``excite`` is not a port name, or ``keep_fields`` is not a
             bool.
         NotImplementedError: ``polarization="Hz"`` (the Kerr permittivity then
-            enters the curl term), or `gfem.solve` on a 3D mesh, with periodic
-            pairs or a Floquet port.
+            enters the curl term), or `gfem.solve` with periodic pairs, a
+            Floquet port or an MPI communicator.
         NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; pass a number.
         KerrConvergenceError: `gfem.solve` raises it when Newton, a
@@ -908,7 +912,8 @@ class KerrDriven:
     keep_fields: bool
     #: The incident powers, W/m: a JAX array ``(n_powers,)`` (a leaf).
     _powers: Any
-    _rule: ClassVar[str] = "gfem._engine.kerr_driven:KerrDriven2DRule"
+    _rule: ClassVar[str] = "gfem._engine.kerr_driven3d:KerrDrivenRule"
+    _rule_2d: ClassVar[str] = "gfem._engine.kerr_driven:KerrDriven2DRule"
 
     def __init__(
         self,
@@ -1838,7 +1843,7 @@ def _check_polarization(problem: Any, dim: int) -> None:
             '(E normal to the plane) or polarization="Hz" (H normal to the '
             "plane)."
         )
-    if dim != 2 and problem.polarization is not None and owner != "KerrDriven":
+    if dim != 2 and problem.polarization is not None:
         raise ValueError(
             f"{owner}.polarization applies to a 2D mesh; a 3D solve has both "
             f"polarizations. Leave it out (got {problem.polarization!r})."
