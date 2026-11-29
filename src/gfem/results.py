@@ -608,8 +608,9 @@ class DriftDiffusionResult:
     totals.
 
     Attributes:
-        contacts: The contact names (static labels): every `gfem.Ohmic`
-            boundary of the model, in the model's order.
+        contacts: The contact names (static labels): every `gfem.Ohmic`,
+            `gfem.Schottky` and `gfem.Gate` boundary of the model, in the
+            model's order.
         bias: The voltage in V on each contact at each point, shape
             ``(n_points, n_contacts)`` (a contact the problem leaves out is
             at 0 V).
@@ -618,16 +619,18 @@ class DriftDiffusionResult:
             is zero up to round-off.
         charge: The terminal charge in C of each contact, shape
             ``(n_points, n_contacts)``, with the sign that makes the
-            capacitance :math:`C = \mathrm{d}Q_c/\mathrm{d}V_c` positive. A
-            contact on the semiconductor holds the space charge of its doping
-            component, :math:`Q_c = q\,t\sum_i w^c_i\hat\rho_i`, the lumped
+            capacitance :math:`C = \mathrm{d}Q_c/\mathrm{d}V_c` positive for
+            every contact. An ohmic contact holds the space charge of its
+            doping component, :math:`Q_c = q\,t\sum_i w^c_i\hat\rho_i`, the lumped
             space charge of each vertex weighted as the terminal current is
             (the anode of a reverse-biased junction holds its negative
             acceptor charge); a contact that shares its component holds its
             own Poisson reaction. The contacts of a device in which every
             vertex has one contact's weight sum to the device's space charge.
-            A gate holds the flux of the displacement field into the
-            device through its surface.
+            A Schottky contact and a gate are metal plates: each holds the
+            flux of the displacement field into the device through its
+            surface, the Poisson reaction at its vertices (the plate
+            opposite the space charge of the semiconductor behind it).
         doping: The net doping :math:`N_D - N_A` in 1/m^3, a `Field`
             (quantity "N", the mean over each element) on the carrier
             regions.
