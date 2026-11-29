@@ -388,6 +388,19 @@ PROPERTIES: dict[str, frozenset[str]] = {
     # and the density of a blend with a law end: its mass limit
     # and its susceptibility pieces' coefficients
     "driven": frozenset({"eps_r", "tan_delta", "mu_r", "conductivity", "blend"}),
+    # the driven pieces and the Kerr coefficient's, which reads the real part
+    # of eps_r (through n^2), n2 and beta
+    "kerr driven": frozenset(
+        {
+            "eps_r",
+            "tan_delta",
+            "mu_r",
+            "conductivity",
+            "blend",
+            "nonlinear_index",
+            "two_photon_absorption",
+        }
+    ),
     # the driven pieces (`gfem._eigen.operator`), weighted at the complex
     # eigenvalue
     "eigenmode": frozenset({"eps_r", "tan_delta", "mu_r", "conductivity"}),
@@ -597,14 +610,16 @@ SHEET_FORMS = frozenset({"driven", "eigenmode", "port mode"})
 #: Operator families whose pairs carry the lumped pieces' weights (by name).
 LUMPED_FORMS = frozenset({"driven", "eigenmode", "port mode"})
 #: Operator families whose pairs carry the law pieces' dθ/dp (`law_key`).
-LAW_FORMS = frozenset({"driven", "eigenmode", "electrostatic", "port mode"})
+LAW_FORMS = frozenset(
+    {"driven", "eigenmode", "electrostatic", "port mode", "kerr driven"}
+)
 #: Operator families with a load pass: their problem leaves are
 #: read, the power density by the pass, the others by the rule's explicit terms.
 LOAD_FORMS = frozenset({"steady_thermal", "transient_thermal"})
 #: Operator families whose rule resolves its problem into coefficient leaves and
 #: contracts their cotangents itself (`explicit_problem`): every problem leaf is
 #: read, and none is a load's density.
-SELF_CONTRACTED_FORMS = frozenset({"drift_diffusion"})
+SELF_CONTRACTED_FORMS = frozenset({"drift_diffusion", "kerr driven"})
 #: Operator families whose sources' leaves (a polarization's values) are read:
 #: the rule's explicit terms (`explicit_problem`) give them.
 SOURCE_FORMS = frozenset({"driven"})

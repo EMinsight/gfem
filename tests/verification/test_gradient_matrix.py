@@ -92,6 +92,7 @@ from collections.abc import Callable
 
 import jax
 import jax.numpy as jnp
+import kerr_driven_cases as kdc
 import numpy as np
 import periodic_cases as pc
 import piezo_cases as pz
@@ -647,6 +648,14 @@ def _drift_diffusion_cells() -> list[Cell]:
     ]
 
 
+def _kerr_driven_cells() -> list[Cell]:
+    """The Kerr driven port waves in the design's multipliers and the power."""
+    return [
+        Cell("kerr_driven", name, "direct")
+        for name in ("eps_r", "nonlinear_index", "two_photon_absorption", "power")
+    ]
+
+
 def _thermal_cells() -> list[Cell]:
     """Steady and transient heat conduction, and DC conduction.
 
@@ -875,6 +884,7 @@ CELLS = [
     *_electrostatic_law_cells(),
     *_thermal_cells(),
     *_drift_diffusion_cells(),
+    *_kerr_driven_cells(),
     *_heat_cells(),
     *_energy_cells(),
     *_port_mode_cells(),
@@ -3401,6 +3411,42 @@ def _drift_diffusion(d: Designs, cell: Cell, options, seed: int) -> Case:
     return Case(objective, jnp.ones(size), rng, step=1e-4, taylor=1e-2)
 
 
+def _kerr_driven(_d: Designs, cell: Cell, options, seed: int) -> Case:
+    """The port waves of the Kerr line (L1) in one multiplier of its design.
+
+    The multiplier of the permittivity is per element, those of the Kerr
+    coefficients and of the incident power one number. A solve is a trace of
+    about fifty factorizations whatever the power, so the checks are split per
+    direction (`KERR_CELLS`). Steps are the measured fourth-order plateaus of
+    the unit tests (`kerr_driven_cases.STEPS`); the Taylor steps sit well
+    inside the quadratic regime of the objective.
+    """
+    mesh = kdc.line_mesh()
+    count = len(mesh.elements("design"))
+    arg = {
+        "eps_r": "eps",
+        "nonlinear_index": "n2",
+        "two_photon_absorption": "beta",
+        "power": "power",
+    }[cell.input]
+    per_element = cell.input == "eps_r"
+
+    def objective(p):
+        value = p if per_element else p[0]
+        return kdc.port_objective(
+            kdc.solve(mesh, count, options=options, **{arg: value})
+        )
+
+    p = jnp.ones(count if per_element else 1)
+    return Case(
+        objective,
+        p,
+        np.random.default_rng(17 + seed),
+        step=kdc.STEPS[cell.input],
+        taylor=1e-2 if per_element else 1e-1,
+    )
+
+
 def _steady_thermal(d: Designs, _cell: Cell, options, seed: int) -> Case:
     """<w, T - 300> plus the heater's mean rise, in the per-element k."""
     mesh = d.thermal_slab
@@ -3961,6 +4007,7 @@ BUILDERS = {
     ("steady_thermal", "thermal_conductivity"): _steady_thermal,
     ("drift_diffusion", "doping"): _drift_diffusion,
     ("drift_diffusion", "eps_r"): _drift_diffusion,
+    **{("kerr_driven", c.input): _kerr_driven for c in _kerr_driven_cells()},
     **{
         ("transient_thermal", name): _transient_thermal
         for name in (*THERMAL_RANGES, "heat")
@@ -4396,10 +4443,17 @@ def _case(designs: Designs, cell: Cell, *, production: bool, seed: int = 0) -> C
 #: below, one item per direction and per transformation, so each stays under
 #: the 10 s budget.
 SPLIT_CELLS = tuple(_drift_diffusion_cells())
+#: The Kerr driven cells, split the same way: a solve is a trace of about fifty
+#: factorizations, and a direction's check is five of them.
+KERR_CELLS = tuple(_kerr_driven_cells())
 
 
 def _unsplit(cells):
-    return [c for c in cells if not (isinstance(c, Cell) and c in SPLIT_CELLS)]
+    return [
+        c
+        for c in cells
+        if not (isinstance(c, Cell) and c in (*SPLIT_CELLS, *KERR_CELLS))
+    ]
 
 
 @pytest.mark.parametrize("cell", _unsplit([*CELL_PARAMS, *PETSC_PARAMS]), ids=str)
@@ -4429,6 +4483,23 @@ def test_gradient_matrix_matches_central_differences(designs, cell):
 @pytest.mark.parametrize("direction", range(3))
 @pytest.mark.parametrize("cell", SPLIT_CELLS, ids=str)
 def test_gradient_matrix_drift_diffusion_matches_central_differences(
+    designs, cell, direction
+):
+    # the shared check's three directions, one item each
+    case = _case(designs, cell, production=False)
+    grad = jax.grad(case.objective)(case.p)
+    assert_gradient_matches(
+        case.objective,
+        case.p,
+        [case.directions(3)[direction]],
+        step=case.step,
+        grad=grad,
+    )
+
+
+@pytest.mark.parametrize("direction", range(3))
+@pytest.mark.parametrize("cell", KERR_CELLS, ids=str)
+def test_gradient_matrix_kerr_driven_matches_central_differences(
     designs, cell, direction
 ):
     # the shared check's three directions, one item each

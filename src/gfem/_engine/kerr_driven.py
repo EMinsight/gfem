@@ -46,8 +46,11 @@ import scipy.sparse as sp
 from gfem import _mpi
 from gfem._boundaries import WavePort
 from gfem._engine import points
-from gfem._engine.cache import discretization
+from gfem._engine.cache import Entry, discretization
+from gfem._engine.domain import em_region
+from gfem._engine.driven import operator_terms
 from gfem._engine.driven2d import Driven2DRule
+from gfem._engine.sensitivity import Derivative, FieldPair, Integrated, Term
 from gfem._floquet import floquet_ports_in
 from gfem._linalg import factorize, low_rank_update
 from gfem._linalg.base import free_mask
@@ -314,6 +317,55 @@ def kerr_coefficients(model: Model, frequency: float) -> np.ndarray:
     return kappa
 
 
+def kerr_derivatives(model: Model, frequency: float) -> dict[str, np.ndarray]:
+    r"""The slopes of :math:`\kappa` by the design properties, per element.
+
+    For each :math:`\kappa = n^2 c\varepsilon_0\tilde n_2` of a `MaterialField`
+    region (zero elsewhere, in gfem order), with
+    :math:`\tilde n_2 = n_2 - i\beta c/(2\omega)` and
+    :math:`n^2 = \mathrm{Re}\,\varepsilon_r`:
+
+    - ``"nonlinear_index"``: :math:`\partial\kappa/\partial n_2 = n^2 c\varepsilon_0`;
+    - ``"two_photon_absorption"``:
+      :math:`\partial\kappa/\partial\beta = -i n^2 c\varepsilon_0\, c/(2\omega)`;
+    - ``"eps_r"``: :math:`\partial\kappa/\partial\,\mathrm{Re}\,\varepsilon_r
+      = c\varepsilon_0\tilde n_2`, the slope by the real part (the imaginary
+      part of :math:`\varepsilon_r` is not read by the Kerr term).
+
+    The anisotropy factor is 1 on a `MaterialField` (its crystal constant is
+    not read there).
+    """
+    mesh = model.mesh
+    omega = 2 * math.pi * frequency
+    count = len(mesh.volume_elements)
+    out = {
+        "nonlinear_index": np.zeros(count),
+        "two_photon_absorption": np.zeros(count, complex),
+        "eps_r": np.zeros(count, complex),
+    }
+    layers = set() if model.pml is None else set(model.pml.regions)
+    for region, material in model.materials.items():
+        if not isinstance(material, MaterialField) or region in layers:
+            continue
+        n2 = material.nonlinear_index
+        beta = material.two_photon_absorption
+        if n2 is None and beta is None:
+            continue
+        elements = mesh.elements(region)
+        size = len(elements)
+        n2_values = np.zeros(size) if n2 is None else _per_element(n2, size)
+        beta_values = np.zeros(size) if beta is None else _per_element(beta, size)
+        index_squared = _real_permittivity(material, size, frequency, region)
+        n2_tilde = n2_values - 1j * beta_values * const.c / (2 * omega)
+        unit = const.c * const.epsilon_0
+        out["nonlinear_index"][elements] = index_squared * unit
+        out["two_photon_absorption"][elements] = (
+            -1j * index_squared * unit * const.c / (2 * omega)
+        )
+        out["eps_r"][elements] = unit * n2_tilde
+    return out
+
+
 # --- the exported linear system -----------------------------------------------------
 
 
@@ -334,6 +386,7 @@ class Export:
         load: ``(n,)`` the 1 W/m column of the excited port.
         ports: The `PortNetwork`.
         excite: Index of the excited port among the ports.
+        system: The `SystemOperator`, which the adjoint pairs read.
     """
 
     omega: float
@@ -348,6 +401,7 @@ class Export:
     load: np.ndarray
     ports: Any
     excite: int
+    system: Any
 
 
 def export_driven(model: Model, frequency: float, excite: str, order: int) -> Export:
@@ -390,6 +444,7 @@ def export_driven(model: Model, frequency: float, excite: str, order: int) -> Ex
         load=load[free][:, 0 if load.shape[1] == 1 else index],
         ports=ports,
         excite=index,
+        system=system,
     )
 
 
@@ -585,7 +640,13 @@ def build_system(
     per_element = kerr_coefficients(model, frequency)
     built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
     kappa_cell = per_element[built.cell_order]
-    cells = kappa_cell != 0
+    # every element of a nonlinear region carries points, even where its
+    # coefficient is zero now: the gradient by n2 or beta of such an element
+    # is not zero
+    in_region = np.zeros(len(per_element), bool)
+    for region in _kerr_region_names(model):
+        in_region[model.mesh.elements(region)] = True
+    cells = (kappa_cell != 0) | in_region[built.cell_order]
     if not cells.any():
         raise ValueError(
             "No element outside a perfectly matched layer carries a Kerr property: "
@@ -1000,7 +1061,46 @@ _NO_NODES = (
     "shape gradients of KerrDriven are not supported: the Kerr term is evaluated "
     "on the mesh's quadrature points, which this version does not move"
 )
-_NOT_YET = "gradients of KerrDriven are not available in this version of gfem"
+#: A requested power this close (relative, in the amplitude) to a turning
+#: point has no usable derivative: the Jacobian is singular there.
+FOLD_GUARD = 1e-6
+
+
+@dataclasses.dataclass(eq=False)
+class _Kept:
+    """A forward's system and ramp states, kept for its backward pass.
+
+    The cache entry's ``handle`` (`gfem._engine.cache.Entry`): the factored
+    Jacobians of the states a backward solves on.
+    """
+
+    system: KerrSystem
+    solution: KerrSolution
+    _freed: bool = False
+
+    @property
+    def nbytes(self) -> int:
+        """Host memory held, in bytes: the factors and the fields."""
+        if self._freed:
+            return 0
+        return sum(
+            int(state.factor.nbytes) + int(state.x.nbytes)
+            for state in _distinct(self.solution)
+        )
+
+    def free(self) -> None:
+        """Release the factorizations."""
+        if not self._freed:
+            self.solution.free()
+            self._freed = True
+
+
+def _distinct(solution: KerrSolution) -> list[RampState]:
+    """The ramp states once each (an up and a down state may be one object)."""
+    seen: dict[int, RampState] = {}
+    for state in (*solution.up, *solution.down):
+        seen.setdefault(id(state), state)
+    return list(seen.values())
 
 
 def _kerr_region_names(model: Model) -> tuple[str, ...]:
@@ -1022,8 +1122,9 @@ class KerrDriven2DRule(Driven2DRule):
 
     The checks and the linear operator are the 2D driven rule's; the solve is
     `solve_kerr`: the response curve from zero power, and the up-ramp and
-    down-ramp state at each requested power. Gradients are not available yet:
-    `backward` raises.
+    down-ramp state at each requested power. Gradients are the implicit
+    function theorem's at those states (`backward`): one transposed real
+    :math:`2n` solve per state on the Jacobian its forward kept.
     """
 
     form = "kerr driven"
@@ -1100,18 +1201,20 @@ class KerrDriven2DRule(Driven2DRule):
         #: The problem as built: static shapes and flags.
         self.spec = problem
         self.keep_fields = problem.keep_fields
+        self._model = model
 
     # --- the solve ------------------------------------------------------------------
 
     def forward(
         self, model: Model, *, keep: bool = False, request: SolveRequest | None = None
-    ) -> tuple[dict[str, Any], None]:
+    ) -> tuple[dict[str, Any], Entry | None]:
         """Trace the response curve and read the ramp states.
 
         Returns the outputs (the traced solve's are ``port_waves`` and
-        ``fields``; the curve's host arrays ride along) and no kept entry.
+        ``fields``; the curve's host arrays ride along) and, with ``keep``, the
+        entry holding the states' factored Jacobians for the backward.
         """
-        del keep, request
+        del request
         problem = self.problem
         powers = np.atleast_1d(np.asarray(problem._powers, float))  # noqa: SLF001
         system = build_system(
@@ -1138,9 +1241,13 @@ class KerrDriven2DRule(Driven2DRule):
             outputs["turning_points"] = np.array(
                 [t.power for t in curve.turning_points]
             )
-        finally:
+        except BaseException:
             solution.free()
-        return outputs, None
+            raise
+        if not keep:
+            solution.free()
+            return outputs, None
+        return outputs, Entry("em", _Kept(system, solution))
 
     @staticmethod
     def _log(solution: KerrSolution) -> None:
@@ -1178,11 +1285,32 @@ class KerrDriven2DRule(Driven2DRule):
         return "read"
 
     def unsupported_input(self, kind: tuple) -> str | None:
-        """Why a read input cannot be differentiated."""
+        """Why a read input cannot be differentiated, or ``None``.
+
+        The node coordinates, the nonlinear anisotropy (a crystal constant),
+        the parameters of a permittivity law of a nonlinear region (the Kerr
+        coefficient reads :math:`n^2` through it) and anything a wave port's
+        mode reads (the port pass does not follow the intensity-dependent
+        solve) are refused.
+        """
         if kind[0] == "nodes":
             return _NO_NODES
         if kind[0] == "material" and kind[2] == "nonlinear_anisotropy":
             return "the nonlinear anisotropy is a crystal constant"
+        if kind[0] == "law" and kind[1] in _kerr_region_names(self._model):
+            return (
+                f"the permittivity law of the nonlinear region {kind[1]!r} sets its "
+                "Kerr coefficient through the index, which this version does not "
+                "differentiate"
+            )
+        ports = self.port_design.reading(kind)
+        if ports:
+            return (
+                f"the mode of wave port {ports[0]!r} reads it, and gradients with "
+                "respect to a design at a wave port face are not available for "
+                "KerrDriven in this version. Keep the design away from wave port "
+                "faces"
+            )
         return None
 
     def nondifferentiable_output(self, name: str, kinds: Any = None) -> str:
@@ -1206,17 +1334,147 @@ class KerrDriven2DRule(Driven2DRule):
             specs["fields"] = jax.ShapeDtypeStruct((2, n, ndof), jnp.complex128)
         return specs
 
-    def backward(  # ty: ignore[invalid-method-override]
-        self, model: Model, entry: Any, cotangents: dict[str, Any], *, wanted: Any
-    ) -> Any:
-        """Gradients are not available yet."""
-        del model, entry, cotangents, wanted
-        raise NotImplementedError(_NOT_YET)
+    def terms(self, model: Model, *, nodes: bool) -> list[Term]:
+        r"""The driven pieces and the Kerr term, as the kernel sees them.
 
-    def terms(self, model: Model, *, nodes: bool) -> list:
-        """Gradients are not available yet."""
-        del model, nodes
-        raise NotImplementedError(_NOT_YET)
+        The Kerr term has no form of its own: the rule contracts it
+        (`backward`, as `Integrated` values), so only its slopes
+        :math:`\partial\kappa/\partial p` by the design properties are given
+        (`kerr_derivatives`).
+        """
+        linear = operator_terms(model, self.operator(model), nodes=nodes, waves=None)
+        slopes = kerr_derivatives(model, self.spec.frequency)
+        kerr = Term(
+            "kerr",
+            "value",
+            derivatives={
+                "nonlinear_index": Derivative(
+                    lambda: slopes["nonlinear_index"], holomorphic=True
+                ),
+                "two_photon_absorption": Derivative(
+                    lambda: slopes["two_photon_absorption"], holomorphic=True
+                ),
+                "eps_r": Derivative(lambda: slopes["eps_r"], holomorphic=False),
+            },
+        )
+        return [*linear, kerr]
+
+    def backward(  # ty: ignore[invalid-method-override]  # noqa: PLR0915
+        self, model: Model, entry: Entry, cotangents: dict[str, Any], *, wanted: Any
+    ) -> list[FieldPair | Integrated]:
+        r"""Fold the port-wave and field cotangents into one field pair.
+
+        At a ramp state :math:`x` of power :math:`a^2`, with :math:`\mathcal J`
+        the real Jacobian of the module docstring and :math:`g` the complex load
+        of the cotangents (:math:`dL = \mathrm{Re}(g^\mathsf{T} dx)`: the ports'
+        functionals :math:`f_i` times the waves' cotangents, which are never the
+        linear solve's reciprocity shortcut since :math:`\mathcal J\neq A`, plus
+        the kept fields' cotangents), the adjoint solves
+        :math:`\mathcal J^\mathsf{T}\lambda = (\mathrm{Re}\,g, -\mathrm{Im}\,g)`
+        and :math:`\lambda_\mathrm{top} - i\lambda_\mathrm{bot}` pairs with
+        :math:`x` like a complex adjoint:
+        :math:`\mathrm{Re}(\ldots)` of :math:`-\lambda^\mathsf{T}\,\partial_p R`
+        is the real inner product of the real adjoint with the real residual.
+        The linear pieces take the pair :math:`(-\lambda, x)`. The Kerr term
+        is contracted here: its per-element integral
+        :math:`I_e = k_0^2\sum_{q\in e} w_q |q_x|^2 q_x\,(M\lambda)_q` meets the
+        slope of :math:`\kappa` by each property in the kernel. The amplitude
+        :math:`a` enters through the load (:math:`R` has :math:`-a b`) and the
+        excited port's wave (:math:`-a`), so
+        :math:`\bar P = \mathrm{Re}(\lambda^\mathsf{T} b - \bar w_\mathrm{exc})/(2a)`.
+
+        An up and a down state that are one state load one adjoint.
+
+        Raises:
+            ValueError: A state with a cotangent sits within `FOLD_GUARD` of a
+                turning point, or at zero power while the power is wanted.
+        """
+        kept: _Kept = entry.handle
+        system, solution = kept.system, kept.solution
+        export = system.export
+        omega, free = export.omega, export.free
+        ct_w = cotangents.get("port_waves")
+        ct_f = cotangents.get("fields")
+        problem_kind = ("problem", "._powers")
+        want_power = wanted is None or problem_kind in wanted
+        n_powers = len(solution.powers)
+        functional = np.asarray(export.ports.functional(omega))[free]
+        loads: dict[int, tuple[RampState, int, np.ndarray, float]] = {}
+        for r, states in enumerate((solution.up, solution.down)):
+            for k, state in enumerate(states):
+                g = np.zeros(system.n, complex)
+                direct = 0.0
+                if ct_w is not None:
+                    ct = np.asarray(ct_w)[r, k]
+                    g = g + functional @ ct
+                    direct = -float(np.real(ct[export.excite]))
+                if ct_f is not None:
+                    g = g + np.asarray(ct_f)[r, k][free]
+                if not (np.any(g) or direct):
+                    continue
+                held = loads.get(id(state))
+                loads[id(state)] = (
+                    state,
+                    k,
+                    g if held is None else held[2] + g,
+                    direct + (0.0 if held is None else held[3]),
+                )
+        power_bar = np.zeros(n_powers)
+        adjoints, solutions = [], []
+        integrals = np.zeros(len(model.mesh.volume_elements), complex)
+        built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
+        owners = built.cell_order[system.field.cell]
+        field_weights = system.field.weights
+        for state, k, g, direct in loads.values():
+            self._check_fold(solution, state)
+            lam = state.factor.solve(np.concatenate([g.real, -g.imag]), transpose=True)
+            adjoint = lam[: system.n] - 1j * lam[system.n :]
+            full_adjoint = np.zeros(len(free), complex)
+            full_adjoint[free] = adjoint
+            full_x = np.zeros(len(free), complex)
+            full_x[free] = state.x
+            adjoints.append(full_adjoint)
+            solutions.append(full_x)
+            q = system.field.evaluate(state.x)
+            m_adjoint = system.field.evaluate(adjoint)
+            weight = export.k0_squared * field_weights * np.abs(q) ** 2 * q * m_adjoint
+            np.add.at(integrals, owners, weight)
+            if want_power:
+                if state.amplitude == 0:
+                    raise ValueError(
+                        "the incident power is wanted at zero power, where the "
+                        "waves go as its square root and the derivative is "
+                        "infinite; request a power above zero"
+                    )
+                value = np.real(adjoint @ export.load) + direct
+                power_bar[k] += value / (2 * state.amplitude)
+        self._explicit_problem = {problem_kind: power_bar} if want_power else {}
+        if not loads:
+            return []
+        op = export.system.operator
+        laws = wanted is None or any(k[0] == "law" for k in wanted)
+        pair = op.pair(
+            -np.stack(adjoints, axis=1),
+            np.stack(solutions, axis=1),
+            weights=op.weights(omega, laws=laws),
+            domain=em_region(model, op.built),
+        )
+        return [pair, Integrated({"kerr": integrals})]
+
+    @staticmethod
+    def _check_fold(solution: KerrSolution, state: RampState) -> None:
+        """Refuse a state on a turning point, where the Jacobian is singular."""
+        for point in solution.curve.turning_points:
+            if abs(state.amplitude - point.amplitude) <= FOLD_GUARD * point.amplitude:
+                raise ValueError(
+                    f"the state at {state.power:.6g} W/m sits on the turning point "
+                    f"at {point.power:.6g} W/m, where it has no derivative; move "
+                    "the power"
+                )
+
+    def explicit_problem(self) -> dict[tuple, np.ndarray]:
+        """The incident powers' cotangents of the last backward, by input kind."""
+        return getattr(self, "_explicit_problem", {})
 
     def result(  # ty: ignore[invalid-method-override]
         self, outputs: dict[str, Any]
