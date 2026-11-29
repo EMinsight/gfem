@@ -4675,7 +4675,14 @@ def _out_kerr_driven_turning_point(request):
         )
         return gfem.solve(model, problem, options=options)
 
-    fold = float(solve([0.05, 0.12]).turning_points[0])
+    # The refined fold depends on the largest power the solve traces to, by up to
+    # 2.4e-6 relative (measured: 0.1071595 with the powers 0.05 and 0.12,
+    # 0.1071593 with one power just below it), so the first solve only finds the
+    # fold to 1e-5 and a second, traced to a power safely below it, reports the
+    # fold of the solve at the tested power (it moves by 5e-12 relative between
+    # powers 1e-5 and 5e-7 below the fold).
+    rough = float(solve([0.05, 0.12]).turning_points[0])
+    fold = float(solve([rough * (1 - 2e-5)]).turning_points[0])
 
     def objective(power):
         return jnp.sum(jnp.abs(solve(power * jnp.asarray([1.0])).port_waves[0]) ** 2)
