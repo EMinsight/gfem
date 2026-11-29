@@ -194,6 +194,29 @@ def test_lossy_or_anisotropic_carrier_region_is_refused(
         gfem.plasma_dispersion_shift(optical, coarse_dd, port="wg", frequency=F)
 
 
+def test_an_optical_material_with_a_mobility_takes_the_carriers(coarse_mesh, coarse_dd):
+    # silicon_static carries a mobility, which an optical solve never reads
+    def model(**extra):
+        silicon = gfem.Material(eps_r=cases.N_SI**2, **extra)
+        oxide = gfem.Material(eps_r=cases.N_OX**2)
+        return gfem.Model(
+            coarse_mesh,
+            materials={"rib": silicon, "slab": silicon, "box": oxide, "clad": oxide},
+            ports=[gfem.WavePort("wg", "front")],
+        )
+
+    plain = model().with_carriers(coarse_dd, point=0, frequency=F)
+    mobile = model(mobility=gfem.Mobility.constant(0.14, 0.045)).with_carriers(
+        coarse_dd, point=0, frequency=F
+    )
+    for region in ("rib", "slab"):
+        # the same operations on the same inputs
+        np.testing.assert_array_equal(
+            np.asarray(mobile.materials[region].eps_r),
+            np.asarray(plain.materials[region].eps_r),
+        )
+
+
 def test_permittivity_law_in_a_carrier_region_is_refused(coarse_mesh, coarse_dd):
     law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=3e12, damping=1e11)])
     silicon = gfem.Material(eps_r=law)

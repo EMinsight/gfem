@@ -227,9 +227,11 @@ def readouts(
     :math:`w`, each edge flux computed once: a sum of weighted vertex residuals
     would add the round-off of the majority flux at every vertex. The charge is
     :math:`q C_0 L_0^2 \sum_i w_i \hat\rho_i` over the same component, with
-    :math:`\hat\rho_i` the vertex's lumped space charge. A contact that shares
-    its component (``fallback``) reads its own reaction: the continuity rows'
-    sum for the current, the Poisson row's for the charge. The weights and
+    :math:`\hat\rho_i` the vertex's lumped space charge, for an ohmic contact.
+    A Schottky or gate contact is a metal plate: its charge is the Poisson
+    reaction at its vertices. A contact that shares its component
+    (``fallback``) reads its own reaction: the continuity rows' sum for the
+    current, the Poisson row's for the charge. The weights and
     ``fallback`` are structure (a stop-gradient).
 
     Args:
@@ -270,12 +272,15 @@ def readouts(
             if kind == "schottky":
                 mine = index["contact"] == c
                 i_row.append(q_current * jnp.sum(thermionic[mine]))
-            else:
-                w = weights[c][tris]
-                cut = w[:, dd._EDGE_I] - w[:, dd._EDGE_J]  # noqa: SLF001
-                cut_flux = jnp.sum(cut[..., None] * flux)
-                reaction = jnp.sum(raw[nodes, 1] + raw[nodes, 2])
-                i_row.append(q_current * jnp.where(fallback[c], reaction, cut_flux))
+                # a metal plate: the Poisson reaction of its vertices, not the
+                # space charge of the semiconductor behind it (the opposite plate)
+                q_row.append(q_charge * jnp.sum(raw[nodes, 0]))
+                continue
+            w = weights[c][tris]
+            cut = w[:, dd._EDGE_I] - w[:, dd._EDGE_J]  # noqa: SLF001
+            cut_flux = jnp.sum(cut[..., None] * flux)
+            reaction = jnp.sum(raw[nodes, 1] + raw[nodes, 2])
+            i_row.append(q_current * jnp.where(fallback[c], reaction, cut_flux))
             weighted = jnp.sum(weights[c] * nodal)
             q_row.append(
                 q_charge * jnp.where(fallback[c], jnp.sum(raw[nodes, 0]), weighted)

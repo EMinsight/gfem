@@ -353,7 +353,11 @@ def with_carriers(
                 raise NotImplementedError(
                     f"{owner}: carrier region {region!r} has a permittivity law."
                 )
-            field = MaterialField.uniform(region, material)
+            # the mobility is the electrical solve's: an optical solve never
+            # reads it, and a field does not carry it
+            field = MaterialField.uniform(
+                region, dataclasses.replace(material, mobility=None)
+            )
         else:
             field = material
         dn, da = _means(

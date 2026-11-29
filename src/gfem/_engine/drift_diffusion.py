@@ -104,8 +104,9 @@ DEBYE_RATIO = 1.5
 #: keeps the norm differentiable where the field vanishes (equilibrium).
 FIELD_FLOOR = 1e-3
 #: The thermionic velocities (m/s) of silicon's Schottky contacts, electrons
-#: and holes: $A^{**}T^2/(qN_{c,v})$ with $A^{**}$ 110 and 30 A/(cm^2 K^2).
-THERMIONIC_VELOCITY = (2.2e4, 5.8e3)
+#: and holes: $A^{**}T^2/(qN_{c,v})$ with $A^{**}$ 110 and 32 A/(cm^2 K^2) and
+#: $N_c$, $N_v$ 2.86e19 and 1.83e19 cm^-3.
+THERMIONIC_VELOCITY = (2.2e4, 9.8e3)
 #: The scale of a Robin (thermionic) row against the continuity rows:
 #: $L_0 / (\mu_0 V_T)$.
 ROBIN_SCALE = L0 / (MU0 * VT)
@@ -1523,7 +1524,7 @@ class SmallSignal:
         for c, dofs in enumerate(self.driven):
             drive[dofs, c] = 1.0 / VT
         free_j = keep @ jacobian
-        factors = _Factorization((free_j + pin).tocsc())
+        factors = self._factor((free_j + pin).tocsc(), "at zero frequency")
         try:
             du0 = drive + factors.solve(-(free_j @ drive))
             du1 = factors.solve(-(keep @ (storage @ du0)))
@@ -1538,7 +1539,7 @@ class SmallSignal:
                 omega = 2 * np.pi * f
                 matrix = jacobian + 1j * omega * storage
                 free = keep @ matrix
-                factors = _Factorization((free + pin).tocsc())
+                factors = self._factor((free + pin).tocsc(), f"at {f:g} Hz")
                 try:
                     du = drive + factors.solve(-(free @ drive))
                 finally:
@@ -1551,6 +1552,19 @@ class SmallSignal:
             self._consistent(current0),
             None if admittance is None else self._consistent(admittance),
         )
+
+    @staticmethod
+    def _factor(matrix: sp.csc_matrix, where: str) -> _Factorization:
+        """The factorization of the small-signal matrix, or a named failure."""
+        try:
+            return _Factorization(matrix)
+        except Exception as error:
+            raise DriftDiffusionConvergenceError(
+                f"The small-signal matrix {where} could not be factorized "
+                f"({error}): the linearization at the converged state is singular. "
+                "Check the bias point for a floating contact or an underflowed "
+                "carrier density."
+            ) from error
 
     def _consistent(self, matrix: np.ndarray) -> np.ndarray:
         r"""``matrix`` with the entries that cancel large terms set by the gauge rules.

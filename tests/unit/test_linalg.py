@@ -1298,19 +1298,19 @@ def _nonsymmetric(complex_valued):
 def test_a_general_matrix_factorizes_with_its_transposed_solve(complex_valued):
     # Diagonally dominant (diagonal 6, off-diagonal row sums about 3), so the
     # condition number is below 10 and the LU's backward error about 1e-15: the
-    # solves agree with SuperLU's to a few 1e-15, and 1e-12 leaves two decades.
+    # normwise forward error is backward error times condition number, below
+    # 1e-14 (measured 2e-14 relative on the transposed solve at worst). The
+    # comparison is normwise, since entries as small as 6e-5 of the largest
+    # carry an absolute error of the largest's round-off; 1e-12 leaves a
+    # decade and a half over the measured one.
     a, b = _nonsymmetric(complex_valued)
     handle = factorize(a, general=True)
     try:
-        np.testing.assert_allclose(
-            handle.solve(b), spla.spsolve(a, b), rtol=1e-12, atol=0
-        )
-        np.testing.assert_allclose(
-            handle.solve(b, transpose=True),
-            spla.spsolve(a.T.tocsc(), b),
-            rtol=1e-12,
-            atol=0,
-        )
+        for x, ref in (
+            (handle.solve(b), spla.spsolve(a, b)),
+            (handle.solve(b, transpose=True), spla.spsolve(a.T.tocsc(), b)),
+        ):
+            assert np.max(np.abs(x - ref)) <= 1e-12 * np.max(np.abs(ref))
     finally:
         handle.free()
 
