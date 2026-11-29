@@ -208,32 +208,22 @@ def test_a_te_pair_equals_the_forward_closed_form(slabs, dilate):
 
 
 def test_the_real_part_of_the_complex_weights_is_the_forward_weights(rough):
-    from gfem._engine.thermo_optic import (
-        ShiftWeightsRule,
-        section_complex_tensor_weights,
-        section_tensor_weights,
-    )
-    from gfem._optical_shift import _section, _wave_port
+    from test_optical_shift import section_tensor_weights
+
+    from gfem._engine.thermo_optic import section_complex_tensor_weights
     from gfem._sweep.port_mode import PortModeRule
     from gfem.options import SolverOptions
     from gfem.problems import PortMode
 
-    class Both(ShiftWeightsRule):
-        def forward(self, model, *, keep, request=None):
-            out, _ = PortModeRule.forward(self, model, keep=keep, request=request)
-            sweep = out["sweep"]
-            c = sweep.basis @ sweep.coords[0]
-            self.pair = (
-                section_complex_tensor_weights(sweep.space, c),
-                section_tensor_weights(sweep.space, c),
-            )
-            return {"gamma": sweep.gamma, "weights": None}, None
-
     model = oc.model(rough, _film(), pec=False)
-    faces, _ = _section(model, _wave_port(model, "p"))
-    rule = Both(model, PortMode("p", FREQUENCY, mode=2), SolverOptions(), faces)
-    rule.forward(model, keep=False)
-    h, w = rule.pair
+    rule = PortModeRule(model, PortMode("p", FREQUENCY, mode=2), SolverOptions())
+    sweep = rule.forward(model, keep=False)[0]["sweep"]
+    c = sweep.basis @ sweep.coords[0]
+    pair = (
+        section_complex_tensor_weights(sweep.space, c),
+        section_tensor_weights(sweep.space, c),
+    )
+    h, w = pair
     # different computations (complex against real products, a symmetrization):
     # round-off of 10-50-point quadrature sums, ~50 eps = 1e-14 of the largest
     # entry, gate 1e-12 (100x)

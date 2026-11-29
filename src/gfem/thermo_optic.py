@@ -801,9 +801,11 @@ def _window_corners(model: Model, faces: np.ndarray, port: str) -> np.ndarray:
     """
     mesh = model.mesh
     if is_traced(mesh.nodes):
-        raise TypeError(
-            "route_phase: the window's node coordinates are traced; they place "
-            "the window along the routes and must be fixed numbers."
+        raise NonDifferentiableError(
+            "route_phase: gfem cannot differentiate the route phase with respect "
+            "to the window's node coordinates: they place the window along the "
+            "routes. Wrap them in jax.lax.stop_gradient to use their value "
+            "without their derivative."
         )
     xyz = np.asarray(mesh.nodes, float)[np.asarray(mesh.triangles)[faces]]
     extent = np.ptp(xyz.reshape(-1, 3), axis=0)
@@ -925,11 +927,11 @@ def route_phase(
         _check_rise(rise)
     faces, tets = _section(window, _wave_port(window, port))
     coefficients = _coefficients(window, port, tets, "route_phase")
-    # first: a perturbed window input raises by name before its nodes are read
+    # first: traced nodes raise by name before the mode is solved
+    corners = _window_corners(window, faces, port)
     found, n_eff, weights, k0 = _mode_weights(
         window, port, f, request.mode, faces, owner="route_phase"
     )
-    corners = _window_corners(window, faces, port)
     samplers = {}
     for name, points in paths.items():
         s, p, _, left, upward = _stations(name, points, step, up_v)
