@@ -2890,6 +2890,14 @@ def one_forward_per_state(monkeypatch):
     monkeypatch.setattr(module, "_forward", memoized)
 
 
+@pytest.fixture(autouse=True)
+def _drift_diffusion_built_in_setup(request):
+    """Build (and compile) the drift-diffusion case in setup, not in the item's call."""
+    callspec = getattr(request.node, "callspec", None)
+    if callspec is not None and callspec.params.get("name") == "drift_diffusion":
+        request.getfixturevalue("drift_diffusion_case")
+
+
 @pytest.mark.bitwise  # its low-Q lumped mode converges run to run only on one thread
 @pytest.mark.parametrize(
     ("name", "leaf", "part"),
