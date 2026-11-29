@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
+from finite_differences import assert_gradient_matches
 
 import gfem
 from gfem.thermo_optic import _stations
@@ -235,3 +236,30 @@ def test_a_route_trace_is_the_route_phase_of_the_transient_rise(window, steady):
         float(expected), rel=1e-12
     )
     assert float(result.traces["phase"][0]) == 0.0
+
+
+def test_the_window_permittivity_matches_finite_differences(window, steady):
+    # the window's mode moves with the core's permittivity, and so do n0 and the
+    # weights; fourth-order difference at h = 4e-3 of the value, as for the
+    # section's shift (same silicon strip): truncation ~ 1e2 (h/eps)^4 = 3e-8
+    # and round-off 1.5 delta eps / h = 4e-10 (delta = 1e-15 of one mode solve),
+    # both under the 1e-6 gate
+    def phase(eps):
+        core = gfem.MaterialField(eps_r=eps, thermo_optic_coefficient=DN_SI)
+        materials = {**window.materials, "core": core}
+        shifted = window.replace(materials=materials)
+        return _phase(shifted, steady.rise, {"y": ALONG_Y}).phase["y"]
+
+    x = jnp.asarray(N_SI**2)
+    assert float(jax.grad(phase)(x)) != 0.0
+    assert_gradient_matches(phase, x, [np.array(1.0)], step=4e-3 * N_SI**2)
+
+
+def test_traced_window_nodes_raise_by_name(window, steady):
+    def phase(scale):
+        mesh = window.mesh.with_nodes(window.mesh.nodes * scale)
+        moved = window.replace(mesh=mesh)
+        return _phase(moved, steady.rise, {"y": ALONG_Y}).phase["y"]
+
+    with pytest.raises(gfem.NonDifferentiableError, match="node coordinates"):
+        jax.grad(phase)(1.0)
