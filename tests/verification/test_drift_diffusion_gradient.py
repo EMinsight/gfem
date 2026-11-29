@@ -265,6 +265,86 @@ def test_the_reverse_current_gradient_matches_differences(strip, name):
     assert abs(g / f) >= 1e-2
 
 
+# --- the metal contacts: the Schottky current and the MOS gate charge -----------------
+
+BARRIER = 0.7
+WORK_FUNCTION = 4.6
+BODY = 1e23
+OXIDE = 0.01  # um
+
+
+def _metal_model(tmp_path_factory, name):
+    """A 1e16 cm^-3 n-type Schottky strip, or a p-type MOS strip (x = 1 inputs)."""
+    path = tmp_path_factory.mktemp(name) / f"{name}.msh"
+    if name == "schottky":
+        nodes = cases.graded([0.0], fine=0.01, coarse=0.05, ratio=1.2, lo=0.0, hi=1.5)
+        cases.write_strip(path, nodes, [("n", 0, 1.5)], width=HEIGHT)
+    else:
+        body = np.concatenate([np.linspace(0, 0.2, 21), np.geomspace(0.25, 0.5, 6)])
+        nodes = np.concatenate([np.linspace(-OXIDE, 0, 6)[:-1], body])
+        cases.write_strip(path, nodes, [("ox", -OXIDE, 0), ("p", 0, 0.5)], width=HEIGHT)
+    return gfem.Mesh.from_gmsh_cross_section(str(path), "um")
+
+
+@pytest.fixture(scope="module")
+def schottky_strip(tmp_path_factory):
+    mesh = _metal_model(tmp_path_factory, "schottky")
+    jax.grad(lambda x: _schottky_current(mesh, x))(1.0)  # compile before timing
+    return mesh
+
+
+@pytest.fixture(scope="module")
+def mos_strip(tmp_path_factory):
+    mesh = _metal_model(tmp_path_factory, "mos")
+    jax.grad(lambda x: _gate_charge(mesh, x))(1.0)  # compile before timing
+    return mesh
+
+
+def _schottky_current(mesh, x):
+    model = gfem.Model(
+        mesh,
+        materials={"n": SILICON},
+        boundaries=[gfem.Schottky("anode", barrier=x * BARRIER), gfem.Ohmic("cathode")],
+    )
+    doping = [gfem.Doping.uniform("n", dopant="donor", density=1e22)]
+    result = gfem.solve(model, gfem.DriftDiffusion(doping, bias={"anode": [-0.5]}))
+    return result.current[0, 0]
+
+
+def _gate_charge(mesh, x):
+    model = gfem.Model(
+        mesh,
+        materials={"ox": gfem.Material(eps_r=3.9), "p": SILICON},
+        boundaries=[
+            gfem.Gate("anode", work_function=x * WORK_FUNCTION),
+            gfem.Ohmic("cathode"),
+        ],
+        excluded={"semiconductor": ["ox"]},
+    )
+    doping = [gfem.Doping.uniform("p", dopant="acceptor", density=BODY)]
+    result = gfem.solve(model, gfem.DriftDiffusion(doping, bias={"anode": [0.5]}))
+    return result.charge[0, 0]
+
+
+# The reverse thermionic current at -0.5 V is $-I_s$ with $I_s \propto
+# e^{-\phi_B/V_T}$: $d\log|f|/dx = -\phi_B/V_T = -27$ per unit of the factor $x$
+# of the barrier, so the gate is $2.7\times10^{-4}|f|$ and at h = 1e-4 the
+# truncation $(27h)^4/30$ is $2\times10^{-12}$ of $f$ and the round-off
+# $1.5\varepsilon_f/h$ (with $\varepsilon_f \lesssim 10^{-13}$) $10^{-9}$ of it.
+def test_the_schottky_current_gradient_matches_differences(schottky_strip):
+    g, f = _gated(lambda x: _schottky_current(schottky_strip, x), 1.0, 1e-4)
+    assert abs(g / f) >= 1.0
+
+
+# The gate charge is $C_\mathrm{ox}$ times the gate voltage above flat band, flat
+# band moving one for one with the work function: $dQ/dx = -\Phi_m C$ with $C$
+# of the order of the oxide's capacitance, far above the floor
+# $10^{-6}|f|$; the truncation is that of a smooth function at h = 1e-4.
+def test_the_gate_charge_gradient_matches_differences(mos_strip):
+    g, f = _gated(lambda x: _gate_charge(mos_strip, x), 1.0, 1e-4)
+    assert abs(g / f) >= 1.0
+
+
 # --- unread inputs, refusals, kept factors --------------------------------------------
 
 
