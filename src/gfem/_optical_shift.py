@@ -324,6 +324,10 @@ def _mode_weights(
         model, tets, owner, solved_inside=solved_inside or not given
     )
     result = mode if given else solve(model, PortMode(port, frequency, mode=mode))
+    if is_traced(result.frequency):
+        # a solve under a traced input returns its frequency traced as well;
+        # the section's frequency is the request's, a constant of the shift
+        result = dataclasses.replace(result, frequency=np.array([float(frequency)]))
     waves = _waves(model, result, owner, _read, shape=True)
     e = waves.row(waves.vectors[0])
     c_eps0 = scipy.constants.c * scipy.constants.epsilon_0

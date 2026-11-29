@@ -1273,9 +1273,10 @@ EXPECTED |= {
 # rise's coefficients (input kind ("rise",)). The mode is the solved port mode
 # of the same model, so the permittivity and the permeability move every
 # leaf that reads the mode (n_eff, the weights, the phase) and not the
-# geometry's lengths; the loss properties, the node coordinates and a
-# boundary's sheet fill raise (a lossless section's weights have no loss
-# derivative; the rise is read at fixed points). The thermal properties are
+# geometry's lengths, as does a sheet's fill (the mode solve differentiates
+# it); the loss properties and the node coordinates raise (a lossless
+# section's weights have no loss derivative; the rise is read at fixed
+# points). The thermal properties are
 # exact zeros. The thermo-optic coefficient moves the phase and the trace's
 # weights; the rise moves the phase only; n_eff moves with neither.
 OPTICAL_EM = ("eps_r", "mu_r", "tan_delta", "conductivity")
@@ -1287,7 +1288,10 @@ OPTICAL_KINDS = [
     ("rise",),
 ]
 _DN = ("material", "core", "thermo_optic_coefficient")
-_MODE = {("material", "core", p) for p in OPTICAL_MODE}
+_MODE = {
+    *(("material", "core", p) for p in OPTICAL_MODE),
+    ("boundary", 0, "fill", "fill"),
+}
 MEASUREMENT_READS = {
     "thermo_optic_shift": {
         "n_eff": _MODE,
@@ -1308,7 +1312,7 @@ MEASUREMENT_READS = {
 
 
 def _optical_outcome(kind, reads):
-    if kind[0] in ("nodes", "boundary") or (
+    if kind[0] == "nodes" or (
         kind[0] == "material" and kind[2] in ("tan_delta", "conductivity")
     ):
         return RAISES
