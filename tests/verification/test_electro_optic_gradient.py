@@ -32,7 +32,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import thermal_cases as tc
-from finite_differences import assert_gradient_matches
+from finite_differences import assert_gradient_matches, assert_keeps_cells
 
 import gfem
 from gfem.shape import boundary_morph
@@ -211,6 +211,77 @@ def test_the_sampler_alone_matches_a_difference_on_every_node(static, optical, o
     # every node moves by about the step (a unit RMS per coordinate)
     directions = [rng.standard_normal(nodes.shape) for _ in range(2)]
     assert_gradient_matches(objective, nodes, directions, step=1e-12)
+
+
+@pytest.mark.parametrize("order", [1, 2, 3])
+def test_the_samplers_points_match_a_difference_on_every_point(static, optical, order):
+    """The kernel's ``points`` input, at fixed coefficients and nodes.
+
+    Random coefficients, so the Hessian does not vanish by symmetry. Inside a
+    tetrahedron :math:`E=-\\nabla V` is a polynomial of degree ``order - 1`` in
+    the position, so for orders up to 5 the fourth-order difference has no
+    truncation error, and only round-off ``eps |E| / h`` remains: with
+    ``|E| ~ 1e6`` V/m (unit coefficients on a micrometre mesh), ``h = 1e-12`` m
+    and ``|H| ~ 1e12`` V/m^2 that is ``1e-10 / 1e-12 = 1e2`` against ``1e12``, about
+    ``1e-10`` relative, under the ``1e-6`` gate. At order 1 the field is constant in
+    each tetrahedron: the cotangent is exactly zero, and the difference is round-off
+    alone (bounded in the test).
+    """
+    from gfem import _probe
+    from gfem._adjoint.measure import measure
+    from gfem._engine.electro_optic import StaticFieldKernel
+
+    potential = gfem.solve(static, PROBLEM, options=_options(order)).potential["s"]
+    rng = np.random.default_rng(10 + order)
+    potential = dataclasses.replace(
+        potential,
+        coefficients=jnp.asarray(rng.standard_normal(potential.coefficients.shape)),
+    )
+    mesh = optical.mesh
+    crystal = np.concatenate([mesh.elements("film"), mesh.elements("ridge")])
+    bary, w = _probe.engine().tetrahedron_rule(max(order - 1, 0))
+    corners = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)[crystal]]
+    points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+    kernel = StaticFieldKernel(
+        potential.mesh._topology,
+        _probe.layout(potential),
+        points,
+        w,
+    )
+    weights = jnp.asarray(rng.standard_normal((len(crystal), 3)))
+
+    def field(q):
+        inputs = {
+            "coefficients": potential.coefficients,
+            "nodes": potential.mesh.nodes,
+            "points": q.reshape(-1, 3),
+        }
+        return measure(kernel, inputs)["field"]
+
+    def objective(q):
+        return jnp.sum(weights * field(q))
+
+    p = jnp.asarray(points.ravel())
+    step = 1e-12
+    directions = [rng.standard_normal(p.shape) for _ in range(2)]
+    directions = [d / np.linalg.norm(d) for d in directions]
+    for d in directions:
+        assert_keeps_cells(
+            potential, lambda q: q.reshape(-1, 3), np.asarray(p), d, step
+        )
+    grad = jax.grad(objective)(p)
+    if order == 1:
+        assert not np.asarray(grad).any()
+        # Round-off only. Each field component is a few ulps off (k <= 32: the
+        # inverse Jacobian, a dot with the coefficients, the weighted mean), a
+        # difference of two evaluations over 2 h, summed over the terms:
+        # |fd| <= k eps sum|weights * E| / h.
+        total = float(jnp.sum(jnp.abs(weights * field(p))))
+        for d in directions:
+            fd = (objective(p + step * d) - objective(p - step * d)) / (2 * step)
+            assert abs(float(fd)) <= 32 * np.finfo(float).eps * total / step
+        return
+    assert_gradient_matches(objective, p, directions, step=step, grad=grad)
 
 
 def test_the_gap_chain_on_one_mesh_matches_a_difference(static, optical, morph):

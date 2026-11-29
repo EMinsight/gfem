@@ -218,9 +218,16 @@ class StaticFieldKernel:
 
     Its adjoint is :math:`G^T`.
 
-    The points are fixed physical points; at given node coordinates of the
+    The points are physical points; at given node coordinates of the
     potential's mesh they are located in it (or taken as given, ``located``,
-    for the nodes they were located at).
+    for the nodes they were located at). An input ``points``, ``(n * q, 3)``,
+    replaces the constructor's points and is differentiable: the coefficients
+    and the mesh held, a point moving in its tetrahedron changes the field by
+    the Hessian, and with the cotangent :math:`\bar E_t` of the mean,
+
+    .. math::
+
+        \bar x_{tq} = -H(x_{tq})\,w_q\bar E_t,\qquad H=\nabla\nabla V.
     """
 
     name = "the electro-optic shift's static field"
@@ -254,7 +261,7 @@ class StaticFieldKernel:
         self.n = len(self.points) // len(self.weights)
         self._located = located
         self._nodes = None if nodes is None else np.asarray(nodes)
-        self._probes: dict[int, GradientProbe] = {}
+        self._probes: dict[tuple[int, int], GradientProbe] = {}
         self.output_specs = {"field": jax.ShapeDtypeStruct((self.n, 3), jnp.float64)}
 
     def role(self, name: str) -> str:
@@ -268,22 +275,30 @@ class StaticFieldKernel:
     def describe(self, name: str) -> str:
         return {
             "nodes": "the electrostatic mesh node coordinates (potential.mesh.nodes)",
+            "points": "the points the static field is read at",
         }.get(name, f"the potential {name}")
 
-    def _probe(self, nodes: np.ndarray) -> GradientProbe:
-        key = _probe._digest(nodes)  # noqa: SLF001
+    def _probe(self, values: dict[str, np.ndarray]) -> GradientProbe:
+        nodes = values["nodes"]
+        given = values.get("points")
+        points = self.points if given is None else np.asarray(given, float)
+        key = (_probe._digest(nodes), _probe._digest(points))  # noqa: SLF001
         found = self._probes.get(key)
         if found is None:
             mesh = Mesh(nodes, self.topology)
             located = self._located
-            held = self._nodes is not None and np.array_equal(nodes, self._nodes)
+            held = (
+                self._nodes is not None
+                and np.array_equal(nodes, self._nodes)
+                and points is self.points
+            )
             if located is None or not held:
-                located = _probe.locate(mesh, self.layout, self.points)
+                located = _probe.locate(mesh, self.layout, points)
             found = self._probes[key] = GradientProbe(mesh, self.layout, located)
         return found
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        grad = self._probe(values["nodes"]).values(values["coefficients"])[0]
+        grad = self._probe(values).values(values["coefficients"])[0]
         grad = grad.reshape(self.n, len(self.weights), 3)
         return {"field": -np.einsum("q,nqd->nd", self.weights, grad)}
 
@@ -293,7 +308,7 @@ class StaticFieldKernel:
         cotangents: dict[str, np.ndarray],
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
-        p = self._probe(values["nodes"])
+        p = self._probe(values)
         ct = np.asarray(cotangents["field"]).reshape(self.n, 3)
         # the cotangent of E at each point
         g = np.einsum("q,nd->nqd", self.weights, ct).reshape(-1, 3)
@@ -303,6 +318,11 @@ class StaticFieldKernel:
             out["coefficients"] = c.reshape(values["coefficients"].shape)
         if "nodes" in wanted:
             out["nodes"] = self._node_cotangent(p, values, g)
+        if "points" in wanted:
+            # E = -grad V, so the gradient reading's cotangent is -g
+            out["points"] = _probe.points_cotangent(
+                p, values["coefficients"], -g[None], gradient=True
+            ).reshape(np.shape(values["points"]))
         return out
 
     def _node_cotangent(

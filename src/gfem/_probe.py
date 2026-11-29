@@ -4,8 +4,10 @@
 vectors at fixed points (gfem tetrahedra and barycentric coordinates), the
 JAX entry point that measurements integrating fields on surfaces build on.
 Both run `gfem._engine.probe` behind gfem's gradient wrapper
-(`gfem._adjoint.measure`): differentiable in the field coefficients, while
-mesh-node and point perturbations raise `gfem.NonDifferentiableError`.
+(`gfem._adjoint.measure`): differentiable in the field coefficients; for an H1
+field on one process also in the physical points and the mesh nodes, while the
+other spaces' and split fields' node and point perturbations raise
+`gfem.NonDifferentiableError`.
 
 Under ranks a field's coefficients are a rank's piece, and each of these
 calls is collective.
@@ -33,6 +35,10 @@ __all__ = ["COMPONENTS", "engine", "evaluate", "field_at", "gradient_at", "layou
 NODES_REASON = (
     "moving the mesh nodes moves the elements a measurement integrates or "
     "evaluates on, and this version has no shape gradient for measurements"
+)
+POINTS_REASON = (
+    "probe positions are fixed numbers here: only an H1 field on one process "
+    "has a derivative in them"
 )
 #: Value components per field space.
 COMPONENTS = {"h1": 1, "l2": 1, "hcurl": 3, "hdiv": 3}
@@ -86,7 +92,7 @@ class _PointKernel:
         if name == "nodes":
             return None if self._moves_with_nodes() else NODES_REASON
         if name == "points":
-            return "probe positions are fixed numbers, not differentiable inputs"
+            return None if self._moves_with_nodes() else POINTS_REASON
         return None
 
     def describe(self, name: str) -> str:
@@ -100,8 +106,9 @@ class _PointKernel:
 
         Physical points (`Field.at`, `gradient_at`) of an H1 field on a 2D or 3D
         mesh: the reading at a fixed point changes as the element under it moves (see
-        `_node_cotangent`). Fixed (element, barycentric) points and the other
-        spaces have no node derivative.
+        `_node_cotangent`), and as the point moves in its element (see
+        `points_cotangent`). Fixed (element, barycentric) points and the other
+        spaces have neither derivative.
         """
         return self.eulerian and self.layout.space == "h1" and self.comm is None
 
@@ -122,7 +129,7 @@ class _PointKernel:
         cotangents: dict[str, np.ndarray],
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
-        if not set(wanted) <= {"coefficients", "nodes"}:  # the wrapper raised
+        if not set(wanted) <= {"coefficients", "nodes", "points"}:  # wrapper raised
             raise NotImplementedError(f"no field probe gradient for {wanted}")
         p = self._probe(values)
         ct = cotangents["values"]
@@ -132,6 +139,22 @@ class _PointKernel:
             out["coefficients"] = p.transpose(ct).reshape(values["coefficients"].shape)
         if "nodes" in wanted:
             out["nodes"] = _node_cotangent(self, p, values, ct)
+        if "points" in wanted:
+            gradients = p
+            if not isinstance(p, engine().GradientProbe):
+                gradients = engine().GradientProbe(
+                    Mesh(values["nodes"], self.topology), self.layout, p.located
+                )
+            out["points"] = (
+                engine()
+                .points_cotangent(
+                    gradients,
+                    values["coefficients"],
+                    ct,
+                    gradient=isinstance(self, _GradientKernel),
+                )
+                .reshape(values["points"].shape)
+            )
         return out
 
 

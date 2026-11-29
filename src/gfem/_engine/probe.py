@@ -51,6 +51,7 @@ __all__ = [
     "face_points",
     "in_support",
     "locate",
+    "points_cotangent",
     "probe",
     "triangle_rule",
 ]
@@ -715,6 +716,45 @@ class GradientProbe(Probe):
         gf.vec.FV().NumPy()[:] = values
         out = np.asarray(ngs.grad(gf)(self._mips))
         return out.reshape(self._own.size, -1)
+
+
+def points_cotangent(
+    gradients: GradientProbe,
+    coefficients: np.ndarray,
+    cotangent: np.ndarray,
+    *,
+    gradient: bool,
+) -> np.ndarray:
+    r"""The cotangent of the probe points of an H1 reading, ``(n_points, dim)``.
+
+    The coefficients and the mesh are held and the point :math:`x_p` moves inside
+    its tetrahedron, so a value reading :math:`g_p = f(x_p)` changes by
+    :math:`\nabla f\cdot\delta x_p` and a gradient reading
+    :math:`g_p=\nabla f(x_p)` by :math:`H_f\,\delta x_p`. With the cotangent
+    :math:`\bar g_{mp}` of fields :math:`m`,
+
+    .. math::
+
+        \bar x_p = \mathrm{Re}\sum_m \bar g_{mp}\,\nabla f_m(x_p)
+        \quad\text{(value)},\qquad
+        \bar x_p = \mathrm{Re}\sum_m H_{f_m}(x_p)\,\bar g_{mp}
+        \quad\text{(gradient)}.
+
+    The Hessian of an order-1 field is zero, and so is the gradient reading's
+    cotangent. ``coefficients`` is ``(m, width)``; ``cotangent`` is
+    ``(m, n_points, 1)`` for a value reading and ``(m, n_points, dim)`` for a
+    gradient reading. One process only.
+    """
+    c = np.atleast_2d(coefficients)
+    dim = gradients.located.barycentric.shape[1] - 1
+    out = np.zeros((gradients.n_points, dim))
+    for j in range(len(c)):
+        g = cotangent[j]
+        if gradient:
+            out += np.einsum("pik,pi->pk", gradients.hessians(c[j]), g).real
+        else:
+            out += (g[:, 0, None] * gradients.values(c[j])[0]).real
+    return out
 
 
 _PROBES: collections.OrderedDict[tuple, tuple] = collections.OrderedDict()
