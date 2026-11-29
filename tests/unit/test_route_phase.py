@@ -20,8 +20,8 @@ from finite_differences import assert_gradient_matches, assert_keeps_cells
 import gfem
 from gfem import _probe
 from gfem._engine import probe
-from gfem.mesh import Mesh
 from gfem._optical_shift import _section, _wave_port
+from gfem.mesh import Mesh
 from gfem.thermo_optic import _RouteSampler, _stations
 
 UM = 1e-6

@@ -1313,20 +1313,18 @@ MEASUREMENT_READS = {
 }
 
 
-def _optical_outcome(name, kind, reads):
+def _optical_outcome(kind, reads):
     if kind[0] == "nodes":
         # the window's nodes move the mode, the weights and the points the rise
         # is read at; the stations' arc lengths are constants
         return GRADIENT if reads else ZERO
-    if (
-        kind[0] == "material" and kind[2] in ("tan_delta", "conductivity")
-    ):
+    if kind[0] == "material" and kind[2] in ("tan_delta", "conductivity"):
         return RAISES
     return GRADIENT if kind in reads else ZERO
 
 
 EXPECTED |= {
-    (name, out, kind): _optical_outcome(name, kind, reads)
+    (name, out, kind): _optical_outcome(kind, reads)
     for name, leaves in MEASUREMENT_READS.items()
     for out, reads in leaves.items()
     for kind in OPTICAL_KINDS

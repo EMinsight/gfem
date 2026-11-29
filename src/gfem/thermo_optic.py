@@ -54,7 +54,6 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
-from gfem.errors import NonDifferentiableError
 from gfem.thermal import Trace
 
 if TYPE_CHECKING:
