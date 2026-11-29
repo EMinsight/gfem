@@ -155,7 +155,11 @@ def test_a_birefringent_region_gives_n_squared_times_the_scalar_law(mesh):
     for k in range(3):
         e = amplitude * np.asarray(AXES[k])[None, :]
         want = eps[k] * kappa0 * abs(amplitude) ** 2 * e
-        np.testing.assert_allclose(law.polarization(e), want, rtol=1e-12)
+        # the components off the axis are zero up to round-off of the products
+        # (1e-25 against 1e-8): an absolute floor of 1e-12 of the largest one
+        np.testing.assert_allclose(
+            law.polarization(e), want, rtol=1e-12, atol=1e-12 * np.abs(want).max()
+        )
 
 
 # --- the Newton Jacobian ----------------------------------------------------------

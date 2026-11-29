@@ -190,42 +190,41 @@ def test_the_rule_refuses_what_it_cannot_differentiate(mesh, count):
     assert rule.unsupported_input(("problem", "._powers")) is None
 
 
-def _fold_fixture(a, x_fold):
-    """A bare curve with one turning point at amplitude ``a`` and field ``x_fold``."""
+def _fold_fixture(a):
+    """A bare curve with one turning point (between branches 0 and 1) at ``a``."""
     solution = type("S", (), {})()
     solution.curve = type("C", (), {})()
-    solution.curve.turning_points = (
-        type("T", (), {"amplitude": a, "power": a * a, "x": x_fold})(),
-    )
+    solution.curve.turning_points = (type("T", (), {"amplitude": a, "power": a * a})(),)
     return solution
 
 
-def _state(a, x):
-    return type("R", (), {"amplitude": a, "power": a * a, "x": x})()
+def _state(a, branch):
+    return type("R", (), {"amplitude": a, "power": a * a, "branch": branch})()
 
 
 def test_a_state_on_a_turning_point_is_refused():
     # the guard reads the kept curve only: a state 5e-7 (relative, in a) from
-    # a turning point, with its field, is inside the 1e-6 guard; one at 5e-6 is
-    # outside
+    # a turning point, on a branch the fold joins, is inside the 1e-6 guard;
+    # one at 5e-6 is outside
     a = 0.2
-    x_fold = np.array([1.0 + 0.5j, -0.3j, 0.2])
-    solution = _fold_fixture(a, x_fold)
-    near = _state(a * (1 + 5e-7), x_fold * (1 + 1e-4))
-    far = _state(a * (1 + 5e-6), x_fold * (1 + 1e-4))
+    solution = _fold_fixture(a)
+    near = _state(a * (1 + 5e-7), 0)
+    far = _state(a * (1 + 5e-6), 0)
     with pytest.raises(ValueError, match="sits on the turning point"):
         kd.KerrDriven2DRule._check_fold(solution, near)
     kd.KerrDriven2DRule._check_fold(solution, far)
 
 
 def test_a_regular_state_on_another_branch_at_a_fold_power_is_not_refused():
-    # the same amplitude on the other branch of the loop: its field differs from
-    # the fold's by order one (here 50 %, far above the 1e-2 relative field
-    # margin of the guard), so its derivative exists and the guard lets it pass
+    # the fold joins branches 0 and 1: the state of branch 2 (the down ramp past
+    # a second fold) at the same amplitude is regular, so the guard lets it pass
+    # while the states of branches 0 and 1 are refused
     a = 0.2
-    x_fold = np.array([1.0 + 0.5j, -0.3j, 0.2])
-    solution = _fold_fixture(a, x_fold)
-    kd.KerrDriven2DRule._check_fold(solution, _state(a, 1.5 * x_fold))
+    solution = _fold_fixture(a)
+    kd.KerrDriven2DRule._check_fold(solution, _state(a, 2))
+    for branch in (0, 1):
+        with pytest.raises(ValueError, match="sits on the turning point"):
+            kd.KerrDriven2DRule._check_fold(solution, _state(a, branch))
 
 
 def test_a_zero_nonlinear_index_element_keeps_its_points(mesh, count):

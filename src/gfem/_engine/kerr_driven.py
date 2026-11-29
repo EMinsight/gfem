@@ -1151,6 +1151,8 @@ class RampState:
             included), for the adjoint; `free` releases it. ``None`` when the
             solve is forward-only (no backward pass will run).
         iterations: Newton iterations of the final fixed-power polish.
+        branch: The folds passed from zero power on the state's branch (the
+            curve's ``branch`` at the crossing).
     """
 
     power: float
@@ -1159,6 +1161,7 @@ class RampState:
     waves: np.ndarray
     factor: Handle | None
     iterations: int = 0
+    branch: int = 0
 
     def free(self) -> None:
         """Release the kept factorization, if any."""
@@ -1218,6 +1221,7 @@ def ramp_states(
                     system.waves(x, amplitude),
                     system.factor(x) if keep else None,
                     iterations,
+                    int(curve.branch[segment + 1]),
                 )
             )
         out.append((states[0], states[-1]))
@@ -1284,9 +1288,6 @@ _NO_NODES = (
 #: A requested power this close (relative, in the amplitude) to a turning
 #: point has no usable derivative: the Jacobian is singular there.
 FOLD_GUARD = 1e-6
-#: A state at that amplitude is on the turning point only if its field is also
-#: within this relative distance of the turning point's: ``10 * sqrt(FOLD_GUARD)``.
-FOLD_FIELD = 1e-2
 
 
 @dataclasses.dataclass(eq=False)
@@ -1710,16 +1711,13 @@ class _KerrRule(DrivenRule):
         """Refuse a state on a turning point, where the Jacobian is singular."""
         # a guard on a bare curve (no system behind it) reads the 2D unit
         unit = getattr(getattr(solution, "system", None), "power_unit", "W/m")
-        for point in solution.curve.turning_points:
+        for index, point in enumerate(solution.curve.turning_points):
             if abs(state.amplitude - point.amplitude) > FOLD_GUARD * point.amplitude:
                 continue
-            # the same power on another branch is a regular state: the field
-            # tells them apart. Within FOLD_GUARD of the fold's amplitude a
-            # state on its branch is within O(sqrt(FOLD_GUARD)) of the fold's
-            # field (a is quadratic in the arclength there); FOLD_FIELD is a
-            # margin of 10 on that.
-            gap = np.linalg.norm(state.x - point.x)
-            if gap <= FOLD_FIELD * np.linalg.norm(point.x):
+            # the same power on a branch the fold does not join is a regular
+            # state: the fold between branches j and j + 1 is met only by
+            # a state on one of them
+            if state.branch in (index, index + 1):
                 raise ValueError(
                     f"the state at {state.power:.6g} {unit} sits on the turning point "
                     f"at {point.power:.6g} {unit}, where it has no derivative; move "
