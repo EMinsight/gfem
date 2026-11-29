@@ -54,6 +54,7 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
+from gfem.errors import NonDifferentiableError
 from gfem.thermal import Trace
 
 if TYPE_CHECKING:
@@ -173,6 +174,14 @@ def _element_rise(
     return jnp.reshape(values, (len(tets), len(weights))) @ jnp.asarray(weights)
 
 
+_TRACE_NODES = (
+    "{owner}.trace: the window's node coordinates are traced, and the trace "
+    "keeps the sampling points built from them, which a transient solve cannot "
+    "differentiate through. Wrap the node coordinates in jax.lax.stop_gradient, "
+    "or compute the trace outside the differentiated function."
+)
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class _ShiftTrace(Trace):
     """The thermo-optic phase per length of a section, rad/m, on the rise."""
@@ -238,7 +247,15 @@ class ThermoOpticShift:
         A linear functional of the rise in rad/m (``phase_per_length`` at
         each step); its weights depend on the mode and dn/dT only, not on
         the rise this shift was given.
+
+        Raises:
+            NonDifferentiableError: The optical model's node coordinates are
+                traced: the trace samples the rise at the section's points,
+                which a transient solve cannot differentiate through.
         """
+        s = self._trace._sampling  # noqa: SLF001
+        if is_traced(s.mesh.nodes):
+            raise NonDifferentiableError(_TRACE_NODES.format(owner="ThermoOpticShift"))
         return self._trace
 
     def __repr__(self) -> str:
@@ -820,13 +837,19 @@ class RoutePhase:
 
         Raises:
             KeyError: No route of that name.
+            NonDifferentiableError: The window's node coordinates are traced:
+                the trace samples the rise at the section's points, which a
+                transient solve cannot differentiate through.
         """
         if name not in self._traces:
             raise KeyError(
                 f"route_phase has no route {name!r}: its routes are "
                 f"{list(self._traces)}."
             )
-        return self._traces[name]
+        trace = self._traces[name]
+        if is_traced(trace._sampler.corners):  # noqa: SLF001
+            raise NonDifferentiableError(_TRACE_NODES.format(owner="RoutePhase"))
+        return trace
 
     def __repr__(self) -> str:
         names = ", ".join(repr(n) for n in self._traces)

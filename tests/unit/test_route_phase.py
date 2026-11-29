@@ -299,3 +299,17 @@ def test_the_window_nodes_match_finite_differences_with_the_rise_held(window, st
     assert_keeps_cells(steady.rise, points, box, d, step)
     assert float(jnp.sum(jax.grad(phase)(x0) * d)) != 0.0
     assert_gradient_matches(phase, x0, [d], step=step)
+
+
+def test_a_route_trace_refuses_traced_window_nodes(window):
+    # the trace keeps the section's corners built from the nodes: a traced one
+    # would leak out of the differentiated function into a transient solve
+    mesh = window.mesh
+
+    def phase(nodes):
+        moved = window.replace(mesh=Mesh(nodes, mesh._topology))
+        _phase(moved, None, {"line": ALONG_Y}).trace("line")
+        return 0.0
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"RoutePhase.trace"):
+        jax.grad(phase)(jnp.asarray(mesh.nodes))

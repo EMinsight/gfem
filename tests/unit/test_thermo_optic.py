@@ -449,3 +449,65 @@ def test_with_temperature_rise_sets_the_heated_index(model, steady):
         )
     # a region without a coefficient keeps its material
     assert hot.materials["heater"] is model.materials["heater"]
+
+
+def test_a_trace_refuses_traced_optical_nodes(window):
+    # the trace keeps the sampling points built from the nodes: a traced one
+    # would leak out of the differentiated function into a transient solve
+    optical = _model(window, _materials())
+    topo = window._topology
+
+    def phase(nodes):
+        moved = optical.replace(mesh=Mesh(nodes, topo))
+        bare = gfem.thermo_optic_shift(moved, None, port="p", frequency=FREQUENCY)
+        bare.trace()
+        return 0.0
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"ThermoOpticShift.trace"):
+        jax.grad(phase)(jnp.asarray(window.nodes))
+
+
+def test_a_mode_solved_outside_refuses_a_traced_sheet_fill(tmp_path):
+    # a conducting sheet 0.3 um under the core moves the mode: its fill is an
+    # input of the port mode, and a field solved with constants has no
+    # derivative with respect to it
+    rects = [
+        (-1.25, -0.6, 1.25, -0.3, "clad", None),
+        (-1.25, -0.3, 1.25, 0.82, "clad", None),
+        (-0.25, 0.0, 0.25, 0.22, "core", 0.05),
+    ]
+    sheet = [(lambda p: abs(p[1] + 0.3) < 1e-9, "sheet")]
+    mesh = tc.section(tmp_path / "sheet.msh", rects, 0.3, sheet)
+    n = len(mesh.elements("sheet"))
+    clad = gfem.Material(eps_r=N_OX**2, thermo_optic_coefficient=DN_OX)
+    core = gfem.Material(eps_r=N_SI**2, thermo_optic_coefficient=DN_SI)
+
+    def optical(fill):
+        return gfem.Model(
+            mesh,
+            materials={"clad": clad, "core": core},
+            boundaries=[
+                gfem.Conductor("sheet", 5.8e7, 1e-7, fill=gfem.SheetField(fill=fill))
+            ],
+            ports=[gfem.WavePort("p", "front")],
+        )
+
+    x = jnp.full(n, 0.5)
+    mode = gfem.solve(optical(np.asarray(x)), gfem.PortMode("p", FREQUENCY))
+
+    def reused(fill):
+        return gfem.thermo_optic_shift(optical(fill), None, mode=mode).n_eff
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"Conductor.*inside the"):
+        jax.grad(reused)(x)
+    # solved inside the function the fill differentiates; with a concrete fill
+    # the reused mode is accepted
+    inside = jax.grad(
+        lambda fill: (
+            gfem.thermo_optic_shift(
+                optical(fill), None, port="p", frequency=FREQUENCY
+            ).n_eff
+        )
+    )(x)
+    assert float(jnp.linalg.norm(inside)) > 0.0
+    assert np.isfinite(float(reused(np.asarray(x))))
