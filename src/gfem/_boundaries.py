@@ -493,16 +493,14 @@ class Schottky:
         barrier: The electron barrier height :math:`\phi_{Bn}` in V.
         velocity: The recombination velocities ``(electron, hole)`` in m/s
             (> 0); ``None`` gives silicon's thermionic values, 2.2e4 and
-            5.8e3 m/s. They follow from the thermionic-emission current
+            9.8e3 m/s. They follow from the thermionic-emission current
             :math:`v_{n,p} = A^{**}_{n,p}T^2/(q N_{c,v})` with the effective
             Richardson constants :math:`A^{**}_n \approx 110` and
             :math:`A^{**}_p \approx 32\ \mathrm{A\,cm^{-2}K^{-2}}` of silicon
             (Sze and Ng, *Physics of Semiconductor Devices*, ch. 3, from
-            Andrews and Lepselter, 1970, and Crowell, 1965): at 300 K and
-            :math:`N_c = 2.8\times10^{19}\ \mathrm{cm^{-3}}`,
-            :math:`v_n = 1.1\times10^{6}\cdot 9\times10^{4} /
-            (1.602\times10^{-19}\cdot 2.8\times10^{25}) \approx
-            2.2\times10^{4}` m/s.
+            Andrews and Lepselter, 1970, and Crowell, 1965) and Green's
+            (1990) :math:`N_c = 2.86\times10^{19}`,
+            :math:`N_v = 1.83\times10^{19}\ \mathrm{cm^{-3}}` at 300 K.
     """
 
     surface: str

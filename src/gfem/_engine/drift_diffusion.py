@@ -104,8 +104,9 @@ DEBYE_RATIO = 1.5
 #: keeps the norm differentiable where the field vanishes (equilibrium).
 FIELD_FLOOR = 1e-3
 #: The thermionic velocities (m/s) of silicon's Schottky contacts, electrons
-#: and holes: $A^{**}T^2/(qN_{c,v})$ with $A^{**}$ 110 and 30 A/(cm^2 K^2).
-THERMIONIC_VELOCITY = (2.2e4, 5.8e3)
+#: and holes: $A^{**}T^2/(qN_{c,v})$ with $A^{**}$ 110 and 32 A/(cm^2 K^2) and
+#: $N_c$, $N_v$ 2.86e19 and 1.83e19 cm^-3.
+THERMIONIC_VELOCITY = (2.2e4, 9.8e3)
 #: The scale of a Robin (thermionic) row against the continuity rows:
 #: $L_0 / (\mu_0 V_T)$.
 ROBIN_SCALE = L0 / (MU0 * VT)

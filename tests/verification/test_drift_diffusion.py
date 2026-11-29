@@ -935,10 +935,12 @@ def test_a_schottky_charge_is_the_metal_plate_with_the_capacitance_as_its_slope(
     # that of the two solves (a relative 3e-14 of Q, which is about 1.5 V C,
     # over 2h): 5e-11 of C. What remains is the matrix's own level: measured
     # 1.6e-6 at h = 1 mV and 1.7e-6 at 0.5 mV, so not the difference's
-    # truncation (that would fall 4 times); the matrix is made consistent
-    # through its row sums, which carry the cathode's weighted charge at the
-    # level of the 1e-6 row-sum check above. The bound is 1e-5 (6 times the
-    # measured), where the wrong-plate charge missed by 200 percent.
+    # truncation (that would fall 4 times): the quasi-static capacitance is
+    # the slope of the charge the terminal current carries, which besides the
+    # metal's charge holds the in-phase lag of the thermionic current through
+    # the contact's carrier density, absent from the DC charge. The bound is
+    # 1e-5 (6 times the measured), where the wrong-plate charge missed by 200
+    # percent.
     assert slope == pytest.approx(c, rel=1e-5, abs=0)
 
 
