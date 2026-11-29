@@ -560,12 +560,6 @@ RAISES_LABELS = {
         "`characteristic_impedance` of a port mode inside `jax.grad` (`Z_PV` on "
         "the result differentiates)"
     ),
-    "electro-optic shift x optical permittivity": (
-        "`electro_optic_shift`, with respect to the optical model's "
-        "permittivity, loss tangent, permeability or conductivity (the shift "
-        "holds the mode constant; the tensor, the static permittivity, the "
-        "drive and the electrode gap differentiate)"
-    ),
     "driven x port mode residual at a port-face design": (
         "The `residual` of a wave port's mode in a driven result, with respect "
         "to a design a wave port's mode reads (the backward error of the mode "
@@ -801,18 +795,8 @@ RAISES_LABELS = {
         "`KerrDriven` at a power on a turning point of its response curve, "
         "where the state has no derivative"
     ),
-    "thermo-optic shift x optical permittivity": (
-        "`thermo_optic_shift`, with respect to the optical model's permittivity, "
-        "loss tangent, permeability or conductivity (the mode is held constant; "
-        "the rise and the thermo-optic coefficient differentiate)"
-    ),
     "thermo-optic shift x optical node coordinates": (
         "`thermo_optic_shift`, with respect to the optical model's node coordinates"
-    ),
-    "route phase x window permittivity": (
-        "`route_phase`, with respect to the window's permittivity, loss tangent, "
-        "permeability or conductivity (the mode is held constant; the rise and "
-        "the thermo-optic coefficient differentiate)"
     ),
     "route phase x window node coordinates": (
         "`route_phase`, with respect to the window's node coordinates"
