@@ -17,6 +17,13 @@ PAGE = dp.DOCS / "recipes" / "solve-a-device.md"
 C0 = 299792458.0
 ETA0 = 376.73
 BAND = np.linspace(2e9, 8e9, 7)
+# The unnamed and the named magnetic wall give the same matrix, but each model
+# is factored on its own: off MKL the sparse Cholesky factors and the refined
+# solution vary at round-off with the thread count. Measured on this line (1, 2,
+# 4 and 8 threads) the |S21| and phase gaps reach 1.6e-12 rad (2 threads), about
+# 7e3 unit round-offs of the phase; 1e-11 leaves a factor 6 over that and is
+# still 1e5 below the 1e-6 gap of the closed form checked next.
+SAME_WALL_GAP = 1e-11
 
 
 @pytest.fixture(scope="module")
@@ -148,7 +155,7 @@ def test_the_band_is_the_matched_line_transmission(ran):
 def test_an_unnamed_surface_is_a_magnetic_wall(ran):
     walls, _ = _printed(ran, "Walls and metals")
     unnamed, named, formula = walls[:2], walls[2:4], walls[4]
-    assert unnamed == pytest.approx(named, abs=1e-12)
+    assert unnamed == pytest.approx(named, abs=SAME_WALL_GAP)
     k = 2 * np.pi * 5e9 / C0
     assert formula == pytest.approx(np.angle(np.exp(-1j * k * 40e-3)))
     assert named == pytest.approx([1.0, formula], abs=1e-6)
