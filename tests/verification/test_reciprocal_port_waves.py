@@ -135,11 +135,14 @@ def plain_guide(tmp_path_factory):
 #: the same bits: only the triangular solves' round-off is left (1-2e-15
 #: measured). NGSolve's sparse Cholesky (no ``mkl`` extra: Linux without it,
 #: macOS) does not pivot, and its threaded sums give the two factorizations
-#: other bits, but its solves are refined until eta is at round-off (normwise
-#: backward error below 2^-53): the gap is then the two readings' own
-#: round-off, 1.6-3.1e-13 measured on eight threads, the 2.8e-13 that equal
-#: factors gave on one thread before refinement. Gated at 1e-12, 3x the
-#: largest gap, on both factorizations.
+#: other bits, but its solves are refined until eta is below 2^-53. The
+#: refined dA_k is then not a random perturbation: it lies along each column's
+#: last residual, so a reading moves by up to the matrix's own condition
+#: number times 2^-53, not kappa_W times it. Measured 1.5-3.1e-13 (about 3000
+#: ulp) on four and eight threads, where unrefined factors gave 2.4e-11 on
+#: eight; it does not grow with the thread count because the condition number
+#: belongs to the matrix. Gated at 1e-12, 3x the largest gap, on both
+#: factorizations.
 VALUE_GATE = 1e-12
 #: Relative to max |W|, adaptive at adaptive_tolerance=1e-4 against the
 #: uniform columns (8e-10 measured on this guide).
