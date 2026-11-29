@@ -223,7 +223,8 @@ def test_the_samplers_points_match_a_difference_on_every_point(static, optical, 
     truncation error, and only round-off ``eps |E| / h`` remains: with
     ``|E| ~ 1e6`` V/m (unit coefficients on a micrometre mesh), ``h = 1e-12`` m
     and ``|H| ~ 1e12`` V/m^2 that is ``1e-10 / 1e-12 = 1e2`` against ``1e12``, about
-    ``1e-10`` relative, under the ``1e-6`` gate. At order 1 the field is constant in
+    ``1e-10`` relative before the evaluation's own tens of ulps (measured
+    up to ``6e-8``), under the ``1e-6`` gate. At order 1 the field is constant in
     each tetrahedron: the cotangent is exactly zero, and the difference is round-off
     alone (bounded in the test).
     """
