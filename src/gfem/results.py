@@ -45,6 +45,7 @@ __all__ = [
     "EigenmodeResult",
     "ElectrostaticResult",
     "Field",
+    "KerrDrivenResult",
     "MechanicalEigenmodeResult",
     "NetworkParameters",
     "PiezoelectricResult",
@@ -864,6 +865,176 @@ register_fields(
         "admittance",
     ),
 )
+
+
+_RAMPS = ("up", "down")
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class KerrDrivenResult:
+    r"""The result of a `gfem.KerrDriven` problem.
+
+    The states are absolute: port waves in :math:`\sqrt{\mathrm{W}}`
+    (:math:`\sqrt{\mathrm{W/m}}` on a 2D model) and fields in V/m, at the
+    requested incident power. The power out of a port is
+    :math:`|b|^2`, and the transmission :math:`|b|^2/P`; the total loss
+    (linear plus two-photon absorption) is :math:`P - \sum_i|b_i|^2`.
+
+    Each requested power has two states, the up-ramp and the down-ramp state
+    (`gfem.KerrDriven`). The response curve behind them is read from an eager
+    solve only: its attributes are ``None`` inside `jax.grad`, `jax.jit` and
+    `jax.vmap`, and are not differentiable. ``curve_branch`` counts the
+    turning points passed from zero power. A state on an odd branch is
+    unstable (a fold flips the sign of the Jacobian's determinant); one on an
+    even branch is not proven stable.
+
+    Attributes:
+        frequency: The frequency in Hz.
+        excite: The port that was fed.
+        ports: The port names (static labels), in model order.
+        incident_power: The requested powers in W/m, in the order given.
+        port_waves: The outgoing wave at each port, shape
+            ``(2, n_powers, n_ports)`` (complex): ``[0]`` is the up-ramp state,
+            ``[1]`` the down-ramp state. At the excited port the incident wave
+            is subtracted, so the entry is the reflected wave.
+        e_fields: The :math:`E_z` of the states, `Field` objects in V/m, ramp
+            major (all up-ramp states in the order of ``incident_power``, then
+            the down-ramp ones) when the problem kept fields; else ``()``.
+        polarization: ``"Ez"``.
+        curve_power: The incident powers of the response curve points in W/m,
+            in curve order, from zero. ``None`` in a traced solve.
+        curve_branch: The branch index of each curve point (integer): the
+            turning points passed from zero. ``None`` in a traced solve.
+        turning_points: The incident powers of the turning points in W/m, in
+            curve order. ``None`` in a traced solve.
+    """
+
+    frequency: float
+    excite: str
+    ports: tuple[str, ...]
+    incident_power: jax.Array
+    port_waves: jax.Array
+    e_fields: tuple[Field, ...] = ()
+    polarization: str | None = None
+    curve_power: np.ndarray | None = None
+    curve_branch: np.ndarray | None = None
+    turning_points: np.ndarray | None = None
+    #: The outgoing waves along the curve, ``(n_curve, n_ports)``.
+    _curve_waves: np.ndarray | None = None
+
+    @property
+    def n_powers(self) -> int:
+        """The number of requested incident powers."""
+        return int(self.port_waves.shape[1])
+
+    def _ramp(self, ramp: str) -> int:
+        if ramp not in _RAMPS:
+            raise ValueError(f"KerrDrivenResult: ramp is 'up' or 'down', got {ramp!r}.")
+        return _RAMPS.index(ramp)
+
+    def _port(self, port: str) -> int:
+        if port not in self.ports:
+            raise KeyError(
+                f"KerrDrivenResult: no port {port!r}; the ports are {list(self.ports)}."
+            )
+        return self.ports.index(port)
+
+    def port_wave(self, port: str, ramp: Literal["up", "down"] = "up") -> jax.Array:
+        r"""The outgoing wave at ``port``, shape ``(n_powers,)``.
+
+        The incident wave is subtracted at the excited port, so
+        :math:`|b|^2` is the power out of the port when its reference
+        impedance is real (in W/m on a 2D model).
+
+        Raises:
+            KeyError: ``port`` is not a port of the model.
+            ValueError: ``ramp`` is not ``"up"`` or ``"down"``.
+        """
+        return self.port_waves[self._ramp(ramp), :, self._port(port)]
+
+    def e_field(self, power: float, ramp: Literal["up", "down"] = "up") -> Field:
+        """The kept :math:`E_z` of a ramp state at a requested incident power.
+
+        Args:
+            power: A requested power in W/m, matched to ``1e-9`` relative.
+            ramp: ``"up"`` or ``"down"``.
+
+        Raises:
+            KeyError: The fields were not kept, or ``power`` was not requested.
+            ValueError: ``ramp`` is not ``"up"`` or ``"down"``.
+        """
+        r = self._ramp(ramp)
+        if not self.e_fields:
+            raise KeyError(
+                "KerrDrivenResult.e_field: the fields were not kept; solve with "
+                "KerrDriven(..., keep_fields=True)."
+            )
+        powers = np.asarray(self.incident_power)
+        close = np.flatnonzero(np.abs(powers - power) <= 1e-9 * abs(power))
+        if close.size == 0:
+            raise KeyError(
+                f"KerrDrivenResult.e_field: {power:g} W/m was not requested; the "
+                f"powers are {powers.tolist()}."
+            )
+        return self.e_fields[r * powers.size + int(close[0])]
+
+    def curve_wave(self, port: str) -> np.ndarray:
+        """The outgoing wave at ``port`` along the response curve, ``(n_curve,)``.
+
+        Raises:
+            KeyError: ``port`` is not a port of the model.
+            ValueError: The solve was traced; read the response curve from an
+                eager solve.
+        """
+        if self._curve_waves is None:
+            raise ValueError(
+                "KerrDrivenResult.curve_wave: the response curve is read from an "
+                "eager solve, not inside jax.grad, jax.jit or jax.vmap."
+            )
+        return self._curve_waves[:, self._port(port)]
+
+    def to_xarray(self) -> xarray.Dataset:
+        r"""The states and the response curve as an `xarray.Dataset`.
+
+        ``port_waves`` (:math:`\sqrt{\mathrm{W/m}}`) over ``(ramp, power,
+        port)``, with the requested ``power`` (W/m) as a coordinate; when the
+        solve was eager also ``curve_power`` (W/m), ``curve_branch`` and
+        ``curve_wave`` over ``curve``, and ``turning_points`` (W/m) over
+        ``fold``. The fields are not exported. Needs the ``xarray`` extra:
+        ``pip install "gfem[xarray]"``.
+
+        Raises:
+            ImportError: xarray is not installed.
+            TypeError: The result holds JAX tracers.
+        """
+        xr = _xarray(self)
+        data = {
+            "port_waves": _variable(
+                ("ramp", "power", "port"), self.port_waves, "sqrt(W/m)"
+            )
+        }
+        if self.curve_power is not None:
+            data["curve_power"] = _variable(("curve",), self.curve_power, "W/m")
+            data["curve_branch"] = _variable(("curve",), self.curve_branch)
+            data["curve_wave"] = _variable(
+                ("curve", "port"), self._curve_waves, "sqrt(W/m)"
+            )
+            data["turning_points"] = _variable(("fold",), self.turning_points, "W/m")
+        coords = {
+            "ramp": np.asarray(_RAMPS),
+            "power": np.asarray(self.incident_power),
+            "port": np.asarray(self.ports),
+        }
+        return xr.Dataset(data, coords=coords)
+
+    def __repr__(self) -> str:
+        return (
+            f"KerrDrivenResult({self.port_waves.shape[1]} powers, "
+            f"excite={self.excite!r}, ports={list(self.ports)})"
+        )
+
+
+register_fields(KerrDrivenResult, ("incident_power", "port_waves", "e_fields"))
 
 
 class PortModeField:

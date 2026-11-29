@@ -32,30 +32,39 @@ turning points, and the states a slow power ramp reaches are read off it.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 from typing import TYPE_CHECKING, Any, Protocol
 
+import jax
+import jax.numpy as jnp
 import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
 import scipy.sparse as sp
 
+from gfem import _mpi
+from gfem._boundaries import WavePort
 from gfem._engine import points
 from gfem._engine.cache import discretization
 from gfem._engine.driven2d import Driven2DRule
+from gfem._floquet import floquet_ports_in
 from gfem._linalg import factorize, low_rank_update
 from gfem._linalg.base import free_mask
 from gfem._materials import MaterialField, PermittivityLaw
 from gfem.errors import KerrConvergenceError
 from gfem.options import SolverOptions
-from gfem.problems import Driven
+from gfem.problems import Driven, KerrDriven
+from gfem.results import Field, KerrDrivenResult
 
 if TYPE_CHECKING:
+    from gfem._engine.solve_request import SolveRequest
     from gfem._linalg import Handle
     from gfem.model import Model
 
 __all__ = [
     "Curve",
+    "KerrDriven2DRule",
     "KerrSolution",
     "KerrSystem",
     "PointField",
@@ -65,6 +74,8 @@ __all__ = [
     "kerr_coefficients",
     "solve_kerr",
 ]
+
+_log = logging.getLogger("gfem.solver")
 
 EPS = float(np.finfo(float).eps)
 #: Newton iterations from a cold start, and inside a continuation step.
@@ -646,6 +657,7 @@ class Curve:
             point carries the branch it ends.
         turning_points: In curve order.
         steps: Accepted continuation steps.
+        iterations: The most Newton iterations an accepted corrector used.
     """
 
     amplitude: np.ndarray
@@ -654,6 +666,7 @@ class Curve:
     branch: np.ndarray
     turning_points: tuple[TurningPoint, ...]
     steps: int
+    iterations: int = 0
 
     @property
     def power(self) -> np.ndarray:
@@ -800,7 +813,7 @@ class _Tracer:
         step, step_cap = FIRST_STEP * a_max, RELATIVE_STEP_CAP * a_max
         amplitudes, fields, branches = [0.0], [to_complex(x)], [0]
         turning: list[TurningPoint] = []
-        steps = 0
+        steps = most = 0
         while not (a > a_max and t[-1] > 0):
             if steps >= MAX_STEPS:
                 raise KerrConvergenceError(
@@ -817,6 +830,7 @@ class _Tracer:
                         "is strongest, or lower the largest requested power."
                     )
                 continue
+            most = max(most, iterations)
             tn = self.tangent(xc, t)
             if np.sign(tn[-1]) != np.sign(t[-1]):
                 x_fold, a_fold = self.fold(x, a, t, step)
@@ -841,7 +855,13 @@ class _Tracer:
             [sys_.waves(f, s) for f, s in zip(fields, amplitude, strict=True)]
         )
         return Curve(
-            amplitude, fields_arr, waves, np.array(branches), tuple(turning), steps
+            amplitude,
+            fields_arr,
+            waves,
+            np.array(branches),
+            tuple(turning),
+            steps,
+            most,
         )
 
 
@@ -859,6 +879,7 @@ class RampState:
         waves: ``(n_ports,)`` the port waves, :math:`\sqrt{\mathrm{W/m}}`.
         factor: The factored Jacobian at the state (real :math:`2n`, port
             Woodbury), for the adjoint; `free` releases it.
+        iterations: Newton iterations of the final fixed-power polish.
     """
 
     power: float
@@ -866,6 +887,7 @@ class RampState:
     x: np.ndarray
     waves: np.ndarray
     factor: Handle
+    iterations: int = 0
 
     def free(self) -> None:
         """Release the kept factorization."""
@@ -874,8 +896,11 @@ class RampState:
 
 def _polish(
     system: KerrSystem, curve: Curve, segment: int, amplitude: float
-) -> np.ndarray:
-    """Newton at the fixed ``amplitude`` from the curve interpolated on ``segment``."""
+) -> tuple[np.ndarray, int]:
+    """Newton at the fixed ``amplitude`` from the curve interpolated on ``segment``.
+
+    Returns the field and the iterations used.
+    """
     a0, a1 = curve.amplitude[segment], curve.amplitude[segment + 1]
     weight = (amplitude - a0) / (a1 - a0)
     start = curve.x[segment] + weight * (curve.x[segment + 1] - curve.x[segment])
@@ -885,7 +910,7 @@ def _polish(
             f"Newton did not converge at an incident power of {amplitude**2:.6g} W/m "
             f"in {iterations} iterations."
         )
-    return x
+    return x, iterations
 
 
 def ramp_states(
@@ -910,7 +935,7 @@ def ramp_states(
         first, last = int(crossing[0]), int(crossing[-1])
         states = []
         for segment in dict.fromkeys((first, last)):
-            x = _polish(system, curve, segment, amplitude)
+            x, iterations = _polish(system, curve, segment, amplitude)
             states.append(
                 RampState(
                     float(power),
@@ -918,6 +943,7 @@ def ramp_states(
                     x,
                     system.waves(x, amplitude),
                     system.factor(x),
+                    iterations,
                 )
             )
         out.append((states[0], states[-1]))
@@ -965,3 +991,273 @@ def solve_kerr(system: KerrSystem, powers: Any) -> KerrSolution:
     return KerrSolution(
         system, powers, [u for u, _ in pairs], [d for _, d in pairs], curve
     )
+
+
+# --- the rule -----------------------------------------------------------------------
+
+#: The ports' outputs of a ramp state, and the kept fields.
+_NO_NODES = (
+    "shape gradients of KerrDriven are not supported: the Kerr term is evaluated "
+    "on the mesh's quadrature points, which this version does not move"
+)
+_NOT_YET = "gradients of KerrDriven are not available in this version of gfem"
+
+
+def _kerr_region_names(model: Model) -> tuple[str, ...]:
+    """The regions whose material gives a Kerr property, in the model's order."""
+    layers = set() if model.pml is None else set(model.pml.regions)
+    return tuple(
+        r
+        for r, material in model.materials.items()
+        if r not in layers
+        and (
+            getattr(material, "nonlinear_index", None) is not None
+            or getattr(material, "two_photon_absorption", None) is not None
+        )
+    )
+
+
+class KerrDriven2DRule(Driven2DRule):
+    r"""Host-side forward of a `KerrDriven` problem on a 2D :math:`E_z` model.
+
+    The checks and the linear operator are the 2D driven rule's; the solve is
+    `solve_kerr`: the response curve from zero power, and the up-ramp and
+    down-ramp state at each requested power. Gradients are not available yet:
+    `backward` raises.
+    """
+
+    form = "kerr driven"
+    differentiable_outputs = frozenset({"port_waves", "fields"})
+    input_aware = False
+    pieces = frozenset()
+
+    def __init__(
+        self,
+        model: Model,
+        problem: KerrDriven,
+        options: SolverOptions,
+        *,
+        comm: Any = None,
+    ) -> None:
+        """Check the model and problem (see `gfem.KerrDriven`).
+
+        Raises:
+            TypeError: ``problem`` is not a `gfem.KerrDriven`.
+            NotImplementedError: A 3D mesh, a periodic pair or a Floquet port.
+            ValueError: ``excite`` is not a port, no region is nonlinear, a
+                nonlinear region touches a port face, ``linear_solver`` is not
+                ``"auto"`` or ``"direct"``, or ``frequency_workers`` is above 1.
+        """
+        if not isinstance(problem, KerrDriven):
+            raise TypeError(f"Expected gfem.KerrDriven, got {problem!r}.")
+        if model.mesh.dim != 2:
+            raise NotImplementedError(
+                "KerrDriven solves 2D models (polarization='Ez') in this release."
+            )
+        if model._periodic or floquet_ports_in(model.ports):  # noqa: SLF001
+            raise NotImplementedError(
+                "KerrDriven on a periodic cell (gfem.Periodic pairs or a "
+                "gfem.FloquetPort) comes later."
+            )
+        if options.linear_solver not in ("auto", "direct"):
+            raise ValueError(
+                "KerrDriven factors its Newton Jacobian with linear_solver='direct' "
+                f"on the CPU, got linear_solver={options.linear_solver!r}."
+            )
+        if options.frequency_workers > 1:
+            raise ValueError(
+                "KerrDriven solves one frequency in this process: leave "
+                f"frequency_workers at 1, got {options.frequency_workers}."
+            )
+        if problem.excite not in model.port_names:
+            raise ValueError(
+                f"KerrDriven.excite names port {problem.excite!r}, but the "
+                f"model's ports are {', '.join(map(repr, model.port_names))}."
+            )
+        nonlinear = _kerr_region_names(model)
+        if not nonlinear:
+            raise ValueError(
+                "No nonlinear region: solve gfem.Driven, or give a material "
+                "nonlinear_index or two_photon_absorption."
+            )
+        for port in model.ports:
+            if not isinstance(port, WavePort):
+                continue
+            touched = [
+                r for r in model.mesh.adjacent_volumes(port.surface) if r in nonlinear
+            ]
+            if touched:
+                raise ValueError(
+                    f"Region {touched[0]!r} (nonlinear) touches port {port.name!r}: "
+                    "the port mode would depend on intensity. Give the lead next to "
+                    "the port its own region whose material has no nonlinear_index "
+                    "or two_photon_absorption."
+                )
+        proxy = Driven(problem.frequency, excite=problem.excite, polarization="Ez")
+        super().__init__(model, proxy, options, comm=comm)
+        #: The problem, or its values on a host call (`solve_vjp` replaces it).
+        self.problem: Any = problem
+        #: The problem as built: static shapes and flags.
+        self.spec = problem
+        self.keep_fields = problem.keep_fields
+
+    # --- the solve ------------------------------------------------------------------
+
+    def forward(
+        self, model: Model, *, keep: bool = False, request: SolveRequest | None = None
+    ) -> tuple[dict[str, Any], None]:
+        """Trace the response curve and read the ramp states.
+
+        Returns the outputs (the traced solve's are ``port_waves`` and
+        ``fields``; the curve's host arrays ride along) and no kept entry.
+        """
+        del keep, request
+        problem = self.problem
+        powers = np.atleast_1d(np.asarray(problem._powers, float))  # noqa: SLF001
+        system = build_system(
+            model, problem.frequency, excite=problem.excite, order=self.options.order
+        )
+        solution = solve_kerr(system, powers)
+        try:
+            self._log(solution)
+            waves = np.array(
+                [[s.waves for s in solution.up], [s.waves for s in solution.down]]
+            )
+            outputs: dict[str, Any] = {"port_waves": waves}
+            if self.keep_fields:
+                free = system.export.free
+                fields = np.zeros((2, len(powers), len(free)), complex)
+                for r, states in enumerate((solution.up, solution.down)):
+                    for k, state in enumerate(states):
+                        fields[r, k, free] = state.x
+                outputs["fields"] = fields
+            curve = solution.curve
+            outputs["curve_power"] = curve.power
+            outputs["curve_branch"] = curve.branch.astype(int)
+            outputs["curve_waves"] = curve.waves
+            outputs["turning_points"] = np.array(
+                [t.power for t in curve.turning_points]
+            )
+        finally:
+            solution.free()
+        return outputs, None
+
+    @staticmethod
+    def _log(solution: KerrSolution) -> None:
+        """One INFO record per solve, one DEBUG record per requested state."""
+        system, curve = solution.system, solution.curve
+        _log.info(
+            "kerr driven solve: %d continuation steps, %d factorizations, %d "
+            "turning points, at most %d iterations per corrector",
+            curve.steps,
+            system.factorizations,
+            len(curve.turning_points),
+            curve.iterations,
+        )
+        if not _log.isEnabledFor(logging.DEBUG):
+            return
+        for ramp, states in (("up", solution.up), ("down", solution.down)):
+            for state in states:
+                residual = system.residual(state.x, state.amplitude)
+                scale = system.row_scale(state.x, state.amplitude)
+                worst = float(np.max(np.abs(residual) / np.maximum(scale.real, 1e-300)))
+                _log.debug(
+                    "kerr driven %s-ramp state at %.6g W/m: %d iterations, "
+                    "relative residual %.3g",
+                    ramp,
+                    state.power,
+                    state.iterations,
+                    worst,
+                )
+
+    # --- the differentiation interface ----------------------------------------------
+
+    def role(self, kind: tuple) -> str:
+        """Every input kind is read by the solve."""
+        del kind
+        return "read"
+
+    def unsupported_input(self, kind: tuple) -> str | None:
+        """Why a read input cannot be differentiated."""
+        if kind[0] == "nodes":
+            return _NO_NODES
+        if kind[0] == "material" and kind[2] == "nonlinear_anisotropy":
+            return "the nonlinear anisotropy is a crystal constant"
+        return None
+
+    def nondifferentiable_output(self, name: str, kinds: Any = None) -> str:
+        """The error message for a cotangent on output ``name``."""
+        del kinds
+        return (
+            f"gfem cannot differentiate the kerr driven output {name!r}. Wrap it "
+            "in jax.lax.stop_gradient to use its value without its derivative."
+        )
+
+    def output_specs(self, model: Model) -> dict[str, jax.ShapeDtypeStruct]:
+        """Shape and dtype of each traced output: the ramp states."""
+        n = self.spec.n_powers
+        specs = {
+            "port_waves": jax.ShapeDtypeStruct(
+                (2, n, len(self.port_names)), jnp.complex128
+            )
+        }
+        if self.keep_fields:
+            ndof = self._field_shape(model)[1]
+            specs["fields"] = jax.ShapeDtypeStruct((2, n, ndof), jnp.complex128)
+        return specs
+
+    def backward(  # ty: ignore[invalid-method-override]
+        self, model: Model, entry: Any, cotangents: dict[str, Any], *, wanted: Any
+    ) -> Any:
+        """Gradients are not available yet."""
+        del model, entry, cotangents, wanted
+        raise NotImplementedError(_NOT_YET)
+
+    def terms(self, model: Model, *, nodes: bool) -> list:
+        """Gradients are not available yet."""
+        del model, nodes
+        raise NotImplementedError(_NOT_YET)
+
+    def result(  # ty: ignore[invalid-method-override]
+        self, outputs: dict[str, Any]
+    ) -> KerrDrivenResult:
+        """The public result from the forward outputs.
+
+        The response curve is in the outputs of an eager solve only: a traced
+        solve returns the fixed-shape ramp states.
+        """
+        problem = self.spec
+        fields: tuple[Field, ...] = ()
+        if "fields" in outputs:
+            coefficients = outputs["fields"]
+            omega = jnp.asarray(2 * math.pi * problem.frequency)
+            fields = tuple(
+                Field(
+                    coefficients=coefficients[r, k],
+                    mesh=self._mesh,
+                    quantity="Ez",
+                    unit="V/m",
+                    space="h1",
+                    order=self.options.order,
+                    support=self.regions,
+                    omega=omega,
+                    _excluded=self._excluded,
+                    _comm=_mpi.static_comm(self.comm),
+                )
+                for r in range(2)
+                for k in range(problem.n_powers)
+            )
+        eager = "curve_power" in outputs
+        return KerrDrivenResult(
+            frequency=problem.frequency,
+            excite=problem.excite,
+            ports=self.port_names,
+            incident_power=problem._powers,  # noqa: SLF001
+            port_waves=jnp.asarray(outputs["port_waves"]),
+            e_fields=fields,
+            polarization="Ez",
+            curve_power=np.asarray(outputs["curve_power"]) if eager else None,
+            curve_branch=np.asarray(outputs["curve_branch"]) if eager else None,
+            turning_points=np.asarray(outputs["turning_points"]) if eager else None,
+            _curve_waves=np.asarray(outputs["curve_waves"]) if eager else None,
+        )
