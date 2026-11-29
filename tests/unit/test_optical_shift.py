@@ -167,6 +167,32 @@ def test_section_triangles_on_a_layer_weigh_exactly_zero(strip):
     )
 
 
+def test_the_optomechanical_convention_weighs_the_layer_triangles(strip):
+    # pml=True keeps the triangles on the layer: every triangle weighs the
+    # reference weights of the same DOF vector, to the round-off of one
+    # quadrature sum against the reference's (1e-12 of the largest weight)
+    model, result = strip
+    faces, tets = _section(model, _wave_port(model, "p1"))
+    on_layer = np.isin(tets, model.mesh.elements("pml"))
+    assert on_layer.any()
+    _, _, tensor, _ = _mode_weights(
+        model, "p1", pml_cases.STRIP_F, result, faces, tensor=True, pml=True
+    )
+    _, _, energy, _ = _mode_weights(
+        model, "p1", pml_cases.STRIP_F, result, faces, pml=True
+    )
+    assert np.all(np.abs(np.asarray(tensor)[on_layer]).max(axis=(1, 2)) > 0)
+    _, tensor_ref = reference(result, faces)
+    atol = 1e-12 * np.abs(tensor_ref).max()
+    np.testing.assert_allclose(np.asarray(tensor), tensor_ref, rtol=0, atol=atol)
+    np.testing.assert_allclose(
+        np.asarray(energy),
+        np.trace(tensor_ref, axis1=1, axis2=2),
+        rtol=0,
+        atol=atol,
+    )
+
+
 def test_the_transverse_normal_entries_vanish(parts):
     _, _, _, tensor, normal = parts
     across = np.eye(3) - np.outer(normal, normal)

@@ -558,6 +558,7 @@ def _solve_weights(
         setup.faces,
         tensor=True,
         owner="the optomechanical overlap",
+        pml=True,
     )
     return weights
 
