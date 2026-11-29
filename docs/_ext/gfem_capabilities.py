@@ -232,8 +232,9 @@ ROWS = {
         "port waves and kept fields of the intensity-dependent ramp states",
         front=False,
     ),
-    # measurements of a rise on a held mode: the mode's
-    # inputs raise, the rise and the thermo-optic coefficient differentiate
+    # measurements of a rise on the section's mode: its loss inputs raise,
+    # the rise, the thermo-optic coefficient and the mode's inputs differentiate
+    # (the shift's node coordinates too, the rise held in space)
     "thermo_optic_shift": Row(
         "Thermo-optic shift", "phase per length of a section", front=False
     ),
@@ -805,9 +806,6 @@ RAISES_LABELS = {
         "The same shifts given a port mode solved outside `jax.grad`, with "
         "respect to the permittivity or permeability of the model they read it "
         "on (solve the mode inside the function to differentiate it)"
-    ),
-    "thermo-optic shift x optical node coordinates": (
-        "`thermo_optic_shift`, with respect to the optical model's node coordinates"
     ),
     "route phase x window node coordinates": (
         "`route_phase`, with respect to the window's node coordinates"

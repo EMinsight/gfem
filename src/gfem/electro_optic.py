@@ -340,16 +340,18 @@ def electro_optic_shift(
     differentiate the optical model by solving the mode with `gfem.solve` on
     the model passed here, inside the differentiated function.
 
-    `jax.grad` reaches the electrostatic mesh's node coordinates (an
-    electrode gap through a `gfem.shape.boundary_morph` of the electrostatic
-    model): the static field is read at fixed points of the optical model,
-    so its derivative counts the potential's change and the static mesh
-    moving under those points. In a gap morph, name the crystal's interfaces
-    in the electrostatic mesh so they slide, and hold the waveguide with
-    ``fixed=``; an unnamed interface deforms with the electrode. With the
-    optical model on another mesh, the shift jumps slightly when a point
-    crosses a face of the moving static mesh: the gradient is that of the
-    smooth piece the design is on.
+    `jax.grad` reaches the node coordinates of both meshes. The electrostatic
+    mesh's (an electrode gap through a `gfem.shape.boundary_morph` of the
+    electrostatic model) change the potential and the mesh moving under the
+    points the static field is read at. The optical model's change the mode,
+    its weights and those points, which are built from its nodes: a ridge
+    width moves the optical window and the electrostatic mesh together (name
+    the ridge outline in both). In a gap morph, name the crystal's
+    interfaces in the electrostatic mesh so they slide, and hold the
+    waveguide with ``fixed=``; an unnamed interface deforms with the
+    electrode. With the optical model on another mesh (or on traced nodes),
+    the shift jumps slightly when a point crosses a face of the static mesh:
+    the gradient is that of the smooth piece the design is on.
 
     The shift is linear in the potential: several terminals' shifts add,
     each times its drive. A push-pull modulator's two arms, ``a`` and ``b``

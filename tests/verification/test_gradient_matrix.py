@@ -668,12 +668,16 @@ def _optical_shift_cells() -> list[Cell]:
 
     The permittivity of the core (per element) and the fill of a sheet under it
     move the mode, the weights and the phase together; the mode is solved by
-    the shift, which has no linear solver of its own.
+    the shift, which has no linear solver of its own. The shift's node
+    coordinates move the mode, the weights and the points the rise is read at.
     """
     return [
-        Cell(problem, name, "direct")
-        for problem in ("thermo_optic_shift", "route_phase")
-        for name in ("eps_r", "fill")
+        *(
+            Cell(problem, name, "direct")
+            for problem in ("thermo_optic_shift", "route_phase")
+            for name in ("eps_r", "fill")
+        ),
+        Cell("thermo_optic_shift", "nodes", "direct"),
     ]
 
 
@@ -3512,7 +3516,14 @@ def _kerr_driven(_d: Designs, cell: Cell, options, seed: int) -> Case:
 #: solve and |J| / |J' d| ~ 1e2..1e3). The permittivity's error at h = 3e-2
 #: is 3e-9 (4e-11 and 4e-12 in the other direction); the fill's, at h = 1e-2,
 #: 5e-9 and 2e-8, against 4e-5 and 2e-4 at h = 0.1.
-OPTICAL_SHIFT_STEPS = {"eps_r": 3e-2, "fill": 1e-2}
+#: The node cell moves the in-plane coordinates in units of 1 nm (the outer
+#: box held; a unit direction over all the free nodes), at the step 0.3: the
+#: error of the difference, measured on this window with the points keeping
+#: their tetrahedra, is 4e-8 at 10, 4e-10 at 3, 1e-10 at 1, 9e-12 at 0.3 (h^4
+#: truncation down to the plateau) and 3e-10 at 0.1 (round-off, delta = 1e-15
+#: of one mode solve over |J'|).
+OPTICAL_SHIFT_STEPS = {"eps_r": 3e-2, "fill": 1e-2, "nodes": 3e-1}
+NODE_UNIT = 1e-9
 
 
 def _optical_shift(d: Designs, cell: Cell, _options, seed: int) -> Case:
@@ -3524,7 +3535,27 @@ def _optical_shift(d: Designs, cell: Cell, _options, seed: int) -> Case:
     rises = d.optical_shift
     mesh = rises["mesh"]
     rng = np.random.default_rng(37 + seed)
-    if cell.input == "eps_r":
+    mask = Case.mask
+    if cell.input == "nodes":
+        nodes = np.asarray(mesh.nodes, float)
+        low, high = nodes[:, :2].min(axis=0), nodes[:, :2].max(axis=0)
+        held = (
+            (np.abs(nodes[:, 0] - low[0]) < 1e-12)
+            | (np.abs(nodes[:, 0] - high[0]) < 1e-12)
+            | (np.abs(nodes[:, 1] - low[1]) < 1e-12)
+            | (np.abs(nodes[:, 1] - high[1]) < 1e-12)
+        )
+        p = jnp.zeros((len(nodes), 2))
+
+        def build(x):
+            moved = nodes + NODE_UNIT * jnp.pad(x, ((0, 0), (0, 1)))
+            return osc.window(mesh.with_nodes(moved))
+
+        def mask(directions):
+            free = [np.where(held[:, None], 0.0, each) for each in directions]
+            return [each / np.linalg.norm(each) for each in free]
+
+    elif cell.input == "eps_r":
         p = jnp.ones(len(mesh.elements("core")))
 
         def build(x):
@@ -3538,7 +3569,14 @@ def _optical_shift(d: Designs, cell: Cell, _options, seed: int) -> Case:
     def objective(x):
         return jnp.real(osc.phase(cell.problem, build(x), rises))
 
-    return Case(objective, p, rng, step=OPTICAL_SHIFT_STEPS[cell.input], taylor=1e-1)
+    return Case(
+        objective,
+        p,
+        rng,
+        step=OPTICAL_SHIFT_STEPS[cell.input],
+        taylor=1.0 if cell.input == "nodes" else 1e-1,
+        mask=mask,
+    )
 
 
 def _steady_thermal(d: Designs, _cell: Cell, options, seed: int) -> Case:

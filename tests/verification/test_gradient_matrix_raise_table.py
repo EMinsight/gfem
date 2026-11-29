@@ -1275,8 +1275,10 @@ EXPECTED |= {
 # leaf that reads the mode (n_eff, the weights, the phase) and not the
 # geometry's lengths, as does a sheet's fill (the mode solve differentiates
 # it); the loss properties and the node coordinates raise (a lossless
-# section's weights have no loss derivative; the rise is read at fixed
-# points). The thermal properties are
+# section's weights have no loss derivative). The node coordinates of the
+# shift's model move the mode, the weights and the points the rise is read at
+# (the rise held in space); the route phase's window nodes raise. The thermal
+# properties are
 # exact zeros. The thermo-optic coefficient moves the phase and the trace's
 # weights; the rise moves the phase only; n_eff moves with neither.
 OPTICAL_EM = ("eps_r", "mu_r", "tan_delta", "conductivity")
@@ -1311,7 +1313,9 @@ MEASUREMENT_READS = {
 }
 
 
-def _optical_outcome(kind, reads):
+def _optical_outcome(name, kind, reads):
+    if kind[0] == "nodes" and name == "thermo_optic_shift":
+        return GRADIENT
     if kind[0] == "nodes" or (
         kind[0] == "material" and kind[2] in ("tan_delta", "conductivity")
     ):
@@ -1320,7 +1324,7 @@ def _optical_outcome(kind, reads):
 
 
 EXPECTED |= {
-    (name, out, kind): _optical_outcome(kind, reads)
+    (name, out, kind): _optical_outcome(name, kind, reads)
     for name, leaves in MEASUREMENT_READS.items()
     for out, reads in leaves.items()
     for kind in OPTICAL_KINDS
@@ -4368,19 +4372,6 @@ def _out_optical_shift_by_a_mode_solved_outside(request):
     jax.make_jaxpr(jax.grad(objective))(12.1)
 
 
-def _out_thermo_optic_shift_by_the_optical_nodes(request):
-    mesh = request.getfixturevalue("thermo_optic_section")
-    core = gfem.Material(eps_r=12.1, thermo_optic_coefficient=1.86e-4)
-
-    def objective(nodes):
-        moved = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(mesh), [nodes]
-        )
-        return _thermo_optic_objective(moved, lambda _: core)(None)
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(mesh.nodes))
-
-
 def _route_objective(mesh, core):
     route = {"r": np.array([[0.0, 0.0, 0.0], [0.0, 2e-6, 0.0]])}
 
@@ -5179,12 +5170,6 @@ OUT_OF_SCOPE = [
         _out_optical_shift_by_a_mode_solved_outside,
         gfem.NonDifferentiableError,
         r"computed inside jax\.grad.*inside the function",
-    ),
-    (
-        "thermo-optic shift x optical node coordinates",
-        _out_thermo_optic_shift_by_the_optical_nodes,
-        gfem.NonDifferentiableError,
-        r"cannot differentiate the thermo-optic shift.*node coordinates",
     ),
     (
         "route phase x window node coordinates",
