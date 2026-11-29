@@ -59,8 +59,8 @@ GRID = {
     # a 2D solve refuses a sheet's fill and moved nodes
     "kerr_driven": (V, V, R, R),
     # the held mode's solve reads a sheet's fill too: it raises
-    "thermo_optic_shift": (R, R, R, R),
-    "route_phase": (R, R, R, R),
+    "thermo_optic_shift": (V, R, V, R),
+    "route_phase": (V, R, V, R),
 }
 FRONT = ("driven", "eigenmode", "electrostatic", "port_mode")
 
@@ -345,7 +345,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 96
+    assert len(rows) == 95
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
@@ -355,12 +355,14 @@ def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
         layer = rows[f"PML target reflection ({knob})"]
         assert layer["error"] == "NonDifferentiableError"
         assert "perfectly matched layer" in layer["label"]
-    shift = rows["thermo-optic shift x optical permittivity"]
+    shift = rows["thermo-optic shift x optical node coordinates"]
     assert shift["error"] == "NonDifferentiableError"
     assert shift["label"].startswith("`thermo_optic_shift`")
-    route = rows["route phase x window permittivity"]
+    route = rows["route phase x window node coordinates"]
     assert route["error"] == "NonDifferentiableError"
     assert route["label"].startswith("`route_phase`")
+    loss = rows["optical shift x traced loss of a section region"]
+    assert loss["error"] == "NonDifferentiableError"
     assert rows["law parameter of a blend's end"]["error"] == "NonDifferentiableError"
     assert rows["probe x node coordinates"]["error"] == "NonDifferentiableError"
     heat = rows["heat_flow x node coordinates"]

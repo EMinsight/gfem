@@ -795,6 +795,17 @@ RAISES_LABELS = {
         "`KerrDriven` at a power on a turning point of its response curve, "
         "where the state has no derivative"
     ),
+    "optical shift x traced loss of a section region": (
+        "The thermo-optic, electro-optic, acousto-optic and plasma-dispersion "
+        "shifts and `route_phase`, with respect to the loss tangent, "
+        "conductivity or a complex permittivity of a region of the section (the "
+        "shift weighs the mode of a lossless section)"
+    ),
+    "optical shift x mode solved outside with a traced material": (
+        "The same shifts given a port mode solved outside `jax.grad`, with "
+        "respect to the permittivity or permeability of the model they read it "
+        "on (solve the mode inside the function to differentiate it)"
+    ),
     "thermo-optic shift x optical node coordinates": (
         "`thermo_optic_shift`, with respect to the optical model's node coordinates"
     ),

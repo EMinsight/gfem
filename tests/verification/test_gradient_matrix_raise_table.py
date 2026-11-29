@@ -4338,6 +4338,36 @@ def _thermo_optic_objective(mesh, core):
     return objective
 
 
+def _out_optical_shift_by_a_traced_loss(request):
+    # the weights are those of a lossless section: no loss derivative
+    mesh = request.getfixturevalue("thermo_optic_section")
+    objective = _thermo_optic_objective(
+        mesh,
+        lambda tan: gfem.MaterialField(
+            eps_r=12.1, tan_delta=tan, thermo_optic_coefficient=1.86e-4
+        ),
+    )
+    jax.make_jaxpr(jax.grad(objective))(0.0)
+
+
+def _out_optical_shift_by_a_mode_solved_outside(request):
+    # the mode a shift reads must be solved inside the differentiated function
+    mesh = request.getfixturevalue("thermo_optic_section")
+    clad = gfem.Material(eps_r=2.085, thermo_optic_coefficient=1e-5)
+    ports = [gfem.WavePort("p", "front")]
+    core = gfem.Material(eps_r=12.1, thermo_optic_coefficient=1.86e-4)
+    outside = gfem.Model(mesh, materials={"clad": clad, "core": core}, ports=ports)
+    mode = gfem.solve(outside, gfem.PortMode("p", 1.934e14))
+
+    def objective(eps):
+        field = gfem.MaterialField(eps_r=eps, thermo_optic_coefficient=1.86e-4)
+        model = gfem.Model(mesh, materials={"clad": clad, "core": field}, ports=ports)
+        shift = gfem.thermo_optic_shift(model, None, mode=mode)
+        return jnp.sum(shift.trace()._weights)
+
+    jax.make_jaxpr(jax.grad(objective))(12.1)
+
+
 def _out_thermo_optic_shift_by_the_optical_nodes(request):
     mesh = request.getfixturevalue("thermo_optic_section")
     core = gfem.Material(eps_r=12.1, thermo_optic_coefficient=1.86e-4)
@@ -5137,6 +5167,18 @@ OUT_OF_SCOPE = [
         _out_kerr_driven_turning_point,
         HOST,
         r"sits on the turning point.*where it has no derivative",
+    ),
+    (
+        "optical shift x traced loss of a section region",
+        _out_optical_shift_by_a_traced_loss,
+        gfem.NonDifferentiableError,
+        r"lossless section.*stop_gradient",
+    ),
+    (
+        "optical shift x mode solved outside with a traced material",
+        _out_optical_shift_by_a_mode_solved_outside,
+        gfem.NonDifferentiableError,
+        r"computed inside jax\.grad.*inside the function",
     ),
     (
         "thermo-optic shift x optical node coordinates",
