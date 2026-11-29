@@ -2019,16 +2019,17 @@ def drift_diffusion_case(tmp_path_factory):
     )
     # the first cell of each model row compiles the jitted kernels it reads (about
     # 3 s a row, 20 s over the permittivity and the semiconductor rows, then none
-    # for the mobility law): a backward through each, so the first items are not
-    # billed for them
+    # for the mobility law), and the first cell of each result leaf the readout
+    # it takes (about 45 s for the carrier template's): a backward through each,
+    # so the first items are not billed for them
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", gfem.UnresolvedDebyeLengthWarning)
-        for _, m, q, _, out_path, index, _ in _cells(
+        for _, m, q, out, out_path, index, _ in _cells(
             {"drift_diffusion": (model, problem)}
         ):
-            if (
-                jax.tree_util.keystr(out_path, simple=True) == "charge"
-                and 0 < index < 10
+            # (the small-signal outputs raise for every input)
+            if out not in ("capacitance", "conductance") and (
+                0 < index < (10 if out == "charge" else 2)
             ):
                 objective, x = _objective(m, q, out_path, index)
                 jax.grad(objective)(x)
@@ -2724,7 +2725,7 @@ SPLIT_BY_LEAF = ("eigenmode_wave", "drift_diffusion")
 #: A drift-diffusion solve costs about a second whatever the mesh and a leaf's
 #: gradient cells are about thirty of them: a leaf's items each take the inputs
 #: whose index is one residue modulo this, so no item is over the 10 s budget.
-SPLIT_BY_INPUT = {"drift_diffusion": 6}
+SPLIT_BY_INPUT = {"drift_diffusion": 16}
 RAISE_TABLE_ITEMS = tuple(
     (name, leaf, part)
     for name in RAISE_TABLE_NAMES
