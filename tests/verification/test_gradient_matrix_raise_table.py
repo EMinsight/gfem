@@ -19,6 +19,7 @@ v0.1's gradients (``pytest -m verification -k gradient_matrix``).
 import dataclasses
 import importlib
 import math
+import warnings
 from pathlib import Path
 
 import jax
@@ -1968,10 +1969,17 @@ def thermal_problem_cases(sheet_mesh):
 
 @pytest.fixture(scope="module")
 def drift_diffusion_case(tmp_path_factory):
-    """A silicon junction strip with two ohmic contacts, biased at -2 V."""
-    outer = sdc.graded([-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0)
+    """A silicon junction strip with two ohmic contacts, biased at -2 V.
+
+    The strip is coarse (29 nodes, 50 nm cells over the junction): a solve's
+    time is the Python overhead of its Newton loop, nearly the same on any mesh
+    but for the factorizations, so the table's several hundred solves need the
+    cheapest mesh the rows and the sheet can sit on. Its coarse cells are
+    warned about (the Debye length is not resolved), which no gradient reads.
+    """
+    outer = sdc.graded([-0.3, 0.3], fine=0.05, coarse=0.3, ratio=1.3, lo=-1.0, hi=1.0)
     nodes = np.union1d(
-        outer[(outer < -0.3) | (outer > 0.3)], np.linspace(-0.3, 0.3, 61)
+        outer[(outer < -0.3) | (outer > 0.3)], np.linspace(-0.3, 0.3, 13)
     )
     path = tmp_path_factory.mktemp("drift_diffusion") / "strip.msh"
     sdc.write_strip(path, nodes, [("p", -1, 0), ("n", 0, 1)], width=0.001, sheet=0.0)
@@ -2009,6 +2017,21 @@ def drift_diffusion_case(tmp_path_factory):
         ],
         bias={"anode": [-2.0]},
     )
+    # the first cell of each model row compiles the jitted kernels it reads (about
+    # 3 s a row, 20 s over the permittivity and the semiconductor rows, then none
+    # for the mobility law): a backward through each, so the first items are not
+    # billed for them
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.UnresolvedDebyeLengthWarning)
+        for _, m, q, _, out_path, index, _ in _cells(
+            {"drift_diffusion": (model, problem)}
+        ):
+            if (
+                jax.tree_util.keystr(out_path, simple=True) == "charge"
+                and 0 < index < 10
+            ):
+                objective, x = _objective(m, q, out_path, index)
+                jax.grad(objective)(x)
     return {"drift_diffusion": (model, problem)}
 
 
@@ -2698,14 +2721,19 @@ RAISE_TABLE_NAMES = tuple(
 
 #: The cases whose cells take over 15 minutes as one item: one item per result leaf.
 SPLIT_BY_LEAF = ("eigenmode_wave", "drift_diffusion")
+#: A drift-diffusion solve costs about a second whatever the mesh and a leaf's
+#: gradient cells are about thirty of them: a leaf's items each take the inputs
+#: whose index is one residue modulo this, so no item is over the 10 s budget.
+SPLIT_BY_INPUT = {"drift_diffusion": 6}
 RAISE_TABLE_ITEMS = tuple(
-    (name, leaf)
+    (name, leaf, part)
     for name in RAISE_TABLE_NAMES
     for leaf in (
         sorted({c[1] for c in EXPECTED if c[0] == name})
         if name in SPLIT_BY_LEAF
         else [None]
     )
+    for part in range(SPLIT_BY_INPUT.get(name, 1))
 )
 
 
@@ -2863,16 +2891,29 @@ def one_forward_per_state(monkeypatch):
 
 @pytest.mark.bitwise  # its low-Q lumped mode converges run to run only on one thread
 @pytest.mark.parametrize(
-    ("name", "leaf"),
+    ("name", "leaf", "part"),
     RAISE_TABLE_ITEMS,
-    ids=[n if leaf is None else f"{n}-{leaf}" for n, leaf in RAISE_TABLE_ITEMS],
+    ids=[
+        "-".join(
+            [n]
+            + ([] if leaf is None else [leaf])
+            + ([] if n not in SPLIT_BY_INPUT else [str(part)])
+        )
+        for n, leaf, part in RAISE_TABLE_ITEMS
+    ],
 )
+@pytest.mark.filterwarnings("ignore::gfem.UnresolvedDebyeLengthWarning")
 @pytest.mark.usefixtures("one_forward_per_state")
-def test_raise_table(request, name, leaf):
-    """One case (a slow one, one result leaf) per item: it builds only its fixtures."""
+def test_raise_table(request, name, leaf, part):
+    """One case (a slow one, one result leaf, some inputs) per item.
+
+    An item builds only its fixtures.
+    """
     only = {name: _case(request, name)}
     for _, model, problem, out_name, out_path, index, kind in _cells(only):
         if leaf is not None and out_name != leaf:
+            continue
+        if index % SPLIT_BY_INPUT.get(name, 1) != part:
             continue
         expected = EXPECTED[(name, out_name, kind)]
         objective, x = _objective(model, problem, out_path, index)
