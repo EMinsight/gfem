@@ -39,6 +39,7 @@ from typing import Any, Protocol, cast
 
 import ngsolve as ngs
 import numpy as np
+import pyngcore
 import scipy.sparse as sp
 
 from gfem._linalg import Symmetry
@@ -178,6 +179,27 @@ def _real_sparse_matrix() -> Any:
         if signature.rstrip().endswith("SparseMatrixTM<double>"):
             return cls
     raise RuntimeError("ngsolve.la has no real SparseMatrix with CreateFromCOO")
+
+
+def _ngs_array(cls: Any, values: np.ndarray) -> Any:
+    """A pyngcore array (``Array_I_S`` or ``Array_D_S``) holding ``values``.
+
+    Handed a NumPy array, pybind11 converts it to the pyngcore array element
+    by element, as a Python sequence: about half a second for the million
+    entries of a 20 000-unknown LU's pattern, more than its factorization.
+    Filling the new array through its NumPy view is a copy.
+
+    Raises:
+        ValueError: An integer value does not fit the array's integer type.
+    """
+    out = cls(len(values))
+    view = np.asarray(out)
+    if view.dtype.kind == "i" and len(values):
+        bounds = np.iinfo(view.dtype)
+        if values.min() < bounds.min or values.max() > bounds.max:
+            raise ValueError(f"Index out of the range of {view.dtype}: {cls!r}.")
+    view[:] = values
+    return out
 
 
 class Factors(Protocol):
@@ -456,9 +478,9 @@ class DirectHandle(PlannedHandle):
                 )
             return ComplexGeneralHandle(coo)  # ty: ignore[invalid-return-type]
         assembled = _real_sparse_matrix().CreateFromCOO(
-            coo.row.astype(np.int64),
-            coo.col.astype(np.int64),
-            np.asarray(coo.data, dtype=float),
+            _ngs_array(pyngcore.Array_I_S, coo.row),
+            _ngs_array(pyngcore.Array_I_S, coo.col),
+            _ngs_array(pyngcore.Array_D_S, np.asarray(coo.data, dtype=float)),
             n,
             n,
         )
