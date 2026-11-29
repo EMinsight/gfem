@@ -286,8 +286,8 @@ d ln g0 / d ln E = -0.25000
 - The roto-optic rotation is not counted. A photoelastic element outside the
   mechanical mesh raises `ValueError`, naming its region.
 - The optical mode is held constant: a traced optical permittivity, conductivity
-  or node coordinate raises `NonDifferentiableError`, as does a call inside
-  `jax.jit` (call it outside and jit the rest).
+  or node coordinate raises `NonDifferentiableError`. The helpers run under
+  `jax.jit` with the optical model closed over (built outside the jitted function).
 - A displacement that moves a node across the optical outer wall raises
   `ValueError`: enlarge the optical section.
 - `mechanical_modes` out of range raises `IndexError`; an empty selection or a

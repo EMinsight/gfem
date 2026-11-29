@@ -346,20 +346,93 @@ def test_a_traced_optical_permittivity_raises_with_the_stop_gradient_advice(
         jax.grad(f)(jnp.asarray(EPS))
 
 
-def test_the_coupling_refuses_jit_by_name(optical, meshes):
-    # the coupling reads the optical node gradient and the meshes as numbers
-    model = oc.film_model(meshes[0])
+def _stiffness_objective(optical, mesh):
+    """``|g_0|^2`` of mode 0 against a scale of the film's stiffness."""
+    model = oc.film_model(mesh)
 
     def f(scale):
         result = gfem.solve(
             mc.edited(model, ["film"], stiffness=scale * jnp.asarray(C_BASE)),
             gfem.MechanicalEigenmode(TARGET, n_modes=2),
         )
-        return jnp.abs(_coupling(optical, result).total[0])
+        return jnp.abs(_coupling(optical, result).total[0]) ** 2
+
+    return f
+
+
+def test_the_coupling_under_jit_equals_the_eager_one_with_one_optical_solve_set(
+    optical, meshes, monkeypatch
+):
+    # Same operations traced or not: the optical solves run once, at trace time,
+    # on the closed-over model, and the strain contractions are the same jnp
+    # operations. XLA may fuse or reorder the staged sums, and the mechanical
+    # eigen-solve repeats with its thread noise (6e-14 relative, see the
+    # overlap's grad-equals-forward test), so the gate is rtol = 1e-12, 16x the
+    # noise; the measured differences are far below it (0 to 2e-15).
+    from gfem import optomechanics
+
+    calls = {"gradient": 0, "weights": 0}
+    gradient, weights = optomechanics._solve_gradient, optomechanics._solve_weights
+
+    def counted_gradient(*a, **k):
+        calls["gradient"] += 1
+        return gradient(*a, **k)
+
+    def counted_weights(*a, **k):
+        calls["weights"] += 1
+        return weights(*a, **k)
+
+    monkeypatch.setattr(optomechanics, "_solve_gradient", counted_gradient)
+    monkeypatch.setattr(optomechanics, "_solve_weights", counted_weights)
+    f = _stiffness_objective(optical, meshes[0])
+    x = jnp.asarray(1.0)
+    value, grad = f(x), jax.grad(f)(x)
+    assert abs(float(grad)) > 0
+    calls.update(gradient=0, weights=0)
+    jitted, jitted_grad = jax.jit(f), jax.jit(jax.grad(f))
+    np.testing.assert_allclose(jitted(x), value, rtol=1e-12, atol=0)
+    assert calls == {"gradient": 1, "weights": 1}
+    jitted(x * 1.01)
+    assert calls == {"gradient": 1, "weights": 1}  # the second call solves nothing
+    np.testing.assert_allclose(jitted_grad(x), grad, rtol=1e-12, atol=0)
+    assert calls == {"gradient": 2, "weights": 2}  # one more trace, one more set
+
+
+def test_a_staged_optical_input_under_jit_raises_naming_the_fix(optical, modes, meshes):
+    def f(eps):
+        film = gfem.MaterialField(eps_r=eps, photoelastic_tensor=jnp.asarray(P))
+        return jnp.real(_coupling(oc.embedded_model(meshes[1], film), modes).total[0])
 
     with pytest.raises(
-        gfem.NonDifferentiableError, match=r"cannot run inside jax\.jit"
+        gfem.NonDifferentiableError, match=r"eps_r is staged by jax\.jit.*outside"
     ):
+        jax.jit(f)(jnp.asarray(EPS))
+
+    def g(scale):
+        nodes = jnp.asarray(optical.mesh.nodes) * jnp.asarray([scale, 1.0, 1.0])
+        moved = optical.replace(mesh=optical.mesh.with_nodes(nodes))
+        return jnp.real(_coupling(moved, modes).total[0])
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"node coordinates are staged by jax\.jit"
+    ):
+        jax.jit(g)(jnp.asarray(1.0))
+
+
+def test_staged_mechanical_node_coordinates_raise_a_type_error_under_jit(
+    optical, meshes
+):
+    model = oc.film_model(meshes[0])
+
+    def f(scale):
+        nodes = jnp.asarray(meshes[0].nodes) * jnp.asarray([1.0, scale])
+        result = gfem.solve(
+            model.replace(mesh=model.mesh.with_nodes(nodes)),
+            gfem.MechanicalEigenmode(TARGET, n_modes=2),
+        )
+        return jnp.abs(_coupling(optical, result).total[0]) ** 2
+
+    with pytest.raises(TypeError, match=r"node coordinates.*inside\s+jax\.jit"):
         jax.jit(f)(jnp.asarray(1.0))
 
 

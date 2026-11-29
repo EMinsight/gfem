@@ -468,14 +468,84 @@ def test_a_traced_optical_permittivity_raises_with_the_stop_gradient_advice(
         jax.grad(f)(jnp.asarray(EPS))
 
 
-def test_the_overlap_refuses_jit_by_name(rough, dilation):
-    def f(q):
-        return jnp.real(_overlap(_field_model(rough, P + q), dilation).total)
+def test_the_overlap_under_jit_equals_the_eager_one_with_a_staged_tensor(
+    rough, dilation
+):
+    # The photoelastic tensor is staged with dataclasses.replace on a MaterialField
+    # built outside the jitted function (a MaterialField built inside would stage
+    # its eps_r, which the optical mode needs as a number). Same operations traced
+    # or not; XLA may fuse or reorder the staged sums and the optical solves
+    # repeat with the mode solve's round-off (6e-14 relative), so rtol = 1e-12
+    # (the measured differences are below 1e-15).
+    field = gfem.MaterialField(
+        eps_r=jnp.asarray(EPS), photoelastic_tensor=jnp.asarray(P)
+    )
+    optical = oc.model(rough, field)
 
-    with pytest.raises(
-        gfem.NonDifferentiableError, match=r"cannot run inside jax\.jit"
-    ):
-        jax.jit(f)(jnp.zeros((6, 6)))
+    def f(q):
+        film = dataclasses.replace(field, photoelastic_tensor=jnp.asarray(P) + 0.03 * q)
+        model = optical.replace(materials={**optical.materials, "film": film})
+        return _objective(_overlap(model, dilation).total)
+
+    q = jnp.asarray(np.random.default_rng(4).standard_normal((6, 6)))
+    np.testing.assert_allclose(jax.jit(f)(q), f(q), rtol=1e-12, atol=0)
+    grad = jax.grad(f)(q)
+    assert float(jnp.abs(grad).max()) > 0
+    # the gradient is compared at the scale of its largest entry: the entries
+    # that cancel in the sums have no relative accuracy
+    np.testing.assert_allclose(
+        jax.jit(jax.grad(f))(q), grad, rtol=0, atol=1e-12 * float(jnp.abs(grad).max())
+    )
+
+
+def test_the_displacement_of_an_overlap_is_staged_under_jit(rough, dilation):
+    model = oc.model(rough, _film())
+    base = {c: dilation[c].coefficients for c in "xyz"}
+
+    def f(t):
+        u = FieldMap(
+            {
+                c: dataclasses.replace(dilation[c], coefficients=t * base[c])
+                for c in "xyz"
+            },
+            label="component",
+        )
+        return _objective(_overlap(model, u).total)
+
+    t = jnp.asarray(1.0)
+    np.testing.assert_allclose(jax.jit(f)(t), f(t), rtol=1e-12, atol=0)
+    # quadratic in t: the gradient is twice the value, a closed form of the check
+    np.testing.assert_allclose(jax.jit(jax.grad(f))(t), 2 * f(t), rtol=1e-10, atol=0)
+
+
+def test_a_displacement_across_the_outer_wall_raises_at_run_time_under_jit(
+    rough, mechanical
+):
+    # the identity callback raises when the compiled function runs, under jit and
+    # under jit(grad) (the runtime wraps the error of the grad's case)
+    model = oc.model(rough, _film())
+    across = oc.displacement(
+        mechanical, ("film",), gradients=[(0, 0)] * 3, offsets=(1e-9, 0.0, 0.0)
+    )
+
+    def f(t):
+        u = FieldMap(
+            {
+                c: dataclasses.replace(
+                    across[c], coefficients=t * across[c].coefficients
+                )
+                for c in "xyz"
+            },
+            label="component",
+        )
+        return _objective(_overlap(model, u).total)
+
+    t = jnp.asarray(1.0)
+    for fn in (jax.jit(f), jax.jit(jax.grad(f))):
+        with pytest.raises(
+            (ValueError, RuntimeError), match="truncation of the optical domain"
+        ):
+            jax.block_until_ready(fn(t))
 
 
 def test_the_optical_node_coordinates_raise_under_grad(rough, dilation):

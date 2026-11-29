@@ -316,7 +316,12 @@ def test_a_model_on_a_2d_mesh_raises(meshes, forward):
         _gain(flat, forward)
 
 
-def test_the_gain_refuses_jit_by_name(optical, meshes):
+def test_the_forward_gain_under_jit_equals_the_eager_one(optical, meshes):
+    # Same operations traced or not (the optical solves at trace time, the
+    # lossless check as an identity callback that adds an exact zero). XLA may
+    # fuse or reorder the staged sums and the mechanical eigen-solve repeats with
+    # its thread noise (6e-14 relative), so rtol = 1e-12; the measured
+    # differences are 0 for the value and 2e-15 for the gradient.
     model = oc.film_model(meshes[0], quality=QUALITY)
 
     def f(scale):
@@ -326,10 +331,28 @@ def test_the_gain_refuses_jit_by_name(optical, meshes):
         )
         return jnp.sum(_gain(optical, result).total)
 
-    with pytest.raises(
-        gfem.NonDifferentiableError, match=r"cannot run inside jax\.jit"
-    ):
-        jax.jit(f)(jnp.asarray(1.0))
+    x = jnp.asarray(1.0)
+    np.testing.assert_allclose(jax.jit(f)(x), f(x), rtol=1e-12, atol=0)
+    grad = jax.grad(f)(x)
+    assert abs(float(grad)) > 0
+    np.testing.assert_allclose(jax.jit(jax.grad(f))(x), grad, rtol=1e-12, atol=0)
+
+
+def test_a_lossless_mode_raises_at_run_time_under_jit(optical, meshes):
+    model = oc.film_model(meshes[0])
+
+    def f(scale):
+        result = gfem.solve(
+            _edited(model, stiffness=scale * jnp.asarray(C_BASE)),
+            gfem.MechanicalEigenmode(TARGET, n_modes=2),
+        )
+        return jnp.sum(_gain(optical, result).total)
+
+    for fn in (jax.jit(f), jax.jit(jax.grad(f))):
+        with pytest.raises(
+            (ValueError, RuntimeError), match="mechanical_quality_factor"
+        ):
+            jax.block_until_ready(fn(jnp.asarray(1.0)))
 
 
 # --- gradients -----------------------------------------------------------------------
