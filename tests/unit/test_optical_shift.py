@@ -12,17 +12,17 @@ normal components are in quadrature, so its transverse-normal entries vanish.
 
 The weights are formed in JAX from the mode's quadrature columns. The
 independent reference here integrates the same DOF vector with NGSolve on the
-section's own mesh (`section_weights`, `section_tensor_weights`).
+section's own mesh (tests/section_weights_reference.py).
 """
 
 import dataclasses
 
-import ngsolve as ngs
 import numpy as np
 import pml_cases
 import pytest
 import scipy.constants
 import thermal_cases as tc
+from section_weights_reference import section_tensor_weights, section_weights
 
 import gfem
 from gfem._mode_overlap import _vector
@@ -34,45 +34,6 @@ RECTS = [
     (-1.75, -1.0, 1.75, 1.0, "clad", None),
     (-0.25, 0.0, 0.25, 0.22, "core", 0.05),
 ]
-C_EPS0 = scipy.constants.c * scipy.constants.epsilon_0
-
-
-def section_weights(space, coefficients):
-    """The NGSolve reference: ``(c eps0 / 4) 2 n0_t int_t |E|^2 dA`` per triangle."""
-    gf = ngs.GridFunction(space.space)
-    gf.vec.FV().NumPy()[:] = coefficients
-    et, en = gf.components
-    density = ngs.Norm(et) ** 2 + ngs.Norm(en) ** 2
-    energy = ngs.Integrate(
-        density, space.mesh, order=2 * space.order, element_wise=True
-    )
-    section = space.section
-    energy = np.asarray(energy).real * section.scale**2
-    n0 = np.sqrt(np.asarray(section.eps_nn).real)
-    return C_EPS0 / 4 * 2 * n0 * energy
-
-
-def section_tensor_weights(space, coefficients):
-    """The NGSolve reference: the real symmetric tensor weight, global frame."""
-    gf = ngs.GridFunction(space.space)
-    gf.vec.FV().NumPy()[:] = coefficients
-    et, en = gf.components
-    local = [et[0], et[1], en]
-    section = space.section
-    w = np.empty((len(section.triangles), 3, 3))
-    for i in range(3):
-        for j in range(i, 3):
-            product = ngs.Integrate(
-                local[i] * ngs.Conj(local[j]),
-                space.mesh,
-                order=2 * space.order,
-                element_wise=True,
-            )
-            w[:, i, j] = w[:, j, i] = np.asarray(product).real
-    w *= C_EPS0 / 4 * section.scale**2
-    frame = np.asarray(section.frame, float)
-    w = np.einsum("ai,tab,bj->tij", frame, w, frame)
-    return (w + np.swapaxes(w, 1, 2)) / 2
 
 
 def reference(result, faces):

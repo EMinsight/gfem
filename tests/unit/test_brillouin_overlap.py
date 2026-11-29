@@ -208,7 +208,7 @@ def test_a_te_pair_equals_the_forward_closed_form(slabs, dilate):
 
 
 def test_the_real_part_of_the_complex_weights_is_the_forward_weights(rough):
-    from test_optical_shift import section_tensor_weights
+    from section_weights_reference import section_tensor_weights
 
     from gfem._engine.thermo_optic import section_complex_tensor_weights
     from gfem._sweep.port_mode import PortModeRule
