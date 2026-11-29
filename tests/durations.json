@@ -1724,7 +1724,7 @@
 "tests.unit.test_docs_incident_fields_recipe::test_the_page_s_function_is_its_plane_wave": 0.0,
 "tests.unit.test_docs_incident_fields_recipe::test_the_page_states_the_angle_convention": 0.0,
 "tests.unit.test_docs_incident_fields_recipe::test_the_page_states_the_contact_limit": 0.0,
-"tests.unit.test_docs_kerr_ring_recipe::test_every_output_block_is_what_the_code_prints": 258.1,
+"tests.unit.test_docs_kerr_ring_recipe::test_every_output_block_is_what_the_code_prints": 252.6,
 "tests.unit.test_docs_kerr_ring_recipe::test_the_figure_is_written": 0.0,
 "tests.unit.test_docs_kerr_ring_recipe::test_the_ramps_differ_inside_the_loop_and_agree_outside_it": 0.0,
 "tests.unit.test_docs_kerr_ring_recipe::test_the_resonance_and_its_quality_factor": 0.0,

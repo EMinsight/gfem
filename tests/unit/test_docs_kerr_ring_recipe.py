@@ -22,11 +22,11 @@ pytestmark = (
 )  # a couple of minutes: a continuation trace of ~100 factorizations
 
 PAGE = dp.DOCS / "recipes" / "kerr-ring-bistability.md"
-POWERS = np.linspace(3e6, 6.5e6, 15)  # the page's requested powers, W/m
+POWERS = np.linspace(3.1e6, 6.3e6, 17)  # the page's requested powers, W/m
 #: Measured on the page's mesh: the resonance (nm), the loaded Q and the turning
 #: points (W/m).
 RESONANCE, Q = 1526.36, 7477.0
-LOW, HIGH = 3.31e6, 5.988e6
+LOW, HIGH = 3.308e6, 5.984e6
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +75,7 @@ def test_two_turning_points_inside_the_requested_powers(ran):
 def test_the_ramps_differ_inside_the_loop_and_agree_outside_it(ran):
     *_, gap = _lines(ran, "Drive through the loop")
     # Inside, the two states are two branches: the printed smallest difference
-    # in T is 0.127 and the figure's branches are 0.1 apart. Outside the ramps
+    # in T is 0.120 and the figure's branches are 0.1 apart. Outside the ramps
     # are one state read twice: the difference is 0 to the printed digit, and
     # 1e-9 is the solver's linear-solve tolerance.
     assert gap[0] > 0.05

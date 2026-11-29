@@ -10,9 +10,9 @@ and follows the curve of states through its turning points; the
 The ring is 2D, in the $E_z$ polarization: silicon ($\varepsilon_r = 12.1$)
 with a centre-line radius of 1.5 µm and a width of 0.4 µm, beside a bus 0.25 µm
 away, in oxide ($1.444^2$), driven near 1.53 µm. Kerr's coefficient is
-$n_2 = 4.5\times10^{-18}\,\mathrm{m^2/W}$, in the ring and in the middle of
-the bus. The 0.6 µm of bus next to each port is linear, because a port mode is
-solved without the Kerr term. {download}`kerr_ring.py <kerr_ring.py>` meshes
+$n_2 = 4.5\times10^{-18}\,\mathrm{m^2/W}$ in the ring only; the bus is linear, so
+the port modes, which are solved without the Kerr term, are the bus's own.
+{download}`kerr_ring.py <kerr_ring.py>` meshes
 the geometry with netgen and reads it back as a mesh of your own. The mesh's unit
 is µm, and powers are per metre along $z$ (W/m).
 
@@ -41,7 +41,7 @@ kerr = gfem.Material(eps_r=12.1, nonlinear_index=4.5e-18)
 oxide = gfem.Material(eps_r=1.444**2)
 model = gfem.Model(
     kerr_ring(1.5, 0.4, 0.25, h_core=0.06, h_clad=0.2, margin=0.6),
-    materials={"clad": oxide, "lead": silicon, "bus": kerr, "ring": kerr},
+    materials={"clad": oxide, "lead": silicon, "bus": silicon, "ring": kerr},
     boundaries=[gfem.Absorbing("outer", order=2)],
     ports=[
         gfem.WavePort("in", "port1", pec_edges=("outer",)),
@@ -89,7 +89,7 @@ want, in W/m; the solve traces the whole curve from zero past the largest:
 
 ```python
 drive = centre - 1.5 * fwhm
-powers = np.linspace(3e6, 6.5e6, 15)
+powers = np.linspace(3.1e6, 6.3e6, 17)
 problem = gfem.KerrDriven(drive, incident_power=powers, excite="in", polarization="Ez")
 result = gfem.solve(model, problem, options=options)
 low, high = np.sort(result.turning_points)
@@ -108,13 +108,13 @@ print(
 ```
 
 ```text
-turning points 3.31e+06 and 5.988e+06 W/m
-10 of 15 powers lie inside the loop
-|T_up - T_down|: at least 0.127 inside, at most 0.0e+00 outside
+turning points 3.308e+06 and 5.984e+06 W/m
+13 of 17 powers lie inside the loop
+|T_up - T_down|: at least 0.120 inside, at most 0.0e+00 outside
 ```
 
-- The solve takes a couple of minutes on one thread: every Newton step
-  factorizes the full system, and the trace takes about a hundred of them.
+- The solve takes about four minutes on one thread: every Newton step
+  factorizes the full system, and the trace takes about 270 of them.
 - `turning_points` are the powers of the folds, in curve order. A ramp up
   from zero follows branch 0 until the higher turning point, where the ring
   jumps to a state of lower transmission; a ramp down jumps back at the lower
@@ -195,11 +195,12 @@ stable.
 
 ## Two-photon absorption
 
-The material above has no `two_photon_absorption`, on purpose. The coefficient
-of silicon ($\beta \approx 8\times10^{-12}$ m/W) adds an imaginary part
-$\beta\lambda/(4\pi n_2) \approx 0.2$ times $n_2$ to the index, which broadens
-the resonance about as fast as the Kerr shift moves it, and at this detuning the
-loop disappears. To see it, give the ring and bus
+The material above has no `two_photon_absorption`, on purpose. With silicon's
+$\beta = 8\times10^{-12}$ m/W at 1.55 µm, the same drive and the ring's
+$n_2$, the solve finds no turning point up to $10^7$ W/m: the imaginary part
+$\beta\lambda/(4\pi n_2) \approx 0.2$ times $n_2$ of the index broadens the
+resonance about as fast as the Kerr shift moves it, and the response stays on one
+branch. To see it, give the ring
 `gfem.Material(eps_r=12.1, nonlinear_index=4.5e-18, two_photon_absorption=8e-12)`
 and solve again; the lost power then includes the two-photon absorption.
 {py:obj}`gfem.Driven` ignores both coefficients.
