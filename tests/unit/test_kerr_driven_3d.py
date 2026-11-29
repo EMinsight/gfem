@@ -224,12 +224,13 @@ def test_low_power_limit_is_the_linear_driven_s(mesh):
     x, _, ok = kd.newton(system, a * system.linear_field, a)
     assert ok
     b = system.waves(x, a) / a
-    # The Kerr shift is the slope (at most n2 |E|^2 kappa/n2 per W, about
-    # 1e5 per W here) times 1e-10 W: 1e-5 of the permittivity... times N2 =
-    # 1e-6 gives 1e-11; the linear solve's Cholesky residual off MKL adds
-    # 5e-10: 1e-8 covers both.
-    assert abs(b[0] - linear["p1", "p1"][0]) <= 1e-8
-    assert abs(b[1] - linear["p2", "p1"][0]) <= 1e-8
+    # The deviation is the Kerr shift: the slope (0.93 per W, measured 9.0e-11
+    # and 9.2e-11 at this power) times 1e-10 W. The direct solves add cond(A) eps,
+    # measured 5e-13 at a power where the shift is 1e-16 W; it is 200 times below
+    # the gate's margin over the shift. The gate 3e-10 is 3.2 times the measured
+    # deviation.
+    assert abs(b[0] - linear["p1", "p1"][0]) <= 3e-10
+    assert abs(b[1] - linear["p2", "p1"][0]) <= 3e-10
 
 
 def test_kept_field_is_the_driven_field_at_low_power(mesh):
@@ -245,15 +246,16 @@ def test_kept_field_is_the_driven_field_at_low_power(mesh):
     assert kept.unit == "V/m"
     reference = np.asarray(linear.coefficients)
     got = np.asarray(kept.coefficients) / math.sqrt(power)
-    # as the waves: a Kerr shift of 1e-11 and the linear solve's residual off MKL
-    # (5e-10), relative to the field's largest entry; 1e-8 covers both
-    assert np.max(np.abs(got - reference)) <= 1e-8 * np.max(np.abs(reference))
+    # as the waves: a Kerr shift of 1.0e-10 measured, relative to the field's
+    # largest entry, plus direct-solve round-off (measured 1.1e-12 at 1e-16 W);
+    # the gate 4e-10 is 3.8 times the measured deviation
+    assert np.max(np.abs(got - reference)) <= 4e-10 * np.max(np.abs(reference))
 
 
 def test_wave_ports_give_the_driven_s_at_low_power(mesh):
     # The same check as with lumped ports, through the sparse port term of the
     # modes: the engine's Newton at 1e-10 W against the linear solve of the
-    # same order-1 discretization, 1e-8 as above.
+    # same order-1 discretization; measured 9.1e-11 and 9.3e-11, gate 3e-10 as above.
     power = 1e-10
     model = gfem.Model(
         mesh,
@@ -269,8 +271,8 @@ def test_wave_ports_give_the_driven_s_at_low_power(mesh):
     ).s
     result = gfem.solve(model, problem(power), options=OPTIONS)
     a = math.sqrt(power)
-    assert abs(result.port_wave("p1")[0] / a - linear["p1", "p1"][0]) <= 1e-8
-    assert abs(result.port_wave("p2")[0] / a - linear["p2", "p1"][0]) <= 1e-8
+    assert abs(result.port_wave("p1")[0] / a - linear["p1", "p1"][0]) <= 3e-10
+    assert abs(result.port_wave("p2")[0] / a - linear["p2", "p1"][0]) <= 3e-10
 
 
 # --- the three forms on the line ----------------------------------------------------

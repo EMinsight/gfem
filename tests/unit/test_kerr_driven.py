@@ -191,10 +191,12 @@ def test_low_power_limit_is_the_linear_driven_s(solved, mesh):
     ).s
     i = POWERS.index(1e-10)
     a = math.sqrt(1e-10)
-    # The Kerr shift is at most the slope (5.5 per W/m) times 1e-10 = 6e-10; the
-    # linear solve's Cholesky residual off MKL adds about 5e-10: 1e-8 covers both.
-    assert abs(solved.port_wave("p1")[i] / a - linear["p1", "p1"][0]) <= 1e-8
-    assert abs(solved.port_wave("p2")[i] / a - linear["p2", "p1"][0]) <= 1e-8
+    # The deviation is the Kerr shift: the slope (5.7 per W/m, measured 5.5e-10
+    # and 5.7e-10 at this power) times 1e-10 = 6e-10. The direct solves add
+    # cond(A) eps, measured below 1e-14 here and far below the shift on any
+    # platform. The gate 2e-9 is 3.5 times the measured deviation.
+    assert abs(solved.port_wave("p1")[i] / a - linear["p1", "p1"][0]) <= 2e-9
+    assert abs(solved.port_wave("p2")[i] / a - linear["p2", "p1"][0]) <= 2e-9
 
 
 def test_kept_field_is_the_driven_field_at_low_power(solved, mesh):
@@ -205,9 +207,10 @@ def test_kept_field_is_the_driven_field_at_low_power(solved, mesh):
     )
     reference = np.asarray(linear.e_field(FREQUENCY, "p1").coefficients)
     kept = np.asarray(solved.e_field(1e-10).coefficients) / math.sqrt(1e-10)
-    # same bound as the waves: a Kerr shift of 6e-10 and the linear solve's
-    # residual, relative to the field's largest entry
-    assert np.max(np.abs(kept - reference)) <= 1e-8 * np.max(np.abs(reference))
+    # as the waves: a Kerr shift of 6e-10 (measured 6.3e-10 relative to the
+    # field's largest entry), the direct-solve round-off negligible; the gate
+    # 2e-9 is 3.2 times the measured value
+    assert np.max(np.abs(kept - reference)) <= 2e-9 * np.max(np.abs(reference))
 
 
 def test_first_order_slope_matches_the_exact_slab(solved):

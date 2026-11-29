@@ -110,10 +110,12 @@ def test_low_power_limit_is_the_linear_driven_s(l1, l1_mesh):
     x, _, ok = kd.newton(l1, a * l1.linear_field, a)
     assert ok
     b = l1.waves(x, a) / a
-    # The Kerr shift is at most the slope (5.5 per W/m) times 1e-10 = 6e-10;
-    # the linear solve's Cholesky residual off MKL adds 5e-10: 1e-8 covers both.
-    assert abs(b[0] - linear["p1", "p1"][0]) <= 1e-8
-    assert abs(b[1] - linear["p2", "p1"][0]) <= 1e-8
+    # The deviation is the Kerr shift: the slope (5.7 per W/m, measured 5.5e-10
+    # and 5.7e-10 at this power) times 1e-10 = 6e-10. The direct solves add
+    # cond(A) eps, measured 4e-15 at a power where the shift is 1e-16. The gate
+    # 2e-9 is 3.5 times the measured deviation.
+    assert abs(b[0] - linear["p1", "p1"][0]) <= 2e-9
+    assert abs(b[1] - linear["p2", "p1"][0]) <= 2e-9
 
 
 def test_tpa_balance_closes_on_the_solves_rule(l1_mesh):
