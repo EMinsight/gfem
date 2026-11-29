@@ -38,6 +38,7 @@ recipes/mode-cascade
 physics/nonlinear-and-quantum-optics
 recipes/waveguide-nonlinearity
 recipes/crystal-kerr
+recipes/kerr-ring-bistability
 recipes/raman-gain
 recipes/free-carriers
 recipes/mode-shape-gradients

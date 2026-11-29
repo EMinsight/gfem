@@ -167,6 +167,18 @@ Not checked: a measured nonlinear coefficient, and any literature value (the
 silicon and nitride constants are inputs). The nonlinear-optics theory is on
 {doc}`nonlinear-and-quantum-optics`.
 
+## Kerr driven solves
+
+The self-consistent response of {py:obj}`gfem.KerrDriven`
+({doc}`recipes/kerr-ring-bistability`).
+
+| Case | Compared with | Test | Runs |
+|---|---|---|---|
+| Bistable line, order 3 at 2 mm and 1 mm elements | Exact backward-integrated 1D slab: turning points to $6\times10^{-4}$ and $10^{-5}$ | {gfem-test}`tests/verification/test_kerr_driven.py` | Every change |
+| Low power; lossless and two-photon balances | {py:obj}`gfem.Driven`; $P-\sum_i\lvert b_i\rvert^2$ to $10^{-9}$ | {gfem-test}`tests/unit/test_kerr_driven.py` | Every change |
+| Each refusal | Raises its named error | {gfem-test}`tests/unit/test_kerr_driven.py` | Every change |
+| Ring recipe: two turning points, up and down ramps differ inside the loop | The recipe's own printed numbers | {gfem-test}`tests/unit/test_docs_kerr_ring_recipe.py` | Every change |
+
 ## Raman gain
 
 The modal gain $g_{ab}$ between port modes ({doc}`recipes/raman-gain`).

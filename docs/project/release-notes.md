@@ -42,6 +42,7 @@ Integrated photonics:
 
 Nonlinear and quantum optics:
 
+- **Kerr driven solves.** `gfem.KerrDriven` finds the self-consistent fields and port waves of a 2D model at each incident power, with its up and down ramps and turning points ({doc}`../recipes/kerr-ring-bistability`).
 - **Kerr nonlinearity of a port mode.** `gfem.kerr_nonlinearity` and
   `gfem.kerr_coupling` give a port mode's nonlinear coefficient and the coupling
   tensor between its waves ({doc}`../recipes/waveguide-nonlinearity`).

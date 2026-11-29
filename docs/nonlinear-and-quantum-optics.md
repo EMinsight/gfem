@@ -75,6 +75,48 @@ The {term}`clearance` $c$ from the core to a side
 $10^{-2} e^{-2\gamma_t c}$, with $\gamma_t$ the mode's transverse decay rate,
 and the {term}`group-velocity dispersion` far more.
 
+(theory-nonlinear-and-quantum-optics-kerr-driven)=
+### Self-consistent driven response
+
+{py:obj}`gfem.KerrDriven` solves a 2D model in the $E_z$ polarization with
+the Kerr and two-photon terms in the field itself, not in a mode's overlap.
+In a nonlinear region the permittivity seen by the field $u$ is
+$\varepsilon_r + \Delta\varepsilon_r$ with
+$\Delta\varepsilon_r = n^2 c\,\varepsilon_0\,\tilde n_2\,|u|^2$, the
+polarization $P_\mathrm{NL} = \tfrac34\varepsilon_0\chi|u|^2u$ taken at the
+solve's quadrature points. With $A$ the linear driven operator and $b$ the
+excited port's load for 1 W/m, the residual
+
+$$
+R(u; P) = A u - \omega^2\mu_0\,M^\mathsf{T} P_\mathrm{NL}(u) - \sqrt{P}\, b
+$$
+
+vanishes at the solution, for the incident power $P$. Newton's method on the
+real and imaginary parts converges from the previous state. Because $u$ is a
+function of $\sqrt P$ along a curve that can fold back, the solve follows the
+response curve in the drive amplitude $a=\sqrt P$ by pseudo-arclength
+continuation, from zero, through every {term}`turning point`, past the
+largest power requested.
+
+A requested power is crossed once outside a hysteresis loop and three times
+inside it. The first crossing is the up-ramp state and the last the down-ramp
+state ({term}`ramp state`); the middle one lies on a branch the ramps do not
+reach. The branch index counts the turning points passed from zero: the sign of the
+Jacobian's determinant flips at each fold, so a state on an odd branch is unstable, while one
+on an even branch is not proven stable.
+
+The lost power $P-\sum_i|b_i|^2$ is the radiation and absorption of the
+linear model when the Kerr term is lossless. With two-photon absorption it is larger by
+$\tfrac12\omega\varepsilon_0\int(-\mathrm{Im}\,\Delta\varepsilon_r)|u|^2\,\mathrm{d}A$,
+evaluated with the solve's own quadrature, and the two agree to rounding.
+
+The response is the continuous-wave steady state. It holds Kerr and two-photon
+absorption only, with no heating, free carriers or time dynamics, and the
+Kerr term is off in absorbing layers. It differentiates by the implicit
+function theorem at the converged state; the middle branch and the turning
+points are not differentiable.
+{doc}`recipes/kerr-ring-bistability`.
+
 (theory-nonlinear-and-quantum-optics-second-order-nonlinearity)=
 ## Second-order nonlinearity
 

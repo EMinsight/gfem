@@ -260,6 +260,8 @@ absorption and its sign does not follow `n_eff`'s $n' - in''$. It is in
 1/(W m) on a 3D section and 1/W on a line port of a 2D model.
 {doc}`recipes/waveguide-nonlinearity`.
 Derivation and a check on a solve: {ref}`Kerr nonlinearity <theory-nonlinear-and-quantum-optics-kerr-nonlinearity>`.
+A {py:obj}`gfem.KerrDriven` solve reports absolute port waves in $\sqrt{\mathrm{W/m}}$ at the incident power, not S, since fields do not superpose. Its polarization uses the same $\tilde n_2$ and the field's own $e^{+i\omega t}$ phasor, so a loss is $\mathrm{Im}\,\varepsilon_r<0$.
+{ref}`Self-consistent driven response <theory-nonlinear-and-quantum-optics-kerr-driven>`.
 On a bent port mode the integral runs over the physical field, with the
 volume element weighted by $h = 1 + \xi/R$, and is per unit length of the
 reference arc. {doc}`recipes/waveguide-bends`.
