@@ -170,6 +170,14 @@ def test_to_xarray(solved):
     assert data["port_waves"].dims == ("ramp", "power", "port")
     assert data["curve_wave"].shape == (solved.curve_power.size, 2)
     assert data["turning_points"].shape == (0,)
+    assert data["port_waves"].attrs["units"] == "sqrt(W/m)"
+    assert data["curve_power"].attrs["units"] == "W/m"
+    # a 3D result has no polarization and carries powers in W
+    cubic = dataclasses.replace(solved, polarization=None).to_xarray()
+    assert cubic["port_waves"].attrs["units"] == "sqrt(W)"
+    assert cubic["curve_wave"].attrs["units"] == "sqrt(W)"
+    assert cubic["curve_power"].attrs["units"] == "W"
+    assert cubic["turning_points"].attrs["units"] == "W"
 
 
 # --- the physics, through the public API --------------------------------------------
@@ -415,6 +423,17 @@ def test_solver_option_refusals(model, options, error, message):
 def test_several_processes_are_refused(model):
     with pytest.raises(NotImplementedError, match="several processes"):
         gfem.solve(model, problem(), options=OPTIONS, comm=object())
+
+
+def test_a_port_offset_is_refused(mesh):
+    # the waves are read at the port surface: no de-embedding is applied
+    shifted = gfem.Model(
+        mesh,
+        materials=line_model(mesh, nonlinear_index=N2).materials,
+        ports=(gfem.WavePort("p1", "port1", offset=1e-3), gfem.WavePort("p2", "port2")),
+    )
+    with pytest.raises(NotImplementedError, match="does not de-embed"):
+        gfem.solve(shifted, problem(), options=OPTIONS)
 
 
 def test_a_lost_continuation_raises_with_the_power_reached(model, monkeypatch):
