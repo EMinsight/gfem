@@ -244,8 +244,9 @@ by $\pi V L / (V_\pi L)$, so $V_\pi = V_\pi L / L$.
 `offset=(dx, dy)` in metres moves the reading of the acoustic fields, not the
 mode, and is differentiable. `jax.grad` reaches the tensors (give the crystal as
 a {py:class}`gfem.MaterialField`), the offset, and every input the piezoelectric
-solve differentiates ({doc}`piezoelectric-gradient`). The optical model's nodes
-are held constant: a gradient through them raises
+solve differentiates ({doc}`piezoelectric-gradient`), and the optical model's
+permittivity and permeability (the shift solves its mode). The optical model's
+nodes are held constant: a gradient through them raises
 {py:class}`gfem.errors.NonDifferentiableError`.
 
 ```python

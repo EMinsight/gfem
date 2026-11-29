@@ -121,9 +121,9 @@ lengths; the phase is that of one arm over 2 mm at 1 V.
 - The phase is negative on arm a: the static field points from the signal to
   the ground, along the crystal's $+z$, and lowers the index by about
   $\tfrac12 n_e^3 r_{33} E_z$. On arm b both reverse.
-- The shift holds its mode constant, so the gradient goes through the static
-  field and the tensor, not through the mode: the optical model's permittivity
-  and node coordinates cannot be inputs (see "What raises").
+- The shift solves the unperturbed mode, so the gradient goes through the
+  static field, the tensor and the mode: the optical model's permittivity and
+  permeability can be inputs, its node coordinates cannot (see "What raises").
 
 ## Check the gradient against closed forms
 
@@ -276,15 +276,18 @@ the objective: stop an optimizer fed with it at that tolerance, as the
 ## What raises
 
 `jax.grad` of the shift raises {py:obj}`gfem.NonDifferentiableError` when it
-reaches an input of the optical model other than the tensor: its `eps_r`,
-`tan_delta`, `mu_r`, `conductivity` or node coordinates, each of which moves the
-mode. To use such a value without its derivative, wrap it in
-`jax.lax.stop_gradient`.
+reaches the optical model's `tan_delta`, `conductivity` or a complex `eps_r`
+(the shift weighs the mode of a lossless section, which has no derivative with
+respect to a loss), its node coordinates (the points the static field is read
+at), or its `eps_r` or `mu_r` with a `mode=` result solved outside the
+function. The `eps_r` and `mu_r` of a mode solved by the shift differentiate.
+To use a value without its derivative, wrap it in `jax.lax.stop_gradient`.
 
 ```python
-def with_optical_eps(eps_z):
+def with_optical_loss(tan_delta):
     crystal = gfem.MaterialField(
-        eps_r=jnp.array([2.2111**2, 2.2111**2, eps_z]),
+        eps_r=jnp.array([2.2111**2, 2.2111**2, 2.1376**2]),
+        tan_delta=tan_delta,
         axes=axes,
         electro_optic_tensor=tensor_3m(*inputs[0]),
     )
@@ -298,7 +301,7 @@ def with_optical_eps(eps_z):
 
 
 try:
-    jax.grad(with_optical_eps)(2.1376**2)
+    jax.grad(with_optical_loss)(jnp.zeros(3))
 except gfem.NonDifferentiableError as error:
     print(type(error).__name__)
 ```
@@ -309,8 +312,9 @@ NonDifferentiableError
 
 ## Limits
 
-- **No gradient through the mode,** so none with respect to the ridge's shape
-  or the optical permittivity: difference over remeshes.
+- **No gradient through the mode's shape:** the optical permittivity and
+  permeability differentiate, the ridge's shape does not (its node coordinates
+  raise): difference over remeshes.
 - **Gap moves** need the crystal's interfaces named in the electrostatic mesh;
   a window's objective is smooth only between faces of the moving mesh.
 
