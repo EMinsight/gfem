@@ -24,7 +24,9 @@ from pathlib import Path
 
 import jax
 import jax.numpy as jnp
+import kerr_driven_cases as kdc
 import line_port_cases as lpc
+import loaded_line as lv
 import numpy as np
 import periodic_cases as pc
 import piezo_cases as pz
@@ -1219,6 +1221,20 @@ EXPECTED |= {
     for out in ("capacitance", "conductance")
     for kind in DD_KINDS
 }
+
+# The Kerr driven line: the port waves differentiate with respect to the
+# design's properties the line reads and the incident powers (the node
+# coordinates, sheets and crystal constants are `OUT_OF_SCOPE` rows). The
+# properties are checked by one solve in `test_kerr_driven_raise_table`.
+KERR_NAME = "kerr_driven"
+KERR_KINDS = [
+    *(
+        ("material", "design", p)
+        for p in ("eps_r", "conductivity", "nonlinear_index", "two_photon_absorption")
+    ),
+    ("problem", "._powers"),
+]
+EXPECTED |= {(KERR_NAME, "port_waves", kind): GRADIENT for kind in KERR_KINDS}
 
 # The piezoelectric problem on the film's field: the admittance, the kept
 # displacement and potential read the nodes and five properties (the clamped
@@ -2716,6 +2732,7 @@ RAISE_TABLE_NAMES = tuple(
         - set(MEASUREMENT_READS)
         - set(HEAT_READS)
         - set(PORT_FACE_NAMES)
+        - {KERR_NAME}
     )
 )
 
@@ -2750,7 +2767,30 @@ def test_every_cell_has_an_expected_outcome(cases):
         if c[0] not in MEASUREMENT_READS
         and c[0] not in HEAT_READS
         and c[0] not in PORT_FACE_NAMES
+        and c[0] != KERR_NAME
     }
+
+
+def test_kerr_driven_raise_table():
+    """Every input the Kerr line reads moves its port waves: one solve, five leaves."""
+    mesh = kdc.line_mesh()
+    count = len(mesh.elements("design"))
+
+    def objective(m):
+        result = kdc.solve(
+            mesh,
+            count,
+            eps=m[0] * jnp.ones(count),
+            sigma=m[1] * jnp.ones(count),
+            n2=m[2] * jnp.ones(count),
+            beta=m[3] * jnp.ones(count),
+            power=m[4],
+        )
+        return kdc.port_objective(result)
+
+    grad = np.asarray(jax.grad(objective)(jnp.ones(len(KERR_KINDS))))
+    assert np.isfinite(grad).all()
+    assert (np.abs(grad) > 0).all(), dict(zip(KERR_KINDS, grad, strict=True))
 
 
 def test_every_port_face_cell_has_an_expected_outcome(port_face_cases):
@@ -4548,6 +4588,109 @@ def _out_drift_diffusion_nodes(request):
     jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
 
 
+def _kerr_line(mesh, *, feed=None, extra=None):
+    """The Kerr line of the gradient checks, a region's material replaced."""
+    model = kdc.model_of(mesh, len(mesh.elements("design")))
+    materials = dict(model.materials)
+    if feed is not None:
+        materials["feed"] = feed
+    if extra is not None:
+        materials["design"] = extra
+    return model.replace(materials=materials)
+
+
+def _kerr_power():
+    return gfem.KerrDriven(
+        kdc.FREQUENCY,
+        incident_power=kdc.POWERS,
+        excite="p1",
+        polarization="Ez",
+    )
+
+
+def _out_kerr_driven_nodes(_request):
+    mesh = kdc.line_mesh()
+    structure = jax.tree_util.tree_structure(mesh)
+
+    def objective(nodes):
+        moved = jax.tree_util.tree_unflatten(structure, [nodes])
+        result = gfem.solve(_kerr_line(moved), _kerr_power(), options=kdc.OPTIONS)
+        return jnp.sum(jnp.abs(result.port_waves) ** 2)
+
+    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(mesh.nodes))
+
+
+def _out_kerr_driven_anisotropy(_request):
+    # a crystal constant: the material refuses a traced value before any solve
+    def objective(a):
+        gfem.Material(eps_r=kdc.EPS, nonlinear_index=kdc.N2, nonlinear_anisotropy=a)
+        return a
+
+    jax.make_jaxpr(jax.grad(objective))(0.5)
+
+
+def _out_kerr_driven_sheet(_request):
+    # a partly filled sheet needs the slab: a 2D mesh refuses it when the model
+    # is built, and a Kerr driven line is always 2D
+    mesh = kdc.line_mesh()
+    fill = gfem.SheetField(fill=np.linspace(0.2, 0.9, len(mesh.elements("side"))))
+    _kerr_line(mesh).replace(
+        boundaries=[gfem.Conductor("side", 100.0, 1e-6, fill=fill)]
+    )
+
+
+def _out_kerr_driven_port_face(_request):
+    mesh = kdc.line_mesh()
+    count = len(mesh.elements("feed"))
+
+    def objective(eps):
+        feed = gfem.MaterialField(eps_r=eps * jnp.ones(count))
+        result = gfem.solve(
+            _kerr_line(mesh, feed=feed), _kerr_power(), options=kdc.OPTIONS
+        )
+        return jnp.sum(jnp.abs(result.port_waves) ** 2)
+
+    jax.make_jaxpr(jax.grad(objective))(1.0)
+
+
+def _out_kerr_driven_turning_point(request):
+    # the bistable line (eps 40 at 4.45 GHz, order 3): a first solve finds its up
+    # fold, and the power 5e-7 (relative) below it is inside the guard of 1e-6
+    mesh = lv.line_mesh(
+        request.getfixturevalue("tmp_path_factory").mktemp("fold") / "l.msh", 2.0
+    )
+    model = gfem.Model(
+        mesh,
+        materials={
+            "feed": gfem.Material(eps_r=1.0),
+            "design": gfem.Material(eps_r=40.0, nonlinear_index=6e-3),
+        },
+        ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+    )
+    options = gfem.SolverOptions(order=3, linear_solver="direct", threads=1)
+
+    def solve(power):
+        problem = gfem.KerrDriven(
+            4.45e9, incident_power=power, excite="p1", polarization="Ez"
+        )
+        return gfem.solve(model, problem, options=options)
+
+    # The refined fold depends on the largest power the solve traces to, within
+    # the refinement's tolerance: 1e-6 in the amplitude, 2e-6 in the power
+    # (measured 2.2e-7: 0.10715950 with the powers 0.05 and 0.12, 0.10715953 with
+    # one power just below it). So the first solve only finds the fold to 1e-5,
+    # and a second, traced to a power safely below it, reports the fold of the
+    # solve at the tested power (the same to the last digit for powers 1e-5 and
+    # 5e-7 below the fold).
+    rough = float(solve([0.05, 0.12]).turning_points[0])
+    fold = float(solve([rough * (1 - 2e-5)]).turning_points[0])
+
+    def objective(power):
+        return jnp.sum(jnp.abs(solve(power * jnp.asarray([1.0])).port_waves[0]) ** 2)
+
+    jax.grad(objective)(fold * (1 - 5e-7))
+
+
 # (row, raising call, error, message): DegenerateModeError on one mode of a
 # degenerate eigenmode cluster is in tests/verification/test_gradient_matrix.py.
 HOST = jax.errors.JaxRuntimeError  # a gfem error raised in the backward pass
@@ -5112,6 +5255,36 @@ OUT_OF_SCOPE = [
         _out_drift_diffusion_nodes,
         gfem.NonDifferentiableError,
         r"drift-diffusion results with respect to mesh node coordinates.*shape",
+    ),
+    (
+        "KerrDriven x node coordinates",
+        _out_kerr_driven_nodes,
+        NotImplementedError,
+        r"nodes moved from the imported ones is not available on a 2D mesh",
+    ),
+    (
+        "KerrDriven x sheet fill",
+        _out_kerr_driven_sheet,
+        NotImplementedError,
+        "SheetField.*2D mesh",
+    ),
+    (
+        "KerrDriven x nonlinear anisotropy",
+        _out_kerr_driven_anisotropy,
+        gfem.NonDifferentiableError,
+        r"nonlinear_anisotropy is computed inside jax.grad",
+    ),
+    (
+        "KerrDriven x permittivity field at the port face",
+        _out_kerr_driven_port_face,
+        gfem.NonDifferentiableError,
+        r"mode of wave port 'p1' reads it.*Keep the design away",
+    ),
+    (
+        "KerrDriven x a state on a turning point",
+        _out_kerr_driven_turning_point,
+        HOST,
+        r"sits on the turning point.*where it has no derivative",
     ),
     (
         "thermo-optic shift x optical permittivity",

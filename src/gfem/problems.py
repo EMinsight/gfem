@@ -49,6 +49,7 @@ __all__ = [
     "Electrostatic",
     "GaussianBeam",
     "IncidentField",
+    "KerrDriven",
     "MagneticDipole",
     "MechanicalEigenmode",
     "Piezoelectric",
@@ -783,6 +784,193 @@ class DriftDiffusion:
 
 
 register_fields(DriftDiffusion, ("doping", "_voltages"))
+
+
+def _kerr_frequency(value: Any) -> float:
+    """``value`` as one finite frequency in Hz > 0, or the refusal."""
+    check_fixed(value, "KerrDriven.frequency must be a fixed number")
+    try:
+        f = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        f = np.empty(0)
+    if f.ndim != 0 or not np.isfinite(f) or f <= 0:
+        raise ValueError(
+            "KerrDriven.frequency is one frequency in Hz (finite, > 0); solve one "
+            f"KerrDriven per frequency. Got {value!r}."
+        )
+    return float(f)
+
+
+def _kerr_powers(value: Any) -> jax.Array:
+    """``value`` as the 1D array of incident powers: finite, > 0 and distinct.
+
+    The values of a traced array are not checked; they are when the solve runs.
+    """
+    try:
+        powers = jnp.atleast_1d(jnp.asarray(value, dtype=jnp.float64))
+    except (TypeError, ValueError):
+        powers = jnp.zeros((0,))
+    what = (
+        "KerrDriven.incident_power is one number or a 1D sequence of incident "
+        "powers in W (W/m on a 2D model), each > 0 and given once"
+    )
+    if powers.ndim != 1 or powers.size == 0:
+        raise ValueError(f"{what}; got {value!r}.")
+    if not is_traced(powers):
+        host = np.asarray(powers)
+        if not np.isfinite(host).all() or (host <= 0).any():
+            raise ValueError(f"{what}; got {value!r}.")
+        if np.unique(host).size != host.size:
+            raise ValueError(f"{what}; a power is repeated in {value!r}.")
+    return powers
+
+
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
+class KerrDriven:
+    r"""The steady response of a nonlinear model to one port, at each incident power.
+
+    The response of a model with an intensity-dependent permittivity (the Kerr
+    effect and two-photon absorption) to one port fed at one frequency, at
+    each requested incident power. The result holds absolute port waves and
+    fields, not S-parameters: fields do not superpose, so nothing is
+    normalized to 1 W.
+
+    The regions whose material gives ``nonlinear_index`` or
+    ``two_photon_absorption`` are nonlinear. Their polarization is
+    :math:`\tfrac34\varepsilon_0\chi f_\rho|E|^2E` with
+    :math:`\chi=\tfrac43 n^2 c\varepsilon_0\tilde n_2`,
+    :math:`\tilde n_2=n_2-i\beta c/(2\omega)` and
+    :math:`n^2=\mathrm{Re}\,\varepsilon_r(\omega)` (`gfem.conventions`). The
+    Kerr term is off in PML regions. `gfem.Driven` ignores these properties.
+
+    The solve traces the response curve from zero power, through every
+    turning point, past the largest requested power. It reports the up-ramp
+    state (the first crossing of each requested power: a slow ramp up from
+    zero) and the down-ramp state (the last crossing: a slow ramp back down
+    from the largest power) at each requested power. Outside a hysteresis
+    loop the two are one state. The whole curve, its turning points and its
+    branches are read from an eager solve (`gfem.KerrDrivenResult`).
+
+    A Kerr region must not touch a wave port face: the port mode is solved
+    from linear materials. Give the lead next to each port its own region
+    whose material has no ``nonlinear_index`` or ``two_photon_absorption``.
+    The solve is on 2D models in the :math:`E_z` polarization, or on 3D
+    models of Nedelec elements, ungauged, with ``linear_solver`` ``"auto"`` or
+    ``"direct"`` on the CPU. On a 3D model the polarization is the vector
+    form of the same Wirtinger law: isotropic, with ``nonlinear_anisotropy``
+    :math:`\rho`, or birefringent through the three-value ``eps_r``.
+
+    Example:
+        A ring resonator driven over its bistable range::
+
+            problem = gfem.KerrDriven(
+                193.4e12,
+                incident_power=np.linspace(1e3, 4e5, 40),  # W/m
+                excite="in",
+                polarization="Ez",
+            )
+            result = gfem.solve(model, problem)
+
+    Args:
+        frequency: Hz, one finite number > 0. Fixed (not differentiable).
+        incident_power: The incident power of the excited port: W/m per metre
+            along :math:`z` on a 2D model, W on a 3D one. One number or a 1D sequence of
+            finite, distinct numbers > 0; results keep the order given. The
+            largest value sets the down ramp's start. Differentiable.
+        excite: The one port fed, by name. Fields do not superpose under the
+            Kerr effect, so ports are not solved in turn.
+        polarization: Required on a 2D mesh, where only ``"Ez"`` is solved;
+            ``None`` on a 3D mesh.
+        keep_fields: Whether the result keeps both ramp states' fields
+            at every requested power (16 bytes per DOF each).
+
+    Raises:
+        ValueError: ``frequency`` is not one finite number > 0, ``incident_power``
+            is empty, not finite, not > 0 or repeats a value (checked on
+            concrete powers only: a traced array is trusted, where a power of
+            0 is solved as zero drive and a repeat is solved twice), or
+            ``polarization`` is not ``"Ez"``, ``"Hz"`` or ``None``.
+            `gfem.solve` also raises it for no ``polarization`` on a 2D mesh,
+            an ``excite`` that is not a port of the model, a model without
+            nonlinear region, a nonlinear region that touches a port face, a
+            density blend with a permittivity-law end or a layer grid in a
+            nonlinear region, and ``linear_solver`` other than ``"auto"`` or
+            ``"direct"``.
+        TypeError: ``excite`` is not a port name, or ``keep_fields`` is not a
+            bool.
+        NotImplementedError: ``polarization="Hz"`` (the Kerr permittivity then
+            enters the curl term), or `gfem.solve` with periodic pairs, a
+            Floquet port, a wave port with an ``offset`` or an MPI
+            communicator.
+        NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`; pass a number.
+        KerrConvergenceError: `gfem.solve` raises it when Newton, a
+            continuation step or a turning point does not converge; no
+            partial result is returned.
+    """
+
+    frequency: float
+    excite: str
+    polarization: Polarization | None
+    keep_fields: bool
+    #: The incident powers, W/m: a JAX array ``(n_powers,)`` (a leaf).
+    _powers: Any
+    _rule: ClassVar[str] = "gfem._engine.kerr_driven3d:KerrDrivenRule"
+    _rule_2d: ClassVar[str] = "gfem._engine.kerr_driven:KerrDriven2DRule"
+
+    def __init__(
+        self,
+        frequency: float,
+        *,
+        incident_power: float | Sequence[float],
+        excite: str,
+        polarization: Polarization | None = None,
+        keep_fields: bool = False,
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        set_ = object.__setattr__
+        set_(self, "frequency", _kerr_frequency(frequency))
+        set_(self, "_powers", _kerr_powers(incident_power))
+        if not isinstance(excite, str):
+            raise TypeError(
+                "KerrDriven feeds one port: under the Kerr effect fields do not "
+                "superpose, so ports are not solved in turn. Give one port name, "
+                f"got {excite!r}."
+            )
+        set_(self, "excite", excite)
+        _polarization(polarization, "KerrDriven")
+        if polarization == "Hz":
+            raise NotImplementedError(
+                "With Hz the Kerr permittivity enters the curl term: solve "
+                "polarization='Ez'."
+            )
+        set_(self, "polarization", polarization)
+        if not isinstance(keep_fields, (bool, np.bool_)):
+            raise TypeError(
+                f"KerrDriven.keep_fields is True or False, got {keep_fields!r}."
+            )
+        set_(self, "keep_fields", bool(keep_fields))
+
+    @property
+    def incident_power(self) -> tuple[float, ...] | jax.Array:
+        """The incident powers, W/m, in the order given (the array when traced)."""
+        if is_traced(self._powers):
+            return self._powers
+        return tuple(float(p) for p in self._powers)
+
+    @property
+    def n_powers(self) -> int:
+        """The number of requested incident powers."""
+        return int(self._powers.shape[0])
+
+    def __repr__(self) -> str:
+        return (
+            f"KerrDriven({self.frequency:g}, incident_power={self.incident_power!r}, "
+            f"excite={self.excite!r}, polarization={self.polarization!r})"
+        )
+
+
+register_fields(KerrDriven, ("_powers",))
 
 
 def _frequencies(value: Any, owner: str = "PortMode") -> tuple[float, ...]:
@@ -1649,7 +1837,7 @@ def _check_polarization(problem: Any, dim: int) -> None:
         ValueError: No polarization on a 2D mesh, or one on a 3D mesh, for a
             driven or port mode problem.
     """
-    if not isinstance(problem, (Driven, PortMode)):
+    if not isinstance(problem, (Driven, PortMode, KerrDriven)):
         return
     owner = type(problem).__name__
     if dim == 2 and problem.polarization is None:

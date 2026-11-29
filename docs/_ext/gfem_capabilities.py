@@ -228,6 +228,11 @@ ROWS = {
         "terminal charge, current and carrier fields; plasma dispersion shift",
         front=False,
     ),
+    "kerr_driven": Row(
+        "Kerr driven",
+        "port waves and kept fields of the intensity-dependent ramp states",
+        front=False,
+    ),
     # measurements of a rise on a held mode: the mode's
     # inputs raise, the rise and the thermo-optic coefficient differentiate
     "thermo_optic_shift": Row(
@@ -315,6 +320,7 @@ PROBLEMS = {
     "dissipated_power_blend": Problem("dissipated_power", "lower"),
     "electromagnetic_heating": Problem("electromagnetic_heating", "rise.coefficients"),
     "drift_diffusion": Problem("drift_diffusion", "charge"),
+    "kerr_driven": Problem("kerr_driven", "port_waves", "wave"),
     # thermal and DC conduction; the heat through a sink and a cut, steady
     # and transient, on the thermal rows
     "steady_thermal": Problem("steady_thermal", "temperature.coefficients"),
@@ -367,6 +373,10 @@ OFF_GRID = {
     "bias": "bias voltages",
     # the semiconductor rows of a drift-diffusion material
     "semiconductor": "semiconductor material rows",
+    # a Kerr driven problem's nonlinear coefficients and incident powers
+    "nonlinear_index": "Kerr nonlinear index",
+    "two_photon_absorption": "two-photon absorption",
+    "power": "incident powers",
     # an electromagnetic heat source's drive, ("drive", ...)
     "drive": "incident powers and phases",
     # a thermal boundary's value, ("boundary", <index>, <value>)
@@ -390,6 +400,8 @@ OFF_GRID_GROUPS = (
     ("thermo_optic_coefficient",),
     ("heat",),
     ("doping", "bias", "semiconductor"),
+    ("nonlinear_index", "two_photon_absorption"),
+    ("power",),
     ("drive",),
     ("boundary_value",),
 )
@@ -435,6 +447,9 @@ GRID_LABELS = {
     "transient_thermal x node coordinates": ("transient_thermal", "nodes"),
     "dc_conduction x node coordinates": ("dc_conduction", "nodes"),
     "drift_diffusion x node coordinates": ("drift_diffusion", "nodes"),
+    # a Kerr driven line is 2D: its nodes and sheets are refused by the 2D solve
+    "KerrDriven x node coordinates": ("kerr_driven", "nodes"),
+    "KerrDriven x sheet fill": ("kerr_driven", "fill"),
 }
 #: What each raises row asks for, in the site's words, by the test's label (the
 #: match key). A row off the grid with no label here, or a label with no row,
@@ -788,6 +803,17 @@ RAISES_LABELS = {
         "`NetworkParameters.fit_rational`, with respect to S, its reference "
         "impedance or the fit's weights (the time responses of S differentiate)"
     ),
+    "KerrDriven x nonlinear anisotropy": (
+        "`KerrDriven` with respect to the nonlinear anisotropy (a crystal constant)"
+    ),
+    "KerrDriven x permittivity field at the port face": (
+        "`KerrDriven` with respect to a design at a wave port face (the port "
+        "mode does not follow the intensity-dependent solve)"
+    ),
+    "KerrDriven x a state on a turning point": (
+        "`KerrDriven` at a power on a turning point of its response curve, "
+        "where the state has no derivative"
+    ),
     "thermo-optic shift x optical permittivity": (
         "`thermo_optic_shift`, with respect to the optical model's permittivity, "
         "loss tangent, permeability or conductivity (the mode is held constant; "
@@ -846,6 +872,9 @@ def _input_column(kind) -> str | None:
         "doping",
         "bias",
         "semiconductor",
+        "nonlinear_index",
+        "two_photon_absorption",
+        "power",
     ):
         return None
     raise CapabilitiesError(
@@ -869,6 +898,8 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "doping"
     if kind[0] == "problem" and kind[1] == "._voltages":
         return "bias"
+    if kind[0] == "problem" and kind[1] == "._powers":
+        return "power"
     if kind[0] in LEAF_INPUTS:
         return LEAF_INPUTS[kind[0]]
     # the rise a thermo-optic measurement reads (no cell, no group)

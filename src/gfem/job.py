@@ -108,6 +108,7 @@ from gfem.problems import (
     Driven,
     Eigenmode,
     Electrostatic,
+    KerrDriven,
     MechanicalEigenmode,
     Piezoelectric,
     PortMode,
@@ -122,6 +123,7 @@ from gfem.results import (
     EigenmodeResult,
     ElectrostaticResult,
     Field,
+    KerrDrivenResult,
     MechanicalEigenmodeResult,
     NetworkParameters,
     PiezoelectricResult,
@@ -1097,6 +1099,7 @@ for _cls in (
     SteadyThermalResult,
     TransientThermalResult,
     DriftDiffusionResult,
+    KerrDrivenResult,
 ):
     _codec.register(_cls)
 _codec.register(EigenmodeResult, to_args=_with_layer_args)
@@ -1226,6 +1229,24 @@ _codec.register(
         a["doping"], a["bias"], frequencies=a["frequencies"]
     ),
     names=("doping", "bias", "frequencies"),
+)
+_codec.register(
+    KerrDriven,
+    to_args=lambda p, _: {
+        "frequency": p.frequency,
+        "incident_power": p._powers,  # noqa: SLF001
+        "excite": p.excite,
+        "polarization": p.polarization,
+        "keep_fields": p.keep_fields,
+    },
+    from_args=lambda a, _: KerrDriven(
+        a["frequency"],
+        incident_power=a["incident_power"],
+        excite=a["excite"],
+        polarization=a.get("polarization"),
+        keep_fields=a.get("keep_fields", False),
+    ),
+    names=("frequency", "incident_power", "excite", "polarization", "keep_fields"),
 )
 _codec.register(
     TransientThermal,

@@ -64,3 +64,37 @@ def absorbed(frequency, polarization, eps):
     """``1 - |S11|^2 - |S21|^2`` of the loaded line: the section's loss per 1 W."""
     s11, s21 = loaded_line(frequency, polarization, eps=eps)
     return 1 - abs(s11) ** 2 - abs(s21) ** 2
+
+
+def line_mesh(path, h):
+    """The loaded line on a structured triangle grid of pitch ``h`` mm, as a Mesh.
+
+    Written to ``path`` (a ``.msh``) without a mesher, so the same triangles
+    come out on every platform and a discretization error measured once holds
+    everywhere. Regions: ``design`` (the section) and ``feed``; ports
+    ``port1`` and ``port2``; ``side`` is the PMC walls. ``h`` divides the
+    length and the width.
+    """
+    import structured_meshes as sm
+
+    import gfem
+
+    edges = (
+        np.linspace(0, LENGTH, round(LENGTH / h) + 1),
+        np.linspace(0, WIDTH, max(1, round(WIDTH / h)) + 1),
+        np.array([0, 1]),
+    )
+
+    def area(centroid):
+        return "design" if SECTION[0] < centroid[0] < SECTION[1] else "feed"
+
+    def line(centroid):
+        x, y, z = centroid
+        if abs(x) < 1e-9 or abs(x - LENGTH) < 1e-9:
+            return "port1" if abs(x) < 1e-9 else "port2"
+        if abs(y) < 1e-9 or abs(y - WIDTH) < 1e-9:
+            return "side"
+        return "" if 1e-9 < z < 1 - 1e-9 else "plates"
+
+    sm.write_msh22(path, sm.z0_face(sm.structured(edges, area, line)))
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")

@@ -316,6 +316,15 @@ Nonlinear anisotropy
   The ratio $\rho = 3\chi_{1122}/\chi_{1111}$ of a cubic crystal's Kerr tensor, the
   material field `nonlinear_anisotropy`; $\rho = 1$ is isotropic. See {doc}`recipes/crystal-kerr`.
 
+Kerr polarization
+  The third-order polarization $\tfrac34\varepsilon_0\chi|E|^2E$ of a field in a region with `nonlinear_index` or `two_photon_absorption`, taken at the quadrature points of a {py:obj}`gfem.KerrDriven` solve. See {doc}`recipes/kerr-ring-bistability`.
+
+Turning point
+  An incident power where the self-consistent response curve folds back, so that a power sweep jumps there. See {doc}`recipes/kerr-ring-bistability`.
+
+Ramp state
+  The steady state reached at a requested power by a slow ramp up from zero or back down from the largest requested power. See {doc}`recipes/kerr-ring-bistability`.
+
 Raman gain
   The modal gain $g_{ab}$ in 1/(W m) of a Stokes mode pumped by another
   {term}`port mode`, from the material's `raman_spectrum`, given by

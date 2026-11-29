@@ -1432,13 +1432,14 @@ class Material:
             values along `axes`) it is the change :math:`n_2 I` of the index
             of light polarized along each principal axis. Read by
             `gfem.kerr_nonlinearity` and
-            `gfem.kerr_coupling` only, never by a solve. ``None`` means no
-            Kerr effect.
+            `gfem.kerr_coupling` and `gfem.KerrDriven`; `gfem.Driven`
+            ignores it. ``None`` means no Kerr effect.
         two_photon_absorption: The two-photon absorption coefficient
             :math:`\beta_\mathrm{TPA}`, the intensity-dependent loss
             :math:`\delta\alpha = \beta_\mathrm{TPA} I`, in m/W: one real
-            number, :math:`\ge 0`. Read by `gfem.kerr_nonlinearity` and
-            `gfem.kerr_coupling` only. ``None`` means none.
+            number, :math:`\ge 0`. Read by `gfem.kerr_nonlinearity`,
+            `gfem.kerr_coupling` and `gfem.KerrDriven`; `gfem.Driven`
+            ignores it. ``None`` means none.
         nonlinear_anisotropy: The anisotropy :math:`\rho =
             3\chi_{1122}/\chi_{1111}` of a cubic crystal's Kerr effect (1.27
             for silicon at 1.2 to 2.4 um), one real number, the same for
@@ -1448,7 +1449,8 @@ class Material:
             n_2^{[110]}/(1+\rho)`. A field along the unit vector :math:`u`
             of the crystal frame sees
             :math:`\rho + (1-\rho)\sum_s u_s^4` times that value. Read by
-            `gfem.kerr_nonlinearity` and `gfem.kerr_coupling` only. ``None``
+            `gfem.kerr_nonlinearity`, `gfem.kerr_coupling` and
+            `gfem.KerrDriven`; `gfem.Driven` ignores it. ``None``
             means isotropic (:math:`\rho = 1`, whatever `axes`).
         raman_spectrum: The bulk Raman gain, a `gfem.RamanSpectrum` (its
             ``symmetry`` is ``"cubic"`` for silicon, on this material's
@@ -2545,7 +2547,8 @@ class MaterialField:
     of `Material`; ``density=`` is the deprecated name of `mass_density`.
     `nonlinear_index` (:math:`n_2`, m^2/W, any sign) and `two_photon_absorption`
     (:math:`\beta_\mathrm{TPA}`, m/W, :math:`\ge 0`) are real too; only
-    `gfem.kerr_nonlinearity` and `gfem.kerr_coupling` read them.
+    `gfem.kerr_nonlinearity`, `gfem.kerr_coupling` and `gfem.KerrDriven` read
+    them (without `eps_r`, :math:`n^2 = 1` there, as in the linear solve).
 
     The semiconductor rows (`intrinsic_carrier_density`, `electron_lifetime`,
     `hole_lifetime`, `trap_level`, `electron_auger_coefficient`,

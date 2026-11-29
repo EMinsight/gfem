@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         Driven,
         Eigenmode,
         Electrostatic,
+        KerrDriven,
         MechanicalEigenmode,
         Piezoelectric,
         PortMode,
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
         DrivenResult,
         EigenmodeResult,
         ElectrostaticResult,
+        KerrDrivenResult,
         MechanicalEigenmodeResult,
         PiezoelectricResult,
         PortModeResult,
@@ -101,6 +103,15 @@ def solve(
     comm: Any = None,
     cache: str | os.PathLike | None = None,
 ) -> DrivenResult: ...
+@overload
+def solve(
+    model: Model,
+    problem: KerrDriven,
+    *,
+    options: SolverOptions | None = None,
+    comm: Any = None,
+    cache: str | os.PathLike | None = None,
+) -> KerrDrivenResult: ...
 @overload
 def solve(
     model: Model,
