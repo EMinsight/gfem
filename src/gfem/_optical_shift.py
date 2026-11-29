@@ -19,6 +19,7 @@ import scipy.constants
 
 from gfem._checks import is_traced
 from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
@@ -132,53 +133,214 @@ def _check_model(model: Any, owner: str) -> None:
         raise TypeError(f"{owner} needs a gfem.Model, got {type(model).__name__}.")
 
 
+@dataclasses.dataclass(frozen=True, eq=False)
+class _Request:
+    """What a shift asks of its port mode: the port, the frequency, the mode.
+
+    ``mode`` is the mode number (``None``: the port's own), or the
+    `gfem.PortModeResult` the caller solved.
+    """
+
+    port: str
+    frequency: float
+    mode: Any
+
+
+def _request(owner: str, port: Any, frequency: Any, mode: Any) -> _Request:
+    """The port, frequency and mode of a shift, from its arguments.
+
+    With a `gfem.PortModeResult` as ``mode``, ``port`` and ``frequency`` may be
+    left out (the result's are taken) and must equal the result's when given.
+
+    Raises:
+        TypeError: ``port`` or ``frequency`` is missing beside an int or
+            ``None`` ``mode``.
+        ValueError: A ``port`` or ``frequency`` differs from the result's, the
+            result has not one frequency row, or a frequency is malformed.
+        NotImplementedError: The result is a bent mode.
+    """
+    from gfem._mode_overlap import refuse_bend
+    from gfem.results import PortModeResult
+
+    if not isinstance(mode, PortModeResult):
+        for name, value in (("port", port), ("frequency", frequency)):
+            if value is None:
+                raise TypeError(
+                    f"{owner}: {name} is needed unless mode is a "
+                    "gfem.PortModeResult (which carries its own)."
+                )
+        return _Request(port, _frequency(frequency, owner), mode)
+    rows = np.atleast_1d(np.asarray(mode.frequency, float))
+    if rows.size != 1:
+        raise ValueError(
+            f"{owner}: the mode result has {rows.size} frequency rows; a shift "
+            "weighs one: solve gfem.PortMode at one frequency."
+        )
+    refuse_bend(owner, mode)
+    if port is not None and port != mode.port:
+        raise ValueError(
+            f"{owner}: port {port!r} is not the mode result's port {mode.port!r}."
+        )
+    own = float(rows[0])
+    if frequency is not None and _frequency(frequency, owner) != own:
+        raise ValueError(
+            f"{owner}: frequency {frequency!r} Hz is not the mode result's "
+            f"frequency {own!r} Hz."
+        )
+    return _Request(mode.port, own, mode)
+
+
+_LOSSLESS = (
+    "{owner}: the first-order shift weighs the mode of a lossless section, which "
+    "has no derivative with respect to region {region!r}'s {name}. Wrap it in "
+    "jax.lax.stop_gradient to use its value without its derivative."
+)
+_SOLVED_OUTSIDE = (
+    "{owner}: region {region!r}'s {name} is computed inside jax.grad, but the "
+    "mode result was solved with constants: its field carries no derivative "
+    "with respect to it and the gradient would miss the mode's. Solve the mode "
+    "with gfem.solve on the model passed here, inside the function."
+)
+
+
+def _check_traced_materials(
+    model: Model, tets: np.ndarray, owner: str, *, solved_inside: bool
+) -> None:
+    """Refuse the traced inputs of a section the first-order weights cannot follow.
+
+    A traced ``tan_delta``, ``conductivity`` or complex ``eps_r`` of a region of
+    the section raises: the weights are those of a lossless mode. With
+    ``solved_inside`` False (a mode result with a concrete field), a traced
+    ``eps_r`` or ``mu_r`` raises too: the field carries no derivative with
+    respect to it.
+
+    Raises:
+        NonDifferentiableError: As above.
+    """
+    for region in _region_rows(model.mesh, tets):
+        material = model.materials[region]
+        for name in ("tan_delta", "conductivity", "eps_r", "mu_r"):
+            value = getattr(material, name, None)
+            if value is None or not is_traced(value):
+                continue
+            lossy = name in ("tan_delta", "conductivity") or (
+                name == "eps_r" and jnp.iscomplexobj(value)
+            )
+            if lossy:
+                raise NonDifferentiableError(
+                    _LOSSLESS.format(owner=owner, region=region, name=name)
+                )
+            if not solved_inside:
+                raise NonDifferentiableError(
+                    _SOLVED_OUTSIDE.format(owner=owner, region=region, name=name)
+                )
+
+
+def _index(material: Material | MaterialField, pos: np.ndarray) -> Any:
+    r""":math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` of elements ``pos`` of a region.
+
+    The material of a lossless, isotropic carrying region: a traced
+    `gfem.MaterialField` value differentiates.
+    """
+    eps = 1.0 if material.eps_r is None else material.eps_r
+    return jnp.sqrt(jnp.real(jnp.asarray(_values(eps, pos))))
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _Read:
+    """What `_waves` needs of a reader: the section's elements, no layer ones."""
+
+    cells: np.ndarray
+    keep: np.ndarray
+
+
+def _read(model: Model, section: Any, frequency: Any, port: str, owner: str) -> _Read:
+    """The section's owner elements and the mask of those outside a layer."""
+    del frequency, port, owner
+    from gfem._mode_overlap import _elements
+    from gfem._pml import layer_tetrahedra
+
+    cells, _ = _elements(model, section)
+    layer = (
+        layer_tetrahedra(model.mesh, model.pml) if len(section.normal) == 3 else None
+    )
+    return _Read(cells, np.ones(len(cells), bool) if layer is None else ~layer[cells])
+
+
 def _mode_weights(
     model: Model,
     port: str,
     frequency: float,
-    mode: int | None,
+    mode: Any,
     faces: np.ndarray,
     *,
     tensor: bool = False,
-    rule: type | None = None,
+    owner: str = "the optical shift",
 ) -> tuple[int, jax.Array, jax.Array, float]:
     r"""The port's mode on ``model`` and its first-order weight per section triangle.
+
+    The mode is solved by `gfem.solve` (``gfem.PortMode``) or taken from a
+    result, and the weights are formed in JAX from its degree-:math:`4p`
+    quadrature columns, so they differentiate with the mode's field, the
+    materials it reads and the section's nodes. A triangle on a perfectly
+    matched layer weighs zero.
 
     Args:
         model: The optical model.
         port: The wave port's name.
         frequency: The frequency, Hz.
-        mode: The mode number, or ``None`` for the port's.
+        mode: The mode number, ``None`` for the port's, or a solved
+            `gfem.PortModeResult` (of this model, one frequency).
         faces: The gfem triangles of the port's section, the order of the
             weights.
         tensor: The real symmetric 3x3 weight
             :math:`W_t = \tfrac{c\varepsilon_0}{4}\mathrm{Re}\int_t E_0E_0^H\,dA`
-            (global frame) instead of the scalar one; its trace is the
-            scalar weight over :math:`2 n_{0,t}`.
-        rule: The weights rule (a `ShiftWeightsRule` whose refusals name
-            the shift), ``None`` for the thermo-optic one.
+            (global frame) instead of its trace
+            :math:`u_t = \tfrac{c\varepsilon_0}{4}\int_t |E_0|^2\,dA`, the
+            energy weight: the shift's scalar weight is :math:`2 n_{0,t} u_t`.
+        owner: The caller's name, for the messages.
 
     Returns:
-        The mode number, ``n_eff`` (a constant), the weights (``(n_tri,)``
-        :math:`w_t`, with
-        :math:`\delta n_\mathrm{eff} = \sum_t w_t (dn/dT)_t \Delta T_t`, or
-        ``(n_tri, 3, 3)`` :math:`W_t` with ``tensor``, in the order of
-        ``faces``) and ``k0`` (1/m).
-    """
-    from gfem._adjoint import solve_vjp
-    from gfem._engine.thermo_optic import ShiftWeightsRule
-    from gfem.options import SolverOptions
-    from gfem.problems import PortMode
+        The mode number, ``n_eff``, the weights (``(n_tri,)`` :math:`u_t` or
+        ``(n_tri, 3, 3)`` :math:`W_t`, in the order of ``faces``) and ``k0``
+        (1/m).
 
-    problem = PortMode(port, frequency, mode=mode)
-    made = (rule or ShiftWeightsRule)(
-        model, problem, SolverOptions(), faces, tensor=tensor
+    Raises:
+        NonDifferentiableError: A traced loss of a section region, or a traced
+            ``eps_r`` or ``mu_r`` with a mode result of concrete field.
+        RuntimeError: The port's section is not the one of ``faces``.
+    """
+    from gfem._mode_overlap import _vector, _waves
+    from gfem.problems import PortMode
+    from gfem.results import PortModeResult
+    from gfem.solve import solve
+
+    section_faces, tets = _section(model, _wave_port(model, port))
+    if not np.array_equal(section_faces, faces):  # pragma: no cover
+        raise RuntimeError("the port section's triangles changed")
+    given = isinstance(mode, PortModeResult)
+    solved_inside = given and is_traced(_vector(mode.e_field))
+    _check_traced_materials(
+        model, tets, owner, solved_inside=solved_inside or not given
     )
-    if is_traced(model):
-        outputs = solve_vjp(made, model, problem)
-    else:
-        outputs, _ = made.forward(model, keep=False)
+    result = mode if given else solve(model, PortMode(port, frequency, mode=mode))
+    waves = _waves(model, result, owner, _read, shape=True)
+    e = waves.row(waves.vectors[0])
+    c_eps0 = scipy.constants.c * scipy.constants.epsilon_0
+    weights = c_eps0 / 4 * jnp.einsum("eq,eqi,eqj->eij", waves.weights, e, jnp.conj(e))
+    weights = jnp.real(weights)
+    weights = (weights + jnp.swapaxes(weights, 1, 2)) / 2
+    # the section's triangles in the order of `faces`
+    own = np.asarray(waves.section.faces)
+    order = np.argsort(own)
+    where = order[np.minimum(np.searchsorted(own, faces, sorter=order), len(own) - 1)]
+    if not np.array_equal(own[where], faces):  # pragma: no cover
+        raise RuntimeError("the port section's triangles changed")
+    if not np.array_equal(np.asarray(waves.materials.cells)[where], tets):
+        raise RuntimeError("the port section's tetrahedra changed")  # pragma: no cover
+    weights = weights[where]
+    if not tensor:
+        weights = jnp.trace(weights, axis1=1, axis2=2)
     k0 = 2 * math.pi * frequency / scipy.constants.c
-    gamma = jnp.asarray(outputs["gamma"])[0]
-    n_eff = jnp.real(gamma / (1j * k0))
-    return made.mode, n_eff, jnp.asarray(outputs["weights"]), k0
+    n_eff = jnp.real(jnp.asarray(result.gamma)[0] / (1j * k0))
+    return int(result.mode), n_eff, weights, k0

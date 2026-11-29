@@ -43,21 +43,24 @@ from gfem._field import Field
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._optical_shift import (
     _check_model,
-    _frequency,
+    _index,
     _lossy,
     _mode_weights,
     _region_rows,
+    _request,
     _Sampling,
     _section,
     _values,
     _wave_port,
 )
 from gfem._pytree import register_fields
+from gfem.errors import NonDifferentiableError
 from gfem.thermal import Trace
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
     from gfem.model import Model
+    from gfem.results import PortModeResult
 
 __all__ = ["RoutePhase", "ThermoOpticShift", "route_phase", "thermo_optic_shift"]
 
@@ -65,7 +68,11 @@ __all__ = ["RoutePhase", "ThermoOpticShift", "route_phase", "thermo_optic_shift"
 def _coefficients(
     model: Model, port: str, tets: np.ndarray, owner: str = "thermo_optic_shift"
 ) -> jax.Array:
-    """dn/dT of each tetrahedron behind the section (0 where none is given).
+    r"""The factor :math:`2 n_0\,dn/dT` of each tetrahedron behind the section.
+
+    :math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` is the material's own, a
+    traced `gfem.MaterialField` value included; 0 where no coefficient is
+    given.
 
     Raises:
         ValueError: No region behind the section has a coefficient.
@@ -103,7 +110,7 @@ def _coefficients(
                 "version. Give the region an isotropic eps_r."
             )
         given = True
-        out = out.at[rows].set(_values(coefficient, pos))
+        out = out.at[rows].set(2 * _index(material, pos) * _values(coefficient, pos))
     if not given:
         regions = ", ".join(repr(r) for r in _region_rows(mesh, tets))
         raise ValueError(
@@ -183,7 +190,7 @@ register_fields(_ShiftTrace, ("_weights",))
 class ThermoOpticShift:
     r"""The first-order thermo-optic shift of a wave port's mode.
 
-    The mode is solved once on the optical model and held constant: the
+    The mode is solved once on the optical model: the
     shift is exactly linear in the rise and in the thermo-optic coefficient,
     and differentiable with respect to both (through the rise,
     the thermal inputs).
@@ -193,7 +200,7 @@ class ThermoOpticShift:
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
         n_eff: The unperturbed effective index (real; the section is
-            lossless), a constant.
+            lossless), differentiable with the mode.
         delta_n_eff: The change of the effective index for the rise given,
             ``None`` without one.
         phase_per_length: ``k0 delta_n_eff``, rad/m, ``None`` without a
@@ -250,9 +257,9 @@ def thermo_optic_shift(
     model: Model,
     rise: Field | None,
     *,
-    port: str,
-    frequency: float,
-    mode: int | None = None,
+    port: str | None = None,
+    frequency: float | None = None,
+    mode: int | PortModeResult | None = None,
 ) -> ThermoOpticShift:
     r"""The first-order thermo-optic shift of a wave port's mode.
 
@@ -275,13 +282,21 @@ def thermo_optic_shift(
     from electromagnetic solves (``excluded={"em": [...]}``), or a separate
     window model around one core in the same coordinates. The mode is the
     port's (``mode=None``) or the one given, as `gfem.PortMode` picks it;
-    exclusions or a window make the core's mode the first.
+    exclusions or a window make the core's mode the first. ``mode`` may also
+    be the `gfem.PortModeResult` of that mode on ``model`` (one frequency, not
+    bent), so that several shifts of one section solve it once; ``port`` and
+    ``frequency`` may then be left out and must equal the result's when given.
 
     Under `jax.grad` the shift differentiates with respect to the rise (the
-    thermal inputs behind it) and the thermo-optic coefficient. The mode is
-    held constant, so the optical model's ``eps_r``, ``tan_delta``,
-    ``mu_r``, ``conductivity`` and node coordinates raise
-    `gfem.NonDifferentiableError`.
+    thermal inputs behind it), the thermo-optic coefficient and the optical
+    model's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,e}`).
+    A loss of a section region (``tan_delta``, ``conductivity``, a complex
+    ``eps_r``) has no derivative: the shift weighs the mode of a lossless
+    section. The node coordinates of ``model`` raise
+    `gfem.NonDifferentiableError`: the mode and the rise's sampling points are
+    held. With a ``mode`` result, differentiate the optical model by solving
+    the mode with `gfem.solve` on the model passed here, inside the
+    differentiated function.
 
     Example:
         P_pi of a heater driven at power per length ``P1`` (W/m)::
@@ -297,33 +312,51 @@ def thermo_optic_shift(
         rise: The temperature rise, a scalar `gfem.Field` on any mesh that
             holds the section's elements (``SteadyThermalResult.rise``), or
             ``None`` for the mode and `ThermoOpticShift.trace` only.
-        port: The wave port's name.
-        frequency: One frequency, Hz.
-        mode: Which mode (1 = the most propagating), or ``None`` for the
-            wave port's own.
+        port: The wave port's name; optional with a ``mode`` result.
+        frequency: One frequency, Hz; optional with a ``mode`` result.
+        mode: Which mode (1 = the most propagating), ``None`` for the
+            wave port's own, or the `gfem.PortModeResult` of that mode on
+            ``model``.
 
     Returns:
         The shift: ``n_eff``, ``delta_n_eff``, ``phase_per_length`` and
         ``trace()``.
 
     Raises:
-        ValueError: ``port`` is not a wave port of the model, a sequence of
-            frequencies is given, no element of the section has a
-            thermo_optic_coefficient, or a section element lies outside the
+        ValueError: ``port`` is not a wave port of the model, ``port`` or
+            ``frequency`` differs from the ``mode`` result's, the result has not one
+            frequency, a sequence of frequencies is given, no element of the section
+            has a thermo_optic_coefficient, or a section element lies outside the
             rise's mesh or support (the message names the point).
         NotImplementedError: The section is lossy (a complex ``eps_r``, a
             ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
-            law), or a region with a coefficient is anisotropic.
-        TypeError: ``rise`` is not a scalar `gfem.Field`.
+            law), a region with a coefficient is anisotropic, or ``mode`` is
+            a bent result.
+        TypeError: ``rise`` is not a scalar `gfem.Field`, or ``port`` or
+            ``frequency`` is missing with an int or ``None`` ``mode``.
+        NonDifferentiableError: Under `jax.grad`, the optical model's node
+            coordinates, a ``tan_delta``, ``conductivity`` or complex
+            ``eps_r`` of a section region, or an ``eps_r`` or ``mu_r`` with
+            a ``mode`` result solved outside the differentiated function.
     """
     _check_model(model, "thermo_optic_shift")
-    f = _frequency(frequency, "thermo_optic_shift")
+    request = _request("thermo_optic_shift", port, frequency, mode)
+    port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
     coefficients = _coefficients(model, port, tets)
+    if is_traced(model.mesh.nodes):
+        raise NonDifferentiableError(
+            "thermo_optic_shift: gfem cannot differentiate the thermo-optic shift "
+            "with respect to the optical model's node coordinates: the rise is "
+            "read at fixed points of the optical elements. Wrap them in "
+            "jax.lax.stop_gradient to use their value without their derivative."
+        )
     owner = f"thermo_optic_shift (wave port {port!r})"
     if rise is not None:
         rise_e = _element_rise(rise, model.mesh, tets, owner)
-    found, n_eff, weights, k0 = _mode_weights(model, port, f, mode, faces)
+    found, n_eff, weights, k0 = _mode_weights(
+        model, port, f, request.mode, faces, owner="thermo_optic_shift"
+    )
     weights = weights * coefficients
     trace = _ShiftTrace(
         _weights=k0 * weights,
@@ -669,7 +702,7 @@ register_fields(_RouteTrace, ("_weights",))
 class RoutePhase:
     """The thermo-optic phase along named routes through a 3D rise.
 
-    One optical window's first-order weights (its mode held constant)
+    One optical window's first-order weights
     swept along each route: exactly linear in the rise and in the
     window's thermo-optic coefficient, and differentiable with respect to
     both.
@@ -678,7 +711,8 @@ class RoutePhase:
         port: The window's wave port.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
-        n_eff: The window's unperturbed effective index, a constant.
+        n_eff: The window's unperturbed effective index, differentiable with
+            the mode.
         phase: Per route name, the extra phase delay along the route, rad
             (positive for a positive coefficient and rise); ``None`` without
             a rise. ``P_pi = pi * steady.power / phase[name]``.
@@ -788,11 +822,11 @@ def route_phase(
     rise: Field | None,
     *,
     routes: Mapping[str, Any],
-    port: str,
-    frequency: float,
+    port: str | None = None,
+    frequency: float | None = None,
     up: Any = (0.0, 0.0, 1.0),
     spacing: float = 0.5e-6,
-    mode: int | None = None,
+    mode: int | PortModeResult | None = None,
 ) -> RoutePhase:
     """The thermo-optic phase along routes through a 3D temperature rise.
 
@@ -817,8 +851,14 @@ def route_phase(
 
     Under `jax.grad` the phase differentiates with respect to the rise (the
     thermal inputs behind it) and the window's thermo-optic coefficient;
-    the window's permittivity, losses, permeability and node coordinates
-    raise `gfem.NonDifferentiableError` (the mode is held constant).
+    the window's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,t}`)
+    also differentiate. A loss of a section region has no derivative (the
+    mode is that of a lossless section) and the window's node coordinates
+    raise `gfem.NonDifferentiableError`. ``mode`` may be the
+    `gfem.PortModeResult` of the window's mode (one frequency, not bent);
+    ``port`` and ``frequency`` may then be left out. With a result, solve
+    it with `gfem.solve` on the window, inside the differentiated function,
+    to differentiate the window.
 
     Example:
         P_pi of a spiral and the phase of one pass::
@@ -840,12 +880,13 @@ def route_phase(
             stations and `RoutePhase.trace` only.
         routes: Name to an ``(N, 3)`` polyline in m (the guide's reference
             line, at least two distinct points). Fixed numbers.
-        port: The window's wave port.
-        frequency: One frequency, Hz.
+        port: The window's wave port; optional with a ``mode`` result.
+        frequency: One frequency, Hz; optional with a ``mode`` result.
         up: The wafer normal (any length), a fixed vector.
         spacing: The largest station spacing, m.
-        mode: Which mode (1 = the most propagating), or ``None`` for the
-            wave port's own.
+        mode: Which mode (1 = the most propagating), ``None`` for the
+            wave port's own, or the `gfem.PortModeResult` of that mode on
+            ``window``.
 
     Returns:
         The phase per route: ``phase``, ``phase_per_length``,
@@ -853,18 +894,26 @@ def route_phase(
 
     Raises:
         TypeError: ``routes``, ``up`` or ``spacing`` is traced or malformed,
-            or ``rise`` is not a scalar `gfem.Field`.
-        ValueError: A route has fewer than two distinct points or a segment
-            parallel to ``up`` (named), a placed window samples outside the
-            rise's mesh or support (the route and the station's arc length
-            named), the port's surface is not in a plane z = constant, no
-            section element has a thermo_optic_coefficient, or a sequence of
-            frequencies is given.
+            ``rise`` is not a scalar `gfem.Field`, or ``port`` or
+            ``frequency`` is missing with an int or ``None`` ``mode``.
+        ValueError: ``port`` or ``frequency`` differs from the ``mode`` result's or
+            the result has not one frequency, a route has fewer than two distinct
+            points or a segment parallel to ``up`` (named), a placed window samples
+            outside the rise's mesh or support (the route and the station's arc length
+            named), the port's surface is not in a plane z = constant, no section
+            element has a thermo_optic_coefficient, or a sequence of frequencies is
+            given.
         NotImplementedError: The window's section is lossy, a region with a
-            coefficient is anisotropic, or the rise is split across ranks.
+            coefficient is anisotropic, the rise is split across ranks, or
+            ``mode`` is a bent result.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region, or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     _check_model(window, "route_phase")
-    f = _frequency(frequency, "route_phase")
+    request = _request("route_phase", port, frequency, mode)
+    port, f = request.port, request.frequency
     paths = _routes(routes)
     up_v = _fixed(up, "up")
     if up_v.shape != (3,) or not np.isfinite(up_v).all() or not up_v.any():
@@ -877,7 +926,9 @@ def route_phase(
     faces, tets = _section(window, _wave_port(window, port))
     coefficients = _coefficients(window, port, tets, "route_phase")
     # first: a perturbed window input raises by name before its nodes are read
-    found, n_eff, weights, k0 = _mode_weights(window, port, f, mode, faces)
+    found, n_eff, weights, k0 = _mode_weights(
+        window, port, f, request.mode, faces, owner="route_phase"
+    )
     corners = _window_corners(window, faces, port)
     samplers = {}
     for name, points in paths.items():

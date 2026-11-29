@@ -51,7 +51,6 @@ from gfem.acousto_optic import (
     _contribution,
     _crystal,
     _mean_strain_of,
-    _weights_rule,
 )
 from gfem.errors import NonDifferentiableError
 
@@ -558,7 +557,7 @@ def _solve_weights(
         mode,
         setup.faces,
         tensor=True,
-        rule=_weights_rule(),
+        owner="the optomechanical overlap",
     )
     return weights
 
@@ -670,7 +669,6 @@ def _solve_pair_weights(
         PortMode(port, setup.frequency, mode=mode),
         SolverOptions(),
         setup.faces,
-        tensor=True,
     )
     outputs, _ = made.forward(optical, keep=False)
     h = np.asarray(outputs["weights"])

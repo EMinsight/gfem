@@ -35,10 +35,10 @@ from gfem._materials import (
 )
 from gfem._optical_shift import (
     _check_model,
-    _frequency,
     _lossy,
     _mode_weights,
     _region_rows,
+    _request,
     _section,
     _wave_port,
 )
@@ -48,6 +48,7 @@ from gfem.errors import NonDifferentiableError
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
     from gfem.model import Model
+    from gfem.results import PortModeResult
 
 __all__ = ["ElectroOpticShift", "electro_optic_shift"]
 
@@ -58,7 +59,7 @@ _OWNER = "electro_optic_shift"
 class ElectroOpticShift:
     r"""The first-order electro-optic shift of a wave port's mode, per volt.
 
-    The mode is solved once on the optical model and held constant: the
+    The mode is solved once on the optical model: the
     shift is exactly linear in the potential and in the electro-optic
     tensor. Per volt means per volt on the terminal whose potential was
     given (1 V there, 0 V on the other terminals and the ground); a drive
@@ -69,7 +70,7 @@ class ElectroOpticShift:
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
         n_eff: The unperturbed effective index (real; the section is
-            lossless), a constant.
+            lossless), differentiable with the mode.
         delta_n_eff_per_volt: :math:`\partial n_\mathrm{eff}/\partial V`,
             1/V.
         phase_per_length_per_volt: :math:`k_0\,\partial n_\mathrm{eff}/
@@ -279,9 +280,9 @@ def electro_optic_shift(
     model: Model,
     potential: Field,
     *,
-    port: str,
-    frequency: float,
-    mode: int | None = None,
+    port: str | None = None,
+    frequency: float | None = None,
+    mode: int | PortModeResult | None = None,
 ) -> ElectroOpticShift:
     r"""The first-order electro-optic shift of a wave port's mode, per volt.
 
@@ -318,7 +319,18 @@ def electro_optic_shift(
     the static and the optical crystal the same ``axes``, which the
     shift cannot check. The mode is the port's (``mode=None``) or the one
     given, as `gfem.PortMode` picks it; exclusions or a window make the
-    core's mode the first.
+    core's mode the first. ``mode`` may also be the `gfem.PortModeResult` of
+    that mode on ``model`` (one frequency, not bent), so that several shifts
+    of one section solve it once; ``port`` and ``frequency`` may then be left
+    out and must equal the result's when given.
+
+    `jax.grad` reaches the optical model's ``eps_r`` and ``mu_r`` (through
+    the mode and the permittivity factors of :math:`\Delta\varepsilon_t`),
+    as well as the tensor and the potential. A loss of a section region
+    (``tan_delta``, ``conductivity``, a complex ``eps_r``) has no derivative:
+    the shift weighs the mode of a lossless section. With a ``mode`` result,
+    differentiate the optical model by solving the mode with `gfem.solve` on
+    the model passed here, inside the differentiated function.
 
     `jax.grad` reaches the electrostatic mesh's node coordinates (an
     electrode gap through a `gfem.shape.boundary_morph` of the electrostatic
@@ -361,10 +373,11 @@ def electro_optic_shift(
         potential: One terminal's potential, a scalar `gfem.Field`
             (``ElectrostaticResult.potential["name"]``), at 1 V on that
             terminal.
-        port: The wave port's name.
-        frequency: One frequency, Hz.
-        mode: Which mode (1 = the most propagating), or ``None`` for the
-            wave port's own.
+        port: The wave port's name; optional with a ``mode`` result.
+        frequency: One frequency, Hz; optional with a ``mode`` result.
+        mode: Which mode (1 = the most propagating), ``None`` for the
+            wave port's own, or the `gfem.PortModeResult` of that mode on
+            ``model``.
 
     Returns:
         The shift: ``n_eff``, ``delta_n_eff_per_volt``,
@@ -373,25 +386,30 @@ def electro_optic_shift(
     Raises:
         TypeError: ``model`` is not a `gfem.Model`; ``potential`` is not one
             terminal's potential (a mapping of terminals, a result, or a
-            field other than a potential).
-        ValueError: ``port`` is not a wave port of the model, a sequence of
-            frequencies is given, no element of the section has an
-            ``electro_optic_tensor``, or a crystal element lies outside the
+            field other than a potential); ``port`` or ``frequency`` is
+            missing with an int or ``None`` ``mode``.
+        ValueError: ``port`` is not a wave port of the model, ``port`` or
+            ``frequency`` differs from the ``mode`` result's, the result has not one
+            frequency, a sequence of frequencies is given, no element of the section
+            has an ``electro_optic_tensor``, or a crystal element lies outside the
             potential's mesh or support (the message names the point).
         NotImplementedError: The model or the potential is on a 2D mesh, the
-            potential is split across ranks, or the section is lossy (a
+            potential is split across ranks, the section is lossy (a
             complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
-            0, or a permittivity law).
-        NonDifferentiableError: Under `jax.grad`, an input of the optical
-            model other than the tensor (its ``eps_r``, ``tan_delta``,
-            ``mu_r``, ``conductivity`` or node coordinates): the mode is held
-            constant.
+            0, or a permittivity law), or ``mode`` is a bent result.
+        NonDifferentiableError: Under `jax.grad`, the optical model's node
+            coordinates (the mode and the points the static field is read at
+            are held constant), a ``tan_delta``, ``conductivity`` or complex
+            ``eps_r`` of a section region (a lossless mode has no derivative
+            with respect to a loss), or an ``eps_r`` or ``mu_r`` with a
+            ``mode`` result solved outside the differentiated function.
     """
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     refuse_entry(getattr(potential, "mesh", None), _OWNER)
     _check_model(model, _OWNER)
     _check_potential(potential)
-    f = _frequency(frequency, _OWNER)
+    request = _request(_OWNER, port, frequency, mode)
+    port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
     rows, eps, r = _crystal(model, port, tets)
     if is_traced(model.mesh.nodes):
@@ -404,7 +422,7 @@ def electro_optic_shift(
     owner = f"{_OWNER} (wave port {port!r})"
     field = _static_field(potential, model.mesh, tets[rows], owner)
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, mode, faces, tensor=True, rule=_weights_rule()
+        model, port, f, request.mode, faces, tensor=True, owner=_OWNER
     )
     eta = jnp.einsum("nIk,nk->nI", r, field)[:, _VOIGT_ROW]
     delta_eps = -eps @ eta @ eps
@@ -417,9 +435,3 @@ def electro_optic_shift(
         delta_n_eff_per_volt=delta,
         phase_per_length_per_volt=k0 * delta,
     )
-
-
-def _weights_rule() -> type:
-    from gfem._engine.electro_optic import ElectroOpticWeightsRule
-
-    return ElectroOpticWeightsRule
