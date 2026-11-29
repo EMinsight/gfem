@@ -16,7 +16,7 @@ feature also runs in 2D.
 | {py:obj}`gfem.Driven` | S-parameters and fields over a uniform or adaptive sweep | Uniform sweep, one polarization | Yes | Matrix | {doc}`recipes/frequency-sweep` |
 | {py:obj}`gfem.Eigenmode` | Resonant frequencies and Q nearest a target | No | Yes | Matrix | {doc}`recipes/eigenmode-gradient` |
 | {py:obj}`gfem.Electrostatic` | Maxwell capacitance matrix | No | Yes | Matrix | {doc}`recipes/capacitance-gradient` |
-| {py:obj}`gfem.DriftDiffusion` | Carriers, potential and terminal currents at DC bias; capacitance, conductance and admittance per length | Cross-section | n/a | No | {doc}`recipes/depletion-phase-shifter` |
+| {py:obj}`gfem.DriftDiffusion` | Carriers, potential and terminal currents at DC bias; capacitance, conductance and admittance per length | Cross-section | n/a | Matrix; nodes raise | {doc}`recipes/depletion-phase-shifter` |
 | {py:obj}`gfem.PortMode` | $n_\mathrm{eff}$, $Z_{PV}$, group index, dispersion | Cross-section | n/a | Matrix; group index raises | {doc}`recipes/waveguide-dispersion` |
 | {py:func}`gfem.band_diagram` | Bands and {term}`band group velocity` | No | Yes | Band frequencies only | {doc}`recipes/periodic-cell` |
 | {py:obj}`gfem.SteadyThermal` | Temperature under heat sources | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
@@ -51,7 +51,7 @@ feature also runs in 2D.
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
 | Electro-optic shift, $V_\pi L$ | {py:obj}`gfem.electro_optic_shift` | No | Partial: not the optical model | {doc}`recipes/electro-optic-phase` |
-| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | No | {doc}`recipes/depletion-phase-shifter` |
+| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | Partial: not the optical model; nodes raise | {doc}`recipes/depletion-phase-shifter` |
 
 ### Heat and thermo-optics
 
