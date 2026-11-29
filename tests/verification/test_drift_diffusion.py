@@ -1260,6 +1260,13 @@ def test_a_linear_solver_other_than_direct_raises(tiny):
         _solve(tiny, options=options)
 
 
+@pytest.mark.parametrize("order", [1, 3])
+def test_an_order_other_than_the_default_raises(tiny, order):
+    options = gfem.SolverOptions(order=order)
+    with pytest.raises(ValueError, match="order"):
+        _solve(tiny, options=options)
+
+
 def test_a_periodic_pair_raises(tmp_path):
     import periodic_cases as pc
 
