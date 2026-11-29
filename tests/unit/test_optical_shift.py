@@ -15,6 +15,8 @@ independent reference here integrates the same DOF vector with NGSolve on the
 section's own mesh (`section_weights`, `section_tensor_weights`).
 """
 
+import dataclasses
+
 import ngsolve as ngs
 import numpy as np
 import pml_cases
@@ -210,3 +212,22 @@ def test_the_transverse_normal_entries_vanish(parts):
     tn = np.einsum("ij,tjk,k->ti", across, tensor, normal)
     tt = np.einsum("ij,tjk,kl->til", across, tensor, across)
     assert np.max(np.abs(tn)) < 1e-12 * np.max(np.abs(tt))
+
+
+def test_a_mode_result_with_several_frequencies_or_a_bend_is_refused(section):
+    from gfem._optical_shift import _request
+
+    _, result = section
+    several = dataclasses.replace(
+        result, frequency=np.array([FREQUENCY, 1.1 * FREQUENCY])
+    )
+    with pytest.raises(ValueError, match="2 frequency rows"):
+        _request("a shift", None, None, several)
+    bent = dataclasses.replace(result, bend=object())
+    with pytest.raises(NotImplementedError, match="bent port mode"):
+        _request("a shift", None, None, bent)
+    taken = _request("a shift", None, None, result)
+    assert (taken.port, taken.frequency) == ("p", FREQUENCY)
+    # an int or None mode needs both
+    with pytest.raises(TypeError, match="port is needed"):
+        _request("a shift", None, FREQUENCY, 0)
