@@ -230,38 +230,38 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
     bary, weights = engine.tetrahedron_rule(max(potential.order - 1, 0))
     moving = is_traced(mesh.nodes)
     corner_index = np.asarray(mesh.tetrahedra)[tets]
+    static = potential.mesh
+    located = nodes = None
+    inputs = {"coefficients": potential.coefficients, "nodes": static.nodes}
     if moving:
         # built in JAX so that the points differentiate with the optical nodes
         corners = jnp.asarray(mesh.nodes, float)[corner_index]
-        points = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners).reshape(-1, 3)
+        placed = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners)
+        inputs["points"] = placed.reshape(-1, 3)
+        points = np.zeros((len(tets) * len(bary), 3))
     else:
         corners = np.asarray(mesh.nodes, float)[corner_index]
         points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
-    static = potential.mesh
-    located = nodes = None
-    if not is_traced(static.nodes) and not moving:
-        nodes = np.asarray(static.nodes)
-        same = static._topology is mesh._topology and np.array_equal(  # noqa: SLF001
-            nodes, np.asarray(mesh.nodes)
-        )
-        try:
-            if same:
-                located = _same_mesh(static, layout, tets, bary, points)
-            else:
-                located = engine.locate(static, layout, points)
-        except ValueError as err:
-            raise ValueError(f"{owner}: {err}") from err
+        if not is_traced(static.nodes):
+            nodes = np.asarray(static.nodes)
+            same = static._topology is mesh._topology and np.array_equal(  # noqa: SLF001
+                nodes, np.asarray(mesh.nodes)
+            )
+            try:
+                if same:
+                    located = _same_mesh(static, layout, tets, bary, points)
+                else:
+                    located = engine.locate(static, layout, points)
+            except ValueError as err:
+                raise ValueError(f"{owner}: {err}") from err
     kernel = StaticFieldKernel(
         static._topology,  # noqa: SLF001
         layout,
-        np.zeros((len(points), 3)) if moving else points,
+        points,
         weights,
         located=located,
         nodes=nodes,
     )
-    inputs = {"coefficients": potential.coefficients, "nodes": static.nodes}
-    if moving:
-        inputs["points"] = points
     return measure(kernel, inputs)["field"]
 
 
