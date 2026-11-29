@@ -217,8 +217,8 @@ mode 2: n_eff 1.9076, TE fraction 0.994
 
 - **DC cross-section.** No travelling-wave effects (velocity matching, RF loss,
   bandwidth).
-- **First order.** In the field with the mode held constant, about $10^{-6}$ of
-  the shift at $V_\pi$ for lithium niobate.
+- **First order.** In the field; the field's own change of the mode is left
+  out, about $10^{-6}$ of the shift at $V_\pi$ for lithium niobate.
 - **Lossless optics.** A complex `eps_r`, a `tan_delta` or a `conductivity`
   raises, and so do a 2D model and a potential split across ranks.
 - **No electrodes in the optics.** No metal absorption: keep them clear of the

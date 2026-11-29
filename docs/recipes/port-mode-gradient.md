@@ -222,9 +222,11 @@ gradient -0.332319, central difference -0.332319
 - **Voltage path.** An end on a moving conductor, or a path along a moving
   interface, gives $Z_{PV}$ a kink (a few percent); place it inside elements,
   across the gap.
-- **Fixed modes.** The thermo-optic and electro-optic shifts hold their mode
-  constant: their gradient with respect to the optical model raises
-  ({doc}`thermal-gradient`, {doc}`electro-optic-gradient`).
+- **Shifts.** The thermo-optic, electro-optic, plasma-dispersion and
+  acousto-optic shifts differentiate through the mode
+  ({doc}`thermal-gradient`, {doc}`electro-optic-gradient`); a mode solved
+  outside the differentiated function with a traced material raises
+  {py:obj}`gfem.NonDifferentiableError`.
 
 ## Next
 

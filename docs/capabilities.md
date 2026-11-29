@@ -51,8 +51,8 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Electro-optic shift, $V_\pi L$ | {py:obj}`gfem.electro_optic_shift` | No | Partial: not the optical model | {doc}`recipes/electro-optic-phase` |
-| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | Partial: not the optical model; nodes raise | {doc}`recipes/depletion-phase-shifter` |
+| Electro-optic shift, $V_\pi L$ | {py:obj}`gfem.electro_optic_shift` | No | Partial: optical loss raises | {doc}`recipes/electro-optic-phase` |
+| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | Partial: carriers held in space; optical loss raises | {doc}`recipes/depletion-phase-shifter` |
 
 ### Heat and thermo-optics
 
@@ -68,7 +68,7 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Acousto-optic shift | {py:obj}`gfem.acousto_optic_shift` | No | Partial: not the optical model | {doc}`recipes/acousto-optic-shift` |
+| Acousto-optic shift | {py:obj}`gfem.acousto_optic_shift` | No | Partial: acoustic fields held in space; optical loss raises | {doc}`recipes/acousto-optic-shift` |
 | Optomechanical $g_0$ | {py:obj}`gfem.optomechanical_coupling`, {py:obj}`gfem.optomechanical_overlap` | No | Partial: optical mode held | {doc}`recipes/optomechanical-coupling` |
 | Brillouin gain | {py:obj}`gfem.brillouin_gain` | No | Partial: optical mode held | {doc}`recipes/brillouin-gain` |
 
