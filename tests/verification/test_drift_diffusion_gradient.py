@@ -433,6 +433,8 @@ def test_a_plain_solve_keeps_no_factor_and_a_gradient_frees_its_factors(
 
     monkeypatch.setattr(dd, "_converged_factor", factor)
     monkeypatch.setattr(dd._Factorization, "free", free)
+    # an earlier test's consumed entry would be freed below and miscount
+    cache.ENTRIES.free_consumed()
     entries = len(cache.ENTRIES)
     _result(strip, [-1.0, -2.0])
     assert not made

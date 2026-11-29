@@ -1638,7 +1638,9 @@ class DriftDiffusionRule:
 
         Raises:
             TypeError: ``problem`` is not a `gfem.DriftDiffusion`.
-            ValueError: ``linear_solver`` is not ``"auto"`` or ``"direct"``; the
+            ValueError: ``linear_solver`` is not ``"auto"`` or ``"direct"``;
+                ``order`` differs from its `gfem.SolverOptions` default (the
+                discretization is first order and ``order`` is not read); the
                 model has no contact; a bias key is not a contact; a doping
                 region is not a carrier region; a region gives one lifetime.
             NotImplementedError: A mesh that is not a cross-section, a periodic
@@ -1653,6 +1655,15 @@ class DriftDiffusionRule:
                 "A DriftDiffusion solve factorizes its Jacobian directly: "
                 "linear_solver must be 'auto' or 'direct', got "
                 f"{options.linear_solver!r}."
+            )
+        default_order = next(
+            f.default for f in dataclasses.fields(SolverOptions) if f.name == "order"
+        )
+        if options.order != default_order:
+            raise ValueError(
+                "A DriftDiffusion solve is first order and does not read "
+                f"SolverOptions.order: leave order at its default ({default_order}), "
+                f"got order={options.order!r}."
             )
         if options.device != "cpu":
             raise NotImplementedError(

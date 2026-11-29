@@ -684,7 +684,8 @@ class DriftDiffusion:
     region gives both lifetimes, Auger recombination when it gives the
     coefficients, and field saturation is part of the region's
     `gfem.Mobility`. `gfem.SolverOptions.linear_solver` is read; ``order``
-    is not (the discretization is first order).
+    is not (the discretization is first order), so it must stay at its default:
+    a solve with another order raises `ValueError`.
 
     Example:
         A reverse-biased PN junction::
@@ -722,7 +723,8 @@ class DriftDiffusion:
         ValueError: Bias sequences of different lengths, an empty or
             non-finite bias, or a frequency that is not finite and > 0.
 
-    `gfem.solve` raises ValueError when a ``bias`` key is not a contact of
+    `gfem.solve` raises ValueError when ``options.order`` is not its default,
+    a ``bias`` key is not a contact of
     the model, a doping region is not a carrier region, or the model has no
     contact.
     """
