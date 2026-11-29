@@ -579,3 +579,19 @@ def test_a_traced_node_array_of_the_optical_model_reads_the_static_field_by_loca
     )
     assert np.all(np.isfinite(grad))
     assert np.any(np.asarray(grad) != 0)
+
+
+def test_a_traced_crystal_outside_the_potential_raises_naming_the_port(tmp_path, model):
+    # as the concrete model's: the owner prefix and the point, not a bare
+    # error from inside the kernel
+    rects = [(-1.0, -2.0, 1.0, 2.6, "clad", None), (-0.5, 0.0, 0.5, 0.6, "core", 0.15)]
+    window = tc.section(tmp_path / "window.msh", rects, MAXH, PLATES)
+    potential = _potential(window)
+    topo = model.mesh._topology
+
+    def delta(nodes):
+        moved = model.replace(mesh=Mesh(nodes, topo))
+        return _shift(moved, potential).delta_n_eff_per_volt
+
+    with pytest.raises(ValueError, match=r"wave port 'p'.*Point \(.*outside the mesh"):
+        jax.grad(delta)(jnp.asarray(model.mesh.nodes))

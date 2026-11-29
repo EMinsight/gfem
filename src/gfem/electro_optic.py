@@ -239,6 +239,18 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
         placed = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners)
         inputs["points"] = placed.reshape(-1, 3)
         points = np.zeros((len(tets) * len(bary), 3))
+        if not is_traced(static.nodes):
+            # locate the points at the imported nodes first, so that a point
+            # outside the mesh raises as on a concrete model
+            primal = np.asarray(mesh.imported_nodes, float)[corner_index]
+            try:
+                engine.locate(
+                    static,
+                    layout,
+                    np.einsum("qk,nkd->nqd", bary, primal).reshape(-1, 3),
+                )
+            except ValueError as err:
+                raise ValueError(f"{owner}: {err}") from err
     else:
         corners = np.asarray(mesh.nodes, float)[corner_index]
         points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
