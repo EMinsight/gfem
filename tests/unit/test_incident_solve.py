@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pml_cases as pc
 import pytest
+from finite_differences import assert_gradient_matches
 
 import gfem
 from gfem._checks import is_traced
@@ -447,17 +448,36 @@ def _field_norm(model, problem, part="total"):
     return jnp.sum(jnp.abs(result.e_field(F, part=part).coefficients) ** 2)
 
 
-def test_node_coordinates_are_not_differentiable_with_an_incident_field(meshes):
+@pytest.mark.parametrize("source", [WAVE, BEAM], ids=["plane_wave", "beam"])
+def test_node_coordinates_differentiate_with_an_incident_field(meshes, source):
+    # Interior nodes (the scatterer's faces and the truncation layer's inner
+    # face included; the layer's own and the outer ones stay) move along
+    # random directions. The step is 1e-9 m: the fourth-order difference's
+    # truncation is (k h)^4 / 30 ~ 1e-14 for k h = 6e-3, and its round-off
+    # 1.5 delta / (h |J'|) is about 1e-12 for delta = 1e-15 and |J'| h / J =
+    # 1e-3, both under the gate's 1e-6.
     model = _model(meshes["scatterer"], gfem.Material(eps_r=4.0))
     structure = jax.tree_util.tree_structure(model.mesh)
-    problem = gfem.Driven(F, sources=WAVE, keep_fields=True)
+    problem = gfem.Driven(F, sources=source, keep_fields=True)
+    nodes = np.asarray(model.mesh.nodes)
+    free = np.all((nodes > 1e-9) & (nodes < 1e-6 - 1e-9), axis=1)
+    pml = np.zeros(len(nodes), bool)
+    pml[model.mesh.tetrahedra[model.mesh.elements("pml")].ravel()] = True
+    free &= ~pml
+    assert free.sum() > 20
 
     def objective(x):
         moved = jax.tree_util.tree_unflatten(structure, [x])
         return _field_norm(model.replace(mesh=moved), problem)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="incident field 'w'"):
-        jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
+    rng = np.random.default_rng(5)
+    directions = []
+    for _ in range(2):
+        d = rng.standard_normal(nodes.shape) * free[:, None]
+        directions.append(d / np.linalg.norm(d))
+    assert_gradient_matches(
+        objective, jnp.asarray(nodes), directions, step=1e-9, rel=1e-6
+    )
 
 
 def test_the_incident_part_has_a_zero_gradient(meshes):

@@ -32,6 +32,23 @@ at a port face, so a port's wave is read on the scattered field
 and backward alike. A `gfem.PEC` surface fixes the total field: a perfect
 conductor in the scatterer needs no lift.
 
+The node coordinates move the load twice. The moment points and test
+functions are affine images of reference ones, so the interpolated
+coefficients move by the interpolant of the Lie derivative of :math:`w`
+along the node velocity :math:`V`, exactly and quadrature included
+(`gfem._engine.moments.MomentInterpolant.pullback`); and the background
+operator moves with the mesh. With :math:`A = A_\mathrm{bg} + D` and
+:math:`u_s = u - \chi\Pi w`,
+
+.. math::
+
+    -\lambda^\mathsf{T}\delta A\,u + \lambda^\mathsf{T}\delta A_\mathrm{bg}\,
+    \chi\Pi w = -\lambda^\mathsf{T}\delta A\,u_s
+    - \lambda^\mathsf{T}\delta D\,\chi\Pi w,
+
+so the stock node pass runs on the scattered field and one more runs on the
+scatterer's terms alone (`IncidentColumns.node_term`).
+
 The solution holds the total field, the kept field; the scattered part is
 :math:`u - \chi\Pi w` and the incident part :math:`\chi\Pi w`, interpolated
 again on the field's own space when read (`incident_coefficients`).
@@ -69,6 +86,7 @@ from gfem._boundaries import (
     surfaces_of,
 )
 from gfem._checks import is_traced
+from gfem._engine.domain import em_region
 from gfem._engine.fields import face_keys
 from gfem._engine.moments import moment_interpolant
 from gfem._incident import Incident, IncidentPart, layered
@@ -80,6 +98,7 @@ from gfem.mesh import _TET_FACES, Mesh
 from gfem.model import Model
 
 if TYPE_CHECKING:
+    from gfem._engine.driven import DrivenOperator
     from gfem._engine.system_operator import SystemOperator
     from gfem._field import Field
     from gfem._pml import Stretch
@@ -736,16 +755,17 @@ class IncidentColumns:
         assert background is not None  # noqa: S101 - checked at the rule
         self.sources = tuple(sources)
         self.background = background
+        self.model = model
         self.interpolant = moment_interpolant(
             model, order, elements=_physical(model), comm=comm
         )
         op = system.operator
         self.layout = ONE_PROCESS if op.layout is None else op.layout
-        bg = driven_operator(
-            background_model(model, background), order, stretch=stretch, comm=comm
-        )
+        bg_model = background_model(model, background)
+        bg = driven_operator(bg_model, order, stretch=stretch, comm=comm)
         if bg.space is not op.space:  # pragma: no cover - same key by construction
             raise RuntimeError("The background operator is not on the solve space.")
+        self.bg_model, self.bg = bg_model, bg
         robin = [p for c in system.surfaces for p in _robin(c)]
         self.operator = dataclasses.replace(bg, pieces=[*bg.pieces, *robin], fixed=None)
         self.system = system
@@ -771,6 +791,120 @@ class IncidentColumns:
         )
         self._last = (omega, w)
         return w
+
+    def transposed(self, omega: float, adjoint: np.ndarray) -> np.ndarray:
+        r""":math:`A_\mathrm{bg}^\mathsf{T}\lambda` at ω, ``(N, n_sources)``.
+
+        The load's operator transposed: the background pieces and the wave
+        ports' Robin pieces (complex symmetric), and the modal correction
+        :math:`U C V^\mathsf{T}` as :math:`V C^\mathsf{T} U^\mathsf{T}`. Rows
+        off the free DOFs are zero, as the load's are.
+        """
+        lam = np.where(self.free[:, None], adjoint, 0)
+        op = self.operator
+        y = np.zeros_like(lam)
+        for k, piece in enumerate(op.pieces):
+            y += complex(piece.theta(omega)) * op.apply(k, lam)
+        if self.system.surfaces:
+            term = self.system.corrections(omega).transposed()
+            right = term.left if term.right is None else term.right
+            y += term.left @ (term.coefficients @ self.layout.pair(right, lam))
+        y[~self.free] = 0
+        return y
+
+    def node_term(
+        self,
+        omega: float,
+        adjoint: np.ndarray,
+        op: DrivenOperator,
+        *,
+        form: str,
+        waves: str | None,
+        comm: Any = None,
+    ) -> np.ndarray:
+        r"""The node cotangent of the load's own dependence, ``(n_nodes, 3)``, per m.
+
+        With :math:`\lambda` the adjoint of the incident columns, the
+        :math:`\operatorname{Re}(\lambda^\mathsf{T}\delta b)` that the stock
+        pass on the scattered field :math:`u - \chi\Pi w` leaves out
+        (`gfem._engine.incident` module docstring):
+
+        - the interpolant's own, :math:`z = P^\mathsf{T}A_\mathrm{bg}^\mathsf{T}
+          \lambda` (`transposed`) contracted with :math:`w` and
+          :math:`\nabla w` at the moment points (`MomentInterpolant.pullback`);
+        - the scatterer's: :math:`-\lambda^\mathsf{T}\delta D\,\chi\Pi w`, one
+          node pass on the model's volume terms and the background model's, on
+          the scatterer elements, with the pairs :math:`(-\lambda, \chi\Pi w)` and
+          :math:`(\lambda, \chi\Pi w)`, and on the model's own interior sheet
+          and impedance traces. The truncation's and the wave ports' terms are
+          the background's too: they cancel in :math:`D`, and the port pass
+          carries the ports' (`gfem._engine.port_pass`).
+
+        Args:
+            omega: Angular frequency, rad/s.
+            adjoint: :math:`\lambda`, ``(N, n_sources)``: the incident columns'.
+            op: The model's driven operator (`DrivenRule.operator`).
+            form: The sensitivity form of the rule.
+            waves: Who holds the wave ports' faces (`DrivenRule.wave_faces_held`).
+            comm: The resolved communicator.
+
+        Returns:
+            This rank's part under ranks.
+        """
+        from gfem._engine.driven import operator_terms
+        from gfem._engine.sensitivity import sensitivity
+        from gfem._engine.terms import _bits
+
+        model, bg_model, bg = self.model, self.bg_model, self.bg
+        frequency = omega / (2 * math.pi)
+        lam = np.where(self.free[:, None], adjoint, 0)
+        out = np.zeros(np.shape(model.mesh.nodes))
+        nodes = np.asarray(model.mesh.nodes)
+        y = self.transposed(omega, lam)
+        points = self.interpolant.points
+        for j, source in enumerate(self.sources):
+            w = _incident.values(source, self.background, points, frequency)
+            jacobian = _incident.jacobian(source, self.background, points, frequency)
+            out += self.interpolant.pullback(y[:, j], w, jacobian, nodes)
+        # the scatterer's terms: its volume terms on its elements, and the
+        # model's traces the background has none of
+        x = self.coefficients(omega)
+        mask = scatterer_elements(model, self.background)
+        bits = _bits(mask, op.built.cell_order, "tetrahedron", part=comm is not None)
+        volume = ("gradient", "value", "curl")
+        own = operator_terms(model, op, nodes=True, waves=waves)
+        background = operator_terms(bg_model, bg, nodes=True, waves=waves)
+        absent = {t.name for t in background}
+        terms = [
+            dataclasses.replace(t, elements=bits) if t.kind in volume else t
+            for t in own
+            if t.kind in volume or t.name not in absent
+        ]
+        shared = [
+            dataclasses.replace(t, elements=bits)
+            for t in background
+            if t.kind in volume
+        ]
+        for pair_op, pair_model, pair_terms, sign in (
+            (op, model, terms, -1),
+            (bg, bg_model, shared, 1),
+        ):
+            pair = pair_op.pair(
+                sign * lam,
+                x,
+                weights=pair_op.weights(omega, laws=False),
+                domain=em_region(pair_model, pair_op.built),
+            )
+            found = sensitivity(
+                pair_model,
+                [pair],
+                {("nodes",)},
+                form=form,
+                terms=lambda _nodes, t=pair_terms: t,
+                comm=comm,
+            )
+            out += found["nodes",]
+        return out
 
     def __call__(self, omega: float) -> np.ndarray:
         """The loads at ω, ``(N, n_sources)``."""

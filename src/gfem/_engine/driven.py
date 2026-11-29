@@ -1906,11 +1906,15 @@ class DrivenRule:
         adaptive sweep without a Bloch wave vector; under one the faces stay
         held, and so they do under ``source_fields=False``, whose port waves
         have no gradient through the port modes
-        (`_refuse_reciprocal_port_pass`).
+        (`_refuse_reciprocal_port_pass`). An incident column holds them too:
+        a moved face would move the port's mode inside the load, which the
+        port pass does not carry.
         """
         if self.problem.wave_vector is not None:
             return "bloch"
-        return "reciprocal" if self.reciprocal else None
+        if self.reciprocal:
+            return "reciprocal"
+        return "incident" if self.incident else None
 
     def lumped_terms(self, model: Model) -> list[Term]:
         """The pieces that move with a lumped value, as the lumped pass reads them.
@@ -1984,13 +1988,6 @@ class DrivenRule:
 
     def _nodes_unsupported(self, model: Model) -> str | None:
         """Why the node coordinates cannot be differentiated, or ``None``."""
-        if self.incident:
-            return (
-                f"the incident field {self.incident[0].name!r} enters the load "
-                "through its interpolant on the mesh, whose derivative by the "
-                "node coordinates is not available; use a material design (a "
-                "gfem.MaterialField)"
-            )
         if self.polarized:
             return (
                 f"the load of the PolarizationSource {self.polarized[0].name!r} "
@@ -2133,7 +2130,9 @@ class DrivenRule:
         ct_p = cotangents.get("emitted_power")
         ct_w = cotangents.get("port_waves")
         frequencies = self.problem.frequency
-        nodes = bool(self.dipoles) and (wanted is None or ("nodes",) in wanted)
+        nodes = bool(self.dipoles or self.incident) and (
+            wanted is None or ("nodes",) in wanted
+        )
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
@@ -2188,21 +2187,30 @@ class DrivenRule:
                         )
                     self._solve_loads(system, n, f, adjoint, load)
                     adjoint[:, undefined] = np.nan
-                    pairs[n] = op.pair(
+                    pair = op.pair(
                         -adjoint,
                         x,
                         weights=op.weights(omega, laws=laws),
                         domain=domain,
                     )
+                    # an incident column's port waves and port condition read
+                    # the scattered field, as the forward does, and so does
+                    # the node pass (`IncidentColumns.node_term`)
+                    x_s = x
+                    if self.incident and sources is not None:
+                        x_s = np.concatenate(
+                            [x[:, :width], sources.scattered(omega, x[:, width:])],
+                            axis=1,
+                        )
+                    if nodes and self.incident:
+                        pair = dataclasses.replace(
+                            pair,
+                            node_right=op.pair(
+                                -adjoint, x_s, weights={}, domain=domain
+                            ).right,
+                        )
+                    pairs[n] = pair
                     if port_pass.active:
-                        # an incident column's port waves and port condition
-                        # read the scattered field, as the forward does
-                        x_s = x
-                        if self.incident and sources is not None:
-                            x_s = np.concatenate(
-                                [x[:, :width], sources.scattered(omega, x[:, width:])],
-                                axis=1,
-                            )
                         port_pass.collect(n, adjoint, x_s, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
@@ -2219,6 +2227,7 @@ class DrivenRule:
                             x=x[:, width:],
                             ct=None if ct_p is None else ct_p[n],
                         )
+                        self._add_incident_nodes(sources, omega, adjoint[:, width:], op)
                     row.advance(frequency=f)
             port_terms = self._finish_ports(port_pass if port_pass.active else None)
         if rebuilt:
@@ -2695,6 +2704,33 @@ class DrivenRule:
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
+    def _add_incident_nodes(
+        self,
+        sources: SourceColumns,
+        omega: float,
+        adjoint: np.ndarray,
+        op: DrivenOperator,
+    ) -> None:
+        """Add the incident columns' load term at ω to `explicit_nodes`.
+
+        ``adjoint`` is the source columns' ``(N, n_sources)``
+        (`IncidentColumns.node_term`).
+        """
+        found = sources.incident
+        if found is None:
+            return
+        positions, loads = found
+        term = loads.node_term(
+            omega,
+            adjoint[:, positions],
+            op,
+            form=self.form,
+            waves=self.wave_faces_held,
+            comm=self.comm,
+        )
+        held = getattr(self, "_explicit_nodes", None)
+        self._explicit_nodes = term if held is None else held + term
+
     def _add_reciprocal_nodes(  # noqa: PLR0917 - one frequency's columns
         self,
         model: Model,
@@ -3099,6 +3135,15 @@ _WAVE_HOLDERS = {
         (
             "A gfem.Driven solve without one differentiates a moved wave port face "
             "(gfem.shape.boundary_morph(..., sliding_ports=...))."
+        ),
+    ),
+    "incident": (
+        "a Driven solve with an incident field",
+        (
+            "A gfem.Driven solve without incident fields differentiates a moved "
+            "wave port face (gfem.shape.boundary_morph(..., sliding_ports=...)); "
+            "with one, keep the port faces in place (boundary_morph holds them "
+            "unless sliding_ports names them)."
         ),
     ),
     "reciprocal": (
