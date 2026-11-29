@@ -370,9 +370,12 @@ def _fine_over(lo, hi, *, fine, coarse, ratio, end):
 #: lengths beyond the depletion edge, where the space charge has vanished).
 CV_NODES = _fine_over(-0.25, 0.2, fine=0.0025, coarse=0.05, ratio=1.15, end=1.0)
 CV_VOLTAGES = (0.0, -1.0, -2.0, -4.0)
-#: The central-difference step (V): its truncation, (dV)^2 C''/(6C) with
-#: C \propto (V_{bi} - V - 2V_T)^{-1/2}, is 5e-7 at 0 V and smaller beyond;
-#: its round-off is the Newton tolerance (1e-10 V_T on \psi) over 2 mV, 1e-9.
+#: The bias step (V) about each voltage: the central difference of the charge
+#: is the mean of $\mathrm{d}Q/\mathrm{d}V$ over $\pm$ the step, off $C(V)$ by
+#: $(\Delta V)^2 C''/(6C)$, $5\times10^{-7}$ at 0 V with
+#: $C \propto (V_{bi} - V - 2V_T)^{-1/2}$, and smaller beyond; its round-off is
+#: the charge's relative noise $3\times10^{-14}$ (the solve stops within an ulp
+#: of its state) times $Q/(C\,\Delta V) \le 10^4$, $3\times10^{-10}$.
 CV_STEP = 1e-3
 
 
@@ -384,7 +387,7 @@ def cv_strip(tmp_path_factory):
 
 @pytest.fixture(scope="module", params=[DENSITY, 5 * DENSITY], ids=["1e17", "5e17"])
 def cv(request, cv_strip):
-    bias = [v + s * CV_STEP for v in CV_VOLTAGES for s in (-1, 1)]
+    bias = [v + s * CV_STEP for v in CV_VOLTAGES for s in (-1, 0, 1)]
     problem = gfem.DriftDiffusion(
         _doping(n_density=request.param), bias={"anode": bias}
     )
@@ -401,7 +404,7 @@ def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
     built_in = VT * np.log(na * nd / NI**2)
     for i, v in enumerate(CV_VOLTAGES):
         cathode = np.asarray(result.charge)[:, sc_cases.CONTACTS.index("cathode")]
-        dq = cathode[2 * i + 1] - cathode[2 * i]
+        dq = cathode[3 * i + 2] - cathode[3 * i]
         c = abs(dq) / (2 * CV_STEP) / _area(cv_strip)
         closed = np.sqrt(sc.e * EPS * n_eff / (2 * (built_in - v - 2 * VT)))
         # The closed form's error (depletion approximation with the 2 V_T
@@ -414,6 +417,32 @@ def test_the_depletion_capacitance_follows_the_abrupt_junction(cv_strip, cv):
         assert abs(c / closed - 1) <= rtol, (v, c, closed)
 
 
+def _spill(model, result, k):
+    """The carriers of the other type in each doping component (C), point ``k``.
+
+    Electrons on the vertices of negative net doping, holes on those of positive,
+    times the lumped area of each vertex and the slab thickness: the carriers that
+    a contact's terminal current brings across its component's boundary, which
+    its terminal charge (the component's space charge) does not hold. A vertex's
+    component is the sign of the area-weighted mean doping of its triangles, as
+    the terminal weights read it.
+    """
+    nodes, tris, area = _triangles(model)
+    thickness = model.mesh.section_thickness
+    centroid = nodes[tris].mean(1)
+    centroid[:, 2] = thickness / 2
+    net = np.asarray(result.doping.at(centroid))
+    mean, lump = np.zeros(len(nodes)), np.zeros(len(nodes))
+    for j in range(3):
+        np.add.at(mean, tris[:, j], net * area)
+        np.add.at(lump, tris[:, j], area / 3)
+    at = nodes.copy()
+    at[:, 2] = thickness / 2
+    n = np.asarray(result.electrons(k).at(at))
+    p = np.asarray(result.holes(k).at(at))
+    return sc.e * thickness * np.sum(lump * (n * (mean < 0) + p * (mean > 0)))
+
+
 def test_the_quasi_static_capacitance_follows_the_depletion_form_and_the_charge(
     cv_strip, cv
 ):
@@ -422,36 +451,31 @@ def test_the_quasi_static_capacitance_follows_the_depletion_form_and_the_charge(
     n_eff = na * nd / (na + nd)
     built_in = VT * np.log(na * nd / NI**2)
     c = np.asarray(result.capacitance)
+    q = np.asarray(result.charge)
     for i, v in enumerate(CV_VOLTAGES):
-        below, above = c[2 * i, 0, 0], c[2 * i + 1, 0, 0]
-        mean = (below + above) / 2 / _area(cv_strip)
+        below, centre, above = 3 * i, 3 * i + 1, 3 * i + 2
         closed = np.sqrt(sc.e * EPS * n_eff / (2 * (built_in - v - 2 * VT)))
         # the closed form's own error, as in the test of the charge
         rtol = 5e-3 if (nd != na and v == 0.0) else 5e-4
-        assert abs(mean / closed - 1) <= rtol, (v, mean, closed)
-        # The terminal charge is the space charge weighted by the contact's
-        # doping component, cut at the junction vertex. The terminal current
-        # is the cut's particle flux plus the weighted charge's rate, so
-        # C_qs is the charge's derivative plus the cut flux's (the mean of
-        # the two points' C_qs stands for C(V); the central difference of the
-        # charge differs from it by (dV)^2 C''/3, 4e-7 at 0 V, with
-        # C''/C = 3/(4 x^2), x = V_bi - V - 2 V_T). The cut
-        # flux carries the density of the minority carriers at the junction
-        # vertex, e^{-drop/V_T} of the doping with `drop` the band bending
-        # on its side, times a factor measured 0.29 (0 V) and 0.18 (-1 V)
-        # at 1e17/5e17: 3.5e-3 of the doping at 0 V on the n side, which is
-        # only 3.3 Debye lengths wide. The charge's own error is the
-        # Newton tolerance over 2 mV, 1e-9. Measured 6.3e-7 at 0 V and below
-        # 2.2e-7 beyond -2 V on 1e17/1e17; the bound is 1e-6 and 0.5 times
-        # the carriers' fraction.
-        drop_n = (built_in - v) * na / (na + nd)
-        drop_p = (built_in - v) * nd / (na + nd)
-        rtol_q = 1e-6 + 0.5 * (np.exp(-drop_n / VT) + np.exp(-drop_p / VT))
-        for contact in (0, 1):
-            terminal = np.asarray(result.charge)[:, contact]
-            dq = terminal[2 * i + 1] - terminal[2 * i]
-            mid = (c[2 * i, contact, contact] + c[2 * i + 1, contact, contact]) / 2
-            assert abs(abs(dq) / (2 * CV_STEP) / mid - 1) <= rtol_q, (v, contact)
+        measured = c[centre, 0, 0] / _area(cv_strip)
+        assert abs(measured / closed - 1) <= rtol, (v, measured, closed)
+        # $C_\mathrm{qs}$ is the derivative of the charge the terminal current
+        # carries: the contact's weighted space charge $Q_c$ plus the carriers
+        # $S$ that cross its component's boundary (`_spill`, the diffusion
+        # charge of a forward junction), $C = \mathrm{d}(\pm Q_c + S)/\mathrm{d}V$
+        # in the anode's bias $V$ (minus for the cathode's charge). Simpson's
+        # rule over the three points is the mean of $C$ over $\pm\Delta V$ to
+        # $(\Delta V)^4 C''''/(180\,C)$: $10^{-13}$ for the depletion form
+        # ($C''''/C = 105/(16x^4)$, $x = V_{bi} - V - 2V_T \ge 0.78$ V) and
+        # $10^{-11}$ for the spill's $e^{V/V_T}$ at its $10^{-3}$ share of $C$
+        # (0 V on 1e17/5e17). The difference's round-off is $3\times10^{-10}$
+        # (`CV_STEP`); measured $6.5\times10^{-11}$ or better, the bound is 2e-9.
+        simpson = (c[below, 0, 0] + 4 * c[centre, 0, 0] + c[above, 0, 0]) / 6
+        spill = _spill(cv_strip, result, above) - _spill(cv_strip, result, below)
+        for contact, sign in ((0, 1), (1, -1)):
+            dq = sign * (q[above, contact] - q[below, contact])
+            derivative = (dq + spill) / (2 * CV_STEP)
+            assert abs(derivative / simpson - 1) <= 2e-9, (v, contact)
     # the matrix is Maxwell's: a row sums to zero, the diagonals agree
     np.testing.assert_allclose(c[:, 0, 0], c[:, 1, 1], rtol=1e-8)
     np.testing.assert_allclose(c[:, 0, 1], -c[:, 0, 0], rtol=1e-8)
@@ -489,7 +513,7 @@ def test_coarse_quasi_neutral_elements_do_not_count_as_unresolved(cv):
     # they lie in the neutral regions, where the potential does not bend.
     debye = np.sqrt(EPS * VT / (sc.e * DENSITY))
     assert np.diff(CV_NODES).max() * 1e-6 > 3 * debye
-    assert cv[1].current.shape == (2 * len(CV_VOLTAGES), 2)
+    assert cv[1].current.shape == (3 * len(CV_VOLTAGES), 2)
 
 
 #: The small-signal bias points of the thin strip: 0.4 V and its +-0.25 mV
@@ -947,15 +971,11 @@ MOS_STEP = 1e-3
 MOS_FREQUENCY = 1e6
 
 
-@pytest.fixture(scope="module")
-def mos(tmp_path_factory):
-    """The MOS strip, its bias points and its solve.
+def _mos_model(path, nodes):
+    """The MOS strip on ``nodes`` (um), written to ``path``.
 
-    Each gate voltage of `mos_points` comes as the triplet ``g - dv, g, g + dv``
-    (the central difference of the charge and the point itself), then the
-    strong-inversion point 2 V above flat band.
+    Returns the model and the flat-band and threshold gate voltages (V).
     """
-    tmp_path = tmp_path_factory.mktemp("mos")
     eps_si = SILICON.eps_r * sc.epsilon_0
     cox = 3.9 * sc.epsilon_0 / OXIDE
     # the flat-band gate voltage: work function minus the semiconductor's
@@ -975,13 +995,8 @@ def mos(tmp_path_factory):
         electron_lifetime=1e-6,
         hole_lifetime=1e-6,
     )
-    sc_cases.write_strip(
-        tmp_path / "mos.msh",
-        _mos_nodes(),
-        [("ox", -0.01, 0), ("p", 0, 0.5)],
-        width=THIN,
-    )
-    mesh = gfem.Mesh.from_gmsh_cross_section(str(tmp_path / "mos.msh"), "um")
+    sc_cases.write_strip(path, nodes, [("ox", -0.01, 0), ("p", 0, 0.5)], width=THIN)
+    mesh = gfem.Mesh.from_gmsh_cross_section(str(path), "um")
     model = gfem.Model(
         mesh,
         materials={"ox": gfem.Material(eps_r=3.9), "p": body},
@@ -991,15 +1006,52 @@ def mos(tmp_path_factory):
         ],
         excluded={"semiconductor": ["ox"]},
     )
+    return model, vfb, vth
+
+
+MOS_DOPING = [gfem.Doping.uniform("p", dopant="acceptor", density=BODY_DENSITY)]
+
+
+@pytest.fixture(scope="module")
+def mos(tmp_path_factory):
+    """The MOS strip, its bias points and its solve.
+
+    Each gate voltage of `mos_points` comes as the triplet ``g - dv, g, g + dv``
+    (the central difference of the charge and the point itself), then the
+    strong-inversion point 2 V above flat band.
+    """
+    path = tmp_path_factory.mktemp("mos") / "mos.msh"
+    model, vfb, vth = _mos_model(path, _mos_nodes())
     gate = [-1.0, 0.0, 0.5, vth, vth + 1.5]
     bias = [vfb + g + s for g in gate for s in (-MOS_STEP, 0.0, MOS_STEP)]
     bias.append(vfb + MOS_HIGH)
     problem = gfem.DriftDiffusion(
-        [gfem.Doping.uniform("p", dopant="acceptor", density=BODY_DENSITY)],
-        bias={"anode": bias},
-        frequencies=[MOS_FREQUENCY],
+        MOS_DOPING, bias={"anode": bias}, frequencies=[MOS_FREQUENCY]
     )
     return model, gate, vth, gfem.solve(model, problem)
+
+
+def test_the_strong_inversion_charge_does_not_read_the_last_ulps_of_the_mesh(
+    tmp_path,
+):
+    # The inversion layer's quasi-Fermi potential is tied to the body through
+    # the depleted band only, a conductance 1e16 times below the layer's own,
+    # so the Newton matrix is nearly singular along it: a solve that stopped
+    # on its update there took round-off for a correction. Moving every node
+    # by up to 4 ulp (seeds 3 and 8 moved the charge by 5e-13 and 1.3e-12 that
+    # way) changes the geometry by 1e-15 relative; the solve stops within an
+    # ulp of its state and the charge reads it to 1e-14 (spread measured over
+    # 20 such meshes and the full bias table: 1.2e-14). The bound is 1e-13.
+    charges = []
+    for seed in (0, 3, 8):
+        nodes = _mos_nodes()
+        if seed:
+            ulps = np.random.default_rng(seed).integers(-4, 5, len(nodes))
+            nodes = nodes + ulps * np.spacing(nodes)
+        model, vfb, vth = _mos_model(tmp_path / f"mos{seed}.msh", nodes)
+        problem = gfem.DriftDiffusion(MOS_DOPING, bias={"anode": [vfb + vth + 1.5]})
+        charges.append(float(np.asarray(gfem.solve(model, problem).charge)[0, 0]))
+    np.testing.assert_allclose(charges, charges[0], rtol=1e-13, atol=0)
 
 
 def test_the_mos_low_frequency_capacitance_follows_the_closed_form(mos):
@@ -1032,6 +1084,19 @@ def test_the_mos_quasi_static_capacitance_follows_the_low_frequency_curve(mos):
     # flat band, depletion, threshold, threshold + 1.5 V); the bound is the
     # curve's.
     np.testing.assert_allclose(c, closed, rtol=2e-3, atol=0)
+    # The gate's $C_\mathrm{qs}$ is the derivative of its charge (a metal holds
+    # no carriers to cross a boundary): Simpson's rule over each triplet is the
+    # central difference of the charge to $(\Delta V)^4 C''''/(180\,C)$, which
+    # is $(\Delta V/V_T)^4/180 = 1.2\times10^{-8}$ times $V_T^4 C''''/C$ (measured
+    # $1.5\times10^{-9}$ in depletion, $4\times10^{-10}$ at threshold). Over 20
+    # meshes perturbed by 4 ulp, the capacitance spreads by $4\times10^{-13}$ and
+    # the charge by $1.2\times10^{-14}$; the bound 1e-8 is 6.7 times the largest
+    # truncation.
+    full = np.asarray(result.capacitance)[:, 0, 0][:-1]
+    simpson = (full[::3] + 4 * full[1::3] + full[2::3]) / 6
+    charge = np.asarray(result.charge)[:, 0][:-1]
+    derivative = (charge[2::3] - charge[::3]) / (2 * MOS_STEP)
+    np.testing.assert_allclose(derivative, simpson, rtol=1e-8, atol=0)
     # an ohmic body contact holds the opposite charge: the matrix sums to zero
     matrix = np.asarray(result.capacitance)
     np.testing.assert_allclose(matrix[:, 1, 0], -matrix[:, 0, 0], rtol=1e-6)

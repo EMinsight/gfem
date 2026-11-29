@@ -638,8 +638,15 @@ class DriftDiffusionResult:
             through contact ``i`` per volt on contact ``j``, in the limit of
             low frequency (the diagonal is positive and a row sums to zero).
             It includes the diffusion capacitance of a forward-biased
-            junction; a gate's entry is the derivative of its charge with the
-            bias.
+            junction. A gate's entry is the derivative of its charge with the
+            bias. A semiconductor contact's entry is the derivative of the
+            charge its current carries: its `charge` plus the minority
+            carriers on both sides of its doping component's boundary
+            (electrons inside a p-type component and holes outside it), which
+            its space charge does not hold. Under reverse bias
+            they are a fraction :math:`e^{-\Delta\psi/V_T}` of the doping,
+            with :math:`\Delta\psi` the band bending; in forward bias they
+            hold the diffusion capacitance.
         conductance: The conductance matrix :math:`\mathrm{Re}\,Y(0)` in S,
             the derivative of `current` with the bias; the shape and index
             convention of `capacitance`.

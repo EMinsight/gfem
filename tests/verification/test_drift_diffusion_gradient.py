@@ -14,15 +14,22 @@ the rib is the plasma-dispersion recipe's section with a Gaussian donor implant.
 Differences are central, fourth order (`tests/finite_differences.py`) along the
 one input, written as the factor $x$ of its nominal value, so a relative step
 $h$ is the step of $x$ at $x = 1$ (the bias is its own variable, in V). A
-readout's relative noise $\varepsilon_f$ (the converged state's error, which
-depends on the continuation path) enters the difference as
-$\approx 1.5\,\varepsilon_f f / h$; the truncation is $h^4 f^{(5)}/30$.
-Measured on this strip (rms of a quadratic fit of nine solves 1e-6 apart, and
-the scatter of the four stencil points): $\varepsilon_f$ is $3\times10^{-14}$
-for the charge at -2 V and $4\times10^{-8}$ for the forward current, whose
-Newton solve stops at the round-off floor of its residual. Each step below is
-chosen where both terms stay below a tenth of the gate (measured by sweeping
-$h$ over $10^{-3}$ to $3\times10^{-2}$ before fixing it).
+readout's relative noise $\varepsilon_f$ (the converged state's rounding, as
+the readout reads it) enters the difference as $\approx 1.5\,\varepsilon_f f / h$;
+the truncation is $h^4 f^{(5)}/30$. Measured on this strip (rms of a quadratic
+fit of nine solves 1e-6 apart): the Newton solve stops within one ulp of its
+state (two more Newton steps move it by $3\times10^{-15}\,V_T$), so
+$\varepsilon_f$ is $3\times10^{-14}$ for the charge at -2 V and
+$2\times10^{-14}$ for the reverse current. The forward current alone reads
+more, $2\times10^{-9}$ when the bias or the acceptor density moves: its
+junction cut reads the hole flux $p\,B\,(e^{\Delta\varphi_p} - 1)$ across a
+10 nm cell, where $\Delta\varphi_p \approx 10^{-6}$ (in $V_T$) against
+$\varphi_p \approx 19$ (the anode's $V/V_T$), whose ulp $3.6\times10^{-15}$
+is $4\times10^{-9}$ of the difference (a random two-ulp change of the state
+moves the current by $1.4\times10^{-8}$). An input that leaves the hole
+branch where it is, such as the electron mobility, does not move that
+rounding and reads $3\times10^{-15}$. Each step below keeps both terms below a
+tenth of the gate.
 """
 
 import dataclasses
@@ -221,17 +228,23 @@ def test_the_anode_charge_does_not_read_the_lifetime_or_the_mobility(strip, name
 # --- the currents ---------------------------------------------------------------------
 
 
-# Forward current at 0.5 V. The step is where noise and truncation are both small:
-# $\varepsilon_f = 4\times10^{-8}$ puts the round-off at $6\times10^{-8}/h$ of $f$,
-# against a gate of $10^{-5}|g|$ ($= 1.9\times10^{-4} f$ per V for the bias, where
-# $d\log f/dV = 19$; $10^{-5} f$ for the density). Sweeping $h$, the error over the
-# gate is 0.01 at 1e-3 V for the bias and 0.02 at 1e-2 for the density and the
-# mobility, and at least 0.1 on the other steps tried (1e-4 V: 1.5, the noise).
+# Forward current at 0.5 V, against the gate $10^{-5}|g| + 10^{-6}|f|$:
+# - the bias: $d\log f/dV = 38$ makes the gate $3.9\times10^{-4} f$ per V, the
+#   round-off $1.5\varepsilon_f f/h$ at 1e-4 V is $3\times10^{-5} f$ (0.08 of it),
+#   the truncation $(h/V_T)^4 f/30$ is $10^{-11} f$; measured 0.06 of the gate;
+# - the acceptor density: $|d\log f/d\log N_A| = 0.93$ makes the gate
+#   $1.0\times10^{-5} f$, and $\varepsilon_f = 2.7\times10^{-9}$ puts the round-off at
+#   $4\times10^{-9}/h$ of $f$: 0.04 of the gate at $h = 10^{-2}$ (measured 0.014),
+#   5 at $10^{-4}$, so this step stays at 1e-2, where the truncation measures
+#   $1.6\times10^{-7}$ of $g$;
+# - the electron mobility: $\varepsilon_f = 3\times10^{-15}$ (see the module
+#   docstring), so the round-off is $5\times10^{-11}$ of $f$ at 1e-4; measured
+#   agreement $1.3\times10^{-10}$ of $g$.
 # The lifetime is not checked here: $|d\log f/d\log\tau_n| = 10^{-3}$ is under
 # the 1e-2 below which the gate's floor, not the gradient, bounds the check.
 @pytest.mark.parametrize(
     ("name", "x0", "step"),
-    [("bias", 0.5, 1e-3), ("na", 1.0, 1e-2), ("mu_max_n", 1.0, 1e-2)],
+    [("bias", 0.5, 1e-4), ("na", 1.0, 1e-2), ("mu_max_n", 1.0, 1e-4)],
 )
 def test_the_forward_current_gradient_matches_differences(strip, name, x0, step):
     objective = _objective(strip, name, current, [0.5])
@@ -239,14 +252,16 @@ def test_the_forward_current_gradient_matches_differences(strip, name, x0, step)
     assert abs(g * x0 / f) >= 1e-2
 
 
-# Reverse current at -2 V, a generation current of 1e-21 A: the round-off is
-# $1.5\varepsilon_f f/h$ with $\varepsilon_f$ measured under 1e-9 here, and the
-# difference agrees to 0.00 of the gate at h = 1e-3 and 0.15 at 3e-3 (the truncation of
-# the depletion width's $x^{-1/2}$ grows as $h^4$: 19 at 1e-2). The step is 1e-3.
+# Reverse current at -2 V, a generation current of 1e-21 A: $\varepsilon_f$ is
+# $2\times10^{-14}$ and $|d\log f/dx| \ge 0.2$, so the round-off at h = 1e-4 is
+# $4\times10^{-10} f$ against a gate of at least $3\times10^{-6} f$; the
+# truncation of the depletion width's $x^{-1/2}$ grows as $h^4$ (19 gates at
+# 1e-2, so $2\times10^{-7}$ of the gate at 1e-4). Measured: $3.9\times10^{-10}$
+# of $g$ for the density, $1.3\times10^{-12}$ for the lifetime.
 @pytest.mark.parametrize("name", ["na", "tau_n"])
 def test_the_reverse_current_gradient_matches_differences(strip, name):
     objective = _objective(strip, name, current, [-2.0])
-    g, f = _gated(objective, 1.0, 1e-3)
+    g, f = _gated(objective, 1.0, 1e-4)
     assert abs(g / f) >= 1e-2
 
 
