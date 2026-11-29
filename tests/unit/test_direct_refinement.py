@@ -11,13 +11,21 @@ block divides by :math:`\delta`: growth :math:`\approx 1/\delta`, so the bare
 factors lose about six digits (:math:`\omega \gg u`) while the matrix is well
 conditioned (:math:`\kappa \approx 1`), so refinement converges in one step.
 
-Tolerances, with :math:`u = 2^{-53}`. The solver's stop rule bounds
-:math:`\omega` as it computes it, :math:`\hat r = fl(b - A x)`. The test
-recomputes :math:`r` with another matvec (SciPy's), and each evaluation of a
-row of :math:`b - A x` with at most :math:`k` stored entries has an error
-below :math:`\gamma_{k+1} (|A||x| + |b|)_i` (:math:`\gamma_n = n u / (1 - n u)`),
-so the two values of :math:`\omega` differ by at most :math:`2 \gamma_{k+1}`
-and the test's :math:`\omega \le u + 2 \gamma_{k+1}`. Here :math:`k = 3`:
+Tolerances, with :math:`u = 2^{-53}`. The solver's stop rule works on
+:math:`\hat\omega`, computed from :math:`\hat r = fl(b - A x)`, and may exit
+above :math:`u` when a step fails to halve it. On these matrices that cannot
+leave :math:`x` far from round-off: the first step corrects the error of the
+bare factors (:math:`\approx 10^{-10}` relative) to far below :math:`u`, so
+the refined :math:`x` is the exact solution rounded to working precision, and
+the exact :math:`\omega` of a rounded solution is at most :math:`u` (rounding
+:math:`x` moves :math:`r` by at most :math:`u |A||x|`). A later step then fails
+to halve :math:`\hat\omega` only because :math:`\hat r` is noise of that
+size, and the kept iterate is the same rounded solution. The test recomputes
+:math:`r` with another matvec (SciPy's); a row of :math:`b - A x` with at most
+:math:`k` stored entries is evaluated with an error below
+:math:`\gamma_{k+1} (|A||x| + |b|)_i` (:math:`\gamma_n = n u / (1 - n u)`), so
+the test's :math:`\omega \le u + \gamma_{k+1}`, and :math:`u + 2 \gamma_{k+1}`
+is kept as a looser bound. Here :math:`k = 3`:
 :math:`u + 2\gamma_4 \le 9 u` (the factor :math:`1/(1 - 4u)` is below
 :math:`1 + 10^{-15}`). A complex product costs :math:`\gamma_2`-sized
 relative error in each of its two parts (Higham 3.5, :math:`\sqrt 2 \gamma_2`
@@ -29,14 +37,16 @@ and the load give :math:`\le 3 \sqrt 2 \gamma_2 + 4 u \le 13 u`, so
 import numpy as np
 import pytest
 import scipy.sparse as sp
-from ngsolve import H1, BilinearForm, dx, grad
+from ngsolve import H1, BilinearForm, BitArray, dx, grad
 from ngsolve.meshes import Make1DMesh
 
 from gfem._linalg import Operator, direct
 from gfem._linalg.direct import REFINEMENT_STEPS, UNIT_ROUNDOFF, DirectHandle
+from gfem._linalg.factor_reuse import AmortizedRule
 
 U = UNIT_ROUNDOFF
-# u + 2 gamma_4 <= 9 u and u + 2 * 13 u = 27 u (module docstring)
+# u + gamma_4 <= 5.01 u (kept as u + 2 gamma_4 <= 9 u) and u + 2 * 13 u = 27 u
+# (module docstring)
 OMEGA_BOUND = {False: 9 * U, True: 27 * U}
 DELTA = 1e-6
 BLOCKS = 40
@@ -94,9 +104,17 @@ def _scipy(matrix) -> sp.csr_array:
     )
 
 
-def _omega(matrix, b: np.ndarray, x: np.ndarray) -> float:
-    """The normwise backward error, from SciPy's matvec and CSR norm."""
+def _omega(matrix, b: np.ndarray, x: np.ndarray, *, free=None, transpose=False):
+    """The normwise backward error, from SciPy's matvec and CSR norm.
+
+    On the ``free`` rows and columns when given; of ``A^T`` when ``transpose``.
+    """
     A = _scipy(matrix)
+    if transpose:
+        A = A.T.tocsr()
+    if free is not None:
+        A = A[free][:, free]
+        b, x = b[free], x[free]
     norm = abs(A).sum(axis=1).max()
     r = b - A @ x
     return float(np.abs(r).max() / (norm * np.abs(x).max() + np.abs(b).max()))
@@ -235,9 +253,12 @@ def test_a_refactorized_handle_refines_against_the_new_values(complex_valued):
     assert handle._norm_a is None
     x = handle.solve(b)
     new_norm = abs(_scipy(first.mat)).sum(axis=1).max()
-    # the same entries summed in another order: equal to 3 u relative, never
-    # bitwise; and far from the first values' norm
-    assert handle._norm_a == pytest.approx(new_norm, rel=8 * U)
+    # the same entries summed in another order, never bitwise. A row has at
+    # most 3 nonnegative terms: relative error gamma_2 <= 2.01 u per sum, plus
+    # at most 2 u per complex modulus (hypot, one ulp). Two computations differ
+    # by at most 2 (2 u + 2.01 u) = 8.02 u <= 10 u. abs=0: pytest's default
+    # absolute floor of 1e-12 would be 1e3 times looser than this.
+    assert handle._norm_a == pytest.approx(new_norm, rel=10 * U, abs=0)
     assert handle._norm_a != pytest.approx(old_norm, rel=1e-3)
     assert _omega(second.mat, b, x) <= OMEGA_BOUND[complex_valued]
 
@@ -292,3 +313,161 @@ def test_a_step_that_makes_omega_worse_is_undone():
     _, _, start, x, steps, _ = _stub_run(1.5)
     assert steps == 1
     np.testing.assert_array_equal(x, start)
+
+
+def _operator(form) -> Operator:
+    """An operator over a form whose matrix is already assembled."""
+
+    class Stub:
+        mat = form.mat
+
+        def Assemble(self) -> None:  # noqa: N802
+            """The values are already there."""
+
+    return Operator(Stub(), None)  # ty: ignore[invalid-argument-type]
+
+
+FREQUENCY = 1.0
+
+
+def _well_conditioned(diagonal: float, coupling: float):
+    form = _form(complex_valued=False)
+    _set_values(form.mat, diagonal, coupling, coupling)
+    return form
+
+
+def _chained(monkeypatch, first, second, *, cap: int = 100):
+    """A handle on ``first``, refactorized at ``second`` (a chain starts), loaded.
+
+    The reuse gate is forced open, and the cap on a reused column set.
+    """
+    monkeypatch.setattr(DirectHandle, "_reuse_pays", lambda _: True)
+    monkeypatch.setattr(AmortizedRule, "cap", property(lambda _: cap))
+    handle = _handle(first, complex_valued=False)
+    handle.refactorize(_operator(second), frequency=FREQUENCY)
+    assert handle.last_action == "refactorized"
+    handle.solve(_load(False))
+    return handle
+
+
+def test_released_reused_factors_are_not_taken_for_the_held_values(monkeypatch):
+    # a reused step writes design C into the held matrix and leaves B's
+    # factors; after release_factors the same C again must refactorize, not
+    # be solved direct on B's factors
+    design_b = _well_conditioned(4.0, -1.0)
+    design_c = _well_conditioned(10.0, -2.0)
+    handle = _chained(monkeypatch, _well_conditioned(5.0, -1.0), design_b)
+    handle.refactorize(_operator(design_c), frequency=FREQUENCY)
+    assert handle.last_action == "reused"
+    b = _load(False)
+    _, counts = handle.solve_counted(b)
+    assert counts[0] > 0
+    handle.release_factors()
+    handle.refactorize(_operator(design_c), frequency=FREQUENCY)
+    assert handle.last_action == "refactorized"
+    x = handle.solve(b)
+    # direct solve refined on C's own factors: round-off against C's values
+    assert _omega(design_c.mat, b, x) <= OMEGA_BOUND[False]
+    handle.free()
+
+
+def test_the_same_values_again_during_a_reused_step_stay_held(monkeypatch):
+    design_c = _well_conditioned(10.0, -2.0)
+    handle = _chained(
+        monkeypatch, _well_conditioned(5.0, -1.0), _well_conditioned(4.0, -1.0)
+    )
+    handle.refactorize(_operator(design_c), frequency=FREQUENCY)
+    assert handle.last_action == "reused"
+    handle.refactorize(_operator(design_c), frequency=FREQUENCY)
+    # GMRES on the held matrix is right while the rule reuses
+    assert handle.last_action == "held"
+    handle.free()
+
+
+def test_fixed_dofs_are_refined_on_the_free_rows_and_left_zero():
+    form = _indefinite(complex_valued=False)
+    free = BitArray(2 * BLOCKS)
+    free.Set()
+    # whole blocks, so the free matrix keeps its 2 x 2 structure
+    for dof in (4, 5, 20, 21):
+        free.Clear(dof)
+    handle = DirectHandle(form.mat, free, "hermitian", is_complex=False, cholesky=True)
+    assert getattr(handle._factors, "refine", False)
+    mask = np.array([free[i] for i in range(2 * BLOCKS)])
+    B = np.stack([_load(False, seed) for seed in range(2)], axis=1)
+    X = handle.solve(B)
+    assert np.all(X[~mask] == 0)
+    for j in range(2):
+        assert _omega(form.mat, B[:, j], X[:, j], free=mask) <= OMEGA_BOUND[False]
+    # fixed rows of the load do not enter: solving them zeroed gives the same
+    Z = handle.solve(np.where(mask[:, None], B, 0))
+    np.testing.assert_allclose(Z, X, rtol=0, atol=1e-8 * np.abs(X).max())
+
+
+def test_a_transposed_solve_of_a_complex_symmetric_handle_is_refined():
+    form = _indefinite(complex_valued=True)
+    handle = _handle(form, complex_valued=True)
+    b = _load(True)
+    x = handle.solve(b, transpose=True)
+    assert _omega(form.mat, b, x, transpose=True) <= OMEGA_BOUND[True]
+
+
+def test_a_real_handle_solving_a_complex_load_refines_both_parts():
+    form = _indefinite(complex_valued=False)
+    handle = _handle(form, complex_valued=False)
+    b = _load(True)
+    x = handle.solve(b)
+    assert np.iscomplexobj(x)
+    # two real solves: each part against the real matrix, k = 3 bound
+    assert _omega(form.mat, b.real, x.real) <= OMEGA_BOUND[False]
+    assert _omega(form.mat, b.imag, x.imag) <= OMEGA_BOUND[False]
+
+
+def test_the_direct_fallback_of_a_capped_reused_step_is_refined(monkeypatch):
+    first = _indefinite(complex_valued=False, scale=2.0)
+    second = _indefinite(complex_valued=False)
+    # another coupling: one Krylov iteration does not solve it to the tolerance
+    far = _form(complex_valued=False)
+    _set_values(far.mat, DELTA, 1.0, 0.9)
+    handle = _chained(monkeypatch, first, second, cap=1)
+    handle.refactorize(_operator(far), frequency=FREQUENCY)
+    assert handle.last_action == "reused"
+    B = np.stack([_load(False, seed) for seed in range(3)], axis=1)
+    X, counts = handle.solve_counted(B)
+    # the first column hit the cap and refactorized the held matrix; the
+    # others were solved direct, all on factors of the held values
+    assert handle.last_action == "reused, capped, refactorized"
+    assert counts[0] > 0
+    assert counts[1:] == (0, 0)
+    for j in range(3):
+        assert _omega(far.mat, B[:, j], X[:, j]) <= OMEGA_BOUND[False]
+    handle.free()
+
+
+@pytest.mark.parametrize("chunk", [1 << 20, 7])
+def test_the_infinity_norm_mirrors_a_half_storage_over_the_free_dofs(
+    monkeypatch, chunk
+):
+    monkeypatch.setattr(direct, "_NORM_CHUNK", chunk)
+    form = _indefinite(complex_valued=False)
+    mask = np.ones(2 * BLOCKS, dtype=bool)
+    mask[[4, 5, 21]] = False
+    full = _scipy(form.mat)
+    upper = sp.triu(full, format="csr")
+
+    class SparseMatrixSymmetricStub:
+        """The upper triangle in CSR, as a symmetric half-storage."""
+
+        @staticmethod
+        def CSR():  # noqa: N802
+            return upper.data, upper.indices, upper.indptr
+
+    expected = abs(full)[mask][:, mask].sum(axis=1).max()
+    # at most 3 nonnegative terms summed in two orders: each within
+    # gamma_2 <= 2.01 u, so they differ by at most 4.02 u <= 10 u; abs=0
+    # because pytest's default absolute floor is far looser
+    got = direct._infinity_norm(SparseMatrixSymmetricStub(), mask)
+    assert got == pytest.approx(expected, rel=10 * U, abs=0)
+    assert direct._infinity_norm(form.mat, mask) == pytest.approx(
+        expected, rel=10 * U, abs=0
+    )
