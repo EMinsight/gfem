@@ -199,3 +199,132 @@ def test_a_forward_only_solve_keeps_no_factorization(l1):
     zero = kd.solve_kerr(l1, [0.0], keep=False)
     assert zero.up[0].factor is None
     zero.free()
+
+
+def test_the_fold_does_not_depend_on_how_far_the_curve_is_traced(case_b, monkeypatch):
+    # A turning point is a property of the discrete system, not of the trace: a
+    # refinement to 1e-10 in the amplitude gives it to 2e-10 in the power, and
+    # every trace must land within the stated tolerance of it, 1e-6 in the
+    # amplitude, that is 2e-6 (plus 1e-12) in the power. Traced to 0.12 and to a
+    # power just below the fold, the steps and the brackets differ (measured
+    # 2.2e-7 and below 1e-13 from it; a stop on two agreeing iterates gave 2.6e-6 for
+    # the second).
+    system = case_b.system
+    monkeypatch.setattr(kd, "FOLD_TOLERANCE", 1e-10)
+    exact = kd._Tracer(system).trace(math.sqrt(0.12)).turning_points[0].power
+    monkeypatch.undo()
+    below = kd._Tracer(system).trace(math.sqrt(0.107157)).turning_points[0].power
+    traced = case_b.curve.turning_points[0].power
+    for power in (traced, below):
+        assert abs(power / exact - 1) <= 2 * kd.FOLD_TOLERANCE + 1e-9
+
+
+class Etalon:
+    r"""One complex unknown: :math:`R(x, a) = (\delta + i\gamma - |x|^2)\,x - a`.
+
+    The single-mode Kerr resonator, in the part of `KerrSystem`'s interface the
+    continuation reads. Its curve is :math:`P = I\,((\delta - I)^2 + \gamma^2)`
+    with :math:`I = |x|^2`, which folds where :math:`dP/dI = 0`, at
+    :math:`I_\pm = (2\delta \pm \sqrt{\delta^2 - 3\gamma^2})/3`, once
+    :math:`\delta > \sqrt{3}\,\gamma`; the loop's relative width in power falls
+    as :math:`(\delta/\sqrt{3}\gamma - 1)^{3/2}`.
+    """
+
+    power_unit = "W/m"
+    n = 1
+
+    def __init__(self, excess: float, gamma: float = 1.0) -> None:
+        self.delta, self.gamma = math.sqrt(3) * gamma * (1 + excess), gamma
+        self.c = self.delta + 1j * gamma
+        self._load_real = -kd.to_real(np.ones(1, complex))
+        self.scale_x = 1 / abs(self.c)  # |x| of the linear solve at a = 1
+
+    def residual(self, x, a):
+        return (self.c - abs(x) ** 2) * x - a
+
+    def at_floor(self, x, a, residual):
+        scale = abs(self.c) * abs(x) + abs(x) ** 3 + abs(a)
+        return bool(np.all(np.abs(residual) <= kd.FLOOR_ULPS * kd.EPS * scale))
+
+    def factor(self, x):
+        u, v = x.real[0], x.imag[0]
+        d, g = self.delta, self.gamma
+        jacobian = np.array(
+            [
+                [d - 3 * u * u - v * v, -g - 2 * u * v],
+                [g - 2 * u * v, d - u * u - 3 * v * v],
+            ]
+        )
+        return type(
+            "Handle",
+            (),
+            {
+                "solve": lambda _, b: np.linalg.solve(jacobian, b),
+                "free": lambda _: None,
+            },
+        )()
+
+    def waves(self, x, _a):
+        return x.copy()
+
+    def folds(self) -> list[tuple[float, float]]:
+        """The (intensity, power) of the two folds, in curve order."""
+        d, g = self.delta, self.gamma
+        root = math.sqrt(d * d - 3 * g * g)
+        return [
+            (i, i * ((d - i) ** 2 + g * g))
+            for i in ((2 * d - root) / 3, (2 * d + root) / 3)
+        ]
+
+
+@pytest.mark.parametrize(
+    ("excess", "power"),
+    # relative loop widths in power 1.4e-3, 2.3e-4, 4.5e-5, 1.4e-6 and 1.4e-9; each
+    # loop fits inside one step of a trace to that power
+    [(1e-2, 10.0), (3e-3, 30.0), (1e-3, 30.0), (1e-4, 3.0), (1e-6, 10.0)],
+)
+def test_a_loop_inside_one_step_is_found(excess, power):
+    # Two folds inside one step leave da/ds of one sign at both its ends; the
+    # step must still be refined until it shows them.
+    etalon = Etalon(excess)
+    curve = kd._Tracer(etalon).trace(math.sqrt(power))
+    assert len(curve.turning_points) == 2
+    assert list(dict.fromkeys(curve.branch)) == [0, 1, 2]
+    # each fold to the stated tolerance, 1e-6 in the amplitude, so 2e-6 (plus
+    # 1e-12) in the power; a loop narrower than that may report its two folds in
+    # either order, so they are compared sorted
+    found = np.sort([point.power for point in curve.turning_points])
+    exact = np.sort([p for _, p in etalon.folds()])
+    np.testing.assert_allclose(found, exact, rtol=2 * kd.FOLD_TOLERANCE + 1e-11, atol=0)
+
+
+def test_a_loop_the_smallest_step_cannot_resolve_raises(monkeypatch):
+    # A floor of 3 % of the amplitude stops the halving before the step is short
+    # enough to show the loop (width 4.5e-5 in power): it raises, not report a
+    # curve with no fold.
+    monkeypatch.setattr(kd, "STEP_FLOOR", 0.03)
+    with pytest.raises(gfem.KerrConvergenceError, match="Two turning points near"):
+        kd._Tracer(Etalon(1e-3)).trace(math.sqrt(30.0))
+
+
+@pytest.mark.parametrize("excess", [-1e-3, -1e-6])
+def test_a_drive_short_of_bistability_has_no_fold(excess):
+    curve = kd._Tracer(Etalon(excess)).trace(math.sqrt(10.0))
+    assert curve.turning_points == ()
+    assert np.all(np.diff(curve.amplitude) > 0)
+
+
+@pytest.mark.parametrize("excess", [1e-1, 3e-2, 1e-2, 1e-3])
+@pytest.mark.parametrize("power", [3.0, 10.0, 30.0])
+def test_the_fold_state_is_on_the_branch_it_ends_within_the_tolerance(excess, power):
+    # The refinement brackets the fold and returns the end before it: its
+    # intensity is below the fold's (I rises along the whole curve), and its
+    # amplitude within 1e-6 of the fold's (the stated tolerance). Iterates on
+    # both sides of the fold can agree in amplitude while neither is that close.
+    etalon = Etalon(excess)
+    curve = kd._Tracer(etalon).trace(math.sqrt(power))
+    for point, (intensity, fold) in zip(
+        curve.turning_points, etalon.folds(), strict=True
+    ):
+        assert abs(point.x[0]) ** 2 < intensity
+        assert abs(point.amplitude / math.sqrt(fold) - 1) <= kd.FOLD_TOLERANCE

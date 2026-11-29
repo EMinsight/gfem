@@ -105,8 +105,8 @@ RELATIVE_STEP_CAP = 0.2
 FIRST_STEP = 0.05
 STEP_FLOOR = 1e-9
 MAX_STEPS = 2000
-#: A turning point is located to this relative amplitude, in at most this
-#: many corrector solves.
+#: A turning point is located to this relative amplitude (so its power to
+#: about twice it), in at most this many corrector solves.
 FOLD_TOLERANCE = 1e-6
 FOLD_EVALUATIONS = 20
 
@@ -941,6 +941,25 @@ class Curve:
         return self.amplitude**2
 
 
+def _not_monotone(slope0: float, slope1: float, rise: float) -> bool:
+    r"""Whether the cubic Hermite interpolant on :math:`[0, 1]` turns back.
+
+    The interpolant rises by ``rise`` with the end slopes ``slope0`` and
+    ``slope1`` (both non-negative, in the same units): it is
+    :math:`p(\tau) = A\tau^3 + B\tau^2 + m_0\tau` with :math:`A = m_0 + m_1 - 2r`
+    and :math:`B = 3r - 2m_0 - m_1`, and turns back when :math:`p' < 0`
+    somewhere, at the vertex :math:`\tau^* = -B/(3A)` of :math:`p'` (a minimum
+    when :math:`A > 0`), :math:`p'(\tau^*) = m_0 - B^2/(3A)`.
+    """
+    if rise <= 0:
+        return True
+    cubic, quadratic = slope0 + slope1 - 2 * rise, 3 * rise - 2 * slope0 - slope1
+    if cubic <= 0:
+        return False
+    vertex = -quadratic / (3 * cubic)
+    return bool(0 < vertex < 1 and slope0 - quadratic**2 / (3 * cubic) < 0)
+
+
 class _Tracer:
     """Pseudo-arclength continuation in :math:`(x, a)` with Keller bordering.
 
@@ -1009,45 +1028,55 @@ class _Tracer:
     def fold(
         self, x0: np.ndarray, a0: float, t0: np.ndarray, ds: float
     ) -> tuple[np.ndarray, float]:
-        r"""The turning point inside a step: Illinois regula falsi on :math:`t_a(s)`.
+        r"""The turning point inside a step: Illinois regula falsi on :math:`t_a`.
 
-        :math:`t_a` changes sign between the start of the step (arclength 0)
-        and its end ``ds``; each evaluation is a corrector solve at the trial
-        arclength and the tangent there. Stops when two successive amplitudes
-        agree to `FOLD_TOLERANCE`.
+        :math:`\sigma \in [0, ds]` is the distance along the step's tangent
+        :math:`t_0` (the corrector's hyperplane), and :math:`t_a` changes sign
+        between its ends; each evaluation is a corrector solve at a trial
+        :math:`\sigma` and the tangent there. The iterates keep a bracket
+        :math:`[\sigma_-, \sigma_+]` of the sign change: :math:`\sigma_-` on the
+        branch the fold ends (:math:`t_a` of the sign of :math:`t_{0,a}`),
+        :math:`\sigma_+` past it. With
+        :math:`g = da/d\sigma = t_a/(t\cdot t_0)` at :math:`\sigma_-`, falling to
+        zero at the fold, the fold's amplitude is within
+        :math:`|g|\,(\sigma_+ - \sigma_-)` of :math:`a(\sigma_-)`; the state at
+        :math:`\sigma_-` is returned once that bound is `FOLD_TOLERANCE` of
+        :math:`a`, so the reported power :math:`a^2` is within about twice it.
 
         Raises:
             KerrConvergenceError: A corrector fails, or `FOLD_EVALUATIONS` solves
                 do not reach the tolerance.
         """
-        low, high = 0.0, ds
-        f_low = t0[-1]
+        sign = np.sign(t0[-1])
+        # the end before the fold: sigma, state, amplitude, tangent
+        low, x_low, a_low, t_low = 0.0, x0, a0, t0
+        high = ds
         x_high, a_high, _, ok = self.corrector(x0, a0, t0, high)
         if not ok:
             raise self._lost(a_high)
-        f_high = self.tangent(x_high, t0)[-1]
-        previous, side = None, 0
+        # the ends' values in the false position; Illinois halves the value of
+        # an end the iterates leave in place twice running, so the false
+        # position cannot stall there
+        w_low, w_high, kept = t0[-1], self.tangent(x_high, t0)[-1], 0
         for _ in range(FOLD_EVALUATIONS):
-            s = high - f_high * (high - low) / (f_high - f_low)
+            s = high - w_high * (high - low) / (w_high - w_low)
             x_s, a_s, _, ok = self.corrector(x0, a0, t0, s)
             if not ok:
                 raise self._lost(a_s)
-            f_s = self.tangent(x_s, t0)[-1]
-            if previous is not None and abs(a_s - previous) <= FOLD_TOLERANCE * abs(
-                a_s
-            ):
-                return x_s, a_s
-            previous = a_s
-            if f_s * f_high < 0:
-                low, f_low = high, f_high
-                side = 0
+            t_s = self.tangent(x_s, t0)
+            if sign * t_s[-1] > 0:
+                low, x_low, a_low, t_low, w_low = s, x_s, a_s, t_s, t_s[-1]
+                if kept == 1:
+                    w_high /= 2
+                kept = 1
             else:
-                # Illinois: halve the retained end's value when it stays twice, so
-                # the false position cannot stall at one end
-                if side == 1:
-                    f_low /= 2
-                side = 1
-            high, f_high = s, f_s
+                high, w_high = s, t_s[-1]
+                if kept == -1:
+                    w_low /= 2
+                kept = -1
+            slope = abs(t_low[-1]) / max(t_low @ t0, EPS)
+            if slope * (high - low) <= FOLD_TOLERANCE * abs(a_low):
+                return x_low, a_low
         raise KerrConvergenceError(
             f"The turning point near an incident power of {a0**2:.6g} "
             f"{self.system.power_unit} was not "
@@ -1063,18 +1092,71 @@ class _Tracer:
             "field is strongest."
         )
 
+    def hides_folds(
+        self,
+        start: tuple[np.ndarray, float, np.ndarray],
+        end: tuple[np.ndarray, float, np.ndarray],
+    ) -> bool:
+        r"""Whether a step with no sign change of :math:`t_a` may hide two folds.
+
+        Two folds inside one step (a narrow loop near the onset of
+        bistability) leave :math:`t_a` of one sign at both ends, so its sign
+        alone misses them; so would the sign of :math:`\det\mathcal J`, which
+        changes with :math:`t_a`. The ends' values and slopes show them: the
+        step is unresolved when the cubic Hermite interpolant of the power
+        :math:`P = a^2` between them is not monotone. The variable is the
+        field's energy :math:`E = \|x/x_s\|^2`: one resonance's response is
+        the cubic :math:`P = E\,((\delta - \kappa E)^2 + \gamma^2)` (up to
+        constants), on which the interpolant is exact and finds a loop of any
+        width. Where :math:`E` does not rise along the step (zero power, or a
+        field that redistributes), the variable is the distance along the
+        step's chord instead, and a step along whose chord a tangent turns
+        by a right angle or more is unresolved as well. The caller halves an
+        unresolved step.
+
+        Args:
+            start: The step's start: field, amplitude and unit tangent.
+            end: Its end, likewise.
+        """
+        (x0, a0, t0), (x1, a1, t1) = start, end
+        sign = np.sign(t0[-1])
+        y0, y1 = x0 / self.scale, x1 / self.scale
+        e0, e1 = float(y0 @ y0), float(y1 @ y1)
+        # half dE/ds at the ends; dP/ds = 2 a t_a
+        d0, d1 = float(y0 @ t0[:-1]), float(y1 @ t1[:-1])
+        if a0 > 0 and d0 > 0 and d1 > 0 and e1 > e0:
+            span = e1 - e0
+            return _not_monotone(
+                sign * a0 * t0[-1] / d0 * span,
+                sign * a1 * t1[-1] / d1 * span,
+                sign * (a1 * a1 - a0 * a0),
+            )
+        chord = np.concatenate([(x1 - x0) / self.scale, [a1 - a0]])
+        length = float(np.linalg.norm(chord))
+        if length == 0:
+            return False
+        chord /= length
+        along0, along1 = float(t0 @ chord), float(t1 @ chord)
+        if along0 <= 0 or along1 <= 0:
+            return True
+        return _not_monotone(
+            sign * t0[-1] / along0, sign * t1[-1] / along1, sign * chord[-1]
+        )
+
     def trace(self, a_max: float) -> Curve:
         r"""Follow the curve from :math:`(0, 0)` until it passes ``a_max`` rising.
 
         The step starts at `FIRST_STEP` of ``a_max`` in arclength; it halves
-        when the corrector fails (more than `STEP_ITERATIONS` iterations) and
-        grows by 1.5 after at most 4, up to `RELATIVE_STEP_CAP` of ``a_max``
-        in :math:`a` and of the field in :math:`x`.
+        when the corrector fails (more than `STEP_ITERATIONS` iterations) or
+        when its ends may hide two folds (`hides_folds`), and grows by 1.5
+        after at most 4 iterations, up to `RELATIVE_STEP_CAP` of ``a_max`` in
+        :math:`a` and of the field in :math:`x`. A step across one fold is
+        refined by `fold`.
 
         Raises:
-            KerrConvergenceError: The step falls below `STEP_FLOOR` of ``a_max``,
-                `MAX_STEPS` steps do not reach it, or a turning point cannot be
-                located.
+            KerrConvergenceError: The step falls below `STEP_FLOOR` of ``a_max``
+                (a loop too narrow to resolve included), `MAX_STEPS` steps do
+                not reach it, or a turning point cannot be located.
         """
         sys_ = self.system
         x, a = np.zeros(2 * sys_.n), 0.0
@@ -1090,8 +1172,18 @@ class _Tracer:
                     f"{a_max**2:.6g} {sys_.power_unit} in {MAX_STEPS} steps."
                 )
             xc, ac, iterations, ok = self.corrector(x, a, t, step)
-            if not ok:
+            tn = self.tangent(xc, t) if ok else t
+            crossed = ok and np.sign(tn[-1]) != np.sign(t[-1])
+            hidden = ok and not crossed and self.hides_folds((x, a, t), (xc, ac, tn))
+            if not ok or hidden:
                 step /= 2
+                if step < STEP_FLOOR * a_max and hidden:
+                    raise KerrConvergenceError(
+                        f"Two turning points near an incident power of {a**2:.6g} "
+                        f"{sys_.power_unit} are closer than the smallest continuation "
+                        "step: the drive is at the onset of bistability, where the "
+                        "loop cannot be resolved. Move the frequency away from it."
+                    )
                 if step < STEP_FLOOR * a_max:
                     raise KerrConvergenceError(
                         f"The continuation step fell below its floor at an incident "
@@ -1101,8 +1193,7 @@ class _Tracer:
                     )
                 continue
             most = max(most, iterations)
-            tn = self.tangent(xc, t)
-            if np.sign(tn[-1]) != np.sign(t[-1]):
+            if crossed:
                 x_fold, a_fold = self.fold(x, a, t, step)
                 u_fold = to_complex(x_fold)
                 waves = sys_.waves(u_fold, a_fold)
