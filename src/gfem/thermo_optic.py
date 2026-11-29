@@ -565,8 +565,13 @@ class _RouteSampler:
             ) from err
         raise RuntimeError("a window point failed to locate")  # pragma: no cover
 
-    def matrices(self, mesh: Mesh, layout: Any) -> tuple[Any, Any]:
+    def matrices(
+        self, mesh: Mesh, layout: Any, corners: np.ndarray | None = None
+    ) -> tuple[Any, Any]:
         """``(M, total)``: per station and triangle, and trapezoid-summed.
+
+        ``corners`` are the window triangles' section coordinates, ``(n_tri,
+        3, 2)`` m (default: the sampler's own, which must then be concrete).
 
         ``M @ c`` is the rise's mean over each placed triangle, ``(stations *
         triangles,)`` station-major; ``total @ c`` its trapezoid integral over
@@ -577,12 +582,20 @@ class _RouteSampler:
         from gfem._engine import probe
 
         nodes = np.ascontiguousarray(mesh.nodes)
-        key = (id(mesh._topology), hash(nodes.tobytes()), layout)  # noqa: SLF001
+        corners = np.ascontiguousarray(
+            self.corners if corners is None else corners, dtype=float
+        )
+        key = (
+            id(mesh._topology),  # noqa: SLF001
+            hash(nodes.tobytes()),
+            hash(corners.tobytes()),
+            layout,
+        )
         found = self._cache.get(key)
         if found is not None and found[0] is mesh._topology:  # noqa: SLF001
             return found[1]
         bary, wq = probe.triangle_rule(2 * max(layout.order, 1))
-        xy = np.einsum("qk,tkd->tqd", bary, self.corners)
+        xy = np.einsum("qk,tkd->tqd", bary, corners)
         n_st, n_tri = self.shape
         q = len(wq)
         block = max(1, _POINTS_PER_BLOCK // (n_tri * q))
@@ -611,7 +624,11 @@ class _RouteSampler:
         """The placed-triangle means of ``rise`` (``total``: route-integrated)."""
         _check_rise(rise)
         kernel = _RouteKernel(self, rise, total=total)
-        inputs = {"coefficients": rise.coefficients, "nodes": rise.mesh.nodes}
+        inputs = {
+            "coefficients": rise.coefficients,
+            "nodes": rise.mesh.nodes,
+            "corners": self.corners,
+        }
         return measure(kernel, inputs)["values"]
 
 
@@ -659,18 +676,70 @@ class _RouteKernel:
         return _probe.NODES_REASON if name == "nodes" else None
 
     def describe(self, name: str) -> str:
-        return {"nodes": "the mesh node coordinates (field.mesh.nodes)"}.get(
-            name, f"the field {name}"
-        )
+        return {
+            "nodes": "the mesh node coordinates (field.mesh.nodes)",
+            "corners": "the window's node coordinates (window.mesh.nodes)",
+        }.get(name, f"the field {name}")
 
-    def _matrix(self, nodes: np.ndarray) -> Any:
+    def _matrix(self, nodes: np.ndarray, corners: np.ndarray) -> Any:
         from gfem.mesh import Mesh
 
-        full, total = self.sampler.matrices(Mesh(nodes, self.topology), self.layout)
+        full, total = self.sampler.matrices(
+            Mesh(nodes, self.topology), self.layout, corners
+        )
         return total if self.total else full
 
+    def _corner_cotangent(
+        self, values: dict[str, np.ndarray], cotangent: np.ndarray
+    ) -> np.ndarray:
+        r"""The corners' cotangent, ``(n_tri, 3, 2)``, rise and mesh held.
+
+        The point :math:`y_{jtq}=p_j+\xi_{tq}l_j+\eta_{tq}u_j` of station
+        :math:`j`, triangle :math:`t` and rule point :math:`q` has section
+        coordinates :math:`(\xi,\eta)_{tq}=\sum_k b_{qk}C_{tk}` and the
+        triangle mean is :math:`\rho_{jt}=\sum_q w_qT(y_{jtq})`, so with the
+        cotangent :math:`\bar\rho_{jt}` of the means
+
+        .. math::
+
+            \bar C_{tk}=\sum_j\bar\rho_{jt}\sum_q w_q b_{qk}
+            \big(l_j\cdot\nabla T(y_{jtq}),\;u_j\cdot\nabla T(y_{jtq})\big).
+
+        The gradient is read per block of stations, as the matrix is built.
+        """
+        from gfem._engine import probe
+        from gfem.mesh import Mesh
+
+        sampler = self.sampler
+        n_st, n_tri = sampler.shape
+        ct = np.asarray(cotangent, float)
+        if self.total:  # the trapezoid weights of the route integral
+            bar = sampler.trapezoid[:, None] * ct[None, :]
+        else:
+            bar = ct.reshape(n_st, n_tri)
+        corners = np.asarray(values["corners"], float)
+        mesh = Mesh(values["nodes"], self.topology)
+        bary, wq = probe.triangle_rule(2 * max(self.layout.order, 1))
+        xy = np.einsum("qk,tkd->tqd", bary, corners)
+        q = len(wq)
+        coeff = np.asarray(values["coefficients"])
+        out = np.zeros((n_tri, 3, 2))
+        block = max(1, _POINTS_PER_BLOCK // (n_tri * q))
+        for j0 in range(0, n_st, block):
+            j1 = min(n_st, j0 + block)
+            points = sampler._placed(xy, j0, j1)  # noqa: SLF001
+            located = probe.locate(mesh, self.layout, points)
+            grad = probe.GradientProbe(mesh, self.layout, located).values(coeff)[0]
+            grad = grad.reshape(j1 - j0, n_tri, q, 3)
+            for axis, direction in enumerate((sampler.left, sampler.up)):
+                along = np.einsum("jd,jtqd->jtq", direction[j0:j1], grad)
+                weighted = np.einsum("jt,q,jtq->tq", bar[j0:j1], wq, along)
+                out[..., axis] += np.einsum("tq,qk->tk", weighted, bary)
+        return out
+
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        return {"values": self._matrix(values["nodes"]) @ values["coefficients"]}
+        matrix = self._matrix(values["nodes"], values["corners"])
+        return {"values": matrix @ values["coefficients"]}
 
     def backward(
         self,
@@ -678,10 +747,16 @@ class _RouteKernel:
         cotangents: dict[str, np.ndarray],
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
-        if wanted != ("coefficients",):  # the measure wrapper raised for others
+        if "nodes" in wanted:  # the measure wrapper raised for it
             raise NotImplementedError(f"no route phase gradient for {wanted}")
-        matrix = self._matrix(values["nodes"])
-        return {"coefficients": matrix.T @ np.asarray(cotangents["values"])}
+        ct = np.asarray(cotangents["values"])
+        out = {}
+        if "coefficients" in wanted:
+            matrix = self._matrix(values["nodes"], values["corners"])
+            out["coefficients"] = matrix.T @ ct
+        if "corners" in wanted:
+            out["corners"] = self._corner_cotangent(values, ct)
+        return out
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -799,21 +874,21 @@ def _routes(routes: Any) -> dict[str, np.ndarray]:
     return out
 
 
-def _window_corners(model: Model, faces: np.ndarray, port: str) -> np.ndarray:
+def _window_corners(model: Model, faces: np.ndarray, port: str) -> Any:
     """``(n_tri, 3, 2)`` section x, y (m) of the window's section triangles.
 
+    A JAX array of the (possibly traced) node coordinates when they are
+    traced, a NumPy array otherwise.
+
     Raises:
-        ValueError: The port's surface is not in a plane z = constant.
+        ValueError: The port's surface is not in a plane z = constant (read
+            on the imported nodes when the nodes are traced).
     """
     mesh = model.mesh
-    if is_traced(mesh.nodes):
-        raise NonDifferentiableError(
-            "route_phase: gfem cannot differentiate the route phase with respect "
-            "to the window's node coordinates: they place the window along the "
-            "routes. Wrap them in jax.lax.stop_gradient to use their value "
-            "without their derivative."
-        )
-    xyz = np.asarray(mesh.nodes, float)[np.asarray(mesh.triangles)[faces]]
+    tri = np.asarray(mesh.triangles)[faces]
+    traced = is_traced(mesh.nodes)
+    plane = mesh.imported_nodes if traced else mesh.nodes
+    xyz = np.asarray(plane, float)[tri]
     extent = np.ptp(xyz.reshape(-1, 3), axis=0)
     if extent[2] > 1e-9 * max(extent[0], extent[1]):
         raise ValueError(
@@ -822,7 +897,9 @@ def _window_corners(model: Model, faces: np.ndarray, port: str) -> np.ndarray:
             "origin): its surface must lie in a plane z = constant, as a "
             "cross-section slab's front does."
         )
-    return xyz[..., :2]
+    if traced:
+        return jnp.asarray(mesh.nodes)[tri][..., :2]
+    return np.asarray(mesh.nodes, float)[tri][..., :2]
 
 
 def route_phase(
@@ -861,8 +938,10 @@ def route_phase(
     thermal inputs behind it) and the window's thermo-optic coefficient;
     the window's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,t}`)
     also differentiate. A loss of a section region has no derivative (the
-    mode is that of a lossless section) and the window's node coordinates
-    raise `gfem.NonDifferentiableError`. ``mode`` may be the
+    mode is that of a lossless section). The window's node coordinates differentiate
+    too: they move the section's triangles in the window's plane (the weights
+    follow through the mode) and so place the window along the routes; a
+    node moving out of the plane z = constant has no derivative. ``mode`` may be the
     `gfem.PortModeResult` of the window's mode (one frequency, not bent);
     ``port`` and ``frequency`` may then be left out. With a result, solve
     it with `gfem.solve` on the window, inside the differentiated function,
@@ -933,7 +1012,6 @@ def route_phase(
         _check_rise(rise)
     faces, tets = _section(window, _wave_port(window, port))
     coefficients = _coefficients(window, port, tets, "route_phase")
-    # first: traced nodes raise by name before the mode is solved
     corners = _window_corners(window, faces, port)
     found, n_eff, weights, k0 = _mode_weights(
         window, port, f, request.mode, faces, owner="route_phase"

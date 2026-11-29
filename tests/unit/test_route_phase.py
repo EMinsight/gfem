@@ -15,10 +15,14 @@ import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
-from finite_differences import assert_gradient_matches
+from finite_differences import assert_gradient_matches, assert_keeps_cells
 
 import gfem
-from gfem.thermo_optic import _stations
+from gfem import _probe
+from gfem._engine import probe
+from gfem.mesh import Mesh
+from gfem._optical_shift import _section, _wave_port
+from gfem.thermo_optic import _RouteSampler, _stations
 
 UM = 1e-6
 WAVELENGTH = 1.55e-6
@@ -255,11 +259,43 @@ def test_the_window_permittivity_matches_finite_differences(window, steady):
     assert_gradient_matches(phase, x, [np.array(1.0)], step=4e-3 * N_SI**2)
 
 
-def test_traced_window_nodes_raise_by_name(window, steady):
-    def phase(scale):
-        mesh = window.mesh.with_nodes(window.mesh.nodes * scale)
-        moved = window.replace(mesh=mesh)
+def test_the_window_nodes_match_finite_differences_with_the_rise_held(window, steady):
+    # A random in-plane unit direction moves every window node but the outline
+    # (the box x = +-1.25 um, y = -0.6 and 0.82 um), so the section's triangles
+    # and with them the sampled points move and the weights follow the moved
+    # mesh. The rise is the exact quadratic of x, held in space; the step
+    # h = 1e-10 m keeps every sampled point in its element (assert_keeps_cells).
+    # Fourth-order difference: round-off 1.5 delta / (h |J'|) with delta = 1e-15
+    # of one mode solve (the rise is not re-solved), truncation h^4 J^(5) / 30
+    # far below it; both under the 1e-6 gate (1.4e-10 measured).
+    mesh = window.mesh
+    x0 = jnp.asarray(mesh.nodes)
+    box = np.asarray(x0)
+    outline = (
+        (np.abs(np.abs(box[:, 0]) - 1.25 * UM) < 1e-12)
+        | (np.abs(box[:, 1] + 0.6 * UM) < 1e-12)
+        | (np.abs(box[:, 1] - 0.82 * UM) < 1e-12)
+    )
+    d = np.random.default_rng(0).standard_normal(box.shape)
+    d[:, 2] = 0.0
+    d[outline] = 0.0
+    d /= np.linalg.norm(d)
+    step = 1e-10
+
+    def phase(nodes):
+        moved = window.replace(mesh=Mesh(nodes, mesh._topology))
         return _phase(moved, steady.rise, {"y": ALONG_Y}).phase["y"]
 
-    with pytest.raises(gfem.NonDifferentiableError, match="node coordinates"):
-        jax.grad(phase)(1.0)
+    faces = _section(window, _wave_port(window, "p"))[0]
+    bary, _ = probe.triangle_rule(2 * max(_probe.layout(steady.rise).order, 1))
+    _, at, _, left, upward = _stations("y", ALONG_Y, 0.5 * UM, (0, 0, 1))
+
+    def points(nodes):
+        corners = np.asarray(nodes)[np.asarray(mesh.triangles)[faces]][..., :2]
+        xy = np.einsum("qk,tkd->tqd", bary, corners)
+        sampler = _RouteSampler("y", at[:, 0], at, left, upward, at[:, 0], corners)
+        return sampler._placed(xy, 0, len(at))
+
+    assert_keeps_cells(steady.rise, points, box, d, step)
+    assert float(jnp.sum(jax.grad(phase)(x0) * d)) != 0.0
+    assert_gradient_matches(phase, x0, [d], step=step)

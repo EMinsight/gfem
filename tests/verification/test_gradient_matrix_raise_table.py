@@ -1314,9 +1314,11 @@ MEASUREMENT_READS = {
 
 
 def _optical_outcome(name, kind, reads):
-    if kind[0] == "nodes" and name == "thermo_optic_shift":
-        return GRADIENT
-    if kind[0] == "nodes" or (
+    if kind[0] == "nodes":
+        # the window's nodes move the mode, the weights and the points the rise
+        # is read at; the stations' arc lengths are constants
+        return GRADIENT if reads else ZERO
+    if (
         kind[0] == "material" and kind[2] in ("tan_delta", "conductivity")
     ):
         return RAISES
@@ -4391,19 +4393,6 @@ def _route_objective(mesh, core):
     return objective
 
 
-def _out_route_phase_by_the_window_nodes(request):
-    mesh = request.getfixturevalue("thermo_optic_section")
-    core = gfem.Material(eps_r=12.1, thermo_optic_coefficient=1.86e-4)
-
-    def objective(nodes):
-        moved = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(mesh), [nodes]
-        )
-        return _route_objective(moved, lambda _: core)(None)
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(mesh.nodes))
-
-
 def _transient(**overrides):
     kwargs = {"duration": 1e-6, "steps": 4} | overrides
     return gfem.TransientThermal(**kwargs)
@@ -5170,12 +5159,6 @@ OUT_OF_SCOPE = [
         _out_optical_shift_by_a_mode_solved_outside,
         gfem.NonDifferentiableError,
         r"computed inside jax\.grad.*inside the function",
-    ),
-    (
-        "route phase x window node coordinates",
-        _out_route_phase_by_the_window_nodes,
-        gfem.NonDifferentiableError,
-        r"cannot differentiate the route phase.*node coordinates",
     ),
     (
         "port mode residual",

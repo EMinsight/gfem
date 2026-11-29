@@ -669,7 +669,8 @@ def _optical_shift_cells() -> list[Cell]:
     The permittivity of the core (per element) and the fill of a sheet under it
     move the mode, the weights and the phase together; the mode is solved by
     the shift, which has no linear solver of its own. The shift's node
-    coordinates move the mode, the weights and the points the rise is read at.
+    coordinates move the mode, the weights and the points the rise is read at;
+    the route phase's also place the window along the routes.
     """
     return [
         *(
@@ -677,7 +678,10 @@ def _optical_shift_cells() -> list[Cell]:
             for problem in ("thermo_optic_shift", "route_phase")
             for name in ("eps_r", "fill")
         ),
-        Cell("thermo_optic_shift", "nodes", "direct"),
+        *(
+            Cell(problem, "nodes", "direct")
+            for problem in ("thermo_optic_shift", "route_phase")
+        ),
     ]
 
 
