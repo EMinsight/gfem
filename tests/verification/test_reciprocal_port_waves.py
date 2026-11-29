@@ -32,7 +32,6 @@ import reciprocity_cases as rc
 
 import gfem
 from gfem._engine.system_operator import SystemOperator
-from gfem.errors import NonDifferentiableError
 from gfem.shape import boundary_morph
 
 #: Relative to the max-norm of the column path's gradient: both are exact, so
@@ -326,7 +325,7 @@ DIPOLE_OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct")
 )
 def test_reciprocal_gradients_take_the_column_path_s_inputs(dipole_line, kind):
     build, p = _slab_kind(dipole_line, kind)
-    sources = ELECTRIC if kind == "nodes" else WITH_MAGNETIC
+    sources = WITH_MAGNETIC
     column, reciprocal = (
         _wave_gradient(
             build,
@@ -363,23 +362,6 @@ def test_a_lumped_capacitance_gradient_is_the_column_path_s(tmp_path):
     )
     assert np.abs(np.asarray(column)).max() > 0
     assert _relative(reciprocal, column) <= UNIFORM_GATE
-
-
-def test_a_magnetic_dipole_refuses_the_node_coordinates_alike(dipole_line):
-    build, t = _slab_kind(dipole_line, "nodes")
-    messages = []
-    for source_fields in (True, False):
-        with pytest.raises(NonDifferentiableError, match="MagneticDipole") as raised:
-            _wave_gradient(
-                build,
-                t,
-                WITH_MAGNETIC,
-                pml_cases.F0,
-                source_fields=source_fields,
-                options=DIPOLE_OPTIONS,
-            )
-        messages.append(str(raised.value))
-    assert messages[0] == messages[1]
 
 
 # --- the adaptive sweep -----------------------------------------------------------

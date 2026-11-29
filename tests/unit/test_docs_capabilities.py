@@ -46,11 +46,10 @@ GRID = {
     "electric_energy": (V, V, V, V),
     "dissipated_power": (V, V, V, R),
     "electromagnetic_heating": (V, V, V, R),
-    # sources: the plane wave's load and the magnetic dipole's have no node
-    # derivative
+    # sources: the plane wave's load has no node derivative
     "driven_incident": (V, V, V, R),
     "driven_dipole": (V, V, V, V),
-    "driven_magnetic_dipole": (V, V, V, R),
+    "driven_magnetic_dipole": (V, V, V, V),
     "steady_thermal": (Z, Z, Z, R),
     "transient_thermal": (Z, Z, Z, R),
     "dc_conduction": (Z, V, Z, R),

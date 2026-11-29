@@ -495,11 +495,9 @@ EXPECTED |= {
 # column kept): an electric dipole of real moment, and a magnetic one. The
 # emitted power, the dipole's port waves and both columns' kept coefficients
 # differentiate like S in the slab's electromagnetic properties and the fill
-# of a conducting sheet on its front face and, for the
-# electric dipole, in the node coordinates (its load moves with its element);
-# a magnetic dipole's load has no node derivative, so every output raises in
-# the nodes. The port mode, z_ref and the fields' omega are constants, and
-# the thermal properties exact zeros.
+# of a conducting sheet on its front face and, for either dipole, in the node
+# coordinates (its load moves with its element). The port mode, z_ref and the
+# fields' omega are constants, and the thermal properties exact zeros.
 #: The fill of the conducting sheet on the slab's front face.
 DIPOLE_FILL = ("boundary", 1, "fill", "fill")
 _DIPOLE_DEPENDENT = (
@@ -508,16 +506,11 @@ _DIPOLE_DEPENDENT = (
     "emitted_power.d",
     *(f"e_fields.{k}.coefficients" for k in (0, 1)),
 )
-for _problem, _nodes in (
-    ("driven_dipole", GRADIENT),
-    ("driven_magnetic_dipole", RAISES),
-):
+for _problem in ("driven_dipole", "driven_magnetic_dipole"):
     EXPECTED |= {
         (_problem, out, kind): (
             (
-                _nodes
-                if _nodes == RAISES
-                else GRADIENT
+                GRADIENT
                 if out in _DIPOLE_DEPENDENT or out.endswith("mesh.nodes")
                 else ZERO
             )

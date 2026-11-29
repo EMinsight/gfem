@@ -31,6 +31,16 @@ W)^\mathsf{T} l_h + (\nabla l_h)\,W](r_0)` (covariant transport through the
 element's affine map), so :math:`\lambda^\mathsf{T}\delta b = \mu_0
 L\omega^2\, p\cdot\delta\lambda_h(r_0)`: twelve numbers on the owning
 element's vertices (`transport`).
+
+The magnetic load reads the curl :math:`c = \nabla\times l_h`, a 2-form: the
+affine map :math:`F_t = x + tW` carries it by the contravariant Piola
+transport, :math:`c_t(F_t(x)) = \nabla F_t\,c(x)/\det\nabla F_t`, so at the fixed
+point
+:math:`\delta c(r_0) = (\nabla W)c - (\operatorname{div}W)\,c - (\nabla c)W`
+(`transport` with ``curl``), with :math:`\nabla c` from `Probe.curl_jet`.
+Then :math:`\lambda^\mathsf{T}\delta b = -i\mu_0 L\omega\,
+m\cdot\delta c_\lambda(r_0)`, and the node term has the same structure as
+the electric one.
 """
 
 from __future__ import annotations
@@ -163,27 +173,33 @@ class PointLoads:
         """
         out = np.zeros((len(mesh.nodes), 3))
         rows = np.flatnonzero(np.any(weights != 0, axis=1))
-        electric = np.flatnonzero(~self.magnetic)
-        if not rows.size or not electric.size:
+        if not rows.size:
             return out
         probed = probe(mesh, layout, self.located, comm)
-        values = np.zeros((len(self.names), 3), complex)
-        gradients = np.zeros((len(self.names), 3, 3), complex)
-        for i in rows:
-            value, gradient = probed.jet(solutions[:, i])
-            values += weights[i][:, None] * value
-            gradients += weights[i][:, None, None] * gradient
         coefficients = self.coefficients(omega)
-        for k in electric:
-            vertices, moved = transport(
-                mesh,
-                self.located,
-                int(k),
-                values=values[k][None],
-                gradients=gradients[k][None],
-                weight=(coefficients[k] * self.moments[k])[None],
-            )
-            np.add.at(out, vertices, np.real(moved[0]))
+        n = len(self.names)
+        for magnetic in (False, True):
+            kind = np.flatnonzero(self.magnetic == magnetic)
+            if not kind.size:
+                continue
+            jet = probed.curl_jet if magnetic else probed.jet
+            values = np.zeros((n, 3), complex)
+            gradients = np.zeros((n, 3, 3), complex)
+            for i in rows:
+                value, gradient = jet(solutions[:, i])
+                values += weights[i][:, None] * value
+                gradients += weights[i][:, None, None] * gradient
+            for k in kind:
+                vertices, moved = transport(
+                    mesh,
+                    self.located,
+                    int(k),
+                    values=values[k][None],
+                    gradients=gradients[k][None],
+                    weight=(coefficients[k] * self.moments[k])[None],
+                    curl=magnetic,
+                )
+                np.add.at(out, vertices, np.real(moved[0]))
         return out
 
     def power_scale(self, omega: float) -> float:
@@ -210,7 +226,7 @@ class PointLoads:
         power: np.ndarray,
         comm: Any = None,
     ) -> np.ndarray:
-        r"""The electric loads' node term at ω, ``(n_nodes, 3)`` real, per metre.
+        r"""The loads' node term at ω, ``(n_nodes, 3)`` real, per metre.
 
         :math:`\operatorname{Re}(\lambda_k^\mathsf{T}\,\delta b_k)` (the load
         moves with its element) plus the emitted power's own dependence on
@@ -218,15 +234,17 @@ class PointLoads:
         L)` times its cotangent ``power[k]``. ``adjoint`` and ``solution``
         are ``(N, n)``, the dipoles' columns (this rank's piece); each rank
         adds the dipoles it holds, so a sum over ranks counts each once.
-        Magnetic dipoles add nothing (their node gradient is refused).
+        A magnetic dipole moves the curl (2-form) transport of its fields.
         """
         out = np.zeros((len(mesh.nodes), 3))
         probed = probe(mesh, layout, self.located, comm)
         coefficients = self.coefficients(omega)
         scale = self.power_scale(omega)
-        for k in np.flatnonzero(~self.magnetic):
-            lam_value, lam_grad = probed.jet(adjoint[:, k])
-            x_value, x_grad = probed.jet(solution[:, k])
+        for k in range(len(self.names)):
+            magnetic = bool(self.magnetic[k])
+            jet = probed.curl_jet if magnetic else probed.jet
+            lam_value, lam_grad = jet(adjoint[:, k])
+            x_value, x_grad = jet(solution[:, k])
             c, p = coefficients[k], self.moments[k]
             vertices, moved = transport(
                 mesh,
@@ -235,6 +253,7 @@ class PointLoads:
                 values=np.stack([lam_value[k], x_value[k]]),
                 gradients=np.stack([lam_grad[k], x_grad[k]]),
                 weight=np.stack([c * p, np.conj(c * p)]),
+                curl=magnetic,
             )
             term = np.real(moved[0]) - power[k] * scale * np.imag(moved[1])
             np.add.at(out, vertices, term)
@@ -497,6 +516,7 @@ def transport(
     values: np.ndarray,
     gradients: np.ndarray,
     weight: np.ndarray,
+    curl: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""``weight · δl(r_0)`` per vertex and axis of dipole ``k``'s element.
 
@@ -504,7 +524,9 @@ def transport(
     :math:`\partial_j l_i`) are ``m`` fields at the point, SI; ``weight``
     ``(m, 3)``. Returns the element's four nodes and ``(m, 4, 3)``: row
     ``(a, i, c)`` is :math:`w_a\cdot\delta l_a` for a unit displacement of
-    vertex ``i`` along axis ``c``, per metre.
+    vertex ``i`` along axis ``c``, per metre. With ``curl`` the fields are
+    curls (2-forms) and the row is :math:`w_a\cdot\delta c_a`,
+    :math:`\delta c = (\nabla W)c - (\operatorname{div}W)c - (\nabla c)W`.
     """
     tet = int(located.tetrahedra[k])
     vertices = np.asarray(mesh.tetrahedra[tet])
@@ -516,4 +538,9 @@ def transport(
     # (w . grad λ_i) l_c + λ_i (w . ∂_c l)
     first = np.einsum("ad,id,ac->aic", weight, grad_bary, values)
     second = np.einsum("i,ad,adc->aic", bary, weight, gradients)
+    if curl:
+        # w_c (grad λ_i . c) - d_c λ_i (w . c) - λ_i w_d d_c c_d
+        along = np.einsum("ac,id,ad->aic", weight, grad_bary, values)
+        divergence = np.einsum("ic,ad,ad->aic", grad_bary, weight, values)
+        return vertices, along - divergence - second
     return vertices, -(first + second)

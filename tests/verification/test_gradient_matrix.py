@@ -777,7 +777,7 @@ def _source_cells() -> list[Cell]:
 
     On the direct solver and the uniform sweep: the load of a source column
     is the only new path, and it is the same for every solver. The node
-    coordinates of a plane wave or a magnetic dipole raise (`OUT_OF_SCOPE`).
+    coordinates of a plane wave raise (`OUT_OF_SCOPE`).
     ``driven_dipole_reciprocal``: the dipole's port wave read by reciprocity
     (``source_fields=False``, no source column), whose backward solves one
     adjoint column per port; on the adaptive sweep at frozen samples, where
@@ -794,7 +794,7 @@ def _source_cells() -> list[Cell]:
         ),
         *(
             Cell("driven_magnetic_dipole", name, "direct", "uniform")
-            for name in ("eps_r", "conductivity", "fill")
+            for name in ("eps_r", "conductivity", "fill", "nodes")
         ),
         *(
             Cell("driven_dipole_reciprocal", name, "direct", "uniform")
@@ -1720,7 +1720,7 @@ def _polarization_material(d: Designs, _cell: Cell, options, seed: int) -> Case:
 
 
 def _dipole_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """An electric dipole's power as the slab's face, and the dipole's element, move."""
+    """A point dipole's power as the slab's face, and the dipole's element, move."""
     values, _ = _source_design(d.dipole_line, "slab", seed)
     model = _with_source_design(d.dipole_line, "slab", values, "fill", values["fill"])
     morph = boundary_morph(model, "front", grows="slab")
@@ -4130,6 +4130,7 @@ BUILDERS = {
         for name in ("eps_r", "conductivity", "fill")
     },
     ("driven_dipole", "nodes"): _dipole_nodes,
+    ("driven_magnetic_dipole", "nodes"): _dipole_nodes,
     ("driven_polarization", "eps_r"): _polarization_material,
     **{
         ("driven_dipole_reciprocal", name): _reciprocal_material

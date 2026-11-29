@@ -58,6 +58,12 @@ REAL = gfem.ElectricDipole("d", position=POSITION, moment=(0.0, 1e-28, 0.3e-28))
 CIRCULAR = gfem.ElectricDipole(
     "d", position=POSITION, moment=np.array([0.0, 1.0, 1j]) * 1e-28 / np.sqrt(2)
 )
+#: Magnetic moments (A m^2): real with a z part, and circular.
+M = 1e-20
+MAGNETIC_REAL = gfem.MagneticDipole("d", position=POSITION, moment=(M, 0.0, 0.3 * M))
+MAGNETIC_CIRCULAR = gfem.MagneticDipole(
+    "d", position=POSITION, moment=np.array([1.0, 0.0, 1j]) * M / np.sqrt(2)
+)
 
 
 @pytest.fixture(scope="module")
@@ -158,6 +164,25 @@ def test_emitted_power_by_a_morph_that_moves_the_dipole_element(line):
     )
 
 
+@pytest.mark.parametrize(
+    "dipole", [MAGNETIC_REAL, MAGNETIC_CIRCULAR], ids=["real", "circular"]
+)
+def test_magnetic_emitted_power_by_a_morph_that_moves_the_dipole_element(line, dipole):
+    # NODE_STEP: the fourth-order difference's truncation error scales as
+    # (h/L)^4 with L ~ 0.13 um the element size, so 1e-9 m gives ~1e-9
+    # relative (4e-9 m would be ~3e-7, near the gate), and the round-off of
+    # the factorizations stays near 1e-11 relative, both under the 1e-6 gate
+    morph = boundary_morph(line, "front", grows="slab")
+    t = jnp.zeros(morph.n_params)
+    directions = unit_directions(np.random.default_rng(2), t.shape, 2)
+    assert_gradient_matches(
+        lambda t: _power(line.replace(mesh=morph(t)), dipole)[0],
+        t,
+        directions,
+        step=NODE_STEP,
+    )
+
+
 def _power_field(model):
     problem = gfem.Driven(pc.F0, excite=(), sources=REAL, keep_fields=True)
     return gfem.solve(model, problem, options=OPTIONS).e_field(pc.F0)
@@ -192,6 +217,24 @@ def test_emitted_power_on_an_adaptive_sweep_by_a_morph(line):
     def power(t):
         problem = gfem.Driven(
             BAND, excite=(), sources=REAL, sweep="adaptive", samples=SAMPLES
+        )
+        result = gfem.solve(line.replace(mesh=morph(t)), problem, options=OPTIONS)
+        return result.emitted_power["d"][2]
+
+    t = jnp.zeros(morph.n_params)
+    directions = unit_directions(np.random.default_rng(4), t.shape, 2)
+    assert_gradient_matches(power, t, directions, step=NODE_STEP)
+
+
+@pytest.mark.parametrize(
+    "dipole", [MAGNETIC_REAL, MAGNETIC_CIRCULAR], ids=["real", "circular"]
+)
+def test_magnetic_emitted_power_on_an_adaptive_sweep_by_a_morph(line, dipole):
+    morph = boundary_morph(line, "front", grows="slab")
+
+    def power(t):
+        problem = gfem.Driven(
+            BAND, excite=(), sources=dipole, sweep="adaptive", samples=SAMPLES
         )
         result = gfem.solve(line.replace(mesh=morph(t)), problem, options=OPTIONS)
         return result.emitted_power["d"][2]

@@ -192,7 +192,7 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, MagneticDipole
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
@@ -1990,15 +1990,6 @@ class DrivenRule:
                 "through its interpolant on the mesh, whose derivative by the "
                 "node coordinates is not available; use a material design (a "
                 "gfem.MaterialField)"
-            )
-        magnetic = [d for d in self.dipoles if isinstance(d, MagneticDipole)]
-        if magnetic:
-            return (
-                f"the load of the MagneticDipole {magnetic[0].name!r} evaluates "
-                "the curl of the basis at its position, and this version has no "
-                "node derivative of it. Use an ElectricDipole, a density "
-                "(gfem.MaterialField) design, or wrap the node coordinates in "
-                "jax.lax.stop_gradient"
             )
         if self.polarized:
             return (

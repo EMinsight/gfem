@@ -351,20 +351,38 @@ def test_the_purcell_factor_refuses_an_incident_field(line):
         gfem.purcell_factor(result, "x", model=line)
 
 
-def test_a_magnetic_dipole_refuses_node_gradients(box):
+def test_a_magnetic_dipole_power_differentiates_by_the_nodes_of_its_element(box):
     import jax
+    import jax.numpy as jnp
+    from finite_differences import assert_gradient_matches
+
+    from gfem._engine.probe import locate
+    from gfem._probe import layout
 
     model = _vacuum(box)
-    dipole = gfem.MagneticDipole("m", position=INSIDE, moment=(0, 0, 1e-22))
+    dipole = gfem.MagneticDipole("m", position=INSIDE, moment=(0, 1e-22, 1e-22))
     structure = jax.tree_util.tree_structure(box)
 
     def power(nodes):
         moved = model.replace(mesh=jax.tree_util.tree_unflatten(structure, [nodes]))
-        result = gfem.solve(moved, gfem.Driven(fsc.F0, sources=dipole))
+        result = gfem.solve(moved, gfem.Driven(fsc.F0, sources=dipole), options=ORDER2)
         return result.emitted_power["m"][0]
 
-    with pytest.raises(gfem.NonDifferentiableError, match="MagneticDipole 'm'"):
-        jax.make_jaxpr(jax.grad(power))(box.nodes)
+    # a displacement of the dipole's own four vertices: the node term of the
+    # load and the operator's both act, and nothing else moves
+    field = gfem.solve(
+        model, gfem.Driven(fsc.F0, sources=dipole, keep_fields=True), options=ORDER2
+    ).e_field(fsc.F0)
+    located = locate(box, layout(field), INSIDE[None, :])
+    vertices = np.asarray(box.tetrahedra)[located.tetrahedra[0]]
+    direction = np.zeros(np.shape(box.nodes))
+    direction[vertices] = np.random.default_rng(5).standard_normal((4, 3))
+    direction /= np.linalg.norm(direction)
+    # step 1e-9 m against the element size ~ 0.1 um: the fourth-order
+    # truncation is ~(h/L)^4 / 30 ~ 1e-11 relative, and the solves' round-off
+    # ~1.5e-15 / h per unit direction stays under 1e-6 relative of a
+    # derivative of order P / L; both are below the 1e-6 gate
+    assert_gradient_matches(power, jnp.asarray(box.nodes), [direction], step=1e-9)
 
 
 def test_a_saved_dipole_field_keeps_its_dipole(line, tmp_path):
