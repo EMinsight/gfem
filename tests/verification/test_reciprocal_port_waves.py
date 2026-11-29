@@ -138,10 +138,10 @@ def plain_guide(tmp_path_factory):
 #: other bits, but its solves are refined until eta is below 2^-53. The
 #: refined dA_k is then not a random perturbation: it lies along each column's
 #: last residual, so a reading moves by up to the matrix's own condition
-#: number times 2^-53, not kappa_W times it. Measured 1.5-3.1e-13 (about 3000
-#: ulp) on four and eight threads, where unrefined factors gave 2.4e-11 on
-#: eight; it does not grow with the thread count because the condition number
-#: belongs to the matrix. Gated at 1e-12, 3x the largest gap, on both
+#: number times 2^-53, not kappa_W times it. Measured 1.1-3.1e-13 (about 3000
+#: ulp at most) over one, two, four and eight threads, where unrefined factors
+#: gave 2.4e-11 on eight; it does not grow with the thread count because the
+#: condition number belongs to the matrix. Gated at 1e-12, 3x the largest gap, on both
 #: factorizations.
 VALUE_GATE = 1e-12
 #: Relative to max |W|, adaptive at adaptive_tolerance=1e-4 against the

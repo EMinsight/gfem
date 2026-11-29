@@ -260,9 +260,9 @@ def cross_check(model, target, n_modes, order, *, root=None, entry=0):
 #: measured 1.1e-13 and Im 1.9e-10 (fit bias 2e-14). NGSolve's sparse Cholesky
 #: (no ``mkl`` extra) does not pivot, but its solves are refined until their
 #: backward error is at round-off, so dS is a few ulp there too: measured
-#: 8.4e-14 and Im 6.7e-11 on four threads, 1.9e-13 and Im 2.6e-10 on eight.
-#: Gated at 1e-12 and 2e-9 on both factorizations: 5x and 8x the largest
-#: measured.
+#: 7.8e-14 .. 3.7e-13 and Im 6.7e-11 .. 5.8e-10 over one, two, four and eight
+#: threads. Gated at 1e-12 and 2e-9 on both factorizations: 2.7x and 3.4x the
+#: largest measured.
 A4_POLE_GATES = (1e-12, 2e-9)
 
 
