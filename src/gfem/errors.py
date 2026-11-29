@@ -547,6 +547,17 @@ class DriftDiffusionConvergenceError(RuntimeError):
     """
 
 
+class KerrConvergenceError(RuntimeError):
+    """A self-consistent Kerr driven solve did not converge.
+
+    `gfem.solve` returns no partial result. The message names the incident
+    power reached and the stage that failed: Newton at a requested power, a
+    continuation step that fell below its floor, or a turning point that the
+    refinement could not locate. Lower the largest requested power, or refine
+    the mesh where the field is strongest.
+    """
+
+
 class UnresolvedDebyeLengthWarning(UserWarning):
     r"""The mesh of a drift-diffusion solve is coarser than the Debye length.
 

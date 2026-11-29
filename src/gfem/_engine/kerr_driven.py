@@ -1,0 +1,967 @@
+r"""The self-consistent Kerr driven solve on a 2D :math:`E_z` model.
+
+A Kerr medium shifts its permittivity with the field,
+:math:`\Delta\varepsilon_r = \kappa f_\rho |u|^2` with
+:math:`\kappa = n^2 c\varepsilon_0\tilde n_2`, :math:`n^2 = \mathrm{Re}\,\varepsilon_r`
+and :math:`\tilde n_2 = n_2 - i\beta c / (2\omega)` (the :math:`e^{+i\omega t}`
+convention, as `gfem.kerr_coupling` before its final conjugation). A wave port
+of power :math:`P` drives the amplitude :math:`a = \sqrt P` of its unit-power
+column :math:`b`, and the field :math:`x` solves
+
+.. math::
+
+    R(x, a) = A(\omega)\,x + W(\omega)\,x
+        - k_0^2 M^\mathsf{T} \mathrm{diag}(w)\,\kappa f_\rho |Mx|^2 Mx - a\,b = 0,
+
+with :math:`A` the driven rule's stiffness minus its mass and port Robin
+pieces, :math:`W` its low-rank wave-port correction, and :math:`M` the map
+from the free DOFs to the field at the points of the pinned degree-:math:`2p`
+rule of the forms (weights :math:`w`). The system is exported from the linear
+driven rule, so the Kerr term is exactly the term a rule-space coefficient
+form would assemble, and the linear limit is the linear solve.
+
+The Kerr term is not complex-differentiable (it contains :math:`\bar x`), so
+Newton runs on the real embedding :math:`(\Re x, \Im x)`. With
+:math:`J_K = -k_0^2 M^\mathsf{T}\mathrm{diag}(2w\kappa f|q|^2)M` and
+:math:`K = -k_0^2 M^\mathsf{T}\mathrm{diag}(w\kappa f q^2)M` (:math:`q = Mx`) the
+Jacobian is :math:`\mathcal R_2(A + J_K, K) + \mathcal R(W)`. The response
+curve :math:`a(x)` is followed by pseudo-arclength continuation through its
+turning points, and the states a slow power ramp reaches are read off it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from typing import TYPE_CHECKING, Any, Protocol
+
+import ngsolve as ngs
+import numpy as np
+import scipy.constants as const
+import scipy.sparse as sp
+
+from gfem._engine import points
+from gfem._engine.cache import discretization
+from gfem._engine.driven2d import Driven2DRule
+from gfem._linalg import factorize, low_rank_update
+from gfem._linalg.base import free_mask
+from gfem._materials import MaterialField, PermittivityLaw
+from gfem.errors import KerrConvergenceError
+from gfem.options import SolverOptions
+from gfem.problems import Driven
+
+if TYPE_CHECKING:
+    from gfem._linalg import Handle
+    from gfem.model import Model
+
+__all__ = [
+    "Curve",
+    "KerrSolution",
+    "KerrSystem",
+    "PointField",
+    "RampState",
+    "ScalarPointField",
+    "TurningPoint",
+    "kerr_coefficients",
+    "solve_kerr",
+]
+
+EPS = float(np.finfo(float).eps)
+#: Newton iterations from a cold start, and inside a continuation step.
+MAX_ITERATIONS = 25
+STEP_ITERATIONS = 8
+#: A state is converged when every row of the residual is within this many
+#: ulp of the sum of its terms' magnitudes (the representable state nearest
+#: the solution leaves half an ulp, the evaluation a few per term), or when
+#: the update is this small relative to the field.
+FLOOR_ULPS = 64
+UPDATE_TOLERANCE = 1e-10
+#: A step's relative change of the field; the first step's size, relative to
+#: the largest amplitude; the step below which the continuation gives up.
+RELATIVE_STEP_CAP = 0.2
+FIRST_STEP = 0.05
+STEP_FLOOR = 1e-9
+MAX_STEPS = 2000
+#: A turning point is located to this relative amplitude, in at most this
+#: many corrector solves.
+FOLD_TOLERANCE = 1e-6
+FOLD_EVALUATIONS = 20
+
+
+# --- real embedding -----------------------------------------------------------------
+
+
+def to_real(z: np.ndarray) -> np.ndarray:
+    r""":math:`(\Re z, \Im z)` stacked."""
+    return np.concatenate([z.real, z.imag])
+
+
+def to_complex(x: np.ndarray) -> np.ndarray:
+    """The complex vector of a stacked real one."""
+    n = len(x) // 2
+    return x[:n] + 1j * x[n:]
+
+
+def realify(m: np.ndarray) -> np.ndarray:
+    r""":math:`\mathcal R(m) = [[\Re m, -\Im m], [\Im m, \Re m]]`, dense."""
+    return np.block([[m.real, -m.imag], [m.imag, m.real]])
+
+
+# --- the point field: the seam between the element type and the Kerr law ------------
+
+
+class PointField(Protocol):
+    r"""The field of an element type at the rule's points, and its adjoint.
+
+    The Kerr term reads the field at the points :math:`q` of the solve's rule
+    and returns a load, so it needs only these three operations; a vector
+    element type (3D) implements them with per-element tables instead of a
+    global matrix.
+
+    Attributes:
+        weights: ``(n_points,)`` the rule weights times the element
+            Jacobians, in file units of area.
+        cell: ``(n_points,)`` the NGSolve element of each point.
+        pattern: The structure of the blocks of `blocks`, as a COO matrix.
+    """
+
+    @property
+    def weights(self) -> np.ndarray: ...
+
+    @property
+    def cell(self) -> np.ndarray: ...
+
+    @property
+    def pattern(self) -> Any: ...
+
+    def evaluate(self, x: np.ndarray) -> np.ndarray:
+        """The field at the points from the free-DOF vector ``x``."""
+        ...
+
+    def load(self, values: np.ndarray) -> np.ndarray:
+        r""":math:`M^\mathsf{T}(w\,\cdot)`: the weighted point values as a load."""
+        ...
+
+    def blocks(self, direct: np.ndarray, conjugate: np.ndarray) -> tuple[Any, Any]:
+        r""":math:`M^\mathsf{T}\mathrm{diag}(w\,d)M` for the two point coefficients.
+
+        Returns the sparse matrices for ``direct`` (the :math:`J_K` block) and
+        ``conjugate`` (the :math:`K` block), complex, in the free DOFs.
+        """
+        ...
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class ScalarPointField:
+    r"""A scalar H1 field at the points of the pinned rule: one global sparse :math:`M`.
+
+    The rule space (`gfem._engine.points.rule_space`) has the rule's points as
+    degrees of freedom, element by element. A bilinear form of the field and
+    the rule space's test function, integrated on the rule with
+    ``simd_evaluate=False`` (the vectorized path would evaluate elsewhere),
+    gives :math:`w_q\,\varphi_j(x_q)`; dividing by the rule space's mass
+    diagonal :math:`w_q` leaves the interpolation matrix :math:`M`.
+    """
+
+    matrix: sp.csr_array
+    transpose: sp.csr_array
+    weights: np.ndarray
+    cell: np.ndarray
+    pattern: sp.coo_array
+
+    @classmethod
+    def build(
+        cls,
+        model: Model,
+        order: int,
+        space: ngs.FESpace,
+        free: np.ndarray,
+        cells: np.ndarray,
+    ) -> ScalarPointField:
+        """The points of the NGSolve elements flagged in ``cells``, for ``space``."""
+        rule_space = points.rule_space(model, order, is_complex=False)
+        rule = ngs.IntegrationRule(ngs.ET.TRIG, 2 * order)
+        per_cell = rule_space.ndof // len(cells)
+        mine = np.flatnonzero(cells)
+        dofs = (mine[:, None] * per_cell + np.arange(per_cell)).ravel()
+        defined = ngs.BitArray(cells.tolist())
+        form = ngs.BilinearForm(space, rule_space)
+        form += ngs.SymbolicBFI(
+            space.TrialFunction() * rule_space.TestFunction(),
+            ngs.VOL,
+            intrule=rule,
+            simd_evaluate=False,
+            definedonelements=defined,
+        )
+        form.Assemble()
+        r, c, v = form.mat.COO()
+        weighted = sp.csr_array(
+            (np.asarray(v), (np.asarray(r), np.asarray(c))),
+            shape=(rule_space.ndof, space.ndof),
+        )
+        mass = ngs.BilinearForm(rule_space)
+        mass += ngs.SymbolicBFI(
+            rule_space.TrialFunction() * rule_space.TestFunction(),
+            ngs.VOL,
+            intrule=rule,
+            simd_evaluate=False,
+            definedonelements=defined,
+        )
+        mass.Assemble()
+        r, c, v = (np.asarray(t) for t in mass.mat.COO())
+        # the rule space's mass matrix is diagonal: each point is its own DOF
+        weights = np.zeros(rule_space.ndof)
+        weights[r[r == c]] = np.real(v[r == c])
+        w = weights[dofs]
+        matrix = sp.csr_array(sp.diags(1 / w) @ weighted[dofs][:, np.flatnonzero(free)])
+        transpose = sp.csr_array(matrix.T)
+        # the structure of every Kerr block: positive entries cannot cancel
+        pattern = sp.coo_array(abs(transpose) @ abs(matrix))
+        return cls(matrix, transpose, w, np.repeat(mine, per_cell), pattern)
+
+    def evaluate(self, x: np.ndarray) -> np.ndarray:
+        return self.matrix @ x
+
+    def load(self, values: np.ndarray) -> np.ndarray:
+        return self.transpose @ (self.weights * values)
+
+    def blocks(self, direct: np.ndarray, conjugate: np.ndarray) -> tuple[Any, Any]:
+        wd = sp.diags(self.weights * direct)
+        wc = sp.diags(self.weights * conjugate)
+        return (self.transpose @ wd @ self.matrix, self.transpose @ wc @ self.matrix)
+
+
+# --- the Kerr coefficient of each element -------------------------------------------
+
+
+def _per_element(value: Any, count: int) -> np.ndarray:
+    """A property as one real value per element of its region."""
+    arr = np.asarray(value, dtype=float)
+    return np.full(count, float(arr)) if arr.ndim == 0 else arr
+
+
+def _real_permittivity(material: Any, count: int, frequency: float, region: str):
+    r""":math:`\mathrm{Re}\,\varepsilon_r` of a region at ``frequency``, per element."""
+    eps = material.eps_r
+    if isinstance(eps, PermittivityLaw):
+        return np.full(
+            count, float(np.real(np.asarray(eps(np.asarray([frequency])))[0]))
+        )
+    if eps is None:
+        raise NotImplementedError(
+            f"Region {region!r} carries a Kerr property but its permittivity is a "
+            "density blend with a permittivity-law end or a layer grid, which has no "
+            "per-element value. Give the Kerr elements a region of their own with a "
+            "constant gfem.Material."
+        )
+    return _per_element(np.real(np.asarray(eps)), count)
+
+
+def kerr_coefficients(model: Model, frequency: float) -> np.ndarray:
+    r""":math:`\kappa f_\rho` per element (gfem order), zero where the term is off.
+
+    :math:`\kappa = n^2 c\varepsilon_0\tilde n_2` with
+    :math:`n^2 = \mathrm{Re}\,\varepsilon_r(\omega)` of the element and
+    :math:`\tilde n_2 = n_2 - i\beta c/(2\omega)`, so that
+    :math:`\Delta\varepsilon_r = \kappa f_\rho |u|^2`. The anisotropy factor of a
+    crystal with cubic axes :math:`a_s` is
+    :math:`f_\rho = \rho + (1 - \rho)\sum_s a_{s,z}^4` (1 when isotropic): the
+    field of an :math:`E_z` solve points along :math:`\hat z`. Elements of a
+    perfectly matched layer carry no Kerr term: their material arrays hold the
+    background while the field there is the stretched one.
+
+    Raises:
+        NotImplementedError: A region carrying a Kerr property is a density
+            blend without a per-element permittivity.
+    """
+    mesh = model.mesh
+    omega = 2 * math.pi * frequency
+    kappa = np.zeros(len(mesh.volume_elements), complex)
+    layers = set() if model.pml is None else set(model.pml.regions)
+    for region, material in model.materials.items():
+        n2 = getattr(material, "nonlinear_index", None)
+        beta = getattr(material, "two_photon_absorption", None)
+        if (n2 is None and beta is None) or region in layers:
+            continue
+        elements = mesh.elements(region)
+        count = len(elements)
+        n2_values = np.zeros(count) if n2 is None else _per_element(n2, count)
+        beta_values = np.zeros(count) if beta is None else _per_element(beta, count)
+        index_squared = _real_permittivity(material, count, frequency, region)
+        n2_tilde = n2_values - 1j * beta_values * const.c / (2 * omega)
+        value = index_squared * const.c * const.epsilon_0 * n2_tilde
+        rho = (
+            None
+            if isinstance(material, MaterialField)
+            else getattr(material, "nonlinear_anisotropy", None)
+        )
+        if rho is not None:
+            axes = getattr(material, "axes", None)
+            along_z = 1.0 if axes is None else np.sum(np.asarray(axes)[:, 2] ** 4)
+            value = value * (rho + (1 - rho) * along_z)
+        kappa[elements] = value
+    return kappa
+
+
+# --- the exported linear system -----------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Export:
+    r"""The linear driven system of a 2D model at one frequency, on the free DOFs.
+
+    Attributes:
+        omega: Angular frequency.
+        k0_squared: :math:`(\omega L / c)^2` for :math:`L` metres per file unit.
+        scale: :math:`L`, metres per file unit.
+        space: The finite element space.
+        free: ``(ndof,)`` the free DOFs.
+        matrix: :math:`A_{ff}`, complex CSR.
+        left, coefficients, right: The wave-port correction
+            :math:`W = U C V^\mathsf{T}` (``right`` is ``left`` when the
+            rule gives none).
+        load: ``(n,)`` the 1 W/m column of the excited port.
+        ports: The `PortNetwork`.
+        excite: Index of the excited port among the ports.
+    """
+
+    omega: float
+    k0_squared: float
+    scale: float
+    space: Any
+    free: np.ndarray
+    matrix: sp.csr_matrix
+    left: np.ndarray
+    coefficients: np.ndarray
+    right: np.ndarray
+    load: np.ndarray
+    ports: Any
+    excite: int
+
+
+def export_driven(model: Model, frequency: float, excite: str, order: int) -> Export:
+    """Export the linear system of the driven rule: ``A``, ``W``, the load, the ports.
+
+    The same objects the linear forward assembles
+    (`DrivenSystemBuilder`): the Kerr solve differs from it only by the term
+    added to the residual, so its linear limit is the linear solve.
+    """
+    problem = Driven((frequency,), excite=excite, polarization="Ez")
+    options = SolverOptions(order=order, linear_solver="direct")
+    system, ports = Driven2DRule(model, problem, options).system(model)
+    omega = 2 * math.pi * frequency
+    space = system.operator.space
+    free = free_mask(space.FreeDofs(), space.ndof)
+    pieces = system.operator_at(omega).piece_sum
+    assert pieces is not None  # noqa: S101 - the driven 2D operator is piece-built
+    stiffness = pieces.matrix()
+    assert stiffness is not None  # noqa: S101
+    r, c, v = stiffness.COO()  # ty: ignore[unresolved-attribute]
+    full = sp.csr_array(
+        (np.asarray(v), (np.asarray(r), np.asarray(c))), shape=(space.ndof, space.ndof)
+    )
+    term = system.corrections(omega)
+    left = term.left[free]
+    names = [p.name for p in model.ports]
+    index = names.index(excite)
+    load = ports.rhs(omega)
+    built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
+    return Export(
+        omega=omega,
+        k0_squared=(omega * built.scale / const.c) ** 2,
+        scale=built.scale,
+        space=space,
+        free=free,
+        matrix=sp.csr_matrix(full[free][:, free]),
+        left=left,
+        coefficients=np.asarray(term.coefficients),
+        right=left if term.right is None else term.right[free],
+        load=load[free][:, 0 if load.shape[1] == 1 else index],
+        ports=ports,
+        excite=index,
+    )
+
+
+# --- the system: residual, Jacobian, factorization ----------------------------------
+
+
+class KerrSystem:
+    r"""The Kerr residual :math:`R(x, a)` of an `Export` and its real Jacobian.
+
+    ``x`` is the complex field on the free DOFs and ``a`` the real amplitude
+    :math:`\sqrt{P}` of the unit-power port column, in :math:`\sqrt{\mathrm{W/m}}`.
+    The Jacobian is :math:`\mathcal R_2(A + J_K, K) + \mathcal R(W)` of the module
+    docstring; ``factor`` factorizes the real :math:`2n` sparse part and applies
+    the port term as a Woodbury update (the realified
+    :math:`\mathcal R(U)`, :math:`\mathcal R(C)`, :math:`\tilde V` with
+    :math:`\tilde V^\mathsf{T} = \mathcal R(V^\mathsf{T})`).
+
+    Attributes:
+        n: Number of free DOFs.
+        kappa: ``(n_points,)`` :math:`\kappa f_\rho` at the Kerr points.
+        scale_x: :math:`\|x_\mathrm{lin}\|` of the linear solve at ``a = 1``, the
+            arclength scale of the field.
+        factorizations: Real :math:`2n` factorizations so far.
+    """
+
+    def __init__(self, export: Export, field: PointField, kappa: np.ndarray) -> None:
+        self.export = export
+        self.field = field
+        self.kappa = kappa
+        self.n = int(export.free.sum())
+        self.factorizations = 0
+        self._abs_matrix = abs(export.matrix)
+        self._abs_term = (abs(export.left), abs(export.coefficients), abs(export.right))
+        self._abs_load = np.abs(export.load)
+        m = export.left
+        self._left = realify(m)
+        self._coefficients = realify(export.coefficients)
+        v = export.right
+        self._right = np.block([[v.real, v.imag], [-v.imag, v.real]])
+        self._pattern = (field.pattern.row, field.pattern.col)
+        self._matrix_coo = export.matrix.tocoo()
+        self._load_real = -to_real(export.load)
+        linear = self.factor(np.zeros(self.n, complex))
+        self.linear_field = to_complex(linear.solve(to_real(export.load)))
+        linear.free()
+        self.scale_x = float(np.linalg.norm(self.linear_field))
+
+    # physics
+    def port_term(self, x: np.ndarray) -> np.ndarray:
+        r""":math:`W x = U C V^\mathsf{T} x`."""
+        e = self.export
+        return e.left @ (e.coefficients @ (e.right.T @ x))
+
+    def kerr_load(self, x: np.ndarray) -> np.ndarray:
+        r""":math:`k_0^2 M^\mathsf{T} w\,\kappa f |q|^2 q`: the Kerr term."""
+        q = self.field.evaluate(x)
+        return self.export.k0_squared * self.field.load(self.kappa * np.abs(q) ** 2 * q)
+
+    def residual(self, x: np.ndarray, a: float) -> np.ndarray:
+        """:math:`R(x, a)`, complex."""
+        e = self.export
+        return e.matrix @ x + self.port_term(x) - self.kerr_load(x) - a * e.load
+
+    def row_scale(self, x: np.ndarray, a: float) -> np.ndarray:
+        """Per row, the sum of the magnitudes of the residual's terms."""
+        left, coefficients, right = self._abs_term
+        ax = np.abs(x)
+        q = np.abs(self.field.evaluate(x))
+        kerr = self.field.load(np.abs(self.kappa) * q**3)
+        return (
+            self._abs_matrix @ ax
+            + left @ (coefficients @ (right.T @ ax))
+            + self.export.k0_squared * kerr
+            + abs(a) * self._abs_load
+        )
+
+    def at_floor(self, x: np.ndarray, a: float, residual: np.ndarray) -> bool:
+        """Whether every row is within `FLOOR_ULPS` ulp of its terms' magnitudes."""
+        return bool(np.all(np.abs(residual) <= FLOOR_ULPS * EPS * self.row_scale(x, a)))
+
+    def _slopes(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        r""":math:`\partial_q P` and :math:`\partial_{\bar q} P` per point."""
+        q = self.field.evaluate(x)
+        return 2 * self.kappa * np.abs(q) ** 2, self.kappa * q**2
+
+    def jacobian_matrix(self, x: np.ndarray) -> sp.csr_matrix:
+        r""":math:`\mathcal R_2(A + J_K, K)` as real CSR, without the port term.
+
+        The structure is :math:`A`'s union the Kerr blocks', independent of
+        ``x`` (explicit zeros), so a later numeric-only refactorization can
+        keep its symbolic analysis.
+        """
+        k0sq = self.export.k0_squared
+        d_direct, d_conjugate = self._slopes(x)
+        j_k, k = self.field.blocks(-k0sq * d_direct, -k0sq * d_conjugate)
+        a = self._matrix_coo
+        j_k, k = j_k.tocoo(), k.tocoo()
+        zero = np.zeros(len(self._pattern[0]))
+        n = self.n
+        rows, cols, data = [], [], []
+
+        def add(block_row, block_col, part, sign):
+            rows.append(part.row + block_row * n)
+            cols.append(part.col + block_col * n)
+            data.append(sign * part.data)
+
+        # J enters as [[Re J, -Im J], [Im J, Re J]], K as [[Re K, Im K], [Im K, -Re K]]
+        for part in (a, j_k):
+            re = sp.coo_array((part.data.real, (part.row, part.col)), part.shape)
+            im = sp.coo_array((part.data.imag, (part.row, part.col)), part.shape)
+            add(0, 0, re, 1)
+            add(1, 1, re, 1)
+            add(0, 1, im, -1)
+            add(1, 0, im, 1)
+        re = sp.coo_array((k.data.real, (k.row, k.col)), k.shape)
+        im = sp.coo_array((k.data.imag, (k.row, k.col)), k.shape)
+        add(0, 0, re, 1)
+        add(1, 1, re, -1)
+        add(0, 1, im, 1)
+        add(1, 0, im, 1)
+        for block_row in (0, 1):
+            for block_col in (0, 1):
+                rows.append(self._pattern[0] + block_row * n)
+                cols.append(self._pattern[1] + block_col * n)
+                data.append(zero)
+        matrix = sp.coo_array(
+            (np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))),
+            shape=(2 * n, 2 * n),
+        )
+        return matrix.tocsr()
+
+    def jacobian_apply(self, x: np.ndarray, direction: np.ndarray) -> np.ndarray:
+        r""":math:`\mathcal J(x)\,d` for a real :math:`2n` direction, ports included."""
+        return self.jacobian_matrix(x) @ direction + self._left @ (
+            self._coefficients @ (self._right.T @ direction)
+        )
+
+    def factor(self, x: np.ndarray) -> Handle:
+        r"""The factored real Jacobian at ``x``: LU plus a port update.
+
+        The caller frees it.
+        """
+        base = factorize(self.jacobian_matrix(x), general=True)
+        self.factorizations += 1
+        return low_rank_update(base, self._left, self._coefficients, right=self._right)
+
+    # outputs
+    def waves(self, x: np.ndarray, a: float) -> np.ndarray:
+        r"""Each port's outgoing wave, absolute, in :math:`\sqrt{\mathrm{W/m}}`.
+
+        The incident wave :math:`a` is subtracted at the excited port, so the
+        entries are reflected and transmitted waves.
+        """
+        e = self.export
+        full = np.zeros((len(e.free), 1), complex)
+        full[e.free, 0] = x
+        out = np.asarray(e.ports.outgoing(e.omega, full))[:, 0].copy()
+        out[e.excite] -= a
+        return out
+
+    def tpa_power(self, x: np.ndarray) -> float:
+        r"""The power the two-photon absorption removes, W/m, on the solve's rule.
+
+        .. math::
+
+            P_\mathrm{TPA} = -\frac\omega2\mathrm{Im}\sum_q w_q\bar E_q P_{\mathrm{NL}q}
+
+        with :math:`P_\mathrm{NL} = \varepsilon_0\kappa f|q|^2 q`, the sum on the
+        rule the residual uses (areas in file units squared times
+        :math:`L^2`), so the balance
+        :math:`P - \sum|b|^2 = P_\mathrm{lin} + P_\mathrm{TPA}` holds to the Newton
+        residual.
+        """
+        e = self.export
+        q = self.field.evaluate(x)
+        density = np.conj(q) * const.epsilon_0 * self.kappa * np.abs(q) ** 2 * q
+        return float(
+            -0.5 * e.omega * e.scale**2 * np.sum(self.field.weights * density.imag)
+        )
+
+
+def build_system(
+    model: Model, frequency: float, *, excite: str, order: int
+) -> KerrSystem:
+    """Export the driven system and build the Kerr point field on its elements.
+
+    Raises:
+        ValueError: No element outside a perfectly matched layer carries a
+            Kerr property.
+        NotImplementedError: A Kerr region has no per-element permittivity.
+    """
+    export = export_driven(model, frequency, excite, order)
+    per_element = kerr_coefficients(model, frequency)
+    built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
+    kappa_cell = per_element[built.cell_order]
+    cells = kappa_cell != 0
+    if not cells.any():
+        raise ValueError(
+            "No element outside a perfectly matched layer carries a Kerr property: "
+            "give a region a nonlinear_index or a two_photon_absorption."
+        )
+    field = ScalarPointField.build(model, order, export.space, export.free, cells)
+    return KerrSystem(export, field, kappa_cell[field.cell])
+
+
+# --- Newton -------------------------------------------------------------------------
+
+
+def newton(
+    system: KerrSystem,
+    x: np.ndarray,
+    a: float,
+    max_iterations: int = MAX_ITERATIONS,
+) -> tuple[np.ndarray, int, bool]:
+    r"""Full Newton steps on :math:`R(\cdot, a) = 0` from ``x``.
+
+    No line search: a failed step is handled by the caller (a smaller
+    continuation step). Returns the field, the iterations used and whether it
+    converged: every row at its floor (`FLOOR_ULPS`), or the update below
+    `UPDATE_TOLERANCE` of the field.
+    """
+    residual = system.residual(x, a)
+    for iteration in range(1, max_iterations + 1):
+        if system.at_floor(x, a, residual):
+            return x, iteration - 1, True
+        handle = system.factor(x)
+        step = to_complex(handle.solve(-to_real(residual)))
+        handle.free()
+        x = x + step
+        residual = system.residual(x, a)
+        if np.max(np.abs(step)) <= UPDATE_TOLERANCE * np.max(np.abs(x)):
+            return x, iteration, True
+    return x, max_iterations, False
+
+
+# --- pseudo-arclength continuation --------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class TurningPoint:
+    """A turning point of the response curve: where the power stops rising or falling.
+
+    Attributes:
+        power: Incident power :math:`a^2`, W/m.
+        amplitude: :math:`a`.
+        x: The field there.
+        waves: The port waves there.
+    """
+
+    power: float
+    amplitude: float
+    x: np.ndarray
+    waves: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class Curve:
+    """The response curve from zero power, in arclength order.
+
+    Attributes:
+        amplitude: ``(n,)`` :math:`a`; the power is its square.
+        x: ``(n, n_dof)`` the fields.
+        waves: ``(n, n_ports)`` the port waves.
+        branch: ``(n,)`` the folds passed since zero power. A point at a turning
+            point carries the branch it ends.
+        turning_points: In curve order.
+        steps: Accepted continuation steps.
+    """
+
+    amplitude: np.ndarray
+    x: np.ndarray
+    waves: np.ndarray
+    branch: np.ndarray
+    turning_points: tuple[TurningPoint, ...]
+    steps: int
+
+    @property
+    def power(self) -> np.ndarray:
+        return self.amplitude**2
+
+
+class _Tracer:
+    """Pseudo-arclength continuation in :math:`(x, a)` with Keller bordering.
+
+    The unknown is the real field stacked with the amplitude, scaled as
+    :math:`(x/x_s, a)` so that neither dominates the arclength; ``t`` is the unit
+    tangent in the scaled variables, :math:`t_a = da/ds`.
+    """
+
+    def __init__(self, system: KerrSystem) -> None:
+        self.system = system
+        self.scale = system.scale_x
+
+    def tangent(self, x: np.ndarray, previous: np.ndarray | None = None) -> np.ndarray:
+        r"""The unit tangent at ``x``: :math:`t_x = -\mathcal J^{-1}F_a\,t_a`.
+
+        Oriented along ``previous`` so the curve is not retraced. One
+        factorization, whose sign of :math:`t_a` is the fold detector: it
+        changes exactly where :math:`\mathcal J` is singular.
+        """
+        handle = self.system.factor(to_complex(x))
+        y = handle.solve(self.system._load_real)  # noqa: SLF001
+        handle.free()
+        t = np.concatenate([-y / self.scale, [1.0]])
+        t /= np.linalg.norm(t)
+        if previous is not None and t @ previous < 0:
+            t = -t
+        return t
+
+    def corrector(
+        self, x0: np.ndarray, a0: float, t: np.ndarray, ds: float
+    ) -> tuple[np.ndarray, float, int, bool]:
+        r"""Newton on :math:`(R, g) = 0` from the tangent predictor at arclength ``ds``.
+
+        :math:`g = t\cdot(\text{point} - \text{start})/\text{scale} - ds` fixes the
+        distance along the tangent. Each step solves the bordered system by
+        two solves on the Jacobian, :math:`y_1 = -\mathcal J^{-1}F` and
+        :math:`y_2 = \mathcal J^{-1}F_a`, then
+        :math:`\Delta a = (-g - t_x\cdot y_1)/(t_a - t_x\cdot y_2)`: no singular
+        matrix at a fold.
+        """
+        sys_, scale = self.system, self.scale
+        xc, ac = x0 + ds * scale * t[:-1], a0 + ds * t[-1]
+        for iteration in range(1, STEP_ITERATIONS + 1):
+            u = to_complex(xc)
+            f = to_real(sys_.residual(u, ac))
+            g = (t[:-1] @ (xc - x0)) / scale + t[-1] * (ac - a0) - ds
+            if (
+                iteration > 1
+                and sys_.at_floor(u, ac, to_complex(f))
+                and abs(g) < 1e-12 * max(abs(ds), 1e-30)
+            ):
+                return xc, ac, iteration - 1, True
+            handle = sys_.factor(u)
+            y = handle.solve(np.stack([-f, sys_._load_real], 1))  # noqa: SLF001
+            handle.free()
+            tx = t[:-1] / scale
+            da = (-g - tx @ y[:, 0]) / (t[-1] - tx @ y[:, 1])
+            dx = y[:, 0] - da * y[:, 1]
+            xc, ac = xc + dx, ac + da
+            if np.max(np.abs(dx)) <= UPDATE_TOLERANCE * np.max(np.abs(xc)) and abs(
+                da
+            ) <= 1e-12 * abs(ac):
+                return xc, ac, iteration, True
+        return xc, ac, STEP_ITERATIONS, False
+
+    def fold(
+        self, x0: np.ndarray, a0: float, t0: np.ndarray, ds: float
+    ) -> tuple[np.ndarray, float]:
+        r"""The turning point inside a step: Illinois regula falsi on :math:`t_a(s)`.
+
+        :math:`t_a` changes sign between the start of the step (arclength 0)
+        and its end ``ds``; each evaluation is a corrector solve at the trial
+        arclength and the tangent there. Stops when two successive amplitudes
+        agree to `FOLD_TOLERANCE`.
+
+        Raises:
+            KerrConvergenceError: A corrector fails, or `FOLD_EVALUATIONS` solves
+                do not reach the tolerance.
+        """
+        low, high = 0.0, ds
+        f_low = t0[-1]
+        x_high, a_high, _, ok = self.corrector(x0, a0, t0, high)
+        if not ok:
+            raise self._lost(a_high)
+        f_high = self.tangent(x_high, t0)[-1]
+        previous, side = None, 0
+        for _ in range(FOLD_EVALUATIONS):
+            s = high - f_high * (high - low) / (f_high - f_low)
+            x_s, a_s, _, ok = self.corrector(x0, a0, t0, s)
+            if not ok:
+                raise self._lost(a_s)
+            f_s = self.tangent(x_s, t0)[-1]
+            if previous is not None and abs(a_s - previous) <= FOLD_TOLERANCE * abs(
+                a_s
+            ):
+                return x_s, a_s
+            previous = a_s
+            if f_s * f_high < 0:
+                low, f_low = high, f_high
+                side = 0
+            else:
+                # Illinois: halve the retained end's value when it stays twice, so
+                # the false position cannot stall at one end
+                if side == 1:
+                    f_low /= 2
+                side = 1
+            high, f_high = s, f_s
+        raise KerrConvergenceError(
+            f"The turning point near an incident power of {a0**2:.6g} W/m was not "
+            f"located to {FOLD_TOLERANCE:g} in {FOLD_EVALUATIONS} evaluations. "
+            "Refine the mesh where the field is strongest."
+        )
+
+    @staticmethod
+    def _lost(amplitude: float) -> KerrConvergenceError:
+        return KerrConvergenceError(
+            f"The Newton corrector failed while locating a turning point near an "
+            f"incident power of {amplitude**2:.6g} W/m. Refine the mesh where the "
+            "field is strongest."
+        )
+
+    def trace(self, a_max: float) -> Curve:
+        r"""Follow the curve from :math:`(0, 0)` until it passes ``a_max`` rising.
+
+        The step starts at `FIRST_STEP` of ``a_max`` in arclength; it halves
+        when the corrector fails (more than `STEP_ITERATIONS` iterations) and
+        grows by 1.5 after at most 4, up to `RELATIVE_STEP_CAP` of ``a_max``
+        in :math:`a` and of the field in :math:`x`.
+
+        Raises:
+            KerrConvergenceError: The step falls below `STEP_FLOOR` of ``a_max``,
+                `MAX_STEPS` steps do not reach it, or a turning point cannot be
+                located.
+        """
+        sys_ = self.system
+        x, a = np.zeros(2 * sys_.n), 0.0
+        t = self.tangent(x)
+        step, step_cap = FIRST_STEP * a_max, RELATIVE_STEP_CAP * a_max
+        amplitudes, fields, branches = [0.0], [to_complex(x)], [0]
+        turning: list[TurningPoint] = []
+        steps = 0
+        while not (a > a_max and t[-1] > 0):
+            if steps >= MAX_STEPS:
+                raise KerrConvergenceError(
+                    f"The response curve did not reach an incident power of "
+                    f"{a_max**2:.6g} W/m in {MAX_STEPS} steps."
+                )
+            xc, ac, iterations, ok = self.corrector(x, a, t, step)
+            if not ok:
+                step /= 2
+                if step < STEP_FLOOR * a_max:
+                    raise KerrConvergenceError(
+                        f"The continuation step fell below its floor at an incident "
+                        f"power of {a**2:.6g} W/m. Refine the mesh where the field "
+                        "is strongest, or lower the largest requested power."
+                    )
+                continue
+            tn = self.tangent(xc, t)
+            if np.sign(tn[-1]) != np.sign(t[-1]):
+                x_fold, a_fold = self.fold(x, a, t, step)
+                u_fold = to_complex(x_fold)
+                waves = sys_.waves(u_fold, a_fold)
+                turning.append(TurningPoint(a_fold**2, a_fold, u_fold, waves))
+                amplitudes.append(a_fold)
+                fields.append(u_fold)
+                branches.append(len(turning) - 1)
+            relative = np.linalg.norm(xc - x) / max(np.linalg.norm(xc), 1e-300)
+            x, a, t = xc, ac, tn
+            amplitudes.append(a)
+            fields.append(to_complex(x))
+            branches.append(len(turning))
+            steps += 1
+            step = min(step * (1.5 if iterations <= 4 else 1.0), step_cap)
+            if relative > RELATIVE_STEP_CAP:
+                step *= RELATIVE_STEP_CAP / relative
+        fields_arr = np.array(fields)
+        amplitude = np.array(amplitudes)
+        waves = np.array(
+            [sys_.waves(f, s) for f, s in zip(fields, amplitude, strict=True)]
+        )
+        return Curve(
+            amplitude, fields_arr, waves, np.array(branches), tuple(turning), steps
+        )
+
+
+# --- ramp states --------------------------------------------------------------------
+
+
+@dataclasses.dataclass(eq=False)
+class RampState:
+    r"""The converged state at a requested power.
+
+    Attributes:
+        power: Requested incident power, W/m.
+        amplitude: :math:`a = \sqrt{P}`.
+        x: The field on the free DOFs, :math:`\sqrt{\mathrm{W/m}}`-scaled (V/m).
+        waves: ``(n_ports,)`` the port waves, :math:`\sqrt{\mathrm{W/m}}`.
+        factor: The factored Jacobian at the state (real :math:`2n`, port
+            Woodbury), for the adjoint; `free` releases it.
+    """
+
+    power: float
+    amplitude: float
+    x: np.ndarray
+    waves: np.ndarray
+    factor: Handle
+
+    def free(self) -> None:
+        """Release the kept factorization."""
+        self.factor.free()
+
+
+def _polish(
+    system: KerrSystem, curve: Curve, segment: int, amplitude: float
+) -> np.ndarray:
+    """Newton at the fixed ``amplitude`` from the curve interpolated on ``segment``."""
+    a0, a1 = curve.amplitude[segment], curve.amplitude[segment + 1]
+    weight = (amplitude - a0) / (a1 - a0)
+    start = curve.x[segment] + weight * (curve.x[segment + 1] - curve.x[segment])
+    x, iterations, ok = newton(system, start, amplitude)
+    if not ok:
+        raise KerrConvergenceError(
+            f"Newton did not converge at an incident power of {amplitude**2:.6g} W/m "
+            f"in {iterations} iterations."
+        )
+    return x
+
+
+def ramp_states(
+    system: KerrSystem, curve: Curve, powers: np.ndarray
+) -> list[tuple[RampState, RampState]]:
+    r"""The up-ramp and down-ramp state at each requested power.
+
+    The up-ramp state is the first crossing of the power along the curve (a
+    slow ramp up from zero), the down-ramp state the last (a slow ramp down
+    from the largest requested power, since the curve stops where it first
+    passes it rising). Each crossing is polished by Newton at fixed power
+    from the interpolated curve point. When both are the same crossing the two
+    entries are the same object.
+    """
+    a = curve.amplitude
+    out = []
+    for power in powers:
+        amplitude = math.sqrt(power)
+        crossing = np.flatnonzero(
+            ((a[:-1] - amplitude) * (a[1:] - amplitude) <= 0) & (a[:-1] != a[1:])
+        )
+        first, last = int(crossing[0]), int(crossing[-1])
+        states = []
+        for segment in dict.fromkeys((first, last)):
+            x = _polish(system, curve, segment, amplitude)
+            states.append(
+                RampState(
+                    float(power),
+                    amplitude,
+                    x,
+                    system.waves(x, amplitude),
+                    system.factor(x),
+                )
+            )
+        out.append((states[0], states[-1]))
+    return out
+
+
+@dataclasses.dataclass(eq=False)
+class KerrSolution:
+    """The ramp states at every requested power and the response curve."""
+
+    system: KerrSystem
+    powers: np.ndarray
+    up: list[RampState]
+    down: list[RampState]
+    curve: Curve
+
+    def free(self) -> None:
+        """Release the kept factorizations."""
+        for up, down in zip(self.up, self.down, strict=True):
+            up.free()
+            if down is not up:
+                down.free()
+
+
+def solve_kerr(system: KerrSystem, powers: Any) -> KerrSolution:
+    """Trace the response curve and read the ramp states at ``powers``, W/m.
+
+    Raises:
+        ValueError: A power is negative or not finite.
+        KerrConvergenceError: Newton, the continuation or a turning-point
+            refinement failed.
+    """
+    powers = np.atleast_1d(np.asarray(powers, float))
+    if np.any(powers < 0) or not np.all(np.isfinite(powers)):
+        raise ValueError(f"Incident powers must be finite and non-negative: {powers}.")
+    a_max = math.sqrt(float(powers.max()))
+    if a_max == 0:
+        zero = np.zeros(system.n, complex)
+        waves = system.waves(zero, 0.0)
+        curve = Curve(np.zeros(1), zero[None], waves[None], np.zeros(1, int), (), 0)
+        states = [RampState(0.0, 0.0, zero, waves, system.factor(zero)) for _ in powers]
+        return KerrSolution(system, powers, states, states, curve)
+    curve = _Tracer(system).trace(a_max)
+    pairs = ramp_states(system, curve, powers)
+    return KerrSolution(
+        system, powers, [u for u, _ in pairs], [d for _, d in pairs], curve
+    )
