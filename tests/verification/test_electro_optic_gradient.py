@@ -35,6 +35,7 @@ import thermal_cases as tc
 from finite_differences import assert_gradient_matches, assert_keeps_cells
 
 import gfem
+from gfem import _probe
 from gfem.shape import boundary_morph
 
 FREQUENCY = eo.FREQUENCY
@@ -91,6 +92,8 @@ EDGES = [
     (_outline(*RIDGE[:4]), "ridge_s"),
     (lambda p: abs(p[1] - 0.3) < 1e-9 or abs(p[1]) < 1e-9, "film_s"),
 ]
+#: The window's named edges: the ridge outline and the film's faces.
+WINDOW_EDGES = EDGES[-2:]
 
 
 def _ln(eps, tensor=R_LN):
@@ -145,9 +148,12 @@ def optical(section):
 
 @pytest.fixture(scope="module")
 def window(tmp_path_factory):
-    """An optical window on its own mesh: the crystal is the ridge alone."""
+    """An optical window on its own mesh: the crystal is the ridge alone.
+
+    Its ridge outline and film faces are named, so the ridge walls can morph.
+    """
     path = tmp_path_factory.mktemp("electro_optic_window") / "window.msh"
-    mesh = tc.section(path, WINDOW, 0.4, [], thickness=THICKNESS)
+    mesh = tc.section(path, WINDOW, 0.4, WINDOW_EDGES, thickness=THICKNESS)
     return gfem.Model(
         mesh,
         materials={
@@ -306,3 +312,96 @@ def test_jit_and_vmap_of_the_gap_gradient_match_a_loop(static, optical, morph):
     looped = np.array([float(grad(s)) for s in walls])
     np.testing.assert_allclose(np.asarray(jax.vmap(grad)(walls)), looped, rtol=1e-9)
     np.testing.assert_allclose(float(jax.jit(grad)(walls[0])), looped[0], rtol=1e-9)
+
+
+def _walls(half):
+    """The ridge's two side walls (|x| = ``half`` um), for a width morph."""
+    return lambda x: np.abs(np.abs(x[:, 0]) - half * 1e-6) < 1e-12
+
+
+@pytest.fixture(scope="module")
+def width_morph(static):
+    """The static mesh's ridge walls outward, the electrodes held."""
+    return boundary_morph(
+        static,
+        "ridge_s",
+        where=_walls(WIDTH / 2),
+        grows="ridge",
+        fixed=["signal_s", "ground_s"],
+    )
+
+
+def _widened(morph, s):
+    """The mesh with the ridge ``s`` m wider (each wall moves by ``s / 2``)."""
+    return morph(0.5 * s * jnp.ones(morph.n_params))
+
+
+def _width_objective(static, width_morph, optical, window_morph=None, order=2):
+    """The shift per volt, the ridge ``s`` m wider in the meshes ``morph`` moves.
+
+    The optical model is on the static mesh itself, or on the window moved by
+    ``window_morph``.
+    """
+
+    def objective(s):
+        moved = static.replace(mesh=_widened(width_morph, s))
+        potential = gfem.solve(moved, PROBLEM, options=_options(order)).potential["s"]
+        if window_morph is None:
+            model = optical.replace(mesh=moved.mesh)
+        else:
+            model = optical.replace(mesh=_widened(window_morph, s))
+        return _shift(model, potential)
+
+    return objective
+
+
+def test_the_width_on_one_mesh_matches_a_difference(static, optical, width_morph):
+    # One array moves the static mesh and the optical model's (the same mesh).
+    # The points stay in their tetrahedra, so the objective is smooth: the
+    # fourth-order difference at the wall step of 2 nm is off by 2e-9 (4e-9 at
+    # 4 nm, 2e-8 at 1 nm: truncation and the threaded factorization's 1e-12
+    # round-off over h), under the 1e-6 gate.
+    objective = _width_objective(static, width_morph, optical)
+    assert_gradient_matches(objective, 0.0, [1.0], step=STEP)
+
+
+def test_the_width_through_a_window_and_the_static_mesh_matches_a_difference(
+    static, window, width_morph
+):
+    # Both meshes widen the ridge together; the window's sampling points,
+    # located in the moved static mesh, cross a face of it at larger steps
+    # (the objective then jumps: ~1e-3 to 1e-2 scatter), so the step is the
+    # largest at which assert_keeps_cells finds no point leaving its static
+    # tetrahedron at +-2h, 0.25 nm. There the difference is smooth. Truncation
+    # h^4 J^(5)/30 is below 1e-12 at that scale (the measured errors are
+    # 3e-12 at 0.25 nm, 1e-11 at 0.5 nm and 4e-11 at 0.1 nm: round-off
+    # grows as 1/h, 1.5 delta / (h L) with delta = 1e-12 of the threaded static
+    # factorization and L = 6e-7 m the scale of the objective, ~5e-10 at worst).
+    # The project's 1e-6 gate holds with margin, where the plan allowed 1e-5.
+    morph = boundary_morph(
+        window,
+        "ridge_s",
+        where=_walls(WIDTH / 2),
+        grows="ridge",
+        sliding_ports=["p"],
+    )
+    objective = _width_objective(static, width_morph, window, morph)
+    step = 2.5e-10
+    crystal = window.mesh.elements("ridge")
+    potential = gfem.solve(static, PROBLEM, options=_options(2)).potential["s"]
+    bary, _ = _probe.engine().tetrahedron_rule(max(potential.order - 1, 0))
+
+    def points(s):
+        nodes = np.asarray(_widened(morph, s).nodes)
+        corners = nodes[np.asarray(window.mesh.tetrahedra)[crystal]]
+        return np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+
+    assert_keeps_cells(
+        potential,
+        points,
+        0.0,
+        1.0,
+        step,
+        mesh_of=lambda s: _widened(width_morph, s),
+    )
+    assert_gradient_matches(objective, 0.0, [1.0], step=step)

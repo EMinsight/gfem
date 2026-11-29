@@ -110,7 +110,9 @@ def _along(grad, d) -> float:
     return float(jnp.real(jnp.sum(jnp.asarray(grad) * d)))
 
 
-def assert_keeps_cells(field_or_mesh, points_of, p, d, h: float) -> None:
+def assert_keeps_cells(
+    field_or_mesh, points_of, p, d, h: float, *, mesh_of=None
+) -> None:
     """The points at ``p +- 2 h d`` lie in the elements of the points at ``p``.
 
     A difference in the position of probe points is smooth only while every
@@ -127,6 +129,9 @@ def assert_keeps_cells(field_or_mesh, points_of, p, d, h: float) -> None:
         p: The design point.
         d: Direction of the difference.
         h: Step of the difference.
+        mesh_of: Function of ``p`` giving the mesh the points are located in,
+            when that mesh moves with ``p`` too (a static mesh morphed with the
+            window); the field's own mesh when omitted.
 
     Raises:
         AssertionError: Some point leaves its element.
@@ -146,7 +151,8 @@ def assert_keeps_cells(field_or_mesh, points_of, p, d, h: float) -> None:
 
     def cells(q):
         points = np.asarray(points_of(q), float)
-        return np.asarray(_probe.engine().locate(mesh, layout, points).tetrahedra)
+        where = mesh if mesh_of is None else mesh_of(q)
+        return np.asarray(_probe.engine().locate(where, layout, points).tetrahedra)
 
     centre = cells(p)
     for k in (-2, 2):

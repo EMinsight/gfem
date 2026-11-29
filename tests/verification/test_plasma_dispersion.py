@@ -15,9 +15,13 @@ import numpy as np
 import pytest
 import scipy.constants as sc
 import semiconductor_cases as cases
-from finite_differences import assert_gradient_matches
+from finite_differences import assert_gradient_matches, assert_keeps_cells
 
 import gfem
+from gfem import _probe
+from gfem._engine.plasma_dispersion import law_fields
+from gfem._optical_shift import _section, _wave_port
+from gfem.mesh import Mesh
 
 F = cases.FREQUENCY
 K0 = 2 * np.pi * F / sc.c
@@ -260,3 +264,54 @@ def test_the_rib_permittivity_matches_finite_differences(coarse_mesh, coarse_dd)
     x = jnp.asarray(cases.N_SI**2)
     assert float(jax.grad(shift)(x)) != 0.0
     assert_gradient_matches(shift, x, [np.array(1.0)], step=4e-3 * cases.N_SI**2)
+
+
+def test_the_rib_nodes_match_finite_differences_with_the_carriers_held(coarse_dd):
+    # The optical model is a second read of the mesh (its own topology, equal
+    # nodes), so the carriers are read at its degree-4 points, located in the
+    # carriers' mesh, which stays where it is: the shift is exact for the
+    # carriers held in space. A random in-plane direction moves every node but
+    # the mesh's outer box, with unit displacement per node and a step of
+    # h = 2e-10 m, 4e-3 of the 50 nm junction edge. Truncation h^4 J^(5)/30
+    # dominates: measured 3e-9 at h = 2e-10, 2e-10 at 1e-10 and 4e-11 at 4e-11
+    # (h^4 down to the round-off floor); round-off 1.5 delta J / (h |J'|) with
+    # delta = 1e-15 of one mode solve, J = 4e-4 and |J'| = 7e2 per metre of
+    # motion is 4e-12. Both are under the 1e-6 gate. At 6e-10 a point crosses
+    # into the oxide, outside the carriers' support: the step stays small.
+    # assert_keeps_cells checks every sampling point stays in its carriers'
+    # tetrahedron at +-2h (a point crossing a face would jump the gradient).
+    copy = cases.rib_mesh(0.05e-6, **COARSE)
+    x0 = jnp.asarray(copy.nodes)
+    topo = copy._topology
+    optical = cases.rib_optical(copy)
+    box = np.asarray(x0)
+    low, high = box[:, :2].min(axis=0), box[:, :2].max(axis=0)
+    outer = (
+        (np.abs(box[:, 0] - low[0]) < 1e-12)
+        | (np.abs(box[:, 0] - high[0]) < 1e-12)
+        | (np.abs(box[:, 1] - low[1]) < 1e-12)
+        | (np.abs(box[:, 1] - high[1]) < 1e-12)
+    )
+    d = np.random.default_rng(0).standard_normal(box.shape)
+    d[:, 2] = 0.0
+    d[outer] = 0.0
+    step = 2e-10
+
+    def shift(nodes):
+        moved = optical.replace(mesh=Mesh(nodes, topo))
+        result = gfem.plasma_dispersion_shift(moved, coarse_dd, port="wg", frequency=F)
+        return result.delta_n_eff[1]
+
+    tets = _section(optical, _wave_port(optical, "wg"))[1]
+    carrying = np.concatenate([copy.elements("rib"), copy.elements("slab")])
+    tets = tets[np.isin(tets, carrying)]
+    field = law_fields(coarse_dd, 1, "nedeljkovic")[0]
+    bary, _ = _probe.engine().tetrahedron_rule(4)
+
+    def points(nodes):
+        corners = np.asarray(nodes)[np.asarray(copy.tetrahedra)[tets]]
+        return np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+
+    assert_keeps_cells(field, points, box, d, step)
+    assert float(jnp.sum(jax.grad(shift)(x0) * d)) != 0.0
+    assert_gradient_matches(shift, x0, [d], step=step)
