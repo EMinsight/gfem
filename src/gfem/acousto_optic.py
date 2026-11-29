@@ -292,7 +292,10 @@ def _check_plane(
     section's points projected onto :math:`(x, y)`: another orientation of the
     section would read the fields along one line, with no error.
     """
-    nodes = np.asarray(mesh.imported_nodes, float)
+    # traced nodes are read at the imported ones, as the shifts' sections are
+    nodes = np.asarray(
+        mesh.imported_nodes if is_traced(mesh.nodes) else mesh.nodes, float
+    )
     z = nodes[np.asarray(mesh.triangles)[faces]][..., 2]
     extent = np.ptp(nodes, axis=0).max()
     if np.ptp(z) > 1e-9 * extent:
