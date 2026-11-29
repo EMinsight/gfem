@@ -1648,7 +1648,8 @@ class _KerrRule(DrivenRule):
     @staticmethod
     def _check_fold(solution: KerrSolution, state: RampState) -> None:
         """Refuse a state on a turning point, where the Jacobian is singular."""
-        unit = solution.system.power_unit
+        # a guard on a bare curve (no system behind it) reads the 2D unit
+        unit = getattr(getattr(solution, "system", None), "power_unit", "W/m")
         for point in solution.curve.turning_points:
             if abs(state.amplitude - point.amplitude) <= FOLD_GUARD * point.amplitude:
                 raise ValueError(
