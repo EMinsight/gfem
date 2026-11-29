@@ -46,7 +46,6 @@ from kerr_driven_cases import (
 
 import gfem
 from gfem._engine import kerr_driven as kd
-from gfem.errors import NonDifferentiableError
 
 
 @pytest.fixture(scope="module")
@@ -152,7 +151,9 @@ def test_a_zero_power_state_has_no_power_derivative(mesh, count):
             FREQUENCY, incident_power=m, excite="p1", polarization="Ez"
         )
         result = gfem.solve(model_of(mesh, count), problem, options=OPTIONS)
-        return jnp.abs(result.port_waves[0, 0, 1]) ** 2
+        # the wave of the excited port: its cotangent is not zero at zero power,
+        # where a modulus squared of a zero wave has a zero one
+        return jnp.real(result.port_waves[0, 0, 0])
 
     with pytest.raises(Exception, match="request a power above zero"):
         jax.grad(objective)(jnp.asarray([0.0, 0.01]))
@@ -162,11 +163,15 @@ def test_a_zero_power_state_has_no_power_derivative(mesh, count):
 
 
 def test_node_gradients_are_refused(mesh, count):
-    def objective(nodes):
-        return port_objective(solve(mesh.with_nodes(nodes), count))
+    structure = jax.tree_util.tree_structure(mesh)
 
-    with pytest.raises(NonDifferentiableError, match="shape gradients of KerrDriven"):
-        jax.grad(objective)(jnp.asarray(mesh.nodes))
+    def objective(nodes):
+        moved = jax.tree_util.tree_unflatten(structure, [nodes])
+        return port_objective(solve(moved, count))
+
+    # the 2D solve refuses a mesh whose nodes moved before the rule is asked
+    with pytest.raises(NotImplementedError, match="not available on a 2D mesh"):
+        jax.make_jaxpr(jax.grad(objective))(jnp.asarray(mesh.nodes))
 
 
 def test_the_rule_refuses_what_it_cannot_differentiate(mesh, count):

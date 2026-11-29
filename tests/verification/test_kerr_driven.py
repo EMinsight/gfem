@@ -12,8 +12,10 @@ from the exact slab at ``rtol`` 1e-13.
 
 import math
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
+from finite_differences import assert_gradient_matches, unit_directions
 from kerr_slab import Slab
 from loaded_line import SECTION, WIDTH, line_mesh
 from scipy.constants import c
@@ -158,3 +160,49 @@ def test_two_photon_absorption_matches_the_exact_slab_at_h1(tmp_path_factory):
     absorbed = 1 - np.sum(np.abs(waves) ** 2) / power
     assert abs(t - exact[0]["T"]) <= 2e-7
     assert abs(absorbed - exact[0]["A_tpa"]) <= 2e-7
+
+
+@pytest.mark.slow
+def test_both_ramp_states_differentiate_inside_the_loop(model_h2):
+    # Inside the loop the up and the down ramps are two states, each with its
+    # own adjoint. The objective is T_up + T_down at INSIDE, along one random
+    # direction over the permittivity multiplier of the slab elements (a
+    # MaterialField), the n2 multiplier and the power multiplier. The point is
+    # about 10 % from a fold, where the derivatives are large: the fourth-order
+    # truncation h^4 J^(5)/30 stays under 1e-8 relative at the steps measured
+    # for it, 3e-5 for the permittivity (its resonance is sharp, a relative change
+    # of 3e-5 moves the Fabry-Perot fringe by a visible fraction) and 1e-3 for the
+    # n2 and power multipliers; the round-off 1.5 delta / h with the Newton floor
+    # delta = 1e-13 is below 5e-9 relative at the smallest. The inputs are u, the
+    # multipliers 1 + scale * u, so one unit step in u is the per-input step.
+    mesh = model_h2.mesh
+    count = len(mesh.elements("design"))
+    scale = jnp.asarray([3e-5, 1e-3, 1e-3])
+
+    def objective(u):
+        m = 1.0 + scale * u
+        model = gfem.Model(
+            mesh,
+            materials={
+                "feed": gfem.Material(eps_r=1.0),
+                "design": gfem.MaterialField(
+                    eps_r=40.0 * m[0] * jnp.ones(count),
+                    nonlinear_index=N2 * m[1] * jnp.ones(count),
+                ),
+            },
+            ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+        )
+        power = jnp.stack([0.05, INSIDE * m[2], 0.12])
+        problem = gfem.KerrDriven(
+            4.45e9, incident_power=power, excite="p1", polarization="Ez"
+        )
+        result = gfem.solve(model, problem, options=OPTIONS)
+        waves = result.port_waves[:, 1, 1]
+        return jnp.sum(jnp.abs(waves) ** 2) / power[1]
+
+    assert_gradient_matches(
+        objective,
+        jnp.zeros(3),
+        unit_directions(np.random.default_rng(3), (3,), 1),
+        step=1.0,
+    )

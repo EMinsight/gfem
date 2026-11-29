@@ -74,13 +74,16 @@ def run(model, tmp_path_factory):
     out = tmp_path_factory.mktemp("kerr") / "out"
     job = gfem.Job(model, problem(keep_fields=True), OPTIONS)
     handler, logger = Records(), logging.getLogger("gfem.solver")
-    level, logger.level = logger.level, logging.DEBUG
+    # setLevel, not the attribute: it clears the logger's cache of enabled levels,
+    # which an earlier solve in the process may have filled
+    level = logger.level
+    logger.setLevel(logging.DEBUG)
     logger.addHandler(handler)
     try:
         result = job.run(out)
     finally:
         logger.removeHandler(handler)
-        logger.level = level
+        logger.setLevel(level)
     return SimpleNamespace(job=job, result=result, records=handler.records, out=out)
 
 
