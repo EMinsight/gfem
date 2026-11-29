@@ -9,10 +9,13 @@ separate mesh; and the same rib on a second copy of the drift-diffusion mesh,
 which takes the cross-mesh path and must give the same-mesh shift.
 """
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants as sc
 import semiconductor_cases as cases
+from finite_differences import assert_gradient_matches
 
 import gfem
 
@@ -228,3 +231,32 @@ def test_permittivity_law_in_a_carrier_region_is_refused(coarse_mesh, coarse_dd)
     )
     with pytest.raises(NotImplementedError, match="permittivity law"):
         optical.with_carriers(coarse_dd, point=0, frequency=F)
+
+
+def test_the_rib_permittivity_matches_finite_differences(coarse_mesh, coarse_dd):
+    # the carrier-free mode, n0 and the weights move with the rib's permittivity;
+    # the carriers' law is the fixed one of the density. Fourth-order difference
+    # at h = 4e-3 of the value: truncation ~ 1e2 (h/eps)^4 = 3e-8 and round-off
+    # 1.5 delta eps / h = 4e-10 (delta = 1e-15 of one mode solve), both under
+    # the 1e-6 gate
+    def shift(eps):
+        silicon = gfem.Material(eps_r=cases.N_SI**2)
+        oxide = gfem.Material(eps_r=cases.N_OX**2)
+        optical = gfem.Model(
+            coarse_mesh,
+            materials={
+                "rib": gfem.MaterialField(eps_r=eps),
+                "slab": silicon,
+                "box": oxide,
+                "clad": oxide,
+            },
+            ports=[gfem.WavePort("wg", "front")],
+        )
+        result = gfem.plasma_dispersion_shift(
+            optical, coarse_dd, port="wg", frequency=F
+        )
+        return result.delta_n_eff[1]
+
+    x = jnp.asarray(cases.N_SI**2)
+    assert float(jax.grad(shift)(x)) != 0.0
+    assert_gradient_matches(shift, x, [np.array(1.0)], step=4e-3 * cases.N_SI**2)
