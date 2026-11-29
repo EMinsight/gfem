@@ -62,7 +62,6 @@ LIMITS = {
     ),
     "Material gradients": (
         "test_node_coordinates_are_not_differentiable_with_an_incident_field",
-        "test_a_design_touching_the_layer_is_not_differentiable",
     ),
     "Functions are not written": (
         "test_a_result_of_an_incident_function_cannot_be_written",
