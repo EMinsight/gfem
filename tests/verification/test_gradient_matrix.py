@@ -217,7 +217,12 @@ from gfem.shape import boundary_morph
 from gfem.thermal import _tet_volumes
 
 #: G's Bloch cells meet its absorbing top obliquely (`pc.G_OBLIQUE`).
-pytestmark = pytest.mark.filterwarnings(pc.G_OBLIQUE)
+# (the drift-diffusion strip's cells are coarser than the Debye length, which no
+# gradient reads)
+pytestmark = [
+    pytest.mark.filterwarnings(pc.G_OBLIQUE),
+    pytest.mark.filterwarnings("ignore::gfem.UnresolvedDebyeLengthWarning"),
+]
 
 SOLVERS = ("direct", "bddc_gmres")
 
@@ -958,6 +963,7 @@ class Designs:
 
     def __init__(self, factory) -> None:
         self._factory = factory
+        self.compiled = False
 
     def _dir(self, name):
         return self._factory.mktemp(name)
@@ -1076,12 +1082,15 @@ class Designs:
 
     @functools.cached_property
     def junction_strip(self):
-        # a 1 nm high strip: 10 nm cells over the depletion region of -2 V
-        # at 1e17 / 1e17 cm^-3, growing to 100 nm in the neutral regions (um)
+        # a 1 nm high strip: 50 nm cells over the depletion region of -2 V at
+        # 1e17 / 1e17 cm^-3, growing to 300 nm in the neutral regions (um). A
+        # solve costs the Python overhead of its Newton loop, little more on a
+        # fine mesh, and the cells' dozens of solves need the cheapest mesh: the
+        # Debye length is not resolved, which no gradient reads.
         outer = sdc.graded(
-            [-0.3, 0.3], fine=0.01, coarse=0.1, ratio=1.3, lo=-1.0, hi=1.0
+            [-0.3, 0.3], fine=0.05, coarse=0.3, ratio=1.3, lo=-1.0, hi=1.0
         )
-        inner = np.linspace(-0.3, 0.3, 61)
+        inner = np.linspace(-0.3, 0.3, 13)
         nodes = np.union1d(outer[(outer < -0.3) | (outer > 0.3)], inner)
         path = self._dir("junction_strip") / "strip.msh"
         sdc.write_strip(path, nodes, [("p", -1, 0), ("n", 0, 1)], width=0.001)
@@ -1210,6 +1219,25 @@ FACE_LEAD = 0.3
 @pytest.fixture(scope="module")
 def designs(tmp_path_factory):
     return Designs(tmp_path_factory)
+
+
+@pytest.fixture(autouse=True)
+def _drift_diffusion_compiled(request, designs):
+    """Compile the drift-diffusion kernels in setup, not in the first cell's call.
+
+    A backward through each of the two inputs, alone and under vmap (about 25 s
+    of compilation in all, none in any later solve), before the first
+    drift-diffusion cell of the module.
+    """
+    cell = getattr(request.node, "callspec", None)
+    cell = cell and cell.params.get("cell")
+    if getattr(cell, "problem", None) != "drift_diffusion" or designs.compiled:
+        return
+    designs.compiled = True
+    for name in ("doping", "eps_r"):
+        case = _case(designs, Cell("drift_diffusion", name, "direct"), production=False)
+        jax.grad(case.objective)(case.p)
+        jax.vmap(jax.grad(case.objective))(jnp.stack([case.p, case.p]))
 
 
 #: The mode-field cells' keys: their eigenpairs to 1e-13 (the forward polishes
@@ -3337,8 +3365,21 @@ def _drift_diffusion(d: Designs, cell: Cell, options, seed: int) -> Case:
     }
     rng = np.random.default_rng(13 + seed)
     boundaries = [gfem.Ohmic("anode"), gfem.Ohmic("cathode")]
+    # a solve costs about half a second whatever the mesh, and a one-input
+    # cell's three directions are the same line: its differences revisit the
+    # same four inputs, so a concrete input is solved once (the same solve,
+    # whose value is returned again)
+    solved = {}
 
     def objective(x):
+        if not isinstance(x, jax.core.Tracer):
+            key = np.asarray(x).tobytes()
+            if key not in solved:
+                solved[key] = _solve(x)
+            return solved[key]
+        return _solve(x)
+
+    def _solve(x):
         if cell.input == "eps_r":
             field = gfem.MaterialField(**{**rows, "eps_r": x[0] * silicon.eps_r})
             materials = {"p": field, "n": field}
@@ -4350,7 +4391,18 @@ def _case(designs: Designs, cell: Cell, *, production: bool, seed: int = 0) -> C
 # --- the cells -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("cell", [*CELL_PARAMS, *PETSC_PARAMS], ids=str)
+#: The drift-diffusion cells, whose solves cost about a second and a half each
+#: with their backward: the central-difference and consistency checks are split
+#: below, one item per direction and per transformation, so each stays under
+#: the 10 s budget.
+SPLIT_CELLS = tuple(_drift_diffusion_cells())
+
+
+def _unsplit(cells):
+    return [c for c in cells if not (isinstance(c, Cell) and c in SPLIT_CELLS)]
+
+
+@pytest.mark.parametrize("cell", _unsplit([*CELL_PARAMS, *PETSC_PARAMS]), ids=str)
 def test_gradient_matrix_matches_central_differences(designs, cell):
     case = _case(designs, cell, production=False)
     grad = jax.grad(case.objective)(case.p)
@@ -4370,6 +4422,23 @@ def test_gradient_matrix_matches_central_differences(designs, cell):
         case.directions(3),
         step=case.step,
         reference=case.reference,
+        grad=grad,
+    )
+
+
+@pytest.mark.parametrize("direction", range(3))
+@pytest.mark.parametrize("cell", SPLIT_CELLS, ids=str)
+def test_gradient_matrix_drift_diffusion_matches_central_differences(
+    designs, cell, direction
+):
+    # the shared check's three directions, one item each
+    case = _case(designs, cell, production=False)
+    grad = jax.grad(case.objective)(case.p)
+    assert_gradient_matches(
+        case.objective,
+        case.p,
+        [case.directions(3)[direction]],
+        step=case.step,
         grad=grad,
     )
 
@@ -4446,7 +4515,7 @@ def _assert_same(got, want, cell):
     assert error <= RTOL.get(cell.problem, 1e-9), f"{cell}: relative error {error:.2e}"
 
 
-@pytest.mark.parametrize("cell", FAMILIES, ids=str)
+@pytest.mark.parametrize("cell", _unsplit(FAMILIES), ids=str)
 def test_gradient_matrix_transformations_and_eviction_agree(designs, cell):
     # vmap(grad) is a loop of solves, a pullback can be called twice, and a
     # backward without its cache entry recomputes it from the residual design
@@ -4473,6 +4542,34 @@ def test_gradient_matrix_transformations_and_eviction_agree(designs, cell):
     options = dataclasses.replace(_options(cell, production=False), retain_memory=0)
     evicted = _builder(cell)(designs, cell, options, 0)
     _assert_same(jax.grad(evicted.objective)(case.p), looped[0], cell)
+
+
+@pytest.mark.parametrize("part", ["vmap-0", "vmap-1", "pullback", "eviction"])
+@pytest.mark.parametrize("cell", SPLIT_CELLS, ids=str)
+def test_gradient_matrix_drift_diffusion_transformations_and_eviction_agree(
+    designs, cell, part
+):
+    # the shared check in three items, each against the gradient at the design
+    case = _case(designs, cell, production=False)
+    grad = jax.grad(case.objective)
+    first = grad(case.p)
+    assert np.abs(np.asarray(first)).max() > 0
+    if part.startswith("vmap"):
+        k = int(part[-1])
+        (d,) = case.directions(1)
+        batch = jnp.stack([case.p, case.p + 10 * case.step * d])
+        looped = first if k == 0 else grad(batch[1])
+        _assert_same(jax.vmap(grad)(batch)[k], looped, cell)
+    elif part == "pullback":
+        _, pullback = jax.vjp(case.objective, case.p)
+        again = pullback(1.0)[0]
+        _assert_same(again, first, cell)
+        # the same kept entry: the second pullback repeats the first exactly
+        np.testing.assert_allclose(pullback(2.0)[0], 2 * again, rtol=1e-12)
+    else:
+        options = dataclasses.replace(_options(cell, production=False), retain_memory=0)
+        evicted = _builder(cell)(designs, cell, options, 0)
+        _assert_same(jax.grad(evicted.objective)(case.p), first, cell)
 
 
 @pytest.mark.parametrize(
