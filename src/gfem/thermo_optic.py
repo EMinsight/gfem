@@ -126,11 +126,14 @@ def _element_rise(
 ) -> jax.Array:
     """The mean of ``rise`` over each of ``tets`` of ``mesh``.
 
-    On the rise's own mesh, the exact element mean (`gfem.element_mean`'s
-    kernel). On another mesh, the quadrature mean of the rise at points of
-    each tetrahedron located in the rise's mesh, of degree ``degree`` (the
-    rise's order by default), exact to the rise's order when the meshes
-    coincide. Linear in the rise's coefficients.
+    On the rise's own mesh (the same topology and equal concrete node
+    coordinates), the exact element mean (`gfem.element_mean`'s kernel). On
+    another mesh, or with traced nodes, the quadrature mean of the rise at
+    points of each tetrahedron located in the rise's mesh, of degree
+    ``degree`` (the rise's order by default), exact to the rise's order when
+    the meshes coincide. The points are built from ``mesh.nodes`` in JAX, so
+    that they differentiate with the optical nodes (the rise held in space).
+    Linear in the rise's coefficients.
 
     Raises:
         TypeError: ``rise`` is not a scalar `gfem.Field`.
@@ -144,7 +147,12 @@ def _element_rise(
             f"{owner}: the rise must be a scalar gfem.Field (a thermal result's "
             f"rise), got {type(rise).__name__}."
         )
-    if rise.mesh._topology is mesh._topology:  # noqa: SLF001
+    traced = is_traced(mesh.nodes) or is_traced(rise.mesh.nodes)
+    if (
+        rise.mesh._topology is mesh._topology  # noqa: SLF001
+        and not traced
+        and np.array_equal(np.asarray(mesh.nodes), np.asarray(rise.mesh.nodes))
+    ):
         return _element_means(
             rise,
             tets,
@@ -152,8 +160,13 @@ def _element_rise(
             "thermal domain), where the rise has no value.",
         )
     bary, weights = _probe.engine().tetrahedron_rule(degree or rise.order)
-    corners = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[tets]]
-    points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+    corner_index = np.asarray(mesh.tetrahedra)[tets]
+    if is_traced(mesh.nodes):
+        corners = jnp.asarray(mesh.nodes, float)[corner_index]
+        points = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners).reshape(-1, 3)
+    else:
+        corners = np.asarray(mesh.nodes, float)[corner_index]
+        points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
     try:
         values = rise.at(points)
     except ValueError as err:
@@ -292,11 +305,11 @@ def thermo_optic_shift(
     model's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,e}`).
     A loss of a section region (``tan_delta``, ``conductivity``, a complex
     ``eps_r``) has no derivative: the shift weighs the mode of a lossless
-    section. The node coordinates of ``model`` raise
-    `gfem.NonDifferentiableError`: the mode and the rise's sampling points are
-    held. With a ``mode`` result, differentiate the optical model by solving
-    the mode with `gfem.solve` on the model passed here, inside the
-    differentiated function.
+    section. The node coordinates of ``model`` differentiate too, through the
+    mode and the points the rise is read at, the rise held in space (the
+    thermal model's own nodes raise). With a ``mode`` result, differentiate
+    the optical model by solving the mode with `gfem.solve` on the model
+    passed here, inside the differentiated function.
 
     Example:
         P_pi of a heater driven at power per length ``P1`` (W/m)::
@@ -334,23 +347,16 @@ def thermo_optic_shift(
             a bent result.
         TypeError: ``rise`` is not a scalar `gfem.Field`, or ``port`` or
             ``frequency`` is missing with an int or ``None`` ``mode``.
-        NonDifferentiableError: Under `jax.grad`, the optical model's node
-            coordinates, a ``tan_delta``, ``conductivity`` or complex
-            ``eps_r`` of a section region, or an ``eps_r`` or ``mu_r`` with
-            a ``mode`` result solved outside the differentiated function.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region, or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     _check_model(model, "thermo_optic_shift")
     request = _request("thermo_optic_shift", port, frequency, mode)
     port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
     coefficients = _coefficients(model, port, tets)
-    if is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            "thermo_optic_shift: gfem cannot differentiate the thermo-optic shift "
-            "with respect to the optical model's node coordinates: the rise is "
-            "read at fixed points of the optical elements. Wrap them in "
-            "jax.lax.stop_gradient to use their value without their derivative."
-        )
     owner = f"thermo_optic_shift (wave port {port!r})"
     if rise is not None:
         rise_e = _element_rise(rise, model.mesh, tets, owner)

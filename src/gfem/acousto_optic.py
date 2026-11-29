@@ -292,8 +292,9 @@ def _check_plane(
     section's points projected onto :math:`(x, y)`: another orientation of the
     section would read the fields along one line, with no error.
     """
-    z = np.asarray(mesh.nodes, float)[np.asarray(mesh.triangles)[faces]][..., 2]
-    extent = np.ptp(np.asarray(mesh.nodes, float), axis=0).max()
+    nodes = np.asarray(mesh.imported_nodes, float)
+    z = nodes[np.asarray(mesh.triangles)[faces]][..., 2]
+    extent = np.ptp(nodes, axis=0).max()
     if np.ptp(z) > 1e-9 * extent:
         raise ValueError(
             f"{caller.owner}: wave port {port!r} is not in a plane z = const: the "
@@ -427,17 +428,25 @@ def _crystal(
     )
 
 
-def _points(mesh: Any, tets: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray]:
+def _points(mesh: Any, tets: np.ndarray, order: int) -> tuple[Any, np.ndarray]:
     """The rule's points of ``tets`` in the optical section, ``(n q, 2)``, and weights.
 
     The points of the quadrature rule `_static_field` uses (exact for the
-    gradient of a field of ``order``), projected onto :math:`(x, y)`.
+    gradient of a field of ``order``), projected onto :math:`(x, y)`. Under
+    traced nodes they are built in JAX, so that they differentiate with the
+    optical nodes (the acoustic fields held in space).
     """
     from gfem import _probe
 
     bary, weights = _probe.engine().tetrahedron_rule(max(order - 1, 0))
-    corners = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[tets]]
-    return np.einsum("qk,nkd->nqd", bary, corners)[..., :2].reshape(-1, 2), weights
+    corner_index = np.asarray(mesh.tetrahedra)[tets]
+    if is_traced(mesh.nodes):
+        corners = jnp.asarray(mesh.nodes, float)[corner_index]
+        points = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners)
+    else:
+        corners = np.asarray(mesh.nodes, float)[corner_index]
+        points = np.einsum("qk,nkd->nqd", bary, corners)
+    return points[..., :2].reshape(-1, 2), weights
 
 
 def _moved(field: Any, offset: jax.Array, moved: dict[int, Any]) -> Any:
@@ -619,9 +628,9 @@ def acousto_optic_shift(
     `gfem.Mesh.with_nodes`, which are Eulerian as in `gfem.strain`: the fields
     are read at fixed optical points), ``offset``, and the optical model's
     ``eps_r`` and ``mu_r``, through the mode and the tensors' own
-    permittivity factors. The optical model's node coordinates are not
-    reached: the mode part of a waveguide width's derivative is a finite
-    difference over a remesh. A loss of a section region (``tan_delta``,
+    permittivity factors, and the optical model's node coordinates, through
+    the mode and the points the acoustic fields are read at (the fields held
+    in space). A loss of a section region (``tan_delta``,
     ``conductivity``, a complex ``eps_r``) has no derivative: the shift weighs
     the mode of a lossless section.
 
@@ -690,12 +699,11 @@ def acousto_optic_shift(
             is a line mode) or the section is lossy (a complex ``eps_r``, a
             ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
             law), or ``mode`` is a bent result.
-        NonDifferentiableError: Under `jax.grad`, the optical model's node
-            coordinates (the mode and the points the acoustic fields are read
-            at are held constant), a ``tan_delta``, ``conductivity`` or
-            complex ``eps_r`` of a section region (a lossless mode has no
-            derivative with respect to a loss), or an ``eps_r`` or ``mu_r``
-            with a ``mode`` result solved outside the differentiated function.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region (a
+            lossless mode has no derivative with respect to a loss), or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     _check_model(model, _OWNER)
@@ -705,14 +713,6 @@ def acousto_optic_shift(
     shift = _offset(offset)
     faces, tets = _section(model, _wave_port(model, port))
     crystal = _crystal(model, port, tets)
-    if is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            f"{_OWNER}: gfem cannot differentiate the acousto-optic shift with "
-            "respect to the optical model's node coordinates: the mode and the "
-            "points the acoustic fields are read at are held constant. Wrap them "
-            "in jax.lax.stop_gradient to use their value without their "
-            "derivative."
-        )
     _check_plane(model.mesh, faces, port)
     owner = f"{_OWNER} (wave port {port!r})"
     rows = crystal.rows

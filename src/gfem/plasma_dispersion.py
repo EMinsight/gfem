@@ -47,7 +47,6 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants
 
-from gfem._checks import is_traced
 from gfem._engine.plasma_dispersion import LAWS, carrier_support, law_fields
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._optical_shift import (
@@ -62,7 +61,6 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
-from gfem.errors import NonDifferentiableError
 from gfem.thermo_optic import _element_rise
 
 if TYPE_CHECKING:
@@ -246,9 +244,12 @@ def plasma_dispersion_shift(
     (the electrical inputs behind them) and the optical model's ``eps_r`` and
     ``mu_r`` (through the mode and :math:`n_{0,e}`). A loss of a section region
     has no derivative: the shift weighs the mode of a lossless section. The
-    optical model's node coordinates raise `gfem.NonDifferentiableError`,
-    as does an ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-    differentiated function (solve it with `gfem.solve` on ``model``, inside).
+    optical model's node coordinates differentiate too, through the mode and
+    the points the carriers are read at, the carriers held in space (the
+    electrical model's own nodes raise). An ``eps_r`` or ``mu_r`` with a
+    ``mode`` result solved outside the differentiated function raises
+    `gfem.NonDifferentiableError` (solve it with `gfem.solve` on ``model``,
+    inside).
 
     Example:
         The half-wave voltage-length product of a reverse-biased junction,
@@ -288,10 +289,10 @@ def plasma_dispersion_shift(
             complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
             0, or a permittivity law) or anisotropic, or ``mode`` is a bent
             result.
-        NonDifferentiableError: Under `jax.grad`, the optical model's node
-            coordinates, a ``tan_delta``, ``conductivity`` or complex
-            ``eps_r`` of a section region, or an ``eps_r`` or ``mu_r`` with a
-            ``mode`` result solved outside the differentiated function.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region, or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     owner = "plasma_dispersion_shift"
     _check_model(model, owner)
@@ -328,13 +329,6 @@ def plasma_dispersion_shift(
         )
         for k in range(int(carriers.bias.shape[0]))
     ]
-    if is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            f"{owner}: gfem cannot differentiate the plasma-dispersion shift with "
-            "respect to the optical model's node coordinates: the carriers are "
-            "read at fixed points of the optical elements. Wrap them in "
-            "jax.lax.stop_gradient to use their value without their derivative."
-        )
     found, n_eff, weights, k0 = _mode_weights(
         model, port, f, request.mode, faces, owner=owner
     )

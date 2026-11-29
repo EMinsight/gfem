@@ -19,7 +19,11 @@ import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
-from finite_differences import assert_gradient_matches, unit_directions
+from finite_differences import (
+    assert_gradient_matches,
+    assert_keeps_cells,
+    unit_directions,
+)
 from strip2d import write_strip
 
 import gfem
@@ -500,11 +504,78 @@ def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
         jax.grad(shift)(jnp.zeros(3))
 
 
-def test_the_optical_node_coordinates_raise_under_grad(model, potential):
-    # they move the mode and the points the static field is read at
-    def shift(nodes):
-        moved = Mesh(nodes, model.mesh._topology)
-        return _shift(model.replace(mesh=moved), potential).delta_n_eff_per_volt
+def _in_plane_direction(mesh, seed):
+    """A random unit direction of the node array that moves nodes in x and y."""
+    d = np.random.default_rng(seed).standard_normal(np.shape(mesh.nodes))
+    d[:, 2] = 0.0
+    return d / np.linalg.norm(d)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="node coordinates"):
-        jax.grad(shift)(jnp.asarray(model.mesh.nodes))
+
+@pytest.mark.parametrize("held", [False, True], ids=["one-array", "optical-only"])
+def test_the_optical_node_coordinates_match_finite_differences(coarse, held):
+    # One node array moves the optical mesh and (one-array) the static mesh
+    # the potential is solved on, inside the function; or (optical-only) the
+    # potential is held and only the optical mesh, and so the points the static
+    # field is read at, move inside the held mesh's tetrahedra. The mode, its
+    # weights and the points all differentiate.
+    # Step: the nodes move by h / sqrt(2 N) = 6e-11 m each at h = 1e-9 (the
+    # unit direction spreads over N = 156 nodes), 1e-4 of the smallest edge.
+    # Truncation h^4 J^(5)/30 and round-off 1.5 delta/(h |J'|) with delta of
+    # one mode solve plus one threaded factorization (1e-12) bound the error
+    # near 3e-10 + 1e-12 / (1e-9 * 0.5) = 2e-9 (measured 5e-10 one-array,
+    # 4e-10 optical-only, 2e-8 at h = 3e-9), under the 1e-6 gate.
+    topo = coarse._topology
+    x0 = jnp.asarray(coarse.nodes)
+    d = _in_plane_direction(coarse, 6)
+    held_potential = _potential(coarse)
+    problem = gfem.Electrostatic(terminals={"t": ["top"]}, ground=["bottom"])
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    crystal = gfem.Material(eps_r=LN_STATIC, axes=X_CUT)
+    optical = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+
+    def shift(nodes):
+        moved = Mesh(nodes, topo)
+        if held:
+            potential = held_potential
+        else:
+            static = gfem.Model(
+                moved,
+                materials={
+                    r: crystal if r in ("core", "foot") else gfem.Material(eps_r=3.9)
+                    for r in coarse._region_names().values()
+                },
+            )
+            potential = gfem.solve(static, problem, options=options).potential["t"]
+        return _shift(optical.replace(mesh=moved), potential).delta_n_eff_per_volt
+
+    step = 1e-9
+    if held:
+
+        def centroids(nodes):
+            corners = np.asarray(nodes)[np.asarray(coarse.tetrahedra)]
+            return corners.mean(axis=1)
+
+        assert_keeps_cells(held_potential, centroids, x0, d, step)
+    assert_gradient_matches(shift, x0, [d], step=step)
+
+
+def test_a_traced_node_array_of_the_optical_model_reads_the_static_field_by_location(
+    coarse,
+):
+    # the same topology and a traced array: not "the same mesh", so the points
+    # are located and the shift is finite and differentiable
+    potential = _potential(coarse)
+    optical = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+
+    def shift(nodes):
+        moved = Mesh(nodes, coarse._topology)
+        return _shift(optical.replace(mesh=moved), potential).delta_n_eff_per_volt
+
+    x0 = jnp.asarray(coarse.nodes)
+    value, grad = jax.value_and_grad(shift)(x0)
+    # the shift of the unmoved optical mesh, by the same-mesh element mean
+    np.testing.assert_allclose(
+        value, _shift(optical, potential).delta_n_eff_per_volt, rtol=1e-9
+    )
+    assert np.all(np.isfinite(grad))
+    assert np.any(np.asarray(grad) != 0)

@@ -13,9 +13,16 @@ import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
-from finite_differences import assert_gradient_matches, unit_directions
+from finite_differences import (
+    assert_gradient_matches,
+    assert_keeps_cells,
+    unit_directions,
+)
 
 import gfem
+from gfem import _probe
+from gfem._optical_shift import _section, _wave_port
+from gfem.mesh import Mesh
 
 WAVELENGTH = 1.55e-6
 FREQUENCY = scipy.constants.c / WAVELENGTH
@@ -350,17 +357,82 @@ def test_a_traced_loss_of_a_section_region_raises(mesh, steady, name):
         jax.grad(phase)(0.0)
 
 
-def test_a_traced_node_coordinate_raises_for_now(mesh, model, steady):
-    # the rise is read at fixed points of the optical elements: a node
-    # derivative would miss that motion
-    def phase(scale):
-        moved = model.replace(mesh=mesh.with_nodes(mesh.nodes * scale))
+@pytest.fixture(scope="module")
+def window(tmp_path_factory):
+    """A second read of the section: own topology, equal node coordinates."""
+    path = tmp_path_factory.mktemp("thermo_optic_window") / "section.msh"
+    return tc.section(path, RECTS, 0.3, BOTTOM)
+
+
+def _held_outline(nodes):
+    """Mask of the nodes on the section's outer box (held fixed)."""
+    x = np.asarray(nodes, float)
+    return (
+        (np.abs(np.abs(x[:, 0]) - 1.75e-6) < 1e-12)
+        | (np.abs(x[:, 1] + 1e-6) < 1e-12)
+        | (np.abs(x[:, 1] - 1.8e-6) < 1e-12)
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "step"), [("slide", 1e-9), ("random", 1e-10)], ids=["slide", "random"]
+)
+def test_the_optical_nodes_differentiate_with_the_rise_held_in_space(
+    window, steady, kind, step
+):
+    # The optical window is another mesh than the rise's, so the rise is read
+    # at the window's quadrature points (degree 2, located in the rise's
+    # mesh) and the shift moves with the points, the mode and the weights.
+    # The direction has unit displacement per node (not unit norm), the step
+    # is that displacement. A rigid slide in y (nothing is held) at h = 1e-9
+    # and a random in-plane direction with the outer box held at h = 1e-10:
+    # 1e-3 of the smallest edge (5e-8 m) at the larger step is the largest
+    # step that keeps every point in its rise tetrahedron (checked by
+    # assert_keeps_cells at +-2h). Truncation h^4 J^(5)/30 is below 1e-12 there
+    # (the probe's 4th-order and 2nd-order differences agree to 10 digits at
+    # 1e-9 and 1e-10), round-off 1.5 delta / (h |J'|) with delta = 1e-15 of
+    # a mode solve relative to J = 5e-5 and |J'| ~ 3e4 J: 1e-15 / (1e-9 * 3e4)
+    # = 3e-11, under the 1e-6 gate.
+    x0 = jnp.asarray(window.nodes)
+    topo = window._topology
+    d = np.zeros(x0.shape)
+    if kind == "slide":
+        d[:, 1] = 1.0
+    else:
+        d = np.random.default_rng(0).standard_normal(x0.shape)
+        d[:, 2] = 0.0
+        d[_held_outline(x0)] = 0.0
+    optical = _model(window, _materials())
+
+    def phase(nodes):
+        moved = optical.replace(mesh=Mesh(nodes, topo))
         return gfem.thermo_optic_shift(
             moved, steady.rise, port="p", frequency=FREQUENCY
         ).phase_per_length
 
-    with pytest.raises(gfem.NonDifferentiableError, match="node coordinates"):
-        jax.grad(phase)(1.0)
+    faces_tets = _section(optical, _wave_port(optical, "p"))[1]
+    bary, _ = _probe.engine().tetrahedron_rule(steady.rise.order)
+
+    def points(nodes):
+        corners = np.asarray(nodes)[np.asarray(window.tetrahedra)[faces_tets]]
+        return np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+
+    assert_keeps_cells(steady.rise, points, np.asarray(x0), d, step)
+    assert_gradient_matches(phase, x0, [d], step=step)
+
+
+def test_a_second_read_of_the_mesh_reads_the_rise_by_location(model, steady, window):
+    # the rise's own mesh: the element means; a second read of the same node
+    # values: located points, equal to the means (the degree-2 rule is exact
+    # for the order-2 rise) to the round-off of two separate mode solves
+    # (ARPACK tolerance 1e-10 over a gap of order 1), 1e-9 relative
+    own = gfem.thermo_optic_shift(
+        model, steady.rise, port="p", frequency=FREQUENCY
+    ).phase_per_length
+    other = gfem.thermo_optic_shift(
+        _model(window, _materials()), steady.rise, port="p", frequency=FREQUENCY
+    ).phase_per_length
+    np.testing.assert_allclose(other, own, rtol=1e-9)
 
 
 def test_with_temperature_rise_sets_the_heated_index(model, steady):

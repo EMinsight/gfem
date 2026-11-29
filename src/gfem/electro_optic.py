@@ -43,7 +43,6 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
-from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
@@ -229,11 +228,18 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
     engine = _probe.engine()
     layout = _probe.layout(potential)
     bary, weights = engine.tetrahedron_rule(max(potential.order - 1, 0))
-    corners = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[tets]]
-    points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+    moving = is_traced(mesh.nodes)
+    corner_index = np.asarray(mesh.tetrahedra)[tets]
+    if moving:
+        # built in JAX so that the points differentiate with the optical nodes
+        corners = jnp.asarray(mesh.nodes, float)[corner_index]
+        points = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners).reshape(-1, 3)
+    else:
+        corners = np.asarray(mesh.nodes, float)[corner_index]
+        points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
     static = potential.mesh
     located = nodes = None
-    if not is_traced(static.nodes):
+    if not is_traced(static.nodes) and not moving:
         nodes = np.asarray(static.nodes)
         same = static._topology is mesh._topology and np.array_equal(  # noqa: SLF001
             nodes, np.asarray(mesh.nodes)
@@ -248,12 +254,14 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
     kernel = StaticFieldKernel(
         static._topology,  # noqa: SLF001
         layout,
-        points,
+        np.zeros((len(points), 3)) if moving else points,
         weights,
         located=located,
         nodes=nodes,
     )
     inputs = {"coefficients": potential.coefficients, "nodes": static.nodes}
+    if moving:
+        inputs["points"] = points
     return measure(kernel, inputs)["field"]
 
 
@@ -397,12 +405,11 @@ def electro_optic_shift(
             potential is split across ranks, the section is lossy (a
             complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
             0, or a permittivity law), or ``mode`` is a bent result.
-        NonDifferentiableError: Under `jax.grad`, the optical model's node
-            coordinates (the mode and the points the static field is read at
-            are held constant), a ``tan_delta``, ``conductivity`` or complex
-            ``eps_r`` of a section region (a lossless mode has no derivative
-            with respect to a loss), or an ``eps_r`` or ``mu_r`` with a
-            ``mode`` result solved outside the differentiated function.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region (a
+            lossless mode has no derivative with respect to a loss), or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     refuse_entry(getattr(potential, "mesh", None), _OWNER)
@@ -412,13 +419,6 @@ def electro_optic_shift(
     port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
     rows, eps, r = _crystal(model, port, tets)
-    if is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            f"{_OWNER}: gfem cannot differentiate the electro-optic shift with "
-            "respect to the optical model's node coordinates: the mode and the "
-            "points the static field is read at are held constant. Wrap them in "
-            "jax.lax.stop_gradient to use their value without their derivative."
-        )
     owner = f"{_OWNER} (wave port {port!r})"
     field = _static_field(potential, model.mesh, tets[rows], owner)
     found, n_eff, weights, k0 = _mode_weights(
