@@ -2669,6 +2669,7 @@ LOSSLESS_WAVE_CASES = (
     "driven_wave_shared",
     "driven_pml",
     "driven_dipole",
+    "driven_magnetic_dipole",
 )
 for _key in list(EXPECTED):
     _name, _out, _kind = _key
