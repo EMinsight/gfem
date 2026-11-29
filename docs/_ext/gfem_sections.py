@@ -45,9 +45,11 @@ CLASSES = {
         "specific_heat",
         "thermo_optic_coefficient",
         "semiconductor",
+        "nonlinear_index",
+        "two_photon_absorption",
     ),
     "sheet fill": ("fill",),
-    "sources": ("heat", "drive"),
+    "sources": ("heat", "drive", "power"),
     None: ("lumped", "boundary_value", "doping", "bias"),
 }
 

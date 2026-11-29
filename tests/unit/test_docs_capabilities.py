@@ -57,6 +57,9 @@ GRID = {
     # the permittivity enters the Poisson equation; the conductivity and a
     # sheet are never read
     "drift_diffusion": (V, Z, Z, R),
+    # the permittivity and the conductivity enter the Kerr line's wave equation;
+    # a 2D solve refuses a sheet's fill and moved nodes
+    "kerr_driven": (V, V, R, R),
     # the held mode's solve reads a sheet's fill too: it raises
     "thermo_optic_shift": (R, R, R, R),
     "route_phase": (R, R, R, R),
@@ -175,6 +178,8 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         ),
         ("transient_thermal", ["heat-source amount and waveform scales"], 24),
         ("drift_diffusion", ["doping densities"], 1),
+        ("kerr_driven", ["Kerr nonlinear index", "two-photon absorption"], 2),
+        ("kerr_driven", ["incident powers"], 1),
     ]
     assert [e["text"] for e in derived["also"]] == [
         (
@@ -259,6 +264,11 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             "scales (direct solver, BDDC + GMRES)"
         ),
         "Drift-diffusion with respect to the doping densities (direct solver)",
+        (
+            "Kerr driven with respect to the Kerr nonlinear index and the "
+            "two-photon absorption (direct solver)"
+        ),
+        "Kerr driven with respect to the incident powers (direct solver)",
     ]
 
 
@@ -337,7 +347,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 96
+    assert len(rows) == 99
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
@@ -426,7 +436,7 @@ def _derive(data, cells=None, expected=None, out_of_scope=None):
 
 
 def test_unchanged_data_derives(data):
-    assert len(_derive(data)["rows"]) == 23
+    assert len(_derive(data)["rows"]) == 24
 
 
 def test_a_new_problem_in_the_cells_fails(data):

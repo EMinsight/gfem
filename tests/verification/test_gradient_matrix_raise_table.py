@@ -1222,6 +1222,20 @@ EXPECTED |= {
     for kind in DD_KINDS
 }
 
+# The Kerr driven line: the port waves differentiate with respect to the
+# design's properties the line reads and the incident powers (the node
+# coordinates, sheets and crystal constants are `OUT_OF_SCOPE` rows). The
+# properties are checked by one solve in `test_kerr_driven_raise_table`.
+KERR_NAME = "kerr_driven"
+KERR_KINDS = [
+    *(
+        ("material", "design", p)
+        for p in ("eps_r", "conductivity", "nonlinear_index", "two_photon_absorption")
+    ),
+    ("problem", "._powers"),
+]
+EXPECTED |= {(KERR_NAME, "port_waves", kind): GRADIENT for kind in KERR_KINDS}
+
 # The piezoelectric problem on the film's field: the admittance, the kept
 # displacement and potential read the nodes and five properties (the clamped
 # capacitance only the permittivity), a kept field's mesh passes the nodes
@@ -2718,6 +2732,7 @@ RAISE_TABLE_NAMES = tuple(
         - set(MEASUREMENT_READS)
         - set(HEAT_READS)
         - set(PORT_FACE_NAMES)
+        - {KERR_NAME}
     )
 )
 
@@ -2752,7 +2767,30 @@ def test_every_cell_has_an_expected_outcome(cases):
         if c[0] not in MEASUREMENT_READS
         and c[0] not in HEAT_READS
         and c[0] not in PORT_FACE_NAMES
+        and c[0] != KERR_NAME
     }
+
+
+def test_kerr_driven_raise_table():
+    """Every input the Kerr line reads moves its port waves: one solve, five leaves."""
+    mesh = kdc.line_mesh()
+    count = len(mesh.elements("design"))
+
+    def objective(m):
+        result = kdc.solve(
+            mesh,
+            count,
+            eps=m[0] * jnp.ones(count),
+            sigma=m[1] * jnp.ones(count),
+            n2=m[2] * jnp.ones(count),
+            beta=m[3] * jnp.ones(count),
+            power=m[4],
+        )
+        return kdc.port_objective(result)
+
+    grad = np.asarray(jax.grad(objective)(jnp.ones(len(KERR_KINDS))))
+    assert np.isfinite(grad).all()
+    assert (np.abs(grad) > 0).all(), dict(zip(KERR_KINDS, grad, strict=True))
 
 
 def test_every_port_face_cell_has_an_expected_outcome(port_face_cases):
@@ -4591,6 +4629,16 @@ def _out_kerr_driven_anisotropy(_request):
     jax.make_jaxpr(jax.grad(objective))(0.5)
 
 
+def _out_kerr_driven_sheet(_request):
+    # a partly filled sheet needs the slab: a 2D mesh refuses it when the model
+    # is built, and a Kerr driven line is always 2D
+    mesh = kdc.line_mesh()
+    fill = gfem.SheetField(fill=np.linspace(0.2, 0.9, len(mesh.elements("side"))))
+    _kerr_line(mesh).replace(
+        boundaries=[gfem.Conductor("side", 100.0, 1e-6, fill=fill)]
+    )
+
+
 def _out_kerr_driven_port_face(_request):
     mesh = kdc.line_mesh()
     count = len(mesh.elements("feed"))
@@ -5205,6 +5253,12 @@ OUT_OF_SCOPE = [
         _out_kerr_driven_nodes,
         NotImplementedError,
         r"nodes moved from the imported ones is not available on a 2D mesh",
+    ),
+    (
+        "KerrDriven x sheet fill",
+        _out_kerr_driven_sheet,
+        NotImplementedError,
+        "SheetField.*2D mesh",
     ),
     (
         "KerrDriven x nonlinear anisotropy",

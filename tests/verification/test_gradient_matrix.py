@@ -652,7 +652,13 @@ def _kerr_driven_cells() -> list[Cell]:
     """The Kerr driven port waves in the design's multipliers and the power."""
     return [
         Cell("kerr_driven", name, "direct")
-        for name in ("eps_r", "nonlinear_index", "two_photon_absorption", "power")
+        for name in (
+            "eps_r",
+            "conductivity",
+            "nonlinear_index",
+            "two_photon_absorption",
+            "power",
+        )
     ]
 
 
@@ -3425,11 +3431,12 @@ def _kerr_driven(_d: Designs, cell: Cell, options, seed: int) -> Case:
     count = len(mesh.elements("design"))
     arg = {
         "eps_r": "eps",
+        "conductivity": "sigma",
         "nonlinear_index": "n2",
         "two_photon_absorption": "beta",
         "power": "power",
     }[cell.input]
-    per_element = cell.input == "eps_r"
+    per_element = cell.input in ("eps_r", "conductivity")
 
     def objective(p):
         value = p if per_element else p[0]

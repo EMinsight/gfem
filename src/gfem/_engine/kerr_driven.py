@@ -1295,6 +1295,11 @@ class KerrDriven2DRule(Driven2DRule):
         """
         if kind[0] == "nodes":
             return _NO_NODES
+        if kind[0] not in ("material", "law", "problem"):
+            return (
+                "boundary and port values are not differentiated for KerrDriven in "
+                "this version"
+            )
         if kind[0] == "material" and kind[2] == "nonlinear_anisotropy":
             return "the nonlinear anisotropy is a crystal constant"
         if kind[0] == "law" and kind[1] in _kerr_region_names(self._model):

@@ -16,6 +16,9 @@ import gfem
 
 DATA = Path(__file__).parents[1] / "docs" / "tutorials" / "data"
 N2, BETA, EPS = 6e-3, 0.4, 10.0
+#: The conductivity baseline, S/m, of the cell that differentiates it only (a
+#: tenth of the displacement conductivity of the section at 5 GHz).
+SIGMA = 0.3
 FREQUENCY = 5e9
 OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
 #: Two powers below the single-valued limit, in W/m (the weak-Kerr regime of
@@ -24,15 +27,17 @@ POWERS = (0.01, 0.03)
 #: Steps by input, relative to the multiplier (see the module docstring).
 STEPS = {"eps_r": 1e-3, "nonlinear_index": 1e-2, "two_photon_absorption": 1e-2}
 STEPS["power"] = 1e-2
+STEPS["conductivity"] = 1e-2
 
 
 def line_mesh():
     return gfem.Mesh.from_gmsh(DATA / "line2d.msh", length_unit="mm")
 
 
-def model_of(mesh, count, eps=1.0, n2=1.0, beta=1.0):
+def model_of(mesh, count, eps=1.0, n2=1.0, beta=1.0, *, sigma=None):
     """The line with the design's multipliers applied (any may be traced)."""
     ones = jnp.ones(count)
+    loss = {} if sigma is None else {"conductivity": SIGMA * sigma * ones}
     return gfem.Model(
         mesh,
         materials={
@@ -41,6 +46,7 @@ def model_of(mesh, count, eps=1.0, n2=1.0, beta=1.0):
                 eps_r=EPS * eps * ones,
                 nonlinear_index=N2 * n2 * ones,
                 two_photon_absorption=BETA * beta * ones,
+                **loss,
             ),
         },
         ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
@@ -48,7 +54,16 @@ def model_of(mesh, count, eps=1.0, n2=1.0, beta=1.0):
 
 
 def solve(
-    mesh, count, *, eps=1.0, n2=1.0, beta=1.0, power=1.0, options=OPTIONS, **kwargs
+    mesh,
+    count,
+    *,
+    eps=1.0,
+    n2=1.0,
+    beta=1.0,
+    sigma=None,
+    power=1.0,
+    options=OPTIONS,
+    **kwargs,
 ):
     problem = gfem.KerrDriven(
         FREQUENCY,
@@ -57,7 +72,9 @@ def solve(
         polarization="Ez",
         **kwargs,
     )
-    return gfem.solve(model_of(mesh, count, eps, n2, beta), problem, options=options)
+    return gfem.solve(
+        model_of(mesh, count, eps, n2, beta, sigma=sigma), problem, options=options
+    )
 
 
 def port_objective(result):
