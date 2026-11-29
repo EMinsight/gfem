@@ -18,7 +18,8 @@ import pytest
 import scipy.linalg as sla
 import scipy.sparse as sp
 import structured_meshes as sm
-from loaded_line import EPS, LENGTH, SECTION, WIDTH, loaded_line
+from loaded_line import EPS, LENGTH, WIDTH, loaded_line
+from loaded_line import line_mesh as structured_line_mesh
 from netgen.read_gmsh import ReadGmsh
 from scipy.constants import c, epsilon_0, mu_0
 
@@ -35,22 +36,7 @@ def line_mesh():
 @pytest.fixture(scope="module")
 def fine_line_mesh(tmp_path_factory):
     """The loaded line on a 0.5 mm grid: the sine mode's cases need it."""
-    edges = (np.linspace(0, LENGTH, 81), np.linspace(0, WIDTH, 13), np.array([0, 1]))
-
-    def area(centroid):
-        return "design" if SECTION[0] < centroid[0] < SECTION[1] else "feed"
-
-    def line(centroid):
-        x, y, z = centroid
-        if abs(x) < 1e-9 or abs(x - LENGTH) < 1e-9:
-            return "port1" if abs(x) < 1e-9 else "port2"
-        if abs(y) < 1e-9 or abs(y - WIDTH) < 1e-9:
-            return "side"
-        return "" if 1e-9 < z < 1 - 1e-9 else "plates"
-
-    path = tmp_path_factory.mktemp("line") / "line_h0.5.msh"
-    sm.write_msh22(path, sm.z0_face(sm.structured(edges, area, line)))
-    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+    return structured_line_mesh(tmp_path_factory.mktemp("line") / "line_h0.5.msh", 0.5)
 
 
 def line_model(mesh, boundaries=()):
