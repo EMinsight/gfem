@@ -192,12 +192,14 @@ class StackWave:
         theta_hat = (kz * self.kappa - self.kt * np.array([0.0, 0.0, 1.0])) / self.k[j]
         return k_vec, theta_hat
 
-    def _fields(self, points: np.ndarray, magnetic: bool) -> np.ndarray:
+    def _fields(
+        self, points: np.ndarray, magnetic: bool, *, gradient: bool = False
+    ) -> np.ndarray:
         points = np.asarray(points, float).reshape(-1, 3)
         z = points[:, 2]
         layer = layer_index(self.background, z)
         lateral = np.exp(-1j * self.kt * (points @ self.kappa))
-        out = np.zeros((len(points), 3), complex)
+        out = np.zeros((len(points), 3, 3) if gradient else (len(points), 3), complex)
         for j in np.unique(layer):
             on = layer == j
             for sign, ref, which in ((1, self.z_up[j], 0), (-1, self.z_down[j], 1)):
@@ -209,7 +211,11 @@ class StackWave:
                 if magnetic:
                     e = np.cross(k_vec, e) / (self.omega * const.mu_0 * self.mu[j])
                 phase = np.exp(-1j * sign * self.kz[j] * (z[on] - ref)) * lateral[on]
-                out[on] += phase[:, None] * e[None, :]
+                if gradient:
+                    # every partial wave is e^{-i k.r} times a constant
+                    out[on] += phase[:, None, None] * e[None, :, None] * (-1j * k_vec)
+                else:
+                    out[on] += phase[:, None] * e[None, :]
         return out
 
     def electric(self, points: np.ndarray) -> np.ndarray:
@@ -219,3 +225,13 @@ class StackWave:
     def magnetic(self, points: np.ndarray) -> np.ndarray:
         """The magnetic field at ``points`` (``(n, 3)``, m), A/m."""
         return self._fields(points, magnetic=True)
+
+    def jacobian(self, points: np.ndarray) -> np.ndarray:
+        r""":math:`\partial_b E_a` at ``points`` (``(n, 3)``, m): ``(n, 3, 3)``, V/m².
+
+        Indexed ``[point, a, b]``. Each partial wave is a constant times
+        :math:`e^{-i\mathbf{k}\cdot\mathbf{r}}`, so its gradient is
+        :math:`-i\mathbf{k}` times its field. A point on a stack plane takes
+        the layer `layer_index` gives it, as `electric` does.
+        """
+        return self._fields(points, magnetic=False, gradient=True)

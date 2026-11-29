@@ -59,6 +59,7 @@ __all__ = [
     "impedance_of",
     "incidence_material",
     "intensity",
+    "jacobian",
     "kind_of",
     "layered",
     "magnetic",
@@ -71,6 +72,12 @@ __all__ = [
 #: below the wall check's :math:`10^{-3}`, and its round-off stays near
 #: :math:`10^{-12}`.
 _STEP = 1e-4
+
+#: The step of `jacobian`'s fourth-order differences of a user function,
+#: times the wavelength over :math:`2\pi`: the truncation is about
+#: :math:`(k\delta)^4/30 = 3\times10^{-14}` of the derivative and the
+#: round-off :math:`10^{-16}/(k\delta) = 10^{-13}`.
+_STEP_FUNCTION = 1e-3
 
 Incident = PlaneWave | GaussianBeam | IncidentField
 
@@ -229,6 +236,34 @@ def values(
     return kind_of(source).electric(source, background, points, frequency)
 
 
+def jacobian(
+    source: Incident,
+    background: Background,
+    points: np.ndarray,
+    frequency: float,
+) -> np.ndarray:
+    r"""The Jacobian :math:`\partial_b w_a` of ``source``'s field at ``points``.
+
+    In closed form for a plane wave (homogeneous or in a stack), by
+    forward-mode autodiff for a Gaussian beam, and for an
+    `gfem.IncidentField` by fourth-order central differences of its
+    function at the step :math:`10^{-3}/k_\max` (`_STEP_FUNCTION`; twelve
+    evaluations of the function at ``points``): about
+    :math:`10^{-12}` relative on a plane wave.
+
+    Args:
+        source: The incident source.
+        background: The model's background stack.
+        points: ``(n, 3)``, m, model coordinates.
+        frequency: Hz.
+
+    Returns:
+        ``(n, 3, 3)`` complex, V/m², indexed ``[point, a, b]``.
+    """
+    points = np.asarray(points, float).reshape(-1, 3)
+    return kind_of(source).jacobian(source, background, points, frequency)
+
+
 def _function_values(
     source: IncidentField, points: np.ndarray, frequency: float
 ) -> np.ndarray:
@@ -278,6 +313,23 @@ def field_and_curl(
     """
     points = np.asarray(points, float).reshape(-1, 3)
     return kind_of(source).field_and_curl(source, material, points, frequency)
+
+
+def _differenced_jacobian(
+    source: Incident, background: Background, points: np.ndarray, frequency: float
+) -> np.ndarray:
+    """`jacobian` by fourth-order central differences of `values`."""
+    n_max = max(math.sqrt(number(m.eps_r) * number(m.mu_r)) for m in background.layers)
+    step = _STEP_FUNCTION / (2 * math.pi * frequency / const.c * n_max)
+    out = np.empty((len(points), 3, 3), complex)
+    for b in range(3):
+        shift = step * np.eye(3)[b]
+        f = {
+            s: values(source, background, points + s * shift, frequency)
+            for s in (-2, -1, 1, 2)
+        }
+        out[:, :, b] = (8 * (f[1] - f[-1]) - (f[2] - f[-2])) / (12 * step)
+    return out
 
 
 def _differenced(
@@ -343,6 +395,12 @@ class IncidentKind:
         mu = const.mu_0 * float(np.real(complex(np.asarray(material.mu_r))))
         return e, -1j * 2 * math.pi * frequency * mu * h
 
+    def jacobian(
+        self, source: Any, background: Background, points: np.ndarray, frequency: float
+    ) -> np.ndarray:
+        r""":math:`\partial_b E_a` at ``(n, 3)`` points: ``(n, 3, 3)``, V/m²."""
+        return _differenced_jacobian(source, background, points, frequency)
+
     def intensity(
         self, source: Any, background: Background, frequencies: Sequence[float]
     ) -> np.ndarray | None:
@@ -401,6 +459,20 @@ class _PlaneWaveKind(IncidentKind):
         k = wavenumber(background, frequency)
         return np.exp(-1j * k * (points @ k_hat))[:, None] * e[None, :]
 
+    def jacobian(
+        self,
+        source: PlaneWave,
+        background: Background,
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        if layered(background):
+            return StackWave(background, source, frequency).jacobian(points)
+        k_hat, _, _ = propagation_basis(source.theta, source.phi)
+        k = wavenumber(background, frequency)
+        w = self.electric(source, background, points, frequency)
+        return -1j * k * w[:, :, None] * k_hat[None, None, :]
+
     def magnetic(
         self,
         source: PlaneWave,
@@ -442,6 +514,15 @@ class _BeamKind(IncidentKind):
         frequency: float,
     ) -> np.ndarray:
         return _beam.values(source, background, points, frequency)
+
+    def jacobian(
+        self,
+        source: GaussianBeam,
+        background: Background,
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        return _beam.jacobian(source, background, points, frequency)
 
     def field_and_curl(
         self,

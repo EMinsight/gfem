@@ -81,17 +81,82 @@ class MomentInterpolant:
             :math:`(E_x, E_y, E_z)` point by point, in V/m. The coefficients
             are the engine's (the field's SI value times the mesh scale).
         setup_time: Seconds spent building it.
+        shared: The agreement of shared DOFs across ranks, for a masked set
+            under ranks.
+        owners: The gfem node numbers of the four vertices of each moment
+            point's element, ``(n, 4)``, in NGSolve's local vertex order
+            (the one `barycentric` is in).
+        barycentric: Each moment point's barycentric coordinates in its
+            element, ``(n, 4)``.
     """
 
     points: np.ndarray
     matrix: sp.csr_array
     setup_time: float
     shared: _Shared | None = None
+    owners: np.ndarray | None = None
+    barycentric: np.ndarray | None = None
 
     def __call__(self, values: np.ndarray) -> np.ndarray:
         """The coefficients of the field of ``values`` (``(n, 3)``, V/m) at `points`."""
         out = self.matrix @ np.asarray(values).reshape(-1)
         return out if self.shared is None else self.shared(out)
+
+    def pullback(
+        self,
+        cotangent: np.ndarray,
+        values: np.ndarray,
+        jacobian: np.ndarray,
+        nodes: np.ndarray,
+    ) -> np.ndarray:
+        r"""The node cotangent of :math:`\operatorname{Re}(y^\mathsf{T}\Pi w)`.
+
+        The moment points and the test functions are affine images of
+        reference ones, so :math:`c` is the reference moments of the
+        pull-back :math:`J^\mathsf{T}(w\circ F)` and, for a velocity
+        :math:`V` of the nodes (P1 in each element),
+
+        .. math::
+
+            \delta c = \Pi\left[(\nabla V)^\mathsf{T} w + (\nabla w)V\right]
+
+        at the moment points, each point in its own element, quadrature
+        included. This is the adjoint of that identity: :math:`P^\mathsf{T}y`
+        (after the neighbour exchange under ranks, whose operator is its own
+        transpose), then, per point, the contraction with :math:`w` and
+        :math:`\nabla w` onto the element's four vertices.
+
+        Args:
+            cotangent: :math:`y`, ``(ndof,)`` complex: a rank's part under
+                ranks.
+            values: :math:`w` at the moment points, ``(n, 3)``.
+            jacobian: :math:`\partial_b w_a` there, ``(n, 3, 3)`` indexed
+                ``[point, a, b]``.
+            nodes: The mesh's node coordinates, ``(n_nodes, 3)``, m.
+
+        Returns:
+            ``(n_nodes, 3)``, real, per metre: this rank's part.
+        """
+        owners, barycentric = self.owners, self.barycentric
+        if owners is None or barycentric is None:  # pragma: no cover - built here
+            raise RuntimeError("This interpolant holds no moment points' owners.")
+        y = np.asarray(cotangent, complex)
+        if self.shared is not None:
+            y = self.shared(y)
+        z = (self.matrix.T @ y).reshape(-1, 3)
+        x = nodes[owners]  # (n, 4, 3)
+        edges = np.stack([x[:, i] - x[:, 3] for i in range(3)], axis=2)
+        inverse = np.linalg.inv(edges)  # rows: the gradients of lambda_0..2
+        gradients = np.concatenate(
+            [inverse, -inverse.sum(axis=1, keepdims=True)], axis=1
+        )
+        # z_d w_c dV_c/dx_d: vertex i of the element gets w_c (grad lambda_i . z)
+        transport = np.einsum("nc,nid,nd->nic", values, gradients, z)
+        # z_a (d_b w_a) V_b at V = sum_i lambda_i V_i
+        moved = np.einsum("ni,na,nab->nib", barycentric, z, jacobian)
+        out = np.zeros(np.shape(nodes))
+        np.add.at(out, owners, np.real(transport + moved))
+        return out
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -566,12 +631,19 @@ class _Assembly:
         default_factory=lambda: {s: _Parts() for s in ("face", "cell")}
     )
     points: list[np.ndarray] = dataclasses.field(default_factory=list)
+    owners: list[np.ndarray] = dataclasses.field(default_factory=list)
+    barycentric: list[np.ndarray] = dataclasses.field(default_factory=list)
     n_points: int = 0
 
     def add(
-        self, entity: _Entity, dofs: np.ndarray, inverse: np.ndarray, fe: Any
+        self,
+        entity: _Entity,
+        dofs: np.ndarray,
+        nodes: np.ndarray,
+        inverse: np.ndarray,
+        fe: Any,
     ) -> None:
-        """Add ``entity`` of the elements with ``dofs`` and inverse Jacobians."""
+        """Add ``entity`` of elements with ``dofs``, ``nodes`` and inverse Jacobians."""
         pick = np.flatnonzero(entity.held)
         if not len(pick):
             return
@@ -597,6 +669,14 @@ class _Assembly:
                 rows[:, :, None], dofs[pick][:, None, low], carried
             )
         self.points.append(entity.physical[pick].reshape(-1, 3))
+        # the points' holders: the reference coordinates are NGSolve's, vertex
+        # 3 at the origin, so the barycentric coordinates are (r, 1 - sum r)
+        reference_points = entity.reference
+        self.owners.append(np.repeat(nodes[pick], nq, axis=0))
+        barycentric = np.column_stack(
+            [reference_points, 1 - reference_points.sum(axis=1)]
+        )
+        self.barycentric.append(np.tile(barycentric, (n, 1)))
         self.n_points += n * nq
 
     def finish(self, ndof: int, scale: float, start: float) -> MomentInterpolant:
@@ -612,7 +692,19 @@ class _Assembly:
         # the engine value of an H(curl) field is its SI value times the scale
         matrix = sp.csr_array(out * scale)
         points = np.concatenate(self.points) if self.points else np.zeros((0, 3))
-        return MomentInterpolant(points * scale, matrix, time.perf_counter() - start)
+        owners = (
+            np.concatenate(self.owners) if self.owners else np.zeros((0, 4), np.int64)
+        )
+        barycentric = (
+            np.concatenate(self.barycentric) if self.barycentric else np.zeros((0, 4))
+        )
+        return MomentInterpolant(
+            points * scale,
+            matrix,
+            time.perf_counter() - start,
+            owners=owners,
+            barycentric=barycentric,
+        )
 
 
 def _build(
@@ -654,5 +746,5 @@ def _build(
             inverse = np.linalg.inv(jacobian)
             flags = {stage: h[batch] for stage, h in held.items()}
             for entity in _entities(x, rank, layout, flags):
-                assembly.add(entity, els.dofs[batch], inverse, fe)
+                assembly.add(entity, els.dofs[batch], els.nodes[batch], inverse, fe)
     return assembly.finish(space.ndof, built.scale, start)
