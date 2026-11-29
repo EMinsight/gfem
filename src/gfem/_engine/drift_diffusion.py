@@ -1221,26 +1221,17 @@ def _volts(values: np.ndarray, names: tuple[str, ...]) -> str:
 
 
 class _Factorization:
-    """A direct factorization, rescaled when the matrix is called singular.
+    """A direct factorization of the matrix equilibrated to unit largest entries.
 
-    When the factorization calls the matrix singular, it is repeated after
-    scaling the rows and columns to unit largest entry.
-
-    The electron row of a depleted layer sits 13 decades under the row of an
-    inversion layer a few cells away, which the factorization's own pivot test
-    reads as singular; the scaled matrix carries the same solution.
+    The rows, then the columns, are scaled so that each one's largest entry is
+    1 before the factorization. The rows of one Jacobian span many decades (the
+    electron row of a depleted layer sits 13 decades under that of an inversion
+    layer a few cells away), and a pivot test relative to the matrix's norm
+    reads the small rows as singular; the equilibrated matrix carries the same
+    solution with every row on one scale.
     """
 
     def __init__(self, matrix: sp.csc_matrix) -> None:
-        self._rows: np.ndarray | None = None
-        self._cols: np.ndarray | None = None
-        try:
-            handle = factorize(matrix, general=True)
-        except Exception:  # noqa: BLE001 - the backend raises its own exception type
-            handle = None
-        if handle is not None:
-            self._handle = handle
-            return
         rows = 1.0 / np.maximum(abs(matrix).max(axis=1).toarray().ravel(), 1e-300)
         scaled = sp.diags(rows) @ matrix
         cols = 1.0 / np.maximum(abs(scaled).max(axis=0).toarray().ravel(), 1e-300)
@@ -1259,8 +1250,6 @@ class _Factorization:
         The scaled matrix is :math:`S = D_r M D_c`, so :math:`M^{-1} b =
         D_c S^{-1} D_r b` and :math:`M^{-T} b = D_r S^{-T} D_c b`.
         """
-        if self._rows is None or self._cols is None:
-            return self._handle.solve(rhs, transpose=transpose)
         scale = (slice(None),) + (None,) * (rhs.ndim - 1)
         if transpose:
             return self._rows[scale] * self._handle.solve(
@@ -1273,8 +1262,16 @@ class _Factorization:
 
 
 def _solve(matrix: sp.csc_matrix, rhs: np.ndarray) -> np.ndarray:
-    """Solve ``matrix @ x = rhs`` directly (see `_Factorization`)."""
-    factors = _Factorization(matrix)
+    """Solve ``matrix @ x = rhs`` directly (see `_Factorization`).
+
+    A matrix the factorization refuses as singular gives a non-finite answer,
+    which a Newton iteration reads as a failed step (the continuation then
+    halves its bias step) rather than an error.
+    """
+    try:
+        factors = _Factorization(matrix)
+    except Exception:  # noqa: BLE001 - the backend raises its own exception type
+        return np.full(rhs.shape, np.nan)
     try:
         return factors.solve(rhs)
     finally:
