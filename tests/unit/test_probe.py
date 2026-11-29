@@ -504,7 +504,7 @@ def test_the_curl_jet_is_the_exact_gradient_of_the_polynomial_curl(stack, order)
 
 
 def _random_potential(stack, order, seed):
-    """A potential of ``order`` with random coefficients (solved ones are linear in z)."""
+    """A potential of ``order`` with random coefficients (solved ones: linear in z)."""
     problem = gfem.Electrostatic(
         terminals={"top": "top", "mid": "oxide__nitride"}, ground="bottom"
     )
