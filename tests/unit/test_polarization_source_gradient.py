@@ -22,12 +22,12 @@ and the eager gradient run separate `gfem.solve` calls, each with its own
 factorization of the same matrix. PARDISO (pivoted, the same bits on any thread
 count) factors both to the same bits, so only the pump coefficients' fusion
 round-off is left and the same bound holds. NGSolve's sparse Cholesky (no ``mkl``
-extra: Linux without it, macOS) does not pivot: each factorization is exact for
-$A + \delta A_k$ with $\|\delta A_k\| \le \eta\|A\|$, $\eta$ up to
-$5\times10^{-10}$ on these solvers, and its threaded sums give the two runs other
-bits. $J = |b|^2$ and its gradients (one forward, one adjoint solve) move by at
-most $2\kappa(\eta_1 + \eta_2)$ relative, $\kappa \le 10$ the sensitivity to a
-relative change of $A$: $10^{-8}$ off PARDISO.
+extra: Linux without it, macOS) does not pivot and its threaded sums give the two
+runs other bits, but its solves are refined until each is exact for
+$A + \delta A_k$ with $\|\delta A_k\| \le \eta\|A\|$, $\eta$ at round-off
+($2^{-53}$). $J = |b|^2$ and its gradients (one forward, one adjoint solve) move
+by at most $2\kappa(\eta_1 + \eta_2)$ relative, $\kappa \le 10$ the sensitivity
+to a relative change of $A$: $5\times10^{-15}$, within the same bound.
 """
 
 import jax
@@ -38,7 +38,6 @@ from second_order_cases import FREQUENCY, D, slab_mesh, slab_model
 
 import gfem
 from gfem._engine import volume_loads
-from gfem._linalg.pardiso import pardiso_available
 from gfem._solve_cache import solve_key
 
 OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct")
@@ -46,7 +45,7 @@ F2 = 1.2 * FREQUENCY
 #: Identities (one solve), relative to the value (see the module docstring).
 REL = 1e-10
 #: Jit against eager (two solves, separate factorizations; see the module docstring).
-REL_RUNS = REL if pardiso_available() else 1e-8
+REL_RUNS = REL
 
 
 @pytest.fixture(scope="module")
