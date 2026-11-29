@@ -52,7 +52,7 @@ from gfem._engine.driven import operator_terms
 from gfem._engine.driven2d import Driven2DRule
 from gfem._engine.sensitivity import Derivative, FieldPair, Integrated, Term
 from gfem._floquet import floquet_ports_in
-from gfem._linalg import factorize, low_rank_update
+from gfem._linalg import factorize
 from gfem._linalg.base import free_mask
 from gfem._materials import MaterialField, PermittivityLaw
 from gfem.errors import KerrConvergenceError
@@ -116,11 +116,6 @@ def to_complex(x: np.ndarray) -> np.ndarray:
     return x[:n] + 1j * x[n:]
 
 
-def realify(m: np.ndarray) -> np.ndarray:
-    r""":math:`\mathcal R(m) = [[\Re m, -\Im m], [\Im m, \Re m]]`, dense."""
-    return np.block([[m.real, -m.imag], [m.imag, m.real]])
-
-
 # --- the point field: the seam between the element type and the Kerr law ------------
 
 
@@ -136,7 +131,8 @@ class PointField(Protocol):
         weights: ``(n_points,)`` the rule weights times the element
             Jacobians, in file units of area.
         cell: ``(n_points,)`` the NGSolve element of each point.
-        pattern: The structure of the blocks of `blocks`, as a COO matrix.
+        pattern: The structure of the blocks of `blocks`, as a COO matrix
+            without duplicates.
     """
 
     @property
@@ -156,11 +152,14 @@ class PointField(Protocol):
         r""":math:`M^\mathsf{T}(w\,\cdot)`: the weighted point values as a load."""
         ...
 
-    def blocks(self, direct: np.ndarray, conjugate: np.ndarray) -> tuple[Any, Any]:
+    def blocks(
+        self, direct: np.ndarray, conjugate: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         r""":math:`M^\mathsf{T}\mathrm{diag}(w\,d)M` for the two point coefficients.
 
-        Returns the sparse matrices for ``direct`` (the :math:`J_K` block) and
-        ``conjugate`` (the :math:`K` block), complex, in the free DOFs.
+        Returns the values, on the entries of `pattern` in its order, of the
+        matrices for ``direct`` (the :math:`J_K` block) and ``conjugate`` (the
+        :math:`K` block), complex, in the free DOFs.
         """
         ...
 
@@ -175,6 +174,11 @@ class ScalarPointField:
     ``simd_evaluate=False`` (the vectorized path would evaluate elsewhere),
     gives :math:`w_q\,\varphi_j(x_q)`; dividing by the rule space's mass
     diagonal :math:`w_q` leaves the interpolation matrix :math:`M`.
+
+    ``pairs`` maps the point values to the Kerr blocks' entries: its row of
+    the entry :math:`(i, j)` of `pattern` holds :math:`M_{qi} w_q M_{qj}` for
+    each point :math:`q`, so a block costs one sparse product, never a sparse
+    matrix-matrix product per Newton step.
     """
 
     matrix: sp.csr_array
@@ -182,6 +186,7 @@ class ScalarPointField:
     weights: np.ndarray
     cell: np.ndarray
     pattern: sp.coo_array
+    pairs: sp.csr_array
 
     @classmethod
     def build(
@@ -229,9 +234,8 @@ class ScalarPointField:
         w = weights[dofs]
         matrix = sp.csr_array(sp.diags(1 / w) @ weighted[dofs][:, np.flatnonzero(free)])
         transpose = sp.csr_array(matrix.T)
-        # the structure of every Kerr block: positive entries cannot cancel
-        pattern = sp.coo_array(abs(transpose) @ abs(matrix))
-        return cls(matrix, transpose, w, np.repeat(mine, per_cell), pattern)
+        pattern, pairs = _point_pairs(matrix, w)
+        return cls(matrix, transpose, w, np.repeat(mine, per_cell), pattern, pairs)
 
     def evaluate(self, x: np.ndarray) -> np.ndarray:
         return self.matrix @ x
@@ -239,10 +243,38 @@ class ScalarPointField:
     def load(self, values: np.ndarray) -> np.ndarray:
         return self.transpose @ (self.weights * values)
 
-    def blocks(self, direct: np.ndarray, conjugate: np.ndarray) -> tuple[Any, Any]:
-        wd = sp.diags(self.weights * direct)
-        wc = sp.diags(self.weights * conjugate)
-        return (self.transpose @ wd @ self.matrix, self.transpose @ wc @ self.matrix)
+    def blocks(
+        self, direct: np.ndarray, conjugate: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        return self.pairs @ direct, self.pairs @ conjugate
+
+
+def _point_pairs(
+    matrix: sp.csr_array, weights: np.ndarray
+) -> tuple[sp.coo_array, sp.csr_array]:
+    r"""The structure of :math:`M^\mathsf{T}\mathrm{diag}(w\,d)M` and its point map.
+
+    Every pair :math:`(i, j)` of DOFs that one point :math:`q` reads gives
+    :math:`M_{qi} w_q M_{qj}`. Returns the pattern (each pair once, sorted)
+    and the ``(n_pairs, n_points)`` map from point values to its entries.
+    """
+    matrix = sp.csr_array(matrix)
+    matrix.sort_indices()
+    n_points, n = matrix.shape
+    counts = np.diff(matrix.indptr)
+    point = np.repeat(np.arange(n_points), counts)  # the point of each entry
+    width = counts[point]  # entries of that point's row, per entry
+    first = np.repeat(np.arange(matrix.nnz), width)
+    start = np.repeat(np.cumsum(width) - width, width)
+    second = matrix.indptr[point[first]] + np.arange(len(first)) - start
+    rows, cols = matrix.indices[first], matrix.indices[second]
+    values = matrix.data[first] * weights[point[first]] * matrix.data[second]
+    keys, entry = np.unique(rows.astype(np.int64) * n + cols, return_inverse=True)
+    pattern = sp.coo_array((np.ones(len(keys)), (keys // n, keys % n)), shape=(n, n))
+    pairs = sp.csr_array(
+        (values, (entry.ravel(), point[first])), shape=(len(keys), n_points)
+    )
+    return pattern, pairs
 
 
 # --- the Kerr coefficient of each element -------------------------------------------
@@ -457,10 +489,18 @@ class KerrSystem:
     ``x`` is the complex field on the free DOFs and ``a`` the real amplitude
     :math:`\sqrt{P}` of the unit-power port column, in :math:`\sqrt{\mathrm{W/m}}`.
     The Jacobian is :math:`\mathcal R_2(A + J_K, K) + \mathcal R(W)` of the module
-    docstring; ``factor`` factorizes the real :math:`2n` sparse part and applies
-    the port term as a Woodbury update (the realified
-    :math:`\mathcal R(U)`, :math:`\mathcal R(C)`, :math:`\tilde V` with
-    :math:`\tilde V^\mathsf{T} = \mathcal R(V^\mathsf{T})`).
+    docstring; ``factor`` factorizes it as one real :math:`2n` sparse matrix,
+    the port term assembled. A 2D wave port's :math:`W` couples only the DOFs
+    of its own line, so it adds a small dense block per port, while a
+    Woodbury update would add :math:`2p` solve columns to every
+    factorization, about as much as the factorization itself.
+
+    The real matrix has one structure for every ``x``: the entries of
+    :math:`A`, the Kerr blocks' and the ports', in both diagonal blocks, and
+    in the off-diagonal blocks only where :math:`\mathrm{Im}\,A`, the Kerr
+    blocks or the ports have entries (elsewhere they are structurally zero,
+    and explicit zeros there would only add fill). It is built once, with the
+    order of its CSR entries, so a Jacobian is a gather of new values.
 
     Attributes:
         n: Number of free DOFs.
@@ -479,13 +519,7 @@ class KerrSystem:
         self._abs_matrix = abs(export.matrix)
         self._abs_term = (abs(export.left), abs(export.coefficients), abs(export.right))
         self._abs_load = np.abs(export.load)
-        m = export.left
-        self._left = realify(m)
-        self._coefficients = realify(export.coefficients)
-        v = export.right
-        self._right = np.block([[v.real, v.imag], [-v.imag, v.real]])
-        self._pattern = (field.pattern.row, field.pattern.col)
-        self._matrix_coo = export.matrix.tocoo()
+        self._plan_structure()
         self._load_real = -to_real(export.load)
         linear = self.factor(np.zeros(self.n, complex))
         self.linear_field = to_complex(linear.solve(to_real(export.load)))
@@ -525,71 +559,100 @@ class KerrSystem:
         """Whether every row is within `FLOOR_ULPS` ulp of its terms' magnitudes."""
         return bool(np.all(np.abs(residual) <= FLOOR_ULPS * EPS * self.row_scale(x, a)))
 
+    def _plan_structure(self) -> None:
+        """The real Jacobian's fixed structure and the order of its CSR entries.
+
+        Every block's values live on one complex ``(n, n)`` pattern, the union
+        of :math:`A`'s, the Kerr blocks' and the ports' entries: ``_linear``
+        holds :math:`A` on it, ``_ported`` :math:`A + W`, and ``_kerr`` the
+        position of each Kerr entry.
+        """
+        e, n = self.export, self.n
+        a = e.matrix.tocoo()
+        kerr = self.field.pattern
+        # the structure of W = U C V^T, from the structures of its factors
+        u_rows = np.flatnonzero(np.any(e.left != 0, axis=1))
+        v_rows = np.flatnonzero(np.any(e.right != 0, axis=1))
+        u = (e.left[u_rows] != 0).astype(float)
+        c = (e.coefficients != 0).astype(float)
+        v = (e.right[v_rows] != 0).astype(float)
+        w_r, w_c = np.nonzero(u @ c @ v.T)
+        w_values = (e.left[u_rows] @ e.coefficients @ e.right[v_rows].T)[w_r, w_c]
+        w_r, w_c = u_rows[w_r], v_rows[w_c]
+
+        def keys(rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+            return rows.astype(np.int64) * n + cols
+
+        union = np.unique(
+            np.concatenate(
+                [keys(a.row, a.col), keys(kerr.row, kerr.col), keys(w_r, w_c)]
+            )
+        )
+        at_a = np.searchsorted(union, keys(a.row, a.col))
+        at_w = np.searchsorted(union, keys(w_r, w_c))
+        self._kerr = np.searchsorted(union, keys(kerr.row, kerr.col))
+        self._linear = np.zeros(len(union), complex)
+        np.add.at(self._linear, at_a, a.data)
+        self._ported = self._linear.copy()
+        np.add.at(self._ported, at_w, w_values)
+        off = self._linear.imag != 0
+        off[self._kerr] = True
+        off[at_w] = True
+        self._off = off
+        # the Kerr entries' positions among the off-diagonal blocks' entries
+        self._kerr_off = (np.cumsum(off) - 1)[self._kerr]
+        rows, cols = union // n, union % n
+        all_rows = np.concatenate([rows, rows[off], rows[off] + n, rows + n])
+        all_cols = np.concatenate([cols, cols[off] + n, cols[off], cols + n])
+        self._order = np.lexsort((all_cols, all_rows))
+        self._indices = all_cols[self._order]
+        self._indptr = np.concatenate(
+            [[0], np.cumsum(np.bincount(all_rows, minlength=2 * n))]
+        )
+
     def _slopes(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         r""":math:`\partial_q P` and :math:`\partial_{\bar q} P` per point."""
         q = self.field.evaluate(x)
         return 2 * self.kappa * np.abs(q) ** 2, self.kappa * q**2
 
-    def jacobian_matrix(self, x: np.ndarray) -> sp.csr_matrix:
-        r""":math:`\mathcal R_2(A + J_K, K)` as real CSR, without the port term.
+    def jacobian_matrix(self, x: np.ndarray, *, ports: bool = False) -> sp.csr_matrix:
+        r""":math:`\mathcal R_2(A + J_K, K)` as real CSR.
 
-        The structure is :math:`A`'s union the Kerr blocks', independent of
-        ``x`` (explicit zeros), so a later numeric-only refactorization can
+        With ``ports``, plus the port term :math:`\mathcal R(W)`. The
+        structure is independent of ``x`` and of ``ports`` (explicit zeros,
+        see the class docstring), so a later numeric-only refactorization can
         keep its symbolic analysis.
         """
         k0sq = self.export.k0_squared
         d_direct, d_conjugate = self._slopes(x)
         j_k, k = self.field.blocks(-k0sq * d_direct, -k0sq * d_conjugate)
-        a = self._matrix_coo
-        j_k, k = j_k.tocoo(), k.tocoo()
-        zero = np.zeros(len(self._pattern[0]))
-        n = self.n
-        rows, cols, data = [], [], []
-
-        def add(block_row, block_col, part, sign):
-            rows.append(part.row + block_row * n)
-            cols.append(part.col + block_col * n)
-            data.append(sign * part.data)
-
+        j = (self._ported if ports else self._linear).copy()
+        j[self._kerr] += j_k
         # J enters as [[Re J, -Im J], [Im J, Re J]], K as [[Re K, Im K], [Im K, -Re K]]
-        for part in (a, j_k):
-            re = sp.coo_array((part.data.real, (part.row, part.col)), part.shape)
-            im = sp.coo_array((part.data.imag, (part.row, part.col)), part.shape)
-            add(0, 0, re, 1)
-            add(1, 1, re, 1)
-            add(0, 1, im, -1)
-            add(1, 0, im, 1)
-        re = sp.coo_array((k.data.real, (k.row, k.col)), k.shape)
-        im = sp.coo_array((k.data.imag, (k.row, k.col)), k.shape)
-        add(0, 0, re, 1)
-        add(1, 1, re, -1)
-        add(0, 1, im, 1)
-        add(1, 0, im, 1)
-        for block_row in (0, 1):
-            for block_col in (0, 1):
-                rows.append(self._pattern[0] + block_row * n)
-                cols.append(self._pattern[1] + block_col * n)
-                data.append(zero)
-        matrix = sp.coo_array(
-            (np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))),
-            shape=(2 * n, 2 * n),
+        top_left, bottom_right = j.real.copy(), j.real.copy()
+        top_left[self._kerr] += k.real
+        bottom_right[self._kerr] -= k.real
+        top_right, bottom_left = -j.imag[self._off], j.imag[self._off]
+        top_right[self._kerr_off] += k.imag
+        bottom_left[self._kerr_off] += k.imag
+        data = np.concatenate([top_left, top_right, bottom_left, bottom_right])
+        return sp.csr_matrix(
+            (data[self._order], self._indices, self._indptr),
+            shape=(2 * self.n, 2 * self.n),
         )
-        return matrix.tocsr()
 
     def jacobian_apply(self, x: np.ndarray, direction: np.ndarray) -> np.ndarray:
         r""":math:`\mathcal J(x)\,d` for a real :math:`2n` direction, ports included."""
-        return self.jacobian_matrix(x) @ direction + self._left @ (
-            self._coefficients @ (self._right.T @ direction)
-        )
+        return self.jacobian_matrix(x, ports=True) @ direction
 
     def factor(self, x: np.ndarray) -> Handle:
-        r"""The factored real Jacobian at ``x``: LU plus a port update.
+        r"""The factored real Jacobian at ``x``, ports included: one LU.
 
         The caller frees it.
         """
-        base = factorize(self.jacobian_matrix(x), general=True)
+        handle = factorize(self.jacobian_matrix(x, ports=True), general=True)
         self.factorizations += 1
-        return low_rank_update(base, self._left, self._coefficients, right=self._right)
+        return handle
 
     # outputs
     def waves(self, x: np.ndarray, a: float) -> np.ndarray:
@@ -938,8 +1001,8 @@ class RampState:
         amplitude: :math:`a = \sqrt{P}`.
         x: The field on the free DOFs, :math:`\sqrt{\mathrm{W/m}}`-scaled (V/m).
         waves: ``(n_ports,)`` the port waves, :math:`\sqrt{\mathrm{W/m}}`.
-        factor: The factored Jacobian at the state (real :math:`2n`, port
-            Woodbury), for the adjoint; `free` releases it.
+        factor: The factored Jacobian at the state (real :math:`2n`, ports
+            included), for the adjoint; `free` releases it.
         iterations: Newton iterations of the final fixed-power polish.
     """
 

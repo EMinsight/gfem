@@ -113,7 +113,7 @@ turning points 3.308e+06 and 5.984e+06 W/m
 |T_up - T_down|: at least 0.120 inside, at most 0.0e+00 outside
 ```
 
-- The solve takes about four minutes on one thread: every Newton step
+- The solve takes about a minute and a half on one thread: every Newton step
   factorizes the full system, and the trace takes about 270 of them.
 - `turning_points` are the powers of the folds, in curve order. A ramp up
   from zero follows branch 0 until the higher turning point, where the ring

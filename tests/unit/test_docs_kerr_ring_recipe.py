@@ -19,7 +19,7 @@ import pytest
 
 pytestmark = (
     pytest.mark.slow
-)  # a couple of minutes: a continuation trace of ~100 factorizations
+)  # a minute and a half: a continuation trace of ~270 factorizations
 
 PAGE = dp.DOCS / "recipes" / "kerr-ring-bistability.md"
 POWERS = np.linspace(3.1e6, 6.3e6, 17)  # the page's requested powers, W/m
