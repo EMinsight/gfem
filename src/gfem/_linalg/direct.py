@@ -1,4 +1,4 @@
-"""The ``direct`` backend: an LDL^T factorization on the CPU, LU when A^T != A.
+r"""The ``direct`` backend: an LDL^T factorization on the CPU, LU when A^T != A.
 
 With the ``gfem[mkl]`` extra installed, NGSolve's MKL PARDISO factors with a
 METIS nested-dissection ordering and the symmetric matrix type; it fills
@@ -12,6 +12,19 @@ NGSolve's UMFPACK (built into the NGSolve wheels) without it. Sparse
 Cholesky is never given one: it factors A = L D L^T whatever the matrix,
 silently wrong when A^T != A. The same LU factors solve the transposed
 system A^T X = B (``solve(..., transpose=True)``).
+
+NGSolve's sparse Cholesky does not pivot, so on an indefinite matrix (a
+shift-invert operator, a lossless Helmholtz one) its growth factor can cost
+digits that PARDISO's Bunch-Kaufman pivoting keeps. Every solve on its factors
+is therefore refined to round-off, in working precision: with
+:math:`r = b - A x` on the free rows and the normwise backward error
+:math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
+a column with :math:`\omega > u` (:math:`u = 2^{-53}`) takes
+:math:`x \leftarrow x + A^{-1} r`, at most `REFINEMENT_STEPS` times and only
+while a step at least halves :math:`\omega` (`refine_column`). A well-conditioned
+matrix is already at :math:`\omega \le u`: it costs one matvec per column and
+no back-solve; each step costs one back-solve and one matvec. PARDISO and
+UMFPACK solves are not refined.
 
 Installing ``mkl`` switches NGSolve's process-wide default inverse to PARDISO
 (an LU with minimum degree), so every inverse gfem creates names its type.
@@ -57,6 +70,76 @@ INVERSE = "sparsecholesky"
 #: NGSolve's UMFPACK (LU): the factorization of a general operator without
 #: MKL, also the BDDC coarse factorization's then.
 GENERAL_INVERSE = "umfpack"
+#: The unit round-off of float64 and complex128, :math:`u = 2^{-53}`.
+UNIT_ROUNDOFF = float(np.finfo(float).eps) / 2
+#: The most refinement steps per column. LAPACK's xGERFS allows 5; one step
+#: reaches round-off on the matrices this refines, so three is generous.
+REFINEMENT_STEPS = 3
+
+
+def _infinity_norm(matrix: Any, free: np.ndarray) -> float:
+    r"""The maximum absolute row sum of ``matrix`` over the free rows and columns.
+
+    :math:`\|A\|_\infty = \max_{i \in F} \sum_{j \in F} |A_{ij}|` read from the
+    CSR views (no copy of the matrix); a symmetric half-storage is mirrored.
+    """
+    values, cols, rowptr = matrix.CSR()
+    values = np.asarray(values)
+    cols, rowptr = np.asarray(cols, dtype=np.int64), np.asarray(rowptr, dtype=np.int64)
+    rows = np.repeat(np.arange(len(rowptr) - 1), np.diff(rowptr))
+    weight = np.abs(values) * (free[rows] & free[cols])
+    sums = np.bincount(rows, weights=weight, minlength=len(free))
+    if "Symmetric" in type(matrix).__name__:
+        off = rows != cols
+        sums += np.bincount(cols[off], weights=weight[off], minlength=len(free))
+    return float(sums.max(initial=0.0))
+
+
+def refine_column(
+    inverse: Any,
+    matrix: Any,
+    b: Any,
+    x: Any,
+    *,
+    free: np.ndarray,
+    norm_a: float,
+) -> int:
+    r"""Refine one column :math:`x \approx A^{-1} b` in place to round-off.
+
+    ``inverse`` and ``matrix`` are NGSolve operators (the factors and the
+    matrix they factor), ``b`` and ``x`` NGSolve vectors, ``free`` the free-DOF
+    mask and ``norm_a`` :math:`\|A\|_\infty` over the free DOFs. With
+    :math:`r = b - A x` zeroed off the free rows and
+    :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
+    it stops when :math:`\omega \le u`; otherwise it takes
+    :math:`x \leftarrow x + A^{-1} r`, and stops when a step fails to halve
+    :math:`\omega` (keeping the better iterate) or after `REFINEMENT_STEPS`
+    steps. Returns the steps taken, 0 when ``x`` was already at round-off (one
+    matvec, no back-solve).
+    """
+    b_free = np.abs(b.FV().NumPy()[free])
+    b_norm = float(b_free.max(initial=0.0))
+    r, d = matrix.CreateColVector(), matrix.CreateRowVector()
+
+    def backward_error() -> float:
+        r.data = b - matrix * x
+        r.FV().NumPy()[~free] = 0
+        scale = norm_a * float(np.abs(x.FV().NumPy()[free]).max(initial=0.0)) + b_norm
+        return float(np.abs(r.FV().NumPy()).max(initial=0.0)) / scale if scale else 0.0
+
+    omega, steps = backward_error(), 0
+    while omega > UNIT_ROUNDOFF and steps < REFINEMENT_STEPS:
+        kept = x.FV().NumPy().copy()
+        d.data = inverse * r
+        x.data += d
+        steps += 1
+        stepped = backward_error()
+        if stepped > omega / 2:
+            if stepped >= omega:
+                x.FV().NumPy()[:] = kept
+            break
+        omega = stepped
+    return steps
 
 
 @functools.cache
@@ -116,9 +199,17 @@ class Factors(Protocol):
 class UpdateFactors:
     """An inverse NGSolve refactorizes itself (``Update()``): Cholesky, UMFPACK."""
 
-    def __init__(self, inverse: ngs.BaseMatrix, free: int) -> None:
-        """Hold ``inverse``, factored on ``free`` DOFs."""
+    def __init__(
+        self, inverse: ngs.BaseMatrix, free: int, *, refine: bool = False
+    ) -> None:
+        """Hold ``inverse``, factored on ``free`` DOFs.
+
+        ``refine`` marks factors whose solves a `DirectHandle` refines
+        (`refine_column`): unpivoted sparse Cholesky of a matrix that may be
+        indefinite. A preconditioner's or an SPD matrix's keep it off.
+        """
         self.inverse = inverse
+        self.refine = refine
         #: Never set: these factors cannot be released without their ordering.
         self.released = False
         self._free = free
@@ -158,7 +249,7 @@ class UpdateFactors:
 
 
 class DirectHandle(PlannedHandle):
-    """One factorization, reused for every right-hand side: LDL^T, or LU.
+    r"""One factorization, reused for every right-hand side: LDL^T, or LU.
 
     MKL PARDISO when the ``mkl`` extra is installed, NGSolve's sparse
     Cholesky otherwise (see the module docstring), factor ``A = L D L^T``
@@ -204,6 +295,11 @@ class DirectHandle(PlannedHandle):
     breaks down above its tolerance, refactorizes at the held matrix and
     finishes that solve direct: a reused solve never raises. Reused columns
     report their iterations (`solve_counted`); direct ones none.
+
+    A solve on sparse Cholesky factors is refined to round-off
+    (`refine_column`): one extra matvec per column, and one back-solve and
+    matvec per refinement step when the column is not already at
+    :math:`\omega \le u`. PARDISO and UMFPACK solves are not refined.
 
     `last_action` and `last_reason` say what the last step did and why
     (`gfem._linalg.report`): ``factorized`` (a new plan, ``first``),
@@ -252,6 +348,10 @@ class DirectHandle(PlannedHandle):
             )
         # the frequency of the refactorization under way, if told
         self._frequency: float | None = None
+        # the held matrix's infinity norm over the free DOFs, for refinement;
+        # None until a refined solve reads it, and whenever the values or the
+        # factors change
+        self._norm_a: float | None = None
         # the held values' stop norm, for reused-factor GMRES (`_hold_stop_norm`)
         self._stop: StopNorm | None = None
         #: What the last step did, and why (see the class docstring).
@@ -285,7 +385,8 @@ class DirectHandle(PlannedHandle):
         else:
             solver = matrix.Inverse(freedofs, inverse=inverse)
         if pardiso is None:
-            return UpdateFactors(solver, free)
+            # only sparse Cholesky does not pivot; UMFPACK does
+            return UpdateFactors(solver, free, refine=inverse == INVERSE)
         return PardisoFactors(solver, self._free, is_complex=self._complex)
 
     def _prefers_cholesky(self) -> bool:
@@ -420,6 +521,7 @@ class DirectHandle(PlannedHandle):
         ``held`` (``same design``): it refactorized nothing.
         """
         matrix = self._live()
+        self._norm_a = None
         # a live handle holds its factors (`_release` drops them)
         factors = cast("Factors", self._factors)
         rule = self._rule
@@ -457,6 +559,7 @@ class DirectHandle(PlannedHandle):
         """
         factors = self._factor(matrix, freedofs)
         self._matrix, self._solver, self._factors = matrix, factors.inverse, factors
+        self._norm_a = None
         if self._rule is not None:
             self._rule.end_chain()
             self._rule.model_ratio = factors.model_ratio()
@@ -470,6 +573,32 @@ class DirectHandle(PlannedHandle):
     @property
     def _inverse(self):
         return self._solver
+
+    def _refiner(self) -> Callable[[Any, Any, Any], None] | None:
+        """``_map``'s ``after`` for a solve on refined factors, else ``None``."""
+        factors = self._factors
+        if factors is None or not getattr(factors, "refine", False):
+            return None
+        return self._refine_after
+
+    def _refine_after(self, _op: Any, b: Any, x: Any) -> None:
+        """``_map``'s ``after``: refine the column ``x = A^{-1} b``."""
+        self._refine(b, x)
+
+    def _refine(self, b: Any, x: Any) -> int:
+        """Refine the column ``x = A^{-1} b`` on refined factors; under the lock.
+
+        Returns the steps taken: 0 on factors that are not refined, or a
+        column already at round-off.
+        """
+        if not getattr(self._factors, "refine", False):
+            return 0
+        matrix = self._live()
+        if self._norm_a is None:
+            self._norm_a = _infinity_norm(matrix, self._free)
+        return refine_column(
+            self._solver, matrix, b, x, free=self._free, norm_a=self._norm_a
+        )
 
     def _inverse_map(
         self,
@@ -487,7 +616,7 @@ class DirectHandle(PlannedHandle):
         with self._lock:
             if rule is not None and rule.reusing:
                 return self._reused_map(rule, B, tolerance)
-            X = self._map(lambda _: self._solver, B)
+            X = self._map(lambda _: self._solver, B, after=self._refiner())
             if rule is not None:
                 rule.solved_direct(1 if B.ndim == 1 else B.shape[1])
             return X, ()
@@ -515,6 +644,7 @@ class DirectHandle(PlannedHandle):
                 b.FV().NumPy()[:] = cols[:, j]
                 if not rule.reusing:
                     x.data = self._solver * b
+                    self._refine(b, x)
                     rule.solved_direct(1)
                     counts.append(0)
                     out[:, j] = x.FV().NumPy()
@@ -537,12 +667,14 @@ class DirectHandle(PlannedHandle):
                     # capped: the column counts once, as the direct one below
                     self._refactorize_held(rule)
                     x.data = self._solver * b
+                    self._refine(b, x)
                     rule.solved_direct(1)
                 out[:, j] = x.FV().NumPy()
         return (out[:, 0] if flat else out), tuple(counts)
 
     def _refactorize_held(self, rule: AmortizedRule) -> None:
         """Factorize the held matrix's values (the new design); under the lock."""
+        self._norm_a = None
         cast("Factors", self._factors).new_values(self._live(), lambda _: None)
         rule.refactorized(self._frequency)
         self._stepped("reused, capped, refactorized", rule.reason)
