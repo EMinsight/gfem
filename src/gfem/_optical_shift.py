@@ -310,7 +310,7 @@ def _mode_weights(
             ``eps_r`` or ``mu_r`` with a mode result of concrete field.
         RuntimeError: The port's section is not the one of ``faces``.
     """
-    from gfem._mode_overlap import _vector, _waves
+    from gfem._mode_overlap import _waves
     from gfem.problems import PortMode
     from gfem.results import PortModeResult
     from gfem.solve import solve
@@ -319,7 +319,12 @@ def _mode_weights(
     if not np.array_equal(section_faces, faces):  # pragma: no cover
         raise RuntimeError("the port section's triangles changed")
     given = isinstance(mode, PortModeResult)
-    solved_inside = given and is_traced(_vector(mode.e_field))
+    # the field's own data: the staged `_vector` of a constant field is traced
+    # under jax.jit too
+    field = mode.e_field if given else None
+    solved_inside = given and is_traced(
+        field._vector if field._vector is not None else field._data()  # noqa: SLF001
+    )
     _check_traced_materials(
         model, tets, owner, solved_inside=solved_inside or not given
     )
