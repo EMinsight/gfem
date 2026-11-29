@@ -390,11 +390,14 @@ def test_the_coupling_under_jit_equals_the_eager_one_with_one_optical_solve_set(
     assert abs(float(grad)) > 0
     calls.update(gradient=0, weights=0)
     jitted, jitted_grad = jax.jit(f), jax.jit(jax.grad(f))
-    np.testing.assert_allclose(jitted(x), value, rtol=1e-12, atol=0)
+    # two separate solves of one problem: the threaded factorization's bits
+    # scatter ~1e-12 (off MKL) with the thread count; gate 1e-9, the convention
+    # for two solves
+    np.testing.assert_allclose(jitted(x), value, rtol=1e-9, atol=0)
     assert calls == {"gradient": 1, "weights": 1}
     jitted(x * 1.01)
     assert calls == {"gradient": 1, "weights": 1}  # the second call solves nothing
-    np.testing.assert_allclose(jitted_grad(x), grad, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(jitted_grad(x), grad, rtol=1e-9, atol=0)
     assert calls == {"gradient": 2, "weights": 2}  # one more trace, one more set
 
 

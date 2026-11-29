@@ -332,10 +332,13 @@ def test_the_forward_gain_under_jit_equals_the_eager_one(optical, meshes):
         return jnp.sum(_gain(optical, result).total)
 
     x = jnp.asarray(1.0)
-    np.testing.assert_allclose(jax.jit(f)(x), f(x), rtol=1e-12, atol=0)
+    # two separate solves of one problem: the threaded factorization's bits
+    # scatter ~1e-12 (off MKL) with the thread count; gate 1e-9, the convention
+    # for two solves
+    np.testing.assert_allclose(jax.jit(f)(x), f(x), rtol=1e-9, atol=0)
     grad = jax.grad(f)(x)
     assert abs(float(grad)) > 0
-    np.testing.assert_allclose(jax.jit(jax.grad(f))(x), grad, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(jax.jit(jax.grad(f))(x), grad, rtol=1e-9, atol=0)
 
 
 def test_a_lossless_mode_raises_at_run_time_under_jit(optical, meshes):
@@ -465,7 +468,9 @@ def test_the_photoelastic_tensor_gradient_matches_finite_differences(meshes, bac
     # delta |J| / (h |J'|), with the gains' noise delta ~ 1e-15 and |J| / |J'|
     # about 2e-2 and 1e-1 along this direction: 2e-16 to 1e-15 at h = 0.1 (10 %
     # of |P|); measured 1.0e-15 and 7e-16 (photoelastic, total). The gate 1e-12
-    # leaves 1000x. The moving boundary's derivative is exactly zero.
+    # leaves 1000x for one factorization; the two sides are separate solves, whose
+    # threaded factorization scatters ~1e-12 off MKL, so the gate is 1e-9, the
+    # convention for two solves. The moving boundary's derivative is exactly zero.
     d = fd.unit_directions(np.random.default_rng(3), (6, 6), 1)[0]
     scale = np.linalg.norm(P)
 
@@ -488,7 +493,7 @@ def test_the_photoelastic_tensor_gradient_matches_finite_differences(meshes, bac
         float(jnp.sum(pullback(jnp.zeros(3).at[i].set(1.0))[0] * d)) for i in range(3)
     ]
     assert grads[0] == 0
-    np.testing.assert_allclose(grads[1:], difference[1:], rtol=1e-12, atol=0)
+    np.testing.assert_allclose(grads[1:], difference[1:], rtol=1e-9, atol=0)
 
 
 @pytest.mark.slow

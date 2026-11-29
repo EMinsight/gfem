@@ -454,7 +454,10 @@ def test_the_forward_under_grad_equals_the_plain_forward(rough, dilation):
 
     q = jnp.asarray(np.random.default_rng(4).standard_normal((6, 6)))
     value = jax.value_and_grad(objective)(q)[0]
-    np.testing.assert_allclose(value, objective(q), rtol=1e-12, atol=0)
+    # two separate solves of one problem: the threaded factorization's bits
+    # scatter ~1e-12 (off MKL) with the thread count; gate 1e-9, the convention
+    # for two solves
+    np.testing.assert_allclose(value, objective(q), rtol=1e-9, atol=0)
 
 
 def test_a_traced_optical_permittivity_raises_with_the_stop_gradient_advice(
@@ -488,7 +491,10 @@ def test_the_overlap_under_jit_equals_the_eager_one_with_a_staged_tensor(
         return _objective(_overlap(model, dilation).total)
 
     q = jnp.asarray(np.random.default_rng(4).standard_normal((6, 6)))
-    np.testing.assert_allclose(jax.jit(f)(q), f(q), rtol=1e-12, atol=0)
+    # two separate solves of one problem: the threaded factorization's bits
+    # scatter ~1e-12 (off MKL) with the thread count; gate 1e-9, the convention
+    # for two solves
+    np.testing.assert_allclose(jax.jit(f)(q), f(q), rtol=1e-9, atol=0)
     grad = jax.grad(f)(q)
     assert float(jnp.abs(grad).max()) > 0
     # the gradient is compared at the scale of its largest entry: the entries
@@ -513,7 +519,10 @@ def test_the_displacement_of_an_overlap_is_staged_under_jit(rough, dilation):
         return _objective(_overlap(model, u).total)
 
     t = jnp.asarray(1.0)
-    np.testing.assert_allclose(jax.jit(f)(t), f(t), rtol=1e-12, atol=0)
+    # two separate solves of one problem: the threaded factorization's bits
+    # scatter ~1e-12 (off MKL) with the thread count; gate 1e-9, the convention
+    # for two solves
+    np.testing.assert_allclose(jax.jit(f)(t), f(t), rtol=1e-9, atol=0)
     # quadratic in t: the gradient is twice the value, a closed form of the check
     np.testing.assert_allclose(jax.jit(jax.grad(f))(t), 2 * f(t), rtol=1e-10, atol=0)
 
