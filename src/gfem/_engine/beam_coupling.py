@@ -2,7 +2,8 @@ r"""The coupling of a solved field into an incoming beam: a reaction over a laye
 
 The host kernel of `gfem.beam_coupling`. With :math:`\chi` the P1 nodal
 indicator of a side and :math:`w` the beam travelling toward the side (a
-`gfem.GaussianBeam` or a `gfem.IncidentField`), the reaction
+`gfem.GaussianBeam`, `gfem.LaguerreGaussianBeam` or a
+`gfem.IncidentField`), the reaction
 
 .. math::
 
@@ -28,10 +29,11 @@ matched layer elements; by default the physical elements touching the
 truncation face the beam enters through. :math:`L` must be one constant,
 isotropic, lossless medium: the beam's.
 
-A `gfem.GaussianBeam` is read in closed form at the quadrature points,
-with its curl, so that both follow moving nodes. A `gfem.IncidentField`
-gives values only: it enters by its moment interpolant on the layer,
-built on the imported mesh and carried with the nodes covariantly (a
+A `gfem.GaussianBeam` or `gfem.LaguerreGaussianBeam` is read in closed form
+at the quadrature points, with its curl, so that both follow moving nodes.
+A `gfem.IncidentField` gives values only: it enters by its moment
+interpolant on the layer, built on the imported mesh and carried with the
+nodes covariantly (a
 frozen test field), which equals the beam only while the layer's nodes
 stay where they were imported.
 """
@@ -47,7 +49,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
-from gfem import _beam, _incident
+from gfem import _beam, _incident, _vortex
 from gfem._background import Background
 from gfem._boundaries import Absorbing, surfaces_of
 from gfem._engine import far_field as ff
@@ -63,7 +65,7 @@ from gfem._engine.incident import (
 )
 from gfem._engine.sides import selection
 from gfem._materials import Material
-from gfem._sources import GaussianBeam, IncidentField
+from gfem._sources import GaussianBeam, IncidentField, LaguerreGaussianBeam
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -121,7 +123,7 @@ def coupling_layer(
     field: Field,
     model: Model,
     side: SideSpec | None,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     frequency: float,
     *,
     nodes: np.ndarray,
@@ -272,7 +274,7 @@ def _face_flux(
     tri: np.ndarray,
     owner: np.ndarray,
     *,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     frequency: float,
     nodes: np.ndarray,
     regions: np.ndarray,
@@ -311,7 +313,7 @@ def _entrance(
     *,
     support: np.ndarray,
     pml: np.ndarray,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     frequency: float,
     nodes: np.ndarray,
     regions: np.ndarray,
@@ -355,7 +357,7 @@ def _entrance(
 
 def _medium(
     model: Model,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     regions: np.ndarray,
     varies: np.ndarray,
 ) -> Material:
@@ -382,7 +384,7 @@ def _check_walls(
     layer: CouplingLayer,
     varies: np.ndarray,
     pml: np.ndarray,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     frequency: float,
     nodes: np.ndarray,
 ) -> None:
@@ -538,15 +540,16 @@ def reaction(
 
 
 def gaussian_test(
-    beam: GaussianBeam, layer: CouplingLayer, frequency: float
+    beam: GaussianBeam | LaguerreGaussianBeam, layer: CouplingLayer, frequency: float
 ) -> Callable[[Any, Any], tuple[Any, Any]]:
     """The closed-form beam at the (moving) quadrature points."""
     background = layer.background
+    module: Any = _vortex if isinstance(beam, LaguerreGaussianBeam) else _beam
 
     def test(points: Any, jac: Any) -> tuple[Any, Any]:
         del jac
         shape = points.shape
-        e, curl = _beam.field_and_curl(
+        e, curl = module.field_and_curl(
             beam, background, points.reshape(-1, 3), frequency, jnp
         )
         return e.reshape(shape), curl.reshape(shape)

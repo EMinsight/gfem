@@ -798,7 +798,7 @@ hold for a pump that is not depleted and :math:`\alpha \ll \beta`.
 
 Incident fields
 ---------------
-A `gfem.PlaneWave` or `gfem.GaussianBeam` travels along
+A `gfem.PlaneWave`, `gfem.GaussianBeam` or `gfem.LaguerreGaussianBeam` travels along
 
 .. math::
 
@@ -848,6 +848,18 @@ the normal from above is :math:`\theta = \pi - 30°`).
   plane normal to its axis, and the field at the focus real and positive
   along the polarization (zero phase at the focus); the waist is a length,
   the same at every frequency.
+- Laguerre-Gaussian beam: 1 W (`INCIDENT_POWER`) through any plane normal to
+  its axis, the phase :math:`e^{-i\ell\phi}` (`CHARGE_PHASE`) of its
+  topological charge :math:`\ell` about the propagation direction, with
+  :math:`\phi` right-handed about it, under :math:`e^{+i\omega t}`; so
+  :math:`\ell > 0` carries :math:`+\ell\hbar` per photon along it, the sense of
+  RCP's :math:`+\hbar`. A circular beam is an eigenstate of the angular
+  momentum along the axis, :math:`m = \ell + \sigma` with :math:`\sigma = +1`
+  for RCP and :math:`-1` for LCP; radial and azimuthal beams have charge 0.
+  The phase factor :math:`i^{|\ell|}` makes the leading term near the focus
+  real and positive. `gfem.cross_sections` divides by the focal intensity of
+  the Gaussian beam of the same waist
+  (`gfem.LaguerreGaussianBeam.reference_intensity`).
 - Total field = incident field + scattered field. A kept field of a source
   column is the total field; the scattered field is outgoing at the
   truncation. In a perfectly matched layer the kept field of an incident
@@ -1111,6 +1123,7 @@ from __future__ import annotations
 
 __all__ = [
     "BLOCH_PHASE",
+    "CHARGE_PHASE",
     "EXTERIOR_THICKNESS_FACTOR",
     "INCIDENT_POWER",
     "INTERIOR_SHEET_ADMITTANCE",
@@ -1141,3 +1154,6 @@ MODE_ENERGY = 1.0
 #: The Bloch phase across a periodic pair of translation a (see Bloch
 #: periodicity).
 BLOCH_PHASE = "E(r + a) = exp(-i k·a) E(r)"
+#: The phase of a vortex beam of topological charge :math:`\ell` (see Incident
+#: fields).
+CHARGE_PHASE = "exp(-iℓφ), φ right-handed about the propagation direction"  # noqa: RUF001

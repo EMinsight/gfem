@@ -79,6 +79,7 @@ from gfem._sources import (
     ElectricDipole,
     GaussianBeam,
     IncidentField,
+    LaguerreGaussianBeam,
     MagneticDipole,
     PlaneWave,
     PolarizationSource,
@@ -1159,6 +1160,7 @@ _codec.register(
 for _cls in (
     PlaneWave,
     GaussianBeam,
+    LaguerreGaussianBeam,
     ElectricDipole,
     MagneticDipole,
     PolarizationSource,

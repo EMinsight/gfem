@@ -158,6 +158,59 @@ def test_a_coupling_per_kept_frequency(dipole):
     assert abs(complex(c[0])) > 0
 
 
+def _vortex(name="vortex", *, charge=0, waist=0.5, z=0.6, polarization="TM"):
+    """`_beam`'s geometry as a `gfem.LaguerreGaussianBeam`."""
+    return gfem.LaguerreGaussianBeam(
+        name,
+        waist=waist * UM,
+        focus=(0.1 * UM, 0.0, z * UM),
+        theta=math.pi - 0.2,
+        phi=0.3,
+        charge=charge,
+        polarization=polarization,
+    )
+
+
+def test_a_laguerre_gaussian_beam_of_charge_zero_couples_as_a_gaussian_beam(dipole):
+    model, result = dipole
+    gaussian = complex(gfem.beam_coupling(result, "d", _beam(), model=model)[0])
+    vortex = complex(gfem.beam_coupling(result, "d", _vortex(), model=model)[0])
+    # the same reaction with the same 1 W field: the two closed forms agree to
+    # 1e-13 relative (their normalizations come from two quadratures that differ
+    # by at most 3.4e-15) and the coupling is a linear functional of the field, so
+    # the gate is 1e-11, two decades over that for the functional's conditioning
+    # (measured on this mesh: no difference at all)
+    assert vortex == pytest.approx(gaussian, rel=1e-11)
+
+
+def test_a_vortex_beam_couples_with_a_finite_coupling(dipole):
+    model, result = dipole
+    with warnings.catch_warnings():
+        # a ring beam of charge 1 is wider than the side holds (0.997 W of it
+        # crosses, against the 0.999 W clipping floor): the clipping warning
+        # is the other test's
+        warnings.simplefilter("ignore", UserWarning)
+        plus = gfem.beam_coupling(
+            result,
+            "d",
+            _vortex(charge=1, polarization="RCP", waist=0.5),
+            model=model,
+        )
+        radial = gfem.beam_coupling(
+            result, "d", _vortex(polarization="radial"), model=model
+        )
+    for c in (plus, radial):
+        assert c.shape == (1,)
+        assert np.isfinite(complex(c[0]))
+        assert abs(complex(c[0])) > 0
+
+
+def test_a_vortex_beam_wider_than_the_side_is_clipped(dipole):
+    model, result = dipole
+    with pytest.warns(UserWarning, match=r"'wide' carries .* W through.*clips it"):
+        gfem.beam_coupling(result, "d", _vortex("wide", charge=1, z=0.0), model=model)
+
+
 def test_a_beam_wider_than_the_side_is_clipped(dipole):
     model, result = dipole
     # focused 0.6 um below the top face, the beam is wider there

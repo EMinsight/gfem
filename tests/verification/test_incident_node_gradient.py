@@ -16,8 +16,10 @@ central difference along random directions (`finite_differences`):
   cross section of the column.
 
 At order 3 the solve's gradient and the extinction are checked alone.
-Under a Gaussian beam of waist 1 µm focused on the sphere's centre, the
-scattered field and the extinction are checked the same way. Under an
+Under a Gaussian beam of waist 1 µm focused on the sphere's centre, and
+under a circularly polarized Laguerre-Gaussian beam of charge 1 of the same
+waist and focus, the scattered field and the extinction are checked the same
+way. Under an
 `gfem.IncidentField` that evaluates the plane wave, whose node term
 differences the function, every output's gradient equals the plane wave's.
 """
@@ -168,6 +170,29 @@ BEAM = gfem.GaussianBeam(
 # as 1/h (1.2e-9 at 1 nm). The sum sits three orders under the 1e-6 gate.
 def test_the_scattered_field_and_the_extinction_of_a_beam(sphere):
     _check(sphere, OPTIONS, ("re_u_s", "sigma_ext"), 22, source=BEAM)
+
+
+#: A circularly polarized vortex beam of charge 1 and waist 1 um, focused on
+#: the sphere's centre, along the same direction: its field vanishes on the
+#: axis through the sphere, so every reader sees a node-dependent ring.
+VORTEX = gfem.LaguerreGaussianBeam(
+    "w",
+    waist=1e-6,
+    focus=(0.0, 0.0, 0.0),
+    theta=np.radians(30),
+    charge=1,
+    polarization="RCP",
+)
+
+
+# NODE_STEP and gate as for the Gaussian beam, read the same way (the
+# scattered field and the extinction). The fourth-order difference truncates
+# as h^4 and rounds off as 1/h; measured on these directions, the error is at
+# most 5.8e-10 at 1 nm, 2.9e-7 at 4 nm (truncation: 256 times that of a
+# quarter of the step) and 4.9e-8 at 0.25 nm (round-off, growing as 1/h),
+# so 1 nm balances the two, three orders under the 1e-6 gate.
+def test_the_scattered_field_and_the_extinction_of_a_vortex_beam(sphere):
+    _check(sphere, OPTIONS, ("re_u_s", "sigma_ext"), 23, source=VORTEX)
 
 
 def _plane_wave(points, frequency):
