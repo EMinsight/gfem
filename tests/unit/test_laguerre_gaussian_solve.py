@@ -188,7 +188,7 @@ def test_a_pump_takes_incident_power_for_a_vortex_beam(lit):
 # --- refusals ----------------------------------------------------------------------
 
 
-def test_a_layered_background_is_refused_naming_the_remedy(model):
+def test_a_layered_background_is_refused_naming_the_remedy():
     stack = Background([AIR, gfem.Material(eps_r=2.0)], interfaces=[0.0])
     beam = _beam()
     with pytest.raises(NotImplementedError, match=r"layered.*BesselBeam"):
