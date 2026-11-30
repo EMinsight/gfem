@@ -22,8 +22,10 @@ in a homogeneous medium: the axis-frame Jones pair is turned by each wave's
 azimuth, :math:`a_\mathrm{TM}(\phi) = a_\mathrm{TM}\cos\phi +
 a_\mathrm{TE}\sin\phi` and :math:`a_\mathrm{TE}(\phi) = -a_\mathrm{TM}\sin\phi
 + a_\mathrm{TE}\cos\phi`; ``"radial"`` and ``"azimuthal"`` put every wave on
-:math:`\hat t_s` and :math:`\hat p_s`. The factor :math:`i^{|\ell|}` makes the
-near-axis leading term real and positive. In a stack each wave is the
+:math:`\hat t_s` and :math:`\hat p_s` with the coefficient :math:`i`, as the
+Laguerre-Gaussian beam's :math:`iC_1`. The factor :math:`i^{|\ell|}` (and that
+:math:`i`) makes the near-axis leading term real and positive: :math:`E_\rho`
+of the radial and :math:`E_\varphi` of the azimuthal beam. In a stack each wave is the
 `gfem._transfer_matrix.StackWave` of the plane wave with that direction and
 field, its phase referred to :math:`\mathbf{c}` in the incidence layer.
 
@@ -83,7 +85,10 @@ __all__ = [
 # The azimuth samples of the FFT; the per-wave tensors have degree <= 3, so
 # 16 leaves the harmonics 4..12 as an alias check
 _SAMPLES = 16
+# Angle (rad) accepted as on axis on a stack, where a tilt is refused
 _AXIS_TOL = 1e-12
+# sin(pi) is 1.2e-16: a few ulp of the angle accepts theta = 0 and pi only
+_ROUNDOFF_TOL = 4e-16
 _MINUS_I_POWERS = (1.0 + 0j, -1j, -1.0 + 0j, 1j)
 
 
@@ -91,16 +96,26 @@ def _layered(background: Background) -> bool:
     return len(background.layers) > 1 or background.ground is not None
 
 
-def _on_axis(theta: float) -> bool:
-    r"""Whether the beam axis lies along :math:`\pm z`."""
-    return abs(abs(math.cos(theta)) - 1.0) < _AXIS_TOL
+def _on_axis(theta: float, *, layered: bool) -> bool:
+    r"""Whether the beam axis is taken to lie along :math:`\pm z`.
+
+    A homogeneous background rotates any other axis exactly, so only
+    :math:`\sin\theta` at round-off of :math:`0` or :math:`\pi` counts as on
+    axis. On a stack a tilt is refused, so the tolerance `_AXIS_TOL` is the
+    angle whose neglect changes the field by about that much: the cone waves'
+    directions shift by :math:`\sin\theta`, and a field point a distance
+    :math:`d` from the centre sees a phase error :math:`k d \sin\theta`,
+    below :math:`10^{-11}` for :math:`k d` up to :math:`10`, under the field
+    gates.
+    """
+    return abs(math.sin(theta)) <= (_AXIS_TOL if layered else _ROUNDOFF_TOL)
 
 
 def check(source: Any, background: Background) -> None:
     r"""Raise if this version cannot evaluate the Bessel beam ``source``.
 
     Raises:
-        ValueError: The cone angle is outside :math:`(0, \\pi/2)`, or an
+        ValueError: The cone angle is outside :math:`(0, \pi/2)`, or an
             up-going beam would start below the background's ground plane.
         NotImplementedError: The incidence layer (or the homogeneous
             background) is lossy, or the axis is tilted on a stack.
@@ -120,7 +135,7 @@ def check(source: Any, background: Background) -> None:
                 "Give the background without tan_delta or conductivity."
             )
         return
-    if not _on_axis(float(source.theta)):
+    if not _on_axis(float(source.theta), layered=True):
         raise NotImplementedError(
             f"The BesselBeam {name!r} has its axis tilted (theta = "
             f"{source.theta} rad) on a layered background: its cone waves "
@@ -180,9 +195,9 @@ class _AxialBeam:
 def _wave_pair(polarization: Any, phi_s: float) -> tuple[complex, complex]:
     r"""The (TM, TE) coefficients on :math:`(\hat t_s, \hat p_s)` of one wave."""
     if polarization == "radial":
-        return 1.0 + 0j, 0j
+        return 1j, 0j
     if polarization == "azimuthal":
-        return 0j, 1.0 + 0j
+        return 0j, 1j
     a_tm, a_te = jones(polarization)
     c, s = math.cos(phi_s), math.sin(phi_s)
     return a_tm * c + a_te * s, -a_tm * s + a_te * c
@@ -215,7 +230,7 @@ class BesselField:
         theta, phi = float(source.theta), float(source.phi)
         self.center = np.asarray(source.center, float)
         self.alias = 0.0
-        if not _on_axis(theta):
+        if not _on_axis(theta, layered=_layered(background)):
             k_hat, e1, e2 = propagation_basis(theta, phi)
             self._rot: np.ndarray | None = np.column_stack([e1, e2, k_hat])
             self._inner = BesselField(

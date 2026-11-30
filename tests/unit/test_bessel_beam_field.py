@@ -93,9 +93,9 @@ def box(rng, n, r, z0, z1, *, planes=()):
 
 def _wave_pair(pol, phi_s):
     if pol == "radial":
-        return 1.0 + 0j, 0j
+        return 1j, 0j
     if pol == "azimuthal":
-        return 0j, 1.0 + 0j
+        return 0j, 1j
     a_tm, a_te = jones(pol)
     c, s = math.cos(phi_s), math.sin(phi_s)
     return a_tm * c + a_te * s, -a_tm * s + a_te * c
@@ -167,7 +167,7 @@ def textbook(points, k, *, cone, charge, polarization):
     r"""Axis +z, centre 0: circular split of the Jones pair, times i^{|l|}."""
     if polarization in ("radial", "azimuthal"):
         pol = "TM" if polarization == "radial" else "TE"
-        field = textbook_perwave(points, k, cone=cone, m=-charge, pol=pol)
+        field = 1j * textbook_perwave(points, k, cone=cone, m=-charge, pol=pol)
     else:
         a_tm, a_te = jones(polarization)
         c_p, c_m = (a_tm + 1j * a_te) / math.sqrt(2), (a_tm - 1j * a_te) / math.sqrt(2)
@@ -197,6 +197,11 @@ def test_homogeneous_closed_form_matches_the_textbook_bessel_form():
 
 
 _STACK_CASES = {
+    "nearly on-axis tilt, homogeneous, RCP": (
+        HOMOGENEOUS,
+        Beam(math.radians(40), theta=1e-6, phi=0.3, charge=1, polarization="RCP"),
+        (-2e-6, 2e-6),
+    ),
     "tilted homogeneous, off-center, LCP": (
         HOMOGENEOUS,
         Beam(
@@ -415,7 +420,8 @@ def test_rotation_about_the_axis_gives_the_total_angular_momentum_eigenphase(
 def test_closing_cone_tends_to_the_plane_wave(bg_theta, pol):
     # the deviation is second order in the cone angle: theta_0^2 / 2 times a
     # phase-gradient factor (1 + k_in |dz| + (k rho)^2 / 2) ~ 15 over a micron
-    # box, so ~1e-5 at 1e-3 rad (measured 2.6e-5 worst); the ADR gate is 3e-4
+    # box, so ~1e-5 at 1e-3 rad (measured 2.6e-5 worst); the gate is 3e-4,
+    # a factor 10 over the measured worst
     bg, theta = bg_theta
     rng = np.random.default_rng(7)
     points = box(rng, 300, 1e-6, -0.3e-6, 1.2e-6, planes=bg.interfaces)
@@ -449,6 +455,35 @@ def test_near_axis_leading_term_is_real_and_positive(ell, pol):
     assert q.real.min() > 0
     assert np.abs(q.imag).max() < 1e-10 * q.real.min()
     assert np.std(q.real) < 1e-2 * np.mean(q.real)
+
+
+@pytest.mark.parametrize("theta", [0.0, math.pi])
+@pytest.mark.parametrize("pol", ["radial", "azimuthal"])
+def test_near_axis_vector_beam_component_is_real_and_positive(theta, pol):
+    # E_rho (radial) or E_phi (azimuthal), taken about the beam's own axis
+    # (the lab azimuth is reversed for a beam going down), is
+    # c J_1'(x) or c J_1(x)/x-like with real c > 0 at z = 0 in a homogeneous
+    # medium: the other cone terms are real too, so the phase is zero to the
+    # round-off of the sums (1e-16 of the field) and the imaginary part is
+    # judged against the real one at 1e-13. The field is read at
+    # k_t rho = 0.05 off the axis; the transverse component along the other
+    # one is zero by symmetry, to the same round-off
+    cone = 0.5
+    k_t = K0 * 1.44 * math.sin(cone)
+    rho = 0.05 / k_t
+    alpha = np.linspace(0.1, 2 * math.pi, 5, endpoint=False)
+    points = np.c_[rho * np.cos(alpha), rho * np.sin(alpha), np.zeros(5)]
+    e = BesselField(
+        Beam(cone, theta=theta, polarization=pol), HOMOGENEOUS, FREQ
+    ).electric(points)
+    along = e[:, 0] * np.cos(alpha) + e[:, 1] * np.sin(alpha)
+    around = -e[:, 0] * np.sin(alpha) + e[:, 1] * np.cos(alpha)
+    if theta == math.pi:
+        around = -around  # the beam frame's azimuth turns the other way
+    main, other = (along, around) if pol == "radial" else (around, along)
+    assert main.real.min() > 0
+    assert np.abs(main.imag).max() < 1e-13 * main.real.min()
+    assert np.abs(other).max() < 1e-13 * main.real.min()
 
 
 def test_beam_on_the_axis_of_a_tilted_homogeneous_frame_is_a_turn_of_the_axial_one():
@@ -499,6 +534,11 @@ def test_refusals():
     with pytest.raises(NotImplementedError, match="tilted"):
         check(Beam(0.5, theta=0.3), UP)
     check(Beam(0.5, theta=0.3), HOMOGENEOUS)
+    # a tilt of 1e-6 rad is a tilt: refused on a stack, not rounded to the axis
+    with pytest.raises(NotImplementedError, match="tilted"):
+        check(Beam(0.5, theta=1e-6), UP)
+    with pytest.raises(NotImplementedError, match="tilted"):
+        BesselField(Beam(0.5, theta=math.pi - 1e-6), UP, FREQ)
     for cone in (0.0, math.pi / 2, -0.1):
         with pytest.raises(ValueError, match="cone_angle"):
             check(Beam(cone), HOMOGENEOUS)
