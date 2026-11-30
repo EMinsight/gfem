@@ -412,6 +412,24 @@ def test_a_node_gradient_past_the_budget_takes_the_p_multigrid_and_matches_direc
     direct = jax.grad(objective)(0.0, "direct")
     _over_budget(monkeypatch)
     assert DrivenRule(line, problem, gfem.SolverOptions()).linear.kind == "pmg_gmres"
+    # Record the kind each solve resolves to, so the gradient under tracing is
+    # proven to take the p-multigrid and not to match direct by falling back.
+    kinds = []
+    resolve = driven._resolve
+
+    def recording(*args, **kwargs):
+        out = resolve(*args, **kwargs)
+        kinds.append(out[0].kind)
+        return out
+
+    monkeypatch.setattr(driven, "_resolve", recording)
     auto = jax.grad(objective)(0.0, "auto")
+    assert "pmg_gmres" in kinds
+    # The phase of $S_{21}$ is $-\beta L$ with $\beta = 2\pi f
+    # \sqrt{\varepsilon_\mathrm{eff}}/c$, so for $L$ = 10 mm at 50 MHz and
+    # $\varepsilon_\mathrm{eff}$ between 1 and 4 the derivative with respect
+    # to the stretch is of order 0.01 to 0.02 rad (-0.025 measured). 1e-3 sits 25x
+    # below it and far above the 1e-9 solve error, so it only rules out a zero
+    # gradient, which a relative match would hide.
     assert abs(direct) > 1e-3
     np.testing.assert_allclose(auto, direct, rtol=1e-6, atol=0)

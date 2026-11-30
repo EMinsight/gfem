@@ -952,6 +952,10 @@ def sheet_build(length):
     occ.fragment([(3, box)], [(2, sheet)])
     occ.synchronize()
     gm.model.addPhysicalGroup(3, [t for _, t in gm.model.getEntities(3)], name="clad")
+    # Faces in the plane z = 1 that are not box-wide: the sheet is SHEET_L
+    # (1 um, 1.4 um at most when lengthened) in x and the box 4 um, so any
+    # bound between them selects the sheet; 3.9 is the box's width less a
+    # tolerance for its edge faces' bounding boxes.
     flat = [
         t
         for _, t in gm.model.getEntities(2)
@@ -1006,7 +1010,10 @@ def test_a_sheet_moves_by_two_elements_without_a_quality_warning(sign):
         moved = morph({"length": SHEET_L + move})
     # The sheet's long edges stay evenly spaced: the nodes slid by their
     # fraction of the move, so every spacing scales by the same factor
-    # (1 + move / L) up to the round-off of the coordinates (1e-15 um), tested at 1e-9.
+    # (1 + move / L) up to the round-off of the coordinates (4.4e-16 um for a
+    # coordinate below 4 um) and the central-difference error of the velocity
+    # (1.4e-11 per um, derived in the test above) times the move of 0.4 um,
+    # 5.6e-12 um; the sum stays below 1e-11 and 1e-9 leaves a factor 100.
     x0 = np.asarray(morph.model.mesh.imported_nodes) / UM
     x1 = np.asarray(moved.nodes) / UM
     on_long = (

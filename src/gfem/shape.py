@@ -1617,8 +1617,9 @@ def _extend(
     # A CAD vertex has no freedom, and neither has a curve node whose
     # incident surface normals are coplanar (a patch edge on a flat face): the
     # surface leaves it free in its plane, where the energy minimisation would
-    # cancel the design velocity. Its closest-point tangential motion along
-    # the curve is ~0 to first order, so W = V is the conservative choice.
+    # cancel the design velocity. On a straight curve V is the linear slide
+    # along it; on a curved one the closest-point tangential motion is ~0 to
+    # first order, so W = V is the conservative choice.
     free = _morph.free_directions(
         n_nodes,
         cad.slide_triangles,

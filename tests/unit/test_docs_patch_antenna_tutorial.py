@@ -37,14 +37,18 @@ def _code(cells):
 
 def _prose(cells):
     text = " ".join(_source(c) for c in cells if c["cell_type"] == "markdown")
-    return text.replace("\u2212", "-")
+    text = text.replace("\u2212", "-")
+    # a value in LaTeX, $1.5\times10^{-6}$, reads as the code's 1.5e-6
+    return re.sub(r"(\d+\.\d+)\\times ?10\^\{(-?\d+)\}", r"\1e\2", text)
 
 
 def test_the_closing_cell_asserts_the_quoted_values(cells):
     closing = _source(_code(cells)[-1])
     assert len(re.findall(r"\bassert_\w+\(", closing)) >= 8, "too few checks"
     tolerances = set(re.findall(r"(?:atol|rtol)=([-\d.e]+)", closing))
-    asserted = set(NUMBER.findall(closing)) - tolerances
+    # comments derive the bounds and may cite numbers; only code asserts
+    code = re.sub(r"#[^\n]*", "", closing)
+    asserted = set(NUMBER.findall(code)) - tolerances
     quoted = set(NUMBER.findall(_prose(cells)))
     assert sorted(asserted - quoted) == [], "asserted but not quoted in the prose"
 

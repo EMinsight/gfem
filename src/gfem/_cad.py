@@ -317,8 +317,8 @@ def _straight(
 ) -> tuple[tuple[int, int], np.ndarray] | tuple[None, None]:
     r"""A line's end tags and the nodes' fractions along it, or ``(None, None)``.
 
-    The fraction is $t = (x - a)\cdot(b - a) / |b - a|^2$ for the end points
-    $a$ and $b$.
+    The fraction is :math:`t = (x - a)\cdot(b - a) / |b - a|^2` for the end
+    points :math:`a` and :math:`b`.
     """
     if gmsh.model.getType(1, tag) != "Line":
         return None, None
