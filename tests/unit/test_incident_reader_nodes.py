@@ -152,13 +152,11 @@ def test_the_default_degree_and_radii_read_the_imported_nodes(case):
 
     model, result = case
     origin = np.zeros(3)
-    layer = mp._build_layer(  # noqa: SLF001
-        [result.e_field(F, "w", part="scattered")], model, True
-    )
+    layer = mp._build_layer([result.e_field(F, "w", part="scattered")], model, True)
     fixed = (
-        mp._scatterer_radius(model, origin),  # noqa: SLF001
-        mp._layer_radius(model, layer, origin),  # noqa: SLF001
-        mp._default_lmax(model, origin, F),  # noqa: SLF001
+        mp._scatterer_radius(model, origin),
+        mp._layer_radius(model, layer, origin),
+        mp._default_lmax(model, origin, F),
     )
     seen = []
 
@@ -167,9 +165,9 @@ def test_the_default_degree_and_radii_read_the_imported_nodes(case):
         assert isinstance(moved.mesh.nodes, jax.core.Tracer)
         seen.append(
             (
-                mp._scatterer_radius(moved, origin),  # noqa: SLF001
-                mp._layer_radius(moved, layer, origin),  # noqa: SLF001
-                mp._default_lmax(moved, origin, F),  # noqa: SLF001
+                mp._scatterer_radius(moved, origin),
+                mp._layer_radius(moved, layer, origin),
+                mp._default_lmax(moved, origin, F),
             )
         )
         return jnp.sum(x)
