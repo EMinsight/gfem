@@ -6,6 +6,7 @@ first one's planes gives the first one's S, from the stored port modes alone.
 """
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from gradient_cases import WAVE_OFFSETS, wave_line, wave_mesh
@@ -94,5 +95,23 @@ def test_with_offsets_names_what_it_refuses(mesh, zero):
     for bad in (-1e-4, float("inf"), float("nan")):
         with pytest.raises(ValueError, match="'p1'"):
             zero.with_offsets({"p1": bad})
-    with pytest.raises(gfem.NonDifferentiableError, match="offset"):
-        jax.grad(lambda d: abs(zero.with_offsets({"p1": d}).s["p2", "p1"][0]))(1e-4)
+
+
+def test_a_traced_distance_moves_the_plane_with_the_gamma_of_the_port(zero):
+    r"""$\partial|S_{21}|/\partial\ell_1 = \mathrm{Re}\,\gamma_1\,|S_{21}|$.
+
+    Column $p_1$ of S is multiplied by $e^{\gamma_1 \ell_1}$; one result, so the
+    two sides differ by the rounding of the factor only (below $10^{-12}$).
+    """
+
+    def modulus(d):
+        return jnp.abs(zero.with_offsets({"p1": d}).s["p2", "p1"][0])
+
+    gamma = complex(np.asarray(zero.port_modes["p1"].gamma)[0])
+    grad = jax.grad(modulus)(D1)
+    np.testing.assert_allclose(grad, gamma.real * modulus(D1), rtol=1e-12)
+    # always multiplied: a traced distance equal to the old one is still a factor
+    # of value 1 whose derivative is gamma
+    assert float(jax.grad(modulus)(0.0)) == pytest.approx(
+        gamma.real * float(modulus(0.0)), rel=1e-12
+    )
