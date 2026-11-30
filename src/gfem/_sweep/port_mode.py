@@ -83,7 +83,12 @@ from gfem._engine.port_mode_normalization import normalize_rows
 from gfem._engine.port_mode_sensitivity import section_inputs
 from gfem._engine.port_mode_shape import chain_to_nodes
 from gfem._engine.runtime import task_manager
-from gfem._engine.sensitivity import BEND_RADIUS_KIND, Term, is_thermal_value
+from gfem._engine.sensitivity import (
+    BEND_RADIUS_KIND,
+    Term,
+    is_background_kind,
+    is_thermal_value,
+)
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import report
 from gfem._linalg.superlu import (
@@ -428,6 +433,8 @@ class PortModeRule:
         any boundary value are read; thermal properties and thermal boundary
         values are not.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         return "unread" if is_thermal_value(kind) else "read"

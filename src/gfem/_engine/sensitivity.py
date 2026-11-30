@@ -659,6 +659,11 @@ _LUMPED = {
 }
 
 
+def is_background_kind(kind: tuple) -> bool:
+    """Whether input ``kind`` is a background stack's plane heights or ground."""
+    return tuple(kind) in (BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND)
+
+
 def is_sheet(kind: tuple) -> bool:
     """Whether input ``kind`` is the fill of a boundary's sheet field."""
     return kind[0] == "boundary" and tuple(kind[2:]) == ("fill", "fill")
@@ -712,6 +717,7 @@ def is_source_leaf(kind: tuple) -> bool:
 RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = [
     (is_source_leaf, SOURCE_FORMS),
     (BEND_RADIUS_KIND, frozenset({"port mode"})),
+    (is_background_kind, frozenset({"driven"})),
 ]
 
 

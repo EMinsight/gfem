@@ -19,6 +19,8 @@ from gfem._adjoint import solve_vjp
 from gfem._adjoint.solve_vjp import _describe
 from gfem._engine import sensitivity as sens
 from gfem._engine.sensitivity import (
+    BACKGROUND_GROUND_KIND,
+    BACKGROUND_INTERFACES_KIND,
     BEND_AT_KIND,
     BEND_RADIUS_KIND,
     FREQUENCY_KIND,
@@ -39,15 +41,16 @@ def test_a_bend_radius_is_listed_for_the_port_mode_form_only():
 
 
 def test_the_placeholder_kinds_are_unlisted_until_their_input_ships():
-    kinds = (
-        FREQUENCY_KIND,
-        BEND_AT_KIND,
-        ("model", "background", "interfaces"),
-        ("model", "background", "ground"),
-    )
-    for kind in kinds:
+    for kind in (FREQUENCY_KIND, BEND_AT_KIND):
         assert unsupported("driven", kind) is not None
         assert unsupported("port mode", kind) is not None
+
+
+@pytest.mark.parametrize("kind", [BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND])
+def test_the_stack_planes_are_listed_for_the_driven_form_only(kind):
+    assert unsupported("driven", kind) is None
+    for form in ("port mode", "eigenmode", "electrostatic", "steady_thermal"):
+        assert unsupported(form, kind) is not None
 
 
 def test_a_dipole_position_leaf_refuses_by_the_kernel_default():
@@ -65,7 +68,7 @@ def test_a_polarization_tail_passes_the_kernel_gate(part):
 
 
 def test_a_listed_pair_passes_the_gate_and_never_reaches_the_terms(monkeypatch):
-    kind = ("model", "background", "ground")
+    kind = ("model", "unlisted")
     assert unsupported("driven", kind) is not None
     monkeypatch.setattr(
         sens, "RULE_CONTRACTED", [*sens.RULE_CONTRACTED, (kind, frozenset({"driven"}))]
