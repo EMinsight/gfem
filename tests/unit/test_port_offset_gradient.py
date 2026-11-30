@@ -446,7 +446,15 @@ def test_a_cell_response_refuses_a_traced_offset(f2):
 
 
 def test_a_traced_offset_in_a_stored_response_is_refused():
-    from test_cell_response import _response
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "cell_response_cases", Path(__file__).with_name("test_cell_response.py")
+    )
+    cases = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cases)
+    _response = cases._response
 
     with pytest.raises(gfem.NonDifferentiableError, match="offsets"):
         jax.grad(lambda gap: jnp.abs(_response(offsets={"sub TM": gap}).values).sum())(
@@ -502,5 +510,5 @@ def test_the_error_estimate_refuses_a_traced_offset(tmp_path):
         )
         return gfem.error_estimate(result, estimator, model=model).value
 
-    with pytest.raises(gfem.NonDifferentiableError, match="de-embedding offsets"):
+    with pytest.raises(gfem.NonDifferentiableError, match="error_estimate cannot run"):
         jax.grad(objective)(1e-3)

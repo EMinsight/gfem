@@ -54,7 +54,6 @@ import scipy.constants
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
-from gfem._checks import is_traced
 from gfem._engine import quadrature
 from gfem._engine.cache import discretization
 from gfem._engine.coefficients import coefficient, element_tensors, p0
@@ -69,7 +68,6 @@ from gfem._engine.fields import fe_space
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._field import Field
-from gfem.errors import NonDifferentiableError
 from gfem.model import PEC, PMC, Conductor, Model
 from gfem.results import DrivenResult, EigenmodeResult, ElectrostaticResult
 
@@ -1834,12 +1832,6 @@ def _deembedding(result: DrivenResult) -> dict[str, np.ndarray]:
     from gfem._engine.wave_ports import deembedding
 
     offsets = dict(result.offsets)
-    if is_traced(offsets):
-        raise NonDifferentiableError(
-            "the error estimate reads the ports' de-embedding offsets as "
-            "numbers; an offset computed inside jax.grad, jax.jit or jax.vmap "
-            "is not available here. Pass concrete offsets."
-        )
     ones = np.ones(len(result.s.frequency), complex)
     modes = result.port_modes
     return {
