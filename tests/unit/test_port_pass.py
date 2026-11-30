@@ -55,7 +55,7 @@ def _psi(forms, modes, row):
     h = forms.coupling @ x
     e, s = forms.select @ field, forms.robin @ field
     r = h.T @ e
-    pairing = -0.5j * SCALE / (row.omega * MU0)
+    pairing = -0.5j * forms.scale / (row.omega * MU0)
     path = ~np.isnan(modes.voltage)
     with np.errstate(invalid="ignore"):  # NaN voltages: the other branch
         kappa = np.where(
@@ -63,7 +63,7 @@ def _psi(forms, modes, row):
             modes.voltage / np.abs(modes.voltage) * np.sqrt(modes.phase.real),
             np.sqrt(pairing * np.diag(r) + 0j),
         )
-    f = kappa[:, None] * np.linalg.solve(r, h.T) / SCALE
+    f = kappa[:, None] * np.linalg.solve(r, h.T) / forms.scale
     gam0 = gam[forms.lead]
     p = np.concatenate([h, gam0 * s], axis=1)
     n = len(gam)
@@ -77,7 +77,7 @@ def _psi(forms, modes, row):
     total = np.sum(row.weights * (f @ u)) - gam0 * robin - modal
     for k, col in enumerate(forms.excited):
         if col >= 0:
-            total += a[:, col] @ (2 * SCALE * h[:, k] / kappa[k])
+            total += a[:, col] @ (2 * forms.scale * h[:, k] / kappa[k])
     z = np.abs(modes.voltage) ** 2 * modes.phase / 2
     total += np.sum(row.gamma * gam)
     total += np.sum(np.where(path, row.impedance * z, 0.0))
@@ -395,3 +395,109 @@ def test_a_bloch_wave_vector_holds_the_face_nodes_and_runs_no_node_pass(line):
     held = port_pass.PortPass(rule, line, system, ports, wanted)
     assert not held.wants_nodes
     assert not held.active
+
+
+def _face_psi(port_pass_, position, row, omega):
+    r"""``Psi`` of surface ``position`` at ``omega``, its stored row's traces held.
+
+    The modes are the exact pairs of the pencil at :math:`k_0(\omega)`, from
+    the row's own sample by Newton steps, normalized against the sample's
+    stored coordinates as the pass does.
+    """
+    from gfem._engine.port_mode import FullReduction
+    from gfem._engine.port_mode_adjoint import polish
+    from gfem._engine.port_mode_normalization import normalize_rows
+    from gfem._engine.port_rows import sample_factor
+    from gfem._sweep.port_mode import _branch_gamma, _wavenumbers
+
+    face = port_pass_.faces[position]
+    space, tang = face.space, face.forms.tangential
+    frequency = row.omega / (2 * math.pi)
+    factor = sample_factor(space, frequency)
+    a, b = space.pencil.at(_wavenumbers(space.section, omega / (2 * math.pi))[0])
+    n_modes = len(face.coupling.ports)
+    field = np.zeros((len(space.free), n_modes), complex)
+    gamma = np.zeros(n_modes, complex)
+    voltage = np.full(n_modes, complex(math.nan, math.nan))
+    phase = np.ones(n_modes, complex)
+    for k, c in enumerate(face.coupling.ports):
+        stored = c.sweep.basis[space.free] @ c.sweep.coords[0]
+        gam = c.sweep.gamma[0] * space.section.scale
+        x, lam = np.where(tang, gam * stored, stored), gam**2
+        # Newton converges quadratically from a pair 1e-3 off in k0: four
+        # steps reach the pair to round-off
+        for _ in range(4):
+            lam, x = polish(a, b, lam, x, factor=factor)
+        gam = _branch_gamma(lam)
+        norm = normalize_rows(
+            FullReduction(space),
+            space.mass,
+            x[None, :],
+            np.array([gam]),
+            np.array([omega]),
+            volts=port_pass_._volts(space, c),
+            reference=stored,
+        )
+        field[:, k], gamma[k] = norm.z[0], gam
+        voltage[k], phase[k] = norm.voltage[0], norm.phase[0]
+    a_tr, u_tr = row.traces[position]
+    inputs = RowInputs(
+        omega=omega,
+        adjoint=a_tr,
+        solution=u_tr,
+        weights=row.weights[face.index],
+        gamma=row.gamma[face.index],
+        impedance=row.impedance[face.index],
+    )
+    return _psi(face.forms, ModeValues(field, gamma, voltage, phase), inputs)
+
+
+@pytest.mark.parametrize("variant", ["lossy", "face_path"])
+def test_the_frequency_term_of_the_port_pass_matches_finite_differences(variant):
+    # the pass's omega-bar of one row (random traces and cotangents, no 3D
+    # solve) against a fourth-order difference of Psi in omega, the pencil,
+    # the pairing and the power read at k0(omega). "face_path" adds p1's
+    # voltage path: the pseudo-wave's normalization and Z_PV.
+    from gfem._engine.port_rows import Row
+    from gfem._engine.sensitivity import FREQUENCY_KIND
+
+    mesh = wave_mesh(Path(tempfile.mkdtemp()))
+    model = (
+        face_line(mesh, variant) if variant == "face_path" else wave_line(mesh, variant)
+    )
+    f0 = 12e9
+    rule = _rule(model, gfem.Driven(frequency=(f0,)))
+    system, network = rule.system(model)
+    pp = port_pass.PortPass(rule, model, system, network, frozenset({FREQUENCY_KIND}))
+    assert len(pp.faces) == 2
+    rng = np.random.default_rng(1)
+    n_ports, width = len(rule.port_names), pp.width
+    traces = [
+        (_random(rng, f.space.n_t, width), _random(rng, f.space.n_t, width))
+        for f in pp.faces
+    ]
+    omega = 2 * math.pi * f0
+    row = Row(
+        omega,
+        traces,
+        _random(rng, n_ports, width),
+        _random(rng, n_ports),
+        _random(rng, n_ports),
+    )
+    pp.rows[0] = row
+    for position, face in enumerate(pp.faces):
+        bar = pp._face(position, face)[3][0]
+        for s in (1e-3, 5e-4):
+            # Psi moves on the scale of omega itself (k0 and the pairing), so
+            # the truncation at a relative step s is about s^4 / 30, 3e-14 at
+            # s = 1e-3. Psi (some 40) carries ulps of round-off from the
+            # Newton steps and the dense solves, 1e-14 each: over h = s omega
+            # that is 1e-14 / (s |omega bar|) relative, near 1e-12 at
+            # |omega bar| ~ 40 (measured 1e-13-4e-12 at both steps). The
+            # gate of 1e-6 leaves six orders over both.
+            h = s * omega
+            values = [
+                _face_psi(pp, position, row, omega + j * h) for j in (-2, -1, 1, 2)
+            ]
+            fd = (values[0] - 8 * values[1] + 8 * values[2] - values[3]) / (12 * h)
+            assert bar == pytest.approx(fd, rel=1e-6)
