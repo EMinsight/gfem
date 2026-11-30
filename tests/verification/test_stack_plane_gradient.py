@@ -169,6 +169,37 @@ class Case:
         return jnp.stack([probe, jnp.sum(jnp.abs(field.coefficients) ** 2)])
 
 
+    def readers(self, t, problem, options):
+        r"""The incident-part readers at the model moved by ``t``.
+
+        :math:`|E_s|^2` and :math:`|E_i|^2` at the probe, the corrected power
+        through the particle's side, and the extinction, absorption and
+        scattering cross sections.
+        """
+        model = self.model.replace(
+            mesh=self.mesh.with_nodes(self.x0 + t * self.velocity),
+            background=self.stack(t),
+        )
+        result = gfem.solve(model, problem, options=options)
+        total = result.e_field(F)
+        reads = []
+        for part in ("scattered", "incident"):
+            field = result.e_field(F, part=part)
+            held = dataclasses.replace(field, mesh=jax.lax.stop_gradient(field.mesh))
+            reads.append(jnp.sum(jnp.abs(held.at(self.probe)) ** 2))
+        power = gfem.power_flow(total, "particle", model=model)
+        xs = gfem.cross_sections(result, "w", model=model)
+        return jnp.stack(
+            [
+                *reads,
+                power,
+                jnp.sum(xs.extinction),
+                jnp.sum(xs.absorption),
+                jnp.sum(xs.scattering),
+            ]
+        )
+
+
 @pytest.fixture(scope="module")
 def film(tmp_path_factory):
     path = pc.box(
@@ -392,24 +423,39 @@ def test_the_planes_under_mpi_ranks_are_refused(film):
         assert "MPI" in rule.unsupported_input(kind)
 
 
-def _readers(model, result):
-    yield lambda: result.e_field(F, part="scattered")
-    yield lambda: gfem.power_flow(result.e_field(F), "particle", model=model)
-    yield lambda: gfem.cross_sections(result, "w", model=model)
+READERS = ("E_s^2", "E_i^2", "power", "ext", "abs", "sca")
 
 
-@pytest.mark.parametrize("reader", range(3))
-def test_the_incident_part_readers_refuse_traced_planes(film, reader):
-    problem = _problem("TE")
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("polarization", ["TE", "TM"])
+def test_incident_part_readers_by_the_film_top_plane(film, polarization, order):
+    problem, options = _problem(polarization), _options(order)
 
     def objective(t):
-        model = film.model.replace(background=_stack(t))
-        result = gfem.solve(model, problem, options=_options(1))
-        list(_readers(model, result))[reader]()
-        return jnp.asarray(0.0)
+        return film.readers(t, problem, options)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="planes are traced"):
-        jax.grad(objective)(jnp.asarray(0.0))
+    gradient = _jacobian(objective)
+    differences = {h: _difference(objective, h) for h in (STEP, STEP / 2)}
+    errors = {
+        h: np.abs(gradient - d) / np.abs(d) for h, d in differences.items()
+    }
+    # measured errors at h and h/2 are recorded below
+    assert (errors[STEP] < RTOL).all(), (READERS, gradient, errors)
+    assert (errors[STEP / 2] < RTOL).all(), (READERS, gradient, errors)
+
+
+def test_the_readers_by_the_planes_alone_move_with_the_stack_term(film):
+    # the planes' own term is not the node term: held nodes, the readers still
+    # move with the stack's field (a plane wave read at fixed points)
+    problem, options = _problem("TM"), _options(1)
+
+    def stack_only(t):
+        model = film.model.replace(background=_stack(t))
+        result = gfem.solve(model, problem, options=options)
+        field = result.e_field(F, part="incident")
+        return jnp.sum(jnp.abs(field.coefficients) ** 2)
+
+    assert abs(_jacobian(stack_only)) > 0
 
 
 def test_a_solve_without_an_incident_column_has_no_plane_gradient(film):
