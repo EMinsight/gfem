@@ -34,7 +34,7 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _beam
-from gfem._background import Background, lossless, traced_planes
+from gfem._background import Background, lossless
 from gfem._materials import Material
 from gfem._sources import (
     GaussianBeam,
@@ -109,25 +109,6 @@ class IncidentPart:
 def layered(background: Background) -> bool:
     """Whether the stack has several layers or a ground plane."""
     return len(background.layers) > 1 or background.ground is not None
-
-
-def refuse_traced_planes(reader: str, *backgrounds: Background | None) -> None:
-    """Raise where ``reader`` would read an incident field of traced stack planes.
-
-    Raises:
-        NonDifferentiableError: A stack plane of one of ``backgrounds`` is a
-            JAX tracer.
-    """
-    from gfem.errors import NonDifferentiableError
-
-    if any(traced_planes(b) for b in backgrounds):
-        raise NonDifferentiableError(
-            f"{reader} reads the incident field of a background stack whose "
-            "planes are traced (inside jax.grad, jax.jit or jax.vmap), which "
-            "this gfem version does not do. Read it with concrete planes, or "
-            "differentiate a load-path output (S, port waves, probes, the total "
-            "e_field, energies) by the planes."
-        )
 
 
 def background_material(background: Background) -> Any:

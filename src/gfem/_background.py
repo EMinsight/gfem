@@ -19,7 +19,13 @@ from gfem._checks import is_traced, static_float
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._pytree import readonly, register_fields
 
-__all__ = ["Background", "lossless", "traced_planes"]
+__all__ = [
+    "Background",
+    "lossless",
+    "plane_inputs",
+    "planes_from",
+    "traced_planes",
+]
 
 
 def _layer(value: Any, k: int) -> Material:
@@ -259,6 +265,47 @@ def traced_planes(background: Background | None) -> bool:
     """Whether a stack plane (an interface or the ground) is a JAX tracer."""
     return background is not None and is_traced(
         (background.interfaces, background.ground)
+    )
+
+
+#: The names of a stack's planes among a host kernel's inputs.
+INTERFACES_INPUT = "incident.interfaces"
+GROUND_INPUT = "incident.ground"
+
+
+def plane_inputs(background: Background | None) -> dict[str, Any]:
+    """The planes of a layered stack, named as a host kernel's inputs.
+
+    The interfaces (when there are any) and the ground plane (when there is
+    one), as they are: JAX tracers while traced. Empty for a homogeneous
+    background or none, whose field reads no plane.
+    """
+    if background is None or not (
+        len(background.layers) > 1 or background.ground is not None
+    ):
+        return {}
+    inputs: dict[str, Any] = {}
+    if len(background.interfaces):
+        inputs[INTERFACES_INPUT] = background.interfaces
+    if background.ground is not None:
+        inputs[GROUND_INPUT] = background.ground
+    return inputs
+
+
+def planes_from(background: Background | None, values: dict[str, Any]) -> Any:
+    """``background`` with the planes ``values`` name (`plane_inputs`) on the host."""
+    if background is None or not plane_inputs(background):
+        return background
+    interfaces = (
+        np.asarray(values[INTERFACES_INPUT], float)
+        if INTERFACES_INPUT in values
+        else ()
+    )
+    ground = values.get(GROUND_INPUT)
+    return Background(
+        background.layers,
+        interfaces=interfaces,
+        ground=None if ground is None else float(np.asarray(ground)),
     )
 
 

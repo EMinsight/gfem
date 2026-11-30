@@ -3072,16 +3072,16 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
     the kept field minus it. Both are fields of the same space as the kept
     field, so the three add exactly; the incident part is a constant of any
     material or law design, and moves with the node coordinates through the
-    moment points it is interpolated at.
+    moment points it is interpolated at and, in a layered stack, with the
+    heights of the stack's planes through the plane wave's field there.
 
     Raises:
         ValueError: The field carries no incident part (read from a file
             written before gfem kept it), or its ``omega`` is traced.
-        NonDifferentiableError: Its node coordinates are traced and the field
-            is distributed over ranks, or its background stack's planes are
-            traced.
+        NonDifferentiableError: Its node coordinates or its background
+            stack's planes are traced and the field is distributed over ranks.
     """
-    from gfem import _incident
+    from gfem._background import traced_planes
     from gfem._engine.incident import incident_coefficients
     from gfem._incident_part import traced_incident
 
@@ -3091,14 +3091,13 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
             f"The kept field of {name!r} carries no incident part: solve again "
             "to read its scattered and incident parts."
         )
-    _incident.refuse_traced_planes(f"e_field(part={part!r})", reference.background)
     if is_traced(field.omega):
         raise ValueError(
             f"The {part} part of {name!r} needs a concrete omega: the incident "
             "part is interpolated on the host. Read it outside jax.jit, or from "
             "a field whose omega is not traced."
         )
-    if is_traced(field.mesh.nodes):
+    if is_traced(field.mesh.nodes) or traced_planes(reference.background):
         incident = traced_incident(field)
     else:
         incident = jnp.asarray(incident_coefficients(field, reference))

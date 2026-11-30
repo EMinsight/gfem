@@ -1779,6 +1779,7 @@ def cross_sections(
         NonDifferentiableError: While `jax.grad` traces it: a material design
             with an element in the truncation layer.
     """
+    from gfem._background import traced_planes
     from gfem.model import Model
     from gfem.results import DrivenResult
 
@@ -1810,9 +1811,6 @@ def cross_sections(
             "cross_sections needs the model's background (Model(background=...)): "
             "pass the model the result was solved with."
         )
-    importlib.import_module("gfem._incident").refuse_traced_planes(
-        "cross_sections", background
-    )
     xs = importlib.import_module("gfem._engine.cross_sections")
     xs.check_lossless(background)
     i0 = _intensity(wave, intensity, frequencies, background)
@@ -1824,10 +1822,6 @@ def cross_sections(
                 f"The kept field of {source!r} carries no incident part: solve "
                 "again to measure its cross sections."
             )
-        importlib.import_module("gfem._incident").refuse_traced_planes(
-            "cross_sections",
-            field._incident.background,  # noqa: SLF001
-        )
         pf = importlib.import_module("gfem._engine.power_flow")
         where = pf.surface_of(field, truncation(model).side, model)
         curved.refuse_tets(
@@ -1836,11 +1830,17 @@ def cross_sections(
             where.layer,
             "The truncation layer of gfem.cross_sections",
         )
-        xs.check_truncation_layer(model, background, where)
+        # a traced plane is matched with the mesh on the host, where both are
+        # concrete (the kernel runs the same check there)
+        planes = traced_planes(background)
+        if not planes:
+            xs.check_truncation_layer(model, background, where)
         xs.check_side(model, where, "cross_sections")
         from gfem._power_flow import balance
 
-        out = balance(field, where, model, mode="cross_sections")
+        out = balance(
+            field, where, model, mode="cross_sections", truncation_on_host=planes
+        )
         absorbed.append(out["absorption"])
         scattered.append(out["scattering"])
     absorption = jnp.stack(absorbed) / i0
