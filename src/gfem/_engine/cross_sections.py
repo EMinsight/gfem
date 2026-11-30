@@ -31,7 +31,7 @@ surface is refused, so the rows it reads are exact.
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -61,6 +61,7 @@ from gfem.errors import NonDifferentiableError
 from gfem.mesh import _TET_EDGES
 
 if TYPE_CHECKING:
+    from gfem._engine.driven import DrivenOperator
     from gfem._engine.power_flow import Flux, Surface
     from gfem._field import Field
     from gfem._incident import IncidentPart
@@ -212,12 +213,20 @@ class IncidentReading:
         pairing: :math:`b` on the DOFs of the side's closure, zero elsewhere.
         scale: :math:`c`, the flux's divisor at the field's ω.
         layout: How the DOFs lie across ranks.
+        model: The background model :math:`A_\mathrm{bg}` is built on.
+        operator: The background's driven operator, without its port pieces'
+            weights (those are not in :math:`b`).
+        mask: The DOFs of the side's closure that are free: where
+            :math:`\ell = \bar e` pairs :math:`b`.
     """
 
     incident: np.ndarray
     pairing: np.ndarray
     scale: float
     layout: DofLayout = ONE_PROCESS
+    model: Model | None = None
+    operator: DrivenOperator | None = None
+    mask: np.ndarray | None = None
 
     def load(self, e: np.ndarray) -> float:
         r""":math:`\operatorname{Im}(e_S^H b)/c`."""
@@ -227,6 +236,54 @@ class IncidentReading:
     def load_pullback(self) -> np.ndarray:
         """JAX's gradient of `load` in ``e`` (``dP/dx - i dP/dy``)."""
         return 1j * np.conj(self.pairing) / self.scale
+
+    def load_nodes(
+        self, e: np.ndarray, omega: float, comm: Any = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""The load's node derivative at fixed coefficients, in two parts.
+
+        With :math:`\ell = m\odot\bar e` (``mask``) the load is
+        :math:`\operatorname{Im}(\ell^\mathsf{T} A_\mathrm{bg}\,\chi\Pi w)/c`,
+        and its variation by the node coordinates is
+
+        .. math::
+
+            \operatorname{Im}(\ell^\mathsf{T}\,\delta A_\mathrm{bg}\,
+            \chi\Pi w)/c
+            + \operatorname{Re}(y^\mathsf{T}\,\delta(\chi\Pi w)),
+            \qquad y = -\tfrac{i}{c}A_\mathrm{bg}^\mathsf{T}\ell,
+
+        the first through the node pass of the background's pieces on the
+        pair :math:`(\ell, \chi\Pi w)` (the weights of
+        `gfem._engine.power_flow.node_pullback`), the second the cotangent
+        :math:`y` of the incident coefficients (`incident_node_pullback`).
+
+        Returns:
+            The first term, ``(n_nodes, 3)`` per metre (under ranks this
+            rank's part), and :math:`y`, on the field's rows.
+        """
+        from gfem._engine.domain import em_region
+        from gfem._engine.driven import operator_terms
+        from gfem._engine.sensitivity import _node_pass
+
+        bg, bg_model = self.operator, self.model
+        if bg is None or bg_model is None or self.mask is None:  # pragma: no cover
+            raise RuntimeError("This reading holds no background operator.")
+        ell = np.where(self.mask, np.conj(e), 0.0)
+        pieces = [(k, p) for k, p in enumerate(bg.pieces) if p.kind != "port"]
+        weights = {
+            p.name: -1j * complex(p.theta(omega)) / self.scale for _, p in pieces
+        }
+        pair = bg.pair(
+            ell, self.incident, weights=weights, domain=em_region(bg_model, bg.built)
+        )
+        direct = _node_pass(
+            bg_model, [pair], operator_terms(bg_model, bg, nodes=False), comm
+        )
+        transposed = np.zeros(ell.shape, complex)
+        for k, p in pieces:
+            transposed += complex(p.theta(omega)) * bg.apply(k, ell)
+        return direct, (-1j / self.scale) * transposed
 
 
 def reading(
@@ -241,8 +298,9 @@ def reading(
     """The `IncidentReading` of ``field`` on ``where`` (see the module docstring)."""
     omega = float(np.real(np.asarray(field.omega)))
     comm = field._communicator  # noqa: SLF001
+    bg_model = background_model(model, part.background)
     bg = driven_operator(
-        background_model(model, part.background),
+        bg_model,
         field.order,
         paired=False,
         comm=comm,
@@ -254,10 +312,14 @@ def reading(
         if piece.kind != "port":
             b += complex(piece.theta(omega)) * bg.apply(k, w)
     b[~free_mask(bg.space.FreeDofs(), bg.space.ndof)] = 0
-    mask = pf.dofs(bg, where.tie, where.inside, where.inside)
+    free = free_mask(bg.space.FreeDofs(), bg.space.ndof)
+    mask = pf.dofs(bg, where.tie, where.inside, where.inside) & free
     return IncidentReading(
         incident=w,
         pairing=np.where(mask, b, 0.0),
         scale=flux._scale(omega),  # noqa: SLF001
         layout=flux.layout,
+        model=bg_model,
+        operator=bg,
+        mask=mask,
     )

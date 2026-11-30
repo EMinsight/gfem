@@ -1,4 +1,4 @@
-r"""Node gradients of the readers that subtract the incident field, at frozen coefficients.
+r"""Node gradients of readers of an incident column, at frozen coefficients.
 
 A one-cell cube of a lossy dielectric in air in a perfectly matched layer
 (`multipole_cases.cube`, order 2), solved once under a plane wave. Its kept
@@ -18,7 +18,6 @@ of the derivative, and its round-off is :math:`1.5\,\delta f/(h f')` with
 
 import dataclasses
 
-import jax
 import jax.numpy as jnp
 import multipole_cases as mc
 import numpy as np
@@ -69,8 +68,8 @@ def _check(case, objective, seed):
     rng = np.random.default_rng(seed)
     directions = []
     for d in unit_directions(rng, nodes.shape, 2):
-        d = d * ~pml[:, None]
-        directions.append(d / np.linalg.norm(d))
+        moved = d * ~pml[:, None]
+        directions.append(moved / np.linalg.norm(moved))
     assert_gradient_matches(
         lambda x: objective(*_frozen(case, x)),
         jnp.asarray(nodes),
@@ -91,8 +90,27 @@ def _g(case, part):
 def test_the_parts_of_the_field_by_the_node_coordinates(case, part):
     g = _g(case, part)
 
-    def objective(model, result):
+    def objective(_model, result):
         u = result.e_field(F, "w", part=part).coefficients
         return jnp.real(jnp.sum(g * u)) + jnp.sum(jnp.abs(u) ** 2) / u.size
 
     _check(case, objective, 31)
+
+
+@pytest.mark.parametrize("quantity", ["scattering", "absorption", "extinction"])
+def test_cross_sections_by_the_node_coordinates(case, quantity):
+    # one at a time: each reader term (the flux at the scattered field, the
+    # load's background pass, the incident transport) enters them unequally
+    def objective(model, result):
+        xs = gfem.cross_sections(result, "w", model=model)
+        return 1e12 * getattr(xs, quantity)[0]
+
+    _check(case, objective, 32)
+
+
+@pytest.mark.parametrize("side", ["scat", ("scat", "air")], ids=str)
+def test_the_corrected_power_flow_by_the_node_coordinates(case, side):
+    def objective(model, result):
+        return 1e15 * gfem.power_flow(result.e_field(F, "w"), side, model=model)
+
+    _check(case, objective, 33)

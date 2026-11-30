@@ -60,7 +60,7 @@ class _IncidentKernel(RoleKernel):
         self,
         values: dict[str, np.ndarray],
         cotangents: dict[str, np.ndarray],
-        wanted: tuple[str, ...],
+        _wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
         field = self._at(values["nodes"])
         part = field._incident  # noqa: SLF001
