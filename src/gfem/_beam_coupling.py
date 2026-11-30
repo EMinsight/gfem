@@ -30,7 +30,7 @@ import numpy as np
 
 from gfem import _curved as curved
 from gfem._adjoint.measure import measure
-from gfem._checks import is_traced
+from gfem._checks import is_traced, require_fixed_frequency
 from gfem._dim2 import refuse_entry
 from gfem._field_kernels import (
     Role,
@@ -153,6 +153,9 @@ def beam_coupling(
         ``(n_freq,)`` complex, √W, one value per kept frequency of ``name``.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result``, ``beam`` or ``model`` is of the wrong type,
             or ``side`` is neither names, a predicate nor ``None``.
         KeyError: ``name`` is neither an excited port nor a source.
@@ -182,6 +185,7 @@ def beam_coupling(
         raise TypeError(
             f"beam_coupling needs model= a gfem.Model, got {type(model).__name__}."
         )
+    require_fixed_frequency(result.s.frequency, "beam_coupling")
     if not isinstance(beam, (GaussianBeam, IncidentField)):
         raise TypeError(
             "beam_coupling's beam is the incoming beam, a gfem.GaussianBeam or a "

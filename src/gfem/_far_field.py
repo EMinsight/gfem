@@ -33,7 +33,7 @@ import scipy.constants as const
 from gfem import _curved as curved
 from gfem import _incident, _pml
 from gfem._adjoint.measure import measure
-from gfem._checks import check_fixed, is_traced
+from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import refuse_entry
 from gfem._field_kernels import (
     Role,
@@ -277,6 +277,9 @@ def far_field(
         broadcast shape of ``theta`` and ``phi``.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result`` or ``model`` is of the wrong type, or ``side``
             is neither names, a predicate nor ``None``.
         KeyError: ``name`` is neither an excited port nor a source.
@@ -313,6 +316,7 @@ def far_field(
         raise TypeError(
             f"far_field needs model= a gfem.Model, got {type(model).__name__}."
         )
+    require_fixed_frequency(result.s.frequency, "far_field")
     theta_b, phi_b = _angles(theta, phi)
     names = side_names(side, "far_field", default="the layer touching the truncation")
     source = result.sources.get(name)
