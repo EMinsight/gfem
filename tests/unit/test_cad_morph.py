@@ -6,6 +6,7 @@ import importlib
 import signal
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 import cad_cases as cc
@@ -121,14 +122,40 @@ def test_the_strip_velocities_are_the_side_walls_moving_by_half_a_unit():
     # below 1e-11 on planes and cylinders; 1e-9 leaves two orders of margin and
     # is far below the 0.5 that tells a wall from a node at rest.
     atol = 1e-9
-    np.testing.assert_allclose(
-        v[:, :, 0], cc.strip_velocity(x, cc.W0, cc.T0), rtol=0, atol=atol
+    # The core's end edges along y (on the box faces x = 0 and 2, at the core's
+    # base and top) are straight curves, and their nodes slide with the end
+    # vertices: the vertices move by -1/2 and +1/2, so a node at y - 1 = s w / 2
+    # moves by s / 2 = (y - 1) / w, exactly as on a line. The closest-point rule
+    # would give them 0 and crush the edge's last segment. Round-off of the
+    # fraction is a few ulp, far below atol.
+    expected = cc.strip_velocity(x, cc.W0, cc.T0)
+    end_edge = (
+        ((np.abs(x[:, 0]) < cc.MATCH) | (np.abs(x[:, 0] - cc.BOX[0]) < cc.MATCH))
+        & (
+            (np.abs(x[:, 2] - cc.Z0) < cc.MATCH)
+            | (np.abs(x[:, 2] - cc.Z0 - cc.T0) < cc.MATCH)
+        )
+        & (np.abs(x[:, 1] - 1) < cc.W0 / 2 - cc.MATCH)
     )
+    assert np.count_nonzero(end_edge) > 4
+    expected[end_edge, 1] = (x[end_edge, 1] - 1) / cc.W0
+    np.testing.assert_allclose(v[:, :, 0], expected, rtol=0, atol=atol)
     top = np.zeros_like(x)
     on_top = (np.abs(x[:, 2] - (cc.Z0 + cc.T0)) < cc.MATCH) & (
         np.abs(x[:, 1] - 1) < cc.W0 / 2 + cc.MATCH
     )
     top[on_top, 2] = 1.0
+    # Likewise the four vertical core edges (z from the base to the top, the
+    # base vertices fixed and the top ones moving by 1) slide linearly:
+    # (z - Z0) / T0, exact up to a few ulp.
+    corner = (
+        ((np.abs(x[:, 0]) < cc.MATCH) | (np.abs(x[:, 0] - cc.BOX[0]) < cc.MATCH))
+        & (np.abs(np.abs(x[:, 1] - 1) - cc.W0 / 2) < cc.MATCH)
+        & (x[:, 2] > cc.Z0 + cc.MATCH)
+        & (x[:, 2] < cc.Z0 + cc.T0 - cc.MATCH)
+    )
+    assert np.count_nonzero(corner) >= 4
+    top[corner, 2] = (x[corner, 2] - cc.Z0) / cc.T0
     np.testing.assert_allclose(v[:, :, 1], top, rtol=0, atol=atol)
     assert np.count_nonzero(v[:, :, 0].any(axis=1)) > 100
 
@@ -909,6 +936,89 @@ def test_a_patch_outline_on_a_flat_face_keeps_its_design_velocity():
         area(morph({"width": w0 + step}).nodes) - area(morph.model.mesh.imported_nodes)
     ) / step
     assert slope == pytest.approx(1.0, rel=0, abs=1e-9)
+
+
+#: The sheet's length, edge size and the element size it is meshed at,
+#: micrometres.
+SHEET_L, SHEET_LC = 1.0, 0.2
+
+
+def sheet_build(length):
+    """A rectangle sheet in a box: its left side fixed, its right one at ``length``."""
+    gm = _cad.import_gmsh()
+    occ = gm.model.occ
+    box = occ.addBox(0, 0, 0, 4, 3, 2)
+    sheet = occ.addRectangle(1, 1, 1, length, 1.0)
+    occ.fragment([(3, box)], [(2, sheet)])
+    occ.synchronize()
+    gm.model.addPhysicalGroup(3, [t for _, t in gm.model.getEntities(3)], name="clad")
+    flat = [
+        t
+        for _, t in gm.model.getEntities(2)
+        if (bb := gm.model.getBoundingBox(2, t))[5] - bb[2] < cc.PAD
+        and abs(bb[2] - 1) < cc.PAD
+        and bb[3] - bb[0] < 3.9
+    ]
+    gm.model.addPhysicalGroup(2, flat, name="sheet")
+    # Fine on the sheet, coarse (3x) in the box, as around a patch in air: a
+    # sheet edge moving by two element sizes then has room to push the volume.
+    corners = gm.model.getBoundary([(2, t) for t in flat], recursive=True)
+    gm.model.mesh.setSize(corners, SHEET_LC)
+    gm.option.setNumber("Mesh.MeshSizeMax", 3 * SHEET_LC)
+
+
+@pytest.mark.usefixtures("gmsh")
+def test_nodes_on_the_straight_edges_of_a_lengthening_sheet_slide_linearly():
+    cad = _cad.build_cad(sheet_build, {"length": SHEET_L}, "um")
+    x = np.asarray(cad.mesh.imported_nodes) / UM
+    v = cad.velocity.reshape(-1, 3)
+    # The long edges y = 1 and 2 run from the fixed side (velocity 0) to the
+    # moving one (1), so a node at fraction t = (x - 1) / L has velocity t.
+    # The fraction and the central difference of linear coordinates are exact
+    # up to round-off: half an ulp of a coordinate below 4 um (4.4e-16) twice
+    # over the step difference 2 h = 2^-14 um (the box diagonal is 5.4 um, so
+    # h = 2^round(log2(eps^(1/3) 5.4)) = 2^-15) gives 4.4e-16 * 2 / 6.1e-5 =
+    # 1.4e-11 per um; 1e-9 leaves a factor 70 and is far below the 1/5 spacing
+    # of the fractions.
+    on_long = (
+        (np.abs(x[:, 2] - 1) < cc.MATCH)
+        & (np.abs(np.abs(x[:, 1] - 1.5) - 0.5) < cc.MATCH)
+        & (x[:, 0] > 1 + cc.MATCH)
+        & (x[:, 0] < 1 + SHEET_L - cc.MATCH)
+    )
+    assert np.count_nonzero(on_long) >= 8
+    np.testing.assert_allclose(
+        v[on_long, 0], (x[on_long, 0] - 1) / SHEET_L, rtol=0, atol=1e-9
+    )
+    np.testing.assert_allclose(v[on_long][:, 1:], 0.0, rtol=0, atol=1e-9)
+
+
+@pytest.mark.usefixtures("gmsh")
+@pytest.mark.parametrize("sign", [1, -1], ids=["lengthen", "shorten"])
+def test_a_sheet_moves_by_two_elements_without_a_quality_warning(sign):
+    morph = gfem.shape.cad_morph(sheet_build, {"length": SHEET_L}, clad_model)
+    # A move of two element sizes: the closest-point rule left the long edges'
+    # nodes in place and crushed the end segment, so shortening by this much
+    # inverted elements.
+    move = sign * 2 * SHEET_LC
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.MeshQualityWarning)
+        moved = morph({"length": SHEET_L + move})
+    # The sheet's long edges stay evenly spaced: the nodes slid by their
+    # fraction of the move, so every spacing scales by the same factor
+    # (1 + move / L) up to the round-off of the coordinates (1e-15 um), tested at 1e-9.
+    x0 = np.asarray(morph.model.mesh.imported_nodes) / UM
+    x1 = np.asarray(moved.nodes) / UM
+    on_long = (
+        (np.abs(x0[:, 2] - 1) < cc.MATCH)
+        & (np.abs(np.abs(x0[:, 1] - 1.5) - 0.5) < cc.MATCH)
+        & (x0[:, 0] > 1 - cc.MATCH)
+        & (x0[:, 0] < 1 + SHEET_L + cc.MATCH)
+    )
+    scale = (SHEET_L + move) / SHEET_L
+    np.testing.assert_allclose(
+        x1[on_long, 0] - 1, scale * (x0[on_long, 0] - 1), rtol=0, atol=1e-9
+    )
 
 
 @pytest.mark.usefixtures("gmsh")
