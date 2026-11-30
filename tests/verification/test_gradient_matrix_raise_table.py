@@ -2852,12 +2852,39 @@ for _name, _ports in OFFSET_PORTS.items():
             _reads = _name.startswith("driven_") and _out in OFFSET_READERS
             EXPECTED[(_name, _out, _kind)] = GRADIENT if _reads else ZERO
 
-# A driven problem's frequency is a leaf, so that a solve runs under jax.jit
-# or jax.vmap over it, but no gradient with respect to it is verified in this
-# version: every driven output raises. The result's own frequency
+# A driven problem's frequency is a leaf. Its gradient is verified on a uniform
+# sweep with lumped ports, on one process: the solve's outputs follow it (S,
+# the port waves, the kept fields and their angular frequency, the emitted
+# power), the reference impedances and the fields' mesh do not (an exact
+# zero), and a diagnostic raises. Every other configuration raises: the
+# adaptive sweep, a Bloch wave vector, a Floquet or wave port, an incident
+# field, and a layer whose reference frequency is not pinned (the dipole
+# cases: a wave port and an unpinned layer). The result's own frequency
 # (``s._frequency``) is the problem's passed through, a constant of every
 # other input: it raises where the solve refuses that input (as ``s.values``
 # does) and is an exact zero elsewhere.
+FREQUENCY_CASES = (
+    "driven",
+    "driven_blend",
+    "driven_law",
+    "driven_law_absorbing",
+    "driven_lumped",
+    "driven_periodic_law",
+    "driven_periodic_plain",
+    "driven_sheet",
+)
+#: The outputs of a frequency case that do not depend on the frequency.
+FREQUENCY_FREE = ("s.z_ref", "mesh.nodes")
+#: The outputs of a frequency case that are not differentiable at all.
+FREQUENCY_RAISES = ("port_residual",)
+
+
+def _frequency_cell(name: str, out: str) -> str:
+    if name not in FREQUENCY_CASES or any(r in out for r in FREQUENCY_RAISES):
+        return RAISES
+    return ZERO if out.endswith(FREQUENCY_FREE) else GRADIENT
+
+
 DRIVEN_NAMES = sorted({c[0] for c in EXPECTED if c[0].startswith("driven")})
 for _name in DRIVEN_NAMES:
     for _out, _kind in [(c[1], c[2]) for c in EXPECTED if c[0] == _name]:
@@ -2866,7 +2893,7 @@ for _name in DRIVEN_NAMES:
                 RAISES if EXPECTED[(_name, _out, _kind)] == RAISES else ZERO
             )
     for _out in {c[1] for c in EXPECTED if c[0] == _name}:
-        EXPECTED[(_name, _out, FREQUENCY_KIND)] = RAISES
+        EXPECTED[(_name, _out, FREQUENCY_KIND)] = _frequency_cell(_name, _out)
 
 
 def _cells(cases):

@@ -3,8 +3,10 @@
 Every frequency-valued structure of the solve (the swept port modes, the
 layer's stretch, the systems) is built on the host from the concrete
 frequency, so a traced frequency gives the eager solve's S. Its gradient is
-not verified in this version, and the configurations whose structure the
-frequency shapes before the host refuse a traced frequency at construction.
+verified with lumped ports and point dipoles (tests/verification); beside a
+wave port, under MPI ranks, and for port waves read by reciprocity it raises
+naming the input. The configurations whose structure the frequency shapes
+before the host refuse a traced frequency at construction.
 """
 
 from pathlib import Path
@@ -111,12 +113,36 @@ def test_a_concrete_solve_keeps_a_tuple_frequency(lumped):
     assert gfem.Driven(5e9).frequency == (5e9,)
 
 
-def test_the_frequency_gradient_raises_naming_the_input(lumped):
+def test_the_frequency_gradient_beside_a_wave_port_raises_naming_both(lines):
+    model, (grid, _) = lines["wave"]
+
+    def objective(f):
+        return jnp.sum(jnp.real(_s(model)(f)))
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"problem\.frequency.*wave ports \('p1'"
+    ):
+        jax.grad(objective)(jnp.asarray(grid))
+
+
+def test_the_frequency_gradient_of_a_lumped_line_is_finite(lumped):
     def objective(f):
         return jnp.sum(jnp.real(_s(lumped)(f)))
 
-    with pytest.raises(gfem.NonDifferentiableError, match=r"problem\.frequency"):
-        jax.grad(objective)(5e9)
+    gradient = jax.grad(objective)(jnp.asarray([5e9, 6e9]))
+    assert gradient.shape == (2,)
+    assert np.isfinite(gradient).all()
+    assert np.abs(gradient).max() > 0
+
+
+def test_port_waves_read_by_reciprocity_refuse_the_frequency(lumped):
+    dipole = gfem.ElectricDipole(
+        "d", position=(2.3e-3, 0.7e-3, 0.37e-3), moment=(0, 1e-12, 0)
+    )
+    problem = gfem.Driven(5e9, sources=[dipole], source_fields=False)
+    reason = DrivenRule(lumped, problem, OPTIONS).unsupported_input(FREQUENCY_KIND)
+    assert reason is not None
+    assert "source_fields=False" in reason
 
 
 # --- refusals of a traced frequency ---------------------------------------------
