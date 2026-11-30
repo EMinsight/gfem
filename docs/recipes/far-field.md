@@ -148,9 +148,10 @@ orders 2 and 3.
 
 ## Ground planes
 
-A flat PEC or PMC exterior face that the layer meets is a
-{term}`ground plane`: the model ends on it instead of a layer, and the far
-field is that of the sources and their images above it. The same dipole
+A flat exterior face that the layer meets, PEC or PMC wherever the layer
+touches it, is a {term}`ground plane`: the model ends on it instead of a
+layer, and the far field is that of the sources and their images above it. A
+surface conductor may lie on the face inside the far-field side. The same dipole
 $0.21\lambda$ above a PEC ground gives, at order 3, the pattern of the dipole
 and its image to 0.2 %.
 
@@ -201,5 +202,6 @@ comes from one port-fed solve:
   lossy background raises a `NotImplementedError`.
 - **Every source inside the side**: a source in the layer or outside the side
   raises a `ValueError`.
-- **Ground planes flat, PEC or PMC**: one flat wall only; directions below it
-  raise a `ValueError`.
+- **Ground planes flat, PEC or PMC**: one flat wall only, PEC or PMC
+  wherever the layer meets it (a surface conductor may lie on it inside the
+  side); directions below it raise a `ValueError`.
