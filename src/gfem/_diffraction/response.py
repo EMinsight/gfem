@@ -127,13 +127,18 @@ def _check_wave_vector(who: str, k: Any) -> tuple[float, float, float] | None:
 
 
 def _check_offsets(
-    who: str, offsets: Mapping[str, Any], ports: tuple[str, ...]
+    who: str, offsets: Mapping[str, Any] | None, ports: tuple[str, ...]
 ) -> dict[str, float]:
-    """One offset >= 0 m per port, in port order, 0 where ``offsets`` has none."""
+    """One offset >= 0 m per port, in port order, 0 where ``offsets`` has none.
+
+    ``None`` is refused like any other value that is not a mapping.
+    """
     bad = ValueError(
         f"{who}: offsets must map ports of the response to finite distances "
         f">= 0 m, got {offsets!r}."
     )
+    if offsets is None:
+        raise bad
     if is_traced(dict(offsets)):
         raise NonDifferentiableError(
             f"{who}: a response holds its port offsets as constants of the cell; "

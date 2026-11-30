@@ -313,13 +313,16 @@ def test_floquet_port_construction_checks(kwargs, error, match):
         gfem.FloquetPort(name, surface, **args)
 
 
-def test_a_floquet_port_offset_is_static():
+def test_a_floquet_port_offset_is_a_design_input():
+    # a traced offset is held as is by the constructor: the port returns it
+    # unchanged, so the derivative of the held value is exactly 1
     def f(x):
-        gfem.FloquetPort("p", "top", polarization="TE", offset=x)
-        return x
+        return gfem.FloquetPort("p", "top", polarization="TE", offset=x).offset
 
-    with pytest.raises(gfem.NonDifferentiableError, match=r"FloquetPort\.offset"):
-        jax.grad(f)(1e-6)
+    assert float(jax.grad(f)(1e-6)) == 1.0
+    # a concrete offset keeps the static contract: finite and >= 0 m
+    with pytest.raises(ValueError, match=r"FloquetPort 'p': offset must be >= 0 m"):
+        gfem.FloquetPort("p", "top", polarization="TE", offset=-1e-6)
 
 
 # --- the face, the order table and the cap warning ------------------------------

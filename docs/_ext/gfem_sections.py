@@ -50,8 +50,20 @@ CLASSES = {
     ),
     "sheet fill": ("fill",),
     "sources": ("heat", "drive", "power"),
-    # the driven frequency: a leaf with no verified gradient yet
-    None: ("lumped", "boundary_value", "doping", "bias", "frequency"),
+    # the driven frequency: a leaf with no verified gradient yet; the port
+    # offsets, bend and stack plane are model geometry leaves whose gradients
+    # the matrix does not tag by class
+    None: (
+        "lumped",
+        "boundary_value",
+        "doping",
+        "bias",
+        "frequency",
+        "port_offset",
+        "bend_radius",
+        "bend_axis",
+        "stack_plane",
+    ),
 }
 
 
