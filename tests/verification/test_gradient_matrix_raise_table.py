@@ -22,9 +22,9 @@ import math
 import warnings
 from pathlib import Path
 
+import bend_cases as bc
 import jax
 import jax.numpy as jnp
-import bend_cases as bc
 import kerr_driven_cases as kdc
 import line_port_cases as lpc
 import loaded_line as lv
@@ -2626,7 +2626,7 @@ SINGLE_CASES = {
     ),
     "port_mode": lambda _: _port_model(law=False),
     "port_mode_law": lambda _: _port_model(law=True),
-    "port_mode_bend": lambda r: _bend_model(r),
+    "port_mode_bend": _bend_model,
     "driven": lambda r: (
         _fixture(r, "driven_model"),
         gfem.Driven(frequency=5e9, keep_fields=True),
