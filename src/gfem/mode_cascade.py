@@ -81,7 +81,7 @@ class CascadeResult:
     gamma: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
     gamma_mismatch: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
     polarization: Polarization | None = None
-    offsets: NamedValues = dataclasses.field(default_factory=NamedValues)
+    offsets: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the offsets as names (static) and distances (leaves)."""
