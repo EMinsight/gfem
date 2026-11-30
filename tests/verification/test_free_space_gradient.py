@@ -718,10 +718,10 @@ def particle_on_film(tmp_path_factory):
     )
 
 
-# Measured, not derived from the step alone: the fourth-order difference at
-# 1e-9 m on elements of 0.125 um has truncation far below round-off (h/L =
-# 8e-3), whose bound is 1.5 delta/h in the step's unit with delta ~ 1e-15
-# relative, a few 1e-8 over a derivative of the size of the value.
+# Measured against this step: the gradient matches the fourth-order difference
+# to 9e-11 and 1e-11 along the two directions (2e-8 and 5e-9 at 4 nm, where the
+# h^4 truncation shows), under the 1e-6 gate by 1e4. Without the stack-plane
+# slide the forward refuses the first moved mesh.
 def test_the_extinction_of_a_particle_on_a_film_by_the_node_coordinates(
     particle_on_film,
 ):
