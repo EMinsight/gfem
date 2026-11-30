@@ -8,9 +8,9 @@ wrapper (`gfem._adjoint.measure`):
 
 - the field coefficients: differentiable, unless the field is formed from
   an adaptive sweep's frozen basis;
-- the node coordinates: differentiable (a `gfem.GaussianBeam` is read at
-  the moved quadrature points; an `gfem.IncidentField` is frozen on the
-  imported mesh and refused once its layer moves);
+- the node coordinates: differentiable (a `gfem.GaussianBeam` or
+  `gfem.LaguerreGaussianBeam` is read at the moved quadrature points; an
+  `gfem.IncidentField` is frozen on the imported mesh and refused once its layer moves);
 - ``omega``: read, not differentiable;
 - the model's materials in the layer: read, not differentiable (a design
   there raises).
@@ -43,7 +43,13 @@ from gfem._field_kernels import (
     reduced_reason,
 )
 from gfem._power_flow import concrete_field, side_names
-from gfem._sources import INCIDENT, GaussianBeam, IncidentField
+from gfem._sources import (
+    INCIDENT,
+    BesselBeam,
+    GaussianBeam,
+    IncidentField,
+    LaguerreGaussianBeam,
+)
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
@@ -55,8 +61,9 @@ if TYPE_CHECKING:
 
 __all__ = ["beam_coupling"]
 
-#: A `gfem.GaussianBeam` seen with less power than this through the side is
-#: clipped by it: part of the beam misses the layer.
+#: A `gfem.GaussianBeam` or `gfem.LaguerreGaussianBeam` seen with less power
+#: than this through the side is clipped by it: part of the beam misses the
+#: layer.
 CLIPPED = 0.999
 #: The share of the beam's power through the layer that crosses the
 #: truncation where the side's surface meets it (the layer's open ends):
@@ -75,7 +82,7 @@ LAYER_REASON = (
 def beam_coupling(
     result: DrivenResult,
     name: str,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     *,
     model: Model,
     side: str | Sequence[str] | Callable[[np.ndarray], np.ndarray] | None = None,
@@ -108,10 +115,10 @@ def beam_coupling(
     the reaction of the far field (`gfem.far_field`) with the beam as test
     field, scaled so that the beam carries 1 W through the side. The phase
     is referred to the beam's own (a `gfem.GaussianBeam`'s zero focal
-    phase). A `gfem.GaussianBeam` that shows less than 0.999 W through the
-    side is clipped by it, and warns; so does any beam of which more than
-    a thousandth of the power through the layer crosses the truncation where
-    the side's surface meets it.
+    phase). A `gfem.GaussianBeam` or `gfem.LaguerreGaussianBeam` that shows
+    less than 0.999 W through the side is clipped by it, and warns; so does
+    any beam of which more than a thousandth of the power through the layer
+    crosses the truncation where the side's surface meets it.
 
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same coupling. An `gfem.IncidentField` beam is
@@ -136,9 +143,10 @@ def beam_coupling(
         name: The excited port, or the source, whose field couples (an
             incident-field column's scattered field).
         beam: The incoming beam, as the fiber launches it toward the device:
-            a `gfem.GaussianBeam` or a `gfem.IncidentField` (its curl from
-            its moment interpolant on the layer). Its own medium is the
-            layer's: no background is needed.
+            a `gfem.GaussianBeam`, a `gfem.LaguerreGaussianBeam` or a
+            `gfem.IncidentField` (its curl from its moment interpolant on
+            the layer). Its own medium is the layer's: no background is
+            needed.
         model: The model the result was solved on.
         side: ``None`` (the default): the physical elements touching the
             truncation face (a plane of `gfem.Absorbing` faces or of the
@@ -182,10 +190,19 @@ def beam_coupling(
         raise TypeError(
             f"beam_coupling needs model= a gfem.Model, got {type(model).__name__}."
         )
-    if not isinstance(beam, (GaussianBeam, IncidentField)):
+    if isinstance(beam, BesselBeam):
         raise TypeError(
-            "beam_coupling's beam is the incoming beam, a gfem.GaussianBeam or a "
-            f"gfem.IncidentField, got {type(beam).__name__}."
+            f"beam_coupling's beam {beam.name!r} is a gfem.BesselBeam, which carries "
+            "infinite power: its coupling would depend on the extent of the side. "
+            "Give a gfem.LaguerreGaussianBeam, a gfem.GaussianBeam or a "
+            "gfem.IncidentField."
+        )
+    if not isinstance(beam, (GaussianBeam, LaguerreGaussianBeam, IncidentField)):
+        raise TypeError(
+            "beam_coupling's beam is the incoming beam, a "
+            "gfem.LaguerreGaussianBeam, a gfem.GaussianBeam or a gfem.IncidentField, "
+            "got "
+            f"{type(beam).__name__}."
         )
     names = side_names(
         side, "beam_coupling", default="the layer at the beam's entrance"
@@ -247,7 +264,7 @@ def _check_power(
     layer: CouplingLayer,
     nodes: np.ndarray,
     frequency: float,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
 ) -> None:
     """Raise for a beam bringing no power into the side; warn for a clipped one."""
     power = kernel.power(nodes, 2 * math.pi * frequency)
@@ -268,7 +285,7 @@ def _check_power(
             "through the layer. Put the side's surface at least one element away "
             "from the truncation under the beam, or leave side=None."
         )
-    if isinstance(beam, GaussianBeam) and power < CLIPPED:
+    if isinstance(beam, (GaussianBeam, LaguerreGaussianBeam)) and power < CLIPPED:
         _warn_clipped(
             beam, f"carries {power:.4g} W through the side's layer", frequency
         )
@@ -282,7 +299,9 @@ def _check_power(
 
 
 def _warn_clipped(
-    beam: GaussianBeam | IncidentField, what: str, frequency: float
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
+    what: str,
+    frequency: float,
 ) -> None:
     warnings.warn(
         f"The beam {beam.name!r} {what} at {frequency:.6g} Hz: the side "
@@ -298,7 +317,7 @@ def _kernel(
     field: Field,
     model: Model,
     layer: CouplingLayer,
-    beam: GaussianBeam | IncidentField,
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
     reference: tuple[np.ndarray, np.ndarray] | None,
 ) -> tuple[_CouplingKernel, dict[str, Any]]:
     """The kernel of one field and its named inputs."""
@@ -376,7 +395,7 @@ class _CouplingKernel(RoleKernel):
         model_def: tuple[Any, tuple[str, ...]],
         topology: Any,
         layer: CouplingLayer,
-        beam: GaussianBeam | IncidentField,
+        beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
         reference: tuple[np.ndarray, np.ndarray] | None,
         order: int,
         imported: np.ndarray,
@@ -467,7 +486,8 @@ class _CouplingKernel(RoleKernel):
                 f"layer have moved (up to {d:.3g} m), so the beam would move with "
                 "them. Measure on a side whose layer boundary_morph holds (the "
                 "default side, next to the truncation), or give the beam as a "
-                "gfem.GaussianBeam, which is read at the moved nodes."
+                "gfem.GaussianBeam or gfem.LaguerreGaussianBeam, which is read at the "
+                "moved nodes."
             )
 
     def _values(

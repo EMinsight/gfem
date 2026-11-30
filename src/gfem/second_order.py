@@ -45,7 +45,12 @@ from gfem._checks import is_traced, same_lattice, static_float
 from gfem._materials import Material
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
-from gfem._sources import GaussianBeam, PolarizationSource
+from gfem._sources import (
+    BesselBeam,
+    GaussianBeam,
+    LaguerreGaussianBeam,
+    PolarizationSource,
+)
 from gfem.errors import NonDifferentiableError
 from gfem.thermal import _amplitude, _check_finite, _check_non_negative
 
@@ -75,10 +80,13 @@ class Pump:
     :math:`a_p = \sqrt{P_p}\,e^{i\phi_p}`, as `gfem.electromagnetic_heating`
     feeds ports: a wave port column is 1 W incident (:math:`\sqrt{\mathrm W}`
     at its reference plane), a Floquet port column 1 W per cell and a
-    `gfem.GaussianBeam` column 1 W. A `gfem.PlaneWave`, `gfem.IncidentField` or
-    dipole column is absolute (its amplitude or moment is the drive), so it
-    takes a phase and no power. The result must keep its fields
-    (``Driven(keep_fields=...)``) at ``frequency``.
+    `gfem.GaussianBeam` or `gfem.LaguerreGaussianBeam` column 1 W. A
+    `gfem.PlaneWave`, `gfem.BesselBeam`, `gfem.IncidentField` or dipole column
+    is absolute (its amplitude or moment is the drive), so it takes a phase
+    and no power; a `gfem.BesselBeam` carries infinite power, so its
+    ``incident_power`` is a `TypeError`.
+    The result must keep its fields (``Driven(keep_fields=...)``) at
+    ``frequency``.
 
     Args:
         result: A `gfem.DrivenResult` of a 3D model with a kept field at
@@ -255,7 +263,9 @@ def _drives(
     powers: list[Any] = []
     for name in names:
         source = result.sources.get(name)
-        takes = source is None or isinstance(source, GaussianBeam)
+        takes = source is None or isinstance(
+            source, (GaussianBeam, LaguerreGaussianBeam)
+        )
         if takes:
             if name not in given:
                 raise ValueError(
@@ -267,6 +277,12 @@ def _drives(
             _check_non_negative(value, f"Pump incident_power of {name!r}")
             powers.append(value)
         else:
+            if name in given and isinstance(source, BesselBeam):
+                raise TypeError(
+                    f"Pump incident_power for the BesselBeam column {name!r}: a "
+                    "Bessel beam carries infinite power, so it has no power to "
+                    "set; set BesselBeam(amplitude=...). A phase is accepted."
+                )
             if name in given:
                 kind = type(source).__name__
                 remedy = (

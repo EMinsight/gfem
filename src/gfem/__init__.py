@@ -175,6 +175,7 @@ from gfem.plasma_dispersion import (  # noqa: E402
 )
 from gfem.problems import (  # noqa: E402
     Bend,
+    BesselBeam,
     DampingFrame,
     DCConduction,
     DriftDiffusion,
@@ -185,6 +186,7 @@ from gfem.problems import (  # noqa: E402
     GaussianBeam,
     IncidentField,
     KerrDriven,
+    LaguerreGaussianBeam,
     MagneticDipole,
     MechanicalEigenmode,
     Piezoelectric,
@@ -257,6 +259,7 @@ __all__ = [
     "Background",
     "BandDiagram",
     "Bend",
+    "BesselBeam",
     "BrillouinGain",
     "CascadeResult",
     "Conductor",
@@ -312,6 +315,7 @@ __all__ = [
     "KerrDriven",
     "KerrDrivenResult",
     "KerrNonlinearity",
+    "LaguerreGaussianBeam",
     "LayerClearanceWarning",
     "LinearSolverConvergenceError",
     "Lorentz",

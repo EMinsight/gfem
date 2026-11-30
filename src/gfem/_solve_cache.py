@@ -823,7 +823,8 @@ class SolveCache:
                 f"was neither read from nor stored in it: the IncidentField "
                 f"{function} cannot be keyed, since the key holds data and not "
                 "code. The result is correct. Use gfem.PlaneWave or "
-                "gfem.GaussianBeam, or drop cache= for this call.",
+                "gfem.GaussianBeam, gfem.LaguerreGaussianBeam or gfem.BesselBeam, or "
+                "drop cache= for this call.",
                 SolveCacheWarning,
                 stacklevel=stacklevel,
             )

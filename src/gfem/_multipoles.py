@@ -44,7 +44,7 @@ from gfem._far_field import _measure
 from gfem._field_kernels import engine
 from gfem._power_flow import concrete_field
 from gfem._pytree import readonly, register_fields
-from gfem._sources import INCIDENT, PlaneWave
+from gfem._sources import INCIDENT
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
@@ -649,9 +649,9 @@ def _check_walls(model: Model, entry: str = "multipoles") -> None:
 
 def _incident_amplitude(source: Any, i0: np.ndarray, eta: float) -> np.ndarray:
     r"""The incident amplitude :math:`E_\mathrm{inc}` per frequency, V/m."""
-    if isinstance(source, PlaneWave):
-        return np.full(len(i0), complex(source.amplitude))
-    return np.sqrt(2 * eta * i0).astype(complex)
+    from gfem import _incident
+
+    return _incident.kind_of(source).incident_amplitude(source, i0, eta)
 
 
 def _expand(
@@ -750,7 +750,8 @@ def _check_column(
         )
         raise ValueError(
             f"{entry}: {source!r} is a {kind} column; {what} for an incident "
-            "field (gfem.PlaneWave, gfem.GaussianBeam, gfem.IncidentField). "
+            "field (gfem.PlaneWave, gfem.GaussianBeam, gfem.LaguerreGaussianBeam, "
+            "gfem.BesselBeam, gfem.IncidentField). "
             "For a dipole's or port's radiation, read gfem.far_field."
         )
     wave = result.sources[source]

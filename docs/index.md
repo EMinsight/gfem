@@ -101,6 +101,7 @@ recipes/far-field
 recipes/multipoles
 recipes/point-dipoles
 recipes/optical-force
+recipes/vortex-beam-torque
 ```
 
 ```{toctree}

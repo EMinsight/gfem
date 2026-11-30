@@ -175,6 +175,300 @@ def test_a_gaussian_beam_refuses_bad_parameters(kwargs, match):
         gfem.GaussianBeam("b", **args)
 
 
+# --- LaguerreGaussianBeam --------------------------------------------------------
+
+
+def test_a_laguerre_gaussian_beam_keeps_its_parameters():
+    beam = gfem.LaguerreGaussianBeam(
+        "v",
+        waist=1e-6,
+        focus=(1e-6, 0, 2e-6),
+        theta=3.0,
+        phi=0.5,
+        charge=-2,
+        polarization="LCP",
+    )
+    assert (beam.waist, beam.focus, beam.theta, beam.phi) == (
+        1e-6,
+        (1e-6, 0.0, 2e-6),
+        3.0,
+        0.5,
+    )
+    assert (beam.charge, beam.polarization) == (-2, "LCP")
+    assert isinstance(beam.charge, int)
+    assert repr(beam) == (
+        "LaguerreGaussianBeam('v', waist=1e-06, focus=(1e-06, 0.0, 2e-06), "
+        "theta=3.0, phi=0.5, charge=-2, polarization='LCP')"
+    )
+
+
+def test_a_laguerre_gaussian_beam_defaults_to_no_charge_at_the_origin():
+    beam = gfem.LaguerreGaussianBeam("v", waist=1e-6, theta=0.0, polarization="TE")
+    assert (beam.charge, beam.focus, beam.phi) == (0, (0.0, 0.0, 0.0), 0.0)
+
+
+def test_a_numpy_integer_is_a_charge():
+    beam = gfem.LaguerreGaussianBeam(
+        "v", waist=1e-6, theta=0.0, charge=np.int64(3), polarization="TE"
+    )
+    assert beam.charge == 3
+    assert type(beam.charge) is int
+
+
+@pytest.mark.parametrize("polarization", ["radial", "azimuthal"])
+def test_the_vector_polarizations_are_the_beams_own(polarization):
+    beam = gfem.LaguerreGaussianBeam(
+        "v", waist=1e-6, theta=0.0, polarization=polarization
+    )
+    assert beam.polarization == polarization
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "match"),
+    [
+        ({"waist": 0.0}, ValueError, "LaguerreGaussianBeam.waist must be > 0 m"),
+        ({"focus": (0, 0)}, ValueError, "focus must be 3 coordinates"),
+        ({"theta": 4.0}, ValueError, r"theta must be in \[0, pi\]"),
+        ({"charge": True}, TypeError, "charge must be an integer"),
+        ({"charge": 1.0}, TypeError, "charge must be an integer"),
+        ({"charge": 1.5}, TypeError, "charge must be an integer"),
+        ({"charge": "1"}, TypeError, "charge must be an integer"),
+        ({"charge": 21}, ValueError, r"at most 20 in magnitude .*got 21"),
+        ({"charge": -21}, ValueError, r"at most 20 in magnitude .*got -21"),
+        (
+            {"charge": 1, "polarization": "radial"},
+            ValueError,
+            "'radial' needs charge=0, got charge=1",
+        ),
+        (
+            {"charge": -3, "polarization": "azimuthal"},
+            ValueError,
+            "'azimuthal' needs charge=0, got charge=-3",
+        ),
+        (
+            {"polarization": "s"},
+            ValueError,
+            "'TE', 'TM', 'RCP', 'LCP', 'radial', 'azimuthal' or a Jones",
+        ),
+        ({"polarization": (0, 0)}, ValueError, "Jones pair .* is zero"),
+    ],
+)
+def test_a_laguerre_gaussian_beam_refuses_bad_parameters(kwargs, error, match):
+    args = {"waist": 1e-6, "theta": 0.0, "polarization": "TE"} | kwargs
+    with pytest.raises(error, match=match):
+        gfem.LaguerreGaussianBeam("v", **args)
+
+
+def test_the_largest_charge_is_accepted():
+    for charge in (-20, 20):
+        beam = gfem.LaguerreGaussianBeam(
+            "v", waist=1e-6, theta=0.0, charge=charge, polarization="TM"
+        )
+        assert beam.charge == charge
+
+
+@pytest.mark.parametrize("name", [None, 3, ""])
+def test_a_laguerre_gaussian_beam_needs_a_name(name):
+    with pytest.raises(TypeError, match=r"LaguerreGaussianBeam.name must be"):
+        gfem.LaguerreGaussianBeam(name, waist=1e-6, theta=0.0, polarization="TE")
+
+
+@pytest.mark.parametrize("parameter", ["waist", "theta", "phi", "charge"])
+def test_a_traced_parameter_of_a_laguerre_gaussian_beam_is_not_differentiable(
+    parameter,
+):
+    base = {"waist": 1e-6, "theta": 0.3, "phi": 0.1, "charge": 1}
+
+    def build(x):
+        gfem.LaguerreGaussianBeam("v", **(base | {parameter: x}), polarization="TE")
+        return x
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=rf"LaguerreGaussianBeam.{parameter}"
+    ):
+        jax.grad(build)(float(base[parameter]))
+
+
+def test_a_traced_focus_or_jones_pair_is_not_differentiable():
+    def focus(x):
+        gfem.LaguerreGaussianBeam(
+            "v", waist=1e-6, focus=(0, 0, x), theta=0.0, polarization="TE"
+        )
+        return x
+
+    def pair(x):
+        gfem.LaguerreGaussianBeam("v", waist=1e-6, theta=0.0, polarization=(1, x))
+        return x
+
+    with pytest.raises(gfem.NonDifferentiableError, match="focus"):
+        jax.grad(focus)(0.0)
+    with pytest.raises(gfem.NonDifferentiableError, match="polarization"):
+        jax.grad(pair)(1.0)
+
+
+@pytest.mark.parametrize("polarization", ["radial", "azimuthal"])
+def test_a_gaussian_beam_points_to_the_laguerre_gaussian_one_for_a_vector_beam(
+    polarization,
+):
+    with pytest.raises(ValueError, match=r"gfem\.LaguerreGaussianBeam\(.*charge=0"):
+        gfem.GaussianBeam("b", waist=1e-6, theta=0.0, polarization=polarization)
+
+
+def test_a_plane_wave_keeps_refusing_the_vector_polarizations():
+    with pytest.raises(ValueError, match="'TE', 'TM', 'RCP', 'LCP' or a Jones"):
+        gfem.PlaneWave("w", theta=0.0, polarization="radial")
+
+
+def test_the_reference_intensity_needs_a_model_with_a_background(tmp_path):
+    beam = gfem.LaguerreGaussianBeam("v", waist=1e-6, theta=0.0, polarization="TE")
+    with pytest.raises(TypeError, match=r"LaguerreGaussianBeam 'v' reads its medium"):
+        beam.reference_intensity(1e14, model="no")
+    path = sm.write_msh22(
+        tmp_path / "a.msh", sm.plate(1.0, 1.0, (("a", 1.0),), (1, 1, 1))
+    )
+    bare = gfem.Model(gfem.Mesh.from_gmsh(path), materials={"a": gfem.Material()})
+    with pytest.raises(ValueError, match=r"LaguerreGaussianBeam 'v' travels in"):
+        beam.reference_intensity(1e14, model=bare)
+
+
+def test_the_charge_phase_constant_is_stated_beside_the_bloch_phase():
+    assert gfem.conventions.CHARGE_PHASE.startswith("exp(-i")
+    assert "CHARGE_PHASE" in gfem.conventions.__all__
+
+
+# --- BesselBeam ------------------------------------------------------------------
+
+
+def _bessel(**kwargs):
+    args = {"cone_angle": 0.3, "theta": 0.0, "polarization": "TE"} | kwargs
+    return gfem.BesselBeam("b", **args)
+
+
+def test_a_bessel_beam_keeps_its_parameters():
+    beam = gfem.BesselBeam(
+        "b",
+        cone_angle=0.3,
+        center=(1e-6, 0, 2e-6),
+        theta=3.0,
+        phi=0.5,
+        charge=-2,
+        polarization="LCP",
+        amplitude=2j,
+    )
+    assert (beam.cone_angle, beam.center, beam.theta, beam.phi) == (
+        0.3,
+        (1e-6, 0.0, 2e-6),
+        3.0,
+        0.5,
+    )
+    assert (beam.charge, beam.polarization, beam.amplitude) == (-2, "LCP", 2j)
+    assert isinstance(beam.charge, int)
+    assert repr(beam) == (
+        "BesselBeam('b', cone_angle=0.3, center=(1e-06, 0.0, 2e-06), theta=3.0, "
+        "phi=0.5, charge=-2, polarization='LCP', amplitude=2j)"
+    )
+
+
+def test_a_bessel_beam_defaults_to_no_charge_at_the_origin_with_unit_amplitude():
+    beam = _bessel()
+    assert (beam.charge, beam.center, beam.phi, beam.amplitude) == (
+        0,
+        (0.0, 0.0, 0.0),
+        0.0,
+        1.0,
+    )
+    assert "amplitude" not in repr(beam)
+
+
+def test_a_numpy_integer_is_a_bessel_charge():
+    beam = _bessel(charge=np.int64(3))
+    assert beam.charge == 3
+    assert type(beam.charge) is int
+
+
+@pytest.mark.parametrize("polarization", ["radial", "azimuthal"])
+def test_a_bessel_beam_takes_the_vector_polarizations(polarization):
+    assert _bessel(polarization=polarization).polarization == polarization
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "match"),
+    [
+        ({"cone_angle": 0.0}, ValueError, r"cone_angle must lie in the open interval"),
+        ({"cone_angle": math.pi / 2}, ValueError, r"open interval \(0, pi/2\)"),
+        ({"cone_angle": -0.1}, ValueError, "cone_angle must lie"),
+        ({"cone_angle": float("nan")}, ValueError, "BesselBeam.cone_angle"),
+        ({"center": (0, 0)}, ValueError, "center must be 3 coordinates"),
+        ({"theta": 4.0}, ValueError, r"theta must be in \[0, pi\]"),
+        ({"amplitude": float("inf")}, ValueError, "amplitude must be finite"),
+        ({"charge": True}, TypeError, "charge must be an integer"),
+        ({"charge": 1.0}, TypeError, "charge must be an integer"),
+        ({"charge": "1"}, TypeError, "charge must be an integer"),
+        (
+            {"charge": 1, "polarization": "radial"},
+            ValueError,
+            "'radial' needs charge=0, got charge=1",
+        ),
+        (
+            {"charge": -3, "polarization": "azimuthal"},
+            ValueError,
+            "'azimuthal' needs charge=0, got charge=-3",
+        ),
+        (
+            {"polarization": "s"},
+            ValueError,
+            "'TE', 'TM', 'RCP', 'LCP', 'radial', 'azimuthal' or a Jones",
+        ),
+        ({"polarization": (0, 0)}, ValueError, "Jones pair .* is zero"),
+    ],
+)
+def test_a_bessel_beam_refuses_bad_parameters(kwargs, error, match):
+    with pytest.raises(error, match=match):
+        _bessel(**kwargs)
+
+
+def test_a_bessel_beam_has_no_charge_bound():
+    # the field is a Bessel function of the charge's order, accurate at any one
+    assert _bessel(charge=200).charge == 200
+
+
+@pytest.mark.parametrize("name", [None, 3, ""])
+def test_a_bessel_beam_needs_a_name(name):
+    with pytest.raises(TypeError, match=r"BesselBeam.name must be"):
+        gfem.BesselBeam(name, cone_angle=0.3, theta=0.0, polarization="TE")
+
+
+@pytest.mark.parametrize(
+    "parameter", ["cone_angle", "theta", "phi", "charge", "amplitude"]
+)
+def test_a_traced_parameter_of_a_bessel_beam_is_not_differentiable(parameter):
+    base = {"cone_angle": 0.3, "theta": 0.3, "phi": 0.1, "charge": 1, "amplitude": 1.0}
+
+    def build(x):
+        gfem.BesselBeam("b", **(base | {parameter: x}), polarization="TE")
+        return x
+
+    with pytest.raises(gfem.NonDifferentiableError, match=rf"BesselBeam.{parameter}"):
+        jax.grad(build)(float(base[parameter]))
+
+
+def test_a_traced_center_or_jones_pair_of_a_bessel_beam_is_not_differentiable():
+    def center(x):
+        gfem.BesselBeam(
+            "b", cone_angle=0.3, center=(0, 0, x), theta=0.0, polarization="TE"
+        )
+        return x
+
+    def pair(x):
+        gfem.BesselBeam("b", cone_angle=0.3, theta=0.0, polarization=(1, x))
+        return x
+
+    with pytest.raises(gfem.NonDifferentiableError, match="center"):
+        jax.grad(center)(0.0)
+    with pytest.raises(gfem.NonDifferentiableError, match="polarization"):
+        jax.grad(pair)(1.0)
+
+
 def _wave(points, frequency):
     return np.zeros((len(points), 3), complex) + frequency * 0
 
@@ -280,6 +574,10 @@ def test_sources_refuse_a_bloch_wave_vector():
     [
         WAVE,
         gfem.GaussianBeam("b", waist=1e-6, theta=0.0, polarization="TE"),
+        gfem.LaguerreGaussianBeam(
+            "l", waist=1e-6, theta=0.0, charge=1, polarization="RCP"
+        ),
+        gfem.BesselBeam("c", cone_angle=0.3, theta=0.0, charge=1, polarization="RCP"),
         gfem.IncidentField("f", _wave),
     ],
 )
