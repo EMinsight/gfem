@@ -752,7 +752,7 @@ def _waves(
     shift = jnp.stack(
         [
             result._plane_shift(p, offsets[p])[index]  # noqa: SLF001
-            if offsets.get(p, 0.0)
+            if p in offsets
             else jnp.asarray(1.0 + 0j)
             for p in powers
         ]

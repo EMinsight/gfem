@@ -679,6 +679,18 @@ def is_lumped(kind: tuple) -> bool:
     return len(kind) == 3 and kind[2] in _LUMPED.get(kind[0], ())
 
 
+def is_port_offset(kind: tuple) -> bool:
+    """Whether input ``kind`` is a wave or Floquet port's offset.
+
+    The kind is ``("port", i, "offset")``.
+
+    No rule reads it: the host de-embeds at its value, and the derivative is
+    the result-build factor's (`gfem._adjoint.result_build.result_build_factor`),
+    so every rule's role for it is ``"unread"``.
+    """
+    return kind[0] == "port" and len(kind) == 3 and kind[2] == "offset"
+
+
 def is_thermal_value(kind: tuple) -> bool:
     """Whether input ``kind`` is a thermal boundary value (a temperature, an h...)."""
     return kind[0] == "boundary" and len(kind) == 3 and kind[2] in THERMAL_VALUES

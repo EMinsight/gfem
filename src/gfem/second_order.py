@@ -178,7 +178,7 @@ class Pump:
             a = jnp.exp(1j * phase)
             if power is not None:
                 a = _amplitude(power) * a
-            if name in result.s.excited and offsets.get(name, 0.0):
+            if name in result.s.excited and name in offsets:
                 shift = result._plane_shift(name, offsets[name])  # noqa: SLF001
                 a = a * shift[index]
             out.append(a)

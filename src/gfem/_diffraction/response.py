@@ -134,6 +134,12 @@ def _check_offsets(
         f"{who}: offsets must map ports of the response to finite distances "
         f">= 0 m, got {offsets!r}."
     )
+    if is_traced(dict(offsets)):
+        raise NonDifferentiableError(
+            f"{who}: a response holds its port offsets as constants of the cell; "
+            "an offset computed inside jax.grad, jax.jit or jax.vmap has no "
+            "meaning here. Pass a concrete distance."
+        )
     try:
         given = {name: float(d) for name, d in dict(offsets).items()}
     except (TypeError, ValueError):

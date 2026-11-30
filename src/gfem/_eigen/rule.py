@@ -143,6 +143,7 @@ from gfem._engine.sensitivity import (
     Term,
     is_background_kind,
     is_lumped,
+    is_port_offset,
     is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -1275,9 +1276,10 @@ class EigenmodeRule:
     def role(self, kind: tuple) -> str:
         """``"read"`` if the eigenmode solve depends on input ``kind``.
 
-        A thermal boundary value is not read: its gradient is an exact zero.
+        A thermal boundary value and a port's offset are not read: their
+        gradient is an exact zero.
         """
-        if is_background_kind(kind):  # read by incident fields alone
+        if is_port_offset(kind) or is_background_kind(kind):  # incident fields alone
             return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
