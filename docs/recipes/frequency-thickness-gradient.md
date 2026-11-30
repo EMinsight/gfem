@@ -174,11 +174,15 @@ slopes = jax.vmap(jax.grad(phase))(jnp.linspace(0.0, 2e-6, 9))
 - A frequency gradient needs a uniform 3D sweep with lumped ports, dipoles or
   wave ports. It raises {py:obj}`gfem.NonDifferentiableError` for an adaptive
   sweep, a 2D model, a Bloch wave vector or fixed angle, a Floquet port, an
-  incident source and MPI ranks: close over the frequency instead.
+  incident source, port waves read by reciprocity (`source_fields=False`) and
+  MPI ranks: close over the frequency instead.
 - A gradient by a stack plane covers `PlaneWave` columns; an
   {py:obj}`gfem.IncidentField` raises, and so do MPI ranks.
-- The PML stretch and the wave ports' mode basis are held at the reference
-  frequency, not differentiated.
+- The PML stretch is held at its reference frequency, not differentiated. A
+  wave port's mode follows the frequency: its propagation constant and field
+  differentiate through the port mode problem. Beyond three frequencies the
+  rows between the port mode sweep's exact solves read its reduced model,
+  within `port_mode_tolerance` of the exact mode the gradient follows.
 - Readers that need a concrete frequency (`e_field(frequency=...)`,
   `far_field`, `to_skrf`, `cross_sections`) refuse a traced one. Index
   `result.e_fields[row]` with `result.s.frequency[row]`.

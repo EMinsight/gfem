@@ -3,10 +3,11 @@
 Every frequency-valued structure of the solve (the swept port modes, the
 layer's stretch, the systems) is built on the host from the concrete
 frequency, so a traced frequency gives the eager solve's S. Its gradient is
-verified with lumped ports and point dipoles (tests/verification); beside a
-wave port, under MPI ranks, and for port waves read by reciprocity it raises
-naming the input. The configurations whose structure the frequency shapes
-before the host refuse a traced frequency at construction.
+verified with lumped ports, wave ports and point dipoles
+(tests/verification); under MPI ranks, and for port waves read by
+reciprocity it raises naming the input. The configurations whose structure
+the frequency shapes before the host refuse a traced frequency at
+construction.
 """
 
 from pathlib import Path
