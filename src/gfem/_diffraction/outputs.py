@@ -84,7 +84,9 @@ def floquet_ports(
         wave_vector_frequency: The frequency in Hz that ``wave_vector`` is
             given at, to scale it with the frequency; ``None`` keeps it
             fixed.
-        offset: The ports' de-embedding distance, m.
+        offset: The ports' de-embedding distance, m. It may be traced by JAX:
+            every port holds the one value, so the polarization pairs of an
+            order share it and a coherent output reads them at one plane.
 
     Returns:
         The ports, for ``model.replace(ports=[...])``.
@@ -93,7 +95,7 @@ def floquet_ports(
         ValueError: ``wave_vector_frequency`` without ``wave_vector``, or not
             a positive frequency; a wave vector of another shape; and what
             `gfem.Model.propagating_orders` raises.
-        NonDifferentiableError: An argument is traced by JAX.
+        NonDifferentiableError: An argument but ``offset`` is traced by JAX.
     """
     from gfem._boundaries import FloquetPort
     from gfem._floquet import sort_orders
