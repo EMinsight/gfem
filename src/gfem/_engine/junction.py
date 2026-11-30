@@ -55,6 +55,12 @@ _NODES = (
     "not available in this version. Differentiate with respect to the radius or "
     "the materials, or wrap the node coordinates in jax.lax.stop_gradient."
 )
+_AT = (
+    "junction_coupling reads each mode's bend on the section while gfem "
+    "differentiates the radius only: Bend.at is traced and its derivative is "
+    "not available in this version. Differentiate with respect to the radius "
+    "or the materials, or wrap Bend.at in jax.lax.stop_gradient."
+)
 _MU = (
     "junction_coupling reads the inverse permeability of each mode's section "
     "directly, and gfem does not differentiate it in this version: {path} is "
@@ -378,6 +384,8 @@ def junction_tau2(model: Model, a: PortModeResult, b: PortModeResult) -> jax.Arr
     sa, sb = _check_modes(a, b)
     if is_traced(model.mesh.nodes):
         raise NonDifferentiableError(_NODES)
+    if any(r.bend is not None and is_traced(r.bend.at) for r in (a, b)):
+        raise NonDifferentiableError(_AT)
     _check_model(model, sa.section, a.port, "junction_coupling")
     paths, treedef = jax.tree.flatten_with_path(model)
     leaves = [leaf for _, leaf in paths]

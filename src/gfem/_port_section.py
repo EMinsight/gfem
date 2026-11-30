@@ -656,12 +656,17 @@ def port_section_key(
         add(stretch.key)
     if bend is not None:
         # exact: the repr rounds the radius to 6 digits and hides a traced one
-        if is_traced(bend.radius):
+        if is_traced(bend.radius) or is_traced(bend.at):
             raise TypeError(
-                "port_section_key: a traced bend radius has no key; build the "
+                "port_section_key: a traced bend radius or point has no key; build the "
                 "section uncached."
             )
-        add("bend", float(bend.radius).hex(), bend.outward, tuple(bend.at))
+        add(
+            "bend",
+            float(bend.radius).hex(),
+            bend.outward,
+            tuple(float(v) for v in bend.at),
+        )
     # a sheet field's repr is not its values: its fill enters below
     add(
         tuple(
@@ -737,7 +742,7 @@ def _section_bend(bend: Bend, port: WavePort, plane: _Plane) -> SectionBend:
     diameter = float(np.ptp(plane.points, axis=0).max())
     if abs(rel @ frame[2]) > PLANE_RTOL * diameter:
         raise ValueError(
-            f"WavePort {port.name!r}: Bend.at {bend.at} is "
+            f"WavePort {port.name!r}: Bend.at {tuple(float(v) for v in bend.at)} is "
             f"{abs(rel @ frame[2]) * scale:.3g} m off the plane of the port; give "
             "a point of the reference arc in that plane."
         )

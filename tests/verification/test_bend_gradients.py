@@ -140,6 +140,43 @@ def test_the_radius_gradients_of_the_slab_match_differences(workdir, pol):
     )
 
 
+# --- the point of the arc -------------------------------------------------------
+
+
+def _check_point(objective, point, rho):
+    r"""The derivative along ``outward`` ($+x$): the difference of the point's $x$.
+
+    The step is $10^{-3}\rho$, as the radius's: the mode depends on the point
+    through the axis $x - R$ as it does on $-R$, so truncation
+    $(\delta/\rho)^4$ and round-off are those of the radius checks above.
+    """
+    fd.assert_gradient_matches(
+        objective, jnp.asarray(point), [1.0], step=STEP * rho, rel=RTOL
+    )
+
+
+@pytest.mark.parametrize("pol", ["Hy", "Ey"])
+def test_the_point_gradients_of_the_slab_match_differences(workdir, pol):
+    model = bc.slab_model(bc.slab_mesh(workdir / f"slab_{pol}.msh", pol))
+    radius = 5e-6
+    rho = radius - 1.5e-6
+    probe = np.array([[0.2e-6, 0.0, 0.0]])
+
+    def objective(part):
+        def of_point(x):
+            bend = gfem.Bend(radius, outward="+x", at=(x, 0.0, 0.0))
+            return part(_mode(model, bc.SLAB_F, bend))
+
+        return of_point
+
+    _check_point(objective(lambda m: jnp.real(m.gamma[0])), 0.0, rho)
+    _check_point(objective(lambda m: jnp.imag(m.gamma[0])), 0.0, rho)
+    _check_point(objective(lambda m: m.bend_loss[0]), 0.0, rho)
+    _check_point(
+        objective(lambda m: jnp.sum(jnp.abs(m.e_field.at(probe)) ** 2)), 0.0, rho
+    )
+
+
 # --- the material --------------------------------------------------------------
 
 
