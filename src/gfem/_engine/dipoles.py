@@ -115,6 +115,45 @@ class PointLoads:
         """The loads at ω, ``(N, n)`` dense."""
         return (self.vectors @ scipy.sparse.diags(self.coefficients(omega))).toarray()
 
+    def d_coefficients(self, omega: float) -> np.ndarray:
+        r"""``(n,)``: the slopes of `coefficients`.
+
+        :math:`2\mu_0 L\omega` (electric) and :math:`-i\mu_0 L` (magnetic).
+        """
+        unit = const.mu_0 * self.scale
+        return unit * np.where(self.magnetic, -1j, 2.0 * omega)
+
+    def frequency_term(
+        self,
+        omega: float,
+        *,
+        adjoint: np.ndarray,
+        solution: np.ndarray,
+        power: np.ndarray | None,
+    ) -> float:
+        r"""The loads' own derivative by :math:`\omega` at fixed fields.
+
+        :math:`\operatorname{Re}\sum_k \lambda_k^\mathsf{T} b_k'` with
+        :math:`b_k' = c_k'(\omega)\, v_k` (`d_coefficients`, `vectors`),
+        plus the emitted power's own dependence on :math:`\omega`: its load
+        and its scale :math:`s = 1/(2\omega\mu_0 L)`, whose slope is
+        :math:`-s/\omega`, give
+        :math:`P_k' = -\operatorname{Im}(b_k'^\mathsf{H} x_k)\, s - P_k/\omega`,
+        times its cotangent ``power[k]`` (``None``: no cotangent).
+        ``adjoint`` and ``solution`` are ``(N, n)``, the dipoles' columns.
+        """
+        slopes = scipy.sparse.csc_matrix(
+            self.vectors @ scipy.sparse.diags(self.d_coefficients(omega))
+        )
+        pair = self.layout.pair
+        out = float(np.real(np.sum(np.diagonal(np.asarray(pair(slopes, adjoint))))))
+        if power is not None:
+            scale = self.power_scale(omega)
+            emitted = self.emitted_power(omega, solution)
+            moved = -np.imag(np.diagonal(np.asarray(pair(slopes.conj(), solution))))
+            out += float(np.sum(np.asarray(power) * (moved * scale - emitted / omega)))
+        return out
+
     def __call__(self, omega: float) -> np.ndarray:
         """`rhs`: the loads of a source kind as `SourceColumns` reads them."""
         return self.rhs(omega)

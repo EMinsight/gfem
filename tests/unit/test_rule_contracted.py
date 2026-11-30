@@ -40,10 +40,17 @@ def test_a_bend_radius_is_listed_for_the_port_mode_form_only():
     assert unsupported("driven", BEND_RADIUS_KIND) is not None
 
 
-def test_the_placeholder_kinds_are_unlisted_until_their_input_ships():
-    for kind in (FREQUENCY_KIND, BEND_AT_KIND):
-        assert unsupported("driven", kind) is not None
-        assert unsupported("port mode", kind) is not None
+def test_the_placeholder_kind_is_unlisted_until_its_input_ships():
+    assert unsupported("driven", BEND_AT_KIND) is not None
+    assert unsupported("port mode", BEND_AT_KIND) is not None
+
+
+def test_the_frequency_is_listed_for_the_driven_form_only():
+    assert unsupported("driven", FREQUENCY_KIND) is None
+    # (a self-contracted form, the Kerr line's, answers for its own problem
+    # leaves: the kernel gate passes it every one)
+    for form in ("port mode", "eigenmode", "electrostatic"):
+        assert unsupported(form, FREQUENCY_KIND) is not None
 
 
 @pytest.mark.parametrize("kind", [BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND])

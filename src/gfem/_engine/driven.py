@@ -451,6 +451,24 @@ class DrivenOperator:
                     out[law_key(p.name, parameter)] = complex(value)
         return out
 
+    def d_weights(self, omega: float) -> dict[str, complex]:
+        r"""The slope :math:`\theta_k'(\omega)` of each piece, by piece name.
+
+        The frequency's backward contracts
+        :math:`\sum_k \theta_k'(\omega)\,\ell^\mathsf{T} A_k r` with
+        `apply`, so the keys are those of `pieces`: a lumped port's R piece
+        included (the frequency moves its :math:`\theta`, though no design
+        moves its value), the `latent` pieces left out (their forms are zero
+        matrices). A wave port's Robin term is tabulated at its sweep's
+        frequencies and has no slope: it is left out, and its frequency
+        dependence (through its mode) is not differentiated here.
+        """
+        return {
+            p.name: p.slope(omega)
+            for p in self.pieces
+            if not isinstance(p.theta, terms.Tabulated)
+        }
+
     def wavenumber(self, omega: float) -> float:
         """k0 per mesh file unit."""
         return terms.wavenumber(omega, self.built.scale)
@@ -2090,16 +2108,13 @@ class DrivenRule:
         adaptive sweeps without a Bloch wave vector (`_law_unsupported`).
         The background stack's planes are differentiated through `PlaneWave`
         columns on one process (`_planes_unsupported`). The frequencies are
-        refused under MPI ranks: their solve is verified on one process.
+        refused under MPI ranks, beside wave ports and with port waves read
+        by reciprocity (`_frequency_unsupported`).
         """
         if is_background_kind(kind):
             return self._planes_unsupported()
-        if tuple(kind) == FREQUENCY_KIND and self.comm is not None:
-            return (
-                "gradients with respect to the frequency are not verified under "
-                "MPI ranks in this version; solve on one process, or pass a "
-                "concrete frequency (close over it)"
-            )
+        if tuple(kind) == FREQUENCY_KIND:
+            return self._frequency_unsupported()
         if kind[0] == "law":
             reason = self._law_unsupported()
             if reason is not None:
@@ -2109,6 +2124,41 @@ class DrivenRule:
             return reason
         if kind == ("nodes",):
             return self.nodes_unsupported
+        return None
+
+    def _frequency_unsupported(self) -> str | None:
+        """Why the frequencies cannot be differentiated, or ``None``.
+
+        Their backward is verified on one process, with lumped ports and
+        point dipoles. A wave port's excitation, S functional and Robin term
+        follow its mode, which follows the frequency: not differentiated in
+        this version. Port waves read by reciprocity (``source_fields=False``)
+        read the dipoles' loads through the ports' own solutions, whose
+        frequency term is not derived. The configurations whose host forward
+        reads a traced frequency by value (an incident field of any kind, a
+        polarization source, a Floquet port, a Bloch wave vector, the
+        adaptive sweep) are refused at construction.
+        """
+        remedy = "solve on one process, or pass a concrete frequency (close over it)"
+        if self.comm is not None:
+            return (
+                "gradients with respect to the frequency are not verified under "
+                f"MPI ranks in this version; {remedy}"
+            )
+        if self.wave_ports:
+            names = ", ".join(repr(p) for p in self.wave_ports)
+            return (
+                "gradients with respect to the frequency are not verified with "
+                f"wave ports ({names}) in this version; pass a concrete frequency "
+                "(close over it), or use lumped ports"
+            )
+        if self.reciprocal and self.dipoles:
+            return (
+                "gradients with respect to the frequency are not verified with "
+                "port waves read by reciprocity (source_fields=False) in this "
+                "version; pass a concrete frequency (close over it), or solve "
+                "the dipoles (source_fields=True)"
+            )
         return None
 
     def _planes_unsupported(self) -> str | None:
@@ -2336,9 +2386,14 @@ class DrivenRule:
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
+        frequency = (
+            wanted is None or FREQUENCY_KIND in wanted
+        ) and self._frequency_unsupported() is None
         self._explicit_nodes = None
         self._explicit_inputs = {}
-        self._explicit_problem = {}
+        self._explicit_problem: dict[tuple[str, ...], np.ndarray] = {}
+        if frequency:
+            self._explicit_problem[FREQUENCY_KIND] = np.zeros(len(frequencies))
         self._port_nodes_report = {}
         pairs: list[FieldPair | None] = [None] * len(frequencies)
         port_terms: list[Integrated] = []
@@ -2360,6 +2415,7 @@ class DrivenRule:
                 or polarized
                 or (self.reciprocal and ct_w is not None)
                 or (self.incident and port_pass.active)
+                or (frequency and self.dipoles)
             ):
                 sources = self._source_columns(model, system)
             domain = em_region(model, op.built)
@@ -2406,6 +2462,10 @@ class DrivenRule:
                             ).right,
                         )
                     pairs[n] = pair
+                    if frequency:
+                        self._add_frequency_term(
+                            op, ports, sources, n, adjoint=adjoint, x=x, ct_p=ct_p
+                        )
                     if port_pass.active:
                         port_pass.collect(n, adjoint, x_s, cotangents)
                     if polarized and sources is not None:
@@ -2445,8 +2505,66 @@ class DrivenRule:
         Under the background kinds (`BACKGROUND_INTERFACES_KIND`,
         `BACKGROUND_GROUND_KIND`): the incident load's own dependence on the
         planes' heights at fixed nodes (`IncidentColumns.plane_term`).
+
+        Under `FREQUENCY_KIND`: ``(n_freq,)``, the derivative by each
+        frequency in Hz, :math:`2\pi` times the one by :math:`\omega`
+        (`_add_frequency_term`).
         """
         return getattr(self, "_explicit_problem", {})
+
+    def _add_frequency_term(
+        self,
+        op: DrivenOperator,
+        ports: PortNetwork,
+        sources: SourceColumns | None,
+        n: int,
+        *,
+        adjoint: np.ndarray,
+        x: np.ndarray,
+        ct_p: np.ndarray | None,
+    ) -> None:
+        r"""Add frequency ``n``'s derivative to `explicit_problem`.
+
+        With :math:`x = A(\omega)^{-1} b(\omega)` and :math:`\Lambda` the
+        adjoint columns (``adjoint``, on the solve space), an output's
+        derivative by :math:`\omega` is
+        :math:`\operatorname{Re}[\Lambda^\mathsf{T}(b' - A' x)]` plus the
+        outputs' own dependence on :math:`\omega` at fixed fields, where
+        :math:`A' = \sum_k \theta_k'(\omega) A_k` (`DrivenOperator.d_weights`,
+        each :math:`A_k x` by `DrivenOperator.apply` on the solve space,
+        which holds the periodic pairs of a model without a Bloch phase).
+        The pieces stand on the held stretch: a perfectly matched layer's
+        reference frequency is pinned, so its stretch does not move.
+        A lumped port's load is :math:`i k_0 b`, linear in :math:`\omega`:
+        :math:`b' = b/\omega`. The dipoles add their loads' slopes and the
+        emitted power's own term (`PointLoads.frequency_term`). The S
+        functionals and the port waves of lumped ports do not depend on
+        :math:`\omega`. A NaN adjoint column (an undefined S row with a
+        cotangent) makes the row NaN, as it makes the other inputs'.
+        """
+        omega = 2 * math.pi * self.problem.frequency[n]
+        width = len(self.excite)
+        left = -adjoint
+        term = 0.0
+        slopes = op.d_weights(omega)
+        for k, piece in enumerate(op.pieces):
+            slope = slopes.get(piece.name, 0.0)
+            if slope != 0:
+                term += float(np.real(slope * np.sum(left * op.apply(k, x))))
+        if width:
+            rhs = ports.rhs(omega)
+            term += float(np.real(np.sum(adjoint[:, :width] * rhs))) / omega
+        found = None if sources is None else sources.dipoles
+        if found is not None:
+            positions, loads = found
+            columns = [width + p for p in positions]
+            term += loads.frequency_term(
+                omega,
+                adjoint=adjoint[:, columns],
+                solution=x[:, columns],
+                power=None if ct_p is None else np.asarray(ct_p[n]),
+            )
+        self._explicit_problem[FREQUENCY_KIND][n] += 2 * math.pi * term
 
     def _add_polarization_terms(
         self, sources: SourceColumns, omega: float, adjoint: np.ndarray

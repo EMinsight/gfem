@@ -1491,6 +1491,13 @@ class Driven:
     polarization, ``polarization="Ez"`` or ``"Hz"``, and each excited port is
     fed 1 W/m per metre along :math:`z` (`gfem.conventions`, 2D models).
 
+    ``frequency`` is differentiable on a 3D uniform sweep: `jax.grad` by the
+    frequencies reaches S, the fields and a dipole's emitted power, with
+    lumped ports and point dipoles (beside a `WavePort` it raises). A traced
+    frequency needs a `gfem.PML` with a ``reference_frequency``: the layer's
+    stretch is held at that frequency and does not move with :math:`\omega`,
+    so the gradients are those of the held stretch.
+
     Example:
         Solve 100 frequencies in full, or read a 300-point sweep from a few
         full solves::

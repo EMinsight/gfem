@@ -730,6 +730,7 @@ RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = 
     (is_source_leaf, SOURCE_FORMS),
     (BEND_RADIUS_KIND, frozenset({"port mode"})),
     (is_background_kind, frozenset({"driven"})),
+    (FREQUENCY_KIND, frozenset({"driven"})),
 ]
 
 
