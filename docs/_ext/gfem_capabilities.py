@@ -279,6 +279,8 @@ PROBLEMS = {
     "piezoelectric": Problem("piezoelectric", "admittance_per_length"),
     "port_mode": Problem("port_mode", "gamma"),
     "port_mode_sheet": Problem("port_mode", "gamma"),
+    # a bent port mode: the radius and the anchor point of the bend
+    "port_mode_bend": Problem("port_mode", "gamma"),
     "driven_lumped": Problem("driven", "s.values", "lumped"),
     "driven_lumped_adaptive": Problem("driven", "s.values", "lumped"),
     "eigenmode_lumped": Problem("eigenmode", "omega"),
@@ -302,6 +304,9 @@ PROBLEMS = {
     # electric or magnetic dipole beside a wave port (its emitted power)
     "driven_planewave": Problem("driven_incident", "e_fields.0.coefficients"),
     "driven_dipole": Problem("driven_dipole", "emitted_power.d", "wave"),
+    # the same solves over a background stack, whose planes are inputs
+    "driven_planewave_stack": Problem("driven_incident", "e_fields.0.coefficients"),
+    "driven_dipole_stack": Problem("driven_dipole", "emitted_power.d", "wave"),
     # the dipole's port waves read by reciprocity (no source column)
     "driven_dipole_reciprocal": Problem("driven_dipole", "port_waves", "wave"),
     "driven_magnetic_dipole": Problem(
@@ -383,6 +388,13 @@ OFF_GRID = {
     "boundary_value": "thermal boundary values",
     # a wave or Floquet port's de-embedding offset, ("port", <index>, "offset")
     "port_offset": "port de-embedding offsets",
+    # a bent port mode's radius and anchor point, ("problem", ".bend.radius")
+    # and ("problem", ".bend._at")
+    "bend_radius": "bend radius",
+    "bend_axis": "bend axis point",
+    # a background stack's interfaces and ground plane, ("model",
+    # "background", "interfaces" or "ground")
+    "stack_plane": "background stack interfaces and ground plane",
 }
 #: The semiconductor rows of a material field among EXPECTED's input kinds.
 SEMICONDUCTOR_ROWS = (
@@ -407,6 +419,8 @@ OFF_GRID_GROUPS = (
     ("drive",),
     ("boundary_value",),
     ("port_offset",),
+    ("bend_radius", "bend_axis"),
+    ("stack_plane",),
 )
 #: The material properties among them (the others have no value forms).
 OFF_GRID_PROPERTIES = ("mu_r", "tan_delta")
@@ -847,6 +861,9 @@ def _input_column(kind) -> str | None:
         "rise",
         "boundary_value",
         "port_offset",
+        "bend_radius",
+        "bend_axis",
+        "stack_plane",
         "doping",
         "bias",
         "semiconductor",
@@ -872,6 +889,15 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "law"
     # a thermal problem's leaves (a heat source's amount, the waveform's
     # scales) and an electromagnetic heat source's incident powers and phases
+    if kind == ("problem", ".bend.radius"):
+        return "bend_radius"
+    if kind == ("problem", ".bend._at"):
+        return "bend_axis"
+    if kind in (
+        ("model", "background", "interfaces"),
+        ("model", "background", "ground"),
+    ):
+        return "stack_plane"
     if kind[0] == "problem" and kind[1].startswith(".doping"):
         return "doping"
     if kind[0] == "problem" and kind[1] == "._voltages":
