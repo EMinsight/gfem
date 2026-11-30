@@ -592,22 +592,29 @@ EXPECTED |= {
 # kept field differentiates in them; the dipole's load never reads the stack,
 # so every cell by the planes is an exact zero there. The node coordinates
 # reach the kept field (and the dipole's emitted power) as in the plane-wave
-# and dipole cases above.
+# and dipole cases above. The plane wave's kept field carries the stack its
+# incident part is rebuilt from: each plane is its input passed through
+# (identity in its own leaf, a constant for the others).
 STACK_KINDS = (
     ("model", "background", "interfaces"),
     ("model", "background", "ground"),
+)
+_CARRIED_PLANES = tuple(
+    f"e_fields.0._incident.background.{plane}" for plane in ("interfaces", "ground")
 )
 EXPECTED |= {
     ("driven_planewave_stack", out, kind): (
         GRADIENT
         if out == "e_fields.0.coefficients"
         or (kind == ("nodes",) and out == "e_fields.0.mesh.nodes")
+        or (out in _CARRIED_PLANES and kind[-1] == out.rsplit(".", 1)[-1])
         else ZERO
     )
     for out in (
         "s.values",
         "s.z_ref",
         *(f"e_fields.0.{leaf}" for leaf in ("coefficients", "mesh.nodes", "omega")),
+        *_CARRIED_PLANES,
     )
     for kind in [("nodes",), *STACK_KINDS]
 }
