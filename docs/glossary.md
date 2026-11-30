@@ -905,8 +905,7 @@ Directivity
   accepted power (IEEE 145). See {doc}`tutorials/nanosphere`.
 
 Ground plane
-  A flat PEC or PMC exterior face that the {term}`far-field layer` meets: the
-  far field of the half-space above it includes the image of every source. See {doc}`recipes/far-field`.
+  A flat exterior face with no PML layer, PEC or PMC wherever the {term}`far-field layer` meets it (inside the far-field side it may carry a surface conductor). The far field over it uses image test fields and covers its half-space. See {doc}`recipes/far-field`.
 
 Multipole decomposition
   The multipoles of the field a {term}`scatterer` radiates under one

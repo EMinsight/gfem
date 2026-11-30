@@ -89,6 +89,7 @@ dev = [{ include-group = "lint" }, { include-group = "test" }]
 # Running the tutorial notebooks (docs/tutorials): an external optimizer, plots,
 # 3D views and a headless notebook runner.
 docs = [
+  "gfem[gmsh]",
   "ipykernel>=6.29",
   "matplotlib>=3.9",
   "nbconvert>=7.16",
