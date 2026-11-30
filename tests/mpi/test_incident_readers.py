@@ -1,9 +1,9 @@
 """Node gradients of the readers of an incident column on ranks: one process's.
 
-The dielectric cube of `free_space_cases.scatterer_box` at 8 cells per um as
-the portless model of `multipole_cases.portless_scatterer_model`, under a plane
-wave on `RANKS` ranks against pytest's one process. The gradient by every node
-coordinate of
+The lossy dielectric cube of `free_space_cases.scatterer_box` at 8 cells per
+um as the portless model of `multipole_cases.portless_scatterer_model`, under
+a plane wave on `RANKS` ranks against pytest's one process. The gradient by
+every node coordinate of
 
 - the absorbed and the scattered cross sections (the load pairing's background
   node pass, the flux's, and the transport of the incident field's
@@ -33,6 +33,11 @@ RANKS = 3
 #: the node passes add sums over the same elements in another order.
 GATE = 1e-9
 F = fs.F0 / 2
+#: The cube's permittivity, complex through a material field. A lossless cube
+#: absorbs nothing at every node position: its absorption's gradient is then
+#: the round-off of terms that cancel, which two splits of one sum do not
+#: share.
+EPS = 3.0 - 0.5j
 WAVE = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TM")
 OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
 
@@ -40,7 +45,7 @@ needs_stack = pytest.mark.skipif(not _petsc.has_mpi(), reason="needs the MPI sta
 
 
 def _gradient(path):
-    model = mc.portless_scatterer_model(path)
+    model = mc.portless_scatterer_model(path, eps=EPS, field=True)
     x0 = jnp.asarray(model.mesh.nodes)
     problem = gfem.Driven(F, sources=WAVE, keep_fields=True)
 
@@ -86,6 +91,8 @@ def fine_box(tmp_path):
 def test_the_reader_node_gradients_across_ranks_are_one_process_s(fine_box):
     got, *_ = on_ranks(_gradient, fine_box, ranks=RANKS, limit=2400)
     one = _gradient(fine_box)
+    # the absorbed term is a gradient of its own, not the round-off of a zero
+    assert np.abs(one[0]).max() > 1e-3 * np.abs(one[1]).max()
     for i, name in enumerate(("absorption", "scattering")):
         assert np.abs(one[i]).max() > 0, name
         error = np.abs(got[i] - one[i]).max() / np.abs(one[i]).max()
