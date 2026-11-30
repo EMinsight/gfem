@@ -402,8 +402,9 @@ def _dipole_node_gradient(path, position):
     return np.asarray(power(a0)), np.asarray(jax.jacrev(power)(a0))
 
 
-#: A magnetic moment of the same power as `MOMENT`'s electric one: m = p / c.
-MAGNETIC_MOMENT = tuple(m / 299792458.0 for m in MOMENT)
+#: A magnetic moment of the same free-space power as `MOMENT`'s electric one:
+#: the powers are mu0 w^4 |p|^2 / (12 pi c) and mu0 w^4 |m|^2 / (12 pi c^3).
+MAGNETIC_MOMENT = tuple(m * 299792458.0 for m in MOMENT)
 
 
 def _on_ranks_dipole_node_gradient(path):
