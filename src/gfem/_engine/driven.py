@@ -1342,12 +1342,7 @@ class DrivenRule:
                     elif n_ports:
                         # an incident column's port waves are the scattered
                         # field's: the ports' condition holds for u - chi Pi w
-                        x_read = x
-                        if sources is not None and self.incident:
-                            x_read = np.concatenate(
-                                [x[:, :width], sources.scattered(omega, x[:, width:])],
-                                axis=1,
-                            )
+                        x_read = self._scattered(sources, omega, x, width)
                         s[n], waves[n] = _outgoing(ports, n, omega, x_read, width)
                     if sources is not None and self.emitting:
                         emitted[n] = sources.emitted_power(omega, x[:, width:])
@@ -1948,7 +1943,7 @@ class DrivenRule:
         if reason is not None:
             return reason
         if kind == ("nodes",):
-            return self._unsupported_with_sources(kind)
+            return self.nodes_unsupported
         return None
 
     def _port_face_unsupported(self, kind: tuple) -> str | None:
@@ -1998,9 +1993,20 @@ class DrivenRule:
             )
         return terms.absorbing_shape_unsupported(model)
 
-    def _unsupported_with_sources(self, kind: tuple) -> str | None:
-        """`unsupported_input` of the nodes."""
-        return self.nodes_unsupported if kind == ("nodes",) else None
+    def _scattered(
+        self, sources: SourceColumns | None, omega: float, x: np.ndarray, width: int
+    ) -> np.ndarray:
+        r"""``x`` with its incident columns' total fields made scattered fields.
+
+        The source columns follow the ports' ``width`` ones; an incident
+        column's port waves, port condition and node pass read
+        :math:`u - \chi\Pi w`. ``x`` itself without incident columns.
+        """
+        if sources is None or not self.incident:
+            return x
+        return np.concatenate(
+            [x[:, :width], sources.scattered(omega, x[:, width:])], axis=1
+        )
 
     def _law_unsupported(self) -> str | None:
         """Why a law parameter cannot be differentiated on this sweep, or None.
@@ -2196,12 +2202,7 @@ class DrivenRule:
                     # an incident column's port waves and port condition read
                     # the scattered field, as the forward does, and so does
                     # the node pass (`IncidentColumns.node_term`)
-                    x_s = x
-                    if self.incident and sources is not None:
-                        x_s = np.concatenate(
-                            [x[:, :width], sources.scattered(omega, x[:, width:])],
-                            axis=1,
-                        )
+                    x_s = self._scattered(sources, omega, x, width)
                     if nodes and self.incident:
                         pair = dataclasses.replace(
                             pair,
