@@ -26,9 +26,10 @@ DATA_2D = Path(__file__).parents[2] / "docs" / "tutorials" / "data"
 #: host operations on the same concrete frequencies.
 OPTIONS = gfem.SolverOptions(linear_solver="direct", threads=1)
 #: The S of two separate solves of one grid differ by the round-off of the
-#: factorization. Measured as the largest |S| difference of one grid solved
-#: with 1, 2, 4 and 8 threads (MN5, every line below): below 1e-14, so the
-#: gate is the 1e-13 floor (ten times that spread would sit under it).
+#: factorization. Measured as the largest |S| difference (|S| <= 1) of one
+#: grid solved twice with each of 1, 2, 4 and 8 threads (MN5): 6.1e-15 on
+#: the wave line, 0 on the lumped and layered ones. Ten times that is
+#: 6.1e-14, so the gate is the 1e-13 floor.
 VMAP_ATOL = 1e-13
 
 
