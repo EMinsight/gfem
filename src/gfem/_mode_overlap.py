@@ -105,8 +105,8 @@ class _Waves:
         assert points is not None  # noqa: S101 - a planar section's columns
         shape = points.shape[:2]
         real = self.section.to_global(np.reshape(points, (-1, 2)))
-        xi = (real - np.asarray(bend.at)) @ np.asarray(bend.outward)
-        xi = jnp.asarray(xi.reshape(shape))
+        xi = (jnp.asarray(real) - jnp.asarray(bend.at)) @ jnp.asarray(bend.outward)
+        xi = xi.reshape(shape)
         return 1 + xi / self.bend.radius
 
     @property
