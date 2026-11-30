@@ -431,7 +431,9 @@ READERS = ("E_s^2", "E_i^2", "power", "ext", "abs", "sca")
 
 @pytest.mark.parametrize("order", [1, 2])
 @pytest.mark.parametrize("polarization", ["TE", "TM"])
-def test_incident_part_readers_by_the_film_top_plane(film, polarization, order):
+def test_incident_part_readers_by_the_film_top_plane(
+    film, polarization, order, record_property
+):
     problem, options = _problem(polarization), _options(order)
 
     def objective(t):
@@ -440,7 +442,8 @@ def test_incident_part_readers_by_the_film_top_plane(film, polarization, order):
     gradient = _jacobian(objective)
     differences = {h: _difference(objective, h) for h in (STEP, STEP / 2)}
     errors = {h: np.abs(gradient - d) / np.abs(d) for h, d in differences.items()}
-    # measured errors at h and h/2 are recorded below
+    for h, error in errors.items():
+        record_property(f"relative error at h={h:.3g}", np.array2string(error))
     assert (errors[STEP] < RTOL).all(), (READERS, gradient, errors)
     assert (errors[STEP / 2] < RTOL).all(), (READERS, gradient, errors)
 
