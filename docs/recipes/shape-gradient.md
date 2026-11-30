@@ -109,7 +109,8 @@ How gfem itself is checked: {doc}`../verification`.
   coordinates: the element layer they read moves with its nodes.
   `boundary_morph` holds the elements touching the truncation (the
   perfectly matched layer or an `Absorbing` face), where the far field and
-  the beam coupling read by default. A `beam_coupling` of an
+  the beam coupling read by default, and slides the nodes of a layered
+  background's stack planes within their planes. A `beam_coupling` of an
   `gfem.IncidentField` raises once a node of its layer has moved.
 
 ## Next
