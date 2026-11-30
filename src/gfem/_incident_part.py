@@ -20,6 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gfem._adjoint.measure import measure
+from gfem._background import GROUND_INPUT, INTERFACES_INPUT, plane_inputs, planes_from
 from gfem._field_kernels import Role, RoleKernel, engine
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import _at_imported_nodes
@@ -40,18 +41,26 @@ class _IncidentKernel(RoleKernel):
         self.roles = {
             "nodes": Role("read", None, "the mesh node coordinates (field.mesh.nodes)")
         }
+        for name in plane_inputs(field._incident.background):  # noqa: SLF001
+            self.roles[name] = Role(
+                "read", None, "the heights of the background stack's planes"
+            )
         self.output_specs = {
             "coefficients": jax.ShapeDtypeStruct(
                 np.shape(field.coefficients), jnp.complex128
             )
         }
 
-    def _at(self, nodes: np.ndarray) -> Field:
-        mesh = self.field.mesh.with_nodes(np.asarray(nodes))
-        return dataclasses.replace(self.field, mesh=mesh)
+    def _at(self, values: dict[str, np.ndarray]) -> Field:
+        mesh = self.field.mesh.with_nodes(np.asarray(values["nodes"]))
+        part = self.field._incident  # noqa: SLF001
+        part = dataclasses.replace(
+            part, background=planes_from(part.background, values)
+        )
+        return dataclasses.replace(self.field, mesh=mesh, _incident=part)
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        field = self._at(values["nodes"])
+        field = self._at(values)
         part = field._incident  # noqa: SLF001
         incident = engine("incident").incident_coefficients(field, part)
         return {"coefficients": incident}
@@ -60,22 +69,32 @@ class _IncidentKernel(RoleKernel):
         self,
         values: dict[str, np.ndarray],
         cotangents: dict[str, np.ndarray],
-        _wanted: tuple[str, ...],
+        wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
-        field = self._at(values["nodes"])
+        field = self._at(values)
         part = field._incident  # noqa: SLF001
-        grad = engine("incident").incident_node_pullback(
-            field, part, cotangents["coefficients"]
-        )
-        return {"nodes": grad}
+        out = {}
+        if "nodes" in wanted:
+            out["nodes"] = engine("incident").incident_node_pullback(
+                field, part, cotangents["coefficients"]
+            )
+        if any(n in wanted for n in (INTERFACES_INPUT, GROUND_INPUT)):
+            planes = engine("incident").incident_plane_pullback(
+                field, part, cotangents["coefficients"]
+            )
+            count = len(part.background.interfaces)
+            out[INTERFACES_INPUT] = planes[:count]
+            if part.background.ground is not None:
+                out[GROUND_INPUT] = planes[count]
+        return out
 
 
 def traced_incident(field: Field) -> jax.Array:
     r""":math:`\chi\Pi w` on ``field``'s space, differentiable by its node coordinates.
 
     Args:
-        field: A field with traced node coordinates and a concrete ``omega``,
-            carrying its incident part.
+        field: A field with traced node coordinates or traced stack planes
+            and a concrete ``omega``, carrying its incident part.
 
     Raises:
         NonDifferentiableError: The field is distributed over ranks: its
@@ -98,6 +117,5 @@ def traced_incident(field: Field) -> jax.Array:
         coefficients=np.zeros(np.shape(field.coefficients), complex),
         omega=float(np.real(np.asarray(field.omega))),
     )
-    return measure(_IncidentKernel(concrete), {"nodes": field.mesh.nodes})[
-        "coefficients"
-    ]
+    inputs = {"nodes": field.mesh.nodes} | plane_inputs(field._incident.background)  # noqa: SLF001
+    return measure(_IncidentKernel(concrete), inputs)["coefficients"]

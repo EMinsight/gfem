@@ -168,7 +168,6 @@ class Case:
         probe = jnp.sum(jnp.abs(held.at(self.probe)) ** 2)
         return jnp.stack([probe, jnp.sum(jnp.abs(field.coefficients) ** 2)])
 
-
     def readers(self, t, problem, options):
         r"""The incident-part readers at the model moved by ``t``.
 
@@ -436,9 +435,7 @@ def test_incident_part_readers_by_the_film_top_plane(film, polarization, order):
 
     gradient = _jacobian(objective)
     differences = {h: _difference(objective, h) for h in (STEP, STEP / 2)}
-    errors = {
-        h: np.abs(gradient - d) / np.abs(d) for h, d in differences.items()
-    }
+    errors = {h: np.abs(gradient - d) / np.abs(d) for h, d in differences.items()}
     # measured errors at h and h/2 are recorded below
     assert (errors[STEP] < RTOL).all(), (READERS, gradient, errors)
     assert (errors[STEP / 2] < RTOL).all(), (READERS, gradient, errors)

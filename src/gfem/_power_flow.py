@@ -40,6 +40,12 @@ import numpy as np
 
 from gfem import _pml
 from gfem._adjoint.measure import measure
+from gfem._background import (
+    GROUND_INPUT,
+    INTERFACES_INPUT,
+    plane_inputs,
+    planes_from,
+)
 from gfem._boundaries import THERMAL_VALUES, surfaces_of
 from gfem._checks import is_traced
 from gfem._field_kernels import (
@@ -116,9 +122,6 @@ def power_flow(
     where = pf.surface(concrete_field(field), side, model)
     part = field._incident  # noqa: SLF001
     if part is not None:
-        importlib.import_module("gfem._incident").refuse_traced_planes(
-            "power_flow of an incident-field column", part.background, model.background
-        )
         _check_corrected(field, where, model)
         return balance(field, where, model, mode="corrected")["power"]
     return balance(field, where, model)["power"]
@@ -207,6 +210,13 @@ def balance(
             else _model_role(kind, model, where)
         ),
     )
+    part = field._incident  # noqa: SLF001
+    if part is not None:
+        for name, value in plane_inputs(part.background).items():
+            inputs[name] = value
+            roles[name] = Role(
+                "read", None, "the heights of the incident field's stack planes"
+            )
     kernel = _PowerFlowKernel(
         comm=field._communicator,  # noqa: SLF001
         roles=roles,
@@ -259,6 +269,9 @@ def _model_role(kind: tuple[Any, ...], model: Model, where: Surface) -> Role:
     return Role("unread", None, "model." + ".".join(str(k) for k in kind))
 
 
+#: The inputs that carry the incident field's stack planes.
+PLANE_NAMES = (INTERFACES_INPUT, GROUND_INPUT)
+
 _SCALAR = jax.ShapeDtypeStruct((), jnp.float64)
 #: The kernel's outputs by mode: ``"power"`` the flux of the field,
 #: ``"corrected"`` the flux of an incident column's total field minus its
@@ -308,10 +321,12 @@ class _PowerFlowKernel(RoleKernel):
     def _host(self, values: dict[str, np.ndarray]) -> tuple[Any, Any, np.ndarray]:
         """The flux, the incident reading (or ``None``) and the coefficients."""
         pf = engine("power_flow")
-        field = rebuild(self.field_def, values)
+        field = self._field(values)
         model = rebuild(self.model_def, values)
         pf.check_nodes(field, model)
-        key = design_key(values, self.model_def[1])
+        key = design_key(
+            values, (*self.model_def[1], *(n for n in PLANE_NAMES if n in values))
+        )
         key += np.ascontiguousarray(values["omega"]).tobytes()
         if self._cached is None or self._cached[0] != key:
             stretch = _pml.field_stretch(model, field)
@@ -332,6 +347,17 @@ class _PowerFlowKernel(RoleKernel):
         )
         pf.check_size(e, flux.op, self.order)
         return flux, reading, e
+
+    def _field(self, values: dict[str, np.ndarray]) -> Field:
+        """The field at ``values``, its incident part on the host's stack planes."""
+        field = rebuild(self.field_def, values)
+        part = field._incident  # noqa: SLF001
+        if part is None:
+            return field
+        background = planes_from(part.background, values)
+        return dataclasses.replace(
+            field, _incident=dataclasses.replace(part, background=background)
+        )
 
     def _padded(self, grad: np.ndarray, values: dict[str, np.ndarray]) -> dict:
         """The coefficients' cotangent at the field's shape (a rank's piece padded)."""
@@ -371,7 +397,7 @@ class _PowerFlowKernel(RoleKernel):
         cotangent on :math:`c` joins one transport adjoint
         (`gfem._engine.incident.incident_node_pullback`).
         """
-        field = rebuild(self.field_def, values)
+        field = self._field(values)
         part = field._incident  # noqa: SLF001
         local = np.zeros(np.shape(values["nodes"]))
         y = np.zeros(e.shape, complex)
@@ -427,7 +453,8 @@ class _PowerFlowKernel(RoleKernel):
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
         nodes = [n for n in wanted if n == "nodes" or n.startswith("model.mesh")]
-        others = [n for n in wanted if n != "coefficients" and n not in nodes]
+        planes = [n for n in wanted if n in PLANE_NAMES]
+        others = [n for n in wanted if n != "coefficients" and n not in nodes + planes]
         if others:
             # the measure wrapper raised for these
             raise NotImplementedError(f"no power flow gradient for {wanted}")
@@ -464,4 +491,39 @@ class _PowerFlowKernel(RoleKernel):
         if nodes:
             grad = self._incident_nodes(values, flux, reading, e, omega, ct=weights)
             out |= self._nodes(values, grad, nodes)
+        if planes:
+            out |= self._incident_planes(values, flux, reading, e, omega, weights)
+        return out
+
+    def _incident_planes(
+        self,
+        values: dict[str, np.ndarray],
+        flux: Any,
+        reading: Any,
+        e: np.ndarray,
+        omega: float,
+        ct: dict[str, float],
+    ) -> dict[str, np.ndarray]:
+        r"""The stack planes' cotangent of the corrected power and cross sections.
+
+        At fixed nodes and coefficients the planes enter only through
+        :math:`c = \chi\Pi w`, with the cotangent :math:`y` the node term
+        joins (`_incident_nodes`): the load's
+        (`gfem._engine.cross_sections.IncidentReading.load_cotangent`) and the
+        scattered flux's :math:`-\partial\Phi(u - c)`.
+        """
+        field = self._field(values)
+        part = field._incident  # noqa: SLF001
+        y = np.zeros(e.shape, complex)
+        if ct["load"]:
+            y += ct["load"] * reading.load_cotangent(e, omega)
+        if ct["scattering"]:
+            y -= ct["scattering"] * flux.pullback(e - reading.incident, omega)
+        grad = engine("incident").incident_plane_pullback(field, part, y)
+        count = len(part.background.interfaces)
+        out = {}
+        if INTERFACES_INPUT in values:
+            out[INTERFACES_INPUT] = grad[:count]
+        if GROUND_INPUT in values:
+            out[GROUND_INPUT] = grad[count]
         return out

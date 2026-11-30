@@ -1810,9 +1810,6 @@ def cross_sections(
             "cross_sections needs the model's background (Model(background=...)): "
             "pass the model the result was solved with."
         )
-    importlib.import_module("gfem._incident").refuse_traced_planes(
-        "cross_sections", background
-    )
     xs = importlib.import_module("gfem._engine.cross_sections")
     xs.check_lossless(background)
     i0 = _intensity(wave, intensity, frequencies, background)
@@ -1824,10 +1821,6 @@ def cross_sections(
                 f"The kept field of {source!r} carries no incident part: solve "
                 "again to measure its cross sections."
             )
-        importlib.import_module("gfem._incident").refuse_traced_planes(
-            "cross_sections",
-            field._incident.background,  # noqa: SLF001
-        )
         pf = importlib.import_module("gfem._engine.power_flow")
         where = pf.surface_of(field, truncation(model).side, model)
         curved.refuse_tets(

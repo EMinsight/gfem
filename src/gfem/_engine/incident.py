@@ -1069,3 +1069,48 @@ def incident_node_pullback(
     return interpolant.pullback(
         np.asarray(cotangent)[:rows], w, jacobian, np.asarray(mesh.nodes, float)
     )
+
+
+def incident_plane_pullback(
+    field: Field, part: IncidentPart, cotangent: np.ndarray
+) -> np.ndarray:
+    r"""The stack-plane cotangent of :math:`\operatorname{Re}(y^\mathsf{T}\chi\Pi w)`.
+
+    At fixed nodes the interpolant moves with the plane wave's field alone:
+    with :math:`z = P^\mathsf{T}y` at the moment points, the term is
+    :math:`\operatorname{Re}\sum_p z_p\cdot\partial w(x_p)/\partial z_i` per
+    plane :math:`z_i` (`gfem._incident.plane_derivative`; each point keeps
+    the layer the field's :math:`w` gives it), the same contraction as the
+    load's (`IncidentColumns.plane_term`). The mesh nodes that move with a
+    plane are the node pullback's.
+
+    Args:
+        field: The field whose space and nodes the coefficients live on.
+        part: Its incident part, with concrete planes.
+        cotangent: :math:`y`, on the field's rows.
+
+    Returns:
+        The interfaces from the bottom up, then the ground plane (when there
+        is one): ``(m,)``, real, per metre. Zero where the source reads no
+        plane.
+    """
+    from gfem._engine.moments import field_interpolant
+
+    background = part.background
+    count = len(background.interfaces) + (background.ground is not None)
+    mesh = field.mesh
+    interpolant = field_interpolant(
+        mesh,
+        field.support,
+        field._excluded,  # noqa: SLF001
+        field.order,
+        elements=~_elements_of(mesh, part.layers),
+        comm=field._communicator,  # noqa: SLF001
+    )
+    f = float(np.real(np.asarray(field.omega))) / (2 * math.pi)
+    d = _incident.plane_derivative(part.source, background, interpolant.points, f)
+    if d is None:
+        return np.zeros(count)
+    rows = interpolant.matrix.shape[0]
+    z = interpolant.transposed(np.asarray(cotangent)[:rows])
+    return np.real(np.einsum("na,nai->i", z, d))
