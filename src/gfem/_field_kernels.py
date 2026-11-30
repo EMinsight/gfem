@@ -26,6 +26,7 @@ import jax
 import numpy as np
 
 from gfem._adjoint.solve_vjp import input_kind
+from gfem._background import GROUND_INPUT, INTERFACES_INPUT
 from gfem._probe import NODES_REASON
 
 if TYPE_CHECKING:
@@ -61,6 +62,18 @@ class Role(NamedTuple):
     #: The input kind (`gfem._adjoint.solve_vjp.input_kind`) of a model leaf
     #: whose explicit term the kernel computes, else ``None``.
     kind: tuple | None = None
+
+
+#: The input name of a stack plane of the incident part a field carries, by
+#: its attribute of the stack.
+_PLANE_INPUTS = {"interfaces": INTERFACES_INPUT, "ground": GROUND_INPUT}
+
+#: The role of such a plane for a reader of the field's coefficients alone:
+#: they carry the solve's dependence on the planes already, so the reader adds
+#: none (a reader that rebuilds the incident part gives the planes its own).
+_PLANE_ROLE = Role(
+    "unread", None, "the heights of the background stack's planes the field carries"
+)
 
 
 class RoleKernel:
@@ -145,7 +158,9 @@ def field_inputs(
     """Add ``field``'s leaves to ``inputs`` and ``roles``.
 
     Each leaf is named by `FIELD_INPUTS` plus ``suffix`` and its role is
-    ``role_of(base name)``.
+    ``role_of(base name)``. A stack plane of the field's incident part is
+    named as `gfem._background.plane_inputs` names it, plus ``suffix``, and
+    is unread: a reader of the incident part sets its role after this.
 
     Returns:
         The field's tree definition and its input names, for `rebuild`.
@@ -153,10 +168,15 @@ def field_inputs(
     paths, definition = jax.tree_util.tree_flatten_with_path(field)
     names = []
     for path, leaf in paths:
-        base = FIELD_INPUTS[path[0].name]
-        name = base + suffix
+        attribute = path[0].name
+        if attribute == "_incident":
+            name = _PLANE_INPUTS[path[-1].name] + suffix
+            roles[name] = _PLANE_ROLE
+        else:
+            base = FIELD_INPUTS[attribute]
+            name = base + suffix
+            roles[name] = role_of(base)
         inputs[name] = leaf
-        roles[name] = role_of(base)
         names.append(name)
     return definition, tuple(names)
 
