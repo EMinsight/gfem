@@ -216,7 +216,8 @@ def test_the_point_derivative_is_minus_the_radius_one_less_q_over_r(wr90):
 
 def test_the_point_derivative_is_along_outward_alone(wr90):
     radius = 30e-3
-    point = jnp.asarray([bc.WR90_A / 2 * 1e-3, 1e-3, 2e-3])
+    # y lies in the port plane and across outward; z would leave the plane
+    point = jnp.asarray([bc.WR90_A / 2 * 1e-3, 1e-3, 0.0])
 
     def beta(x):
         bend = gfem.Bend(radius, outward="+x", at=x)

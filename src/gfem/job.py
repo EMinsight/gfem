@@ -1135,6 +1135,8 @@ _codec.register(
         "outward": bend.outward,
         "at": tuple(float(v) for v in bend.at),
     },
+    from_args=lambda args, _: Bend(**args),
+    names=("radius", "outward", "at"),
 )
 _codec.register(
     PortMode, to_args=_unset_omitted(PortMode, polarization=None, bend=None)
