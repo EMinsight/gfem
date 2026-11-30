@@ -144,6 +144,7 @@ from gfem._engine.incident import (
     check_incident_model,
     check_stack,
     layer_regions,
+    planes_on_faces,
 )
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_network import (
@@ -207,6 +208,7 @@ from gfem.errors import (
     FloquetOrderCapWarning,
     LinearSolverConvergenceError,
     LowFrequencyWarning,
+    NonDifferentiableError,
     ObliqueAbsorberWarning,
     PortGeometryError,
     SkippedPortModeWarning,
@@ -2364,6 +2366,8 @@ class DrivenRule:
         ones its forward was handed (`SolveRequest.port_modes`).
         """
         self._host_model = model
+        if self.incident and wanted is not None and ("nodes",) not in wanted:
+            self._refuse_planes_on_held_faces(model, wanted)
         # the pairs carry the law pieces' dθ/dp only when a law parameter is
         # wanted, so a gradient beside a law computes and factors none of them
         laws = wanted is None or any(k[0] == "law" for k in wanted)
@@ -3029,6 +3033,39 @@ class DrivenRule:
         )
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
+
+    def _refuse_planes_on_held_faces(self, model: Model, wanted: Collection) -> None:
+        """Refuse a wanted stack plane that lies on faces of held nodes.
+
+        The plane term (`_add_plane_terms`) is the derivative at fixed nodes.
+        A plane on faces of the mesh moves the elements on it, so its
+        derivative is that term plus the node map's, and the term alone is
+        the derivative of a stack that leaves the mesh's faces, which no mesh
+        of it admits. A plane off the mesh moves no element: the term is its
+        whole derivative.
+
+        Raises:
+            NonDifferentiableError: A wanted plane lies on faces of the mesh
+                and the node coordinates are not wanted.
+        """
+        background = model.background
+        if background is None:
+            return
+        on = planes_on_faces(
+            model,
+            background,
+            interfaces=BACKGROUND_INTERFACES_KIND in wanted,
+            ground=BACKGROUND_GROUND_KIND in wanted,
+        )
+        if on:
+            raise NonDifferentiableError(
+                "gfem cannot differentiate a Driven solve with respect to the "
+                f"background stack's {', '.join(on)} with the mesh nodes held: "
+                "a plane on faces of the mesh moves the elements on it. Move "
+                "the nodes with the plane (a node map), for example "
+                "Mesh.with_nodes of nodes computed from its height, or keep the "
+                "plane fixed (jax.lax.stop_gradient)."
+            )
 
     def _add_plane_terms(
         self,

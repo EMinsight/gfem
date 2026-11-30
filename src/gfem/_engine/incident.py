@@ -114,6 +114,7 @@ __all__ = [
     "incident_coefficients",
     "layer_regions",
     "one_medium",
+    "planes_on_faces",
     "region_of",
     "same_material",
     "scatterer_elements",
@@ -246,6 +247,34 @@ def stack_layers(model: Model, background: Background) -> np.ndarray:
                 "there), or move the interfaces onto the mesh's planes."
             )
     return layer_index(background, zt.mean(axis=1))
+
+
+def planes_on_faces(
+    model: Model, background: Background, *, interfaces: bool, ground: bool
+) -> list[str]:
+    """The stack's planes a face of the solve domain lies on, by name.
+
+    A plane lies on a face when the three nodes of a face of an element of
+    the solve domain are on it, within the :math:`10^{-9}` of the mesh's
+    :math:`z` extent `stack_layers` allows. With ``interfaces`` the
+    interfaces are looked at, with ``ground`` the ground plane.
+    """
+    mesh = model.mesh
+    z = _heights(mesh)
+    zt = z[mesh.tetrahedra][model._domain.active]  # noqa: SLF001
+    tol = 1e-9 * float(np.ptp(z))
+    named = []
+    if interfaces:
+        planes = np.asarray(background.interfaces, float).ravel()
+        named += [(f"interface {i} (z = {p:g} m)", p) for i, p in enumerate(planes)]
+    if ground and background.ground is not None:
+        z_g = float(background.ground)
+        named.append((f"ground plane (z = {z_g:g} m)", z_g))
+    return [
+        name
+        for name, plane in named
+        if ((np.abs(zt - plane) <= tol).sum(axis=1) >= 3).any()
+    ]
 
 
 def scatterer_elements(model: Model, background: Background) -> np.ndarray:

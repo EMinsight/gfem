@@ -95,6 +95,10 @@ def _solve(model, planes):
     return gfem.solve(model.replace(background=stack), PROBLEM, options=OPTIONS)
 
 
+def _solve_moved(model, planes):
+    return gfem.solve(_with_planes(model, planes), PROBLEM, options=OPTIONS)
+
+
 def _reads(result, model):
     """The incident-part readers of ``result``, outside any trace."""
     incident = result.e_field(F, part="incident").at(POINTS)
@@ -159,12 +163,30 @@ def test_a_jitted_result_reads_the_same_inside_another_trace(model, result):
     _assert_close([np.asarray(x) for x in inside], outside, 1e-13, READS[2:])
 
 
+def _with_planes(model, planes):
+    """``model`` with its stack's planes at ``planes`` and its nodes moved with them.
+
+    The planes lie on the mesh's faces, so the nodes follow them: :math:`z`
+    mapped piecewise linearly, the planes to ``planes`` and the mesh's ends
+    held.
+    """
+    x = jnp.asarray(model.mesh.imported_nodes)
+    z = np.asarray(model.mesh.imported_nodes)[:, 2]
+    ends = (float(z.min()), float(z.max()))
+    knots = jnp.asarray([ends[0], *PLANES, ends[1]])
+    moved = jnp.concatenate([knots[:1], planes, knots[-1:]])
+    nodes = x.at[:, 2].set(jnp.interp(x[:, 2], knots, moved))
+    return model.replace(
+        mesh=model.mesh.with_nodes(nodes),
+        background=gfem.Background([SUB, FILM, AIR], interfaces=planes),
+    )
+
+
 def _gradient(model, solve):
     """The planes' gradient of the readers' sum, each solve by ``solve``."""
 
     def objective(planes):
-        stack = gfem.Background([SUB, FILM, AIR], interfaces=planes)
-        moved = model.replace(background=stack)
+        moved = _with_planes(model, planes)
         result = solve(planes)
         incident = result.e_field(F, part="incident").coefficients
         power = gfem.power_flow(result.e_field(F), "particle", model=moved)
@@ -182,15 +204,15 @@ def _gradient(model, solve):
 def test_a_jitted_solve_inside_grad_keeps_its_planes_traced(model):
     # the result leaves the jit with the planes as the gradient's tracers, so
     # the readers outside it differentiate them as without the jit
-    jitted = _gradient(model, jax.jit(lambda z: _solve(model, z)))
-    plain = _gradient(model, lambda z: _solve(model, z))
+    jitted = _gradient(model, jax.jit(lambda z: _solve_moved(model, z)))
+    plain = _gradient(model, lambda z: _solve_moved(model, z))
     assert np.abs(plain).min() > 0
     # two solves and their adjoints, each within the spread of two solves
-    # (`SPREAD`); the first plane's derivative is 127 times smaller than the
-    # second's, a cancellation that grows its relative spread: measured 8.5e-12
-    # between a jitted and a plain gradient at 1 to 8 threads (6.5e-12 between
-    # thread counts, 8.5e-14 on the second plane). 1e-8 leaves a margin above
-    # 1000, while a plane term the readers lost would move it by order one
+    # (`SPREAD`), with the nodes moving with the planes (node and stack terms
+    # summed, of one size): measured 1.1e-13 between a jitted and a plain
+    # gradient at 1 and 4 threads, 2.2e-13 between thread counts. 1e-8 leaves
+    # a margin above 1000 for a platform's reduction order, while a plane
+    # term the readers lost would move it by order one
     np.testing.assert_allclose(jitted, plain, rtol=1e-8, atol=0)
 
 

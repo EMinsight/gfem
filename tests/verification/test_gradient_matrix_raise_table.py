@@ -1,10 +1,12 @@
 """The raise table: every result leaf x every model / problem leaf.
 
-Each (problem, result leaf, input leaf) cell is one of three outcomes:
+Each (problem, result leaf, input leaf) cell is one of four outcomes:
 a finite, nonzero gradient; an exact zero, because the problem's physics
 never reads that input (or the leaf is a constant of it, like a port's
-reference impedance); or `gfem.NonDifferentiableError` at trace time.
-Never a silent zero for an input the physics reads. The cells are
+reference impedance); `gfem.NonDifferentiableError` at trace time; or, where
+the refusal depends on the values (a stack plane on the mesh's faces), that
+error raised on the host in the backward pass. Never a silent zero for an
+input the physics reads. The cells are
 generated from the pytrees, so a new leaf without an expected outcome
 fails here.
 
@@ -59,6 +61,8 @@ from gfem.shape import boundary_morph
 
 DATA = Path(__file__).parents[1] / "unit" / "data"
 GRADIENT, ZERO, RAISES = "gradient", "zero", "raises"
+#: Refused on the host, in the backward pass: the cause is in the values.
+HOST_RAISES = "raises on the host"
 
 ALL_PROPERTIES = {
     "eps_r": 3.9 * (1 - 0.01j),
@@ -596,7 +600,12 @@ EXPECTED |= {
 # reach the kept field (and the dipole's emitted power) as in the plane-wave
 # and dipole cases above. The plane wave's kept field carries the stack its
 # incident part is rebuilt from: each plane is its input passed through
-# (identity in its own leaf, a constant for the others).
+# (identity in its own leaf, a constant for the others). Every plane of this
+# stack lies on faces of the mesh (the ground plane always does, on its PEC
+# wall), and a cell moves the plane alone, the nodes held: the outputs the
+# solve's backward pulls back (S and the kept field's coefficients) refuse
+# on the host, since the stack term alone is not the plane's derivative; the
+# node-mapped plane gradients are verified in test_stack_plane_gradient.
 STACK_KINDS = (
     ("model", "background", "interfaces"),
     ("model", "background", "ground"),
@@ -606,7 +615,10 @@ _CARRIED_PLANES = tuple(
 )
 EXPECTED |= {
     ("driven_planewave_stack", out, kind): (
-        GRADIENT
+        HOST_RAISES
+        if kind in STACK_KINDS
+        and out in ("s.values", "s.z_ref", "e_fields.0.coefficients")
+        else GRADIENT
         if out == "e_fields.0.coefficients"
         or (kind == ("nodes",) and out == "e_fields.0.mesh.nodes")
         or (out in _CARRIED_PLANES and kind[-1] == out.rsplit(".", 1)[-1])
@@ -3211,6 +3223,13 @@ def test_raise_table(request, name, leaf, part):
             with pytest.raises(gfem.NonDifferentiableError):  # noqa: PT012
                 jax.make_jaxpr(jax.grad(objective))(x)
                 pytest.fail(f"{cell}: no NonDifferentiableError")
+            continue
+        if expected == HOST_RAISES:
+            # the host's error reaches the caller with its class name kept
+            with pytest.raises(jax.errors.JaxRuntimeError) as raised:  # noqa: PT012
+                jax.grad(objective)(x)
+                pytest.fail(f"{cell}: no NonDifferentiableError")
+            assert "NonDifferentiableError" in str(raised.value), cell
             continue
         grad = np.asarray(jax.grad(objective)(x))
         assert np.isfinite(grad).all(), cell

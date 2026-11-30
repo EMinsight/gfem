@@ -37,9 +37,12 @@ The cases:
   fixed nodes they differ from the total field's by :math:`\chi\Pi w`, whose
   stack term is the plane wave's field at the moment points;
 - the refusals: an incident column other than a plane wave (an
-  `IncidentField`; any other kind) and MPI ranks; a solve without an
-  incident column does not read the stack, so its gradient by the planes is
-  exactly zero, under ``jit`` too.
+  `IncidentField`; any other kind), MPI ranks, and a plane on the mesh's
+  faces with the nodes held (the stack term alone is not its derivative;
+  the split above reads it with the zero node map); a plane off the mesh
+  moves no node, and its stack term is its whole derivative. A solve
+  without an incident column does not read the stack, so its gradient by
+  the planes is exactly zero, under ``jit`` too.
 
 Error budget (``STEP``): the step is :math:`10^{-3}` of the film (or
 substrate) thickness :math:`L = 0.25` um, so the fourth-order truncation is
@@ -162,12 +165,16 @@ class Case:
         self.stack = stack
 
     def outputs(self, t, problem, options, *, nodes=True, planes=True):
-        """The probe's :math:`|E|^2` and the kept field's squared norm."""
+        """The probe's :math:`|E|^2` and the kept field's squared norm.
+
+        Without ``nodes`` the map is the zero one, not none: a plane on the
+        mesh's faces is differentiated only with the nodes among the inputs,
+        and the zero map's node term is exactly zero, so what is left is the
+        stack term at fixed nodes.
+        """
         model = self.model
-        if nodes:
-            model = model.replace(
-                mesh=self.mesh.with_nodes(self.x0 + t * self.velocity)
-            )
+        velocity = self.velocity if nodes else 0.0 * self.velocity
+        model = model.replace(mesh=self.mesh.with_nodes(self.x0 + t * velocity))
         if planes:
             model = model.replace(background=self.stack(t))
         field = gfem.solve(model, problem, options=options).e_field(F)
@@ -428,6 +435,75 @@ def test_the_planes_under_mpi_ranks_are_refused(film):
     rule.comm = object()
     for kind in (BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND):
         assert "MPI" in rule.unsupported_input(kind)
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"), [("film", "interface 1"), ("grounded", "ground plane")]
+)
+def test_a_plane_on_the_mesh_s_faces_with_the_nodes_held_is_refused(
+    request, name, kind
+):
+    # the stack term alone is the derivative of a plane that leaves the
+    # faces it lies on, which no mesh of the moved stack admits: the nodes
+    # must move with it. A host refusal of the backward reaches the caller
+    # as a JaxRuntimeError carrying the class name and the message
+    case = request.getfixturevalue(name)
+    problem, options = _problem("TE"), _options(1)
+
+    def objective(t):
+        model = case.model.replace(background=case.stack(t))
+        field = gfem.solve(model, problem, options=options).e_field(F)
+        return jnp.sum(jnp.abs(field.coefficients) ** 2)
+
+    with pytest.raises(jax.errors.JaxRuntimeError) as raised:
+        jax.grad(objective)(jnp.asarray(0.0))
+    message = str(raised.value)
+    assert "NonDifferentiableError" in message
+    assert kind in message
+    assert "Move the nodes with the plane (a node map)" in message
+
+
+def _off_volume(c):
+    """A particle in air, the layer on every side: no region meets the stack."""
+    if 0.25 < c[0] < 0.75 and 0.25 < c[1] < 0.75 and 0.25 < c[2] < 0.5:
+        return "particle"
+    return "air" if ((c > 0) & (c < 1)).all() else "pml"
+
+
+#: The substrate's top, m: below the whole mesh, layer included (it ends at
+#: :math:`z = -0.25` um).
+OFF_PLANE = -0.5 * UM
+
+
+def test_a_plane_off_the_mesh_keeps_its_gradient_with_the_nodes_held(tmp_path):
+    # a plane no element touches moves no node: the stack term is the whole
+    # derivative. It enters through the substrate's reflection, a phase
+    # $e^{2ik_z z}$ with $k_z \le k_0 = 2\pi/\lambda$ ($\lambda$ = 1 um), so
+    # the fourth-order truncation is about $(2k_0 h)^4 \approx 10^{-10}$ at
+    # `STEP`, $6\times10^{-12}$ at half of it; the round-off is the module's
+    # $1.3\times10^{-9}$. Measured 4.4e-10 and 2.3e-10, against `RTOL`
+    path = pc.box(
+        tmp_path / "off.msh", ALL, thickness=0.25, cells=4, volume=_off_volume
+    )
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={"air": AIR, "pml": AIR, "particle": PARTICLE},
+        pml=gfem.PML(("pml",)),
+        background=gfem.Background([SUB, AIR], interfaces=[OFF_PLANE]),
+    )
+    problem, options = _problem("TM"), _options(1)
+
+    def objective(z):
+        moved = model.replace(background=gfem.Background([SUB, AIR], interfaces=z))
+        field = gfem.solve(moved, problem, options=options).e_field(F)
+        return jnp.sum(jnp.abs(field.coefficients) ** 2)
+
+    plane = jnp.asarray([OFF_PLANE])
+    gradient = float(_alone(jax.grad(objective), plane)[0])
+    assert gradient != 0.0
+    for h in (STEP, STEP / 2):
+        difference = derivative(objective, plane, np.array([1.0]), h)
+        assert abs(gradient - difference) <= RTOL * abs(difference), (h, gradient)
 
 
 READERS = ("E_s^2", "E_i^2", "power", "ext", "abs", "sca")
