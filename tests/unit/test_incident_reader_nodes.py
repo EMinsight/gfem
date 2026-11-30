@@ -1,0 +1,98 @@
+r"""Node gradients of the readers that subtract the incident field, at frozen coefficients.
+
+A one-cell cube of a lossy dielectric in air in a perfectly matched layer
+(`multipole_cases.cube`, order 2), solved once under a plane wave. Its kept
+field is then held fixed and only the node coordinates move: the result's
+and the model's mesh are the same traced nodes, so the gradient of each
+reader is the reader's own node term, isolated from the solve's. Each is
+compared with a fourth-order central difference along random directions of
+the nodes the scatterer and the truncation layer's inner side may move
+(the layer's own nodes stay: the layer stretch is not a design).
+
+The step is :math:`h = 10^{-9}` m on elements of :math:`L \approx 0.25\ \mu`m.
+The fourth-order difference truncates at :math:`(h/L)^4/30 \approx 10^{-11}`
+of the derivative, and its round-off is :math:`1.5\,\delta f/(h f')` with
+:math:`\delta = 10^{-16}` and :math:`f'/f \sim 1/L`: about
+:math:`4\times10^{-11}`. Both sit five orders under the gate of :math:`10^{-6}`.
+"""
+
+import dataclasses
+
+import jax
+import jax.numpy as jnp
+import multipole_cases as mc
+import numpy as np
+import pytest
+from finite_differences import assert_gradient_matches, unit_directions
+
+import gfem
+
+pytestmark = pytest.mark.unit
+
+OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct")
+F = 299792458.0 / 1e-6
+WAVE = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TE")
+LOSSY = gfem.Material(eps_r=4.0, tan_delta=0.25)
+#: Node displacement step, m (see the module docstring).
+STEP = 1e-9
+RTOL = 1e-6
+
+
+@pytest.fixture(scope="module")
+def case(tmp_path_factory):
+    path = mc.cube(tmp_path_factory.mktemp("readers") / "c.msh", centred=True)
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    air = gfem.Material()
+    model = gfem.Model(
+        mesh,
+        materials={"air": air, "pml": air, "scat": LOSSY},
+        pml=gfem.PML("pml"),
+        background=air,
+    )
+    problem = gfem.Driven(F, sources=WAVE, keep_fields=True)
+    return model, gfem.solve(model, problem, options=OPTIONS)
+
+
+def _frozen(case, x):
+    """The model and result with their kept fields held, on the nodes ``x``."""
+    model, result = case
+    moved = model.mesh.with_nodes(x)
+    fields = tuple(dataclasses.replace(f, mesh=moved) for f in result.e_fields)
+    return model.replace(mesh=moved), dataclasses.replace(result, e_fields=fields)
+
+
+def _check(case, objective, seed):
+    model, _ = case
+    nodes = np.asarray(model.mesh.nodes)
+    pml = np.zeros(len(nodes), bool)
+    pml[model.mesh.tetrahedra[model.mesh.elements("pml")].ravel()] = True
+    rng = np.random.default_rng(seed)
+    directions = []
+    for d in unit_directions(rng, nodes.shape, 2):
+        d = d * ~pml[:, None]
+        directions.append(d / np.linalg.norm(d))
+    assert_gradient_matches(
+        lambda x: objective(*_frozen(case, x)),
+        jnp.asarray(nodes),
+        directions,
+        step=STEP,
+        rel=RTOL,
+    )
+
+
+def _g(case, part):
+    u = np.asarray(case[1].e_field(F, "w", part=part).coefficients)
+    rng = np.random.default_rng(3)
+    g = rng.normal(size=u.shape) + 1j * rng.normal(size=u.shape)
+    return jnp.asarray(g / np.linalg.norm(g))
+
+
+@pytest.mark.parametrize("part", ["scattered", "incident"])
+def test_the_parts_of_the_field_by_the_node_coordinates(case, part):
+    g = _g(case, part)
+
+    def objective(model, result):
+        u = result.e_field(F, "w", part=part).coefficients
+        return jnp.real(jnp.sum(g * u)) + jnp.sum(jnp.abs(u) ** 2) / u.size
+
+    _check(case, objective, 31)

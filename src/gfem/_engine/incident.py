@@ -965,3 +965,44 @@ def incident_coefficients(field: Field, part: IncidentPart) -> np.ndarray:
     out = np.zeros(np.shape(field.coefficients)[0], complex)
     out[: len(values)] = values
     return out
+
+
+def incident_node_pullback(
+    field: Field, part: IncidentPart, cotangent: np.ndarray
+) -> np.ndarray:
+    r"""The node cotangent of :math:`\operatorname{Re}(y^\mathsf{T}\chi\Pi w)`.
+
+    The adjoint of `incident_coefficients`' node derivative: with the node
+    velocity :math:`V`, :math:`\delta(\chi\Pi w) = P\,[(\nabla V)^\mathsf{T}w
+    + (\nabla w)V]` at the moment points
+    (`gfem._engine.moments.MomentInterpolant.pullback`), the cutoff
+    :math:`\chi` being the interpolant's element set, which topology fixes.
+
+    Args:
+        field: The field whose space and nodes the coefficients live on.
+        part: Its incident part.
+        cotangent: :math:`y`, on the field's rows (under ranks this rank's
+            piece).
+
+    Returns:
+        ``(n_nodes, 3)``, real, per metre: under ranks this rank's part.
+    """
+    from gfem._engine.moments import field_interpolant
+
+    mesh = field.mesh
+    interpolant = field_interpolant(
+        mesh,
+        field.support,
+        field._excluded,  # noqa: SLF001
+        field.order,
+        elements=~_elements_of(mesh, part.layers),
+        comm=field._communicator,  # noqa: SLF001
+    )
+    f = float(np.real(np.asarray(field.omega))) / (2 * math.pi)
+    points = interpolant.points
+    w = _incident.values(part.source, part.background, points, f)
+    jacobian = _incident.jacobian(part.source, part.background, points, f)
+    rows = interpolant.matrix.shape[0]
+    return interpolant.pullback(
+        np.asarray(cotangent)[:rows], w, jacobian, np.asarray(mesh.nodes, float)
+    )
