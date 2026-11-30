@@ -2749,6 +2749,7 @@ OFFSET_PORTS = {
     "port_mode": (0, 1),
     "port_mode_law": (0, 1),
     "port_mode_sheet": (0, 1),
+    "port_mode_bend": (0,),
     "port_mode_lumped": (0,),
     "route_phase": (0,),
     "thermo_optic_shift": (0,),
@@ -2756,21 +2757,11 @@ OFFSET_PORTS = {
 OFFSET_READERS = ("s.values", "port_waves")
 for _name, _ports in OFFSET_PORTS.items():
     _leaves = {c[1] for c in EXPECTED if c[0] == _name}
-    _kinds = {c[2] for c in EXPECTED if c[0] == _name}
     _offset_kinds = [("port", _port, "offset") for _port in _ports]
     for _kind in _offset_kinds:
         for _out in _leaves:
             _reads = _name.startswith("driven_") and _out in OFFSET_READERS
             EXPECTED[(_name, _out, _kind)] = GRADIENT if _reads else ZERO
-    if _name.startswith("driven_"):
-        # a driven result carries the offsets it was de-embedded at, one leaf
-        # per wave or Floquet port (in port order): the identity of its own
-        # offset, and no other input
-        for _k, _own in enumerate(_offset_kinds):
-            for _kind in (*_kinds, *_offset_kinds):
-                EXPECTED[(_name, f"offsets.{_k}", _kind)] = (
-                    GRADIENT if _kind == _own else ZERO
-                )
 
 
 def _cells(cases):

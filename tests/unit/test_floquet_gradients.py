@@ -88,10 +88,9 @@ def test_a_moved_node_of_a_floquet_surface_raises_on_the_host(f1_model):
         jax.grad(objective)(1e-9)
 
 
-def test_the_offset_of_a_floquet_port_is_static():
+def test_the_offset_of_a_floquet_port_is_a_traced_value():
     def objective(offset):
-        gfem.FloquetPort("R", "z_max", polarization="TE", offset=offset)
-        return offset
+        port = gfem.FloquetPort("R", "z_max", polarization="TE", offset=offset)
+        return port.offset
 
-    with pytest.raises(gfem.NonDifferentiableError, match=r"FloquetPort\.offset"):
-        jax.grad(objective)(1e-7)
+    assert float(jax.grad(objective)(1e-7)) == 1.0

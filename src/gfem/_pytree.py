@@ -118,6 +118,9 @@ class NamedValues(tuple):
     It compares and unpacks as the plain tuple of pairs (``dict(pairs)``), so
     code that reads labels and numbers sees no difference, while JAX
     transformations see the values (a traced distance) and never the names.
+    A value that is a host zero (a port at its own plane) is static too, not a
+    leaf: a result that enters `jax.jit` keeps its zero offsets concrete, so
+    the check that two ports share one plane still reads them.
     """
 
     __slots__ = ()
@@ -136,12 +139,18 @@ class NamedValues(tuple):
         )
 
 
+def _is_host_zero(v: Any) -> bool:
+    return isinstance(v, float) and v == 0.0
+
+
 def _named_flatten(pairs: NamedValues):
-    return tuple(v for _, v in pairs), tuple(n for n, _ in pairs)
+    leaves = tuple(v for _, v in pairs if not _is_host_zero(v))
+    return leaves, tuple((n, _is_host_zero(v)) for n, v in pairs)
 
 
-def _named_unflatten(names: tuple[str, ...], values) -> NamedValues:
-    return NamedValues(zip(names, values, strict=True))
+def _named_unflatten(aux: tuple[tuple[str, bool], ...], values) -> NamedValues:
+    it = iter(values)
+    return NamedValues((n, 0.0 if zero else next(it)) for n, zero in aux)
 
 
 jax.tree_util.register_pytree_node(NamedValues, _named_flatten, _named_unflatten)
