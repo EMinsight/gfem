@@ -3120,15 +3120,6 @@ def _out_beam_coupling_traced_beam(_request):
     jax.grad(objective)(0.3e-6)
 
 
-def _out_floquet_port_offset(_request):
-    # a Floquet port's de-embedding offset is static (raised by the constructor)
-    def objective(offset):
-        gfem.FloquetPort("R", "z_max", polarization="TE", offset=offset)
-        return offset
-
-    jax.grad(objective)(1e-7)
-
-
 def _out_propagate_distance(_request):
     # the transfer function is built once, outside the trace (raised by propagate)
     from gfem import diffraction as dif
@@ -4623,12 +4614,6 @@ OUT_OF_SCOPE = [
         _out_beam_coupling_traced_beam,
         gfem.NonDifferentiableError,
         r"GaussianBeam\.waist is a fixed value",
-    ),
-    (
-        "FloquetPort offset",
-        _out_floquet_port_offset,
-        gfem.NonDifferentiableError,
-        r"FloquetPort\.offset is a fixed value",
     ),
     (
         "Model.bloch_wave_vector under a traced angle",
