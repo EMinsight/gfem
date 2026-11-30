@@ -50,7 +50,8 @@ CLASSES = {
     ),
     "sheet fill": ("fill",),
     "sources": ("heat", "drive", "power"),
-    None: ("lumped", "boundary_value", "doping", "bias"),
+    # the driven frequency: a leaf with no verified gradient yet
+    None: ("lumped", "boundary_value", "doping", "bias", "frequency"),
 }
 
 

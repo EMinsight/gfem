@@ -70,6 +70,24 @@ def check_fixed(value: Any, what: str) -> None:
         )
 
 
+def frequency_unverified(config: str) -> NonDifferentiableError:
+    """The refusal of a driven frequency computed by JAX with ``config``.
+
+    A driven solve runs over a frequency computed inside `jax.jit` or
+    `jax.vmap` only where the frequency-valued state it builds on the host is
+    checked; every other configuration reads the frequency by value while JAX
+    traces it, and refuses it with this error.
+
+    Args:
+        config: The configuration, e.g. ``"a gfem.FloquetPort"``.
+    """
+    return NonDifferentiableError(
+        "Driven: gradients with respect to the frequency are not verified with "
+        f"{config} in this version; pass a concrete frequency (close over it) "
+        "rather than one computed inside jax.grad, jax.jit or jax.vmap."
+    )
+
+
 def static_float(value: Any, what: str, remedy: str) -> float:
     """A finite host float, or a physics error.
 

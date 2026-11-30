@@ -118,11 +118,12 @@ def test_driven_normalizes_its_frequencies_and_excitations():
     assert gfem.Driven(frequency=1e9, excite=["a", "b"]).excite == ("a", "b")
 
 
-def test_driven_is_frozen_hashable_and_static_under_jax():
+def test_driven_is_frozen_hashable_and_its_frequency_is_its_one_leaf():
     p = gfem.Driven(frequency=np.array([1e9, 2e9]))
     assert p == gfem.Driven(frequency=(1e9, 2e9))
     assert hash(p) == hash(gfem.Driven(frequency=[1e9, 2e9]))
-    assert jax.tree.leaves(p) == []
+    (leaf,) = jax.tree.leaves(p)
+    assert leaf.tolist() == [1e9, 2e9]
     with pytest.raises(AttributeError):
         p.sweep = "adaptive"  # ty: ignore[invalid-assignment]
 
@@ -159,7 +160,11 @@ def test_network_parameters_index_by_port_name():
     np.testing.assert_allclose(net.db("a", "b"), 20 * np.log10(np.abs(values[:, 0, 1])))
     np.testing.assert_array_equal(net.frequency, [1e9, 2e9, 3e9])
     leaves = jax.tree_util.tree_flatten_with_path(net)[0]
-    assert [jax.tree_util.keystr(p) for p, _ in leaves] == [".values", ".z_ref"]
+    assert [jax.tree_util.keystr(p) for p, _ in leaves] == [
+        ".values",
+        ".z_ref",
+        "._frequency",
+    ]
     with pytest.raises(KeyError, match="'c'"):
         net["c", "a"]
     with pytest.raises(KeyError, match="not excited"):
@@ -170,6 +175,34 @@ def test_network_parameters_index_by_port_name():
             ports=("a", "b"),
             excited=("a",),
         )["a", "b"]
+
+
+def test_a_network_passed_into_jit_reads_its_frequencies_as_numbers():
+    # the frequency is a leaf, so jit traces it; the grid the network was built
+    # on stays static, for host readers such as the time responses
+    net = gfem.NetworkParameters(
+        values=np.ones((2, 1, 1), complex),
+        z_ref=np.full((2, 1), 50.0),
+        frequency=(1e9, 2e9),
+        ports=("a",),
+        excited=("a",),
+    )
+    seen = []
+
+    def inside(n):
+        seen.append((n.frequency, n._frequency))
+        return n
+
+    out = jax.jit(inside)(net)
+    ((labels, leaf),) = seen
+    assert labels == (1e9, 2e9)
+    assert isinstance(leaf, jax.core.Tracer)
+    assert out.frequency == (1e9, 2e9)
+    # a grid computed inside jit has no numbers there, and has them after
+    traced = jax.jit(lambda f: dataclasses.replace(net, frequency=f).frequency)(
+        jnp.array([3e9, 4e9])
+    )
+    assert traced.tolist() == [3e9, 4e9]
 
 
 # --- physics on the parallel-plate line ------------------------------------------

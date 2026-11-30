@@ -19,8 +19,15 @@ import jax.numpy as jnp
 import numpy as np
 
 from gfem._boundaries import LumpedPort, _direction, _temperature
-from gfem._checks import check_fixed, is_traced, same_lattice, static_float
-from gfem._pytree import register_fields
+from gfem._checks import (
+    NonDifferentiableError,
+    check_fixed,
+    frequency_unverified,
+    is_traced,
+    same_lattice,
+    static_float,
+)
+from gfem._pytree import float_view, readonly, register_fields
 from gfem._sources import (
     DIPOLES,
     INCIDENT,
@@ -999,6 +1006,41 @@ def _frequencies(value: Any, owner: str = "PortMode") -> tuple[float, ...]:
     return out
 
 
+def _frequency_leaf(value: Any) -> Any:
+    """A `Driven`'s frequencies as a float64 ``(n,)`` array.
+
+    The shape and a real dtype are checked always; the values (finite,
+    positive, distinct) only when they are concrete, with the messages of a
+    fixed frequency grid. A traced grid is checked by the host solve and kept
+    as the JAX array; a concrete one is a read-only NumPy array, since a JAX
+    array built from constants inside `jax.jit` would be traced.
+    """
+    if not is_traced(value):
+        return readonly(np.asarray(_frequencies(value, "Driven"), dtype=np.float64))
+    try:
+        f = jnp.asarray(value)
+    except (TypeError, ValueError):
+        f = jnp.empty((0, 0))
+    if (
+        f.ndim > 1
+        or f.size == 0
+        or not (
+            jnp.issubdtype(f.dtype, jnp.floating)
+            or jnp.issubdtype(f.dtype, jnp.integer)
+        )
+    ):
+        raise ValueError(
+            "Driven.frequency must be one frequency or a 1D sequence of real "
+            f"frequencies, in Hz; got {value!r}."
+        )
+    return f.reshape(-1).astype(jnp.float64)
+
+
+def _frequency_view(self: Any) -> Any:
+    """`Driven.frequency`: a tuple of floats when concrete, the array when traced."""
+    return float_view(self, "_frequency")
+
+
 Polarization = Literal["Ez", "Hz"]
 _POLARIZATIONS = get_args(Polarization)
 
@@ -1363,6 +1405,8 @@ def _check_sources(problem: Driven) -> None:
 
 def _check_polarization_sources(problem: Driven, polarized: Sequence[Source]) -> None:
     """The refusals of polarization sources that the problem alone shows."""
+    if is_traced(problem.frequency):
+        raise frequency_unverified("a PolarizationSource")
     for source in polarized:
         f = float(source.frequency)  # ty: ignore[unresolved-attribute]
         if len(problem.frequency) != 1 or not math.isclose(
@@ -1405,7 +1449,7 @@ def _check_reciprocal_sources(problem: Driven, incident: Sequence[Source]) -> No
             f"({type(incident[0]).__name__}) is not supported. Solve it with "
             "source_fields=True (the default)."
         )
-    if problem.excite == () and problem.kept_frequencies:
+    if problem.excite == () and problem.keep_fields:
         raise ValueError(
             "Driven(source_fields=False, excite=()) solves no field that "
             "keep_fields could keep: the sources' fields are not solved and no "
@@ -1597,10 +1641,17 @@ class Driven:
             pair; and for a
             `gfem.GaussianBeam` in a layered or a lossy background or a
             `gfem.PlaneWave` from a lossy layer.
-        NonDifferentiableError: ``frequency``, ``samples``, ``keep_fields``,
-            ``wave_vector`` or ``wave_vector_frequency`` is computed inside
-            `jax.grad`, `jax.jit` or `jax.vmap` from their arguments; pass a
-            fixed value.
+        NonDifferentiableError: ``samples``, ``keep_fields`` (other than
+            ``True`` or ``False``), ``wave_vector`` or ``wave_vector_frequency``
+            is computed inside `jax.grad`, `jax.jit` or `jax.vmap` from their
+            arguments, or ``frequency`` is and the problem reads it by value
+            (``keep_fields`` or ``samples`` as frequencies,
+            ``wave_vector_frequency``, a `gfem.PolarizationSource`); pass a
+            fixed value. `gfem.solve` raises it for a computed ``frequency``
+            with ``sweep="adaptive"``, a Bloch ``wave_vector``, a
+            `gfem.FloquetPort`, incident fields, a `gfem.PML` without a
+            ``reference_frequency``, several ``frequency_workers``, a 2D
+            model or several MPI ranks.
         LinearSolverConvergenceError: `gfem.solve` raises it when an
             iterative linear solve (``linear_solver="bddc_gmres"`` or
             ``"pmg_gmres"``, or ``"petsc"`` with a Krylov ``ksp_type``) does
@@ -1663,6 +1714,11 @@ class Driven:
     polarization: Polarization | None = None
     sources: tuple[Source, ...] = ()
     source_fields: bool = True
+    #: The frequencies as a float64 ``(n,)`` array: the leaf JAX traces.
+    #: ``frequency`` reads it.
+    _frequency: Any = dataclasses.field(
+        default=None, init=False, compare=False, repr=False
+    )
     _rule: ClassVar[str] = "gfem._engine.driven:DrivenRule"
     #: The rule on a 2D mesh: the scalar field normal to the plane.
     _rule_2d: ClassVar[str] = "gfem._engine.driven2d:Driven2DRule"
@@ -1687,13 +1743,15 @@ class Driven:
                 f"Driven.sweep must be 'uniform' or 'adaptive', got {sweep!r}."
             )
         _polarization(polarization, "Driven")
-        frequencies = _frequencies(frequency, "Driven")
-        object.__setattr__(self, "frequency", frequencies)
+        object.__setattr__(self, "_frequency", _frequency_leaf(frequency))
+        frequencies = self.frequency
         object.__setattr__(self, "excite", _port_names(excite))
         object.__setattr__(self, "sweep", sweep)
         object.__setattr__(self, "keep_fields", _kept(keep_fields, frequencies))
         object.__setattr__(self, "samples", _samples(samples, sweep, frequencies))
         object.__setattr__(self, "wave_vector", _wave_vector(wave_vector, "Driven"))
+        if wave_vector_frequency is not None and is_traced(frequencies):
+            raise frequency_unverified("wave_vector_frequency")
         object.__setattr__(
             self,
             "wave_vector_frequency",
@@ -1899,11 +1957,18 @@ def _check_polarization(problem: Any, dim: int) -> None:
 
 
 def _kept(
-    value: Any, frequencies: tuple[float, ...], owner: str = "Driven"
+    value: Any, frequencies: Any, owner: str = "Driven"
 ) -> bool | tuple[float, ...]:
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     check_fixed(value, f"{owner}.keep_fields must be fixed frequencies")
+    if is_traced(frequencies):
+        raise NonDifferentiableError(
+            f"{owner}.keep_fields names frequencies by value, so it needs a fixed "
+            f"{owner}.frequency, not one computed inside jax.grad, jax.jit or "
+            "jax.vmap: pass keep_fields=True to keep every frequency, or build "
+            "the frequencies from concrete values."
+        )
     try:
         wanted = np.asarray(value, dtype=float).reshape(-1)
     except (TypeError, ValueError):
@@ -1915,9 +1980,7 @@ def _kept(
     return tuple(frequencies[i] for i in sorted(kept))
 
 
-def _samples(
-    value: Any, sweep: str, frequencies: tuple[float, ...]
-) -> tuple[float, ...] | None:
+def _samples(value: Any, sweep: str, frequencies: Any) -> tuple[float, ...] | None:
     if value is None:
         return None
     if sweep != "adaptive":
@@ -1926,6 +1989,8 @@ def _samples(
             "sweep='adaptive' with it."
         )
     check_fixed(value, "Driven.samples must be fixed frequencies")
+    if is_traced(frequencies):
+        raise frequency_unverified("the adaptive sweep")
     try:
         wanted = np.asarray(value, dtype=float).reshape(-1)
     except (TypeError, ValueError):
@@ -1965,9 +2030,12 @@ def _on_grid(
     return out
 
 
+# ``frequency`` stays a declared field, so that ``dataclasses.replace``, ``==``
+# and the job codec see it; reading it gives the leaf's value (`_frequency_view`)
+Driven.frequency = property(_frequency_view)  # ty: ignore[invalid-assignment]
 # the sources are children: only a polarization source has leaves (its values),
-# so a problem without one flattens to no leaf
-register_fields(Driven, ("sources",))
+# so a problem without one flattens to its frequency leaf alone
+register_fields(Driven, ("sources", "_frequency"))
 
 
 @dataclasses.dataclass(frozen=True, init=False)

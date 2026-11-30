@@ -395,6 +395,8 @@ OFF_GRID = {
     # a background stack's interfaces and ground plane, ("model",
     # "background", "interfaces" or "ground")
     "stack_plane": "background stack interfaces and ground plane",
+    # a driven problem's frequencies, ("problem", "._frequency")
+    "frequency": "frequency",
 }
 #: The semiconductor rows of a material field among EXPECTED's input kinds.
 SEMICONDUCTOR_ROWS = (
@@ -421,6 +423,7 @@ OFF_GRID_GROUPS = (
     ("port_offset",),
     ("bend_radius", "bend_axis"),
     ("stack_plane",),
+    ("frequency",),
 )
 #: The material properties among them (the others have no value forms).
 OFF_GRID_PROPERTIES = ("mu_r", "tan_delta")
@@ -864,6 +867,7 @@ def _input_column(kind) -> str | None:
         "bend_radius",
         "bend_axis",
         "stack_plane",
+        "frequency",
         "doping",
         "bias",
         "semiconductor",
@@ -888,6 +892,7 @@ KIND_INPUTS = {
     ("problem", ".bend._at"): "bend_axis",
     ("model", "background", "interfaces"): "stack_plane",
     ("model", "background", "ground"): "stack_plane",
+    ("problem", "._frequency"): "frequency",
 }
 
 
