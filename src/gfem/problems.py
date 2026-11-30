@@ -1003,7 +1003,7 @@ Polarization = Literal["Ez", "Hz"]
 _POLARIZATIONS = get_args(Polarization)
 
 
-@dataclasses.dataclass(frozen=True, init=False)
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
 class Bend:
     r"""A bend of a wave port's guide: the port mode of the curved guide.
 
@@ -1020,7 +1020,11 @@ class Bend:
     :math:`\gamma`, the effective index, the group index and the dispersion of
     the result are per unit length of the reference arc, and
     :math:`\nu = -i\gamma R` is the constant per radian. Changing
-    ``radius`` moves the axis and leaves the guide where it is.
+    ``radius`` moves the axis and leaves the guide where it is; moving ``at``
+    along ``outward`` moves the axis with it. The mode depends on the axis
+    :math:`\mathbf{at}\cdot\mathbf{outward} - R` alone, so shifting ``at`` and
+    ``radius`` together by one distance leaves :math:`\nu` and the field
+    unchanged.
 
     Args:
         radius: The radius :math:`R` of the reference arc, m: positive and
@@ -1031,19 +1035,21 @@ class Bend:
             port.
         at: A point of the reference arc, a 3-vector in m, in the port plane
             (only its coordinate along ``outward`` counts); the arc is the
-            line :math:`h = 1` of the section. For a guide, its centre.
+            line :math:`h = 1` of the section. For a guide, its centre. It is
+            stored as an array of three floats (a differentiable leaf), and
+            the derivative by it is along ``outward`` alone.
 
     Raises:
         ValueError: ``radius`` is not positive and finite, ``outward`` is not
             an axis or a non-zero 3-vector, or ``at`` is not a finite
             3-vector.
-        NonDifferentiableError: ``outward`` or ``at`` is traced by JAX; only
-            ``radius`` differentiates.
+        NonDifferentiableError: ``outward`` is traced by JAX; ``radius`` and
+            ``at`` differentiate.
     """
 
     radius: Any
     outward: tuple[float, float, float]
-    at: tuple[float, float, float]
+    at: Any
 
     def __init__(self, radius: Any, *, outward: Any, at: Any) -> None:
         """Validate and normalize (see the class docstring)."""
@@ -1058,24 +1064,54 @@ class Bend:
                 )
             radius = value
         outward = _direction(outward, "Bend.outward")
-        check_fixed(at, "Bend.at must be fixed numbers")
-        try:
-            point = np.asarray(at, dtype=float)
-        except (TypeError, ValueError):
-            point = np.empty(0)
-        if point.shape != (3,) or not np.isfinite(point).all():
-            raise ValueError(f"Bend.at must be a finite 3-vector, in m; got {at!r}.")
+        # a traced point is checked for its shape alone; its values are checked
+        # again where they are concrete (the host forward builds the bend anew)
+        if is_traced(at):
+            point = jnp.asarray(at, dtype=jnp.float64)
+            if point.shape != (3,):
+                raise ValueError(
+                    f"Bend.at must be a finite 3-vector, in m; got shape {point.shape}."
+                )
+        else:
+            try:
+                point = np.array(at, dtype=float)
+            except (TypeError, ValueError):
+                point = np.empty(0)
+            if point.shape != (3,) or not np.isfinite(point).all():
+                raise ValueError(
+                    f"Bend.at must be a finite 3-vector, in m; got {at!r}."
+                )
+            point.flags.writeable = False
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "outward", outward)
-        x, y, z = (float(v) for v in point)
-        object.__setattr__(self, "at", (x, y, z))
+        object.__setattr__(self, "at", point)
+
+    def _key(self) -> tuple | None:
+        """The value of a concrete bend, ``None`` when a leaf is traced."""
+        if is_traced(self.radius) or is_traced(self.at):
+            return None
+        return (float(self.radius), self.outward, tuple(float(v) for v in self.at))
+
+    def __eq__(self, other: object) -> bool:
+        """Equal values; a bend with a traced leaf is equal to itself alone."""
+        if not isinstance(other, Bend):
+            return NotImplemented
+        if self is other:
+            return True
+        key = self._key()
+        return key is not None and key == other._key()
+
+    def __hash__(self) -> int:
+        key = self._key()
+        return id(self) if key is None else hash(key)
 
     def __repr__(self) -> str:
         r = "traced" if is_traced(self.radius) else f"{float(self.radius):.6g} m"
-        return f"Bend(radius={r}, outward={self.outward}, at={self.at})"
+        at = "traced" if is_traced(self.at) else tuple(float(v) for v in self.at)
+        return f"Bend(radius={r}, outward={self.outward}, at={at})"
 
 
-register_fields(Bend, ("radius",))
+register_fields(Bend, ("radius", "at"))
 
 
 @dataclasses.dataclass(frozen=True, init=False)

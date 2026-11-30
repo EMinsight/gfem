@@ -199,3 +199,15 @@ def test_jit_equals_eager(wr90, straight):
         jax.grad(objective)(radius),
         rtol=1e-10,
     )
+
+
+def test_a_traced_bend_point_is_refused_by_name(wr90, straight):
+    def objective(x):
+        bend = gfem.Bend(RADIUS, outward="+x", at=(x, 0.0, 0.0))
+        mode = gfem.solve(
+            wr90, gfem.PortMode("p1", (bc.WR90_F,), bend=bend), options=OPTIONS
+        )
+        return jnp.abs(gfem.junction_coupling(wr90, straight, mode)[0])
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"Bend\.at"):
+        jax.grad(objective)(bc.WR90_A / 2 * 1e-3)

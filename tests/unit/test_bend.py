@@ -22,11 +22,32 @@ DB90 = 10 * math.pi / math.log(10)
 # --- the value ---------------------------------------------------------------------
 
 
-def test_a_bend_has_the_radius_as_its_only_leaf():
+def test_a_bend_has_the_radius_and_the_point_as_its_leaves():
     bend = gfem.Bend(0.02, outward="+x", at=(1e-3, 0.0, 0.0))
-    assert jax.tree.leaves(bend) == [0.02]
+    radius, at = jax.tree.leaves(bend)
+    assert radius == 0.02
+    assert tuple(at) == (1e-3, 0.0, 0.0)
     scaled = jax.tree.map(lambda r: 2 * r, bend)
-    assert (scaled.radius, scaled.outward, scaled.at) == (0.04, bend.outward, bend.at)
+    assert (scaled.radius, scaled.outward) == (0.04, bend.outward)
+    assert tuple(scaled.at) == (2e-3, 0.0, 0.0)
+
+
+def test_equal_bends_hash_alike_and_a_traced_one_equals_itself_alone():
+    one = gfem.Bend(0.02, outward="+x", at=(1e-3, 0.0, 0.0))
+    two = gfem.Bend(0.02, outward="+x", at=(1e-3, 0.0, 0.0))
+    other = gfem.Bend(0.02, outward="+x", at=(2e-3, 0.0, 0.0))
+    assert one == two
+    assert hash(one) == hash(two)
+    assert one != other
+
+    def traced(x):
+        bend = gfem.Bend(0.02, outward="+x", at=(x, 0.0, 0.0))
+        same = bend
+        assert bend == same
+        assert bend != one
+        return x
+
+    jax.grad(traced)(0.1)
 
 
 @pytest.mark.parametrize(
@@ -60,20 +81,22 @@ def test_a_bad_outward_or_point_is_refused():
         gfem.Bend(1.0, outward="x", at=(0, math.nan, 0))
 
 
-def test_a_traced_direction_or_point_is_not_differentiable_but_the_radius_is():
+def test_a_traced_direction_is_refused_but_the_radius_and_the_point_are_leaves():
     def build_outward(x):
         return gfem.Bend(1.0, outward=(1.0, x, 0.0), at=(0, 0, 0)).radius
 
-    def build_at(x):
-        return gfem.Bend(1.0, outward="x", at=(x, 0.0, 0.0)).radius
-
     with pytest.raises(gfem.NonDifferentiableError):
         jax.grad(build_outward)(0.1)
-    with pytest.raises(gfem.NonDifferentiableError):
-        jax.grad(build_at)(0.1)
-    # the radius may be traced (its leaf is the one input a bend differentiates)
     grad = jax.grad(lambda r: gfem.Bend(r, outward="x", at=(0, 0, 0)).radius)(2.0)
     assert float(grad) == 1.0
+    # the point is a leaf: the constructor keeps the tracer
+    grad = jax.grad(lambda x: gfem.Bend(1.0, outward="x", at=(x, 0.0, 0.0)).at[0])(0.1)
+    assert float(grad) == 1.0
+
+
+def test_a_traced_point_is_checked_for_its_shape_and_a_concrete_one_for_finiteness():
+    with pytest.raises(ValueError, match="finite 3-vector"):
+        jax.grad(lambda x: gfem.Bend(1.0, outward="x", at=(x, 0.0)).at[0])(0.1)
 
 
 def test_a_port_mode_takes_a_bend_only_as_a_bend():

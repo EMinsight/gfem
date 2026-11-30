@@ -38,6 +38,7 @@ point along its direction is real and positive at every frequency instead.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import itertools
 import math
@@ -83,7 +84,12 @@ from gfem._engine.port_mode_normalization import normalize_rows
 from gfem._engine.port_mode_sensitivity import section_inputs
 from gfem._engine.port_mode_shape import chain_to_nodes
 from gfem._engine.runtime import task_manager
-from gfem._engine.sensitivity import BEND_RADIUS_KIND, Term, is_thermal_value
+from gfem._engine.sensitivity import (
+    BEND_AT_KIND,
+    BEND_RADIUS_KIND,
+    Term,
+    is_thermal_value,
+)
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import report
 from gfem._linalg.superlu import (
@@ -112,7 +118,7 @@ from gfem.errors import (
 )
 from gfem.model import Model
 from gfem.options import SolverOptions
-from gfem.problems import PortMode
+from gfem.problems import Bend, PortMode
 from gfem.results import PortModeField, PortModeResult
 
 __all__ = [
@@ -426,11 +432,50 @@ class PortModeRule:
 
         The electromagnetic material properties, the node coordinates and
         any boundary value are read; thermal properties and thermal boundary
-        values are not.
+        values are not. A bend's anchor point is not: the mode depends on the
+        axis alone, so `vjp_problem` hands the solve a radius that carries the
+        point's derivative.
         """
+        if tuple(kind) == BEND_AT_KIND:
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         return "unread" if is_thermal_value(kind) else "read"
+
+    def _reanchored(self) -> tuple[Any, Any] | None:
+        r"""The bend's radius :math:`R_\mathrm{in}` and the factor to the result.
+
+        With :math:`a = \mathbf{at}\cdot\mathbf{outward}` the mode depends on the
+        axis :math:`a - R` alone, so the solve gets
+        :math:`R_\mathrm{in} = R - (a - \mathrm{sg}(a))` with the point held at
+        :math:`\mathrm{sg}(\mathbf{at})`: the same axis, and the radius that
+        carries the derivative by the point. The per-arc outputs of that solve
+        are per unit length of an arc of radius :math:`R_\mathrm{in}`, so
+        the factor :math:`R_\mathrm{in}/R` (exactly 1 in value) takes them to
+        the arc of radius :math:`R`. ``None`` unless the point is traced.
+        """
+        bend = self.problem.bend
+        if bend is None or not is_traced(bend.at):
+            return None
+        shift = jnp.asarray(bend.at) @ jnp.asarray(bend.outward)
+        radius = jnp.asarray(bend.radius, jnp.float64) - (
+            shift - jax.lax.stop_gradient(shift)
+        )
+        return radius, radius / jnp.asarray(bend.radius, jnp.float64)
+
+    def vjp_problem(self, problem: Any) -> Any:
+        """The problem the solve differentiates: a traced point moves the radius."""
+        anchored = self._reanchored()
+        if anchored is None:
+            return problem
+        bend = Bend(
+            anchored[0],
+            outward=problem.bend.outward,
+            at=jax.lax.stop_gradient(jnp.asarray(problem.bend.at)),
+        )
+        moved = copy.copy(problem)
+        object.__setattr__(moved, "bend", bend)
+        return moved
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated here, or ``None``.
@@ -715,10 +760,19 @@ class PortModeRule:
         sweep: PortModeSweep | None = outputs.get("sweep")
         polarization = self.problem.polarization
         quantity, unit = _FIELD_NAMES[polarization]
-        if sweep is not None:
-            field = PortModeField(
-                sweep.space, sweep.basis, sweep.coords, self.problem.bend
+        anchored = self._reanchored()
+        # the field is read with the geometry it was solved with
+        bend = self.problem.bend
+        scale = 1.0
+        if anchored is not None:
+            scale = anchored[1]
+            bend = Bend(
+                anchored[0],
+                outward=bend.outward,  # ty: ignore[unresolved-attribute]
+                at=jax.lax.stop_gradient(jnp.asarray(bend.at)),  # ty: ignore[unresolved-attribute]
             )
+        if sweep is not None:
+            field = PortModeField(sweep.space, sweep.basis, sweep.coords, bend)
         else:
             field = PortModeField._on_vector(  # noqa: SLF001
                 self.port.name,
@@ -727,14 +781,14 @@ class PortModeRule:
                 quantity=quantity,
                 unit=unit,
                 traced_nodes=is_traced(self._model.mesh.nodes),
-                bend=self.problem.bend,
+                bend=bend,
             )
         hz = polarization == "Hz"
         return PortModeResult(
             port=self.port.name,
             mode=self.mode,
             frequency=jnp.asarray(self.problem.frequency),
-            gamma=jnp.asarray(outputs["gamma"]),
+            gamma=scale * jnp.asarray(outputs["gamma"]),
             Z_PV=jnp.asarray(outputs["Z_PV"]),
             residual=jnp.asarray(outputs["residual"]),
             solved=jnp.asarray(outputs["solved"]),
@@ -742,9 +796,9 @@ class PortModeRule:
             h_field=field if hz else None,
             pml=self._model.pml,
             bend=self.problem.bend,
-            n_g=jnp.asarray(outputs["n_g"]),
-            beta_2=jnp.asarray(outputs["beta_2"]),
-            beta_3=jnp.asarray(outputs["beta_3"]),
+            n_g=scale * jnp.asarray(outputs["n_g"]),
+            beta_2=scale * jnp.asarray(outputs["beta_2"]),
+            beta_3=scale * jnp.asarray(outputs["beta_3"]),
             allow_evanescent=self.port.allow_evanescent,
             polarity=self.port.polarity,
         )

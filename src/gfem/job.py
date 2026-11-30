@@ -1127,7 +1127,15 @@ _codec.register(
     to_args=_unset_omitted(Driven, polarization=None, sources=(), source_fields=True),
 )
 # a bend only when set, so a straight port mode is written as before
-_codec.register(Bend)
+# (its point as three numbers, as it was written when it was a tuple)
+_codec.register(
+    Bend,
+    to_args=lambda bend, _: {
+        "radius": bend.radius,
+        "outward": bend.outward,
+        "at": tuple(float(v) for v in bend.at),
+    },
+)
 _codec.register(
     PortMode, to_args=_unset_omitted(PortMode, polarization=None, bend=None)
 )

@@ -127,19 +127,9 @@ def test_the_dispersion_outputs_do_not_differentiate(wr90, name):
         jax.grad(objective)(jnp.asarray(30e-3))
 
 
-def test_a_traced_outward_or_point_or_frequency_raises(wr90):
+def test_a_traced_outward_or_frequency_raises(wr90):
     def by_outward(x):
         bend = gfem.Bend(30e-3, outward=(1.0, x, 0.0), at=(0.0, 0.0, 0.0))
-        return (
-            gfem.solve(
-                wr90, gfem.PortMode("p1", (bc.WR90_F,), bend=bend), options=OPTIONS
-            )
-            .gamma[0]
-            .imag
-        )
-
-    def by_point(x):
-        bend = gfem.Bend(30e-3, outward="+x", at=(x, 0.0, 0.0))
         return (
             gfem.solve(
                 wr90, gfem.PortMode("p1", (bc.WR90_F,), bend=bend), options=OPTIONS
@@ -152,7 +142,7 @@ def test_a_traced_outward_or_point_or_frequency_raises(wr90):
         problem = gfem.PortMode("p1", (f,), bend=bc.wr90_bend_m(30e-3))
         return gfem.solve(wr90, problem, options=OPTIONS).gamma[0].imag
 
-    for objective in (by_outward, by_point, by_frequency):
+    for objective in (by_outward, by_frequency):
         with pytest.raises(gfem.NonDifferentiableError):
             jax.grad(objective)(0.1 if objective is not by_frequency else bc.WR90_F)
 
@@ -171,3 +161,69 @@ def test_the_radius_gradient_under_jit_equals_the_eager_one(wr90):
     # to the last bit here); the gate allows a different reduction order on
     # another platform, $\sim 10^2\epsilon_\mathrm{mach}$ through the solve
     np.testing.assert_allclose(jitted, eager, rtol=1e-10)
+
+
+# --- the point of the arc ---------------------------------------------------------
+
+
+def _bend_at(radius, shift):
+    """The WR-90 bend with its point moved by ``shift`` m along ``+x``."""
+    a = bc.WR90_A / 2 * 1e-3
+    return gfem.Bend(radius, outward="+x", at=(a + shift, 0.0, 0.0))
+
+
+def _per_arc(wr90, radius, shift, options=OPTIONS):
+    problem = gfem.PortMode("p1", (bc.WR90_F,), bend=_bend_at(radius, shift))
+    return gfem.solve(wr90, problem, options=options).gamma[0]
+
+
+@pytest.mark.parametrize("delta", [2e-3, -3e-3])
+def test_moving_the_point_and_the_radius_together_keeps_nu(wr90, delta):
+    radius = 30e-3
+    order3 = gfem.SolverOptions(order=3, threads=1)
+    base = _per_arc(wr90, radius, 0.0, order3)
+    moved = _per_arc(wr90, radius + delta, delta, order3)
+    # nu = -i gamma R is the constant per radian and depends on the axis alone;
+    # two separate solves differ by the thread-order spread (~1e-12, relative),
+    # so the gate 1e-9 sits far above it (measured 15 digits at order 3)
+    nu = -1j * base * radius
+    nu_moved = -1j * moved * (radius + delta)
+    assert abs(nu_moved - nu) <= 1e-9 * abs(nu)
+
+
+def test_the_point_derivative_is_minus_the_radius_one_less_q_over_r(wr90):
+    radius = 30e-3
+    a = bc.WR90_A / 2 * 1e-3
+
+    def part(f):
+        def of_both(rs):
+            r, x = rs
+            bend = gfem.Bend(r, outward="+x", at=(x, 0.0, 0.0))
+            problem = gfem.PortMode("p1", (bc.WR90_F,), bend=bend)
+            return f(gfem.solve(wr90, problem, options=OPTIONS).gamma[0])
+
+        return of_both
+
+    at = jnp.asarray([radius, a])
+    for f in (jnp.real, jnp.imag):
+        d_radius, d_at = jax.grad(part(f))(at)
+        q = f(_per_arc(wr90, radius, 0.0))
+        # both sides come from one solve's AD: only rounding separates them
+        # (a few ulp of the larger term, 1e-12 relative is far above)
+        scale = max(abs(float(d_radius)), abs(float(q)) / radius)
+        assert abs(float(d_at) + float(d_radius) + float(q) / radius) <= 1e-12 * scale
+
+
+def test_the_point_derivative_is_along_outward_alone(wr90):
+    radius = 30e-3
+    point = jnp.asarray([bc.WR90_A / 2 * 1e-3, 1e-3, 2e-3])
+
+    def beta(x):
+        bend = gfem.Bend(radius, outward="+x", at=x)
+        problem = gfem.PortMode("p1", (bc.WR90_F,), bend=bend)
+        return jnp.imag(gfem.solve(wr90, problem, options=OPTIONS).gamma[0])
+
+    grad = np.asarray(jax.grad(beta)(point))
+    assert grad[0] != 0.0
+    assert grad[1] == 0.0
+    assert grad[2] == 0.0
