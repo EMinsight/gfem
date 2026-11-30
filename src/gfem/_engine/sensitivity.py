@@ -645,7 +645,7 @@ FACE_LOAD_KIND = ("problem", ".face_density")
 BEND_RADIUS_KIND = ("problem", ".bend.radius")
 #: The input kind of a bent port mode's anchor point along its outward axis
 #: (`gfem.Bend.at`).
-BEND_AT_KIND = ("problem", ".bend.at")
+BEND_AT_KIND = ("problem", ".bend._at")
 #: The input kind of a driven problem's frequencies (the hidden leaf behind
 #: `Driven.frequency`).
 FREQUENCY_KIND = ("problem", "._frequency")

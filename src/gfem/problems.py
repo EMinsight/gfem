@@ -1035,9 +1035,9 @@ class Bend:
             port.
         at: A point of the reference arc, a 3-vector in m, in the port plane
             (only its coordinate along ``outward`` counts); the arc is the
-            line :math:`h = 1` of the section. For a guide, its centre. It is
-            stored as an array of three floats (a differentiable leaf), and
-            the derivative by it is along ``outward`` alone.
+            line :math:`h = 1` of the section. For a guide, its centre. Read
+            back as a tuple of three floats (an array of three under a trace); the
+            derivative by it is along ``outward`` alone.
 
     Raises:
         ValueError: ``radius`` is not positive and finite, ``outward`` is not
@@ -1049,7 +1049,8 @@ class Bend:
 
     radius: Any
     outward: tuple[float, float, float]
-    at: Any
+    #: The point, m: a JAX-compatible array ``(3,)`` (a leaf).
+    _at: Any
 
     def __init__(self, radius: Any, *, outward: Any, at: Any) -> None:
         """Validate and normalize (see the class docstring)."""
@@ -1084,13 +1085,21 @@ class Bend:
             point.flags.writeable = False
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "outward", outward)
-        object.__setattr__(self, "at", point)
+        object.__setattr__(self, "_at", point)
+
+    @property
+    def at(self) -> tuple[float, float, float] | jax.Array:
+        """The point of the reference arc, m (the array when traced)."""
+        if is_traced(self._at):
+            return self._at
+        x, y, z = (float(v) for v in self._at)
+        return (x, y, z)
 
     def _key(self) -> tuple | None:
         """The value of a concrete bend, ``None`` when a leaf is traced."""
-        if is_traced(self.radius) or is_traced(self.at):
+        if is_traced(self.radius) or is_traced(self._at):
             return None
-        return (float(self.radius), self.outward, tuple(float(v) for v in self.at))
+        return (float(self.radius), self.outward, self.at)
 
     def __eq__(self, other: object) -> bool:
         """Equal values; a bend with a traced leaf is equal to itself alone."""
@@ -1107,11 +1116,11 @@ class Bend:
 
     def __repr__(self) -> str:
         r = "traced" if is_traced(self.radius) else f"{float(self.radius):.6g} m"
-        at = "traced" if is_traced(self.at) else tuple(float(v) for v in self.at)
+        at = "traced" if is_traced(self._at) else self.at
         return f"Bend(radius={r}, outward={self.outward}, at={at})"
 
 
-register_fields(Bend, ("radius", "at"))
+register_fields(Bend, ("radius", "_at"))
 
 
 @dataclasses.dataclass(frozen=True, init=False)
