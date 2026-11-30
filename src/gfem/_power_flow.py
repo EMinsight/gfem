@@ -492,7 +492,7 @@ class _PowerFlowKernel(RoleKernel):
             grad = self._incident_nodes(values, flux, reading, e, omega, ct=weights)
             out |= self._nodes(values, grad, nodes)
         if planes:
-            out |= self._incident_planes(values, flux, reading, e, omega, weights)
+            out |= self._incident_planes(values, flux, reading, e, omega, ct=weights)
         return out
 
     def _incident_planes(
@@ -502,6 +502,7 @@ class _PowerFlowKernel(RoleKernel):
         reading: Any,
         e: np.ndarray,
         omega: float,
+        *,
         ct: dict[str, float],
     ) -> dict[str, np.ndarray]:
         r"""The stack planes' cotangent of the corrected power and cross sections.

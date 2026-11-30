@@ -240,8 +240,9 @@ class IncidentReading:
     def load_cotangent(self, e: np.ndarray, omega: float) -> np.ndarray:
         r"""The load's cotangent :math:`y = -\tfrac{i}{c}A_\mathrm{bg}^\mathsf{T}\ell`.
 
-        On the incident coefficients: what the load's dependence on :math:`\chi\Pi w` (by the nodes or by the
-        stack's planes) contracts with, on the field's rows.
+        On the incident coefficients: what the load's dependence on
+        :math:`\chi\Pi w` (by the nodes or by the stack's planes) contracts
+        with, on the field's rows.
         """
         bg = self.operator
         if bg is None or self.mask is None:  # pragma: no cover
