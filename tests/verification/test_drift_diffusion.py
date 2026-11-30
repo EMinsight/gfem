@@ -160,7 +160,7 @@ def test_ohmic_contacts_hold_their_closed_form_densities(junction):
         # = 1e-14, times the neighbouring vertex's density relative to the
         # contact's. That ratio is at most 1 except for the minority carrier
         # under forward bias, where the injected density one cell inside is
-        # about e^{V/V_T} h / W = 1.2e10 * 50 nm / 2 um = 3e8 times the
+        # about e^{V/V_T} h / W = 1.2e10 * 50 nm / 2 um = 3x10^8 times the
         # contact's: 3e-6, so rtol 1e-5 there (measured 2e-8 on one platform).
         minority = 1e-5 if BIAS[k] > 0 else 1e-12
         np.testing.assert_allclose(n.at(anode[None]), minor, rtol=minority)

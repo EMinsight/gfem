@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import scipy.constants as const
 import structured_meshes as sm
 
 import gfem
@@ -69,8 +70,8 @@ def test_each_term_is_the_probe_form_and_passive(term, reference):
 def test_gold_drude_at_600_nm_is_the_probe_value():
     law = gfem.PermittivityLaw(eps_inf=1.0, terms=[GOLD])
     np.testing.assert_allclose(
-        complex(law(3e8 / 600e-9)),
-        -18.049471738201653 - 0.4876664764979623j,
+        complex(law(const.c / 600e-9)),
+        -18.07583891364593 - 0.4886795479584771j,
         rtol=1e-12,
     )
 

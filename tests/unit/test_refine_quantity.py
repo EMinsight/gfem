@@ -987,7 +987,7 @@ def _box(directory, material=None, top=None):
 
 
 #: Near the box's 110 mode, Hz.
-BOX_110 = 3e8 * math.sqrt(1 / 1e-6 + 1 / 0.49e-6) / 2
+BOX_110 = const.c * math.sqrt(1 / 1e-6 + 1 / 0.49e-6) / 2
 
 
 def test_a_lossless_mode_keeps_its_estimate(tmp_path):
