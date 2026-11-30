@@ -3525,7 +3525,9 @@ def _direct_set(model: Model, order: int) -> DirectSetCount:
     if model.pml is not None:
         tags = [mesh.region(name).tag for name in model.pml.regions]
         pml = np.isin(mesh.tetrahedron_tags[active], tags)
-    return direct_set_count(mesh.nodes, mesh.tetrahedra[active], order, pml)
+    # The imported (concrete) nodes: the count only picks the solver, and a
+    # traced node set cannot be read as an array.
+    return direct_set_count(mesh.imported_nodes, mesh.tetrahedra[active], order, pml)
 
 
 def _resolve(
