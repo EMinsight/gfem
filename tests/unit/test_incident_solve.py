@@ -13,8 +13,13 @@ import jax.numpy as jnp
 import numpy as np
 import pml_cases as pc
 import pytest
+from finite_differences import assert_gradient_matches
 
 import gfem
+from gfem._checks import is_traced
+from gfem._engine import driven as engine
+from gfem._engine.incident import background_model
+from gfem._engine.source_columns import SourceColumns
 
 ALL = ("-x", "+x", "-y", "+y", "-z", "+z")
 AIR = gfem.Material()
@@ -443,35 +448,36 @@ def _field_norm(model, problem, part="total"):
     return jnp.sum(jnp.abs(result.e_field(F, part=part).coefficients) ** 2)
 
 
-def test_node_coordinates_are_not_differentiable_with_an_incident_field(meshes):
+@pytest.mark.parametrize("source", [WAVE, BEAM], ids=["plane_wave", "beam"])
+def test_node_coordinates_differentiate_with_an_incident_field(meshes, source):
+    # Interior nodes (the scatterer's faces and the truncation layer's inner
+    # face included; the layer's own and the outer ones stay) move along
+    # random directions. The step is 1e-9 m: the fourth-order difference's
+    # truncation is (k h)^4 / 30 ~ 1e-14 for k h = 6e-3, and its round-off
+    # 1.5 delta / (h |J'|) is about 1e-12 for delta = 1e-15 and |J'| h / J =
+    # 1e-3, both under the gate's 1e-6.
     model = _model(meshes["scatterer"], gfem.Material(eps_r=4.0))
     structure = jax.tree_util.tree_structure(model.mesh)
-    problem = gfem.Driven(F, sources=WAVE, keep_fields=True)
+    problem = gfem.Driven(F, sources=source, keep_fields=True)
+    nodes = np.asarray(model.mesh.nodes)
+    free = np.all((nodes > 1e-9) & (nodes < 1e-6 - 1e-9), axis=1)
+    pml = np.zeros(len(nodes), bool)
+    pml[model.mesh.tetrahedra[model.mesh.elements("pml")].ravel()] = True
+    free &= ~pml
+    assert free.sum() > 20
 
     def objective(x):
         moved = jax.tree_util.tree_unflatten(structure, [x])
         return _field_norm(model.replace(mesh=moved), problem)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="incident field 'w'"):
-        jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
-
-
-def test_a_design_touching_the_layer_is_not_differentiable(meshes):
-    n = len(meshes["slab"].elements("slab"))
-    model = _model(meshes["slab"], gfem.MaterialField(eps_r=np.ones(n)), region="slab")
-    problem = gfem.Driven(
-        F, sources=gfem.IncidentField("g", _envelope(0.2)), keep_fields=True
+    rng = np.random.default_rng(5)
+    directions = []
+    for _ in range(2):
+        d = rng.standard_normal(nodes.shape) * free[:, None]
+        directions.append(d / np.linalg.norm(d))
+    assert_gradient_matches(
+        objective, jnp.asarray(nodes), directions, step=1e-9, rel=1e-6
     )
-
-    def objective(eps):
-        return _field_norm(
-            model.with_material("slab", gfem.MaterialField(eps_r=eps)), problem
-        )
-
-    with pytest.raises(
-        gfem.NonDifferentiableError, match="region 'slab' meets the PML"
-    ):
-        jax.make_jaxpr(jax.grad(objective))(jnp.ones(n))
 
 
 def test_the_incident_part_has_a_zero_gradient(meshes):
@@ -525,3 +531,122 @@ def test_an_incident_field_on_a_wave_port_face_is_refused(meshes):
         r"1\.0e\+00 of its peak.*drive the port and use the far field",
     ):
         _solve(model, NORMAL_TM, excite=())
+
+
+def _holds_traced(model):
+    """Whether any value a material of the model holds is a JAX tracer."""
+    return any(
+        is_traced(value)
+        for material in model.materials.values()
+        for value in vars(material).values()
+    )
+
+
+def test_the_background_model_holds_no_traced_value(meshes):
+    # The background operator reads no design, so the incident load is the
+    # same at every design and the gradient needs no term for it.
+    n = len(meshes["slab"].elements("slab"))
+    model = _model(meshes["slab"], gfem.MaterialField(eps_r=np.ones(n)), region="slab")
+    seen = []
+
+    def objective(eps):
+        moved = model.with_material("slab", gfem.MaterialField(eps_r=eps))
+        bg = background_model(moved, moved.background)
+        seen.append((_holds_traced(moved), _holds_traced(bg)))
+        return jnp.sum(eps)
+
+    jax.make_jaxpr(jax.grad(objective))(jnp.ones(n))
+    # the model holds the design (the check is not vacuous), its background none
+    assert seen == [(True, False)]
+
+
+def _wave_along_z(points, frequency):
+    """E along y, uniform across the line's section, a Gaussian along z."""
+    k = 2 * np.pi * frequency / 299792458.0
+    z = points[:, 2] / 1e-6
+    e = np.exp(-1j * k * points[:, 2] - (z - 0.9) ** 2 / 0.34**2)
+    return np.stack([0 * e, e, 0 * e], axis=1)
+
+
+def test_a_port_wave_of_an_incident_column_is_read_on_the_scattered_field(tmp_path):
+    # A "slab" design equal to the background scatters nothing: u = chi Pi w,
+    # so the scattered field's port wave vanishes, where the total field's is
+    # the incident field's own overlap with the port mode, which does not.
+    mesh = gfem.Mesh.from_gmsh(pc.slab_line(tmp_path / "line.msh"))
+    n = len(mesh.elements("slab"))
+    model = gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.ones(n)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+    source = gfem.IncidentField("g", _wave_along_z)
+    problem = gfem.Driven(pc.F0, excite=(), sources=source, keep_fields=True)
+    total = {}
+    outgoing, scattered = engine._outgoing, SourceColumns.scattered
+
+    def spy_outgoing(ports, n, omega, x, width):
+        total["read"] = ports.deembedding[n][:, None] * ports.outgoing(
+            omega, total["x"][:, width:]
+        )
+        return outgoing(ports, n, omega, x, width)
+
+    def spy_scattered(self, omega, x):
+        total["x"] = np.array(x)
+        return scattered(self, omega, x)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine, "_outgoing", spy_outgoing)
+        patch.setattr(SourceColumns, "scattered", spy_scattered)
+        result = gfem.solve(model, problem, options=OPTIONS)
+    wave = complex(result.port_wave("p1", "g")[0])
+    reference = abs(complex(total["read"][0, 0]))
+    assert reference > 0
+    # u - chi Pi w of a direct solve of an unchanged operator is the solve's
+    # forward error, at most 1e-12 of the field's norm on any platform
+    # (measured here: 2.2e-14). The port reads it on the field's scale, but
+    # the total read sees only the incident field at the port face, its
+    # contact c = exp(-(0.9/0.34)^2) = 9.1e-4 of the peak, so the ratio is
+    # bounded by 1e-12 / c = 1.1e-9 (measured: 1.0e-11 to 1.4e-11)
+    contact = np.exp(-((0.9 / 0.34) ** 2))
+    assert abs(wave) <= 1e-12 / contact * reference
+
+
+def test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable(tmp_path):
+    mesh = gfem.Mesh.from_gmsh(pc.slab_line(tmp_path / "line.msh"))
+    n = len(mesh.elements("slab"))
+    model = gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.ones(n)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+    problem = gfem.Driven(
+        pc.F0,
+        excite=(),
+        sources=gfem.IncidentField("g", _wave_along_z),
+        keep_fields=True,
+    )
+
+    def objective(x):
+        moved = model.replace(mesh=model.mesh.with_nodes(x))
+        result = gfem.solve(moved, problem, options=OPTIONS)
+        return jnp.sum(jnp.abs(result.e_field(pc.F0, "g").coefficients) ** 2)
+
+    # a port node moved by 1 nm: the face is held for an incident column
+    nodes = np.array(mesh.nodes)
+    nodes[np.unique(mesh.triangles[mesh.elements("port")])] += 1e-9
+    with pytest.raises(jax.errors.JaxRuntimeError, match="keep the port faces"):
+        jax.grad(objective)(jnp.asarray(nodes))

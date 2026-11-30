@@ -14,9 +14,11 @@ topology, so the inputs the measurement reads are known then:
 - the coefficients: differentiable, unless the field is formed from an
   adaptive sweep's frozen basis;
 - the node coordinates: differentiable, through the sensitivity kernel's
-  node pass on the layer's pieces (`gfem._engine.power_flow.node_pullback`),
-  except for the corrected power and the cross sections of an incident
-  column, whose load reads the incident field's interpolant on the mesh;
+  node pass on the layer's pieces (`gfem._engine.power_flow.node_pullback`);
+  for the corrected power and the cross sections of an incident column also
+  the load pairing's: one node pass of the background operator and the
+  transport of the incident field's interpolant
+  (`gfem._engine.cross_sections.IncidentReading.load_nodes`);
 - ``omega``: read, not differentiable;
 - a material field whose region has an element in the layer (or beside a
   face the layer's terms read), and the fill of a sheet with a face there:
@@ -183,7 +185,7 @@ def balance(
         inputs,
         roles,
         lambda name: (
-            _nodes_role("field", mode, model)
+            _nodes_role("field", model)
             if name == "nodes"
             else field_role(
                 name,
@@ -197,7 +199,7 @@ def balance(
         inputs,
         roles,
         lambda kind: (
-            _nodes_role("model", mode, model)
+            _nodes_role("model", model)
             if kind[0] == "nodes"
             else _model_role(kind, model, where)
         ),
@@ -214,19 +216,10 @@ def balance(
     return measure(kernel, inputs)
 
 
-#: Why the corrected power and the cross sections have no node gradient.
-INCIDENT_NODES_REASON = (
-    "the incident load they subtract reads the incident field's interpolant on "
-    "the mesh, whose derivative by the node coordinates is not available"
-)
-
-
-def _nodes_role(owner: str, mode: str, model: Model) -> Role:
+def _nodes_role(owner: str, model: Model) -> Role:
     """The role of the node coordinates of the field or of the model."""
-    described = f"the mesh node coordinates ({owner}.mesh.nodes)"
-    if mode != "power":
-        return Role("read", INCIDENT_NODES_REASON, described)
     terms = importlib.import_module("gfem._engine.terms")
+    described = f"the mesh node coordinates ({owner}.mesh.nodes)"
     return Role("read", terms.absorbing_shape_unsupported(model), described)
 
 
@@ -343,25 +336,70 @@ class _PowerFlowKernel(RoleKernel):
         out[: len(grad)] = grad
         return {"coefficients": out}
 
-    def _nodes(
+    def _flux_nodes(
+        self, values: dict[str, np.ndarray], flux: Any, e: np.ndarray, omega: float
+    ) -> np.ndarray:
+        """The flux's node cotangent at fixed coefficients, the same on every rank."""
+        model = rebuild(self.model_def, values)
+        return engine("power_flow").node_pullback(
+            flux, model, self.where, e, omega, comm=self.comm
+        )
+
+    def _incident_nodes(
         self,
         values: dict[str, np.ndarray],
         flux: Any,
+        reading: Any,
         e: np.ndarray,
         omega: float,
         *,
-        ct: float,
-        names: list[str],
+        ct: dict[str, float],
+    ) -> np.ndarray:
+        r"""The node cotangent of the corrected power and the cross sections.
+
+        With :math:`\Phi(x)` the flux, :math:`L(x)` the load pairing and
+        :math:`c = \chi\Pi w`, the outputs are :math:`\Phi(u) - L(u)`,
+        :math:`L(u) - \Phi(u)` and :math:`\Phi(u - c)`, so at fixed
+        coefficients ``ct`` weights three terms: the flux's node pass at
+        :math:`u` (``"flux"``) or at :math:`u_s = u - c` (``"scattering"``, and
+        there :math:`c`'s transport with the cotangent
+        :math:`-\partial_x\Phi(u_s)`), and the load's (``"load"``,
+        `gfem._engine.cross_sections.IncidentReading.load_nodes`). Every
+        cotangent on :math:`c` joins one transport adjoint
+        (`gfem._engine.incident.incident_node_pullback`).
+        """
+        field = rebuild(self.field_def, values)
+        part = field._incident  # noqa: SLF001
+        local = np.zeros(np.shape(values["nodes"]))
+        y = np.zeros(e.shape, complex)
+        if ct["load"]:
+            direct, cotangent = reading.load_nodes(e, omega, self.comm)
+            local += ct["load"] * direct
+            y += ct["load"] * cotangent
+        shared = np.zeros_like(local)
+        if ct["flux"]:
+            shared += ct["flux"] * self._flux_nodes(values, flux, e, omega)
+        if ct["scattering"]:
+            scattered = e - reading.incident
+            shared += ct["scattering"] * self._flux_nodes(
+                values, flux, scattered, omega
+            )
+            y -= ct["scattering"] * flux.pullback(scattered, omega)
+        local += engine("incident").incident_node_pullback(field, part, y)
+        if self.comm is not None:
+            from gfem import _mpi
+
+            local = np.asarray(_mpi.reduce_bcast(self.comm, local))
+        return shared + local
+
+    def _nodes(
+        self, values: dict[str, np.ndarray], grad: np.ndarray, names: list[str]
     ) -> dict[str, np.ndarray]:
         """The node coordinates' cotangents: on the first wanted, zero on the rest.
 
         The field's and the model's node coordinates are one position (the
         host refuses others), so the gradient is given once.
         """
-        model = rebuild(self.model_def, values)
-        grad = ct * engine("power_flow").node_pullback(
-            flux, model, self.where, e, omega, comm=self.comm
-        )
         out = {n: np.zeros(np.shape(values[n])) for n in names}
         out[names[0]] = grad.reshape(np.shape(values[names[0]]))
         return out
@@ -387,7 +425,7 @@ class _PowerFlowKernel(RoleKernel):
     ) -> dict[str, np.ndarray]:
         nodes = [n for n in wanted if n == "nodes" or n.startswith("model.mesh")]
         others = [n for n in wanted if n != "coefficients" and n not in nodes]
-        if others or (nodes and self.mode != "power"):
+        if others:
             # the measure wrapper raised for these
             raise NotImplementedError(f"no power flow gradient for {wanted}")
         flux, reading, e = self._host(values)
@@ -396,21 +434,31 @@ class _PowerFlowKernel(RoleKernel):
         def ct(name: str) -> float:
             return float(np.asarray(cotangents.get(name, 0.0)))
 
+        out: dict[str, np.ndarray] = {}
         if self.mode == "power":
-            out = {}
             if "coefficients" in wanted:
                 out = self._padded(ct("power") * flux.pullback(e, omega), values)
             if nodes:
-                out |= self._nodes(values, flux, e, omega, ct=ct("power"), names=nodes)
+                grad = ct("power") * self._flux_nodes(values, flux, e, omega)
+                out |= self._nodes(values, grad, nodes)
             return out
         if self.mode == "corrected":
-            grad = flux.pullback(e, omega) - reading.load_pullback()
-            return self._padded(ct("power") * grad, values)
-        grad = np.zeros(e.shape, complex)
-        if "absorption" in cotangents:
-            grad += ct("absorption") * (
-                reading.load_pullback() - flux.pullback(e, omega)
-            )
-        if "scattering" in cotangents:
-            grad += ct("scattering") * flux.pullback(e - reading.incident, omega)
-        return self._padded(grad, values)
+            weights = {"flux": ct("power"), "load": -ct("power"), "scattering": 0.0}
+        else:
+            weights = {
+                "flux": -ct("absorption"),
+                "load": ct("absorption"),
+                "scattering": ct("scattering"),
+            }
+        if "coefficients" in wanted:
+            grad = weights["flux"] * flux.pullback(e, omega)
+            grad = grad + weights["load"] * reading.load_pullback()
+            if weights["scattering"]:
+                grad = grad + weights["scattering"] * flux.pullback(
+                    e - reading.incident, omega
+                )
+            out = self._padded(grad, values)
+        if nodes:
+            grad = self._incident_nodes(values, flux, reading, e, omega, ct=weights)
+            out |= self._nodes(values, grad, nodes)
+        return out

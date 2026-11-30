@@ -141,7 +141,6 @@ from gfem._engine.incident import (
     check_contact,
     check_incident_model,
     layer_regions,
-    truncation_designs,
 )
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_network import (
@@ -193,7 +192,7 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, MagneticDipole
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
@@ -1174,9 +1173,6 @@ class DrivenRule:
         #: kept fields of incident columns carry.
         self.background = model.background
         self.layers = layer_regions(model)
-        #: Per design region a truncation would make the incident load read,
-        #: why it cannot be differentiated (with incident columns only).
-        self.truncation_designs = truncation_designs(model) if self.incident else {}
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = self._nodes_unsupported(model)
 
@@ -1344,7 +1340,10 @@ class DrivenRule:
                                 sources.port_waves(omega, z)
                             )
                     elif n_ports:
-                        s[n], waves[n] = _outgoing(ports, n, omega, x, width)
+                        # an incident column's port waves are the scattered
+                        # field's: the ports' condition holds for u - chi Pi w
+                        x_read = self._scattered(sources, omega, x, width)
+                        s[n], waves[n] = _outgoing(ports, n, omega, x_read, width)
                     if sources is not None and self.emitting:
                         emitted[n] = sources.emitted_power(omega, x[:, width:])
                     row.advance(frequency=f, iterations=its)
@@ -1902,11 +1901,15 @@ class DrivenRule:
         adaptive sweep without a Bloch wave vector; under one the faces stay
         held, and so they do under ``source_fields=False``, whose port waves
         have no gradient through the port modes
-        (`_refuse_reciprocal_port_pass`).
+        (`_refuse_reciprocal_port_pass`). An incident column holds them too:
+        a moved face would move the port's mode inside the load, which the
+        port pass does not carry.
         """
         if self.problem.wave_vector is not None:
             return "bloch"
-        return "reciprocal" if self.reciprocal else None
+        if self.reciprocal:
+            return "reciprocal"
+        return "incident" if self.incident else None
 
     def lumped_terms(self, model: Model) -> list[Term]:
         """The pieces that move with a lumped value, as the lumped pass reads them.
@@ -1939,9 +1942,8 @@ class DrivenRule:
         reason = self._port_face_unsupported(kind)
         if reason is not None:
             return reason
-        if kind == ("nodes",) or kind[1:2] in [(r,) for r in self.truncation_designs]:
-            # nodes, or a design an incident load would read at the truncation
-            return self._unsupported_with_sources(kind)
+        if kind == ("nodes",):
+            return self.nodes_unsupported
         return None
 
     def _port_face_unsupported(self, kind: tuple) -> str | None:
@@ -1981,22 +1983,6 @@ class DrivenRule:
 
     def _nodes_unsupported(self, model: Model) -> str | None:
         """Why the node coordinates cannot be differentiated, or ``None``."""
-        if self.incident:
-            return (
-                f"the incident field {self.incident[0].name!r} enters the load "
-                "through its interpolant on the mesh, whose derivative by the "
-                "node coordinates is not available; use a material design (a "
-                "gfem.MaterialField)"
-            )
-        magnetic = [d for d in self.dipoles if isinstance(d, MagneticDipole)]
-        if magnetic:
-            return (
-                f"the load of the MagneticDipole {magnetic[0].name!r} evaluates "
-                "the curl of the basis at its position, and this version has no "
-                "node derivative of it. Use an ElectricDipole, a density "
-                "(gfem.MaterialField) design, or wrap the node coordinates in "
-                "jax.lax.stop_gradient"
-            )
         if self.polarized:
             return (
                 f"the load of the PolarizationSource {self.polarized[0].name!r} "
@@ -2007,13 +1993,20 @@ class DrivenRule:
             )
         return terms.absorbing_shape_unsupported(model)
 
-    def _unsupported_with_sources(self, kind: tuple) -> str | None:
-        """`unsupported_input` of the nodes, or of a region at the truncation."""
-        if kind == ("nodes",):
-            return self.nodes_unsupported
-        if kind[0] in ("material", "law"):
-            return self.truncation_designs[kind[1]]
-        return None
+    def _scattered(
+        self, sources: SourceColumns | None, omega: float, x: np.ndarray, width: int
+    ) -> np.ndarray:
+        r"""``x`` with its incident columns' total fields made scattered fields.
+
+        The source columns follow the ports' ``width`` ones; an incident
+        column's port waves, port condition and node pass read
+        :math:`u - \chi\Pi w`. ``x`` itself without incident columns.
+        """
+        if sources is None or not self.incident:
+            return x
+        return np.concatenate(
+            [x[:, :width], sources.scattered(omega, x[:, width:])], axis=1
+        )
 
     def _law_unsupported(self) -> str | None:
         """Why a law parameter cannot be differentiated on this sweep, or None.
@@ -2068,7 +2061,7 @@ class DrivenRule:
             "its derivative."
         )
 
-    def backward(  # noqa: PLR0915 - one frequency loop with its adjoint columns
+    def backward(  # noqa: PLR0912, PLR0915 - one frequency loop, its adjoint columns
         self,
         model: Model,
         entry: Entry,
@@ -2143,7 +2136,9 @@ class DrivenRule:
         ct_p = cotangents.get("emitted_power")
         ct_w = cotangents.get("port_waves")
         frequencies = self.problem.frequency
-        nodes = bool(self.dipoles) and (wanted is None or ("nodes",) in wanted)
+        nodes = bool(self.dipoles or self.incident) and (
+            wanted is None or ("nodes",) in wanted
+        )
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
@@ -2169,6 +2164,7 @@ class DrivenRule:
                 or nodes
                 or polarized
                 or (self.reciprocal and ct_w is not None)
+                or (self.incident and port_pass.active)
             ):
                 sources = self._source_columns(model, system)
             domain = em_region(model, op.built)
@@ -2197,14 +2193,26 @@ class DrivenRule:
                         )
                     self._solve_loads(system, n, f, adjoint, load)
                     adjoint[:, undefined] = np.nan
-                    pairs[n] = op.pair(
+                    pair = op.pair(
                         -adjoint,
                         x,
                         weights=op.weights(omega, laws=laws),
                         domain=domain,
                     )
+                    # an incident column's port waves and port condition read
+                    # the scattered field, as the forward does, and so does
+                    # the node pass (`IncidentColumns.node_term`)
+                    x_s = self._scattered(sources, omega, x, width)
+                    if nodes and self.incident:
+                        pair = dataclasses.replace(
+                            pair,
+                            node_right=op.pair(
+                                -adjoint, x_s, weights={}, domain=domain
+                            ).right,
+                        )
+                    pairs[n] = pair
                     if port_pass.active:
-                        port_pass.collect(n, adjoint, x, cotangents)
+                        port_pass.collect(n, adjoint, x_s, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
                     if nodes and sources is not None and reading is not None:
@@ -2220,6 +2228,7 @@ class DrivenRule:
                             x=x[:, width:],
                             ct=None if ct_p is None else ct_p[n],
                         )
+                        self._add_incident_nodes(sources, omega, adjoint[:, width:], op)
                     row.advance(frequency=f)
             port_terms = self._finish_ports(port_pass if port_pass.active else None)
         if rebuilt:
@@ -2696,6 +2705,33 @@ class DrivenRule:
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
+    def _add_incident_nodes(
+        self,
+        sources: SourceColumns,
+        omega: float,
+        adjoint: np.ndarray,
+        op: DrivenOperator,
+    ) -> None:
+        """Add the incident columns' load term at ω to `explicit_nodes`.
+
+        ``adjoint`` is the source columns' ``(N, n_sources)``
+        (`IncidentColumns.node_term`).
+        """
+        found = sources.incident
+        if found is None:
+            return
+        positions, loads = found
+        term = loads.node_term(
+            omega,
+            adjoint[:, positions],
+            op,
+            form=self.form,
+            waves=self.wave_faces_held,
+            comm=self.comm,
+        )
+        held = getattr(self, "_explicit_nodes", None)
+        self._explicit_nodes = term if held is None else held + term
+
     def _add_reciprocal_nodes(  # noqa: PLR0917 - one frequency's columns
         self,
         model: Model,
@@ -3100,6 +3136,15 @@ _WAVE_HOLDERS = {
         (
             "A gfem.Driven solve without one differentiates a moved wave port face "
             "(gfem.shape.boundary_morph(..., sliding_ports=...))."
+        ),
+    ),
+    "incident": (
+        "a Driven solve with an incident field",
+        (
+            "A gfem.Driven solve without incident fields differentiates a moved "
+            "wave port face (gfem.shape.boundary_morph(..., sliding_ports=...)); "
+            "with one, keep the port faces in place (boundary_morph holds them "
+            "unless sliding_ports names them)."
         ),
     ),
     "reciprocal": (

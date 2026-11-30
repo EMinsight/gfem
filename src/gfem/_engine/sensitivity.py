@@ -461,6 +461,11 @@ class FieldPair:
         weights: ``theta_t`` per form term in this problem.
         order: The discretization order (fixes the quadrature rule).
         domain: The NGSolve volume region the fields live on.
+        node_right: The columns the node pass reads in place of ``right``
+            (``None``: ``right``). An incident column's node derivative
+            pairs the scattered field, whose background-operator part
+            replaces that of the load, where every other input pairs the
+            total field.
     """
 
     space: ngs.FESpace
@@ -469,6 +474,13 @@ class FieldPair:
     weights: Mapping[str, complex]
     order: int
     domain: ngs.Region
+    node_right: np.ndarray | None = None
+
+    def for_nodes(self) -> FieldPair:
+        """The pair the node pass reads."""
+        if self.node_right is None:
+            return self
+        return dataclasses.replace(self, right=self.node_right, node_right=None)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -1538,7 +1550,7 @@ def _node_pass(
     w = space.TestFunction()
     form = ngs.LinearForm(space)
     empty = True
-    for pair in pairs:
+    for pair in (p.for_nodes() for p in pairs):
         volume: dict[int, list] = {}
         traces, surface = [], []
         for term in terms:

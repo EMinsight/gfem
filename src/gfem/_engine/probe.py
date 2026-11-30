@@ -350,6 +350,18 @@ def _fmt(p: np.ndarray) -> str:
     return "(" + ", ".join(f"{x:.6g}" for x in p) + ")"
 
 
+def _central_weights(pairs: int) -> np.ndarray:
+    r"""Weights :math:`a_j` of :math:`f'(0)\approx h^{-1}\sum_j a_j[f(jh)-f(-jh)]`.
+
+    Exact for every polynomial of degree :math:`2\,\text{pairs}`: the odd
+    monomials :math:`x^{2m-1}` (:math:`m\le` pairs) fix
+    :math:`\sum_j 2a_j j^{2m-1} = \delta_{m1}`.
+    """
+    j = np.arange(1, pairs + 1)
+    system = 2.0 * j[None, :] ** (2 * j[:, None] - 1)
+    return np.linalg.solve(system, np.eye(pairs)[0])
+
+
 class Probe:
     """``Phi`` of one field layout at fixed points of one mesh state."""
 
@@ -473,6 +485,64 @@ class Probe:
                 grads[self._own] += (
                     unit * grad.reshape(self._own.size, 3, 3) * self.factor / scale
                 )
+        return values, grads
+
+    def curl_jet(self, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        r"""One H(curl) field's curl and its gradient at the points this rank holds.
+
+        SI units: ``(n_points, 3)`` curls and ``(n_points, 3, 3)`` gradients,
+        ``[p, i, j]`` the derivative along axis ``j`` of component ``i`` of
+        :math:`c = \nabla\times l_h`; zeros at the points other ranks hold,
+        as `jet`. NGSolve has no gradient operator for a curl, so it is read
+        by a central stencil in the reference coordinates :math:`\xi`,
+        :math:`D_\xi c`, and mapped by the same stencil of the coordinate
+        function (the element map is affine, so :math:`D_\xi x` is exact):
+        :math:`\nabla c = (D_\xi c)(D_\xi x)^{-1}`. Of order :math:`p` the
+        curl is a polynomial of degree :math:`p-1`, which an :math:`s`-pair
+        central stencil differentiates exactly up to degree :math:`2s`: the
+        stencil takes :math:`s = \max(1, \lceil (p-1)/2\rceil)` pairs at the
+        spacing :math:`1/(4s)`, whose farthest point may lie outside the
+        element (legitimate: the shape functions are polynomials).
+        """
+        c = np.asarray(coefficients)[: self.ndof]
+        scale = self._built.scale
+        dtype = complex if np.iscomplexobj(c) else float
+        values = np.zeros((self.n_points, 3), dtype)
+        grads = np.zeros((self.n_points, 3, 3), dtype)
+        if self._mips is None:
+            return values, grads
+        n = self._own.size
+        pairs = max(1, -(-(self.layout.order - 1) // 2))
+        h = 1 / (4 * pairs)
+        weights = _central_weights(pairs)
+        base = self._mips
+        coord = ngs.CF((ngs.x, ngs.y, ngs.z))
+
+        def stencil(cf: ngs.CoefficientFunction) -> np.ndarray:
+            """``[p, i, k]``: derivative of component i of ``cf`` along axis k."""
+            out = np.zeros((n, 3, 3))
+            for k, axis in enumerate("xyz"):
+                for j, w in enumerate(weights, start=1):
+                    for sign in (1, -1):
+                        shifted = base.copy()
+                        shifted[axis] += sign * j * h
+                        out[:, :, k] += (
+                            sign * w / h * np.asarray(cf(shifted)).reshape(n, 3)
+                        )
+            return out
+
+        parts = [(1.0, np.real(c))] + ([(1j, np.imag(c))] if dtype is complex else [])
+        with self._lock:
+            # d xi / d x per metre; the metres per file unit come out of the jacobian
+            inverse = np.linalg.inv(stencil(coord) * scale)
+            for unit, part in parts:
+                gf = ngs.GridFunction(self._fes)
+                gf.vec.FV().NumPy()[:] = part
+                cf = ngs.curl(gf)
+                value = np.asarray(cf(base)).reshape(n, 3)
+                grad = np.einsum("pik,pkj->pij", stencil(cf), inverse)
+                values[self._own] += unit * value * self.factor / scale
+                grads[self._own] += unit * grad * self.factor / scale
         return values, grads
 
     def _local_dofs(self) -> tuple:

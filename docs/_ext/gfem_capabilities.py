@@ -193,8 +193,7 @@ ROWS = {
         recipe="recipes/electromagnetic-heating",
         front=False,
     ),
-    # sources: Capabilities page only; their node coordinates raise where
-    # the plain driven row's differentiate, so each has its own row
+    # sources: Capabilities page only
     "driven_incident": Row(
         "Driven, incident field",
         "kept fields and cross sections",
@@ -643,18 +642,6 @@ RAISES_LABELS = {
     "power_flow x material in its layer": (
         "The power through a surface (`power_flow`), with respect to a material "
         "field with elements in the element layer just outside its side"
-    ),
-    "cross_sections x node coordinates": (
-        "Cross sections (`cross_sections`), with respect to node coordinates (the "
-        "incident-field solve refuses them first)"
-    ),
-    "multipoles x node coordinates": (
-        "Multipoles (`multipoles`), with respect to node coordinates through a "
-        "solve (the incident-field solve refuses them first)"
-    ),
-    "multipoles x node coordinates at fixed coefficients": (
-        "Multipoles (`multipoles`), with respect to node coordinates at fixed "
-        "coefficients"
     ),
     "multipoles x design in the truncation layer": (
         "Multipoles (`multipoles`), with respect to a material field with "

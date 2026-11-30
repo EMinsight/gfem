@@ -313,3 +313,41 @@ def field_and_curl(
     mu = float(np.real(complex(np.asarray(background.layers[0].mu_r)))) * const.mu_0
     omega = 2 * math.pi * frequency
     return c * e @ frame.T, -1j * omega * mu * c * h @ frame.T
+
+
+def jacobian(
+    source: GaussianBeam, background: Background, points: np.ndarray, frequency: float
+) -> np.ndarray:
+    r""":math:`\partial_b E_a` of the beam at ``points`` (``(n, 3)``, m): ``(n, 3, 3)``.
+
+    Indexed ``[point, a, b]``, V/m². The derivative of the beam's closed
+    form by forward-mode autodiff in the points (`field_and_curl` is
+    generic in the array module): exact, with the field's own round-off.
+
+    Raises:
+        NotImplementedError: As `check_background`.
+        ValueError: As `check_waist`.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    points = np.asarray(points, float).reshape(-1, 3)
+    if not len(points):
+        return np.zeros((0, 3, 3), complex)
+    check_waist(source, background, frequency)
+    k, eta = _medium(source, background, frequency)
+    c, _ = _amplitude(k, eta, source.waist)
+    frame = jnp.asarray(_frame(source))
+    focus = jnp.asarray(source.focus, float)
+    a_tm, a_te = (complex(a) for a in jones(source.polarization))
+
+    def field(p: Any) -> Any:
+        local = (p - focus) @ frame
+        return c * _polarized(local, k, source.waist, (a_tm, a_te), jnp) @ frame.T
+
+    x = jnp.asarray(points)
+    columns = [
+        np.asarray(jax.jvp(field, (x,), (jnp.broadcast_to(jnp.eye(3)[b], x.shape),))[1])
+        for b in range(3)
+    ]
+    return np.stack(columns, axis=2)

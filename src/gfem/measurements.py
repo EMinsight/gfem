@@ -927,8 +927,8 @@ def power_flow(
     (its influence arrives through the field). The node coordinates (a
     shape design, `gfem.shape.boundary_morph`) are differentiable too: the
     element layer moves with its nodes, and the field with them at fixed
-    coefficients; the corrected power of an incident-field column is not
-    (its solve refuses them first).
+    coefficients; so is the corrected power of an incident-field column,
+    whose load pairing moves with the mesh and the incident field with it.
 
     Args:
         field: A driven electric field (quantity ``"E"``, in H(curl),
@@ -1750,8 +1750,10 @@ def cross_sections(
     Differentiable through the field: inside `jax.grad` the cross sections
     of a material design in the scatterer (a `gfem.MaterialField`) carry
     its gradient; the measurement reads no scatterer material, so no
-    material pass is needed. The source, its intensity and the frequency are
-    static.
+    material pass is needed. So do those of the node coordinates (a shape
+    design, `gfem.shape.boundary_morph`): the incident field the
+    measurement subtracts moves with the mesh. The source, its intensity and
+    the frequency are static.
 
     Args:
         result: A driven result with kept fields, solved with ``source``.
@@ -1775,7 +1777,7 @@ def cross_sections(
         NotImplementedError: A lossy background, or a lossy layer of a
             layered one.
         NonDifferentiableError: While `jax.grad` traces it: a material design
-            with an element in the truncation layer, or the node coordinates.
+            with an element in the truncation layer.
     """
     from gfem.model import Model
     from gfem.results import DrivenResult

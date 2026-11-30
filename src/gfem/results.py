@@ -2692,10 +2692,12 @@ class DrivenResult:
         return (*self.s.excited, *self.sources)
 
     def port_wave(self, port: str, source: str) -> jax.Array:
-        """The outgoing wave at ``port`` for the column of ``source``, ``(n_freq,)``.
+        r"""The outgoing wave at ``port`` for the column of ``source``, ``(n_freq,)``.
 
         √W (`port_waves`); :math:`|b|^2` is the power in W the source sends
-        into the port on a real reference impedance.
+        into the port on a real reference impedance. For an incident
+        column it is the scattered field's wave, :math:`u - \chi\Pi w`:
+        the field the port's condition holds for.
 
         Raises:
             KeyError: ``port`` is not a port of the result, or ``source`` is
@@ -3006,13 +3008,17 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
     scattered one), evaluated again from the source; the scattered part is
     the kept field minus it. Both are fields of the same space as the kept
     field, so the three add exactly; the incident part is a constant of any
-    design.
+    material or law design, and moves with the node coordinates through the
+    moment points it is interpolated at.
 
     Raises:
         ValueError: The field carries no incident part (read from a file
-            written before gfem kept it), or its node coordinates are traced.
+            written before gfem kept it), or its ``omega`` is traced.
+        NonDifferentiableError: Its node coordinates are traced and the field
+            is distributed over ranks.
     """
     from gfem._engine.incident import incident_coefficients
+    from gfem._incident_part import traced_incident
 
     reference = field._incident  # noqa: SLF001
     if reference is None:
@@ -3020,13 +3026,16 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
             f"The kept field of {name!r} carries no incident part: solve again "
             "to read its scattered and incident parts."
         )
-    if is_traced(field.mesh.nodes) or is_traced(field.omega):
+    if is_traced(field.omega):
         raise ValueError(
-            f"The {part} part of {name!r} needs concrete node coordinates: the "
-            "incident part is interpolated on the host. Read it outside jax.jit, "
-            "or from a field whose mesh is not traced."
+            f"The {part} part of {name!r} needs a concrete omega: the incident "
+            "part is interpolated on the host. Read it outside jax.jit, or from "
+            "a field whose omega is not traced."
         )
-    incident = jnp.asarray(incident_coefficients(field, reference))
+    if is_traced(field.mesh.nodes):
+        incident = traced_incident(field)
+    else:
+        incident = jnp.asarray(incident_coefficients(field, reference))
     if part == "scattered":
         return dataclasses.replace(
             field,

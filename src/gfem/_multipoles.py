@@ -561,12 +561,14 @@ def _scatterer_radius(model: Model, origin: np.ndarray) -> float:
     The largest distance to a node of the scatterer's elements (the regions
     whose material is not the background's constant one, chosen per region:
     never by comparing the values of a design) and of the sheets, conductors,
-    lumped ports and perfect-conductor faces inside the mesh.
+    lumped ports and perfect-conductor faces inside the mesh. The nodes are
+    the imported ones, so that the default degree and the grid stay constant
+    through a shape optimization (traced nodes cannot be read on the host).
     """
     from gfem._engine.incident import scatterer_elements
 
     mesh = model.mesh
-    nodes = np.asarray(mesh.nodes, float)
+    nodes = np.asarray(mesh.imported_nodes, float)
     used = np.zeros(len(nodes), bool)
     inside = scatterer_elements(model, _background(model))
     used[np.unique(np.asarray(mesh.tetrahedra)[inside])] = True
@@ -597,8 +599,11 @@ def _default_lmax(model: Model, origin: Any, frequency: float) -> int:
 
 
 def _layer_radius(model: Model, layer: Layer, origin: np.ndarray) -> float:
-    """The far-field layer's circumradius about ``origin``, m."""
-    nodes = np.asarray(model.mesh.nodes, float)
+    """The far-field layer's circumradius about ``origin``, m.
+
+    Read at the imported nodes, like `_scatterer_radius`.
+    """
+    nodes = np.asarray(model.mesh.imported_nodes, float)
     used = np.unique(np.asarray(model.mesh.tetrahedra)[layer.tetrahedra])
     return float(np.linalg.norm(nodes[used] - origin, axis=1).max())
 
@@ -852,9 +857,12 @@ def multipoles(
     calls it with the same arguments and gets the same multipoles.
 
     Differentiable through the field: inside `jax.grad` the multipoles of a
-    material design in the scatterer (a `gfem.MaterialField`) carry its
-    gradient; not by the node coordinates or ``origin``. ``intensity``,
-    ``lmax``, the source and the frequency are fixed.
+    material design in the scatterer (a `gfem.MaterialField`) or of the node
+    coordinates (a shape design) carry its gradient; not by ``origin``.
+    ``intensity``, ``lmax``, the source and the frequency are fixed, and the
+    default ``lmax`` and the quadrature grid are those of the imported
+    nodes. The node coordinates of a distributed solve raise (the scattered
+    field is a rank's piece): run a shape design on one process.
     Call it outside `jax.jit`: the far-field layer is built on the host from
     the mesh, so the call cannot be traced as a whole (`jax.grad` is fine).
 
@@ -887,22 +895,20 @@ def multipoles(
             layer or a wave port.
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
             or PMC wall beside the physical region.
-        NonDifferentiableError: ``origin`` or ``intensity`` is traced; the
-            node coordinates are traced; a design reaches the truncation
-            layer.
+        NonDifferentiableError: ``origin`` or ``intensity`` is traced; a design
+            reaches the truncation layer; the node coordinates are traced on a
+            result of a distributed solve.
     """
     from gfem.measurements import _intensity
 
     _check_types(result, model, "multipoles")
     check_fixed(origin, "multipoles' origin must be fixed numbers")
-    _check_nodes(model.mesh.nodes)
     origin_a = _origin(origin)
     _check_lmax_form(lmax)
     wave, frequencies, background = _check_column(result, source, model)
     i0 = _intensity(wave, intensity, frequencies, background, "multipoles")
     eta = _incident.impedance(background)
     totals = [result.e_field(f, source) for f in frequencies]
-    _check_nodes(totals[0].mesh.nodes)
     if any(field._incident is None for field in totals):  # noqa: SLF001
         raise ValueError(
             f"The kept field of {source!r} carries no incident part: solve "
@@ -1092,7 +1098,8 @@ def current_moments(
             "the moments of the induced current read the scatterer's "
             "permittivity directly, and their result and model must be fixed "
             "values, not computed inside jax.grad, jax.jit or jax.vmap. Read "
-            "the exact moments, differentiable, with gfem.multipoles, or call "
+            "the exact moments, differentiable by the material and the node "
+            "coordinates, with gfem.multipoles, or call "
             "current_moments outside the function JAX transforms "
             "(jax.lax.stop_gradient on the result and model inside jax.grad)."
         )
@@ -1251,17 +1258,6 @@ def _volume_coefficients(
                     * np.sum(cur.weights * np.sum(np.conj(rg) * cur.density, axis=1))
                 )
     return c_alpha, c_beta
-
-
-def _check_nodes(nodes: Any) -> None:
-    if is_traced(nodes):
-        raise NonDifferentiableError(
-            "multipoles needs fixed node coordinates, but they are computed "
-            "inside jax.grad, jax.jit or jax.vmap here: the scattered field "
-            "subtracts the incident field's interpolant on the mesh, which has "
-            "no derivative by the node coordinates. Use a material design (a "
-            "gfem.MaterialField), or wrap the nodes in jax.lax.stop_gradient."
-        )
 
 
 def _origin(origin: Any, entry: str = "multipoles") -> np.ndarray:

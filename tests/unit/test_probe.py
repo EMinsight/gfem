@@ -388,3 +388,112 @@ def test_a_p2_vector_reading_has_a_node_derivative_at_a_fixed_point(tmp_path):
 
 def _kwargs(field):
     return {f.name: getattr(field, f.name) for f in dataclasses.fields(field)}
+
+
+# --- the curl jet: the gradient of a curl by a reference-coordinate stencil ----------
+
+
+def _fitted_curl(probed, gf, k, rng):
+    """Curl and its gradient at point k from a polynomial fit of the element's curl.
+
+    The curl of a field of the space is a polynomial of degree ``order - 1`` in
+    its element: fit that degree, as a Legendre series in the reference
+    coordinates (conditioned like the orthogonal basis, not the monomials), to
+    ``4 n`` curls at random points of the element, and differentiate the
+    series at the point. The fit shares no step or stencil with
+    `Probe.curl_jet`.
+    """
+    import itertools
+
+    import ngsolve as ngs
+    from numpy.polynomial import legendre
+
+    degree = probed.layout.order - 1
+    exps = [
+        e for e in itertools.product(range(degree + 1), repeat=3) if sum(e) <= degree
+    ]
+    n_fit = 4 * len(exps)
+    cell = np.repeat(probed._mips[k : k + 1], n_fit)
+    ref = rng.dirichlet(np.ones(4), n_fit)[:, :3]
+    cell["x"], cell["y"], cell["z"] = ref[:, 0], ref[:, 1], ref[:, 2]
+    coord = ngs.CF((ngs.x, ngs.y, ngs.z))
+    curls = np.asarray(ngs.curl(gf)(cell)).reshape(n_fit, 3)
+    # the element's affine map x = x0 + J xi, from the samples
+    affine = np.linalg.lstsq(
+        np.c_[np.ones(n_fit), ref],
+        np.asarray(coord(cell)).reshape(n_fit, 3),
+        rcond=None,
+    )[0]
+    jacobian = affine[1:].T  # (3 coordinates, 3 reference axes)
+
+    def series(t, derivative):
+        """L_n (or L_n') at ``t = 2 xi - 1``, n = 0..degree, ``(n_fit, degree + 1)``."""
+        out = []
+        for n in range(degree + 1):
+            poly = legendre.Legendre.basis(n)
+            out.append((poly.deriv() if derivative else poly)(t))
+        return np.stack(out, axis=-1)
+
+    def basis(xi, axis=None):
+        t = 2 * np.atleast_2d(xi) - 1
+        parts = [series(t[:, j], axis == j) for j in range(3)]
+        columns = [parts[0][:, a] * parts[1][:, b] * parts[2][:, c] for a, b, c in exps]
+        return np.stack(columns, axis=1) * (2 if axis is not None else 1)
+
+    coef = np.linalg.lstsq(basis(ref), curls, rcond=None)[0]
+    xi0 = np.array([probed._mips[name][k] for name in "xyz"])
+    value = basis(xi0)[0] @ coef
+    d_xi = np.stack([basis(xi0, axis=j)[0] @ coef for j in range(3)], axis=1)
+    grad = d_xi @ np.linalg.inv(jacobian)
+    scale = probed._built.scale
+    unit = probed.factor / scale
+    return value * unit, grad * unit / scale
+
+
+def _curl_jet_error(stack, p):
+    """Worst relative error of `Probe.curl_jet` on a random field of order ``p``."""
+    import ngsolve as ngs
+
+    from gfem._engine.probe import Layout, probe
+
+    mesh = stack.mesh
+    lay = Layout(support=tuple(MATERIALS), excluded=(), space="hcurl", order=p)
+    rng = np.random.default_rng(p)
+    # interior points and, as the stencil leaves the element there, mesh vertices
+    points = np.vstack([_random_points(3, seed=p), np.asarray(mesh.nodes)[[0, 13, 26]]])
+    probed = probe(mesh, lay, locate(mesh, lay, points))
+    gf = ngs.GridFunction(probed._fes)
+    gf.vec.FV().NumPy()[:] = rng.standard_normal(probed.ndof)
+    values, grads = probed.curl_jet(np.asarray(gf.vec.FV().NumPy()))
+    worst = 0.0
+    for k in range(len(points)):
+        want, want_grad = _fitted_curl(probed, gf, k, rng)
+        # the gradient is measured against its own size plus the curl over
+        # the mesh's 1 um: at order 1 the curl is constant and its gradient 0
+        size = np.abs(want_grad).max() + np.abs(want).max() / 1e-6
+        worst = max(
+            worst,
+            np.abs(values[k] - want).max() / np.abs(want).max(),
+            np.abs(grads[k] - want_grad).max() / size,
+        )
+    return worst
+
+
+# The stencil is exact for the polynomial curl, so the error is round-off: the
+# curl's values (about eps relative) divided by the stencil spacing 1/(4 s) and
+# multiplied by its weights, which grow with the pair count s, plus the fit's
+# own conditioning. Measured 2e-16 (order 1) rising to 1e-11 (order 8),
+# 7e-9 (order 11) and 3e-7 (order 12); the 1e-6 gate is that of the gradients
+# the jet feeds.
+CURL_JET_GATE = 1e-6
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        *range(1, 9),
+        *(pytest.param(p, marks=pytest.mark.reference) for p in range(9, 13)),
+    ],
+)
+def test_the_curl_jet_is_the_exact_gradient_of_the_polynomial_curl(stack, order):
+    assert _curl_jet_error(stack, order) < CURL_JET_GATE

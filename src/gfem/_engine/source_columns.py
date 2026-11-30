@@ -22,6 +22,7 @@ from gfem._sweep.adaptive import AffineTerm
 
 if TYPE_CHECKING:
     from gfem._engine.dipoles import PointLoads
+    from gfem._engine.incident import IncidentColumns
     from gfem._engine.system_operator import SystemOperator
     from gfem._engine.volume_loads import VolumeLoads
     from gfem._pml import Stretch
@@ -174,6 +175,32 @@ class SourceColumns:
             if isinstance(loads, PointLoads):
                 return positions, loads
         return None
+
+    @property
+    def incident(self) -> tuple[list[int], IncidentColumns] | None:
+        """The incident fields' column positions and loads, or ``None``."""
+        from gfem._engine.incident import IncidentColumns
+
+        for positions, loads in self.kinds:
+            if isinstance(loads, IncidentColumns):
+                return positions, loads
+        return None
+
+    def scattered(self, omega: float, x: np.ndarray) -> np.ndarray:
+        r"""The source columns' solutions with each incident field taken out.
+
+        ``x`` is ``(N, n_sources)``, the solutions of the source columns.
+        An incident column becomes :math:`u - \chi\Pi w`, the scattered
+        field a wave port's condition holds for; the other kinds stay as
+        they are. A copy.
+        """
+        from gfem._engine.incident import IncidentColumns
+
+        out = np.array(x, complex)
+        for positions, loads in self.kinds:
+            if isinstance(loads, IncidentColumns):
+                out[:, positions] -= loads.coefficients(omega)
+        return out
 
     @property
     def polarization(self) -> tuple[list[int], VolumeLoads] | None:

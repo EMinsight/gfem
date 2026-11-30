@@ -190,10 +190,69 @@ plane from a physical wall, so it does not scale.
 ## Gradients
 
 Under {py:obj}`jax.grad`, a {py:obj}`gfem.MaterialField` in the scatterer gets
-its gradient, so maximizing absorption is an objective. A design region with
-an element in the truncation layer raises
-{py:obj}`gfem.NonDifferentiableError`; the source, its intensity and the
+its gradient, so maximizing absorption is an objective, and so does a shape
+design ({py:func}`gfem.shape.boundary_morph`) through the node coordinates,
+also one that touches the truncation layer. The source, its intensity and the
 frequency are static.
+
+To check the shape gradient against physics, grow the sphere by a normal
+displacement $t$ of its surface. The slope $d\sigma/dt$ is the Mie slope
+$d\sigma/da$ at the meshed radius times how fast that radius grows,
+$da_\text{vol}/dt$:
+
+```python
+import jax
+import jax.numpy as jnp
+
+morph = gfem.shape.boundary_morph(model, "shell", grows="sphere")
+sphere = mesh.tetrahedra[mesh.elements("sphere")]
+
+
+def volume_radius(t):
+    p = morph(t).nodes[sphere]
+    v = jnp.abs(
+        jnp.einsum(
+            "ij,ij->i",
+            jnp.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]),
+            p[:, 3] - p[:, 0],
+        )
+    ).sum()
+    return (v / 8 / jnp.pi) ** (1 / 3)
+
+
+def absorbed_and_scattered(t):
+    moved = model.replace(mesh=morph(t))
+    problem = gfem.Driven(f, sources=waves[:1], keep_fields=True)
+    res = gfem.solve(moved, problem, options=gfem.SolverOptions(order=3))
+    xs = gfem.cross_sections(res, "te", model=moved)
+    return 1e12 * jnp.stack([xs.absorption[0], xs.scattering[0]])
+
+
+ab, sca = jax.jacrev(absorbed_and_scattered)(0.0) * 1e-6
+gfem_slope = np.array([ab + sca, ab, sca])
+
+h = 1e-4 * radius
+mie_at = [
+    np.array(mie(4 - 1j, k * (radius + i * h))) * np.pi * (radius + i * h) ** 2
+    for i in (-2, -1, 1, 2)
+]
+dmie = (8 * (mie_at[2] - mie_at[1]) - (mie_at[3] - mie_at[0])) / (12 * h)
+mie_slope = dmie * float(jax.grad(volume_radius)(0.0)) * 1e6
+print(f"gfem: {np.round(gfem_slope, 4)} um^2/um")
+print(f"Mie:  {np.round(mie_slope, 4)} um^2/um")
+print(f"error: {np.round(100 * (gfem_slope / mie_slope - 1), 2)} %")
+```
+
+```text
+gfem: [5.1789 1.1344 4.0446] um^2/um
+Mie:  [5.3286 1.337  3.9916] um^2/um
+error: [ -2.81 -15.16   1.33] %
+```
+
+The gradient is the exact derivative of the meshed problem; the gap to Mie is
+the mesh's. Absorption is furthest off for the reason given above: it lives
+inside the sphere, which `sphere.msh` resolves coarsely. A finer sphere brings
+the three slopes within 1.5 % of Mie.
 
 ## Across ranks
 

@@ -175,3 +175,40 @@ def test_an_empty_element_set_has_no_moment_points():
     interpolant = moment_interpolant(model, 3, elements=none)
     assert interpolant.points.shape == (0, 3)
     assert not interpolant(interpolant.points.astype(complex)).any()
+
+
+@pytest.mark.parametrize("order", [1, 2, 3])
+def test_pullback_is_the_node_derivative_of_the_interpolant(order):
+    # The adjoint of  dc = P[(grad V)^T w + (grad w) V]  at the moment points
+    # (the points and tests move with their elements), against fourth-order
+    # differences of the interpolated coefficients on the moved mesh, along a
+    # random velocity V of every node, with a random complex cotangent z:
+    #   g . V = Re(z . dc/dt).
+    # Step: nodes are in metres, the wavelength 1.7e-6 m, so the phase moves
+    # by k h |V| = 3.7e6 * 1e-10 * 1.7 = 6e-4 rad. The fourth-order truncation
+    # is below (6e-4)^4 = 1.3e-13 of the scale and the round-off is about
+    # 1e-16 / 6e-4 * (a few for the local solves) = 1e-12, both under the
+    # gate of 1e-9 relative to |z||dc|.
+    model = _model()
+    nodes = np.asarray(model.mesh.nodes)
+    interpolant = moment_interpolant(model, order)
+    rng = np.random.default_rng(order)
+    velocity = rng.standard_normal(nodes.shape)
+    ndof = interpolant.matrix.shape[0]
+    z = rng.standard_normal(ndof) + 1j * rng.standard_normal(ndof)
+    w = _plane_wave(interpolant.points)
+    jacobian = -1j * w[:, :, None] * K[None, None, :]  # d w_a / d x_b
+
+    def coefficients(t):
+        moved = model.replace(mesh=model.mesh.with_nodes(nodes + t * velocity))
+        built = moment_interpolant(moved, order)
+        return built(_plane_wave(built.points))
+
+    h = 1e-10
+    f = {k: coefficients(k * h) for k in (-2, -1, 1, 2)}
+    fd = (8 * (f[1] - f[-1]) - (f[2] - f[-2])) / (12 * h)
+    got = np.sum(interpolant.pullback(z, w, jacobian, nodes) * velocity)
+    expected = np.real(z @ fd)
+    scale = np.linalg.norm(z) * np.linalg.norm(fd)
+    assert abs(got - expected) <= 1e-9 * scale
+    assert abs(expected) > 1e-3 * scale  # the check is not a cancellation
