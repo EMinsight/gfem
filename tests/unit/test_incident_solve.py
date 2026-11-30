@@ -608,10 +608,14 @@ def test_a_port_wave_of_an_incident_column_is_read_on_the_scattered_field(tmp_pa
     wave = complex(result.port_wave("p1", "g")[0])
     reference = abs(complex(total["read"][0, 0]))
     assert reference > 0
-    # u - chi Pi w of a direct solve of an unchanged operator: the solve's
-    # relative residual (a few 1e-14 times the condition number, well under
-    # 1e-10) times the field's norm, which the total read is of the order of
-    assert abs(wave) <= 1e-10 * reference
+    # u - chi Pi w of a direct solve of an unchanged operator is the solve's
+    # forward error, at most 1e-12 of the field's norm on any platform
+    # (measured here: 2.2e-14). The port reads it on the field's scale, but
+    # the total read sees only the incident field at the port face, its
+    # contact c = exp(-(0.9/0.34)^2) = 9.1e-4 of the peak, so the ratio is
+    # bounded by 1e-12 / c = 1.1e-9 (measured: 1.0e-11 to 1.4e-11)
+    contact = np.exp(-((0.9 / 0.34) ** 2))
+    assert abs(wave) <= 1e-12 / contact * reference
 
 
 def test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable(tmp_path):
