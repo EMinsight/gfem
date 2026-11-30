@@ -143,9 +143,9 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:
 
 def _hidden_names() -> dict[tuple, str]:
     """The public name of a hidden leaf, by input kind."""
-    from gfem._engine.sensitivity import FREQUENCY_KIND
+    from gfem._engine.sensitivity import BEND_AT_KIND, FREQUENCY_KIND
 
-    return {FREQUENCY_KIND: "problem.frequency"}
+    return {FREQUENCY_KIND: "problem.frequency", BEND_AT_KIND: "problem.bend.at"}
 
 
 def _describe(kind: tuple) -> str:  # noqa: PLR0911

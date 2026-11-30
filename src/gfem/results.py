@@ -1285,8 +1285,8 @@ class PortModeField:
         """
         bend = self._bend
         assert bend is not None  # noqa: S101 - callers check
-        xi = (p - np.asarray(bend.at)) @ np.asarray(bend.outward)
-        h = 1 + jnp.asarray(xi) / bend.radius
+        xi = (jnp.asarray(p) - jnp.asarray(bend.at)) @ jnp.asarray(bend.outward)
+        h = 1 + xi / bend.radius
         one = jnp.ones_like(h)
         return jnp.stack([one, one, 1 / h], axis=-1)
 

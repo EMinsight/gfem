@@ -22,6 +22,7 @@ import math
 import warnings
 from pathlib import Path
 
+import bend_cases as bc
 import jax
 import jax.numpy as jnp
 import kerr_driven_cases as kdc
@@ -157,6 +158,7 @@ PORT_FACE_CASES = (
 )
 PORT_FACE_NAMES = (
     "port_mode",
+    "port_mode_bend",
     "port_mode_law",
     "port_mode_sheet",
     "port_mode_lumped",
@@ -186,6 +188,27 @@ EXPECTED |= {
     ("port_mode", out, kind): _port_mode_outcome(out, kind, path=True)
     for out in PORT_MODE_OUTPUTS
     for kind in [("nodes",)] + [("material", "fill", p) for p in ALL_PROPERTIES]
+}
+
+# A bent port mode (the PML slab, so that Re gamma is not zero): gamma follows
+# the node coordinates, the radius and the point of the arc; the bend the result
+# carries is the input passed through (identity in its own leaf, a constant for
+# the others); a diagnostic and the frequency derivatives raise for every input,
+# the frequency and the convergence flag are constants, and Z_PV is a NaN
+# constant (the section has no voltage path).
+BEND_KINDS = (("problem", ".bend.radius"), ("problem", ".bend._at"))
+EXPECTED |= {
+    ("port_mode_bend", out, kind): (
+        RAISES
+        if out == "residual" or out in PORT_MODE_DISPERSION
+        else GRADIENT
+        if out == "gamma"
+        else GRADIENT
+        if out.startswith("bend.") and kind == ("problem", "." + out)
+        else ZERO
+    )
+    for out in (*PORT_MODE_OUTPUTS, "bend.radius", "bend._at")
+    for kind in [("nodes",), *BEND_KINDS]
 }
 
 # Driven: S and the kept field coefficients differentiate with respect to
@@ -2581,6 +2604,13 @@ def _port_model(*, law):
     return port_model, gfem.PortMode("p1", 10e9)
 
 
+def _bend_model(request):
+    """The bent PML slab (a lossy mode, so that the real part of gamma moves)."""
+    path = request.getfixturevalue("tmp_path_factory").mktemp("bend")
+    model = bc.slab_model(bc.slab_mesh(path / "slab.msh", "Hy"))
+    return model, gfem.PortMode("p1", (bc.SLAB_F,), bend=bc.slab_bend_m(5e-6))
+
+
 def _fixture(request, name):
     return request.getfixturevalue(name)
 
@@ -2596,6 +2626,7 @@ SINGLE_CASES = {
     ),
     "port_mode": lambda _: _port_model(law=False),
     "port_mode_law": lambda _: _port_model(law=True),
+    "port_mode_bend": _bend_model,
     "driven": lambda r: (
         _fixture(r, "driven_model"),
         gfem.Driven(frequency=5e9, keep_fields=True),
