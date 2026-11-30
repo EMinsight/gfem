@@ -197,7 +197,7 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, IncidentField
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
@@ -1968,14 +1968,19 @@ class DrivenRule:
 
     def _planes_unsupported(self) -> str | None:
         """Why the background stack's planes cannot be differentiated, or ``None``."""
-        fields = [s.name for s in self.incident if isinstance(s, IncidentField)]
-        if fields:
+        # every incident kind but the plane wave: gfem computes no field of
+        # theirs that follows a moved plane (a function's values are the
+        # user's), so a new kind is refused until it gets its own stack term
+        others = [s for s in self.incident if not isinstance(s, PlaneWave)]
+        if others:
+            source = others[0]
             return (
-                f"The IncidentField {fields[0]!r} gives its own field values, "
-                "which do not follow a moved background stack plane, so gfem "
-                "does not differentiate a Driven solve with it by the planes' "
-                "heights. Use a gfem.PlaneWave, whose field gfem computes in "
-                "the stack, or keep the planes fixed (jax.lax.stop_gradient)."
+                f"The {type(source).__name__} {source.name!r} is an incident "
+                "field gfem does not follow through a moved background stack "
+                "plane, so gfem does not differentiate a Driven solve with it "
+                "by the planes' heights. Use a gfem.PlaneWave, whose field gfem "
+                "computes in the stack, or keep the planes fixed "
+                "(jax.lax.stop_gradient)."
             )
         if self.comm is not None:
             return (

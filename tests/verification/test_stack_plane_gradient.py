@@ -30,7 +30,8 @@ The cases:
 - a hollow guide between two wave ports, a :math:`y` hat moving its middle
   level (port face nodes slide in their face's plane): no background stack
   and no incident field, so the node gradient is the whole derivative;
-- the refusals: an `IncidentField` column, MPI ranks, and the readers of
+- the refusals: an incident column other than a plane wave (an
+  `IncidentField`; any other kind), MPI ranks, and the readers of
   the incident part (``e_field(part=...)``, the corrected `gfem.power_flow`,
   `gfem.cross_sections`) by traced planes; a solve without an incident
   column does not read the stack, so its gradient by the planes is exactly
@@ -337,7 +338,9 @@ def _field_column(points, frequency):
 
 
 def test_an_incident_field_column_by_the_planes_raises(film):
-    problem = gfem.Driven(F, sources=gfem.IncidentField("f", _field_column))
+    problem = gfem.Driven(
+        F, sources=(_problem("TE").sources[0], gfem.IncidentField("f", _field_column))
+    )
 
     def objective(t):
         model = film.model.replace(background=_stack(t))
@@ -345,6 +348,20 @@ def test_an_incident_field_column_by_the_planes_raises(film):
 
     with pytest.raises(gfem.NonDifferentiableError, match="IncidentField 'f'"):
         jax.make_jaxpr(jax.grad(objective))(jnp.asarray(0.0))
+
+
+def test_every_incident_kind_but_the_plane_wave_is_refused(film):
+    # a beam on a stack is refused before any gradient (it is not solved
+    # there), so the refusal by kind is read on a plane wave's rule given
+    # a beam column: any kind gfem follows no field of through a moved
+    # plane is refused, not a list of known ones
+    rule = DrivenRule(film.model, _problem("TE"), _options(1))
+    beam = gfem.GaussianBeam(
+        "b", waist=0.8e-6, focus=(0.5e-6,) * 3, theta=THETA, polarization="TE"
+    )
+    rule.incident = (*rule.incident, beam)
+    for kind in (BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND):
+        assert "GaussianBeam 'b'" in rule.unsupported_input(kind)
 
 
 def test_the_planes_under_mpi_ranks_are_refused(film):
