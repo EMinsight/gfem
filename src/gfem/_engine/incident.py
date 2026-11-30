@@ -835,10 +835,13 @@ class IncidentColumns:
         - the scatterer's: :math:`-\lambda^\mathsf{T}\delta D\,\chi\Pi w`, one
           node pass on the model's volume terms and the background model's, on
           the scatterer elements, with the pairs :math:`(-\lambda, \chi\Pi w)` and
-          :math:`(\lambda, \chi\Pi w)`, and on the model's own interior sheet
-          and impedance traces. The truncation's and the wave ports' terms are
-          the background's too: they cancel in :math:`D`, and the port pass
-          carries the ports' (`gfem._engine.port_pass`).
+          :math:`(\lambda, \chi\Pi w)`; on the absorbing traces of both
+          models with the same pairs, on the faces a scatterer element lies
+          behind (their admittance reads that element's material, so they
+          differ there); and on the model's own interior sheet and impedance
+          traces. The layer's terms and the absorbing faces of background
+          elements are the same in both models, so they cancel in :math:`D`;
+          the port pass carries the wave ports' (`gfem._engine.port_pass`).
 
         Args:
             omega: Angular frequency, rad/s.
@@ -853,7 +856,7 @@ class IncidentColumns:
         """
         from gfem._engine.driven import operator_terms
         from gfem._engine.sensitivity import sensitivity
-        from gfem._engine.terms import _bits
+        from gfem._engine.terms import _bits, face_owner
 
         model, bg_model, bg = self.model, self.bg_model, self.bg
         frequency = omega / (2 * math.pi)
@@ -866,24 +869,29 @@ class IncidentColumns:
             w = _incident.values(source, self.background, points, frequency)
             jacobian = _incident.jacobian(source, self.background, points, frequency)
             out += self.interpolant.pullback(y[:, j], w, jacobian, nodes)
-        # the scatterer's terms: its volume terms on its elements, and the
-        # model's traces the background has none of
+        # the scatterer's terms: its volume terms on its elements, the
+        # absorbing traces on the faces it lies behind (their admittance reads
+        # that element's material), and the model's traces the background has
+        # none of
         x = self.coefficients(omega)
         mask = scatterer_elements(model, self.background)
-        bits = _bits(mask, op.built.cell_order, "tetrahedron", part=comm is not None)
-        volume = ("gradient", "value", "curl")
+        part = comm is not None
+        bits = _bits(mask, op.built.cell_order, "tetrahedron", part=part)
+        owner = face_owner(model)
+        behind = (owner >= 0) & mask[np.maximum(owner, 0)]
+        faces = _bits(behind, op.built.facet_order, "triangle", part=part)
         own = operator_terms(model, op, nodes=True, waves=waves)
         background = operator_terms(bg_model, bg, nodes=True, waves=waves)
         absent = {t.name for t in background}
         terms = [
-            dataclasses.replace(t, elements=bits) if t.kind in volume else t
+            _restricted(t, bits, faces)
             for t in own
-            if t.kind in volume or t.name not in absent
+            if t.kind in _VOLUME or t.owner is not None or t.name not in absent
         ]
         shared = [
-            dataclasses.replace(t, elements=bits)
+            _restricted(t, bits, faces)
             for t in background
-            if t.kind in volume
+            if t.kind in _VOLUME or t.owner is not None
         ]
         for pair_op, pair_model, pair_terms, sign in (
             (op, model, terms, -1),
@@ -919,6 +927,24 @@ class IncidentColumns:
             b += term.left @ (term.coefficients @ self.layout.pair(right, w))
         b[~self.free] = 0
         return b
+
+
+#: The kinds of the volume terms of a driven operator.
+_VOLUME = ("gradient", "value", "curl")
+
+
+def _restricted(term: Any, elements: Any, faces: Any) -> Any:
+    """``term`` restricted to the scatterer (``elements``) or its faces.
+
+    A volume term goes on the scatterer's elements and an absorbing trace (a
+    face term whose coefficient reads the element behind each face) on the
+    faces behind which a scatterer element lies; any other trace stays whole.
+    """
+    if term.kind in _VOLUME:
+        return dataclasses.replace(term, elements=elements)
+    if term.owner is not None:
+        return dataclasses.replace(term, elements=faces)
+    return term
 
 
 def incident_columns(

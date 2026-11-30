@@ -27,7 +27,9 @@ slab, at order 2. Each gradient matches a fourth-order central difference to
 - the scattered field of an incident column by a design that touches the
   truncation (a slab reaching the PML or an `Absorbing` face; the background
   operator reads no design, so the load is the same at every design), by
-  its permittivity and by a Lorentz law's parameters;
+  its permittivity and by a Lorentz law's parameters, and by the nodes of
+  the design on the `Absorbing` face (whose admittance reads the design's
+  material, so the load's node term moves on those faces);
 - the scattered field and the port wave of an incident column by a design
   that holds a wave port's face (the port's modes follow it, so the load
   does, and the port's condition and wave read the scattered field).
@@ -599,6 +601,49 @@ def test_a_scattered_field_by_a_law_touching_the_truncation(truncated):
     p = jnp.array([2.0, 1.0])
     directions = [np.array([1.0, 0.0]), np.array([0.6, 0.8])]
     assert_gradient_matches(objective, p, directions, step=1e-2)
+
+
+# The slab's nodes on the Absorbing face away from the layer: moving them
+# reshapes faces whose admittance reads the slab's material, which differs
+# from the background's there, so the load's operator difference moves on
+# those faces too; without that face term the gradient is 3.4 and 6.0 % off
+# on these directions. Measured with it, the error of the fourth-order
+# difference is 2.0e-8 / 3.5e-9 / 6.2e-9 (normal and tangential motion) and
+# 9.0e-9 / 1.7e-8 / 1.9e-8 (tangential only) at h = 4 / 1 / 0.25 nm: flat in
+# the step, so the h^4 truncation (cells of 0.25 um, (h/L)^4 ~ 3e-13 at 1 nm)
+# is not seen, and a round-off of 1.5 delta / (h f'/f) stays below 2e-8 at
+# 1 nm for the solve's relative noise delta ~ 1e-12. Factor noise ten times
+# larger on another platform still leaves 2e-7, five times under the gate.
+@pytest.mark.parametrize("truncated", ["absorbing"], indirect=True)
+def test_a_scattered_field_by_the_nodes_of_a_design_on_an_absorbing_face(truncated):
+    model = truncated
+    problem = gfem.Driven(
+        pc.F0,
+        sources=gfem.IncidentField("g", _gaussian_wave(0.3, (0.1, 0.5, 0.5), 0, 2)),
+        keep_fields=True,
+    )
+    mesh = model.mesh
+    nodes = np.asarray(mesh.nodes)
+    unit = nodes / 1e-6
+    inner = ((unit[:, 1:] > 0.1) & (unit[:, 1:] < 0.9)).all(axis=1)
+    face = (np.abs(unit[:, 0] - 1) < 1e-9) & inner
+    assert face.sum() == 9
+
+    def objective(x):
+        moved = model.replace(mesh=mesh.with_nodes(x))
+        result = gfem.solve(moved, problem, options=OPTIONS)
+        u = result.e_field(pc.F0, "g", part="scattered").coefficients
+        return jnp.sum(jnp.abs(u) ** 2) / u.shape[0]
+
+    rng = np.random.default_rng(13)
+    directions = []
+    for tangential in (False, True):
+        d = np.zeros(nodes.shape)
+        d[face] = rng.standard_normal((int(face.sum()), 3))
+        if tangential:
+            d[:, 0] = 0
+        directions.append(d / np.linalg.norm(d))
+    assert_gradient_matches(objective, jnp.asarray(nodes), directions, step=NODE_STEP)
 
 
 # --- a design at a wave port's face -----------------------------------------------
