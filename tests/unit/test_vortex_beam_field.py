@@ -109,6 +109,36 @@ def _points(source, count, seed=1):
     return np.concatenate([random, np.array(special_points, float)])
 
 
+def _ring_points(source, count=9):
+    """Lines through the ring: the focal plane and a plane just past it.
+
+    In the focal plane :math:`X^2 = k^2(\rho^2 - b^2)` is real and negative
+    inside :math:`\rho = b`, where the special functions are hardest.
+    """
+    w0 = source.waist
+    b = K * w0**2 / 2
+    ring = w0 * math.sqrt(max(abs(source.charge), 1) / 2)
+    rho = np.linspace(0.1, 1.8, count) * ring
+    lines = [
+        np.stack([rho * math.cos(angle), rho * math.sin(angle), np.full(count, z)], 1)
+        for z, angle in ((0.0, 0.3), (0.02 * b, 1.9))
+    ]
+    return np.concatenate(lines)
+
+
+#: (k w0, charge, polarization) of the high charges whose ring lies where the
+#: special functions are evaluated at :math:`X^2` near the negative real axis.
+RING_CASES = [
+    (7.0, 17, "TM"),
+    (7.0, -20, "RCP"),
+    (9.0, -17, "LCP"),
+    (9.0, 20, (0.6, 0.8j)),
+    (10.0, 17, "TE"),
+    (10.0, -20, "TM"),
+]
+RING_IDS = [f"kw0={k:g}-{_label(c, p)}" for k, c, p in RING_CASES]
+
+
 # --- the scaled spherical Bessel functions ---
 
 
@@ -133,6 +163,34 @@ def test_scaled_bessel_functions_match_scipy_at_complex_argument(n):
     )
     error = np.abs(ours - reference) / (np.abs(reference) + envelope)
     assert error.max() < (1e-12 if n <= 20 else 2e-12)
+
+
+@pytest.mark.parametrize("kw0", [7.0, 9.0, 10.0])
+@pytest.mark.parametrize("n", [17, 20])
+def test_scaled_bessel_functions_match_scipy_through_the_ring(kw0, n):
+    # X^2 = (k rho)^2 + (kz + ia)^2 at the waists and charges of a beam, on
+    # lines k rho in [0, 1.6 max(a, k rho_ring)] in the focal plane and planes
+    # past it, orders n to n + 2 as the field uses them. The error is scaled
+    # by |g_m| + |X g_{m+1}|, the local size of the two solutions of the
+    # recurrence, which is what an error in g_m is measured against where
+    # j_m has a zero. SciPy's j_m at complex argument and ours are both
+    # measured within 2e-14 of 60-digit references there (the upward
+    # recurrence alone lost up to 2e-7 at k w0 = 7, n = 20); the gate is
+    # 2e-13, five times their sum.
+    a = kw0**2 / 2
+    ring = kw0 * math.sqrt(n / 2)
+    k_rho = np.linspace(0, 1.6 * max(a, ring), 41) + 1e-3  # 0 has no x^-m
+    k_z = np.array([0.0, 0.02 * a, 0.1 * a, 0.3 * a, -a])
+    x2 = (k_rho[None, :] ** 2 + (k_z[:, None] + 1j * a) ** 2).ravel()
+    x = np.sqrt(x2)
+    ours = _vortex._scaled(x2, a, n + 2, np)
+    reference = [
+        math.exp(-a) * special.spherical_jn(m, x) / x**m for m in range(n, n + 4)
+    ]
+    for i, m in enumerate(range(n, n + 3)):
+        size = np.abs(reference[i]) + np.abs(x) * np.abs(reference[i + 1])
+        error = np.abs(ours[m] - reference[i]) / size
+        assert error.max() < 2e-13, m
 
 
 # --- the angular spectrum ---
@@ -212,42 +270,43 @@ def test_the_field_is_its_angular_spectrum(kw0, charge, polarization):
     assert np.abs(ours - reference).max() < 1e-11 * scale
 
 
+@pytest.mark.parametrize(("kw0", "charge", "polarization"), RING_CASES, ids=RING_IDS)
+def test_the_field_is_its_angular_spectrum_through_the_ring(kw0, charge, polarization):
+    # The quadrature as above, with a <= 50 and N >= 352 nodes in phi: its
+    # own error, against 700 Gauss nodes and 40 more in phi, is at most
+    # 4.5e-14 of the peak field at these points, and the closed form is
+    # within 4.3e-14 of it (the upward recurrence alone was 2e-11 to 8e-9
+    # off here). The gate is 1e-12, ten times their sum.
+    source = _source(kw0, charge, polarization)
+    points = np.concatenate([_points(source, 6), _ring_points(source)])
+    ours = _vortex.values(source, AIR, points, F)
+    reference = _spectrum_field(source, points)
+    scale = np.abs(reference).max()
+    assert np.abs(ours - reference).max() < 1e-12 * scale
+
+
 # --- Maxwell's equations by automatic differentiation ---
 
 
-def _complex(array):
-    array = np.asarray(array)
-    return array[:, 0] + 1j * array[:, 1]
-
-
 def _autodiff(source, points):
-    """The field, its closed-form curl and the jacobians of both by `jacfwd`."""
+    """The field, its closed-form curl and the jacobians of both by `jacfwd`.
 
-    def e(p):
-        return _vortex.field_and_curl(source, AIR, p[None, :], F, jnp)[0][0]
+    One trace of `field_and_curl` gives all four: its value comes back as the
+    auxiliary output of the derivative. Eager, as `jacobian` evaluates it.
+    """
 
-    def curl(p):
-        return _vortex.field_and_curl(source, AIR, p[None, :], F, jnp)[1][0]
+    def both(p):
+        e, curl = _vortex.field_and_curl(source, AIR, p[None, :], F, jnp)
+        parts = jnp.stack([e[0].real, e[0].imag, curl[0].real, curl[0].imag])
+        return parts, parts
 
-    def pair(f):
-        return lambda p: jnp.stack([f(p).real, f(p).imag])
-
-    def everything(p):
-        return (
-            e(p),
-            curl(p),
-            jax.jacfwd(pair(e))(p),
-            jax.jacfwd(pair(curl))(p),
-        )
-
-    field, closed_curl, jac_e, jac_curl = jax.jit(jax.vmap(everything))(
-        jnp.asarray(points)
-    )
+    jac, parts = jax.vmap(jax.jacfwd(both, has_aux=True))(jnp.asarray(points))
+    jac, parts = np.asarray(jac), np.asarray(parts)  # [point, part, comp(, dir)]
     return (
-        np.asarray(field),
-        np.asarray(closed_curl),
-        _complex(jac_e),  # [point, comp, dir]
-        _complex(jac_curl),
+        parts[:, 0] + 1j * parts[:, 1],
+        parts[:, 2] + 1j * parts[:, 3],
+        jac[:, 0] + 1j * jac[:, 1],
+        jac[:, 2] + 1j * jac[:, 3],
     )
 
 
@@ -257,6 +316,10 @@ MAXWELL_CASES = [
     (3.0, 0, "radial"),
     (20.0, -3, "TE"),
     (20.0, -20, "TM"),
+    # through the ring, where the downward recurrence takes over
+    (7.0, 17, "TM"),
+    (9.0, -20, "RCP"),
+    (10.0, 20, (0.6, 0.8j)),
 ]
 
 
@@ -270,14 +333,24 @@ def test_the_field_solves_maxwell_with_a_closed_form_curl(kw0, charge, polarizat
     w0 = source.waist
     b = K * w0**2 / 2
     points = _points(source, 6)
-    # the focal plane at the radii where the series hands over to the
-    # recurrence, |X^2| = k^2 (rho^2 - b^2) = m^2 with m = n, n + 1, n + 2
+    # the focal plane at the radii |X^2| = k^2 |rho^2 - b^2| = m^2, m = n,
+    # n + 1, n + 2
     extra = [[b, 0, 0], [b * (1 + 1e-7), 0, 1e-7 * b], [0, b, 1e-9]]
     for m in {abs(charge), abs(charge) + 1, abs(charge) + 2, 0.5}:
         extra.append([math.sqrt(b * b + (m / K) ** 2), 0, 0])
         if b * b > (m / K) ** 2:
             extra.append([math.sqrt(b * b - (m / K) ** 2), 0, 0])
-    points = np.concatenate([points, np.array(extra, float)])
+    # and where the downward recurrence hands over to the upward one, the
+    # circle |X| = R and the disk |X|^2 < D |Im X|, and its series to its
+    # closed forms, |X^2| = 4
+    top = (1 if polarization in ("radial", "azimuthal") else abs(charge)) + 2
+    radius, diameter, _ = _vortex._plan(top)
+    extra.extend(
+        [math.sqrt((K * b) ** 2 + shift) / K, 0, 0]
+        for shift in (radius**2, -(radius**2), 4.0, -4.0, -(diameter**2))
+        if (K * b) ** 2 + shift > 0
+    )
+    points = np.concatenate([points, np.array(extra, float), _ring_points(source)])
     field, closed_curl, jac, jac_curl = _autodiff(source, points)
     assert np.isfinite(jac).all()
     assert np.isfinite(jac_curl).all()
@@ -298,8 +371,9 @@ def test_the_field_solves_maxwell_with_a_closed_form_curl(kw0, charge, polarizat
     # Round-off only: autodiff is exact for the formula, whose terms are
     # polynomials of degree n + 2 in x, y times h_n..h_{n+2}; the recurrence
     # of those amplifies the round-off of its start by up to (2n+3)^2 = 1681
-    # at n = 20, so at most 1681 eps = 3.7e-13 (measured at most 1.2e-14).
-    # The gate is 1e-11, 27 times that bound.
+    # at n = 20, so at most 1681 eps = 3.7e-13 (measured at most 1.2e-13 at
+    # k w0 = 0.2, 8e-15 through the rings). The gate is 1e-11, 27 times that
+    # bound.
     assert faraday < 1e-11
     assert ampere < 1e-11
     assert div < 1e-11
@@ -423,6 +497,42 @@ def test_radial_and_azimuthal_beams_are_circular_vortices_of_opposite_charge(kw0
     azimuthal = _vortex.values(_source(kw0, 0, "azimuthal"), AIR, points, F)
     assert np.abs(radial - (rcp + lcp) / math.sqrt(2)).max() < 1e-13 * scale
     assert np.abs(azimuthal - 1j * (rcp - lcp) / math.sqrt(2)).max() < 1e-13 * scale
+
+
+@pytest.mark.parametrize("kw0", [1.0, 3.0, 12.0])
+def test_radial_and_azimuthal_beams_point_outward_and_around_near_the_axis(kw0):
+    # In the focal plane near the axis the radial beam is E_rho rho-hat +
+    # E_z z-hat with E_rho real and positive, E_z = -i |E_z|, and the
+    # azimuthal beam is E_phi phi-hat with E_phi real and positive: the
+    # paraxial E_0 (rho/w0) e^{-rho^2/w0^2} with its sign and phase. The
+    # spectrum is real at z = 0, so the other parts are round-off of sums the
+    # size of the field (measured below 5e-16 of it); the gate is 1e-13. Over
+    # rho = 1e-3 w0 to 1e-2 w0 the slope E/rho changes by the paraxial
+    # (1e-2)^2 at most (measured 1e-4 at k w0 = 20); the gate is twice it.
+    w0 = kw0 / K
+    angle = np.linspace(0, 2 * np.pi, 5, endpoint=False) + 0.1
+    out = np.stack([np.cos(angle), np.sin(angle), 0 * angle], 1)
+    around = np.stack([-np.sin(angle), np.cos(angle), 0 * angle], 1)
+    slopes = []
+    for delta in (1e-3, 1e-2):
+        points = delta * w0 * out
+        radial = _vortex.values(_source(kw0, 0, "radial"), AIR, points, F)
+        azimuthal = _vortex.values(_source(kw0, 0, "azimuthal"), AIR, points, F)
+        e_rho = np.einsum("pc,pc->p", radial, out)
+        e_phi = np.einsum("pc,pc->p", azimuthal, around)
+        assert (e_rho.real > 0).all()
+        assert (e_phi.real > 0).all()
+        assert ((1j * radial[:, 2]).real > 0).all()
+        tolerance = 1e-13 * np.abs(radial).max()
+        assert np.abs(e_rho.imag).max() < tolerance
+        assert np.abs(radial[:, 2].real).max() < tolerance
+        assert np.abs(np.einsum("pc,pc->p", radial, around)).max() < tolerance
+        tolerance = 1e-13 * np.abs(azimuthal).max()
+        assert np.abs(e_phi.imag).max() < tolerance
+        assert np.abs(np.einsum("pc,pc->p", azimuthal, out)).max() < tolerance
+        assert np.abs(azimuthal[:, 2]).max() < tolerance
+        slopes.append(np.stack([e_rho.real, e_phi.real]) / delta)
+    assert np.abs(slopes[1] / slopes[0] - 1).max() < 2e-4
 
 
 # --- the Gaussian beam at charge 0 ---
