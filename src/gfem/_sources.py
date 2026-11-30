@@ -447,7 +447,7 @@ class LaguerreGaussianBeam:
     polarized beam is an eigenstate of the angular momentum along its axis,
     :math:`(\ell + \sigma)\hbar` per photon with :math:`\sigma = \pm1` for
     RCP and LCP. Every output is linear in the power, so there is no
-    amplitude. The beam has no `focal_field`: its field vanishes on the axis
+    amplitude. The beam has no ``focal_field``: its field vanishes on the axis
     for :math:`\ell \ne 0`. `gfem.cross_sections` divides by
     `reference_intensity`.
 
