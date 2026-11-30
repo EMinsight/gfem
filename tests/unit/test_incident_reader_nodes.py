@@ -18,6 +18,7 @@ of the derivative, and its round-off is :math:`1.5\,\delta f/(h f')` with
 
 import dataclasses
 
+import jax
 import jax.numpy as jnp
 import multipole_cases as mc
 import numpy as np
@@ -114,3 +115,64 @@ def test_the_corrected_power_flow_by_the_node_coordinates(case, side):
         return 1e15 * gfem.power_flow(result.e_field(F, "w"), side, model=model)
 
     _check(case, objective, 33)
+
+
+def _multipoles_objective(model, result):
+    mp = gfem.multipoles(result, "w", model=model, lmax=3)
+    p = mp.electric_dipole[0]
+    return jnp.stack(
+        [
+            1e12 * jnp.sum(mp.electric_scattering[0]),
+            1e12 * jnp.sum(mp.magnetic_scattering[0]),
+            jnp.real(mp.alpha[0, mp.index(1, 0)]),
+            1e36 * jnp.sum(jnp.abs(p) ** 2),
+        ]
+    )
+
+
+@pytest.mark.parametrize("output", range(4))
+def test_multipoles_by_the_node_coordinates(case, output):
+    _check(case, lambda m, r: _multipoles_objective(m, r)[output], 34)
+
+
+def test_the_far_field_of_the_column_by_the_node_coordinates(case):
+    theta, phi = np.array([0.3]), np.array([0.2])
+
+    def objective(model, result):
+        ff = gfem.far_field(result, "w", theta=theta, phi=phi, model=model)
+        return 1e12 * jnp.ravel(ff.rcs)[0]
+
+    _check(case, objective, 35)
+
+
+def test_the_default_degree_and_radii_read_the_imported_nodes(case):
+    # U9: under traced nodes the host defaults come from the imported
+    # geometry, so they stay fixed along an optimization
+    from gfem import _multipoles as mp
+
+    model, result = case
+    origin = np.zeros(3)
+    layer = mp._build_layer(  # noqa: SLF001
+        [result.e_field(F, "w", part="scattered")], model, True
+    )
+    fixed = (
+        mp._scatterer_radius(model, origin),  # noqa: SLF001
+        mp._layer_radius(model, layer, origin),  # noqa: SLF001
+        mp._default_lmax(model, origin, F),  # noqa: SLF001
+    )
+    seen = []
+
+    def probe(x):
+        moved = model.replace(mesh=model.mesh.with_nodes(x))
+        assert isinstance(moved.mesh.nodes, jax.core.Tracer)
+        seen.append(
+            (
+                mp._scatterer_radius(moved, origin),  # noqa: SLF001
+                mp._layer_radius(moved, layer, origin),  # noqa: SLF001
+                mp._default_lmax(moved, origin, F),  # noqa: SLF001
+            )
+        )
+        return jnp.sum(x)
+
+    jax.grad(probe)(1.1 * jnp.asarray(model.mesh.nodes))
+    assert seen == [fixed]
