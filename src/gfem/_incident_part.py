@@ -87,9 +87,10 @@ def traced_incident(field: Field) -> jax.Array:
             "The scattered and incident parts of a field of a distributed solve "
             "have no gradient by the node coordinates: the part is a rank's "
             "piece of the coefficients, and its cotangent is not the same on "
-            "every rank. Differentiate a scalar reading of the field instead "
-            "(gfem.power_flow, gfem.cross_sections, gfem.far_field or "
-            "gfem.multipoles), or run the design on one process."
+            "every rank. Differentiate gfem.power_flow or gfem.cross_sections "
+            "of the total field instead, which reduce it to a number, or run "
+            "the shape design on one process (gfem.far_field and "
+            "gfem.multipoles of an incident column read this part)."
         )
     concrete = dataclasses.replace(
         field,

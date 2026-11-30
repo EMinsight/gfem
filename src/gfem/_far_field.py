@@ -297,8 +297,9 @@ def far_field(
         NonDifferentiableError: ``theta`` or ``phi`` is traced; the side is
             a predicate while the node coordinates are traced; and, while
             `jax.grad` traces it, the field's ``omega`` or a design in
-            `power_flow`'s layer. Every output is differentiable in the node
-            coordinates.
+            `power_flow`'s layer; and the node coordinates of an incident
+            column on a result of a distributed solve. Every output is
+            differentiable in the node coordinates on one process.
     """
     from gfem.model import Model
     from gfem.results import DrivenResult

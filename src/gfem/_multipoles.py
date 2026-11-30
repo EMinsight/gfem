@@ -861,7 +861,8 @@ def multipoles(
     coordinates (a shape design) carry its gradient; not by ``origin``.
     ``intensity``, ``lmax``, the source and the frequency are fixed, and the
     default ``lmax`` and the quadrature grid are those of the imported
-    nodes.
+    nodes. The node coordinates of a distributed solve raise (the scattered
+    field is a rank's piece): run a shape design on one process.
     Call it outside `jax.jit`: the far-field layer is built on the host from
     the mesh, so the call cannot be traced as a whole (`jax.grad` is fine).
 
@@ -895,7 +896,8 @@ def multipoles(
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
             or PMC wall beside the physical region.
         NonDifferentiableError: ``origin`` or ``intensity`` is traced; a design
-            reaches the truncation layer.
+            reaches the truncation layer; the node coordinates are traced on a
+            result of a distributed solve.
     """
     from gfem.measurements import _intensity
 
