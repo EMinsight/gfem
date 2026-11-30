@@ -1177,13 +1177,13 @@ def check_port_offsets(model: Any) -> None:
     """Check the offsets of a model's wave and Floquet ports, now concrete.
 
     The constructors check a traced offset's shape only; the host solve
-    holds its value and runs this.
+    holds its value and runs this. A model without ports has nothing to check.
 
     Raises:
         ValueError: An offset is negative or not finite, or a port that keeps a
             mode below cutoff has a nonzero one.
     """
-    for port in model.ports:
+    for port in getattr(model, "ports", ()):
         if not isinstance(port, (WavePort, FloquetPort)):
             continue
         owner = f"{type(port).__name__} {port.name!r}"
