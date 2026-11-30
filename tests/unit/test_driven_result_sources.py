@@ -54,7 +54,7 @@ def test_a_port_only_result_has_no_source_leaves():
     assert result.sources == {}
     assert result.port_waves is None
     assert result.emitted_power == {}
-    assert _leaves(result) == {"s.values", "s.z_ref"}
+    assert _leaves(result) == {"s.values", "s.z_ref", "s._frequency"}
 
 
 def test_source_columns_are_leaves_beside_s():
@@ -62,6 +62,7 @@ def test_source_columns_are_leaves_beside_s():
     assert _leaves(result) == {
         "s.values",
         "s.z_ref",
+        "s._frequency",
         "port_waves",
         "emitted_power.d",
     }
@@ -102,7 +103,7 @@ def test_a_result_with_sources_and_no_port_omits_empty_port_waves():
         s, sources={"d": DIPOLE}, port_waves=jnp.zeros((1, 0, 1))
     )
     assert result.port_waves is None
-    assert _leaves(result) == {"s.values", "s.z_ref"}
+    assert _leaves(result) == {"s.values", "s.z_ref", "s._frequency"}
 
 
 # --- kept fields by excitation -------------------------------------------------------

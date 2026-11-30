@@ -53,6 +53,7 @@ import gfem
 from gfem._adjoint import solve_vjp
 from gfem._adjoint.solve_vjp import input_kind
 from gfem._engine.electrostatic import ElectrostaticRule
+from gfem._engine.sensitivity import FREQUENCY_KIND
 from gfem.shape import boundary_morph
 
 DATA = Path(__file__).parents[1] / "unit" / "data"
@@ -2850,6 +2851,22 @@ for _name, _ports in OFFSET_PORTS.items():
         for _out in _leaves:
             _reads = _name.startswith("driven_") and _out in OFFSET_READERS
             EXPECTED[(_name, _out, _kind)] = GRADIENT if _reads else ZERO
+
+# A driven problem's frequency is a leaf, so that a solve runs under jax.jit
+# or jax.vmap over it, but no gradient with respect to it is verified in this
+# version: every driven output raises. The result's own frequency
+# (``s._frequency``) is the problem's passed through, a constant of every
+# other input: it raises where the solve refuses that input (as ``s.values``
+# does) and is an exact zero elsewhere.
+DRIVEN_NAMES = sorted({c[0] for c in EXPECTED if c[0].startswith("driven")})
+for _name in DRIVEN_NAMES:
+    for _out, _kind in [(c[1], c[2]) for c in EXPECTED if c[0] == _name]:
+        if _out == "s.values":
+            EXPECTED[(_name, "s._frequency", _kind)] = (
+                RAISES if EXPECTED[(_name, _out, _kind)] == RAISES else ZERO
+            )
+    for _out in {c[1] for c in EXPECTED if c[0] == _name}:
+        EXPECTED[(_name, _out, FREQUENCY_KIND)] = RAISES
 
 
 def _cells(cases):

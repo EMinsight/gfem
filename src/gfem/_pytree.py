@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 from collections.abc import Mapping
 from typing import Any
 
@@ -85,12 +86,19 @@ def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
 
     The ``children`` fields are subtrees (array leaves, ``None`` for absent
     values, nested gfem pytrees), keyed by attribute name; every other field
-    is static and must be hashable. Unflattening bypasses ``__init__``, so
-    validation runs once, when the user builds the object, never on the
-    placeholder leaves JAX passes around.
+    is static and must be hashable, except a field whose class attribute is a
+    ``property`` (a view of a child, which flattens through the child).
+    Unflattening bypasses ``__init__``, so validation runs once, when the user
+    builds the object, never on the placeholder leaves JAX passes around.
     """
     names = tuple(f.name for f in dataclasses.fields(cls))  # ty: ignore[invalid-argument-type]
-    statics = tuple(n for n in names if n not in children)
+    # a field the class reads through a property (a view of a child) is neither
+    statics = tuple(
+        n
+        for n in names
+        if n not in children
+        and not isinstance(inspect.getattr_static(cls, n, None), property)
+    )
 
     def flatten_with_keys(obj):
         kids = tuple((jax.tree_util.GetAttrKey(n), getattr(obj, n)) for n in children)
@@ -110,6 +118,36 @@ def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
 
     jax.tree_util.register_pytree_with_keys(cls, flatten_with_keys, unflatten, flatten)
     return cls
+
+
+def float_view(obj: Any, name: str, *, batched: bool = False) -> Any:
+    """The array ``obj.<name>`` read as a tuple of floats when it is concrete.
+
+    The array of a frequency grid is a leaf (JAX may trace it), but host code
+    reads the grid as a tuple of floats: a concrete 1D array is given as that
+    tuple, kept on ``obj`` for this very array since host loops read it often.
+    With ``batched``, a concrete 2D array whose rows are one grid (the grid
+    `jax.vmap` broadcast over a batch) is given as that grid's tuple. A traced
+    array, ``None``, a placeholder leaf of a tree operation and any other
+    shape are given as they are.
+    """
+    leaf = getattr(obj, name)
+    if leaf is None or is_traced(leaf):
+        return leaf
+    held = obj.__dict__.get(f"{name}_tuple")
+    if held is not None and held[0] is leaf:
+        return held[1]
+    try:
+        a = np.asarray(leaf, dtype=float)
+    except (TypeError, ValueError):
+        return leaf
+    if batched and a.ndim == 2 and len(a) and bool((a == a[0]).all()):
+        a = a[0]
+    if a.ndim != 1:
+        return leaf
+    out = tuple(float(x) for x in a)
+    object.__setattr__(obj, f"{name}_tuple", (leaf, out))
+    return out
 
 
 class NamedValues(tuple):

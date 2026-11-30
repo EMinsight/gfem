@@ -70,6 +70,7 @@ import scipy.constants as const
 from gfem import _mpi, _timing
 from gfem._adjoint import adjoint_tolerance
 from gfem._boundaries import PEC, PMC, Absorbing, WavePort, port_offsets
+from gfem._checks import frequency_unverified, is_traced
 from gfem._dim2 import refuse_anisotropic
 from gfem._domain import h1_unknowns
 from gfem._engine import dispersion, points, quadrature, terms
@@ -149,9 +150,12 @@ class Driven2DRule(DrivenRule):
         if polarization is None or polarization not in _POLARIZATIONS:
             # the solve entry checks it first
             raise ValueError(f"Unknown polarization {polarization!r}.")
+        if is_traced(problem.frequency):
+            raise frequency_unverified("a 2D model")
         self.problem = problem
         self.options = options
         self.comm = comm
+        self._init_frequency(model, None)
         self.polarization: Polarization = polarization
         self.swept = False
         self.wave_vector = None
@@ -181,7 +185,6 @@ class Driven2DRule(DrivenRule):
             )
         names = model.port_names
         self._init_columns(names, problem)
-        self.order_frequency = tuple(problem.frequency)
         self.kept = tuple(problem.frequency.index(f) for f in problem.kept_frequencies)
         self.adaptive = False
         mesh, active = model.mesh, model._domain.active  # noqa: SLF001
@@ -200,31 +203,36 @@ class Driven2DRule(DrivenRule):
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
-        self.systems = DrivenSystemBuilder(
-            frequency=problem.frequency,
-            columns=tuple(names.index(n) for n in self.excite),
-            excite=tuple(self.excite),
-            port_mode_tolerance=options.port_mode_tolerance,
-            floquet_order_tolerance=options.floquet_order_tolerance,
-            orders=self.orders,
-            order_frequency=self.order_frequency,
-            wave_vector=self.wave_vector,
-            problem_wave_vector=problem.wave_vector,
-            wave_vector_frequency=problem.wave_vector_frequency,
-            swept_spaces=self.swept_spaces,
-            comm=comm,
-            linear=self.linear,
-            adjoint_tolerance=adjoint_tolerance(options),
-            retain_memory=options.retain_memory,
-            gauge=self.gauge.on,
-            polarization=self.polarization,
-        )
+        self._frequency_finish(tuple(problem.frequency))
         #: No fixed-angle sweep in 2D.
         self.children = None
         #: Frequency workers' blocks, or ``None``.
         self.split = SweepSplit.of(self)
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
+
+    def _systems(self, grid: tuple[float, ...]) -> DrivenSystemBuilder:
+        """The scalar system builder over the problem's frequencies."""
+        problem, model, options = self.problem, self._host_model, self.options
+        return DrivenSystemBuilder(
+            frequency=problem.frequency,
+            columns=tuple(model.port_names.index(n) for n in self.excite),
+            excite=tuple(self.excite),
+            port_mode_tolerance=options.port_mode_tolerance,
+            floquet_order_tolerance=options.floquet_order_tolerance,
+            orders=self.orders,
+            order_frequency=grid,
+            wave_vector=self.wave_vector,
+            problem_wave_vector=problem.wave_vector,
+            wave_vector_frequency=problem.wave_vector_frequency,
+            swept_spaces=self.swept_spaces,
+            comm=self.comm,
+            linear=self.linear,
+            adjoint_tolerance=adjoint_tolerance(options),
+            retain_memory=options.retain_memory,
+            gauge=self.gauge.on,
+            polarization=self.polarization,
+        )
 
     def _init_columns(self, names: tuple[str, ...], problem: Driven) -> None:
         """The excited ports, and the source attributes the shared code reads.
