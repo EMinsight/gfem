@@ -26,6 +26,8 @@ cy` for every complex :math:`c \ne 0`, so :math:`\bar y^T y = 0`.
 The pullback returns, besides :math:`(\bar y, \bar\gamma)` per row, the
 cotangents on the forms the normalization reads, as `FormPair` values: the
 power forms and the gauge functionals depend on the inverse permeability.
+It also returns each row's :math:`\bar\omega`: the power reads the angular
+frequency through its prefactor :math:`P \propto 1/\omega`.
 """
 
 from __future__ import annotations
@@ -89,12 +91,16 @@ class NormalizationCotangents:
             fixed against, or ``None``.
         pairs: The cotangents on the forms the normalization reads (a line
             port's are `LinePair`).
+        omega: ``(n,)`` the real cotangent of each row's angular frequency
+            at fixed pencil vectors, or ``None`` where the pullback gives
+            none (a line port's).
     """
 
     y: np.ndarray
     gamma: np.ndarray
     reference: np.ndarray | None
     pairs: Sequence[FormPair | LinePair]
+    omega: np.ndarray | None = None
 
 
 def normalize_rows(
@@ -199,6 +205,7 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
     phase_bar = np.zeros(n, complex) if phase_bar is None else phase_bar
     y_bar = np.zeros(y.shape, complex)
     gamma_bar = np.zeros(n, complex)
+    omega_bar = np.zeros(n)
     reference_bar = None
     pairs: list[FormPair] = []
     for i in reversed(range(n)):
@@ -243,6 +250,8 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
             float((phase_bar[i] * direction).real) * direction.conjugate() / modulus
         )
         pref = 0.5 * scale * 1j / (omega[i] * mu0)
+        # P = pref Q(z0) with pref proportional to 1/omega, a real omega
+        omega_bar[i] = float((p_bar * (-row.power / omega[i])).real)
         z0 = row.z0
         zc = z0.conj()
         gc = gam.conjugate()
@@ -256,7 +265,7 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
         # the coordinates are (y_t / gamma, y_n)
         np.add.at(y_bar[i], src, np.where(tangential, zb0 / gam, zb0))
         gamma_bar[i] += -np.sum(zb0[tangential] * y[i][src[tangential]]) / gam**2
-    return NormalizationCotangents(y_bar, gamma_bar, reference_bar, pairs)
+    return NormalizationCotangents(y_bar, gamma_bar, reference_bar, pairs, omega_bar)
 
 
 def _row(w: Any, e: int) -> np.ndarray:

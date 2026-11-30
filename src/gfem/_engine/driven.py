@@ -461,7 +461,8 @@ class DrivenOperator:
         moves its value), the `latent` pieces left out (their forms are zero
         matrices). A wave port's Robin term is tabulated at its sweep's
         frequencies and has no slope: it is left out, and its frequency
-        dependence (through its mode) is not differentiated here.
+        dependence, through its mode's :math:`\gamma_0`, is the port pass's
+        (`gfem._engine.port_pass`).
         """
         return {
             p.name: p.slope(omega)
@@ -2108,8 +2109,8 @@ class DrivenRule:
         adaptive sweeps without a Bloch wave vector (`_law_unsupported`).
         The background stack's planes are differentiated through `PlaneWave`
         columns on one process (`_planes_unsupported`). The frequencies are
-        refused under MPI ranks, beside wave ports and with port waves read
-        by reciprocity (`_frequency_unsupported`).
+        refused under MPI ranks and with port waves read by reciprocity
+        (`_frequency_unsupported`).
         """
         if is_background_kind(kind):
             return self._planes_unsupported()
@@ -2129,15 +2130,16 @@ class DrivenRule:
     def _frequency_unsupported(self) -> str | None:
         """Why the frequencies cannot be differentiated, or ``None``.
 
-        Their backward is verified on one process, with lumped ports and
-        point dipoles. A wave port's excitation, S functional and Robin term
-        follow its mode, which follows the frequency: not differentiated in
-        this version. Port waves read by reciprocity (``source_fields=False``)
-        read the dipoles' loads through the ports' own solutions, whose
-        frequency term is not derived. The configurations whose host forward
-        reads a traced frequency by value (an incident field of any kind, a
-        polarization source, a Floquet port, a Bloch wave vector, the
-        adaptive sweep) are refused at construction.
+        Their backward is verified on one process, with lumped ports, wave
+        ports (their modes through the port pass) and point dipoles. Port
+        waves read by reciprocity (``source_fields=False``) read the dipoles'
+        loads through the ports' own solutions, whose frequency term is not
+        derived, and under that flag the port pass refuses to run
+        (`_refuse_reciprocal_port_pass`), so a wave port's mode cannot follow
+        the frequency. The configurations whose host forward reads a traced
+        frequency by value (an incident field of any kind, a polarization
+        source, a Floquet port, a Bloch wave vector, the adaptive sweep) are
+        refused at construction.
         """
         remedy = "solve on one process, or pass a concrete frequency (close over it)"
         if self.comm is not None:
@@ -2145,12 +2147,13 @@ class DrivenRule:
                 "gradients with respect to the frequency are not verified under "
                 f"MPI ranks in this version; {remedy}"
             )
-        if self.wave_ports:
+        if self.reciprocal and self.wave_ports:
             names = ", ".join(repr(p) for p in self.wave_ports)
             return (
                 "gradients with respect to the frequency are not verified with "
-                f"wave ports ({names}) in this version; pass a concrete frequency "
-                "(close over it), or use lumped ports"
+                f"wave ports ({names}) under source_fields=False in this version; "
+                "pass a concrete frequency (close over it), or solve with "
+                "source_fields=True (the default)"
             )
         if self.reciprocal and self.dipoles:
             return (
@@ -2536,11 +2539,14 @@ class DrivenRule:
         The pieces stand on the held stretch: a perfectly matched layer's
         reference frequency is pinned, so its stretch does not move.
         A lumped port's load is :math:`i k_0 b`, linear in :math:`\omega`:
-        :math:`b' = b/\omega`. The dipoles add their loads' slopes and the
-        emitted power's own term (`PointLoads.frequency_term`). The S
-        functionals and the port waves of lumped ports do not depend on
-        :math:`\omega`. A NaN adjoint column (an undefined S row with a
-        cotangent) makes the row NaN, as it makes the other inputs'.
+        :math:`b' = b/\omega`; a wave port's load follows its mode, which the
+        port pass differentiates (`gfem._engine.port_pass`). The dipoles add
+        their loads' slopes and the emitted power's own term
+        (`PointLoads.frequency_term`). The S functionals and the port waves of
+        lumped ports do not depend on :math:`\omega`; a wave port's, its
+        Robin term and its modal correction are the port pass's. A NaN adjoint
+        column (an undefined S row with a cotangent) makes the row NaN, as it
+        makes the other inputs'.
         """
         omega = 2 * math.pi * self.problem.frequency[n]
         width = len(self.excite)
@@ -2551,8 +2557,8 @@ class DrivenRule:
             slope = slopes.get(piece.name, 0.0)
             if slope != 0:
                 term += float(np.real(slope * np.sum(left * op.apply(k, x))))
-        if width:
-            rhs = ports.rhs(omega)
+        rhs = ports.lumped_rhs(omega) if width else None
+        if rhs is not None:
             term += float(np.real(np.sum(adjoint[:, :width] * rhs))) / omega
         found = None if sources is None else sources.dipoles
         if found is not None:
@@ -4239,7 +4245,12 @@ class PortDesign:
         )
 
     def reading(self, kind: tuple) -> tuple[str, ...]:
-        """The wave ports whose mode reads input ``kind`` (none: empty)."""
+        """The wave ports whose mode reads input ``kind`` (none: empty).
+
+        Every wave port's mode reads the frequency.
+        """
+        if tuple(kind) == FREQUENCY_KIND:
+            return tuple(self.regions)
         if (is_lumped(kind) and kind[0] == "boundary") or is_sheet(kind):
             return self.sheets.get(kind[1], ())
         if kind[0] not in ("material", "law"):
