@@ -47,7 +47,9 @@ def test_the_placeholder_kind_is_unlisted_until_its_input_ships():
 
 def test_the_frequency_is_listed_for_the_driven_form_only():
     assert unsupported("driven", FREQUENCY_KIND) is None
-    for form in ("port mode", "eigenmode", "kerr driven", "electrostatic"):
+    # (a self-contracted form, the Kerr line's, answers for its own problem
+    # leaves: the kernel gate passes it every one)
+    for form in ("port mode", "eigenmode", "electrostatic"):
         assert unsupported(form, FREQUENCY_KIND) is not None
 
 

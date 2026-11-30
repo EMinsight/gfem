@@ -54,7 +54,10 @@ def operators(tmp_path_factory):
     mesh = gc.dispersive_mesh(d)
     models = {
         "lumped": (lumped, 5.5e9),
-        "absorbing": (gc.layered_line(d / "layered", absorbing_order=1), 5e9),
+        "absorbing": (
+            gc.layered_line(tmp_path_factory.mktemp("layered"), absorbing_order=1),
+            5e9,
+        ),
         "relaxation": (gc.dispersive_line(mesh, gc.LAWS["relaxation"]), 5e9),
         "lorentz": (
             gc.dispersive_line(mesh, gc.LAWS["lorentz"], absorbing=1),
