@@ -37,12 +37,14 @@ The cases:
   column does not read the stack, so its gradient by the planes is exactly
   zero, under ``jit`` too.
 
-Error budget (each case's ``STEP``): the step is :math:`10^{-3}` of the film
-(or substrate) thickness :math:`L = 0.25` um, so the fourth-order truncation
-is about :math:`(h/L)^4 = 10^{-12}` relative, and the round-off of a direct
-solve, about :math:`\delta = 10^{-15}` relative per evaluation, is
-:math:`1.5\,\delta L/h \approx 1.5\times10^{-12}` of the derivative. Both sit
-far below the :math:`10^{-6}` gate. The measured errors, in each test.
+Error budget (``STEP``): the step is :math:`10^{-3}` of the film (or
+substrate) thickness :math:`L = 0.25` um, so the fourth-order truncation is
+about :math:`(h/L)^4 = 10^{-12}` relative. The outputs and their gradients
+differ by at most :math:`\delta = 8.4\times10^{-13}` relative between 1, 2, 4
+and 8 threads (measured on the film and ground cases at order 2), so the
+round-off of a difference is about :math:`1.5\,\delta L/h \approx 1.3\times
+10^{-9}` of the derivative. Both sit far below the :math:`10^{-6}` gate. The
+measured errors are in each test.
 """
 
 import dataclasses
@@ -243,6 +245,11 @@ def _assert_matches(case, problem, options):
 @pytest.mark.parametrize("order", [1, 2])
 @pytest.mark.parametrize("polarization", ["TE", "TM"])
 def test_outputs_by_the_film_top_plane(film, polarization, order):
+    # measured, probe and norm, at h and h/2: TE order 1 2.1e-7 and 3.4e-10,
+    # 1.2e-7 and 8.6e-11 (the probe's node and stack terms cancel to 1e-4 of
+    # either); TE order 2 2.7e-10 and 2.9e-10, 4.5e-10 and 9.3e-11; TM order
+    # 1 4.5e-10 and 2.1e-10, 2.1e-9 and 1.9e-10; TM order 2 5.3e-11 and
+    # 4.8e-10, 9.9e-10 and 3.8e-10
     _assert_matches(film, _problem(polarization), _options(order))
 
 
@@ -268,6 +275,7 @@ def test_the_node_term_alone_is_not_the_derivative(film):
     problem, options = _problem("TM"), _options(1)
     node, stack = _terms(film, problem, options)
     total = node + stack
+    # measured: the node term is off by 617 % (probe) and 74 % (norm)
     assert (np.abs(node - total) > 0.1 * np.abs(total)).all(), (node, total)
 
 
@@ -277,11 +285,15 @@ def test_the_split_follows_the_plane_s_layer_but_the_sum_does_not(film, request)
     request.getfixturevalue("right_side")
     node_right, stack_right = _terms(film, problem, options)
     moved = node_right - node
-    # the terms move: the field's normal component jumps at the plane
+    # the terms move (measured 1.1 % and 1.8 % of the node term): the TM
+    # wave's normal component jumps at the plane (a TE wave has none, and
+    # its terms do not move)
     assert (np.abs(moved) > 1e-3 * np.abs(node)).all(), moved
     # by opposite amounts: the total derivative of a trace on a plane that
-    # moves with it does not jump; 3e-8 of the sum is round-off of the two
-    # solves' adjoints (one factorization each), far below the moves
+    # moves with it does not jump. The two sums are separate solves, within
+    # 8.4e-13 of each other over thread counts (module docstring), times the
+    # terms' cancellation (each about 7 times the sum): 3e-8 leaves a wide
+    # margin; measured 6.4e-14 and 4.8e-14
     assert np.allclose(node_right + stack_right, node + stack, rtol=3e-8, atol=0), (
         node,
         stack,
@@ -294,6 +306,9 @@ def test_the_split_follows_the_plane_s_layer_but_the_sum_does_not(film, request)
 
 
 def test_outputs_by_the_ground_plane(grounded):
+    # measured, probe and norm, at h and h/2: TM order 2 1.7e-10 and 2.3e-12,
+    # 1.7e-11 and 2.2e-11 (TE order 2 1.3e-10 and 2.7e-10; TM order 1
+    # 2.6e-11 and 9.9e-11); the node term alone is off by 31 % and 14 %
     _assert_matches(grounded, _problem("TM"), _options(2))
 
 
@@ -324,8 +339,13 @@ def test_s_by_a_map_moving_port_face_nodes_in_their_plane():
         return jnp.angle(s21) + jnp.abs(s11) ** 2
 
     gradient = float(_alone(jax.grad(objective), jnp.asarray(0.0)))
-    # 2 um on a 10 mm guide: (h/b)^4 of 2e-15 truncation
-    difference = derivative(objective, jnp.asarray(0.0), 1.0, 2e-6)
+    # the objective moves by about 1.4e-3 per metre of t against a value of
+    # order 1, so round-off 1.5 delta J / h with delta near 1e-15 needs a
+    # large step: 100 um, 1 % of the guide's height b, leaves truncation
+    # (h/b)^4 = 1e-8 and round-off 1e-8 of the derivative; measured 1.0e-7,
+    # 7.6e-9 and 2.8e-8 at 200, 100 and 50 um (1.5e-7, 9.1e-7 and 4.1e-7 at
+    # 4, 2 and 1 um, round-off dominated)
+    difference = derivative(objective, jnp.asarray(0.0), 1.0, 1e-4)
     assert abs(gradient - difference) < RTOL * abs(difference)
 
 
