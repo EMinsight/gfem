@@ -76,7 +76,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gfem import _incident
-from gfem._background import Background, lossless
+from gfem._background import Background, lossless, traced_planes
 from gfem._boundaries import (
     PEC,
     Absorbing,
@@ -228,7 +228,7 @@ def stack_layers(model: Model, background: Background) -> np.ndarray:
     """
     mesh = model.mesh
     tets = mesh.tetrahedra
-    if not background.interfaces:
+    if not len(background.interfaces):
         return np.zeros(len(tets), int)
     z = _heights(mesh)
     zt = z[tets]
@@ -390,7 +390,10 @@ def check_incident_model(model: Model, sources: Sequence[Incident]) -> None:
         raise ValueError("An incident field needs Model(background=...).")
     for source in sources:
         _incident.check_solvable(source, background)
-    check_stack(model, background)
+    # traced planes are matched with the mesh on the host, where both are
+    # concrete (the rule's forward runs `check_stack` there)
+    if not traced_planes(background):
+        check_stack(model, background)
     first = _name(sources[0])
     absorbing = any(isinstance(b, Absorbing) for b in model.boundaries)
     if model.pml is None and not absorbing:
@@ -811,6 +814,40 @@ class IncidentColumns:
             y += term.left @ (term.coefficients @ self.layout.pair(right, lam))
         y[~self.free] = 0
         return y
+
+    def plane_term(self, omega: float, adjoint: np.ndarray) -> np.ndarray:
+        r"""The stack planes' cotangent of the load at fixed nodes, ``(m,)`` real.
+
+        With :math:`\lambda` the adjoint of the incident columns and
+        :math:`z = P^\mathsf{T}A_\mathrm{bg}^\mathsf{T}\lambda` the cotangent
+        `node_term` contracts with :math:`w`, the term
+        :math:`\operatorname{Re}\sum_p z_p\cdot\partial w(x_p)/\partial z_i`
+        per plane :math:`z_i` (the interfaces from the bottom up, then the
+        ground plane), each moment point keeping the layer the load's
+        :math:`w` gives it (`gfem._incident.plane_derivative`). Only
+        `gfem.PlaneWave` columns read the planes; the others add zero. The
+        mesh nodes that move with a plane are the node term's.
+
+        Args:
+            omega: Angular frequency, rad/s.
+            adjoint: :math:`\lambda`, ``(N, n_sources)``: the incident columns'.
+        """
+        background = self.background
+        count = len(background.interfaces) + (background.ground is not None)
+        out = np.zeros(count)
+        frequency = omega / (2 * math.pi)
+        points = self.interpolant.points
+        lam = np.where(self.free[:, None], adjoint, 0)
+        y = None
+        for j, source in enumerate(self.sources):
+            d = _incident.plane_derivative(source, background, points, frequency)
+            if d is None:
+                continue
+            if y is None:
+                y = self.transposed(omega, lam)
+            z = self.interpolant.transposed(y[:, j])
+            out += np.real(np.einsum("na,nai->i", z, d))
+        return out
 
     def node_term(
         self,

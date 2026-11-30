@@ -55,7 +55,13 @@ from gfem._engine.domain import (
 from gfem._engine.fields import dof_shape, rank_piece
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.runtime import task_manager
-from gfem._engine.sensitivity import Derivative, FieldPair, Term, law_key
+from gfem._engine.sensitivity import (
+    Derivative,
+    FieldPair,
+    Term,
+    is_background_kind,
+    law_key,
+)
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
 from gfem._linalg import Handle, Kind, Operator, ResolvedLinearSolver, report
@@ -606,6 +612,8 @@ class ElectrostaticRule:
         permittivity law, the static permittivity reads eps_inf and the
         strengths only; its frequency parameters are exact zeros.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         if kind[0] == "law":

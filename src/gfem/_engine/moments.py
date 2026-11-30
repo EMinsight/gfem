@@ -102,6 +102,18 @@ class MomentInterpolant:
         out = self.matrix @ np.asarray(values).reshape(-1)
         return out if self.shared is None else self.shared(out)
 
+    def transposed(self, cotangent: np.ndarray) -> np.ndarray:
+        r""":math:`P^\mathsf{T}y` per moment point, ``(n, 3)`` complex.
+
+        The cotangent of the values at the moment points of
+        :math:`\operatorname{Re}(y^\mathsf{T}\Pi w)`, after the neighbour
+        exchange under ranks (its operator is its own transpose).
+        """
+        y = np.asarray(cotangent, complex)
+        if self.shared is not None:
+            y = self.shared(y)
+        return (self.matrix.T @ y).reshape(-1, 3)
+
     def pullback(
         self,
         cotangent: np.ndarray,
@@ -140,10 +152,7 @@ class MomentInterpolant:
         owners, barycentric = self.owners, self.barycentric
         if owners is None or barycentric is None:  # pragma: no cover - built here
             raise RuntimeError("This interpolant holds no moment points' owners.")
-        y = np.asarray(cotangent, complex)
-        if self.shared is not None:
-            y = self.shared(y)
-        z = (self.matrix.T @ y).reshape(-1, 3)
+        z = self.transposed(cotangent)
         x = nodes[owners]  # (n, 4, 3)
         edges = np.stack([x[:, i] - x[:, 3] for i in range(3)], axis=2)
         inverse = np.linalg.inv(edges)  # rows: the gradients of lambda_0..2

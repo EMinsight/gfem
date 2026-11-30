@@ -88,6 +88,7 @@ from gfem._engine.sensitivity import (
     BEND_AT_KIND,
     BEND_RADIUS_KIND,
     Term,
+    is_background_kind,
     is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -436,6 +437,8 @@ class PortModeRule:
         axis alone, so `vjp_problem` hands the solve a radius that carries the
         point's derivative.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if tuple(kind) == BEND_AT_KIND:
             return "unread"
         if kind[0] == "material":

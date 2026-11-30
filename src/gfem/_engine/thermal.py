@@ -92,6 +92,7 @@ from gfem._engine.sensitivity import (
     LoadField,
     Term,
     element_integrals,
+    is_background_kind,
     is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -794,6 +795,8 @@ class ThermalRule:
         ``conductivity``) and every electromagnetic boundary or port value
         is not: an exact zero.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         if is_thermal_value(kind):

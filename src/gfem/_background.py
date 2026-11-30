@@ -7,19 +7,19 @@ and every measurement that needs the exterior medium read the same stack.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Sequence
 from typing import Any
 
-import jax
+import jax.numpy as jnp
 import numpy as np
 
+from gfem._adjoint.solve_vjp import MODEL_VALUE_CHECKS
 from gfem._checks import is_traced, static_float
 from gfem._materials import Material, MaterialField, PermittivityLaw
-from gfem.errors import NonDifferentiableError
+from gfem._pytree import readonly, register_fields
 
-__all__ = ["Background", "lossless"]
-
-_FIXED = "Build the background from concrete values: it is a constant of the solve."
+__all__ = ["Background", "lossless", "traced_planes"]
 
 
 def _layer(value: Any, k: int) -> Material:
@@ -49,7 +49,7 @@ def _layer(value: Any, k: int) -> Material:
     return value
 
 
-@dataclasses.dataclass(frozen=True, init=False)
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
 class Background:
     r"""The planar layers, constant and isotropic, whose solution is the incident field.
 
@@ -76,6 +76,16 @@ class Background:
     a plane wave. A ground plane needs an exterior `gfem.PEC` face on that
     plane under the physical region, and a plane wave from above.
 
+    The planes' heights are differentiable inputs of a `gfem.Driven` solve
+    with `PlaneWave` sources: :math:`dJ/dz_i` is the derivative of the
+    incident field in the stack plus that of the mesh nodes, so the mesh
+    must move with the planes it lies on. Build the moved mesh and the moved
+    stack from the same parameter, the nodes of each moving plane (and
+    anything riding on it) carried by :math:`\delta z_i\,\hat z` and the
+    other planes' nodes held (a node map such as
+    ``mesh.with_nodes(x0 + t * v)``); a mesh that does not follow a moved
+    plane crosses it, and the solve refuses it once the planes are concrete.
+
     Example:
         Silicon on a 2 µm buried oxide over a silicon substrate, under air::
 
@@ -88,7 +98,8 @@ class Background:
         layers: One `Material`, or a sequence of them from bottom to top:
             constant, isotropic, possibly lossy.
         interfaces: The :math:`z` of the planes between the layers, m,
-            ascending, one fewer than the layers.
+            ascending, one fewer than the layers. Kept as a read-only array
+            of floats, or ``()`` for one layer.
         ground: The :math:`z` of a PEC ground plane ending the bottom layer,
             m, below the lowest interface; ``None``: the bottom layer extends
             to :math:`z = -\infty`.
@@ -98,22 +109,23 @@ class Background:
         ValueError: No layer, a count of interfaces that is not one fewer
             than the layers, interfaces that are not finite or do not
             ascend, or a ground plane that is not finite or not below them.
+            Inside `jax.grad`, `jax.jit` or `jax.vmap` only the count is
+            checked here; the values are checked by the solve that reads
+            them.
         NotImplementedError: A layer is a `MaterialField`, has a
             `PermittivityLaw`, or is anisotropic.
-        NonDifferentiableError: A plane is computed inside `jax.grad`,
-            `jax.jit` or `jax.vmap`; the background is a fixed value.
     """
 
     layers: tuple[Material, ...]
-    interfaces: tuple[float, ...]
-    ground: float | None
+    interfaces: Any
+    ground: Any
 
     def __init__(
         self,
         layers: Material | Sequence[Material],
         *,
-        interfaces: Sequence[float] = (),
-        ground: float | None = None,
+        interfaces: Any = (),
+        ground: Any = None,
     ) -> None:
         """Validate and normalize (see the class docstring)."""
         items = (
@@ -124,25 +136,94 @@ class Background:
         if not items:
             raise ValueError("A Background needs at least one layer.")
         items = tuple(_layer(m, k) for k, m in enumerate(items))
-        if is_traced(interfaces):
-            raise NonDifferentiableError(
-                "Background.interfaces is a fixed value and gfem does not "
-                f"differentiate with respect to it. {_FIXED}"
-            )
-        try:
-            planes = np.asarray(interfaces, dtype=float).reshape(-1)
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"Background.interfaces must be z values in m, got {interfaces!r}."
-            ) from None
+        planes = _planes(interfaces)
         n = len(items)
         if len(planes) != n - 1:
             layer = "layer needs" if n == 1 else "layers need"
             plural = "interface" if n == 2 else "interfaces"
+            shown = planes if is_traced(planes) else tuple(planes.tolist())
             raise ValueError(
                 f"{n} {layer} {n - 1} {plural} between them, got "
-                f"{len(planes)}: {tuple(planes.tolist())}."
+                f"{len(planes)}: {shown}."
             )
+        z_g = _ground(ground)
+        check_values(planes, z_g)
+        if not is_traced(planes):
+            planes = readonly(planes) if len(planes) else ()
+        object.__setattr__(self, "layers", items)
+        object.__setattr__(self, "interfaces", planes)
+        object.__setattr__(self, "ground", z_g)
+
+    def _key(self) -> tuple | None:
+        """The value compared and hashed, ``None`` while a plane is traced."""
+        if is_traced((self.interfaces, self.ground)):
+            return None
+        planes = tuple(float(z) for z in np.asarray(self.interfaces, float).ravel())
+        ground = None if self.ground is None else float(self.ground)
+        return (self.layers, planes, ground)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Background):
+            return NotImplemented
+        if self is other:
+            return True
+        mine, theirs = self._key(), other._key()
+        return mine is not None and mine == theirs
+
+    def __hash__(self) -> int:
+        key = self._key()
+        return id(self) if key is None else hash(key)
+
+    def __repr__(self) -> str:
+        layers = (
+            repr(self.layers[0]) if len(self.layers) == 1 else repr(list(self.layers))
+        )
+        key = self._key()
+        planes = self.interfaces if key is None else key[1]
+        ground = self.ground if key is None else key[2]
+        interfaces = f", interfaces={planes!r}" if len(self.interfaces) else ""
+        ground_text = "" if ground is None else f", ground={ground!r}"
+        return f"Background({layers}{interfaces}{ground_text})"
+
+
+register_fields(Background, ("interfaces", "ground"))
+
+
+def _planes(interfaces: Any) -> Any:
+    """``interfaces`` as a 1-D float array: NumPy, or JAX while traced."""
+    try:
+        if is_traced(interfaces):
+            return jnp.reshape(jnp.asarray(interfaces, float), (-1,))
+        return np.asarray(interfaces, dtype=float).reshape(-1)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"Background.interfaces must be z values in m, got {interfaces!r}."
+        ) from None
+
+
+def _ground(ground: Any) -> Any:
+    """``ground`` as a float, a traced scalar or ``None``."""
+    if ground is None:
+        return None
+    if is_traced(ground):
+        z_g = jnp.asarray(ground, float)
+        if z_g.shape != ():
+            raise ValueError(
+                f"Background.ground must be one z value in m, got shape {z_g.shape}."
+            )
+        return z_g
+    return static_float(ground, "Background.ground", "")
+
+
+def check_values(planes: Any, ground: Any) -> None:
+    """The planes' value checks, on the concrete ones (traced ones pass).
+
+    Raises:
+        ValueError: Interfaces that are not finite or do not ascend, or a
+            ground plane that is not finite or not below them.
+    """
+    if not is_traced(planes):
+        planes = np.asarray(planes, float).reshape(-1)
         if not np.isfinite(planes).all():
             raise ValueError(
                 f"Background.interfaces must be finite, got {tuple(planes.tolist())}."
@@ -152,30 +233,33 @@ class Background:
                 "Background.interfaces must ascend, from the bottom layer up, got "
                 f"{tuple(planes.tolist())}."
             )
-        z_g = (
-            None
-            if ground is None
-            else static_float(ground, "Background.ground", _FIXED)
+    if ground is None or is_traced(ground):
+        return
+    z_g = float(ground)
+    if not math.isfinite(z_g):
+        raise ValueError(f"Background.ground must be finite, got {z_g}.")
+    if not is_traced(planes) and len(planes) and z_g >= planes[0]:
+        raise ValueError(
+            f"Background.ground at z = {z_g} m must lie below the lowest "
+            f"interface, z = {planes[0]} m: it ends the bottom layer."
         )
-        if z_g is not None and len(planes) and z_g >= planes[0]:
-            raise ValueError(
-                f"Background.ground at z = {z_g} m must lie below the lowest "
-                f"interface, z = {planes[0]} m: it ends the bottom layer."
-            )
-        object.__setattr__(self, "layers", items)
-        object.__setattr__(self, "interfaces", tuple(float(z) for z in planes))
-        object.__setattr__(self, "ground", z_g)
-
-    def __repr__(self) -> str:
-        layers = (
-            repr(self.layers[0]) if len(self.layers) == 1 else repr(list(self.layers))
-        )
-        interfaces = f", interfaces={self.interfaces!r}" if self.interfaces else ""
-        ground = "" if self.ground is None else f", ground={self.ground!r}"
-        return f"Background({layers}{interfaces}{ground})"
 
 
-jax.tree_util.register_static(Background)
+def _check_model(model: Any) -> None:
+    """`check_values` on a model's background, on the host's concrete planes."""
+    background = getattr(model, "background", None)
+    if background is not None:
+        check_values(background.interfaces, background.ground)
+
+
+MODEL_VALUE_CHECKS.append(_check_model)
+
+
+def traced_planes(background: Background | None) -> bool:
+    """Whether a stack plane (an interface or the ground) is a JAX tracer."""
+    return background is not None and is_traced(
+        (background.interfaces, background.ground)
+    )
 
 
 def lossless(material: Material) -> bool:

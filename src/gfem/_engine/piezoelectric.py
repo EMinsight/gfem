@@ -70,7 +70,13 @@ from gfem._engine.cache import Entry, discretization, retain_budget
 from gfem._engine.coefficients import element_axes, p0, permittivity
 from gfem._engine.domain import boundary_region, em_region, h1_space, region_domain
 from gfem._engine.runtime import serial_spaces, task_manager
-from gfem._engine.sensitivity import FieldPair, MomentBlock, Tensors, Term
+from gfem._engine.sensitivity import (
+    FieldPair,
+    MomentBlock,
+    Tensors,
+    Term,
+    is_background_kind,
+)
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
 from gfem._linalg.base import free_mask
@@ -311,6 +317,8 @@ class PiezoelectricRule:
         other property, boundary and port value is not, so its gradient is an
         exact zero.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         if kind[0] in ("boundary", "port"):

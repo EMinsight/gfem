@@ -1174,9 +1174,20 @@ for _cls in (
     PolarizationSource,
 ):
     _codec.register(_cls)
-_codec.register(
-    Background, to_args=_unset_omitted(Background, interfaces=(), ground=None)
-)
+_background_fields = _unset_omitted(Background, interfaces=(), ground=None)
+
+
+def _background_args(stack: Background, context: _codec.Context) -> dict[str, Any]:
+    # the planes as plain floats, as files written before they were arrays
+    args = dict(_background_fields(stack, context))
+    if "interfaces" in args:
+        args["interfaces"] = tuple(float(z) for z in np.asarray(args["interfaces"]))
+    if "ground" in args:
+        args["ground"] = float(args["ground"])
+    return args
+
+
+_codec.register(Background, to_args=_background_args)
 _codec.register(
     IncidentPart, to_args=_unset_omitted(IncidentPart, layers=(), is_incident=False)
 )

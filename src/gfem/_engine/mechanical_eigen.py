@@ -75,7 +75,7 @@ from gfem._engine.piezoelectric import (
     _weak_forms,
 )
 from gfem._engine.runtime import serial_spaces, task_manager
-from gfem._engine.sensitivity import FieldPair, Tensors, Term
+from gfem._engine.sensitivity import FieldPair, Tensors, Term, is_background_kind
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
 from gfem._linalg import KRYLOV_KINDS
@@ -407,6 +407,8 @@ class MechanicalEigenmodeRule:
         every other property, boundary and port value is not, so its gradient
         is an exact zero.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         if kind[0] in ("boundary", "port"):

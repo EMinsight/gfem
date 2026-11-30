@@ -57,7 +57,13 @@ from gfem._engine.cache import Entry, discretization
 from gfem._engine.domain import em_region
 from gfem._engine.driven import DrivenRule, operator_terms
 from gfem._engine.driven2d import Driven2DRule
-from gfem._engine.sensitivity import Derivative, FieldPair, Integrated, Term
+from gfem._engine.sensitivity import (
+    Derivative,
+    FieldPair,
+    Integrated,
+    Term,
+    is_background_kind,
+)
 from gfem._floquet import floquet_ports_in
 from gfem._linalg import factorize
 from gfem._linalg.base import free_mask
@@ -1603,9 +1609,11 @@ class _KerrRule(DrivenRule):
     # --- the differentiation interface ----------------------------------------------
 
     def role(self, kind: tuple) -> str:
-        """Every input kind is read by the solve."""
-        del kind
-        return "read"
+        """Every input kind but the background stack's planes is read by the solve.
+
+        The stack is read by incident fields alone, which a Kerr solve has none of.
+        """
+        return "unread" if is_background_kind(kind) else "read"
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated, or ``None``.
