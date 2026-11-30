@@ -529,6 +529,7 @@ class _PowerFlowKernel(RoleKernel):
         """
         field = self._field(values)
         part = field._incident  # noqa: SLF001
+        assert part is not None  # noqa: S101 - the corrected modes read it
         y = np.zeros(e.shape, complex)
         if ct["load"]:
             y += ct["load"] * reading.load_cotangent(e, omega)

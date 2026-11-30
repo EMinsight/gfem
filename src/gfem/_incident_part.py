@@ -27,8 +27,16 @@ from gfem.mesh import _at_imported_nodes
 
 if TYPE_CHECKING:
     from gfem._field import Field
+    from gfem._incident import IncidentPart
 
 __all__ = ["traced_incident"]
+
+
+def _part_of(field: Field) -> IncidentPart:
+    """The incident part a field of this module's readers carries."""
+    part = field._incident  # noqa: SLF001
+    assert part is not None  # noqa: S101 - the reader checked
+    return part
 
 
 class _IncidentKernel(RoleKernel):
@@ -41,7 +49,7 @@ class _IncidentKernel(RoleKernel):
         self.roles = {
             "nodes": Role("read", None, "the mesh node coordinates (field.mesh.nodes)")
         }
-        for name in plane_inputs(field._incident.background):  # noqa: SLF001
+        for name in plane_inputs(_part_of(field).background):
             self.roles[name] = Role(
                 "read", None, "the heights of the background stack's planes"
             )
@@ -53,7 +61,7 @@ class _IncidentKernel(RoleKernel):
 
     def _at(self, values: dict[str, np.ndarray]) -> Field:
         mesh = self.field.mesh.with_nodes(np.asarray(values["nodes"]))
-        part = self.field._incident  # noqa: SLF001
+        part = _part_of(self.field)
         part = dataclasses.replace(
             part, background=planes_from(part.background, values)
         )
@@ -72,7 +80,7 @@ class _IncidentKernel(RoleKernel):
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
         field = self._at(values)
-        part = field._incident  # noqa: SLF001
+        part = _part_of(field)
         out = {}
         if "nodes" in wanted:
             out["nodes"] = engine("incident").incident_node_pullback(
@@ -117,5 +125,5 @@ def traced_incident(field: Field) -> jax.Array:
         coefficients=np.zeros(np.shape(field.coefficients), complex),
         omega=float(np.real(np.asarray(field.omega))),
     )
-    inputs = {"nodes": field.mesh.nodes} | plane_inputs(field._incident.background)  # noqa: SLF001
+    inputs = {"nodes": field.mesh.nodes} | plane_inputs(_part_of(field).background)
     return measure(_IncidentKernel(concrete), inputs)["coefficients"]
