@@ -30,12 +30,16 @@ The cases:
 - a hollow guide between two wave ports, a :math:`y` hat moving its middle
   level (port face nodes slide in their face's plane): no background stack
   and no incident field, so the node gradient is the whole derivative;
+- the readers of the incident part (``e_field(part=...)``, the corrected
+  `gfem.power_flow`, `gfem.cross_sections`) by the same plane, on an
+  absorbing particle (a lossless one has the corrected power and the
+  absorption at round-off, which a relative difference cannot gate): at
+  fixed nodes they differ from the total field's by :math:`\chi\Pi w`, whose
+  stack term is the plane wave's field at the moment points;
 - the refusals: an incident column other than a plane wave (an
-  `IncidentField`; any other kind), MPI ranks, and the readers of
-  the incident part (``e_field(part=...)``, the corrected `gfem.power_flow`,
-  `gfem.cross_sections`) by traced planes; a solve without an incident
-  column does not read the stack, so its gradient by the planes is exactly
-  zero, under ``jit`` too.
+  `IncidentField`; any other kind) and MPI ranks; a solve without an
+  incident column does not read the stack, so its gradient by the planes is
+  exactly zero, under ``jit`` too.
 
 Error budget (``STEP``): the step is :math:`10^{-3}` of the film (or
 substrate) thickness :math:`L = 0.25` um, so the fourth-order truncation is
@@ -442,6 +446,11 @@ def test_incident_part_readers_by_the_film_top_plane(
     gradient = _jacobian(objective)
     differences = {h: _difference(objective, h) for h in (STEP, STEP / 2)}
     errors = {h: np.abs(gradient - d) / np.abs(d) for h, d in differences.items()}
+    # measured at h and h/2 over the six readers, each of the four cases: the
+    # worst relative errors are 1.2e-9 and 1.9e-9 (TM order 1, the corrected
+    # power), 8.8e-10 and 2.7e-9 (TM order 2, the absorption); the rest are
+    # at most 1e-9; every one is round-off of the difference (module
+    # docstring: about 1.3e-9) and none is truncation
     for h, error in errors.items():
         record_property(f"relative error at h={h:.3g}", np.array2string(error))
     assert (errors[STEP] < RTOL).all(), (READERS, gradient, errors)
