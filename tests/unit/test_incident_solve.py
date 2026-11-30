@@ -612,3 +612,37 @@ def test_a_port_wave_of_an_incident_column_is_read_on_the_scattered_field(tmp_pa
     # relative residual (a few 1e-14 times the condition number, well under
     # 1e-10) times the field's norm, which the total read is of the order of
     assert abs(wave) <= 1e-10 * reference
+
+
+def test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable(tmp_path):
+    mesh = gfem.Mesh.from_gmsh(pc.slab_line(tmp_path / "line.msh"))
+    n = len(mesh.elements("slab"))
+    model = gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.ones(n)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+    problem = gfem.Driven(
+        pc.F0,
+        excite=(),
+        sources=gfem.IncidentField("g", _wave_along_z),
+        keep_fields=True,
+    )
+
+    def objective(x):
+        moved = model.replace(mesh=model.mesh.with_nodes(x))
+        result = gfem.solve(moved, problem, options=OPTIONS)
+        return jnp.sum(jnp.abs(result.e_field(pc.F0, "g").coefficients) ** 2)
+
+    # a port node moved by 1 nm: the face is held for an incident column
+    nodes = np.array(mesh.nodes)
+    nodes[np.unique(mesh.triangles[mesh.elements("port")])] += 1e-9
+    with pytest.raises(jax.errors.JaxRuntimeError, match="keep the port faces"):
+        jax.grad(objective)(jnp.asarray(nodes))

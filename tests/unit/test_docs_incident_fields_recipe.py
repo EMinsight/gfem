@@ -60,8 +60,8 @@ LIMITS = {
     "Beams not too tight": (
         "test_a_beam_too_tight_at_one_frequency_is_refused_before_factorization",
     ),
-    "Material gradients": (
-        "test_node_coordinates_are_not_differentiable_with_an_incident_field",
+    "Gradients": (
+        "test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable",
     ),
     "Functions are not written": (
         "test_a_result_of_an_incident_function_cannot_be_written",
