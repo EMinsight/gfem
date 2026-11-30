@@ -162,8 +162,7 @@ Free-space scattering:
 - **Multipoles.** `gfem.multipoles` decomposes a scatterer's radiated field into
   electric and magnetic multipoles, and `gfem.current_moments` gives the dipole and
   toroidal moments ({doc}`../recipes/multipoles`).
-- **Gradients of free-space outputs.** Every new output differentiates in the
-  material fields, and several in the node coordinates ({doc}`../recipes/cross-sections`).
+- **Gradients of free-space outputs.** Every source's fields, powers, cross sections, multipoles and far fields differentiate in the material fields and the node coordinates ({doc}`../recipes/cross-sections`).
 - **Sources across ranks and workers.** Sources run on frequency workers and across
   MPI ranks ({doc}`../recipes/incident-fields`).
 - **Optical force and torque.** `gfem.optical_force` gives the force and torque of

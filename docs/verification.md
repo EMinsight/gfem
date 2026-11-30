@@ -442,6 +442,7 @@ Incident fields, dipoles and what is measured from them, at element order 3
 | Lossy, lossless and conducting spheres, TE and TM at 30° | Mie series; no absorption if lossless; half on a symmetry plane | {gfem-test}`tests/verification/test_free_space_mie.py` | Every change |
 | Same spheres on a refined mesh, bistatic radar cross section | Mie series | {gfem-test}`tests/verification/test_free_space_mie.py` | Before release |
 | Wide Gaussian beam over its focal intensity | Plane wave's cross sections | {gfem-test}`tests/verification/test_free_space_mie.py` | Every change |
+| Radius slope of the lossy sphere's cross sections | Mie series, differentiated in the radius | {gfem-test}`tests/verification/test_free_space_mie.py` | Every change |
 | Forward far-field amplitude | Optical theorem | {gfem-test}`tests/verification/test_far_field_mie.py` | Every change |
 | Particle on a film over glass, lit past the critical angle | Extinction = absorption + scattering; side independence | {gfem-test}`tests/verification/test_layered.py` | Every change |
 | Stack field: Fresnel, Airy, ground plane, normal flux | Closed forms; no scattered field without a particle | {gfem-test}`tests/unit/test_transfer_matrix.py` | Every change |
@@ -453,10 +454,10 @@ Incident fields, dipoles and what is measured from them, at element order 3
 | Hertzian dipole far field; crossed dipoles in quadrature | Closed-form pattern, directivity 1.5; circular polarization | {gfem-test}`tests/verification/test_far_field.py` | Every change |
 | Fiber over a grating coupler; dipole into a Gaussian beam | Reciprocity | {gfem-test}`tests/verification/test_beam_coupling.py` | Every change |
 | Dipole above a glass half-space | Sommerfeld reflection integrals | {gfem-test}`tests/reference/test_layered_dipole.py` | Before release |
-| Purcell and beta factors, cross sections, port waves, radar cross section, directivity, beam coupling | Finite differences | {gfem-test}`tests/verification/test_free_space_gradient.py` | Every change |
+| Purcell and beta factors, cross sections, port waves, radar cross section, directivity, beam coupling, node gradients of every source | Finite differences | {gfem-test}`tests/verification/test_free_space_gradient.py` | Every change |
 | Power through a surface, far field, beam coupling by node coordinates | Finite differences | {gfem-test}`tests/verification/test_far_field_gradient.py` | Every change |
 | Each refusal of a source or measurement | Raises its named error | {gfem-test}`tests/verification/test_free_space_gradient.py` | Every change |
-| Plane wave, dipoles and every measurement on three ranks | One process | {gfem-test}`tests/mpi/test_free_space.py` | Twice a week |
+| Plane wave, dipoles and every measurement on three ranks, node gradients of dipoles and plane waves | One process | {gfem-test}`tests/mpi/test_free_space.py` | Twice a week |
 
 ## Optical forces
 

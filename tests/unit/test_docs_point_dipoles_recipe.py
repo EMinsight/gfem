@@ -36,9 +36,6 @@ LIMITS = {
         "test_a_dipole_refuses_a_port_face",
         "test_a_dipole_refuses_the_boundary_of_the_solve_domain",
     ),
-    "Node gradients of electric dipoles only": (
-        "test_a_magnetic_dipole_refuses_node_gradients",
-    ),
     "A power side clear of the dipole": (
         "test_power_flow_refuses_a_side_whose_element_layer_holds_a_dipole",
     ),

@@ -17,7 +17,7 @@ feature also runs in 2D.
 | {py:obj}`gfem.Eigenmode` | Resonant frequencies and Q nearest a target | No | Yes | Matrix | {doc}`recipes/eigenmode-gradient` |
 | {py:obj}`gfem.KerrDriven` | Self-consistent port waves and fields at each incident power: up and down ramps, turning points | $E_z$ on a 2D model, the vector $E$ on a 3D one (ungauged, no MPI), one port | No | Partial: not the middle branch or turning points | {doc}`recipes/kerr-ring-bistability` |
 | {py:obj}`gfem.Electrostatic` | Maxwell capacitance matrix | No | Yes | Matrix | {doc}`recipes/capacitance-gradient` |
-| {py:obj}`gfem.DriftDiffusion` | Carriers, potential and terminal currents at DC bias; capacitance, conductance and admittance per length | Cross-section | n/a | Matrix; nodes raise | {doc}`recipes/depletion-phase-shifter` |
+| {py:obj}`gfem.DriftDiffusion` | Carriers, potential and terminal currents at DC bias; capacitance, conductance and admittance per length | Cross-section | n/a | Matrix | {doc}`recipes/depletion-phase-shifter` |
 | {py:obj}`gfem.PortMode` | $n_\mathrm{eff}$, $Z_{PV}$, group index, dispersion | Cross-section | n/a | Matrix; group index raises | {doc}`recipes/waveguide-dispersion` |
 | {py:func}`gfem.band_diagram` | Bands and {term}`band group velocity` | No | Yes | Band frequencies only | {doc}`recipes/periodic-cell` |
 | {py:obj}`gfem.SteadyThermal` | Temperature under heat sources | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
@@ -78,9 +78,9 @@ feature also runs in 2D.
 |---|---|---|---|---|
 | Incident fields | {py:obj}`gfem.PlaneWave`, {py:obj}`gfem.GaussianBeam`, {py:obj}`gfem.IncidentField` | Yes | Matrix | {doc}`recipes/incident-fields` |
 | Point dipoles | {py:obj}`gfem.ElectricDipole`, {py:obj}`gfem.MagneticDipole` | Yes | Matrix | {doc}`recipes/point-dipoles` |
-| Cross sections | {py:obj}`gfem.cross_sections`, {py:obj}`gfem.purcell_factor` | Yes | Partial: material fields | {doc}`recipes/cross-sections` |
+| Cross sections | {py:obj}`gfem.cross_sections`, {py:obj}`gfem.purcell_factor` | Yes | Yes | {doc}`recipes/cross-sections` |
 | Far field | {py:obj}`gfem.far_field`, {py:obj}`gfem.beam_coupling` | Yes | Yes | {doc}`recipes/far-field` |
-| Multipoles | {py:obj}`gfem.multipoles`, {py:obj}`gfem.current_moments` | Yes | Partial: multipoles, not nodes | {doc}`recipes/multipoles` |
+| Multipoles | {py:obj}`gfem.multipoles`, {py:obj}`gfem.current_moments` | Yes | Partial: multipoles | {doc}`recipes/multipoles` |
 | Optical force | {py:obj}`gfem.optical_force` | Yes | Yes | {doc}`recipes/optical-force` |
 
 ### Periodic surfaces
@@ -191,7 +191,7 @@ returning a wrong value:
 | **Perfectly matched layers** | Box shells only; no error estimates; refuses `"bddc_gmres"` | {doc}`recipes/perfectly-matched-layer` |
 | **Curved meshes** | 3D, second order, one process. On curved elements, wave ports, lumped ports, Floquet ports, periodic pairs, perfectly matched layers, sheet frames, point reads, incident fields, multipoles, current moments, cross sections, beam coupling, heat inputs, far field and interface participation raise {py:obj}`gfem.CurvedMeshUnsupportedError`, and differentiate along motions that keep their elements straight; optical force raises on any curved mesh | {doc}`recipes/prepare-a-mesh` |
 | **Free space** | 3D only; needs a perfectly matched layer or absorbing faces; refused on periodic models and the adaptive sweep | {doc}`recipes/incident-fields` |
-| **Multipoles** | Incident-field columns, homogeneous lossless background; not differentiable by nodes | {doc}`recipes/multipoles` |
+| **Multipoles** | Incident-field columns, homogeneous lossless background; `current_moments` is not differentiable | {doc}`recipes/multipoles` |
 | **Unrequested port modes** | A propagating mode no port requests is partly reflected, not converted | {doc}`modes-and-ports` |
 | **Eigenmodes with wave ports** | One process, no Bloch vector; a target below a port mode's cutoff raises; Q above about 2 only | {doc}`modes-and-ports` |
 | **Lossy port lines** | Give every wave port a `voltage_path`, or none, for a symmetric S | {doc}`recipes/shared-port-surface` |

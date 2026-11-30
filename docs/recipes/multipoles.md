@@ -298,7 +298,7 @@ in W/m², as for {py:obj}`gfem.cross_sections`.
 ## As an objective
 
 The multipoles differentiate with respect to a {py:obj}`gfem.MaterialField` in
-the scatterer, inside {py:obj}`jax.grad` but outside {py:obj}`jax.jit`.
+the scatterer and to the node coordinates, inside {py:obj}`jax.grad` but outside {py:obj}`jax.jit`.
 Maximize the magnetic dipole by its absolute partial cross section in m²:
 
 ```py

@@ -6,7 +6,8 @@ eigenfrequency with respect to a few geometric parameters that move the mesh.
 coordinates, `model.mesh.nodes` (metres, shape `(n_nodes, 3)`), for
 electrostatic, driven (uniform sweeps, and adaptive sweeps with frozen
 samples) and eigenmode problems (eigenfrequencies and participation
-ratios). A shape design is a JAX function from a few parameters to moved
+ratios), and driven problems lit by an incident field or a dipole of either
+kind. A shape design is a JAX function from a few parameters to moved
 node coordinates, usually through {py:obj}`gfem.shape.boundary_morph`. A wave
 port's face moves too when the morph names the port in `sliding_ports`.
 For the dimensions of a gmsh model you draw, {py:obj}`gfem.shape.cad_morph` builds the map from named CAD
@@ -102,7 +103,8 @@ How gfem itself is checked: {doc}`../verification`.
   `dataclasses.replace(field, mesh=jax.lax.stop_gradient(field.mesh))`.
 - `result.energy` of an electrostatic problem differentiates with respect to
   the node coordinates, like the capacitance.
-- {py:obj}`gfem.power_flow`, {py:obj}`gfem.far_field` and
+- {py:obj}`gfem.power_flow`, {py:obj}`gfem.cross_sections`,
+  {py:obj}`gfem.multipoles`, `e_field(part=...)`, {py:obj}`gfem.far_field` and
   {py:obj}`gfem.beam_coupling` differentiate with respect to the node
   coordinates: the element layer they read moves with its nodes.
   `boundary_morph` holds the elements touching the truncation (the

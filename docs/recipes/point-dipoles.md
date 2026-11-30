@@ -203,7 +203,7 @@ wavelength thick. Refining around the dipole alone does not help.
   to one phase the gradient costs no extra solve; a circular moment, such as
   $(0, 1, i)/\sqrt2$, costs one adjoint column.
 - Node coordinates ({py:func}`gfem.shape.boundary_morph`) are differentiable
-  with an electric dipole.
+  with either dipole.
 - The port waves of `source_fields=False` cost one adjoint per port at each
   frequency carrying a cotangent, whatever the number of dipoles.
 - A dipole's position and moment are fixed values.
@@ -216,9 +216,6 @@ wavelength thick. Refining around the dipole alone does not help.
   {py:obj}`gfem.MaterialField` material.
 - **No boundary or sheet face**: a dipole on a PEC, PMC, absorbing, impedance or
   conductor face, a port face or the boundary of the solve domain raises.
-- **Node gradients of electric dipoles only**: with a magnetic dipole,
-  `jax.grad` with respect to node coordinates raises a
-  `gfem.NonDifferentiableError`.
 - **A power side clear of the dipole**: `power_flow` refuses a side whose
   outside element layer holds a dipole.
 - **Port waves alone under `source_fields=False`**: it takes point dipoles only

@@ -430,7 +430,7 @@ class IncidentField:
     equations in the background stack (``Model(background=...)``) at that
     frequency: gfem does not check it. It must be a pure function of its
     arguments, NumPy in and out; gfem does not differentiate through it. Its
-    node-coordinate gradient (`jax.grad` by `mesh.nodes`) differences the
+    node-coordinate gradient (``jax.grad`` by ``mesh.nodes``) differences the
     function: a fourth-order central difference of step
     :math:`10^{-3}/k_{\max}` along each axis (12 calls on the moment points),
     :math:`k_{\max}` the largest wavenumber of the background stack, so the
