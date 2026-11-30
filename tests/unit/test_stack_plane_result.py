@@ -23,6 +23,7 @@ import pml_cases as pc
 import pytest
 
 import gfem
+from gfem._checks import is_traced
 from gfem._incident import IncidentPart
 
 UM = 1e-6
@@ -118,35 +119,31 @@ def _assert_close(got, want, rtol, names=READS):
 
 
 @pytest.fixture(scope="module")
-def jitted(model):
-    """The result of a solve under `jax.jit` of the planes, and the planes."""
-    planes = jnp.asarray(PLANES)
-    return jax.jit(lambda z: _solve(model, z))(planes), planes
+def result(model):
+    """The result of a solve under `jax.jit` of the planes."""
+    return jax.jit(lambda z: _solve(model, z))(jnp.asarray(PLANES))
 
 
-def test_a_result_returned_from_jit_holds_concrete_planes(jitted):
-    result, _ = jitted
+def test_a_result_returned_from_jit_holds_concrete_planes(result):
     for field in result.e_fields:
         part = field._incident
         assert part is not None
         planes = part.background.interfaces
-        assert not isinstance(planes, jax.core.Tracer)
+        assert not is_traced(planes)
         np.testing.assert_array_equal(np.asarray(planes), PLANES)
     # nothing of the trace is left anywhere in the result
-    assert not any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(result))
+    assert not is_traced(result)
 
 
-def test_the_readers_of_a_jitted_result_match_an_unjitted_solve(model, jitted):
-    result, _ = jitted
+def test_the_readers_of_a_jitted_result_match_an_unjitted_solve(model, result):
     _assert_close(_reads(result, model), _reads(_solve(model, PLANES), model), SPREAD)
 
 
-def test_a_jitted_result_reads_the_same_inside_another_trace(model, jitted):
+def test_a_jitted_result_reads_the_same_inside_another_trace(model, result):
     # the planes are leaves: a result that enters jit carries them as tracers,
     # and the corrected power and the cross sections take them as inputs of
     # their host kernels (the incident part itself needs a concrete omega, a
     # leaf too, so it is read outside a trace of the result)
-    result, _ = jitted
 
     @jax.jit
     def reads(r):
@@ -160,6 +157,41 @@ def test_a_jitted_result_reads_the_same_inside_another_trace(model, jitted):
     # intensity, compiled or not: a few units in the last place, 1e-13 is a
     # margin of about 500 over the double-precision epsilon
     _assert_close([np.asarray(x) for x in inside], outside, 1e-13, READS[2:])
+
+
+def _gradient(model, solve):
+    """The planes' gradient of the readers' sum, each solve by ``solve``."""
+
+    def objective(planes):
+        stack = gfem.Background([SUB, FILM, AIR], interfaces=planes)
+        moved = model.replace(background=stack)
+        result = solve(planes)
+        incident = result.e_field(F, part="incident").coefficients
+        power = gfem.power_flow(result.e_field(F), "particle", model=moved)
+        xs = gfem.cross_sections(result, "w", model=moved)
+        # each term scaled to order one, so that none hides another
+        return (
+            jnp.sum(jnp.abs(incident) ** 2) / incident.size
+            + power / 3e-16
+            + jnp.sum(xs.extinction + xs.absorption + xs.scattering) / 1e-12
+        )
+
+    return np.asarray(jax.grad(objective)(jnp.asarray(PLANES)))
+
+
+def test_a_jitted_solve_inside_grad_keeps_its_planes_traced(model):
+    # the result leaves the jit with the planes as the gradient's tracers, so
+    # the readers outside it differentiate them as without the jit
+    jitted = _gradient(model, jax.jit(lambda z: _solve(model, z)))
+    plain = _gradient(model, lambda z: _solve(model, z))
+    assert np.abs(plain).min() > 0
+    # two solves and their adjoints, each within the spread of two solves
+    # (`SPREAD`); the first plane's derivative is 127 times smaller than the
+    # second's, a cancellation that grows its relative spread: measured 8.5e-12
+    # between a jitted and a plain gradient at 1 to 8 threads (6.5e-12 between
+    # thread counts, 8.5e-14 on the second plane). 1e-8 leaves a margin above
+    # 1000, while a plane term the readers lost would move it by order one
+    np.testing.assert_allclose(jitted, plain, rtol=1e-8, atol=0)
 
 
 def test_a_result_of_concrete_planes_reads_as_its_jitted_copy(model):
@@ -195,7 +227,7 @@ def test_a_ground_plane_leaves_jit_as_a_concrete_leaf():
         return IncidentPart(wave, stack, ("pml_air",), is_incident=True)
 
     out = jax.jit(part)(jnp.asarray(0.1 * UM))
-    assert not any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(out))
+    assert not is_traced(out)
     assert float(out.background.ground) == 0.1 * UM
     np.testing.assert_array_equal(np.asarray(out.background.interfaces), PLANES)
     assert (out.source, out.layers, out.is_incident) == (wave, ("pml_air",), True)
