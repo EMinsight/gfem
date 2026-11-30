@@ -882,6 +882,15 @@ def _input_column(kind) -> str | None:
 LEAF_INPUTS = {"problem": "heat", "drive": "drive"}
 
 
+#: The off-grid input of the input kinds that are one fixed leaf.
+KIND_INPUTS = {
+    ("problem", ".bend.radius"): "bend_radius",
+    ("problem", ".bend._at"): "bend_axis",
+    ("model", "background", "interfaces"): "stack_plane",
+    ("model", "background", "ground"): "stack_plane",
+}
+
+
 def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
     """The `OFF_GRID` input of an EXPECTED input kind, or None."""
     # a law's ("law", region, "eps_inf") or ("law", region, term, parameter)
@@ -889,15 +898,8 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "law"
     # a thermal problem's leaves (a heat source's amount, the waveform's
     # scales) and an electromagnetic heat source's incident powers and phases
-    if kind == ("problem", ".bend.radius"):
-        return "bend_radius"
-    if kind == ("problem", ".bend._at"):
-        return "bend_axis"
-    if kind in (
-        ("model", "background", "interfaces"),
-        ("model", "background", "ground"),
-    ):
-        return "stack_plane"
+    if kind in KIND_INPUTS:
+        return KIND_INPUTS[kind]
     if kind[0] == "problem" and kind[1].startswith(".doping"):
         return "doping"
     if kind[0] == "problem" and kind[1] == "._voltages":
