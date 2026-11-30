@@ -36,6 +36,7 @@ import scipy.constants as const
 from gfem import _beam
 from gfem._background import Background, lossless
 from gfem._materials import Material
+from gfem._pytree import register_fields
 from gfem._sources import (
     GaussianBeam,
     IncidentField,
@@ -91,9 +92,14 @@ class IncidentPart:
     field there is the scattered field (`gfem.conventions`, Incident
     fields). It is evaluated again each time it is read, never stored.
 
+    The stack is a leaf of the part, as the field's coefficients are: its
+    planes are the solved model's, traced under a transformation of them, and
+    a part returned from `jax.jit` holds them as concrete arrays. The source,
+    the layer's regions and the flag are static.
+
     Attributes:
         source: The incident source.
-        background: The model's background stack.
+        background: The solved model's background stack.
         layers: The perfectly matched layer's regions, where the incident
             part is zero.
         is_incident: The field is the incident part itself
@@ -104,6 +110,9 @@ class IncidentPart:
     background: Background
     layers: tuple[str, ...] = ()
     is_incident: bool = False
+
+
+register_fields(IncidentPart, ("background",))
 
 
 def layered(background: Background) -> bool:

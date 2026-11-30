@@ -250,7 +250,6 @@ class Driven2DRule(DrivenRule):
         self.emitting = ()
         self.polarized = ()
         self.columns = tuple(self.excite)
-        self.background = None
         self.layers = ()
 
     def operator(self, model: Model) -> DrivenOperator:

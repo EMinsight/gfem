@@ -1175,9 +1175,8 @@ class DrivenRule:
         #: Whether the incident columns' stack planes are traced: matched with
         #: the mesh on the host forward, where both are concrete.
         self.planes_deferred = bool(self.incident) and traced_planes(model.background)
-        #: The model's background stack and its layer's regions, which the
-        #: kept fields of incident columns carry.
-        self.background = model.background
+        #: The perfectly matched layer's regions, which the kept fields of
+        #: incident columns carry (with the solved model's stack).
         self.layers = layer_regions(model)
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = self._nodes_unsupported(model)
@@ -2907,10 +2906,13 @@ class DrivenRule:
             if n in out.rows
             for label in self.columns
         ]
+        # the stack of the model passed here: its planes are the leaves of this
+        # trace (or concrete), never those of the trace that built the rule
+        background = model.background
         incident = {
-            s.name: IncidentPart(s, self.background, self.layers)
+            s.name: IncidentPart(s, background, self.layers)
             for s in self.incident
-            if self.background is not None
+            if background is not None
         }
         # NumPy rows, which Field takes as they are
         coefficients: Any = out.e_field
