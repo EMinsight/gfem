@@ -48,9 +48,10 @@ def mesh(tmp_path_factory):
 def functional(values):
     """A real functional of every S entry, S ``(n_f, 2, 2)``."""
     weights = jnp.array([[1.0, 0.5], [2.0, -1.0]])
-    return jnp.sum(weights * jnp.abs(values) ** 2) + jnp.real(
-        (0.3 - 0.7j) * values[:, 1, 0]
-    ).sum()
+    return (
+        jnp.sum(weights * jnp.abs(values) ** 2)
+        + jnp.real((0.3 - 0.7j) * values[:, 1, 0]).sum()
+    )
 
 
 def objective_of(mesh):

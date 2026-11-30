@@ -355,7 +355,10 @@ def test_the_heat_of_a_drive_does_not_depend_on_the_reference_plane(wave):
         model = _heated_line(wave, planes)
         result = gfem.solve(model, problem, options=OPTIONS)
         source = gfem.electromagnetic_heating(
-            result, model=model, frequency=frequency, incident_power=drive or {"p1": 1e-3},
+            result,
+            model=model,
+            frequency=frequency,
+            incident_power=drive or {"p1": 1e-3},
         )
         mesh = model.mesh
         return jnp.sum(source._density_on(mesh) * _tet_volumes(mesh)) + jnp.sum(
@@ -372,7 +375,6 @@ def test_the_heat_of_a_drive_does_not_depend_on_the_reference_plane(wave):
     # is the planes' difference
     both = {"p1": 1e-3, "p2": 1e-3}
     mixed, slope = jax.value_and_grad(lambda x: heat(x, both))(planes)
-    print("COHERENT", float(mixed), np.asarray(slope), gamma, float(value))
     assert np.abs(np.asarray(slope)).max() > 1e-3 * gamma * float(mixed)
 
 
@@ -405,13 +407,23 @@ def test_the_generated_power_does_not_depend_on_the_pump_reference_plane(tmp_pat
             gfem.Driven(source.frequency, excite=(), sources=source),
             options=OPTIONS,
         )
-        return jnp.abs(generated.port_wave("z_max TM", source.name)[0]) ** 2
+        wave = generated.port_wave("z_max TM", source.name)[0]
+        return jnp.stack([jnp.abs(wave) ** 2, jnp.angle(wave)])
 
-    value, gradient = jax.value_and_grad(generated_power)(0.1e-6)
+    plane = 0.1e-6
+    value, pull = jax.vjp(generated_power, plane)
+    power_slope = float(pull(jnp.asarray([1.0, 0.0]))[0])
+    phase_slope = float(pull(jnp.asarray([0.0, 1.0]))[0])
     gamma = 2.2 * 2 * np.pi * FREQUENCY / scipy.constants.c
-    assert float(value) > 0
-    assert abs(float(gradient)) <= HEATING_GATE * gamma * float(value)
-    print("SECOND", float(gradient), gamma, float(value))
+    assert float(value[0]) > 0
+    assert abs(power_slope) <= HEATING_GATE * gamma * float(value[0])
+    # the path is live: the generated wave is quadratic in the pump, so its
+    # phase turns by 2 Im(gamma) per metre of plane. The identity is exact for
+    # the exact solves; the forward and the adjoint solves of one direct
+    # factorization differ by round-off times the condition number of the
+    # cell's matrix (below 1e6, 1e-10 in all), the bound used for the
+    # identities of the neighbouring second-order gradient tests
+    assert abs(phase_slope) == pytest.approx(2 * gamma, rel=1e-9)
 
 
 # --- jit over the model -----------------------------------------------------------
