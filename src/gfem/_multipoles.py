@@ -751,7 +751,7 @@ def _check_column(
         raise ValueError(
             f"{entry}: {source!r} is a {kind} column; {what} for an incident "
             "field (gfem.PlaneWave, gfem.GaussianBeam, gfem.LaguerreGaussianBeam, "
-            "gfem.IncidentField). "
+            "gfem.BesselBeam, gfem.IncidentField). "
             "For a dipole's or port's radiation, read gfem.far_field."
         )
     wave = result.sources[source]

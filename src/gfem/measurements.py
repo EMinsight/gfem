@@ -1736,6 +1736,8 @@ def cross_sections(
       of the same waist
       (`gfem.LaguerreGaussianBeam.reference_intensity`), whatever its charge
       and polarization;
+    - `gfem.BesselBeam`: :math:`|E_0|^2 / (2\eta)` of one cone wave, in the
+      layer it comes from, as for a plane wave;
     - `gfem.IncidentField`: ``intensity=``, required.
 
     On a layered background (`gfem.Background`) the extinction is the
@@ -1799,8 +1801,7 @@ def cross_sections(
         raise ValueError(
             f"cross_sections: {source!r} is a {kind} column; cross sections are "
             "measured for an incident field (gfem.PlaneWave, gfem.GaussianBeam, "
-            "gfem.LaguerreGaussianBeam, "
-            "gfem.IncidentField)."
+            "gfem.LaguerreGaussianBeam, gfem.BesselBeam, gfem.IncidentField)."
         )
     wave = result.sources[source]
     frequencies = [f for f, label in result.kept if label == source]

@@ -1,7 +1,7 @@
 r"""Incident fields as host values: a source in its background stack.
 
 An incident-field column (`gfem.PlaneWave`, `gfem.GaussianBeam`,
-`gfem.IncidentField`) enters a
+`gfem.LaguerreGaussianBeam`, `gfem.BesselBeam`, `gfem.IncidentField`) enters a
 driven solve through its electric field at points (`values`), evaluated on
 the host as NumPy values; the magnetic field a wall check reads comes from
 the same values by central differences (`magnetic`). A kept field of such a
@@ -33,10 +33,11 @@ from typing import Any
 import numpy as np
 import scipy.constants as const
 
-from gfem import _beam, _vortex
+from gfem import _beam, _bessel, _vortex
 from gfem._background import Background, lossless
 from gfem._materials import Material
 from gfem._sources import (
+    BesselBeam,
     GaussianBeam,
     IncidentField,
     LaguerreGaussianBeam,
@@ -80,7 +81,7 @@ _STEP = 1e-4
 #: round-off :math:`10^{-16}/(k\delta) = 10^{-13}`.
 _STEP_FUNCTION = 1e-3
 
-Incident = PlaneWave | GaussianBeam | LaguerreGaussianBeam | IncidentField
+Incident = PlaneWave | GaussianBeam | LaguerreGaussianBeam | BesselBeam | IncidentField
 
 
 @dataclasses.dataclass(frozen=True)
@@ -626,8 +627,68 @@ class _VortexKind(IncidentKind):
         )
 
 
+class _BesselKind(IncidentKind):
+    """A `gfem.BesselBeam`: the closed form of `gfem._bessel` in the stack.
+
+    Each call tabulates the cone's transfer matrices at its frequency from
+    fixed values: the kind refuses a traced background plane or frequency,
+    which it cannot differentiate.
+    """
+
+    def check(self, source: BesselBeam, background: Background) -> None:
+        _refuse_traced(source, background, None)
+        _bessel.check(source, background)
+
+    def electric(
+        self,
+        source: BesselBeam,
+        background: Background,
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        _refuse_traced(source, background, frequency)
+        return _bessel.BesselField(source, background, frequency).electric(points)
+
+    def magnetic(
+        self,
+        source: BesselBeam,
+        background: Background,
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        _refuse_traced(source, background, frequency)
+        return _bessel.BesselField(source, background, frequency).magnetic(points)
+
+    def jacobian(
+        self,
+        source: BesselBeam,
+        background: Background,
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        _refuse_traced(source, background, frequency)
+        return _bessel.BesselField(source, background, frequency).jacobian(points)
+
+    def intensity(
+        self,
+        source: BesselBeam,
+        background: Background,
+        frequencies: Sequence[float],
+    ) -> np.ndarray:
+        _refuse_traced(source, background, None)
+        return np.full(
+            len(frequencies), _bessel.reference_intensity(source, background)
+        )
+
+    def incident_amplitude(
+        self, source: BesselBeam, intensities: np.ndarray, eta: float
+    ) -> np.ndarray:
+        del eta
+        return np.full(len(intensities), _bessel.complex_amplitude(source))
+
+
 def _refuse_traced(
-    source: LaguerreGaussianBeam, background: Background, frequency: Any
+    source: LaguerreGaussianBeam | BesselBeam, background: Background, frequency: Any
 ) -> None:
     """Raise if the stack's planes or the frequency are traced."""
     from gfem._checks import is_traced
@@ -640,7 +701,7 @@ def _refuse_traced(
     else:
         return
     raise NonDifferentiableError(
-        f"The LaguerreGaussianBeam {source.name!r} is evaluated on the host from "
+        f"The {type(source).__name__} {source.name!r} is evaluated on the host from "
         f"fixed values and gfem does not differentiate it with respect to the "
         f"{what}, which are computed inside jax.grad, jax.jit or jax.vmap here. "
         "Build them from concrete values, outside the transformed function."
@@ -663,6 +724,7 @@ INCIDENT_KINDS: tuple[tuple[type, IncidentKind], ...] = (
     (PlaneWave, _PlaneWaveKind()),
     (GaussianBeam, _BeamKind()),
     (LaguerreGaussianBeam, _VortexKind()),
+    (BesselBeam, _BesselKind()),
     (IncidentField, _FunctionKind()),
 )
 

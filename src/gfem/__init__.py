@@ -175,6 +175,7 @@ from gfem.plasma_dispersion import (  # noqa: E402
 )
 from gfem.problems import (  # noqa: E402
     Bend,
+    BesselBeam,
     DampingFrame,
     DCConduction,
     DriftDiffusion,
@@ -258,6 +259,7 @@ __all__ = [
     "Background",
     "BandDiagram",
     "Bend",
+    "BesselBeam",
     "BrillouinGain",
     "CascadeResult",
     "Conductor",

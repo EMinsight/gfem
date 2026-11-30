@@ -18,8 +18,8 @@ central difference along random directions (`finite_differences`):
 At order 3 the solve's gradient and the extinction are checked alone.
 Under a Gaussian beam of waist 1 µm focused on the sphere's centre, and
 under a circularly polarized Laguerre-Gaussian beam of charge 1 of the same
-waist and focus, the scattered field and the extinction are checked the same
-way. Under an
+waist and focus, and under a Bessel beam of charge 1 with its axis through the
+centre, the scattered field and the extinction are checked the same way. Under an
 `gfem.IncidentField` that evaluates the plane wave, whose node term
 differences the function, every output's gradient equals the plane wave's.
 """
@@ -193,6 +193,31 @@ VORTEX = gfem.LaguerreGaussianBeam(
 # so 1 nm balances the two, three orders under the 1e-6 gate.
 def test_the_scattered_field_and_the_extinction_of_a_vortex_beam(sphere):
     _check(sphere, OPTIONS, ("re_u_s", "sigma_ext"), 23, source=VORTEX)
+
+
+#: A circularly polarized Bessel beam of charge 1 and cone angle 0.3 rad, its
+#: axis along the same direction through the sphere's centre.
+BESSEL = gfem.BesselBeam(
+    "w",
+    cone_angle=0.3,
+    center=(0.0, 0.0, 0.0),
+    theta=np.radians(30),
+    charge=1,
+    polarization="RCP",
+)
+
+
+# NODE_STEP and gate as for the Gaussian beam, read the same way (the
+# scattered field and the extinction). The beam's field varies no faster than
+# the plane wave's (its wave numbers are k sin(0.3) = 0.30 k transversally and
+# k cos(0.3) = 0.96 k along the axis), so the fourth-order difference
+# truncates as h^4 and rounds off as 1/h as there. Measured on these
+# directions, the error is at most 1.8e-7 at 4 nm, 1.4e-9 at 1 nm (4 nm over
+# 256, the truncation of h^4, is 7e-10, the rest round-off) and 1.6e-8 at
+# 0.25 nm (round-off, growing as 1/h), so 1 nm balances the two, more than
+# two orders under the 1e-6 gate.
+def test_the_scattered_field_and_the_extinction_of_a_bessel_beam(sphere):
+    _check(sphere, OPTIONS, ("re_u_s", "sigma_ext"), 24, source=BESSEL)
 
 
 def _plane_wave(points, frequency):

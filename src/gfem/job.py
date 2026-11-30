@@ -76,6 +76,7 @@ from gfem._pytree import register_fields
 from gfem._raman_spectrum import RamanSpectrum
 from gfem._sheet import SheetField
 from gfem._sources import (
+    BesselBeam,
     ElectricDipole,
     GaussianBeam,
     IncidentField,
@@ -1161,6 +1162,7 @@ for _cls in (
     PlaneWave,
     GaussianBeam,
     LaguerreGaussianBeam,
+    BesselBeam,
     ElectricDipole,
     MagneticDipole,
     PolarizationSource,

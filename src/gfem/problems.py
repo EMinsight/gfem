@@ -25,6 +25,7 @@ from gfem._sources import (
     DIPOLES,
     INCIDENT,
     POLARIZATION,
+    BesselBeam,
     ElectricDipole,
     GaussianBeam,
     IncidentField,
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from gfem._pml import PML
 
 __all__ = [
+    "BesselBeam",
     "DCConduction",
     "DampingFrame",
     "DriftDiffusion",
@@ -1248,8 +1250,9 @@ def _sources(value: Any) -> tuple[Source, ...]:
         if not isinstance(item, _SOURCE_TYPES):
             raise TypeError(
                 "Driven.sources takes a source or a sequence of them (gfem."
-                "PlaneWave, GaussianBeam, LaguerreGaussianBeam, IncidentField, "
-                "ElectricDipole, MagneticDipole, PolarizationSource), got "
+                "PlaneWave, GaussianBeam, LaguerreGaussianBeam, BesselBeam, "
+                "IncidentField, ElectricDipole, MagneticDipole, "
+                "PolarizationSource), got "
                 f"{type(item).__name__}."
             )
     seen: set[str] = set()
@@ -1383,9 +1386,10 @@ class Driven:
     the electric fields (see `gfem.conventions` for their amplitude).
 
     Each source (an incident field, `gfem.PlaneWave`, `gfem.GaussianBeam`,
-    `gfem.LaguerreGaussianBeam` or `gfem.IncidentField`, a point dipole,
-    `gfem.ElectricDipole` or `gfem.MagneticDipole`, or the second-order
-    polarization of pump fields, `gfem.PolarizationSource`) is one more
+    `gfem.LaguerreGaussianBeam`, `gfem.BesselBeam` or
+    `gfem.IncidentField`, a point dipole, `gfem.ElectricDipole` or
+    `gfem.MagneticDipole`, or the second-order polarization of pump fields,
+    `gfem.PolarizationSource`) is one more
     column, solved after the excited ports with every port terminated: its
     result is the outgoing wave at each port (``DrivenResult.port_waves``), the
     emitted power of a dipole or

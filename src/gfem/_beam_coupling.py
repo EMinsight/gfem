@@ -43,7 +43,13 @@ from gfem._field_kernels import (
     reduced_reason,
 )
 from gfem._power_flow import concrete_field, side_names
-from gfem._sources import INCIDENT, GaussianBeam, IncidentField, LaguerreGaussianBeam
+from gfem._sources import (
+    INCIDENT,
+    BesselBeam,
+    GaussianBeam,
+    IncidentField,
+    LaguerreGaussianBeam,
+)
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
@@ -183,6 +189,13 @@ def beam_coupling(
     if not isinstance(model, Model):
         raise TypeError(
             f"beam_coupling needs model= a gfem.Model, got {type(model).__name__}."
+        )
+    if isinstance(beam, BesselBeam):
+        raise TypeError(
+            f"beam_coupling's beam {beam.name!r} is a gfem.BesselBeam, which carries "
+            "infinite power: its coupling would depend on the extent of the side. "
+            "Give a gfem.LaguerreGaussianBeam, a gfem.GaussianBeam or a "
+            "gfem.IncidentField."
         )
     if not isinstance(beam, (GaussianBeam, LaguerreGaussianBeam, IncidentField)):
         raise TypeError(

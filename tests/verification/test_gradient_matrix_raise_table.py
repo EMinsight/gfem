@@ -3143,6 +3143,35 @@ def _out_laguerre_gaussian_traced_focus(_request):
     jax.grad(objective)(0.0)
 
 
+def _out_bessel_traced(name, value):
+    def raiser(_request):
+        # a Bessel beam's parameters are fixed values (raised by the constructor)
+        def objective(x):
+            args = {
+                "cone_angle": 0.3,
+                "theta": 0.2,
+                "phi": 0.1,
+                "charge": 1,
+                "amplitude": 1.0,
+            }
+            gfem.BesselBeam("b", **(args | {name: x}), polarization="RCP")
+            return x
+
+        jax.grad(objective)(value)
+
+    return raiser
+
+
+def _out_bessel_traced_center(_request):
+    def objective(z):
+        gfem.BesselBeam(
+            "b", cone_angle=0.3, center=(0, 0, z), theta=0.2, polarization="TE"
+        )
+        return z
+
+    jax.grad(objective)(0.0)
+
+
 def _out_floquet_port_offset(_request):
     # a Floquet port's de-embedding offset is static (raised by the constructor)
     def objective(offset):
@@ -4670,6 +4699,36 @@ OUT_OF_SCOPE = [
         _out_laguerre_gaussian_traced_focus,
         gfem.NonDifferentiableError,
         r"LaguerreGaussianBeam\.focus is a fixed value",
+    ),
+    (
+        "traced Bessel beam cone angle",
+        _out_bessel_traced("cone_angle", 0.3),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.cone_angle is a fixed value",
+    ),
+    (
+        "traced Bessel beam charge",
+        _out_bessel_traced("charge", 1.0),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.charge is a fixed value",
+    ),
+    (
+        "traced Bessel beam direction",
+        _out_bessel_traced("theta", 0.2),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.theta is a fixed value",
+    ),
+    (
+        "traced Bessel beam amplitude",
+        _out_bessel_traced("amplitude", 1.0),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.amplitude is a fixed value",
+    ),
+    (
+        "traced Bessel beam center",
+        _out_bessel_traced_center,
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.center is a fixed value",
     ),
     (
         "FloquetPort offset",

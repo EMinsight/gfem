@@ -20,6 +20,7 @@ from gfem._pytree import register_fields
 from gfem.errors import NonDifferentiableError
 
 __all__ = [
+    "BesselBeam",
     "ElectricDipole",
     "GaussianBeam",
     "IncidentField",
@@ -575,6 +576,136 @@ class LaguerreGaussianBeam:
         )
 
 
+@dataclasses.dataclass(frozen=True, init=False)
+class BesselBeam:
+    r"""A Bessel beam: a cone of plane waves about an axis, of one peak field each.
+
+    The beam is the azimuthal mean of the plane waves whose directions make
+    the half-angle :math:`\theta_0` (``cone_angle``) with its axis, each of
+    peak field ``amplitude`` :math:`E_0` in the layer the beam comes from,
+    with the phase :math:`e^{-i\ell\phi_s}` of the topological charge
+    :math:`\ell` (`gfem.conventions`, Incident fields) and the Jones pair of
+    ``polarization`` turned with the azimuth :math:`\phi_s` of each wave about
+    the axis, as for `LaguerreGaussianBeam`. In a homogeneous medium of
+    wavenumber :math:`k` and :math:`k_t = k\sin\theta_0` the field is a ring
+    pattern of Bessel functions :math:`J_n(k_t\rho)` that does not diffract; in
+    a layered background (`gfem.Background`) each wave is the transfer matrix's
+    whole solution, as for `PlaneWave`, and the field is exact to round-off at
+    any charge. As the cone closes and for
+    :math:`\ell = 0` the beam tends to the `PlaneWave` of the same axis,
+    polarization and amplitude, with an error of order :math:`\theta_0^2`.
+
+    The beam carries infinite power: its intensity is that of one cone wave,
+    :math:`|E_0|^2/(2\eta_\mathrm{in})` in the layer it comes from, which
+    `gfem.cross_sections` divides by, and `gfem.beam_coupling` and a pump's
+    ``incident_power`` refuse it. The scattered far field of its column is
+    read, its radar cross section is a plane wave's.
+
+    The background is a lossless homogeneous material or a stack whose
+    incidence layer is lossless, and a layered background needs the axis along
+    :math:`\pm z` (``theta`` 0 or :math:`\pi`), from above over a ground
+    plane; `gfem.solve` refuses anything else.
+
+    Example:
+        A cone of 20 degrees coming down the z axis, with a charge of 2 and
+        left-handed polarization, referred to the origin::
+
+            beam = gfem.BesselBeam(
+                "cone",
+                cone_angle=np.radians(20),
+                theta=np.pi,
+                charge=2,
+                polarization="LCP",
+            )
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        cone_angle: :math:`\theta_0`, rad, in the open interval
+            :math:`(0, \pi/2)`, between the axis and each cone wave, in the layer
+            the beam comes from; the same at every frequency.
+        center: A point on the axis, m, model coordinates, where the phase is
+            referred.
+        theta: The angle of the beam axis (the propagation direction) from
+            +z, rad, in :math:`[0, \pi]`, as for `PlaneWave`.
+        phi: Its azimuth from +x, rad.
+        charge: The topological charge :math:`\ell`, any integer; the phase
+            is :math:`e^{-i\ell\phi_s}` about the propagation direction.
+        polarization: ``"TE"``, ``"TM"``, ``"RCP"``, ``"LCP"``, a Jones pair
+            :math:`(a_\mathrm{TM}, a_\mathrm{TE})`, or, with ``charge=0``,
+            ``"radial"`` or ``"azimuthal"``.
+        amplitude: :math:`E_0`, the peak field of each cone wave, V/m, in the
+            layer the beam comes from; complex for a phase.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string, or ``charge`` is a
+            bool or not an integer.
+        ValueError: ``cone_angle`` is outside :math:`(0, \pi/2)`, ``center``
+            is not 3 finite coordinates, ``theta`` is outside
+            :math:`[0, \pi]`, an angle or the amplitude is not finite,
+            ``polarization`` is not one of the values or a finite nonzero
+            pair, or it is ``"radial"`` or ``"azimuthal"`` with a charge.
+        NonDifferentiableError: A parameter is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+    """
+
+    name: str
+    cone_angle: float
+    center: tuple[float, float, float]
+    theta: float
+    phi: float
+    charge: int
+    polarization: Polarization | tuple[complex, complex] | str
+    amplitude: complex
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        cone_angle: float,
+        center: Sequence[float] = (0.0, 0.0, 0.0),
+        theta: float,
+        phi: float = 0.0,
+        charge: int = 0,
+        polarization: Polarization | tuple[complex, complex] | str,
+        amplitude: complex = 1.0,
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        cone = static_float(cone_angle, "BesselBeam.cone_angle", _FIXED)
+        if not 0.0 < cone < math.pi / 2:
+            raise ValueError(
+                "BesselBeam.cone_angle must lie in the open interval (0, pi/2) rad "
+                f"(the half-angle between the axis and each cone wave), got {cone}."
+            )
+        ell = _charge(charge, "BesselBeam.charge")
+        pol = _polarization(polarization, "BesselBeam", vector=True)
+        if pol in VECTOR_POLARIZATIONS and ell:
+            raise ValueError(
+                f"BesselBeam.polarization {pol!r} needs charge=0, got "
+                f"charge={ell}: a radial or azimuthal beam has no vortex of its "
+                "own. Use a circular or Jones polarization for a charge."
+            )
+        _set(
+            self,
+            name=_name(name, "BesselBeam"),
+            cone_angle=cone,
+            center=_point(center, "BesselBeam.center"),
+            theta=_angle(theta, "BesselBeam.theta", polar=True),
+            phi=_angle(phi, "BesselBeam.phi", polar=False),
+            charge=ell,
+            polarization=pol,
+            amplitude=_complex(amplitude, "BesselBeam.amplitude"),
+        )
+
+    def __repr__(self) -> str:
+        amplitude = "" if self.amplitude == 1 else f", amplitude={self.amplitude!r}"
+        return (
+            f"BesselBeam({self.name!r}, cone_angle={self.cone_angle!r}, "
+            f"center={self.center!r}, theta={self.theta!r}, phi={self.phi!r}, "
+            f"charge={self.charge!r}, polarization={self.polarization!r}{amplitude})"
+        )
+
+
 def _background(model: Any, name: str, owner: str = "GaussianBeam") -> Any:
     """The background of ``model``, which a beam's focal values read."""
     from gfem.model import Model
@@ -843,13 +974,20 @@ Source = (
     PlaneWave
     | GaussianBeam
     | LaguerreGaussianBeam
+    | BesselBeam
     | IncidentField
     | ElectricDipole
     | MagneticDipole
     | PolarizationSource
 )
 #: The sources whose column is an incident field in the background stack.
-INCIDENT = (PlaneWave, GaussianBeam, LaguerreGaussianBeam, IncidentField)
+INCIDENT = (
+    PlaneWave,
+    GaussianBeam,
+    LaguerreGaussianBeam,
+    BesselBeam,
+    IncidentField,
+)
 #: The point sources.
 DIPOLES = (ElectricDipole, MagneticDipole)
 #: The sources whose column is a load spread over elements.
@@ -859,6 +997,7 @@ for _cls in (
     PlaneWave,
     GaussianBeam,
     LaguerreGaussianBeam,
+    BesselBeam,
     IncidentField,
     ElectricDipole,
     MagneticDipole,
