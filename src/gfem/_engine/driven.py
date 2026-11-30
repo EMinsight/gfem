@@ -1224,8 +1224,9 @@ class DrivenRule:
         so are traced stack planes against the moved mesh (`check_stack`).
         """
         dispersion.check_frequencies(model, self.problem.frequency)
-        if getattr(self, "planes_deferred", False):
-            check_stack(model, model.background)
+        background = model.background
+        if getattr(self, "planes_deferred", False) and background is not None:
+            check_stack(model, background)
         self._check_adjoint_ports(keep=keep, loads=request.adjoint_loads)
 
     def forward(  # noqa: PLR0912, PLR0915 - one frequency loop with its adjoint columns

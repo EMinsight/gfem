@@ -1179,7 +1179,7 @@ _background_fields = _unset_omitted(Background, interfaces=(), ground=None)
 
 def _background_args(stack: Background, context: _codec.Context) -> dict[str, Any]:
     # the planes as plain floats, as files written before they were arrays
-    args = _background_fields(stack, context)
+    args = dict(_background_fields(stack, context))
     if "interfaces" in args:
         args["interfaces"] = tuple(float(z) for z in np.asarray(args["interfaces"]))
     if "ground" in args:
