@@ -165,6 +165,7 @@ recipes/fit-measured-data
 recipes/shape-gradient
 recipes/cad-parameter-gradient
 recipes/port-mode-gradient
+recipes/frequency-thickness-gradient
 recipes/robust-optimization
 recipes/tolerance-report
 recipes/remesh-and-restart
