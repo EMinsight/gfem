@@ -24,6 +24,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from gfem import _cad, _morph, _mpi, _periodic, _pml, _truncation
+from gfem._background import background_of
 from gfem._boundaries import WavePort, surfaces_of
 from gfem._checks import is_traced
 from gfem._curved import gated_triangles
@@ -647,7 +648,13 @@ def boundary_morph(  # noqa: PLR0915
     - nodes on every other named surface slide within it: a planar facet
       keeps its plane, the line where two facets meet keeps its line, and a
       corner is held;
-    - interior nodes, including those inside excluded volumes, follow.
+    - interior nodes, including those inside excluded volumes, follow;
+    - nodes on a background stack plane slide within it (a planar facet with
+      normal :math:`\hat z`, within :math:`10^{-9}` of the mesh's :math:`z`
+      extent), so every element keeps its layer: a moving-surface node on a
+      plane moves by :math:`t\,n_t/|n_t|^2` as on a sliding port. The gradient
+      by the mesh's raw node coordinates (`Mesh.with_nodes`) is exact along
+      every move that keeps stack-plane nodes in their planes.
 
     On a curved mesh the parameters stay the corner nodes, and the normals
     come from the quadratic triangles. A mid-edge node on the moving surface
@@ -724,8 +731,10 @@ def boundary_morph(  # noqa: PLR0915
             lumped or Floquet port (their geometry is held by the gradient);
             a sliding port's surface is the moving surface (a port face
             moves only in its plane: move the surfaces that meet it) or is in
-            ``fixed``; or a moving node on a sliding face lies where the
-            moving surface is within 1 degree of the face's plane.
+            ``fixed``; a moving node on a sliding face lies where the
+            moving surface is within 1 degree of the face's plane; or the
+            moving surface lies in a background stack plane (within 1 degree
+            of it at a node on it: move the surfaces that meet it).
         TypeError: An argument has the wrong type (``fixed`` or
             ``sliding_ports`` is a string, not a sequence of names).
     """
@@ -801,18 +810,25 @@ def boundary_morph(  # noqa: PLR0915
         moving=moving,
         groups=np.searchsorted(params, ties[movers]),
     )
-    if sliding_surfaces:
+    on_plane = _stack_plane_nodes(model, x0)
+    if sliding_surfaces or on_plane.any():
         normals = _project_on_sliding_faces(
-            model, normals, params, sliding_surfaces, moving
+            model, normals, params, sliding_surfaces, moving, on_plane=on_plane
         )
 
     constrained = held | ~in_tet
     constrained[params] = True
     slide = ~held_tri
     slide_tris = mesh.triangles[slide]
-    free = _morph.free_directions(
-        n_nodes, slide_tris, _morph.unit_normals(x0, slide_tris), constrained, ties
+    slide_normals = _morph.unit_normals(x0, slide_tris)
+    # a stack-plane node is on a planar facet with normal z: a degenerate
+    # triangle on the node carries that normal into the sliding constraint
+    plane_nodes = np.flatnonzero(on_plane & ~constrained)
+    slide_tris = np.concatenate([slide_tris, np.repeat(plane_nodes, 3).reshape(-1, 3)])
+    slide_normals = np.concatenate(
+        [slide_normals, np.tile([0.0, 0.0, 1.0], (len(plane_nodes), 1))]
     )
+    free = _morph.free_directions(n_nodes, slide_tris, slide_normals, constrained, ties)
     stiffness = _morph.stiffness(x0, mesh.tetrahedra, extension)
     chord = bubble = None
     if mesh.curved:
@@ -1084,8 +1100,13 @@ def _project_on_sliding_faces(
     params: np.ndarray,
     surfaces: set[str],
     moving: str,
+    *,
+    on_plane: np.ndarray | None = None,
 ) -> np.ndarray:
     r"""``normals`` with those on a sliding face moved into the face's plane.
+
+    ``on_plane`` flags the nodes on a background stack plane, which count as
+    one more face there, with normal :math:`\hat z`.
 
     A node of the moving surface on a sliding face moves by
     :math:`t\,n_t/|n_t|^2`, with :math:`n_t` the normal projected on the
@@ -1106,6 +1127,8 @@ def _project_on_sliding_faces(
     out = normals.copy()
     for i, node in enumerate(params):
         here = corner_normal[corner == node]
+        if on_plane is not None and on_plane[node]:
+            here = np.concatenate([here, [[0.0, 0.0, 1.0]]])
         if not len(here):
             continue
         _, s, vt = np.linalg.svd(here)
@@ -1114,17 +1137,42 @@ def _project_on_sliding_faces(
         n_t = free.T @ (free @ normals[i]) if len(free) else np.zeros(3)
         length = float(np.linalg.norm(n_t))
         if length < np.sin(_MIN_SLIDE_ANGLE):
-            msg = (
-                f"Moving surface {moving!r} lies within 1 degree of the plane of a "
-                f"sliding wave port's face at node {int(node)} ({x0[node]} m): "
-                "a node on the face moves only in the face's plane, so it would "
-                "have to travel 1/sin(angle) times its displacement. Move a "
-                "surface that meets the port across its plane, or narrow where= "
-                "away from the face."
-            )
+            if len(corner_normal[corner == node]):
+                msg = (
+                    f"Moving surface {moving!r} lies within 1 degree of the plane "
+                    f"of a sliding wave port's face at node {int(node)} "
+                    f"({x0[node]} m): a node on the face moves only in the "
+                    "face's plane, so it would have to travel 1/sin(angle) times "
+                    "its displacement. Move a surface that meets the port across "
+                    "its plane, or narrow where= away from the face."
+                )
+            else:
+                msg = (
+                    f"The moving surface {moving!r} lies in a background stack "
+                    f"plane at node {int(node)} ({x0[node]} m): move the surfaces "
+                    "that meet it, since moving it would change the stack."
+                )
             raise ValueError(msg)
         out[i] = n_t / length**2
     return out
+
+
+def _stack_plane_nodes(model: Model, x0: np.ndarray) -> np.ndarray:
+    """The nodes within the straddle tolerance of a background stack plane.
+
+    The tolerance is that of the solve's layer assignment, :math:`10^{-9}` of
+    the mesh's :math:`z` extent, so a node it flags is on its plane to the
+    solve as well.
+    """
+    stack = background_of(model.background)
+    planes = stack.interfaces if stack is not None else ()
+    on = np.zeros(len(x0), dtype=bool)
+    if not planes:
+        return on
+    tol = 1e-9 * float(np.ptp(x0[:, 2]))
+    for plane in planes:
+        on |= np.abs(x0[:, 2] - plane) <= tol
+    return on
 
 
 def _select(

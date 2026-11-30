@@ -661,3 +661,81 @@ def test_an_incident_column_by_a_design_at_a_wave_port_face(lead_line, kind):
     assert_gradient_matches(
         _port_objective(model, kind), eps, directions, step=EPS_STEP
     )
+
+
+# --- a layered background: stack-plane nodes slide ---------------------------------
+
+_UM = 1e-6
+_SUBSTRATE = gfem.Material(eps_r=2.25)
+_FILM = gfem.Material(eps_r=4.0)
+_PLANES = (0.25 * _UM, 0.5 * _UM)
+
+
+def _film_layer(z):
+    return "sub" if z < 0.25 else "film" if z < 0.5 else "air"
+
+
+def _film_volume(c):
+    """A particle on the film, the film on a substrate, a layer around."""
+    if 0.25 < c[0] < 0.75 and 0.25 < c[1] < 0.75 and 0.5 < c[2] < 0.75:
+        return "particle"
+    inside = bool(((c > 0) & (c < 1)).all())
+    return _film_layer(c[2]) if inside else f"pml_{_film_layer(c[2])}"
+
+
+def _film_walls(c):
+    on_particle = 0.25 < c[1] < 0.75 and 0.5 < c[2] < 0.75
+    if on_particle and (abs(c[0] - 0.25) < 1e-9 or abs(c[0] - 0.75) < 1e-9):
+        return "walls"
+    return ""
+
+
+@pytest.fixture(scope="module")
+def particle_on_film(tmp_path_factory):
+    path = pc.box(
+        tmp_path_factory.mktemp("film") / "film.msh",
+        ("-x", "+x", "-y", "+y", "-z", "+z"),
+        thickness=0.25,
+        cells=8,
+        volume=_film_volume,
+        surface=_film_walls,
+    )
+    air = gfem.Material()
+    materials = {
+        "sub": _SUBSTRATE,
+        "film": _FILM,
+        "air": air,
+        "pml_sub": _SUBSTRATE,
+        "pml_film": _FILM,
+        "pml_air": air,
+        "particle": gfem.Material(eps_r=6.0, tan_delta=0.05),
+    }
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials=materials,
+        pml=gfem.PML(["pml_sub", "pml_film", "pml_air"]),
+        background=gfem.Background([_SUBSTRATE, _FILM, air], interfaces=_PLANES),
+    )
+
+
+# Measured, not derived from the step alone: the fourth-order difference at
+# 1e-9 m on elements of 0.125 um has truncation far below round-off (h/L =
+# 8e-3), whose bound is 1.5 delta/h in the step's unit with delta ~ 1e-15
+# relative, a few 1e-8 over a derivative of the size of the value.
+def test_the_extinction_of_a_particle_on_a_film_by_the_node_coordinates(
+    particle_on_film,
+):
+    model = particle_on_film
+    morph = boundary_morph(model, "walls", grows="particle")
+    wave = gfem.PlaneWave("w", theta=np.pi - 0.5, phi=0.0, polarization="TE")
+
+    def objective(t):
+        moved = model.replace(mesh=morph(t))
+        result = gfem.solve(
+            moved, gfem.Driven(pc.F0, sources=wave, keep_fields=True), options=OPTIONS
+        )
+        return 1e12 * gfem.cross_sections(result, "w", model=moved).extinction[0]
+
+    t = jnp.zeros(morph.n_params)
+    directions = unit_directions(np.random.default_rng(11), t.shape, 2)
+    assert_gradient_matches(objective, t, directions, step=NODE_STEP)
