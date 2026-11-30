@@ -18,6 +18,12 @@ process:
   are one process's, and its own column's, to `GATE`, and so is their
   gradient by the cube's permittivity (one adjoint column per port);
 - the Purcell factor's gradient by the cube's permittivity is one process's;
+- the gradient by the node coordinates, under a smooth bump of the nodes that
+  vanishes on the truncation layer and on the port's surface, of the emitted
+  powers of an electric and a magnetic dipole (the box) and of a plane wave's
+  extinction cross section (the finer box) is one process's, and the partial
+  cross sections of the multipoles, which read a rank's piece of the scattered
+  field, raise a clear error rather than a wrong gradient;
 - on a finer box, whose truncation layer is background, the cross sections of
   the plane wave, `gfem.power_flow` (the corrected one of the wave's total
   field, the plain one of the port's field), the far fields of both columns
@@ -309,6 +315,160 @@ def test_the_purcell_gradient_across_ranks_is_one_process_s(box):
     error = _relative(grad, grad_one)
     print(f"ranks={RANKS} Purcell gradient error={error:.3g}")  # noqa: T201
     assert error < GRADIENT_GATE, f"the gradient off by {error:.3g} relative"
+
+
+# --- the gradient by the node coordinates ---------------------------------------------
+
+
+def _bump(nodes, lower, upper):
+    r"""A smooth weight, :math:`C^1`, positive inside the box and zero outside it.
+
+    :math:`\prod_i (1 - u_i^2)^2` with :math:`u_i` the position in the box
+    mapped to :math:`[-1, 1]`: its value and slope vanish on the box's faces, so
+    the displacement it scales is continuous and has no kink.
+    """
+    lower, upper = np.asarray(lower), np.asarray(upper)
+    u = (2 * np.asarray(nodes) - (lower + upper)) / (upper - lower)
+    # a node on a face sits at u = +-1 up to the mesh's round-off (1e-16
+    # relative); the nearest other node is a cell (>= 0.1) away, so 1e-9 splits
+    # them and the weight is exactly zero on the face
+    inside = (np.abs(u) < 1 - 1e-9).all(axis=1)
+    return np.where(inside, np.prod((1 - u**2) ** 2, axis=1), 0.0)
+
+
+#: Displacement per unit amplitude at the bump's peak, m. The gradient is read
+#: at zero amplitude, so this only scales it; the gate is relative to its
+#: largest entry.
+BUMP_DIRECTION = np.array([1.0, 0.6, -0.4]) * 1e-8
+
+
+def _bumped(model, lower, upper):
+    """The model's nodes as a function of three amplitudes of the bump's push."""
+    nodes0 = jnp.asarray(model.mesh.nodes)
+    weight = jnp.asarray(_bump(nodes0, lower, upper))
+
+    def moved(a):
+        shift = weight[:, None] * (jnp.asarray(BUMP_DIRECTION) * a)[None, :]
+        return model.replace(mesh=model.mesh.with_nodes(nodes0 + shift))
+
+    return moved
+
+
+#: The bump's boxes, m: inside the air shell's inner face and short of the port
+#: face at x = 0.75 um (the box, one element of layer), and the same on the
+#: finer box, whose layer is its outermost 0.125 um.
+BOX_BUMP = ((0.25e-6,) * 3, (0.75e-6,) * 3)
+FINE_BUMP = ((0.125e-6,) * 3, (0.75e-6, 0.875e-6, 0.875e-6))
+
+
+def test_the_bump_holds_the_truncation_layer_and_the_port(box, fine_box):
+    from gfem._engine.driven import check_ports_held
+    from gfem._truncation import truncation
+
+    for path, (lower, upper) in ((box, BOX_BUMP), (fine_box, FINE_BUMP)):
+        model = fs.scatterer_model(path)
+        mesh = model.mesh
+        weight = _bump(np.asarray(mesh.nodes), lower, upper)
+        assert weight.max() > 0.0
+        # every node the truncation reads: the layer's tetrahedra and the
+        # perfectly matched layer's, then the port's surface
+        where = truncation(model)
+        held = np.zeros(len(weight), bool)
+        held[np.unique(np.asarray(mesh.tetrahedra)[where.layer])] = True
+        held |= where.marked
+        feed = np.unique(np.asarray(mesh.triangles)[mesh.elements("feed")])
+        assert (weight[held] == 0.0).all()
+        assert (weight[feed] == 0.0).all()
+        moved = _bumped(model, lower, upper)(jnp.asarray([1.0, 1.0, 1.0]))
+        assert np.abs(np.asarray(moved.mesh.nodes) - np.asarray(mesh.nodes)).max() > 0
+        check_ports_held(moved)
+
+
+def _dipole_node_gradient(path, position):
+    """Rows: the electric, then the magnetic dipole's emitted power, by the bump."""
+    model = fs.scatterer_model(path)
+    moved = _bumped(model, *BOX_BUMP)
+    sources = (
+        gfem.ElectricDipole("e", position=position, moment=MOMENT),
+        gfem.MagneticDipole("m", position=position, moment=MAGNETIC_MOMENT),
+    )
+    problem = gfem.Driven(F, excite=(), sources=sources)
+
+    def power(a):
+        result = gfem.solve(moved(a), problem, options=_options())
+        return jnp.stack([result.emitted_power["e"][0], result.emitted_power["m"][0]])
+
+    a0 = jnp.zeros(3)
+    return np.asarray(power(a0)), np.asarray(jax.jacrev(power)(a0))
+
+
+#: A magnetic moment of the same power as `MOMENT`'s electric one: m = p / c.
+MAGNETIC_MOMENT = tuple(m / 299792458.0 for m in MOMENT)
+
+
+def _on_ranks_dipole_node_gradient(path):
+    position, holders = _off_root(fs.scatterer_model(path), _world())
+    return position, holders, *_dipole_node_gradient(path, position)
+
+
+@needs_stack
+def test_the_dipole_node_gradients_across_ranks_are_one_process_s(box):
+    (position, holders, value, jac), *_ = on_ranks(
+        _on_ranks_dipole_node_gradient, box, ranks=RANKS, limit=900
+    )
+    assert len(holders) == 1
+    assert holders[0] != 0
+    value_one, jac_one = _dipole_node_gradient(box, position)
+    # round-off of a solve is a relative 1e-12; each row against its own scale
+    for i, name in enumerate(("electric", "magnetic")):
+        assert np.abs(jac_one[i]).max() > 0, name
+        assert _relative(value[i], value_one[i]) < GATE
+        error = _relative(jac[i], jac_one[i])
+        print(f"ranks={RANKS} {name} dipole node gradient error={error:.3g}")  # noqa: T201
+        assert error < GRADIENT_GATE, f"{name} off by {error:.3g} relative"
+
+
+def _wave_node_gradient(path):
+    """The plane wave's extinction by the bump, and the multipoles' refusal."""
+    model = fs.scatterer_model(path)
+    moved = _bumped(model, *FINE_BUMP)
+    problem = gfem.Driven(F, sources=WAVE, keep_fields=True)
+
+    def extinction(a):
+        placed = moved(a)
+        result = gfem.solve(placed, problem, options=_options())
+        return 1e12 * gfem.cross_sections(result, "w", model=placed).extinction[0]
+
+    def partial(a):
+        placed = moved(a)
+        result = gfem.solve(placed, problem, options=_options())
+        mp = gfem.multipoles(result, "w", model=placed, origin=(0.5e-6,) * 3)
+        return jnp.sum(mp.electric_scattering)
+
+    a0 = jnp.zeros(3)
+    try:
+        jax.grad(partial)(a0)
+        message = ""
+    except gfem.NonDifferentiableError as error:
+        message = str(error)
+    return np.asarray(extinction(a0)), np.asarray(jax.grad(extinction)(a0)), message
+
+
+@needs_stack
+def test_the_plane_wave_node_gradient_across_ranks_is_one_process_s(fine_box):
+    (value, grad, message), *_ = on_ranks(
+        _wave_node_gradient, fine_box, ranks=RANKS, limit=1800
+    )
+    value_one, grad_one, message_one = _wave_node_gradient(fine_box)
+    assert np.abs(grad_one).max() > 0
+    assert _relative(value, value_one) < GATE
+    error = _relative(grad, grad_one)
+    print(f"ranks={RANKS} extinction node gradient error={error:.3g}")  # noqa: T201
+    assert error < GRADIENT_GATE, f"the gradient off by {error:.3g} relative"
+    # on one process the partial cross section differentiates; on ranks it
+    # reads a rank's piece of the scattered field and says so
+    assert message_one == ""
+    assert "distributed solve" in message, message
 
 
 # --- the power balance ----------------------------------------------------------------
