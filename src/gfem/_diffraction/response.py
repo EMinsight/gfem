@@ -134,6 +134,12 @@ def _check_offsets(
         f"{who}: offsets must map ports of the response to finite distances "
         f">= 0 m, got {offsets!r}."
     )
+    if is_traced(dict(offsets)):
+        raise NonDifferentiableError(
+            f"{who}: a response holds its port offsets as constants of the cell; "
+            "an offset computed inside jax.grad, jax.jit or jax.vmap has no "
+            "meaning here. Pass a concrete distance."
+        )
     try:
         given = {name: float(d) for name, d in dict(offsets).items()}
     except (TypeError, ValueError):
@@ -451,6 +457,12 @@ def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signat
     from gfem._floquet import floquet_ports_in
 
     fports = floquet_ports_in(model.ports)
+    if any(is_traced(p.offset) for p in fports):
+        raise NonDifferentiableError(
+            "cell_response: a response holds the Floquet ports' offsets as "
+            "constants of the cell; an offset computed inside jax.grad, jax.jit "
+            "or jax.vmap has no meaning here. Pass a concrete offset."
+        )
     surfaces = tuple(dict.fromkeys(p.surface for p in fports))
     lattice, media, propagating, direction = {}, {}, {}, {}
     for s in surfaces:

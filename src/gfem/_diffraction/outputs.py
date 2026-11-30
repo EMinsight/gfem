@@ -351,7 +351,11 @@ def _member_key(r: Any) -> tuple[Any, ...]:
             (n, d.surface, d.order, d.polarization)
             for n, d in r.diffraction_orders.items()
         )
-        + tuple(sorted(dict(r.offsets).items())),
+        + tuple(
+            sorted(
+                (n, id(v) if is_traced(v) else v) for n, v in dict(r.offsets).items()
+            )
+        ),
     )
 
 
@@ -596,6 +600,16 @@ def check_offsets(cell: Cell, surface: str, order: tuple[int, int]) -> None:
     if a is None or b is None:
         return
     da, db = cell.offsets.get(a, 0.0), cell.offsets.get(b, 0.0)
+    if da is db:  # one design value on both ports (FloquetPort offset=gap)
+        return
+    if is_traced((da, db)):
+        raise NonDifferentiableError(
+            f"{cell.who}: Floquet ports {a!r} and {b!r} read order {order} on "
+            f"{surface!r} at two different offsets, one at least computed "
+            "inside jax.grad, jax.jit or jax.vmap: whether their relative phase "
+            "mixes two reference planes cannot be checked. Give both ports the "
+            "same offset object, e.g. floquet_ports(..., offset=gap)."
+        )
     if da != db:
         raise ValueError(
             f"{cell.who}: Floquet ports {a!r} and {b!r} read order {order} on "

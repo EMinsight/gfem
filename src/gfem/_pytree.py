@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
+from typing import Any
 
 import jax
 import numpy as np
+
+from gfem._checks import is_traced
 
 
 def readonly(a: np.ndarray) -> np.ndarray:
@@ -107,3 +110,38 @@ def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
 
     jax.tree_util.register_pytree_with_keys(cls, flatten_with_keys, unflatten, flatten)
     return cls
+
+
+class NamedValues(tuple):
+    """A tuple of ``(name, value)`` pairs: the names are static, the values leaves.
+
+    It compares and unpacks as the plain tuple of pairs (``dict(pairs)``), so
+    code that reads labels and numbers sees no difference, while JAX
+    transformations see the values (a traced distance) and never the names.
+    """
+
+    __slots__ = ()
+
+    @classmethod
+    def of(cls, pairs: Any) -> NamedValues:
+        """The pairs of a mapping or of an iterable, a host float where concrete.
+
+        A traced or batched value (a leaf of a transformation) is kept whole;
+        a concrete scalar becomes a Python float.
+        """
+        items = dict(pairs).items()
+        return cls(
+            (str(name), v if is_traced(v) or np.ndim(v) else float(v))
+            for name, v in items
+        )
+
+
+def _named_flatten(pairs: NamedValues):
+    return tuple(v for _, v in pairs), tuple(n for n, _ in pairs)
+
+
+def _named_unflatten(names: tuple[str, ...], values) -> NamedValues:
+    return NamedValues(zip(names, values, strict=True))
+
+
+jax.tree_util.register_pytree_node(NamedValues, _named_flatten, _named_unflatten)

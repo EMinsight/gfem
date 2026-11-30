@@ -17,10 +17,11 @@ import scipy.constants
 from numpy.typing import ArrayLike
 
 from gfem import _objective
+from gfem._adjoint.result_build import result_build_factor
 from gfem._checks import is_traced, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
 from gfem._field import Field, FieldMap, ReducedFields
-from gfem._pytree import register_fields
+from gfem._pytree import NamedValues, register_fields
 from gfem._sources import DIPOLES, INCIDENT, Source
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
@@ -2582,11 +2583,15 @@ class DrivenResult:
             ``None``. ``gamma`` and ``Z_PV`` follow a design at the port's
             face; ``residual`` is not differentiable.
         offsets: ``(port name, distance in m)`` of each wave and Floquet
-            port (static labels; ``dict(result.offsets)``), from
+            port (the names are static, the distances leaves;
+            ``dict(result.offsets)``), from
             ``WavePort(offset=...)`` or ``FloquetPort(offset=...)``: S of
             such a port is referred to a plane that far inside the domain,
             ``S_ij`` multiplied by ``exp(gamma_i d_i) exp(gamma_j d_j)`` (a
             Floquet port's factor is 1 where its order does not propagate).
+            S and `port_waves` differentiate with respect to a distance
+            through that factor, :math:`\partial S_{ij}/\partial d_k =
+            \gamma_k S_{ij}(\delta_{ik} + \delta_{jk})`, with no extra solve.
             `with_offsets` moves the planes after the solve.
         diffraction_orders: The diffraction order of each Floquet port over
             the frequencies (`DiffractionOrderResult`, by port name); empty
@@ -2657,7 +2662,7 @@ class DrivenResult:
         object.__setattr__(
             self,
             "offsets",
-            tuple((str(k), float(v)) for k, v in dict(self.offsets).items()),
+            NamedValues.of(self.offsets),
         )
         fields = self.h_fields if len(self.h_fields) else self.e_fields
         if len(fields) != len(self.kept):
@@ -2895,7 +2900,11 @@ class DrivenResult:
         `port_modes` and `sweep` are unchanged.
 
         Written in `jax.numpy`, so the new S differentiates like S, and
-        through ``gamma``, which follows a design at the port's face.
+        through ``gamma``, which follows a design at the port's face. A
+        distance computed inside `jax.grad`, `jax.jit` or `jax.vmap` is
+        accepted: the shift is then always applied (its factor
+        :math:`e^{\gamma \cdot 0} = 1` is exact), and one solve serves a
+        whole sweep of distances.
 
         Args:
             offsets: The new distance of each named wave or Floquet port, m,
@@ -2911,8 +2920,8 @@ class DrivenResult:
                 or the port keeps a mode below cutoff
                 (``allow_evanescent``) and the shift is nonzero.
             NonDifferentiableError: A distance is computed inside
-                `jax.grad`, `jax.jit` or `jax.vmap`: offsets are fixed
-                values, like ``WavePort.offset``.
+                `jax.grad`, `jax.jit` or `jax.vmap` and its port keeps a mode
+                below cutoff (``allow_evanescent``): zero cannot be checked.
         """
         ports = self.s.ports
         old = dict(self.offsets)
@@ -2930,13 +2939,23 @@ class DrivenResult:
                     "propagation constant to move a reference plane with. The wave "
                     f"and Floquet ports are {', '.join(map(repr, old)) or 'none'}."
                 )
-            distance = static_float(
-                value,
-                f"with_offsets: the offset of port {name!r}",
-                "Pass a concrete distance; the shifted S still differentiates "
-                "with respect to the design.",
+            traced = is_traced(value)
+            if traced and (
+                np.shape(value) != ()
+                or not jnp.issubdtype(jnp.result_type(value), jnp.floating)
+            ):
+                raise ValueError(
+                    f"with_offsets: the offset of port {name!r} must be a real "
+                    f"scalar in m, got {value!r}."
+                )
+            distance = (
+                value
+                if traced
+                else static_float(
+                    value, f"with_offsets: the offset of port {name!r}", ""
+                )
             )
-            if distance < 0:
+            if not traced and distance < 0:
                 raise ValueError(
                     f"with_offsets: the offset of port {name!r} must be >= 0 m, "
                     f"got {distance}."
@@ -2944,8 +2963,15 @@ class DrivenResult:
             if (
                 name in self.port_modes
                 and self.port_modes[name].allow_evanescent
-                and distance != old[name]
+                and (traced or is_traced(old[name]) or distance != old[name])
             ):
+                if traced or is_traced(old[name]):
+                    raise NonDifferentiableError(
+                        f"with_offsets: port {name!r} keeps a mode below cutoff "
+                        "(allow_evanescent): its plane takes no shift, and zero "
+                        "cannot be checked on a traced distance. Pass a concrete "
+                        "distance."
+                    )
                 raise ValueError(
                     f"with_offsets: port {name!r} keeps a mode below cutoff "
                     "(allow_evanescent): shifting its plane would scale the "
@@ -2955,7 +2981,7 @@ class DrivenResult:
         factor = jnp.stack(
             [
                 self._plane_shift(p, new[p] - old[p])
-                if p in new and new[p] != old[p]
+                if p in new and (is_traced((new[p], old[p])) or new[p] != old[p])
                 else jnp.ones(len(self.s.frequency), dtype=complex)
                 for p in ports
             ],
@@ -2966,22 +2992,59 @@ class DrivenResult:
         return dataclasses.replace(
             self,
             s=dataclasses.replace(self.s, values=values),
-            offsets=tuple(new.items()),
+            offsets=new,
         )
 
-    def _plane_shift(self, port: str, distance: float) -> jax.Array:
-        """``(n_freq,)``: ``exp(gamma distance)`` of a wave or Floquet port.
+    def _plane_gamma(self, port: str) -> jax.Array:
+        """``(n_freq,)``: the propagation constant that moves a port's plane.
 
-        A Floquet port's factor is 1 where its order does not propagate (its
-        row reads 0 there, and ``exp(|gamma| d)`` would overflow).
+        A Floquet port's is 0 where its order does not propagate (its row
+        reads 0 there, and ``exp(|gamma| d)`` would overflow).
         """
         if port in self.port_modes:
-            gamma = jnp.asarray(_objective.constant(self.port_modes[port].gamma))
-            return jnp.exp(gamma * distance)
+            return jnp.asarray(_objective.constant(self.port_modes[port].gamma))
         order = self.diffraction_orders[port]
         propagating = jnp.asarray(_objective.constant(order.propagating))
         gamma = jnp.asarray(_objective.constant(order.gamma))
-        return jnp.exp(jnp.where(propagating, gamma, 0.0) * distance)
+        return jnp.where(propagating, gamma, 0.0)
+
+    def _plane_shift(self, port: str, distance: float) -> jax.Array:
+        """``(n_freq,)``: ``exp(gamma distance)`` of a wave or Floquet port."""
+        return jnp.exp(self._plane_gamma(port) * distance)
+
+    def _build_offsets(self) -> DrivenResult:
+        r"""This result with its traced offsets' derivative restored.
+
+        The host de-embedded S and the port waves at the concrete offsets; a
+        factor :math:`F_k = \exp(\mathrm{sg}(\gamma_k)(\ell_k -
+        \mathrm{sg}\,\ell_k))` on the rows of S, on its excited columns and
+        on the rows of `port_waves` has the value 1 and the derivative
+        :math:`\gamma_k` per unit of :math:`\ell_k`
+        (`gfem._adjoint.result_build.result_build_factor`). The result is
+        returned as it is when no offset is traced.
+        """
+        ports = self.s.ports
+        offsets = dict(self.offsets)
+        if not any(is_traced(v) for v in offsets.values()):
+            return self
+        n = len(self.s.frequency)
+        rows = jnp.stack(
+            [
+                result_build_factor(self._plane_gamma(p), offsets[p])
+                if p in offsets and is_traced(offsets[p])
+                else jnp.ones(n, dtype=complex)
+                for p in ports
+            ],
+            axis=1,
+        )
+        columns = [ports.index(p) for p in self.s.excited]
+        values = self.s.values * rows[:, :, None] * rows[:, None, columns]
+        waves = self.port_waves
+        if waves is not None:
+            waves = waves * rows[:, :, None]
+        return dataclasses.replace(
+            self, s=dataclasses.replace(self.s, values=values), port_waves=waves
+        )
 
     def __repr__(self) -> str:
         f = self.frequency
@@ -3061,6 +3124,7 @@ register_fields(
         "sources",
         "port_waves",
         "emitted_power",
+        "offsets",
     ),
 )
 

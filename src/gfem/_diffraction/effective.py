@@ -356,6 +356,13 @@ def effective_medium(
         )
     offset_in = cell.offsets.get(names[incident][0], 0.0)
     offset_tr = cell.offsets.get(names[transmitted][0], 0.0)
+    if is_traced((offset_in, offset_tr)):
+        raise NonDifferentiableError(
+            f"{who}: the retrieval reads the slab's thickness from the ports' "
+            "offsets as a number (the check that it is positive); an offset "
+            "computed inside jax.grad, jax.jit or jax.vmap is not available "
+            "here. Pass concrete offsets."
+        )
     plane_in = f_in.origin + offset_in * f_in.normal
     plane_tr = f_tr.origin + offset_tr * f_tr.normal
     if np.linalg.norm(f_in.normal + f_tr.normal) > IN_PLANE_SINE:
