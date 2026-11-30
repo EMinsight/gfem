@@ -1360,9 +1360,23 @@ SHARED_LOSSY_TAN_DELTA = {"shared": 0.0, "shared_lossy": 0.05}
 HYBRID_FREQUENCIES = (55e9, 65e9)
 HYBRID_GRID = tuple(float(f) for f in np.linspace(52e9, 68e9, 9))
 HYBRID_SAMPLES = (HYBRID_GRID[0], HYBRID_GRID[8], HYBRID_GRID[4], HYBRID_GRID[2])
-#: Max relative gradient difference, adjoint vs reciprocity, per solver
-#: (measured 6.2e-15 and 1.7e-13; direct reached 2.8e-14 on MKL in CI).
-SHARED_SURFACE_RECIPROCITY = {"direct": 1e-13, "bddc_gmres": 5e-13}
+#: Max relative gradient difference, adjoint vs reciprocity, per solver. The
+#: two gradients come from separate solves (every port excited, then p1_m1
+#: alone), so the bound is their round-off, not a symmetry slack.
+#: direct: off MKL each solve is a threaded sparse Cholesky refined to
+#: round-off, whose bits change with the thread count and from run to run.
+#: Measured over 1, 2, 4 and 8 threads, three runs each, lossless and lossy
+#: leads: the gap reached 8.5e-14 (1.1e-13 in CI, 2.8e-14 on MKL), two runs'
+#: full gradients differed by up to 1.3e-13 and any run's adjoint gradient
+#: from any run's full one by up to 1.4e-13 (about 600 unit round-offs),
+#: while the gap averaged over the runs is 0.8e-14 lossless, 1.7e-14 lossy:
+#: the modal corrections are symmetric to round-off. On 2x to 4x finer grids
+#: the gap grows to 2e-13 to 6.5e-13, as the round-off does with the
+#: condition number. 5e-13 leaves a factor 3.5 over the worst pair here.
+#: bddc_gmres: the gap is GMRES's 1e-12 tolerance, the same at every thread
+#: count (runs agree to 4e-15) and falling with it (2e-11 at 1e-10, 3.5e-15
+#: at 1e-14); measured 1.65e-13, 5e-13 leaves a factor 3.
+SHARED_SURFACE_RECIPROCITY = {"direct": 5e-13, "bddc_gmres": 5e-13}
 #: Relative value and gradient differences, adaptive vs full, at the samples
 #: (measured 5.6e-11 and below 1e-9).
 SHARED_SURFACE_ADAPTIVE = (2e-10, 3e-9)
