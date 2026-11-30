@@ -18,7 +18,7 @@ from numpy.typing import ArrayLike
 
 from gfem import _objective
 from gfem._adjoint.result_build import result_build_factor
-from gfem._checks import is_traced, static_float
+from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
 from gfem._field import Field, FieldMap, ReducedFields
 from gfem._pytree import NamedValues, float_view, readonly, register_fields
@@ -964,6 +964,9 @@ class KerrDrivenResult:
             ramp: ``"up"`` or ``"down"``.
 
         Raises:
+            NonDifferentiableError: The result's frequencies are computed inside
+                `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
+                concrete one to `gfem.Driven`), or index the kept fields by row.
             KeyError: The fields were not kept, or ``power`` was not requested.
             ValueError: ``ramp`` is not ``"up"`` or ``"down"``.
         """
@@ -1884,6 +1887,9 @@ class NetworkParameters:
             The network of the chosen ports.
 
         Raises:
+            NonDifferentiableError: The result's frequencies are computed inside
+                `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
+                concrete one to `gfem.Driven`), or index the kept fields by row.
             ImportError: scikit-rf is not installed.
             TypeError: The values are computed inside `jax.grad`, `jax.jit`
                 or `jax.vmap`; export the result outside them.
@@ -1891,6 +1897,7 @@ class NetworkParameters:
                 one, a chosen port was not excited, or a chosen port has no
                 reference impedance (scikit-rf could not label S with it).
         """
+        require_fixed_frequency(self.frequency, "NetworkParameters.to_skrf")
         if is_traced(self.values) or is_traced(self.z_ref):
             raise TypeError(
                 "NetworkParameters.to_skrf needs concrete values and cannot run "
@@ -2809,6 +2816,7 @@ class DrivenResult:
                 solved.
             KeyError: ``excite`` is neither an excited port nor a source.
         """
+        require_fixed_frequency(self.s.frequency, "DrivenResult.e_field")
         if part not in _PARTS:
             raise ValueError(
                 "DrivenResult.e_field: part must be 'total', 'scattered' or "
@@ -2872,10 +2880,14 @@ class DrivenResult:
                 excited.
 
         Raises:
+            NonDifferentiableError: The result's frequencies are computed inside
+                `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
+                concrete one to `gfem.Driven`), or index the kept fields by row.
             ValueError: The result is not an Hz solve (read `e_field`), no
                 field was kept at ``frequency``, or ``excite`` is needed.
             KeyError: ``excite`` is not an excited port.
         """
+        require_fixed_frequency(self.s.frequency, "DrivenResult.h_field")
         if self.polarization != "Hz":
             solved = (
                 "the Ez polarization of a 2D model: its kept field is Ez"

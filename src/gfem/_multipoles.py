@@ -38,7 +38,7 @@ from gfem import _curved as curved
 from gfem import _incident
 from gfem._background import Background, lossless
 from gfem._boundaries import PMC, WavePort, surfaces_of
-from gfem._checks import check_fixed, is_traced
+from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import refuse_entry
 from gfem._far_field import _measure
 from gfem._field_kernels import engine
@@ -798,6 +798,7 @@ def _check_types(result: Any, model: Any, entry: str) -> None:
         raise TypeError(
             f"{entry} needs model= a gfem.Model, got {type(model).__name__}."
         )
+    require_fixed_frequency(result.s.frequency, entry)
 
 
 def _truncation_side(
@@ -882,6 +883,9 @@ def multipoles(
         A `Multipoles`.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result`` or ``model`` is of the wrong type; ``lmax`` is
             not an integer.
         KeyError: ``source`` is not a column of the result.
@@ -1080,6 +1084,9 @@ def current_moments(
         A `CurrentMoments`.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result`` or ``model`` is of the wrong type.
         KeyError: ``source`` is not a column of the result.
         ValueError: ``origin`` is not three finite numbers; ``source`` is a

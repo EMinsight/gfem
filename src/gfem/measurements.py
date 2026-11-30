@@ -74,7 +74,7 @@ from gfem import _curved as curved
 from gfem import _mpi, _objective, _probe
 from gfem._adjoint.measure import measure
 from gfem._beam_coupling import beam_coupling
-from gfem._checks import check_fixed, is_traced
+from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import entry_refusal, refuse_entry
 from gfem._far_field import FarField, far_field
 from gfem._materials import Material, _is_law, field_principal_values
@@ -1767,6 +1767,9 @@ def cross_sections(
         A `CrossSections`.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         KeyError: ``source`` is not a column of the result.
         ValueError: ``source`` is a port or a point dipole; the result keeps
             no field of it; ``intensity`` is missing for a
@@ -1791,6 +1794,7 @@ def cross_sections(
         raise TypeError(
             f"cross_sections needs model= a gfem.Model, got {type(model).__name__}."
         )
+    require_fixed_frequency(result.s.frequency, "cross_sections")
     kind = _column_kind(result, source)
     if kind is not None:
         raise ValueError(
