@@ -49,11 +49,14 @@ Gauss-Legendre quadrature: the closed antiderivative cancels for
 :math:`n \ge 1`. Radial and azimuthal beams use :math:`J_1`. The beam is
 beam-like only where :math:`\sqrt{2|\ell|} \ll k w_0`.
 
-Evaluation: :math:`e^{-a}g_m` is a function of :math:`X^2` only, the
-60-term Taylor series where :math:`|X^2| < \max(1/4, m^2)` and elsewhere the
-upward recurrence :math:`g_{m+1} = [(2m+1)g_m - g_{m-1}]/X^2` from the
-scaled :math:`e^{\pm iX - a}`, the same code for NumPy and `jax.numpy` (a
-double ``where`` keeps the derivative finite on the axis and the ring).
+Evaluation: :math:`e^{-a}g_m` is a function of :math:`X^2` only. In the
+circle :math:`|X| < m + 4` and in the disk :math:`|X|^2 <
+m(m+1)|\operatorname{Im}X|/5` it is Miller's downward recurrence
+:math:`g_{m-1} = (2m+1)g_m - X^2 g_{m+1}`, fitted to :math:`e^{-a}g_0` and
+:math:`e^{-a}g_1` by least squares; elsewhere the upward recurrence
+:math:`g_{m+1} = [(2m+1)g_m - g_{m-1}]/X^2` from the scaled
+:math:`e^{\pm iX - a}`; the same code for NumPy and `jax.numpy` (``where``
+on masked arguments keeps the derivative finite on the axis and the ring).
 """
 
 from __future__ import annotations
@@ -86,12 +89,17 @@ __all__ = [
     "values",
 ]
 
-#: The largest :math:`|\ell|`: the special functions are accurate to about
-#: :math:`10^{-13}` up to 22, and degrade beyond.
+#: The largest :math:`|\ell|`: the special functions to order 22 (the
+#: charge and the two derivatives) are accurate to about :math:`10^{-14}`.
 MAX_CHARGE = 20
-#: The series is used below :math:`|X^2| = \max(\text{_FLOOR}, m^2)`.
-_FLOOR = 0.25
-_TERMS = 60
+#: :math:`g_0, g_1` by their Taylor series below :math:`|X^2| = 4`, where the
+#: closed forms cancel: 16 terms are below :math:`10^{-18}` of the sum there.
+_SMALL = 4.0
+_TERMS = 16
+#: Miller's recurrence starts at this value: from it :math:`g_0, g_1`
+#: reach :math:`10^{-37}` to :math:`10^{82}` for orders 1 to 22, their
+#: squares far from both ends of the double range.
+_START = 1e-80
 #: Composite Gauss-Legendre of the power integral: panels by nodes.
 _PANELS = 16
 _NODES = 20
@@ -111,8 +119,38 @@ def _series(order: int) -> np.ndarray:
     return c[::-1].copy()
 
 
-_COEFFICIENTS = {m: _series(m) for m in range(MAX_CHARGE + 3)}
-_ODD_FACTORIAL = {m: float(math.prod(range(1, 2 * m + 2, 2))) for m in _COEFFICIENTS}
+_COEFFICIENTS = (_series(0), _series(1) / 3)
+
+
+def _plan(top: int) -> tuple[float, float, int]:
+    r"""Where Miller's recurrence to order ``top`` replaces the upward one.
+
+    The upward recurrence carries the round-off of its start in the second
+    solution :math:`y_m`, which grows against :math:`j_m` below
+    :math:`|X| \approx m` and, off the real axis, by about
+    :math:`e^{m(m+1)|\operatorname{Im}X|/|X|^2}`, as the two Hankel parts
+    drift apart: to order 22 it loses :math:`10^{9}` at :math:`X^2 = -488`,
+    in the focal plane inside the ring. It is kept outside the circle
+    :math:`|X| < m + 4` and the disk :math:`|X|^2 < D|\operatorname{Im}X|`,
+    :math:`D = m(m+1)/5`, where that exponent is below 5; there it is
+    measured within :math:`3\times10^{-14}` of
+    :math:`|g_m| + |X g_{m+1}|`, the local size of the solutions, against
+    60-digit references for every order to 22.
+
+    Inside, :math:`j_m` is the minimal solution as :math:`m \to \infty` for
+    every :math:`X`, so the downward recurrence from :math:`g_{N+1} = 0` is
+    stable and forgets its start as :math:`|j_N y_m/(y_N j_m)|`. That is below
+    round-off once :math:`N` exceeds :math:`|X|` by 18 to 25 on the real axis
+    (:math:`|X| \le 35`), by less off it, and as :math:`e^{-(N^2 - m^2)/|X|}`
+    on the imaginary axis: :math:`N = \max(m + 30, \sqrt{m^2 + 50D})` covers
+    both regions, measured to the same accuracy.
+
+    Returns:
+        The circle's radius, the disk's diameter :math:`D`, and :math:`N`.
+    """
+    radius, diameter = top + 4.0, top * (top + 1) / 5
+    depth = max(top + 30, math.ceil(math.sqrt(top * top + 50 * diameter)))
+    return radius, diameter, depth
 
 
 def _kind(source: Any) -> str:
@@ -248,27 +286,60 @@ def reference_intensity(source: Any, background: Background, frequency: float) -
 
 
 def _scaled(x2: Any, a: float, nmax: int, xp: ModuleType) -> list[Any]:
-    r""":math:`e^{-a}g_m(X)` for :math:`m = 0, \dots, m_\max`, entire in :math:`X^2`."""
-    away = xp.abs(x2) >= _FLOOR  # the recurrence is needed somewhere
-    safe = xp.where(away, x2, 1.0)
-    x = xp.sqrt(safe)
+    r""":math:`e^{-a}g_m(X)` for :math:`m = 0, \dots, m_\max`, entire in :math:`X^2`.
+
+    Miller's recurrence where `_plan` puts it, scaled by least squares on
+    :math:`g_0` and :math:`g_1`, which never vanish together: no division by
+    a zero of :math:`j_0`. Elsewhere the upward recurrence. Each branch is
+    evaluated at a harmless argument where it is not selected.
+    """
+    top = max(nmax, 1)
+    radius, diameter, depth = _plan(top)
+    size = xp.abs(x2)
+    # |X|^2 < D |Im X|, a disk tangent to the real axis at 0, squared:
+    # |X|^4 < D^2 (|X|^2 - Re X^2)/2
+    inner = (size < radius * radius) | (
+        size * size < diameter * diameter * (size - xp.real(x2)) / 2
+    )
+    w = xp.where(inner, x2, 0.0)
+    # g_0 and g_1 at w: the series where their closed forms cancel
+    small = xp.abs(w) < _SMALL
+    near = xp.where(small, w, 0.0)
+    far = xp.where(small, _SMALL + 1.0, w)
+    root = xp.sqrt(far)
+    plus, minus = xp.exp(1j * root - a), xp.exp(-1j * root - a)
+    sin, cos = (plus - minus) / 2j, (plus + minus) / 2
+    scale = math.exp(-a)
+    g0 = xp.where(
+        small, scale * xp.polyval(xp.asarray(_COEFFICIENTS[0]), near), sin / root
+    )
+    g1 = xp.where(
+        small,
+        scale * xp.polyval(xp.asarray(_COEFFICIENTS[1]), near),
+        (sin / root - cos) / far,
+    )
+    following, current = 0 * w, _START + 0 * w
+    miller = [current]
+    for m in range(depth, 0, -1):
+        following, current = current, (2 * m + 1) * current - w * following
+        miller.append(current)
+    f0, f1 = miller[-1], miller[-2]
+    fit = (g0 * xp.conj(f0) + g1 * xp.conj(f1)) / xp.real(
+        f0 * xp.conj(f0) + f1 * xp.conj(f1)
+    )
+    # the upward recurrence, at a point of its own region where Miller's is used
+    outer = xp.where(inner, (radius + diameter + 1.0) ** 2, x2)
+    x = xp.sqrt(outer)
     plus, minus = xp.exp(1j * x - a), xp.exp(-1j * x - a)
     sin, cos = (plus - minus) / 2j, (plus + minus) / 2
     previous, current = cos, sin / x
     upward = [current]
-    for m in range(nmax):
-        previous, current = current, ((2 * m + 1) * current - previous) / safe
+    for m in range(top):
+        previous, current = current, ((2 * m + 1) * current - previous) / outer
         upward.append(current)
-    scale = math.exp(-a)
-    out = []
-    for m in range(nmax + 1):
-        small = xp.abs(x2) < max(_FLOOR, m * m)
-        near = xp.where(small, x2, 0.0)
-        series = (
-            scale / _ODD_FACTORIAL[m] * xp.polyval(xp.asarray(_COEFFICIENTS[m]), near)
-        )
-        out.append(xp.where(small, series, upward[m]))
-    return out
+    return [
+        xp.where(inner, fit * miller[depth - m], upward[m]) for m in range(nmax + 1)
+    ]
 
 
 def _power(base: Any, exponent: int) -> Any:
