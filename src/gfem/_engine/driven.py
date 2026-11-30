@@ -3934,7 +3934,10 @@ def _direct_set(model: Model, order: int) -> DirectSetCount:
     """The direct set of ``model``'s electromagnetic domain at ``order``, counted.
 
     The cells `solve_cells` hands the builder, in the mesh's order, so the
-    count is the built set's.
+    count is the built set's. The nodes are the mesh's own where they are
+    concrete (a moved mesh's set is the built one's); under tracing they are
+    the imported nodes, since a traced array cannot be read and the count
+    only picks the solver.
     """
     mesh = model.mesh
     active = model._domain_of("em").active  # noqa: SLF001
@@ -3942,7 +3945,10 @@ def _direct_set(model: Model, order: int) -> DirectSetCount:
     if model.pml is not None:
         tags = [mesh.region(name).tag for name in model.pml.regions]
         pml = np.isin(mesh.tetrahedron_tags[active], tags)
-    return direct_set_count(mesh.nodes, mesh.tetrahedra[active], order, pml)
+    nodes = mesh.imported_nodes if is_traced(mesh.nodes) else mesh.nodes
+    return direct_set_count(
+        np.asarray(nodes, float), mesh.tetrahedra[active], order, pml
+    )
 
 
 def _resolve(
