@@ -68,6 +68,9 @@ UM = 1e-6
 ALL = ("-x", "+x", "-y", "+y", "-z", "+z")
 SUB, FILM, AIR = gfem.Material(eps_r=2.25), gfem.Material(eps_r=4.0), gfem.Material()
 PARTICLE = gfem.Material(eps_r=6.0)
+#: The readers' particle absorbs, so that the corrected power and the
+#: absorption cross section are not zero (a lossless one has both at round-off).
+LOSSY_PARTICLE = gfem.Material(eps_r=6.0, tan_delta=0.2)
 #: The substrate/film and film/air planes, m.
 Z0, Z1 = 0.25 * UM, 0.5 * UM
 #: The film's (and the substrate's, over the ground) thickness, m.
@@ -178,6 +181,7 @@ class Case:
         model = self.model.replace(
             mesh=self.mesh.with_nodes(self.x0 + t * self.velocity),
             background=self.stack(t),
+            materials={**MATERIALS, "particle": LOSSY_PARTICLE},
         )
         result = gfem.solve(model, problem, options=options)
         total = result.e_field(F)
