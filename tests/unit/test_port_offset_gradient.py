@@ -268,7 +268,8 @@ def test_a_cascade_exposed_port_is_the_closed_form(tmp_path):
 
 # --- the same gradient through a solve with the offset and through with_offsets --
 
-#: The relative gap of the two gradients (two solves), see `test_the_gradient_through`.
+#: The relative gap of the two gradients (two solves): $\max(10^{-13}, 10\times$
+#: the thread spread $3.2\times10^{-15})$, measured in the docstring below.
 SHIFT_GATE = 1e-13
 
 
@@ -291,9 +292,13 @@ def test_the_gradient_through_a_port_offset_is_the_one_through_with_offsets(wave
     The two gradients come from different solves (the first with the offsets
     de-embedded on the host, the second shifted by the traced factor on the
     zero-offset result), so they differ by the solves' rounding. Measured
-    over 1, 2, 4 and 8 threads, the gradient of the first moves by a relative
-    SPREAD of one threaded solve against another; the gate is
-    $\max(10^{-13}, 10 \times \mathrm{spread})$.
+    over 1, 2, 4 and 8 threads (one script, the lossy `wave_line` at both
+    planes, order 2, direct solver), the gradient of either route moves by a
+    relative $3.2\times10^{-15}$ at most (port 1: $-830.55003647029\ldots$
+    from $\ldots2988$ to $\ldots3014$ over the thread counts, a change of
+    $2.6\times10^{-12}$; port 2: $2.4\times10^{-12}$), so the gate is
+    $\max(10^{-13}, 10 \times \mathrm{spread}) = 10^{-13}$. Within one thread
+    count the two routes differ by $8\times10^{-16}$ at most.
     """
     model = wave_line(wave, "lossy")
     zero = gfem.solve(_zero_planes(model), gfem.Driven(FREQUENCIES), options=OPTIONS)
