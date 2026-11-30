@@ -21,7 +21,7 @@ The cases:
 
 - a particle on a film on a substrate in a box wrapped in a layer on every
   side, under a plane wave from the top (TE and TM, orders 1 and 2): a probe
-  :math:`|E|^2` above the particle and the kept total field's coefficient
+  :math:`|E|^2` in the substrate and the kept total field's coefficient
   norm by the film-top plane;
 - the split is only meaningful as a sum: the node term alone is far off, and
   a plane's points read the layer above instead of the one below (a
@@ -44,6 +44,7 @@ solve, about :math:`\delta = 10^{-15}` relative per evaluation, is
 far below the :math:`10^{-6}` gate. The measured errors, in each test.
 """
 
+import dataclasses
 from pathlib import Path
 
 import jax
@@ -74,11 +75,15 @@ STEP = 1e-3 * THICKNESS
 F = pc.F0
 #: From the top, off every axis.
 THETA, PHI = np.pi - 0.5, 0.3
-#: In the air above the particle, inside the moving ramp, off every face of
-#: the grid's tetrahedra (its local coordinates in its cell, 0.28, 0.56 and
-#: 0.88, are distinct): a probe point on a face would read a field whose
-#: normal component jumps there.
-PROBE = np.array([[0.41, 0.57, 0.86]]) * UM
+#: Probe points off every face of the grid's tetrahedra (local coordinates
+#: in their cell 0.28, 0.56 and 0.88, all distinct: on a face the field's
+#: normal component jumps), in elements the node map holds: a probe has no
+#: shape gradient, and in a held element its reading is a fixed combination
+#: of the coefficients, so reading it on the field's mesh without the nodes'
+#: gradient is exact. In the substrate, below the film-top plane's ramp:
+PROBE = np.array([[0.41, 0.57, 0.11]]) * UM
+#: In the air above the particle, above the ground plane's ramp:
+PROBE_ABOVE = np.array([[0.41, 0.57, 0.86]]) * UM
 DATA = Path(__file__).parents[1] / "unit" / "data"
 
 
@@ -136,8 +141,9 @@ def _ground_hat(z):
 class Case:
     """A model, its node map's velocity, and the stack moved with it."""
 
-    def __init__(self, mesh, model, hat, stack):
+    def __init__(self, mesh, model, hat, stack, probe):
         self.mesh = mesh
+        self.probe = probe
         self.model = model
         self.x0 = jnp.asarray(mesh.imported_nodes)
         velocity = np.zeros(self.x0.shape)
@@ -155,7 +161,8 @@ class Case:
         if planes:
             model = model.replace(background=self.stack(t))
         field = gfem.solve(model, problem, options=options).e_field(F)
-        probe = jnp.sum(jnp.abs(field.at(PROBE)) ** 2)
+        held = dataclasses.replace(field, mesh=jax.lax.stop_gradient(field.mesh))
+        probe = jnp.sum(jnp.abs(held.at(self.probe)) ** 2)
         return jnp.stack([probe, jnp.sum(jnp.abs(field.coefficients) ** 2)])
 
 
@@ -175,7 +182,7 @@ def film(tmp_path_factory):
         pml=gfem.PML(["pml_sub", "pml_film", "pml_air"]),
         background=_stack(0.0),
     )
-    return Case(mesh, model, _hat, _stack)
+    return Case(mesh, model, _hat, _stack, PROBE)
 
 
 @pytest.fixture(scope="module")
@@ -197,7 +204,7 @@ def grounded(tmp_path_factory):
         pml=gfem.PML([k for k in materials if k.startswith("pml_")]),
         background=_stack(0.0, ground=0.0),
     )
-    return Case(mesh, model, _ground_hat, lambda t: _stack(t, ground=0.0))
+    return Case(mesh, model, _ground_hat, lambda t: _stack(t, ground=0.0), PROBE_ABOVE)
 
 
 def _problem(polarization):
@@ -369,7 +376,7 @@ def test_the_incident_part_readers_refuse_traced_planes(film, reader):
 
 
 def test_a_solve_without_an_incident_column_has_no_plane_gradient(film):
-    dipole = gfem.ElectricDipole("d", position=PROBE[0], moment=(0, 1e-28, 0))
+    dipole = gfem.ElectricDipole("d", position=PROBE_ABOVE[0], moment=(0, 1e-28, 0))
     problem = gfem.Driven(F, sources=dipole, keep_fields=True)
 
     @jax.jit
