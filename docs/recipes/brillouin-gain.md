@@ -219,8 +219,8 @@ d ln G / d ln E = -1.00000
   pairs of two different modes ($q = \beta_p \mp \beta_s$) raise `ValueError`.
 - A lossless optical section, with $\mu_r = 1$ for the backward gain; a lossy
   one raises `NotImplementedError`, as does a 2D model.
-- The optical mode is held constant, and the call does not run inside
-  `jax.jit`.
+- The optical mode is held constant. The call runs under `jax.jit` with the
+  optical model closed over (built outside the jitted function).
 - A mechanical mode with no loss ($Q_m$ unset) has no linewidth and raises
   `ValueError`.
 - The peak gain only: the Lorentzian has the full width at half maximum

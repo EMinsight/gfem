@@ -593,51 +593,55 @@ def test_a_port_section_off_the_plane_z_const_raises_before_the_mode_solve(
         _shift(sideways, acoustic)
 
 
-def test_the_optical_node_coordinates_raise_under_grad(model, acoustic):
-    # they move the mode and the points the acoustic fields are read at
-    def f(nodes):
-        moved = gfem.mesh.Mesh(nodes, model.mesh._topology)
-        return _shift(model.replace(mesh=moved), acoustic).delta_n_eff_per_volt.real
+def test_the_optical_node_coordinates_match_finite_differences(rough, acoustic_mesh):
+    # The optical mesh moves in x and y; the acoustic fields are held in space.
+    # Order-2 fields with a curved displacement (u_i = c_i x^2) have a strain
+    # that varies with x, so the points a strain is read at matter besides the
+    # mode and its weights; the fields are exact polynomials, so their gradient
+    # reading is continuous across the acoustic mesh's faces and the points
+    # cannot cross a jump (no cell guard is needed). The direction moves the
+    # N = 86 optical nodes by h / sqrt(2 N) ~ 8e-11 m each at h = 1e-9 m.
+    # Truncation h^4 J^(5)/30 and round-off 1.5 delta / (h |J'|) with delta of
+    # one mode solve, 1e-15, put the error near 4e-9 against the 1e-6 gate
+    # (measured 4e-9 at h = 1e-9, 3e-7 at 3e-9, 4e-5 at 1e-8: truncation, h^4).
+    # The points' share of the gradient is 5e-3 of it, well above that error.
+    a = np.array([(1.0 + 0.5j) * STRAIN, (-0.5 + 2.0j) * STRAIN])
+    e = np.array([(1.0 - 0.7j) * FIELD, (0.3 + 1.0j) * FIELD])
+    strains, fields = _lateral(a, e)
+    curvature = np.zeros((len(ACOUSTIC), 3), complex)
+    curvature[:, 0] = [5e2, -3e2j]
+    curvature[:, 2] = [2e2j, 4e2]
+    acoustic = _uniform(acoustic_mesh, strains, fields, order=2, curvature=curvature)
+    optical = _optical(rough, _film())
+    x0 = jnp.asarray(rough.nodes)
 
-    with pytest.raises(
-        gfem.NonDifferentiableError, match=r"node coordinates.*stop_gradient"
-    ):
-        jax.jacrev(f)(jnp.asarray(model.mesh.nodes))
+    def objective(nodes):
+        moved = gfem.mesh.Mesh(nodes, rough._topology)
+        shift = _shift(optical.replace(mesh=moved), acoustic)
+        return _objective(shift.delta_n_eff_per_volt)
+
+    d = np.random.default_rng(8).standard_normal(x0.shape)
+    d[:, 2] = 0.0
+    d /= np.linalg.norm(d)
+    _assert_gradient_matches(objective, x0, [d], step=1e-9)
 
 
-def test_a_traced_optical_permittivity_raises_under_grad_with_the_stop_gradient_advice(
-    coarse, acoustic
-):
-    # the mode is held constant: its derivative in eps_r would be missing
-    def f(eps):
+@pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
+def test_a_traced_loss_of_the_film_raises(coarse, acoustic, name):
+    # the weights are those of a lossless section: a loss derivative is not there
+    def f(x):
         film = gfem.MaterialField(
-            eps_r=eps,
+            eps_r=jnp.asarray(eo.LN_OPTICAL),
             axes=X_CUT,
             photoelastic_tensor=jnp.asarray(P_LN),
-            electro_optic_tensor=jnp.asarray(R_LN),
+            **{name: x},
         )
         return _shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt.real
 
-    with pytest.raises(gfem.NonDifferentiableError, match="acousto-optic shift"):
-        jax.jacrev(f)(jnp.asarray(eo.LN_OPTICAL))
-
-
-def test_a_traced_optical_input_raises_before_the_acoustic_fields_are_read(
-    coarse, acoustic_mesh
-):
-    # the mechanical domain misses the film: reading the strain would raise a
-    # ValueError, so the refusal of the traced eps_r must come first
-    strains, fields = _lateral(np.full(2, STRAIN), np.full(2, FIELD))
-    no_u = _uniform(acoustic_mesh, strains, fields, mechanical=("below",))
-
-    def f(eps):
-        film = gfem.MaterialField(
-            eps_r=eps, axes=X_CUT, photoelastic_tensor=jnp.asarray(P_LN)
-        )
-        return _shift(_optical(coarse, film), no_u).delta_n_eff_per_volt.real
-
-    with pytest.raises(gfem.NonDifferentiableError, match="acousto-optic shift"):
-        jax.jacrev(f)(jnp.asarray(eo.LN_OPTICAL))
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+    ):
+        jax.jacrev(f)(jnp.zeros(3))
 
 
 # --- gradients ---------------------------------------------------------------------
@@ -703,6 +707,49 @@ def test_a_tensor_gradient_matches_finite_differences(
     _assert_gradient_matches(
         objective, jnp.zeros(shape), fd.unit_directions(rng, shape, 1), step=1.0
     )
+
+
+def test_the_optical_permittivity_of_the_film_matches_finite_differences(
+    rough, acoustic
+):
+    # The mode, the weights and the permittivity factors of the photoelastic and
+    # electro-optic changes all move with the principal values; the response is
+    # stiff (the guided polarizations are nearly degenerate). Measured relative
+    # errors of the fourth-order difference (error ~ h^4 J^(5)/30): 4e-4 and 2e-3
+    # at h = 1e-2, 3e-8 and 2e-7 at h = 1e-3 (the two directions). The round-off
+    # is 1.5 delta |J| / (h |J' d|) ~ 1.5e-15 * 1e1 / 1e-3 = 2e-11 (delta of one
+    # mode solve), so h = 1e-3 sits under the 1e-6 gate on both sides.
+    def objective(eps):
+        film = gfem.MaterialField(
+            eps_r=eps,
+            axes=X_CUT,
+            photoelastic_tensor=jnp.asarray(P_LN),
+            electro_optic_tensor=jnp.asarray(R_LN),
+        )
+        return _objective(_shift(_optical(rough, film), acoustic).delta_n_eff_per_volt)
+
+    eps = jnp.asarray(eo.LN_OPTICAL)
+    grad = jax.grad(objective)(eps)
+    assert np.isfinite(np.asarray(grad)).all()
+    assert np.abs(np.asarray(grad)).max() > 0
+    _assert_gradient_matches(
+        objective,
+        eps,
+        fd.unit_directions(np.random.default_rng(6), eps.shape, 2),
+        step=1e-3,
+    )
+
+
+def test_a_solved_mode_serves_the_shift(model, acoustic, shift):
+    mode = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    again = gfem.acousto_optic_shift(model, acoustic, mode=mode)
+    # two solves of one problem: eigensolver tolerance 1e-10 over a mode gap of
+    # order one and the threaded factorization's 1e-12 scatter; gate 1e-9
+    np.testing.assert_allclose(
+        again.delta_n_eff_per_volt, shift.delta_n_eff_per_volt, rtol=1e-9
+    )
+    with pytest.raises(ValueError, match=r"frequency.*mode result's"):
+        gfem.acousto_optic_shift(model, acoustic, mode=mode, frequency=1.01 * FREQUENCY)
 
 
 def test_the_forward_under_grad_equals_the_plain_forward(rough, acoustic):

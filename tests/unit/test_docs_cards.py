@@ -141,7 +141,9 @@ TAGS = {
     "physics/integrated-photonics": "Gradients: shape, materials, sheet fill",
     "physics/nonlinear-and-quantum-optics": "",
     "physics/electro-optics": "Gradients: shape, materials",
-    "physics/heat-and-thermo-optics": "Gradients: materials, sheet fill, sources",
+    "physics/heat-and-thermo-optics": (
+        "Gradients: shape, materials, sheet fill, sources"
+    ),
     "physics/mechanics-and-acoustics": "Gradients: shape, materials",
     "physics/free-space-scattering": "Gradients: shape, materials, sheet fill",
     "physics/periodic-surfaces": "Gradients: shape, materials, sheet fill",

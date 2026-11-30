@@ -38,10 +38,10 @@ from gfem._materials import (
 )
 from gfem._optical_shift import (
     _check_model,
-    _frequency,
     _lossy,
     _mode_weights,
     _region_rows,
+    _request,
     _section,
     _wave_port,
 )
@@ -51,7 +51,7 @@ from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
     from gfem.model import Model
-    from gfem.results import PiezoelectricResult
+    from gfem.results import PiezoelectricResult, PortModeResult
 
 __all__ = ["AcoustoOpticShift", "acousto_optic_shift"]
 
@@ -91,7 +91,7 @@ _SHIFT = _Caller(
 class AcoustoOpticShift:
     r"""The first-order acousto-optic shift of a wave port's mode, per volt.
 
-    The mode is solved once on the optical model and held constant: the
+    The mode is solved once on the optical model: the
     shift is exactly linear in the acoustic fields and in the photoelastic
     and electro-optic tensors. Per volt means per volt on the terminal whose
     kept fields were read (1 V there, 0 V on the other terminals and the
@@ -109,7 +109,7 @@ class AcoustoOpticShift:
         acoustic_frequency: The acoustic frequencies, Hz, ``(n_f,)``, those the
             result kept fields at for ``terminal`` (static, not differentiable).
         n_eff: The unperturbed effective index (real; the section is
-            lossless), a constant.
+            lossless), differentiable with the mode.
         delta_n_eff_per_volt: :math:`\delta n = \partial n_\mathrm{eff} /
             \partial V` at each acoustic frequency, 1/V, complex ``(n_f,)``:
             ``photoelastic_per_volt + electro_optic_per_volt``.
@@ -292,8 +292,12 @@ def _check_plane(
     section's points projected onto :math:`(x, y)`: another orientation of the
     section would read the fields along one line, with no error.
     """
-    z = np.asarray(mesh.nodes, float)[np.asarray(mesh.triangles)[faces]][..., 2]
-    extent = np.ptp(np.asarray(mesh.nodes, float), axis=0).max()
+    # traced nodes are read at the imported ones, as the shifts' sections are
+    nodes = np.asarray(
+        mesh.imported_nodes if is_traced(mesh.nodes) else mesh.nodes, float
+    )
+    z = nodes[np.asarray(mesh.triangles)[faces]][..., 2]
+    extent = np.ptp(nodes, axis=0).max()
     if np.ptp(z) > 1e-9 * extent:
         raise ValueError(
             f"{caller.owner}: wave port {port!r} is not in a plane z = const: the "
@@ -427,17 +431,25 @@ def _crystal(
     )
 
 
-def _points(mesh: Any, tets: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray]:
+def _points(mesh: Any, tets: np.ndarray, order: int) -> tuple[Any, np.ndarray]:
     """The rule's points of ``tets`` in the optical section, ``(n q, 2)``, and weights.
 
     The points of the quadrature rule `_static_field` uses (exact for the
-    gradient of a field of ``order``), projected onto :math:`(x, y)`.
+    gradient of a field of ``order``), projected onto :math:`(x, y)`. Under
+    traced nodes they are built in JAX, so that they differentiate with the
+    optical nodes (the acoustic fields held in space).
     """
     from gfem import _probe
 
     bary, weights = _probe.engine().tetrahedron_rule(max(order - 1, 0))
-    corners = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[tets]]
-    return np.einsum("qk,nkd->nqd", bary, corners)[..., :2].reshape(-1, 2), weights
+    corner_index = np.asarray(mesh.tetrahedra)[tets]
+    if is_traced(mesh.nodes):
+        corners = jnp.asarray(mesh.nodes, float)[corner_index]
+        points = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners)
+    else:
+        corners = np.asarray(mesh.nodes, float)[corner_index]
+        points = np.einsum("qk,nkd->nqd", bary, corners)
+    return points[..., :2].reshape(-1, 2), weights
 
 
 def _moved(field: Any, offset: jax.Array, moved: dict[int, Any]) -> Any:
@@ -560,10 +572,10 @@ def acousto_optic_shift(
     model: Model,
     acoustic: PiezoelectricResult,
     *,
-    port: str,
-    frequency: float,
+    port: str | None = None,
+    frequency: float | None = None,
     terminal: str | None = None,
-    mode: int | None = None,
+    mode: int | PortModeResult | None = None,
     offset: Any = (0.0, 0.0),
 ) -> AcoustoOpticShift:
     r"""The first-order acousto-optic shift of a wave port's mode, per volt.
@@ -617,9 +629,19 @@ def acousto_optic_shift(
     of a `gfem.MaterialField`, every input of the piezoelectric solve through
     the kept fields (its materials, geometry and the acoustic node maps of
     `gfem.Mesh.with_nodes`, which are Eulerian as in `gfem.strain`: the fields
-    are read at fixed optical points), and ``offset``. The optical mode is held
-    constant, so the optical model's own inputs are not reached: the mode part
-    of a waveguide width's derivative is a finite difference over a remesh.
+    are read at fixed optical points), ``offset``, and the optical model's
+    ``eps_r`` and ``mu_r``, through the mode and the tensors' own
+    permittivity factors, and the optical model's node coordinates, through
+    the mode and the points the acoustic fields are read at (the fields held
+    in space). A loss of a section region (``tan_delta``,
+    ``conductivity``, a complex ``eps_r``) has no derivative: the shift weighs
+    the mode of a lossless section.
+
+    ``mode`` may be a `gfem.PortModeResult` of ``model`` (one frequency, not
+    bent) to solve the mode once for several shifts: ``port`` and
+    ``frequency`` may then be left out and must equal the result's when given.
+    To differentiate the optical model, solve the mode with `gfem.solve`
+    on the model passed here, inside the differentiated function.
 
     The shift is linear in the fields, so the shifts of several terminals add,
     each times its drive. A push-pull modulator's two arms, ``a`` and ``b``
@@ -649,12 +671,12 @@ def acousto_optic_shift(
         model: The optical model.
         acoustic: A `gfem.PiezoelectricResult` that kept its fields
             (``keep_fields=True``).
-        port: The wave port's name.
-        frequency: One optical frequency, Hz.
+        port: The wave port's name; optional with a ``mode`` result.
+        frequency: One optical frequency, Hz; optional with a ``mode`` result.
         terminal: The terminal whose kept fields (1 V on it) are read, or
             ``None`` for the result's only terminal.
-        mode: Which mode (1 = the most propagating), or ``None`` for the wave
-            port's own.
+        mode: Which mode (1 = the most propagating), ``None`` for the wave
+            port's own, or the `gfem.PortModeResult` of that mode on ``model``.
         offset: ``(dx, dy)`` in m, where the optical section sits relative to
             the acoustic one: the acoustic fields are read at the optical
             points plus ``offset``.
@@ -663,9 +685,12 @@ def acousto_optic_shift(
         The shift at each kept acoustic frequency of ``terminal``.
 
     Raises:
-        TypeError: ``model`` is not a `gfem.Model`, or ``acoustic`` is not a
-            `gfem.PiezoelectricResult`.
-        ValueError: ``port`` is not a wave port of the model, a sequence of
+        TypeError: ``model`` is not a `gfem.Model`, ``acoustic`` is not a
+            `gfem.PiezoelectricResult`, or ``port`` or ``frequency`` is
+            missing with an int or ``None`` ``mode``.
+        ValueError: ``port`` is not a wave port of the model, ``port`` or
+            ``frequency`` differs from the ``mode`` result's, the result has
+            not one frequency, a sequence of
             frequencies is given, ``acoustic`` kept no fields, ``terminal``
             is unknown or ambiguous, ``offset`` is not two finite numbers, no
             element of the section has a tensor, or an element lies outside
@@ -676,28 +701,21 @@ def acousto_optic_shift(
         NotImplementedError: The model is on a 2D mesh (a 2D `gfem.PortMode`
             is a line mode) or the section is lossy (a complex ``eps_r``, a
             ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
-            law).
-        NonDifferentiableError: Under `jax.grad`, an input of the optical
-            model other than the tensors (its ``eps_r``, ``tan_delta``,
-            ``mu_r``, ``conductivity`` or node coordinates): the mode is held
-            constant.
+            law), or ``mode`` is a bent result.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region (a
+            lossless mode has no derivative with respect to a loss), or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     _check_model(model, _OWNER)
     name, kept = _check_acoustic(acoustic, terminal)
-    f = _frequency(frequency, _OWNER)
+    request = _request(_OWNER, port, frequency, mode)
+    port, f = request.port, request.frequency
     shift = _offset(offset)
     faces, tets = _section(model, _wave_port(model, port))
     crystal = _crystal(model, port, tets)
-    _check_optical_fixed(model)
-    if is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            f"{_OWNER}: gfem cannot differentiate the acousto-optic shift with "
-            "respect to the optical model's node coordinates: the mode and the "
-            "points the acoustic fields are read at are held constant. Wrap them "
-            "in jax.lax.stop_gradient to use their value without their "
-            "derivative."
-        )
     _check_plane(model.mesh, faces, port)
     owner = f"{_OWNER} (wave port {port!r})"
     rows = crystal.rows
@@ -730,7 +748,7 @@ def acousto_optic_shift(
             moved=moved,
         )
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, mode, faces, tensor=True, rule=_weights_rule()
+        model, port, f, request.mode, faces, tensor=True, owner=_OWNER
     )
     if mean_s is not None:
         eta = jnp.einsum("nIJ,fnJ->fnI", crystal.p[ip], mean_s)
@@ -751,9 +769,3 @@ def acousto_optic_shift(
         electro_optic_per_volt=er,
         phase_per_length_per_volt=k0 * delta,
     )
-
-
-def _weights_rule() -> type:
-    from gfem._engine.electro_optic import AcoustoOpticWeightsRule
-
-    return AcoustoOpticWeightsRule

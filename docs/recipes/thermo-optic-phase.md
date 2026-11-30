@@ -178,8 +178,8 @@ across the section, and the section's own.
 
 ## Limits
 
-- First order in the rise, with the mode held constant: the mode's own
-  change with temperature is left out.
+- First order in the rise: the mode is the unperturbed one, and its own change
+  with temperature is left out.
 - A lossless optical section only: no metal, absorber or `tan_delta` in the
   optical solve's regions.
 - The coefficient is constant per material: no temperature-dependent $dn/dT$, no

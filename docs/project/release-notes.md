@@ -71,6 +71,7 @@ Electro-optics:
 - **Capacitance per length.** `ElectrostaticResult.capacitance_per_length` gives
   the Maxwell capacitance matrix of a cross-section, and the result's repr now
   prints it ({doc}`../recipes/electro-optic-phase`).
+- **Optical gradients of the shifts.** The thermo-optic, electro-optic, plasma-dispersion and acousto-optic shifts differentiate with respect to the optical model's permittivity, permeability and node coordinates, so the ridge width and the gap give the voltage-length product one gradient ({doc}`../recipes/electro-optic-gradient`).
 - **Modulator tutorial.** A push-pull thin-film lithium niobate modulator
   computes its voltage-length product and co-designs the electrode gap and the ridge width
   ({doc}`../tutorials/modulator`).

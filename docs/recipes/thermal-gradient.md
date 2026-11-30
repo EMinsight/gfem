@@ -97,9 +97,10 @@ phase: 3.1454 rad
 
 - `jax.grad` differentiates with respect to any argument that reaches a
   material, a source or a drive; `argnums` picks them.
-- The mode is held constant: the gradient goes through each element's weight,
-  not through the mode, so the optical permittivity cannot be an input (see
-  "What raises").
+- The mode is solved by the shift, so the gradient also goes through the mode:
+  the optical `eps_r`, `mu_r`, a sheet's fill and the window's node
+  coordinates can be inputs, if the mode is solved inside the differentiated
+  function (see "What raises"). The rise is held in space while the nodes move.
 - The heater stays out of the optical solve: a traced electrical conductivity
   in a solved region cannot give a mode.
 
@@ -217,11 +218,13 @@ The full table, with how each mark is checked, is on {doc}`../capabilities`.
 
 Rather than return a wrong value, these raise:
 
-- the optical model's `eps_r`, `tan_delta`, `mu_r`, `conductivity` and node
-  coordinates under `thermo_optic_shift` or `route_phase`
-  ({py:obj}`gfem.NonDifferentiableError`): the shift holds its mode constant
-  (a {py:obj}`gfem.PortMode` result differentiates on its own, but not
-  through the shift in this version);
+- the optical model's `tan_delta`, `conductivity` or a complex `eps_r` under
+  `thermo_optic_shift` or `route_phase`
+  ({py:obj}`gfem.NonDifferentiableError`): the shift weighs the mode of a
+  lossless section, which has no derivative with respect to a loss;
+- the optical model's `eps_r` or `mu_r` with a `mode=` result solved outside
+  the differentiated function: its field carries no derivative, so solve the
+  mode inside;
 - the node coordinates of a thermal or DC conduction model (a shape
   gradient);
 - {py:func}`gfem.rise_time` and {py:func}`gfem.time_constant` of a traced
@@ -232,8 +235,10 @@ Rather than return a wrong value, these raise:
 
 ## Limits
 
-- The gradient is of the first-order phase, with the mode held constant: it
-  does not include how the mode itself moves with the permittivity.
+- The gradient is of the first-order phase: the mode is the unperturbed one,
+  and the gradient includes how it moves with the optical model's inputs, not
+  how the temperature moves it. When the optical nodes move, the rise is held
+  in space.
 - The materials are constant: there is no temperature-dependent property to
   differentiate through.
 - MPI ranks and the GPU solver do not run thermal problems.

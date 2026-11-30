@@ -232,8 +232,9 @@ ROWS = {
         "port waves and kept fields of the intensity-dependent ramp states",
         front=False,
     ),
-    # measurements of a rise on a held mode: the mode's
-    # inputs raise, the rise and the thermo-optic coefficient differentiate
+    # measurements of a rise on the section's mode: its loss inputs raise,
+    # the rise, the thermo-optic coefficient and the mode's inputs differentiate
+    # (the node coordinates of the window too, the rise held in space)
     "thermo_optic_shift": Row(
         "Thermo-optic shift", "phase per length of a section", front=False
     ),
@@ -560,12 +561,6 @@ RAISES_LABELS = {
         "`characteristic_impedance` of a port mode inside `jax.grad` (`Z_PV` on "
         "the result differentiates)"
     ),
-    "electro-optic shift x optical permittivity": (
-        "`electro_optic_shift`, with respect to the optical model's "
-        "permittivity, loss tangent, permeability or conductivity (the shift "
-        "holds the mode constant; the tensor, the static permittivity, the "
-        "drive and the electrode gap differentiate)"
-    ),
     "driven x port mode residual at a port-face design": (
         "The `residual` of a wave port's mode in a driven result, with respect "
         "to a design a wave port's mode reads (the backward error of the mode "
@@ -801,21 +796,16 @@ RAISES_LABELS = {
         "`KerrDriven` at a power on a turning point of its response curve, "
         "where the state has no derivative"
     ),
-    "thermo-optic shift x optical permittivity": (
-        "`thermo_optic_shift`, with respect to the optical model's permittivity, "
-        "loss tangent, permeability or conductivity (the mode is held constant; "
-        "the rise and the thermo-optic coefficient differentiate)"
+    "optical shift x traced loss of a section region": (
+        "The thermo-optic, electro-optic, acousto-optic and plasma-dispersion "
+        "shifts and `route_phase`, with respect to the loss tangent, "
+        "conductivity or a complex permittivity of a region of the section (the "
+        "shift weighs the mode of a lossless section)"
     ),
-    "thermo-optic shift x optical node coordinates": (
-        "`thermo_optic_shift`, with respect to the optical model's node coordinates"
-    ),
-    "route phase x window permittivity": (
-        "`route_phase`, with respect to the window's permittivity, loss tangent, "
-        "permeability or conductivity (the mode is held constant; the rise and "
-        "the thermo-optic coefficient differentiate)"
-    ),
-    "route phase x window node coordinates": (
-        "`route_phase`, with respect to the window's node coordinates"
+    "optical shift x mode solved outside with a traced material": (
+        "The same shifts given a port mode solved outside `jax.grad`, with "
+        "respect to the permittivity or permeability of the model they read it "
+        "on (solve the mode inside the function to differentiate it)"
     ),
 }
 STATUS_TEXT = {"verified": "FD-verified", "zero": "exact zero", "raises": "raises"}

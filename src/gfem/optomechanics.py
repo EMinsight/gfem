@@ -51,7 +51,6 @@ from gfem.acousto_optic import (
     _contribution,
     _crystal,
     _mean_strain_of,
-    _weights_rule,
 )
 from gfem.errors import NonDifferentiableError
 
@@ -240,7 +239,15 @@ def _host_nodes(mesh: Any) -> np.ndarray:
     nodes = mesh.nodes
     if is_traced(nodes):
         nodes = jax.lax.stop_gradient(nodes)
-    return np.asarray(nodes, float)
+    try:
+        return np.asarray(nodes, float)
+    except jax.errors.TracerArrayConversionError:
+        raise TypeError(
+            "the mechanical mesh's node coordinates are computed inside "
+            "jax.jit and are read at their values (the support is a place); "
+            "differentiate with jax.grad outside jax.jit, or wrap them in "
+            "jax.lax.stop_gradient and build them outside the jitted function."
+        ) from None
 
 
 def _covered(displacement: FieldMap, xy: np.ndarray) -> np.ndarray:
@@ -417,13 +424,34 @@ class _Setup(NamedTuple):
     sign: int
 
 
-def _refuse_jit(caller: _Caller) -> None:
-    """Raise `NonDifferentiableError` inside `jax.jit` (or another staging trace)."""
-    if is_staging():
+def _refuse_staged_optical(model: Model, caller: _Caller) -> None:
+    """Raise `NonDifferentiableError` for an optical input staged by `jax.jit`.
+
+    The optical work runs at trace time on numbers: the optical model must be
+    concrete. Call this outside the compile-time evaluation (it asks whether
+    JAX is staging).
+    """
+    if not is_staging():
+        return
+    names = ("eps_r", "tan_delta", "mu_r", "conductivity")
+    for material in model.materials.values():
+        for name in names:
+            if is_traced(getattr(material, name, None)):
+                raise NonDifferentiableError(
+                    f"{caller.owner}: the optical model's {name} is staged by "
+                    "jax.jit; the optical mode is solved at trace time, so the "
+                    "optical model must be concrete. Build the optical model "
+                    "(and its materials, a gfem.MaterialField included) outside "
+                    "the jitted function and close over it; to stage the "
+                    "photoelastic tensor, replace it with dataclasses.replace "
+                    "on a MaterialField built outside."
+                )
+    if is_traced(model.mesh.nodes):
         raise NonDifferentiableError(
-            f"{caller.owner} cannot run inside jax.jit: it reads the optical "
-            "mode's node gradient and the displacement's mesh as numbers. Call it "
-            "outside jax.jit (jax.grad works through it) and jit the rest."
+            f"{caller.owner}: the optical model's node coordinates are staged by "
+            "jax.jit; the optical mode is solved at trace time, so the optical "
+            "model must be concrete. Build the optical model outside the "
+            "jitted function and close over it."
         )
 
 
@@ -435,7 +463,15 @@ def _setup(
     Raises what `optomechanical_overlap` documents for the model, the port,
     the frequency and ``displacement``.
     """
-    _refuse_jit(caller)
+    _refuse_staged_optical(model, caller)
+    with jax.ensure_compile_time_eval():
+        return _read_setup(model, port, frequency, caller, displacement)
+
+
+def _read_setup(
+    model: Model, port: str, frequency: float, caller: _Caller, displacement: Any
+) -> _Setup:
+    """`_setup` on numbers: the body runs at trace time under `jax.jit`."""
     refuse_entry(getattr(model, "mesh", None), caller.owner)
     _check_model(model, caller.owner)
     _check_displacement(displacement, caller.owner, any_wavenumber=True)
@@ -521,7 +557,8 @@ def _solve_weights(
         mode,
         setup.faces,
         tensor=True,
-        rule=_weights_rule(),
+        owner="the optomechanical overlap",
+        pml=True,
     )
     return weights
 
@@ -633,7 +670,6 @@ def _solve_pair_weights(
         PortMode(port, setup.frequency, mode=mode),
         SolverOptions(),
         setup.faces,
-        tensor=True,
     )
     outputs, _ = made.forward(optical, keep=False)
     h = np.asarray(outputs["weights"])
@@ -658,6 +694,22 @@ def _solve_optical(
     weights. The displacement's ``wavenumber`` is classified between them
     (it needs :math:`\beta`, so the node gradient's solve comes first).
     """
+    with jax.ensure_compile_time_eval():
+        return _solve_optical_now(
+            model, setup, port, mode, wavenumber=wavenumber, caller=caller
+        )
+
+
+def _solve_optical_now(
+    model: Model,
+    setup: _Setup,
+    port: str,
+    mode: int | None,
+    *,
+    wavenumber: float,
+    caller: _Caller,
+) -> _Solved:
+    """`_solve_optical` on numbers (at trace time under `jax.jit`)."""
     optical, grad, n_eff, n_g, found = _solve_gradient(model, setup, port, mode)
     direction = _direction(
         wavenumber, n_eff, setup.frequency, setup.sign, caller, port=port
@@ -678,29 +730,21 @@ def _solve_optical(
 _ACROSS = 1e-8
 
 
-def _check_walls(
-    setup: _Setup, w: jax.Array, inside: np.ndarray, caller: _Caller, port: str
-) -> None:
-    """Raise if the displacement moves a node across the section's outer wall.
-
-    ``w`` is the in-plane displacement ``(m, 2)`` of the moved nodes
-    ``inside`` (a mask over the section's nodes). Its value is read as numbers
-    (`jax.grad` passes it through); a batch of `jax.vmap` is not checked.
-    """
-    value = jax.lax.stop_gradient(w)
-    if is_traced(value) or not len(setup.section.walls):
-        return
+def _wall_crossing(
+    setup: _Setup, value: np.ndarray, inside: np.ndarray, caller: _Caller, port: str
+) -> str | None:
+    """The message for a ``value`` that crosses the outer wall, else None."""
     full = np.zeros((len(inside), 2), complex)
     full[inside] = np.asarray(value)
     scale = np.abs(full).max()
     walls, normals = setup.section.walls, setup.section.normals
     across = np.abs(np.einsum("kij,kj->ki", full[walls], normals))
     if not scale or across.max() <= _ACROSS * scale:
-        return
+        return None
     k, end = np.unravel_index(np.argmax(across), across.shape)
     node = setup.section.nodes[walls[k, end]]
     at = ", ".join(f"{v:.6g}" for v in setup.nodes_xy[node])
-    raise ValueError(
+    return (
         f"{caller.owner}: the displacement moves node ({at}) m of wave port "
         f"{port!r}'s section across the section's outer edge, the truncation "
         "of the optical domain (its walls are not a surface of the structure, "
@@ -708,6 +752,54 @@ def _check_walls(
         "edge: enlarge the optical section, or clamp the mechanical solid where "
         "it meets the edge."
     )
+
+
+def _check_walls(
+    setup: _Setup, w: jax.Array, inside: np.ndarray, caller: _Caller, port: str
+) -> jax.Array:
+    """Raise if the displacement moves a node across the section's outer wall.
+
+    ``w`` is the in-plane displacement ``(m, 2)`` of the moved nodes
+    ``inside`` (a mask over the section's nodes). Its value is read as numbers
+    (`jax.grad` passes it through). A displacement staged by `jax.jit` (or
+    batched by `jax.vmap`) is checked at run time by an identity host
+    callback: the returned array is ``w``, threaded through the callback so
+    that it is not removed as dead code, and the error is a ``ValueError``
+    (or the runtime's wrapper of it) raised when the compiled function runs.
+    """
+    value = jax.lax.stop_gradient(w)
+    if not len(setup.section.walls):
+        return w
+    if not is_traced(value):
+        message = _wall_crossing(setup, np.asarray(value), inside, caller, port)
+        if message is not None:
+            raise ValueError(message)
+        return w
+
+    def host(v: np.ndarray) -> np.ndarray:
+        message = _wall_crossing(setup, v, inside, caller, port)
+        if message is not None:
+            raise ValueError(message)
+        return np.zeros((), np.float64)
+
+    return w + _host_zero(host, value)
+
+
+def _host_zero(host: Any, value: jax.Array) -> jax.Array:
+    """A zero that depends on ``host(value)``, which raises at run time.
+
+    ``host`` returns a float64 scalar zero. The zero is added to the quantity
+    to protect (a value that is not used is removed before it runs), and it
+    carries no derivative. ``vmap_method="sequential"`` runs the check per
+    batch element.
+    """
+    flag = jax.pure_callback(
+        host,
+        jax.ShapeDtypeStruct((), jnp.float64),
+        value,
+        vmap_method="sequential",
+    )
+    return jax.lax.stop_gradient(flag)
 
 
 def _parts(
@@ -727,7 +819,7 @@ def _parts(
     pe = jnp.zeros((), dtype=jnp.complex128)
     if inside.any():
         w = jnp.stack([displacement[c].at(points) for c in "xy"], axis=1)
-        _check_walls(setup, w, inside, caller, port)
+        w = _check_walls(setup, w, inside, caller, port)
         g = jnp.asarray(solved.grad[setup.section.nodes[inside]][:, :2])
         mb = jnp.sum(g * w).astype(jnp.complex128)
         if solved.direction == "backward":
@@ -819,7 +911,8 @@ def optomechanical_overlap(
     and held constant. `jax.grad` reaches the displacement's fields (so every
     input of the mechanical solve that made them) and the
     ``photoelastic_tensor`` of a `gfem.MaterialField`; the optical model's
-    other inputs are refused. The function runs outside `jax.jit` only. A
+    other inputs are refused. The function runs under `jax.jit` with the
+    optical model closed over. A
     mode's sign follows its phase convention, which can flip between two
     nearby designs of a symmetric section: an objective reads the
     convention-free :math:`|\partial n_\mathrm{eff}/\partial\alpha|^2`.
@@ -884,8 +977,11 @@ def optomechanical_overlap(
         NonDifferentiableError: Under `jax.grad`, an input of the optical
             model other than the photoelastic tensors (its ``eps_r``,
             ``tan_delta``, ``mu_r``, ``conductivity`` or node coordinates):
-            the mode is held constant. Inside `jax.jit`: the overlap reads
-            the mode's node gradient and the meshes as numbers.
+            the mode is held constant. Inside `jax.jit` the optical model must be
+            concrete (built outside the jitted function): a staged optical input
+            is refused too.
+        TypeError: Inside `jax.jit`, the mechanical mesh's node coordinates are
+            staged (the support is read at their values).
     """
     setup = _setup(model, port, frequency, _OVERLAP, displacement)
     inside, points = _check_support(setup, displacement, _OVERLAP, port)
@@ -1168,8 +1264,9 @@ def optomechanical_coupling(
     mechanical mesh) through :math:`\mathrm{Re}\,\Omega` and the mode field,
     and the ``photoelastic_tensor``; a clustered (degenerate) mode is refused by the
     mechanical solve's backward pass, as for any scalar of the mode. The
-    optical model's other inputs are refused (the mode is held constant), and
-    so is `jax.jit`. An objective reads the convention-free :math:`|g_0|^2`.
+    optical model's other inputs are refused (the mode is held constant). It
+    runs under `jax.jit` with the optical model closed over. An objective
+    reads the convention-free :math:`|g_0|^2`.
 
     Args:
         model: The optical model, as for `optomechanical_overlap`.
@@ -1199,7 +1296,6 @@ def optomechanical_coupling(
     """
     from gfem.results import MechanicalEigenmodeResult
 
-    _refuse_jit(_COUPLING)
     if not isinstance(mechanical, MechanicalEigenmodeResult):
         raise TypeError(
             f"{_COUPLING.owner} takes a gfem.MechanicalEigenmodeResult (the solve of a "
@@ -1260,19 +1356,37 @@ def optomechanical_coupling(
 
 def _refuse_lossless(
     mechanical: MechanicalEigenmodeResult, modes: tuple[int, ...]
-) -> None:
-    """Raise for a requested mode with no loss: its peak gain is unbounded."""
+) -> jax.Array:
+    r"""Raise for a requested mode with no loss: its peak gain is unbounded.
+
+    Returns the angular frequencies :math:`\Omega` of ``mechanical``. When
+    they are staged by `jax.jit` the check runs at run time in an identity
+    host callback and the returned array carries a zero that depends on it.
+    """
     # read as numbers: the loss is a constant of the check, the gradient flows
     # through the omega the gain reads
-    im = np.asarray(jax.lax.stop_gradient(jnp.imag(mechanical.omega)))
-    for m in modes:
-        if not im[m] > 0:
-            raise ValueError(
-                f"{_GAIN.owner}: mechanical mode {m} has Im(Omega) = {im[m]:g} rad/s "
-                "<= 0: a lossless mode has an unbounded peak gain "
-                "(Q_m = Re Omega / (2 Im Omega) is infinite). Give the mechanical "
-                "material a mechanical_quality_factor."
-            )
+    omega = jnp.asarray(mechanical.omega)
+    value = jax.lax.stop_gradient(jnp.imag(omega))
+
+    def refuse(im: np.ndarray) -> None:
+        for m in modes:
+            if not im[m] > 0:
+                raise ValueError(
+                    f"{_GAIN.owner}: mechanical mode {m} has Im(Omega) = {im[m]:g} "
+                    "rad/s <= 0: a lossless mode has an unbounded peak gain "
+                    "(Q_m = Re Omega / (2 Im Omega) is infinite). Give the "
+                    "mechanical material a mechanical_quality_factor."
+                )
+
+    if not is_traced(value):
+        refuse(np.asarray(value))
+        return omega
+
+    def host(im: np.ndarray) -> np.ndarray:
+        refuse(np.asarray(im))
+        return np.zeros((), np.float64)
+
+    return omega + _host_zero(host, value)
 
 
 def brillouin_gain(
@@ -1341,8 +1455,9 @@ def brillouin_gain(
     :math:`\mathrm{Im}\,\Omega` and the mode field, and the
     ``photoelastic_tensor``. The optical solve (:math:`n_\mathrm{eff}`,
     :math:`n_g`, the node gradient and the weights) and :math:`q` are held
-    constant, so the optical model's other inputs are refused, and so is
-    `jax.jit`. A clustered (degenerate) mode is refused by the mechanical
+    constant, so the optical model's other inputs are refused. It runs under
+    `jax.jit` with the optical model closed over. A clustered (degenerate)
+    mode is refused by the mechanical
     solve's backward pass.
 
     Args:
@@ -1378,7 +1493,6 @@ def brillouin_gain(
     """
     from gfem.results import MechanicalEigenmodeResult
 
-    _refuse_jit(_GAIN)
     if not isinstance(mechanical, MechanicalEigenmodeResult):
         raise TypeError(
             f"{_GAIN.owner} takes a gfem.MechanicalEigenmodeResult (the solve of a "
@@ -1388,7 +1502,7 @@ def brillouin_gain(
     first = mechanical.displacement(modes[0])
     # the body's dimension first: a 3D result has no section to read, lossless or not
     _check_displacement(first, _GAIN.owner, any_wavenumber=True)
-    _refuse_lossless(mechanical, modes)
+    omega = _refuse_lossless(mechanical, modes)
     setup = _setup(model, port, frequency, _GAIN, first)
     inside, points = _check_support(setup, first, _GAIN, port)
     solved = _solve_optical(
@@ -1419,6 +1533,6 @@ def brillouin_gain(
             wavenumber=float(mechanical.wavenumber),
             direction=solved.direction,
         ),
-        omega_m=jnp.asarray(mechanical.omega)[jnp.asarray(modes)],
+        omega_m=omega[jnp.asarray(modes)],
         modes=modes,
     )

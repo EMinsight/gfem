@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import scipy.constants as const
 import structured_meshes as sm
+from finite_differences import assert_gradient_matches, assert_keeps_cells
 from near_faces import interior_faces, into
 
 import gfem
@@ -16,7 +17,7 @@ from gfem._engine import fields as engine_fields
 from gfem._engine.probe import Located, locate
 from gfem._engine.probe import _settle as settle
 from gfem._engine.probe import _tets_of_nodes as tets_of_nodes
-from gfem._probe import evaluate, layout
+from gfem._probe import evaluate, gradient_at, layout
 
 LAYERS = (("oxide", 0.5), ("nitride", 0.25))
 MATERIALS = {"oxide": gfem.Material(eps_r=3.9), "nitride": gfem.Material(eps_r=7.5)}
@@ -497,3 +498,74 @@ CURL_JET_GATE = 1e-6
 )
 def test_the_curl_jet_is_the_exact_gradient_of_the_polynomial_curl(stack, order):
     assert _curl_jet_error(stack, order) < CURL_JET_GATE
+
+
+# --- traced points ----------------------------------------------------------------
+
+
+def _random_potential(stack, order, seed):
+    """A potential of ``order`` with random coefficients (solved ones: linear in z)."""
+    problem = gfem.Electrostatic(
+        terminals={"top": "top", "mid": "oxide__nitride"}, ground="bottom"
+    )
+    solved = gfem.solve(stack, problem, options=gfem.SolverOptions(order=order))
+    field = solved.potential["mid"]
+    c = np.random.default_rng(seed).standard_normal(field.coefficients.shape)
+    return dataclasses.replace(field, coefficients=jnp.asarray(c))
+
+
+@pytest.mark.parametrize("reading", ["at", "gradient_at"])
+def test_traced_points_of_an_h1_reading_match_a_difference(stack, reading):
+    """Centroids of 12 tetrahedra, a random linear functional of the readings.
+
+    Inside an element the order-2 field's reading is a quadratic (``at``) or
+    linear (``gradient_at``) polynomial of the position, so the fourth-order
+    difference has no truncation error and only round-off ``eps |f| / h``
+    remains. At ``h = 1e-12`` m with unit coefficients on a micrometre mesh:
+    ``at`` has ``|f| ~ 1`` and ``|grad f| ~ 1e6`` V/m, noise
+    ``1e-16 / 1e-12 = 1e-4`` against ``1e6``; ``gradient_at`` has ``|f| ~ 1e6``
+    and ``|H| ~ 1e12``, noise ``1e2`` against ``1e12``. Both are about
+    ``1e-10`` relative, under the ``1e-6`` gate. The positions ``~1e-6`` m
+    have spacing ``2e-22``, ``2e-10`` of the step.
+    """
+    field = _random_potential(stack, 2, seed=3)
+    mesh = field.mesh
+    tets = np.random.default_rng(4).choice(len(mesh.tetrahedra), 12, replace=False)
+    centroids = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)[tets]].mean(axis=1)
+    rng = np.random.default_rng(5)
+    weights = jnp.asarray(rng.standard_normal((12, 1 if reading == "at" else 3)))
+    read = field.at if reading == "at" else (lambda q: gradient_at(field, q))
+
+    def objective(q):
+        return jnp.sum(weights * read(q.reshape(-1, 3)).reshape(12, -1))
+
+    p = jnp.asarray(centroids.ravel())
+    step = 1e-12
+    directions = [rng.standard_normal(p.shape) for _ in range(2)]
+    directions = [d / np.linalg.norm(d) for d in directions]
+    for d in directions:
+        assert_keeps_cells(field, lambda q: q.reshape(-1, 3), np.asarray(p), d, step)
+    assert_gradient_matches(objective, p, directions, step=step)
+
+
+def test_traced_points_of_an_order_1_gradient_reading_have_no_derivative(stack):
+    """The Hessian of a P1 field is zero, and so is the cotangent of the points."""
+    field = _random_potential(stack, 1, seed=6)
+    p = jnp.asarray(_random_points(5, seed=7))
+    grad = jax.grad(lambda q: jnp.sum(gradient_at(field, q) ** 2))(p)
+    assert not np.asarray(grad).any()
+    # the value reading of the same field is not constant in the points
+    assert np.abs(np.asarray(jax.grad(lambda q: jnp.sum(field.at(q)))(p))).max() > 1.0
+
+
+def test_assert_keeps_cells_names_a_step_across_a_face(cap):
+    field = cap.potential["mid"]
+    mesh = field.mesh
+    corners = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)[0]]
+    point = corners.mean(axis=0)
+    # toward the first vertex: the step leaves the tetrahedron beyond the vertex
+    d = corners[0] - point
+    d /= np.linalg.norm(d)
+    assert_keeps_cells(field, lambda q: q[None], point, d, 1e-9)
+    with pytest.raises(AssertionError, match="step crosses a field-mesh face"):
+        assert_keeps_cells(field, lambda q: q[None], point, d, 1e-6)

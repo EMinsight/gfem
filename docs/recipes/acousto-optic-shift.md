@@ -89,7 +89,7 @@ optical_oxide = gfem.materials.silica(frequency=frequency)
 
 {py:obj}`gfem.acousto_optic_shift` reads a kept {py:class}`gfem.Piezoelectric`
 solve on the optical cross-section through the {term}`photoelastic tensor` and
-the electro-optic tensor, first order, with the mode held constant. The device is
+the electro-optic tensor, first order. The device is
 the {doc}`acousto-optic tutorial <../tutorials/acousto-optic>`'s, meshed by
 {download}`transducer_section.py <../tutorials/transducer_section.py>` and
 {download}`aom_section.py <../tutorials/aom_section.py>`. The optical crystal
@@ -244,9 +244,9 @@ by $\pi V L / (V_\pi L)$, so $V_\pi = V_\pi L / L$.
 `offset=(dx, dy)` in metres moves the reading of the acoustic fields, not the
 mode, and is differentiable. `jax.grad` reaches the tensors (give the crystal as
 a {py:class}`gfem.MaterialField`), the offset, and every input the piezoelectric
-solve differentiates ({doc}`piezoelectric-gradient`). The optical model's nodes
-are held constant: a gradient through them raises
-{py:class}`gfem.errors.NonDifferentiableError`.
+solve differentiates ({doc}`piezoelectric-gradient`), and the optical model's
+permittivity, permeability and nodes (the shift solves its mode), with the
+acoustic fields held in space.
 
 ```python
 def push_pull(p, slide):

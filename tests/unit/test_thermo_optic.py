@@ -8,12 +8,21 @@ re-solve checks live in tests/verification/test_thermo_optic.py.
 """
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
+from finite_differences import (
+    assert_gradient_matches,
+    assert_keeps_cells,
+    unit_directions,
+)
 
 import gfem
+from gfem import _probe
+from gfem._optical_shift import _section, _wave_port
+from gfem.mesh import Mesh
 
 WAVELENGTH = 1.55e-6
 FREQUENCY = scipy.constants.c / WAVELENGTH
@@ -210,24 +219,220 @@ def test_a_section_outside_the_rise_raises_naming_the_point(tmp_path, model):
         gfem.thermo_optic_shift(model, rise, port="p", frequency=FREQUENCY)
 
 
-def test_the_coefficient_differentiates_and_the_optical_eps_raises(mesh, steady, shift):
-    def phase(dn, eps=N_SI**2):
-        core = gfem.MaterialField(
-            eps_r=eps, thermal_conductivity=90.0, thermo_optic_coefficient=dn
-        )
-        model = _model(mesh, {**_materials(), "core": core})
-        result = gfem.thermo_optic_shift(
-            model, steady.rise, port="p", frequency=FREQUENCY
-        )
-        return result.phase_per_length
+def _phase_of(mesh, steady, **core):
+    """The phase per length with the core's MaterialField properties ``core``."""
+    values = {
+        "eps_r": N_SI**2,
+        "thermal_conductivity": 90.0,
+        "thermo_optic_coefficient": DN_SI,
+    } | core
+    model = _model(mesh, {**_materials(), "core": gfem.MaterialField(**values)})
+    return gfem.thermo_optic_shift(
+        model, steady.rise, port="p", frequency=FREQUENCY
+    ).phase_per_length
 
-    clad_only = float(phase(0.0))
+
+def test_the_coefficient_differentiates(mesh, steady, shift):
+    clad_only = float(_phase_of(mesh, steady, thermo_optic_coefficient=0.0))
     # linear in the core's dn/dT: the derivative is the core's share per unit
-    grad = float(jax.grad(phase)(DN_SI))
+    grad = float(
+        jax.grad(lambda dn: _phase_of(mesh, steady, thermo_optic_coefficient=dn))(DN_SI)
+    )
     expected = (float(shift.phase_per_length) - clad_only) / DN_SI
     np.testing.assert_allclose(grad, expected, rtol=1e-9)
-    with pytest.raises(gfem.NonDifferentiableError, match="thermo-optic shift"):
-        jax.grad(lambda eps: phase(DN_SI, eps))(N_SI**2)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "step"),
+    [("eps_r", N_SI**2, 4e-3 * N_SI**2), ("mu_r", 1.0, 4e-3)],
+)
+def test_the_optical_eps_and_mu_of_a_region_differentiate(
+    mesh, steady, name, value, step
+):
+    # the mode, n0 (for eps_r) and the rise's weights all move with the input.
+    # Fourth-order difference at h = 4e-3 of the value: truncation
+    # ~ 1e2 (h/value)^4 = 3e-8 (the second-order constant of the response is
+    # 13.7 (h/eps)^2), round-off 1.5 delta value / h with the mode solve's
+    # delta = 1e-15: 4e-10, both under the 1e-6 gate (measured 5e-9, 7e-10)
+    def phase(x):
+        return _phase_of(mesh, steady, **{name: x})
+
+    assert_gradient_matches(phase, jnp.asarray(value), [np.array(1.0)], step=step)
+
+
+def test_a_per_element_optical_eps_differentiates(mesh, model, steady):
+    n = len(model.mesh.elements("core"))
+    ramp = np.linspace(-1.0, 1.0, n)
+    base = N_SI**2 * (1 + 0.02 * ramp)
+
+    def phase(eps):
+        return _phase_of(mesh, steady, eps_r=eps)
+
+    directions = unit_directions(np.random.default_rng(3), base.shape, 2)
+    # unit-norm directions over the 300 core elements: each element moves by
+    # h / sqrt(300) = 3e-3 at h = 5e-2, so the fourth-order truncation is far
+    # below the round-off 1.5 delta J / (h |J' d|) = 1.5e-15 * 190 rad/m /
+    # (5e-2 * 3e-3 rad/m) = 2e-9 (delta = 1e-15 of one mode solve; measured
+    # 9e-10 and 2e-10), under the 1e-6 gate
+    assert_gradient_matches(phase, jnp.asarray(base), directions, step=5e-2)
+
+
+def test_a_solved_mode_serves_the_shift_and_differentiates_inside(
+    mesh, model, steady, shift
+):
+    mode = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    # port and frequency come from the result
+    again = gfem.thermo_optic_shift(model, steady.rise, mode=mode)
+    # two solves of one problem: eigensolver tolerance 1e-10 over a mode gap of
+    # order one, and the threaded factorization's 1e-12 scatter; gate 1e-9
+    np.testing.assert_allclose(again.delta_n_eff, shift.delta_n_eff, rtol=1e-9)
+    assert again.mode == shift.mode
+    assert again.port == "p"
+    assert again.frequency == FREQUENCY
+    # the result's own number through the shift is the same mode
+    np.testing.assert_allclose(again.n_eff, shift.n_eff, rtol=1e-9)
+
+    def inside(eps):
+        core = gfem.MaterialField(
+            eps_r=eps, thermal_conductivity=90.0, thermo_optic_coefficient=DN_SI
+        )
+        solved = _model(mesh, {**_materials(), "core": core})
+        found = gfem.solve(solved, gfem.PortMode("p", FREQUENCY))
+        return gfem.thermo_optic_shift(solved, steady.rise, mode=found).phase_per_length
+
+    by_number = jax.grad(lambda eps: _phase_of(mesh, steady, eps_r=eps))(N_SI**2)
+    # the same mode solved inside: the same operations, in the same order
+    np.testing.assert_allclose(jax.grad(inside)(N_SI**2), by_number, rtol=1e-9)
+
+
+def test_a_mode_solved_outside_refuses_a_traced_optical_input(mesh, model, steady):
+    mode = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+
+    def phase(eps):
+        core = gfem.MaterialField(
+            eps_r=eps, thermal_conductivity=90.0, thermo_optic_coefficient=DN_SI
+        )
+        solved = _model(mesh, {**_materials(), "core": core})
+        return gfem.thermo_optic_shift(solved, steady.rise, mode=mode).phase_per_length
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"core.*inside the function"):
+        jax.grad(phase)(N_SI**2)
+
+
+def test_a_mode_result_takes_its_port_and_frequency_from_the_result(model, steady):
+    mode = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    with pytest.raises(ValueError, match=r"frequency.*mode result's"):
+        gfem.thermo_optic_shift(
+            model, steady.rise, mode=mode, frequency=1.01 * FREQUENCY
+        )
+    with pytest.raises(ValueError, match=r"port 'q'.*mode result's port 'p'"):
+        gfem.thermo_optic_shift(model, steady.rise, mode=mode, port="q")
+    # stated and equal: accepted
+    gfem.thermo_optic_shift(
+        model, steady.rise, mode=mode, port="p", frequency=FREQUENCY
+    )
+
+
+@pytest.mark.parametrize("mode", [None, 1])
+def test_a_mode_number_needs_its_port_and_frequency(model, steady, mode):
+    with pytest.raises(TypeError, match="port is needed"):
+        gfem.thermo_optic_shift(model, steady.rise, frequency=FREQUENCY, mode=mode)
+    with pytest.raises(TypeError, match="frequency is needed"):
+        gfem.thermo_optic_shift(model, steady.rise, port="p", mode=mode)
+
+
+@pytest.mark.parametrize("name", ["tan_delta", "conductivity", "complex_eps_r"])
+def test_a_traced_loss_of_a_section_region_raises(mesh, steady, name):
+    def phase(x):
+        loss = (
+            {"eps_r": (N_SI**2 + 0j) * (1 + 0j * x)}
+            if name == "complex_eps_r"
+            else {name: x}
+        )
+        return _phase_of(mesh, steady, **loss)
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+    ):
+        jax.grad(phase)(0.0)
+
+
+@pytest.fixture(scope="module")
+def window(tmp_path_factory):
+    """A second read of the section: own topology, equal node coordinates."""
+    path = tmp_path_factory.mktemp("thermo_optic_window") / "section.msh"
+    return tc.section(path, RECTS, 0.3, BOTTOM)
+
+
+def _held_outline(nodes):
+    """Mask of the nodes on the section's outer box (held fixed)."""
+    x = np.asarray(nodes, float)
+    return (
+        (np.abs(np.abs(x[:, 0]) - 1.75e-6) < 1e-12)
+        | (np.abs(x[:, 1] + 1e-6) < 1e-12)
+        | (np.abs(x[:, 1] - 1.8e-6) < 1e-12)
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "step"), [("slide", 1e-9), ("random", 1e-10)], ids=["slide", "random"]
+)
+def test_the_optical_nodes_differentiate_with_the_rise_held_in_space(
+    window, steady, kind, step
+):
+    # The optical window is another mesh than the rise's, so the rise is read
+    # at the window's quadrature points (degree 2, located in the rise's
+    # mesh) and the shift moves with the points, the mode and the weights.
+    # The direction has unit displacement per node (not unit norm), the step
+    # is that displacement. A rigid slide in y (nothing is held) at h = 1e-9
+    # and a random in-plane direction with the outer box held at h = 1e-10:
+    # 1e-3 of the smallest edge (5e-8 m) at the larger step is the largest
+    # step that keeps every point in its rise tetrahedron (checked by
+    # assert_keeps_cells at +-2h). Truncation h^4 J^(5)/30 is below 1e-12 there
+    # (the probe's 4th-order and 2nd-order differences agree to 10 digits at
+    # 1e-9 and 1e-10), round-off 1.5 delta / (h |J'|) with delta = 1e-15 of
+    # a mode solve relative to J = 5e-5 and |J'| ~ 3e4 J: 1e-15 / (1e-9 * 3e4)
+    # = 3e-11, under the 1e-6 gate.
+    x0 = jnp.asarray(window.nodes)
+    topo = window._topology
+    d = np.zeros(x0.shape)
+    if kind == "slide":
+        d[:, 1] = 1.0
+    else:
+        d = np.random.default_rng(0).standard_normal(x0.shape)
+        d[:, 2] = 0.0
+        d[_held_outline(x0)] = 0.0
+    optical = _model(window, _materials())
+
+    def phase(nodes):
+        moved = optical.replace(mesh=Mesh(nodes, topo))
+        return gfem.thermo_optic_shift(
+            moved, steady.rise, port="p", frequency=FREQUENCY
+        ).phase_per_length
+
+    faces_tets = _section(optical, _wave_port(optical, "p"))[1]
+    bary, _ = _probe.engine().tetrahedron_rule(steady.rise.order)
+
+    def points(nodes):
+        corners = np.asarray(nodes)[np.asarray(window.tetrahedra)[faces_tets]]
+        return np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+
+    assert_keeps_cells(steady.rise, points, np.asarray(x0), d, step)
+    assert_gradient_matches(phase, x0, [d], step=step)
+
+
+def test_a_second_read_of_the_mesh_reads_the_rise_by_location(model, steady, window):
+    # the rise's own mesh: the element means; a second read of the same node
+    # values: located points, equal to the means (the degree-2 rule is exact
+    # for the order-2 rise) to the round-off of two separate mode solves
+    # (ARPACK tolerance 1e-10 over a gap of order 1), 1e-9 relative
+    own = gfem.thermo_optic_shift(
+        model, steady.rise, port="p", frequency=FREQUENCY
+    ).phase_per_length
+    other = gfem.thermo_optic_shift(
+        _model(window, _materials()), steady.rise, port="p", frequency=FREQUENCY
+    ).phase_per_length
+    np.testing.assert_allclose(other, own, rtol=1e-9)
 
 
 def test_with_temperature_rise_sets_the_heated_index(model, steady):
@@ -244,3 +449,65 @@ def test_with_temperature_rise_sets_the_heated_index(model, steady):
         )
     # a region without a coefficient keeps its material
     assert hot.materials["heater"] is model.materials["heater"]
+
+
+def test_a_trace_refuses_traced_optical_nodes(window):
+    # the trace keeps the sampling points built from the nodes: a traced one
+    # would leak out of the differentiated function into a transient solve
+    optical = _model(window, _materials())
+    topo = window._topology
+
+    def phase(nodes):
+        moved = optical.replace(mesh=Mesh(nodes, topo))
+        bare = gfem.thermo_optic_shift(moved, None, port="p", frequency=FREQUENCY)
+        bare.trace()
+        return 0.0
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"ThermoOpticShift.trace"):
+        jax.grad(phase)(jnp.asarray(window.nodes))
+
+
+def test_a_mode_solved_outside_refuses_a_traced_sheet_fill(tmp_path):
+    # a conducting sheet 0.3 um under the core moves the mode: its fill is an
+    # input of the port mode, and a field solved with constants has no
+    # derivative with respect to it
+    rects = [
+        (-1.25, -0.6, 1.25, -0.3, "clad", None),
+        (-1.25, -0.3, 1.25, 0.82, "clad", None),
+        (-0.25, 0.0, 0.25, 0.22, "core", 0.05),
+    ]
+    sheet = [(lambda p: abs(p[1] + 0.3) < 1e-9, "sheet")]
+    mesh = tc.section(tmp_path / "sheet.msh", rects, 0.3, sheet)
+    n = len(mesh.elements("sheet"))
+    clad = gfem.Material(eps_r=N_OX**2, thermo_optic_coefficient=DN_OX)
+    core = gfem.Material(eps_r=N_SI**2, thermo_optic_coefficient=DN_SI)
+
+    def optical(fill):
+        return gfem.Model(
+            mesh,
+            materials={"clad": clad, "core": core},
+            boundaries=[
+                gfem.Conductor("sheet", 5.8e7, 1e-7, fill=gfem.SheetField(fill=fill))
+            ],
+            ports=[gfem.WavePort("p", "front")],
+        )
+
+    x = jnp.full(n, 0.5)
+    mode = gfem.solve(optical(np.asarray(x)), gfem.PortMode("p", FREQUENCY))
+
+    def reused(fill):
+        return gfem.thermo_optic_shift(optical(fill), None, mode=mode).n_eff
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"Conductor.*inside the"):
+        jax.grad(reused)(x)
+    # solved inside the function the fill differentiates; with a concrete fill
+    # the reused mode is accepted
+    inside = jax.grad(
+        lambda fill: (
+            gfem.thermo_optic_shift(
+                optical(fill), None, port="p", frequency=FREQUENCY
+            ).n_eff
+        )
+    )(x)
+    assert float(jnp.linalg.norm(inside)) > 0.0
+    assert np.isfinite(float(reused(np.asarray(x))))

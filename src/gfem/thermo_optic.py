@@ -43,21 +43,24 @@ from gfem._field import Field
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._optical_shift import (
     _check_model,
-    _frequency,
+    _index,
     _lossy,
     _mode_weights,
     _region_rows,
+    _request,
     _Sampling,
     _section,
     _values,
     _wave_port,
 )
 from gfem._pytree import register_fields
+from gfem.errors import NonDifferentiableError
 from gfem.thermal import Trace
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
     from gfem.model import Model
+    from gfem.results import PortModeResult
 
 __all__ = ["RoutePhase", "ThermoOpticShift", "route_phase", "thermo_optic_shift"]
 
@@ -65,7 +68,11 @@ __all__ = ["RoutePhase", "ThermoOpticShift", "route_phase", "thermo_optic_shift"
 def _coefficients(
     model: Model, port: str, tets: np.ndarray, owner: str = "thermo_optic_shift"
 ) -> jax.Array:
-    """dn/dT of each tetrahedron behind the section (0 where none is given).
+    r"""The factor :math:`2 n_0\,dn/dT` of each tetrahedron behind the section.
+
+    :math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` is the material's own, a
+    traced `gfem.MaterialField` value included; 0 where no coefficient is
+    given.
 
     Raises:
         ValueError: No region behind the section has a coefficient.
@@ -103,7 +110,7 @@ def _coefficients(
                 "version. Give the region an isotropic eps_r."
             )
         given = True
-        out = out.at[rows].set(_values(coefficient, pos))
+        out = out.at[rows].set(2 * _index(material, pos) * _values(coefficient, pos))
     if not given:
         regions = ", ".join(repr(r) for r in _region_rows(mesh, tets))
         raise ValueError(
@@ -119,11 +126,14 @@ def _element_rise(
 ) -> jax.Array:
     """The mean of ``rise`` over each of ``tets`` of ``mesh``.
 
-    On the rise's own mesh, the exact element mean (`gfem.element_mean`'s
-    kernel). On another mesh, the quadrature mean of the rise at points of
-    each tetrahedron located in the rise's mesh, of degree ``degree`` (the
-    rise's order by default), exact to the rise's order when the meshes
-    coincide. Linear in the rise's coefficients.
+    On the rise's own mesh (the same topology and equal concrete node
+    coordinates), the exact element mean (`gfem.element_mean`'s kernel). On
+    another mesh, or with traced nodes, the quadrature mean of the rise at
+    points of each tetrahedron located in the rise's mesh, of degree
+    ``degree`` (the rise's order by default), exact to the rise's order when
+    the meshes coincide. The points are built from ``mesh.nodes`` in JAX, so
+    that they differentiate with the optical nodes (the rise held in space).
+    Linear in the rise's coefficients.
 
     Raises:
         TypeError: ``rise`` is not a scalar `gfem.Field`.
@@ -137,7 +147,12 @@ def _element_rise(
             f"{owner}: the rise must be a scalar gfem.Field (a thermal result's "
             f"rise), got {type(rise).__name__}."
         )
-    if rise.mesh._topology is mesh._topology:  # noqa: SLF001
+    traced = is_traced(mesh.nodes) or is_traced(rise.mesh.nodes)
+    if (
+        rise.mesh._topology is mesh._topology  # noqa: SLF001
+        and not traced
+        and np.array_equal(np.asarray(mesh.nodes), np.asarray(rise.mesh.nodes))
+    ):
         return _element_means(
             rise,
             tets,
@@ -145,13 +160,26 @@ def _element_rise(
             "thermal domain), where the rise has no value.",
         )
     bary, weights = _probe.engine().tetrahedron_rule(degree or rise.order)
-    corners = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[tets]]
-    points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+    corner_index = np.asarray(mesh.tetrahedra)[tets]
+    if is_traced(mesh.nodes):
+        corners = jnp.asarray(mesh.nodes, float)[corner_index]
+        points = jnp.einsum("qk,nkd->nqd", jnp.asarray(bary), corners).reshape(-1, 3)
+    else:
+        corners = np.asarray(mesh.nodes, float)[corner_index]
+        points = np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
     try:
         values = rise.at(points)
     except ValueError as err:
         raise ValueError(f"{owner}: {err}") from err
     return jnp.reshape(values, (len(tets), len(weights))) @ jnp.asarray(weights)
+
+
+_TRACE_NODES = (
+    "{owner}.trace: the window's node coordinates are traced, and the trace "
+    "keeps the sampling points built from them, which a transient solve cannot "
+    "differentiate through. Wrap the node coordinates in jax.lax.stop_gradient, "
+    "or compute the trace outside the differentiated function."
+)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -183,7 +211,7 @@ register_fields(_ShiftTrace, ("_weights",))
 class ThermoOpticShift:
     r"""The first-order thermo-optic shift of a wave port's mode.
 
-    The mode is solved once on the optical model and held constant: the
+    The mode is solved once on the optical model: the
     shift is exactly linear in the rise and in the thermo-optic coefficient,
     and differentiable with respect to both (through the rise,
     the thermal inputs).
@@ -193,7 +221,7 @@ class ThermoOpticShift:
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
         n_eff: The unperturbed effective index (real; the section is
-            lossless), a constant.
+            lossless), differentiable with the mode.
         delta_n_eff: The change of the effective index for the rise given,
             ``None`` without one.
         phase_per_length: ``k0 delta_n_eff``, rad/m, ``None`` without a
@@ -219,7 +247,15 @@ class ThermoOpticShift:
         A linear functional of the rise in rad/m (``phase_per_length`` at
         each step); its weights depend on the mode and dn/dT only, not on
         the rise this shift was given.
+
+        Raises:
+            NonDifferentiableError: The optical model's node coordinates are
+                traced: the trace samples the rise at the section's points,
+                which a transient solve cannot differentiate through.
         """
+        s = self._trace._sampling  # noqa: SLF001
+        if is_traced(s.mesh.nodes):
+            raise NonDifferentiableError(_TRACE_NODES.format(owner="ThermoOpticShift"))
         return self._trace
 
     def __repr__(self) -> str:
@@ -250,9 +286,9 @@ def thermo_optic_shift(
     model: Model,
     rise: Field | None,
     *,
-    port: str,
-    frequency: float,
-    mode: int | None = None,
+    port: str | None = None,
+    frequency: float | None = None,
+    mode: int | PortModeResult | None = None,
 ) -> ThermoOpticShift:
     r"""The first-order thermo-optic shift of a wave port's mode.
 
@@ -275,13 +311,21 @@ def thermo_optic_shift(
     from electromagnetic solves (``excluded={"em": [...]}``), or a separate
     window model around one core in the same coordinates. The mode is the
     port's (``mode=None``) or the one given, as `gfem.PortMode` picks it;
-    exclusions or a window make the core's mode the first.
+    exclusions or a window make the core's mode the first. ``mode`` may also
+    be the `gfem.PortModeResult` of that mode on ``model`` (one frequency, not
+    bent), so that several shifts of one section solve it once; ``port`` and
+    ``frequency`` may then be left out and must equal the result's when given.
 
     Under `jax.grad` the shift differentiates with respect to the rise (the
-    thermal inputs behind it) and the thermo-optic coefficient. The mode is
-    held constant, so the optical model's ``eps_r``, ``tan_delta``,
-    ``mu_r``, ``conductivity`` and node coordinates raise
-    `gfem.NonDifferentiableError`.
+    thermal inputs behind it), the thermo-optic coefficient and the optical
+    model's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,e}`).
+    A loss of a section region (``tan_delta``, ``conductivity``, a complex
+    ``eps_r``) has no derivative: the shift weighs the mode of a lossless
+    section. The node coordinates of ``model`` differentiate too, through the
+    mode and the points the rise is read at, the rise held in space (the
+    thermal model's own nodes raise). With a ``mode`` result, differentiate
+    the optical model by solving the mode with `gfem.solve` on the model
+    passed here, inside the differentiated function.
 
     Example:
         P_pi of a heater driven at power per length ``P1`` (W/m)::
@@ -297,33 +341,44 @@ def thermo_optic_shift(
         rise: The temperature rise, a scalar `gfem.Field` on any mesh that
             holds the section's elements (``SteadyThermalResult.rise``), or
             ``None`` for the mode and `ThermoOpticShift.trace` only.
-        port: The wave port's name.
-        frequency: One frequency, Hz.
-        mode: Which mode (1 = the most propagating), or ``None`` for the
-            wave port's own.
+        port: The wave port's name; optional with a ``mode`` result.
+        frequency: One frequency, Hz; optional with a ``mode`` result.
+        mode: Which mode (1 = the most propagating), ``None`` for the
+            wave port's own, or the `gfem.PortModeResult` of that mode on
+            ``model``.
 
     Returns:
         The shift: ``n_eff``, ``delta_n_eff``, ``phase_per_length`` and
         ``trace()``.
 
     Raises:
-        ValueError: ``port`` is not a wave port of the model, a sequence of
-            frequencies is given, no element of the section has a
-            thermo_optic_coefficient, or a section element lies outside the
+        ValueError: ``port`` is not a wave port of the model, ``port`` or
+            ``frequency`` differs from the ``mode`` result's, the result has not one
+            frequency, a sequence of frequencies is given, no element of the section
+            has a thermo_optic_coefficient, or a section element lies outside the
             rise's mesh or support (the message names the point).
         NotImplementedError: The section is lossy (a complex ``eps_r``, a
             ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
-            law), or a region with a coefficient is anisotropic.
-        TypeError: ``rise`` is not a scalar `gfem.Field`.
+            law), a region with a coefficient is anisotropic, or ``mode`` is
+            a bent result.
+        TypeError: ``rise`` is not a scalar `gfem.Field`, or ``port`` or
+            ``frequency`` is missing with an int or ``None`` ``mode``.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region, or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     _check_model(model, "thermo_optic_shift")
-    f = _frequency(frequency, "thermo_optic_shift")
+    request = _request("thermo_optic_shift", port, frequency, mode)
+    port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
     coefficients = _coefficients(model, port, tets)
     owner = f"thermo_optic_shift (wave port {port!r})"
     if rise is not None:
         rise_e = _element_rise(rise, model.mesh, tets, owner)
-    found, n_eff, weights, k0 = _mode_weights(model, port, f, mode, faces)
+    found, n_eff, weights, k0 = _mode_weights(
+        model, port, f, request.mode, faces, owner="thermo_optic_shift"
+    )
     weights = weights * coefficients
     trace = _ShiftTrace(
         _weights=k0 * weights,
@@ -526,8 +581,13 @@ class _RouteSampler:
             ) from err
         raise RuntimeError("a window point failed to locate")  # pragma: no cover
 
-    def matrices(self, mesh: Mesh, layout: Any) -> tuple[Any, Any]:
+    def matrices(
+        self, mesh: Mesh, layout: Any, corners: np.ndarray | None = None
+    ) -> tuple[Any, Any]:
         """``(M, total)``: per station and triangle, and trapezoid-summed.
+
+        ``corners`` are the window triangles' section coordinates, ``(n_tri,
+        3, 2)`` m (default: the sampler's own, which must then be concrete).
 
         ``M @ c`` is the rise's mean over each placed triangle, ``(stations *
         triangles,)`` station-major; ``total @ c`` its trapezoid integral over
@@ -538,12 +598,20 @@ class _RouteSampler:
         from gfem._engine import probe
 
         nodes = np.ascontiguousarray(mesh.nodes)
-        key = (id(mesh._topology), hash(nodes.tobytes()), layout)  # noqa: SLF001
+        corners = np.ascontiguousarray(
+            self.corners if corners is None else corners, dtype=float
+        )
+        key = (
+            id(mesh._topology),  # noqa: SLF001
+            hash(nodes.tobytes()),
+            hash(corners.tobytes()),
+            layout,
+        )
         found = self._cache.get(key)
         if found is not None and found[0] is mesh._topology:  # noqa: SLF001
             return found[1]
         bary, wq = probe.triangle_rule(2 * max(layout.order, 1))
-        xy = np.einsum("qk,tkd->tqd", bary, self.corners)
+        xy = np.einsum("qk,tkd->tqd", bary, corners)
         n_st, n_tri = self.shape
         q = len(wq)
         block = max(1, _POINTS_PER_BLOCK // (n_tri * q))
@@ -572,7 +640,11 @@ class _RouteSampler:
         """The placed-triangle means of ``rise`` (``total``: route-integrated)."""
         _check_rise(rise)
         kernel = _RouteKernel(self, rise, total=total)
-        inputs = {"coefficients": rise.coefficients, "nodes": rise.mesh.nodes}
+        inputs = {
+            "coefficients": rise.coefficients,
+            "nodes": rise.mesh.nodes,
+            "corners": self.corners,
+        }
         return measure(kernel, inputs)["values"]
 
 
@@ -620,18 +692,70 @@ class _RouteKernel:
         return _probe.NODES_REASON if name == "nodes" else None
 
     def describe(self, name: str) -> str:
-        return {"nodes": "the mesh node coordinates (field.mesh.nodes)"}.get(
-            name, f"the field {name}"
-        )
+        return {
+            "nodes": "the mesh node coordinates (field.mesh.nodes)",
+            "corners": "the window's node coordinates (window.mesh.nodes)",
+        }.get(name, f"the field {name}")
 
-    def _matrix(self, nodes: np.ndarray) -> Any:
+    def _matrix(self, nodes: np.ndarray, corners: np.ndarray) -> Any:
         from gfem.mesh import Mesh
 
-        full, total = self.sampler.matrices(Mesh(nodes, self.topology), self.layout)
+        full, total = self.sampler.matrices(
+            Mesh(nodes, self.topology), self.layout, corners
+        )
         return total if self.total else full
 
+    def _corner_cotangent(
+        self, values: dict[str, np.ndarray], cotangent: np.ndarray
+    ) -> np.ndarray:
+        r"""The corners' cotangent, ``(n_tri, 3, 2)``, rise and mesh held.
+
+        The point :math:`y_{jtq}=p_j+\xi_{tq}l_j+\eta_{tq}u_j` of station
+        :math:`j`, triangle :math:`t` and rule point :math:`q` has section
+        coordinates :math:`(\xi,\eta)_{tq}=\sum_k b_{qk}C_{tk}` and the
+        triangle mean is :math:`\rho_{jt}=\sum_q w_qT(y_{jtq})`, so with the
+        cotangent :math:`\bar\rho_{jt}` of the means
+
+        .. math::
+
+            \bar C_{tk}=\sum_j\bar\rho_{jt}\sum_q w_q b_{qk}
+            \big(l_j\cdot\nabla T(y_{jtq}),\;u_j\cdot\nabla T(y_{jtq})\big).
+
+        The gradient is read per block of stations, as the matrix is built.
+        """
+        from gfem._engine import probe
+        from gfem.mesh import Mesh
+
+        sampler = self.sampler
+        n_st, n_tri = sampler.shape
+        ct = np.asarray(cotangent, float)
+        if self.total:  # the trapezoid weights of the route integral
+            bar = sampler.trapezoid[:, None] * ct[None, :]
+        else:
+            bar = ct.reshape(n_st, n_tri)
+        corners = np.asarray(values["corners"], float)
+        mesh = Mesh(values["nodes"], self.topology)
+        bary, wq = probe.triangle_rule(2 * max(self.layout.order, 1))
+        xy = np.einsum("qk,tkd->tqd", bary, corners)
+        q = len(wq)
+        coeff = np.asarray(values["coefficients"])
+        out = np.zeros((n_tri, 3, 2))
+        block = max(1, _POINTS_PER_BLOCK // (n_tri * q))
+        for j0 in range(0, n_st, block):
+            j1 = min(n_st, j0 + block)
+            points = sampler._placed(xy, j0, j1)  # noqa: SLF001
+            located = probe.locate(mesh, self.layout, points)
+            grad = probe.GradientProbe(mesh, self.layout, located).values(coeff)[0]
+            grad = grad.reshape(j1 - j0, n_tri, q, 3)
+            for axis, direction in enumerate((sampler.left, sampler.up)):
+                along = np.einsum("jd,jtqd->jtq", direction[j0:j1], grad)
+                weighted = np.einsum("jt,q,jtq->tq", bar[j0:j1], wq, along)
+                out[..., axis] += np.einsum("tq,qk->tk", weighted, bary)
+        return out
+
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        return {"values": self._matrix(values["nodes"]) @ values["coefficients"]}
+        matrix = self._matrix(values["nodes"], values["corners"])
+        return {"values": matrix @ values["coefficients"]}
 
     def backward(
         self,
@@ -639,10 +763,16 @@ class _RouteKernel:
         cotangents: dict[str, np.ndarray],
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
-        if wanted != ("coefficients",):  # the measure wrapper raised for others
+        if "nodes" in wanted:  # the measure wrapper raised for it
             raise NotImplementedError(f"no route phase gradient for {wanted}")
-        matrix = self._matrix(values["nodes"])
-        return {"coefficients": matrix.T @ np.asarray(cotangents["values"])}
+        ct = np.asarray(cotangents["values"])
+        out = {}
+        if "coefficients" in wanted:
+            matrix = self._matrix(values["nodes"], values["corners"])
+            out["coefficients"] = matrix.T @ ct
+        if "corners" in wanted:
+            out["corners"] = self._corner_cotangent(values, ct)
+        return out
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -669,7 +799,7 @@ register_fields(_RouteTrace, ("_weights",))
 class RoutePhase:
     """The thermo-optic phase along named routes through a 3D rise.
 
-    One optical window's first-order weights (its mode held constant)
+    One optical window's first-order weights
     swept along each route: exactly linear in the rise and in the
     window's thermo-optic coefficient, and differentiable with respect to
     both.
@@ -678,7 +808,8 @@ class RoutePhase:
         port: The window's wave port.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
-        n_eff: The window's unperturbed effective index, a constant.
+        n_eff: The window's unperturbed effective index, differentiable with
+            the mode.
         phase: Per route name, the extra phase delay along the route, rad
             (positive for a positive coefficient and rise); ``None`` without
             a rise. ``P_pi = pi * steady.power / phase[name]``.
@@ -706,13 +837,19 @@ class RoutePhase:
 
         Raises:
             KeyError: No route of that name.
+            NonDifferentiableError: The window's node coordinates are traced:
+                the trace samples the rise at the section's points, which a
+                transient solve cannot differentiate through.
         """
         if name not in self._traces:
             raise KeyError(
                 f"route_phase has no route {name!r}: its routes are "
                 f"{list(self._traces)}."
             )
-        return self._traces[name]
+        trace = self._traces[name]
+        if is_traced(trace._sampler.corners):  # noqa: SLF001
+            raise NonDifferentiableError(_TRACE_NODES.format(owner="RoutePhase"))
+        return trace
 
     def __repr__(self) -> str:
         names = ", ".join(repr(n) for n in self._traces)
@@ -759,19 +896,21 @@ def _routes(routes: Any) -> dict[str, np.ndarray]:
     return out
 
 
-def _window_corners(model: Model, faces: np.ndarray, port: str) -> np.ndarray:
+def _window_corners(model: Model, faces: np.ndarray, port: str) -> Any:
     """``(n_tri, 3, 2)`` section x, y (m) of the window's section triangles.
 
+    A JAX array of the (possibly traced) node coordinates when they are
+    traced, a NumPy array otherwise.
+
     Raises:
-        ValueError: The port's surface is not in a plane z = constant.
+        ValueError: The port's surface is not in a plane z = constant (read
+            on the imported nodes when the nodes are traced).
     """
     mesh = model.mesh
-    if is_traced(mesh.nodes):
-        raise TypeError(
-            "route_phase: the window's node coordinates are traced; they place "
-            "the window along the routes and must be fixed numbers."
-        )
-    xyz = np.asarray(mesh.nodes, float)[np.asarray(mesh.triangles)[faces]]
+    tri = np.asarray(mesh.triangles)[faces]
+    traced = is_traced(mesh.nodes)
+    plane = mesh.imported_nodes if traced else mesh.nodes
+    xyz = np.asarray(plane, float)[tri]
     extent = np.ptp(xyz.reshape(-1, 3), axis=0)
     if extent[2] > 1e-9 * max(extent[0], extent[1]):
         raise ValueError(
@@ -780,7 +919,9 @@ def _window_corners(model: Model, faces: np.ndarray, port: str) -> np.ndarray:
             "origin): its surface must lie in a plane z = constant, as a "
             "cross-section slab's front does."
         )
-    return xyz[..., :2]
+    if traced:
+        return jnp.asarray(mesh.nodes)[tri][..., :2]
+    return np.asarray(mesh.nodes, float)[tri][..., :2]
 
 
 def route_phase(
@@ -788,11 +929,11 @@ def route_phase(
     rise: Field | None,
     *,
     routes: Mapping[str, Any],
-    port: str,
-    frequency: float,
+    port: str | None = None,
+    frequency: float | None = None,
     up: Any = (0.0, 0.0, 1.0),
     spacing: float = 0.5e-6,
-    mode: int | None = None,
+    mode: int | PortModeResult | None = None,
 ) -> RoutePhase:
     """The thermo-optic phase along routes through a 3D temperature rise.
 
@@ -817,8 +958,16 @@ def route_phase(
 
     Under `jax.grad` the phase differentiates with respect to the rise (the
     thermal inputs behind it) and the window's thermo-optic coefficient;
-    the window's permittivity, losses, permeability and node coordinates
-    raise `gfem.NonDifferentiableError` (the mode is held constant).
+    the window's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,t}`)
+    also differentiate. A loss of a section region has no derivative (the
+    mode is that of a lossless section). The window's node coordinates differentiate
+    too: they move the section's triangles in the window's plane (the weights
+    follow through the mode) and so place the window along the routes; a
+    node moving out of the plane z = constant has no derivative. ``mode`` may be the
+    `gfem.PortModeResult` of the window's mode (one frequency, not bent);
+    ``port`` and ``frequency`` may then be left out. With a result, solve
+    it with `gfem.solve` on the window, inside the differentiated function,
+    to differentiate the window.
 
     Example:
         P_pi of a spiral and the phase of one pass::
@@ -840,12 +989,13 @@ def route_phase(
             stations and `RoutePhase.trace` only.
         routes: Name to an ``(N, 3)`` polyline in m (the guide's reference
             line, at least two distinct points). Fixed numbers.
-        port: The window's wave port.
-        frequency: One frequency, Hz.
+        port: The window's wave port; optional with a ``mode`` result.
+        frequency: One frequency, Hz; optional with a ``mode`` result.
         up: The wafer normal (any length), a fixed vector.
         spacing: The largest station spacing, m.
-        mode: Which mode (1 = the most propagating), or ``None`` for the
-            wave port's own.
+        mode: Which mode (1 = the most propagating), ``None`` for the
+            wave port's own, or the `gfem.PortModeResult` of that mode on
+            ``window``.
 
     Returns:
         The phase per route: ``phase``, ``phase_per_length``,
@@ -853,18 +1003,26 @@ def route_phase(
 
     Raises:
         TypeError: ``routes``, ``up`` or ``spacing`` is traced or malformed,
-            or ``rise`` is not a scalar `gfem.Field`.
-        ValueError: A route has fewer than two distinct points or a segment
-            parallel to ``up`` (named), a placed window samples outside the
-            rise's mesh or support (the route and the station's arc length
-            named), the port's surface is not in a plane z = constant, no
-            section element has a thermo_optic_coefficient, or a sequence of
-            frequencies is given.
+            ``rise`` is not a scalar `gfem.Field`, or ``port`` or
+            ``frequency`` is missing with an int or ``None`` ``mode``.
+        ValueError: ``port`` or ``frequency`` differs from the ``mode`` result's or
+            the result has not one frequency, a route has fewer than two distinct
+            points or a segment parallel to ``up`` (named), a placed window samples
+            outside the rise's mesh or support (the route and the station's arc length
+            named), the port's surface is not in a plane z = constant, no section
+            element has a thermo_optic_coefficient, or a sequence of frequencies is
+            given.
         NotImplementedError: The window's section is lossy, a region with a
-            coefficient is anisotropic, or the rise is split across ranks.
+            coefficient is anisotropic, the rise is split across ranks, or
+            ``mode`` is a bent result.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region, or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     _check_model(window, "route_phase")
-    f = _frequency(frequency, "route_phase")
+    request = _request("route_phase", port, frequency, mode)
+    port, f = request.port, request.frequency
     paths = _routes(routes)
     up_v = _fixed(up, "up")
     if up_v.shape != (3,) or not np.isfinite(up_v).all() or not up_v.any():
@@ -876,9 +1034,10 @@ def route_phase(
         _check_rise(rise)
     faces, tets = _section(window, _wave_port(window, port))
     coefficients = _coefficients(window, port, tets, "route_phase")
-    # first: a perturbed window input raises by name before its nodes are read
-    found, n_eff, weights, k0 = _mode_weights(window, port, f, mode, faces)
     corners = _window_corners(window, faces, port)
+    found, n_eff, weights, k0 = _mode_weights(
+        window, port, f, request.mode, faces, owner="route_phase"
+    )
     samplers = {}
     for name, points in paths.items():
         s, p, _, left, upward = _stations(name, points, step, up_v)

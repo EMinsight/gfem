@@ -52,9 +52,11 @@ from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._optical_shift import (
     _check_model,
     _frequency,
+    _index,
     _lossy,
     _mode_weights,
     _region_rows,
+    _request,
     _section,
     _wave_port,
 )
@@ -63,7 +65,7 @@ from gfem.thermo_optic import _element_rise
 
 if TYPE_CHECKING:
     from gfem.model import Model
-    from gfem.results import DriftDiffusionResult
+    from gfem.results import DriftDiffusionResult, PortModeResult
 
 __all__ = ["PlasmaDispersionShift", "plasma_dispersion_shift"]
 
@@ -77,16 +79,16 @@ _DEGREE = 4
 class PlasmaDispersionShift:
     r"""The first-order plasma-dispersion shift of a wave port's mode.
 
-    The mode is solved once on the carrier-free optical model and held
-    constant. The shift is relative to the carrier-free section, so it holds
-    the loss and index of the doping at equilibrium as well as of a bias.
+    The mode is solved once on the carrier-free optical model. The shift is
+    relative to the carrier-free section, so it holds the loss and index of the
+    doping at equilibrium as well as of a bias.
 
     Attributes:
         port: The wave port's name.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
         n_eff: The carrier-free effective index (real; the section is
-            lossless), a constant.
+            lossless), differentiable with the mode.
         delta_n_eff: The change of the effective index at each bias point,
             ``(n_points,)``: :math:`\mathrm{Re}\sum_e w_e \Delta\tilde n_e`.
         phase_per_length: ``k0 delta_n_eff`` at each bias point, rad/m: the
@@ -198,9 +200,9 @@ def plasma_dispersion_shift(
     model: Model,
     carriers: DriftDiffusionResult,
     *,
-    port: str,
-    frequency: float,
-    mode: int | None = None,
+    port: str | None = None,
+    frequency: float | None = None,
+    mode: int | PortModeResult | None = None,
     law: Literal["nedeljkovic", "soref"] = "nedeljkovic",
 ) -> PlasmaDispersionShift:
     r"""The first-order plasma-dispersion shift of a wave port's mode.
@@ -233,7 +235,21 @@ def plasma_dispersion_shift(
     ``eps_r``: on the electrical model's own mesh (the exact element mean of
     the vertex law) or on a separate mesh in the same coordinates, as a coarser
     window around the core (the degree-4 quadrature mean of the vertex law at
-    points located in the carriers' mesh).
+    points located in the carriers' mesh). ``mode`` may also be the
+    `gfem.PortModeResult` of that mode on ``model`` (one frequency, not bent);
+    ``port`` and ``frequency`` may then be left out and must equal the
+    result's when given.
+
+    Under `jax.grad` the shift differentiates with respect to the carriers
+    (the electrical inputs behind them) and the optical model's ``eps_r`` and
+    ``mu_r`` (through the mode and :math:`n_{0,e}`). A loss of a section region
+    has no derivative: the shift weighs the mode of a lossless section. The
+    optical model's node coordinates differentiate too, through the mode and
+    the points the carriers are read at, the carriers held in space (the
+    electrical model's own nodes raise). An ``eps_r`` or ``mu_r`` with a
+    ``mode`` result solved outside the differentiated function raises
+    `gfem.NonDifferentiableError` (solve it with `gfem.solve` on ``model``,
+    inside).
 
     Example:
         The half-wave voltage-length product of a reverse-biased junction,
@@ -248,10 +264,12 @@ def plasma_dispersion_shift(
     Args:
         model: The optical model.
         carriers: A `gfem.DriftDiffusionResult`.
-        port: The wave port's name.
-        frequency: One frequency, Hz, of a wavelength from 1.50 to 1.60 um.
-        mode: Which mode (1 = the most propagating), or ``None`` for the wave
-            port's own.
+        port: The wave port's name; optional with a ``mode`` result.
+        frequency: One frequency, Hz, of a wavelength from 1.50 to 1.60 um;
+            optional with a ``mode`` result.
+        mode: Which mode (1 = the most propagating), ``None`` for the wave
+            port's own, or the `gfem.PortModeResult` of that mode on
+            ``model``.
         law: ``"nedeljkovic"`` or ``"soref"``.
 
     Returns:
@@ -259,28 +277,39 @@ def plasma_dispersion_shift(
         ``phase_per_length`` and ``attenuation``.
 
     Raises:
-        ValueError: ``port`` is not a wave port of the model, a sequence of
-            frequencies is given, the wavelength is outside 1.50 to 1.60 um,
-            ``law`` is unknown, no optical region shares a name with a carrier
-            region, or a section element of a carrier region lies outside the
-            carriers' support (the message names the point).
+        TypeError: ``port`` or ``frequency`` is missing with an int or
+            ``None`` ``mode``.
+        ValueError: ``port`` is not a wave port of the model, ``port`` or
+            ``frequency`` differs from the ``mode`` result's, the result has not one
+            frequency, a sequence of frequencies is given, the wavelength is outside
+            1.50 to 1.60 um, ``law`` is unknown, no optical region shares a name with
+            a carrier region, or a section element of a carrier region lies outside
+            the carriers' support (the message names the point).
         NotImplementedError: A carrier region of the section is lossy (a
             complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
-            0, or a permittivity law) or anisotropic.
+            0, or a permittivity law) or anisotropic, or ``mode`` is a bent
+            result.
+        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
+            ``conductivity`` or complex ``eps_r`` of a section region, or an
+            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
+            differentiated function.
     """
     owner = "plasma_dispersion_shift"
     _check_model(model, owner)
-    f = _frequency(frequency, owner)
+    request = _request(owner, port, frequency, mode)
+    port, f = request.port, request.frequency
     _check_law(law, f, owner)
     regions = _carrier_regions(model, carriers, owner)
     faces, tets = _section(model, _wave_port(model, port))
     carrying = np.zeros(len(tets), bool)
+    n0 = jnp.zeros(len(tets))
     for region, rows in _region_rows(model.mesh, tets).items():
         if region not in regions:
             continue
         pos = np.searchsorted(model.mesh.elements(region), tets[rows])
         _refuse(model.materials[region], region, pos, owner)
         carrying[rows] = True
+        n0 = n0.at[rows].set(_index(model.materials[region], pos))
     if not carrying.any():
         raise ValueError(
             f"{owner}: no element of wave port {port!r}'s section is in a carrier "
@@ -300,8 +329,10 @@ def plasma_dispersion_shift(
         )
         for k in range(int(carriers.bias.shape[0]))
     ]
-    found, n_eff, weights, k0 = _mode_weights(model, port, f, mode, faces)
-    weights = weights[carrying]
+    found, n_eff, weights, k0 = _mode_weights(
+        model, port, f, request.mode, faces, owner=owner
+    )
+    weights = (2 * n0 * weights)[carrying]
     delta = [jnp.sum(weights * dn) for dn, _ in means]
     attenuation = [jnp.sum(weights * da) / 2 for _, da in means]
     delta = jnp.stack(delta)

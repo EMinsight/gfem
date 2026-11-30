@@ -27,6 +27,11 @@ outlines), ``"ln_if"`` (the film's other top and bottom faces), ``"clad_if"``
 interfaces lets a gap move slide along them, and holding the ridges keeps their
 shape.
 
+Each optical window names its own edges too: ``"ridge_s"`` (the ridge's
+outline), ``"ln_if"`` (the film's top and bottom faces) and ``"clad_if"`` (the
+cladding's top), so that a morph can move the ridge's walls. Naming them leaves
+the mesh as it was.
+
 Each optical window holds one ridge and the film, oxide and cladding around it,
 out to the electrodes' inner edges (its regions: ``"ridge"``, ``"slab"``,
 ``"box"``, ``"cladding"``; the box is cut at y = -1.2). All three meshes share
@@ -154,7 +159,11 @@ def tfln_section(
             directory / f"window_{name}.msh",
             _window(c, g / 2, w, h_slab, h_ridge),
             coarsen * H_WINDOW,
-            [],
+            [
+                (_outline(c - w / 2, SLAB, c + w / 2, SLAB + RIB), "ridge_s"),
+                (lambda p: _at(p[1], SLAB) or _at(p[1], 0.0), "ln_if"),
+                (lambda p: _at(p[1], CLADDING_TOP), "clad_if"),
+            ],
         )
         for name, c in (("a", xa), ("b", -xa))
     ]

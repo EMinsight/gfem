@@ -111,19 +111,17 @@ print(f"phase at 1 V: {float(value):.5f} rad")
 phase at 1 V: -0.19565 rad
 ```
 
-The gap goes through a {py:func}`gfem.shape.boundary_morph` of the
-electrostatic mesh. The ridge's width is the exception: it moves the mode,
-which the shift holds constant, so it takes a difference over two remeshes.
-The device is the section of {doc}`electro-optic-phase`, built by
+The gap and the ridge's width go through a
+{py:func}`gfem.shape.boundary_morph` of the meshes. The device is the section of {doc}`electro-optic-phase`, built by
 {download}`tfln_section.py <../tutorials/tfln_section.py>` at twice its edge
 lengths; the phase is that of one arm over 2 mm at 1 V.
 
 - The phase is negative on arm a: the static field points from the signal to
   the ground, along the crystal's $+z$, and lowers the index by about
   $\tfrac12 n_e^3 r_{33} E_z$. On arm b both reverse.
-- The shift holds its mode constant, so the gradient goes through the static
-  field and the tensor, not through the mode: the optical model's permittivity
-  and node coordinates cannot be inputs (see "What raises").
+- The shift solves the unperturbed mode, so the gradient goes through the
+  static field, the tensor and the mode: the optical model's permittivity,
+  permeability and node coordinates can be inputs too.
 
 ## Check the gradient against closed forms
 
@@ -239,52 +237,122 @@ mesh are separate: a step that carries a window point across a face of the
 moving mesh makes the shift jump slightly, so check with steps that stay on the
 smooth piece, or with the optical model on the static model's own mesh.
 
-## The ridge width, by a difference over remeshes
+## $V_\pi L$ against width and gap
 
-The width moves the mode, which the shift cannot differentiate. Remesh at two
-widths and take a central difference, at a step large next to the mesh's noise
-and small next to the width:
+The voltage-length product of arm a is
+$V_\pi L=\lambda/(2\,|\delta n_\mathrm{eff}/V|)$. One `jax.value_and_grad`
+gives it and its derivatives in the ridge's width $w$ and the gap $g$. The
+width moves the mode, so the ridge walls morph in the window and in the
+electrostatic mesh, and the displacements add as in the gap section:
 
 ```python
-def shift_at(width):
-    """Arm a's shift per volt on a section remeshed at ``width``, m."""
+centre = section.ridge_centre
+w0 = section.width
+
+
+def ridge_walls(x):
+    """The nodes on the two vertical walls of ridge a."""
+    return np.abs(np.abs(x[:, 0] - centre) - w0 / 2) < 1e-12
+
+
+ridge = boundary_morph(
+    static,
+    "ridge_a_s",
+    where=ridge_walls,
+    grows="ridge_a",
+    fixed=["signal_s", "ground_s"],
+)
+arm = boundary_morph(
+    window, "ridge_s", where=ridge_walls, grows="ridge", sliding_ports=["arm"]
+)
+
+
+def v_pi_l(wg):
+    """Arm a's V_pi L, V cm, the ridge ``wg[0]`` wider and the gap ``wg[1]``, m."""
+    dw, dg = wg
+    moved = jax.tree.map(
+        lambda p, q, r, p0: p + q + r - 2 * p0,
+        signal(-dg / 2 * jnp.ones(signal.n_params)),
+        ground(-dg / 2 * jnp.ones(ground.n_params)),
+        ridge(dw / 2 * jnp.ones(ridge.n_params)),
+        static.mesh,
+    )
+    potential = gfem.solve(static.replace(mesh=moved), drive, options=options)
+    shift = gfem.electro_optic_shift(
+        window.replace(mesh=arm(dw / 2 * jnp.ones(arm.n_params))),
+        potential.potential["signal"],
+        port="arm",
+        frequency=frequency,
+        mode=2,
+    )
+    return 100 * 299_792_458.0 / frequency / (2 * jnp.abs(shift.delta_n_eff_per_volt))
+
+
+vpl, (d_w, d_g) = jax.value_and_grad(v_pi_l)(jnp.zeros(2))
+print(f"V_pi L:  {float(vpl):.3f} V cm")
+print(f"d/dw:    {float(d_w) * um:+.4f} V cm per um")
+print(f"d/dg:    {float(d_g) * um:+.4f} V cm per um")
+```
+
+```text
+V_pi L:  3.211 V cm
+d/dw:    -0.0831 V cm per um
+d/dg:    +0.9470 V cm per um
+```
+
+- **Move the ridge in both meshes.** With the window alone, the static field
+  still sees the old ridge, and the gradient has the other sign.
+- **Check against remeshes at a large step.** Each remesh moves the shift by
+  about $10^{-3}$ of itself, so a difference over two remeshes is good to
+  about $10^{-2}$ per µm of $\ln V_\pi L$, and only for a step that is large
+  next to that noise and small next to the width:
+
+```python
+def v_pi_l_at(width):
+    """Arm a's V_pi L, V cm, on a section remeshed at ``width``, m."""
     remeshed = tfln_section(gap=3.5 * um, width=width, coarsen=2.0)
-    static = static_model(remeshed.static, *inputs[1:4])
-    potential = gfem.solve(static, drive, options=options).potential["signal"]
-    return gfem.electro_optic_shift(
+    model = static_model(remeshed.static, *inputs[1:4])
+    potential = gfem.solve(model, drive, options=options).potential["signal"]
+    shift = gfem.electro_optic_shift(
         window_model(remeshed.window_a, inputs[0]),
         potential,
         port="arm",
         frequency=frequency,
         mode=2,
-    ).delta_n_eff_per_volt
+    )
+    dn = abs(float(shift.delta_n_eff_per_volt))
+    return 100 * 299_792_458.0 / frequency / (2 * dn)
 
 
-h = 20e-9  # m
-d_width = (shift_at(0.9 * um + h) - shift_at(0.9 * um - h)) / (2 * h)
-print(f"d ln|dn/dV| / d width: {float(d_width / s0) * um:+.4f} per um")
+h = 100e-9  # m
+remeshed = (v_pi_l_at(w0 + h) - v_pi_l_at(w0 - h)) / (2 * h)
+print(f"d/dw over remeshes: {remeshed * um:+.4f} V cm per um")
 ```
 
 ```text
-d ln|dn/dV| / d width: +0.0703 per um
+d/dw over remeshes: -0.0636 V cm per um
 ```
 
-Each remesh moves every node, so the difference is noisy at about $10^{-3}$ of
-the objective: stop an optimizer fed with it at that tolerance, as the
-{doc}`modulator tutorial <../tutorials/modulator>` does.
+The two widths agree to the remeshing noise. The gap sets $V_\pi L$ here:
+100 nm of width changes it by 0.26 %, 100 nm of gap by 2.9 %. The modulator
+tutorial's optimizer can use the exact width gradient in place of the noisy
+difference it stops at.
 
 ## What raises
 
 `jax.grad` of the shift raises {py:obj}`gfem.NonDifferentiableError` when it
-reaches an input of the optical model other than the tensor: its `eps_r`,
-`tan_delta`, `mu_r`, `conductivity` or node coordinates, each of which moves the
-mode. To use such a value without its derivative, wrap it in
-`jax.lax.stop_gradient`.
+reaches the optical model's `tan_delta`, `conductivity` or a complex `eps_r`
+(the shift weighs the mode of a lossless section, which has no derivative with
+respect to a loss), its node coordinates (the points the static field is read
+at), or its `eps_r` or `mu_r` with a `mode=` result solved outside the
+function. The `eps_r` and `mu_r` of a mode solved by the shift differentiate.
+To use a value without its derivative, wrap it in `jax.lax.stop_gradient`.
 
 ```python
-def with_optical_eps(eps_z):
+def with_optical_loss(tan_delta):
     crystal = gfem.MaterialField(
-        eps_r=jnp.array([2.2111**2, 2.2111**2, eps_z]),
+        eps_r=jnp.array([2.2111**2, 2.2111**2, 2.1376**2]),
+        tan_delta=tan_delta,
         axes=axes,
         electro_optic_tensor=tensor_3m(*inputs[0]),
     )
@@ -298,7 +366,7 @@ def with_optical_eps(eps_z):
 
 
 try:
-    jax.grad(with_optical_eps)(2.1376**2)
+    jax.grad(with_optical_loss)(jnp.zeros(3))
 except gfem.NonDifferentiableError as error:
     print(type(error).__name__)
 ```
@@ -309,12 +377,16 @@ NonDifferentiableError
 
 ## Limits
 
-- **No gradient through the mode,** so none with respect to the ridge's shape
-  or the optical permittivity: difference over remeshes.
+- **Discrete shape gradient.** It is exact for the meshes the morph moves; a
+  remesh differs by its noise, about $10^{-3}$ of the shift, and another node
+  motion by the discretization.
 - **Gap moves** need the crystal's interfaces named in the electrostatic mesh;
-  a window's objective is smooth only between faces of the moving mesh.
+  a window's objective is smooth only between faces of the moving mesh, so
+  check a window with steps under a nanometre, where no sampling point
+  changes static element.
 
 ## Next
 
 {doc}`electro-optic-phase`, {doc}`../tutorials/modulator`,
-{doc}`shape-gradient`, {doc}`remesh-and-restart`, {doc}`capacitance-gradient`.
+{doc}`port-mode-gradient`, {doc}`shape-gradient`, {doc}`remesh-and-restart`,
+{doc}`capacitance-gradient`.

@@ -14,12 +14,18 @@ the core's.
   EM-excluded section (1e-4 on the femwell mesh).
 """
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
+from finite_differences import assert_gradient_matches, assert_keeps_cells
 
 import gfem
+from gfem import _probe
+from gfem._optical_shift import _section, _wave_port
+from gfem.mesh import Mesh
 
 WAVELENGTH = 1.55e-6
 FREQUENCY = scipy.constants.c / WAVELENGTH
@@ -114,3 +120,57 @@ def test_a_window_model_matches_the_excluded_section(tmp_path_factory, per_watt)
     assert float(other.phase_per_length) == pytest.approx(
         float(shift.phase_per_length), rel=1e-3
     )
+
+
+def test_the_window_nodes_match_finite_differences_with_the_rise_held(
+    tmp_path_factory, per_watt
+):
+    # The window is its own mesh: the rise is read at its degree-2 points,
+    # located in the section's mesh, which stays where it is (the rise held in
+    # space). A random in-plane unit direction moves every window node but its
+    # outer box (472 nodes, 1.4e-11 m each at h = 3e-10). Some sampling point
+    # lies within 1e-11 m of a face of the rise's mesh, so the step is the
+    # largest that assert_keeps_cells accepts (at 1e-9 points cross, and the
+    # difference is off by 1e-8). Measured relative errors of the fourth-order
+    # difference: 6e-10 at h = 3e-10, 1e-9 at 1e-10, 3e-10 at 3e-11: the
+    # round-off, 1.5 delta / (h |J'|) with delta = 1e-15 of one mode solve
+    # (the rise is not re-solved) over |J'| = 1.1e6 per metre of motion (J =
+    # 147 rad/m), is 1e-9 at 1e-10, and truncation h^4 J^(5)/30 is far below
+    # it. All are under the 1e-6 gate.
+    steady, _ = per_watt
+    path = tmp_path_factory.mktemp("window_nodes") / "window.msh"
+    mesh = tc.section(path, WINDOW, 0.6, [], thickness=THICKNESS)
+    window = gfem.Model(
+        mesh,
+        materials={k: MATERIALS[k] for k in ("clad", "core")},
+        ports=[gfem.WavePort("p", "front")],
+    )
+    x0 = jnp.asarray(mesh.nodes)
+    box = np.asarray(x0)
+    outer = (
+        (np.abs(np.abs(box[:, 0]) - 1.75e-6) < 1e-12)
+        | (np.abs(box[:, 1] + 1e-6) < 1e-12)
+        | (np.abs(box[:, 1] - 1.22e-6) < 1e-12)
+    )
+    d = np.random.default_rng(0).standard_normal(box.shape)
+    d[:, 2] = 0.0
+    d[outer] = 0.0
+    d /= np.linalg.norm(d)
+    step = 3e-10
+
+    def phase(nodes):
+        moved = window.replace(mesh=Mesh(nodes, mesh._topology))
+        return gfem.thermo_optic_shift(
+            moved, steady.rise, port="p", frequency=FREQUENCY
+        ).phase_per_length
+
+    tets = _section(window, _wave_port(window, "p"))[1]
+    bary, _ = _probe.engine().tetrahedron_rule(steady.rise.order)
+
+    def points(nodes):
+        corners = np.asarray(nodes)[np.asarray(mesh.tetrahedra)[tets]]
+        return np.einsum("qk,nkd->nqd", bary, corners).reshape(-1, 3)
+
+    assert_keeps_cells(steady.rise, points, box, d, step)
+    assert float(jnp.sum(jax.grad(phase)(x0) * d)) != 0.0
+    assert_gradient_matches(phase, x0, [d], step=step)

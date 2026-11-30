@@ -58,6 +58,7 @@ __all__ = [
     "RTOL",
     "assert_gradient_matches",
     "assert_jacobian_matches_by_group",
+    "assert_keeps_cells",
     "assert_taylor_second_order",
     "derivative",
     "unit_directions",
@@ -107,6 +108,64 @@ def _along(grad, d) -> float:
     # JAX's gradient over a complex leaf is dJ/dx - i dJ/dy, so the
     # derivative along d = a + i b is grad_x . a + grad_y . b = Re(grad . d).
     return float(jnp.real(jnp.sum(jnp.asarray(grad) * d)))
+
+
+def assert_keeps_cells(
+    field_or_mesh, points_of, p, d, h: float, *, mesh_of=None
+) -> None:
+    """The points at ``p +- 2 h d`` lie in the elements of the points at ``p``.
+
+    A difference in the position of probe points is smooth only while every
+    point stays in its element: across a face of the field's mesh the
+    reading's derivative jumps (a gradient reading itself jumps). The four
+    samples of `derivative` reach ``p +- 2 h d``; elements are convex, so
+    the segment between the two ends stays in the element when both ends
+    and the middle are in it.
+
+    Args:
+        field_or_mesh: A `gfem.Field` (its mesh and support) or a `gfem.Mesh`
+            (all its regions).
+        points_of: Function of ``p`` giving the ``(n, dim)`` points in m.
+        p: The design point.
+        d: Direction of the difference.
+        h: Step of the difference.
+        mesh_of: Function of ``p`` giving the mesh the points are located in,
+            when that mesh moves with ``p`` too (a static mesh morphed with the
+            window); the field's own mesh when omitted.
+
+    Raises:
+        AssertionError: Some point leaves its element.
+    """
+    from gfem import _probe
+
+    mesh = getattr(field_or_mesh, "mesh", field_or_mesh)
+    if hasattr(field_or_mesh, "space"):
+        layout = _probe.layout(field_or_mesh)
+    else:
+        layout = _probe.engine().Layout(
+            support=tuple(mesh._region_names().values()),
+            excluded=(),
+            space="h1",
+            order=1,
+        )
+
+    def cells(q):
+        points = np.asarray(points_of(q), float)
+        where = mesh if mesh_of is None else mesh_of(q)
+        return np.asarray(_probe.engine().locate(where, layout, points).tetrahedra)
+
+    centre = cells(p)
+    for k in (-2, 2):
+        moved = cells(p + k * h * d)
+        crossed = np.flatnonzero(moved != centre)
+        if crossed.size:
+            msg = (
+                f"step crosses a field-mesh face: {crossed.size} of {centre.size} "
+                f"points leave their element at p {k:+d} h d (first: point "
+                f"{int(crossed[0])}, element {int(centre[crossed[0]])} to "
+                f"{int(moved[crossed[0]])}; h = {h:g})"
+            )
+            raise AssertionError(msg)
 
 
 def assert_gradient_matches(

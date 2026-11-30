@@ -9,18 +9,24 @@ is real symmetric in the global frame with trace
 :math:`w_t / (2 n_{0,t})` (both read from one mode: two solves agree only to
 the eigensolver's threaded scatter), and a lossless mode's transverse and
 normal components are in quadrature, so its transverse-normal entries vanish.
+
+The weights are formed in JAX from the mode's quadrature columns. The
+independent reference here integrates the same DOF vector with NGSolve on the
+section's own mesh (tests/section_weights_reference.py).
 """
 
+import dataclasses
+
 import numpy as np
+import pml_cases
 import pytest
 import scipy.constants
 import thermal_cases as tc
+from section_weights_reference import section_tensor_weights, section_weights
 
 import gfem
-from gfem._engine.thermo_optic import section_tensor_weights, section_weights
+from gfem._mode_overlap import _vector
 from gfem._optical_shift import _mode_weights, _section, _wave_port
-from gfem._sweep.port_mode import PortModeRule
-from gfem.options import SolverOptions
 
 FREQUENCY = scipy.constants.c / 1.55e-6
 N_SI, N_OX = 3.4777, 1.444
@@ -28,6 +34,20 @@ RECTS = [
     (-1.75, -1.0, 1.75, 1.0, "clad", None),
     (-0.25, 0.0, 0.25, 0.22, "core", 0.05),
 ]
+
+
+def reference(result, faces):
+    """The reference weights of ``result``'s DOF vector, in the order of ``faces``."""
+    space = result.e_field._space
+    vector = np.asarray(_vector(result.e_field)[0])
+    own = np.asarray(space.section.faces)
+    order = np.argsort(own)
+    where = order[np.searchsorted(own, faces, sorter=order)]
+    assert np.array_equal(own[where], faces)
+    return (
+        section_weights(space, vector)[where],
+        section_tensor_weights(space, vector)[where],
+    )
 
 
 @pytest.fixture(scope="module")
@@ -43,38 +63,158 @@ def section(tmp_path_factory):
         ports=[gfem.WavePort("p", "front")],
     )
     faces, tets = _section(model, _wave_port(model, "p"))
-    _, _, tensor, _ = _mode_weights(model, "p", FREQUENCY, None, faces, tensor=True)
+    result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    _, _, tensor, _ = _mode_weights(model, "p", FREQUENCY, result, faces, tensor=True)
     corners = np.asarray(mesh.nodes)[np.asarray(mesh.triangles)[faces[0]]]
     normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
-    return model, faces, tets, np.asarray(tensor), normal / np.linalg.norm(normal)
+    return (
+        (model, faces, tets, np.asarray(tensor), normal / np.linalg.norm(normal)),
+        result,
+    )
 
 
-def test_the_tensor_weight_is_real_symmetric_per_triangle(section):
-    _, faces, _, tensor, _ = section
+@pytest.fixture
+def parts(section):
+    return section[0]
+
+
+def test_the_tensor_weight_is_real_symmetric_per_triangle(parts):
+    _, faces, _, tensor, _ = parts
     assert tensor.shape == (len(faces), 3, 3)
     assert tensor.dtype == np.float64
+    # symmetrized from one array: the two halves are the same numbers
     np.testing.assert_array_equal(tensor, np.swapaxes(tensor, 1, 2))
 
 
-def test_the_trace_of_the_tensor_weight_is_the_scalar_weight(section):
-    model, faces, tets, _, _ = section
-    rule = PortModeRule(model, gfem.PortMode("p", FREQUENCY), SolverOptions())
-    sweep = rule.forward(model, keep=False)[0]["sweep"]
-    coefficients = sweep.basis @ sweep.coords[0]
-    scalar = section_weights(sweep.space, coefficients)
-    tensor = section_tensor_weights(sweep.space, coefficients)
-    behind = dict(zip(faces, tets, strict=True))
-    core = set(model.mesh.elements("core"))
-    n0 = np.array(
-        [N_SI if behind[f] in core else N_OX for f in sweep.space.section.faces]
+def test_the_weights_are_the_reference_ones_on_the_same_mode(section):
+    (model, faces, tets, tensor, _), result = section
+    scalar_ref, tensor_ref = reference(result, faces)
+    # the same DOF vector through two integrators (a degree-4p rule in JAX, a
+    # degree-2p one in NGSolve), exact for the degree-2p integrand on straight
+    # triangles: they differ by the round-off of 10-50-point sums, ~50 eps =
+    # 1e-14 of the largest entry (measured 1e-14); gate 1e-12, 100x
+    atol = 1e-12 * np.abs(tensor_ref).max()
+    np.testing.assert_allclose(tensor, tensor_ref, rtol=0, atol=atol)
+    _, _, energy, _ = _mode_weights(model, "p", FREQUENCY, result, faces)
+    core = np.isin(tets, model.mesh.elements("core"))
+    n0 = np.where(core, N_SI, N_OX)
+    atol = 1e-12 * np.abs(scalar_ref).max()
+    np.testing.assert_allclose(
+        2 * n0 * np.asarray(energy), scalar_ref, rtol=0, atol=atol
     )
-    trace = np.trace(tensor, axis1=1, axis2=2)
-    np.testing.assert_allclose(2 * n0 * trace, scalar, rtol=1e-12, atol=0)
 
 
-def test_the_transverse_normal_entries_vanish(section):
-    _, _, _, tensor, normal = section
+def test_the_trace_of_the_tensor_weight_is_the_energy_weight(section):
+    (model, faces, _, tensor, _), result = section
+    _, _, energy, _ = _mode_weights(model, "p", FREQUENCY, result, faces)
+    # the same array summed in two orders: round-off of three terms
+    np.testing.assert_allclose(
+        np.trace(tensor, axis1=1, axis2=2), np.asarray(energy), rtol=1e-14, atol=0
+    )
+
+
+def test_a_solved_mode_and_a_mode_number_give_the_same_weights(section):
+    (model, faces, _, tensor, _), result = section
+    found, n_eff, again, k0 = _mode_weights(
+        model, "p", FREQUENCY, None, faces, tensor=True
+    )
+    assert found == result.mode
+    # two solves: the eigensolver's tolerance 1e-10 over a mode gap of order
+    # one, and the threaded factorization's 1e-12 scatter; gate 1e-9
+    atol = 1e-9 * np.abs(tensor).max()
+    np.testing.assert_allclose(np.asarray(again), tensor, rtol=0, atol=atol)
+    np.testing.assert_allclose(
+        float(n_eff), float(np.real(result.n_eff[0])), rtol=1e-9, atol=0
+    )
+    assert k0 == pytest.approx(2 * np.pi * FREQUENCY / scipy.constants.c)
+
+
+@pytest.fixture(scope="module")
+def strip(tmp_path_factory):
+    # the coarse strip of the Kerr tests: the layer holds under 0.1 of the mode's
+    # energy and the solve takes seconds
+    path = pml_cases.strip_guide(
+        tmp_path_factory.mktemp("strip") / "strip.msh",
+        0.8,
+        quarter=False,
+        length=0.15,
+        core_h=0.2,
+        clad_h=0.3,
+        thickness=0.5,
+    )
+    model = pml_cases.strip_model(path)
+    result = gfem.solve(model, gfem.PortMode("p1", pml_cases.STRIP_F))
+    return model, result
+
+
+def test_section_triangles_on_a_layer_weigh_exactly_zero(strip):
+    model, result = strip
+    faces, tets = _section(model, _wave_port(model, "p1"))
+    on_layer = np.isin(tets, model.mesh.elements("pml"))
+    assert on_layer.any()
+    assert not on_layer.all()
+    _, _, tensor, _ = _mode_weights(
+        model, "p1", pml_cases.STRIP_F, result, faces, tensor=True
+    )
+    _, _, energy, _ = _mode_weights(model, "p1", pml_cases.STRIP_F, result, faces)
+    assert np.all(np.asarray(tensor)[on_layer] == 0)
+    assert np.all(np.asarray(energy)[on_layer] == 0)
+    # the others are the reference weights of the same vector
+    _, tensor_ref = reference(result, faces)
+    atol = 1e-12 * np.abs(tensor_ref[~on_layer]).max()
+    np.testing.assert_allclose(
+        np.asarray(tensor)[~on_layer], tensor_ref[~on_layer], rtol=0, atol=atol
+    )
+
+
+def test_the_optomechanical_convention_weighs_the_layer_triangles(strip):
+    # pml=True keeps the triangles on the layer: every triangle weighs the
+    # reference weights of the same DOF vector, to the round-off of one
+    # quadrature sum against the reference's (1e-12 of the largest weight)
+    model, result = strip
+    faces, tets = _section(model, _wave_port(model, "p1"))
+    on_layer = np.isin(tets, model.mesh.elements("pml"))
+    assert on_layer.any()
+    _, _, tensor, _ = _mode_weights(
+        model, "p1", pml_cases.STRIP_F, result, faces, tensor=True, pml=True
+    )
+    _, _, energy, _ = _mode_weights(
+        model, "p1", pml_cases.STRIP_F, result, faces, pml=True
+    )
+    assert np.all(np.abs(np.asarray(tensor)[on_layer]).max(axis=(1, 2)) > 0)
+    _, tensor_ref = reference(result, faces)
+    atol = 1e-12 * np.abs(tensor_ref).max()
+    np.testing.assert_allclose(np.asarray(tensor), tensor_ref, rtol=0, atol=atol)
+    np.testing.assert_allclose(
+        np.asarray(energy),
+        np.trace(tensor_ref, axis1=1, axis2=2),
+        rtol=0,
+        atol=atol,
+    )
+
+
+def test_the_transverse_normal_entries_vanish(parts):
+    _, _, _, tensor, normal = parts
     across = np.eye(3) - np.outer(normal, normal)
     tn = np.einsum("ij,tjk,k->ti", across, tensor, normal)
     tt = np.einsum("ij,tjk,kl->til", across, tensor, across)
     assert np.max(np.abs(tn)) < 1e-12 * np.max(np.abs(tt))
+
+
+def test_a_mode_result_with_several_frequencies_or_a_bend_is_refused(section):
+    from gfem._optical_shift import _request
+
+    _, result = section
+    several = dataclasses.replace(
+        result, frequency=np.array([FREQUENCY, 1.1 * FREQUENCY])
+    )
+    with pytest.raises(ValueError, match="2 frequency rows"):
+        _request("a shift", None, None, several)
+    bent = dataclasses.replace(result, bend=object())
+    with pytest.raises(NotImplementedError, match="bent port mode"):
+        _request("a shift", None, None, bent)
+    taken = _request("a shift", None, None, result)
+    assert (taken.port, taken.frequency) == ("p", FREQUENCY)
+    # an int or None mode needs both
+    with pytest.raises(TypeError, match="port is needed"):
+        _request("a shift", None, FREQUENCY, 0)

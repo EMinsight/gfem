@@ -19,7 +19,11 @@ import numpy as np
 import pytest
 import scipy.constants
 import thermal_cases as tc
-from finite_differences import assert_gradient_matches, unit_directions
+from finite_differences import (
+    assert_gradient_matches,
+    assert_keeps_cells,
+    unit_directions,
+)
 from strip2d import write_strip
 
 import gfem
@@ -268,6 +272,112 @@ def test_the_static_permittivity_gradient_matches_finite_differences(coarse):
     assert_gradient_matches(shift, p, directions, step=1e-1)
 
 
+@pytest.mark.parametrize(
+    ("name", "value"), [("eps_r", LN_OPTICAL), ("mu_r", (1.0, 1.0, 1.0))]
+)
+def test_the_optical_eps_and_mu_of_the_crystal_match_finite_differences(
+    coarse, name, value
+):
+    # the mode, the weights and the tensor's principal values all move with the
+    # input. The crystal's two guided polarizations are nearly degenerate, so the
+    # response is stiff and the fourth-order difference is truncation-limited
+    # (error ~ h^4 J^(5)/30). Measured here: eps_r 2e-2 at h = 1e-2 and 3e-6
+    # at 1e-3; mu_r 4e-5 at 3e-4, 5e-7 at 1e-4 and 4e-9 at 3e-5 (the factor 3^4
+    # per step). At h = 3e-4 (eps_r) and 3e-5 (mu_r) the truncation is <= 4e-9,
+    # and the round-off 1.5 delta |J| / (h |J' d|) ~ 1.5e-15 / 3e-5 = 5e-11
+    # (delta = 1e-15 of one mode solve): both under the 1e-6 gate
+    potential = _potential(coarse)
+
+    def shift(x):
+        given = {"eps_r": jnp.asarray(LN_OPTICAL)} | {name: x}
+        crystal = gfem.MaterialField(
+            **given, axes=X_CUT, electro_optic_tensor=jnp.asarray(R_LN)
+        )
+        optical = _optical(coarse, crystal)
+        return _shift(optical, potential).delta_n_eff_per_volt
+
+    x = jnp.asarray(value)
+    directions = unit_directions(np.random.default_rng(4), x.shape, 2)
+    assert_gradient_matches(
+        shift, x, directions, step=3e-4 if name == "eps_r" else 3e-5
+    )
+
+
+def test_a_per_element_optical_eps_of_the_core_matches_finite_differences(coarse):
+    potential = _potential(coarse)
+    n = len(coarse.elements("core"))
+    ramp = np.linspace(-1.0, 1.0, n)[:, None]
+    base = jnp.asarray(LN_OPTICAL * (1 + 0.02 * ramp))
+
+    def shift(eps):
+        core = gfem.MaterialField(
+            eps_r=eps, axes=X_CUT, electro_optic_tensor=jnp.asarray(R_LN)
+        )
+        optical = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+        optical = optical.replace(materials={**optical.materials, "core": core})
+        return _shift(optical, potential).delta_n_eff_per_volt
+
+    # a unit direction over n elements of three values moves each by
+    # h / sqrt(3 n). Measured: the fourth-order difference is off by 1e-5 at
+    # h = 5e-2 and 1e-8 at 1e-2 (error ~ h^4, truncation-limited); the round-off
+    # 1.5 delta |J| / (h |J' d|) ~ 1.5e-15 * 1e1 / 1e-2 = 2e-12 (delta = 1e-15
+    # of one mode solve): both under the 1e-6 gate at h = 1e-2
+    directions = unit_directions(np.random.default_rng(5), base.shape, 2)
+    assert_gradient_matches(shift, base, directions, step=1e-2)
+
+
+def test_a_solved_mode_serves_the_shift_and_differentiates_inside(coarse):
+    potential = _potential(coarse)
+    model = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+    mode = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    by_number = _shift(model, potential)
+    again = gfem.electro_optic_shift(model, potential, mode=mode)
+    # two solves of one problem: eigensolver tolerance 1e-10 over a mode gap of
+    # order one and the threaded factorization's 1e-12 scatter; gate 1e-9
+    np.testing.assert_allclose(
+        again.delta_n_eff_per_volt, by_number.delta_n_eff_per_volt, rtol=1e-9
+    )
+
+    def shift(eps, reuse):
+        crystal = gfem.MaterialField(
+            eps_r=eps, axes=X_CUT, electro_optic_tensor=jnp.asarray(R_LN)
+        )
+        optical = _optical(coarse, crystal)
+        if not reuse:
+            return _shift(optical, potential).delta_n_eff_per_volt
+        found = gfem.solve(optical, gfem.PortMode("p", FREQUENCY))
+        return gfem.electro_optic_shift(
+            optical, potential, mode=found
+        ).delta_n_eff_per_volt
+
+    eps = jnp.asarray(LN_OPTICAL)
+    # the same operations in the same order, one solve each: the scatter above
+    np.testing.assert_allclose(
+        jax.grad(shift)(eps, True), jax.grad(shift)(eps, False), rtol=1e-9
+    )
+    with pytest.raises(gfem.NonDifferentiableError, match=r"inside the function"):
+        jax.grad(
+            lambda e: (
+                gfem.electro_optic_shift(
+                    _optical(
+                        coarse,
+                        gfem.MaterialField(
+                            eps_r=e, axes=X_CUT, electro_optic_tensor=jnp.asarray(R_LN)
+                        ),
+                    ),
+                    potential,
+                    mode=mode,
+                ).delta_n_eff_per_volt
+            )
+        )(eps)
+    with pytest.raises(ValueError, match=r"frequency.*mode result's"):
+        gfem.electro_optic_shift(
+            model, potential, mode=mode, frequency=1.01 * FREQUENCY
+        )
+    with pytest.raises(TypeError, match="port is needed"):
+        gfem.electro_optic_shift(model, potential, frequency=FREQUENCY)
+
+
 # --- refusals --------------------------------------------------------------------
 
 
@@ -376,33 +486,112 @@ def test_a_sequence_of_frequencies_or_an_unknown_port_raises(model, potential):
         gfem.electro_optic_shift(model, potential, port="q", frequency=FREQUENCY)
 
 
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [
-        ("eps_r", LN_OPTICAL),
-        ("tan_delta", (0.0, 0.0, 0.0)),
-        ("mu_r", (1.0, 1.0, 1.0)),
-        ("conductivity", (0.0, 0.0, 0.0)),
-    ],
-)
-def test_an_optical_material_input_raises_under_grad(mesh, potential, name, value):
-    # the mode is held constant: its derivative would be missing
+@pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
+def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
+    # the weights are those of a lossless section: a loss derivative is not there
     def shift(x):
-        given = {"eps_r": jnp.asarray(LN_OPTICAL), name: x}
         crystal = gfem.MaterialField(
-            **given, axes=X_CUT, electro_optic_tensor=jnp.asarray(R_LN)
+            eps_r=jnp.asarray(LN_OPTICAL),
+            axes=X_CUT,
+            electro_optic_tensor=jnp.asarray(R_LN),
+            **{name: x},
         )
         return _shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt
 
-    with pytest.raises(gfem.NonDifferentiableError, match="electro-optic shift"):
-        jax.grad(shift)(jnp.asarray(value))
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+    ):
+        jax.grad(shift)(jnp.zeros(3))
 
 
-def test_the_optical_node_coordinates_raise_under_grad(model, potential):
-    # they move the mode and the points the static field is read at
+def _in_plane_direction(mesh, seed):
+    """A random unit direction of the node array that moves nodes in x and y."""
+    d = np.random.default_rng(seed).standard_normal(np.shape(mesh.nodes))
+    d[:, 2] = 0.0
+    return d / np.linalg.norm(d)
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["one-array", "optical-only"])
+def test_the_optical_node_coordinates_match_finite_differences(coarse, held):
+    # One node array moves the optical mesh and (one-array) the static mesh
+    # the potential is solved on, inside the function; or (optical-only) the
+    # potential is held and only the optical mesh, and so the points the static
+    # field is read at, move inside the held mesh's tetrahedra. The mode, its
+    # weights and the points all differentiate.
+    # Step: the nodes move by h / sqrt(2 N) = 6e-11 m each at h = 1e-9 (the
+    # unit direction spreads over N = 156 nodes), 1e-4 of the smallest edge.
+    # Truncation h^4 J^(5)/30 and round-off 1.5 delta/(h |J'|) with delta of
+    # one mode solve plus one threaded factorization (1e-12) bound the error
+    # near 3e-10 + 1e-12 / (1e-9 * 0.5) = 2e-9 (measured 5e-10 one-array,
+    # 4e-10 optical-only, 2e-8 at h = 3e-9), under the 1e-6 gate.
+    topo = coarse._topology
+    x0 = jnp.asarray(coarse.nodes)
+    d = _in_plane_direction(coarse, 6)
+    held_potential = _potential(coarse)
+    problem = gfem.Electrostatic(terminals={"t": ["top"]}, ground=["bottom"])
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    crystal = gfem.Material(eps_r=LN_STATIC, axes=X_CUT)
+    optical = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+
     def shift(nodes):
-        moved = Mesh(nodes, model.mesh._topology)
-        return _shift(model.replace(mesh=moved), potential).delta_n_eff_per_volt
+        moved = Mesh(nodes, topo)
+        if held:
+            potential = held_potential
+        else:
+            static = gfem.Model(
+                moved,
+                materials={
+                    r: crystal if r in ("core", "foot") else gfem.Material(eps_r=3.9)
+                    for r in coarse._region_names().values()
+                },
+            )
+            potential = gfem.solve(static, problem, options=options).potential["t"]
+        return _shift(optical.replace(mesh=moved), potential).delta_n_eff_per_volt
 
-    with pytest.raises(gfem.NonDifferentiableError, match="node coordinates"):
-        jax.grad(shift)(jnp.asarray(model.mesh.nodes))
+    step = 1e-9
+    if held:
+
+        def centroids(nodes):
+            corners = np.asarray(nodes)[np.asarray(coarse.tetrahedra)]
+            return corners.mean(axis=1)
+
+        assert_keeps_cells(held_potential, centroids, x0, d, step)
+    assert_gradient_matches(shift, x0, [d], step=step)
+
+
+def test_a_traced_node_array_of_the_optical_model_reads_the_static_field_by_location(
+    coarse,
+):
+    # the same topology and a traced array: not "the same mesh", so the points
+    # are located and the shift is finite and differentiable
+    potential = _potential(coarse)
+    optical = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+
+    def shift(nodes):
+        moved = Mesh(nodes, coarse._topology)
+        return _shift(optical.replace(mesh=moved), potential).delta_n_eff_per_volt
+
+    x0 = jnp.asarray(coarse.nodes)
+    value, grad = jax.value_and_grad(shift)(x0)
+    # the shift of the unmoved optical mesh, by the same-mesh element mean
+    np.testing.assert_allclose(
+        value, _shift(optical, potential).delta_n_eff_per_volt, rtol=1e-9
+    )
+    assert np.all(np.isfinite(grad))
+    assert np.any(np.asarray(grad) != 0)
+
+
+def test_a_traced_crystal_outside_the_potential_raises_naming_the_port(tmp_path, model):
+    # as the concrete model's: the owner prefix and the point, not a bare
+    # error from inside the kernel
+    rects = [(-1.0, -2.0, 1.0, 2.6, "clad", None), (-0.5, 0.0, 0.5, 0.6, "core", 0.15)]
+    window = tc.section(tmp_path / "window.msh", rects, MAXH, PLATES)
+    potential = _potential(window)
+    topo = model.mesh._topology
+
+    def delta(nodes):
+        moved = model.replace(mesh=Mesh(nodes, topo))
+        return _shift(moved, potential).delta_n_eff_per_volt
+
+    with pytest.raises(ValueError, match=r"wave port 'p'.*Point \(.*outside the mesh"):
+        jax.grad(delta)(jnp.asarray(model.mesh.nodes))

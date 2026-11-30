@@ -1270,13 +1270,19 @@ EXPECTED |= {
 
 # The thermo-optic shift and the route phase: measurement
 # rows, as the power flow's are, in the optical model's leaves and the
-# rise's coefficients (input kind ("rise",)). The mode is a constant of the
-# measurement: every input its port mode solve reads raises (the
-# electromagnetic properties, the node coordinates, a boundary's sheet fill),
-# for every leaf; the thermal properties are exact zeros. The thermo-optic
-# coefficient moves the phase and the trace's weights; the rise moves the
-# phase only; n_eff moves with neither.
+# rise's coefficients (input kind ("rise",)). The mode is the solved port mode
+# of the same model, so the permittivity and the permeability move every
+# leaf that reads the mode (n_eff, the weights, the phase) and not the
+# geometry's lengths, as does a sheet's fill (the mode solve differentiates
+# it); the loss properties and the node coordinates raise (a lossless
+# section's weights have no loss derivative). The node coordinates of the
+# shift's model move the mode, the weights and the points the rise is read at
+# (the rise held in space); the route phase's window nodes raise. The thermal
+# properties are
+# exact zeros. The thermo-optic coefficient moves the phase and the trace's
+# weights; the rise moves the phase only; n_eff moves with neither.
 OPTICAL_EM = ("eps_r", "mu_r", "tan_delta", "conductivity")
+OPTICAL_MODE = ("eps_r", "mu_r")
 OPTICAL_KINDS = [
     ("nodes",),
     *(("material", "core", p) for p in ALL_PROPERTIES),
@@ -1284,18 +1290,22 @@ OPTICAL_KINDS = [
     ("rise",),
 ]
 _DN = ("material", "core", "thermo_optic_coefficient")
+_MODE = {
+    *(("material", "core", p) for p in OPTICAL_MODE),
+    ("boundary", 0, "fill", "fill"),
+}
 MEASUREMENT_READS = {
     "thermo_optic_shift": {
-        "n_eff": set(),
-        "delta_n_eff": {_DN, ("rise",)},
-        "phase_per_length": {_DN, ("rise",)},
-        "_trace._weights": {_DN},
+        "n_eff": _MODE,
+        "delta_n_eff": {_DN, ("rise",), *_MODE},
+        "phase_per_length": {_DN, ("rise",), *_MODE},
+        "_trace._weights": {_DN, *_MODE},
     },
     "route_phase": {
-        "n_eff": set(),
-        "phase.r": {_DN, ("rise",)},
-        "phase_per_length.r": {_DN, ("rise",)},
-        "_traces.r._weights": {_DN},
+        "n_eff": _MODE,
+        "phase.r": {_DN, ("rise",), *_MODE},
+        "phase_per_length.r": {_DN, ("rise",), *_MODE},
+        "_traces.r._weights": {_DN, *_MODE},
         # the stations' arc lengths and the route's length: constants
         "arc_length.r": set(),
         "length.r": set(),
@@ -1304,9 +1314,11 @@ MEASUREMENT_READS = {
 
 
 def _optical_outcome(kind, reads):
-    if kind[0] in ("nodes", "boundary") or (
-        kind[0] == "material" and kind[2] in OPTICAL_EM
-    ):
+    if kind[0] == "nodes":
+        # the window's nodes move the mode, the weights and the points the rise
+        # is read at; the stations' arc lengths are constants
+        return GRADIENT if reads else ZERO
+    if kind[0] == "material" and kind[2] in ("tan_delta", "conductivity"):
         return RAISES
     return GRADIENT if kind in reads else ZERO
 
@@ -2875,20 +2887,6 @@ def test_the_characteristic_impedance_of_a_traced_mode_raises_at_call_time():
         jax.grad(impedance)(4.0)
 
 
-@pytest.mark.parametrize("rule", ["thermo", "electro"])
-def test_a_shift_keeps_refusing_the_optical_inputs_of_its_mode(rule):
-    from gfem._engine.electro_optic import ElectroOpticWeightsRule
-    from gfem._engine.thermo_optic import ShiftWeightsRule
-
-    _, model = _plate_mode(4.0)
-    made = {"thermo": ShiftWeightsRule, "electro": ElectroOpticWeightsRule}[rule](
-        model, gfem.PortMode("p1", 10e9), gfem.SolverOptions(), np.array([0])
-    )
-    reason = made.unsupported_input(("material", "fill", "eps_r"))
-    assert "shift holds the port mode constant" in reason
-    assert "is not wired through the shift's weights" in reason
-
-
 @pytest.fixture
 def one_forward_per_state(monkeypatch):
     """Run a forward that keeps nothing once per design state.
@@ -3330,47 +3328,6 @@ def _out_characteristic_impedance_of_a_traced_mode(_request):
         )
 
     jax.grad(impedance)(4.0)
-
-
-def _out_electro_optic_shift_by_the_optical_eps(request):
-    # the mode is a constant of the shift
-    import electro_optic_cases as eo
-
-    path = request.getfixturevalue("tmp_path_factory").mktemp("eo") / "lchannel.msh"
-    mesh = eo.l_core(path, 0.5, 0.15)
-    static = gfem.Model(
-        mesh,
-        materials={
-            r: gfem.Material(eps_r=eo.LN_STATIC, axes=eo.X_CUT)
-            if r in ("core", "foot")
-            else gfem.Material(eps_r=3.9)
-            for r in mesh._region_names().values()
-        },
-    )
-    potential = gfem.solve(
-        static,
-        gfem.Electrostatic(terminals={"t": ["top"]}, ground=["bottom"]),
-        options=gfem.SolverOptions(order=2, linear_solver="direct"),
-    ).potential["t"]
-
-    def shift(eps):
-        crystal = gfem.MaterialField(
-            eps_r=eps, axes=eo.X_CUT, electro_optic_tensor=jnp.asarray(eo.R_LN)
-        )
-        model = gfem.Model(
-            mesh,
-            materials={
-                "clad": gfem.Material(eps_r=eo.N_OX**2),
-                "core": crystal,
-                "foot": crystal,
-            },
-            ports=[gfem.WavePort("p", "front")],
-        )
-        return gfem.electro_optic_shift(
-            model, potential, port="p", frequency=eo.FREQUENCY
-        ).delta_n_eff_per_volt
-
-    jax.grad(shift)(jnp.asarray(eo.LN_OPTICAL))
 
 
 def _out_driven_port_mode_residual(request):
@@ -4385,27 +4342,34 @@ def _thermo_optic_objective(mesh, core):
     return objective
 
 
-def _out_thermo_optic_shift_by_the_optical_eps(request):
-    # the mode is a constant of the shift: a frozen-mode derivative is 2x off
+def _out_optical_shift_by_a_traced_loss(request):
+    # the weights are those of a lossless section: no loss derivative
     mesh = request.getfixturevalue("thermo_optic_section")
     objective = _thermo_optic_objective(
         mesh,
-        lambda eps: gfem.MaterialField(eps_r=eps, thermo_optic_coefficient=1.86e-4),
+        lambda tan: gfem.MaterialField(
+            eps_r=12.1, tan_delta=tan, thermo_optic_coefficient=1.86e-4
+        ),
     )
-    jax.make_jaxpr(jax.grad(objective))(12.1)
+    jax.make_jaxpr(jax.grad(objective))(0.0)
 
 
-def _out_thermo_optic_shift_by_the_optical_nodes(request):
+def _out_optical_shift_by_a_mode_solved_outside(request):
+    # the mode a shift reads must be solved inside the differentiated function
     mesh = request.getfixturevalue("thermo_optic_section")
+    clad = gfem.Material(eps_r=2.085, thermo_optic_coefficient=1e-5)
+    ports = [gfem.WavePort("p", "front")]
     core = gfem.Material(eps_r=12.1, thermo_optic_coefficient=1.86e-4)
+    outside = gfem.Model(mesh, materials={"clad": clad, "core": core}, ports=ports)
+    mode = gfem.solve(outside, gfem.PortMode("p", 1.934e14))
 
-    def objective(nodes):
-        moved = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(mesh), [nodes]
-        )
-        return _thermo_optic_objective(moved, lambda _: core)(None)
+    def objective(eps):
+        field = gfem.MaterialField(eps_r=eps, thermo_optic_coefficient=1.86e-4)
+        model = gfem.Model(mesh, materials={"clad": clad, "core": field}, ports=ports)
+        shift = gfem.thermo_optic_shift(model, None, mode=mode)
+        return jnp.sum(shift.trace()._weights)
 
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(mesh.nodes))
+    jax.make_jaxpr(jax.grad(objective))(12.1)
 
 
 def _route_objective(mesh, core):
@@ -4425,29 +4389,6 @@ def _route_objective(mesh, core):
         return jnp.sum(phase.trace("r")._weights) + phase.n_eff
 
     return objective
-
-
-def _out_route_phase_by_the_window_eps(request):
-    # the window's mode is a constant of the route phase, as of the shift
-    mesh = request.getfixturevalue("thermo_optic_section")
-    objective = _route_objective(
-        mesh,
-        lambda eps: gfem.MaterialField(eps_r=eps, thermo_optic_coefficient=1.86e-4),
-    )
-    jax.make_jaxpr(jax.grad(objective))(12.1)
-
-
-def _out_route_phase_by_the_window_nodes(request):
-    mesh = request.getfixturevalue("thermo_optic_section")
-    core = gfem.Material(eps_r=12.1, thermo_optic_coefficient=1.86e-4)
-
-    def objective(nodes):
-        moved = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(mesh), [nodes]
-        )
-        return _route_objective(moved, lambda _: core)(None)
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(mesh.nodes))
 
 
 def _transient(**overrides):
@@ -5206,28 +5147,16 @@ OUT_OF_SCOPE = [
         r"sits on the turning point.*where it has no derivative",
     ),
     (
-        "thermo-optic shift x optical permittivity",
-        _out_thermo_optic_shift_by_the_optical_eps,
+        "optical shift x traced loss of a section region",
+        _out_optical_shift_by_a_traced_loss,
         gfem.NonDifferentiableError,
-        r"model\.materials\['core'\]\.eps_r.*thermo-optic shift holds the port mode",
+        r"lossless section.*stop_gradient",
     ),
     (
-        "thermo-optic shift x optical node coordinates",
-        _out_thermo_optic_shift_by_the_optical_nodes,
+        "optical shift x mode solved outside with a traced material",
+        _out_optical_shift_by_a_mode_solved_outside,
         gfem.NonDifferentiableError,
-        r"mesh\.nodes.*thermo-optic shift holds the port mode",
-    ),
-    (
-        "route phase x window permittivity",
-        _out_route_phase_by_the_window_eps,
-        gfem.NonDifferentiableError,
-        r"model\.materials\['core'\]\.eps_r.*thermo-optic shift holds the port mode",
-    ),
-    (
-        "route phase x window node coordinates",
-        _out_route_phase_by_the_window_nodes,
-        gfem.NonDifferentiableError,
-        r"mesh\.nodes.*thermo-optic shift holds the port mode",
+        r"computed inside jax\.grad.*inside the function",
     ),
     (
         "port mode residual",
@@ -5252,12 +5181,6 @@ OUT_OF_SCOPE = [
         _out_characteristic_impedance_of_a_traced_mode,
         gfem.NonDifferentiableError,
         "characteristic_impedance is not differentiable",
-    ),
-    (
-        "electro-optic shift x optical permittivity",
-        _out_electro_optic_shift_by_the_optical_eps,
-        gfem.NonDifferentiableError,
-        r"electro-optic shift holds the port mode constant",
     ),
 ]
 
