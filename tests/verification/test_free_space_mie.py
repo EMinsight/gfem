@@ -9,10 +9,13 @@ against the plane waves; the measured errors and the gates are recorded in
 """
 
 import free_space_cases as fsc
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 import gfem
+from gfem.shape import boundary_morph
 
 OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
 NAMES = ("extinction", "absorption", "scattering")
@@ -109,3 +112,66 @@ def test_a_refined_sphere_matches_mie_within_one_percent(tmp_path, eps, material
     values = _values(xs["te"])
     for k in (0, 2) if eps == 4.0 else (0, 1, 2):
         assert values[k] == pytest.approx(reference[k], rel=fsc.REFINED_TOLERANCE)
+
+
+#: Gates on the radius slope, in relative error against Mie (a discretization
+#: error of the meshed problem, not round-off: the slope of one factorization
+#: repeats to 1e-12 across platforms). Measured -0.42 %, -1.47 % and -0.07 %
+#: for extinction, absorption and scattering on this mesh at order 3, so each
+#: gate keeps a margin of at least 3: 1.5 %, 5 % and 0.5 %. Absorption is
+#: furthest because it lives inside the sphere, where the wavelength is half
+#: the vacuum one and the mesh is coarsest against it.
+SLOPE_GATES = {"extinction": 0.015, "absorption": 0.05, "scattering": 0.005}
+
+
+def _volume_radius(nodes, tetrahedra):
+    """Radius (m) of the sphere with the meshed volume of ``tetrahedra``."""
+    p = nodes[tetrahedra]
+    volume = (
+        jnp.abs(
+            jnp.einsum(
+                "ij,ij->i",
+                jnp.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]),
+                p[:, 3] - p[:, 0],
+            )
+        ).sum()
+        / 6
+    )
+    return (3 * volume / (4 * jnp.pi)) ** (1 / 3)
+
+
+@pytest.mark.slow
+def test_the_radius_slope_of_the_cross_sections_matches_mie(mesh):
+    # Growing the sphere by t moves its meshed volume radius by
+    # da_vol/dt (exact, from the nodes); Mie's d(sigma)/da at that radius times
+    # it is the slope the shape gradient must give.
+    model = fsc.model(mesh[0], fsc.LOSSY)
+    morph = boundary_morph(model, "shell", grows="sphere")
+    tetrahedra = model.mesh.tetrahedra[model.mesh.elements("sphere")]
+    wave = fsc.SOURCES[0]
+
+    def absorbed_and_scattered(t):
+        moved = model.replace(mesh=morph(t))
+        result = gfem.solve(
+            moved,
+            gfem.Driven(fsc.F0, sources=(wave,), keep_fields=True),
+            options=OPTIONS,
+        )
+        xs = gfem.cross_sections(result, wave.name, model=moved)
+        return jnp.stack([xs.absorption[0], xs.scattering[0]])
+
+    jac = np.asarray(jax.jacrev(absorbed_and_scattered)(0.0))
+    slope = np.array([jac.sum(), jac[0], jac[1]])  # extinction = abs + sca
+    radius = float(_volume_radius(model.mesh.nodes, tetrahedra))
+    d_radius = float(
+        jax.grad(lambda t: _volume_radius(morph(t).nodes, tetrahedra))(0.0)
+    )
+    assert radius * 1e6 == pytest.approx(mesh[1], rel=1e-9)
+    # fourth-order central difference of the Mie series at 1e-4 a: truncation
+    # (1e-4)^4 and round-off 1e-16/1e-4 are both far under the gates
+    h = 1e-4 * mesh[1]
+    f = [fsc.mie_cross_sections(4 - 1j, mesh[1] + k * h) for k in (-2, -1, 1, 2)]
+    mie_slope = (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h * 1e-6) * d_radius
+    error = slope / mie_slope - 1
+    for name, e in zip(NAMES, error, strict=True):
+        assert abs(e) < SLOPE_GATES[name], (name, error)
