@@ -88,6 +88,7 @@ from gfem._engine.sensitivity import (
     BEND_AT_KIND,
     BEND_RADIUS_KIND,
     Term,
+    is_background_kind,
     is_port_offset,
     is_thermal_value,
 )
@@ -437,7 +438,9 @@ class PortModeRule:
         point is not: the mode depends on the axis alone, so `vjp_problem` hands
         the solve a radius that carries the point's derivative.
         """
-        if is_port_offset(kind) or tuple(kind) == BEND_AT_KIND:
+        if is_background_kind(kind) or is_port_offset(kind):
+            return "unread"  # read by incident fields alone, or by the result build
+        if tuple(kind) == BEND_AT_KIND:
             return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"

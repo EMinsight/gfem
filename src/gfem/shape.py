@@ -31,7 +31,12 @@ from gfem._curved import gated_triangles
 from gfem._dim2 import refuse_entry
 from gfem._pytree import readonly
 from gfem._sparse import Coo, coo, spd_solve
-from gfem.errors import MeshQualityError, MeshQualityWarning, RegionNotFoundError
+from gfem.errors import (
+    MeshQualityError,
+    MeshQualityWarning,
+    NonDifferentiableError,
+    RegionNotFoundError,
+)
 from gfem.mesh import _TET_EDGES, _TRI_EDGES, LENGTH_UNITS, Mesh, _check_unit
 from gfem.model import Model, check_surface
 
@@ -1167,8 +1172,14 @@ def _stack_plane_nodes(model: Model, x0: np.ndarray) -> np.ndarray:
     stack = background_of(model.background)
     planes = stack.interfaces if stack is not None else ()
     on = np.zeros(len(x0), dtype=bool)
-    if not planes:
+    if not len(planes):
         return on
+    if is_traced(planes):
+        raise NonDifferentiableError(
+            "A boundary morph reads the background stack's planes to hold "
+            "their nodes, and they are traced here. Build the morph from the "
+            "model with concrete planes, outside jax.grad or jax.jit."
+        )
     tol = 1e-9 * float(np.ptp(x0[:, 2]))
     for plane in planes:
         on |= np.abs(x0[:, 2] - plane) <= tol

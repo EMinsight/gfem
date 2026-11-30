@@ -586,6 +586,48 @@ EXPECTED |= {
     ]
 }
 
+# A particle on a film over a substrate on a PEC ground plane, under a plane
+# wave from the top and under a dipole: the background stack's planes (its
+# interfaces and its ground) are inputs of the plane wave's field, so the
+# kept field differentiates in them; the dipole's load never reads the stack,
+# so every cell by the planes is an exact zero there. The node coordinates
+# reach the kept field (and the dipole's emitted power) as in the plane-wave
+# and dipole cases above.
+STACK_KINDS = (
+    ("model", "background", "interfaces"),
+    ("model", "background", "ground"),
+)
+EXPECTED |= {
+    ("driven_planewave_stack", out, kind): (
+        GRADIENT
+        if out == "e_fields.0.coefficients"
+        or (kind == ("nodes",) and out == "e_fields.0.mesh.nodes")
+        else ZERO
+    )
+    for out in (
+        "s.values",
+        "s.z_ref",
+        *(f"e_fields.0.{leaf}" for leaf in ("coefficients", "mesh.nodes", "omega")),
+    )
+    for kind in [("nodes",), *STACK_KINDS]
+}
+EXPECTED |= {
+    ("driven_dipole_stack", out, kind): (
+        GRADIENT
+        if kind == ("nodes",)
+        and out
+        in {"emitted_power.d", "e_fields.0.coefficients", "e_fields.0.mesh.nodes"}
+        else ZERO
+    )
+    for out in (
+        "s.values",
+        "s.z_ref",
+        "emitted_power.d",
+        *(f"e_fields.0.{leaf}" for leaf in ("coefficients", "mesh.nodes", "omega")),
+    )
+    for kind in [("nodes",), *STACK_KINDS]
+}
+
 # Floquet ports (F1's slab between Floquet ports on both faces, the design
 # the slab, away from both faces; plain and at a conical Bloch wave vector):
 # S differentiates like the periodic line's, in the materials and the node
@@ -1663,6 +1705,51 @@ def planewave_case(tmp_path_factory):
     return model, gfem.Driven(frequency=pml_cases.F0, sources=wave, keep_fields=True)
 
 
+def _stack_layer(z):
+    return "sub" if z < 0.25 else "film" if z < 0.5 else "air"
+
+
+def _grounded_particle(c):
+    """A particle on the film; no layer below z = 0, the ground plane."""
+    if 0.25 < c[0] < 0.75 and 0.25 < c[1] < 0.75 and 0.5 < c[2] < 0.75:
+        return "particle"
+    inside = ((c[:2] > 0) & (c[:2] < 1)).all() and c[2] < 1
+    return _stack_layer(c[2]) if inside else f"pml_{_stack_layer(c[2])}"
+
+
+@pytest.fixture(scope="module")
+def stack_cases(tmp_path_factory):
+    path = pml_cases.box(
+        tmp_path_factory.mktemp("stack") / "ground.msh",
+        ("-x", "+x", "-y", "+y", "+z"),
+        thickness=0.25,
+        cells=4,
+        volume=_grounded_particle,
+        surface=lambda c: "ground" if abs(c[2]) < 1e-9 else "",
+    )
+    layers = [gfem.Material(eps_r=2.25), gfem.Material(eps_r=4.0), gfem.Material()]
+    materials = dict(zip(("sub", "film", "air"), layers, strict=True))
+    materials |= {f"pml_{k}": v for k, v in materials.items()}
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={**materials, "particle": gfem.Material(eps_r=6.0)},
+        boundaries=[gfem.PEC("ground")],
+        pml=gfem.PML(["pml_sub", "pml_film", "pml_air"]),
+        background=gfem.Background(layers, interfaces=[0.25e-6, 0.5e-6], ground=0.0),
+    )
+    wave = gfem.PlaneWave("w", theta=math.pi - 0.5, phi=0.3, polarization="TM")
+    dipole = gfem.ElectricDipole(
+        "d", position=np.array([0.41, 0.57, 0.86]) * 1e-6, moment=(0, 1e-28, 0)
+    )
+    return {
+        name: (model, gfem.Driven(pml_cases.F0, sources=source, keep_fields=True))
+        for name, source in (
+            ("driven_planewave_stack", wave),
+            ("driven_dipole_stack", dipole),
+        )
+    }
+
+
 #: In the line's air, off the faces of its grid (um).
 DIPOLE_POSITION = np.array([0.07, 0.13, 0.3]) * 1e-6
 
@@ -2580,6 +2667,7 @@ CASE_GROUPS = {
     "piezoelectric_case": ("piezoelectric",),
     "eigen_pml_case": ("eigenmode_pml",),
     "planewave_case": ("driven_planewave",),
+    "stack_cases": ("driven_planewave_stack", "driven_dipole_stack"),
 }
 #: These two fixtures return their one case itself, not a dict of cases.
 BARE_CASES = ("eigen_pml_case", "planewave_case")

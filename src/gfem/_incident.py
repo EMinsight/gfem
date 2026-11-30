@@ -34,7 +34,7 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _beam
-from gfem._background import Background, lossless
+from gfem._background import Background, lossless, traced_planes
 from gfem._materials import Material
 from gfem._sources import (
     GaussianBeam,
@@ -109,6 +109,25 @@ class IncidentPart:
 def layered(background: Background) -> bool:
     """Whether the stack has several layers or a ground plane."""
     return len(background.layers) > 1 or background.ground is not None
+
+
+def refuse_traced_planes(reader: str, *backgrounds: Background | None) -> None:
+    """Raise where ``reader`` would read an incident field of traced stack planes.
+
+    Raises:
+        NonDifferentiableError: A stack plane of one of ``backgrounds`` is a
+            JAX tracer.
+    """
+    from gfem.errors import NonDifferentiableError
+
+    if any(traced_planes(b) for b in backgrounds):
+        raise NonDifferentiableError(
+            f"{reader} reads the incident field of a background stack whose "
+            "planes are traced (inside jax.grad, jax.jit or jax.vmap), which "
+            "this gfem version does not do. Read it with concrete planes, or "
+            "differentiate a load-path output (S, port waves, probes, the total "
+            "e_field, energies) by the planes."
+        )
 
 
 def background_material(background: Background) -> Any:
@@ -262,6 +281,27 @@ def jacobian(
     """
     points = np.asarray(points, float).reshape(-1, 3)
     return kind_of(source).jacobian(source, background, points, frequency)
+
+
+def plane_derivative(
+    source: Incident,
+    background: Background,
+    points: np.ndarray,
+    frequency: float,
+) -> np.ndarray | None:
+    r""":math:`\partial w_a/\partial z_i` of ``source``'s field by the stack's planes.
+
+    A `gfem.PlaneWave` in a layered stack (`StackWave.plane_derivative`),
+    each point keeping its layer: ``(n, 3, m)`` complex, V/m², with the
+    interfaces from the bottom up, then the ground plane. ``None`` where the
+    field does not read the planes: a homogeneous background, or another
+    source (a `gfem.GaussianBeam` is refused in a layered stack, an
+    `gfem.IncidentField`'s values are the user's own).
+    """
+    if not isinstance(source, PlaneWave) or not layered(background):
+        return None
+    points = np.asarray(points, float).reshape(-1, 3)
+    return StackWave(background, source, frequency).plane_derivative(points)
 
 
 def _function_values(

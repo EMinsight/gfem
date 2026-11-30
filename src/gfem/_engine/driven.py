@@ -94,6 +94,7 @@ import scipy.sparse
 
 from gfem import _floquet, _mpi, _pml, _progress, _timing
 from gfem._adjoint import adjoint_tolerance
+from gfem._background import traced_planes
 from gfem._boundaries import (
     Absorbing,
     FloquetPort,
@@ -141,6 +142,7 @@ from gfem._engine.gauge import GaugeChoice, resolve_gauge
 from gfem._engine.incident import (
     check_contact,
     check_incident_model,
+    check_stack,
     layer_regions,
 )
 from gfem._engine.mesh import EngineMesh
@@ -155,9 +157,12 @@ from gfem._engine.port_network import (
 from gfem._engine.port_pass import PortPass, PortResult
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
+    BACKGROUND_GROUND_KIND,
+    BACKGROUND_INTERFACES_KIND,
     FieldPair,
     Integrated,
     Term,
+    is_background_kind,
     is_lumped,
     is_port_offset,
     is_sheet,
@@ -194,7 +199,7 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
@@ -1167,6 +1172,9 @@ class DrivenRule:
             *(() if self.reciprocal else (s.name for s in problem.sources)),
         )
         check_incident_model(model, self.incident)
+        #: Whether the incident columns' stack planes are traced: matched with
+        #: the mesh on the host forward, where both are concrete.
+        self.planes_deferred = bool(self.incident) and traced_planes(model.background)
         #: The model's background stack and its layer's regions, which the
         #: kept fields of incident columns carry.
         self.background = model.background
@@ -1210,9 +1218,13 @@ class DrivenRule:
     ) -> None:
         """The checks every forward runs before any assembly.
 
-        A law traced at construction is checked here, on concrete values.
+        A law traced at construction is checked here, on concrete values, and
+        so are traced stack planes against the moved mesh (`check_stack`).
         """
         dispersion.check_frequencies(model, self.problem.frequency)
+        background = model.background
+        if getattr(self, "planes_deferred", False) and background is not None:
+            check_stack(model, background)
         self._check_adjoint_ports(keep=keep, loads=request.adjoint_loads)
 
     def forward(  # noqa: PLR0912, PLR0915 - one frequency loop with its adjoint columns
@@ -1872,12 +1884,16 @@ class DrivenRule:
         any boundary or port value are read; thermal properties, thermal
         boundary values and the wave and Floquet ports' offsets are not (the
         host de-embeds at the offset's value and the result builder carries
-        its derivative), so their gradient is an exact zero.
+        its derivative), so their gradient is an exact zero. The background
+        stack's planes are read by the incident columns' load alone: unread
+        without one.
         """
         if is_port_offset(kind):
             return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
+        if is_background_kind(kind):
+            return "read" if getattr(self, "incident", ()) else "unread"
         return "unread" if is_thermal_value(kind) else "read"
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:
@@ -1938,7 +1954,11 @@ class DrivenRule:
         absorbing admittance (`terms.absorbing_shape_unsupported`). A
         permittivity law's parameter is differentiated on the uniform and
         adaptive sweeps without a Bloch wave vector (`_law_unsupported`).
+        The background stack's planes are differentiated through `PlaneWave`
+        columns on one process (`_planes_unsupported`).
         """
+        if is_background_kind(kind):
+            return self._planes_unsupported()
         if kind[0] == "law":
             reason = self._law_unsupported()
             if reason is not None:
@@ -1948,6 +1968,31 @@ class DrivenRule:
             return reason
         if kind == ("nodes",):
             return self.nodes_unsupported
+        return None
+
+    def _planes_unsupported(self) -> str | None:
+        """Why the background stack's planes cannot be differentiated, or ``None``."""
+        # every incident kind but the plane wave: gfem computes no field of
+        # theirs that follows a moved plane (a function's values are the
+        # user's), so a new kind is refused until it gets its own stack term
+        others = [s for s in self.incident if not isinstance(s, PlaneWave)]
+        if others:
+            source = others[0]
+            return (
+                f"The {type(source).__name__} {source.name!r} is an incident "
+                "field gfem does not follow through a moved background stack "
+                "plane, so gfem does not differentiate a Driven solve with it "
+                "by the planes' heights. Use a gfem.PlaneWave, whose field gfem "
+                "computes in the stack, or keep the planes fixed "
+                "(jax.lax.stop_gradient)."
+            )
+        if self.comm is not None:
+            return (
+                "gfem does not differentiate a Driven solve by the background "
+                "stack's planes under MPI ranks in this version. Run the "
+                "gradient on one process, or keep the planes fixed "
+                "(jax.lax.stop_gradient)."
+            )
         return None
 
     def _port_face_unsupported(self, kind: tuple) -> str | None:
@@ -2143,6 +2188,9 @@ class DrivenRule:
         nodes = bool(self.dipoles or self.incident) and (
             wanted is None or ("nodes",) in wanted
         )
+        planes = bool(self.incident) and (
+            wanted is None or any(is_background_kind(k) for k in wanted)
+        )
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
@@ -2166,6 +2214,7 @@ class DrivenRule:
             if system is not None and (
                 ct_p is not None
                 or nodes
+                or planes
                 or polarized
                 or (self.reciprocal and ct_w is not None)
                 or (self.incident and port_pass.active)
@@ -2219,6 +2268,8 @@ class DrivenRule:
                         port_pass.collect(n, adjoint, x_s, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
+                    if planes and sources is not None:
+                        self._add_plane_terms(model, sources, omega, adjoint[:, width:])
                     if nodes and sources is not None and reading is not None:
                         self._add_reciprocal_nodes(
                             model, sources, omega, x, ports, n, reading, ct_w
@@ -2242,12 +2293,16 @@ class DrivenRule:
         return [*(p for p in pairs if p is not None), *port_terms]
 
     def explicit_problem(self) -> dict[tuple, np.ndarray]:
-        r"""The polarization sources' cotangents of the last backward.
+        r"""The cotangents of the polarization sources and the stack planes.
 
         Under ``("problem", ".sources[k].re")`` and ``".im"``: the load is
         linear in :math:`P`, so the cotangent of its real and imaginary parts
         is the real part and the negated imaginary part of
         :math:`\mu_0 L^3\omega^2 M_c\lambda` (`VolumeLoads.cotangent`).
+
+        Under the background kinds (`BACKGROUND_INTERFACES_KIND`,
+        `BACKGROUND_GROUND_KIND`): the incident load's own dependence on the
+        planes' heights at fixed nodes (`IncidentColumns.plane_term`).
         """
         return getattr(self, "_explicit_problem", {})
 
@@ -2708,6 +2763,35 @@ class DrivenRule:
         )
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
+
+    def _add_plane_terms(
+        self,
+        model: Model,
+        sources: SourceColumns,
+        omega: float,
+        adjoint: np.ndarray,
+    ) -> None:
+        """Add the incident columns' plane term at ω to `explicit_problem`.
+
+        ``adjoint`` is the source columns' ``(N, n_sources)``
+        (`IncidentColumns.plane_term`): the interfaces' entries, then the
+        ground plane's.
+        """
+        found = sources.incident
+        background = model.background
+        if found is None or background is None:
+            return
+        positions, loads = found
+        term = loads.plane_term(omega, adjoint[:, positions])
+        count = len(background.interfaces)
+        parts = {}
+        if count:
+            parts[BACKGROUND_INTERFACES_KIND] = term[:count]
+        if background.ground is not None:
+            parts[BACKGROUND_GROUND_KIND] = term[count].reshape(())
+        for key, value in parts.items():
+            held = self._explicit_problem.get(key)
+            self._explicit_problem[key] = value if held is None else held + value
 
     def _add_incident_nodes(
         self,

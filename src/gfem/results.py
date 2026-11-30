@@ -3078,8 +3078,10 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
         ValueError: The field carries no incident part (read from a file
             written before gfem kept it), or its ``omega`` is traced.
         NonDifferentiableError: Its node coordinates are traced and the field
-            is distributed over ranks.
+            is distributed over ranks, or its background stack's planes are
+            traced.
     """
+    from gfem import _incident
     from gfem._engine.incident import incident_coefficients
     from gfem._incident_part import traced_incident
 
@@ -3089,6 +3091,7 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
             f"The kept field of {name!r} carries no incident part: solve again "
             "to read its scattered and incident parts."
         )
+    _incident.refuse_traced_planes(f"e_field(part={part!r})", reference.background)
     if is_traced(field.omega):
         raise ValueError(
             f"The {part} part of {name!r} needs a concrete omega: the incident "

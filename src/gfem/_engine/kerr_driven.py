@@ -62,6 +62,7 @@ from gfem._engine.sensitivity import (
     FieldPair,
     Integrated,
     Term,
+    is_background_kind,
     is_port_offset,
 )
 from gfem._floquet import floquet_ports_in
@@ -1618,12 +1619,13 @@ class _KerrRule(DrivenRule):
     # --- the differentiation interface ----------------------------------------------
 
     def role(self, kind: tuple) -> str:
-        """Every input kind is read by the solve, but a port's offset.
+        """Every input kind is read by the solve, but a port's offset and the stack.
 
         A traced offset is refused at the rule's construction, where the
-        waves are read at the port surface.
+        waves are read at the port surface. The background stack's planes are
+        read by incident fields alone, which a Kerr solve has none of.
         """
-        return "unread" if is_port_offset(kind) else "read"
+        return "unread" if is_port_offset(kind) or is_background_kind(kind) else "read"
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated, or ``None``.

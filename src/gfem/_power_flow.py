@@ -116,6 +116,9 @@ def power_flow(
     where = pf.surface(concrete_field(field), side, model)
     part = field._incident  # noqa: SLF001
     if part is not None:
+        importlib.import_module("gfem._incident").refuse_traced_planes(
+            "power_flow of an incident-field column", part.background, model.background
+        )
         _check_corrected(field, where, model)
         return balance(field, where, model, mode="corrected")["power"]
     return balance(field, where, model)["power"]
