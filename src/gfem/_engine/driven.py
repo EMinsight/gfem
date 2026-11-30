@@ -985,7 +985,7 @@ class DrivenRule:
         self.problem = problem
         self.options = options
         self.comm = comm
-        self._init_frequency(model, order_frequency)
+        self._init_frequency(order_frequency)
         if self._f_traced:
             _refuse_traced_frequency(model, problem, options)
         #: Whether the sweep solves several wave vectors, one per frequency
@@ -1144,9 +1144,7 @@ class DrivenRule:
             )
         _check_skipped_port_modes(model, stacklevel=4, comm=comm)
 
-    def _init_frequency(
-        self, model: Model, order_frequency: Sequence[float] | None
-    ) -> None:
+    def _init_frequency(self, order_frequency: Sequence[float] | None) -> None:
         """The attributes the frequency-valued state (`_frequency_state`) reads."""
         #: Whether the frequencies are traced by JAX: their values bind on the
         #: host copy (`_frequency_state`), not here.
@@ -1157,9 +1155,11 @@ class DrivenRule:
         self._frequency_cache: dict[Any, _FrequencyState] = {}
         #: The grid of the Floquet order table the caller gave, or ``None``.
         self._order_frequency = order_frequency
-        #: The model the frequency state is built on: the construction's, or
-        #: the one `forward` and `backward` are given (with concrete leaves).
-        self._host_model = model
+        #: The model the checks of a traced frequency read on the host: the
+        #: one `forward` and `backward` are given, whose leaves are concrete.
+        #: Never the construction's, whose leaves may be traced: a rule that
+        #: outlives its trace must not keep them alive.
+        self._host_model: Model | None = None
 
     @property
     def order_frequency(self) -> tuple[float, ...]:
@@ -1206,6 +1206,11 @@ class DrivenRule:
             )
         state = self._frequency_cache.get(key)
         if state is None:
+            if self._host_model is None:
+                raise RuntimeError(
+                    "internal error: the frequency state was read before a "
+                    "forward or backward pass gave the solve its model."
+                )
             self._frequency_checks(self._host_model)
             state = self._frequency_finish(self._order_grid())
         return state
@@ -1237,10 +1242,10 @@ class DrivenRule:
 
     def _systems(self, grid: tuple[float, ...]) -> DrivenSystemBuilder:
         """The system builder over the problem's frequencies, orders over ``grid``."""
-        problem, model, options = self.problem, self._host_model, self.options
+        problem, options = self.problem, self.options
         return DrivenSystemBuilder(
             frequency=problem.frequency,
-            columns=tuple(model.port_names.index(n) for n in self.excite),
+            columns=tuple(self.port_names.index(n) for n in self.excite),
             excite=tuple(self.excite),
             n_sources=self._extra_width(),
             port_mode_tolerance=options.port_mode_tolerance,

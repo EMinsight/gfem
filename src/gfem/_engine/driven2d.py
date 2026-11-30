@@ -155,7 +155,7 @@ class Driven2DRule(DrivenRule):
         self.problem = problem
         self.options = options
         self.comm = comm
-        self._init_frequency(model, None)
+        self._init_frequency(None)
         self.polarization: Polarization = polarization
         self.swept = False
         self.wave_vector = None
@@ -213,10 +213,10 @@ class Driven2DRule(DrivenRule):
 
     def _systems(self, grid: tuple[float, ...]) -> DrivenSystemBuilder:
         """The scalar system builder over the problem's frequencies."""
-        problem, model, options = self.problem, self._host_model, self.options
+        problem, options = self.problem, self.options
         return DrivenSystemBuilder(
             frequency=problem.frequency,
-            columns=tuple(model.port_names.index(n) for n in self.excite),
+            columns=tuple(self.port_names.index(n) for n in self.excite),
             excite=tuple(self.excite),
             port_mode_tolerance=options.port_mode_tolerance,
             floquet_order_tolerance=options.floquet_order_tolerance,
