@@ -38,8 +38,11 @@ model origin; :math:`H = k\times E/(\omega\mu_0\mu_j)`.
 from __future__ import annotations
 
 import math
+from types import ModuleType
 from typing import Any
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
@@ -93,50 +96,75 @@ def _branch(q: np.ndarray) -> np.ndarray:
 
 
 class StackWave:
-    """The field of a `gfem.PlaneWave` in a background stack at one frequency.
+    r"""The field of a `gfem.PlaneWave` in a background stack at one frequency.
 
     The source is assumed solvable there (`gfem._incident.check_solvable`):
     a lossless incidence layer, no grazing incidence, and incidence from
     above over a ground plane.
+
+    The heights of the planes (the interfaces and the ground) enter the
+    field only through the planes each wave is referenced at, the
+    continuity rows and the incident wave's reference phase. Those steps
+    run on an array module ``xp``: NumPy for the field, `jax.numpy` for
+    `plane_derivative`, the field's derivative in each plane height at
+    fixed points and a fixed layer per point.
     """
 
     def __init__(self, background: Background, wave: PlaneWave, frequency: float):
         """Solve the amplitudes (see the module docstring)."""
         eps, mu = layer_constants(background, frequency)
         n = len(eps)
-        planes = np.asarray(background.interfaces, float)
         self.background = background
         self.mu = mu
         self.omega = 2 * math.pi * frequency
         k0 = self.omega / const.c
         self.k = k0 * np.sqrt(eps * mu)
-        up = math.cos(wave.theta) > 0
-        j_in = 0 if up else n - 1
-        k_in = float(self.k[j_in].real)
+        self.up = math.cos(wave.theta) > 0
+        self.j_in = 0 if self.up else n - 1
+        k_in = float(self.k[self.j_in].real)
         self.kt = k_in * math.sin(wave.theta)
         self.kappa = np.array([math.cos(wave.phi), math.sin(wave.phi), 0.0])
         self.phi_hat = np.array([-math.sin(wave.phi), math.cos(wave.phi), 0.0])
         self.kz = _branch(self.k**2 - self.kt**2)
+        self.jones = jones(wave.polarization) * complex(wave.amplitude)
+        self.planes = np.asarray(background.interfaces, float).reshape(-1)
+        self.ground = None if background.ground is None else float(background.ground)
+        self.z_up, self.z_down, self.amplitudes = self._geometry(
+            np, self.planes, self.ground
+        )
+
+    def _geometry(self, xp: ModuleType, planes: Any, ground: Any) -> tuple:
+        """The waves' reference planes and amplitudes for these plane heights."""
+        n = len(self.k)
         # the plane each wave leaves: the up wave the layer's bottom, the
         # down wave its top; the infinite layers use their one plane
-        ground = background.ground
         bottom = planes[0] if n > 1 else 0.0
         top = planes[-1] if n > 1 else 0.0
-        self.z_up = np.r_[bottom if ground is None else ground, planes]
-        self.z_down = np.r_[planes, top]
+        first = bottom if ground is None else ground
+        z_up = xp.concatenate([xp.reshape(xp.asarray(first, float), (1,)), planes])
+        z_down = xp.concatenate([planes, xp.reshape(xp.asarray(top, float), (1,))])
         if n == 1 and ground is not None:
-            self.z_down = np.array([ground])
-        a_tm, a_te = jones(wave.polarization) * complex(wave.amplitude)
+            z_down = xp.reshape(xp.asarray(ground, float), (1,))
+        a_tm, a_te = self.jones
         # incident amplitude at its plane, its phase given at the origin
-        kz_in = self.kz[j_in]
-        if up:
-            incident = np.exp(-1j * kz_in * self.z_up[0])
+        kz_in = self.kz[self.j_in]
+        if self.up:
+            incident = xp.exp(-1j * kz_in * z_up[0])
         else:
-            incident = np.exp(1j * kz_in * self.z_down[-1])
-        self.amplitudes = {
-            pol: self._solve(pol, a * incident, up, planes)
+            incident = xp.exp(1j * kz_in * z_down[-1])
+        amplitudes = {
+            pol: self._solve(
+                xp,
+                pol,
+                a * incident,
+                planes=planes,
+                ground=ground,
+                z_up=z_up,
+                z_down=z_down,
+            )
             for pol, a in (("TM", a_tm), ("TE", a_te))
         }
+        return z_up, z_down, amplitudes
 
     def _tangential(self, pol: str, j: int, sign: int) -> tuple[complex, complex]:
         r"""Unit wave's tangential :math:`E` and :math:`\omega\mu_0 H`, scalars.
@@ -151,38 +179,50 @@ class StackWave:
         return 1.0, -kz / mu
 
     def _solve(
-        self, pol: str, incident: complex, up: bool, planes: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+        self,
+        xp: ModuleType,
+        pol: str,
+        incident: Any,
+        *,
+        planes: Any,
+        ground: Any,
+        z_up: Any,
+        z_down: Any,
+    ) -> tuple[Any, Any]:
         n = len(self.k)
-        # unknowns: U_0..U_{n-1}, D_0..D_{n-1}
+        # unknowns: U_0..U_{n-1}, D_0..D_{n-1}; each entry is set once
         size = 2 * n
-        m = np.zeros((size, size), complex)
-        rhs = np.zeros(size, complex)
+        entries: dict[tuple[int, int], Any] = {}
+        rhs: dict[int, Any] = {}
         row = 0
-        for i, z in enumerate(planes):  # layer i below, i + 1 above
+        for i in range(n - 1):  # layer i below, i + 1 above
+            z = planes[i]
             for j, side in ((i, 1.0), (i + 1, -1.0)):
-                e_up = np.exp(-1j * self.kz[j] * (z - self.z_up[j]))
-                e_down = np.exp(1j * self.kz[j] * (z - self.z_down[j]))
+                e_up = xp.exp(-1j * self.kz[j] * (z - z_up[j]))
+                e_down = xp.exp(1j * self.kz[j] * (z - z_down[j]))
                 for comp in (0, 1):
-                    m[row + comp, j] += side * self._tangential(pol, j, 1)[comp] * e_up
-                    m[row + comp, n + j] += (
+                    entries[row + comp, j] = (
+                        side * self._tangential(pol, j, 1)[comp] * e_up
+                    )
+                    entries[row + comp, n + j] = (
                         side * self._tangential(pol, j, -1)[comp] * e_down
                     )
             row += 2
         # the incident wave, and nothing from infinity on the far side
-        if up:
-            m[row, 0], rhs[row] = 1.0, incident
-            m[row + 1, 2 * n - 1] = 1.0
+        if self.up:
+            entries[row, 0], rhs[row] = 1.0, incident
+            entries[row + 1, 2 * n - 1] = 1.0
         else:
-            m[row, 2 * n - 1], rhs[row] = 1.0, incident
-            ground = self.background.ground
+            entries[row, 2 * n - 1], rhs[row] = 1.0, incident
             if ground is None:
-                m[row + 1, 0] = 1.0
+                entries[row + 1, 0] = 1.0
             else:  # E_t = 0 on the ground plane
-                e_down = np.exp(1j * self.kz[0] * (ground - self.z_down[0]))
-                m[row + 1, 0] = self._tangential(pol, 0, 1)[0]
-                m[row + 1, n] = self._tangential(pol, 0, -1)[0] * e_down
-        x = np.linalg.solve(m, rhs)
+                e_down = xp.exp(1j * self.kz[0] * (ground - z_down[0]))
+                entries[row + 1, 0] = self._tangential(pol, 0, 1)[0]
+                entries[row + 1, n] = self._tangential(pol, 0, -1)[0] * e_down
+        x = xp.linalg.solve(
+            _filled(xp, (size, size), entries), _filled(xp, (size,), rhs)
+        )
         return x[:n], x[n:]
 
     def _waves(self, j: int, sign: int) -> tuple[np.ndarray, np.ndarray]:
@@ -193,29 +233,41 @@ class StackWave:
         return k_vec, theta_hat
 
     def _fields(
-        self, points: np.ndarray, magnetic: bool, *, gradient: bool = False
-    ) -> np.ndarray:
+        self,
+        points: np.ndarray,
+        magnetic: bool,
+        *,
+        gradient: bool = False,
+        xp: ModuleType = np,
+        geometry: tuple | None = None,
+        layer: np.ndarray | None = None,
+    ) -> Any:
         points = np.asarray(points, float).reshape(-1, 3)
+        z_up, z_down, amplitudes = (
+            (self.z_up, self.z_down, self.amplitudes) if geometry is None else geometry
+        )
         z = points[:, 2]
-        layer = layer_index(self.background, z)
+        if layer is None:
+            layer = layer_index(self.background, z)
         lateral = np.exp(-1j * self.kt * (points @ self.kappa))
-        out = np.zeros((len(points), 3, 3) if gradient else (len(points), 3), complex)
+        out = xp.zeros((len(points), 3, 3) if gradient else (len(points), 3), complex)
         for j in np.unique(layer):
             on = layer == j
-            for sign, ref, which in ((1, self.z_up[j], 0), (-1, self.z_down[j], 1)):
+            for sign, ref, which in ((1, z_up[j], 0), (-1, z_down[j], 1)):
                 k_vec, theta_hat = self._waves(j, sign)
                 e = (
-                    self.amplitudes["TM"][which][j] * theta_hat
-                    + self.amplitudes["TE"][which][j] * self.phi_hat
+                    amplitudes["TM"][which][j] * theta_hat
+                    + amplitudes["TE"][which][j] * self.phi_hat
                 )
                 if magnetic:
-                    e = np.cross(k_vec, e) / (self.omega * const.mu_0 * self.mu[j])
-                phase = np.exp(-1j * sign * self.kz[j] * (z[on] - ref)) * lateral[on]
+                    e = xp.cross(k_vec, e) / (self.omega * const.mu_0 * self.mu[j])
+                phase = xp.exp(-1j * sign * self.kz[j] * (z[on] - ref)) * lateral[on]
                 if gradient:
                     # every partial wave is e^{-i k.r} times a constant
-                    out[on] += phase[:, None, None] * e[None, :, None] * (-1j * k_vec)
+                    term = phase[:, None, None] * e[None, :, None] * (-1j * k_vec)
                 else:
-                    out[on] += phase[:, None] * e[None, :]
+                    term = phase[:, None] * e[None, :]
+                out = _added(xp, out, on, term)
         return out
 
     def electric(self, points: np.ndarray) -> np.ndarray:
@@ -235,3 +287,50 @@ class StackWave:
         the layer `layer_index` gives it, as `electric` does.
         """
         return self._fields(points, magnetic=False, gradient=True)
+
+    def plane_derivative(self, points: np.ndarray) -> np.ndarray:
+        r""":math:`\partial E_a / \partial z_i` at ``points``: ``(n, 3, m)``, V/m².
+
+        The planes :math:`z_i` are the interfaces from the bottom up, then
+        the ground plane if there is one (``m`` of them). The points stay
+        fixed and keep the layer `electric` gives them (a point on a plane
+        takes the layer below), so this is the derivative of the field
+        `electric` returns with every point's layer held. By forward-mode
+        autodiff of the same steps in double precision.
+        """
+        points = np.asarray(points, float).reshape(-1, 3)
+        layer = layer_index(self.background, points[:, 2])
+        count = len(self.planes)
+        heights = np.r_[self.planes, [] if self.ground is None else [self.ground]]
+
+        def field(p: Any) -> Any:
+            ground = None if self.ground is None else p[count]
+            geometry = self._geometry(jnp, p[:count], ground)
+            return self._fields(
+                points, magnetic=False, xp=jnp, geometry=geometry, layer=layer
+            )
+
+        if not len(heights):
+            return np.zeros((len(points), 3, 0), complex)
+        return np.asarray(jax.jacfwd(field)(jnp.asarray(heights, float)))
+
+
+def _filled(xp: ModuleType, shape: tuple, entries: dict) -> Any:
+    """An array of ``shape``, zero but at ``entries`` (index: value)."""
+    if xp is np:
+        out = np.zeros(shape, complex)
+        for index, value in entries.items():
+            out[index] += value
+        return out
+    out = jnp.zeros(shape, complex)
+    for index, value in entries.items():
+        out = out.at[index].set(value)
+    return out
+
+
+def _added(xp: ModuleType, out: Any, on: np.ndarray, term: Any) -> Any:
+    """``out`` with ``term`` added at the rows ``on``."""
+    if xp is np:
+        out[on] += term
+        return out
+    return out.at[on].add(term)
