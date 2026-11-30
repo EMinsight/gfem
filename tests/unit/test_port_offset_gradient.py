@@ -28,6 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
+import scipy.constants
 from cascade_cases import (
     X_A,
     X_B,
@@ -319,6 +320,100 @@ def test_the_gradient_through_a_port_offset_is_the_one_through_with_offsets(wave
     assert np.abs(np.asarray(g_direct - g_shifted)).max() <= SHIFT_GATE * scale
 
 
+# --- heating: the two plane shifts cancel -------------------------------------------
+
+#: A drive fed at a plane moved by $\ell$ reaches the port surface as
+#: $e^{-\gamma \ell}$ of the wave there, and the result's S is read at that
+#: plane: on a lossless port ($\gamma$ imaginary) the two shifts are phases of
+#: modulus 1 and the dissipated power does not depend on the plane. What is
+#: left of the derivative is the rounding of $\mathrm{Re}\,\gamma$ (zero for
+#: the analytic mode of a lossless feed, below $2^{-52}|\gamma|$ otherwise):
+#: the gate is $10^{-12}|\gamma||Q|$.
+HEATING_GATE = 1e-12
+
+
+def _heated_line(mesh, planes):
+    return (
+        wave_line(mesh, "lossless")
+        .with_material("core", gfem.Material(eps_r=3.0, tan_delta=0.05))
+        .replace(
+            ports=[
+                gfem.WavePort("p1", "port1", offset=planes[0]),
+                gfem.WavePort("p2", "port2", offset=planes[1]),
+            ]
+        )
+    )
+
+
+def test_the_heat_of_a_drive_does_not_depend_on_the_reference_plane(wave):
+    from gfem.thermal import _tet_volumes, _triangle_areas
+
+    frequency = FREQUENCIES[0]
+    problem = gfem.Driven(frequency, keep_fields=True)
+
+    def heat(planes, drive=None):
+        model = _heated_line(wave, planes)
+        result = gfem.solve(model, problem, options=OPTIONS)
+        source = gfem.electromagnetic_heating(
+            result, model=model, frequency=frequency, incident_power=drive or {"p1": 1e-3},
+        )
+        mesh = model.mesh
+        return jnp.sum(source._density_on(mesh) * _tet_volumes(mesh)) + jnp.sum(
+            source._face_density_on(mesh) * _triangle_areas(mesh)
+        )
+
+    planes = jnp.asarray(LOSSLESS_PLANES)
+    value, gradient = jax.value_and_grad(heat)(planes)
+    result = gfem.solve(_heated_line(wave, LOSSLESS_PLANES), problem, options=OPTIONS)
+    gamma = float(np.abs(np.asarray(result.port_modes["p1"].gamma)).max())
+    assert float(value) > 1e-6  # the core dissipates
+    assert np.abs(np.asarray(gradient)).max() <= HEATING_GATE * gamma * float(value)
+    # the path is live: two coherent ports interfere, and their relative phase
+    # is the planes' difference
+    both = {"p1": 1e-3, "p2": 1e-3}
+    mixed, slope = jax.value_and_grad(lambda x: heat(x, both))(planes)
+    print("COHERENT", float(mixed), np.asarray(slope), gamma, float(value))
+    assert np.abs(np.asarray(slope)).max() > 1e-3 * gamma * float(mixed)
+
+
+def test_the_generated_power_does_not_depend_on_the_pump_reference_plane(tmp_path):
+    from second_order_cases import FREQUENCY, D, slab_mesh, slab_model
+
+    mesh = slab_mesh(tmp_path / "cell.msh", 10)
+    tensor = np.zeros((3, 6))
+    tensor[0, 0] = D
+    chi2 = slab_model(mesh, 2.2, chi2=False).with_material(
+        "slab", gfem.MaterialField(eps_r=2.2**2, second_order_nonlinear_tensor=tensor)
+    )
+    plain = slab_model(mesh, 2.2, chi2=False)
+
+    def generated_power(plane):
+        ports = [
+            dataclasses.replace(p, offset=plane) if p.name == "z_min TM" else p
+            for p in plain.ports
+        ]
+        pump = gfem.solve(
+            plain.replace(ports=ports),
+            gfem.Driven([FREQUENCY], excite="z_min TM", keep_fields=True),
+            options=OPTIONS,
+        )
+        source = gfem.second_order_polarization(
+            chi2, gfem.Pump(pump, FREQUENCY, incident_power=1.0)
+        )
+        generated = gfem.solve(
+            plain,
+            gfem.Driven(source.frequency, excite=(), sources=source),
+            options=OPTIONS,
+        )
+        return jnp.abs(generated.port_wave("z_max TM", source.name)[0]) ** 2
+
+    value, gradient = jax.value_and_grad(generated_power)(0.1e-6)
+    gamma = 2.2 * 2 * np.pi * FREQUENCY / scipy.constants.c
+    assert float(value) > 0
+    assert abs(float(gradient)) <= HEATING_GATE * gamma * float(value)
+    print("SECOND", float(gradient), gamma, float(value))
+
+
 # --- jit over the model -----------------------------------------------------------
 
 
@@ -407,10 +502,14 @@ def test_one_shared_traced_floquet_offset_passes_the_coherent_check(tmp_path):
         return jnp.sum(eff.values)
 
     # the power of every order is a modulus squared of a factor of modulus 1
-    # (propagating orders, imaginary gamma): the gap does not move it
+    # (propagating orders, imaginary gamma): the gap does not move it. The
+    # derivative is 2 Re(gamma) |S|^2 and gamma = sqrt(k^2 - k_t^2) is
+    # imaginary to its own rounding, Re(gamma) <= 2^-52 |gamma| and
+    # |gamma| <= k0, so the gate is 1e-12 k0 |value|, four decades above it
+    k0 = 2 * np.pi * pc.F1_FREQUENCY / scipy.constants.c
     value, gradient = jax.value_and_grad(objective)(1e-7)
     assert np.isfinite(gradient)
-    assert abs(gradient) <= 1e-12 * abs(value)
+    assert abs(gradient) <= 1e-12 * k0 * abs(value)
 
 
 def test_the_effective_medium_refuses_a_traced_offset(tmp_path):
