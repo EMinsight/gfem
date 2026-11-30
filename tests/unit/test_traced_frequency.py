@@ -113,16 +113,16 @@ def test_a_concrete_solve_keeps_a_tuple_frequency(lumped):
     assert gfem.Driven(5e9).frequency == (5e9,)
 
 
-def test_the_frequency_gradient_beside_a_wave_port_raises_naming_both(lines):
+def test_the_frequency_gradient_beside_a_wave_port_is_finite(lines):
+    # the wave ports' modes follow the frequency through the port pass
     model, (grid, _) = lines["wave"]
 
     def objective(f):
         return jnp.sum(jnp.real(_s(model)(f)))
 
-    with pytest.raises(
-        gfem.NonDifferentiableError, match=r"problem\.frequency.*wave ports \('p1'"
-    ):
-        jax.grad(objective)(jnp.asarray(grid))
+    gradient = jax.grad(objective)(jnp.asarray(grid))
+    assert np.isfinite(gradient).all()
+    assert np.abs(gradient).max() > 0
 
 
 def test_the_frequency_gradient_of_a_lumped_line_is_finite(lumped):

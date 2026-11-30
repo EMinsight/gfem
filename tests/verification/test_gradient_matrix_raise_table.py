@@ -1664,7 +1664,8 @@ def pml_model(tmp_path_factory):
         },
         boundaries=[gfem.PEC("pec")],
         ports=[gfem.WavePort("p1", "port")],
-        pml=gfem.PML("pml"),
+        # pinned: its stretch then holds while the frequency moves
+        pml=gfem.PML("pml", reference_frequency=pml_cases.F0),
     )
 
 
@@ -2860,16 +2861,15 @@ for _name, _ports in OFFSET_PORTS.items():
             EXPECTED[(_name, _out, _kind)] = GRADIENT if _reads else ZERO
 
 # A driven problem's frequency is a leaf. Its gradient is verified on a uniform
-# sweep with lumped ports, on one process: the solve's outputs follow it (S,
-# the port waves, the kept fields and their angular frequency, the emitted
-# power), the reference impedances and the fields' mesh do not (an exact
-# zero), and a diagnostic raises. Every other configuration raises: the
-# adaptive sweep, a Bloch wave vector, a Floquet or wave port, an incident
-# field, and a layer whose reference frequency is not pinned (the dipole
-# cases: a wave port and an unpinned layer). The result's own frequency
-# (``s._frequency``) is the problem's passed through, a constant of every
-# other input: it raises where the solve refuses that input (as ``s.values``
-# does) and is an exact zero elsewhere.
+# sweep with lumped ports, wave ports and dipoles, on one process: the solve's
+# outputs follow it (S, the port waves, the kept fields and their angular
+# frequency, the emitted power), the reference impedances and the fields' mesh
+# do not (an exact zero), and a diagnostic raises. Every other configuration
+# raises: the adaptive sweep, a Bloch wave vector, a Floquet port, an incident
+# field, and a layer whose reference frequency is not pinned. The result's own
+# frequency (``s._frequency``) is the problem's passed through, a constant of
+# every other input: it raises where the solve refuses that input (as
+# ``s.values`` does) and is an exact zero elsewhere.
 FREQUENCY_CASES = (
     "driven",
     "driven_blend",
@@ -2886,7 +2886,31 @@ FREQUENCY_FREE = ("s.z_ref", "mesh.nodes")
 FREQUENCY_RAISES = ("port_residual",)
 
 
+#: The cases whose wave ports' modes follow the frequency: each mode's gamma
+#: and, with a voltage path, Z_PV and z_ref (p1 of the face cases with a path)
+#: differentiate, its residual (a diagnostic) raises and its convergence flag
+#: is a constant. A lossless mode's gamma is imaginary: the objective reads
+#: the real part, an exact zero.
+WAVE_FREQUENCY_CASES = (*LOSSLESS_WAVE_CASES, *PORT_FACE_CASES)
+#: The port-face cases whose p1 has a voltage path.
+PATH_CASES = ("driven_wave_face", "driven_wave_face_law")
+
+
+def _wave_frequency_cell(name: str, out: str) -> str:
+    leaf = out.rsplit(".", 1)[-1]
+    if leaf == "residual":
+        return RAISES
+    if out == "s.z_ref" or leaf == "Z_PV":
+        path = name in PATH_CASES and not out.startswith("port_modes.p2")
+        return GRADIENT if path else ZERO
+    if leaf == "gamma":
+        return ZERO if name in LOSSLESS_WAVE_CASES else GRADIENT
+    return ZERO if leaf == "solved" or out.endswith("mesh.nodes") else GRADIENT
+
+
 def _frequency_cell(name: str, out: str) -> str:
+    if name in WAVE_FREQUENCY_CASES:
+        return _wave_frequency_cell(name, out)
     if name not in FREQUENCY_CASES or any(r in out for r in FREQUENCY_RAISES):
         return RAISES
     return ZERO if out.endswith(FREQUENCY_FREE) else GRADIENT
