@@ -779,5 +779,5 @@ def _join(
         gamma=gamma,
         gamma_mismatch=mismatch,
         polarization=blocks[0].polarization,
-        offsets=offsets,
+        offsets=NamedValues.of(offsets),
     )
