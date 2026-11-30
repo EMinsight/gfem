@@ -16,6 +16,7 @@ matrix (tests/verification/test_gradient_matrix.py) this is the gate for
 v0.1's gradients (``pytest -m verification -k gradient_matrix``).
 """
 
+import copy
 import dataclasses
 import importlib
 import math
@@ -2859,7 +2860,10 @@ for _name, _ports in OFFSET_PORTS.items():
             _reads = _name.startswith("driven_") and _out in OFFSET_READERS
             EXPECTED[(_name, _out, _kind)] = GRADIENT if _reads else ZERO
 
-# A driven problem's frequency is a leaf. Its gradient is verified on a uniform
+# A driven problem's frequency is an input when it is traced at construction
+# (``Driven(f)`` inside the transformation); built from numbers it is static,
+# so the table hands it over as a leaf (`_frequency_input`). Its gradient is
+# verified on a uniform
 # sweep with lumped ports, on one process: the solve's outputs follow it (S,
 # the port waves, the kept fields and their angular frequency, the emitted
 # power), the reference impedances and the fields' mesh do not (an exact
@@ -2903,8 +2907,22 @@ for _name in DRIVEN_NAMES:
         EXPECTED[(_name, _out, FREQUENCY_KIND)] = _frequency_cell(_name, _out)
 
 
+def _frequency_input(problem):
+    """``problem`` with its frequency a leaf, as when it was traced at construction.
+
+    A `gfem.Driven` built from numbers keeps its frequency static (a NumPy
+    array); a JAX array there is a leaf, so each cell can move it.
+    """
+    if not isinstance(problem, gfem.Driven):
+        return problem
+    out = copy.copy(problem)
+    object.__setattr__(out, "_frequency", jnp.asarray(problem._frequency))
+    return out
+
+
 def _cells(cases):
-    for problem_name, (model, problem) in cases.items():
+    for problem_name, (model, given) in cases.items():
+        problem = _frequency_input(given)
         result = gfem.solve(model, problem)
         model_leaves = jax.tree_util.tree_flatten_with_path(model)[0]
         kinds = [input_kind(path, "model") for path, _ in model_leaves] + [

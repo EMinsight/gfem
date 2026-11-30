@@ -2040,9 +2040,13 @@ def _on_grid(
 # ``frequency`` stays a declared field, so that ``dataclasses.replace``, ``==``
 # and the job codec see it; reading it gives the leaf's value (`_frequency_view`)
 Driven.frequency = property(_frequency_view)  # ty: ignore[invalid-assignment]
-# the sources are children: only a polarization source has leaves (its values),
-# so a problem without one flattens to its frequency leaf alone
-register_fields(Driven, ("sources", "_frequency"))
+# the sources are children: only a polarization source has leaves (its values).
+# The frequency is a leaf only when it was traced at construction (a
+# ``Driven(f)`` inside a transformation, the frequency gradient); one built
+# from numbers is static, so a problem passed into jax.jit keeps it concrete
+# and runs every configuration that needs a concrete frequency, as before the
+# frequency became an input
+register_fields(Driven, ("sources", "_frequency"), host_static=("_frequency",))
 
 
 @dataclasses.dataclass(frozen=True, init=False)
