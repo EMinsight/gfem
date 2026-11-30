@@ -146,6 +146,7 @@ Mechanics and acoustics:
 
 Free-space scattering:
 
+- **Vortex and Bessel beams.** `gfem.LaguerreGaussianBeam` and `gfem.BesselBeam` light a scatterer with a topological charge; the torque on an absorbing sphere follows its absorbed power ({doc}`../recipes/vortex-beam-torque`).
 - **Incident fields.** `gfem.PlaneWave`, `gfem.GaussianBeam` and
   `gfem.IncidentField` light a model over a layered `gfem.Background`
   ({doc}`../recipes/incident-fields`).

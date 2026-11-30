@@ -852,6 +852,15 @@ Gaussian beam
   solution of Maxwell's equations in a homogeneous lossless background whose
   paraxial limit is the fundamental Gaussian beam. See {doc}`recipes/incident-fields`.
 
+Laguerre-Gaussian beam
+  A focused vortex beam carrying 1 W, exact in a homogeneous lossless background: the {term}`Gaussian beam`'s plane-wave spectrum times $\sin^{|\ell|}\theta\,e^{-i\ell\phi}$ (`gfem.LaguerreGaussianBeam`). See {doc}`recipes/vortex-beam-torque`.
+
+Topological charge
+  The integer $\ell$ by which a beam's phase winds about its axis, $e^{-i\ell\phi}$ under $e^{+i\omega t}$; with circular polarization $\sigma = \pm 1$ each photon carries $(\ell + \sigma)\hbar$ along the axis. See {doc}`recipes/vortex-beam-torque`.
+
+Bessel beam
+  A cone of plane waves of one amplitude and cone angle about an axis, each phased $e^{-i\ell\phi}$ (`gfem.BesselBeam`); it does not diffract, carries infinite power and goes through a {term}`background stack` like a plane wave. See {doc}`recipes/incident-fields`.
+
 Waist
   The $1/e$ field radius $w_0$ of a {term}`Gaussian beam` at its focus, in m,
   the same at every frequency. See {doc}`recipes/incident-fields`.

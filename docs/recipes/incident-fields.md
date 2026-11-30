@@ -89,6 +89,9 @@ focal field 7.27e+06 V/m
 focal intensity 7.014e+10 W/m²
 ```
 
+A {py:obj}`gfem.LaguerreGaussianBeam` adds a charge ({doc}`vortex-beam-torque`);
+a {py:obj}`gfem.BesselBeam` is a cone of plane waves that crosses a stack like one.
+
 ## Read the total, scattered and incident fields
 
 `result.e_field(f, source)` is the total field; `part="scattered"` and
