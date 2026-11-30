@@ -799,3 +799,66 @@ def test_the_jacobian_of_a_real_solve_matches_central_differences(tmp_path):
             r.jacobian[:, j],
             fine,
         )
+
+
+def test_the_jacobian_by_a_detuning_matches_central_differences():
+    """A frequency detuning and the permittivity, two |S21|^2 on the line.
+
+    The 40 mm line of the getting-started page, lumped ports.
+    Central differences of second order (relative step s: truncation
+    C s^2, round-off delta / s with delta ~ 1e-12 from the solver's thread
+    spread): the step is 1e5 Hz for the detuning (s = 2e-5 of 5 GHz) and 1e-3
+    for the permittivity (s = 1e-4 of 10). Measured relative errors at h and
+    h/2, 5 GHz then 8 GHz: detuning 3.7e-8 and 1.7e-8, then 8.4e-9 and
+    5.3e-9; permittivity 2.5e-7 and 1.9e-7, then 6.2e-8 and 4.8e-8. Each drops
+    by 4 (truncation dominated, C about 90 on the detuning), and the round-off
+    term is 5e-8 at most. The gate 1e-6 is 4 times the largest error.
+    """
+    import docs_pages as dp
+
+    mesh = gfem.Mesh.from_gmsh(dp.MESH, length_unit="mm")
+    z_line = 376.73 / 6  # ohm, the line's impedance
+    model = gfem.Model(
+        mesh,
+        materials={"feed": gfem.Material(), "design": gfem.Material(eps_r=10.0)},
+        boundaries=[gfem.PEC("bottom"), gfem.PEC("top")],
+        ports=[
+            gfem.LumpedPort("p1", "port1", "+z", impedance=z_line),
+            gfem.LumpedPort("p2", "port2", "+z", impedance=z_line),
+        ],
+    )
+    ceramic = gfem.MaterialField.uniform("design", model.materials["design"])
+    grid = jnp.array([5e9, 8e9])
+
+    def quantities(p):
+        moved = model.with_material(
+            "design", dataclasses.replace(ceramic, eps_r=p["eps_r"])
+        )
+        problem = gfem.Driven(frequency=grid + p["detuning"])
+        s = gfem.solve(moved, problem).s
+        return {
+            "|S21|^2 at 5 GHz": jnp.abs(s["p2", "p1"][0]) ** 2,
+            "|S21|^2 at 8 GHz": jnp.abs(s["p2", "p1"][1]) ** 2,
+        }
+
+    nominal = {"detuning": 0.0, "eps_r": 10.0}
+    r = gfem.tolerance_report(
+        quantities,
+        nominal,
+        tolerance={"detuning": 5e6, "eps_r": 0.2},
+        check_linearity=0,
+    )
+    assert set(r.parameters) == {"detuning", "eps_r"}
+
+    def values(x):
+        gfem.release_memory()
+        out = quantities(dict(zip(nominal, x, strict=True)))
+        return np.array([float(v) for v in out.values()])
+
+    x0 = np.array(list(nominal.values()))
+    for j, (name, h) in enumerate((("detuning", 1e5), ("eps_r", 1e-3))):
+        e = np.zeros(2)
+        e[j] = h
+        fd = (values(x0 + e) - values(x0 - e)) / (2 * h)
+        got = r.jacobian[:, r.parameters.index(name)]
+        np.testing.assert_allclose(got, fd, rtol=1e-6, atol=0, err_msg=name)
