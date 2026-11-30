@@ -10,8 +10,8 @@ frequencies.
 Step. The fourth-order central difference has the truncation error
 $(|\gamma| h)^4 / 30$ relative to the derivative of $e^{\gamma\ell}$, and
 its round-off is $1.5\,\delta / (|\gamma| h)$, with $\delta = 10^{-12}$ the
-relative noise of one solve (separate factorizations of the same matrix, 5
-digits above the rounding of one). With a phase step of 1 mrad,
+relative noise bound of one solve (separate factorizations of the same matrix, 4
+digits above its rounding). With a phase step of 1 mrad,
 $h = 10^{-3} / |\gamma|$: truncation $3\times10^{-14}$, round-off
 $1.5\times10^{-9}$. The gate $10^{-7}$ is 60 times the round-off and
 $10^{6}$ times the truncation, so the test checks the gradient (a wrong
@@ -20,7 +20,12 @@ by order 1), not the step. Errors measured at $h$ and $h/2$ (the second has
 round-off twice the first and truncation 16 times smaller, so a step-bound
 error would show):
 
-    MEASURED_ERRORS
+    port p1: 2.9e-13 at h, 6.3e-13 at h/2;
+    port p2: 2.8e-13 at h, 7.2e-13 at h/2
+
+(h = 1.16 micrometres). The errors are round-off alone: they double when
+the step halves, and sit four orders below the gate, so the noise of one
+solve is near $10^{-16}$, not the $10^{-12}$ the derivation assumes.
 """
 
 import jax
@@ -88,6 +93,5 @@ def test_the_offset_gradient_is_the_difference_of_solves(mesh, port):
     for step in (h, h / 2):
         fd = derivative(objective, planes, direction, step)
         errors.append(abs(fd - exact) / abs(exact))
-    print(f"MEASURED port p{port + 1}: h={h:.3e} m, errors {errors}")
     assert errors[0] <= GATE
     assert errors[1] <= GATE
