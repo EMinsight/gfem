@@ -370,10 +370,12 @@ def _mode_weights(
     given = isinstance(mode, PortModeResult)
     # the field's own data: the staged `_vector` of a constant field is traced
     # under jax.jit too
-    field = mode.e_field if given else None
-    solved_inside = given and is_traced(
-        field._vector if field._vector is not None else field._data()  # noqa: SLF001
-    )
+    solved_inside = False
+    if isinstance(mode, PortModeResult):
+        field = mode.e_field
+        solved_inside = is_traced(
+            field._vector if field._vector is not None else field._data()  # noqa: SLF001
+        )
     _check_traced_materials(
         model, tets, owner, solved_inside=solved_inside or not given
     )

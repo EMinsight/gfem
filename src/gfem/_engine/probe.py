@@ -32,7 +32,7 @@ import collections
 import dataclasses
 import threading
 import weakref
-from typing import Any
+from typing import Any, Protocol
 
 import ngsolve as ngs
 import numpy as np
@@ -718,8 +718,19 @@ class GradientProbe(Probe):
         return out.reshape(self._own.size, -1)
 
 
+class _PointReader(Protocol):
+    """A probe whose points move: located points, values and Hessians there."""
+
+    located: Any
+    n_points: int
+
+    def values(self, coefficients: np.ndarray) -> np.ndarray: ...
+
+    def hessians(self, coefficients: np.ndarray) -> np.ndarray: ...
+
+
 def points_cotangent(
-    gradients: GradientProbe,
+    gradients: _PointReader,
     coefficients: np.ndarray,
     cotangent: np.ndarray,
     *,
