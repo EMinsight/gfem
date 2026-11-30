@@ -382,3 +382,36 @@ def test_tree_cotree_keeps_the_refusal_of_auto_s_iterative_choice(line, monkeypa
     options = gfem.SolverOptions(gauge="tree_cotree")
     with pytest.raises(ValueError, match="linear_solver='auto' chose 'bddc_gmres'"):
         DrivenRule(line, gfem.Driven(LINE_F), options)
+
+
+def test_a_node_gradient_past_the_budget_takes_the_p_multigrid_and_matches_direct(
+    line, monkeypatch
+):
+    # The solver choice and the hierarchy read concrete geometry only, so
+    # traced nodes must not reach them. The line is stretched along its axis
+    # by $1 + p$; the gradient of $\operatorname{Im} S_{21}$ (the phase grows
+    # with the length) comes from the p-multigrid's GMRES and from direct.
+    # GMRES stops at relative residual $\tau$ = 1e-10 (the default 1e-6 gave
+    # a measured 7e-7 relative gradient error). A solution error $\epsilon$
+    # moves the adjoint gradient by about $\kappa\epsilon$ with $\kappa$ of
+    # order 10 for this line, so about 1e-9; the gate 1e-6 leaves a factor
+    # 10^3.
+    import jax
+    import jax.numpy as jnp
+
+    problem = gfem.Driven(frequency=LINE_F)
+    x0 = jnp.asarray(line.mesh.nodes)
+
+    def objective(p, kind):
+        nodes = x0 * jnp.asarray([1.0 + p, 1.0, 1.0])
+        model = line.replace(mesh=line.mesh.with_nodes(nodes))
+        options = gfem.SolverOptions(linear_solver=kind, tolerance=1e-10)
+        s = gfem.solve(model, problem, options=options).s.values
+        return jnp.imag(s[0, 1, 0])
+
+    direct = jax.grad(objective)(0.0, "direct")
+    _over_budget(monkeypatch)
+    assert DrivenRule(line, problem, gfem.SolverOptions()).linear.kind == "pmg_gmres"
+    auto = jax.grad(objective)(0.0, "auto")
+    assert abs(direct) > 1e-3
+    np.testing.assert_allclose(auto, direct, rtol=1e-6, atol=0)
