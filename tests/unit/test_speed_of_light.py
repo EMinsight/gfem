@@ -1,5 +1,6 @@
 """The speed of light is the exact SI value everywhere, never a rounded literal."""
 
+import json
 import re
 from pathlib import Path
 
@@ -23,6 +24,38 @@ def _text_files():
                 and not SKIP & set(path.parts)
             ):
                 yield path
+
+
+def _notebook_code_lines(path):
+    """The source lines of a notebook's code cells."""
+    cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+    for cell in cells:
+        if cell["cell_type"] == "code":
+            yield from "".join(cell["source"]).splitlines()
+
+
+def test_no_rounded_speed_of_light_in_tutorial_code_cells():
+    hits = [
+        f"{path.relative_to(ROOT)}: {line.strip()}"
+        for path in (ROOT / "docs").rglob("*.ipynb")
+        if not SKIP & set(path.parts)
+        for line in _notebook_code_lines(path)
+        if ROUNDED_C.search(line)
+    ]
+    assert not hits, "use scipy.constants.c, not a rounded value:\n" + "\n".join(hits)
+
+
+def test_the_pattern_catches_the_uppercase_and_signed_forms():
+    # assembled from parts so this file does not trip the guard itself
+    for mantissa, exponent in (
+        ("3", "E8"),
+        ("3", "e+08"),
+        ("3.0", "e8"),
+        ("2.998", "e8"),
+    ):
+        text = f"c = {mantissa}{exponent}"
+        assert ROUNDED_C.search(text), text
+    assert not ROUNDED_C.search("299792458.0")
 
 
 def test_no_rounded_speed_of_light():
