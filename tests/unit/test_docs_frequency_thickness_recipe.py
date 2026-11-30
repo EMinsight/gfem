@@ -87,9 +87,9 @@ def test_the_static_blocks_parse_and_name_public_symbols():
 
 
 #: The refusal tests of the Limits bullets, in order: file in tests/unit (or
-#: tests/verification) and test names. The held PML stretch and mode basis
-#: (third bullet) refuse nothing: a traced frequency on an unpinned layer does,
-#: which the first bullet's file covers.
+#: tests/verification) and test names. The held PML stretch and the wave
+#: ports' modes (third bullet) refuse nothing: a traced frequency on an
+#: unpinned layer does, which the first bullet's file covers.
 REFUSALS = [
     (
         "unit/test_traced_frequency.py",
@@ -99,6 +99,7 @@ REFUSALS = [
             "test_a_bloch_wave_vector_refuses",
             "test_a_floquet_port_refuses",
             "test_an_incident_field_refuses",
+            "test_port_waves_read_by_reciprocity_refuse_the_frequency",
             "test_mpi_ranks_refuse_the_frequency_input",
         ],
     ),

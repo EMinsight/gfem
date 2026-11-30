@@ -1492,8 +1492,22 @@ class Driven:
     fed 1 W/m per metre along :math:`z` (`gfem.conventions`, 2D models).
 
     ``frequency`` is differentiable on a 3D uniform sweep: `jax.grad` by the
-    frequencies reaches S, the fields and a dipole's emitted power, with
-    lumped ports and point dipoles (beside a `WavePort` it raises). A traced
+    frequencies reaches S, the port waves, the fields, a dipole's emitted
+    power and each wave port's mode (``gamma``, ``Z_PV``), with lumped ports,
+    wave ports and point dipoles. The group delay of a transmission is one
+    reverse pass::
+
+        def phase(f):
+            s = gfem.solve(model, gfem.Driven(f)).s.values
+            return jnp.sum(jnp.angle(s[:, 1, 0]))
+
+
+        delay = -jax.grad(phase)(f) / (2 * jnp.pi)
+
+    With more than three frequencies, a wave port's mode at the rows between
+    the port mode sweep's exact solves comes from its reduced model (within
+    ``SolverOptions.port_mode_tolerance``), while the gradient is that of
+    the exact mode there: the two agree to about that tolerance. A traced
     frequency needs a `gfem.PML` with a ``reference_frequency``: the layer's
     stretch is held at that frequency and does not move with :math:`\omega`,
     so the gradients are those of the held stretch.

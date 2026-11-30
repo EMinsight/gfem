@@ -267,6 +267,9 @@ class PortNetwork:
         layout: The DOF layout of the excitation and output vectors, load columns
             under ranks; S is their pairing with state columns.
         floquet: The Floquet ports' couplings, in model port order.
+        lumped: The lumped ports' term of ``excitation`` (its load is
+            :math:`ik_0 b`, linear in the frequency), or ``None`` when no
+            lumped port is excited.
         deembedding: ``(n_freq, n_ports)``: S_ij is scaled by ``d_i d_j``
             (1 for lumped; a wave or Floquet port's ``exp(gamma offset)``
             moves its reference plane, 1 where a Floquet order does not
@@ -284,6 +287,7 @@ class PortNetwork:
     reciprocal: bool = True
     layout: DofLayout = ONE_PROCESS
     floquet: list[FloquetPortCoupling] = dataclasses.field(default_factory=list)
+    lumped: AffineTerm | None = None
     deembedding: np.ndarray = dataclasses.field(init=False)
     offsets: np.ndarray = dataclasses.field(init=False)
 
@@ -345,6 +349,7 @@ class PortNetwork:
         n_ports, width = len(names), len(columns)
         excitation: list[AffineTerm] = []
         outputs: list[AffineTerm] = []
+        fed_lumped = None
         lumped = [names.index(data.port.name) for data in operator.ports]
         if lumped:
             vectors = [
@@ -365,7 +370,8 @@ class PortNetwork:
                 ) -> np.ndarray:
                     return 1j * terms.wavenumber(w, scale) * select
 
-                excitation.append(AffineTerm(b, lumped_rhs))
+                fed_lumped = AffineTerm(b, lumped_rhs)
+                excitation.append(fed_lumped)
             rows = np.zeros((n_ports, len(lumped)))
             rows[lumped, range(len(lumped))] = 1.0 / np.sqrt(2 * r)
             voltage = np.stack([v[1] for v in vectors], axis=1)
@@ -433,6 +439,7 @@ class PortNetwork:
             reciprocal=operator.symmetric,
             layout=operator.layout or ONE_PROCESS,
             floquet=orders,
+            lumped=fed_lumped,
         )
 
     def rhs(self, omega: float) -> np.ndarray:
@@ -440,6 +447,11 @@ class PortNetwork:
         return sum(
             t.vectors @ np.asarray(t.coefficients(omega)) for t in self.excitation
         )
+
+    def lumped_rhs(self, omega: float) -> np.ndarray | None:
+        """The lumped ports' part of `rhs` at ω, ``(N, width)``, or ``None``."""
+        t = self.lumped
+        return None if t is None else t.vectors @ np.asarray(t.coefficients(omega))
 
     def outgoing(self, omega: float, x: np.ndarray) -> np.ndarray:
         """``(n_ports, width)``: each port's outgoing wave in the solutions ``x``."""
