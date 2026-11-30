@@ -1617,8 +1617,9 @@ def _extend(
     # A CAD vertex has no freedom, and neither has a curve node whose
     # incident surface normals are coplanar (a patch edge on a flat face): the
     # surface leaves it free in its plane, where the energy minimisation would
-    # cancel the design velocity. Its closest-point tangential motion along
-    # the curve is ~0 to first order, so W = V is the conservative choice.
+    # cancel the design velocity. On a straight curve V is the linear slide
+    # along it; on a curved one the closest-point tangential motion is ~0 to
+    # first order, so W = V is the conservative choice.
     free = _morph.free_directions(
         n_nodes,
         cad.slide_triangles,
@@ -2102,11 +2103,14 @@ def cad_morph(
     surfaces, taken as the central difference of their closest points on the
     same entity of the model rebuilt at :math:`p_0 \pm h` (default
     :math:`h = 2^{\operatorname{round}(\log_2(\varepsilon^{1/3} L))}`, with
-    :math:`L` the model's bounding-box diagonal). Nodes in a volume get none.
-    The extension carries it into the volume: the velocity is prescribed in
-    the directions the CAD determines (the normal of a face, the two normals of
-    an edge, all of a corner), and a node slides freely in the directions the
-    CAD leaves open, as :math:`W = V + B z` with
+    :math:`L` the model's bounding-box diagonal). A node on a straight curve
+    instead takes the linear interpolation of its two end points' velocities
+    (exact on a line, where the closest point would give it no velocity along
+    the curve, so a lengthening edge would crush its last segment). Nodes in a
+    volume get none. The extension carries it into the volume: the velocity is
+    prescribed in the directions the CAD determines (the normal of a face, the
+    two normals of an edge, all of a corner), and a node slides freely in the
+    directions the CAD leaves open, as :math:`W = V + B z` with
     :math:`B^\top K B\, z = -B^\top K V` (:math:`K` the stiffened extension).
     The nodes of a perfectly matched layer, of the elements touching the
     truncation, of port surfaces (except wave ports named in
