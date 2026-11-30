@@ -190,8 +190,9 @@ plane from a physical wall, so it does not scale.
 ## Gradients
 
 Under {py:obj}`jax.grad`, a {py:obj}`gfem.MaterialField` in the scatterer gets
-its gradient, so maximizing absorption is an objective. A design region with
-an element in the truncation layer raises
+its gradient, so maximizing absorption is an objective, and so does a shape
+design ({py:func}`gfem.shape.boundary_morph`) through the node coordinates. A
+design region with an element in the truncation layer raises
 {py:obj}`gfem.NonDifferentiableError`; the source, its intensity and the
 frequency are static.
 

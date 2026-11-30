@@ -332,8 +332,9 @@ collective calls: call them on every rank ({doc}`distributed-solve`).
 - **Volume currents only**: `gfem.current_moments` refuses a perfect conductor,
   a sheet, a lumped port or a magnetic contrast; `gfem.multipoles` reads those
   exactly.
-- **Not differentiable**: node coordinates, the origin and the intensity for
-  `gfem.multipoles`; everything for `gfem.current_moments`.
+- **Not differentiable**: the origin and the intensity for `gfem.multipoles`
+  (the default degree and the quadrature grid read the imported nodes, so they
+  stay fixed through a shape design); everything for `gfem.current_moments`.
 
 ## Next
 

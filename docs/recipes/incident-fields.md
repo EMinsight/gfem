@@ -202,7 +202,9 @@ Each rule is checked before factorization and names the face and the remedy.
   is refused.
 - **Gradients**: gradients flow to the scatterer's material fields and
   permittivity laws, also a design touching the truncation or a wave port
-  face, and to the node coordinates (not of a wave port's face). An
+  face, and to the node coordinates (not of a wave port's face), also through
+  the scattered and incident parts of the field, the corrected power flow, the
+  cross sections, the multipoles and the radar cross section. An
   {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
   multipoles still need background elements between a design and the
   truncation.

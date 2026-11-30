@@ -1096,7 +1096,8 @@ def current_moments(
             "the moments of the induced current read the scatterer's "
             "permittivity directly, and their result and model must be fixed "
             "values, not computed inside jax.grad, jax.jit or jax.vmap. Read "
-            "the exact moments, differentiable, with gfem.multipoles, or call "
+            "the exact moments, differentiable by the material and the node "
+            "coordinates, with gfem.multipoles, or call "
             "current_moments outside the function JAX transforms "
             "(jax.lax.stop_gradient on the result and model inside jax.grad)."
         )

@@ -3634,66 +3634,9 @@ def _out_cross_sections_of_a_design_in_the_truncation_layer(request):
     jax.make_jaxpr(jax.grad(objective))(model.materials["slab"].eps_r)
 
 
-def _out_cross_sections_in_the_node_coordinates(request):
-    # the absorption reads the incident load, whose interpolant has no node
-    # derivative: the solve of the incident column refuses the nodes first
-    model, problem = request.getfixturevalue("planewave_case")
-
-    def objective(nodes):
-        mesh = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.mesh), [nodes]
-        )
-        moved = model.replace(mesh=mesh)
-        result = gfem.solve(moved, problem)
-        return gfem.cross_sections(result, "w", model=moved, intensity=1.0).absorption[
-            0
-        ]
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
-
-
 def _multipoles_cube(request):
     model, problem = request.getfixturevalue("planewave_case")
     return model, gfem.solve(model, problem, options=gfem.SolverOptions(order=1))
-
-
-def _out_multipoles_in_the_node_coordinates(request):
-    # the scattered field subtracts the incident interpolant: the solve of the
-    # incident column refuses the nodes first
-    model, problem = request.getfixturevalue("planewave_case")
-
-    def objective(nodes):
-        mesh = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.mesh), [nodes]
-        )
-        moved = model.replace(mesh=mesh)
-        result = gfem.solve(moved, problem)
-        return gfem.multipoles(result, "w", model=moved).scattering[0]
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
-
-
-def _out_multipoles_in_the_node_coordinates_at_fixed_coefficients(request):
-    # the kernel's node pass would drop the incident interpolant's term: the
-    # entry refuses traced nodes before reading the field
-    model, result = _multipoles_cube(request)
-
-    def objective(x):
-        leaves, treedef = jax.tree_util.tree_flatten_with_path(result)
-        moved = [
-            x if jax.tree_util.keystr(p).endswith("mesh.nodes") else v
-            for p, v in leaves
-        ]
-        mesh = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.mesh), [x]
-        )
-        return gfem.multipoles(
-            jax.tree_util.tree_unflatten(treedef, moved),
-            "w",
-            model=model.replace(mesh=mesh),
-        ).scattering[0]
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
 
 
 def _out_multipoles_of_a_design_in_the_truncation_layer(request):
@@ -4875,24 +4818,6 @@ OUT_OF_SCOPE = [
         _out_power_flow_of_a_material_in_its_layer,
         gfem.NonDifferentiableError,
         r"materials\['core'\]\.eps_r.*element layer.*move the surface",
-    ),
-    (
-        "cross_sections x node coordinates",
-        _out_cross_sections_in_the_node_coordinates,
-        gfem.NonDifferentiableError,
-        r"incident field 'w' enters the load.*node coordinates",
-    ),
-    (
-        "multipoles x node coordinates",
-        _out_multipoles_in_the_node_coordinates,
-        gfem.NonDifferentiableError,
-        r"incident field 'w' enters the load.*node coordinates",
-    ),
-    (
-        "multipoles x node coordinates at fixed coefficients",
-        _out_multipoles_in_the_node_coordinates_at_fixed_coefficients,
-        gfem.NonDifferentiableError,
-        r"multipoles needs fixed node coordinates.*stop_gradient",
     ),
     (
         "multipoles x design in the truncation layer",

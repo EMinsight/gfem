@@ -14,9 +14,11 @@ topology, so the inputs the measurement reads are known then:
 - the coefficients: differentiable, unless the field is formed from an
   adaptive sweep's frozen basis;
 - the node coordinates: differentiable, through the sensitivity kernel's
-  node pass on the layer's pieces (`gfem._engine.power_flow.node_pullback`),
-  except for the corrected power and the cross sections of an incident
-  column, whose load reads the incident field's interpolant on the mesh;
+  node pass on the layer's pieces (`gfem._engine.power_flow.node_pullback`);
+  for the corrected power and the cross sections of an incident column also
+  the load pairing's: one node pass of the background operator and the
+  transport of the incident field's interpolant
+  (`gfem._engine.cross_sections.IncidentReading.load_nodes`);
 - ``omega``: read, not differentiable;
 - a material field whose region has an element in the layer (or beside a
   face the layer's terms read), and the fill of a sheet with a face there:
