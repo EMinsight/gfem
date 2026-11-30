@@ -381,6 +381,8 @@ OFF_GRID = {
     "drive": "incident powers and phases",
     # a thermal boundary's value, ("boundary", <index>, <value>)
     "boundary_value": "thermal boundary values",
+    # a wave or Floquet port's de-embedding offset, ("port", <index>, "offset")
+    "port_offset": "port de-embedding offsets",
 }
 #: The semiconductor rows of a material field among EXPECTED's input kinds.
 SEMICONDUCTOR_ROWS = (
@@ -404,6 +406,7 @@ OFF_GRID_GROUPS = (
     ("power",),
     ("drive",),
     ("boundary_value",),
+    ("port_offset",),
 )
 #: The material properties among them (the others have no value forms).
 OFF_GRID_PROPERTIES = ("mu_r", "tan_delta")
@@ -478,9 +481,6 @@ RAISES_LABELS = {
     "PML target reflection (reference_frequency)": (
         "Any result, with respect to a perfectly matched layer's reference "
         "frequency (a fixed value of the layer)"
-    ),
-    "FloquetPort offset": (
-        "Any result, with respect to a Floquet port's de-embedding offset"
     ),
     "Floquet driven x adaptive sweep": (
         '`Driven(sweep="adaptive")` on a model with Floquet ports'
@@ -846,6 +846,7 @@ def _input_column(kind) -> str | None:
         "drive",
         "rise",
         "boundary_value",
+        "port_offset",
         "doping",
         "bias",
         "semiconductor",
@@ -884,6 +885,8 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "rise"
     if len(kind) == 3 and kind[2] in LUMPED_VALUES.get(kind[0], ()):
         return "lumped"
+    if len(kind) == 3 and kind[0] == "port" and kind[2] == "offset":
+        return "port_offset"
     if len(kind) == 3 and kind[0] == "material" and kind[2] in OFF_GRID:
         return kind[2]
     if len(kind) == 3 and kind[0] == "material" and kind[2] in SEMICONDUCTOR_ROWS:
