@@ -330,6 +330,9 @@ jobs:
         version: ${{ env.UV_VERSION }}
         python-version: "3.13"
         enable-cache: true
+    - name: System libraries for gmsh
+      # The PyPI gmsh wheel loads OpenGL and X11 libraries at import.
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1
     - name: Install
       # as `just notebooks`: the docs profile exports 3D scenes through the site
       # group's trame (Python >= 3.13)

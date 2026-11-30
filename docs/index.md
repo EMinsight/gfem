@@ -127,6 +127,7 @@ physics/rf-and-microwave
 tutorials/topology
 tutorials/sheet
 tutorials/shape
+tutorials/patch-antenna
 recipes/s-parameter-gradient
 recipes/capacitance-gradient
 recipes/sheet-design
@@ -165,6 +166,7 @@ recipes/fit-measured-data
 recipes/shape-gradient
 recipes/cad-parameter-gradient
 recipes/port-mode-gradient
+recipes/frequency-thickness-gradient
 recipes/robust-optimization
 recipes/tolerance-report
 recipes/remesh-and-restart

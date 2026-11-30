@@ -269,3 +269,105 @@ def test_mpi_ranks_refuse_the_frequency_input(lumped):
     reason = rule.unsupported_input(FREQUENCY_KIND)
     assert reason is not None
     assert "MPI ranks" in reason
+
+
+# --- readers under a traced frequency --------------------------------------------
+
+GRID = (5e9, 6e9)
+
+
+def _kept(model, grid):
+    """The result of the lumped line with its fields kept, over ``grid``."""
+    problem = gfem.Driven(grid, keep_fields=True)
+    return gfem.solve(model, problem, options=OPTIONS)
+
+
+def _refused_reader(model, read):
+    """``read(result, model)`` on a result solved inside jit over the frequency."""
+
+    def run(frequency):
+        return read(_kept(model, frequency), model)
+
+    # the message names the reader and gives the remedy (close over, or rows)
+    with pytest.raises(gfem.NonDifferentiableError) as caught:
+        jax.jit(run)(jnp.asarray(GRID))
+    return str(caught.value)
+
+
+def _beam():
+    return gfem.GaussianBeam(
+        "fiber",
+        waist=1e-3,
+        focus=(0.0, 0.0, 1e-3),
+        theta=3.0,
+        phi=0.0,
+        polarization="TM",
+    )
+
+
+READERS = {
+    "DrivenResult.e_field": lambda r, _m: r.e_field(5e9, "p1"),
+    "DrivenResult.h_field": lambda r, _m: r.h_field(5e9, "p1"),
+    "far_field": lambda r, m: gfem.far_field(r, "p1", 0.5, 0.5, model=m),
+    "beam_coupling": lambda r, m: gfem.beam_coupling(r, "p1", _beam(), model=m),
+    "cross_sections": lambda r, m: gfem.cross_sections(r, "p1", model=m),
+    "multipoles": lambda r, m: gfem.multipoles(r, "p1", model=m),
+    "current_moments": lambda r, m: gfem.current_moments(r, "p1", model=m),
+    "electromagnetic_heating": lambda r, m: gfem.electromagnetic_heating(
+        r, model=m, frequency=5e9, incident_power=1.0
+    ),
+    "purcell_factor": lambda r, m: gfem.purcell_factor(r, "p1", model=m),
+    "Pump": lambda r, _m: gfem.Pump(r, 5e9),
+    "NetworkParameters.to_skrf": lambda r, _m: r.s.to_skrf(),
+}
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_a_reader_that_needs_the_frequency_values_refuses_by_name(lumped, reader):
+    message = _refused_reader(lumped, READERS[reader])
+    assert reader in message
+    assert "Close over the frequency" in message
+    assert "index the kept fields by row" in message
+
+
+def test_the_frequency_lookup_refuses_before_any_other_check(lumped):
+    # a frequency that is not kept, and a port that was not excited: still the
+    # refusal of the traced frequency, not a lookup error
+    message = _refused_reader(lumped, lambda r, _m: r.e_field(1.0, "nope"))
+    assert "DrivenResult.e_field" in message
+
+
+def test_a_cascade_of_a_traced_frequency_refuses(lumped):
+    message = _refused_reader(lumped, lambda r, _m: gfem.cascade([r], {}))
+    assert "cascade" in message
+
+
+def test_a_concrete_frequency_still_looks_a_field_up(lumped):
+    result = _kept(lumped, GRID)
+    np.testing.assert_array_equal(
+        result.e_field(GRID[1], "p1").coefficients, result.e_fields[2].coefficients
+    )
+
+
+def _middle(centroids):
+    """The elements of the line's middle, 2 mm from either port (x in 0 to 8 mm)."""
+    return (centroids[:, 0] > 2e-3) & (centroids[:, 0] < 6e-3)
+
+
+# Readers that take the frequency from the field's omega, or read rows, work
+# on a traced frequency: the same operations on the same values, so the bits
+# of jit and eager agree (one thread, direct solve, as in the solve tests).
+SAFE = {
+    "dissipated_power": lambda r, m: gfem.dissipated_power(r.e_fields[0], model=m),
+    "power_flow": lambda r, m: gfem.power_flow(r.e_fields[0], _middle, model=m),
+    "to_sdict": lambda r, _m: r.s.to_sdict(circuit="optical"),
+    "e_fields_row": lambda r, _m: r.e_fields[-1].coefficients,
+}
+
+
+@pytest.mark.parametrize("reader", SAFE)
+def test_a_reader_of_rows_or_of_the_field_omega_stays_traced_safe(lumped, reader):
+    read = SAFE[reader]
+    eager = read(_kept(lumped, GRID), lumped)
+    traced = jax.jit(lambda f: read(_kept(lumped, f), lumped))(jnp.asarray(GRID))
+    jax.tree.map(np.testing.assert_array_equal, traced, eager)

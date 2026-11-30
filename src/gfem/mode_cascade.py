@@ -21,7 +21,7 @@ import numpy as np
 import scipy.constants
 from numpy.typing import ArrayLike
 
-from gfem._checks import is_traced
+from gfem._checks import is_traced, require_fixed_frequency
 from gfem._pytree import NamedValues, register_fields
 from gfem._text import hertz_band
 from gfem.errors import NonDifferentiableError
@@ -81,7 +81,7 @@ class CascadeResult:
     gamma: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
     gamma_mismatch: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
     polarization: Polarization | None = None
-    offsets: NamedValues = dataclasses.field(default_factory=NamedValues)
+    offsets: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the offsets as names (static) and distances (leaves)."""
@@ -170,6 +170,9 @@ def cascade(
         The cascade's `CascadeResult`.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         ValueError: ``sections`` is not a mapping; there are no blocks; the
             blocks' frequencies differ; a block does not have every port
             excited; a section name contains ``"@"``; a section's ports sit
@@ -249,6 +252,8 @@ def _check_blocks(blocks: list[Block]) -> None:
     """The blocks agree on frequencies, excitation and polarization."""
     if not blocks:
         raise ValueError("cascade: give at least one block.")
+    for blk in blocks:
+        require_fixed_frequency(blk.s.frequency, "cascade")
     freq = blocks[0].s.frequency
     for i, blk in enumerate(blocks):
         if blk.s.frequency != freq:

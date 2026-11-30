@@ -306,6 +306,28 @@ class _Entity:
     tag: int
     tags: np.ndarray
     coords: np.ndarray
+    #: On a straight curve: its end points' tags and each node's fraction of
+    #: the way from the first to the second; ``None`` elsewhere.
+    ends: tuple[int, int] | None = None
+    fraction: np.ndarray | None = None
+
+
+def _straight(
+    gmsh: ModuleType, tag: int, coords: np.ndarray
+) -> tuple[tuple[int, int], np.ndarray] | tuple[None, None]:
+    r"""A line's end tags and the nodes' fractions along it, or ``(None, None)``.
+
+    The fraction is :math:`t = (x - a)\cdot(b - a) / |b - a|^2` for the end
+    points :math:`a` and :math:`b`.
+    """
+    if gmsh.model.getType(1, tag) != "Line":
+        return None, None
+    ends = [t for _, t in gmsh.model.getBoundary([(1, tag)], oriented=False)]
+    if len(ends) != 2:  # a closed curve has one point
+        return None, None
+    a, b = (np.reshape(gmsh.model.getValue(0, t, []), 3) for t in ends)
+    chord = b - a
+    return (ends[0], ends[1]), (coords - a) @ chord / (chord @ chord)
 
 
 def _classify(gmsh: ModuleType) -> list[_Entity]:
@@ -317,12 +339,16 @@ def _classify(gmsh: ModuleType) -> list[_Entity]:
                 dim, tag, includeBoundary=False, returnParametricCoord=False
             )
             if len(tags):
+                xyz = np.reshape(coords, (-1, 3))
+                ends, fraction = _straight(gmsh, tag, xyz) if dim == 1 else (None, None)
                 found.append(
                     _Entity(
                         dim,
                         tag,
                         np.asarray(tags, dtype=np.int64),
-                        np.reshape(coords, (-1, 3)),
+                        xyz,
+                        ends,
+                        fraction,
                     )
                 )
     return found
@@ -357,6 +383,12 @@ def _project(gmsh: ModuleType, entities: list[_Entity]) -> list[np.ndarray]:
         if e.dim == 0:
             point = np.reshape(gmsh.model.getValue(0, e.tag, []), (-1, 3))
             out.append(np.broadcast_to(point, e.coords.shape))
+        elif e.ends is not None and e.fraction is not None:
+            # A node on a straight curve slides with its end points: linear
+            # interpolation is exact on a line, where the closest point
+            # would give it no tangential velocity.
+            a, b = (np.reshape(gmsh.model.getValue(0, t, []), 3) for t in e.ends)
+            out.append(a + e.fraction[:, None] * (b - a))
         else:
             closest, _ = gmsh.model.getClosestPoint(e.dim, e.tag, e.coords.ravel())
             out.append(np.reshape(closest, (-1, 3)))

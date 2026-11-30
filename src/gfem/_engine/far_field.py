@@ -23,9 +23,9 @@ matched layer) with no vertex on the layer or on an `gfem.Absorbing` face,
 so that :math:`L` is the truncation layer, the physical elements touching
 the truncation.
 
-A ground plane, a flat exterior PEC or PMC face that :math:`L` meets, adds
-the mirrored plane wave to :math:`w`, so that :math:`w` meets the wall's
-condition (image theory) and the wall adds no surface term.
+A ground plane, a flat exterior face that is PEC or PMC wherever :math:`L`
+meets it, adds the mirrored plane wave to :math:`w`, so that :math:`w` meets
+the wall's condition (image theory) and the wall adds no surface term.
 
 On straight-sided elements a field of fixed coefficients moves with the
 nodes covariantly (:math:`E = J^{-T}\hat E`, :math:`\nabla\times E =

@@ -33,7 +33,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem._checks import check_fixed, is_traced, static_float
+from gfem._checks import (
+    check_fixed,
+    is_traced,
+    require_fixed_frequency,
+    static_float,
+)
 from gfem._curved import refuse_tets, refuse_triangles
 from gfem._pytree import register_fields
 from gfem.errors import (
@@ -730,6 +735,7 @@ def _check_heated_result(result: Any, model: Any) -> None:
         raise TypeError(
             f"{_EM_HEATING} needs model= a gfem.Model, got {type(model).__name__}."
         )
+    require_fixed_frequency(result.s.frequency, _EM_HEATING)
 
 
 def _waves(
@@ -852,6 +858,9 @@ def electromagnetic_heating(
         perfectly matched layer, with face heat on the sheets.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result`` is not a driven result (a
             `gfem.DCConductionResult` heats through `joule_heating`), or an
             `gfem.EigenmodeResult` (a mode has no drive); ``incident_phase``

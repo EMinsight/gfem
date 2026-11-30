@@ -98,6 +98,8 @@ zero.
   `gfem.LumpedPort("p1", "port1", "+y", resistance=50.0, inductance=l)`.
 - The numbers of a permittivity law differentiate, on both sweeps: see
   {doc}`dispersive-materials`.
+- The frequencies, a port's `offset` and a background's planes differentiate:
+  see {doc}`frequency-thickness-gradient`.
 - Thermal properties are not read: their gradient is an exact zero.
 
 ## In an optimization loop
@@ -141,18 +143,14 @@ How gfem itself is checked: {doc}`../verification`.
 
 ## Limits
 
-- A lumped port's resistance (its reference impedance), a `Conductor`'s
-  conductivity and thickness and the frequencies are read but not
-  differentiable: a traced one raises `gfem.NonDifferentiableError`. Keep them
-  constant inside the differentiated function, and compare separate solves to
-  see their effect.
-- A wave or Floquet port's `offset` differentiates: moving the reference
-  plane multiplies S by $e^{\gamma\ell}$ after the solve, so
-  $\partial S_{ij}/\partial\ell_k = \gamma_k S_{ij}(\delta_{ik} + \delta_{jk})$
-  and the gradient costs no extra solve. A traced offset is refused where it
-  would change what is computed, not only its phase: with `allow_evanescent`,
-  in a `KerrDriven` solve, at a joined plane of `gfem.cascade`, and in
-  `gfem.diffraction.effective_medium` and `gfem.diffraction.cell_response`.
+- A lumped port's resistance (its reference impedance) and a `Conductor`'s
+  conductivity and thickness are read but not differentiable: a traced one
+  raises `gfem.NonDifferentiableError`. Keep them constant inside the
+  differentiated function, and compare separate solves to see their effect.
+- A traced port `offset` is refused where it would change what is computed,
+  not only the phase of S: with `allow_evanescent`, in a `KerrDriven` solve,
+  at a joined plane of `gfem.cascade`, and in `gfem.diffraction.effective_medium`
+  and `gfem.diffraction.cell_response`.
 
 ## Next
 

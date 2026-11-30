@@ -88,6 +88,30 @@ def frequency_unverified(config: str) -> NonDifferentiableError:
     )
 
 
+def require_fixed_frequency(frequency: Any, who: str) -> None:
+    r"""Raise if a result's ``frequency`` is traced by JAX.
+
+    For a reader that looks a frequency up by value or needs a concrete
+    :math:`\omega`: a result built inside `jax.jit` or `jax.vmap` over the
+    frequency holds it as a traced array, which has no value to look up.
+
+    Args:
+        frequency: The result's frequencies (``result.s.frequency``).
+        who: The reader, e.g. ``"gfem.far_field"``.
+
+    Raises:
+        NonDifferentiableError: ``frequency`` is traced by JAX.
+    """
+    if is_traced(frequency):
+        raise NonDifferentiableError(
+            f"{who} needs the result's frequencies as fixed numbers, but they "
+            "are computed inside jax.grad, jax.jit or jax.vmap. Close over the "
+            "frequency (pass a concrete one to gfem.Driven), or index the kept "
+            "fields by row (result.e_fields[row]) and take the frequency from "
+            "result.s.frequency[row]."
+        )
+
+
 def static_float(value: Any, what: str, remedy: str) -> float:
     """A finite host float, or a physics error.
 
