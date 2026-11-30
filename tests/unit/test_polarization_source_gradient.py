@@ -92,23 +92,26 @@ def _power(mesh, pump, **kwargs):
     return jnp.abs(_wave(mesh, pump, **kwargs)) ** 2
 
 
-def test_a_driven_without_a_polarization_has_no_leaves_and_keeps_its_key(mesh):
+def test_a_driven_without_a_polarization_has_its_frequency_leaf_and_keeps_its_key(
+    mesh,
+):
     model = slab_model(mesh, 2.2, chi2=False)
     plain = gfem.Driven(FREQUENCY, excite="z_min TM")
     again = gfem.Driven(FREQUENCY, excite="z_min TM")
-    assert jax.tree_util.tree_leaves(plain) == []
+    assert [x.tolist() for x in jax.tree_util.tree_leaves(plain)] == [[FREQUENCY]]
     leaves, treedef = jax.tree_util.tree_flatten(plain)
     assert jax.tree_util.tree_unflatten(treedef, leaves) == plain
     assert solve_key(model, plain, OPTIONS)[0] == solve_key(model, again, OPTIONS)[0]
 
 
-def test_a_driven_with_a_polarization_has_two_leaves(mesh, pump):
+def test_a_polarization_adds_two_leaves_to_a_driven(mesh, pump):
     model = slab_model(mesh, 2.2, chi2=True)
     source = gfem.second_order_polarization(
         model, gfem.Pump(pump, FREQUENCY, incident_power=1.0)
     )
     problem = gfem.Driven(source.frequency, excite=(), sources=source)
-    assert len(jax.tree_util.tree_leaves(problem)) == 2
+    # the frequency, then the polarization's real and imaginary parts
+    assert len(jax.tree_util.tree_leaves(problem)) == 1 + 2
 
 
 @pytest.fixture(scope="module")

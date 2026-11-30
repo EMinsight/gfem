@@ -1648,6 +1648,11 @@ class NetworkParameters:
     excited: tuple[str, ...]
     #: The frequencies as an array: the leaf JAX traces. ``frequency`` reads it.
     _frequency: Any = dataclasses.field(init=False, compare=False, repr=False)
+    #: The frequencies as floats when they were numbers at construction, else
+    #: ``None``: static, so a result passed into jax.jit keeps its labels.
+    _frequency_labels: tuple[float, ...] | None = dataclasses.field(
+        init=False, compare=False, repr=False
+    )
 
     def __getitem__(self, key: tuple[str, str]) -> jax.Array:
         """``S[to, from]`` over frequency, ``(n_freq,)``: e.g. ``s["p2", "p1"]``.
@@ -2295,16 +2300,27 @@ def _frequency_leaf(value: Any) -> Any:
     return readonly(np.asarray(value, dtype=float))
 
 
+def _network_frequency(self: NetworkParameters) -> Any:
+    labels = self._frequency_labels
+    return float_view(self, "_frequency", batched=True) if labels is None else labels
+
+
 def _set_network_frequency(self: NetworkParameters, value: Any) -> None:
     object.__setattr__(self, "_frequency", _frequency_leaf(value))
+    object.__setattr__(self, "_frequency_labels", None)
+    labels = float_view(self, "_frequency", batched=True)
+    if isinstance(labels, tuple):
+        object.__setattr__(self, "_frequency_labels", labels)
 
 
 # ``frequency`` stays a declared field, so that ``dataclasses.replace`` and the
 # job codec see it; it reads and writes the leaf ``_frequency``, so that a
-# frequency computed inside jax.jit or jax.vmap passes through a result
+# frequency computed inside jax.jit or jax.vmap passes through a result. The
+# grid a result was built on also stays static: a result passed into jax.jit
+# reads it as numbers there, as host readers (time responses, the pump of a
+# second-order source, diffraction efficiencies) need
 NetworkParameters.frequency = property(  # ty: ignore[invalid-assignment]
-    lambda self: float_view(self, "_frequency", batched=True),
-    _set_network_frequency,
+    _network_frequency, _set_network_frequency
 )
 register_fields(NetworkParameters, ("values", "z_ref", "_frequency"))
 
