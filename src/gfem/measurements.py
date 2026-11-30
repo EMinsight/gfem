@@ -1779,6 +1779,7 @@ def cross_sections(
         NonDifferentiableError: While `jax.grad` traces it: a material design
             with an element in the truncation layer.
     """
+    from gfem._background import traced_planes
     from gfem.model import Model
     from gfem.results import DrivenResult
 
@@ -1829,11 +1830,17 @@ def cross_sections(
             where.layer,
             "The truncation layer of gfem.cross_sections",
         )
-        xs.check_truncation_layer(model, background, where)
+        # a traced plane is matched with the mesh on the host, where both are
+        # concrete (the kernel runs the same check there)
+        planes = traced_planes(background)
+        if not planes:
+            xs.check_truncation_layer(model, background, where)
         xs.check_side(model, where, "cross_sections")
         from gfem._power_flow import balance
 
-        out = balance(field, where, model, mode="cross_sections")
+        out = balance(
+            field, where, model, mode="cross_sections", truncation_on_host=planes
+        )
         absorbed.append(out["absorption"])
         scattered.append(out["scattering"])
     absorption = jnp.stack(absorbed) / i0

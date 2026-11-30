@@ -179,8 +179,15 @@ def balance(
     model: Model,
     *,
     mode: str = "power",
+    truncation_on_host: bool = False,
 ) -> dict[str, jax.Array]:
-    """The kernel's outputs on a surface (see `_PowerFlowKernel`)."""
+    """The kernel's outputs on a surface (see `_PowerFlowKernel`).
+
+    With ``truncation_on_host`` the kernel checks that no scatterer reaches
+    the truncation layer (`gfem._engine.cross_sections.check_truncation_layer`)
+    where the stack's planes are concrete: a traced plane has no value to
+    read it with at trace time.
+    """
     pf = engine("power_flow")
     if not is_traced((field.mesh.nodes, model.mesh.nodes)):
         pf.check_nodes(field, model)
@@ -225,6 +232,7 @@ def balance(
         where=where,
         order=field.order,
         mode=mode,
+        truncation_on_host=truncation_on_host,
     )
     return measure(kernel, inputs)
 
@@ -303,8 +311,10 @@ class _PowerFlowKernel(RoleKernel):
         where: Surface,
         order: int,
         mode: str = "power",
+        truncation_on_host: bool = False,
     ) -> None:
         self.comm = comm
+        self.truncation_on_host = truncation_on_host
         self.mode = mode
         self.name = (
             "gfem.cross_sections" if mode == "cross_sections" else "gfem.power_flow"
@@ -335,6 +345,10 @@ class _PowerFlowKernel(RoleKernel):
             )
             reading = None
             part = field._incident  # noqa: SLF001
+            if self.truncation_on_host and part is not None:
+                importlib.import_module(
+                    "gfem._engine.cross_sections"
+                ).check_truncation_layer(model, part.background, self.where)
             if self.mode != "power" and part is not None:
                 xs = importlib.import_module("gfem._engine.cross_sections")
                 reading = xs.reading(
