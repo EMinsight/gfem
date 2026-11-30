@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
+from typing import Any
 
 import jax
 import numpy as np
+
+from gfem._checks import is_traced
 
 
 def readonly(a: np.ndarray) -> np.ndarray:
@@ -107,3 +110,47 @@ def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
 
     jax.tree_util.register_pytree_with_keys(cls, flatten_with_keys, unflatten, flatten)
     return cls
+
+
+class NamedValues(tuple):
+    """A tuple of ``(name, value)`` pairs: the names are static, the values leaves.
+
+    It compares and unpacks as the plain tuple of pairs (``dict(pairs)``), so
+    code that reads labels and numbers sees no difference, while JAX
+    transformations see the values (a traced distance) and never the names.
+    A value that is a host zero (a port at its own plane) is static too, not a
+    leaf: a result that enters `jax.jit` keeps its zero offsets concrete, so
+    the check that two ports share one plane still reads them.
+    """
+
+    __slots__ = ()
+
+    @classmethod
+    def of(cls, pairs: Any) -> NamedValues:
+        """The pairs of a mapping or of an iterable, a host float where concrete.
+
+        A traced or batched value (a leaf of a transformation) is kept whole;
+        a concrete scalar becomes a Python float.
+        """
+        items = dict(pairs).items()
+        return cls(
+            (str(name), v if is_traced(v) or np.ndim(v) else float(v))
+            for name, v in items
+        )
+
+
+def _is_host_zero(v: Any) -> bool:
+    return isinstance(v, float) and v == 0.0
+
+
+def _named_flatten(pairs: NamedValues):
+    leaves = tuple(v for _, v in pairs if not _is_host_zero(v))
+    return leaves, tuple((n, _is_host_zero(v)) for n, v in pairs)
+
+
+def _named_unflatten(aux: tuple[tuple[str, bool], ...], values) -> NamedValues:
+    it = iter(values)
+    return NamedValues((n, 0.0 if zero else next(it)) for n, zero in aux)
+
+
+jax.tree_util.register_pytree_node(NamedValues, _named_flatten, _named_unflatten)

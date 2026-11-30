@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import os
 import sys
@@ -334,10 +335,12 @@ def _solve(
             inputs = getattr(rule, "vjp_problem", None)
             leaves = problem if inputs is None else inputs(problem)
             traced = SolveRequest(adjoint_loads=adjoint_loads)
-            return rule.result(
+            return _result_of(
+                rule,
                 _end_of_solve(
                     options, resolved, solve_vjp(rule, model, leaves, request=traced)
-                )
+                ),
+                model,
             ), None
         _check_moved_mesh(model, problem)
         physics = physics_of(problem)
@@ -348,7 +351,7 @@ def _solve(
             comm=resolved,
         )
         # a uniform sweep's partial result, built here: never in a JAX callback
-        partial_result = getattr(rule, "partial_result", None)
+        partial_result = _partial_result_of(rule, model)
         request = SolveRequest(
             adjoint_loads=adjoint_loads, keeps_partial=partial_result is not None
         )
@@ -366,10 +369,23 @@ def _solve(
             _end_of_failed_solve(err, options, resolved, partial_result)
             raise
         adjoints = request.adjoints if adjoint_loads is not None else None
-        result = rule.result(_end_of_solve(options, resolved, outputs))
+        result = _result_of(rule, _end_of_solve(options, resolved, outputs), model)
         if cache is not None:
             cache.store(model, result, options)
         return result, adjoints
+
+
+def _result_of(rule: Any, outputs: Any, model: Model) -> Any:
+    """``rule.result``; a rule that reads values off the model (offsets) gets it."""
+    if getattr(rule, "result_reads_model", False):
+        return rule.result(outputs, model)
+    return rule.result(outputs)
+
+
+def _partial_result_of(rule: Any, model: Model) -> Any:
+    """The rule's partial-result builder on ``model``, or ``None``."""
+    build = getattr(rule, "partial_result", None)
+    return None if build is None else functools.partial(build, model=model)
 
 
 def _end_of_failed_solve(

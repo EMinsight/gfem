@@ -89,6 +89,7 @@ from gfem._engine.sensitivity import (
     BEND_RADIUS_KIND,
     Term,
     is_background_kind,
+    is_port_offset,
     is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -433,12 +434,12 @@ class PortModeRule:
 
         The electromagnetic material properties, the node coordinates and
         any boundary value are read; thermal properties and thermal boundary
-        values are not. A bend's anchor point is not: the mode depends on the
-        axis alone, so `vjp_problem` hands the solve a radius that carries the
-        point's derivative.
+        values are not, nor is a wave or Floquet port's offset. A bend's anchor
+        point is not: the mode depends on the axis alone, so `vjp_problem` hands
+        the solve a radius that carries the point's derivative.
         """
-        if is_background_kind(kind):  # read by incident fields alone
-            return "unread"
+        if is_background_kind(kind) or is_port_offset(kind):
+            return "unread"  # read by incident fields alone, or by the result build
         if tuple(kind) == BEND_AT_KIND:
             return "unread"
         if kind[0] == "material":

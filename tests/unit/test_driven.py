@@ -633,13 +633,13 @@ def test_an_error_holds_a_missed_sweeps_outputs_only_until_they_are_read(
     cannot_converge_at(monkeypatch, (f[1],))
     with pytest.raises(gfem.LinearSolverConvergenceError) as caught:
         rule.forward(line, keep=False, request=SolveRequest(keeps_partial=keeps))
-    partial = rule.partial_result(caught.value)
+    partial = rule.partial_result(caught.value, line)
     if keeps:
         assert partial is not None
         assert partial.s.frequency == f[:1]
     else:
         assert partial is None
-    assert rule.partial_result(caught.value) is None  # read once
+    assert rule.partial_result(caught.value, line) is None  # read once
 
 
 def _bddc_forward(model, problem):
@@ -765,7 +765,7 @@ def test_a_bddc_sweep_reports_its_iterations_and_its_reused_preconditioner(line)
         line, TWO_FREQUENCIES, gfem.SolverOptions(linear_solver="bddc_gmres")
     )
     outputs, _ = rule.forward(line, keep=False)
-    sweep = rule.result(outputs).sweep
+    sweep = rule.result(outputs, line).sweep
     assert sweep.preconditioner_reused == (False, True)
     assert sweep.iterations == tuple(tuple(its) for its in outputs["iterations"])
     assert [len(its) for its in sweep.iterations] == [2, 2]  # per excited port

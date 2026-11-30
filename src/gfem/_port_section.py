@@ -1050,7 +1050,11 @@ def _edge_kinds(model: Model, port: WavePort) -> dict[str, object]:
     kinds: dict[str, object] = {}
     for item in (*model.boundaries, *model.ports):
         for s in surfaces_of(item):
-            if isinstance(item, PEC) or (isinstance(item, WavePort) and item != port):
+            # by name: the port the rule holds may carry a traced offset, which
+            # a field-wise comparison with the host model's port would read
+            if isinstance(item, PEC) or (
+                isinstance(item, WavePort) and item.name != port.name
+            ):
                 kinds[s] = "pec"
             elif isinstance(item, (Conductor, Impedance)):
                 kinds[s] = item

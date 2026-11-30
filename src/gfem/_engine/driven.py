@@ -102,6 +102,7 @@ from gfem._boundaries import (
     LumpedPort,
     Periodic,
     WavePort,
+    port_offsets,
     sheet_of,
     surfaces_of,
     wave_port_label,
@@ -163,6 +164,7 @@ from gfem._engine.sensitivity import (
     Term,
     is_background_kind,
     is_lumped,
+    is_port_offset,
     is_sheet,
     is_source_leaf,
     is_thermal_value,
@@ -913,6 +915,8 @@ class DrivenRule:
     physics = "em"
     #: The operator family (a key of `sensitivity.PROPERTIES`).
     form = "driven"
+    #: `result` takes the solved model, where it reads the ports' offsets.
+    result_reads_model = True
     #: Material properties the driven forms read, and a law blend's density.
     reads = frozenset({"eps_r", "mu_r", "tan_delta", "conductivity", "blend"})
     #: Outputs whose cotangents the backward pass handles.
@@ -1084,12 +1088,6 @@ class DrivenRule:
         )
         #: The wave ports' modes.
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
-        #: The wave and Floquet ports' de-embedding offsets, m.
-        self.offsets = tuple(
-            (p.name, p.offset)
-            for p in model.ports
-            if isinstance(p, (WavePort, FloquetPort))
-        )
         #: What the wave ports' modes read, which the design must stay off.
         self.port_design = PortDesign.of(model)
         # The fields live on the mesh as given (traced or not).
@@ -1589,7 +1587,9 @@ class DrivenRule:
             return self.split.forward(model, keep=keep, request=request)
         return None
 
-    def partial_result(self, err: LinearSolverConvergenceError) -> DrivenResult | None:
+    def partial_result(
+        self, err: LinearSolverConvergenceError, model: Model
+    ) -> DrivenResult | None:
         """The partial result ``err`` carries, if a uniform sweep raised it.
 
         `gfem.solve`'s eager path sets it as the error's ``result``, outside
@@ -1600,7 +1600,7 @@ class DrivenRule:
         partial, err._partial = err._partial, None  # noqa: SLF001
         if partial is None or not partial.outputs.rows:
             return None
-        return self._uniform_result(partial.outputs)
+        return self._uniform_result(partial.outputs, model)
 
     def system(
         self, model: Model, *, handed: list[dict[str, np.ndarray]] | None = None
@@ -1881,11 +1881,15 @@ class DrivenRule:
         """``"read"`` if the driven solve depends on input ``kind``.
 
         The electromagnetic material properties, the node coordinates and
-        any boundary or port value are read; thermal properties and thermal
-        boundary values are not, so their gradient is an exact zero. The
-        background stack's planes are read by the incident columns' load
-        alone: unread without one.
+        any boundary or port value are read; thermal properties, thermal
+        boundary values and the wave and Floquet ports' offsets are not (the
+        host de-embeds at the offset's value and the result builder carries
+        its derivative), so their gradient is an exact zero. The background
+        stack's planes are read by the incident columns' load alone: unread
+        without one.
         """
+        if is_port_offset(kind):
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         if is_background_kind(kind):
@@ -2880,16 +2884,20 @@ class DrivenRule:
         """
         return getattr(self, "_explicit_nodes", None)
 
-    def result(self, outputs: dict) -> DrivenResult:
-        """The public result from the forward outputs."""
+    def result(self, outputs: dict, model: Model) -> DrivenResult:
+        """The public result from the forward outputs.
+
+        ``model`` is the solved one (traced or not): the result reads the
+        ports' offsets from it, as leaves.
+        """
         frequencies = self.problem.frequency
         kept = [(frequencies[n], label) for n in self.kept for label in self.columns]
         out = SweepOutputs.read(outputs)
         if self.adaptive:
-            return self._adaptive_result(out, kept)
-        return self._uniform_result(out)
+            return self._adaptive_result(out, kept, model)
+        return self._uniform_result(out, model)
 
-    def _uniform_result(self, out: SweepOutputs) -> DrivenResult:
+    def _uniform_result(self, out: SweepOutputs, model: Model) -> DrivenResult:
         """`result` of a uniform sweep over the grid indices ``out.rows``."""
         grid = self.problem.frequency
         frequencies = tuple(grid[i] for i in out.rows)
@@ -2928,7 +2936,7 @@ class DrivenRule:
                 )
                 for k, (f, label) in enumerate(kept)
             ]
-        return DrivenResult(
+        result = DrivenResult(
             s=NetworkParameters(
                 values=jnp.asarray(out.s),
                 z_ref=jnp.asarray(out.z_ref),
@@ -2944,10 +2952,11 @@ class DrivenRule:
                 preconditioner_reused=out.reused,
             ),
             port_modes=self._port_modes(out),
-            offsets=self.offsets,
+            offsets=port_offsets(model),
             diffraction_orders=self._diffraction_orders(out.rows),
             **self._source_leaves(out),
         )
+        return result._build_offsets()  # noqa: SLF001
 
     def _source_leaves(self, out: SweepOutputs) -> dict[str, Any]:
         """The result's leaves of the sources: names, port waves, emitted power."""
@@ -3026,7 +3035,7 @@ class DrivenRule:
         return modes
 
     def _adaptive_result(
-        self, out: SweepOutputs, kept: list[tuple[float, str]]
+        self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
     ) -> DrivenResult:
         """`result` of an adaptive sweep: basis-backed fields, `SweepInfo`."""
         frequencies = self.problem.frequency
@@ -3074,7 +3083,7 @@ class DrivenRule:
                 if self.dipoles
                 else (),
             )
-        return DrivenResult(
+        result = DrivenResult(
             s=NetworkParameters(
                 values=jnp.asarray(out.s),
                 z_ref=jnp.asarray(out.z_ref),
@@ -3086,9 +3095,10 @@ class DrivenRule:
             kept=tuple(kept),
             sweep=sweep,
             port_modes=self._port_modes(out),
-            offsets=self.offsets,
+            offsets=port_offsets(model),
             **self._source_leaves(out),
         )
+        return result._build_offsets()  # noqa: SLF001
 
 
 def operator_terms(
