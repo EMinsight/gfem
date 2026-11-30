@@ -6,4 +6,4 @@ gradient_rows: driven, electrostatic
 
 # RF and microwave
 
-Transmission lines, filters and attenuators: S-parameters, capacitance and time responses.
+Transmission lines, filters, attenuators and antennas: S-parameters, capacitance and time responses.

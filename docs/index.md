@@ -127,6 +127,7 @@ physics/rf-and-microwave
 tutorials/topology
 tutorials/sheet
 tutorials/shape
+tutorials/patch-antenna
 recipes/s-parameter-gradient
 recipes/capacitance-gradient
 recipes/sheet-design

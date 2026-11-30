@@ -209,6 +209,7 @@ RF and microwave:
 - **Rational models.** `NetworkParameters.fit_rational` fits a passive
   `gfem.RationalModel`, and `to_spice` and `to_verilog_a` write it as a netlist
   ({doc}`../recipes/rational-model`).
+- **Patch antenna.** An inset-fed patch matched at 10 GHz by gradient on its length and inset depth, with its far field ({doc}`../tutorials/patch-antenna`).
 
 Resonators and qubits:
 
