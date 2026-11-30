@@ -38,6 +38,7 @@ port's conjugated on the fly (`AffineTerm.conjugate`). The system operator
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
 from collections.abc import Iterable, Sequence
@@ -270,6 +271,9 @@ class PortNetwork:
             (1 for lumped; a wave or Floquet port's ``exp(gamma offset)``
             moves its reference plane, 1 where a Floquet order does not
             propagate).
+        offsets: ``(n_ports,)`` the offsets (m) ``deembedding`` is at, 0 for
+            a lumped port: the couplings' ports' at build, the solve's model's
+            after `at_offsets`.
     """
 
     excitation: list[AffineTerm]
@@ -281,13 +285,34 @@ class PortNetwork:
     layout: DofLayout = ONE_PROCESS
     floquet: list[FloquetPortCoupling] = dataclasses.field(default_factory=list)
     deembedding: np.ndarray = dataclasses.field(init=False)
+    offsets: np.ndarray = dataclasses.field(init=False)
 
     def __post_init__(self) -> None:
-        n_ports = self.z_ref.shape[1]
-        d = np.ones((len(self.z_ref), n_ports), complex)
+        offsets = np.zeros(self.z_ref.shape[1])
         for c in (*self.waves, *self.floquet):
-            d[:, c.index] = [c.deembedding(w) for w in c.omegas]
-        self.deembedding = d
+            offsets[c.index] = float(c.port.offset)
+        self._deembed(offsets)
+
+    def _deembed(self, offsets: np.ndarray) -> None:
+        d = np.ones((len(self.z_ref), len(offsets)), complex)
+        for c in (*self.waves, *self.floquet):
+            d[:, c.index] = [c.deembedding(w, offsets[c.index]) for w in c.omegas]
+        self.offsets, self.deembedding = offsets, d
+
+    def at_offsets(self, offsets: Sequence[float]) -> PortNetwork:
+        """This network de-embedded at ``offsets`` (m, one per port, 0 for lumped).
+
+        A kept network serves every solve whose ports differ only in their
+        offsets (`gfem._engine.driven_system.ports_key`): each solve
+        de-embeds at its own model's. Returns this network when they are its
+        offsets, a shallow copy otherwise.
+        """
+        at = np.asarray(offsets, dtype=float)
+        if np.array_equal(at, self.offsets):
+            return self
+        out = copy.copy(self)
+        out._deembed(at)  # noqa: SLF001 - the copy's own
+        return out
 
     @classmethod
     def build(

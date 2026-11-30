@@ -1212,6 +1212,21 @@ def port_offsets(model: Any) -> tuple[tuple[str, Any], ...]:
     )
 
 
+def offset_free[P](port: P) -> P:
+    """``port`` at zero offset: what a port mode solve reads of it.
+
+    The offset enters only the de-embedding, which each solve applies at its
+    model's own offsets, so the port sections and couplings key on the port
+    without it. Any other port is returned as it is.
+    """
+    if not isinstance(port, WavePort | FloquetPort):
+        return port
+    out = object.__new__(type(port))
+    out.__dict__.update(port.__dict__)
+    object.__setattr__(out, "offset", 0.0)
+    return out
+
+
 def sheet_of(item: Boundary | Port) -> SheetField | None:
     """The sheet field (``fill=``) a boundary carries, or ``None``."""
     return item.fill if isinstance(item, (Conductor, Impedance)) else None
