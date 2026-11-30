@@ -4279,7 +4279,6 @@
 "tests.unit.test_incident_solve::test_an_exterior_lossy_or_lumped_face_is_refused[item0-the exterior Impedance face]": 0.0,
 "tests.unit.test_incident_solve::test_an_exterior_lossy_or_lumped_face_is_refused[item1-the lumped port 'p' on the exterior face 'xfeed']": 0.0,
 "tests.unit.test_incident_solve::test_an_incident_field_on_a_wave_port_face_is_refused": 0.0,
-"tests.unit.test_incident_solve::test_node_coordinates_are_not_differentiable_with_an_incident_field": 0.1,
 "tests.unit.test_incident_solve::test_ports_and_sources_in_one_solve_are_separate_solves": 5.6,
 "tests.unit.test_incident_solve::test_sources_this_version_does_not_solve_are_refused[background0-source0-GaussianBeam 'b' is solved in a homogeneous background]": 0.0,
 "tests.unit.test_incident_solve::test_sources_this_version_does_not_solve_are_refused[background1-source1-GaussianBeam 'b' travels in a lossy background]": 0.0,

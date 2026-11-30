@@ -21,6 +21,9 @@ slab, at order 2. Each gradient matches a fourth-order central difference to
   cube's permittivity. Both read background elements, the load and the
   incident interpolant only, so the design reaches them through the solved
   field alone, which a frozen-field check asserts;
+- the kept field of a Gaussian beam by the node coordinates of a cube's
+  faces, and the same of an `IncidentField` copy of a plane wave, equal to
+  the plane wave's (the incident function's gradient is differenced);
 - the scattered field of an incident column by a design that touches the
   truncation (a slab reaching the PML or an `Absorbing` face; the background
   operator reads no design, so the load is the same at every design), by
@@ -363,6 +366,106 @@ def test_corrected_power_flow_by_the_absorber_permittivity(cube):
     eps = _start(model)
     directions = unit_directions(np.random.default_rng(7), eps.shape, 2)
     assert_gradient_matches(objective, eps, directions, step=1e-2)
+
+
+# --- incident columns: node coordinates of a scatterer's face ----------------------
+
+
+def _cube_face(c):
+    """The cube's faces, interface to the air around it."""
+    on = np.isclose(np.abs(c - 0.5), 0.25, atol=1e-9)
+    inside = (np.abs(c - 0.5) < 0.25 + 1e-9).all()
+    return "face" if on.sum() == 1 and inside else ""
+
+
+@pytest.fixture(scope="module")
+def fine_cube(tmp_path_factory):
+    """`cube` on a finer grid: two cells between its faces and the layer.
+
+    One cell there would put every element at a face on the truncation, and
+    `boundary_morph` holds those, so no node of the face would move.
+    """
+    path = pc.box(
+        tmp_path_factory.mktemp("fine") / "box.msh",
+        ALL_SIDES,
+        thickness=0.25,
+        cells=8,
+        volume=_volume,
+        surface=_cube_face,
+    )
+    mesh = gfem.Mesh.from_gmsh(path)
+    n = len(mesh.elements("scat"))
+    return gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "scat": gfem.MaterialField(eps_r=np.full(n, EPS - LOSS)),
+        },
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+
+
+def _wave_like_te(points, frequency):
+    """``TE`` as an incident-field function (the polarization of theta, phi)."""
+    k = 2 * np.pi * frequency / pc.C0
+    k_hat = np.array(
+        [np.sin(0.4) * np.cos(0.3), np.sin(0.4) * np.sin(0.3), np.cos(0.4)]
+    )
+    e = np.array([-np.sin(0.3), np.cos(0.3), 0.0])
+    return np.exp(-1j * k * points @ k_hat)[:, None] * e
+
+
+def _kept_power(model, source, t, morph):
+    """The mean squared coefficient of the total field on the moved mesh."""
+    problem = gfem.Driven(F, sources=source, keep_fields=True)
+    result = gfem.solve(model.replace(mesh=morph(t)), problem, options=OPTIONS)
+    coefficients = result.e_field(F, source.name).coefficients
+    return jnp.sum(jnp.abs(coefficients) ** 2) / coefficients.shape[0]
+
+
+def _node_gradient(model, source, seed):
+    morph = boundary_morph(model, "face", grows="scat")
+    t = jnp.zeros(morph.n_params)
+    directions = unit_directions(np.random.default_rng(seed), t.shape, 2)
+
+    def objective(t):
+        return _kept_power(model, source, t, morph)
+
+    return objective, t, directions
+
+
+# Gates as for the dipole's morph above: fourth-order differences at
+# NODE_STEP (1e-9 m, 1e-3 of a cell): truncation (h/cell)^4 ~ 1e-12 and
+# round-off 1e-15 relative over h/cell ~ 1e-13 for a mean of squares O(1).
+def test_node_gradient_of_a_gaussian_beam_field(fine_cube):
+    beam = gfem.GaussianBeam(
+        "beam",
+        waist=0.8e-6,
+        focus=(0.5e-6, 0.5e-6, 0.5e-6),
+        theta=0.4,
+        phi=0.3,
+        polarization="TE",
+    )
+    objective, t, directions = _node_gradient(fine_cube, beam, 11)
+    assert_gradient_matches(objective, t, directions, step=NODE_STEP)
+
+
+def test_node_gradient_of_an_incident_field_is_the_plane_wave_s(fine_cube):
+    te = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TE")
+    field = gfem.IncidentField("w", _wave_like_te)
+    objective, t, _ = _node_gradient(fine_cube, te, 12)
+    other, _, _ = _node_gradient(fine_cube, field, 12)
+    plane = np.asarray(jax.grad(objective)(t))
+    differenced = np.asarray(jax.grad(other)(t))
+    assert np.abs(plane).max() > 0
+    # the two solves factor the same matrix with the same right-hand side up
+    # to the difference quotient's error: FD4 at 1e-3/k_max has truncation
+    # (1e-3)^4/30 ~ 3e-14 and round-off 1e-16/1e-3 ~ 1e-13 relative to the
+    # field; both solves add ~1e-12 of factorization noise. 1e-8 sits four
+    # orders above.
+    assert np.abs(plane - differenced).max() <= 1e-8 * np.abs(plane).max()
 
 
 # --- incident columns: designs at the truncation and at a port face ---------------

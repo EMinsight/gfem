@@ -776,8 +776,7 @@ def _source_cells() -> list[Cell]:
     """The source columns' cells: a plane wave's kept field and dipoles' power.
 
     On the direct solver and the uniform sweep: the load of a source column
-    is the only new path, and it is the same for every solver. The node
-    coordinates of a plane wave raise (`OUT_OF_SCOPE`).
+    is the only new path, and it is the same for every solver.
     ``driven_dipole_reciprocal``: the dipole's port wave read by reciprocity
     (``source_fields=False``, no source column), whose backward solves one
     adjoint column per port; on the adaptive sweep at frozen samples, where
@@ -786,7 +785,7 @@ def _source_cells() -> list[Cell]:
     return [
         *(
             Cell("driven_planewave", name, "direct", "uniform")
-            for name in ("eps_r", "conductivity", "fill")
+            for name in ("eps_r", "conductivity", "fill", "nodes")
         ),
         *(
             Cell("driven_dipole", name, "direct", "uniform")
@@ -1142,6 +1141,11 @@ class Designs:
         return planewave_box(self._dir("planewave"))
 
     @functools.cached_property
+    def planewave_fine(self):
+        # two cells between the cube and the layer: a free face to move
+        return planewave_box(self._dir("planewave_fine"), cells=8)
+
+    @functools.cached_property
     def dipole_line(self):
         return dipole_line(self._dir("dipole"))
 
@@ -1179,13 +1183,17 @@ def _sheet(mesh, surface, fill=None):
     return gfem.Conductor(surface, 100.0, 1e-6, fill=gfem.SheetField(fill=fill))
 
 
-def planewave_box(directory):
-    """A cube scatterer with a sheet in an air box in a layer, no port (um)."""
+def planewave_box(directory, cells=4):
+    """A cube scatterer with a sheet in an air box in a layer, no port (um).
+
+    At ``cells`` = 4 one cell lies between the cube and the layer, so every
+    element at the sheet touches the truncation; 8 frees the sheet to move.
+    """
     path = pml_cases.box(
         directory / "box.msh",
         pml_cases.SIDES,
         thickness=0.25,
-        cells=4,
+        cells=cells,
         volume=_cube,
         surface=_cube_sheet,
     )
@@ -1654,6 +1662,30 @@ def _planewave_material(d: Designs, cell: Cell, options, seed: int) -> Case:
         return jnp.sum(jnp.abs(coefficients) ** 2) / coefficients.shape[0]
 
     return _source_case(cell, objective, values, rng)
+
+
+def _planewave_nodes(d: Designs, _cell: Cell, options, seed: int) -> Case:
+    """|E|^2 of a plane wave's kept field as the cube's sheet face moves."""
+    values, _ = _source_design(d.planewave_fine, "scat", seed)
+    model = _with_source_design(
+        d.planewave_fine, "scat", values, "fill", values["fill"]
+    )
+    morph = boundary_morph(model, "sheet", grows="scat")
+    problem = gfem.Driven(pml_cases.F0, sources=SOURCE_WAVE, keep_fields=True)
+
+    def objective(t):
+        result = gfem.solve(model.replace(mesh=morph(t)), problem, options=options)
+        coefficients = result.e_field(pml_cases.F0).coefficients
+        return jnp.sum(jnp.abs(coefficients) ** 2) / coefficients.shape[0]
+
+    return Case(
+        objective,
+        jnp.zeros(morph.n_params),
+        np.random.default_rng(seed),
+        step=1e-9,
+        taylor=3e-8,
+        taylor_at=jnp.full(morph.n_params, 1e-10),
+    )
 
 
 def _dipole_problem(cell):
@@ -4129,6 +4161,7 @@ BUILDERS = {
         for problem in SOURCE_DIPOLES
         for name in ("eps_r", "conductivity", "fill")
     },
+    ("driven_planewave", "nodes"): _planewave_nodes,
     ("driven_dipole", "nodes"): _dipole_nodes,
     ("driven_magnetic_dipole", "nodes"): _dipole_nodes,
     ("driven_polarization", "eps_r"): _polarization_material,

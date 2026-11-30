@@ -193,8 +193,8 @@ ROWS = {
         recipe="recipes/electromagnetic-heating",
         front=False,
     ),
-    # sources: Capabilities page only; their node coordinates raise where
-    # the plain driven row's differentiate, so each has its own row
+    # sources: Capabilities page only; the magnetic dipole's node coordinates
+    # raise where the plain driven row's differentiate, so each has its own row
     "driven_incident": Row(
         "Driven, incident field",
         "kept fields and cross sections",

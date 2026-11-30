@@ -200,9 +200,11 @@ Each rule is checked before factorization and names the face and the remedy.
   refused.
 - **Beams not too tight**: $k w_0 < 0.2$ (a waist under about $\lambda/30$)
   is refused.
-- **Material gradients**: gradients flow to the scatterer's material fields
-  and permittivity laws, also a design touching the truncation or a wave
-  port face, not to node coordinates. Cross sections and multipoles still
-  need background elements between a design and the truncation.
+- **Gradients**: gradients flow to the scatterer's material fields and
+  permittivity laws, also a design touching the truncation or a wave port
+  face, and to the node coordinates (not of a wave port's face). An
+  {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
+  multipoles still need background elements between a design and the
+  truncation.
 - **Functions are not written**: a result or job with an
   {py:obj}`gfem.IncidentField` cannot be saved.

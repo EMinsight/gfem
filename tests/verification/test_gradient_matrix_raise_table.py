@@ -539,12 +539,12 @@ for _problem in ("driven_dipole", "driven_magnetic_dipole"):
 # A plane wave on a dielectric cube in an air box wrapped in a layer, no port:
 # the kept field differentiates in the cube's electromagnetic properties and
 # the fill of a conducting sheet on its +x face (the load reads the background,
-# never the cube or its sheet); S is empty. The node coordinates raise: the
-# load is the wave's interpolant on the mesh.
+# never the cube or its sheet), and in the node coordinates (the load is the
+# wave's interpolant on the mesh, which moves with it); S is empty.
 PLANEWAVE_FILL = ("boundary", 0, "fill", "fill")
 EXPECTED |= {
     ("driven_planewave", out, kind): (
-        RAISES
+        (GRADIENT if out.endswith(("coefficients", "mesh.nodes")) else ZERO)
         if kind == ("nodes",)
         else GRADIENT
         if out == "e_fields.0.coefficients"
