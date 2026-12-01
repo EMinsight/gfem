@@ -1,0 +1,60 @@
+{
+ "figure": "s-parameter-gradient-gradient",
+ "format": "png",
+ "size_px": [
+  600,
+  288
+ ],
+ "alt": "Gradient of the mean transmission deficit with respect to the permittivity, summed over the thickness of each column of cells, on the plan of the line: negative stripes at the two gaps and positive values towards the resonator ends",
+ "axes": [
+  {
+   "x": "$x$ (mm)",
+   "y": "$y$ (mm)"
+  },
+  {
+   "x": null,
+   "y": "$10^{3}\\,\\partial J/\\partial\\varepsilon_r$ per column"
+  }
+ ],
+ "dimensionless": [
+  "$10^{3}\\,\\partial J/\\partial\\varepsilon_r$ per column"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -2.677853390104458,
+   "vmax": 2.677853390104458,
+   "norm": "linear",
+   "data_max": 2.677853390104458,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "$10^{3}\\,\\partial J/\\partial\\varepsilon_r$ per column"
+  }
+ ],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a gap-coupled half-wave line, 12.4 mm long, in \u03b5 = 4.4 above a ground plane, between 50 \u03a9 lumped ports"
+}

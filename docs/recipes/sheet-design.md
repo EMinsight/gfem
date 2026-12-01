@@ -40,6 +40,9 @@ rho = jnp.full(grid.shape, 0.5)
 value, grad = jax.value_and_grad(objective)(rho, 4.0)
 ```
 
+```{recipe-figure} sheet-design
+```
+
 `LayerGrid` on a surface needs every face horizontal (normal along mesh z) and
 maps pixels to faces by bilinear interpolation at the face centroids
 (`grid.to_faces`; `to_elements` is the volume map). `SheetField.interpolate`

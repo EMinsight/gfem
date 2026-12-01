@@ -1,0 +1,47 @@
+{
+ "figure": "sheet-design",
+ "format": "svg",
+ "size_px": [
+  600,
+  278
+ ],
+ "alt": "Transmission power of the line against the density of the sheet bridging its plates, at 5 and 8 GHz: near 1 for a void sheet and near 0 for a solid one, with the drop around the dashed centre of the interpolation window and the start point with its tangent",
+ "axes": [
+  {
+   "x": "projected density $\\tilde\\rho$",
+   "y": "$|S_{21}|^2$"
+  }
+ ],
+ "dimensionless": [
+  "projected density $\\tilde\\rho$",
+  "$|S_{21}|^2$"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a 60 \u00b5m parallel-plate line whose mid-plane sheet bridges the plates; uniform densities sweep the curves"
+}

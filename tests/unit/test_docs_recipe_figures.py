@@ -39,7 +39,13 @@ PENDING: set[str] = set()
 # Recipes with no output block that still carry a figure, drawn on a stand-in
 # mesh built by their script's ``build_stand_in``. The set only grows.
 STAND_IN = {
+    "recipes/capacitance-gradient",
+    "recipes/eigenmode-gradient",
+    "recipes/loss-budget",
     "recipes/periodic-cell",
+    "recipes/quantum-metrics",
+    "recipes/s-parameter-gradient",
+    "recipes/sheet-design",
 }
 
 # The caps keep the site small: the largest committed card is 148 KB, and

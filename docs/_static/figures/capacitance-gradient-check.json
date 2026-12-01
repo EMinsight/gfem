@@ -1,0 +1,45 @@
+{
+ "figure": "capacitance-gradient-check",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Relative gap between the adjoint directional derivative and a central difference of the mutual capacitance against the step, on logarithmic axes from 1e-7 to 1: a V shape with round-off on the left and truncation on the right",
+ "axes": [
+  {
+   "x": "step $h$",
+   "y": "relative gap to the adjoint"
+  }
+ ],
+ "dimensionless": [
+  "step $h$",
+  "relative gap to the adjoint"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a 1 \u00b5m strip electrode on the oxide-nitride interface under a full top electrode, oxide 0.5 \u00b5m, nitride 0.25 \u00b5m"
+}

@@ -41,6 +41,9 @@ n = len(mesh.elements("substrate"))
 value, grad = jax.value_and_grad(objective)(jnp.full(n, 11.45))
 ```
 
+```{recipe-figure} eigenmode-gradient
+```
+
 - Prefer `1 / q` to `q` in objectives: `q` is infinite for a lossless mode,
   and `|Im omega|` has a kink at zero loss.
 - Run gradient-based design at `eigen_tolerance` 1e-10 or below: frequencies

@@ -1,0 +1,44 @@
+{
+ "figure": "s-parameter-gradient",
+ "format": "svg",
+ "size_px": [
+  600,
+  278
+ ],
+ "alt": "Transmission power of a gap-coupled half-wave line between 4 and 6 GHz on 21 points: a passband peaks near 4.8 GHz at about 0.9 and falls below 0.1 at the edges of the band",
+ "axes": [
+  {
+   "x": "frequency (GHz)",
+   "y": "$|S_{21}|^2$"
+  }
+ ],
+ "dimensionless": [
+  "$|S_{21}|^2$"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a gap-coupled half-wave line, 12.4 mm long, in \u03b5 = 4.4 above a ground plane, between 50 \u03a9 lumped ports"
+}

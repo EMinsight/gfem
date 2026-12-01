@@ -43,6 +43,12 @@ n = len(mesh.elements("substrate"))
 value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 4.4))  # grad: (n,)
 ```
 
+```{recipe-figure} s-parameter-gradient
+```
+
+```{recipe-figure} s-parameter-gradient-gradient
+```
+
 - Anything computed from `result.s` in `jnp` differentiates: `s.db()`,
   `s.y()`, `s.z()`, `s.renormalize(...)`. The reference impedances `s.z_ref`
   are the port resistances, constants of the materials.
