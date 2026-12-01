@@ -2,26 +2,52 @@
 
 SECTION = "Read the total, scattered and incident fields"
 
-HALF_UM = 0.8  # the air's half-width, from the sphere's centre
-SAMPLES = 161
+HALF_UM = 0.55  # the square's half-width: clear of the layer, whose edge is at 0.8
+SAMPLES = 221
+CUT_UM = 0.0  # the plane of incidence
+AVERAGE_UM = (-0.04, -0.02, 0.0, 0.02, 0.04)  # planes averaged across y
+SMOOTH_UM = 0.02  # Gaussian width in the plane
+THETA = 3.141592653589793 / 6  # the wave's angle from +z
 
 
 def compute(ns):
     r"""$E_y$ (total) and $|\mathbf{E}_s|$ (scattered) on the plane $y = 0$, V/m."""
     import numpy as np
     from gfem_recipe_figures import boundary, grid
+    from scipy.ndimage import gaussian_filter
 
     side = np.linspace(-HALF_UM, HALF_UM, SAMPLES) * 1e-6
-    points, shape = grid(x=side, y=0.0, z=side)
-    total = np.asarray(ns["total"].at(points))
-    scattered = np.asarray(ns["scattered"].at(points))
+    k_hat = np.array([np.sin(THETA), 0.0, np.cos(THETA)])
+    # The field's normal component jumps across element faces (the mesh is about
+    # half a wavelength coarse), which draws the elements on a fine grid. The
+    # total field is averaged over five planes 0.02 um apart and smoothed over
+    # 0.02 um (a twentieth of the wavelength): the wave and the sphere's
+    # pattern are untouched, the jumps are not drawn.
+    total = 0.0
+    for offset in AVERAGE_UM:
+        points, shape = grid(x=side, y=(CUT_UM + offset) * 1e-6, z=side)
+        total = total + np.asarray(ns["total"].at(points)) / len(AVERAGE_UM)
+    points, shape = grid(x=side, y=CUT_UM * 1e-6, z=side)
+    # The scattered field is the total minus the wave itself, written out: the
+    # solver's incident part is its projection on the mesh, rough near the layer.
+    wave = np.exp(-2j * np.pi / 1e-6 * points @ k_hat)[:, None] * np.array([0, 1, 0])
+    sigma = SMOOTH_UM * 1e-6 / (side[1] - side[0])
+
+    def smooth(values):
+        values = values.reshape(shape)
+        return gaussian_filter(values.real, sigma) + 1j * gaussian_filter(
+            values.imag, sigma
+        )
+
+    e_y = smooth(total[:, 1])
+    scattered = np.stack([smooth(total[:, i] - wave[:, i]) for i in range(3)], axis=-1)
     mesh = ns["mesh"]
     nodes, triangles = boundary(
         mesh.nodes, mesh.tetrahedra, np.asarray(mesh.elements("sphere"))
     )
     return {
-        "e_y": np.nan_to_num(total[:, 1]).reshape(shape),
-        "e_sca": np.nan_to_num(np.linalg.norm(scattered, axis=1)).reshape(shape),
+        "e_y": e_y,
+        "e_sca": np.linalg.norm(scattered, axis=-1),
         "sphere_nodes": nodes,
         "sphere_triangles": triangles,
     }
@@ -42,7 +68,7 @@ def draw_render(data, save):
     view = pv.Plotter(off_screen=True)
     plane(
         view,
-        (-side, 0.0, -side),
+        (-side, CUT_UM * 1e-6, -side),
         ((2 * side, 0.0, 0.0), (0.0, 0.0, 2 * side)),
         data["e_sca"],
         "magnitude",
@@ -68,7 +94,9 @@ def draw_wave(data, save):
     fig = new_figure(3.3)
     ax = fig.subplots()
     extent = (-HALF_UM, HALF_UM, -HALF_UM, HALF_UM)
-    image = field_map(ax, extent, data["e_y"], "signed", label="$E_y$ (V/m)")
+    image = field_map(
+        ax, extent, data["e_y"], "signed", label=r"$\mathrm{Re}\,E_y$ (V/m)"
+    )
     angle = np.linspace(0.0, 2 * np.pi, 200)
     radius = 0.25  # um, the page's sphere
     ax.plot(radius * np.cos(angle), radius * np.sin(angle), color="#262626", lw=0.8)

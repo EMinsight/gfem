@@ -3,9 +3,10 @@
 SECTION = "Read the pattern of an antenna"
 
 GRID = 33  # samples a side of the cube of air, for the power flow
-PLANE = 121  # samples a side of the field's plane
+PLANE = 201  # samples a side of the field's plane
 CUT_Y_UM = 0.5833  # the plane of the field, across the feed
-SEEDS = 32  # tubes of power flow, from a sphere round the feed
+AVERAGE_UM = (-0.03, -0.015, 0.0, 0.015, 0.03)  # planes averaged across y
+SMOOTH_UM = 0.012  # Gaussian width in the plane
 NEAR_UM = 0.2  # the reactive near field, left out of the tubes: they start outside it
 START_UM = 0.28  # radius of the sphere of seeds
 FEED_UM = (0.5, 0.5833, 0.5833)  # the middle of the port's face
@@ -40,8 +41,22 @@ def compute(ns):
     h_cut = gfem.far_field(result, "p1", np.pi / 2, around, model=model)
     field = result.e_field(f0, "p1")
     side = np.linspace(0.0, 1.0, PLANE) * 1e-6
-    points, shape = grid(x=side, y=CUT_Y_UM * 1e-6, z=side)
-    e_plane = np.nan_to_num(np.linalg.norm(np.asarray(field.at(points)), axis=1))
+    # The normal component of E jumps across element faces, which draws the
+    # elements on a fine grid: average five planes 0.015 um apart and smooth over
+    # 0.012 um (a hundredth of the wavelength).
+    from scipy.ndimage import gaussian_filter
+
+    mean = 0.0
+    for offset in AVERAGE_UM:
+        points, shape = grid(x=side, y=(CUT_Y_UM + offset) * 1e-6, z=side)
+        mean = mean + np.nan_to_num(np.asarray(field.at(points))) / len(AVERAGE_UM)
+    sigma = SMOOTH_UM * 1e-6 / (side[1] - side[0])
+    parts = [mean[:, i].reshape(shape) for i in range(3)]
+    smooth = [
+        gaussian_filter(q.real, sigma) + 1j * gaussian_filter(q.imag, sigma)
+        for q in parts
+    ]
+    e_plane = np.sqrt(sum(np.abs(q) ** 2 for q in smooth))
     # the power flow on a cube of air
     s = np.linspace(0.0, 1.0, GRID) * 1e-6
     x, y, z = np.meshgrid(s, s, s, indexing="ij")
@@ -69,7 +84,7 @@ def compute(ns):
         "around_deg": np.degrees(around),
         "h_plane_directivity": np.asarray(h_cut.directivity)[0],
         "peak_directivity": np.array(float(np.asarray(e_cut.directivity).max())),
-        "plane_mag": e_plane.reshape(shape),
+        "plane_mag": e_plane,
         "flow": flow,
         "cube_um": s * 1e6,
         "strip_nodes": (np.asarray(mesh.nodes)[used]).astype(np.float32),
@@ -144,19 +159,14 @@ def draw_render(data, save):
         0.0  # a tube stops where the flow vanishes: none runs back into the feed
     )
     cloud["S"] = np.transpose(flow, (2, 1, 0, 3)).reshape(-1, 3)
-    n = np.arange(SEEDS) + 0.5
-    polar = np.arccos(1 - 2 * n / SEEDS)
-    azimuth = np.pi * (1 + 5**0.5) * n
+    # seeds on both sides of the strip, within 45 degrees of the x axis: where the
+    # power leaves, not along the strip, where the near field winds
+    side_angles = np.radians([-45.0, -22.5, 0.0, 22.5, 45.0])
+    turn = np.concatenate([side_angles, np.pi + side_angles])
     ring = (
         START_UM
         * 1e-6
-        * np.column_stack(
-            [
-                np.sin(polar) * np.cos(azimuth),
-                np.sin(polar) * np.sin(azimuth),
-                np.cos(polar),
-            ]
-        )
+        * np.column_stack([np.cos(turn), np.zeros(len(turn)), np.sin(turn)])
     )
     tubes(
         view,
@@ -164,7 +174,7 @@ def draw_render(data, save):
         "S",
         np.asarray(FEED_UM) * 1e-6 + ring,
         quantity="power flow",
-        max_length=3e-6,
+        max_length=0.9e-6,
     )
     save(
         view,

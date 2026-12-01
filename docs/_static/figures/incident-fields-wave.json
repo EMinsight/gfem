@@ -13,7 +13,7 @@
   },
   {
    "x": null,
-   "y": "$E_y$ (V/m)"
+   "y": "$\\mathrm{Re}\\,E_y$ (V/m)"
   }
  ],
  "dimensionless": [],
@@ -42,14 +42,14 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -1.658205413917004,
-   "vmax": 1.658205413917004,
+   "vmin": -1.225209270471494,
+   "vmax": 1.225209270471494,
    "norm": "linear",
-   "data_max": 1.658205413917004,
+   "data_max": 1.225209270471494,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$E_y$ (V/m)"
+   "label": "$\\mathrm{Re}\\,E_y$ (V/m)"
   }
  ],
  "vectors": [],

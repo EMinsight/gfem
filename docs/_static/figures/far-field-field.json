@@ -48,9 +48,9 @@
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 139.79657915061978,
+   "vmax": 110.26882081767718,
    "norm": "linear",
-   "data_max": 139.79657915061978,
+   "data_max": 110.26882081767718,
    "complex": false,
    "decades_span": null,
    "floor": null,
@@ -64,7 +64,7 @@
    "phase": null,
    "colour": "ink",
    "grid": [
-    32
+    10
    ]
   }
  ],

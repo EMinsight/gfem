@@ -2,7 +2,10 @@
 
 SECTION = "Compare with Mie"
 
-PLANE = 121  # samples a side of the field's plane
+PLANE = 201  # samples a side of the field's plane
+PLANE_UM = 0.6  # its half-width: the sphere and its near field fill it
+AVERAGE_UM = (-0.03, -0.015, 0.0, 0.015, 0.03)  # planes averaged across y
+SMOOTH_UM = 0.015  # Gaussian width in the plane
 GRID = 33  # samples a side of the cube for the power flow
 HALF_UM = 0.8  # the air's half-width
 SHOWN = 3  # degrees drawn: beyond them gfem reads the mesh's noise floor, not Mie
@@ -35,9 +38,24 @@ def compute(ns):
     degree = np.arange(1, lmax + 1)
     k = float(mp.wavenumber[0])
     field = ns["result"].e_field(f, "z")
-    side = np.linspace(-HALF_UM, HALF_UM, PLANE) * 1e-6
-    points, shape = grid(x=side, y=0.0, z=side)
-    plane = np.nan_to_num(np.linalg.norm(np.asarray(field.at(points)), axis=1))
+    # The normal component of E jumps across element faces, which draws the
+    # elements on a fine grid: average five planes 0.015 um apart and smooth over
+    # 0.015 um (a hundredth of the wavelength).
+    from scipy.ndimage import gaussian_filter
+
+    side = np.linspace(-PLANE_UM, PLANE_UM, PLANE) * 1e-6
+    mean = 0.0
+    for offset in AVERAGE_UM:
+        points, shape = grid(x=side, y=offset * 1e-6, z=side)
+        mean = mean + np.nan_to_num(np.asarray(field.at(points))) / len(AVERAGE_UM)
+    sigma = SMOOTH_UM * 1e-6 / (side[1] - side[0])
+    plane = np.sqrt(
+        sum(
+            gaussian_filter(mean[:, i].real.reshape(shape), sigma) ** 2
+            + gaussian_filter(mean[:, i].imag.reshape(shape), sigma) ** 2
+            for i in range(3)
+        )
+    )
     s = np.linspace(-HALF_UM, HALF_UM, GRID) * 1e-6
     x, y, z = np.meshgrid(s, s, s, indexing="ij")
     cube = np.column_stack([x.ravel(), y.ravel(), z.ravel()])
@@ -65,7 +83,7 @@ def compute(ns):
         "gfem_m": np.asarray(mp.magnetic_scattering)[0] * um2,
         "mie_e": 2 * np.pi * (2 * degree + 1) * abs(a) ** 2 / k**2 * um2,
         "mie_m": 2 * np.pi * (2 * degree + 1) * abs(b) ** 2 / k**2 * um2,
-        "plane_mag": plane.reshape(shape),
+        "plane_mag": plane,
         "flow": flow,
         "cube_um": s * 1e6,
         "sphere_nodes": nodes,
@@ -123,7 +141,7 @@ def draw_render(data, save):
 
     s = data["cube_um"] * 1e-6
     view = pv.Plotter(off_screen=True)
-    half = HALF_UM * 1e-6
+    half = PLANE_UM * 1e-6
     plane(
         view,
         (-half, 0.0, -half),
