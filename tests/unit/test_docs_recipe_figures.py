@@ -17,6 +17,7 @@ import json
 import re
 import struct
 import zipfile
+from pathlib import Path
 
 import docs_pages as dp
 import numpy as np
@@ -983,7 +984,57 @@ def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
 
 def test_the_runner_finds_the_stand_in_builders_in_tools():
     runner = _runner()
-    assert str(runner.ROOT / "tools") in runner.sys.path
+    tools = runner.ROOT / "tools"
+    assert str(tools) in runner.sys.path
+    # the module the figure scripts import is the file under tools/, and it is one
+    # of the files whose change makes a stand-in cache stale
+    import recipe_stand_ins
+
+    assert Path(recipe_stand_ins.__file__).resolve().parent == tools.resolve()
+    assert {p.name for p in runner.TOOL_FILES} == {
+        "recipe_stand_ins.py",
+        "structured_meshes.py",
+        "bend3d_mesh.py",
+    }
+    assert all(p.is_file() and p.parent == tools for p in runner.TOOL_FILES)
+
+
+def test_a_stand_in_cache_is_stale_when_a_mesh_builder_changed(tmp_path, monkeypatch):
+    runner = _runner()
+    builder = tmp_path / "builder.py"
+    builder.write_text("EDGES = 10\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "TOOL_FILES", (builder,))
+    hook = '\n\ndef build_stand_in(workdir):\n    return {"seed": 2}\n'
+    cache = _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT + hook)
+    (tmp_path / "recipes" / "t.md").write_text(
+        "# T\n\n## S\n\n```python\nvalue = seed\n```\n", encoding="utf-8"
+    )
+    runner.compute("t", cache)
+    assert runner.cache_state("t", cache) is None
+    # one byte of a builder: the arrays came from another mesh
+    builder.write_text("EDGES = 11\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) == "stale (tools changed since compute)"
+    builder.write_text("EDGES = 10\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) is None
+    # a cache made before the field existed is stale for a stand-in script
+    record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
+    del record["tools_sha256"]
+    (cache / "t.json").write_text(json.dumps(record), encoding="utf-8")
+    assert "tools changed" in runner.cache_state("t", cache)
+
+
+def test_a_cache_without_a_stand_in_ignores_the_mesh_builders(tmp_path, monkeypatch):
+    runner = _runner()
+    builder = tmp_path / "builder.py"
+    builder.write_text("EDGES = 10\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "TOOL_FILES", (builder,))
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
+    runner.compute("t", cache)
+    assert "tools_sha256" not in json.loads(
+        (cache / "t.json").read_text(encoding="utf-8")
+    )
+    builder.write_text("EDGES = 11\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) is None
 
 
 # --- fields, vectors, scenes and videos -----------------------------------------------
@@ -1478,6 +1529,10 @@ def test_the_stand_in_recipes_have_no_output_a_figure_and_a_hook():
     assert problems == []
 
 
+def test_the_stand_in_set_is_exactly_the_recipes_whose_script_has_a_hook():
+    assert STAND_IN == WITH_HOOK
+
+
 @pytest.mark.parametrize("path", sorted(SCRIPTS.glob("*.py")), ids=lambda p: p.stem)
 def test_a_stand_in_hook_and_its_caption_come_together(path):
     tree = _script_tree(path)
@@ -1718,3 +1773,51 @@ def test_the_figures_directory_stays_under_its_totals():
     assert total(FIGURE_SUFFIXES) <= MAX_TOTAL
     assert total((".vtksz",)) <= MAX_SCENES_TOTAL
     assert total((".mp4",)) <= MAX_VIDEOS_TOTAL
+
+
+# --- the dark swap of a scene's ramps ------------------------------------------
+
+# --- the dark swap of a scene's ramps ---------------------------------------------
+
+
+def test_each_scalar_bar_follows_the_table_of_its_own_actor_in_the_dark_swap():
+    pv = pytest.importorskip("pyvista")
+    scenes = _module("gfem_scenes")
+    key = scenes._table_key
+    figures = scenes._figures()
+    plotter = pv.Plotter(off_screen=True)
+    spans = {"a": (0.0, 2.0), "b": (-1.0, 3.0), "c": (5.0, 7.0)}
+    cmaps = {"a": "gfem_magnitude", "b": "gfem_signed", "c": "viridis"}
+    actors = {}
+    for k, (name, span) in enumerate(spans.items()):
+        mesh = pv.Sphere(center=(2.0 * k, 0.0, 0.0))
+        mesh[name] = mesh.points[:, 2]
+        actors[name] = plotter.add_mesh(
+            mesh,
+            scalars=name,
+            cmap=figures.ramp(cmaps[name]) if name != "c" else "viridis",
+            clim=span,
+            n_colors=17 if name == "a" else 256,
+            nan_color="#123456" if name == "a" else "white",
+            scalar_bar_args={"title": name},
+        )
+    before = {
+        title: key(bar.GetLookupTable()) for title, bar in plotter.scalar_bars.items()
+    }
+    scenes._swap_ramps(plotter, "dark")
+    tables = {name: actor.mapper.lookup_table for name, actor in actors.items()}
+    for title, bar in plotter.scalar_bars.items():
+        assert key(bar.GetLookupTable()) == key(tables[title]), (
+            f"bar {title} is on another actor's table"
+        )
+    assert tables["a"].cmap.name == "gfem_magnitude_dark"
+    assert tables["b"].cmap.name == "gfem_signed_dark"
+    assert tables["c"].cmap.name == "viridis"  # not the site's: untouched
+    assert key(tables["c"]) == before["c"]
+    # the old table's range, number of colours and NaN colour are kept
+    assert tuple(tables["a"].scalar_range) == spans["a"]
+    assert tuple(tables["b"].scalar_range) == spans["b"]
+    assert tables["a"].n_values == 17
+    assert tuple(tables["a"].nan_color)[:3] == pytest.approx(
+        (0x12 / 255, 0x34 / 255, 0x56 / 255)
+    )
