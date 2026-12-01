@@ -110,7 +110,8 @@ def test_the_traced_value_equals_the_concrete_one_beside_a_pml(tmp_path, kind):
     def impedance(nco, grad):
         model = bc.slab_model(mesh)
         # a MaterialField is what jax.grad reaches: the core's index
-        core = gfem.MaterialField.uniform("core", gfem.Material(eps_r=nco**2))
+        n = len(model.mesh.elements("core"))
+        core = gfem.MaterialField(eps_r=nco**2 * jnp.ones(n))
         model = model.replace(materials={**model.materials, "core": core})
         mode = gfem.solve(model, problem, options=OPTIONS)
         z = gfem.characteristic_impedance(mode, **paths)[0]
