@@ -789,8 +789,13 @@ def test_the_node_coordinates_the_shell_material_and_a_reduced_field_raise_by_na
             cavity.field, lambda c: c[:, 0] < 0.6e-3, model=model
         ).force[0]
 
-    with pytest.raises(gfem.NonDifferentiableError, match="predicate"):
+    # a predicate body reads the values of the nodes: under jax.grad it is the
+    # node coordinates that are refused, as for a named body; under jax.jit
+    # they have no values to select the body with
+    with pytest.raises(gfem.NonDifferentiableError, match=r"model\.mesh\.nodes\)"):
         jax.grad(predicate)(1.0)
+    with pytest.raises(TypeError, match=r"optical_force.*jax\.jit.*region"):
+        jax.jit(predicate)(1.0)
 
     reduced = dataclasses.replace(cavity.field, _reduced=True)
 
