@@ -146,12 +146,12 @@ def test_the_gradient_by_the_core_index_of_a_slab_matches_a_central_difference(
 
     nco = bc.SLAB["nco"]
     grad = float(jax.grad(z_real)(nco))
-    # Z is a smooth function of the index on the scale of the index itself, so
-    # the central difference's truncation is of order (h/nco)^2 / 6 times a
-    # factor of a few, 2e-7 to 1e-6 at h = 1e-3 nco; the solver noise
-    # (1e-12 relative) over h / nco gives 1e-9. The 1e-5 tolerance leaves a
-    # decade over the sum.
-    h = 1e-3 * nco
+    # The slab's mode is close to cutoff, so Z varies on a fraction of the
+    # index: measured over h = 1e-2 .. 1e-5 nco, the central difference's
+    # relative truncation is 90 (h/nco)^2 (9e-5 at 1e-3, 9e-7 at 1e-4). The
+    # solver noise (1e-12 relative) over h / nco = 1e-4 gives 1e-8. At
+    # h = 1e-4 nco the sum is 1e-6; the 1e-5 tolerance leaves a decade.
+    h = 1e-4 * nco
     fd = (float(z_real(nco + h)) - float(z_real(nco - h))) / (2 * h)
     np.testing.assert_allclose(grad, fd, rtol=1e-5)
 
