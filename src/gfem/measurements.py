@@ -753,6 +753,8 @@ def characteristic_impedance(
     Raises:
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or neither path
             is given.
+        TypeError: ``mode`` is a port mode solved inside `jax.jit`: call this
+            outside it.
         ValueError: A path is malformed, leaves the port plane or passes
             through a perfectly matched layer, or ``mode`` carries no
             field (a driven result computed inside `jax.jit`, `jax.grad` or
