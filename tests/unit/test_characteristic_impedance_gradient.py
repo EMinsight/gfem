@@ -209,7 +209,7 @@ def test_a_field_read_under_batched_nodes_names_the_port_mode():
         mode = gfem.solve(
             _model(EPS, nodes=x), gfem.PortMode("p1", FREQUENCY), options=OPTIONS
         )
-        return jnp.asarray(mode.e_field.section.scale)
+        return jnp.asarray(mode.e_field._space.section.scale)
 
     with pytest.raises(TypeError, match=r"port mode's field is placed.*jax\.vmap"):
         jax.vmap(scale)(nodes[None])

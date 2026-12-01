@@ -87,10 +87,9 @@ z_vi = gfem.characteristic_impedance(mode, v_path, current_path=loop)
 
 A wave port with a `voltage_path` already holds $Z_{PV}$ as `mode.Z_PV`, and
 `result.port_modes["p1"]` takes the place of `mode`.
-`characteristic_impedance` is differentiable inside `jax.grad` except by node
-coordinates, the $\mu_r$ beside the port, a bend or a PML (it raises
-`gfem.NonDifferentiableError`; differentiate `mode.Z_PV` instead) and inside
-`jax.jit` (it raises `TypeError`).
+`characteristic_impedance` differentiates inside `jax.grad`, except by node
+coordinates, the $\mu_r$ beside the port, a bend or a PML (differentiate
+`mode.Z_PV` instead), and it refuses `jax.jit`.
 
 ## Power through a surface
 
