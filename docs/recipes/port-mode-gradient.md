@@ -219,8 +219,7 @@ gradient -0.332319, central difference -0.332319
   driven solve differentiates it); so does a move of a face out of its plane,
   which `sliding_ports` otherwise allows within it.
 - **Diagnostics.** `residual` raises {py:obj}`gfem.NonDifferentiableError`
-  with a design at the face (wrap it in `jax.lax.stop_gradient`), and so does
-  `mode.e_field.at(points)` for node coordinates, whose points stay put;
+  with a design at the face (wrap it in `jax.lax.stop_gradient`);
   {py:obj}`gfem.characteristic_impedance` is not differentiable, `Z_PV` along
   the port's `voltage_path` is.
 - **Voltage path.** An end on a moving conductor, or a path along a moving

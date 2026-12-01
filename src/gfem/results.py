@@ -1056,11 +1056,18 @@ class PortModeField:
 
     Under `jax.grad` the values `at` returns differentiate with respect to
     the section's material, law, sheet and `Impedance` inputs (see
-    `gfem.PortMode`), not to the node coordinates: `at` raises
-    `gfem.NonDifferentiableError` there. The phase follows the gauge of
-    `gfem.conventions`, so prefer phase-invariant objectives such as
-    :math:`|E|^2`. A field objective costs one 2D solve per mode and
-    frequency.
+    `gfem.PortMode`) and to the node coordinates, to first derivatives only:
+    a second derivative misses terms. At a fixed point :math:`p` a node
+    motion :math:`V` (the P1 interpolation of the nodes' motion in the
+    element holding :math:`p`) changes the field at fixed DOFs by its Lie
+    derivative, :math:`-(V\cdot\nabla)E_t - (\nabla V)^\mathsf{T} E_t` for the
+    tangential part and :math:`-V\cdot\nabla E_n` for the normal component
+    (and for the scalar of a line port), which `at` adds to the value. A
+    node motion along the port normal moves no point of the section. Inside
+    `jax.jit` the points cannot be located and `at` raises `TypeError`. The
+    phase follows the gauge of `gfem.conventions`, so prefer phase-invariant
+    objectives such as :math:`|E|^2`. A field objective costs one 2D solve
+    per mode and frequency.
 
     Attributes:
         quantity: ``"E"``; on a line port, ``"Ez"`` or ``"Hz"``.
@@ -1089,6 +1096,7 @@ class PortModeField:
         self._build: Callable[[], tuple] | None = None
         self._vector: jax.Array | None = None
         self._locate: Callable[..., ModeSpace] | None = None
+        self._motion: Callable[[Any], jax.Array | None] | None = None
         self._port = space.section.port.name
         # whether the solve's node coordinates were traced (a concrete field's
         # were not): an overlap needs the model's to be traced alike
@@ -1108,6 +1116,7 @@ class PortModeField:
         unit: str = "V/m",
         traced_nodes: bool = False,
         bend: Bend | None = None,
+        motion: Callable[[Any], jax.Array | None] | None = None,
     ) -> PortModeField:
         """Internal: the field as a JAX array of its full DOF vector, per frequency.
 
@@ -1115,15 +1124,19 @@ class PortModeField:
         n_dof)``, linear in the mode's normalized coordinates); ``locate()``
         gives the port's discrete space, built from the geometry alone (at the
         values of traced node coordinates), and ``locate(point_read=True)``
-        raises when the node coordinates are traced. ``traced_nodes`` records
-        that the solve's node coordinates were traced: the vector then carries
-        their derivative.
+        raises when the node coordinates are staged by ``jax.jit``.
+        ``traced_nodes`` records that the solve's node coordinates were traced:
+        the vector then carries their derivative. ``motion(section)`` gives the
+        traced motion of the section's nodes in its local plane (zero in value,
+        identity as derivative), or ``None`` when they are not traced: a point
+        read adds its Lie term.
         """
         field = object.__new__(cls)
         field._parts = None
         field._build = None
         field._vector = vector
         field._locate = locate
+        field._motion = motion
         field._bend = bend
         field._port = port
         field._traced_nodes = traced_nodes
@@ -1152,6 +1165,7 @@ class PortModeField:
         field._bend = bend
         field._vector = None
         field._locate = None
+        field._motion = None
         field._port = port
         field._traced_nodes = False
         field.quantity, field.unit = quantity, unit
@@ -1222,6 +1236,8 @@ class PortModeField:
         Raises:
             ValueError: A point is not on the port plane (line), or has the
                 wrong number of coordinates.
+            TypeError: The field is traced and its node coordinates are staged
+                by `jax.jit` or batched by `jax.vmap`.
         """
         if self._vector is not None:
             return self._at_vector(points)
@@ -1255,6 +1271,7 @@ class PortModeField:
         assert self._locate is not None  # noqa: S101 - set with the vector
         space: Any = self._locate(point_read=True)
         section = space.section
+        motion = None if self._motion is None else self._motion(section)
         p = np.asarray(points, float)
         single = p.ndim == 1
         p = np.atleast_2d(p)
@@ -1264,9 +1281,20 @@ class PortModeField:
                     f"points on line port {self._port!r} must be (x, y) pairs in m, "
                     f"got shape {p.shape}."
                 )
-            dofs, weights = space.point_columns(_local_points(section, p))
+            local = _local_points(section, p)
+            dofs, weights = space.point_columns(local)
             picked = jnp.asarray(self._vector)[:, dofs]
             u = jnp.einsum("pl,fpl->fp", jnp.asarray(weights), picked)
+            if motion is not None:
+                grads, elements = space.point_gradients(local)
+                u = u + _lie_line(
+                    section,
+                    local,
+                    grads=grads,
+                    elements=elements,
+                    picked=picked,
+                    motion=motion,
+                )
             return u[:, 0] if single else u
         if p.shape[-1] != 3:
             raise ValueError(f"points must be 3-vectors in m, got shape {p.shape}.")
@@ -1274,6 +1302,17 @@ class PortModeField:
         dofs, weights = space.point_columns(local)
         picked = jnp.asarray(self._vector)[:, dofs]
         e = jnp.einsum("pcl,fpl->fpc", jnp.asarray(weights), picked)
+        if motion is not None:
+            grads, elements = space.point_gradients(local)
+            e = e + _lie_plane(
+                section,
+                local,
+                grads=grads,
+                elements=elements,
+                picked=picked,
+                value=e,
+                motion=motion,
+            )
         if self._bend is not None:
             e = e * self._unstretch(p)[None, :, :]
         e = e @ jnp.asarray(section.frame)
@@ -1307,6 +1346,86 @@ class PortModeField:
                 else f"{len(self._coords)} frequencies"
             )
         return f"PortModeField({self.quantity}, {self.unit}, {n}, port {self._port!r})"
+
+
+def _barycentric(
+    corners: np.ndarray, local: np.ndarray, found: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Barycentric coordinates and their gradients of points in their simplices.
+
+    Args:
+        corners: ``(n, d + 1, d)`` the vertices of the simplex holding each
+            point (local units).
+        local: ``(n, d)`` the points.
+        found: ``(n,)`` whether the point lies on the section; the others get
+            zero coordinates and gradients, so that they have no Lie term.
+
+    Returns:
+        :math:`\lambda` ``(n, d + 1)`` and :math:`\nabla\lambda`
+        ``(n, d + 1, d)``.
+    """
+    n, k, d = corners.shape
+    lam = np.zeros((n, k))
+    grad = np.zeros((n, k, d))
+    for i in np.flatnonzero(found):
+        # rows (x_a, 1): lambda_a(p) = (A^{-1} [p, 1])_a and grad lambda_a is
+        # the first d entries of row a of A^{-1}
+        inverse = np.linalg.inv(np.hstack([corners[i], np.ones((k, 1))]).T)
+        lam[i] = inverse @ np.append(local[i], 1.0)
+        grad[i] = inverse[:, :d]
+    return lam, grad
+
+
+def _lie_plane(
+    section: PortSection,
+    local: np.ndarray,
+    *,
+    grads: np.ndarray,
+    elements: np.ndarray,
+    picked: jax.Array,
+    value: jax.Array,
+    motion: jax.Array,
+) -> jax.Array:
+    r"""The node-motion term of a planar field read, ``(n_freq, n_points, 3)``.
+
+    With :math:`V = \sum_a \lambda_a \Delta_a` the P1 motion at the point and
+    :math:`J_{ji} = \partial_i V_j` its (constant) Jacobian in the element:
+    :math:`-(V\cdot\nabla)E_t - J^\mathsf{T} E_t` on the tangential part and
+    :math:`-V\cdot\nabla E_n` on the normal one; zero in value (``motion`` is),
+    exact in its first derivative.
+    """
+    found = elements >= 0
+    ids = np.asarray(section.triangles)[np.where(found, elements, 0)]
+    lam, grad_lam = _barycentric(section.points[ids], local, found)
+    corners = motion[ids]  # (n, 3, 2)
+    v = jnp.einsum("na,nad->nd", jnp.asarray(lam), corners)
+    jac = jnp.einsum("naj,nai->nji", corners, jnp.asarray(grad_lam))
+    gv = jnp.einsum("ncdl,fnl->fncd", jnp.asarray(grads), picked)
+    transport = -jnp.einsum("fncd,nd->fnc", gv, v)
+    stretch = -jnp.einsum("nji,fnj->fni", jac, value[..., :2])
+    return transport + jnp.concatenate([stretch, jnp.zeros_like(stretch[..., :1])], -1)
+
+
+def _lie_line(
+    section: LineSection,
+    local: np.ndarray,
+    *,
+    grads: np.ndarray,
+    elements: np.ndarray,
+    picked: jax.Array,
+    motion: jax.Array,
+) -> jax.Array:
+    r"""The node-motion term of a line field read, ``(n_freq, n_points)``.
+
+    :math:`-V\,\partial_t u` with :math:`V = \sum_a \lambda_a \Delta_a` the
+    P1 motion along the line at the point.
+    """
+    found = elements >= 0
+    ids = np.asarray(section.segments)[np.where(found, elements, 0)]
+    lam, _ = _barycentric(section.points[ids][..., None], local[:, None], found)
+    v = jnp.einsum("na,na->n", jnp.asarray(lam), motion[ids])
+    slope = jnp.einsum("nl,fnl->fn", jnp.asarray(grads), picked)
+    return -v[None, :] * slope
 
 
 def _local_points(section: PortSection | LineSection, p: np.ndarray) -> np.ndarray:
