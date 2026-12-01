@@ -1,0 +1,43 @@
+{
+ "figure": "raman-gain",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Raman gain of the silicon wire for its TE0 and TM0 modes against the pump's frequency shift across the 15.6 THz line, a Lorentzian about 100 GHz wide, the TE0 peak near 1750 per watt per metre",
+ "axes": [
+  {
+   "x": "pump shift from the Stokes wave (THz)",
+   "y": "Stokes gain (1/(W m))"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

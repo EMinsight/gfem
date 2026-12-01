@@ -1,0 +1,43 @@
+{
+ "figure": "sax-circuit-spectrum",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Power at the bar output of an unbalanced Mach-Zehnder interferometer against wavelength from 1500 to 1600 nm, with the 1550 nm value the page prints marked: the fringes are slow",
+ "axes": [
+  {
+   "x": "wavelength (nm)",
+   "y": "power at the bar output"
+  }
+ ],
+ "dimensionless": [
+  "power at the bar output"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

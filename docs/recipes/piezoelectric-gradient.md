@@ -143,6 +143,9 @@ finger modulus: +0.013
 finger Poisson ratio: -0.001
 ```
 
+```{recipe-figure} piezoelectric-gradient
+```
+
 `film_grad.piezoelectric_tensor` is a 3 × 6 array in the crystal's frame: an
 entry for every constant. Check one against a central difference (see the last
 section), here the density:
@@ -201,6 +204,9 @@ print(f"d Re Y'/d sigma: gradient {float(dg):.5f} S/m, difference {float(fd):.5f
 
 ```text
 d Re Y'/d sigma: gradient 0.15039 S/m, difference 0.15039 S/m
+```
+
+```{recipe-figure} piezoelectric-gradient-pitch
 ```
 
 {py:meth}`gfem.Mesh.with_nodes` takes coordinates in metres shaped like

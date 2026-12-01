@@ -1,0 +1,64 @@
+{
+ "figure": "mechanical-resonators",
+ "format": "render",
+ "alt": "The vertical bending mode at 171.6 kHz, of a 100 um by 10 um by 2 um silica cantilever clamped at its anchor, seen from the side, drawn warped by its displacement and coloured by the vertical (z) displacement, red positive and blue negative",
+ "still": "mechanical-resonators",
+ "kind": "signed",
+ "size": [
+  1280,
+  800
+ ],
+ "camera": {
+  "azimuth_deg": -60.0,
+  "elevation_deg": 30.0,
+  "view_angle_deg": 20.0,
+  "up": [
+   0,
+   0,
+   1
+  ]
+ },
+ "light": {
+  "ground": "#f2f2f2",
+  "colormaps": [
+   "gfem_signed"
+  ],
+  "solids": [],
+  "dropped": []
+ },
+ "dark": {
+  "ground": "#1b1b1b",
+  "colormaps": [
+   "gfem_signed_dark"
+  ],
+  "solids": [],
+  "dropped": []
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -1.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": null
+  }
+ ],
+ "vectors": [
+  {
+   "style": "warp",
+   "quantity": "displacement",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    2747
+   ]
+  }
+ ],
+ "media": [
+  "scene"
+ ]
+}

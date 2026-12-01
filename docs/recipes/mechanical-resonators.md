@@ -41,6 +41,12 @@ print(res)
 MechanicalEigenmodeResult([171.608 kHz (Q 1000), 849.567 kHz (Q 1000)])
 ```
 
+```{recipe-figure} mechanical-resonators
+```
+
+```{recipe-figure} mechanical-resonators-overtone
+```
+
 The beam bends along $z$ at the first mode. A thin beam of length $L$,
 thickness $t$, modulus $E$ and density $\rho$ has the Euler-Bernoulli
 frequency $f = (\beta_1^2 / 2\pi)\, (t / L^2) \sqrt{E / 12\rho}$ with

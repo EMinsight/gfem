@@ -103,6 +103,12 @@ PortModeResult(port 'wg', mode 1, 21 frequencies 181.7-206.8 THz (6 exact solves
 beta_2 at 1.55 um: -618.5 ps^2/km = -0.618 ps^2/m
 ```
 
+```{recipe-figure} waveguide-dispersion
+```
+
+```{recipe-figure} waveguide-dispersion-mode
+```
+
 - `n_g` is $c\,\mathrm{d}\beta/\mathrm{d}\omega$: an envelope travels at
   $v_g = c / n_g$. `beta_2` is $\mathrm{d}^2\beta/\mathrm{d}\omega^2$ in s²/m
   and `D` is $-(2\pi c / \lambda^2)\,\beta_2$ in s/m², $\lambda = c / f$ the

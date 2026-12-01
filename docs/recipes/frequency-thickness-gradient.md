@@ -78,6 +78,9 @@ difference [240.4 219.7 364.8 188.8 418.5 201.1] ps
 cascade    [240.4 219.7 364.8 188.8 418.5 201.1] ps
 ```
 
+```{recipe-figure} frequency-thickness-gradient
+```
+
 - `phases` is any function of the frequencies; `jax.grad` of its sum gives one
   $\tau$ per row. gfem solves the frequencies once and runs one adjoint solve
   per frequency, with no solve for the port not excited.

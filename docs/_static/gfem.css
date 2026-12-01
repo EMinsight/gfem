@@ -354,7 +354,20 @@ html:is(.light,.dark) .highlight span[class^="c"][class] { color: var(--syn-comm
 
 /* ------------------------------------------------------------ 3h. figures */
 .yue figure.gfem-figure { margin: var(--s-6) 0; }
-.yue figure.gfem-figure picture, .yue figure.gfem-figure img { display: block; width: 100%; }
+.yue figure.gfem-figure picture, .yue figure.gfem-figure img { width: 100%; }
+/* block only the member of the theme on show: a plain display: block would outrank
+   Shibuya's `.light .dark-only { display: none }` and show both */
+.light .yue figure.gfem-figure .light-only, .dark .yue figure.gfem-figure .dark-only { display: block; }
+.yue figure.gfem-figure video { width: 100%; height: auto; }
+/* the scene replaces the still in place: the still's 1280 x 800 frame, on the scene's own ground */
+.yue figure.gfem-scene-figure { position: relative; }
+.yue figure.gfem-figure iframe.gfem-scene { box-sizing: border-box; width: 100%; aspect-ratio: 8 / 5; border: 1px solid var(--code-edge); background: var(--ground); }
+.yue figure.gfem-figure iframe.gfem-scene[hidden] { display: none !important; }
+.yue figure.gfem-figure img[hidden] { display: none !important; }
+.yue figure.gfem-scene-figure .gfem-scene-open { position: absolute; top: var(--s-3); right: var(--s-3); font: var(--t-label); color: var(--ink); background: var(--ground); border: 1px solid var(--hair); padding: var(--s-2) var(--s-4); cursor: pointer; }
+.yue figure.gfem-scene-figure .gfem-scene-open[hidden] { display: none !important; }
+.yue figure.gfem-scene-figure .gfem-scene-open:hover { border-color: var(--ink); }
+.yue figure.gfem-scene-figure .gfem-scene-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .yue figure.gfem-figure figcaption, .yue figcaption, .yue .caption { font: var(--t-small); color: var(--muted); margin-top: var(--s-2); }
 
 /* ------------------------------------------------------------ 3i. pager */

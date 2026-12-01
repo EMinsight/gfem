@@ -163,6 +163,9 @@ bottom: (-1, 0) 6.22, (0, 0) 1.49, (1, 0) 7.06 nW
 upward 313 nW of 0.9 W, eta/I = 3.48e-07 cm^2/GW
 ```
 
+```{recipe-figure} metasurface-second-harmonic
+```
+
 - The harmonic power grows as $I^2$, so $\eta/I$, the upward power over the
   pump's power per cell, in cm²/GW for a pump of 1 GW/cm², is the figure to
   quote.

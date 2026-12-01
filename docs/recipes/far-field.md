@@ -57,6 +57,12 @@ peak directivity 2.302
 peak realized gain 1.386
 ```
 
+```{recipe-figure} far-field
+```
+
+```{recipe-figure} far-field-field
+```
+
 - `theta` and `phi` are broadcast arrays in rad, like an incident field's
   angles.
 - `e_theta` and `e_phi` are $F_\theta$ and $F_\phi$ in V, with

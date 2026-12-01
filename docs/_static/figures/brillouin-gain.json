@@ -1,0 +1,45 @@
+{
+ "figure": "brillouin-gain",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Backward Brillouin gain of the 24 mechanical modes of the silicon wire nearest 18 GHz against their frequency from 10 to 29 GHz, with the moving-boundary and photoelastic parts of each, and the two published peaks near 14 and 15.5 GHz marked",
+ "axes": [
+  {
+   "x": "mechanical frequency (GHz)",
+   "y": "gain $G$ (1/(W m))"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#1baf7a",
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#199e70",
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

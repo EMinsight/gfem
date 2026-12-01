@@ -1,0 +1,41 @@
+{
+ "figure": "electromagnetic-heating-phase",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Total heat of 0.5 W incident on each of the two ports against the phase of port 2: 0.30 W when the waves add, 0.042 W when they oppose, and the 0.171 W of the separate tones between",
+ "axes": [
+  {
+   "x": "phase of port 2, $\\phi_2$ (rad)",
+   "y": "heat (W)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

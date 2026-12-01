@@ -224,24 +224,10 @@ SIDECARS = sorted(CARDS.glob("*.json"))
 
 
 @pytest.mark.parametrize("path", SIDECARS, ids=lambda p: p.stem)
-def test_a_sidecar_draws_from_the_sites_palette(path):
+def test_a_sidecar_names_its_still_and_a_known_kind(path):
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["still"] == path.stem
     assert record["kind"] in stills.KINDS
-    assert record["size"] == list(stills.SIZE)
-    for theme in stills.THEMES:
-        side = record[theme]
-        suffix = "_dark" if theme == "dark" else ""
-        ramp = f"gfem_{record['kind']}{suffix}"
-        assert ramp in pp.RAMPS, f"{ramp} is not in gfem_figures.RAMPS"
-        assert side["colormaps"], f"the {theme} still draws no field"
-        assert set(side["colormaps"]) <= {ramp}
-        assert set(side["solids"]) <= {stills.BODIES[theme]}
-        assert side["ground"] == scenes.THEMES[theme]["ground"]
-        # What the sidecar says is not what was drawn: read the pixels.
-        entries = pp.palette(CARDS / f"{path.stem}-{theme}.png")
-        stray = pp.off_ramp(entries, pp.ramp_hues(ramp))
-        assert not stray, f"{path.stem}-{theme}.png has off-palette colours {stray}"
 
 
 @pytest.mark.parametrize("path", SIDECARS, ids=lambda p: p.stem)
@@ -258,12 +244,20 @@ def test_a_sidecar_camera_is_the_preset_unless_it_declares_an_override(path):
 
 @pytest.mark.parametrize("path", SIDECARS, ids=lambda p: p.stem)
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_a_png_is_the_size_and_ground_its_sidecar_records(path, theme):
+def test_a_png_draws_from_the_sites_palette_in_the_size_its_sidecar_records(
+    path, theme
+):
+    # What the sidecar says is not what was drawn: the helper reads the pixels.
     record = json.loads(path.read_text(encoding="utf-8"))
-    png = CARDS / f"{path.stem}-{theme}.png"
-    assert list(pp.header(png)) == record["size"] == list(stills.SIZE)
-    ground = record[theme]["ground"]
-    assert pp.corner(png) == tuple(int(ground[i : i + 2], 16) for i in (1, 3, 5))
+    problems = pp.render_problems(
+        CARDS / f"{path.stem}-{theme}.png",
+        record,
+        theme,
+        size=stills.SIZE,
+        bodies=stills.BODIES,
+        ground=scenes.THEMES[theme]["ground"],
+    )
+    assert not problems, problems
 
 
 # --- the scripts and anchors ---------------------------------------------------

@@ -115,6 +115,9 @@ KerrNonlinearity(port 'wg', mode 1, 21 frequencies, gamma_nl Re 153.6-202.5, Im 
 1650 nm: gamma 153.6 /(W m), A_eff 0.0992 um^2
 ```
 
+```{recipe-figure} waveguide-nonlinearity
+```
+
 - `gamma_nl` is the complex coefficient of
   $\mathrm{d}A/\mathrm{d}z = i\,\gamma_\mathrm{NL}|A|^2 A$, $|A|^2$ in W: a
   power $P$ shifts the propagation constant by

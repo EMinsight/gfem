@@ -206,6 +206,9 @@ gap 100 nm: -4.760 pN/um per mW
 gap 300 nm: -0.591 pN/um per mW
 ```
 
+```{recipe-figure} optical-force
+```
+
 The sign is that of $q$, the displacement away from the other slab: the force is
 negative, an attraction, and falls by a factor 8 as the gap triples. A
 transfer-matrix solution of two slabs gives -4.760 and -0.5914 pN/µm per mW,

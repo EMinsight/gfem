@@ -1,0 +1,62 @@
+{
+ "figure": "solve-a-device",
+ "format": "render",
+ "alt": "Magnitude of the electric field at 5 GHz on the mid-plane of a line 40 mm long with ceramic over its middle 20 mm: the field is strongest in the ceramic",
+ "still": "solve-a-device",
+ "kind": "magnitude",
+ "size": [
+  1280,
+  800
+ ],
+ "camera": {
+  "azimuth_deg": -60.0,
+  "elevation_deg": 30.0,
+  "view_angle_deg": 20.0,
+  "up": [
+   0,
+   0,
+   1
+  ]
+ },
+ "light": {
+  "ground": "#f2f2f2",
+  "colormaps": [
+   "gfem_magnitude"
+  ],
+  "solids": [
+   "#c4c4c4"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "dark": {
+  "ground": "#1b1b1b",
+  "colormaps": [
+   "gfem_magnitude_dark"
+  ],
+  "solids": [
+   "#6b6b6b"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 10103.097054804834,
+   "norm": "linear",
+   "data_max": 10103.097054804834,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "|E| (V/m)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "scene"
+ ]
+}

@@ -180,6 +180,12 @@ PiezoelectricResult(terminals=['signal'], 3 frequencies 840-880 MHz, clamped cap
 (3, 1, 1) True
 ```
 
+```{recipe-figure} piezoelectric-admittance
+```
+
+```{recipe-figure} piezoelectric-admittance-wave
+```
+
 
 The real part of the diagonal, the {term}`radiation conductance` when the waves
 leave through the frames, is positive; the matrix is symmetric with a positive

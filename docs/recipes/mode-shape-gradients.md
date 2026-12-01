@@ -122,6 +122,9 @@ dn_g/ds: adjoint -0.762421, closed form -0.762419
 dbeta_2/ds: adjoint 1.6580e-19 s^2/m
 ```
 
+```{recipe-figure} mode-shape-gradients
+```
+
 The gradient is the exact derivative of the stencil. It differs from the
 derivative of the true $n_g$ by the stencil's own $O(\delta^2)$ truncation,
 here a few parts in $10^{6}$.

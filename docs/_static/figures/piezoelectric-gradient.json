@@ -1,0 +1,44 @@
+{
+ "figure": "piezoelectric-gradient",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Elasticity of the transducer's conductance at 0.86 GHz to each input: the piezoelectric tensor at plus 1.68, the stiffness at minus 1.13 and the density at plus 0.98 dominate; the permittivity, the quality factor and the fingers' moduli are below 0.03",
+ "axes": [
+  {
+   "x": "$x\\,\\partial(\\mathrm{Re}\\,Y')/\\partial x\\,/\\,\\mathrm{Re}\\,Y'$",
+   "y": "input"
+  }
+ ],
+ "dimensionless": [
+  "$x\\,\\partial(\\mathrm{Re}\\,Y')/\\partial x\\,/\\,\\mathrm{Re}\\,Y'$",
+  "input"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

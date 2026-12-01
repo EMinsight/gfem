@@ -100,6 +100,9 @@ mean rise, design: 0.0159 K
 mean rise, feed: 0.1838 K
 ```
 
+```{recipe-figure} electromagnetic-heating
+```
+
 - `incident_power` maps port name to W, at a frequency the result kept. A
   port the solve did not excite raises `KeyError`, naming `Driven(excite=)`.
 - The feed's air is lossless, yet it warms most: the copper's heat over it
@@ -160,6 +163,9 @@ print(f"separate tones: {float(apart.power):.6f} W")
 p2 at 0.0000 rad: HeatSource(electromagnetic, regions=['feed', 'design'], total 0.300242 W: volume 0.292912 W, sheet 0.00732965 W)
 p2 at 3.1416 rad: HeatSource(electromagnetic, regions=['feed', 'design'], total 0.0422843 W: volume 0.0399743 W, sheet 0.00230998 W)
 separate tones: 0.171263 W
+```
+
+```{recipe-figure} electromagnetic-heating-phase
 ```
 
 - In phase the waves add in the ceramic, in opposition they cancel.

@@ -1,0 +1,45 @@
+{
+ "figure": "optomechanical-coupling-coupling",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Grouped bars of the coupling of the wire's three lowest modes to the optical mode, signed so the total is positive: the first mode, at 12.56 GHz, has a moving-boundary part of 0.55 and a photoelastic part of 0.54 in units of 1e4 rad per second per square-root metre, adding to a total of 1.1; the middle mode is zero by symmetry; the third is about 0.016",
+ "axes": [
+  {
+   "x": "mechanical mode frequency (GHz)",
+   "y": "$g_0\\sqrt{L}$ ($10^4$ rad s$^{-1}$ m$^{1/2}$)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#1baf7a",
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#199e70",
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

@@ -1,0 +1,44 @@
+{
+ "figure": "kerr-ring-bistability-resonance",
+ "format": "svg",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Linear transmission of the ring against detuning from its resonance with the Lorentzian fit, and the drive 1.5 linewidths below the dip",
+ "axes": [
+  {
+   "x": "detuning from the resonance (GHz)",
+   "y": "transmission"
+  }
+ ],
+ "dimensionless": [
+  "transmission"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#808080",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

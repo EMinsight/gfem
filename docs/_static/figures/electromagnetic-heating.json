@@ -1,0 +1,62 @@
+{
+ "figure": "electromagnetic-heating",
+ "format": "render",
+ "alt": "Temperature rise of the 40 mm ceramic line for 1 W incident on port 1 at 5 GHz, on the plane midway between the plates, held at 300 K at the bottom: the ceramic over the middle 20 mm warms by a few hundredths of a kelvin, the air-filled ends by a tenth",
+ "still": "electromagnetic-heating",
+ "kind": "temperature",
+ "size": [
+  1280,
+  800
+ ],
+ "camera": {
+  "azimuth_deg": -60.0,
+  "elevation_deg": 30.0,
+  "view_angle_deg": 20.0,
+  "up": [
+   0,
+   0,
+   1
+  ]
+ },
+ "light": {
+  "ground": "#f2f2f2",
+  "colormaps": [
+   "gfem_temperature"
+  ],
+  "solids": [
+   "#c4c4c4"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "dark": {
+  "ground": "#1b1b1b",
+  "colormaps": [
+   "gfem_temperature_dark"
+  ],
+  "solids": [
+   "#6b6b6b"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "temperature",
+   "vmin": 0.0060622624537116174,
+   "vmax": 0.30557136581978894,
+   "norm": "linear",
+   "data_max": 0.30557136581978894,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "rise (K)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "scene"
+ ]
+}

@@ -293,6 +293,7 @@ def run_page(
     *,
     skip: tuple[str, ...] = (),
     shell: Callable[[str], None] | None = None,
+    namespace: dict | None = None,
 ) -> list[Example]:
     """Run a page's Python blocks as a reader does, and record what each prints.
 
@@ -300,14 +301,17 @@ def run_page(
     download swapped for the repository's own copy (`MESHES`). The blocks of the
     sections named in ``skip`` are left out (code the test cannot run, such
     as a gmsh script). With ``shell``, each ``bash`` block is passed to it in
-    its place among the Python blocks, in ``workdir``.
+    its place among the Python blocks, in ``workdir``. The blocks run in
+    ``namespace`` when one is given (a caller that reads the page's variables
+    afterwards), in a fresh one otherwise.
     """
 
     def urlretrieve(url, filename):
         assert url in MESHES, url
         shutil.copy(MESHES[url], Path(workdir) / filename)
 
-    namespace = {"__name__": path.stem}
+    if namespace is None:
+        namespace = {"__name__": path.stem}
     found = [
         example
         for example in examples(path.read_text(encoding="utf-8"))

@@ -1,0 +1,68 @@
+{
+ "figure": "waveguide-dispersion-mode",
+ "format": "png",
+ "size_px": [
+  600,
+  307
+ ],
+ "alt": "Horizontal electric field of the fundamental mode of a 500 nm by 220 nm silicon strip at 1550 nm, with arrows of the transverse field at the instant of its peak",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_x$ (MV/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -63.18469675930029,
+   "vmax": 63.18469675930029,
+   "norm": "linear",
+   "data_max": 63.18469675930029,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_x$ (MV/m)"
+  }
+ ],
+ "vectors": [
+  {
+   "style": "quiver",
+   "quantity": "field",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    23,
+    15
+   ]
+  }
+ ],
+ "media": []
+}

@@ -1,0 +1,67 @@
+{
+ "figure": "waveguide-bends-mode",
+ "format": "png",
+ "size_px": [
+  600,
+  374
+ ],
+ "alt": "Top view of the mode of a silicon strip bent at a 1 um radius, travelling round a 90 degree turn: the field sits in the strip and leaks outward beyond the caustic",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_r$ (MV/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -62.014298720277225,
+   "vmax": 62.014298720277225,
+   "norm": "linear",
+   "data_max": 62.014298720277225,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_r$ (MV/m)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "video"
+ ],
+ "video": {
+  "frames": 32,
+  "fps": 16,
+  "size_px": [
+   1200,
+   748
+  ]
+ }
+}

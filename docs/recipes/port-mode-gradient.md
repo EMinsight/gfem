@@ -180,6 +180,12 @@ mean |S11|^2 at 50 ohm: 0.625562
 gradient -0.332319, central difference -0.332319
 ```
 
+```{recipe-figure} port-mode-gradient
+```
+
+```{recipe-figure} port-mode-gradient-gap
+```
+
 - S is normalized to each port's own mode, which follows the design:
   `s.z_ref` and `result.port_modes` move with the filling. S in the line's
   own pseudo-waves does not see a mismatch to the terminations, so renormalize

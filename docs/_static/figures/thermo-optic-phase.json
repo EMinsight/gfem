@@ -1,0 +1,57 @@
+{
+ "figure": "thermo-optic-phase",
+ "format": "png",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Temperature rise of the section for 1 W per metre in the heater, with the heater, the core under it and the neighbouring waveguide 10 um away outlined: the core is warmed, the neighbour hardly",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "rise (K m/W)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_temperature"
+  ],
+  "dark": [
+   "gfem_temperature_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "temperature",
+   "vmin": 0.0012248680869945898,
+   "vmax": 0.4545005667605373,
+   "norm": "linear",
+   "data_max": 0.4545005667605373,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "rise (K m/W)"
+  }
+ ],
+ "vectors": [],
+ "media": []
+}

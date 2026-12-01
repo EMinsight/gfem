@@ -1,0 +1,1471 @@
+"""Every recipe that prints a result shows a figure drawn in the site's colours.
+
+A recipe figure is the light/dark pair of one plot or 3D view, written by
+``just recipe-figures`` (tools/recipe_figures.py) from a script in
+``docs/_figures`` and placed on its page by a one-line ``{recipe-figure}``
+directive right after the output block it illustrates. This reads files only
+(the standard library and numpy; no matplotlib, no Pillow, no gfem): it checks
+that every recipe with an output block has a directive unless an allow-list
+says why not, that the directives, scripts, sidecars and image files agree,
+that every axis of a plot carries a label with a unit, that the drawn colours
+are the site's, and that the files stay within their size caps.
+"""
+
+import ast
+import importlib.util
+import json
+import re
+import struct
+import zipfile
+
+import docs_pages as dp
+import numpy as np
+import png_palette as pp
+import pytest
+
+DOCS = dp.DOCS
+FIGURES = DOCS / "_static" / "figures"
+SCRIPTS = DOCS / "_figures"
+
+# Recipes whose output is not a physical quantity: a file listing and a
+# logging transcript have nothing to plot.
+INFRASTRUCTURE = {
+    "recipes/save-and-export",
+    "recipes/watch-a-solve",
+}
+# Recipes with an output block and no figure yet. A figure removes its entry
+# (a stale entry fails), so the list only shrinks.
+PENDING: set[str] = set()
+
+# The caps keep the site small: the largest committed card is 148 KB, and
+# about 60 recipes x 1.3 figures x 2 themes x 50 KB is about 8 MB.
+MAX_BYTES = {"svg": 150 * 1024, "png": 300 * 1024, "render": 250 * 1024}
+MAX_TOTAL = 12 * 1024 * 1024
+MAX_SCENE = 1_500_000  # B per .vtksz: a page loads one on a click
+MAX_VIDEO = 500_000  # B per .mp4
+MAX_SCENES_TOTAL = 16 * 1024 * 1024  # about 12 3D recipes x 2 themes x 0.6 MB
+MAX_VIDEOS_TOTAL = 6 * 1024 * 1024
+FRAME_RANGE = range(24, 33)  # a loop's frames: seamless loops of 24-32
+FIGURE_SUFFIXES = (".svg", ".png", ".json")
+MEDIA_EXT = {"scene": "vtksz", "video": "mp4"}
+STYLES = {"quiver", "streamlines", "cones", "tubes", "warp"}
+FLUX_QUANTITIES = {"power flow", "heat flux"}
+GLYPH_QUANTITIES = {"field", "displacement"}
+WIDTH_PX = 600  # CSS px: the figure column of the site
+SVG_WIDTH = "450pt"  # the same width in the SVG's own unit
+PNG_WIDTH = 1200  # px: twice the CSS width, for HiDPI screens
+
+GROUNDS = {"light": "#f2f2f2", "dark": "#1b1b1b"}  # as gfem_scenes.THEMES
+NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+DIRECTIVE = re.compile(r"\{recipe-figure\}\s+(\S+)")
+NOT_A_UNIT = {"a.u.", "arb. units", "au"}
+HEX = re.compile(r"#[0-9a-fA-F]{6}(?![0-9a-zA-Z_])")
+
+
+# --- pure helpers --------------------------------------------------------------
+
+
+# The unit grammar of an axis label's parenthesis: SI symbols with a prefix, powers
+# in mathtext, products (spaces), quotients (``/`` and ``per``), a power-of-ten scale,
+# and the few non-SI marks a figure needs. An arbitrary word ("moved by its
+# tolerance", "fixed", "wave ratio") is no unit: a quantity without one is declared
+# in the sidecar's ``dimensionless`` list instead.
+SI_BASE = {
+    *("m", "g", "s", "A", "K", "mol", "cd", "Hz", "N", "Pa", "J", "W", "C", "V"),
+    *("F", "Ω", "S", "Wb", "T", "H", "lm", "lx", "Bq", "Gy", "Sv", "sr", "eV"),
+    *("rad", "dB", "°", "%", "pairs"),  # pairs: a count of photon pairs
+}
+SI_PREFIXES = {
+    *("Y", "Z", "E", "P", "T", "G", "M", "k", "h", "da", "d", "c", "m", "µ", "n"),
+    *("p", "f", "a", "z", "y"),
+}
+WITHOUT_PREFIX = {"°", "%", "dB", "rad", "pairs"}  # a prefix on these is no unit
+UNIT_TOKEN = re.compile(
+    r"(?P<scale>\$10\^\{?-?\d+\}?\$|10\$\^\{?-?\d+\}?\$)"
+    r"|(?P<power>\$\^\{?-?\d+(?:/\d+)?\}?\$)"
+    r"|(?P<word>[A-Za-zµΩ°%]+)"
+    r"|(?P<number>\d+)"
+    r"|(?P<mark>[/ ()])"
+)
+
+
+def is_unit_word(word):
+    """Whether ``word`` is an SI symbol with at most one prefix (or a listed mark)."""
+    if word in SI_BASE:
+        return True
+    if word in WITHOUT_PREFIX:
+        return False
+    return any(
+        word.startswith(prefix) and word[len(prefix) :] in SI_BASE - WITHOUT_PREFIX
+        for prefix in SI_PREFIXES
+    )
+
+
+def unit_tokens(text):
+    """The ``(kind, text)`` tokens of a unit without its spaces; ``None`` if foreign."""
+    tokens = []
+    at = 0
+    while at < len(text):
+        match = UNIT_TOKEN.match(text, at)
+        if not match:
+            return None
+        tokens.append((match.lastgroup, match.group()))
+        at = match.end()
+    return [t for t in tokens if t != ("mark", " ")]
+
+
+def token_is_placed(number, tokens):
+    """Whether the token at ``number`` stands where the grammar lets it."""
+    kind, value = tokens[number]
+    before = tokens[number - 1] if number else ("mark", "(")
+    after = tokens[number + 1] if number + 1 < len(tokens) else ("mark", ")")
+    if kind == "scale":
+        return number == 0  # a scale only leads
+    if kind == "power":
+        return before[0] == "word"
+    if kind == "number":
+        return (after[1] == "/" and before[1] in {"(", "/"}) or before[1] == "per"
+    if value in {"/", "per"}:
+        return (before[0] in {"word", "power", "number"} or before[1] == ")") and (
+            after[0] in {"word", "number"} or after[1] == "("
+        )
+    return True
+
+
+def is_unit(text):
+    """Whether ``text`` (the inside of a label's parenthesis) is a unit.
+
+    ``dimensionless`` alone is the explicit marker; ``, log scale`` may follow a
+    unit (a log colorbar says so).
+    """
+    text = text.strip().removesuffix(", log scale").strip()
+    if text == "dimensionless":
+        return True
+    tokens = unit_tokens(text)
+    words = [w for kind, w in tokens or [] if kind == "word" and w != "per"]
+    return (
+        bool(words)
+        and all(is_unit_word(w) for w in words)
+        and all(token_is_placed(n, tokens) for n in range(len(tokens)))
+    )
+
+
+def has_unit(label):
+    """Whether ``label`` ends in a parenthesised unit of the grammar above.
+
+    The unit may hold one level of parentheses, ``(ps/(nm km))``; unbalanced
+    parentheses anywhere in the label fail.
+    """
+    depth = 0
+    for char in label:
+        depth += (char == "(") - (char == ")")
+        if depth < 0 or depth > 2:
+            return False
+    text = label.rstrip()
+    if depth or not text.endswith(")"):
+        return False
+    depth = 0
+    for at in range(len(text) - 1, -1, -1):
+        depth += (text[at] == ")") - (text[at] == "(")
+        if depth == 0:
+            unit = text[at + 1 : -1].strip()
+            return bool(unit) and unit not in NOT_A_UNIT and is_unit(unit)
+    return False
+
+
+def svg_colours(svg):
+    """The lower-case ``#rrggbb`` colours written in an SVG's text."""
+    return {c.lower() for c in HEX.findall(svg)}
+
+
+def directives(page):
+    """The ``{recipe-figure}`` fences of a page: [(name, body, match)]."""
+    found = []
+    for match in dp._FENCE.finditer(page):
+        lang = DIRECTIVE.fullmatch(match["lang"].strip())
+        if lang:
+            found.append((lang[1], match["body"], match))
+    return found
+
+
+def page_problems(page, stem):
+    """What is wrong with the directives of one page, as messages."""
+    problems = []
+    found = directives(page)
+    if page.count("{recipe-figure}") != len(found):
+        problems.append(
+            "a {recipe-figure} outside a backtick fence of the form "
+            "```{recipe-figure} name"
+        )
+    if len(found) > 2:
+        problems.append(f"{len(found)} directives; at most two figures a page")
+    fences = list(dp._FENCE.finditer(page))
+    for name, body, match in found:
+        if body.strip():
+            problems.append(f"{name}: the directive takes no content")
+        if name != stem and not re.fullmatch(
+            re.escape(stem) + r"-[a-z0-9]+(-[a-z0-9]+)*", name
+        ):
+            problems.append(f"{name}: not the page stem or stem-word")
+        before = [f for f in fences if f.start() < match.start()]
+        if not (
+            before
+            and (
+                before[-1]["lang"].strip() in {"text", "python"}
+                or DIRECTIVE.fullmatch(before[-1]["lang"].strip())
+            )
+            and not page[before[-1].end() : match.start()].strip()
+        ):
+            problems.append(f"{name}: not right after an output or a python block")
+    return problems
+
+
+def allow_list_problems(with_output, with_figure, infrastructure, pending, recipes):
+    """What is wrong with the two allow-lists against the pages, as messages."""
+    missing = sorted(with_output - with_figure - infrastructure - pending)
+    problems = [
+        f"{doc}: has an output block and no figure or allow-list entry"
+        for doc in missing
+    ]
+    for name, entries in (("INFRASTRUCTURE", infrastructure), ("PENDING", pending)):
+        for doc in sorted(entries):
+            if doc not in recipes:
+                problems.append(f"{name} {doc}: not a recipe of the tree")
+            elif doc not in with_output:
+                problems.append(f"{name} {doc}: the page has no output block")
+            elif doc in with_figure:
+                problems.append(f"{name} {doc}: stale, the page has a figure")
+    problems += [
+        f"{doc}: in both INFRASTRUCTURE and PENDING"
+        for doc in sorted(infrastructure & pending)
+    ]
+    return problems
+
+
+# --- the helpers on synthetic input --------------------------------------------
+
+PAGE = """# A
+
+```python
+x = 1
+```
+
+```text
+1
+```
+
+```{recipe-figure} a
+```
+"""
+
+
+SECOND = "\n```python\ny = 2\n```\n\n```text\n2\n```\n"
+
+
+def test_a_unit_is_a_parenthesised_tail_that_is_not_arbitrary():
+    assert has_unit("wavelength (nm)")
+    assert has_unit("$D$ (ps nm$^{-1}$ km$^{-1}$)")
+    assert has_unit("incident power (MW/m)")
+    assert not has_unit("wavelength")
+    assert not has_unit("(nm) wavelength")
+    assert not has_unit("signal (a.u.)")
+    assert not has_unit("signal (arb. units)")
+    assert not has_unit("signal (au)")
+
+
+def test_a_unit_is_a_si_symbol_with_powers_products_and_a_scale():
+    assert has_unit("shear (V cm)")
+    assert has_unit("gain (1/(W m))")
+    assert has_unit("$g_0$ (10$^4$ rad s$^{-1}$ m$^{1/2}$)")
+    assert has_unit("$g_0$ ($10^4$ rad s$^{-1}$ m$^{1/2}$)")
+    assert has_unit("loss (dB per 90°)")
+    assert has_unit("force (pN/µm per mW)")
+    assert has_unit("efficiency (%)")
+    assert has_unit("angle (°)")
+    assert has_unit("$D$ (dimensionless)")
+    assert has_unit("$|E|^2$ (V$^2$/m$^2$, log scale)")
+
+
+def test_a_parenthetical_that_is_not_a_unit_is_no_unit():
+    # A remark in brackets passed as a unit before the grammar.
+    assert not has_unit("parameter (moved by its tolerance)")
+    assert not has_unit("x (fixed)")
+    assert not has_unit("power (normalised)")
+    assert not has_unit("step response (wave ratio)")
+    assert not has_unit("rate (per)")
+    assert not has_unit("rate (m/)")
+    assert not has_unit("rate (/m)")
+    assert not has_unit("rate (m$^2$$^2$)")
+    assert not has_unit("rate (dBm)")  # a prefix on dB is no unit
+    assert not has_unit("rate ($^2$ m)")  # a power with nothing to raise
+    assert not has_unit("rate (m 10$^4$)")  # a scale leads
+
+
+def test_a_category_axis_is_declared_not_given_a_unit():
+    record = {
+        "dimensionless": ["region", "parameter (moved by its tolerance)"],
+        "axes": [
+            {"x": "region", "y": "parameter (moved by its tolerance)"},
+            {"x": "input", "y": "parameter"},
+        ],
+    }
+    assert axis_problems(record) == [
+        "axes 1 x: 'input' has no unit and is not declared dimensionless",
+        "axes 1 y: 'parameter' has no unit and is not declared dimensionless",
+    ]
+
+
+def test_a_unit_may_nest_one_level_of_parentheses_and_must_balance():
+    assert has_unit("$D$ (ps/(nm km))")
+    assert has_unit("$|E|^2$ (V$^2$/m$^2$, log scale)")
+    assert has_unit("rate (1/(s (m)))") is False  # two levels
+    assert not has_unit("rate (ps/(nm km)")  # one opening too many
+    assert not has_unit("rate ps/(nm km))")  # one closing too many
+    assert not has_unit("rate )nm(")
+    assert not has_unit("rate (nm) (")
+    assert not has_unit("rate ()")
+
+
+def test_the_svg_scan_reads_colours_not_ids():
+    svg = '<path fill="#2A78D6" style="stroke: #262626"/><use xlink:href="#m1234abcd"/>'
+    assert svg_colours(svg) == {"#2a78d6", "#262626"}
+    assert svg_colours('<path fill="#28c85a"/>') - pp.site_colours()["light"]
+    assert svg_colours('<image href="x.png"/>') == set()
+
+
+def test_a_directive_after_an_output_block_with_its_stem_is_clean():
+    assert page_problems(PAGE, "a") == []
+    assert [name for name, _, _ in directives(PAGE)] == ["a"]
+
+
+def test_a_second_figure_is_named_after_the_stem_with_a_word():
+    page = PAGE + SECOND + "\n```{recipe-figure} a-spectrum\n```\n"
+    assert page_problems(page, "a") == []
+    assert any("not the page stem" in p for p in page_problems(page, "b"))
+    bad = PAGE.replace("{recipe-figure} a", "{recipe-figure} a_b")
+    assert any("not the page stem" in p for p in page_problems(bad, "a"))
+
+
+def test_a_directive_with_content_a_colon_fence_or_three_figures_fails():
+    body = PAGE.replace("a\n```\n", "a\ncaption\n```\n")
+    assert any("no content" in p for p in page_problems(body, "a"))
+    colon = PAGE.replace("```{recipe-figure} a\n```", ":::{recipe-figure} a\n:::")
+    assert any("outside a backtick fence" in p for p in page_problems(colon, "a"))
+    many = PAGE + (SECOND + "\n```{recipe-figure} a-b\n```\n") * 2
+    assert any("at most two" in p for p in page_problems(many, "a"))
+
+
+def test_a_directive_may_follow_another_directive_with_nothing_between():
+    page = PAGE + "\n```{recipe-figure} a-map\n```\n"
+    assert page_problems(page, "a") == []
+    apart = PAGE + "\nProse.\n\n```{recipe-figure} a-map\n```\n"
+    assert any("not right after" in p for p in page_problems(apart, "a"))
+
+
+def test_a_directive_needs_a_code_block_right_before_it():
+    prose = PAGE.replace(
+        "```\n\n```{recipe-figure}", "```\n\nSome prose.\n\n```{recipe-figure}"
+    )
+    assert any("not right after" in p for p in page_problems(prose, "a"))
+    bash = PAGE.replace("```text", "```bash")
+    assert any("not right after" in p for p in page_problems(bash, "a"))
+    first = "```{recipe-figure} a\n```\n"
+    assert any("not right after" in p for p in page_problems(first, "a"))
+
+
+def test_the_allow_lists_flag_missing_stale_unknown_and_overlapping_entries():
+    recipes = {"a", "b", "c", "d"}
+    with_output = {"a", "b", "c"}
+    assert allow_list_problems(with_output, {"a"}, {"b"}, {"c"}, recipes) == []
+    assert any(
+        "no figure or allow-list" in p
+        for p in allow_list_problems(with_output, {"a"}, {"b"}, set(), recipes)
+    )
+    assert any(
+        "stale" in p
+        for p in allow_list_problems(
+            with_output, {"a"}, set(), {"a", "b", "c"}, recipes
+        )
+    )
+    assert any(
+        "not a recipe" in p
+        for p in allow_list_problems(with_output, {"a"}, {"b"}, {"c", "z"}, recipes)
+    )
+    assert any(
+        "no output block" in p
+        for p in allow_list_problems(with_output, {"a"}, {"d"}, {"b", "c"}, recipes)
+    )
+    assert any(
+        "both" in p
+        for p in allow_list_problems(with_output, {"a"}, {"b"}, {"b", "c"}, recipes)
+    )
+
+
+# --- quantity kinds and the phase ramp -----------------------------------------------
+
+KIND_RULES = {
+    "magnitude": "zero",
+    "signed": "symmetric",
+    "temperature": "free",
+    "sensitivity": "zero",
+    "phase": "cyclic",
+}
+THEMES = ("light", "dark")
+
+
+def test_each_quantity_kind_has_a_norm_rule_and_a_ramp_per_theme():
+    stills = _module("gfem_stills")
+    assert dict(stills.KINDS) == KIND_RULES
+    for kind in stills.KINDS:
+        for theme in THEMES:
+            assert stills.ramp_name(kind, theme) in pp.RAMPS
+
+
+@pytest.mark.parametrize("name", ["gfem_phase", "gfem_phase_dark"])
+def test_the_phase_ramp_closes_on_itself_and_keeps_one_lightness_and_pace(name):
+    samples = pp.ramp_samples(name)
+    # The first and last samples are the same stop, read at both ends.
+    assert np.array_equal(samples[0], samples[-1])
+    lab = pp.lab(samples)
+    assert np.ptp(lab[:, 0]) <= 4.0  # L* spread, of the 52-65 the ramps sit at
+    steps = np.linalg.norm(np.diff(lab, axis=0), axis=1)  # CIE76 per 1/255 step
+    assert steps.max() / steps.mean() <= 1.4  # measured 1.27 light, 1.18 dark
+
+
+def test_the_phase_ramp_runs_from_red_through_the_seam_and_back():
+    # Red at phase 0 (the signed positive), the +-pi seam teal on the green-blue
+    # segment: the ramp's middle sample is red and its ends are not.
+    for name in ("gfem_phase", "gfem_phase_dark"):
+        samples = pp.ramp_samples(name)
+        mid, end = samples[len(samples) // 2], samples[0]
+        assert mid[0] > mid[1], name  # red-ish
+        assert mid[0] > mid[2], name
+        assert end[1] >= end[0], name  # teal-ish
+        assert end[2] >= end[0], name
+
+
+def test_off_curve_names_the_entries_a_ramp_and_its_grey_mixes_do_not_reach():
+    curve = np.array([[200.0, 0.0, 0.0], [0.0, 0.0, 200.0]])
+    grey = [(242, 242, 242)]
+    on = [(200, 0, 0), (221, 121, 121), (0, 0, 205)]  # a stop, a half mix, near a stop
+    green = (0, 200, 0)
+    assert pp.off_curve([*on, green], curve, grey) == [green]
+    assert pp.off_curve([(240, 240, 240), (100, 100, 100)], curve, grey) == []  # greys
+    # The tolerance is a distance in RGB units: 13 away fails, 11 away passes.
+    assert pp.off_curve([(200, 13, 0)], curve, [(0, 0, 0)], tol=12.0) != []
+    assert pp.off_curve([(200, 11, 0)], curve, [(0, 0, 0)], tol=12.0) == []
+
+
+def test_the_ramps_of_every_kind_are_swapped_for_the_dark_theme():
+    pytest.importorskip("matplotlib")
+    figures = _module("gfem_figures")
+    for kind in KIND_RULES:
+        assert figures.CMAP_SWAP[f"gfem_{kind}"] == f"gfem_{kind}_dark"
+
+
+# --- the helpers of a figure script, on synthetic input ------------------------------
+
+
+def _rf():
+    return _module("gfem_recipe_figures")
+
+
+def test_a_signed_map_is_symmetric_about_zero_at_the_modulus_of_a_complex_field():
+    rf = _rf()
+    field = np.array([[1.0 + 0j, 1j * 3.0], [-2.0 + 0j, 0.5 + 0.5j]])
+    found = rf.limits(field, "signed")
+    # max |F| is the 3 of the second entry, though no real part reaches it: a
+    # loop of Re(F e^{i phi}) then keeps one scale.
+    assert (found["vmin"], found["vmax"], found["data_max"]) == (-3.0, 3.0, 3.0)
+    assert found["norm"] == "linear"
+    assert found["complex"] is True
+    real = rf.limits(np.array([-4.0, 1.0]), "signed")
+    assert (real["vmin"], real["vmax"], real["complex"]) == (-4.0, 4.0, False)
+
+
+def test_a_magnitude_or_sensitivity_map_runs_from_zero_and_log_spans_three_decades():
+    rf = _rf()
+    values = np.array([0.5, 2.0, 10.0, 100.0])
+    for kind in ("magnitude", "sensitivity"):
+        found = rf.limits(values, kind)
+        assert (found["vmin"], found["vmax"], found["norm"]) == (0.0, 100.0, "linear")
+    logged = rf.limits(np.logspace(-4, 0, 50), "magnitude", log=True)
+    assert logged["norm"] == "log"
+    assert logged["decades_span"] == rf.LOG_DECADES
+    assert logged["vmax"] / logged["vmin"] == pytest.approx(10.0**rf.LOG_DECADES)
+
+
+def test_log_is_refused_where_the_data_do_not_need_it_and_for_the_other_kinds():
+    rf = _rf()
+    flat = np.linspace(0.5, 1.0, 100)  # the 1st percentile is half the maximum
+    with pytest.raises(ValueError, match="log"):
+        rf.limits(flat, "magnitude", log=True)
+    with pytest.raises(ValueError, match="log"):
+        rf.limits(np.logspace(-6, 0, 50), "signed", log=True)
+    with pytest.raises(ValueError, match="nothing"):
+        rf.limits(np.zeros(4), "magnitude")
+
+
+def test_a_temperature_map_takes_the_data_range_and_a_phase_map_the_circle():
+    rf = _rf()
+    found = rf.limits(np.array([300.0, 310.0, 340.0]), "temperature")
+    assert (found["vmin"], found["vmax"], found["norm"]) == (300.0, 340.0, "linear")
+    phase = rf.limits(np.array([1.0 + 1j, 0.1, 0.0]), "phase")
+    assert (phase["vmin"], phase["vmax"], phase["norm"]) == (-np.pi, np.pi, "cyclic")
+    assert phase["floor"] == rf.PHASE_FLOOR == 1e-2
+    assert phase["data_max"] == pytest.approx(np.sqrt(2.0))
+
+
+def test_the_phase_is_masked_where_the_field_is_under_a_hundredth_of_its_maximum():
+    rf = _rf()
+    field = np.array([1.0, 1j, 0.0099, -1.0, 0.0101j]) * 10.0
+    shown = rf.phase_map(field)
+    assert shown.mask.tolist() == [False, False, True, False, False]
+    assert shown.data[1] == pytest.approx(np.pi / 2)
+    assert shown.data[3] == pytest.approx(np.pi)  # the seam, not a masked value
+
+
+def test_a_plane_grid_lists_points_with_rows_along_the_second_axis():
+    rf = _rf()
+    points, shape = rf.grid(x=np.array([0.0, 1.0, 2.0]), y=np.array([5.0, 6.0]), z=0.5)
+    assert shape == (2, 3)  # rows y, columns x: imshow-ready
+    assert points.shape == (6, 3)
+    assert points[:, 2].tolist() == [0.5] * 6
+    assert points[:3, 0].tolist() == [0.0, 1.0, 2.0]
+    assert points[3:, 1].tolist() == [6.0] * 3
+    with pytest.raises(ValueError, match="two"):
+        rf.grid(x=np.array([0.0, 1.0]), y=1.0, z=2.0)
+
+
+def _cube():
+    corners = np.array(
+        [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], float
+    )
+    # Five tetrahedra fill the cube: four corner pieces and the middle one.
+    tets = np.array(
+        [[0, 1, 2, 4], [1, 2, 3, 7], [1, 4, 5, 7], [2, 4, 6, 7], [1, 2, 4, 7]]
+    )
+    return corners, tets
+
+
+def test_the_boundary_of_kept_cells_is_their_outer_closed_surface():
+    rf = _rf()
+    corners, tets = _cube()
+    points, triangles = rf.boundary(corners, tets, np.ones(len(tets), bool))
+    assert points.dtype == np.float32
+    assert triangles.dtype == np.int32
+    assert len(triangles) == 12  # two per face of the cube; the inner faces are gone
+    # Outward orientation: the signed volume of a closed surface is the volume.
+    a, b, c = (points[triangles[:, i]].astype(float) for i in range(3))
+    volume = np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0
+    assert volume == pytest.approx(1.0, abs=1e-12)  # float64 sums of 0/1 corners
+    # One kept cell is its own four faces, on the points it uses.
+    one = np.zeros(len(tets), bool)
+    one[0] = True
+    points, triangles = rf.boundary(corners, tets, one)
+    assert len(triangles) == 4
+    assert len(points) == 4
+
+
+def _nested_record():
+    return {
+        "figure": "scene-fig",
+        "format": "render",
+        "alt": "a scene",
+        "media": ["scene"],
+    }
+
+
+def test_a_scene_url_is_named_from_the_static_directory_at_any_page_depth():
+    rf = _rf()
+    for depth in range(4):
+        up = "../" * depth
+        html = rf.figure_html(
+            _nested_record(),
+            lambda t, e, up=up: f"{up}_static/figures/scene-fig-{t}.{e}",
+            viewer=f"{up}_static/vtk/viewer.html",
+        )
+        for theme in ("light", "dark"):
+            assert (
+                f'data-src="{up}_static/vtk/viewer.html'
+                f'?fileURL=figures/scene-fig-{theme}.vtksz"'
+            ) in html
+        assert "fileURL=.." not in html
+
+
+def test_the_phases_of_a_loop_stop_short_of_a_full_turn_so_that_it_closes():
+    rf = _rf()
+    phases = rf.phases(32)
+    assert phases[0] == 0.0
+    assert phases[-1] == pytest.approx(2 * np.pi * 31 / 32)
+    assert len(phases) == 32
+    assert rf.FRAMES == 32
+
+
+@pytest.fixture
+def mpl(monkeypatch):
+    """matplotlib on the Agg backend with the gfem ramps registered; the helpers."""
+    matplotlib = pytest.importorskip("matplotlib")
+    monkeypatch.syspath_prepend(str(DOCS / "_ext"))
+    matplotlib.use("Agg")
+    figures = importlib.import_module("gfem_figures")
+    figures.apply_style()
+    return importlib.import_module("gfem_recipe_figures")
+
+
+def _blob(n=41):
+    """A complex field with a Gaussian amplitude and a phase that winds once.
+
+    An odd ``n`` puts a sample on the centre, where the amplitude is exactly 1.
+    """
+    x = np.linspace(-1.0, 1.0, n)
+    xx, yy = np.meshgrid(x, x)
+    return x, np.exp(-(xx**2 + yy**2) * 3.0) * np.exp(1j * np.arctan2(yy, xx))
+
+
+def test_a_field_map_draws_the_ramp_and_norm_of_its_kind_and_records_them(mpl):
+    _x, field = _blob()
+    fig = mpl.new_figure(3.0)
+    ax = fig.subplots()
+    image = mpl.field_map(ax, (-1, 1, -1, 1), field, "signed", label="Re $E$ (V/m)")
+    assert image.get_cmap().name == "gfem_signed"
+    assert image.get_clim() == (-1.0, 1.0)  # max |F| = 1 at the centre, not max Re
+    (entry,) = mpl._DRAWN[fig]["fields"]
+    assert (entry["kind"], entry["norm"]) == ("signed", "linear")
+    assert entry["vmin"] == -entry["vmax"] == -entry["data_max"]
+    assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [
+        entry
+    ]  # the colour bar is no artist
+
+
+def test_a_log_map_says_so_in_its_label_and_a_phase_map_is_cyclic_and_masked(mpl):
+    _, field = _blob()
+    fig = mpl.new_figure(3.0)
+    top, bottom = fig.subplots(2, 1)
+    mpl.field_map(
+        top,
+        (-1, 1, -1, 1),
+        np.abs(field) ** 2,
+        "magnitude",
+        label="$|E|^2$ (V$^2$/m$^2$)",
+        log=True,
+    )
+    phase = mpl.field_map(bottom, (-1, 1, -1, 1), field, "phase", label="arg $E$ (rad)")
+    labels = [e["label"] for e in mpl._DRAWN[fig]["fields"]]
+    assert labels[0] == "$|E|^2$ (V$^2$/m$^2$, log scale)"
+    assert has_unit(labels[0])
+    assert phase.get_cmap().name == "gfem_phase"
+    assert phase.get_clim() == (-np.pi, np.pi)
+    assert phase.get_interpolation() == "nearest"
+    assert np.ma.getmaskarray(phase.get_array()).any()  # the weak rim is masked
+    log = mpl._DRAWN[fig]["fields"][0]
+    assert (log["norm"], log["decades_span"]) == ("log", 3)
+
+
+@pytest.mark.usefixtures("mpl")
+def test_the_phase_colormap_carries_its_masked_grey_in_both_themes():
+    figures = importlib.import_module("gfem_figures")
+    assert figures.ramp("gfem_phase").get_bad()[:3] == pytest.approx((0xDC / 255,) * 3)
+    assert figures.ramp("gfem_phase_dark").get_bad()[:3] == pytest.approx(
+        (0x47 / 255,) * 3
+    )
+
+
+def test_a_colour_mapped_artist_drawn_without_a_helper_is_a_field_of_no_kind(mpl):
+    fig = mpl.new_figure(3.0)
+    ax = fig.subplots()
+    ax.imshow(np.eye(4), cmap="gfem_magnitude")
+    assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]
+
+
+def test_a_quiver_needs_a_phase_for_a_field_and_a_flux_is_real(mpl):
+    x, field = _blob()
+    fig = mpl.new_figure(3.0)
+    ax = fig.subplots()
+    with pytest.raises(ValueError, match="phase"):
+        mpl.quiver(ax, x, x, field, field, quantity="field")
+    with pytest.raises(ValueError, match="real"):
+        mpl.quiver(ax, x, x, field, field, quantity="power flow")
+    arrows = mpl.quiver(ax, x, x, field, 0.5 * field, quantity="field", phase=0.3)
+    # 41 samples subsample to a stride of ceil(41/24) = 2: 21 arrows a side.
+    assert arrows.U.size == 21 * 21
+    (entry,) = mpl._DRAWN[fig]["vectors"]
+    assert entry == {
+        "style": "quiver",
+        "quantity": "field",
+        "phase": 0.3,
+        "colour": "ink",
+        "grid": [21, 21],
+    }
+
+
+def test_streamlines_are_for_real_fluxes_only(mpl):
+    x, field = _blob()
+    fig = mpl.new_figure(3.0)
+    ax = fig.subplots()
+    with pytest.raises(ValueError, match="quiver"):
+        mpl.streamlines(ax, x, x, field.real, field.imag, quantity="field")
+    with pytest.raises(ValueError, match="real"):
+        mpl.streamlines(ax, x, x, field, field, quantity="power flow")
+    mpl.streamlines(
+        ax,
+        x,
+        x,
+        -x[None, :] + 0 * x[:, None],
+        x[:, None] + 0 * x[None, :],
+        quantity="power flow",
+    )
+    (entry,) = mpl._DRAWN[fig]["vectors"]
+    assert (entry["style"], entry["quantity"], entry["phase"]) == (
+        "streamlines",
+        "power flow",
+        None,
+    )
+    assert [f["kind"] for f in mpl._DRAWN[fig]["fields"]] == ["magnitude"]
+
+
+def test_a_harmonic_update_sets_the_real_part_at_the_phase(mpl):
+    x, field = _blob()
+    fig = mpl.new_figure(3.0)
+    ax = fig.subplots()
+    image = mpl.field_map(ax, (-1, 1, -1, 1), field, "signed", label="Re $E$ (V/m)")
+    arrows = mpl.quiver(ax, x, x, field, field, quantity="field", phase=0.0)
+    update_image = mpl.harmonic(image, field)
+    update_arrows = mpl.harmonic(arrows, (field, field))
+    update_image(np.pi / 2)
+    # Re(F e^{i pi/2}) = -Im F to the rounding of one complex product: cos(pi/2)
+    # is 6.1e-17 and sin(pi) is 1.2e-16 in float64, times |F| <= 1, so 1e-15 holds.
+    assert np.allclose(image.get_array(), -field.imag, atol=1e-15)
+    update_arrows(np.pi)
+    assert np.allclose(arrows.U.reshape(21, 21), -field.real[::2, ::2], atol=1e-15)
+    update_image(0.0)
+    assert np.allclose(image.get_array(), field.real, atol=1e-15)
+
+
+# --- the cache of the runner ---------------------------------------------------------
+
+
+def _runner():
+    spec = importlib.util.spec_from_file_location(
+        "gfem_recipe_figures_tool", DOCS.parent / "tools" / "recipe_figures.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _cache(runner, cache, stem, **changes):
+    """Write a cache of ``stem`` as ``compute`` does, with fields replaced."""
+    np.savez_compressed(cache / f"{stem}.npz", x=np.zeros(1))
+    record = {
+        "page_sha256": runner.page_hash(stem),
+        "script_sha256": runner.script_hash(stem),
+        "commit": "0" * 40,
+    }
+    record.update(changes)
+    (cache / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_cache_is_fresh_only_for_the_page_and_the_script_it_was_computed_from(
+    tmp_path,
+):
+    runner = _runner()
+    stem = "waveguide-dispersion"
+    assert runner.cache_state(stem, tmp_path) == "missing"
+    _cache(runner, tmp_path, stem)
+    assert runner.cache_state(stem, tmp_path) is None
+    _cache(runner, tmp_path, stem, page_sha256="0")
+    assert "page changed" in runner.cache_state(stem, tmp_path)
+    _cache(runner, tmp_path, stem, script_sha256="0")
+    assert "script changed" in runner.cache_state(stem, tmp_path)
+    _cache(runner, tmp_path, stem, script_sha256="0", page_sha256="0")
+    assert "page and script changed" in runner.cache_state(stem, tmp_path)
+    # A record from before the script's hash was kept is stale, not an error.
+    _cache(runner, tmp_path, stem)
+    record = json.loads((tmp_path / f"{stem}.json").read_text(encoding="utf-8"))
+    del record["script_sha256"]
+    (tmp_path / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert "script changed" in runner.cache_state(stem, tmp_path)
+    (tmp_path / f"{stem}.npz").unlink()
+    assert runner.cache_state(stem, tmp_path) == "missing"
+
+
+def test_draw_refuses_a_stale_cache_and_asks_to_recompute(tmp_path):
+    runner = _runner()
+    stem = "waveguide-dispersion"
+    _cache(runner, tmp_path, stem, script_sha256="0")
+    with pytest.raises(RuntimeError, match=r"stale .*recompute"):
+        runner.draw(stem, tmp_path, None)
+    with pytest.raises(RuntimeError, match=r"missing.*recompute"):
+        runner.draw(stem, tmp_path / "elsewhere", None)
+
+
+# --- fields, vectors, scenes and videos -----------------------------------------------
+
+
+def _zero_problems(where, kind, field):
+    """What is off in a magnitude or sensitivity field: 0 start or a log map."""
+    norm, vmin = field["norm"], field["vmin"]
+    if norm == "linear":
+        return [f"{where}: a {kind} map starts at 0, not {vmin}"] if vmin != 0 else []
+    if norm != "log":
+        return [f"{where}: norm {norm!r} for a {kind} map"]
+    problems = []
+    if "log" not in (field.get("label") or ""):
+        problems.append(f"{where}: a log map says so in its label")
+    if (field.get("decades_span") or 0) < 3:
+        problems.append(f"{where}: a log map spans three decades")
+    return problems
+
+
+def field_problems(record):
+    """What is off in the ``fields`` of a sidecar against its kind rules."""
+    problems = []
+    for number, field in enumerate(record["fields"]):
+        kind = field.get("kind")
+        where = f"fields {number}"
+        if kind not in KIND_RULES:
+            problems.append(
+                f"{where}: kind {kind!r} is not one of {sorted(KIND_RULES)}"
+            )
+            continue
+        vmin, vmax, peak = field["vmin"], field["vmax"], field["data_max"]
+        norm = field["norm"]
+        if KIND_RULES[kind] == "symmetric":
+            if norm != "linear" or vmin != -vmax:
+                problems.append(f"{where}: a signed map is linear and symmetric")
+            # A plot's limit is the data's maximum; a render's mapper range is
+            # all that is checked (its scalars are float32).
+            if record["format"] != "render" and abs(vmax - peak) > 1e-6 * peak:
+                problems.append(f"{where}: signed limit {vmax} is not max|F| = {peak}")
+        elif KIND_RULES[kind] == "zero":
+            problems += _zero_problems(where, kind, field)
+        elif KIND_RULES[kind] == "cyclic":
+            ok = (
+                norm == "cyclic"
+                and abs(vmin + np.pi) < 1e-9
+                and abs(vmax - np.pi) < 1e-9
+            )
+            if not ok or field.get("floor") != 1e-2:
+                problems.append(f"{where}: a phase map is cyclic over +-pi, floor 0.01")
+        elif norm != "linear":
+            problems.append(f"{where}: a temperature map is linear")
+    return problems
+
+
+def ramp_problems(record):
+    """The colormaps a sidecar names against the ramps of its fields' kinds."""
+    if record["format"] == "render" or not record["fields"]:
+        return []
+    problems = []
+    kinds = {f.get("kind") for f in record["fields"]} - {None}
+    stills = _module("gfem_stills")
+    for theme in THEMES:
+        wanted = {stills.ramp_name(k, theme) for k in kinds}
+        if set(record["colormaps"][theme]) != wanted:
+            problems.append(
+                f"{theme}: colormaps {record['colormaps'][theme]} "
+                f"are not {sorted(wanted)}"
+            )
+    return problems
+
+
+def vector_problems(record):
+    """What is off in the ``vectors`` of a sidecar, as messages."""
+    problems = []
+    for number, vec in enumerate(record["vectors"]):
+        where = f"vectors {number}"
+        if vec["style"] not in STYLES:
+            problems.append(f"{where}: style {vec['style']!r}")
+        if vec["colour"] not in {"ink", "magnitude"}:
+            problems.append(f"{where}: colour {vec['colour']!r}")
+        quantity = vec["quantity"]
+        if quantity in FLUX_QUANTITIES:
+            if vec["phase"] is not None:
+                problems.append(f"{where}: a {quantity} is time-averaged, no phase")
+        elif quantity in GLYPH_QUANTITIES:
+            if not isinstance(vec["phase"], (int, float)):
+                problems.append(f"{where}: a {quantity} is drawn at a stated phase")
+            if vec["style"] in {"streamlines", "tubes"}:
+                problems.append(f"{where}: no streamlines of a raw complex {quantity}")
+        else:
+            problems.append(f"{where}: quantity {quantity!r}")
+        if vec["style"] in {"streamlines", "tubes"} and quantity not in FLUX_QUANTITIES:
+            problems.append(f"{where}: {vec['style']} are of a power flow or heat flux")
+    return problems
+
+
+def media_problems(record):
+    """What is off in the ``media`` of a sidecar, before any file is read."""
+    media = record["media"]
+    problems = []
+    if len(media) > 1 or not set(media) <= set(MEDIA_EXT):
+        problems.append(f"media {media}: at most one of {sorted(MEDIA_EXT)}")
+    if "scene" in media and record["format"] != "render":
+        problems.append("a scene belongs to a render")
+    if "video" in media:
+        if record["format"] not in {"png", "render"}:
+            problems.append("a loop's poster is a PNG or a render")
+        if record["video"]["frames"] not in FRAME_RANGE:
+            problems.append(f"{record['video']['frames']} frames: 24 to 32")
+    return problems
+
+
+def mp4_boxes(data, start=0, end=None):
+    """The ``(type, offset, size)`` of the boxes of an MP4 between two offsets."""
+    end = len(data) if end is None else end
+    found = []
+    while start + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[start : start + 8])
+        if size == 1:
+            size = struct.unpack(">Q", data[start + 8 : start + 16])[0]
+        elif size == 0:
+            size = end - start
+        found.append((kind.decode("latin-1"), start, size))
+        start += size
+    return found
+
+
+def _child(data, box, kind):
+    """The first ``kind`` box inside ``box`` (a header of 8 bytes)."""
+    _, offset, size = box
+    return next(b for b in mp4_boxes(data, offset + 8, offset + size) if b[0] == kind)
+
+
+def mp4_info(data):
+    """The top-level boxes in order, ``avc1``, the video track's size and samples."""
+    top = mp4_boxes(data)
+    moov = next(b for b in top if b[0] == "moov")
+    trak = _child(data, moov, "trak")
+    tkhd = _child(data, trak, "tkhd")
+    version = data[tkhd[1] + 8]
+    # A tkhd body: version and flags, times (4 bytes each, 8 in version 1),
+    # track id, a reserved word, the duration, then 52 bytes before width and height.
+    at = tkhd[1] + 8 + 4 + (32 if version else 20) + 52
+    width, height = (v >> 16 for v in struct.unpack(">II", data[at : at + 8]))
+    stbl = _child(data, _child(data, _child(data, trak, "mdia"), "minf"), "stbl")
+    stsd, stsz = _child(data, stbl, "stsd"), _child(data, stbl, "stsz")
+    return {
+        "order": [b[0] for b in top],
+        "avc1": b"avc1" in data[stsd[1] : stsd[1] + stsd[2]],
+        "size": (width, height),
+        "samples": struct.unpack(">I", data[stsz[1] + 16 : stsz[1] + 20])[0],
+    }
+
+
+def video_problems(data, poster_size, frames):
+    """What is off in an MP4's bytes against its poster and sidecar, as messages."""
+    problems = []
+    if len(data) > MAX_VIDEO:
+        problems.append(f"{len(data):,d} B over {MAX_VIDEO:,d}")
+    info = mp4_info(data)
+    if info["order"].index("moov") > info["order"].index("mdat"):
+        problems.append(f"boxes {info['order']}: moov after mdat, not faststart")
+    if not info["avc1"]:
+        problems.append("no avc1: not H.264")
+    width, height = poster_size
+    if info["size"] != (width, height + height % 2):
+        problems.append(f"tkhd {info['size']} is not the poster's {poster_size}, even")
+    if info["samples"] != frames:
+        problems.append(f"{info['samples']} frames, the sidecar says {frames}")
+    return problems
+
+
+def scene_problems(path):
+    """What is off in a ``.vtksz`` file, as messages."""
+    problems = []
+    if not zipfile.is_zipfile(path):
+        problems.append(f"{path.name} is not a zip")
+    if path.stat().st_size > MAX_SCENE:
+        problems.append(f"{path.name}: {path.stat().st_size:,d} B over {MAX_SCENE:,d}")
+    return problems
+
+
+def _box(kind, size):
+    return struct.pack(">I4s", 8 + len(size), kind.encode()) + size
+
+
+def _mp4(order=("ftyp", "moov", "mdat"), size=(1200, 461), samples=32, avc1=True):
+    """A minimal MP4: the boxes the checks read, with a 16.16 width and height."""
+    tail = struct.pack(">II", size[0] << 16, size[1] << 16)
+    tkhd = _box("tkhd", b"\0" * (4 + 20 + 52) + tail)  # version 0
+    stsd = _box("stsd", b"\0" * 8 + (b"avc1" if avc1 else b"hvc1"))
+    stsz = _box("stsz", b"\0" * 8 + struct.pack(">I", samples))
+    stbl = _box("stbl", stsd + stsz)
+    trak = _box("trak", tkhd + _box("mdia", _box("minf", stbl)))
+    boxes = {"ftyp": b"isom", "moov": _box("mvhd", b"\0" * 4) + trak, "mdat": b"data"}
+    return b"".join(_box(k, boxes.get(k, b"")) for k in order)
+
+
+def test_an_mp4_is_read_for_its_box_order_codec_track_size_and_frames():
+    info = mp4_info(_mp4())
+    assert info == {
+        "order": ["ftyp", "moov", "mdat"],
+        "avc1": True,
+        "size": (1200, 461),
+        "samples": 32,
+    }
+    assert mp4_info(_mp4(order=("ftyp", "mdat", "moov")))["order"][1] == "mdat"
+    assert mp4_info(_mp4(avc1=False))["avc1"] is False
+
+
+def test_a_render_of_a_signed_field_saved_as_a_magnitude_fails():
+    record = {
+        "kind": "magnitude",
+        "fields": [{"kind": "signed"}, {"kind": "magnitude"}],
+    }
+    assert pp.field_kind_problems(record) == [
+        "fields 0: kind 'signed' is drawn on the 'magnitude' ramp it was saved with"
+    ]
+    assert pp.field_kind_problems({"kind": "signed", "fields": []}) == []
+    assert pp.field_kind_problems({"kind": "signed"}) == []  # a card still: no fields
+
+
+def test_a_loop_is_faststart_h264_the_posters_size_rounded_up_to_even_and_its_frames():
+    good = _mp4(size=(1200, 462))
+    assert video_problems(good, (1200, 461), 32) == []
+    assert video_problems(good, (1200, 462), 32) == []
+    assert any(
+        "faststart" in p
+        for p in video_problems(_mp4(order=("ftyp", "mdat", "moov")), (1200, 461), 32)
+    )
+    assert any("avc1" in p for p in video_problems(_mp4(avc1=False), (1200, 461), 32))
+    assert any(
+        "tkhd" in p for p in video_problems(_mp4(size=(1200, 460)), (1200, 461), 32)
+    )
+    assert any("frames" in p for p in video_problems(good, (1200, 461), 24))
+    assert any(
+        "over" in p for p in video_problems(good + b"x" * MAX_VIDEO, (1200, 461), 32)
+    )
+
+
+def test_encode_writes_a_faststart_h264_clip_of_even_size_and_is_repeatable(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("imageio_ffmpeg")
+    image = pytest.importorskip("PIL.Image")
+    monkeypatch.syspath_prepend(str(DOCS / "_ext"))
+    rf = _rf()
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for k in range(32):  # 40 x 31: an odd height the encoder must pad
+        grey = 40 + 4 * k
+        image.new("RGB", (40, 31), (grey, grey, grey)).save(frames / f"{k:04d}.png")
+    first, again = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    rf.encode(frames, first, "#f2f2f2")
+    rf.encode(frames, again, "#f2f2f2")
+    assert video_problems(first.read_bytes(), (40, 31), 32) == []
+    # The same ffmpeg with the same flags: the bytes agree (stamps are off).
+    assert first.read_bytes() == again.read_bytes()
+
+
+def _field(kind, **over):
+    base = {
+        "kind": kind,
+        "norm": "linear",
+        "vmin": 0.0,
+        "vmax": 2.0,
+        "data_max": 2.0,
+        "complex": False,
+        "decades_span": None,
+        "floor": None,
+        "label": "x (V)",
+    }
+    return {**base, **over}
+
+
+def test_a_field_is_checked_against_the_rule_of_its_kind():
+    plot = {"format": "png", "fields": [_field("signed", vmin=-2.0)]}
+    assert field_problems(plot) == []
+    for bad, text in (
+        (_field("signed", vmin=-1.0), "symmetric"),
+        (_field("signed", vmin=-3.0, vmax=3.0), "max|F|"),
+        (_field("magnitude", vmin=0.5), "starts at 0"),
+        (_field("magnitude", norm="log", label="x (V)", decades_span=3), "label"),
+        (
+            _field("magnitude", norm="log", label="x (V, log scale)", decades_span=2),
+            "decades",
+        ),
+        (_field("phase", norm="cyclic", vmin=-3.0, vmax=3.0, floor=0.01), "cyclic"),
+        (_field("phase", norm="cyclic", vmin=-np.pi, vmax=np.pi, floor=0.1), "cyclic"),
+        (_field("temperature", norm="log"), "linear"),
+        ({"kind": None}, "kind None"),
+        (_field("bright"), "kind 'bright'"),
+    ):
+        problems = field_problems({"format": "png", "fields": [bad]})
+        assert any(text in p for p in problems), (text, problems)
+    good_log = _field("magnitude", norm="log", label="x (V, log scale)", decades_span=3)
+    assert field_problems({"format": "png", "fields": [good_log]}) == []
+    good_phase = _field("phase", norm="cyclic", vmin=-np.pi, vmax=np.pi, floor=0.01)
+    assert field_problems({"format": "png", "fields": [good_phase]}) == []
+    # A render's limit may differ from the data's maximum in float32: symmetry only.
+    render = {"format": "render", "fields": [_field("signed", vmin=-2.0, data_max=2.1)]}
+    assert field_problems(render) == []
+
+
+def test_the_colormaps_of_a_plot_are_the_ramps_of_its_fields_kinds():
+    record = {
+        "format": "png",
+        "fields": [_field("signed", vmin=-2.0), _field("magnitude")],
+        "colormaps": {
+            "light": ["gfem_magnitude", "gfem_signed"],
+            "dark": ["gfem_magnitude_dark", "gfem_signed_dark"],
+        },
+    }
+    assert ramp_problems(record) == []
+    record["colormaps"]["dark"] = ["gfem_magnitude", "gfem_signed_dark"]
+    assert any("dark" in p for p in ramp_problems(record))
+
+
+def test_streamlines_are_of_fluxes_and_glyphs_of_a_field_have_a_phase():
+    base = {"colour": "ink", "grid": [24, 24]}
+    ok = [
+        {"style": "streamlines", "quantity": "power flow", "phase": None, **base},
+        {"style": "tubes", "quantity": "heat flux", "phase": None, **base},
+        {"style": "quiver", "quantity": "field", "phase": 0.5, **base},
+        {"style": "cones", "quantity": "displacement", "phase": 0, **base},
+        {"style": "warp", "quantity": "displacement", "phase": 1.0, **base},
+    ]
+    assert vector_problems({"vectors": ok}) == []
+    for bad, text in (
+        (
+            {"style": "streamlines", "quantity": "field", "phase": 0.0, **base},
+            "no streamlines",
+        ),
+        (
+            {"style": "tubes", "quantity": "displacement", "phase": 0.0, **base},
+            "no streamlines",
+        ),
+        (
+            {"style": "quiver", "quantity": "field", "phase": None, **base},
+            "stated phase",
+        ),
+        (
+            {"style": "quiver", "quantity": "power flow", "phase": 0.2, **base},
+            "no phase",
+        ),
+        ({"style": "arrows", "quantity": "field", "phase": 0.0, **base}, "style"),
+        (
+            {
+                "style": "quiver",
+                "quantity": "field",
+                "phase": 0.0,
+                "colour": "red",
+                "grid": [],
+            },
+            "colour",
+        ),
+        ({"style": "quiver", "quantity": "spin", "phase": 0.0, **base}, "quantity"),
+    ):
+        assert any(text in p for p in vector_problems({"vectors": [bad]})), text
+
+
+def test_media_are_at_most_one_a_scene_of_a_render_a_loop_of_24_to_32_frames():
+    assert media_problems({"media": [], "format": "svg"}) == []
+    assert media_problems({"media": ["scene"], "format": "render"}) == []
+    video = {"frames": 32, "fps": 16, "size_px": [1200, 462]}
+    assert media_problems({"media": ["video"], "format": "png", "video": video}) == []
+    for record, text in (
+        (
+            {"media": ["scene", "video"], "format": "render", "video": video},
+            "at most one",
+        ),
+        ({"media": ["gif"], "format": "png"}, "at most one"),
+        ({"media": ["scene"], "format": "png"}, "render"),
+        ({"media": ["video"], "format": "svg", "video": video}, "poster"),
+        (
+            {"media": ["video"], "format": "png", "video": {**video, "frames": 48}},
+            "24 to 32",
+        ),
+    ):
+        assert any(text in p for p in media_problems(record)), text
+
+
+def test_a_scene_is_a_zip_under_its_cap(tmp_path):
+    good = tmp_path / "a.vtksz"
+    with zipfile.ZipFile(good, "w") as archive:
+        archive.writestr("index.json", "{}")
+    assert scene_problems(good) == []
+    plain = tmp_path / "b.vtksz"
+    plain.write_bytes(b"not a zip")
+    assert any("zip" in p for p in scene_problems(plain))
+    big = tmp_path / "c.vtksz"
+    with zipfile.ZipFile(big, "w") as archive:  # stored: an incompressible blob
+        archive.writestr("blob", np.random.default_rng(0).bytes(MAX_SCENE + 1))
+    assert any("over" in p for p in scene_problems(big))
+
+
+# --- the site -----------------------------------------------------------------
+
+RECIPES = [
+    d for docs in dp.root_tree().values() for d in docs if d.startswith("recipes/")
+]
+TEXT = {doc: dp.source(doc).read_text(encoding="utf-8") for doc in RECIPES}
+WITH_OUTPUT = {
+    doc
+    for doc, text in TEXT.items()
+    if any(e.shown is not None for e in dp.examples(text))
+}
+WITH_FIGURE = {doc for doc, text in TEXT.items() if directives(text)}
+NAMES = sorted(
+    name for doc in sorted(WITH_FIGURE) for name, _, _ in directives(TEXT[doc])
+)
+
+
+def _sidecar(name):
+    return json.loads((FIGURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _extension(record):
+    return "png" if record["format"] == "render" else record["format"]
+
+
+def _module(name):
+    spec = importlib.util.spec_from_file_location(name, DOCS / "_ext" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_recipes_are_found():
+    assert "recipes/waveguide-dispersion" in RECIPES
+    assert len(WITH_OUTPUT) > 40
+
+
+@pytest.mark.parametrize("doc", sorted(WITH_FIGURE))
+def test_the_directives_of_a_page_are_well_formed_and_placed(doc):
+    stem = doc.split("/", 1)[1]
+    assert page_problems(TEXT[doc], stem) == []
+
+
+def test_no_figure_name_is_used_twice():
+    assert len(NAMES) == len(set(NAMES))
+
+
+def test_every_recipe_with_an_output_block_has_a_figure_or_an_allow_list_entry():
+    problems = allow_list_problems(
+        WITH_OUTPUT, WITH_FIGURE, INFRASTRUCTURE, PENDING, set(RECIPES)
+    )
+    assert problems == []
+
+
+@pytest.mark.parametrize("path", sorted(SCRIPTS.glob("*.py")), ids=lambda p: p.stem)
+def test_a_figure_script_belongs_to_a_page_with_a_directive_and_defines_its_api(path):
+    doc = f"recipes/{path.stem}"
+    assert doc in WITH_FIGURE, f"{path.name}: the page has no {{recipe-figure}}"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    assert [a.arg for a in functions["compute"].args.args] == ["ns"]
+    assert [a.arg for a in functions["draw"].args.args] == ["data", "save"]
+    sections = [
+        n.value.value
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["SECTION"]
+        and isinstance(n.value, ast.Constant)
+        and isinstance(n.value.value, str)
+    ]
+    assert len(sections) == 1, "SECTION must be bound once to a string literal"
+    headings = re.findall(r"^## (.+)$", TEXT[doc], re.MULTILINE)
+    assert sections[0] in headings
+
+
+@pytest.mark.parametrize("doc", sorted(WITH_FIGURE))
+def test_a_page_with_a_directive_has_its_script(doc):
+    assert (SCRIPTS / f"{doc.split('/', 1)[1]}.py").is_file()
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_figure_has_a_sidecar_and_both_themes(name):
+    record = _sidecar(name)
+    assert record["figure"] == name
+    assert record["format"] in {"svg", "png", "render"}
+    for theme in ("light", "dark"):
+        assert (FIGURES / f"{name}-{theme}.{_extension(record)}").is_file()
+        for medium in record["media"]:
+            assert (FIGURES / f"{name}-{theme}.{MEDIA_EXT[medium]}").is_file()
+
+
+def test_nothing_else_is_in_the_figures_directory():
+    expected = set()
+    for name in NAMES:
+        record = _sidecar(name)
+        for ext in (_extension(record), *(MEDIA_EXT[m] for m in record["media"])):
+            expected |= {f"{name}-light.{ext}", f"{name}-dark.{ext}"}
+        expected.add(f"{name}.json")
+    found = {p.name for p in FIGURES.glob("*") if not p.name.startswith(".")}
+    assert found == expected
+
+
+# --- axes and units ---------------------------------------------------------------
+
+
+def axis_problems(record):
+    """The axes of a plot that lack a label or a unit, as messages."""
+    problems = []
+    declared = set(record["dimensionless"])
+    for number, axes in enumerate(record["axes"]):
+        for which in ("x", "y"):
+            label = axes[which]
+            if label is None:
+                continue
+            if not label:
+                problems.append(f"axes {number} {which}: an axis without a label")
+            elif not has_unit(label) and label not in declared:
+                problems.append(
+                    f"axes {number} {which}: {label!r} has no unit and is not "
+                    "declared dimensionless"
+                )
+    return problems
+
+
+def test_an_axis_needs_a_unit_or_a_dimensionless_declaration():
+    record = {
+        "dimensionless": ["group index $n_g$"],
+        "axes": [
+            {"x": None, "y": "group index $n_g$"},
+            {"x": "wavelength (nm)", "y": "signal (a.u.)"},
+            {"x": "", "y": "efficiency"},
+        ],
+    }
+    assert axis_problems(record) == [
+        "axes 1 y: 'signal (a.u.)' has no unit and is not declared dimensionless",
+        "axes 2 x: an axis without a label",
+        "axes 2 y: 'efficiency' has no unit and is not declared dimensionless",
+    ]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_axis_of_a_plot_has_a_label_with_a_unit(name):
+    record = _sidecar(name)
+    if record["format"] == "render":  # a 3D view has no axes
+        return
+    assert record["axes"], f"{name}: a plot with no axes"
+    assert axis_problems(record) == []
+
+
+# --- colours -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_figure_draws_in_the_sites_colours(name):
+    record = _sidecar(name)
+    site = pp.site_colours()
+    if record["format"] == "render":
+        stills, scenes = _module("gfem_stills"), _module("gfem_scenes")
+        for theme in ("light", "dark"):
+            problems = pp.render_problems(
+                FIGURES / f"{name}-{theme}.png",
+                record,
+                theme,
+                size=stills.SIZE,
+                bodies=stills.BODIES,
+                ground=scenes.THEMES[theme]["ground"],
+                ink=scenes.THEMES[theme]["ink"],
+            )
+            assert problems == []
+        return
+    for theme in ("light", "dark"):
+        stray = set(record["colours"][theme]) - site[theme]
+        assert not stray, (
+            f"{name} {theme}: sidecar colours {sorted(stray)} off the site"
+        )
+    if record["format"] == "svg":
+        for theme in ("light", "dark"):
+            svg = (FIGURES / f"{name}-{theme}.svg").read_text(encoding="utf-8")
+            assert "<image" not in svg, f"{name}-{theme}.svg embeds an image"
+            stray = svg_colours(svg) - site[theme]
+            assert not stray, f"{name}-{theme}.svg draws {sorted(stray)} off the site"
+        return
+    for theme in ("light", "dark"):
+        maps = record["colormaps"][theme]
+        assert maps, f"{name} {theme}: a PNG plot with no colormap"
+        for cmap in maps:
+            assert cmap in pp.RAMPS
+            assert cmap.endswith("_dark") == (theme == "dark")
+        entries = pp.palette(FIGURES / f"{name}-{theme}.png")
+        ground = GROUNDS[theme]
+        assert pp.corner(FIGURES / f"{name}-{theme}.png") == tuple(
+            int(ground[i : i + 2], 16) for i in (1, 3, 5)
+        ), f"{name} {theme}: a plot PNG starts on the ground {ground}"
+        saturated = []
+        for colour in record["colours"][theme]:
+            rgb = tuple(int(colour[i : i + 2], 16) for i in (1, 3, 5))
+            if max(rgb) - min(rgb) > pp.SATURATED:
+                saturated.append(rgb)
+        if any(cmap.startswith("gfem_phase") for cmap in maps):
+            # A cyclic ramp covers every hue: the hue check cannot fail, so the
+            # entries must lie on the ramps' curves or on mixes of them with greys.
+            curve = np.concatenate([pp.ramp_samples(cmap) for cmap in maps])
+            curve = np.concatenate([curve, np.array(saturated, float).reshape(-1, 3)])
+            greys = [
+                tuple(int(c[i : i + 2], 16) for i in (1, 3, 5))
+                for c in site[theme]
+                if max(int(c[i : i + 2], 16) for i in (1, 3, 5))
+                - min(int(c[i : i + 2], 16) for i in (1, 3, 5))
+                <= pp.SATURATED
+            ]
+            assert pp.off_curve(entries, curve, greys) == []
+            continue
+        hues = [h for cmap in maps for h in pp.ramp_hues(cmap)]
+        hues += [pp.hue(rgb) for rgb in saturated]
+        assert pp.off_ramp(entries, hues) == []
+
+
+# --- quantity kinds, vectors, scenes and videos of the committed figures --------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_field_of_a_figure_follows_the_rule_of_its_quantity_kind(name):
+    record = _sidecar(name)
+    assert field_problems(record) == []
+    assert ramp_problems(record) == []
+    assert vector_problems(record) == []
+    assert media_problems(record) == []
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_scene_and_a_loop_are_files_within_their_caps(name):
+    record = _sidecar(name)
+    for theme in THEMES:
+        if "scene" in record["media"]:
+            assert scene_problems(FIGURES / f"{name}-{theme}.vtksz") == []
+        if "video" in record["media"]:
+            poster = FIGURES / f"{name}-{theme}.png"
+            data = (FIGURES / f"{name}-{theme}.mp4").read_bytes()
+            problems = video_problems(
+                data, pp.header(poster), record["video"]["frames"]
+            )
+            assert problems == [], f"{name} {theme}"
+            assert record["video"]["size_px"] == list(mp4_info(data)["size"])
+
+
+# --- sizes -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_figure_has_the_width_of_the_figure_column_and_stays_under_its_cap(name):
+    record = _sidecar(name)
+    if record["format"] != "render":
+        assert record["size_px"][0] == WIDTH_PX
+    for theme in ("light", "dark"):
+        path = FIGURES / f"{name}-{theme}.{_extension(record)}"
+        assert path.stat().st_size <= MAX_BYTES[record["format"]], path.name
+        if record["format"] == "svg":
+            head = path.read_text(encoding="utf-8")[:1000]
+            assert f'width="{SVG_WIDTH}"' in head, path.name
+        elif record["format"] == "png":
+            assert pp.header(path)[0] == PNG_WIDTH, path.name
+
+
+def test_the_figures_directory_stays_under_its_totals():
+    def total(suffixes):
+        return sum(
+            p.stat().st_size
+            for p in FIGURES.glob("*")
+            if p.is_file() and p.suffix in suffixes
+        )
+
+    assert total(FIGURE_SUFFIXES) <= MAX_TOTAL
+    assert total((".vtksz",)) <= MAX_SCENES_TOTAL
+    assert total((".mp4",)) <= MAX_VIDEOS_TOTAL

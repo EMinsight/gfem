@@ -1,0 +1,67 @@
+{
+ "figure": "incident-fields-wave",
+ "format": "png",
+ "size_px": [
+  600,
+  317
+ ],
+ "alt": "Real part of the transverse field of a TE plane wave at 30 degrees from the vertical, past a sphere of radius 0.25 um: the phase fronts travel up and to the right and the sphere scatters them",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$z$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_y$ (V/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -1.225209270471494,
+   "vmax": 1.225209270471494,
+   "norm": "linear",
+   "data_max": 1.225209270471494,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_y$ (V/m)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "video"
+ ],
+ "video": {
+  "frames": 32,
+  "fps": 16,
+  "size_px": [
+   1200,
+   634
+  ]
+ }
+}

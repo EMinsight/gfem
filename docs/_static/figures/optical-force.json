@@ -1,0 +1,41 @@
+{
+ "figure": "optical-force",
+ "format": "svg",
+ "size_px": [
+  600,
+  278
+ ],
+ "alt": "Attraction between two silicon slabs 220 nm wide in the bonding supermode, per micrometre of length and milliwatt of guided power, against the gap from 100 to 400 nm on a logarithmic axis: 4.76 pN at 100 nm, falling by a factor 8 at 300 nm",
+ "axes": [
+  {
+   "x": "gap (nm)",
+   "y": "attraction (pN/\u00b5m per mW)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

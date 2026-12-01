@@ -1,0 +1,43 @@
+{
+ "figure": "rational-model",
+ "format": "svg",
+ "size_px": [
+  600,
+  326
+ ],
+ "alt": "Magnitude of S11 and S21 of the ceramic line from 0.05 to 20 GHz in dB, the solve and the 24-pole rational model over it: they cannot be told apart",
+ "axes": [
+  {
+   "x": "frequency (GHz)",
+   "y": "$|S|$ (dB)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

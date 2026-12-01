@@ -1,0 +1,41 @@
+{
+ "figure": "second-harmonic-generation",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Second-harmonic efficiency of a 4 mm periodically poled lithium niobate ridge against pump wavelength within 4 nm of 1550 nm, a single peak at the poled period",
+ "axes": [
+  {
+   "x": "pump wavelength (nm)",
+   "y": "SHG efficiency (%)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

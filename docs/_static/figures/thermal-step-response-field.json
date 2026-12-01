@@ -1,0 +1,57 @@
+{
+ "figure": "thermal-step-response-field",
+ "format": "png",
+ "size_px": [
+  600,
+  346
+ ],
+ "alt": "Temperature of the heater section 40 us after the step: the heat has reached the core under the heater and the top of the substrate",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "temperature at 40 \u00b5s (K)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_temperature"
+  ],
+  "dark": [
+   "gfem_temperature_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "temperature",
+   "vmin": 300.06394242149116,
+   "vmax": 331.56102574911984,
+   "norm": "linear",
+   "data_max": 331.56102574911984,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "temperature at 40 \u00b5s (K)"
+  }
+ ],
+ "vectors": [],
+ "media": []
+}

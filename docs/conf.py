@@ -265,6 +265,8 @@ gfem_capabilities_source_url = f"{REPO_URL}/blob/main/"
 # tree; their gradient tags come from the claims above, so this extension is
 # registered after gfem_capabilities.
 extensions.append("gfem_sections")
+# The {recipe-figure} directive of the recipe pages (docs/_ext/gfem_recipe_figures.py).
+extensions.append("gfem_recipe_figures")
 # --- end Capabilities ------------------------------------------------------------
 
 # --- Front page: layout/gfem-home.html (index.md: `layout: gfem-home`) -----------

@@ -109,6 +109,12 @@ print("the parts add up:", np.allclose(parts, total.coefficients, rtol=1e-14, at
 the parts add up: True
 ```
 
+```{recipe-figure} incident-fields
+```
+
+```{recipe-figure} incident-fields-wave
+```
+
 ## Measure the absorption of one region
 
 {py:obj}`gfem.power_flow` on a source's total field is the net power leaving a

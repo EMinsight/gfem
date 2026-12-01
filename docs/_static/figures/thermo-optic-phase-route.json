@@ -1,0 +1,41 @@
+{
+ "figure": "thermo-optic-phase-route",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Temperature rise along the 20 um route through the core of a 3D heater dissipating 1 mW, against the section's value at the same point for the same power per length",
+ "axes": [
+  {
+   "x": "position along the route $z$ (\u00b5m)",
+   "y": "temperature rise (K)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

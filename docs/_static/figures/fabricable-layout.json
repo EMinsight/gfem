@@ -1,0 +1,59 @@
+{
+ "figure": "fabricable-layout",
+ "format": "png",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Two maps of a 3 um square design area, in the fraction of each pixel that is solid from 0 to 1: left, the filtered density, a soft quarter ring from the left edge to the bottom edge; right, the pattern contoured from it at a threshold of 0.5, the same ring with sharp edges",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "density (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "density (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_magnitude"
+  ],
+  "dark": [
+   "gfem_magnitude_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "density (dimensionless)"
+  }
+ ],
+ "vectors": [],
+ "media": []
+}

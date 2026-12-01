@@ -173,6 +173,9 @@ print(f"phase slope {slope / k0:.4f} k0")
 phase slope -1.0000 k0
 ```
 
+```{recipe-figure} point-dipoles
+```
+
 - The cost is one solve per port plus one point overlap per dipole; the values
   match the solved source fields to about $10^{-9}$ relative here.
 - On this line $\mathbf{E}_1$ is the TEM field, so $|b|^2$ is the same at every

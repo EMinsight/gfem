@@ -1,0 +1,67 @@
+{
+ "figure": "sax-circuit-bend",
+ "format": "png",
+ "size_px": [
+  600,
+  374
+ ],
+ "alt": "Out-of-plane electric field at 1550 nm of the 2D bend that makes the arms of the interferometer, over one period: the wave enters from the left, follows the arc and leaves downward, while part of it radiates outward; the core is outlined",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_z$ (kV/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -32.363397611164295,
+   "vmax": 32.363397611164295,
+   "norm": "linear",
+   "data_max": 32.363397611164295,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_z$ (kV/m)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "video"
+ ],
+ "video": {
+  "frames": 32,
+  "fps": 16,
+  "size_px": [
+   1200,
+   748
+  ]
+ }
+}

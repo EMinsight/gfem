@@ -116,6 +116,9 @@ L* = 3.195 um, T(L*) = 0.95248
  10.0 um  0.8853
 ```
 
+```{recipe-figure} mode-cascade-sweep
+```
+
 To plot the sweep:
 
 ```python
@@ -276,6 +279,9 @@ print(f"T cascade {t_cascade:.5f}, T full solve {t_full:.5f}")
 
 ```text
 T cascade 0.95248, T full solve 0.95248
+```
+
+```{recipe-figure} mode-cascade-field
 ```
 
 ## Limits

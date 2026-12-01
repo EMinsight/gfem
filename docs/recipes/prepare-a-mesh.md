@@ -93,6 +93,9 @@ print(mesh.imported_nodes.max(axis=0))  # m: the far corner of the line
 [0.04  0.006 0.001]
 ```
 
+```{recipe-figure} prepare-a-mesh
+```
+
 - `length_unit` is the unit of the file's coordinates, one of `gfem.mesh.LENGTH_UNITS`
   (default `"um"`, what gsim writes). A wrong unit shifts every length by a
   power of ten: the far corner above should read 40 mm, 6 mm, 1 mm.

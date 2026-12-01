@@ -1,0 +1,45 @@
+{
+ "figure": "depletion-phase-shifter-junction",
+ "format": "svg",
+ "size_px": [
+  600,
+  403
+ ],
+ "alt": "Junction capacitance per length falling and intrinsic RC bandwidth rising with reverse bias from 0 to 4 volts for the silicon PN rib",
+ "axes": [
+  {
+   "x": null,
+   "y": "capacitance $C'$ (nF/m)"
+  },
+  {
+   "x": "reverse bias $-V$ (V)",
+   "y": "bandwidth $f_{RC}$ (GHz)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

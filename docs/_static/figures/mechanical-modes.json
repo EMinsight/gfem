@@ -1,0 +1,69 @@
+{
+ "figure": "mechanical-modes",
+ "format": "png",
+ "size_px": [
+  600,
+  182
+ ],
+ "alt": "Vertical displacement of the first mode of a 0.5 um thick glass plate (974.6 MHz, wavenumber 2 rad per um along the guide) over one period: the 3 um suspended film moves up and down as a whole between the two clamped frames, and the warped outline shows the motion enlarged",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u|$"
+  }
+ ],
+ "dimensionless": [
+  "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u|$"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -0.9999999999999999,
+   "vmax": 0.9999999999999999,
+   "norm": "linear",
+   "data_max": 0.9999999999999999,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u|$"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "video"
+ ],
+ "video": {
+  "frames": 32,
+  "fps": 16,
+  "size_px": [
+   1200,
+   364
+  ]
+ }
+}

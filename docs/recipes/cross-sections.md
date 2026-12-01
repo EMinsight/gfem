@@ -125,6 +125,9 @@ Mie at a_vol = 0.2410 um: [0.6053 0.2263 0.3789] um^2
 error: [-0.67 -2.19  0.23] %
 ```
 
+```{recipe-figure} cross-sections
+```
+
 The absorption converges slowest: it lives inside the sphere, where the
 wavelength is half the vacuum one. Elements of about a sixth of that inner
 wavelength bring each of the three within 0.5 % of Mie.

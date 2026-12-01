@@ -73,6 +73,9 @@ resonance 1526.36 nm, T_min 0.776
 FWHM 26.3 GHz, loaded Q 7477
 ```
 
+```{recipe-figure} kerr-ring-bistability-resonance
+```
+
 - The ring is under-coupled and its Q is limited by the radiation of the bend,
   so a wider gap lowers the dip's depth, not its width.
 - The core is meshed at 0.06 µm, about $\lambda/(7n)$. In a 2 µm ring a
@@ -179,6 +182,9 @@ ax.set_xlabel("incident power (MW/m)")
 ax.set_ylabel("transmission")
 ax.legend()
 fig.savefig("kerr_ring_bistability.png", dpi=150)
+```
+
+```{recipe-figure} kerr-ring-bistability
 ```
 
 ## What the powers mean

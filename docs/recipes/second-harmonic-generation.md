@@ -173,6 +173,9 @@ harmonic mode 2: n_eff 2.1228, eta_norm 20.8 %/(W cm^2)
 harmonic mode 3: n_eff 2.1010, eta_norm 1.1e+04 %/(W cm^2)
 ```
 
+```{recipe-figure} second-harmonic-generation-modes
+```
+
 - A mode nearly orthogonal to the pump's square gives an efficiency a million
   times lower, as the first one here. The coupled mode is the quasi-TE
   fundamental, the third at 775 nm.
@@ -275,6 +278,9 @@ for lam, db, r in zip(wavelength, delta_beta, ratio, strict=True):
 1550.0 nm: Delta beta 1.579e+06 1/m, efficiency 0.715 %
 1551.0 nm: Delta beta 1.579e+06 1/m, efficiency 0.667 %
 1552.0 nm: Delta beta 1.578e+06 1/m, efficiency 0.541 %
+```
+
+```{recipe-figure} second-harmonic-generation
 ```
 
 - The group-velocity mismatch, $\mathrm{d}\Delta\beta/\mathrm{d}\omega =

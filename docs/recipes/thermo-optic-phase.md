@@ -72,6 +72,9 @@ phase per watt: 139.3 rad/W
 P_pi = 22.55 mW
 ```
 
+```{recipe-figure} thermo-optic-phase
+```
+
 - The {term}`thermo-optic phase` is a delay ({doc}`../conventions`,
   "Temperature and thermo-optic phase").
 - A heater of length $L$ dissipating $P$ gives $P' = P / L$ and the phase
@@ -148,6 +151,9 @@ R: 31.056 ohm, R' L: 31.056 ohm
 route phase at 1 mW: 0.13932 rad
 section phase x L:   0.13934 rad
 P_pi = 22.55 mW
+```
+
+```{recipe-figure} thermo-optic-phase-route
 ```
 
 The two agree to 2 × 10⁻⁴, the difference between the 3D mesh, coarser
