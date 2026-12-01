@@ -170,6 +170,9 @@ peak density 0.01075 pairs/(s Hz)
 brightness 1.075e+07 pairs/s/GHz/mW = 1.307e+09 pairs/s/nm/mW
 ```
 
+```{recipe-figure} photon-pair-sources
+```
+
 The density is also the mean number of pairs per mode: above 0.1
 `gfem.HighGainWarning` says the result is off by more than 3 %. A longer guide
 narrows the matched band, a period that is off detunes it:
@@ -220,6 +223,9 @@ JointSpectrum(601 x 601 grid, 0.0324 pairs/pulse, purity 0.03338, Schmidt number
 signal photon: 9.33 THz FWHM, 28 THz band
 pairs per pulse 0.0324
 pairs per second at 100 MHz: 3.24e+06
+```
+
+```{recipe-figure} photon-pair-sources-jsa
 ```
 
 - The photons are as wide as the matching allows, strongly correlated and far

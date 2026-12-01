@@ -159,6 +159,9 @@ Stokes gain 1749.27, pump loss -1890.36 /(W m)
 -(w_b/w_a) g_ab = -1890.36
 ```
 
+```{recipe-figure} raman-gain
+```
+
 Entry $[a, b]$ is the gain of wave $a$ per watt of wave $b$: positive when
 $a$ lies below $b$, negative above. A pump result and a Stokes result on a
 frequency grid give the gain spectrum of the guide as a column of the matrix,

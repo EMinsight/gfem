@@ -1,0 +1,97 @@
+{
+ "figure": "second-harmonic-generation-modes",
+ "format": "png",
+ "size_px": [
+  600,
+  480
+ ],
+ "alt": "Horizontal electric field of the quasi-TE pump mode at 1550 nm and of the third mode at 775 nm of an x-cut lithium niobate ridge, with arrows of the transverse field at the instant of its peak",
+ "axes": [
+  {
+   "x": null,
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_x$ at 1550 nm (MV/m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_x$ at 775 nm (MV/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -30.258084846749565,
+   "vmax": 30.258084846749565,
+   "norm": "linear",
+   "data_max": 30.258084846749565,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_x$ at 1550 nm (MV/m)"
+  },
+  {
+   "kind": "signed",
+   "vmin": -34.81439773045357,
+   "vmax": 34.81439773045357,
+   "norm": "linear",
+   "data_max": 34.81439773045357,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_x$ at 775 nm (MV/m)"
+  }
+ ],
+ "vectors": [
+  {
+   "style": "quiver",
+   "quantity": "field",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    23,
+    13
+   ]
+  },
+  {
+   "style": "quiver",
+   "quantity": "field",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    23,
+    13
+   ]
+  }
+ ],
+ "media": []
+}

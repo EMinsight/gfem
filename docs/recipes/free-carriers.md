@@ -156,6 +156,9 @@ for i, wl in enumerate(wavelength):
 1650 nm: N 3.05e+22 /m^3, free-carrier loss 2.286 dB/cm
 ```
 
+```{recipe-figure} free-carriers
+```
+
 ## Limits
 
 - Carriers are uniform over the regions you name. Carriers that stay where

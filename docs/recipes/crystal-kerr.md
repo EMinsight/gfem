@@ -144,6 +144,9 @@ TE: gamma 1.3247 /(W m), scalar n_e route -0.0654
 TM: gamma 0.9891 /(W m), scalar n_e route -0.0034
 ```
 
+```{recipe-figure} crystal-kerr
+```
+
 - The scalar index of the axis a mode mostly sees is close to the matrix for
   TM (0.3 % here, the small ordinary share of its field) and 6.5 % low for TE.
 - The index matrix works from `eps_r` and `axes` alone. A `MaterialField`

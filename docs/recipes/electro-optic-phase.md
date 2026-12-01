@@ -118,6 +118,9 @@ arm b / arm a: -1.00262
 V_pi L of arm a: 3.211 V cm
 ```
 
+```{recipe-figure} electro-optic-phase
+```
+
 - `delta_n_eff_per_volt` is $\partial n_\mathrm{eff}/\partial V$ for 1 V on the
   terminal whose potential was given: the shift is linear in the drive, and one
   electrostatic solve serves every voltage.
@@ -194,6 +197,9 @@ for m in (1, 2):
 ```text
 mode 1: n_eff 1.9250, TE fraction 0.011
 mode 2: n_eff 1.9076, TE fraction 0.994
+```
+
+```{recipe-figure} electro-optic-phase-mode
 ```
 
 - **Closed-form checks want electric side walls.** A window's sides are

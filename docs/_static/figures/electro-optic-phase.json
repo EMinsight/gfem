@@ -1,0 +1,70 @@
+{
+ "figure": "electro-optic-phase",
+ "format": "png",
+ "size_px": [
+  600,
+  230
+ ],
+ "alt": "Electrostatic potential of the push-pull lithium niobate modulator section with 1 V on the signal electrode and the grounds at 0 V, with arrows of the static field crossing both ridges in opposite directions",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "potential $\\varphi$ (V)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#c4c4c4"
+  ],
+  "dark": [
+   "#474747",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -1.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "potential $\\varphi$ (V)"
+  }
+ ],
+ "vectors": [
+  {
+   "style": "quiver",
+   "quantity": "field",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    21,
+    10
+   ]
+  }
+ ],
+ "media": []
+}

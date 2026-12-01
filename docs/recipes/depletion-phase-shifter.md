@@ -126,6 +126,9 @@ n_eff of the carrier-free section: 2.56758
 0 to -4 V: V_pi L 1.74 V cm
 ```
 
+```{recipe-figure} depletion-phase-shifter
+```
+
 - $V_\pi L = \lambda|\Delta V|/(2|\Delta n_\mathrm{eff}|)$, in the shift
   between the two biases. The loss is $20\log_{10}e$ times `attenuation`, the
   amplitude rate, in dB/m.
@@ -200,6 +203,9 @@ print(f"1/C'^2 against V, -1 to -4 V: {100 * deviation:.1f} % from a line")
  -3.0 V: C' 0.230 nF/m, R' 6.22 mohm m, f_RC 111 GHz
  -4.0 V: C' 0.210 nF/m, R' 6.10 mohm m, f_RC 124 GHz
 1/C'^2 against V, -1 to -4 V: 1.5 % from a line
+```
+
+```{recipe-figure} depletion-phase-shifter-junction
 ```
 
 - $C'$ falls with the reverse bias as the depletion layer widens. From

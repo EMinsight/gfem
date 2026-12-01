@@ -1,0 +1,41 @@
+{
+ "figure": "crystal-kerr",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Kerr coefficient of a silicon strip against the rotation of its crystal about the vertical axis, from a guide along [001] through [110] at 45 degrees, with the estimate of a uniform horizontal field",
+ "axes": [
+  {
+   "x": "crystal rotation about the vertical axis (\u00b0)",
+   "y": "$\\mathrm{Re}\\,\\gamma_\\mathrm{NL}$ (1/(W m))"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

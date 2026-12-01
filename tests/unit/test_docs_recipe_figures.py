@@ -35,20 +35,7 @@ INFRASTRUCTURE = {
 }
 # Recipes with an output block and no figure yet. A figure removes its entry
 # (a stale entry fails), so the list only shrinks.
-PENDING = {
-    "recipes/crystal-kerr",
-    "recipes/depletion-phase-shifter",
-    "recipes/electro-optic-gradient",
-    "recipes/electro-optic-phase",
-    "recipes/free-carriers",
-    "recipes/kerr-ring-bistability",
-    "recipes/metasurface-second-harmonic",
-    "recipes/mode-shape-gradients",
-    "recipes/photon-pair-sources",
-    "recipes/raman-gain",
-    "recipes/second-harmonic-generation",
-    "recipes/waveguide-nonlinearity",
-}
+PENDING: set[str] = set()
 
 # The caps keep the site small: the largest committed card is 148 KB, and
 # about 60 recipes x 1.3 figures x 2 themes x 50 KB is about 8 MB.

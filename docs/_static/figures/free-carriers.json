@@ -1,0 +1,41 @@
+{
+ "figure": "free-carriers",
+ "format": "svg",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Free-carrier absorption of a 500 nm by 220 nm silicon strip carrying 100 mW with a 1 ns lifetime, against wavelength from 1450 to 1650 nm",
+ "axes": [
+  {
+   "x": "wavelength (nm)",
+   "y": "free-carrier loss (dB/cm)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

@@ -1,0 +1,57 @@
+{
+ "figure": "photon-pair-sources-jsa",
+ "format": "png",
+ "size_px": [
+  600,
+  346
+ ],
+ "alt": "Joint spectral intensity of the photon pairs made by a 1 ps pulse in the 5 mm poled ridge, a narrow ridge along the line of constant pump frequency across a 28 THz band",
+ "axes": [
+  {
+   "x": "idler frequency (THz)",
+   "y": "signal frequency (THz)"
+  },
+  {
+   "x": null,
+   "y": "joint spectral intensity $|f|^2$, relative to its peak (1)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_magnitude"
+  ],
+  "dark": [
+   "gfem_magnitude_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "joint spectral intensity $|f|^2$, relative to its peak (1)"
+  }
+ ],
+ "vectors": [],
+ "media": []
+}

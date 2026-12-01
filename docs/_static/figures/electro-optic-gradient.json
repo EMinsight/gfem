@@ -1,0 +1,41 @@
+{
+ "figure": "electro-optic-gradient",
+ "format": "svg",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Voltage-length product of arm a of the lithium niobate modulator against the electrode gap from 3 to 4 micrometres, remeshed sections and the straight line of the adjoint slope at 3.5 micrometres",
+ "axes": [
+  {
+   "x": "electrode gap (\u00b5m)",
+   "y": "$V_\\pi L$ (V cm)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

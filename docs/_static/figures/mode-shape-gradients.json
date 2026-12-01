@@ -1,0 +1,46 @@
+{
+ "figure": "mode-shape-gradients",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Group index of the TE10 mode of a filled rectangular guide against the scale of its section, the stencil and the closed form agreeing, with the slope that the adjoint gives at zero",
+ "axes": [
+  {
+   "x": "face scale $s$ (1)",
+   "y": "group index $n_g$"
+  }
+ ],
+ "dimensionless": [
+  "face scale $s$ (1)",
+  "group index $n_g$"
+ ],
+ "colours": {
+  "light": [
+   "#1baf7a",
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#199e70",
+   "#333333",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

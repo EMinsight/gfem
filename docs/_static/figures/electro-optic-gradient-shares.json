@@ -1,0 +1,43 @@
+{
+ "figure": "electro-optic-gradient-shares",
+ "format": "svg",
+ "size_px": [
+  600,
+  288
+ ],
+ "alt": "Share of the phase of arm a carried by each tensor entry and each static permittivity, the tensor entries adding to one and the others to zero",
+ "axes": [
+  {
+   "x": "share of the phase, $x\\,\\partial\\varphi/\\partial x\\,/\\,\\varphi$ (1)",
+   "y": "input"
+  }
+ ],
+ "dimensionless": [
+  "input"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

@@ -161,6 +161,9 @@ sum eps dphi/deps / phi: +1.0e-15
 V dphi/dV / phi:         1.000000
 ```
 
+```{recipe-figure} electro-optic-gradient-shares
+```
+
 $r_{33}$ earns almost all of the phase, since the TE mode's field and the
 static field both lie along the crystal's $z$; $r_{22}$ gives none, its axis
 being along the guide. A larger static permittivity of the crystal pushes the
@@ -298,6 +301,9 @@ print(f"d/dg:    {float(d_g) * um:+.4f} V cm per um")
 V_pi L:  3.211 V cm
 d/dw:    -0.0831 V cm per um
 d/dg:    +0.9470 V cm per um
+```
+
+```{recipe-figure} electro-optic-gradient
 ```
 
 - **Move the ridge in both meshes.** With the window alone, the static field
