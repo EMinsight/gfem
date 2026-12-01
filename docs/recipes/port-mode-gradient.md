@@ -221,8 +221,10 @@ gradient -0.332319, central difference -0.332319
 - **Diagnostics.** `residual` raises {py:obj}`gfem.NonDifferentiableError`
   with a design at the face (wrap it in `jax.lax.stop_gradient`), and so does
   `mode.e_field.at(points)` for node coordinates, whose points stay put;
-  {py:obj}`gfem.characteristic_impedance` is not differentiable, `Z_PV` along
-  the port's `voltage_path` is.
+  {py:obj}`gfem.characteristic_impedance` is differentiable except by node
+  coordinates, by the $\mu_r$ beside the port, a bend or a PML (it reads them
+  at their values), and inside `jax.jit`; `Z_PV` along the port's
+  `voltage_path` is differentiable by those.
 - **Voltage path.** An end on a moving conductor, or a path along a moving
   interface, gives $Z_{PV}$ a kink (a few percent); place it inside elements,
   across the gap.

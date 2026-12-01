@@ -1089,6 +1089,7 @@ class PortModeField:
         self._build: Callable[[], tuple] | None = None
         self._vector: jax.Array | None = None
         self._locate: Callable[..., ModeSpace] | None = None
+        self._real: Callable[[], ModeSpace] | None = None
         self._port = space.section.port.name
         # whether the solve's node coordinates were traced (a concrete field's
         # were not): an overlap needs the model's to be traced alike
@@ -1108,6 +1109,7 @@ class PortModeField:
         unit: str = "V/m",
         traced_nodes: bool = False,
         bend: Bend | None = None,
+        real: Callable[[], ModeSpace] | None = None,
     ) -> PortModeField:
         """Internal: the field as a JAX array of its full DOF vector, per frequency.
 
@@ -1117,13 +1119,16 @@ class PortModeField:
         values of traced node coordinates), and ``locate(point_read=True)``
         raises when the node coordinates are traced. ``traced_nodes`` records
         that the solve's node coordinates were traced: the vector then carries
-        their derivative.
+        their derivative. ``real()`` gives the space of the solve itself, with
+        the section's material values (``locate`` has placeholders): what a
+        line integral of the magnetic field or the mode's power reads.
         """
         field = object.__new__(cls)
         field._parts = None
         field._build = None
         field._vector = vector
         field._locate = locate
+        field._real = real
         field._bend = bend
         field._port = port
         field._traced_nodes = traced_nodes
@@ -1152,6 +1157,7 @@ class PortModeField:
         field._bend = bend
         field._vector = None
         field._locate = None
+        field._real = None
         field._port = port
         field._traced_nodes = False
         field.quantity, field.unit = quantity, unit

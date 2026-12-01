@@ -636,9 +636,9 @@ RAISES_LABELS = {
         "A port mode's field at points (`PortModeField.at`), with respect to "
         "node coordinates (`gamma`, `n_eff` and `Z_PV` differentiate)"
     ),
-    "characteristic_impedance of a traced mode": (
-        "`characteristic_impedance` of a port mode inside `jax.grad` (`Z_PV` on "
-        "the result differentiates)"
+    "characteristic_impedance of a traced mode x node coordinates": (
+        "`characteristic_impedance` of a port mode, with respect to node "
+        "coordinates (`Z_PV` on the result differentiates)"
     ),
     "driven x port mode residual at a port-face design": (
         "The `residual` of a wave port's mode in a driven result, with respect "

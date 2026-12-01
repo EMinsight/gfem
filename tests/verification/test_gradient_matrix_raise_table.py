@@ -3228,18 +3228,9 @@ def test_a_field_cotangent_under_wanted_nodes_is_not_refused_by_the_rule():
     assert "diagnostic" in rule.nondifferentiable_output("residual", ())
 
 
-def test_the_characteristic_impedance_of_a_traced_mode_raises_at_call_time():
-    def impedance(eps):
-        mode, _ = _plate_mode(eps)
-        return jnp.real(
-            gfem.characteristic_impedance(mode, voltage_path=PORT_FACE_PATH)[0]
-        )
-
-    with pytest.raises(
-        gfem.NonDifferentiableError,
-        match="characteristic_impedance is not differentiable",
-    ):
-        jax.grad(impedance)(4.0)
+def test_the_characteristic_impedance_of_a_traced_mode_refuses_node_coordinates():
+    with pytest.raises(gfem.NonDifferentiableError, match=r"PortModeResult\.Z_PV"):
+        _out_characteristic_impedance_at_nodes(None)
 
 
 @pytest.fixture
@@ -3691,14 +3682,20 @@ def _out_port_mode_field_at_nodes(_request):
     jax.grad(field)(jnp.asarray(model.mesh.nodes))
 
 
-def _out_characteristic_impedance_of_a_traced_mode(_request):
-    def impedance(eps):
-        mode, _ = _plate_mode(eps)
+def _out_characteristic_impedance_at_nodes(_request):
+    # the impedance reads the section's nodes at their values: Z_PV is the route
+    _, model = _plate_mode(4.0)
+
+    def impedance(nodes):
+        moved = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(model.mesh), [nodes]
+        )
+        mode = gfem.solve(model.replace(mesh=moved), gfem.PortMode("p1", 10e9))
         return jnp.real(
             gfem.characteristic_impedance(mode, voltage_path=PORT_FACE_PATH)[0]
         )
 
-    jax.grad(impedance)(4.0)
+    jax.grad(impedance)(jnp.asarray(model.mesh.nodes))
 
 
 def _out_driven_port_mode_residual(request):
@@ -5725,10 +5722,10 @@ OUT_OF_SCOPE = [
         r"PortModeField\.at reads the mode at fixed",
     ),
     (
-        "characteristic_impedance of a traced mode",
-        _out_characteristic_impedance_of_a_traced_mode,
+        "characteristic_impedance of a traced mode x node coordinates",
+        _out_characteristic_impedance_at_nodes,
         gfem.NonDifferentiableError,
-        "characteristic_impedance is not differentiable",
+        r"reads the node coordinates.*PortModeResult\.Z_PV",
     ),
 ]
 
