@@ -1,0 +1,44 @@
+{
+ "figure": "vortex-beam-torque",
+ "format": "svg",
+ "size_px": [
+  600,
+  278
+ ],
+ "alt": "Torque on an absorbing sphere times the frequency over the absorbed power, for Laguerre-Gaussian beams of charge minus 2 to 2 in both circular polarizations, against the angular momentum m per photon: the points sit on the line of slope 1",
+ "axes": [
+  {
+   "x": "angular momentum $m = \\ell + \\sigma$ (dimensionless)",
+   "y": "$\\tau_z\\,\\omega / P_\\mathrm{abs}$ (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "angular momentum $m = \\ell + \\sigma$ (dimensionless)",
+  "$\\tau_z\\,\\omega / P_\\mathrm{abs}$ (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

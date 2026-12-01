@@ -1,0 +1,62 @@
+{
+ "figure": "incident-fields",
+ "format": "render",
+ "alt": "Magnitude of the field a sphere of radius 0.25 um scatters from a plane wave at 30 degrees from the vertical, in the plane of incidence: it is strongest on and around the sphere and falls away from it",
+ "still": "incident-fields",
+ "kind": "magnitude",
+ "size": [
+  1280,
+  800
+ ],
+ "camera": {
+  "azimuth_deg": -60.0,
+  "elevation_deg": 30.0,
+  "view_angle_deg": 20.0,
+  "up": [
+   0,
+   0,
+   1
+  ]
+ },
+ "light": {
+  "ground": "#f2f2f2",
+  "colormaps": [
+   "gfem_magnitude"
+  ],
+  "solids": [
+   "#c4c4c4"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "dark": {
+  "ground": "#1b1b1b",
+  "colormaps": [
+   "gfem_magnitude_dark"
+  ],
+  "solids": [
+   "#6b6b6b"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 2.0406499126558555,
+   "norm": "linear",
+   "data_max": 2.0406499126558555,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "|E_s| (V/m)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "scene"
+ ]
+}

@@ -99,6 +99,9 @@ rcp_m2: m = -1, tau_z omega / P_abs = -0.9988
 lcp_1: m = +0, tau_z omega / P_abs = -0.0006
 ```
 
+```{recipe-figure} vortex-beam-torque
+```
+
 The torque reverses with $m$, and the beam of $m = 0$ (`"LCP"` at
 $\ell = 1$, where the spin cancels the charge) twists the sphere not at all,
 though it heats it more than any other. The torque about the beam's axis is

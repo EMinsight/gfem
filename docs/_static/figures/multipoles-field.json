@@ -1,0 +1,74 @@
+{
+ "figure": "multipoles-field",
+ "format": "render",
+ "alt": "Magnitude of the total electric field of a plane wave on a sphere of index 3.5 at its first Kerker point, in the plane of the wave, with streamlines of the power flow: the tubes run straight up the z axis, with the sphere's field around them",
+ "still": "multipoles-field",
+ "kind": "magnitude",
+ "size": [
+  1280,
+  800
+ ],
+ "camera": {
+  "azimuth_deg": -60.0,
+  "elevation_deg": 30.0,
+  "view_angle_deg": 20.0,
+  "up": [
+   0,
+   0,
+   1
+  ]
+ },
+ "light": {
+  "ground": "#f2f2f2",
+  "colormaps": [
+   "gfem_magnitude"
+  ],
+  "solids": [
+   "#262626",
+   "#c4c4c4"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "dark": {
+  "ground": "#1b1b1b",
+  "colormaps": [
+   "gfem_magnitude_dark"
+  ],
+  "solids": [
+   "#6b6b6b",
+   "#ececea"
+  ],
+  "dropped": [
+   "scalar bar"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 3.6523684852601757,
+   "norm": "linear",
+   "data_max": 3.6523684852601757,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "|E| (V/m)"
+  }
+ ],
+ "vectors": [
+  {
+   "style": "tubes",
+   "quantity": "power flow",
+   "phase": null,
+   "colour": "ink",
+   "grid": [
+    25
+   ]
+  }
+ ],
+ "media": [
+  "scene"
+ ]
+}

@@ -147,6 +147,9 @@ E, l = 1, 2: Mie 0.1869 1.98e-04 um^2, error [2.07 4.76] %
 M, l = 1, 2: Mie 0.1869 9.95e-06 um^2, error [ -2.27 -27.3 ] %
 ```
 
+```{recipe-figure} multipoles
+```
+
 The dipoles agree with the series to about 2 %; the quadrupoles' larger
 relative errors cost nothing in the sum. The errors belong to this mesh and
 order.
@@ -204,6 +207,9 @@ print(f"backward / forward intensity = {backward / forward:.2e}")
 p_x = 1.4971e-30-5.2638e-31j C m, m_y / v = 1.4739e-30-4.8862e-31j C m
 (m_y / v) / p_x = 0.9784+0.0176j
 backward / forward intensity = 2.34e-04
+```
+
+```{recipe-figure} multipoles-field
 ```
 
 The dipoles are equal to a few percent, and the backward intensity is four
