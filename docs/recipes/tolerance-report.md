@@ -1,6 +1,6 @@
 # Fabrication tolerance and yield
 
-A foundry gives a width as "±0.3 µm" and a substrate as $\varepsilon_r \pm 0.2$. How much do
+A foundry gives a strip edge as "±0.3 mm" and a substrate as $\varepsilon_r \pm 0.2$. How much do
 the S-parameters you designed for move under those spreads, which spread
 dominates, and what fraction of devices still meets the specification?
 {py:obj}`gfem.tolerance_report` differentiates your forward model at the nominal
@@ -95,6 +95,8 @@ Mean shift: |S21|² at 5 GHz -0.00028, |S21|² at 8 GHz +3.8e-06.
 - `walls(p["edge bias"])` is a {py:obj}`gfem.shape.boundary_morph` called with a
   scalar: every moving node moves by that length along its normal, positive
   when the conductor, void or `grows` volume grows ({doc}`shape-gradient`).
+  Lengths are in metres whatever the mesh's `length_unit`, so `300e-6` is the
+  ±0.3 mm wall bias, and the report prints it as ±0.0003.
 - A {py:obj}`gfem.Material` holds constants, so the permittivity goes through a
   {py:obj}`gfem.MaterialField.uniform`, rebuilt with `dataclasses.replace`.
 - A tolerance $t$ is the half-width of "$\pm t$", read as three standard
