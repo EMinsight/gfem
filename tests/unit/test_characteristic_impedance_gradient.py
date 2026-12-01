@@ -76,7 +76,6 @@ def test_the_traced_value_equals_the_concrete_one(kind):
 
 
 @pytest.mark.parametrize("kind", PATHS)
-@pytest.mark.parametrize("kind", PATHS)
 def test_the_traced_value_equals_the_concrete_one_on_a_lossy_section(kind):
     # a lossy fill (negative imaginary part of eps_r under exp(+i omega t)):
     # Z is complex, and the sign fold and conj(P) are exercised
@@ -121,6 +120,7 @@ def test_the_traced_value_equals_the_concrete_one_beside_a_pml(tmp_path, kind):
     np.testing.assert_allclose(seen[-1], concrete, rtol=1e-9)
 
 
+@pytest.mark.parametrize("kind", PATHS)
 def test_the_gradient_by_the_permittivity_matches_a_central_difference(kind):
     def z_real(eps):
         return jnp.real(_impedance(_model(eps), kind))
