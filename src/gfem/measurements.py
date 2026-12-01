@@ -715,7 +715,9 @@ def characteristic_impedance(
     a line with conductor loss has :math:`\mathrm{Im}\, Z < 0`. For a wave
     port declared with a ``voltage_path`` the result already holds
     :math:`Z_{PV}` along it as ``Z_PV``; this measures any definition along
-    any path, after the solve. Not differentiable; ``Z_PV`` on the result is.
+    any path, after the solve. Inside `jax.grad` it differentiates by the
+    material values, laws, sheets, impedances and the frequency of the solve,
+    not by node coordinates (:math:`\\mu_r`, a bend or a layer: see Raises).
 
     On a cross-section cut by a perfectly matched layer (`gfem.PML`),
     :math:`P` counts the section outside the layer only, so the
@@ -757,7 +759,10 @@ def characteristic_impedance(
             `jax.vmap`).
         NonDifferentiableError: A path is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap` from their arguments; pass a fixed value.
-            Or ``mode`` is traced (a port mode solved inside them).
+            Or ``mode`` is traced (a port mode solved inside `jax.grad`) by
+            the node coordinates, the :math:`\mu_r` of a region beside the
+            port, a bend or a layer, which the impedance reads at their values
+            (:math:`Z_{PV}` on the result differentiates by them).
     """
     from gfem._sweep.port_mode import path_current, path_voltage, planar
     from gfem.results import PortModeResult
@@ -768,13 +773,6 @@ def characteristic_impedance(
             f"{type(mode).__name__}."
         )
     field = mode.e_field if mode.e_field is not None else mode.h_field
-    if field is not None and getattr(field, "_vector", None) is not None:
-        raise NonDifferentiableError(
-            "characteristic_impedance is not differentiable in this version. "
-            "Z_PV along the port's own voltage_path is (PortModeResult.Z_PV, "
-            "WavePort(voltage_path=...)). Compute it outside jax.grad, or from "
-            "jax.lax.stop_gradient(mode)."
-        )
     if field is not None and len(field.normal) == 2:
         # a 2-component normal (or an Hz field): the mode of a line port
         raise entry_refusal("characteristic_impedance")
@@ -799,6 +797,8 @@ def characteristic_impedance(
             "port's mode field is not available. Port modes are constants of the "
             "solve: solve gfem.PortMode for the port outside the transformation."
         )
+    if field._vector is not None:  # noqa: SLF001
+        return _traced_impedance(mode, field, paths)
     space, basis, coords = planar(field._space), field._basis, field._coords  # noqa: SLF001
     frequency = np.asarray(mode.frequency, float)
     gamma = np.asarray(mode.gamma, complex)
@@ -839,6 +839,82 @@ def characteristic_impedance(
     if amps is not None:
         return jnp.asarray(2.0 * power / np.abs(amps) ** 2)
     raise AssertionError  # unreachable: a path was given
+
+
+def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> jax.Array:
+    r"""`characteristic_impedance` of a mode traced by JAX.
+
+    The functionals of the paths and the power's two forms are built on the
+    host from the solve's own section, one column per DOF (the identity
+    basis), and contracted with the traced DOF vector, :math:`\gamma` and the
+    frequency in JAX: the same sums as the concrete path, differentiable by
+    whatever the mode is. What the host functionals read (the permeability,
+    the bend, the layer, the nodes) is refused where it is traced.
+    """
+    from jax.experimental import sparse as jsparse
+
+    from gfem._sweep.port_mode import (
+        _voltage_functional,
+        _voltage_rule,
+        current_functionals,
+        planar,
+    )
+
+    if field._real is None:  # noqa: SLF001
+        raise NonDifferentiableError(
+            "characteristic_impedance is not available for this traced port mode."
+        )
+    space = planar(field._real())  # noqa: SLF001
+    vector = jnp.asarray(field._vector)  # noqa: SLF001
+    identity = np.eye(vector.shape[1])
+    scale = space.section.scale
+    omega = 2 * jnp.pi * jnp.asarray(mode.frequency, float)
+    gamma = jnp.asarray(mode.gamma, complex)
+    volts = amps = None
+    if "voltage_path" in paths:
+        rule = _voltage_rule(
+            space.section,
+            paths["voltage_path"],
+            mode.port,
+            subject="characteristic_impedance",
+        )
+        volts = vector @ jnp.asarray(_voltage_functional(space, identity, rule))
+    if "current_path" in paths:
+        ln, lt = current_functionals(
+            space,
+            identity,
+            paths["current_path"],
+            mode.port,
+            "characteristic_impedance",
+        )
+        amps = (
+            1j
+            / (omega * const.mu_0 * scale)
+            * (vector @ jnp.asarray(ln) + gamma * scale * (vector @ jnp.asarray(lt)))
+        )
+    if volts is not None and amps is not None:
+        z = volts / amps
+        return jnp.where(z.real < 0, -z, z)
+    # the power form lives on the free DOFs: P = 1/2 s i / (omega mu_0) *
+    # (z G z^* + gamma^* s z T z^*), as `PortModeSpace.power`
+    g_form, t_form = space.power_forms
+    z = vector[:, jnp.asarray(space.free)]
+
+    def bilinear(form: Any) -> jax.Array:
+        matrix = jsparse.BCOO.from_scipy_sparse(form.tocsr())
+        return jnp.einsum("fi,fi->f", z, (matrix @ z.conj().T).T)
+
+    power = (
+        0.5
+        * scale
+        * 1j
+        / (omega * const.mu_0)
+        * (bilinear(g_form) + jnp.conj(gamma * scale) * bilinear(t_form))
+    )
+    if volts is not None:
+        return jnp.abs(volts) ** 2 / (2.0 * jnp.conj(power))
+    assert amps is not None  # noqa: S101 - a path was given
+    return 2.0 * power / jnp.abs(amps) ** 2
 
 
 def _impedance_path(value: Any, what: str) -> np.ndarray:
