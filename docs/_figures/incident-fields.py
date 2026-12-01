@@ -7,17 +7,19 @@ SAMPLES = 221
 CUT_UM = 0.0  # the plane of incidence
 AVERAGE_UM = (-0.04, -0.02, 0.0, 0.02, 0.04)  # planes averaged across y
 SMOOTH_UM = 0.02  # Gaussian width in the plane
-THETA = 3.141592653589793 / 6  # the wave's angle from +z
 
 
 def compute(ns):
     r"""$E_y$ (total) and $|\mathbf{E}_s|$ (scattered) on the plane $y = 0$, V/m."""
     import numpy as np
     from gfem_recipe_figures import boundary, grid
+    from scipy.constants import c
     from scipy.ndimage import gaussian_filter
 
     side = np.linspace(-HALF_UM, HALF_UM, SAMPLES) * 1e-6
-    k_hat = np.array([np.sin(THETA), 0.0, np.cos(THETA)])
+    theta = float(ns["theta"])  # the wave's angle from +z
+    k_hat = np.array([np.sin(theta), 0.0, np.cos(theta)])
+    k0 = 2.0 * np.pi * float(ns["f"]) / c
     # The field's normal component jumps across element faces (the mesh is about
     # half a wavelength coarse), which draws the elements on a fine grid. The
     # total field is averaged over five planes 0.02 um apart and smoothed over
@@ -30,7 +32,7 @@ def compute(ns):
     points, shape = grid(x=side, y=CUT_UM * 1e-6, z=side)
     # The scattered field is the total minus the wave itself, written out: the
     # solver's incident part is its projection on the mesh, rough near the layer.
-    wave = np.exp(-2j * np.pi / 1e-6 * points @ k_hat)[:, None] * np.array([0, 1, 0])
+    wave = np.exp(-1j * k0 * points @ k_hat)[:, None] * np.array([0, 1, 0])
     sigma = SMOOTH_UM * 1e-6 / (side[1] - side[0])
 
     def smooth(values):

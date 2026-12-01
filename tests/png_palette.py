@@ -269,18 +269,34 @@ def site_colours():
     }
 
 
+def field_kind_problems(record):
+    """The fields of a render's sidecar whose kind is not the kind it was saved as.
+
+    A render paints every field (and its scene) with the one ramp of the saved
+    ``kind``, so a field helper called with another kind (a signed field saved as a
+    magnitude) is drawn on the wrong ramp and limits.
+    """
+    return [
+        f"fields {number}: kind {field.get('kind')!r} is drawn on the "
+        f"{record['kind']!r} ramp it was saved with"
+        for number, field in enumerate(record.get("fields", []))
+        if field.get("kind") != record["kind"]
+    ]
+
+
 def render_problems(png, record, theme, *, size, bodies, ground, ink=None):
     """What is off in a rendered still's PNG against its sidecar, as messages.
 
     ``record`` is the sidecar, ``theme`` ``"light"`` or ``"dark"``, ``size`` the
     ``(width, height)`` every render has, ``bodies`` the solid grey of each
     theme, ``ground`` its ground colour and ``ink`` the theme's ink, the one other
-    solid a recipe figure's glyphs and tubes may take. The checks: the kind's ramp (and
+    solid a recipe figure's glyphs and tubes may take. The checks: the fields are of
+    the saved kind, the kind's ramp (and
     only it) is drawn, the solids are the bodies' grey, the PNG has the size and
     corner pixel (the ground) the sidecar records, and no palette entry is off
     the ramp's hues.
     """
-    problems = []
+    problems = field_kind_problems(record)
     side = record[theme]
     ramp = f"gfem_{record['kind']}" + ("_dark" if theme == "dark" else "")
     if ramp not in RAMPS:

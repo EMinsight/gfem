@@ -2,7 +2,9 @@
 
 SECTION = "Group delay of the line"
 
-POINTS = 400  # frequencies of the cascade's curve: 12 per fringe
+# frequencies of the cascade's curve: 80 a GHz, so about 190 per fringe (the shortest
+# fringe is 1/tau = 2.4 GHz wide)
+POINTS = 400
 
 
 def compute(ns):

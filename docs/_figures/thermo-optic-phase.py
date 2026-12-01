@@ -17,8 +17,6 @@ def compute(ns):
     import numpy as np
     from gfem_recipe_figures import grid
 
-    import gfem
-
     x = np.arange(X_UM[0], X_UM[1] + PITCH_UM / 2, PITCH_UM)
     y = np.arange(Y_UM[0], Y_UM[1] + PITCH_UM / 2, PITCH_UM)
     z_mid = 0.5 * float(ns["section"].section_thickness)
@@ -29,7 +27,10 @@ def compute(ns):
     line = np.zeros((z.size, 3))
     line[:, 2] = z
     # The 3D heater dissipates 1 mW over the route; spread over its length the
-    # section has 1 mW / L per metre, so its rise is the unit rise times that.
+    # section has 1 mW / L per metre, so its rise is the unit rise times that. The
+    # route runs along the core's bottom centre, so the section is read at that
+    # same point (the core's mean differs: the rise has a gradient across it).
+    centre = np.array([[0.0, 0.0, z_mid]])
     return {
         "x_um": x,
         "y_um": y,
@@ -37,7 +38,7 @@ def compute(ns):
         "z_um": z * 1e6,
         "route_k": np.asarray(ns["heated"].rise.at(line)),
         "section_k": np.array(
-            float(gfem.region_mean(ns["unit"].rise, "core")) * 1e-3 / length
+            float(np.asarray(ns["unit"].rise.at(centre))[0]) * 1e-3 / length
         ),
     }
 
@@ -92,18 +93,18 @@ def draw_route(data, save):
         ls="--",
         color="#262626",
         lw=0.9,
-        label="section, same power per length",
+        label="section at the same point, same power per length",
     )
     ax.set_xlabel("position along the route $z$ (µm)")
     ax.set_ylabel("temperature rise (K)")
-    ax.set_ylim(0.0, 1.25 * float(data["section_k"]))  # the two agree to 0.1 %: show it
+    ax.set_ylim(0.0, 1.25 * float(data["section_k"]))  # from 0: the two agree
     ax.legend(loc="lower right")
     save(
         fig,
         "route",
         alt=(
             "Temperature rise along the 20 um route through the core of a 3D heater "
-            "dissipating 1 mW, against the section's uniform value for the same "
-            "power per length"
+            "dissipating 1 mW, against the section's value at the same point for the "
+            "same power per length"
         ),
     )

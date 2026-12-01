@@ -15,7 +15,7 @@ def compute(ns):
     import gfem
 
     best = float(ns["best"])
-    table = np.array([1.5, 2, 3, 4, 5, 6, 8, 10])
+    table = np.asarray(ns["table"], float)  # the page's printed lengths
     model = gfem.Model(
         ns["full_device"](best),
         materials=ns["materials"],
@@ -102,7 +102,7 @@ def draw_field(data, save):
         data["e_z"] / 1e3,
     )  # kV/m: a scaled unit, no offset text
     length = float(data["best_um"])
-    guide, core, mid = 0.5, 2.0, 1.5
+    guide, core, mid = 0.5, 2.0, 1.5  # um: the page's input guide, box and axis
     boxes = [
         (-1.0, 0.0, mid - guide / 2, mid + guide / 2),
         (0.0, length, mid - core / 2, mid + core / 2),

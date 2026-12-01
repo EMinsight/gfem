@@ -6,7 +6,7 @@ GRID = 33  # samples a side of the cube of air, for the power flow
 PLANE = 201  # samples a side of the field's plane
 CUT_Y_UM = 0.5833  # the plane of the field, across the feed
 AVERAGE_UM = (-0.03, -0.015, 0.0, 0.015, 0.03)  # planes averaged across y
-SMOOTH_UM = 0.012  # Gaussian width in the plane
+SMOOTH_UM = 0.012  # Gaussian width in the plane: a lambda/83 of the 1 um wavelength
 NEAR_UM = 0.2  # the reactive near field, left out of the tubes: they start outside it
 START_UM = 0.28  # radius of the sphere of seeds
 FEED_UM = (0.5, 0.5833, 0.5833)  # the middle of the port's face
@@ -19,12 +19,11 @@ def compute(ns):
     circle through $z$ and $x$ (angle $\alpha$ from $+z$, towards $+x$ for
     positive values), the H plane the circle $\theta = 90°$ round the strip.
     The power flow $\tfrac12\mathrm{Re}(\mathbf{E}\times\mathbf{H}^*)$ is read on
-    a coarse cube of air: $\mathbf{H} = i\nabla\times\mathbf{E}/(\omega\mu_0)$ by
-    central differences over $\lambda/32$, a truncation error of
-    $(k\,\mathrm{d})^2/6 \approx 0.6$ \% of the curl.
+    a coarse cube of air, with $\mathbf{H} = \mathbf{B}/\mu_0$ from the solver's own
+    curl of $\mathbf{E}$ (exact on each element, nothing differenced).
     """
     import numpy as np
-    from gfem_recipe_figures import grid
+    from gfem_recipe_figures import power_flow, smoothed_plane
 
     import gfem
 
@@ -41,40 +40,15 @@ def compute(ns):
     h_cut = gfem.far_field(result, "p1", np.pi / 2, around, model=model)
     field = result.e_field(f0, "p1")
     side = np.linspace(0.0, 1.0, PLANE) * 1e-6
-    # The normal component of E jumps across element faces, which draws the
-    # elements on a fine grid: average five planes 0.015 um apart and smooth over
-    # 0.012 um (a hundredth of the wavelength).
-    from scipy.ndimage import gaussian_filter
-
-    mean = 0.0
-    for offset in AVERAGE_UM:
-        points, shape = grid(x=side, y=(CUT_Y_UM + offset) * 1e-6, z=side)
-        mean = mean + np.nan_to_num(np.asarray(field.at(points))) / len(AVERAGE_UM)
-    sigma = SMOOTH_UM * 1e-6 / (side[1] - side[0])
-    parts = [mean[:, i].reshape(shape) for i in range(3)]
-    smooth = [
-        gaussian_filter(q.real, sigma) + 1j * gaussian_filter(q.imag, sigma)
-        for q in parts
-    ]
-    e_plane = np.sqrt(sum(np.abs(q) ** 2 for q in smooth))
-    # the power flow on a cube of air
-    s = np.linspace(0.0, 1.0, GRID) * 1e-6
-    x, y, z = np.meshgrid(s, s, s, indexing="ij")
-    cube = np.column_stack([x.ravel(), y.ravel(), z.ravel()])
-    e = np.nan_to_num(np.asarray(field.at(cube))).reshape(GRID, GRID, GRID, 3)
-    d = s[1] - s[0]
-    de = [np.gradient(e, d, axis=axis) for axis in range(3)]  # de[i][..., j] = d_i E_j
-    curl = np.stack(
-        [
-            de[1][..., 2] - de[2][..., 1],
-            de[2][..., 0] - de[0][..., 2],
-            de[0][..., 1] - de[1][..., 0],
-        ],
-        axis=-1,
+    e_plane = smoothed_plane(
+        field,
+        side,
+        CUT_Y_UM * 1e-6,
+        offsets=np.array(AVERAGE_UM) * 1e-6,
+        smooth=SMOOTH_UM * 1e-6,
     )
-    mu0 = 4e-7 * np.pi  # H/m (the vacuum of the page's air)
-    h = 1j * curl / (2 * np.pi * f0 * mu0)
-    flow = 0.5 * np.real(np.cross(e, np.conj(h)))
+    s = np.linspace(0.0, 1.0, GRID) * 1e-6
+    flow = power_flow(field, s)
     mesh = ns["mesh"]
     strip = np.asarray(mesh.triangles)[mesh.elements("wire")]
     used, flat = np.unique(strip, return_inverse=True)
@@ -83,7 +57,6 @@ def compute(ns):
         "e_plane_directivity": np.asarray(e_cut.directivity)[0],
         "around_deg": np.degrees(around),
         "h_plane_directivity": np.asarray(h_cut.directivity)[0],
-        "peak_directivity": np.array(float(np.asarray(e_cut.directivity).max())),
         "plane_mag": e_plane,
         "flow": flow,
         "cube_um": s * 1e6,
@@ -130,7 +103,7 @@ def draw_render(data, save):
     r"""$|\mathbf{E}|$ across the feed, with tubes of the power flow leaving it."""
     import numpy as np
     import pyvista as pv
-    from gfem_recipe_figures import plane, surface, tubes
+    from gfem_recipe_figures import flow_cloud, plane, surface, tubes
 
     s = data["cube_um"] * 1e-6
     view = pv.Plotter(off_screen=True)
@@ -143,10 +116,6 @@ def draw_render(data, save):
         label="|E| (MV/m)",
     )
     surface(view, data["strip_nodes"], data["strip_triangles"])
-    cloud = pv.ImageData(
-        dimensions=(len(s),) * 3, spacing=(s[1] - s[0],) * 3, origin=(0.0, 0.0, 0.0)
-    )
-    # ImageData orders points with x fastest
     flow = np.array(data["flow"])
     xs, ys, zs = np.meshgrid(s, s, s, indexing="ij")
     near = (
@@ -158,7 +127,7 @@ def draw_render(data, save):
     flow[near] = (
         0.0  # a tube stops where the flow vanishes: none runs back into the feed
     )
-    cloud["S"] = np.transpose(flow, (2, 1, 0, 3)).reshape(-1, 3)
+    cloud = flow_cloud(s, flow)
     # seeds on both sides of the strip, within 45 degrees of the x axis: where the
     # power leaves, not along the strip, where the near field winds
     side_angles = np.radians([-45.0, -22.5, 0.0, 22.5, 45.0])

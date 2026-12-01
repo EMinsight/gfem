@@ -6,14 +6,16 @@ BAND_GHZ = (0.84, 0.88)  # the page's band
 POINTS = 33  # a dense sweep of it
 X_UM = (0.5, 55.5)  # the section's width, inside its edges
 Y_UM = (-12.0, -0.05)  # the crystal and substrate, up to the surface (y = 0)
-LABEL = r"$\mathrm{Re}\,u_y\,/\,\max|u_y|$"
+LABEL = r"$\mathrm{Re}\,u_z\,/\,\max|u_z|$"
 
 
 def compute(ns):
-    """$Y'(f)$ on a dense band and the vertical displacement per volt at the page's $f$.
+    r"""$Y'(f)$ on a dense band and the shear displacement at the page's $f$.
 
-    The displacement phase is turned so that the largest $|u_y|$ is real and
-    positive: phase 0 is the instant of its peak.
+    The page's wave is polarised along $z$ (the shear $S_{xz} = \partial_x u_z$), so
+    $u_z$ is drawn; $u_y$ is cached with its peak to show it is the smaller one. The
+    displacement phase is turned so that the largest $|u_z|$ is real and positive:
+    phase 0 is the instant of its peak.
     """
     import numpy as np
     from gfem_recipe_figures import grid
@@ -35,8 +37,10 @@ def compute(ns):
     x = np.linspace(X_UM[0], X_UM[1], 221)
     y = np.linspace(Y_UM[0], Y_UM[1], 95)
     points, shape = grid(x=x * 1e-6, y=y * 1e-6, z=0.0)
-    u_y = np.nan_to_num(np.asarray(ns["res"].displacement(f)["y"].at(points[:, :2])))
-    u_y = u_y * np.exp(-1j * np.angle(u_y[np.argmax(np.abs(u_y))]))
+    displacement = ns["res"].displacement(f)
+    u = {c: np.nan_to_num(np.asarray(displacement[c].at(points[:, :2]))) for c in "yz"}
+    peaks = {c: float(np.abs(u[c]).max()) for c in "yz"}
+    u_z = u["z"] * np.exp(-1j * np.angle(u["z"][np.argmax(np.abs(u["z"]))]))
     section = ns["section"]
     return {
         "frequency_ghz": frequencies / 1e9,
@@ -46,7 +50,9 @@ def compute(ns):
         "f_ghz": np.array(f / 1e9),
         "x_um": x,
         "y_um": y,
-        "u_y": (u_y / np.abs(u_y).max()).reshape(shape),
+        "u_z": (u_z / peaks["z"]).reshape(shape),
+        "peak_y": np.array(peaks["y"]),
+        "peak_z": np.array(peaks["z"]),
         "arms_um": np.asarray(section.arms)[:, 0] * 1e6,
         "interior_um": np.asarray(section.interior) * 1e6,
     }
@@ -92,14 +98,14 @@ def draw_admittance(data, save):
 
 
 def draw_wave(data, save):
-    r"""$\mathrm{Re}[u_y e^{i\omega t}]$ in the crystal: the wave leaves the fingers."""
+    r"""$\mathrm{Re}[u_z e^{i\omega t}]$ in the crystal: the wave leaves the fingers."""
     from gfem_recipe_figures import field_map, harmonic, new_figure
 
     x, y = data["x_um"], data["y_um"]
     fig = new_figure(2.4)
     ax = fig.subplots()
     image = field_map(
-        ax, (x[0], x[-1], y[0], y[-1]), data["u_y"], "signed", label=LABEL
+        ax, (x[0], x[-1], y[0], y[-1]), data["u_z"], "signed", label=LABEL
     )
     for edge in data["interior_um"]:
         ax.axvline(edge, ls="--", color="#262626", lw=0.7)
@@ -118,11 +124,11 @@ def draw_wave(data, save):
         fig,
         "wave",
         dimensionless=(LABEL,),
-        frames=harmonic(image, data["u_y"]),
+        frames=harmonic(image, data["u_z"]),
         alt=(
-            "Vertical displacement of the lithium niobate on silicon transducer at "
-            "0.86 GHz over one period: the wave launched by the two fingers (marked "
-            "above the surface) travels sideways and into the depth, and fades in "
-            "the damping frames beyond the dashed lines"
+            "Out-of-plane (z) shear displacement of the lithium niobate on silicon "
+            "transducer at 0.86 GHz over one period: the wave launched by the two "
+            "fingers (marked above the surface) travels sideways and into the depth, "
+            "and fades in the damping frames beyond the dashed lines"
         ),
     )

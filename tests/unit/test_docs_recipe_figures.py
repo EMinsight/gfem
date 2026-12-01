@@ -65,8 +65,93 @@ HEX = re.compile(r"#[0-9a-fA-F]{6}(?![0-9a-zA-Z_])")
 # --- pure helpers --------------------------------------------------------------
 
 
+# The unit grammar of an axis label's parenthesis: SI symbols with a prefix, powers
+# in mathtext, products (spaces), quotients (``/`` and ``per``), a power-of-ten scale,
+# and the few non-SI marks a figure needs. An arbitrary word ("moved by its
+# tolerance", "fixed", "wave ratio") is no unit: a quantity without one is declared
+# in the sidecar's ``dimensionless`` list instead.
+SI_BASE = {
+    *("m", "g", "s", "A", "K", "mol", "cd", "Hz", "N", "Pa", "J", "W", "C", "V"),
+    *("F", "Ω", "S", "Wb", "T", "H", "lm", "lx", "Bq", "Gy", "Sv", "sr", "eV"),
+    *("rad", "dB", "°", "%", "pairs"),  # pairs: a count of photon pairs
+}
+SI_PREFIXES = {
+    *("Y", "Z", "E", "P", "T", "G", "M", "k", "h", "da", "d", "c", "m", "µ", "n"),
+    *("p", "f", "a", "z", "y"),
+}
+WITHOUT_PREFIX = {"°", "%", "dB", "rad", "pairs"}  # a prefix on these is no unit
+UNIT_TOKEN = re.compile(
+    r"(?P<scale>\$10\^\{?-?\d+\}?\$|10\$\^\{?-?\d+\}?\$)"
+    r"|(?P<power>\$\^\{?-?\d+(?:/\d+)?\}?\$)"
+    r"|(?P<word>[A-Za-zµΩ°%]+)"
+    r"|(?P<number>\d+)"
+    r"|(?P<mark>[/ ()])"
+)
+
+
+def is_unit_word(word):
+    """Whether ``word`` is an SI symbol with at most one prefix (or a listed mark)."""
+    if word in SI_BASE:
+        return True
+    if word in WITHOUT_PREFIX:
+        return False
+    return any(
+        word.startswith(prefix) and word[len(prefix) :] in SI_BASE - WITHOUT_PREFIX
+        for prefix in SI_PREFIXES
+    )
+
+
+def unit_tokens(text):
+    """The ``(kind, text)`` tokens of a unit without its spaces; ``None`` if foreign."""
+    tokens = []
+    at = 0
+    while at < len(text):
+        match = UNIT_TOKEN.match(text, at)
+        if not match:
+            return None
+        tokens.append((match.lastgroup, match.group()))
+        at = match.end()
+    return [t for t in tokens if t != ("mark", " ")]
+
+
+def token_is_placed(number, tokens):
+    """Whether the token at ``number`` stands where the grammar lets it."""
+    kind, value = tokens[number]
+    before = tokens[number - 1] if number else ("mark", "(")
+    after = tokens[number + 1] if number + 1 < len(tokens) else ("mark", ")")
+    if kind == "scale":
+        return number == 0  # a scale only leads
+    if kind == "power":
+        return before[0] == "word"
+    if kind == "number":
+        return (after[1] == "/" and before[1] in {"(", "/"}) or before[1] == "per"
+    if value in {"/", "per"}:
+        return (before[0] in {"word", "power", "number"} or before[1] == ")") and (
+            after[0] in {"word", "number"} or after[1] == "("
+        )
+    return True
+
+
+def is_unit(text):
+    """Whether ``text`` (the inside of a label's parenthesis) is a unit.
+
+    ``dimensionless`` alone is the explicit marker; ``, log scale`` may follow a
+    unit (a log colorbar says so).
+    """
+    text = text.strip().removesuffix(", log scale").strip()
+    if text == "dimensionless":
+        return True
+    tokens = unit_tokens(text)
+    words = [w for kind, w in tokens or [] if kind == "word" and w != "per"]
+    return (
+        bool(words)
+        and all(is_unit_word(w) for w in words)
+        and all(token_is_placed(n, tokens) for n in range(len(tokens)))
+    )
+
+
 def has_unit(label):
-    """Whether ``label`` ends in a parenthesised unit, an arbitrary one excluded.
+    """Whether ``label`` ends in a parenthesised unit of the grammar above.
 
     The unit may hold one level of parentheses, ``(ps/(nm km))``; unbalanced
     parentheses anywhere in the label fail.
@@ -84,7 +169,7 @@ def has_unit(label):
         depth += (text[at] == ")") - (text[at] == "(")
         if depth == 0:
             unit = text[at + 1 : -1].strip()
-            return bool(unit) and unit not in NOT_A_UNIT
+            return bool(unit) and unit not in NOT_A_UNIT and is_unit(unit)
     return False
 
 
@@ -186,6 +271,48 @@ def test_a_unit_is_a_parenthesised_tail_that_is_not_arbitrary():
     assert not has_unit("signal (a.u.)")
     assert not has_unit("signal (arb. units)")
     assert not has_unit("signal (au)")
+
+
+def test_a_unit_is_a_si_symbol_with_powers_products_and_a_scale():
+    assert has_unit("shear (V cm)")
+    assert has_unit("gain (1/(W m))")
+    assert has_unit("$g_0$ (10$^4$ rad s$^{-1}$ m$^{1/2}$)")
+    assert has_unit("$g_0$ ($10^4$ rad s$^{-1}$ m$^{1/2}$)")
+    assert has_unit("loss (dB per 90°)")
+    assert has_unit("force (pN/µm per mW)")
+    assert has_unit("efficiency (%)")
+    assert has_unit("angle (°)")
+    assert has_unit("$D$ (dimensionless)")
+    assert has_unit("$|E|^2$ (V$^2$/m$^2$, log scale)")
+
+
+def test_a_parenthetical_that_is_not_a_unit_is_no_unit():
+    # A remark in brackets passed as a unit before the grammar.
+    assert not has_unit("parameter (moved by its tolerance)")
+    assert not has_unit("x (fixed)")
+    assert not has_unit("power (normalised)")
+    assert not has_unit("step response (wave ratio)")
+    assert not has_unit("rate (per)")
+    assert not has_unit("rate (m/)")
+    assert not has_unit("rate (/m)")
+    assert not has_unit("rate (m$^2$$^2$)")
+    assert not has_unit("rate (dBm)")  # a prefix on dB is no unit
+    assert not has_unit("rate ($^2$ m)")  # a power with nothing to raise
+    assert not has_unit("rate (m 10$^4$)")  # a scale leads
+
+
+def test_a_category_axis_is_declared_not_given_a_unit():
+    record = {
+        "dimensionless": ["region", "parameter (moved by its tolerance)"],
+        "axes": [
+            {"x": "region", "y": "parameter (moved by its tolerance)"},
+            {"x": "input", "y": "parameter"},
+        ],
+    }
+    assert axis_problems(record) == [
+        "axes 1 x: 'input' has no unit and is not declared dimensionless",
+        "axes 1 y: 'parameter' has no unit and is not declared dimensionless",
+    ]
 
 
 def test_a_unit_may_nest_one_level_of_parentheses_and_must_balance():
@@ -440,6 +567,32 @@ def test_the_boundary_of_kept_cells_is_their_outer_closed_surface():
     assert len(points) == 4
 
 
+def _nested_record():
+    return {
+        "figure": "scene-fig",
+        "format": "render",
+        "alt": "a scene",
+        "media": ["scene"],
+    }
+
+
+def test_a_scene_url_is_named_from_the_static_directory_at_any_page_depth():
+    rf = _rf()
+    for depth in range(4):
+        up = "../" * depth
+        html = rf.figure_html(
+            _nested_record(),
+            lambda t, e, up=up: f"{up}_static/figures/scene-fig-{t}.{e}",
+            viewer=f"{up}_static/vtk/viewer.html",
+        )
+        for theme in ("light", "dark"):
+            assert (
+                f'data-src="{up}_static/vtk/viewer.html'
+                f'?fileURL=figures/scene-fig-{theme}.vtksz"'
+            ) in html
+        assert "fileURL=.." not in html
+
+
 def test_the_phases_of_a_loop_stop_short_of_a_full_turn_so_that_it_closes():
     rf = _rf()
     phases = rf.phases(32)
@@ -587,6 +740,64 @@ def test_a_harmonic_update_sets_the_real_part_at_the_phase(mpl):
     assert np.allclose(arrows.U.reshape(21, 21), -field.real[::2, ::2], atol=1e-15)
     update_image(0.0)
     assert np.allclose(image.get_array(), field.real, atol=1e-15)
+
+
+# --- the cache of the runner ---------------------------------------------------------
+
+
+def _runner():
+    spec = importlib.util.spec_from_file_location(
+        "gfem_recipe_figures_tool", DOCS.parent / "tools" / "recipe_figures.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _cache(runner, cache, stem, **changes):
+    """Write a cache of ``stem`` as ``compute`` does, with fields replaced."""
+    np.savez_compressed(cache / f"{stem}.npz", x=np.zeros(1))
+    record = {
+        "page_sha256": runner.page_hash(stem),
+        "script_sha256": runner.script_hash(stem),
+        "commit": "0" * 40,
+    }
+    record.update(changes)
+    (cache / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_cache_is_fresh_only_for_the_page_and_the_script_it_was_computed_from(
+    tmp_path,
+):
+    runner = _runner()
+    stem = "waveguide-dispersion"
+    assert runner.cache_state(stem, tmp_path) == "missing"
+    _cache(runner, tmp_path, stem)
+    assert runner.cache_state(stem, tmp_path) is None
+    _cache(runner, tmp_path, stem, page_sha256="0")
+    assert "page changed" in runner.cache_state(stem, tmp_path)
+    _cache(runner, tmp_path, stem, script_sha256="0")
+    assert "script changed" in runner.cache_state(stem, tmp_path)
+    _cache(runner, tmp_path, stem, script_sha256="0", page_sha256="0")
+    assert "page and script changed" in runner.cache_state(stem, tmp_path)
+    # A record from before the script's hash was kept is stale, not an error.
+    _cache(runner, tmp_path, stem)
+    record = json.loads((tmp_path / f"{stem}.json").read_text(encoding="utf-8"))
+    del record["script_sha256"]
+    (tmp_path / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert "script changed" in runner.cache_state(stem, tmp_path)
+    (tmp_path / f"{stem}.npz").unlink()
+    assert runner.cache_state(stem, tmp_path) == "missing"
+
+
+def test_draw_refuses_a_stale_cache_and_asks_to_recompute(tmp_path):
+    runner = _runner()
+    stem = "waveguide-dispersion"
+    _cache(runner, tmp_path, stem, script_sha256="0")
+    with pytest.raises(RuntimeError, match=r"stale .*recompute"):
+        runner.draw(stem, tmp_path, None)
+    with pytest.raises(RuntimeError, match=r"missing.*recompute"):
+        runner.draw(stem, tmp_path / "elsewhere", None)
 
 
 # --- fields, vectors, scenes and videos -----------------------------------------------
@@ -774,13 +985,10 @@ def _box(kind, size):
     return struct.pack(">I4s", 8 + len(size), kind.encode()) + size
 
 
-def _mp4(
-    order=("ftyp", "moov", "mdat"), size=(1200, 461), samples=32, avc1=True, version=0
-):
+def _mp4(order=("ftyp", "moov", "mdat"), size=(1200, 461), samples=32, avc1=True):
     """A minimal MP4: the boxes the checks read, with a 16.16 width and height."""
     tail = struct.pack(">II", size[0] << 16, size[1] << 16)
-    pad = b"\0" * 8 if version else b"\0" * 0  # version 1: 8 more bytes of times
-    tkhd = _box("tkhd", bytes([version]) + b"\0" * (3 + 20 + len(pad) + 52) + tail)
+    tkhd = _box("tkhd", b"\0" * (4 + 20 + 52) + tail)  # version 0
     stsd = _box("stsd", b"\0" * 8 + (b"avc1" if avc1 else b"hvc1"))
     stsz = _box("stsz", b"\0" * 8 + struct.pack(">I", samples))
     stbl = _box("stbl", stsd + stsz)
@@ -799,6 +1007,18 @@ def test_an_mp4_is_read_for_its_box_order_codec_track_size_and_frames():
     }
     assert mp4_info(_mp4(order=("ftyp", "mdat", "moov")))["order"][1] == "mdat"
     assert mp4_info(_mp4(avc1=False))["avc1"] is False
+
+
+def test_a_render_of_a_signed_field_saved_as_a_magnitude_fails():
+    record = {
+        "kind": "magnitude",
+        "fields": [{"kind": "signed"}, {"kind": "magnitude"}],
+    }
+    assert pp.field_kind_problems(record) == [
+        "fields 0: kind 'signed' is drawn on the 'magnitude' ramp it was saved with"
+    ]
+    assert pp.field_kind_problems({"kind": "signed", "fields": []}) == []
+    assert pp.field_kind_problems({"kind": "signed"}) == []  # a card still: no fields
 
 
 def test_a_loop_is_faststart_h264_the_posters_size_rounded_up_to_even_and_its_frames():

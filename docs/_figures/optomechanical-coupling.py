@@ -5,7 +5,9 @@ SECTION = "The coupling of every mode"
 SAMPLES = 80  # points along each edge of an outline
 SWING = 0.15  # the largest in-plane displacement of the outline, of the wire's width
 COMPONENTS = "xyz"
-LABEL = r"Re $u_i$ / max|$u$|"  # $i$ is the main component, named in each panel
+LABEL = (
+    r"$\mathrm{Re}\,u_i\,/\,\max|u|$"  # $i$ is the main component, named in each panel
+)
 
 
 def compute(ns):
@@ -46,16 +48,16 @@ def compute(ns):
         grids = [np.nan_to_num(np.asarray(u[c].at(points[:, :2]))) for c in COMPONENTS]
         top = max(np.abs(g).max() for g in grids)
         main = int(np.argmax([np.abs(g).max() for g in grids]))
-        turn = np.exp(-1j * np.angle(grids[main][np.argmax(np.abs(grids[main]))]))
+        rotate = np.exp(-1j * np.angle(grids[main][np.argmax(np.abs(grids[main]))]))
         out[f"main_{k}"] = np.array(main)
-        out[f"u_{k}"] = (grids[main] * turn / top).reshape(shape)
+        out[f"u_{k}"] = (grids[main] * rotate / top).reshape(shape)
         for name, edge in edges.items():
             out[f"{name}_nm"] = edge * 1e9
             out[f"{name}_u{k}"] = (
                 np.column_stack(
                     [np.nan_to_num(np.asarray(u[c].at(edge))) for c in "xy"]
                 )
-                * turn
+                * rotate
                 / top
             )
     return out
@@ -117,6 +119,9 @@ def draw_coupling(data, save):
     ax = fig.subplots()
     unit = 1e4
     width = 0.26
+    # A coupling forbidden by symmetry is left at the overlap integrals' round-off
+    # (about 1e-12 of the largest); the weakest allowed one here is 1e-2 of it. 1e-6
+    # sits between, many decades from either.
     forbidden = data["total"][:3] < 1e-6 * data["total"][:3].max()
     for j, (key, label) in enumerate(
         (
@@ -127,6 +132,7 @@ def draw_coupling(data, save):
     ):
         values = np.where(forbidden, np.nan, data[key][:3] / unit)
         ax.bar(np.arange(3) + (j - 1) * width, values, width, label=label)
+    ax.set_axisbelow(True)  # the grid runs under the bars
     for k in np.flatnonzero(forbidden):
         ax.text(
             k, 0.0, "≈ 0 (forbidden\nby symmetry)", ha="center", va="bottom", fontsize=7

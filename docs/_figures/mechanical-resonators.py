@@ -46,16 +46,16 @@ def draw(data, save):
         0,
         "",
         2,
-        what="vertical bending mode at 171.6 kHz",
+        what=f"vertical bending mode at {float(data['f0_khz']):.1f} kHz",
         along="vertical (z)",
     )
     draw_mode(
         data,
         save,
         1,
-        "overtone",
+        "overtone",  # the page's figure name; the mode is the sideways fundamental
         1,
-        what="sideways bending mode at 849.6 kHz",
+        what=f"sideways bending mode at {float(data['f1_khz']):.1f} kHz",
         along="sideways (y)",
         top=True,
     )
@@ -74,6 +74,8 @@ def draw_mode(data, save, k, suffix, c, *, what, along, top=False):
     moved = warp(
         body,
         u,
+        # A display choice: from above the bend reads against the 10 um width only
+        # at twice the swing of the side view; the colours carry the amplitude.
         scale=(2 * SWING if top else SWING) * float(np.ptp(nodes, axis=0).max()),
     )
     view = pv.Plotter(off_screen=True)

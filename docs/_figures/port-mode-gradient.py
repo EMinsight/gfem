@@ -35,6 +35,9 @@ def compute(ns):
     reflection, grad = ns["reflection"], float(ns["grad"])
     curve = []
     for eps in FILLINGS:
+        if eps == 1.0:  # the page's own value
+            curve.append(float(ns["value"]))
+            continue
         gfem.release_memory()
         curve.append(float(reflection(eps)))
     gaps = []
@@ -67,6 +70,8 @@ def draw_curve(data, save):
     fig = new_figure(2.8)
     ax = fig.subplots()
     ax.plot(data["filling"], data["reflection"], "-o", markersize=3, label="solves")
+    # The tangent spans the first interval of the solves only: further on the curve
+    # bends away from it, and a longer line would hide the tangency at 1.
     reach = [1.0, 2.0]
     value, slope = float(data["value"]), float(data["gradient"])
     ax.plot(

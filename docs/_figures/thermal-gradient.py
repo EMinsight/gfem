@@ -3,7 +3,7 @@
 SECTION = "Check the gradient against closed forms"
 
 LABEL = r"$k\,\partial\phi/\partial k\,/\,\phi$"
-REGIONS = {  # the page's regions, in the order of the oxide and silicon stack
+REGIONS = {  # the page's regions, the largest elasticity first (its printed order)
     "box": "box",
     "cladding": "cladding",
     "window": "window",
@@ -35,6 +35,7 @@ def draw(data, save):
     ax = fig.subplots()
     names = [REGIONS[str(r)] for r in data["regions"]]
     ax.barh(names, data["elasticity"])
+    ax.set_axisbelow(True)  # the grid runs under the bars
     ax.invert_yaxis()
     ax.set_xlabel(LABEL)
     ax.set_ylabel("region")

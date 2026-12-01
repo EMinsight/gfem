@@ -13,7 +13,6 @@ def compute(ns):
         "quantities": np.array(report.quantities),
         "tolerance": np.array([report.tolerance[p] for p in report.parameters]),
         "effect": np.asarray(report.effect),
-        "share": np.asarray(report.share),
     }
 
 
@@ -47,15 +46,18 @@ def draw(data, save):
         )
     ax.set_axisbelow(True)  # the grid runs under the bars
     ax.axvline(0.0, color="#262626", lw=0.8)
-    ax.set_yticks(rows, [labels[p] for p in parameters])
+    ax.set_yticks(rows, [labels.get(p, p) for p in parameters])
     ax.invert_yaxis()
     ax.set_xlabel(r"change of $|S_{21}|^2$ at $+$tolerance (dimensionless)")
-    ax.set_ylabel("parameter (moved by its tolerance)")
+    ax.set_ylabel("parameter")  # a category axis, not a quantity
     ax.grid(visible=False, axis="y")
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, frameon=False)
     save(
         fig,
-        dimensionless=(r"change of $|S_{21}|^2$ at $+$tolerance (dimensionless)",),
+        dimensionless=(
+            r"change of $|S_{21}|^2$ at $+$tolerance (dimensionless)",
+            "parameter",
+        ),
         alt=(
             "Bars of the change of the transmitted power at 5 and 8 GHz when each "
             "parameter moves by its tolerance: at 5 GHz the permittivity lowers it by "

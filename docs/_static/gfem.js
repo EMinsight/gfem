@@ -62,8 +62,8 @@
 
   // 6. Figures. A scene is loaded on a click: "Rotate in 3D" swaps the still for the iframe
   //    of the theme on show, whose data-src is the offline viewer (nothing is fetched before).
-  //    A loop plays while it is on screen, and stays on its poster under reduced motion
-  //    (its controls still play it).
+  //    A loop plays while it is on screen, unless the reader paused it, and stays on its
+  //    poster under reduced motion (its controls still play it).
   document.querySelectorAll("figure.gfem-scene-figure").forEach((fig) => {
     const open = fig.querySelector(".gfem-scene-open");
     if (!open) return;
@@ -82,14 +82,40 @@
     });
   });
   const still = matchMedia("(prefers-reduced-motion: reduce)");
-  if (!still.matches && "IntersectionObserver" in window) {
+  const loops = document.querySelectorAll("figure.gfem-loop video");
+  if ("IntersectionObserver" in window) {
+    // A pause the observer did not ask for is the reader's: it stops autoplay for that loop
+    // until the reader plays it again. A user pause is told from the observer's by a flag set
+    // just before the observer's own pause(), which the "pause" event then consumes.
     const watch = new IntersectionObserver((entries) => {
+      if (still.matches) return;
       entries.forEach((e) => {
-        if (e.isIntersecting) e.target.play().catch(() => {});
-        else e.target.pause();
+        const v = e.target;
+        if (e.isIntersecting) {
+          if (!v.dataset.userPaused) v.play().catch(() => {});
+        } else if (!v.paused) {
+          v.dataset.autoPause = "1";
+          v.pause();
+        }
       });
     }, { threshold: 0.5 });
-    document.querySelectorAll("figure.gfem-loop video").forEach((v) => watch.observe(v));
+    loops.forEach((v) => {
+      v.addEventListener("pause", () => {
+        if (v.dataset.autoPause) delete v.dataset.autoPause;
+        else v.dataset.userPaused = "1";
+      });
+      v.addEventListener("play", () => { delete v.dataset.userPaused; });
+      watch.observe(v);
+    });
+    // Reduced motion turned on in mid-session: every loop stops, and none starts by itself
+    // (turned off again, the loops in view start again, unless the reader paused them).
+    still.addEventListener("change", () => {
+      loops.forEach((v) => {
+        if (still.matches && !v.paused) { v.dataset.autoPause = "1"; v.pause(); }
+        watch.unobserve(v);
+        watch.observe(v);
+      });
+    });
   }
 
   // 7. Drawer: focus moves to the first link on open; Escape closes and returns focus to Menu.

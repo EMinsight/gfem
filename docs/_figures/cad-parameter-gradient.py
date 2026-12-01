@@ -19,11 +19,22 @@ def compute(ns):
     values = [
         float(capacitance((m := morph.remesh({"width": w})).p0, m)) for w in WIDTHS_UM
     ]
+    # The page's three iterates: the start (on the page's first mesh, which the
+    # remesh at 0.5 reproduces), the first step on the mesh remeshed where it
+    # landed (that morph's own start), and the second step on the same mesh.
+    morph_end = morph
+    first = float(morph_end.p0["width"])
+    iterate_um = [0.5, first, float(ns["p"]["width"])]
+    iterate_af = [
+        values[WIDTHS_UM.index(0.5)],
+        float(capacitance(morph_end.p0, morph_end)),
+        float(ns["c"]),
+    ]
     return {
         "width_um": width,
         "capacitance_af": np.array(values),
-        "start_um": np.array(0.5),
-        "start_af": np.array(values[WIDTHS_UM.index(0.5)]),
+        "iterate_um": np.array(iterate_um),
+        "iterate_af": np.array(iterate_af),
         "final_um": np.array(float(ns["p"]["width"])),
         "final_af": np.array(float(ns["c"])),
         "slope_af_um": np.array(float(ns["grad"]["width"])),
@@ -32,7 +43,7 @@ def compute(ns):
 
 
 def draw(data, save):
-    """$C(w)$ as a line, the target as a dashed level and the tangent in ink."""
+    """$C(w)$ as a line, the target as a dashed level and the tangent dotted."""
     import numpy as np
     from gfem_recipe_figures import new_figure
 
@@ -45,9 +56,12 @@ def draw(data, save):
         markersize=3,
         label="remeshed solves",
     )
+    ax.axhline(
+        float(data["target_af"]), ls="--", color="#262626", lw=0.8, label="target"
+    )
     (dots,) = ax.plot(
-        [data["start_um"], data["final_um"]],
-        [data["start_af"], data["final_af"]],
+        data["iterate_um"],
+        data["iterate_af"],
         "o",
         markersize=4,
         label="Newton iterates",
@@ -58,9 +72,9 @@ def draw(data, save):
     ax.plot(
         reach,
         c + float(data["slope_af_um"]) * (reach - w),
-        "--",
+        ":",
         color="#262626",
-        lw=0.9,
+        lw=1.2,
         label=r"$\mathrm{d}C/\mathrm{d}w$ at the solution",
     )
     ax.set_xlabel("strip width $w$ (µm)")
@@ -71,7 +85,8 @@ def draw(data, save):
         alt=(
             "Capacitance of the parallel-plate cell in attofarads against the strip "
             "width from 0.3 to 1.5 um: it rises almost linearly, from 37.5 aF to "
-            "43.6 aF, and the dashed gradient line at 1.18 um, where C is 42 aF, "
-            "lies along it"
+            "43.6 aF, the dashed target level is 42 aF, three Newton iterates "
+            "(0.5, 1.17 and 1.18 um) climb to it, and the dotted gradient line at "
+            "1.18 um lies along the curve"
         ),
     )

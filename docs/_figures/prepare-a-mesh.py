@@ -15,12 +15,14 @@ def compute(ns):
     mesh = ns["mesh"]
     nodes = np.asarray(mesh.nodes)
     tets = np.asarray(mesh.tetrahedra)
-    tags = np.asarray(mesh.tetrahedron_tags)
     top = float(nodes[:, 2].max())
-    data = {"regions": np.array(mesh.volumes), "tets": np.array(len(tets))}
-    for number, name in enumerate(mesh.volumes):
-        # The tag of a volume is its place in mesh.volumes, from 1.
-        points, triangles = boundary(nodes, tets, tags == number + 1)
+    data = {"regions": np.array(mesh.volumes)}
+    for name in mesh.volumes:
+        points, triangles = boundary(nodes, tets, np.asarray(mesh.elements(name)))
+        # Metres: the face is at z = 1e-3 and its nodes are there to the round-off of
+        # float64 (1e-19 m); the next layer of nodes is a good part of the plate's
+        # 1 mm below. 1 nm is a millionth of the plate: far above the one, far below
+        # the other.
         flat = np.all(np.abs(points[triangles][:, :, 2] - top) < 1e-9, axis=1)
         data[f"points_{name}"] = points[:, :2] * 1e3  # mm
         data[f"triangles_{name}"] = triangles[flat]

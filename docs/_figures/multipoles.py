@@ -5,7 +5,7 @@ SECTION = "Compare with Mie"
 PLANE = 201  # samples a side of the field's plane
 PLANE_UM = 0.6  # its half-width: the sphere and its near field fill it
 AVERAGE_UM = (-0.03, -0.015, 0.0, 0.015, 0.03)  # planes averaged across y
-SMOOTH_UM = 0.015  # Gaussian width in the plane
+SMOOTH_UM = 0.015  # Gaussian width in the plane: lambda/129 at the 1.93 um wavelength
 GRID = 33  # samples a side of the cube for the power flow
 HALF_UM = 0.8  # the air's half-width
 SHOWN = 3  # degrees drawn: beyond them gfem reads the mesh's noise floor, not Mie
@@ -23,56 +23,32 @@ def compute(ns):
     r"""The partial cross sections up to the top degree, and the total field.
 
     The Mie series is read to the same degree. The total power flow
-    $\tfrac12\mathrm{Re}(\mathbf{E}\times\mathbf{H}^*)$ is read on a coarse
-    cube with $\mathbf{H} = i\nabla\times\mathbf{E}/(\omega\mu_0)$ by central
-    differences over $d = 0.05$ µm, a truncation error of $(k\,d)^2/6 \approx 0.3$ \%
-    of the curl at the page's $\lambda = 1.93$ µm.
+    $\tfrac12\mathrm{Re}(\mathbf{E}\times\mathbf{H}^*)$ is read on a coarse cube,
+    with $\mathbf{H} = \mathbf{B}/\mu_0$ from the solver's own curl of $\mathbf{E}$:
+    exact on each element, so nothing is differenced across the sphere's surface,
+    where the normal component of $\mathbf{E}$ jumps by the permittivity ratio.
     """
     import numpy as np
-    from gfem_recipe_figures import boundary, grid
+    from gfem_recipe_figures import boundary, power_flow, smoothed_plane
 
     mp, f = ns["mp"], ns["f"]
     lmax = int(mp.lmax)
     um2 = 1e12
-    a, b = ns["mie"](12.25, mp.wavenumber[0] * ns["radius"], lmax)
+    eps = float(np.real(ns["model"].materials["sphere"].eps_r))
+    a, b = ns["mie"](eps, mp.wavenumber[0] * ns["radius"], lmax)
     degree = np.arange(1, lmax + 1)
     k = float(mp.wavenumber[0])
     field = ns["result"].e_field(f, "z")
-    # The normal component of E jumps across element faces, which draws the
-    # elements on a fine grid: average five planes 0.015 um apart and smooth over
-    # 0.015 um (a hundredth of the wavelength).
-    from scipy.ndimage import gaussian_filter
-
     side = np.linspace(-PLANE_UM, PLANE_UM, PLANE) * 1e-6
-    mean = 0.0
-    for offset in AVERAGE_UM:
-        points, shape = grid(x=side, y=offset * 1e-6, z=side)
-        mean = mean + np.nan_to_num(np.asarray(field.at(points))) / len(AVERAGE_UM)
-    sigma = SMOOTH_UM * 1e-6 / (side[1] - side[0])
-    plane = np.sqrt(
-        sum(
-            gaussian_filter(mean[:, i].real.reshape(shape), sigma) ** 2
-            + gaussian_filter(mean[:, i].imag.reshape(shape), sigma) ** 2
-            for i in range(3)
-        )
+    plane = smoothed_plane(
+        field,
+        side,
+        0.0,
+        offsets=np.array(AVERAGE_UM) * 1e-6,
+        smooth=SMOOTH_UM * 1e-6,
     )
     s = np.linspace(-HALF_UM, HALF_UM, GRID) * 1e-6
-    x, y, z = np.meshgrid(s, s, s, indexing="ij")
-    cube = np.column_stack([x.ravel(), y.ravel(), z.ravel()])
-    e = np.nan_to_num(np.asarray(field.at(cube))).reshape(GRID, GRID, GRID, 3)
-    d = s[1] - s[0]
-    de = [np.gradient(e, d, axis=axis) for axis in range(3)]  # de[i][..., j] = d_i E_j
-    curl = np.stack(
-        [
-            de[1][..., 2] - de[2][..., 1],
-            de[2][..., 0] - de[0][..., 2],
-            de[0][..., 1] - de[1][..., 0],
-        ],
-        axis=-1,
-    )
-    mu0 = 4e-7 * np.pi  # H/m
-    h = 1j * curl / (2 * np.pi * f * mu0)
-    flow = 0.5 * np.real(np.cross(e, np.conj(h)))
+    flow = power_flow(field, s)
     mesh = ns["mesh"]
     nodes, triangles = boundary(
         mesh.nodes, mesh.tetrahedra, np.asarray(mesh.elements("sphere"))
@@ -137,7 +113,7 @@ def draw_render(data, save):
     r"""$|\mathbf{E}|$ in the plane of the incident field, with the power flow."""
     import numpy as np
     import pyvista as pv
-    from gfem_recipe_figures import plane, surface, tubes
+    from gfem_recipe_figures import flow_cloud, plane, surface, tubes
 
     s = data["cube_um"] * 1e-6
     view = pv.Plotter(off_screen=True)
@@ -152,10 +128,7 @@ def draw_render(data, save):
     )
     surface(view, data["sphere_nodes"], data["sphere_triangles"], opacity=0.5)
     flow = data["flow"]
-    cloud = pv.ImageData(
-        dimensions=(len(s),) * 3, spacing=(s[1] - s[0],) * 3, origin=(s[0],) * 3
-    )
-    cloud["S"] = np.transpose(flow, (2, 1, 0, 3)).reshape(-1, 3)
+    cloud = flow_cloud(s, flow)
     sx, sy = np.meshgrid(SEEDS_UM, SEEDS_UM)
     seeds = 1e-6 * np.column_stack(
         [sx.ravel(), sy.ravel(), np.full(sx.size, UPSTREAM_UM)]

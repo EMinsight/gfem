@@ -26,6 +26,7 @@ def draw(data, save):
     ax = fig.subplots()
     ax.bar(at - 0.2, data["top_nw"], 0.4, label="into the air")
     ax.bar(at + 0.2, data["bottom_nw"], 0.4, label="into the silica")
+    ax.set_axisbelow(True)  # the grid runs under the bars
     ax.set_xticks(at, orders)
     ax.set_xlabel("diffraction order $(m, n)$")
     ax.set_ylabel("SH power per cell (nW)")

@@ -37,6 +37,7 @@ def draw_elasticities(data, save):
     fig = new_figure(2.8)
     ax = fig.subplots()
     ax.barh([str(n) for n in data["names"]], data["elasticity"])
+    ax.set_axisbelow(True)  # the grid runs under the bars
     ax.invert_yaxis()
     ax.axvline(0.0, color="#262626", lw=0.8)
     ax.set_xlabel(LABEL)
@@ -60,7 +61,7 @@ def draw_pitch(data, save):
     fig = new_figure(2.8)
     ax = fig.subplots()
     sigma = data["sigma"]
-    (points,) = ax.plot(sigma, data["conductance"], "o", markersize=4, label="solves")
+    ax.plot(sigma, data["conductance"], "o", markersize=4, label="solves")
     ax.plot(
         sigma,
         float(data["at_one"]) + float(data["slope"]) * (sigma - 1.0),
@@ -69,14 +70,13 @@ def draw_pitch(data, save):
         lw=0.9,
         label="adjoint gradient at 1",
     )
-    del points
-    ax.set_xlabel("pitch scale $\\sigma$")
-    ax.set_ylabel("$\\mathrm{Re}\\,Y'$ (S/m)")
+    ax.set_xlabel(r"pitch scale $\sigma$")
+    ax.set_ylabel(r"$\mathrm{Re}\,Y'$ (S/m)")
     ax.legend()
     save(
         fig,
         "pitch",
-        dimensionless=("pitch scale $\\sigma$",),
+        dimensionless=(r"pitch scale $\sigma$",),
         alt=(
             "Conductance of the transducer at 0.86 GHz against the pitch scale "
             "from 0.99 to 1.01: five solves follow the tangent that the adjoint "

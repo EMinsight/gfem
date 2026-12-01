@@ -231,6 +231,61 @@ def grid(**axes):
     return points, rows.shape
 
 
+def smoothed_plane(field, side, y, *, offsets, smooth):
+    r"""$|\mathbf{E}|$ of a field on the plane at height ``y``, without the mesh grain.
+
+    The normal component of $\mathbf{E}$ jumps across element faces, which draws the
+    elements on a fine grid. This averages the field over the planes ``y + offsets``
+    (the first axis of a `grid` is ``x``, the second ``z``, both from ``side``), then
+    smooths each component with a Gaussian of width ``smooth`` (all in metres).
+    Returns the ``(len(side), len(side))`` modulus, rows along $z$.
+    """
+    from scipy.ndimage import gaussian_filter
+
+    mean = 0.0
+    for offset in offsets:
+        points, shape = grid(x=side, y=y + offset, z=side)
+        mean = mean + np.nan_to_num(np.asarray(field.at(points))) / len(offsets)
+    sigma = smooth / (side[1] - side[0])
+    parts = [mean[:, i].reshape(shape) for i in range(3)]
+    return np.sqrt(
+        sum(
+            gaussian_filter(q.real, sigma) ** 2 + gaussian_filter(q.imag, sigma) ** 2
+            for q in parts
+        )
+    )
+
+
+def power_flow(field, s):
+    r"""The power flow $\tfrac12\mathrm{Re}(\mathbf{E}\times\mathbf{H}^*)$ on a cube.
+
+    ``field`` is a gfem electric field; the points are the cube ``s`` x ``s`` x ``s``
+    (1D coordinates in metres). $\mathbf{H} = \mathbf{B}/\mu_0$ is the solver's own
+    curl of $\mathbf{E}$, `gfem.Field.b`, exact on each element, so nothing is
+    differenced across a material interface. Returns ``(n, n, n, 3)`` in W/m$^2$
+    (zero where the point is outside the mesh), the first three axes along $x, y, z$.
+    """
+    from scipy.constants import mu_0
+
+    x, y, z = np.meshgrid(s, s, s, indexing="ij")
+    cube = np.column_stack([x.ravel(), y.ravel(), z.ravel()])
+    e = np.nan_to_num(np.asarray(field.at(cube)))
+    h = np.nan_to_num(np.asarray(field.b().at(cube))) / mu_0
+    return (0.5 * np.real(np.cross(e, np.conj(h)))).reshape(len(s), len(s), len(s), 3)
+
+
+def flow_cloud(s, flow, name="S"):
+    """A PyVista image of a cube's vectors (``power_flow`` of the cube ``s``)."""
+    import pyvista as pv
+
+    cloud = pv.ImageData(
+        dimensions=(len(s),) * 3, spacing=(s[1] - s[0],) * 3, origin=(s[0],) * 3
+    )
+    # ImageData orders its points with x fastest
+    cloud[name] = np.transpose(flow, (2, 1, 0, 3)).reshape(-1, 3)
+    return cloud
+
+
 _FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])  # opposite vertex 0..3
 
 
@@ -1325,7 +1380,9 @@ def figure_html(record, src, viewer=None):
     """The ``<figure>`` of a sidecar, in its plain, scene or video form.
 
     ``src(theme, ext)`` maps a theme and a file extension to the URL of
-    ``<name>-<theme>.<ext>``; ``viewer`` is the URL of the offline scene viewer.
+    ``<name>-<theme>.<ext>`` from the page; ``viewer`` is the URL of the offline
+    scene viewer from the page. The scene itself is named from ``_static``, where
+    the viewer looks for it.
     The plain form is a light and a dark ``<img>``. A scene adds two ``hidden``
     iframes (their ``data-src`` is loaded by ``gfem.js`` on a click of the
     "Rotate in 3D" button, so a page weighs what its stills weigh) and a hidden
@@ -1349,9 +1406,12 @@ def figure_html(record, src, viewer=None):
     imgs = "\n".join(_img(t, src(t, ext), size, alt) for t in THEMES)
     if "scene" not in media:
         return f'<figure class="gfem-figure">\n{imgs}\n</figure>'
+    # The viewer resolves the scene from ``_static`` (as the tutorials' scenes
+    # are), not from the page, so the URL is the same from any page depth.
     frames = "\n".join(
         f'<iframe class="gfem-scene {t}-only" '
-        f'data-src="{html.escape(viewer)}?fileURL={html.escape(src(t, "vtksz"))}" '
+        f'data-src="{html.escape(viewer)}?fileURL='
+        f'figures/{html.escape(record["figure"])}-{t}.vtksz" '
         f'title="{html.escape(alt)}" hidden></iframe>'
         for t in THEMES
     )

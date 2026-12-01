@@ -1,4 +1,4 @@
-"""The backward Brillouin gain of the wire's 24 lowest modes and the published peaks."""
+"""The backward Brillouin gain of the wire's 24 modes nearest 18 GHz, and the peaks."""
 
 SECTION = "The gain of every mode"
 
@@ -47,8 +47,9 @@ def draw(data, save):
     save(
         fig,
         alt=(
-            "Backward Brillouin gain of the 24 lowest mechanical modes of the silicon "
-            "wire against their frequency from 10 to 29 GHz, with the moving-boundary "
+            "Backward Brillouin gain of the 24 mechanical modes of the silicon wire "
+            "nearest 18 GHz against their frequency from 10 to 29 GHz, with the "
+            "moving-boundary "
             "and photoelastic parts of each, and the two published peaks near 14 "
             "and 15.5 GHz marked"
         ),

@@ -25,7 +25,7 @@ def compute(ns):
     field = np.asarray(solved.e_field(FREQUENCY, excite="p1").at(points))
     mesh = ns["mesh"]
     nodes, triangles = boundary(
-        mesh.nodes, mesh.tetrahedra, np.asarray(mesh.tetrahedron_tags) == 2
+        mesh.nodes, mesh.tetrahedra, np.asarray(mesh.elements("design"))
     )
     printed = ns["s"]
     return {

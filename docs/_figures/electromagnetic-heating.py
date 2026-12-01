@@ -18,7 +18,7 @@ def compute(ns):
     points, shape = grid(x=x, y=y, z=0.5e-3)
     rise = np.nan_to_num(np.asarray(ns["steady"].rise.at(points)).reshape(shape))
     nodes, triangles = boundary(
-        mesh.nodes, mesh.tetrahedra, np.asarray(mesh.tetrahedron_tags) == 2
+        mesh.nodes, mesh.tetrahedra, np.asarray(mesh.elements("design"))
     )
     phase = np.linspace(0.0, 2.0 * np.pi, PHASES)
     power = []
@@ -77,6 +77,7 @@ def draw_render(data, save):
 
 def draw_phase(data, save):
     """The total heat of two equal tones against their phase, and the separate tones."""
+    import numpy as np
     from gfem_recipe_figures import new_figure
 
     fig = new_figure(2.8)
@@ -91,7 +92,7 @@ def draw_phase(data, save):
     )
     ax.set_xlabel("phase of port 2, $\\phi_2$ (rad)")
     ax.set_ylabel("heat (W)")
-    ax.set_xticks([0.0, 3.14159265, 6.2831853], ["0", "$\\pi$", "$2\\pi$"])
+    ax.set_xticks([0.0, np.pi, 2.0 * np.pi], ["0", r"$\pi$", r"$2\pi$"])
     ax.legend()
     save(
         fig,

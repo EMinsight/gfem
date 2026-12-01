@@ -15,10 +15,12 @@ def compute(ns):
     Cross sections are in um$^2$.
     """
     import numpy as np
+    from scipy.constants import c as c0
 
     import gfem
 
-    c0 = 299792458.0
+    sphere = ns["model"].materials["sphere"]
+    eps = float(sphere.eps_r) * (1.0 - 1j * float(sphere.tan_delta))  # 4 - i
     radius = float(ns["radius"])
     wavelength = np.linspace(*WAVELENGTHS_UM, SOLVED)
     problem = gfem.Driven(
@@ -35,7 +37,7 @@ def compute(ns):
     dense = np.linspace(*WAVELENGTHS_UM, DENSE)
     mie = np.stack(
         [
-            np.array(ns["mie"](4 - 1j, 2 * np.pi * radius / (w * 1e-6)))
+            np.array(ns["mie"](eps, 2 * np.pi * radius / (w * 1e-6)))
             * np.pi
             * radius**2
             * 1e12

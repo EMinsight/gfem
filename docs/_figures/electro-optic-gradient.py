@@ -93,6 +93,7 @@ def draw_shares(data, save):
     fig = new_figure(3.0)
     ax = fig.subplots()
     ax.barh(np.arange(len(names)), shares)
+    ax.set_axisbelow(True)  # the grid runs under the bars
     ax.set_yticks(np.arange(len(names)), names)
     ax.invert_yaxis()
     ax.axvline(0.0, color="#262626", lw=0.8)
