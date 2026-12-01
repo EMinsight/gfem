@@ -38,7 +38,9 @@ INFRASTRUCTURE = {
 PENDING: set[str] = set()
 # Recipes with no output block that still carry a figure, drawn on a stand-in
 # mesh built by their script's ``build_stand_in``. The set only grows.
-STAND_IN: set[str] = set()
+STAND_IN = {
+    "recipes/periodic-cell",
+}
 
 # The caps keep the site small: the largest committed card is 148 KB, and
 # about 60 recipes x 1.3 figures x 2 themes x 50 KB is about 8 MB.
