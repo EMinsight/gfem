@@ -60,7 +60,39 @@
     });
   });
 
-  // 6. Drawer: focus moves to the first link on open; Escape closes and returns focus to Menu.
+  // 6. Figures. A scene is loaded on a click: "Rotate in 3D" swaps the still for the iframe
+  //    of the theme on show, whose data-src is the offline viewer (nothing is fetched before).
+  //    A loop plays while it is on screen, and stays on its poster under reduced motion
+  //    (its controls still play it).
+  document.querySelectorAll("figure.gfem-scene-figure").forEach((fig) => {
+    const open = fig.querySelector(".gfem-scene-open");
+    if (!open) return;
+    open.hidden = false;
+    // only the theme on show loads: the other one stays hidden by Shibuya's theme classes,
+    // and loads when the theme is switched
+    const load = () => fig.querySelectorAll("iframe.gfem-scene:not([hidden])").forEach((frame) => {
+      if (getComputedStyle(frame).display !== "none" && !frame.src) frame.src = frame.dataset.src;
+    });
+    open.addEventListener("click", () => {
+      fig.querySelectorAll("iframe.gfem-scene").forEach((frame) => { frame.hidden = false; });
+      fig.querySelectorAll(":scope > img").forEach((img) => { img.hidden = true; });
+      open.hidden = true;
+      load();
+      new MutationObserver(load).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    });
+  });
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  if (!still.matches && "IntersectionObserver" in window) {
+    const watch = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (e.isIntersecting) e.target.play().catch(() => {});
+        else e.target.pause();
+      });
+    }, { threshold: 0.5 });
+    document.querySelectorAll("figure.gfem-loop video").forEach((v) => watch.observe(v));
+  }
+
+  // 7. Drawer: focus moves to the first link on open; Escape closes and returns focus to Menu.
   const btn = document.querySelector(".gfem-menu"), nav = document.getElementById("head-nav");
   if (!btn || !nav) return;
   btn.addEventListener("click", () => {

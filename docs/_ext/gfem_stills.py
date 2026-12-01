@@ -37,14 +37,17 @@ Every rule below lives in one named place; reuse the name, not the value.
 - Ground: from the theme, through `ground`, so the scenes, the site and the
   stills agree; no stored colour.
 - Opacity (`_classify`): a translucent body is redrawn at `SEE_THROUGH`, a
-  solid below `DROP_OPACITY` (cladding, air boxes) is dropped. Lines and
+  solid below `DROP_OPACITY` (cladding, air boxes) is dropped. A solid in the
+  ink (arrows and tubes over a field) is repainted in the theme's `ink`. Lines and
   wireframes, scalar bars, text and axes are always dropped. A flat cut is
   drawn unlit so that its colour is the value; a curved surface is lit.
 - Colour: one colormap per quantity kind, `KINDS`, through `ramp_name` to the
   ``gfem_<kind>`` entries of ``gfem_figures.RAMPS`` and their ``_dark``
   siblings. ``magnitude`` is for field magnitudes (also the default for a
   density or a norm), ``signed`` for signed real parts and for displacements
-  on warped geometry, ``temperature`` for temperatures.
+  on warped geometry, ``temperature`` for temperatures, ``sensitivity`` for a
+  one-sided sensitivity and ``phase`` for an argument (a flat, unlit cut only:
+  a lit curved surface leaves the ramp).
 - Files: ``docs/_static/cards/<name>-light.png`` and ``<name>-dark.png`` and
   the sidecar ``<name>.json`` (`sidecar`), all from one `save_still` call.
 
@@ -85,7 +88,17 @@ SEE_THROUGH = (
     0.25  # translucent bodies are redrawn at this opacity: a core shows its field
 )
 
-KINDS = ("magnitude", "signed", "temperature")
+# Each quantity kind and the rule that fixes its colour limits: ``zero`` runs
+# from 0 to the maximum, ``symmetric`` is +-max|v| about the ramp's zero, ``free``
+# is the data range and ``cyclic`` the phase in [-pi, pi]. The card stills keep
+# their own limits (see `_classify`); the recipe figures apply the rules.
+KINDS = {
+    "magnitude": "zero",
+    "signed": "symmetric",
+    "temperature": "free",
+    "sensitivity": "zero",
+    "phase": "cyclic",
+}
 # The bodies' grey on each ground. The light grey is the site's mesh token; the
 # dark mesh token is the field's zero, so the dark bodies take the light muted
 # grey, or they would vanish against it.
@@ -115,6 +128,11 @@ def _ext(name):
 def ground(theme):
     """The theme's ground colour, the one the scenes and the site use."""
     return _ext("gfem_scenes").THEMES[theme]["ground"]
+
+
+def ink(theme):
+    """The theme's ink colour: lines, text and the glyphs drawn over a field."""
+    return _ext("gfem_scenes").THEMES[theme]["ink"]
 
 
 def ramp_name(kind, theme):
@@ -263,6 +281,10 @@ def _classify(plotter):
         elif prop.opacity < DROP_OPACITY:
             actor.SetVisibility(False)
             dropped.append(f"opacity {prop.opacity:.2f}")
+        elif prop.color.hex_rgb in _ext("gfem_scenes").INKS:
+            # Glyphs and tubes over a field (recipe figures): the theme's ink,
+            # not a body's grey.
+            roles.append(("ink", actor, {}))
         else:
             if prop.opacity < 1:
                 prop.opacity = SEE_THROUGH
@@ -287,9 +309,10 @@ def _paint(plotter, roles, kind, theme):
                 setattr(prop, key, value)
             cmaps.add(name)
         else:
-            prop.color = BODIES[theme]
+            colour = ink(theme) if role == "ink" else BODIES[theme]
+            prop.color = colour
             prop.ambient, prop.diffuse, prop.specular = 0.25, 0.75, 0.1
-            solids.add(BODIES[theme])
+            solids.add(colour)
     plotter.renderer.set_background(ground(theme))
     return cmaps, solids
 
@@ -366,37 +389,77 @@ def _quantized(image, ground_colour):
 
 
 def save_still(
-    plotter, name, kind, *, azimuth=AZIMUTH, elevation=ELEVATION, directory=CARDS
+    plotter,
+    name,
+    kind,
+    *,
+    azimuth=AZIMUTH,
+    elevation=ELEVATION,
+    directory=CARDS,
+    update=None,
+    frames=0,
+    frames_dir=None,
 ):
-    """Write the light and dark stills of ``plotter`` and their sidecar.
+    r"""Write the light and dark stills of ``plotter`` and their sidecar.
 
     ``plotter`` is an off-screen `pyvista.Plotter` the caller built; it is
-    restyled, rendered twice and closed. ``kind`` (``"magnitude"``, ``"signed"``
-    or ``"temperature"``) picks the colormap of the field actors. A script may
-    override the camera's azimuth and elevation, and nothing else; the sidecar
-    then says so.
+    restyled, rendered twice and closed. ``kind`` (a key of `KINDS`) picks the
+    colormap of the field actors. A script may override the camera's azimuth and
+    elevation, and nothing else; the sidecar then says so.
+
+    A loop of a recipe figure passes ``update`` (``update(phase)`` sets the field
+    at that phase), ``frames`` and ``frames_dir``: each theme is then rendered at
+    the phases $2\pi k/\mathrm{frames}$ and the cropped frames are written to
+    ``frames_dir/<theme>/%04d.png``. The crop is one box around the union of the
+    light frames' content, so that a moving subject never leaves the frame, and
+    the still is frame 0 cropped by it.
     """
     if kind not in KINDS:
-        msg = f"unknown still kind {kind!r}; choose one of {KINDS}"
+        msg = f"unknown still kind {kind!r}; choose one of {tuple(KINDS)}"
         raise ValueError(msg)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     plotter.window_size = list(RENDER)
     roles, dropped = _classify(plotter)
     _camera(plotter, azimuth, elevation)
-    shots, records = {}, {}
+    turns = (
+        [0.0] if update is None else [2 * math.pi * k / frames for k in range(frames)]
+    )
+    images, records, box = {}, {}, None
     for theme in THEMES:
         cmaps, solids = _paint(plotter, roles, kind, theme)
         records[theme] = {"colormaps": cmaps, "solids": solids, "dropped": dropped}
-        plotter.render()
-        shots[theme] = plotter.screenshot(return_img=True)
+        shots = []
+        for phase in turns:
+            if update is not None:
+                update(phase)
+            plotter.render()
+            shot = plotter.screenshot(return_img=True)
+            # Light frames are kept until the box is known; dark ones are cropped
+            # at once, so that only one theme's renders are ever in memory.
+            shots.append(shot if box is None else _crop(shot, box, ground(theme)))
+        if box is None:
+            boxes = [content_box(s, hex_rgb(ground("light"))) for s in shots]
+            box = crop_box(
+                (
+                    min(b[0] for b in boxes),
+                    min(b[1] for b in boxes),
+                    max(b[2] for b in boxes),
+                    max(b[3] for b in boxes),
+                )
+            )
+            shots = [_crop(s, box, ground(theme)) for s in shots]
+        images[theme] = shots
     plotter.close()
-    box = crop_box(content_box(shots["light"], hex_rgb(ground("light"))))
-    for theme, shot in shots.items():
-        image = _crop(shot, box, ground(theme))
-        _quantized(image, ground(theme)).save(
+    for theme, shots in images.items():
+        _quantized(shots[0], ground(theme)).save(
             directory / f"{name}-{theme}.png", optimize=True
         )
+        if update is not None:
+            folder = Path(frames_dir) / theme
+            folder.mkdir(parents=True, exist_ok=True)
+            for k, frame in enumerate(shots):
+                frame.save(folder / f"{k:04d}.png")
     camera = {**PRESET, "azimuth_deg": azimuth, "elevation_deg": elevation}
     record = sidecar(name, kind, records, camera)
     if (azimuth, elevation) != (AZIMUTH, ELEVATION):

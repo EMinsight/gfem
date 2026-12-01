@@ -21,8 +21,11 @@ cache only, so restyling never solves again.
 - ``sizes [--against REV]``: the bytes of the figures, scenes and videos now,
   at REV and their difference.
 
-``--preview DIR`` also writes a PNG of both themes of each plot for review by
-eye (not committed). A name that fails does not stop the others: they are
+``--preview DIR`` also writes a PNG of both themes of each figure for review by
+eye (not committed): the committed SVGs rasterised in the preinstalled Chromium
+(Playwright; the figure is drawn again without it), the PNGs and renders as they
+are, and frames 0 and 8 of a loop decoded from its MP4. Scenes and loops need
+``uv run --with imageio-ffmpeg`` (``just recipe-figures``). A name that fails does not stop the others: they are
 listed at the end and the exit status is 1.
 """
 

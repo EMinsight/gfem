@@ -70,6 +70,10 @@ PLAIN = {
 # stills use (docs/_ext/gfem_stills.py): magnitude (grey to red), signed (cycle
 # blue, grey at zero, red) and temperature (grey, cycle orange, deep orange).
 # The dark grey ends are the dark mesh token, the zero of a field on a dark body.
+# The cyclic phase ramp is a list of (position, colour) pairs: the palette's six
+# hues, each moved to one lightness (L* 55 light, 65 dark) by mixing with black
+# or white, spaced by their CIELAB distance, red at phase 0 and the seam at the
+# teal between green and blue, where position 0 and 1 meet.
 RAMPS = {
     "gfem_sensitivity": ("#f2f2f2", "#b5262f"),
     "gfem_sensitivity_dark": ("#1b1b1b", "#d63038"),
@@ -79,7 +83,30 @@ RAMPS = {
     "gfem_signed_dark": ("#3987e5", "#474747", "#f0555a"),
     "gfem_temperature": ("#dcdcdc", "#eb6834", "#a64600"),
     "gfem_temperature_dark": ("#474747", "#d95926", "#f0904a"),
+    "gfem_phase": (
+        (0.0, "#229188"),
+        (0.19, "#3f85da"),
+        (0.28, "#8375df"),
+        (0.44, "#c26789"),
+        (0.5, "#ca656b"),
+        (0.67, "#b17800"),
+        (0.93, "#179668"),
+        (1.0, "#229188"),
+    ),
+    "gfem_phase_dark": (
+        (0.0, "#49ad9c"),
+        (0.19, "#63a1eb"),
+        (0.27, "#9d93ec"),
+        (0.42, "#e080a3"),
+        (0.5, "#f3787c"),
+        (0.69, "#cf921c"),
+        (0.96, "#43b08a"),
+        (1.0, "#49ad9c"),
+    ),
 }
+# Where a cyclic ramp has no value: the masked pixels of a phase map, the signed
+# zero of each theme (as the ramps' own grey ends).
+BAD = {"gfem_phase": "#dcdcdc", "gfem_phase_dark": "#474747"}
 CMAP_SWAP = {
     name: f"{name}_dark"
     for name in (
@@ -87,6 +114,7 @@ CMAP_SWAP = {
         "gfem_magnitude",
         "gfem_signed",
         "gfem_temperature",
+        "gfem_phase",
     )
 }
 # Greyscale density maps are data: the same in both themes.
@@ -136,11 +164,15 @@ RECOLOUR = _recolour_table()
 
 
 def _ramp(name, stops):
-    rgb = [mcolors.to_rgb(stop) for stop in stops]
+    pairs = [stop if isinstance(stop, tuple) else (None, stop) for stop in stops]
+    rgb = [mcolors.to_rgb(colour) for _, colour in pairs]
     if name.startswith("gfem_sensitivity"):
         # The sensitivity ramp stops short of the full red: 0.92 * red + 0.08 * ground.
         rgb[-1] = [0.92 * a + 0.08 * g for a, g in zip(rgb[-1], rgb[0], strict=True)]
-    return LinearSegmentedColormap.from_list(name, rgb)
+    if pairs[0][0] is not None:
+        rgb = list(zip((at for at, _ in pairs), rgb, strict=True))
+    cmap = LinearSegmentedColormap.from_list(name, rgb)
+    return cmap.with_extremes(bad=BAD[name]) if name in BAD else cmap
 
 
 def ramp(name):
