@@ -186,3 +186,20 @@ def positive_length(value: Any, name: str, where: str, remedy: str) -> float:
             f"{where}: {name} must be a finite length > 0 m, got {out:g} m."
         )
     return out
+
+
+def host_zero(host: Any, value: Any) -> jax.Array:
+    """A zero that depends on ``host(value)``, which raises at run time.
+
+    ``host`` returns a float64 scalar zero. The zero is added to the quantity
+    to protect (a value that is not used is removed before it runs), and it
+    carries no derivative. ``vmap_method="sequential"`` runs the check per
+    batch element.
+    """
+    flag = jax.pure_callback(
+        host,
+        jax.ShapeDtypeStruct((), jnp.float64),
+        value,
+        vmap_method="sequential",
+    )
+    return jax.lax.stop_gradient(flag)

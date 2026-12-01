@@ -179,7 +179,8 @@ combination is left-handed ({py:obj}`gfem.conventions`).
 ## Differentiate an efficiency
 
 S of a Floquet model differentiates with respect to the materials and nodes
-inside the cell ({doc}`s-parameter-gradient`). The efficiency of the
+inside the cell, the Floquet surfaces' nodes and half-spaces
+({doc}`s-parameter-gradient`). The efficiency of the
 transmitted −1 order, per element of the ridge:
 
 ```python
@@ -207,6 +208,33 @@ grad = jax.grad(efficiency_of)(jnp.full(n, 4.0))
   ({doc}`metagrating tutorial <../tutorials/metagrating>`).
 - For finite differences keep orders away from a {term}`Rayleigh anomaly`,
   where $|S|$ varies as $\sqrt{|\gamma|}$.
+
+## Angular sensitivity
+
+{term}`Angular sensitivity` flows through
+{py:meth}`gfem.Model.bloch_wave_vector`, with the ports of the nominal angle:
+
+```python
+tilted = grating.replace(ports=ports)  # the orders open at 30 degrees (above)
+
+
+def efficiency_at(theta, eps):
+    model = tilted.with_material("ridge", gfem.MaterialField(eps_r=eps))
+    k = tilted.bloch_wave_vector("top", f, theta=theta)  # traced: a (3,) array
+    problem = gfem.Driven(f, excite="R+0,+0 TE", wave_vector=k)
+    s = gfem.solve(model, problem, options=options).s
+    return jnp.abs(s[minus_one, "R+0,+0 TE"][0]) ** 2
+
+
+theta0, eps0 = np.radians(30.0), jnp.full(n, 4.0)
+slope, grad = jax.grad(efficiency_at, argnums=(0, 1))(theta0, eps0)  # per rad
+h = 1e-3  # rad: a central difference of two incidences
+check = (efficiency_at(theta0 + h, eps0) - efficiency_at(theta0 - h, eps0)) / (2 * h)
+```
+
+- One adjoint gives both gradients.
+- To hold an efficiency over a cone of angles, average it over a few incidences
+  ({doc}`diffraction-efficiency`); differentiating the slope again raises.
 
 ## A fed cell
 
@@ -261,8 +289,8 @@ How gfem itself is checked: {doc}`../verification`.
 - **Which problems.** Only the uniform driven sweep, on `direct` or
   `bddc_gmres`; the adaptive sweep, PETSc, GPU, MPI, refinement and eigenmode
   solves raise.
-- **Gradients.** None with respect to the angle, `wave_vector`, the half-space's
-  material, a Floquet face's nodes or `offset`
+- **Gradients.** A half-space differentiates in its real `eps_r` and `mu_r`
+  as a uniform `gfem.MaterialField`; frequencies and the order helpers raise
   ({py:obj}`gfem.NonDifferentiableError`).
 - **Ports.** A {py:obj}`gfem.WavePort` may not touch a paired face.
 

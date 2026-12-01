@@ -152,6 +152,36 @@ def test_a_periodic_cell_absorbs_its_lossy_region_energy(cell, wave_vector):
     assert loss == pytest.approx(absorbed, rel=1e-9)
 
 
+@pytest.mark.parametrize(
+    "measure",
+    [
+        pytest.param(lambda e, m: gfem.power_flow(e, "lossy", model=m), id="power"),
+        pytest.param(
+            lambda e, m: gfem.electric_energy(e, model=m)["lossy"], id="energy"
+        ),
+    ],
+)
+def test_a_bloch_field_measurement_has_a_finite_gradient(cell, measure):
+    # The kept field is the expanded full-space field, so a measurement does not
+    # read its wave vector: the gradient flows through the coefficients alone.
+    # Both measurements are quadratic in the coefficients, so the gradient with
+    # respect to a scale s at s = 1 is twice the value (exact up to round-off).
+    k = (0.3 * math.pi / (CELL[0] * MM), 0.2 * math.pi / (CELL[1] * MM), 0.0)
+    problem = gfem.Driven(
+        frequency=CELL_FREQUENCY, excite="p1", keep_fields=True, wave_vector=k
+    )
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    e = gfem.solve(cell, problem, options=options).e_field(CELL_FREQUENCY)
+
+    def value(s):
+        scaled = dataclasses.replace(e, coefficients=s * e.coefficients)
+        return jnp.real(measure(scaled, cell))
+
+    g = jax.grad(value)(1.0)
+    assert np.isfinite(float(g))
+    assert float(g) == pytest.approx(2 * float(value(1.0)), rel=1e-9)
+
+
 # --- an eigenmode ------------------------------------------------------------------
 
 

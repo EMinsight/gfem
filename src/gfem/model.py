@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from gfem._background import Background, background_of
@@ -41,6 +42,7 @@ from gfem._dim2 import refuse_model
 from gfem._domain import EMDomain, em_domain, enclosed_entities, physics_of
 from gfem._floquet import (
     FloquetFace,
+    check_medium_fixed,
     floquet_face,
     floquet_surfaces,
     propagating_orders,
@@ -138,10 +140,6 @@ _MAX_PERIODIC_PAIRS = 3
 #: Sine of the angle below which two translations count as parallel.
 _PARALLEL_SINE = 1e-6
 _PORT_TYPES = (LumpedPort, WavePort, FloquetPort)
-_BLOCH_ANGLES = (
-    "Model.bloch_wave_vector: theta and phi must be fixed numbers: the incidence "
-    "of a Floquet port is a constant of the solve, not a design variable"
-)
 #: Each physics' key in ``excluded=`` and its name in messages, in order.
 _PHYSICS_NAMES = {
     "em": "electromagnetic",
@@ -812,7 +810,7 @@ class Model:
 
     def bloch_wave_vector(
         self, surface: str, frequency: float, *, theta: float, phi: float = 0.0
-    ) -> tuple[float, float, float]:
+    ) -> tuple[float, float, float] | jax.Array:
         r"""The Bloch wave vector of a plane wave incident through a face, rad/m.
 
         :math:`k_0 n \sin\theta\, (\cos\phi\, \hat e_1 + \sin\phi\, \hat e_2)`,
@@ -832,30 +830,43 @@ class Model:
                 rad.
 
         Returns:
-            ``(kx, ky, kz)`` in rad/m, in model coordinates.
+            ``(kx, ky, kz)`` in rad/m, in model coordinates; a float64
+            ``(3,)`` array when ``theta``, ``phi`` or the medium behind the
+            face is traced by JAX (it differentiates with respect to them: a
+            fixed angle held while the medium moves).
 
         Raises:
-            NonDifferentiableError: An argument is traced by JAX.
-            ValueError: A non-positive frequency, an angle out of range, or
-                ``surface`` is not an open face of the cell.
+            NonDifferentiableError: ``frequency`` is traced by JAX.
+            ValueError: A non-positive frequency, an angle out of range (a
+                concrete angle only), or ``surface`` is not an open face of
+                the cell.
             PortGeometryError, NotImplementedError: As for a `FloquetPort`
                 on ``surface``.
         """
         owner = "Model.bloch_wave_vector"
         check_fixed(frequency, f"{owner}: frequency must be a fixed number")
-        check_fixed((theta, phi), _BLOCH_ANGLES)
-        f, th, ph = (float(v) for v in (frequency, theta, phi))
+        traced = is_traced((theta, phi))
+        f = float(frequency)
         if not (math.isfinite(f) and f > 0):
             raise ValueError(f"{owner}: frequency must be > 0 Hz, got {frequency!r}.")
-        if not (math.isfinite(th) and abs(th) <= math.pi / 2 and math.isfinite(ph)):
-            raise ValueError(
-                f"{owner}: theta must be in [-pi/2, pi/2] rad and phi finite, got "
-                f"theta={theta!r}, phi={phi!r} (angles are in radians)."
-            )
+        if not traced:
+            th, ph = float(theta), float(phi)
+            if not (math.isfinite(th) and abs(th) <= math.pi / 2 and math.isfinite(ph)):
+                raise ValueError(
+                    f"{owner}: theta must be in [-pi/2, pi/2] rad and phi finite, "
+                    f"got theta={theta!r}, phi={phi!r} (angles are in radians)."
+                )
         face = self._face(surface, owner)
         e1, e2, _ = face.frame
-        k = float(wavenumber(f, face.eps_r, face.mu_r)) * math.sin(th)
-        v = k * (math.cos(ph) * e1 + math.sin(ph) * e2)
+        # the medium behind the face is a uniform MaterialField's value, which
+        # JAX may trace too: one expression of it and the angles
+        traced = traced or is_traced((face.eps_r, face.mu_r))
+        k = wavenumber(f, face.eps_r, face.mu_r)
+        if traced:  # one expression of the angles and the medium: JAX differentiates it
+            th, ph = jnp.asarray(theta, jnp.float64), jnp.asarray(phi, jnp.float64)
+            return (k * jnp.sin(th)) * (jnp.cos(ph) * e1 + jnp.sin(ph) * e2)
+        k = float(k)
+        v = (k * math.sin(th)) * (math.cos(ph) * e1 + math.sin(ph) * e2)
         return (float(v[0]), float(v[1]), float(v[2]))
 
     def propagating_orders(
@@ -891,7 +902,11 @@ class Model:
         if wave_vector is not None:
             wave_vector = tuple(float(v) for v in np.asarray(wave_vector, float))
             check_wave_vector(self, wave_vector, owner)  # ty: ignore[invalid-argument-type]
-        return propagating_orders(self._face(surface, owner), f, wave_vector)
+        face = self._face(surface, owner)
+        check_medium_fixed(
+            face, owner, "it returns the orders, a structure of the model"
+        )
+        return propagating_orders(face, f, wave_vector)
 
     # --- derived models -------------------------------------------------------
 

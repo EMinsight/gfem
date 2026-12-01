@@ -253,6 +253,15 @@ class _Child:
         self.log.append(("backward", self.f, port_modes))
         return []
 
+    def explicit_inputs(self):
+        return {}
+
+    def explicit_nodes(self):
+        return None
+
+    def explicit_problem(self):
+        return {}
+
     def forget_operator(self):
         self.log.append(("forget", self.f))
 

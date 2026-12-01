@@ -263,6 +263,8 @@ PROBLEMS = {
     # Floquet ports on a periodic cell: S on the periodic rows
     "driven_floquet_plain": Problem("driven_periodic_plain", "s.values", "floquet"),
     "driven_floquet_bloch": Problem("driven_periodic_bloch", "s.values", "floquet"),
+    # wave ports on a Bloch cell (the two-port slab)
+    "driven_wave_bloch": Problem("driven_periodic_bloch", "s.values", "wave"),
     "eigenmode": Problem("eigenmode", "omega"),
     "eigenmode_sheet": Problem("eigenmode", "omega"),
     "eigenmode_periodic_plain": Problem("eigenmode_periodic_plain", "omega"),
@@ -386,6 +388,10 @@ OFF_GRID = {
     "drive": "incident powers and phases",
     # a thermal boundary's value, ("boundary", <index>, <value>)
     "boundary_value": "thermal boundary values",
+    # a driven problem's Bloch wave vector, ("problem", "._wave_vector")
+    "wave_vector": "Bloch wave vector",
+    # eps_r and mu_r of the half-spaces behind the faces of a Floquet cell
+    "half_space": "permittivity and permeability of a Floquet port's half-spaces",
     # a wave or Floquet port's de-embedding offset, ("port", <index>, "offset")
     "port_offset": "port de-embedding offsets",
     # a bent port mode's radius and anchor point, ("problem", ".bend.radius")
@@ -420,6 +426,8 @@ OFF_GRID_GROUPS = (
     ("power",),
     ("drive",),
     ("boundary_value",),
+    ("wave_vector",),
+    ("half_space",),
     ("port_offset",),
     ("bend_radius", "bend_axis"),
     ("stack_plane",),
@@ -543,13 +551,48 @@ RAISES_LABELS = {
         "`gfem.diffraction.angle_sweep`, with respect to the incidence angles "
         "(each incidence is a constant of its solve)"
     ),
-    "driven x material of a Floquet port's half-space": (
-        "Driven S-parameters, with respect to the material of the half-space "
-        "behind a Floquet port (it fixes the diffraction orders)"
+    "driven x per-element material of a Floquet port's half-space": (
+        "Driven S-parameters, with a half-space behind a Floquet port given one "
+        "value per element (assign `gfem.MaterialField.uniform` to differentiate "
+        "its `eps_r` and `mu_r`)"
     ),
-    "driven x nodes of a Floquet port surface": (
-        "Driven S-parameters, with respect to node coordinates on a Floquet "
-        "port's surface"
+    "driven x loss of a Floquet port's half-space": (
+        "Driven S-parameters, with respect to the loss tangent or the "
+        "conductivity of the half-space behind a Floquet port (its orders are "
+        "plane waves of a lossless medium)"
+    ),
+    "Floquet port x complex half-space": (
+        "A Floquet port with a complex `eps_r` or `mu_r` behind its face"
+    ),
+    "Floquet port x anisotropic half-space": (
+        "A Floquet port with an anisotropic medium behind its face"
+    ),
+    "Floquet port x blended half-space": (
+        "A Floquet port with a blended `MaterialField` behind its face"
+    ),
+    "Floquet port x dispersive half-space": (
+        "A Floquet port with a permittivity law behind its face"
+    ),
+    "Model.propagating_orders x traced medium behind a Floquet face": (
+        "`gfem.Model.propagating_orders`, with the medium behind the face traced"
+    ),
+    "floquet_ports x traced medium behind a Floquet face": (
+        "`gfem.diffraction.floquet_ports`, with the medium behind the face traced"
+    ),
+    "angle_sweep x traced medium behind a Floquet face": (
+        "`gfem.diffraction.angle_sweep` (so `emissivity`), with the medium behind "
+        "the face traced"
+    ),
+    "effective_medium x traced medium behind a Floquet face": (
+        "`gfem.diffraction.effective_medium`, with the medium behind a face traced"
+    ),
+    "cell_response x traced medium behind a Floquet face": (
+        "`gfem.diffraction.cell_response`, with the medium behind a face traced"
+    ),
+    "driven x non-planar move of a Floquet port surface": (
+        "Driven S-parameters, with respect to node coordinates that bend a "
+        "Floquet port's surface off its plane (in-plane moves and a rigid "
+        "translation along its normal differentiate)"
     ),
     "cell_response x the cell's own design": (
         "`gfem.diffraction.cell_response`, with respect to the cell's own design "
@@ -557,21 +600,13 @@ RAISES_LABELS = {
         "differentiating it in the design would need second derivatives of the "
         "solve)"
     ),
-    "propagate x distance": (
-        "`gfem.diffraction.propagate`, with respect to the propagation distance "
-        "or the padding (the transfer function is built once, outside the trace)"
-    ),
-    "Model.bloch_wave_vector under a traced angle": (
-        "`Model.bloch_wave_vector`, with respect to the incidence angles (the "
-        "incidence of a Floquet port is a constant of the solve)"
+    "propagate x padding": (
+        "`gfem.diffraction.propagate`, with respect to the padding (it sets the "
+        "FFT window's size)"
     ),
     "law parameter of a blend's end": (
         "Any result, with respect to the parameters of a permittivity law at an "
         "end of a metal-dielectric blend"
-    ),
-    "driven x law parameter under a Bloch wave vector": (
-        "Driven S-parameters at a Bloch `wave_vector`, with respect to the "
-        "parameters of a permittivity law"
     ),
     "material axes (orientation)": (
         "Any result, with respect to a material's principal axes"
@@ -609,14 +644,6 @@ RAISES_LABELS = {
         "The `residual` of a wave port's mode in a driven result, with respect "
         "to a design a wave port's mode reads (the backward error of the mode "
         "solve is a diagnostic)"
-    ),
-    "driven x port-face design under a Bloch wave vector": (
-        "Driven results at a Bloch `wave_vector`, with respect to a design a wave "
-        "port's mode reads"
-    ),
-    "driven x port-face design on a fixed-angle sweep": (
-        "Driven results on a fixed-angle sweep, with respect to a design a wave "
-        "port's mode reads"
     ),
     "driven x nodes of a port surface": (
         "Driven S-parameters, with respect to node coordinates on a lumped or "
@@ -732,7 +759,8 @@ RAISES_LABELS = {
         "to its frequency (a fixed input of the driven solve)"
     ),
     "driven x wave_vector": (
-        "Driven S-parameters, with respect to the Bloch wave vector"
+        "Driven S-parameters of a problem with a `PolarizationSource`, with "
+        "respect to the Bloch wave vector (the source fixes it to its pumps')"
     ),
     "driven x traced wave_vector_frequency": (
         "Driven S-parameters of a fixed-angle sweep, with respect to the "
@@ -905,6 +933,7 @@ def _input_column(kind) -> str | None:
         "nonlinear_index",
         "two_photon_absorption",
         "power",
+        "wave_vector",
     ):
         return None
     raise CapabilitiesError(
@@ -942,6 +971,8 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "bias"
     if kind[0] == "problem" and kind[1] == "._powers":
         return "power"
+    if kind[0] == "problem" and kind[1] == "._wave_vector":
+        return "wave_vector"
     if kind[0] in LEAF_INPUTS:
         return LEAF_INPUTS[kind[0]]
     # the rise a thermo-optic measurement reads (no cell, no group)
@@ -975,6 +1006,30 @@ def _claiming_rows(problem: Problem, leaf: str) -> list[str]:
     if leaf == problem.headline:
         rows.append(problem.row)
     return rows
+
+
+#: The regions behind the Floquet faces of the raise table's Floquet cell: their
+#: properties are the off-grid input "half_space", not the grid's material columns.
+HALF_SPACE_REGIONS = ("air", "sub")
+
+
+def _is_half_space(key: str, kind) -> bool:
+    """Whether an EXPECTED input kind is a property of a Floquet face's half-space."""
+    return (
+        PROBLEMS[key].ports == "floquet"
+        and isinstance(kind, tuple)
+        and len(kind) == 3
+        and kind[0] == "material"
+        and kind[1] in HALF_SPACE_REGIONS
+    )
+
+
+def _claimed_input(key: str, kind) -> tuple[str | None, str | None]:
+    """The grid column of an EXPECTED input kind, else its off-grid input."""
+    if _is_half_space(key, kind):
+        return None, "half_space"
+    column = _input_column(kind)
+    return column, None if column is not None else _off_grid_input(kind)
 
 
 def _claim(claims: dict, rows: list[str], column: str | None, outcome: str) -> None:
@@ -1043,7 +1098,7 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
     headlines: set[str] = set()
     for (key, leaf, kind), outcome in expected.items():
         problem = _problem(key, RAISE_TEST)
-        column = _input_column(kind)
+        column, off_input = _claimed_input(key, kind)
         if outcome not in OUTCOMES:
             raise CapabilitiesError(
                 f"{RAISE_TEST}: outcome {outcome!r} of {(key, leaf, kind)!r} is not "
@@ -1056,7 +1111,7 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
         if column is not None:
             _claim(claimed, rows, column, claim)
         else:
-            _claim(claimed_off, rows, _off_grid_input(kind), claim)
+            _claim(claimed_off, rows, off_input, claim)
     missing = sorted({k for k, _, _ in expected} - headlines)
     if missing:
         leaves = ", ".join(f"{k!r} ({PROBLEMS[k].headline!r})" for k in missing)
@@ -1141,6 +1196,11 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
 _VERIFIED_CLAIMS = {name: ({"gradient"},) for name in OFF_GRID} | {
     "law": ({"gradient"}, {"gradient", "zero"}),
     "lumped": ({"gradient"}, {"gradient", "zero"}),
+    # lumped-port cells differentiate; the Floquet-port cells of the same row
+    # raise until their terms are verified
+    "wave_vector": ({"gradient"}, {"gradient", "raises"}),
+    # eps_r and mu_r differentiate, the loss raises, the rest is read by nothing
+    "half_space": ({"gradient", "zero", "raises"},),
 }
 
 

@@ -212,8 +212,6 @@ gradient -0.332319, central difference -0.332319
   {py:obj}`gfem.PortGeometryError` in an {py:obj}`gfem.Eigenmode` solve (a
   driven solve differentiates it); so does a move of a face out of its plane,
   which `sliding_ports` otherwise allows within it.
-- **Bloch and fixed-angle sweeps.** A design at a wave port face raises
-  {py:obj}`gfem.NonDifferentiableError`.
 - **Diagnostics.** `residual` raises {py:obj}`gfem.NonDifferentiableError`
   with a design at the face (wrap it in `jax.lax.stop_gradient`), and so does
   `mode.e_field.at(points)` for node coordinates, whose points stay put;

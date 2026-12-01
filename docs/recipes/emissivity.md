@@ -205,7 +205,8 @@ grad = jax.grad(e_h_of)(0.1)
 - **Polarization.** TE, TM, RCP, LCP and unpolarized; no Jones pair.
 - **Symmetry.** Yours to assert; the rule cannot check the cell's point group.
 - **Anomalies.** No anomaly-aware rule: expect algebraic convergence.
-- **Gradients.** None with respect to the angles.
+- **Gradients.** None with respect to the rule's angles; the slope at one
+  incidence: {doc}`floquet-ports`.
 - **Planck total.** Over the band you solved, not extrapolated.
 
 ## Next

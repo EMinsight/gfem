@@ -287,7 +287,7 @@ def test_power_balance_under_jit_equals_eager(model):
     np.testing.assert_array_equal(jitted.frequency, eager.frequency)
 
 
-def test_a_result_entering_jit_serves_efficiencies_but_not_power_balance(normal, model):
+def test_a_result_entering_jit_serves_efficiencies_and_power_balance(normal, model):
     def eff(result):
         return dif.efficiencies(result, TOP, polarization="RCP", model=model)
 
@@ -302,12 +302,11 @@ def test_a_result_entering_jit_serves_efficiencies_but_not_power_balance(normal,
             result, TOP, polarization="TE", model=model
         ).absorptance
 
-    with pytest.raises(
-        gfem.NonDifferentiableError,
-        match=r"power_balance: the result's diffraction orders are traced by JAX "
-        r"\(the result entered jax\.jit or jax\.vmap as an argument\)",
-    ):
-        jax.jit(bal)(normal)
+    # the completeness check runs at run time on the traced orders; A = 1 - R - T
+    # sums the four rows of the efficiencies' form, so four times their bound
+    np.testing.assert_allclose(
+        jax.jit(bal)(normal), bal(normal), rtol=0, atol=4 * EFFICIENCY_JIT
+    )
 
 
 def test_the_outputs_differentiate_through_s(model):

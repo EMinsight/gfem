@@ -9,10 +9,12 @@ import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
+from finite_differences import assert_gradient_matches
 from scipy.special import hankel2
 
 import gfem
 from gfem import diffraction as dif
+from gfem._diffraction.aperture import _band_limit
 
 jax.config.update("jax_enable_x64", True)
 
@@ -135,7 +137,7 @@ def test_constructor_messages(kw, error, match):
         _ok(**kw)
 
 
-@pytest.mark.parametrize("name", ["frequency", "x", "index", "distance"])
+@pytest.mark.parametrize("name", ["frequency", "x", "index"])
 def test_constructor_traced_constants(name):
     base = {
         "values": np.ones((1, 2, 4), complex),
@@ -154,10 +156,23 @@ def test_constructor_traced_constants(name):
     with pytest.raises(
         gfem.NonDifferentiableError,
         match=rf"ApertureField: {name} must be fixed numbers: sample positions, "
-        r"frequencies, index and distance are constants of the field\. Build them "
+        r"frequencies and index are constants of the field\. Build them "
         r"outside jax\.grad, jax\.jit or jax\.vmap\.",
     ):
         jax.grad(build)(1.0)
+
+
+def test_constructor_traced_distance():
+    def build(t):
+        return _ok(distance=t).distance
+
+    assert float(jax.grad(build)(1.0)) == 1.0
+    with pytest.raises(
+        ValueError,
+        match=r"ApertureField: distance must be one real length in m, got shape "
+        r"\(2,\).*; vmap over several distances\.",
+    ):
+        jax.jit(lambda t: _ok(distance=t).distance)(jnp.ones(2))
 
 
 def test_propagate_messages():
@@ -180,17 +195,21 @@ def test_propagate_messages():
             r"as a multiple of the aperture's width\), got ",
         ):
             dif.propagate(field, 1e-6, padding=bad)
-    for fn in (
-        lambda t: dif.propagate(field, t),
-        lambda t: dif.propagate(field, 1e-6, padding=t),
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"propagate: padding must be a fixed number: it sets the size of the "
+        r"FFT window\. Build it outside jax\.grad, jax\.jit or jax\.vmap\.",
     ):
+        jax.grad(lambda t: dif.propagate(field, 1e-6, padding=t).intensity.sum())(2.0)
+    # a traced distance is accepted when it is one real scalar
+    jax.grad(lambda t: dif.propagate(field, t).intensity.sum())(2e-6)
+    for bad in (jnp.ones(2), jnp.ones((), complex)):
         with pytest.raises(
-            gfem.NonDifferentiableError,
-            match=r"propagate: distance and padding must be fixed numbers: the "
-            r"transfer function is built once, outside the trace\. Build them "
-            r"outside jax\.grad, jax\.jit or jax\.vmap\.",
+            ValueError,
+            match=r"propagate: distance must be one real length in m, got shape "
+            r".*; vmap over several distances\.",
         ):
-            jax.grad(lambda t, fn=fn: fn(t).intensity.sum())(2.0)
+            jax.jit(lambda t: dif.propagate(field, t).intensity)(bad)
 
 
 def test_intensity_and_distance_bookkeeping():
@@ -336,6 +355,131 @@ def test_deflector(deg):
     assert centroid == pytest.approx(z * np.tan(th), rel=1e-3)
 
 
+# --- the distance is differentiable --------------------------------------------------
+
+
+def test_the_distance_derivative_of_a_grid_plane_wave():
+    n, a, d = 40, 0.25 * UM, 2.1e-6
+    x = _centres(n, a)
+    for m, gate in ((3, 1e-12), (12, 1e-9)):
+        q = 2 * np.pi * m / (n * a)
+        u = np.exp(-1j * q * x)
+        if m == 3:
+            kz = np.sqrt(K0**2 - q**2)
+            want = -1j * kz * u * np.exp(-1j * kz * d)
+        else:
+            kz = np.sqrt(q**2 - K0**2)
+            want = -kz * u * np.exp(-kz * d)
+        field = _field(u, x)
+
+        def values(t, field=field):
+            return dif.propagate(field, t, padding=1.0).values[0, 1]
+
+        _, got = jax.jvp(values, (d,), (1.0,))
+        # the closed form and the FFT differ by round-off of a length-40 transform
+        # (about 1e-15 relative, measured 1.2e-15) for the propagating wave. The
+        # evanescent wave is sampled at e^{-|kz| d} ~ 1e-6 of the unit field, so
+        # the leakage of the other bins (1e-16 of the unit field) is 1e-10
+        # relative to it: gate 1e-9 relative to its maximum (measured 2.4e-11).
+        err = np.max(np.abs(np.asarray(got) - want)) / np.max(np.abs(want))
+        assert err < gate, (m, err)
+
+
+#: Two frequencies of the focus test, in m.
+LENS_WAVELENGTHS = (1.0 * UM, 1.1 * UM)
+
+
+def _lens_field(n=400, a=0.5, na=0.5):
+    """The 1D lens of two wavelengths (a in um) and its focal length in m."""
+    x0 = _centres(n, a) + a / 2
+    f = (n * a / 2) / np.tan(np.arcsin(na))
+    u = np.stack(
+        [
+            np.exp(2j * np.pi / (w / UM) * (np.sqrt(x0**2 + f**2) - f))
+            for w in LENS_WAVELENGTHS
+        ]
+    )
+    values = np.zeros((2, 2, n), complex)
+    values[:, 1] = u
+    freq = [C0 / w for w in LENS_WAVELENGTHS]
+    return dif.ApertureField(values, freq, x0 * UM, None, 1.0, 0.0), f * UM, n // 2 - 1
+
+
+def _focal_intensity(field, i0):
+    def focal(d):
+        return jnp.sum(dif.propagate(field, d, padding=2.0).intensity[:, i0])
+
+    return focal
+
+
+# Difference step in the distance. The objective is a sum of terms with phases
+# e^{-i (kz - kz') d}, |kz - kz'| <= kmax, so |J^(5)/J'| <~ kmax^4 and the
+# fourth-order truncation is h^4 J^(5) / 30 relative to J'. Held at 1e-8:
+# h = (30e-8)^(1/4) / kmax = 3.7e-9 m. Round-off of J (about 2e-16 relative)
+# over h J' gives about 2e-12, so it sits well under the 1e-6 gate.
+KMAX = 2 * np.pi / LENS_WAVELENGTHS[0]  # n = 1, the shortest wavelength
+STEP_D = (30 * 1e-8) ** 0.25 / KMAX
+
+
+def test_the_focal_intensity_matches_differences_in_distance():
+    field, focus, i0 = _lens_field()
+    padded = (800,)
+    keep = _dif_band(field, focus, padded)
+    for s in (-2, 2):
+        moved = _dif_band(field, focus + s * STEP_D, padded)
+        assert np.array_equal(moved, keep), (
+            f"step crosses a band-limit threshold: {np.sum(moved != keep)} "
+            f"components change at F {s:+d} h (h = {STEP_D:g} m)"
+        )
+    assert_gradient_matches(_focal_intensity(field, i0), focus, [1.0], step=STEP_D)
+
+
+def _dif_band(field, distance, padded):
+    return _band_limit(field, distance, padded, np)
+
+
+def test_distance_under_jit_and_vmap():
+    field, focus, i0 = _lens_field(n=100)
+    focal = _focal_intensity(field, i0)
+    g = jax.grad(focal)(focus)
+    np.testing.assert_allclose(jax.jit(jax.grad(focal))(focus), g, rtol=1e-12)
+    ds = jnp.array([0.5, 1.0, 1.5]) * focus
+    np.testing.assert_allclose(jax.vmap(focal)(ds), [focal(d) for d in ds], rtol=1e-12)
+    out = jax.jit(lambda d: dif.propagate(field, d))(2e-6)
+    assert float(out.distance) == pytest.approx(2e-6, rel=1e-15)
+    assert len(jax.tree.leaves(out)) == 2
+
+
+def test_a_traced_negative_distance_is_nan():
+    field = _field(np.exp(1j * np.arange(32) / 5.0), _centres(32, 0.4 * UM))
+
+    def focal(d):
+        return dif.propagate(field, d).intensity[0, 16]
+
+    # a concrete negative distance is an error; the value is traced here
+    for fn in (focal, jax.jit(focal)):
+        value, grad = jax.value_and_grad(fn)(-1e-6)
+        assert np.isnan(float(value))
+        assert np.isnan(float(grad))
+        assert np.isfinite(float(jax.grad(fn)(1e-6)))
+    assert np.isnan(float(jax.jit(focal)(-1e-6)))
+    ds = jnp.array([-1e-6, 1e-6])
+    assert np.isnan(np.asarray(jax.vmap(focal)(ds))).tolist() == [True, False]
+    assert np.isnan(np.asarray(jax.vmap(jax.grad(focal))(ds))).tolist() == [True, False]
+
+
+def test_a_concrete_negative_distance_raises_by_name_but_a_traced_one_is_nan():
+    field = _field(np.exp(1j * np.arange(32) / 5.0), _centres(32, 0.4 * UM))
+    # concrete (Python float, NumPy and JAX scalars) is checked on the host
+    for bad in (-1e-6, np.float64(-1e-6), jnp.asarray(-1e-6)):
+        with pytest.raises(ValueError, match=r"propagate: distance must be a finite"):
+            dif.propagate(field, bad)
+    # a tracer has no value to check while tracing: NaN, documented in `propagate`
+    out = jax.jit(lambda d: dif.propagate(field, d).values)(-1e-6)
+    assert np.all(np.isnan(np.asarray(out)))
+    assert "NaN" in (dif.propagate.__doc__ or "")
+
+
 # --- smoke: jit, grad and vmap -------------------------------------------------------
 
 
@@ -358,7 +502,7 @@ def test_propagate_jit_grad_vmap():
     )
     # a pytree flatten round trip
     leaves, tree = jax.tree.flatten(base)
-    assert len(leaves) == 1
+    assert len(leaves) == 2
     assert jax.tree.unflatten(tree, leaves).distance == 0.0
 
 

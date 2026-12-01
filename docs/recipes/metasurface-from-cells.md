@@ -158,7 +158,8 @@ out.intensity.shape  # (n_freq, n): relative to the incident plane wave
 - Zero-padding to `padding` times the aperture (default 2) puts a lens's focal
   spot within $1.4\times10^{-4}$ of the Rayleigh-Sommerfeld peak up to numerical
   aperture 0.8; the Fresnel formula is wrong by 7 to 43 % above 0.5.
-- `distance` and `padding` are fixed (`NonDifferentiableError`).
+- `distance` differentiates (also under `jit` and `vmap`); `padding` is fixed
+  (`NonDifferentiableError`).
 - A pitch above $\lambda/2$ aliases; read a focus above numerical aperture 0.5
   by its peak.
 

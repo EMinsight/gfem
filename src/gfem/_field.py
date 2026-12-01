@@ -100,8 +100,10 @@ class Field:
     #: The Bloch wave vector (rad/m) the field was solved with, and the
     #: translations (m) of the periodic pairs of its model: what a
     #: second-order source reads to state the generated solve's vector;
-    #: ``None`` and ``()`` without a Bloch vector or pairs.
-    _wave_vector: tuple[float, float, float] | None = None
+    #: ``None`` and ``()`` without a Bloch vector or pairs. The vector is a
+    #: float64 ``(3,)`` array, a child of the pytree: it follows a traced wave
+    #: vector.
+    _wave_vector: Any = None
     _lattice: tuple[tuple[float, float, float], ...] = ()
     #: A kept field of an incident-field column: what rebuilds its incident
     #: part (`gfem._incident.IncidentPart`); ``None`` for any other field.
@@ -144,6 +146,10 @@ class Field:
         object.__setattr__(self, "coefficients", coefficients)
         if self.omega is not None:
             object.__setattr__(self, "omega", jnp.asarray(self.omega))
+        if self._wave_vector is not None:
+            object.__setattr__(
+                self, "_wave_vector", jnp.asarray(self._wave_vector, jnp.float64)
+            )
 
     @property
     def _communicator(self) -> Any:
@@ -360,7 +366,7 @@ class Field:
         )
 
 
-register_fields(Field, ("coefficients", "mesh", "omega", "_incident"))
+register_fields(Field, ("coefficients", "mesh", "omega", "_wave_vector", "_incident"))
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

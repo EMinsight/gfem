@@ -162,7 +162,7 @@ grad = jax.grad(lowest_band)(jnp.full(n, 9.0))  # Hz per unit eps_r
 ```
 
 - {py:obj}`gfem.shape.boundary_morph` moves a node and its partner together.
-- `wave_vector` is not differentiable (`gfem.NonDifferentiableError`).
+- `wave_vector` differentiates in a driven solve only ({doc}`floquet-ports`).
 - A pixel design takes {py:obj}`gfem.design.LayerGrid` with
   `periodic=(True, False)`; the pitch must divide the period.
 - A gap differentiates eagerly, as in the

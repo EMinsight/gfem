@@ -426,6 +426,15 @@ class _Child:
             row.advance(frequency=self.f)
         return []
 
+    def explicit_inputs(self):
+        return {}
+
+    def explicit_nodes(self):
+        return None
+
+    def explicit_problem(self):
+        return {}
+
     def forget_operator(self):
         pass
 

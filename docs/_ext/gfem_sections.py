@@ -47,17 +47,20 @@ CLASSES = {
         "semiconductor",
         "nonlinear_index",
         "two_photon_absorption",
+        "half_space",
     ),
     "sheet fill": ("fill",),
     "sources": ("heat", "drive", "power"),
     "frequency": ("frequency",),
-    # the port offsets, bend and stack plane are model geometry leaves whose
-    # gradients the matrix does not tag by class
+    # the port offsets, bend and stack plane are model geometry leaves, and the
+    # Bloch wave vector a problem leaf, whose gradients the matrix does not tag
+    # by class
     None: (
         "lumped",
         "boundary_value",
         "doping",
         "bias",
+        "wave_vector",
         "port_offset",
         "bend_radius",
         "bend_axis",

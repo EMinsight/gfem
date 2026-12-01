@@ -47,7 +47,12 @@ __all__ = [
 ]
 
 #: A field leaf's input name, by its attribute.
-FIELD_INPUTS = {"coefficients": "coefficients", "mesh": "nodes", "omega": "omega"}
+FIELD_INPUTS = {
+    "coefficients": "coefficients",
+    "mesh": "nodes",
+    "omega": "omega",
+    "_wave_vector": "wave_vector",
+}
 
 
 class Role(NamedTuple):
@@ -134,6 +139,10 @@ def field_role(
     node coordinates have none (``None`` for a measurement that
     differentiates them).
     """
+    if name == "wave_vector":
+        # the kept coefficients are already the expanded full-space field, so no
+        # measurement reads the Bloch wave vector
+        return Role("unread", None, "the field's Bloch wave vector")
     if name == "nodes":
         return Role("read", nodes, "the mesh node coordinates (field.mesh.nodes)")
     if name == "omega":

@@ -103,7 +103,10 @@ def test_a_traced_angle_raises_under_the_sweeps_own_name(f1, solves):
 
     with pytest.raises(
         gfem.NonDifferentiableError,
-        match=r"angle_sweep: theta and phi must be fixed numbers",
+        match=r"angle_sweep: theta and phi must be fixed numbers\. To differentiate "
+        r"with respect to an incidence angle, solve that incidence with "
+        r"gfem\.Driven\(frequency, wave_vector=model\.bloch_wave_vector\(surface, "
+        r"f_ref, theta=theta, phi=phi\), wave_vector_frequency=f_ref\)\.",
     ):
         jax.grad(objective)(0.3)
     assert solves == []

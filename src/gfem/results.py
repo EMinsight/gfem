@@ -1549,11 +1549,21 @@ register_fields(
 class DiffractionOrderResult:
     r"""The diffraction order of a Floquet port over frequency.
 
-    Constants of the solve, read off the lattice and the medium behind the
-    Floquet surface: not differentiable. The arrays are NumPy constants when the
-    solve runs inside a JAX transformation (concrete inside ``jit``, ``grad``
-    and ``vmap``); they are traced if the result itself enters ``jit`` or
-    ``vmap`` as an argument.
+    Read off the lattice and the medium behind the Floquet surface, with
+    :math:`\kappa = \mathbf k_t + \mathbf G_{mn}` and
+    :math:`\gamma = \sqrt{|\kappa|^2 - k^2}`. With respect to the problem's
+    Bloch wave vector :math:`\mathbf k_t`, ``wave_vector``, ``gamma``, ``theta``
+    and ``phi`` differentiate; with respect to the half-space medium (a uniform
+    `gfem.MaterialField`), ``gamma``, ``index`` and, off normal incidence,
+    ``theta`` do. ``gamma`` and ``theta`` have an infinite derivative at
+    grazing, and ``theta`` and ``phi`` are NaN where the order is evanescent.
+    ``frequency``, ``order``, ``polarization`` and ``surface`` are constants,
+    and ``propagating`` is a boolean leaf with no derivative. Without a traced
+    wave vector or medium the arrays are NumPy
+    constants (also inside ``jit``, ``grad`` and ``vmap``). They are traced if
+    the result itself enters ``jit`` or ``vmap`` as an argument, or if the
+    problem's Bloch wave vector or medium is traced: the orders are then
+    computed from it.
     Plane waves follow :math:`e^{+i\omega t}`; the order leaves the cell into
     the half-space as :math:`e^{-\gamma s}`, :math:`s` the distance from the
     face (see `gfem.conventions`).
@@ -1565,7 +1575,8 @@ class DiffractionOrderResult:
         polarization: ``"TE"`` or ``"TM"``.
         surface: The Floquet surface.
         index: The refractive index :math:`\sqrt{\varepsilon_r \mu_r}` of the
-            medium behind it.
+            medium behind it; a pytree leaf, so it differentiates with respect
+            to a medium assigned as a uniform `gfem.MaterialField`.
         wave_vector: ``(n_freq, 3)`` the order's in-plane wave vector
             :math:`\kappa`, rad/m.
         gamma: ``(n_freq,)`` complex, 1/m: :math:`i\beta` where the order
@@ -1596,7 +1607,8 @@ class DiffractionOrderResult:
     def __post_init__(self) -> None:
         """Hold the order as two ints."""
         object.__setattr__(self, "order", tuple(int(i) for i in self.order))
-        object.__setattr__(self, "index", float(self.index))
+        if not is_traced(self.index):  # a traced medium gives a JAX scalar
+            object.__setattr__(self, "index", float(self.index))
 
     def __repr__(self) -> str:
         f = np.asarray(self.frequency)
@@ -1611,7 +1623,7 @@ class DiffractionOrderResult:
 
 register_fields(
     DiffractionOrderResult,
-    ("frequency", "wave_vector", "gamma", "propagating", "theta", "phi"),
+    ("frequency", "index", "wave_vector", "gamma", "propagating", "theta", "phi"),
 )
 
 
@@ -2646,8 +2658,11 @@ class DrivenResult:
             `with_offsets` moves the planes after the solve.
         diffraction_orders: The diffraction order of each Floquet port over
             the frequencies (`DiffractionOrderResult`, by port name); empty
-            without Floquet ports. Constants of the solve: not
-            differentiable.
+            without Floquet ports. An order's ``gamma``, ``theta``,
+            ``phi`` and ``wave_vector`` differentiate with respect to the
+            Bloch wave vector, and ``gamma`` and ``index`` with respect to the
+            half-space medium; ``frequency`` and
+            ``propagating`` are constants (see `DiffractionOrderResult`).
         h_fields: The kept magnetic fields of a 2D model's Hz solve
             (``Driven(polarization="Hz")``), labelled by `kept` as
             `e_fields` are, which are then empty; empty otherwise. Read them

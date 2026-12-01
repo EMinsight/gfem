@@ -202,6 +202,10 @@ Periodic surfaces:
   a Bloch wave vector ({doc}`../recipes/periodic-cell`).
 - **Faster Bloch solves.** A Bloch eigenmode solve after a mesh's second wave
   vector no longer assembles its operators again.
+- **Angular sensitivity.** Driven results on a periodic cell differentiate with respect to the Bloch wave vector, so `jax.grad` reaches the incidence angle through `Model.bloch_wave_vector` ({doc}`../recipes/floquet-ports`).
+- **Propagation distance.** `gfem.diffraction.propagate` differentiates with respect to its distance, also under `jax.jit` and `jax.vmap` ({doc}`../recipes/metasurface-from-cells`).
+- **Floquet surface gradients.** S differentiates with respect to a Floquet surface's nodes and its half-space's permittivity ({doc}`../recipes/floquet-ports`).
+- **New pytree leaves.** `ApertureField.distance`, a set `Driven` wave vector and `DiffractionOrderResult.index` now appear in `jax.tree.leaves`, so code that counts or maps leaves sees them ({doc}`../recipes/floquet-ports`).
 
 RF and microwave:
 

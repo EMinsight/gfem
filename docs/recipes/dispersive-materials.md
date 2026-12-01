@@ -213,7 +213,7 @@ grad = jax.grad(loss)(jnp.array([4.0, 1.0]))  # by the strength and by f0 / f_re
 What raises (the full list is on {doc}`../capabilities`):
 
 - An eigenmode's participations, `q_port` and field by a law's numbers, and a
-  law's numbers on a Bloch cell, raise `gfem.NonDifferentiableError`:
+  periodic eigenmode by a law's numbers, raise `gfem.NonDifferentiableError`:
   differentiate the eigenfrequency, Q or the plain cell.
 - So does a law built inside the function and passed to `interpolate`.
 

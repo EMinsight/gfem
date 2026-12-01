@@ -869,6 +869,10 @@ def _field_args(field: Any, _: _codec.Context) -> dict[str, Any]:
     for name in ("_reference_frequency", "_incident", "_wave_vector"):
         if out.get(name, 0) is None:
             del out[name]
+    k = out.get("_wave_vector")
+    if k is not None and not is_traced(k):
+        # three floats, as a file has always held them
+        out["_wave_vector"] = tuple(float(c) for c in np.asarray(k, float))
     if not out.get("_lattice", 1):
         del out["_lattice"]
     if not out.get("_point_sources", 0):

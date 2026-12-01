@@ -125,6 +125,7 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:
     """The kind of a model (``owner="model"``) or problem leaf from its path."""
     names = tuple(_name(k) for k in path)
     if owner == "problem":
+        # a hidden leaf's path is its field's name, e.g. ``_wave_vector``
         return ("problem", jax.tree_util.keystr(tuple(path)))
     if names[0] == "mesh":
         return ("nodes",)
@@ -143,9 +144,13 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:
 
 def _hidden_names() -> dict[tuple, str]:
     """The public name of a hidden leaf, by input kind."""
-    from gfem._engine.sensitivity import BEND_AT_KIND, FREQUENCY_KIND
+    from gfem._engine.sensitivity import BEND_AT_KIND, FREQUENCY_KIND, WAVE_VECTOR_KIND
 
-    return {FREQUENCY_KIND: "problem.frequency", BEND_AT_KIND: "problem.bend.at"}
+    return {
+        FREQUENCY_KIND: "problem.frequency",
+        BEND_AT_KIND: "problem.bend.at",
+        WAVE_VECTOR_KIND: "problem.wave_vector",
+    }
 
 
 def _describe(kind: tuple) -> str:  # noqa: PLR0911
@@ -342,6 +347,7 @@ MODEL_VALUE_CHECKS: list[Callable[[Any], None]] = []
 
 def _forward(rule: Any, model: Any, *, keep: bool, request: SolveRequest) -> tuple:
     from gfem._curved import check_moved
+    from gfem._floquet import check_planar
     from gfem._materials import check_field_values
     from gfem._periodic import check_nodes
     from gfem._pml import check_layer_nodes
@@ -355,6 +361,9 @@ def _forward(rule: Any, model: Any, *, keep: bool, request: SolveRequest) -> tup
     # A moved mesh must keep its periodic pairs, keep its physical elements
     # off the layer's stretch and stay valid on the solve domain.
     check_nodes(model.mesh.nodes, model._periodic)  # noqa: SLF001
+    # a moved Floquet surface stays flat (in-plane motion, or a rigid
+    # translation along its normal)
+    check_planar(model)
     check_layer_nodes(model, rule.problem)
     check_moved(model)
     _check_quality(

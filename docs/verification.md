@@ -531,11 +531,10 @@ Cell outputs, angle sweeps, emissivity, cell responses and aperture fields
 | Angle sweeps of the slab and the grating | Airy Jones matrix; RCWA at normal, 20° and conical incidence | {gfem-test}`tests/verification/test_angle_sweep.py` | Every change |
 | Lossy slab on a PEC wall; slab between air and glass; hemispherical rule; Kirchhoff's law | $1 - \lvert r\rvert^2$; $1 - \lvert r\rvert^2 - \lvert t\rvert^2$; exact integral; absorptance from the opposite azimuth | {gfem-test}`tests/verification/test_emissivity.py` | Every change |
 | Tabulated response; ridge cell with Hermite interpolation | Analytic function to rounding; held-out widths, order near four | {gfem-test}`tests/verification/test_cell_response.py` | Every change |
-| Plane-wave propagation, lenses, blazed deflector | $e^{-ik_z d}$; stationary-phase and Rayleigh-Sommerfeld; grating equation | {gfem-test}`tests/unit/test_aperture.py` | Every change |
+| Plane-wave propagation, lenses, blazed deflector | $e^{-ik_z d}$ and $\partial/\partial d = -ik_z$; stationary-phase and Rayleigh-Sommerfeld; grating equation | {gfem-test}`tests/unit/test_aperture.py` | Every change |
 | Locally periodic approximation of a varied ridge cell | Supercell solve; four identical ridges give the single cell | {gfem-test}`tests/verification/test_lpa_supercell.py` | Every change |
 | Figures of merit, emissivity, cell response, aperture field gradients, also under `jax.jit` | High-order central differences | {gfem-test}`tests/verification/test_diffraction_gradient.py` | Every change |
-
-Gradients with respect to the incidence angle raise ({doc}`capabilities`).
+| Angular sensitivity of a grating order at 20° | Central differences of two incidences | {gfem-test}`tests/verification/test_angular_sensitivity.py` | Every change |
 
 ## Patterned sheets
 

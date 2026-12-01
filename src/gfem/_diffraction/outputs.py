@@ -17,8 +17,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem._checks import check_fixed, is_traced
+from gfem._checks import check_fixed, host_zero, is_traced
 from gfem._diffraction._polarization import JONES_ORDER, POLARIZATIONS
+from gfem._floquet import check_medium_fixed
 from gfem._pytree import register_fields
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
@@ -106,12 +107,24 @@ def floquet_ports(
             "floquet_ports: wave_vector_frequency scales wave_vector, but "
             "wave_vector is None."
         )
-    check_fixed(wave_vector, f"{who}: wave_vector must be fixed numbers")
+    if is_traced(wave_vector):
+        raise NonDifferentiableError(
+            f"{who}: the Floquet ports are part of the model, fixed while JAX "
+            "differentiates; build them outside the transformed function at the "
+            "nominal wave vector (away from a Rayleigh anomaly, a small change "
+            "of angle keeps the same propagating orders)."
+        )
     check_fixed(
         wave_vector_frequency, f"{who}: wave_vector_frequency must be a fixed number"
     )
     check_fixed(frequency, f"{who}: frequency must be fixed numbers")
     f = np.atleast_1d(np.asarray(frequency, float)).ravel()
+    check_medium_fixed(
+        model._face(surface, who),  # noqa: SLF001
+        who,
+        "the Floquet ports it returns are part of the model, fixed while JAX "
+        "differentiates",
+    )
     found: set[tuple[int, int]] = set()
     if wave_vector is None:
         found |= set(model.propagating_orders(surface, f))
@@ -670,39 +683,57 @@ def _listing(
     return entries
 
 
-def check_complete(cell: Cell) -> None:
+def check_complete(cell: Cell) -> jax.Array | None:
     r"""Raise unless every propagating (order, polarization) has a port.
 
     Per frequency, at the Bloch wave vector recovered from the declared
     orders: :math:`k_t = \kappa_{(m,n)} - m b_1 - n b_2`.
 
+    With the declared orders traced by JAX (a traced wave vector, or a result
+    that entered `jax.jit` as an argument) the orders that propagate are
+    checked when the compiled function runs, on the host, and the error
+    arrives as a ``JaxRuntimeError`` with the same message.
+
+    Returns:
+        ``None`` for concrete orders; else a float64 zero without a
+        derivative, to add to the returned values so that the check is not
+        removed from the compiled function.
+
     Raises:
-        NonDifferentiableError: The result's diffraction orders are traced.
         ValueError: A propagating (order, polarization) has no port.
     """
+    places = [
+        (r, surface, [d for d in r.diffraction_orders.values() if d.surface == surface])
+        for r in cell.results
+        for surface in cell.surfaces
+    ]
+    kappas = [p[2][0].wave_vector for p in places]
+    if not any(is_traced(k) for k in kappas):
+        _check_complete(cell, places, kappas)
+        return None
+
+    def host(values: Any) -> np.ndarray:
+        _check_complete(cell, places, values)
+        return np.zeros((), np.float64)
+
+    return host_zero(host, [jnp.asarray(k) for k in kappas])
+
+
+def _check_complete(cell: Cell, places: Sequence[Any], kappas: Sequence[Any]) -> None:
+    """The check of `check_complete` on concrete ``kappas``, one per place."""
     who = cell.who
     freqs = cell.frequency
     missing: dict[tuple[str, tuple[int, int], str], set[int]] = {}
-    for r in cell.results:
-        for surface in cell.surfaces:
-            ports = [d for d in r.diffraction_orders.values() if d.surface == surface]
-            d0 = ports[0]
-            if is_traced(d0.wave_vector):
-                raise NonDifferentiableError(
-                    f"{who}: the result's diffraction orders are traced by JAX "
-                    "(the result entered jax.jit or jax.vmap as an argument), so "
-                    "the orders that propagate cannot be checked; they are "
-                    f"constants of the solve. Call {who} on the result inside the "
-                    "function that calls gfem.solve, or outside the transformation."
-                )
-            b1, b2 = cell.face(surface).reciprocal
-            kt = np.asarray(d0.wave_vector, float) - d0.order[0] * b1 - d0.order[1] * b2
-            declared = {(d.order, d.polarization) for d in ports}
-            for i, f in enumerate(freqs):
-                for o in cell.model.propagating_orders(surface, f, wave_vector=kt[i]):
-                    for pol in ("TE", "TM"):
-                        if (o, pol) not in declared:
-                            missing.setdefault((surface, o, pol), set()).add(i)
+    for (_, surface, ports), kappa in zip(places, kappas, strict=True):
+        d0 = ports[0]
+        b1, b2 = cell.face(surface).reciprocal
+        kt = np.asarray(kappa, float) - d0.order[0] * b1 - d0.order[1] * b2
+        declared = {(d.order, d.polarization) for d in ports}
+        for i, f in enumerate(freqs):
+            for o in cell.model.propagating_orders(surface, f, wave_vector=kt[i]):
+                for pol in ("TE", "TM"):
+                    if (o, pol) not in declared:
+                        missing.setdefault((surface, o, pol), set()).add(i)
     if not missing:
         return
     entries = _listing(cell.surfaces, missing, freqs)
@@ -870,9 +901,13 @@ def power_balance(
         TypeError: As for `efficiencies`.
         ValueError: As for `efficiencies`, and a propagating (order,
             polarization) without a Floquet port.
-        NonDifferentiableError: ``polarization`` is traced, or the result's
-            diffraction orders are traced (the result entered `jax.jit` or
-            `jax.vmap` as an argument).
+        NonDifferentiableError: ``polarization`` is traced.
+
+    Under `jax.jit` with traced diffraction orders (a traced wave vector, or a
+    result passed in as an argument) the completeness check runs when the
+    compiled function does, and an incomplete port set raises
+    ``jaxlib.xla_extension.XlaRuntimeError`` (``JaxRuntimeError``) with the same
+    message.
     """
     return balance_of(
         "power_balance",
@@ -897,7 +932,7 @@ def balance_of(
     cell = cell_of(result, model, who)
     order = check_order(order, who)
     inc = incidence_of(cell, surface, polarization, order)
-    check_complete(cell)
+    zero = check_complete(cell)
     from gfem._boundaries import LumpedPort
 
     # a lumped port without resistance has an undefined (NaN) S row: no power
@@ -928,6 +963,8 @@ def balance_of(
             coup = coup + w * p[:, coupled_idx].sum(axis=1)
         per.append((refl, trans, coup, 1 - refl - trans - coup))
     refl, trans, coup, absn = (stack(cell, [p[k] for p in per]) for k in range(4))
+    if zero is not None:  # the run-time check of traced orders
+        refl, trans, coup, absn = (x + zero for x in (refl, trans, coup, absn))
     return PowerBalance(
         frequency=cell.frequency,
         reflectance=refl,

@@ -88,8 +88,8 @@ from gfem._engine.driven import (
     PortDesign,
     _check_low_frequency,
     _check_skipped_port_modes,
+    _HostState,
 )
-from gfem._engine.driven_sweep import SweepSplit
 from gfem._engine.driven_system import DrivenSystemBuilder
 from gfem._engine.fields import dof_shape
 from gfem._engine.gauge import GaugeChoice
@@ -155,12 +155,10 @@ class Driven2DRule(DrivenRule):
         self.problem = problem
         self.options = options
         self.comm = comm
-        self._init_frequency(None)
+        self._init_host(None)
         self.polarization: Polarization = polarization
         self.swept = False
-        self.wave_vector = None
         self.swept_spaces = False
-        self.orders: dict = {}
         #: No perfectly matched layer: a 2D model refuses one.
         self.stretch = self.pml = None
         refuse_anisotropic(model)
@@ -203,15 +201,12 @@ class Driven2DRule(DrivenRule):
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
-        self._frequency_finish(tuple(problem.frequency))
-        #: No fixed-angle sweep in 2D.
-        self.children = None
-        #: Frequency workers' blocks, or ``None``.
-        self.split = SweepSplit.of(self)
+        # no Floquet order table in 2D
+        self._host_finish({})
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
 
-    def _systems(self, grid: tuple[float, ...]) -> DrivenSystemBuilder:
+    def _systems(self, state: _HostState) -> DrivenSystemBuilder:
         """The scalar system builder over the problem's frequencies."""
         problem, options = self.problem, self.options
         return DrivenSystemBuilder(
@@ -220,9 +215,9 @@ class Driven2DRule(DrivenRule):
             excite=tuple(self.excite),
             port_mode_tolerance=options.port_mode_tolerance,
             floquet_order_tolerance=options.floquet_order_tolerance,
-            orders=self.orders,
-            order_frequency=grid,
-            wave_vector=self.wave_vector,
+            orders=state.orders,
+            order_frequency=state.order_frequency,
+            wave_vector=state.wave_vector,
             problem_wave_vector=problem.wave_vector,
             wave_vector_frequency=problem.wave_vector_frequency,
             swept_spaces=self.swept_spaces,

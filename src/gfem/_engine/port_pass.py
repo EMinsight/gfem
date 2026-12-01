@@ -429,7 +429,8 @@ class PortPass:
         self.comm = rule.comm
         self.wanted = wanted
         #: Whether the node coordinates are wanted: every face's nodes are
-        #: inputs, unless the rule holds the faces (a Bloch wave vector).
+        #: inputs, unless the rule holds the faces (an incident column, or
+        #: ``source_fields=False``).
         self.wants_nodes = (
             wanted is None or ("nodes",) in wanted
         ) and rule.wave_faces_held is None
