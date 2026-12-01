@@ -109,6 +109,9 @@ n_eff 2.4859, loss 6.67e-02 dB per 90 deg
 caustic at x = 0.72 um, the layer starts at 2.00 um
 ```
 
+```{recipe-figure} waveguide-bends-mode
+```
+
 The caustic sits 0.72 µm from the guide's centre, the layer 1.28 µm beyond it.
 
 ## Loss against radius

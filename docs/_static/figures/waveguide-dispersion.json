@@ -40,5 +40,8 @@
  "colormaps": {
   "light": [],
   "dark": []
- }
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
 }

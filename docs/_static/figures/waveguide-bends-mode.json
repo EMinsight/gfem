@@ -1,0 +1,67 @@
+{
+ "figure": "waveguide-bends-mode",
+ "format": "png",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Horizontal electric field of the mode of a 500 nm by 220 nm silicon strip bent at a 1 um radius, over one period: the field is pushed towards the outer side of the bend",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$y$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\mathrm{Re}\\,E_x$ (V/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -61979215.13560442,
+   "vmax": 61979215.13560442,
+   "norm": "linear",
+   "data_max": 61979215.13560442,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\mathrm{Re}\\,E_x$ (V/m)"
+  }
+ ],
+ "vectors": [],
+ "media": [
+  "video"
+ ],
+ "video": {
+  "frames": 32,
+  "fps": 16,
+  "size_px": [
+   1200,
+   500
+  ]
+ }
+}

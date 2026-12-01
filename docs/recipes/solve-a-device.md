@@ -52,6 +52,9 @@ print(s.z_ref[0])  # ohm, the reference impedance of each port at 2 GHz
 [62.78833333 62.78833333]
 ```
 
+```{recipe-figure} solve-a-device
+```
+
 - `frequency` is in Hz, one full solve each (hundreds: {doc}`frequency-sweep`).
   Every port is excited in turn unless you pass `excite="p1"`.
 - `result.s["p2", "p1"]` is S21, one complex entry per frequency; `s.db(to,
