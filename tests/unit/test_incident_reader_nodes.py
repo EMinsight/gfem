@@ -186,9 +186,11 @@ def _beam():
     "read",
     [
         lambda m, r: gfem.power_flow(r.e_field(F, "w"), "scat", model=m),
-        lambda m, r: gfem.far_field(
-            r, "w", theta=np.array([0.3]), phi=np.array([0.2]), model=m
-        ).rcs,
+        lambda m, r: (
+            gfem.far_field(
+                r, "w", theta=np.array([0.3]), phi=np.array([0.2]), model=m
+            ).rcs
+        ),
         lambda m, r: gfem.beam_coupling(r, "w", _beam(), model=m),
     ],
     ids=["power_flow", "far_field", "beam_coupling"],

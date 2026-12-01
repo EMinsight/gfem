@@ -37,8 +37,8 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _pml
-from gfem._checks import host_values, is_traced
 from gfem._boundaries import FloquetPort, surfaces_of
+from gfem._checks import host_values, is_traced
 from gfem._engine import probe
 from gfem._engine.driven import DrivenOperator, driven_operator
 from gfem._engine.mesh import inverse_order
