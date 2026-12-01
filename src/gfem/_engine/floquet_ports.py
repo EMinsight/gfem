@@ -45,7 +45,7 @@ from gfem._engine.domain import boundary_region
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.system_operator import LowRankTerm
 from gfem._engine.wave_ports import deembedding
-from gfem._floquet import POLARIZATIONS, SurfaceOrders
+from gfem._floquet import POLARIZATIONS, SurfaceOrders, floquet_ports_in
 from gfem._linalg.base import free_mask
 from gfem._text import hertz
 from gfem.model import Model
@@ -114,12 +114,15 @@ class FloquetPortCoupling:
         """``(n_freq,)`` the order's wave impedance, NaN where not propagating."""
         return self.impedance
 
-    def deembedding(self, omega: float) -> complex:
-        """``exp(gamma offset)`` where the order propagates, 1 elsewhere."""
+    def deembedding(self, omega: float, offset: float) -> complex:
+        """``exp(gamma offset)`` where the order propagates, 1 elsewhere.
+
+        ``offset`` (m) is the solve's: a kept coupling serves every offset.
+        """
         k = _at(self.omegas, omega)
         if not self.propagating[k]:
             return 1.0 + 0j
-        return complex(deembedding(self.gamma[k], self.port.offset))
+        return complex(deembedding(self.gamma[k], offset))
 
 
 @dataclasses.dataclass(eq=False)
@@ -262,6 +265,10 @@ def floquet_couplings(
     expansion = op.expansion.matrix
     free = free_mask(op.space.FreeDofs(), op.space.ndof)
     out = []
+    # the table is built from the model as traced, its ports with a traced
+    # offset: the couplings hold the concrete model's ports (the port network
+    # de-embeds at each solve's own offsets)
+    hosted = {p.name: p for p in floquet_ports_in(model.ports)}
     for surface, surface_orders in table.items():
         face = surface_orders.face
         area = face.area / scale**2
@@ -288,7 +295,7 @@ def floquet_couplings(
             ports.append(
                 FloquetPortCoupling(
                     index=index[port.name],
-                    port=port,
+                    port=hosted[port.name],
                     column=column,
                     omegas=omegas,
                     lam=lam[:, column],

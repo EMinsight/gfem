@@ -62,7 +62,7 @@ from gfem._engine.scalar_plans import (
     prepare_pooled,
     release,
 )
-from gfem._engine.sensitivity import Derivative, FieldPair, Term
+from gfem._engine.sensitivity import Derivative, FieldPair, Term, is_background_kind
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
 from gfem._linalg import Handle, Kind, Operator, ResolvedLinearSolver, report
@@ -462,6 +462,8 @@ class DCConductionRule:
         ``mu_r``, thermal values), boundary and port value is not, so its
         gradient is an exact zero.
         """
+        if is_background_kind(kind):  # read by incident fields alone
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
         if kind[0] in ("law", "boundary", "port"):

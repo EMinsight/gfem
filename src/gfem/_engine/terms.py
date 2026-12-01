@@ -227,8 +227,9 @@ class Piece:
             piece.
         frequency_class: ``"polynomial"`` (θ a polynomial of degree at most
             2 in ω) or ``"nonpolynomial"``.
-        d_theta: dθ/dω of a nonpolynomial piece (``None`` for a polynomial
-            one).
+        d_theta: dθ/dω. A nonpolynomial piece needs it; a polynomial one
+            may leave it ``None``, its slope then being exact from θ alone
+            (`Piece.slope`).
         derivatives: The derivative of ``coefficient`` by each material
             property it reads (`gfem._engine.sensitivity.Derivative`, per
             tetrahedron, evaluated by a backward pass only).
@@ -321,10 +322,36 @@ class Piece:
         if self.frequency_class == "nonpolynomial" and self.d_theta is None:
             raise ValueError(f"The nonpolynomial term {self.name!r} needs d_theta.")
 
+    def slope(self, omega: float) -> complex:
+        r"""The slope :math:`\mathrm{d}\theta/\mathrm{d}\omega` at a real ``omega``.
+
+        ``d_theta`` when the piece has one. A polynomial piece without it
+        has :math:`\theta` of degree at most 2 in :math:`\omega`, whose
+        central difference over any step is exact:
+        :math:`\theta'(\omega) = (\theta(2\omega) - \theta(0)) / (2\omega)`.
+
+        Raises:
+            TypeError: A tabulated piece (a wave port's term), which has
+                values only at its sweep's frequencies.
+        """
+        if self.d_theta is not None:
+            return complex(self.d_theta(omega))
+        if isinstance(self.theta, Tabulated):
+            raise TypeError(
+                f"The driven term {self.name!r} is tabulated: it has no slope in "
+                "frequency."
+            )
+        return complex(self.theta(2.0 * omega) - self.theta(0.0)) / (2.0 * omega)
+
 
 def _constant(omega: complex) -> complex:  # noqa: ARG001
     """θ = 1: a frequency-independent piece."""
     return 1.0
+
+
+def _flat(omega: complex) -> complex:  # noqa: ARG001
+    """dθ/dω = 0: the slope of a frequency-independent piece."""
+    return 0.0
 
 
 def surface_impedance(sigma: float, thickness: float | None, omega: complex) -> complex:
@@ -708,6 +735,7 @@ def conductivity_piece(
         lambda w: 1j * k(w),
         lambda u, v: (cf * u) * v * dx,
         kind="value",
+        d_theta=lambda w: 1j * scale / const.c,  # noqa: ARG005
         coefficient=cf,
         values=values,
         position=stretch is not None,
@@ -781,6 +809,7 @@ def pieces(
             _constant,
             lambda u, v: (nu * ngs.curl(u)) * ngs.curl(v) * dx,
             kind="curl",
+            d_theta=_flat,
             coefficient=nu,
             values=nu_values,
             position=stretch is not None,
@@ -800,6 +829,7 @@ def pieces(
             lambda w: -(k(w) ** 2),
             lambda u, v: (eps_cf * u) * v * dx,
             kind="value",
+            d_theta=lambda w: -2 * k(w) * scale / const.c,
             coefficient=eps_cf,
             values=eps,
             position=stretch is not None,
@@ -839,6 +869,7 @@ def pieces(
                 lambda w: 1j * k(w),
                 lambda u, v: form(u, v, y_cf),
                 kind="trace",
+                d_theta=lambda w: 1j * scale / const.c,  # noqa: ARG005
                 coefficient=y_cf,
                 region=form.region,
                 derivatives=absorbing_derivatives(
@@ -1492,6 +1523,11 @@ def _rlc(
         "L": _constant,
         "C": lambda w: -(wavenumber(w, scale) ** 2),
     }
+    slopes = {
+        "R": lambda w: 1j * scale / const.c,  # noqa: ARG005
+        "L": _flat,
+        "C": lambda w: -2 * wavenumber(w, scale) * scale / const.c,
+    }
     out = []
     for element, items in weights.items():
         if items:
@@ -1516,7 +1552,16 @@ def _rlc(
                     power / float(p),
                     tuple((form.region, c) for form, _, c in items),
                 )
-            out.append(Piece(name, thetas[element], integrand, kind=kind, **extra))
+            out.append(
+                Piece(
+                    name,
+                    thetas[element],
+                    integrand,
+                    kind=kind,
+                    d_theta=slopes[element],
+                    **extra,
+                )
+            )
     return out
 
 

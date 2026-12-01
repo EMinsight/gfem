@@ -360,7 +360,7 @@ class Field:
         )
 
 
-register_fields(Field, ("coefficients", "mesh", "omega"))
+register_fields(Field, ("coefficients", "mesh", "omega", "_incident"))
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

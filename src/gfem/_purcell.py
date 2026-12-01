@@ -17,6 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
+from gfem._checks import require_fixed_frequency
 from gfem._materials import PermittivityLaw
 from gfem._sources import DIPOLES, MagneticDipole
 
@@ -83,12 +84,15 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
         ``(n_freq,)``, dimensionless.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside
+            `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency.
         KeyError: ``name`` is not a point dipole of the result (a port, or
             not a source).
         ValueError: ``name`` is an incident-field source, which has no
             emitted power, or a dipole of a ``Driven(source_fields=False)``
             solve, whose own field was not solved.
     """
+    require_fixed_frequency(result.s.frequency, "purcell_factor")
     sources = result.sources
     source = sources.get(name)
     if source is None:

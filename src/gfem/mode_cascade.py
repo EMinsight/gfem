@@ -21,8 +21,8 @@ import numpy as np
 import scipy.constants
 from numpy.typing import ArrayLike
 
-from gfem._checks import is_traced
-from gfem._pytree import register_fields
+from gfem._checks import is_traced, require_fixed_frequency
+from gfem._pytree import NamedValues, register_fields
 from gfem._text import hertz_band
 from gfem.errors import NonDifferentiableError
 from gfem.results import DrivenResult, NetworkParameters, PortModeResult
@@ -70,7 +70,9 @@ class CascadeResult:
         polarization: The field normal to the plane the blocks computed,
             ``"Ez"`` or ``"Hz"`` (a static label).
         offsets: ``(port name, distance in m)`` of each exposed wave port
-            (static labels), as in `DrivenResult`.
+            (the names are static, the distances leaves), as in
+            `DrivenResult`: S differentiates with respect to a distance
+            through the block's own factor.
     """
 
     s: NetworkParameters
@@ -80,6 +82,10 @@ class CascadeResult:
     gamma_mismatch: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
     polarization: Polarization | None = None
     offsets: tuple[tuple[str, float], ...] = ()
+
+    def __post_init__(self) -> None:
+        """Hold the offsets as names (static) and distances (leaves)."""
+        object.__setattr__(self, "offsets", NamedValues.of(self.offsets))
 
     def __repr__(self) -> str:
         ports = ", ".join(map(repr, self.s.ports))
@@ -102,7 +108,7 @@ class CascadeResult:
 
 register_fields(
     CascadeResult,
-    ("s", "port_modes", "sections", "gamma", "gamma_mismatch"),
+    ("s", "port_modes", "sections", "gamma", "gamma_mismatch", "offsets"),
 )
 
 #: What `cascade` accepts as a block.
@@ -164,6 +170,9 @@ def cascade(
         The cascade's `CascadeResult`.
 
     Raises:
+        NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
+            `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
+            `gfem.Driven`), or index the kept fields by row.
         ValueError: ``sections`` is not a mapping; there are no blocks; the
             blocks' frequencies differ; a block does not have every port
             excited; a section name contains ``"@"``; a section's ports sit
@@ -243,6 +252,8 @@ def _check_blocks(blocks: list[Block]) -> None:
     """The blocks agree on frequencies, excitation and polarization."""
     if not blocks:
         raise ValueError("cascade: give at least one block.")
+    for blk in blocks:
+        require_fixed_frequency(blk.s.frequency, "cascade")
     freq = blocks[0].s.frequency
     for i, blk in enumerate(blocks):
         if blk.s.frequency != freq:
@@ -341,6 +352,14 @@ def _check_joined(blocks: list[Block], plan: list[_Section]) -> None:
                     raise ValueError(
                         f"cascade: joined port {port!r} of block {i} carries "
                         f"mode {mode.mode}, not {m}."
+                    )
+                if is_traced(offsets.get(port, 0.0)):
+                    raise NonDifferentiableError(
+                        f"cascade: joined port {port!r} of block {i} has an "
+                        "offset computed inside jax.grad, jax.jit or jax.vmap: a "
+                        "joined plane cannot be shifted, and zero cannot be "
+                        "checked on a traced value. Pass a concrete offset, or "
+                        "expose the port."
                     )
                 if offsets.get(port, 0.0) != 0.0:
                     raise ValueError(
@@ -648,7 +667,7 @@ def _section_gamma(
 
 def _exposed(
     blocks: list[Block], names: tuple[str, ...]
-) -> tuple[dict[str, PortModeResult], tuple[tuple[str, float], ...]]:
+) -> tuple[dict[str, PortModeResult], tuple[tuple[str, Any], ...]]:
     """The modes and offsets of the exposed ports, from their blocks."""
     modes, offsets = {}, []
     for blk in blocks:
@@ -765,5 +784,5 @@ def _join(
         gamma=gamma,
         gamma_mismatch=mismatch,
         polarization=blocks[0].polarization,
-        offsets=offsets,
+        offsets=NamedValues.of(offsets),
     )

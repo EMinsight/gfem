@@ -347,12 +347,13 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 102
+    assert len(rows) == 101
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
     assert fit["label"].startswith("`NetworkParameters.fit_rational`")
     assert "electrostatic x sheet fill" not in rows
+    assert "FloquetPort offset" not in rows
     for knob in ("target_reflection", "reference_frequency"):
         layer = rows[f"PML target reflection ({knob})"]
         assert layer["error"] == "NonDifferentiableError"

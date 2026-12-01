@@ -94,6 +94,7 @@ import scipy.sparse
 
 from gfem import _floquet, _mpi, _pml, _progress, _timing
 from gfem._adjoint import adjoint_tolerance
+from gfem._background import traced_planes
 from gfem._boundaries import (
     Absorbing,
     FloquetPort,
@@ -101,12 +102,13 @@ from gfem._boundaries import (
     LumpedPort,
     Periodic,
     WavePort,
+    port_offsets,
     sheet_of,
     surfaces_of,
     wave_port_label,
     wave_port_surfaces,
 )
-from gfem._checks import is_traced
+from gfem._checks import frequency_unverified, is_traced
 from gfem._domain import nedelec_unknowns
 from gfem._engine import dispersion, sweep_outputs, terms
 from gfem._engine.cache import (
@@ -140,7 +142,9 @@ from gfem._engine.gauge import GaugeChoice, resolve_gauge
 from gfem._engine.incident import (
     check_contact,
     check_incident_model,
+    check_stack,
     layer_regions,
+    planes_on_faces,
 )
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_network import (
@@ -154,10 +158,15 @@ from gfem._engine.port_network import (
 from gfem._engine.port_pass import PortPass, PortResult
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
+    BACKGROUND_GROUND_KIND,
+    BACKGROUND_INTERFACES_KIND,
+    FREQUENCY_KIND,
     FieldPair,
     Integrated,
     Term,
+    is_background_kind,
     is_lumped,
+    is_port_offset,
     is_sheet,
     is_source_leaf,
     is_thermal_value,
@@ -192,13 +201,14 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
     FloquetOrderCapWarning,
     LinearSolverConvergenceError,
     LowFrequencyWarning,
+    NonDifferentiableError,
     ObliqueAbsorberWarning,
     PortGeometryError,
     SkippedPortModeWarning,
@@ -213,6 +223,7 @@ from gfem.results import (
     DiffractionOrderResult,
     DrivenResult,
     Field,
+    KeptRows,
     NetworkParameters,
     PortModeResult,
     ReducedFields,
@@ -441,6 +452,25 @@ class DrivenOperator:
                 for parameter, value in p.law[1](omega).items():
                     out[law_key(p.name, parameter)] = complex(value)
         return out
+
+    def d_weights(self, omega: float) -> dict[str, complex]:
+        r"""The slope :math:`\theta_k'(\omega)` of each piece, by piece name.
+
+        The frequency's backward contracts
+        :math:`\sum_k \theta_k'(\omega)\,\ell^\mathsf{T} A_k r` with
+        `apply`, so the keys are those of `pieces`: a lumped port's R piece
+        included (the frequency moves its :math:`\theta`, though no design
+        moves its value), the `latent` pieces left out (their forms are zero
+        matrices). A wave port's Robin term is tabulated at its sweep's
+        frequencies and has no slope: it is left out, and its frequency
+        dependence, through its mode's :math:`\gamma_0`, is the port pass's
+        (`gfem._engine.port_pass`).
+        """
+        return {
+            p.name: p.slope(omega)
+            for p in self.pieces
+            if not isinstance(p.theta, terms.Tabulated)
+        }
 
     def wavenumber(self, omega: float) -> float:
         """k0 per mesh file unit."""
@@ -898,6 +928,24 @@ def port_loads(names: Sequence[str]) -> AdjointLoads:
     return loads
 
 
+#: How many frequency grids' states a rule keeps (`DrivenRule._frequency_state`):
+#: the last two, so that a compiled solve reused over many grids does not grow.
+_FREQUENCY_STATES = 2
+
+
+@dataclasses.dataclass(eq=False)
+class _FrequencyState:
+    """What a `DrivenRule` derives from the values of the problem's frequencies.
+
+    Attributes:
+        order_frequency: The grid of the Floquet order table, Hz.
+        systems: The system operator and port network builder.
+    """
+
+    order_frequency: tuple[float, ...]
+    systems: DrivenSystemBuilder
+
+
 class DrivenRule:
     """Host-side forward of a `Driven` problem on a `Model`.
 
@@ -908,6 +956,8 @@ class DrivenRule:
     physics = "em"
     #: The operator family (a key of `sensitivity.PROPERTIES`).
     form = "driven"
+    #: `result` takes the solved model, where it reads the ports' offsets.
+    result_reads_model = True
     #: Material properties the driven forms read, and a law blend's density.
     reads = frozenset({"eps_r", "mu_r", "tan_delta", "conductivity", "blend"})
     #: Outputs whose cotangents the backward pass handles.
@@ -956,6 +1006,9 @@ class DrivenRule:
         self.problem = problem
         self.options = options
         self.comm = comm
+        self._init_frequency(order_frequency)
+        if self._f_traced:
+            _refuse_traced_frequency(model, problem, options)
         #: Whether the sweep solves several wave vectors, one per frequency
         #: (a fixed-angle sweep): `forward` and `backward` then
         #: run one single-frequency rule per frequency (`FixedAngleChildren.child`).
@@ -994,10 +1047,12 @@ class DrivenRule:
             model, problem, options, comm=comm, gauge=gauge
         )
         # a frequency on a lossless pole, before any assembly or worker
-        # (and warns for a law read outside its fitted range)
-        dispersion.check_frequencies(
-            model, problem.frequency, reader="driven solve", comm=comm
-        )
+        # (and warns for a law read outside its fitted range); a traced
+        # frequency is checked on the host (`_frequency_checks`)
+        if not self._f_traced:
+            dispersion.check_frequencies(
+                model, problem.frequency, reader="driven solve", comm=comm
+            )
         if not model.ports and not problem.sources:
             raise ValueError(
                 "The model has no ports, so a driven problem has nothing to "
@@ -1023,15 +1078,14 @@ class DrivenRule:
                     "it out of Driven.excite."
                 )
         self._init_sources(model, problem)
-        #: The grid of the Floquet order table: the whole sweep's, in a
-        #: frequency worker too.
-        self.order_frequency = tuple(
-            problem.frequency if order_frequency is None else order_frequency
-        )
+        # the grid of the Floquet order table (`order_frequency`); under a
+        # traced frequency the layer's reference is pinned and there is no
+        # Floquet port, so nothing below reads its values
+        grid = () if self._f_traced else self._order_grid()
         #: The perfectly matched layer's stretch, at the reference frequency
         #: of the whole sweep (in a frequency worker too); ``None`` without a
         #: layer.
-        self.stretch = _layer_stretch(model, self.order_frequency)
+        self.stretch = _layer_stretch(model, grid)
         #: The layer, which the port modes carry.
         self.pml = model.pml
         #: Whether this rule's Bloch spaces sit in the discretization's
@@ -1039,24 +1093,30 @@ class DrivenRule:
         #: fixed-angle sweep of several frequencies, read on the whole grid
         #: so that each frequency's single-frequency rule (`FixedAngleChildren.child`)
         #: and each frequency worker of it agree with `swept`.
-        self.swept_spaces = (
-            problem.wave_vector_frequency is not None and len(self.order_frequency) > 1
-        )
+        self.swept_spaces = problem.wave_vector_frequency is not None and len(grid) > 1
         #: Per Floquet surface, its order table over the whole grid
         #: (`gfem._floquet.order_table`): the parent's pre-pass, before any
         #: assembly; empty without Floquet ports.
-        self.orders = _floquet_prepass(
-            model, problem, options, self.order_frequency, self.excite
+        self.orders = (
+            {}
+            if self._f_traced
+            else _floquet_prepass(model, problem, options, grid, self.excite)
         )
-        # the parent's warning, from the same grid
-        _floquet.warn_oblique_absorbers(
-            model,
-            problem.frequency,
-            wave_vectors(problem, problem.frequency),
-            stacklevel=4,
+        if not self._f_traced:
+            # the parent's warning, from the same grid
+            _floquet.warn_oblique_absorbers(
+                model,
+                problem.frequency,
+                wave_vectors(problem, problem.frequency),
+                stacklevel=4,
+            )
+        #: Indices of the frequencies whose fields are kept: every one or
+        #: none under a traced frequency (kept by value is refused there).
+        self.kept = (
+            tuple(range(len(problem.frequency)) if problem.keep_fields else ())
+            if self._f_traced
+            else tuple(problem.frequency.index(f) for f in problem.kept_frequencies)
         )
-        #: Indices of the frequencies whose fields are kept.
-        self.kept = tuple(problem.frequency.index(f) for f in problem.kept_frequencies)
         #: Whether the sweep is adaptive (a reduced model).
         self.adaptive = problem.sweep == "adaptive"
         mesh, active = model.mesh, model._domain.active  # noqa: SLF001
@@ -1079,12 +1139,6 @@ class DrivenRule:
         )
         #: The wave ports' modes.
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
-        #: The wave and Floquet ports' de-embedding offsets, m.
-        self.offsets = tuple(
-            (p.name, p.offset)
-            for p in model.ports
-            if isinstance(p, (WavePort, FloquetPort))
-        )
         #: What the wave ports' modes read, which the design must stay off.
         self.port_design = PortDesign.of(model)
         # The fields live on the mesh as given (traced or not).
@@ -1097,22 +1151,133 @@ class DrivenRule:
             (float(a[0]), float(a[1]), float(a[2])) for a in model.periodic_translations
         )
         self._check_dipoles(model)
-        #: The system operator and port network builder, and the state its
-        #: solves keep on a discretization across designs.
-        self.systems = DrivenSystemBuilder(
+        if not self._f_traced:
+            self._frequency_finish(grid)
+        #: A fixed-angle sweep's single-frequency rules, or ``None``.
+        self.children = FixedAngleChildren(self) if self.swept else None
+        #: How the sweep splits its grid into blocks, or ``None`` (always
+        #: under a traced frequency: no worker, no adaptive or fixed-angle
+        #: sweep).
+        self.split = SweepSplit.of(self)
+        if not self._f_traced:
+            _check_low_frequency(
+                model, problem.frequency, self.gauge, stacklevel=4, comm=comm
+            )
+        _check_skipped_port_modes(model, stacklevel=4, comm=comm)
+
+    def _init_frequency(self, order_frequency: Sequence[float] | None) -> None:
+        """The attributes the frequency-valued state (`_frequency_state`) reads."""
+        #: Whether the frequencies are traced by JAX: their values bind on the
+        #: host copy (`_frequency_state`), not here.
+        self._f_traced = is_traced(self.problem.frequency)
+        #: The frequency-valued state of this rule and of its shallow copies,
+        #: by the problem's concrete frequencies (`_frequency_key`): at most 2
+        #: entries.
+        self._frequency_cache: dict[Any, _FrequencyState] = {}
+        #: The grid of the Floquet order table the caller gave, or ``None``.
+        self._order_frequency = order_frequency
+        #: The model the checks of a traced frequency read on the host: the
+        #: one `forward` and `backward` are given, whose leaves are concrete.
+        #: Never the construction's, whose leaves may be traced: a rule that
+        #: outlives its trace must not keep them alive.
+        self._host_model: Model | None = None
+
+    @property
+    def order_frequency(self) -> tuple[float, ...]:
+        """The grid of the Floquet order table, Hz (frequency state).
+
+        The whole sweep's, in a frequency worker too.
+        """
+        return self._frequency_state().order_frequency
+
+    @property
+    def systems(self) -> DrivenSystemBuilder:
+        """The system operator and port network builder (frequency state).
+
+        Also the state its solves keep on a discretization across designs.
+        """
+        return self._frequency_state().systems
+
+    def _order_grid(self) -> tuple[float, ...]:
+        """The grid of the Floquet order table: the caller's, else the problem's."""
+        grid = self._order_frequency
+        return tuple(self.problem.frequency if grid is None else grid)
+
+    def _frequency_key(self) -> Any:
+        """The problem's concrete frequencies, as a hashable key; ``None`` if traced."""
+        f = self.problem.frequency
+        if is_traced(f):
+            return None
+        return (np.asarray(f, float).tobytes(),)
+
+    def _frequency_state(self) -> _FrequencyState:
+        """The frequency-valued state of this rule's problem, built on first use.
+
+        With concrete frequencies it is built at construction; with traced
+        ones, on the host copy (the problem's values concrete), from the model
+        `forward` or `backward` was given, after the checks that read the
+        values (`_frequency_checks`). The cache is shared by the rule's
+        shallow copies, so one grid's forward and backward share it.
+        """
+        key = self._frequency_key()
+        if key is None:
+            raise RuntimeError(
+                "internal error: the frequency state was read before JAX gave the "
+                "solve its values."
+            )
+        state = self._frequency_cache.get(key)
+        if state is None:
+            if self._host_model is None:
+                raise RuntimeError(
+                    "internal error: the frequency state was read before a "
+                    "forward or backward pass gave the solve its model."
+                )
+            self._frequency_checks(self._host_model)
+            state = self._frequency_finish(self._order_grid())
+        return state
+
+    def _frequency_checks(self, model: Model) -> None:
+        """The checks and warnings construction runs on concrete frequencies."""
+        problem, comm = self.problem, self.comm
+        dispersion.check_frequencies(
+            model, problem.frequency, reader="driven solve", comm=comm
+        )
+        _floquet.warn_oblique_absorbers(
+            model,
+            problem.frequency,
+            wave_vectors(problem, problem.frequency),
+            stacklevel=5,
+        )
+        _check_low_frequency(
+            model, problem.frequency, self.gauge, stacklevel=5, comm=comm
+        )
+
+    def _frequency_finish(self, grid: tuple[float, ...]) -> _FrequencyState:
+        """Build, and cache, the frequency-valued state over ``grid``."""
+        key = self._frequency_key()
+        state = _FrequencyState(order_frequency=grid, systems=self._systems(grid))
+        self._frequency_cache[key] = state
+        while len(self._frequency_cache) > _FREQUENCY_STATES:
+            del self._frequency_cache[next(iter(self._frequency_cache))]
+        return state
+
+    def _systems(self, grid: tuple[float, ...]) -> DrivenSystemBuilder:
+        """The system builder over the problem's frequencies, orders over ``grid``."""
+        problem, options = self.problem, self.options
+        return DrivenSystemBuilder(
             frequency=problem.frequency,
-            columns=tuple(names.index(n) for n in self.excite),
+            columns=tuple(self.port_names.index(n) for n in self.excite),
             excite=tuple(self.excite),
             n_sources=self._extra_width(),
             port_mode_tolerance=options.port_mode_tolerance,
             floquet_order_tolerance=options.floquet_order_tolerance,
             orders=self.orders,
-            order_frequency=self.order_frequency,
+            order_frequency=grid,
             wave_vector=self.wave_vector,
             problem_wave_vector=problem.wave_vector,
             wave_vector_frequency=problem.wave_vector_frequency,
             swept_spaces=self.swept_spaces,
-            comm=comm,
+            comm=self.comm,
             linear=self.linear,
             adjoint_tolerance=adjoint_tolerance(options),
             retain_memory=options.retain_memory,
@@ -1120,14 +1285,6 @@ class DrivenRule:
             polarization=problem.polarization,
             stretch=self.stretch,
         )
-        #: A fixed-angle sweep's single-frequency rules, or ``None``.
-        self.children = FixedAngleChildren(self) if self.swept else None
-        #: How the sweep splits its grid into blocks, or ``None``.
-        self.split = SweepSplit.of(self)
-        _check_low_frequency(
-            model, problem.frequency, self.gauge, stacklevel=4, comm=comm
-        )
-        _check_skipped_port_modes(model, stacklevel=4, comm=comm)
 
     def _extra_width(self) -> int:
         """The right-hand sides beyond the excited ports' in one solve.
@@ -1169,9 +1326,11 @@ class DrivenRule:
             *(() if self.reciprocal else (s.name for s in problem.sources)),
         )
         check_incident_model(model, self.incident)
-        #: The model's background stack and its layer's regions, which the
-        #: kept fields of incident columns carry.
-        self.background = model.background
+        #: Whether the incident columns' stack planes are traced: matched with
+        #: the mesh on the host forward, where both are concrete.
+        self.planes_deferred = bool(self.incident) and traced_planes(model.background)
+        #: The perfectly matched layer's regions, which the kept fields of
+        #: incident columns carry (with the solved model's stack).
         self.layers = layer_regions(model)
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = self._nodes_unsupported(model)
@@ -1212,9 +1371,13 @@ class DrivenRule:
     ) -> None:
         """The checks every forward runs before any assembly.
 
-        A law traced at construction is checked here, on concrete values.
+        A law traced at construction is checked here, on concrete values, and
+        so are traced stack planes against the moved mesh (`check_stack`).
         """
         dispersion.check_frequencies(model, self.problem.frequency)
+        background = model.background
+        if getattr(self, "planes_deferred", False) and background is not None:
+            check_stack(model, background)
         self._check_adjoint_ports(keep=keep, loads=request.adjoint_loads)
 
     def forward(  # noqa: PLR0912, PLR0915 - one frequency loop with its adjoint columns
@@ -1258,6 +1421,7 @@ class DrivenRule:
                 ``frequency`` to the sample's.
         """
         request = SolveRequest() if request is None else request
+        self._host_model = model
         self._check_forward(model, keep=keep, request=request)
         other = self._forward_other(model, keep=keep, request=request)
         if other is not None:
@@ -1391,10 +1555,11 @@ class DrivenRule:
     def _check_dipoles(self, model: Model) -> None:
         """The dipoles' position refusals, before any assembly.
 
-        A traced model's are checked by its forward, on concrete values.
+        A traced model's, or at a traced frequency, are checked by its
+        forward, on concrete values.
         """
         if self.dipoles and not is_traced(
-            (model.mesh.nodes, list(model.materials.values()))
+            (model.mesh.nodes, list(model.materials.values()), self.problem.frequency)
         ):
             check_positions(
                 model,
@@ -1577,7 +1742,9 @@ class DrivenRule:
             return self.split.forward(model, keep=keep, request=request)
         return None
 
-    def partial_result(self, err: LinearSolverConvergenceError) -> DrivenResult | None:
+    def partial_result(
+        self, err: LinearSolverConvergenceError, model: Model
+    ) -> DrivenResult | None:
         """The partial result ``err`` carries, if a uniform sweep raised it.
 
         `gfem.solve`'s eager path sets it as the error's ``result``, outside
@@ -1588,7 +1755,7 @@ class DrivenRule:
         partial, err._partial = err._partial, None  # noqa: SLF001
         if partial is None or not partial.outputs.rows:
             return None
-        return self._uniform_result(partial.outputs)
+        return self._uniform_result(partial.outputs, model)
 
     def system(
         self, model: Model, *, handed: list[dict[str, np.ndarray]] | None = None
@@ -1869,11 +2036,19 @@ class DrivenRule:
         """``"read"`` if the driven solve depends on input ``kind``.
 
         The electromagnetic material properties, the node coordinates and
-        any boundary or port value are read; thermal properties and thermal
-        boundary values are not, so their gradient is an exact zero.
+        any boundary or port value are read; thermal properties, thermal
+        boundary values and the wave and Floquet ports' offsets are not (the
+        host de-embeds at the offset's value and the result builder carries
+        its derivative), so their gradient is an exact zero. The background
+        stack's planes are read by the incident columns' load alone: unread
+        without one.
         """
+        if is_port_offset(kind):
+            return "unread"
         if kind[0] == "material":
             return "read" if kind[2] in self.reads else "unread"
+        if is_background_kind(kind):
+            return "read" if getattr(self, "incident", ()) else "unread"
         return "unread" if is_thermal_value(kind) else "read"
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:
@@ -1934,7 +2109,15 @@ class DrivenRule:
         absorbing admittance (`terms.absorbing_shape_unsupported`). A
         permittivity law's parameter is differentiated on the uniform and
         adaptive sweeps without a Bloch wave vector (`_law_unsupported`).
+        The background stack's planes are differentiated through `PlaneWave`
+        columns on one process (`_planes_unsupported`). The frequencies are
+        refused under MPI ranks and with port waves read by reciprocity
+        (`_frequency_unsupported`).
         """
+        if is_background_kind(kind):
+            return self._planes_unsupported()
+        if tuple(kind) == FREQUENCY_KIND:
+            return self._frequency_unsupported()
         if kind[0] == "law":
             reason = self._law_unsupported()
             if reason is not None:
@@ -1944,6 +2127,68 @@ class DrivenRule:
             return reason
         if kind == ("nodes",):
             return self.nodes_unsupported
+        return None
+
+    def _frequency_unsupported(self) -> str | None:
+        """Why the frequencies cannot be differentiated, or ``None``.
+
+        Their backward is verified on one process, with lumped ports, wave
+        ports (their modes through the port pass) and point dipoles. Port
+        waves read by reciprocity (``source_fields=False``) read the dipoles'
+        loads through the ports' own solutions, whose frequency term is not
+        derived, and under that flag the port pass refuses to run
+        (`_refuse_reciprocal_port_pass`), so a wave port's mode cannot follow
+        the frequency. The configurations whose host forward reads a traced
+        frequency by value (an incident field of any kind, a polarization
+        source, a Floquet port, a Bloch wave vector, the adaptive sweep) are
+        refused at construction.
+        """
+        remedy = "solve on one process, or pass a concrete frequency (close over it)"
+        if self.comm is not None:
+            return (
+                "gradients with respect to the frequency are not verified under "
+                f"MPI ranks in this version; {remedy}"
+            )
+        if self.reciprocal and self.wave_ports:
+            names = ", ".join(repr(p) for p in self.wave_ports)
+            return (
+                "gradients with respect to the frequency are not verified with "
+                f"wave ports ({names}) under source_fields=False in this version; "
+                "pass a concrete frequency (close over it), or solve with "
+                "source_fields=True (the default)"
+            )
+        if self.reciprocal and self.dipoles:
+            return (
+                "gradients with respect to the frequency are not verified with "
+                "port waves read by reciprocity (source_fields=False) in this "
+                "version; pass a concrete frequency (close over it), or solve "
+                "the dipoles (source_fields=True)"
+            )
+        return None
+
+    def _planes_unsupported(self) -> str | None:
+        """Why the background stack's planes cannot be differentiated, or ``None``."""
+        # every incident kind but the plane wave: gfem computes no field of
+        # theirs that follows a moved plane (a function's values are the
+        # user's), so a new kind is refused until it gets its own stack term
+        others = [s for s in self.incident if not isinstance(s, PlaneWave)]
+        if others:
+            source = others[0]
+            return (
+                f"The {type(source).__name__} {source.name!r} is an incident "
+                "field gfem does not follow through a moved background stack "
+                "plane, so gfem does not differentiate a Driven solve with it "
+                "by the planes' heights. Use a gfem.PlaneWave, whose field gfem "
+                "computes in the stack, or keep the planes fixed "
+                "(jax.lax.stop_gradient)."
+            )
+        if self.comm is not None:
+            return (
+                "gfem does not differentiate a Driven solve by the background "
+                "stack's planes under MPI ranks in this version. Run the "
+                "gradient on one process, or keep the planes fixed "
+                "(jax.lax.stop_gradient)."
+            )
         return None
 
     def _port_face_unsupported(self, kind: tuple) -> str | None:
@@ -2120,6 +2365,9 @@ class DrivenRule:
         ``port_modes`` the port mode rows a rebuilt system stands on, the
         ones its forward was handed (`SolveRequest.port_modes`).
         """
+        self._host_model = model
+        if self.incident and wanted is not None and ("nodes",) not in wanted:
+            self._refuse_planes_on_held_faces(model, wanted)
         # the pairs carry the law pieces' dθ/dp only when a law parameter is
         # wanted, so a gradient beside a law computes and factors none of them
         laws = wanted is None or any(k[0] == "law" for k in wanted)
@@ -2139,12 +2387,20 @@ class DrivenRule:
         nodes = bool(self.dipoles or self.incident) and (
             wanted is None or ("nodes",) in wanted
         )
+        planes = bool(self.incident) and (
+            wanted is None or any(is_background_kind(k) for k in wanted)
+        )
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
+        frequency = (
+            wanted is None or FREQUENCY_KIND in wanted
+        ) and self._frequency_unsupported() is None
         self._explicit_nodes = None
         self._explicit_inputs = {}
-        self._explicit_problem = {}
+        self._explicit_problem: dict[tuple[str, ...], np.ndarray] = {}
+        if frequency:
+            self._explicit_problem[FREQUENCY_KIND] = np.zeros(len(frequencies))
         self._port_nodes_report = {}
         pairs: list[FieldPair | None] = [None] * len(frequencies)
         port_terms: list[Integrated] = []
@@ -2162,9 +2418,11 @@ class DrivenRule:
             if system is not None and (
                 ct_p is not None
                 or nodes
+                or planes
                 or polarized
                 or (self.reciprocal and ct_w is not None)
                 or (self.incident and port_pass.active)
+                or (frequency and self.dipoles)
             ):
                 sources = self._source_columns(model, system)
             domain = em_region(model, op.built)
@@ -2211,10 +2469,16 @@ class DrivenRule:
                             ).right,
                         )
                     pairs[n] = pair
+                    if frequency:
+                        self._add_frequency_term(
+                            op, ports, sources, n, adjoint=adjoint, x=x, ct_p=ct_p
+                        )
                     if port_pass.active:
                         port_pass.collect(n, adjoint, x_s, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
+                    if planes and sources is not None:
+                        self._add_plane_terms(model, sources, omega, adjoint[:, width:])
                     if nodes and sources is not None and reading is not None:
                         self._add_reciprocal_nodes(
                             model, sources, omega, x, ports, n, reading, ct_w
@@ -2238,14 +2502,79 @@ class DrivenRule:
         return [*(p for p in pairs if p is not None), *port_terms]
 
     def explicit_problem(self) -> dict[tuple, np.ndarray]:
-        r"""The polarization sources' cotangents of the last backward.
+        r"""The cotangents of the polarization sources and the stack planes.
 
         Under ``("problem", ".sources[k].re")`` and ``".im"``: the load is
         linear in :math:`P`, so the cotangent of its real and imaginary parts
         is the real part and the negated imaginary part of
         :math:`\mu_0 L^3\omega^2 M_c\lambda` (`VolumeLoads.cotangent`).
+
+        Under the background kinds (`BACKGROUND_INTERFACES_KIND`,
+        `BACKGROUND_GROUND_KIND`): the incident load's own dependence on the
+        planes' heights at fixed nodes (`IncidentColumns.plane_term`).
+
+        Under `FREQUENCY_KIND`: ``(n_freq,)``, the derivative by each
+        frequency in Hz, :math:`2\pi` times the one by :math:`\omega`
+        (`_add_frequency_term`).
         """
         return getattr(self, "_explicit_problem", {})
+
+    def _add_frequency_term(
+        self,
+        op: DrivenOperator,
+        ports: PortNetwork,
+        sources: SourceColumns | None,
+        n: int,
+        *,
+        adjoint: np.ndarray,
+        x: np.ndarray,
+        ct_p: np.ndarray | None,
+    ) -> None:
+        r"""Add frequency ``n``'s derivative to `explicit_problem`.
+
+        With :math:`x = A(\omega)^{-1} b(\omega)` and :math:`\Lambda` the
+        adjoint columns (``adjoint``, on the solve space), an output's
+        derivative by :math:`\omega` is
+        :math:`\operatorname{Re}[\Lambda^\mathsf{T}(b' - A' x)]` plus the
+        outputs' own dependence on :math:`\omega` at fixed fields, where
+        :math:`A' = \sum_k \theta_k'(\omega) A_k` (`DrivenOperator.d_weights`,
+        each :math:`A_k x` by `DrivenOperator.apply` on the solve space,
+        which holds the periodic pairs of a model without a Bloch phase).
+        The pieces stand on the held stretch: a perfectly matched layer's
+        reference frequency is pinned, so its stretch does not move.
+        A lumped port's load is :math:`i k_0 b`, linear in :math:`\omega`:
+        :math:`b' = b/\omega`; a wave port's load follows its mode, which the
+        port pass differentiates (`gfem._engine.port_pass`). The dipoles add
+        their loads' slopes and the emitted power's own term
+        (`PointLoads.frequency_term`). The S functionals and the port waves of
+        lumped ports do not depend on :math:`\omega`; a wave port's, its
+        Robin term and its modal correction are the port pass's. A NaN adjoint
+        column (an undefined S row with a cotangent) makes the row NaN, as it
+        makes the other inputs'.
+        """
+        omega = 2 * math.pi * self.problem.frequency[n]
+        width = len(self.excite)
+        left = -adjoint
+        term = 0.0
+        slopes = op.d_weights(omega)
+        for k, piece in enumerate(op.pieces):
+            slope = slopes.get(piece.name, 0.0)
+            if slope != 0:
+                term += float(np.real(slope * np.sum(left * op.apply(k, x))))
+        rhs = ports.lumped_rhs(omega) if width else None
+        if rhs is not None:
+            term += float(np.real(np.sum(adjoint[:, :width] * rhs))) / omega
+        found = None if sources is None else sources.dipoles
+        if found is not None:
+            positions, loads = found
+            columns = [width + p for p in positions]
+            term += loads.frequency_term(
+                omega,
+                adjoint=adjoint[:, columns],
+                solution=x[:, columns],
+                power=None if ct_p is None else np.asarray(ct_p[n]),
+            )
+        self._explicit_problem[FREQUENCY_KIND][n] += 2 * math.pi * term
 
     def _add_polarization_terms(
         self, sources: SourceColumns, omega: float, adjoint: np.ndarray
@@ -2705,6 +3034,68 @@ class DrivenRule:
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
+    def _refuse_planes_on_held_faces(self, model: Model, wanted: Collection) -> None:
+        """Refuse a wanted stack plane that lies on faces of held nodes.
+
+        The plane term (`_add_plane_terms`) is the derivative at fixed nodes.
+        A plane on faces of the mesh moves the elements on it, so its
+        derivative is that term plus the node map's, and the term alone is
+        the derivative of a stack that leaves the mesh's faces, which no mesh
+        of it admits. A plane off the mesh moves no element: the term is its
+        whole derivative.
+
+        Raises:
+            NonDifferentiableError: A wanted plane lies on faces of the mesh
+                and the node coordinates are not wanted.
+        """
+        background = model.background
+        if background is None:
+            return
+        on = planes_on_faces(
+            model,
+            background,
+            interfaces=BACKGROUND_INTERFACES_KIND in wanted,
+            ground=BACKGROUND_GROUND_KIND in wanted,
+        )
+        if on:
+            raise NonDifferentiableError(
+                "gfem cannot differentiate a Driven solve with respect to the "
+                f"background stack's {', '.join(on)} with the mesh nodes held: "
+                "a plane on faces of the mesh moves the elements on it. Move "
+                "the nodes with the plane (a node map), for example "
+                "Mesh.with_nodes of nodes computed from its height, or keep the "
+                "plane fixed (jax.lax.stop_gradient)."
+            )
+
+    def _add_plane_terms(
+        self,
+        model: Model,
+        sources: SourceColumns,
+        omega: float,
+        adjoint: np.ndarray,
+    ) -> None:
+        """Add the incident columns' plane term at ω to `explicit_problem`.
+
+        ``adjoint`` is the source columns' ``(N, n_sources)``
+        (`IncidentColumns.plane_term`): the interfaces' entries, then the
+        ground plane's.
+        """
+        found = sources.incident
+        background = model.background
+        if found is None or background is None:
+            return
+        positions, loads = found
+        term = loads.plane_term(omega, adjoint[:, positions])
+        count = len(background.interfaces)
+        parts = {}
+        if count:
+            parts[BACKGROUND_INTERFACES_KIND] = term[:count]
+        if background.ground is not None:
+            parts[BACKGROUND_GROUND_KIND] = term[count].reshape(())
+        for key, value in parts.items():
+            held = self._explicit_problem.get(key)
+            self._explicit_problem[key] = value if held is None else held + value
+
     def _add_incident_nodes(
         self,
         sources: SourceColumns,
@@ -2796,29 +3187,41 @@ class DrivenRule:
         """
         return getattr(self, "_explicit_nodes", None)
 
-    def result(self, outputs: dict) -> DrivenResult:
-        """The public result from the forward outputs."""
+    def result(self, outputs: dict, model: Model) -> DrivenResult:
+        """The public result from the forward outputs.
+
+        ``model`` is the solved one (traced or not): the result reads the
+        ports' offsets from it, as leaves.
+        """
         frequencies = self.problem.frequency
         kept = [(frequencies[n], label) for n in self.kept for label in self.columns]
         out = SweepOutputs.read(outputs)
         if self.adaptive:
-            return self._adaptive_result(out, kept)
-        return self._uniform_result(out)
+            return self._adaptive_result(out, kept, model)
+        return self._uniform_result(out, model)
 
-    def _uniform_result(self, out: SweepOutputs) -> DrivenResult:
+    def _uniform_result(self, out: SweepOutputs, model: Model) -> DrivenResult:
         """`result` of a uniform sweep over the grid indices ``out.rows``."""
         grid = self.problem.frequency
-        frequencies = tuple(grid[i] for i in out.rows)
+        frequencies = _rows_of(grid, out.rows)
         kept = [
             (grid[n], label)
             for n in self.kept
             if n in out.rows
             for label in self.columns
         ]
+        # each kept field's row of S: its frequency's position in ``out.rows``
+        at = {n: k for k, n in enumerate(out.rows)}
+        kept_rows = KeptRows.of(
+            [(at[n], label) for n in self.kept if n in at for label in self.columns]
+        )
+        # the stack of the model passed here: its planes are the leaves of this
+        # trace (or concrete), never those of the trace that built the rule
+        background = model.background
         incident = {
-            s.name: IncidentPart(s, self.background, self.layers)
+            s.name: IncidentPart(s, background, self.layers)
             for s in self.incident
-            if self.background is not None
+            if background is not None
         }
         # NumPy rows, which Field takes as they are
         coefficients: Any = out.e_field
@@ -2844,7 +3247,7 @@ class DrivenRule:
                 )
                 for k, (f, label) in enumerate(kept)
             ]
-        return DrivenResult(
+        result = DrivenResult(
             s=NetworkParameters(
                 values=jnp.asarray(out.s),
                 z_ref=jnp.asarray(out.z_ref),
@@ -2853,17 +3256,18 @@ class DrivenRule:
                 excited=tuple(self.excite),
             ),
             e_fields=tuple(e_fields),
-            kept=tuple(kept),
+            kept=kept_rows,
             sweep=SweepInfo.uniform(
                 frequencies,
                 iterations=out.iterations,
                 preconditioner_reused=out.reused,
             ),
             port_modes=self._port_modes(out),
-            offsets=self.offsets,
+            offsets=port_offsets(model),
             diffraction_orders=self._diffraction_orders(out.rows),
             **self._source_leaves(out),
         )
+        return result._build_offsets()  # noqa: SLF001
 
     def _source_leaves(self, out: SweepOutputs) -> dict[str, Any]:
         """The result's leaves of the sources: names, port waves, emitted power."""
@@ -2890,6 +3294,8 @@ class DrivenRule:
         self, rows: Sequence[int]
     ) -> dict[str, DiffractionOrderResult]:
         """Each Floquet port's `DiffractionOrderResult` at the grid indices ``rows``."""
+        if not self.orders:  # no Floquet port (always under a traced frequency)
+            return {}
         grid = [self.problem.frequency[i] for i in rows]
         frequency = np.asarray(grid)
         rows = [self.order_frequency.index(f) for f in grid]  # the table's rows
@@ -2922,8 +3328,7 @@ class DrivenRule:
         ports = out.ports
         if not self.wave_ports or ports is None:
             return {}
-        grid = self.problem.frequency
-        frequency = jnp.asarray([grid[i] for i in out.rows])
+        frequency = jnp.asarray(_rows_of(self.problem.frequency, out.rows))
         modes = {}
         for k, name in enumerate(self.wave_ports):
             modes[name] = PortModeResult(
@@ -2942,7 +3347,7 @@ class DrivenRule:
         return modes
 
     def _adaptive_result(
-        self, out: SweepOutputs, kept: list[tuple[float, str]]
+        self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
     ) -> DrivenResult:
         """`result` of an adaptive sweep: basis-backed fields, `SweepInfo`."""
         frequencies = self.problem.frequency
@@ -2990,7 +3395,7 @@ class DrivenRule:
                 if self.dipoles
                 else (),
             )
-        return DrivenResult(
+        result = DrivenResult(
             s=NetworkParameters(
                 values=jnp.asarray(out.s),
                 z_ref=jnp.asarray(out.z_ref),
@@ -3002,9 +3407,10 @@ class DrivenRule:
             kept=tuple(kept),
             sweep=sweep,
             port_modes=self._port_modes(out),
-            offsets=self.offsets,
+            offsets=port_offsets(model),
             **self._source_leaves(out),
         )
+        return result._build_offsets()  # noqa: SLF001
 
 
 def operator_terms(
@@ -3440,6 +3846,60 @@ def _floquet_prepass(
     return orders
 
 
+def _rows_of(grid: Any, rows: Sequence[int]) -> Any:
+    """The entries ``rows`` of a frequency grid: a tuple, or the traced array's."""
+    if isinstance(grid, tuple):
+        return tuple(grid[i] for i in rows)
+    return grid[np.asarray(rows, dtype=int)]
+
+
+def _refuse_traced_frequency(
+    model: Model, problem: Driven, options: SolverOptions
+) -> None:
+    """Refuse a frequency traced by JAX where the solve would read its values.
+
+    A traced frequency reaches the host forward only where every
+    frequency-valued structure is built there: a uniform sweep in one pass,
+    no wave vector, no Floquet port, no incident field or polarization
+    source, a layer whose reference frequency is pinned, and the kept fields
+    chosen as all or none.
+
+    Raises:
+        NonDifferentiableError: Any other configuration.
+    """
+    incident = [s for s in problem.sources if isinstance(s, INCIDENT)]
+    floquet = _floquet.floquet_ports_in(model.ports)
+    pml = model.pml
+    config = None
+    if problem.sweep == "adaptive":
+        config = "the adaptive sweep (sweep='adaptive')"
+    elif problem.wave_vector is not None:
+        config = (
+            "a fixed-angle sweep (wave_vector_frequency)"
+            if problem.wave_vector_frequency is not None
+            else "a Bloch wave_vector"
+        )
+    elif floquet:
+        config = f"a gfem.FloquetPort ({floquet[0].name!r})"
+    elif incident:
+        config = (
+            f"the incident field {incident[0].name!r} ({type(incident[0]).__name__})"
+        )
+    elif any(isinstance(s, POLARIZATION) for s in problem.sources):
+        config = "a PolarizationSource"
+    elif pml is not None and pml.reference_frequency is None:
+        config = (
+            "a gfem.PML whose reference_frequency is not pinned (its stretch "
+            "would follow the lowest frequency; pin PML(reference_frequency=...))"
+        )
+    elif min(options.frequency_workers, len(problem.frequency)) > 1:
+        config = "several frequency_workers"
+    elif not isinstance(problem.keep_fields, bool):
+        config = "keep_fields given as frequencies (keep_fields=True keeps all)"
+    if config is not None:
+        raise frequency_unverified(config)
+
+
 def wave_vector_at(
     problem: Driven, frequency: float
 ) -> tuple[float, float, float] | None:
@@ -3828,7 +4288,12 @@ class PortDesign:
         )
 
     def reading(self, kind: tuple) -> tuple[str, ...]:
-        """The wave ports whose mode reads input ``kind`` (none: empty)."""
+        """The wave ports whose mode reads input ``kind`` (none: empty).
+
+        Every wave port's mode reads the frequency.
+        """
+        if tuple(kind) == FREQUENCY_KIND:
+            return tuple(self.regions)
         if (is_lumped(kind) and kind[0] == "boundary") or is_sheet(kind):
             return self.sheets.get(kind[1], ())
         if kind[0] not in ("material", "law"):

@@ -1,10 +1,12 @@
 """The raise table: every result leaf x every model / problem leaf.
 
-Each (problem, result leaf, input leaf) cell is one of three outcomes:
+Each (problem, result leaf, input leaf) cell is one of four outcomes:
 a finite, nonzero gradient; an exact zero, because the problem's physics
 never reads that input (or the leaf is a constant of it, like a port's
-reference impedance); or `gfem.NonDifferentiableError` at trace time.
-Never a silent zero for an input the physics reads. The cells are
+reference impedance); `gfem.NonDifferentiableError` at trace time; or, where
+the refusal depends on the values (a stack plane on the mesh's faces), that
+error raised on the host in the backward pass. Never a silent zero for an
+input the physics reads. The cells are
 generated from the pytrees, so a new leaf without an expected outcome
 fails here.
 
@@ -16,12 +18,14 @@ matrix (tests/verification/test_gradient_matrix.py) this is the gate for
 v0.1's gradients (``pytest -m verification -k gradient_matrix``).
 """
 
+import copy
 import dataclasses
 import importlib
 import math
 import warnings
 from pathlib import Path
 
+import bend_cases as bc
 import jax
 import jax.numpy as jnp
 import kerr_driven_cases as kdc
@@ -52,10 +56,13 @@ import gfem
 from gfem._adjoint import solve_vjp
 from gfem._adjoint.solve_vjp import input_kind
 from gfem._engine.electrostatic import ElectrostaticRule
+from gfem._engine.sensitivity import FREQUENCY_KIND
 from gfem.shape import boundary_morph
 
 DATA = Path(__file__).parents[1] / "unit" / "data"
 GRADIENT, ZERO, RAISES = "gradient", "zero", "raises"
+#: Refused on the host, in the backward pass: the cause is in the values.
+HOST_RAISES = "raises on the host"
 
 ALL_PROPERTIES = {
     "eps_r": 3.9 * (1 - 0.01j),
@@ -157,6 +164,7 @@ PORT_FACE_CASES = (
 )
 PORT_FACE_NAMES = (
     "port_mode",
+    "port_mode_bend",
     "port_mode_law",
     "port_mode_sheet",
     "port_mode_lumped",
@@ -186,6 +194,27 @@ EXPECTED |= {
     ("port_mode", out, kind): _port_mode_outcome(out, kind, path=True)
     for out in PORT_MODE_OUTPUTS
     for kind in [("nodes",)] + [("material", "fill", p) for p in ALL_PROPERTIES]
+}
+
+# A bent port mode (the PML slab, so that Re gamma is not zero): gamma follows
+# the node coordinates, the radius and the point of the arc; the bend the result
+# carries is the input passed through (identity in its own leaf, a constant for
+# the others); a diagnostic and the frequency derivatives raise for every input,
+# the frequency and the convergence flag are constants, and Z_PV is a NaN
+# constant (the section has no voltage path).
+BEND_KINDS = (("problem", ".bend.radius"), ("problem", ".bend._at"))
+EXPECTED |= {
+    ("port_mode_bend", out, kind): (
+        RAISES
+        if out == "residual" or out in PORT_MODE_DISPERSION
+        else GRADIENT
+        if out == "gamma"
+        else GRADIENT
+        if out.startswith("bend.") and kind == ("problem", "." + out)
+        else ZERO
+    )
+    for out in (*PORT_MODE_OUTPUTS, "bend.radius", "bend._at")
+    for kind in [("nodes",), *BEND_KINDS]
 }
 
 # Driven: S and the kept field coefficients differentiate with respect to
@@ -561,6 +590,63 @@ EXPECTED |= {
         *(("material", "scat", p) for p in ALL_PROPERTIES),
         PLANEWAVE_FILL,
     ]
+}
+
+# A particle on a film over a substrate on a PEC ground plane, under a plane
+# wave from the top and under a dipole: the background stack's planes (its
+# interfaces and its ground) are inputs of the plane wave's field, so the
+# kept field differentiates in them; the dipole's load never reads the stack,
+# so every cell by the planes is an exact zero there. The node coordinates
+# reach the kept field (and the dipole's emitted power) as in the plane-wave
+# and dipole cases above. The plane wave's kept field carries the stack its
+# incident part is rebuilt from: each plane is its input passed through
+# (identity in its own leaf, a constant for the others). Every plane of this
+# stack lies on faces of the mesh (the ground plane always does, on its PEC
+# wall), and a cell moves the plane alone, the nodes held: the outputs the
+# solve's backward pulls back (S and the kept field's coefficients) refuse
+# on the host, since the stack term alone is not the plane's derivative; the
+# node-mapped plane gradients are verified in test_stack_plane_gradient.
+STACK_KINDS = (
+    ("model", "background", "interfaces"),
+    ("model", "background", "ground"),
+)
+_CARRIED_PLANES = tuple(
+    f"e_fields.0._incident.background.{plane}" for plane in ("interfaces", "ground")
+)
+EXPECTED |= {
+    ("driven_planewave_stack", out, kind): (
+        HOST_RAISES
+        if kind in STACK_KINDS
+        and out in ("s.values", "s.z_ref", "e_fields.0.coefficients")
+        else GRADIENT
+        if out == "e_fields.0.coefficients"
+        or (kind == ("nodes",) and out == "e_fields.0.mesh.nodes")
+        or (out in _CARRIED_PLANES and kind[-1] == out.rsplit(".", 1)[-1])
+        else ZERO
+    )
+    for out in (
+        "s.values",
+        "s.z_ref",
+        *(f"e_fields.0.{leaf}" for leaf in ("coefficients", "mesh.nodes", "omega")),
+        *_CARRIED_PLANES,
+    )
+    for kind in [("nodes",), *STACK_KINDS]
+}
+EXPECTED |= {
+    ("driven_dipole_stack", out, kind): (
+        GRADIENT
+        if kind == ("nodes",)
+        and out
+        in {"emitted_power.d", "e_fields.0.coefficients", "e_fields.0.mesh.nodes"}
+        else ZERO
+    )
+    for out in (
+        "s.values",
+        "s.z_ref",
+        "emitted_power.d",
+        *(f"e_fields.0.{leaf}" for leaf in ("coefficients", "mesh.nodes", "omega")),
+    )
+    for kind in [("nodes",), *STACK_KINDS]
 }
 
 # Floquet ports (F1's slab between Floquet ports on both faces, the design
@@ -1591,7 +1677,8 @@ def pml_model(tmp_path_factory):
         },
         boundaries=[gfem.PEC("pec")],
         ports=[gfem.WavePort("p1", "port")],
-        pml=gfem.PML("pml"),
+        # pinned: its stretch then holds while the frequency moves
+        pml=gfem.PML("pml", reference_frequency=pml_cases.F0),
     )
 
 
@@ -1638,6 +1725,51 @@ def planewave_case(tmp_path_factory):
     )
     wave = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TM")
     return model, gfem.Driven(frequency=pml_cases.F0, sources=wave, keep_fields=True)
+
+
+def _stack_layer(z):
+    return "sub" if z < 0.25 else "film" if z < 0.5 else "air"
+
+
+def _grounded_particle(c):
+    """A particle on the film; no layer below z = 0, the ground plane."""
+    if 0.25 < c[0] < 0.75 and 0.25 < c[1] < 0.75 and 0.5 < c[2] < 0.75:
+        return "particle"
+    inside = ((c[:2] > 0) & (c[:2] < 1)).all() and c[2] < 1
+    return _stack_layer(c[2]) if inside else f"pml_{_stack_layer(c[2])}"
+
+
+@pytest.fixture(scope="module")
+def stack_cases(tmp_path_factory):
+    path = pml_cases.box(
+        tmp_path_factory.mktemp("stack") / "ground.msh",
+        ("-x", "+x", "-y", "+y", "+z"),
+        thickness=0.25,
+        cells=4,
+        volume=_grounded_particle,
+        surface=lambda c: "ground" if abs(c[2]) < 1e-9 else "",
+    )
+    layers = [gfem.Material(eps_r=2.25), gfem.Material(eps_r=4.0), gfem.Material()]
+    materials = dict(zip(("sub", "film", "air"), layers, strict=True))
+    materials |= {f"pml_{k}": v for k, v in materials.items()}
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={**materials, "particle": gfem.Material(eps_r=6.0)},
+        boundaries=[gfem.PEC("ground")],
+        pml=gfem.PML(["pml_sub", "pml_film", "pml_air"]),
+        background=gfem.Background(layers, interfaces=[0.25e-6, 0.5e-6], ground=0.0),
+    )
+    wave = gfem.PlaneWave("w", theta=math.pi - 0.5, phi=0.3, polarization="TM")
+    dipole = gfem.ElectricDipole(
+        "d", position=np.array([0.41, 0.57, 0.86]) * 1e-6, moment=(0, 1e-28, 0)
+    )
+    return {
+        name: (model, gfem.Driven(pml_cases.F0, sources=source, keep_fields=True))
+        for name, source in (
+            ("driven_planewave_stack", wave),
+            ("driven_dipole_stack", dipole),
+        )
+    }
 
 
 #: In the line's air, off the faces of its grid (um).
@@ -2557,6 +2689,7 @@ CASE_GROUPS = {
     "piezoelectric_case": ("piezoelectric",),
     "eigen_pml_case": ("eigenmode_pml",),
     "planewave_case": ("driven_planewave",),
+    "stack_cases": ("driven_planewave_stack", "driven_dipole_stack"),
 }
 #: These two fixtures return their one case itself, not a dict of cases.
 BARE_CASES = ("eigen_pml_case", "planewave_case")
@@ -2581,6 +2714,13 @@ def _port_model(*, law):
     return port_model, gfem.PortMode("p1", 10e9)
 
 
+def _bend_model(request):
+    """The bent PML slab (a lossy mode, so that the real part of gamma moves)."""
+    path = request.getfixturevalue("tmp_path_factory").mktemp("bend")
+    model = bc.slab_model(bc.slab_mesh(path / "slab.msh", "Hy"))
+    return model, gfem.PortMode("p1", (bc.SLAB_F,), bend=bc.slab_bend_m(5e-6))
+
+
 def _fixture(request, name):
     return request.getfixturevalue(name)
 
@@ -2596,6 +2736,7 @@ SINGLE_CASES = {
     ),
     "port_mode": lambda _: _port_model(law=False),
     "port_mode_law": lambda _: _port_model(law=True),
+    "port_mode_bend": _bend_model,
     "driven": lambda r: (
         _fixture(r, "driven_model"),
         gfem.Driven(frequency=5e9, keep_fields=True),
@@ -2697,8 +2838,126 @@ for _key in list(EXPECTED):
         EXPECTED[_key] = {"gamma": _gamma, "residual": RAISES}.get(_leaf, ZERO)
 
 
+# A wave or Floquet port's offset moves the plane the result is de-embedded to
+# after the solve: the factor $e^{\gamma\ell}$ lands on that port's rows and
+# columns of S (and of the port waves), and nothing else reads the offset, so
+# every other leaf is an exact zero. The port indices count every port of the
+# model (a lumped port holds an index but no offset).
+OFFSET_PORTS = {
+    "driven_dipole": (0,),
+    "driven_magnetic_dipole": (0,),
+    "driven_floquet_plain": (0, 1, 2, 3),
+    "driven_floquet_bloch": (0, 1, 2, 3),
+    "driven_pml": (0,),
+    "driven_wave": (0, 1),
+    "driven_wave_face": (0, 1),
+    "driven_wave_face_law": (0, 1),
+    "driven_wave_face_sheet": (0, 1),
+    "driven_wave_shared": (0, 1, 2, 3),
+    "driven_wave_shared_face": (0, 1, 2, 3),
+    "eigenmode_wave": (0,),
+    "port_mode": (0, 1),
+    "port_mode_law": (0, 1),
+    "port_mode_sheet": (0, 1),
+    "port_mode_bend": (0,),
+    "port_mode_lumped": (0,),
+    "route_phase": (0,),
+    "thermo_optic_shift": (0,),
+}
+OFFSET_READERS = ("s.values", "port_waves")
+for _name, _ports in OFFSET_PORTS.items():
+    _leaves = {c[1] for c in EXPECTED if c[0] == _name}
+    _offset_kinds = [("port", _port, "offset") for _port in _ports]
+    for _kind in _offset_kinds:
+        for _out in _leaves:
+            _reads = _name.startswith("driven_") and _out in OFFSET_READERS
+            EXPECTED[(_name, _out, _kind)] = GRADIENT if _reads else ZERO
+
+# A driven problem's frequency is an input when it is traced at construction
+# (``Driven(f)`` inside the transformation); built from numbers it is static,
+# so the table hands it over as a leaf (`_frequency_input`). Its gradient is
+# verified on a uniform sweep with lumped ports, wave ports and dipoles, on one
+# process: the solve's outputs follow it (S, the port waves, the kept fields
+# and their angular frequency, the emitted power), the reference impedances and
+# the fields' mesh do not (an exact zero), and a diagnostic raises. Every other
+# configuration raises: the adaptive sweep, a Bloch wave vector, a Floquet
+# port, an incident field, and a layer whose reference frequency is not pinned.
+# The result's own frequency (``s._frequency``) is the problem's passed
+# through, a constant of every other input: it raises where the solve refuses
+# that input (as ``s.values`` does) and is an exact zero elsewhere.
+FREQUENCY_CASES = (
+    "driven",
+    "driven_blend",
+    "driven_law",
+    "driven_law_absorbing",
+    "driven_lumped",
+    "driven_periodic_law",
+    "driven_periodic_plain",
+    "driven_sheet",
+)
+#: The outputs of a frequency case that do not depend on the frequency.
+FREQUENCY_FREE = ("s.z_ref", "mesh.nodes")
+#: The outputs of a frequency case that are not differentiable at all.
+FREQUENCY_RAISES = ("port_residual",)
+
+
+#: The cases whose wave ports' modes follow the frequency: each mode's gamma
+#: and, with a voltage path, Z_PV and z_ref (p1 of the face cases with a path)
+#: differentiate, its residual (a diagnostic) raises and its convergence flag
+#: is a constant. A lossless mode's gamma is imaginary: the objective reads
+#: the real part, an exact zero.
+WAVE_FREQUENCY_CASES = (*LOSSLESS_WAVE_CASES, *PORT_FACE_CASES)
+#: The port-face cases whose p1 has a voltage path.
+PATH_CASES = ("driven_wave_face", "driven_wave_face_law")
+
+
+def _wave_frequency_cell(name: str, out: str) -> str:
+    leaf = out.rsplit(".", 1)[-1]
+    if leaf == "residual":
+        return RAISES
+    if out == "s.z_ref" or leaf == "Z_PV":
+        path = name in PATH_CASES and not out.startswith("port_modes.p2")
+        return GRADIENT if path else ZERO
+    if leaf == "gamma":
+        return ZERO if name in LOSSLESS_WAVE_CASES else GRADIENT
+    return ZERO if leaf == "solved" or out.endswith("mesh.nodes") else GRADIENT
+
+
+def _frequency_cell(name: str, out: str) -> str:
+    if name in WAVE_FREQUENCY_CASES:
+        return _wave_frequency_cell(name, out)
+    if name not in FREQUENCY_CASES or any(r in out for r in FREQUENCY_RAISES):
+        return RAISES
+    return ZERO if out.endswith(FREQUENCY_FREE) else GRADIENT
+
+
+DRIVEN_NAMES = sorted({c[0] for c in EXPECTED if c[0].startswith("driven")})
+for _name in DRIVEN_NAMES:
+    for _out, _kind in [(c[1], c[2]) for c in EXPECTED if c[0] == _name]:
+        if _out == "s.values":
+            EXPECTED[(_name, "s._frequency", _kind)] = (
+                RAISES if EXPECTED[(_name, _out, _kind)] == RAISES else ZERO
+            )
+    for _out in {c[1] for c in EXPECTED if c[0] == _name}:
+        EXPECTED[(_name, _out, FREQUENCY_KIND)] = _frequency_cell(_name, _out)
+
+
+def _frequency_input(problem):
+    """``problem`` with its frequency a leaf, as when it was traced at construction.
+
+    A `gfem.Driven` built from numbers keeps its frequency static (a NumPy
+    array); a JAX array there is a leaf, so each cell can move it.
+    """
+    if not isinstance(problem, gfem.Driven):
+        return problem
+    out = copy.copy(problem)
+    object.__setattr__(out, "_frequency", jnp.asarray(problem._frequency))
+    return out
+
+
 def _cells(cases):
-    for problem_name, (model, problem) in cases.items():
+    for problem_name, (model, given) in cases.items():
+        problem = _frequency_input(given)
         result = gfem.solve(model, problem)
         model_leaves = jax.tree_util.tree_flatten_with_path(model)[0]
         kinds = [input_kind(path, "model") for path, _ in model_leaves] + [
@@ -2965,6 +3224,13 @@ def test_raise_table(request, name, leaf, part):
                 jax.make_jaxpr(jax.grad(objective))(x)
                 pytest.fail(f"{cell}: no NonDifferentiableError")
             continue
+        if expected == HOST_RAISES:
+            # the host's error reaches the caller with its class name kept
+            with pytest.raises(jax.errors.JaxRuntimeError) as raised:  # noqa: PT012
+                jax.grad(objective)(x)
+                pytest.fail(f"{cell}: no NonDifferentiableError")
+            assert "NonDifferentiableError" in str(raised.value), cell
+            continue
         grad = np.asarray(jax.grad(objective)(x))
         assert np.isfinite(grad).all(), cell
         if expected == ZERO:
@@ -3170,15 +3436,6 @@ def _out_bessel_traced_center(_request):
         return z
 
     jax.grad(objective)(0.0)
-
-
-def _out_floquet_port_offset(_request):
-    # a Floquet port's de-embedding offset is static (raised by the constructor)
-    def objective(offset):
-        gfem.FloquetPort("R", "z_max", polarization="TE", offset=offset)
-        return offset
-
-    jax.grad(objective)(1e-7)
 
 
 def _out_propagate_distance(_request):
@@ -4729,12 +4986,6 @@ OUT_OF_SCOPE = [
         _out_bessel_traced_center,
         gfem.NonDifferentiableError,
         r"BesselBeam\.center is a fixed value",
-    ),
-    (
-        "FloquetPort offset",
-        _out_floquet_port_offset,
-        gfem.NonDifferentiableError,
-        r"FloquetPort\.offset is a fixed value",
     ),
     (
         "Model.bloch_wave_vector under a traced angle",

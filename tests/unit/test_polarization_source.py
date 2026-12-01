@@ -115,10 +115,12 @@ def _close(a, b, rel):
     assert np.abs(a - b).max() <= rel * np.abs(b).max()
 
 
-def test_the_source_is_a_two_leaf_pytree_and_a_driven_with_it_has_two(shg):
+def test_the_source_is_a_two_leaf_pytree_and_a_driven_with_it_adds_two(shg):
     assert len(jax.tree_util.tree_leaves(shg)) == 2
+    # a frequency concrete at construction is static: a driven problem built
+    # from numbers has no leaf of its own, so the source's two are all
     plain = gfem.Driven(2 * FREQUENCY, excite="z_min TM")
-    assert jax.tree_util.tree_leaves(plain) == []
+    assert len(jax.tree_util.tree_leaves(plain)) == 0
     with_source = gfem.Driven(shg.frequency, excite=(), sources=shg)
     assert len(jax.tree_util.tree_leaves(with_source)) == 2
 

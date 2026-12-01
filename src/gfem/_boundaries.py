@@ -7,11 +7,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, ClassVar, Literal
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
+from gfem._adjoint.solve_vjp import MODEL_VALUE_CHECKS
 from gfem._checks import check_fixed, is_traced, optional_positive, static_float
 from gfem._pytree import register_fields
 from gfem._sheet import SheetField
+from gfem.errors import NonDifferentiableError
 
 _FIXED = (
     "Of the boundary and port values, gfem differentiates a lumped port's "
@@ -21,6 +24,25 @@ _FIXED = (
 )
 #: The lumped values of a lumped port or an `Impedance`, with their units.
 _RLC = (("resistance", "ohm"), ("inductance", "H"), ("capacitance", "F"))
+
+
+def _offset(value: Any, what: str, owner: str) -> Any:
+    """A port's offset: a finite host float >= 0, or a traced real scalar.
+
+    A traced value keeps only its shape and dtype checks: the sign and
+    finiteness are checked on the concrete value the host solve holds
+    (`check_port_offsets`).
+    """
+    if not is_traced(value):
+        out = static_float(value, what, _FIXED)
+        if out < 0:
+            raise ValueError(f"{owner}: offset must be >= 0 m, got {out}.")
+        return out
+    if np.shape(value) != () or not jnp.issubdtype(
+        jnp.result_type(value), jnp.floating
+    ):
+        raise ValueError(f"{owner}: offset must be a real scalar in m, got {value!r}.")
+    return value
 
 
 def _surface_name(value: Any, owner: str) -> str:
@@ -855,7 +877,9 @@ class WavePort:
         mode: Which port mode excites the port: its rank at the lowest
             frequency among the modes the model admits (a symmetry plane
             halves them), 1 = the most confined.
-        offset: De-embedding distance in m, >= 0.
+        offset: De-embedding distance in m, >= 0. A design input: S and the
+            port waves differentiate with respect to it, through the factor
+            :math:`e^{\gamma\ell}` of the de-embedding.
         voltage_path: Points (m) of a path across the port; it fixes the
             mode's polarity and defines a voltage, hence a reference
             impedance. ``None``: no voltage.
@@ -889,9 +913,12 @@ class WavePort:
             ``polarity`` and ``voltage_path`` are given, or
             ``allow_evanescent`` comes with a ``voltage_path`` or a nonzero
             ``offset``.
-        NonDifferentiableError: ``offset``, ``voltage_path`` or
-            ``polarity`` is computed inside `jax.grad`, `jax.jit` or
-            `jax.vmap`.
+        NonDifferentiableError: ``voltage_path`` or ``polarity`` is computed
+            inside `jax.grad`, `jax.jit` or `jax.vmap`, or ``offset`` is
+            computed there and the port keeps a mode below cutoff
+            (``allow_evanescent``). A traced ``offset`` also meets a refusal
+            at a Kerr solve, a cascade that joins the port, a cell response
+            and a retrieval of effective parameters.
     """
 
     name: str
@@ -917,9 +944,7 @@ class WavePort:
                 f"{owner}: mode must be an integer >= 1, got {self.mode!r}."
             )
         object.__setattr__(self, "mode", int(self.mode))
-        offset = static_float(self.offset, "WavePort.offset", _FIXED)
-        if offset < 0:
-            raise ValueError(f"{owner}: offset must be >= 0 m, got {offset}.")
+        offset = _offset(self.offset, "WavePort.offset", owner)
         object.__setattr__(self, "offset", offset)
         if self.voltage_path is not None:
             object.__setattr__(self, "voltage_path", _path(self.voltage_path, owner))
@@ -939,6 +964,12 @@ class WavePort:
             raise ValueError(
                 f"{owner}: allow_evanescent does not combine with a voltage_path: "
                 "a mode below cutoff carries no power, so it defines no voltage."
+            )
+        if self.allow_evanescent and is_traced(offset):
+            raise NonDifferentiableError(
+                f"{owner}: allow_evanescent does not combine with a traced "
+                "offset: a mode below cutoff takes no offset, and zero cannot "
+                "be checked on a traced value. Pass a concrete offset."
             )
         if self.allow_evanescent and offset != 0:
             raise ValueError(
@@ -1081,14 +1112,18 @@ class FloquetPort:
             :math:`\hat e_3 \times \hat\kappa`) or ``"TM"`` (p: :math:`E`
             tangential along :math:`\hat\kappa`), relative to the order's
             plane of incidence.
-        offset: De-embedding distance in m, >= 0, along the face normal.
+        offset: De-embedding distance in m, >= 0, along the face normal. A
+            design input: S differentiates with respect to it, through the
+            factor :math:`e^{\gamma\ell}` of the de-embedding, with
+            :math:`\gamma = 0` for an order that does not propagate.
 
     Raises:
         TypeError: ``name`` or ``surface`` is not a string, or ``order`` is
             not two integers.
         ValueError: An empty name, an unknown polarization or a negative or
             non-finite offset.
-        NonDifferentiableError: ``offset`` is traced by JAX.
+        NonDifferentiableError: A traced ``offset`` meets a Kerr solve, a
+            cell response or a retrieval of effective parameters.
 
     Example:
         ``gfem.FloquetPort("T-1_TE", "bottom", order=(-1, 0), polarization="TE")``
@@ -1125,18 +1160,71 @@ class FloquetPort:
                 f"{owner}: polarization must be 'TE' or 'TM', got "
                 f"{self.polarization!r}."
             )
-        offset = static_float(self.offset, "FloquetPort.offset", _FIXED)
-        if offset < 0:
-            raise ValueError(f"{owner}: offset must be >= 0 m, got {offset}.")
-        object.__setattr__(self, "offset", offset)
+        object.__setattr__(
+            self, "offset", _offset(self.offset, "FloquetPort.offset", owner)
+        )
 
 
-jax.tree_util.register_static(WavePort)
-jax.tree_util.register_static(FloquetPort)
+register_fields(WavePort, ("offset",))
+register_fields(FloquetPort, ("offset",))
 register_fields(LumpedPort, ("inductance", "capacitance"))
 
 #: A port of a model: a lumped port, a wave port or a Floquet port.
 Port = LumpedPort | WavePort | FloquetPort
+
+
+def check_port_offsets(model: Any) -> None:
+    """Check the offsets of a model's wave and Floquet ports, now concrete.
+
+    The constructors check a traced offset's shape only; the host solve
+    holds its value and runs this. A model without ports has nothing to check.
+
+    Raises:
+        ValueError: An offset is negative or not finite, or a port that keeps a
+            mode below cutoff has a nonzero one.
+    """
+    for port in getattr(model, "ports", ()):
+        if not isinstance(port, (WavePort, FloquetPort)):
+            continue
+        owner = f"{type(port).__name__} {port.name!r}"
+        offset = static_float(port.offset, f"{type(port).__name__}.offset", _FIXED)
+        if offset < 0:
+            raise ValueError(f"{owner}: offset must be >= 0 m, got {offset}.")
+        if getattr(port, "allow_evanescent", False) and offset != 0:
+            raise ValueError(
+                f"{owner}: allow_evanescent does not combine with an offset: "
+                "moving the plane of a mode below cutoff would scale its "
+                "pseudo-wave by a growing exponential."
+            )
+
+
+MODEL_VALUE_CHECKS.append(check_port_offsets)
+
+
+def port_offsets(model: Any) -> tuple[tuple[str, Any], ...]:
+    """``(name, offset)`` of each wave and Floquet port of ``model``, in port order.
+
+    The offsets are the model's own values: floats, or the leaves of a
+    transformation.
+    """
+    return tuple(
+        (p.name, p.offset) for p in model.ports if isinstance(p, WavePort | FloquetPort)
+    )
+
+
+def offset_free[P](port: P) -> P:
+    """``port`` at zero offset: what a port mode solve reads of it.
+
+    The offset enters only the de-embedding, which each solve applies at its
+    model's own offsets, so the port sections and couplings key on the port
+    without it. Any other port is returned as it is.
+    """
+    if not isinstance(port, WavePort | FloquetPort):
+        return port
+    out = object.__new__(type(port))
+    out.__dict__.update(port.__dict__)
+    object.__setattr__(out, "offset", 0.0)
+    return out
 
 
 def sheet_of(item: Boundary | Port) -> SheetField | None:

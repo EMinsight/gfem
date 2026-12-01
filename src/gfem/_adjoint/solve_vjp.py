@@ -58,7 +58,10 @@ a backward), ``backward(model, entry, cotangents, *, wanted)`` (the wanted
 input kinds again), ``options`` and ``problem``,
 optionally ``pieces`` (the outputs that are a rank's own piece under ranks,
 whose cotangents the ranks compare by shape; none by default),
-``explicit_problem()`` (problem-leaf cotangents the backward computed itself),
+``explicit_problem()`` (cotangents by input kind the backward computed itself:
+this rank's part of any kind, summed over the ranks; the rule-contracted kinds
+of `gfem._engine.sensitivity.RULE_CONTRACTED` come this way), ``explicit_inputs()``
+(a replicated value, added on rank 0 alone),
 ``explicit_nodes()`` (a node cotangent the backward computed itself, this
 rank's part, or ``None``),
 ``unsupported_input(kind)`` (a reason, or ``None``) for read
@@ -81,7 +84,7 @@ import copy
 import dataclasses
 import functools
 import sys
-from collections.abc import Collection, Generator, Hashable, Sequence
+from collections.abc import Callable, Collection, Generator, Hashable, Sequence
 from typing import Any
 
 import jax
@@ -138,7 +141,17 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:
     return ("model", *names)
 
 
-def _describe(kind: tuple) -> str:
+def _hidden_names() -> dict[tuple, str]:
+    """The public name of a hidden leaf, by input kind."""
+    from gfem._engine.sensitivity import BEND_AT_KIND, FREQUENCY_KIND
+
+    return {FREQUENCY_KIND: "problem.frequency", BEND_AT_KIND: "problem.bend.at"}
+
+
+def _describe(kind: tuple) -> str:  # noqa: PLR0911
+    hidden = _hidden_names()
+    if kind in hidden:
+        return hidden[kind]
     if kind[0] == "nodes":
         return "the mesh node coordinates (model.mesh.nodes)"
     if kind[0] in ("material", "law"):
@@ -322,6 +335,11 @@ def _rebuild(
     return host_rule, host_model
 
 
+#: Checks of model-owned values that a constructor runs only when they are
+#: concrete. Each takes the host model and raises the constructor's message.
+MODEL_VALUE_CHECKS: list[Callable[[Any], None]] = []
+
+
 def _forward(rule: Any, model: Any, *, keep: bool, request: SolveRequest) -> tuple:
     from gfem._curved import check_moved
     from gfem._materials import check_field_values
@@ -332,6 +350,8 @@ def _forward(rule: Any, model: Any, *, keep: bool, request: SolveRequest) -> tup
     # Traced material values skipped the constructor's check; the host holds
     # their concrete values here.
     check_field_values(model.materials)
+    for check in MODEL_VALUE_CHECKS:
+        check(model)
     # A moved mesh must keep its periodic pairs, keep its physical elements
     # off the layer's stretch and stay valid on the solve domain.
     check_nodes(model.mesh.nodes, model._periodic)  # noqa: SLF001
@@ -465,6 +485,12 @@ def _host_backward(
     for i in wanted:
         # every step from a pass to here is real-linear on replicated values, so one
         # sum, before the leaf's shape, equals a sum per pass
+        if kinds[i] not in grads:
+            msg = (
+                f"the {rule.form} rule returned no term for the wanted input "
+                f"{_describe(kinds[i])}"
+            )
+            raise RuntimeError(msg)
         g = _mpi.reduce_bcast(comm, np.asarray(grads[kinds[i]]))
         leaf = np.asarray(values[i])
         if not leaf.ndim:

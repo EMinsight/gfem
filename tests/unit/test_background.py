@@ -3,6 +3,7 @@
 import math
 
 import jax
+import numpy as np
 import pytest
 import structured_meshes as sm
 
@@ -23,8 +24,10 @@ def test_one_material_is_a_one_layer_background():
 def test_layers_run_bottom_to_top_between_their_interfaces():
     stack = gfem.Background([SILICON, SILICA, AIR], interfaces=[-2e-6, 0.0])
     assert stack.layers == (SILICON, SILICA, AIR)
-    assert stack.interfaces == (-2e-6, 0.0)
+    assert np.array_equal(stack.interfaces, [-2e-6, 0.0])
     assert "interfaces=(-2e-06, 0.0)" in repr(stack)
+    with pytest.raises(ValueError, match="read-only"):
+        stack.interfaces[0] = 1.0
 
 
 def test_a_stack_may_end_on_a_ground_plane_below_its_layers():
@@ -81,13 +84,63 @@ def test_a_layer_must_be_a_material():
         gfem.Background("air")
 
 
-def test_a_traced_interface_is_not_differentiable():
-    def build(z):
-        gfem.Background([SILICA, AIR], interfaces=[z])
-        return z
+def test_equal_stacks_compare_and_hash_by_value():
+    a = gfem.Background([SILICA, AIR], interfaces=[1e-6], ground=0.0)
+    b = gfem.Background([SILICA, AIR], interfaces=(1e-6,), ground=0)
+    assert a == b
+    assert hash(a) == hash(b)
+    assert a != gfem.Background([SILICA, AIR], interfaces=[2e-6], ground=0.0)
+    assert a != gfem.Background([SILICA, AIR], interfaces=[1e-6])
 
-    with pytest.raises(gfem.NonDifferentiableError, match=r"Background.interfaces"):
-        jax.grad(build)(0.0)
+
+def test_the_planes_are_leaves_and_the_layers_are_not():
+    stack = gfem.Background([SILICA, AIR], interfaces=[1e-6], ground=0.0)
+    paths = [jax.tree_util.keystr(p) for p, _ in jax.tree.leaves_with_path(stack)]
+    assert paths == [".interfaces", ".ground"]
+    assert jax.tree.leaves(gfem.Background(AIR)) == []
+
+
+def test_traced_planes_build_a_stack_checked_for_count_only():
+    def lowest(z):
+        # descending planes and a ground above them: values the solve checks
+        stack = gfem.Background(
+            [SILICON, SILICA, AIR], interfaces=[z, z - 1.0], ground=z + 1.0
+        )
+        return stack.interfaces[0] + stack.ground
+
+    assert jax.grad(lowest)(0.0) == 2.0
+    with pytest.raises(ValueError, match="2 layers need 1 interface"):
+        jax.grad(lambda z: gfem.Background([SILICA, AIR], interfaces=[z, z]).ground)(
+            0.0
+        )
+
+
+def test_the_host_check_holds_the_constructor_messages():
+    from gfem._adjoint.solve_vjp import MODEL_VALUE_CHECKS
+
+    def host(interfaces, ground):
+        # a stack rebuilt from leaves, as the solve's host holds it: no
+        # constructor runs on them
+        leaves = [np.asarray(interfaces, float)]
+        if ground is not None:
+            leaves.append(np.asarray(ground, float))
+        stack = gfem.Background(
+            [SILICON, SILICA, AIR],
+            interfaces=[0.0, 1.0],
+            ground=None if ground is None else -1.0,
+        )
+        rebuilt = jax.tree.unflatten(jax.tree.structure(stack), leaves)
+        model = type("M", (), {"background": rebuilt})()
+        for check in MODEL_VALUE_CHECKS:
+            check(model)
+
+    host([0.0, 1.0], -1.0)
+    with pytest.raises(ValueError, match="interfaces must ascend"):
+        host([1.0, 0.0], None)
+    with pytest.raises(ValueError, match="interfaces must be finite"):
+        host([0.0, math.inf], None)
+    with pytest.raises(ValueError, match=r"ground .* below the lowest interface"):
+        host([0.0, 1.0], 0.5)
 
 
 # --- on the model -----------------------------------------------------------------
@@ -117,7 +170,10 @@ def test_a_model_keeps_its_background_through_replace_and_the_pytree(mesh):
     assert model.with_material("air", SILICA).background is stack
     assert model.replace(background=None).background is None
     leaves, tree = jax.tree.flatten(model)
-    assert jax.tree.unflatten(tree, leaves).background is stack
+    assert jax.tree.unflatten(tree, leaves).background == stack
+    # the planes are the model's leaves, keyed by their attribute path
+    paths = [jax.tree_util.keystr(p) for p, _ in jax.tree.leaves_with_path(model)]
+    assert ".background.interfaces" in paths
 
 
 def test_a_model_background_must_be_a_stack_or_a_material(mesh):

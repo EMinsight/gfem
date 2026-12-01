@@ -132,6 +132,10 @@ Every field is on the returned {py:obj}`gfem.ToleranceReport`;
   `model.mesh.with_nodes(a(p["w"]).nodes + b(p["g"]).nodes - model.mesh.imported_nodes)`.
 - **A fabrication model.** `fab(rho, beta=..., bias=p["bias"])` of a
   {py:obj}`gfem.design.FabricationModel` takes a traced bias.
+- **A detuning, a wavelength, an offset or a plane** is a parameter of
+  `quantities(p)` like any other: build `gfem.Driven(frequency=freqs +
+  p["detuning"])`, a frequency `scipy.constants.c / p["wavelength"]`, a port's
+  `offset` or a `Background` plane from it ({doc}`frequency-thickness-gradient`).
 - **Correlation.** `correlation={("edge bias", "eps_r"): 0.5}`; unlisted pairs
   are 0, and the variance share gets a remainder.
 

@@ -289,3 +289,16 @@ def test_a_material_field_without_a_permittivity_takes_n_squared_as_one(mesh, co
     assert_gradient_matches(
         objective, jnp.ones(1), [np.ones(1)], step=STEPS["nonlinear_index"]
     )
+
+
+def test_a_traced_frequency_is_refused():
+    # the Kerr solve's frequency is fixed: a traced one is refused at
+    # construction, before any solve reads it
+    def objective(frequency):
+        gfem.KerrDriven(
+            frequency, incident_power=POWERS, excite="p1", polarization="Ez"
+        )
+        return frequency
+
+    with pytest.raises(gfem.NonDifferentiableError, match="frequency"):
+        jax.grad(objective)(FREQUENCY)

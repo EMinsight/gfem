@@ -243,6 +243,8 @@ Meshes, materials and boundaries:
 
 Design workflow:
 
+- **Frequency and stack gradients.** Frequencies, port offsets and a layered background's interfaces and ground plane differentiate: one reverse pass gives the group delay of a 3D driven sweep ({doc}`../recipes/frequency-thickness-gradient`).
+- **Behaviour change: a whole-model gradient sees more inputs.** `jax.grad` over a whole `Model` or `Driven` now also differentiates frequencies, offsets, stack planes and `Bend.at`; a rule that reads one without a gradient raises `NonDifferentiableError`; wrap it in `jax.lax.stop_gradient` ({doc}`../recipes/frequency-thickness-gradient`).
 - **CAD parameters.** `gfem.shape.cad_morph` differentiates results with respect to the named dimensions of a gmsh model you draw, and `CadMorph.remesh` rebuilds its mesh at new values; the extra is `gfem[gmsh]` ({doc}`../recipes/cad-parameter-gradient`).
 - **Tolerance report.** `gfem.tolerance_report` gives the spread, the worst case and
   the linearized yield of named quantities under named tolerances

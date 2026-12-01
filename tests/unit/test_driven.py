@@ -118,11 +118,24 @@ def test_driven_normalizes_its_frequencies_and_excitations():
     assert gfem.Driven(frequency=1e9, excite=["a", "b"]).excite == ("a", "b")
 
 
-def test_driven_is_frozen_hashable_and_static_under_jax():
+def test_driven_is_frozen_hashable_and_its_frequency_is_a_leaf_only_when_traced():
     p = gfem.Driven(frequency=np.array([1e9, 2e9]))
     assert p == gfem.Driven(frequency=(1e9, 2e9))
     assert hash(p) == hash(gfem.Driven(frequency=[1e9, 2e9]))
+    # built from numbers: static, so jax.jit keeps the frequency concrete
     assert jax.tree.leaves(p) == []
+    leaves, tree = jax.tree.flatten(p)
+    q = jax.tree.unflatten(tree, leaves)
+    assert q == p
+    assert q.frequency == (1e9, 2e9)
+    assert dataclasses.replace(p, excite="p1").frequency == (1e9, 2e9)
+
+    # built from a traced value (the frequency gradient): its one leaf
+    def leaves_of(f):
+        (leaf,) = jax.tree.leaves(gfem.Driven(f))
+        return leaf
+
+    assert jax.jit(leaves_of)(jnp.asarray([1e9, 2e9])).tolist() == [1e9, 2e9]
     with pytest.raises(AttributeError):
         p.sweep = "adaptive"  # ty: ignore[invalid-assignment]
 
@@ -159,7 +172,11 @@ def test_network_parameters_index_by_port_name():
     np.testing.assert_allclose(net.db("a", "b"), 20 * np.log10(np.abs(values[:, 0, 1])))
     np.testing.assert_array_equal(net.frequency, [1e9, 2e9, 3e9])
     leaves = jax.tree_util.tree_flatten_with_path(net)[0]
-    assert [jax.tree_util.keystr(p) for p, _ in leaves] == [".values", ".z_ref"]
+    assert [jax.tree_util.keystr(p) for p, _ in leaves] == [
+        ".values",
+        ".z_ref",
+        "._frequency",
+    ]
     with pytest.raises(KeyError, match="'c'"):
         net["c", "a"]
     with pytest.raises(KeyError, match="not excited"):
@@ -170,6 +187,34 @@ def test_network_parameters_index_by_port_name():
             ports=("a", "b"),
             excited=("a",),
         )["a", "b"]
+
+
+def test_a_network_passed_into_jit_reads_its_frequencies_as_numbers():
+    # the frequency is a leaf, so jit traces it; the grid the network was built
+    # on stays static, for host readers such as the time responses
+    net = gfem.NetworkParameters(
+        values=np.ones((2, 1, 1), complex),
+        z_ref=np.full((2, 1), 50.0),
+        frequency=(1e9, 2e9),
+        ports=("a",),
+        excited=("a",),
+    )
+    seen = []
+
+    def inside(n):
+        seen.append((n.frequency, n._frequency))
+        return n
+
+    out = jax.jit(inside)(net)
+    ((labels, leaf),) = seen
+    assert labels == (1e9, 2e9)
+    assert isinstance(leaf, jax.core.Tracer)
+    assert out.frequency == (1e9, 2e9)
+    # a grid computed inside jit has no numbers there, and has them after
+    traced = jax.jit(lambda f: dataclasses.replace(net, frequency=f).frequency)(
+        jnp.array([3e9, 4e9])
+    )
+    assert traced.tolist() == [3e9, 4e9]
 
 
 # --- physics on the parallel-plate line ------------------------------------------
@@ -633,13 +678,13 @@ def test_an_error_holds_a_missed_sweeps_outputs_only_until_they_are_read(
     cannot_converge_at(monkeypatch, (f[1],))
     with pytest.raises(gfem.LinearSolverConvergenceError) as caught:
         rule.forward(line, keep=False, request=SolveRequest(keeps_partial=keeps))
-    partial = rule.partial_result(caught.value)
+    partial = rule.partial_result(caught.value, line)
     if keeps:
         assert partial is not None
         assert partial.s.frequency == f[:1]
     else:
         assert partial is None
-    assert rule.partial_result(caught.value) is None  # read once
+    assert rule.partial_result(caught.value, line) is None  # read once
 
 
 def _bddc_forward(model, problem):
@@ -765,7 +810,7 @@ def test_a_bddc_sweep_reports_its_iterations_and_its_reused_preconditioner(line)
         line, TWO_FREQUENCIES, gfem.SolverOptions(linear_solver="bddc_gmres")
     )
     outputs, _ = rule.forward(line, keep=False)
-    sweep = rule.result(outputs).sweep
+    sweep = rule.result(outputs, line).sweep
     assert sweep.preconditioner_reused == (False, True)
     assert sweep.iterations == tuple(tuple(its) for its in outputs["iterations"])
     assert [len(its) for its in sweep.iterations] == [2, 2]  # per excited port

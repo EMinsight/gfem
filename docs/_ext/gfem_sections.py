@@ -50,7 +50,19 @@ CLASSES = {
     ),
     "sheet fill": ("fill",),
     "sources": ("heat", "drive", "power"),
-    None: ("lumped", "boundary_value", "doping", "bias"),
+    "frequency": ("frequency",),
+    # the port offsets, bend and stack plane are model geometry leaves whose
+    # gradients the matrix does not tag by class
+    None: (
+        "lumped",
+        "boundary_value",
+        "doping",
+        "bias",
+        "port_offset",
+        "bend_radius",
+        "bend_axis",
+        "stack_plane",
+    ),
 }
 
 

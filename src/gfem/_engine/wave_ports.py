@@ -177,10 +177,13 @@ class WavePortCoupling:
         z = self.sweep.z_pv
         return np.where(np.abs(z.imag) <= 1e-12 * np.abs(z), z.real + 0j, z)
 
-    def deembedding(self, omega: float) -> complex:
-        """``exp(gamma offset)``: S moves its reference plane into the domain."""
+    def deembedding(self, omega: float, offset: float) -> complex:
+        """``exp(gamma offset)``: S moves its reference plane into the domain.
+
+        ``offset`` (m) is the solve's: a kept coupling serves every offset.
+        """
         k = _at(self.omegas, omega)
-        return complex(deembedding(self.sweep.gamma[k], self.port.offset))
+        return complex(deembedding(self.sweep.gamma[k], offset))
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

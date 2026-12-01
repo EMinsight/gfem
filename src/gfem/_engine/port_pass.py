@@ -35,6 +35,17 @@ pull back to zero and the rows are independent: each row is normalized against
 its own stored coordinates, which fixes nothing but the reference of the phase.
 The power normalization matters only through a voltage path's pseudo-wave.
 
+Under the frequency the same pass gives each row's :math:`\bar\omega`: the
+pencil :math:`\sum_j\theta_j(k_0)(A_j - \lambda B_j)` moves with
+:math:`k_0 = \omega s/c` (:math:`s` the metres per file unit), so a mode
+contributes :math:`\operatorname{Re}\sum_j q^\mathsf{T}(A_j - \lambda
+B_j)x\,\theta_j'(k_0)\,s/c` with the same :math:`q`; the pairing
+:math:`\kappa_k^2 \propto R_{kk}/\omega` and the power's prefactor
+:math:`\propto 1/\omega` add their explicit terms. The Robin term, the
+modal correction, the excitation, the S functional and the de-embedding
+:math:`e^{\gamma\ell}` read the frequency through the modes alone, so their
+slopes ride the same chain.
+
 `PortPass` is the seam in `DrivenRule.backward`: `PortPass.collect` stores, per
 active surface and frequency, the traces and the row's cotangents (one
 collective sum over ranks), and `PortPass.finish` runs the 2D work once, on
@@ -60,6 +71,7 @@ from gfem._engine.port_mode import FullReduction, PortModeSpace
 from gfem._engine.port_mode_adjoint import (
     pencil_cotangent,
     polish,
+    scalar_cotangents,
 )
 from gfem._engine.port_mode_normalization import normalize_rows, normalize_vjp
 from gfem._engine.port_mode_sensitivity import (
@@ -71,7 +83,7 @@ from gfem._engine.port_mode_sensitivity import (
 )
 from gfem._engine.port_mode_shape import ShapeForm, chain_to_nodes, voltage_eulerian
 from gfem._engine.port_rows import Mode, ModeValues, Row, RowInputs, sample_factor
-from gfem._engine.sensitivity import Integrated
+from gfem._engine.sensitivity import FREQUENCY_KIND, Integrated
 from gfem._engine.wave_ports import PortSurfaceCoupling
 from gfem._sweep.port_mode import (
     _branch_gamma,
@@ -181,6 +193,9 @@ class RowBars:
         phase: ``(nk,)`` of the power phases.
         pairs: The cotangents of the coupling forms' :math:`\nu` (the
             modes' :math:`n\times H`, the Robin mass).
+        omega: The real cotangent of the angular frequency at fixed modes:
+            the pairing :math:`p \propto 1/\omega` in :math:`\kappa_k`
+            without a path.
     """
 
     field: np.ndarray
@@ -188,6 +203,7 @@ class RowBars:
     voltage: np.ndarray
     phase: np.ndarray
     pairs: list[FormPair]
+    omega: float = 0.0
 
 
 def pullback_row(  # noqa: PLR0915
@@ -288,6 +304,7 @@ def pullback_row(  # noqa: PLR0915
     # kappa: the pairing (no path), or the pseudo-wave and the impedance (a path)
     voltage_bar = np.zeros(n_modes, complex)
     phase_bar = np.zeros(n_modes, complex)
+    omega_bar = 0.0
     for k in range(n_modes):
         if path[k]:
             v, p = modes.voltage[k], modes.phase[k]
@@ -301,6 +318,8 @@ def pullback_row(  # noqa: PLR0915
             phase_bar[k] += z_bar * abs(v) ** 2 / 2
         else:
             r_bar[k, k] += kappa_bar[k] * pairing / (2 * kappa[k])
+            # kappa^2 = p R_kk with p proportional to 1/omega
+            omega_bar += float((-kappa_bar[k] * kappa[k] / (2 * row.omega)).real)
 
     # R = H^T E and G = S^T E
     h_bar += e @ r_bar.T
@@ -328,7 +347,7 @@ def pullback_row(  # noqa: PLR0915
             FormPair("coupling_t", a[:, j], u_free[:, j], -gam0, tag=ROBIN)
             for j in range(a.shape[1])
         ]
-    return RowBars(field_bar, gamma_bar, voltage_bar, phase_bar, pairs)
+    return RowBars(field_bar, gamma_bar, voltage_bar, phase_bar, pairs, omega_bar)
 
 
 # --- the full-space normalization ----------------------------------------------
@@ -345,7 +364,8 @@ class PortResult:
         integrated: Per owner tetrahedron, the material cotangents of every
             active surface (rank 0 only).
         explicit: The cotangents by input kind that no 3D pass produces
-            (permittivity laws, sheet fills, `Impedance` values), rank 0 only.
+            (permittivity laws, sheet fills, `Impedance` values, and the
+            frequencies' ``(n_freq,)`` per hertz), rank 0 only.
         nodes: The face nodes' cotangent, ``(n_nodes, 3)`` per metre, rank 0
             only; ``None`` when the node coordinates are not wanted.
         report: The same, by the part of the port pass it comes from:
@@ -459,6 +479,8 @@ class PortPass:
         self.wants_mu = wanted is None or any(
             k[0] == "material" and k[2] == "mu_r" for k in wanted
         )
+        #: Whether the frequencies are wanted: their term per row (`_face`).
+        self.wants_frequency = wanted is None or FREQUENCY_KIND in wanted
 
     @property
     def active(self) -> bool:
@@ -585,7 +607,7 @@ class PortPass:
         row_gamma = np.zeros(n_ports, complex)
         for c in network.waves:
             outside = ct_gamma[self.waves[c.index]]
-            outside += bar_d[c.index] * d[c.index] * c.port.offset
+            outside += bar_d[c.index] * d[c.index] * network.offsets[c.index]
             row_gamma[c.index] = outside / c.scale
         stored = [self._trace(face, traces, face.space.n_t) for face in self.faces]
         line_traces = [
@@ -689,8 +711,10 @@ class PortPass:
         n_tets = len(self.model.mesh.volume_elements)
         mesh = self.model.mesh
         report = {tag: np.zeros((len(mesh.imported_nodes), 3)) for tag in (ROBIN, REST)}
+        omega_bar = np.zeros(len(self.rule.problem.frequency))
         for position, face in enumerate(self.faces):
-            total, laws, points = self._face(position, face)
+            total, laws, points, slopes = self._face(position, face)
+            omega_bar += slopes
             section = face.space.section
             for tag, cot in points.items():
                 report[tag] += chain_to_nodes(
@@ -711,15 +735,22 @@ class PortPass:
                 who=lambda k, line=line: _who(line, k),
             )
             integrated_all.append(line_integrated(line.space.section, cot, n_tets))
+        if self.wants_frequency and self.faces:
+            # d/df = 2 pi d/domega
+            explicit[FREQUENCY_KIND] = 2 * math.pi * omega_bar
         return _pack(integrated_all, explicit, report if self.wants_nodes else None)
 
-    def _face(
+    def _face(  # noqa: PLR0915
         self, position: int, face: _Face
-    ) -> tuple[SectionCotangents, dict[tuple, float], dict[str, np.ndarray]]:
-        """The section cotangents of one surface, summed over rows and modes.
+    ) -> tuple[
+        SectionCotangents, dict[tuple, float], dict[str, np.ndarray], np.ndarray
+    ]:
+        r"""The section cotangents of one surface, summed over rows and modes.
 
         Also the cotangent of the section's points (``n_points, 2``), by part
-        (`ROBIN`, `REST`), when the node coordinates are wanted.
+        (`ROBIN`, `REST`), when the node coordinates are wanted, and the
+        ``(n_freq,)`` cotangent of each row's angular frequency when the
+        frequencies are wanted, zeros otherwise (`_frequency_term`).
         """
         space, section = face.space, face.space.section
         total = SectionCotangents.zeros(section)
@@ -743,6 +774,7 @@ class PortPass:
         freq = sweeps[0].frequency
         kernel = SectionKernel(space, 1.0)
         factors: dict[int, Any] = {}
+        omega_bar = np.zeros(len(self.rule.problem.frequency))
         for n in sorted(self.rows):
             row = self.rows[n]
             sample = int(solved[np.argmin(np.abs(freq[solved] - freq[n]))])
@@ -767,8 +799,10 @@ class PortPass:
             pairs = list(bars.pairs)
             material_pairs = list(pairs) if self.wants_mu else []
             triples = []
+            norms = []
             for k, st in enumerate(state):
                 nv = self._normalization(context, k, st, bars, row.omega)
+                norms.append(nv)
                 pairs += nv.pairs
                 material_pairs = material_pairs + nv.pairs
                 lam_bar = (bars.gamma[k] + nv.gamma[0]) / (2 * st.gamma)
@@ -804,10 +838,12 @@ class PortPass:
             if len(section.laws):
                 for key, value in law_cotangents(section, cot, row.omega).items():
                     laws[key] = laws.get(key, 0.0) + value
+            if self.wants_frequency:
+                omega_bar[n] = _frequency_term(space, k0, bars, norms, triples)
         points = {tag: form.result() for tag, form in shapes.items()}
         if points:
             points[REST] = points[REST] + eulerian
-        return total, laws, points
+        return total, laws, points, omega_bar
 
     def _rule(
         self, space: PortModeSpace, c: Any
@@ -900,6 +936,33 @@ class _Context:
     mass: sp.csr_matrix
     volts: list[np.ndarray | None]
     rules: list[tuple[np.ndarray, np.ndarray] | None]
+
+
+def _frequency_term(
+    space: PortModeSpace,
+    k0: float,
+    bars: RowBars,
+    norms: Sequence[Any],
+    triples: Sequence[tuple[np.ndarray, np.ndarray, complex]],
+) -> float:
+    r"""One row's :math:`\bar\omega` on one surface, its modes' pairs pulled back.
+
+    Per mode :math:`\operatorname{Re}\sum_j c_j\,\theta_j'(k_0)\,s/c`, with
+    :math:`c_j = q^\mathsf{T}(A_j - \lambda B_j)x` (`scalar_cotangents`),
+    :math:`\theta_j'` the pencil's real-axis slopes (`Pencil.taylor`) and
+    :math:`s/c = \mathrm{d}k_0/\mathrm{d}\omega` (:math:`k_0` per file unit);
+    plus the pairing's (``bars.omega``) and each normalization's explicit
+    terms.
+    """
+    slopes = space.pencil.taylor(k0)[:, 1]
+    rate = space.section.scale / scipy.constants.c
+    total = bars.omega
+    for nv, (q, x, lam) in zip(norms, triples, strict=True):
+        if nv.omega is not None:
+            total += float(nv.omega[0])
+        c = scalar_cotangents(space.pencil, lam, q, x)
+        total += float((c @ slopes).real) * rate
+    return total
 
 
 def _who(face: _Surface, k: int) -> str:

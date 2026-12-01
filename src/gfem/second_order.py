@@ -41,7 +41,12 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _chi2
-from gfem._checks import is_traced, same_lattice, static_float
+from gfem._checks import (
+    is_traced,
+    require_fixed_frequency,
+    same_lattice,
+    static_float,
+)
 from gfem._materials import Material
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
@@ -140,6 +145,7 @@ class Pump:
                 "Pump takes the result of gfem.solve(model, gfem.Driven(..., "
                 f"keep_fields=...)), got {type(result).__name__}."
             )
+        require_fixed_frequency(result.s.frequency, "Pump")
         if result.polarization is not None:
             raise NotImplementedError(
                 "A Pump of a 2D model's result: the second-order source is "
@@ -186,7 +192,7 @@ class Pump:
             a = jnp.exp(1j * phase)
             if power is not None:
                 a = _amplitude(power) * a
-            if name in result.s.excited and offsets.get(name, 0.0):
+            if name in result.s.excited and name in offsets:
                 shift = result._plane_shift(name, offsets[name])  # noqa: SLF001
                 a = a * shift[index]
             out.append(a)

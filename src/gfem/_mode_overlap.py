@@ -105,8 +105,8 @@ class _Waves:
         assert points is not None  # noqa: S101 - a planar section's columns
         shape = points.shape[:2]
         real = self.section.to_global(np.reshape(points, (-1, 2)))
-        xi = (real - np.asarray(bend.at)) @ np.asarray(bend.outward)
-        xi = jnp.asarray(xi.reshape(shape))
+        xi = (jnp.asarray(real) - jnp.asarray(bend.at)) @ jnp.asarray(bend.outward)
+        xi = xi.reshape(shape)
         return 1 + xi / self.bend.radius
 
     @property
@@ -178,17 +178,25 @@ def refuse_bend(owner: str, *modes: Any) -> None:
 def _same_bend(a: Any, b: Any) -> bool:
     """Whether two results were solved on the same bend (or both on none).
 
-    A radius compares by value when both are concrete and by identity when
-    one is traced: two traced radii are known equal only when they are the
-    same value of the transformation.
+    Concrete bends compare by value (the bend's own equality). A bend with a
+    traced radius or point compares leaf by leaf: a concrete leaf by value, a
+    traced one by identity, since two traced values are known equal only when
+    they are the same value of the transformation.
     """
     if a is None or b is None:
         return a is b
-    if a.outward != b.outward or a.at != b.at:
+    if a == b:
+        return True
+    if a.outward != b.outward:
         return False
-    if is_traced(a.radius) or is_traced(b.radius):
-        return a.radius is b.radius
-    return float(a.radius) == float(b.radius)
+    return all(_same_leaf(getattr(a, n), getattr(b, n)) for n in ("radius", "_at"))
+
+
+def _same_leaf(x: Any, y: Any) -> bool:
+    """Whether two leaves of a bend are one value: by identity when traced."""
+    if is_traced(x) or is_traced(y):
+        return x is y
+    return bool(np.array_equal(np.asarray(x, dtype=float), np.asarray(y, dtype=float)))
 
 
 def _check_bends(owner: str, results: Sequence[Any]) -> None:

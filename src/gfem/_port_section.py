@@ -20,6 +20,7 @@ from gfem._boundaries import (
     Conductor,
     Impedance,
     WavePort,
+    offset_free,
     sheet_of,
     surfaces_of,
 )
@@ -633,8 +634,9 @@ def port_section_key(
     equal Robin coefficients on the port's surface
     (`gfem._engine.terms.wave_port_coefficients`). The key holds the length
     unit, the solve domain, the port, every boundary condition and port (what
-    each surface is to the section's edges), the electromagnetic material
-    values (eps_r, mu_r, tan_delta, conductivity, principal axes) of the
+    each surface is to the section's edges; a port's offset only de-embeds,
+    so it is left out), the electromagnetic material values (eps_r, mu_r,
+    tan_delta, conductivity, principal axes) of the
     solve-domain tetrahedra beside the port's faces, and the sheet fill of the
     faces sharing an edge with them, a layer's ``stretch`` (its sides,
     target reflection and reference frequency) and a ``bend``'s radius,
@@ -651,17 +653,28 @@ def port_section_key(
     def add(*parts: object) -> None:
         digest.update(repr(parts).encode())
 
-    add(mesh.length_unit, domain.excluded, port, model.ports)
+    # the offsets enter only the de-embedding, never the section
+    add(
+        mesh.length_unit,
+        domain.excluded,
+        offset_free(port),
+        tuple(map(offset_free, model.ports)),
+    )
     if stretch is not None:
         add(stretch.key)
     if bend is not None:
         # exact: the repr rounds the radius to 6 digits and hides a traced one
-        if is_traced(bend.radius):
+        if is_traced(bend.radius) or is_traced(bend.at):
             raise TypeError(
-                "port_section_key: a traced bend radius has no key; build the "
+                "port_section_key: a traced bend radius or point has no key; build the "
                 "section uncached."
             )
-        add("bend", float(bend.radius).hex(), bend.outward, tuple(bend.at))
+        add(
+            "bend",
+            float(bend.radius).hex(),
+            bend.outward,
+            tuple(float(v) for v in bend.at),
+        )
     # a sheet field's repr is not its values: its fill enters below
     add(
         tuple(
@@ -737,7 +750,7 @@ def _section_bend(bend: Bend, port: WavePort, plane: _Plane) -> SectionBend:
     diameter = float(np.ptp(plane.points, axis=0).max())
     if abs(rel @ frame[2]) > PLANE_RTOL * diameter:
         raise ValueError(
-            f"WavePort {port.name!r}: Bend.at {bend.at} is "
+            f"WavePort {port.name!r}: Bend.at {tuple(float(v) for v in bend.at)} is "
             f"{abs(rel @ frame[2]) * scale:.3g} m off the plane of the port; give "
             "a point of the reference arc in that plane."
         )
@@ -1045,7 +1058,11 @@ def _edge_kinds(model: Model, port: WavePort) -> dict[str, object]:
     kinds: dict[str, object] = {}
     for item in (*model.boundaries, *model.ports):
         for s in surfaces_of(item):
-            if isinstance(item, PEC) or (isinstance(item, WavePort) and item != port):
+            # by name: the port the rule holds may carry a traced offset, which
+            # a field-wise comparison with the host model's port would read
+            if isinstance(item, PEC) or (
+                isinstance(item, WavePort) and item.name != port.name
+            ):
                 kinds[s] = "pec"
             elif isinstance(item, (Conductor, Impedance)):
                 kinds[s] = item

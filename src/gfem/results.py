@@ -8,7 +8,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 import jax
 import jax.numpy as jnp
@@ -17,10 +17,11 @@ import scipy.constants
 from numpy.typing import ArrayLike
 
 from gfem import _objective
-from gfem._checks import is_traced, static_float
+from gfem._adjoint.result_build import result_build_factor
+from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
 from gfem._field import Field, FieldMap, ReducedFields
-from gfem._pytree import register_fields
+from gfem._pytree import NamedValues, float_view, readonly, register_fields
 from gfem._sources import DIPOLES, INCIDENT, Source
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
@@ -963,6 +964,9 @@ class KerrDrivenResult:
             ramp: ``"up"`` or ``"down"``.
 
         Raises:
+            NonDifferentiableError: The result's frequencies are computed inside
+                `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
+                concrete one to `gfem.Driven`), or index the kept fields by row.
             KeyError: The fields were not kept, or ``power`` was not requested.
             ValueError: ``ramp`` is not ``"up"`` or ``"down"``.
         """
@@ -1285,8 +1289,8 @@ class PortModeField:
         """
         bend = self._bend
         assert bend is not None  # noqa: S101 - callers check
-        xi = (p - np.asarray(bend.at)) @ np.asarray(bend.outward)
-        h = 1 + jnp.asarray(xi) / bend.radius
+        xi = (jnp.asarray(p) - jnp.asarray(bend.at)) @ jnp.asarray(bend.outward)
+        h = 1 + xi / bend.radius
         one = jnp.ones_like(h)
         return jnp.stack([one, one, 1 / h], axis=-1)
 
@@ -1633,7 +1637,9 @@ class NetworkParameters:
         z_ref: Reference impedance of each port in ohm, shape ``(n_freq,
             n_ports)``; complex when a `WavePort` has a ``voltage_path``,
             real otherwise.
-        frequency: The frequencies in Hz (static labels).
+        frequency: The frequencies in Hz: a tuple of floats, or, for a
+            frequency computed inside `jax.jit` or `jax.vmap`, its array
+            (``(n_batch, n_freq)`` for a batch of different grids).
         ports: Port names, the row order of S (the model's port order).
         excited: Names of the excited ports, the column order of S.
     """
@@ -1643,6 +1649,13 @@ class NetworkParameters:
     frequency: tuple[float, ...]
     ports: tuple[str, ...]
     excited: tuple[str, ...]
+    #: The frequencies as an array: the leaf JAX traces. ``frequency`` reads it.
+    _frequency: Any = dataclasses.field(init=False, compare=False, repr=False)
+    #: The frequencies as floats when they were numbers at construction, else
+    #: ``None``: static, so a result passed into jax.jit keeps its labels.
+    _frequency_labels: tuple[float, ...] | None = dataclasses.field(
+        init=False, compare=False, repr=False
+    )
 
     def __getitem__(self, key: tuple[str, str]) -> jax.Array:
         """``S[to, from]`` over frequency, ``(n_freq,)``: e.g. ``s["p2", "p1"]``.
@@ -1874,6 +1887,9 @@ class NetworkParameters:
             The network of the chosen ports.
 
         Raises:
+            NonDifferentiableError: The result's frequencies are computed inside
+                `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
+                concrete one to `gfem.Driven`), or index the kept fields by row.
             ImportError: scikit-rf is not installed.
             TypeError: The values are computed inside `jax.grad`, `jax.jit`
                 or `jax.vmap`; export the result outside them.
@@ -1881,6 +1897,7 @@ class NetworkParameters:
                 one, a chosen port was not excited, or a chosen port has no
                 reference impedance (scikit-rf could not label S with it).
         """
+        require_fixed_frequency(self.frequency, "NetworkParameters.to_skrf")
         if is_traced(self.values) or is_traced(self.z_ref):
             raise TypeError(
                 "NetworkParameters.to_skrf needs concrete values and cannot run "
@@ -2283,7 +2300,36 @@ class NetworkParameters:
         )
 
 
-register_fields(NetworkParameters, ("values", "z_ref"))
+def _frequency_leaf(value: Any) -> Any:
+    """Frequencies as a leaf: the JAX array when traced, else read-only NumPy."""
+    if is_traced(value):
+        return jnp.asarray(value)
+    return readonly(np.asarray(value, dtype=float))
+
+
+def _network_frequency(self: NetworkParameters) -> Any:
+    labels = self._frequency_labels
+    return float_view(self, "_frequency", batched=True) if labels is None else labels
+
+
+def _set_network_frequency(self: NetworkParameters, value: Any) -> None:
+    object.__setattr__(self, "_frequency", _frequency_leaf(value))
+    object.__setattr__(self, "_frequency_labels", None)
+    labels = float_view(self, "_frequency", batched=True)
+    if isinstance(labels, tuple):
+        object.__setattr__(self, "_frequency_labels", labels)
+
+
+# ``frequency`` stays a declared field, so that ``dataclasses.replace`` and the
+# job codec see it; it reads and writes the leaf ``_frequency``, so that a
+# frequency computed inside jax.jit or jax.vmap passes through a result. The
+# grid a result was built on also stays static: a result passed into jax.jit
+# reads it as numbers there, as host readers (time responses, the pump of a
+# second-order source, diffraction efficiencies) need
+NetworkParameters.frequency = property(  # ty: ignore[invalid-assignment]
+    _network_frequency, _set_network_frequency
+)
+register_fields(NetworkParameters, ("values", "z_ref", "_frequency"))
 
 
 def _pseudo(z: jax.Array) -> jax.Array:
@@ -2430,7 +2476,9 @@ class SweepInfo:
         sampled_frequencies: The frequencies solved in full, Hz, in solve
             order (for an adaptive sweep: the greedy's selection order, or
             ``Driven.samples``). Pass them to ``Driven(samples=...)`` to
-            freeze the sample set.
+            freeze the sample set. Empty for a uniform sweep over a
+            frequency computed inside ``jax.jit`` or ``jax.vmap``, whose
+            values are not numbers yet (``solved`` still counts them).
         sample_errors: For each sampled frequency, the relative l2 error of
             the reduced model's field against the full solve there, measured
             before the sample joined the model (the largest over the excited
@@ -2510,17 +2558,18 @@ class SweepInfo:
     @classmethod
     def uniform(
         cls,
-        frequency: tuple[float, ...],
+        frequency: Any,
         *,
         iterations: Sequence[Sequence[int]] | None = None,
         preconditioner_reused: Sequence[bool] | None = None,
     ) -> SweepInfo:
         """Every frequency of ``frequency`` solved in full."""
-        n = len(frequency)
+        n = np.shape(frequency)[-1] if is_traced(frequency) else len(frequency)
         return cls(
             kind="uniform",
             solved=(True,) * n,
-            sampled_frequencies=frequency,
+            # a record of host values: a frequency computed by JAX is not one
+            sampled_frequencies=() if is_traced(frequency) else frequency,
             sample_errors=(math.inf,) * n,
             converged=True,
             iterations=None if iterations is None else tuple(map(tuple, iterations)),
@@ -2572,7 +2621,10 @@ class DrivenResult:
             adaptive sweep hold its basis fixed (see ``Driven.samples``).
             On a 2D model, the kept Ez fields of an Ez solve (below).
         kept: ``(frequency in Hz, excited port)`` of each of `e_fields`, or of
-            `h_fields` (static labels), frequency-major.
+            `h_fields`, frequency-major. The ports are static labels; the
+            frequencies are those of ``s.frequency`` (floats, or entries of
+            its array for a frequency computed inside `jax.jit` or
+            `jax.vmap`).
         sweep: How the frequencies were solved (`SweepInfo`).
         port_modes: The mode of each wave port over the frequencies
             (`PortModeResult`, by port name), as the port mode sweep found
@@ -2582,11 +2634,15 @@ class DrivenResult:
             ``None``. ``gamma`` and ``Z_PV`` follow a design at the port's
             face; ``residual`` is not differentiable.
         offsets: ``(port name, distance in m)`` of each wave and Floquet
-            port (static labels; ``dict(result.offsets)``), from
+            port (the names are static, the distances leaves;
+            ``dict(result.offsets)``), from
             ``WavePort(offset=...)`` or ``FloquetPort(offset=...)``: S of
             such a port is referred to a plane that far inside the domain,
             ``S_ij`` multiplied by ``exp(gamma_i d_i) exp(gamma_j d_j)`` (a
             Floquet port's factor is 1 where its order does not propagate).
+            S and `port_waves` differentiate with respect to a distance
+            through that factor, :math:`\partial S_{ij}/\partial d_k =
+            \gamma_k S_{ij}(\delta_{ik} + \delta_{jk})`, with no extra solve.
             `with_offsets` moves the planes after the solve.
         diffraction_orders: The diffraction order of each Floquet port over
             the frequencies (`DiffractionOrderResult`, by port name); empty
@@ -2636,6 +2692,11 @@ class DrivenResult:
     sources: Mapping[str, Source] = dataclasses.field(default_factory=dict)
     port_waves: jax.Array | None = None
     emitted_power: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
+    #: ``(row of s.frequency, excited port)`` of each kept field: static, so a
+    #: traced frequency labels the fields through ``s``. ``kept`` reads it.
+    _kept: tuple[tuple[int, str], ...] = dataclasses.field(
+        init=False, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         """Hold the fields as a sequence matching their labels."""
@@ -2649,15 +2710,12 @@ class DrivenResult:
             )
         if self.sweep is None:
             object.__setattr__(self, "sweep", SweepInfo.uniform(self.s.frequency))
-        object.__setattr__(
-            self, "kept", tuple((float(f), str(p)) for f, p in self.kept)
-        )
         object.__setattr__(self, "port_modes", dict(self.port_modes))
         object.__setattr__(self, "diffraction_orders", dict(self.diffraction_orders))
         object.__setattr__(
             self,
             "offsets",
-            tuple((str(k), float(v)) for k, v in dict(self.offsets).items()),
+            NamedValues.of(self.offsets),
         )
         fields = self.h_fields if len(self.h_fields) else self.e_fields
         if len(fields) != len(self.kept):
@@ -2724,9 +2782,10 @@ class DrivenResult:
         return waves[:, ports.index(port), list(self.sources).index(source)]
 
     @property
-    def frequency(self) -> np.ndarray:
-        """The frequencies in Hz, ``(n_freq,)``."""
-        return np.array(self.s.frequency)
+    def frequency(self) -> Any:
+        """The frequencies in Hz, ``(n_freq,)`` (the array of ``s.frequency``)."""
+        f = self.s.frequency
+        return f if is_traced(f) else np.array(f)
 
     def e_field(
         self,
@@ -2757,6 +2816,7 @@ class DrivenResult:
                 solved.
             KeyError: ``excite`` is neither an excited port nor a source.
         """
+        require_fixed_frequency(self.s.frequency, "DrivenResult.e_field")
         if part not in _PARTS:
             raise ValueError(
                 "DrivenResult.e_field: part must be 'total', 'scattered' or "
@@ -2820,10 +2880,14 @@ class DrivenResult:
                 excited.
 
         Raises:
+            NonDifferentiableError: The result's frequencies are computed inside
+                `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
+                concrete one to `gfem.Driven`), or index the kept fields by row.
             ValueError: The result is not an Hz solve (read `e_field`), no
                 field was kept at ``frequency``, or ``excite`` is needed.
             KeyError: ``excite`` is not an excited port.
         """
+        require_fixed_frequency(self.s.frequency, "DrivenResult.h_field")
         if self.polarization != "Hz":
             solved = (
                 "the Ez polarization of a 2D model: its kept field is Ez"
@@ -2895,7 +2959,11 @@ class DrivenResult:
         `port_modes` and `sweep` are unchanged.
 
         Written in `jax.numpy`, so the new S differentiates like S, and
-        through ``gamma``, which follows a design at the port's face.
+        through ``gamma``, which follows a design at the port's face. A
+        distance computed inside `jax.grad`, `jax.jit` or `jax.vmap` is
+        accepted: the shift is then always applied (its factor
+        :math:`e^{\gamma \cdot 0} = 1` is exact), and one solve serves a
+        whole sweep of distances.
 
         Args:
             offsets: The new distance of each named wave or Floquet port, m,
@@ -2911,8 +2979,8 @@ class DrivenResult:
                 or the port keeps a mode below cutoff
                 (``allow_evanescent``) and the shift is nonzero.
             NonDifferentiableError: A distance is computed inside
-                `jax.grad`, `jax.jit` or `jax.vmap`: offsets are fixed
-                values, like ``WavePort.offset``.
+                `jax.grad`, `jax.jit` or `jax.vmap` and its port keeps a mode
+                below cutoff (``allow_evanescent``): zero cannot be checked.
         """
         ports = self.s.ports
         old = dict(self.offsets)
@@ -2930,13 +2998,23 @@ class DrivenResult:
                     "propagation constant to move a reference plane with. The wave "
                     f"and Floquet ports are {', '.join(map(repr, old)) or 'none'}."
                 )
-            distance = static_float(
-                value,
-                f"with_offsets: the offset of port {name!r}",
-                "Pass a concrete distance; the shifted S still differentiates "
-                "with respect to the design.",
+            traced = is_traced(value)
+            if traced and (
+                np.shape(value) != ()
+                or not jnp.issubdtype(jnp.result_type(value), jnp.floating)
+            ):
+                raise ValueError(
+                    f"with_offsets: the offset of port {name!r} must be a real "
+                    f"scalar in m, got {value!r}."
+                )
+            distance = (
+                value
+                if traced
+                else static_float(
+                    value, f"with_offsets: the offset of port {name!r}", ""
+                )
             )
-            if distance < 0:
+            if not traced and distance < 0:
                 raise ValueError(
                     f"with_offsets: the offset of port {name!r} must be >= 0 m, "
                     f"got {distance}."
@@ -2944,8 +3022,15 @@ class DrivenResult:
             if (
                 name in self.port_modes
                 and self.port_modes[name].allow_evanescent
-                and distance != old[name]
+                and (traced or is_traced(old[name]) or distance != old[name])
             ):
+                if traced or is_traced(old[name]):
+                    raise NonDifferentiableError(
+                        f"with_offsets: port {name!r} keeps a mode below cutoff "
+                        "(allow_evanescent): its plane takes no shift, and zero "
+                        "cannot be checked on a traced distance. Pass a concrete "
+                        "distance."
+                    )
                 raise ValueError(
                     f"with_offsets: port {name!r} keeps a mode below cutoff "
                     "(allow_evanescent): shifting its plane would scale the "
@@ -2955,7 +3040,7 @@ class DrivenResult:
         factor = jnp.stack(
             [
                 self._plane_shift(p, new[p] - old[p])
-                if p in new and new[p] != old[p]
+                if p in new and (is_traced((new[p], old[p])) or new[p] != old[p])
                 else jnp.ones(len(self.s.frequency), dtype=complex)
                 for p in ports
             ],
@@ -2966,26 +3051,63 @@ class DrivenResult:
         return dataclasses.replace(
             self,
             s=dataclasses.replace(self.s, values=values),
-            offsets=tuple(new.items()),
+            offsets=new,
         )
 
-    def _plane_shift(self, port: str, distance: float) -> jax.Array:
-        """``(n_freq,)``: ``exp(gamma distance)`` of a wave or Floquet port.
+    def _plane_gamma(self, port: str) -> jax.Array:
+        """``(n_freq,)``: the propagation constant that moves a port's plane.
 
-        A Floquet port's factor is 1 where its order does not propagate (its
-        row reads 0 there, and ``exp(|gamma| d)`` would overflow).
+        A Floquet port's is 0 where its order does not propagate (its row
+        reads 0 there, and ``exp(|gamma| d)`` would overflow).
         """
         if port in self.port_modes:
-            gamma = jnp.asarray(_objective.constant(self.port_modes[port].gamma))
-            return jnp.exp(gamma * distance)
+            return jnp.asarray(_objective.constant(self.port_modes[port].gamma))
         order = self.diffraction_orders[port]
         propagating = jnp.asarray(_objective.constant(order.propagating))
         gamma = jnp.asarray(_objective.constant(order.gamma))
-        return jnp.exp(jnp.where(propagating, gamma, 0.0) * distance)
+        return jnp.where(propagating, gamma, 0.0)
+
+    def _plane_shift(self, port: str, distance: float) -> jax.Array:
+        """``(n_freq,)``: ``exp(gamma distance)`` of a wave or Floquet port."""
+        return jnp.exp(self._plane_gamma(port) * distance)
+
+    def _build_offsets(self) -> DrivenResult:
+        r"""This result with its traced offsets' derivative restored.
+
+        The host de-embedded S and the port waves at the concrete offsets; a
+        factor :math:`F_k = \exp(\mathrm{sg}(\gamma_k)(\ell_k -
+        \mathrm{sg}\,\ell_k))` on the rows of S, on its excited columns and
+        on the rows of `port_waves` has the value 1 and the derivative
+        :math:`\gamma_k` per unit of :math:`\ell_k`
+        (`gfem._adjoint.result_build.result_build_factor`). The result is
+        returned as it is when no offset is traced.
+        """
+        ports = self.s.ports
+        offsets = dict(self.offsets)
+        if not any(is_traced(v) for v in offsets.values()):
+            return self
+        n = len(self.s.frequency)
+        rows = jnp.stack(
+            [
+                result_build_factor(self._plane_gamma(p), offsets[p])
+                if p in offsets and is_traced(offsets[p])
+                else jnp.ones(n, dtype=complex)
+                for p in ports
+            ],
+            axis=1,
+        )
+        columns = [ports.index(p) for p in self.s.excited]
+        values = self.s.values * rows[:, :, None] * rows[:, None, columns]
+        waves = self.port_waves
+        if waves is not None:
+            waves = waves * rows[:, :, None]
+        return dataclasses.replace(
+            self, s=dataclasses.replace(self.s, values=values), port_waves=waves
+        )
 
     def __repr__(self) -> str:
         f = self.frequency
-        span = hertz_band(f.min(), f.max(), 4)
+        span = "(traced)" if is_traced(f) else hertz_band(f.min(), f.max(), 4)
         kept = len(self.h_fields) or len(self.e_fields)
         fields = f", {kept} kept fields" if kept else ""
         sweep = "" if self.sweep is None else f", {self.sweep!r}"
@@ -2994,6 +3116,82 @@ class DrivenResult:
             f"DrivenResult({len(f)} frequencies {span}, ports={list(self.s.ports)}, "
             f"excited={list(self.s.excited)}{sources}{fields}{sweep})"
         )
+
+
+class KeptRows(tuple):  # noqa: SLOT001 - ``rows`` needs an instance dict
+    """``DrivenResult.kept`` labels that carry the rows of S they label.
+
+    A tuple of ``(frequency, port)`` pairs; ``rows`` gives each pair's row of
+    ``s.frequency`` instead of its value, which a frequency computed by JAX
+    does not give on the host.
+    """
+
+    rows: tuple[tuple[int, str], ...] | None
+
+    def __new__(
+        cls, pairs: Any = (), rows: Sequence[tuple[int, str]] | None = None
+    ) -> Self:
+        """``pairs``, labelled by ``rows`` (``None``: matched by value)."""
+        out = super().__new__(cls, pairs)
+        out.rows = None if rows is None else tuple((int(r), str(p)) for r, p in rows)
+        return out
+
+    @classmethod
+    def of(cls, rows: Sequence[tuple[int, str]]) -> Self:
+        """Labels given by their rows alone (their frequencies are read from S)."""
+        return cls((), rows)
+
+
+def _kept_rows(labels: Any, frequency: Any) -> tuple[tuple[int, str], ...]:
+    """The row of ``frequency`` of each ``(frequency, port)`` label (1e-9 relative)."""
+    rows = getattr(labels, "rows", None)
+    if rows is not None:
+        return rows
+    labels = tuple(labels)
+    if not labels:
+        return ()
+    if is_traced(frequency):
+        raise NonDifferentiableError(
+            "DrivenResult.kept labels a kept field by its frequency, which "
+            "needs the result's frequencies as fixed numbers, not values "
+            "computed inside jax.grad, jax.jit or jax.vmap."
+        )
+    grid = np.asarray(frequency, dtype=float)
+    if grid.ndim != 1:
+        raise ValueError(
+            "DrivenResult.kept labels a kept field by its frequency, which "
+            f"needs one grid of frequencies; s.frequency has shape {grid.shape}."
+        )
+    out = []
+    for label, port in labels:
+        f = float(label)
+        match = np.flatnonzero(grid == f)
+        if not match.size:
+            match = np.flatnonzero(np.isclose(grid, f, rtol=1e-9, atol=0))
+        if not match.size:
+            raise ValueError(
+                f"DrivenResult.kept names {f:g} Hz, which is not one of the "
+                "result's frequencies (s.frequency)."
+            )
+        out.append((int(match[0]), str(port)))
+    return tuple(out)
+
+
+def _kept_view(self: DrivenResult) -> tuple[tuple[Any, str], ...]:
+    """`DrivenResult.kept`: ``(frequency, port)`` of each kept field."""
+    f = self.s.frequency
+    if isinstance(f, tuple):
+        return tuple((f[r], p) for r, p in self._kept)
+    return KeptRows(((f[..., r], p) for r, p in self._kept), self._kept)
+
+
+def _set_kept(self: DrivenResult, value: Any) -> None:
+    object.__setattr__(self, "_kept", _kept_rows(value, self.s.frequency))
+
+
+# ``kept`` stays a declared field, so that ``dataclasses.replace`` and the job
+# codec see it; it reads and writes the static rows ``_kept``
+DrivenResult.kept = property(_kept_view, _set_kept)  # ty: ignore[invalid-assignment]
 
 
 #: The parts of a kept field (``DrivenResult.e_field(part=...)``).
@@ -3009,14 +3207,16 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
     the kept field minus it. Both are fields of the same space as the kept
     field, so the three add exactly; the incident part is a constant of any
     material or law design, and moves with the node coordinates through the
-    moment points it is interpolated at.
+    moment points it is interpolated at and, in a layered stack, with the
+    heights of the stack's planes through the plane wave's field there.
 
     Raises:
         ValueError: The field carries no incident part (read from a file
             written before gfem kept it), or its ``omega`` is traced.
-        NonDifferentiableError: Its node coordinates are traced and the field
-            is distributed over ranks.
+        NonDifferentiableError: Its node coordinates or its background
+            stack's planes are traced and the field is distributed over ranks.
     """
+    from gfem._background import traced_planes
     from gfem._engine.incident import incident_coefficients
     from gfem._incident_part import traced_incident
 
@@ -3032,7 +3232,7 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
             "part is interpolated on the host. Read it outside jax.jit, or from "
             "a field whose omega is not traced."
         )
-    if is_traced(field.mesh.nodes):
+    if is_traced(field.mesh.nodes) or traced_planes(reference.background):
         incident = traced_incident(field)
     else:
         incident = jnp.asarray(incident_coefficients(field, reference))
@@ -3061,6 +3261,7 @@ register_fields(
         "sources",
         "port_waves",
         "emitted_power",
+        "offsets",
     ),
 )
 

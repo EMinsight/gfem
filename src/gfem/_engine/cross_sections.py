@@ -237,6 +237,23 @@ class IncidentReading:
         """JAX's gradient of `load` in ``e`` (``dP/dx - i dP/dy``)."""
         return 1j * np.conj(self.pairing) / self.scale
 
+    def load_cotangent(self, e: np.ndarray, omega: float) -> np.ndarray:
+        r"""The load's cotangent :math:`y = -\tfrac{i}{c}A_\mathrm{bg}^\mathsf{T}\ell`.
+
+        On the incident coefficients: what the load's dependence on
+        :math:`\chi\Pi w` (by the nodes or by the stack's planes) contracts
+        with, on the field's rows.
+        """
+        bg = self.operator
+        if bg is None or self.mask is None:  # pragma: no cover
+            raise RuntimeError("This reading holds no background operator.")
+        ell = np.where(self.mask, np.conj(e), 0.0)
+        transposed = np.zeros(ell.shape, complex)
+        for k, p in enumerate(bg.pieces):
+            if p.kind != "port":
+                transposed += complex(p.theta(omega)) * bg.apply(k, ell)
+        return (-1j / self.scale) * transposed
+
     def load_nodes(
         self, e: np.ndarray, omega: float, comm: Any = None
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -280,10 +297,7 @@ class IncidentReading:
         direct = _node_pass(
             bg_model, [pair], operator_terms(bg_model, bg, nodes=False), comm
         )
-        transposed = np.zeros(ell.shape, complex)
-        for k, p in pieces:
-            transposed += complex(p.theta(omega)) * bg.apply(k, ell)
-        return direct, (-1j / self.scale) * transposed
+        return direct, self.load_cotangent(e, omega)
 
 
 def reading(

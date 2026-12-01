@@ -279,6 +279,8 @@ PROBLEMS = {
     "piezoelectric": Problem("piezoelectric", "admittance_per_length"),
     "port_mode": Problem("port_mode", "gamma"),
     "port_mode_sheet": Problem("port_mode", "gamma"),
+    # a bent port mode: the radius and the anchor point of the bend
+    "port_mode_bend": Problem("port_mode", "gamma"),
     "driven_lumped": Problem("driven", "s.values", "lumped"),
     "driven_lumped_adaptive": Problem("driven", "s.values", "lumped"),
     "eigenmode_lumped": Problem("eigenmode", "omega"),
@@ -302,6 +304,9 @@ PROBLEMS = {
     # electric or magnetic dipole beside a wave port (its emitted power)
     "driven_planewave": Problem("driven_incident", "e_fields.0.coefficients"),
     "driven_dipole": Problem("driven_dipole", "emitted_power.d", "wave"),
+    # the same solves over a background stack, whose planes are inputs
+    "driven_planewave_stack": Problem("driven_incident", "e_fields.0.coefficients"),
+    "driven_dipole_stack": Problem("driven_dipole", "emitted_power.d", "wave"),
     # the dipole's port waves read by reciprocity (no source column)
     "driven_dipole_reciprocal": Problem("driven_dipole", "port_waves", "wave"),
     "driven_magnetic_dipole": Problem(
@@ -381,6 +386,17 @@ OFF_GRID = {
     "drive": "incident powers and phases",
     # a thermal boundary's value, ("boundary", <index>, <value>)
     "boundary_value": "thermal boundary values",
+    # a wave or Floquet port's de-embedding offset, ("port", <index>, "offset")
+    "port_offset": "port de-embedding offsets",
+    # a bent port mode's radius and anchor point, ("problem", ".bend.radius")
+    # and ("problem", ".bend._at")
+    "bend_radius": "bend radius",
+    "bend_axis": "bend axis point",
+    # a background stack's interfaces and ground plane, ("model",
+    # "background", "interfaces" or "ground")
+    "stack_plane": "background stack interfaces and ground plane",
+    # a driven problem's frequencies, ("problem", "._frequency")
+    "frequency": "frequency",
 }
 #: The semiconductor rows of a material field among EXPECTED's input kinds.
 SEMICONDUCTOR_ROWS = (
@@ -404,6 +420,10 @@ OFF_GRID_GROUPS = (
     ("power",),
     ("drive",),
     ("boundary_value",),
+    ("port_offset",),
+    ("bend_radius", "bend_axis"),
+    ("stack_plane",),
+    ("frequency",),
 )
 #: The material properties among them (the others have no value forms).
 OFF_GRID_PROPERTIES = ("mu_r", "tan_delta")
@@ -505,9 +525,6 @@ RAISES_LABELS = {
     "PML target reflection (reference_frequency)": (
         "Any result, with respect to a perfectly matched layer's reference "
         "frequency (a fixed value of the layer)"
-    ),
-    "FloquetPort offset": (
-        "Any result, with respect to a Floquet port's de-embedding offset"
     ),
     "Floquet driven x adaptive sweep": (
         '`Driven(sweep="adaptive")` on a model with Floquet ports'
@@ -836,7 +853,11 @@ RAISES_LABELS = {
     ),
 }
 STATUS_TEXT = {"verified": "FD-verified", "zero": "exact zero", "raises": "raises"}
-OUTCOMES = {"gradient", "zero", "raises"}
+OUTCOMES = {"gradient", "zero", "raises", "raises on the host"}
+#: An outcome the page reads as another: a stack plane on the mesh's faces
+#: refuses its gradient on the host only when the nodes are held, and gives
+#: it (FD-verified in the matrix) when the nodes move with it.
+CLAIMED_AS = {"raises on the host": "gradient"}
 #: How a gfem error raised in the backward pass reaches the caller.
 GRADIENT = "while the gradient is computed"
 WRAPPED = f"{GRADIENT}, inside a `jax.errors.JaxRuntimeError`"
@@ -873,6 +894,11 @@ def _input_column(kind) -> str | None:
         "drive",
         "rise",
         "boundary_value",
+        "port_offset",
+        "bend_radius",
+        "bend_axis",
+        "stack_plane",
+        "frequency",
         "doping",
         "bias",
         "semiconductor",
@@ -891,6 +917,16 @@ def _input_column(kind) -> str | None:
 LEAF_INPUTS = {"problem": "heat", "drive": "drive"}
 
 
+#: The off-grid input of the input kinds that are one fixed leaf.
+KIND_INPUTS = {
+    ("problem", ".bend.radius"): "bend_radius",
+    ("problem", ".bend._at"): "bend_axis",
+    ("model", "background", "interfaces"): "stack_plane",
+    ("model", "background", "ground"): "stack_plane",
+    ("problem", "._frequency"): "frequency",
+}
+
+
 def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
     """The `OFF_GRID` input of an EXPECTED input kind, or None."""
     # a law's ("law", region, "eps_inf") or ("law", region, term, parameter)
@@ -898,6 +934,8 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "law"
     # a thermal problem's leaves (a heat source's amount, the waveform's
     # scales) and an electromagnetic heat source's incident powers and phases
+    if kind in KIND_INPUTS:
+        return KIND_INPUTS[kind]
     if kind[0] == "problem" and kind[1].startswith(".doping"):
         return "doping"
     if kind[0] == "problem" and kind[1] == "._voltages":
@@ -911,6 +949,8 @@ def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
         return "rise"
     if len(kind) == 3 and kind[2] in LUMPED_VALUES.get(kind[0], ()):
         return "lumped"
+    if len(kind) == 3 and kind[0] == "port" and kind[2] == "offset":
+        return "port_offset"
     if len(kind) == 3 and kind[0] == "material" and kind[2] in OFF_GRID:
         return kind[2]
     if len(kind) == 3 and kind[0] == "material" and kind[2] in SEMICONDUCTOR_ROWS:
@@ -973,7 +1013,7 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
         cells: ``CELLS``, each with ``problem``, ``input``, ``solver``,
             ``sweep`` and ``variant``.
         expected: ``EXPECTED``, ``(problem, result leaf, input kind) ->
-            "gradient" | "zero" | "raises"``.
+            "gradient" | "zero" | "raises" | "raises on the host"``.
         out_of_scope: ``OUT_OF_SCOPE``, rows ``(label, call, error, match)``.
 
     Returns:
@@ -1009,13 +1049,14 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
                 f"{RAISE_TEST}: outcome {outcome!r} of {(key, leaf, kind)!r} is not "
                 f"one of {sorted(OUTCOMES)}"
             )
+        claim = CLAIMED_AS.get(outcome, outcome)
         rows = _claiming_rows(problem, leaf)
         if leaf == problem.headline:
             headlines.add(key)
         if column is not None:
-            _claim(claimed, rows, column, outcome)
+            _claim(claimed, rows, column, claim)
         else:
-            _claim(claimed_off, rows, _off_grid_input(kind), outcome)
+            _claim(claimed_off, rows, _off_grid_input(kind), claim)
     missing = sorted({k for k, _, _ in expected} - headlines)
     if missing:
         leaves = ", ".join(f"{k!r} ({PROBLEMS[k].headline!r})" for k in missing)

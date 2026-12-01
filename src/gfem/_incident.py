@@ -36,6 +36,7 @@ import scipy.constants as const
 from gfem import _beam, _bessel, _vortex
 from gfem._background import Background, lossless
 from gfem._materials import Material
+from gfem._pytree import register_fields
 from gfem._sources import (
     BesselBeam,
     GaussianBeam,
@@ -93,9 +94,14 @@ class IncidentPart:
     field there is the scattered field (`gfem.conventions`, Incident
     fields). It is evaluated again each time it is read, never stored.
 
+    The stack is a leaf of the part, as the field's coefficients are: its
+    planes are the solved model's, traced under a transformation of them, and
+    a part returned from `jax.jit` holds them as concrete arrays. The source,
+    the layer's regions and the flag are static.
+
     Attributes:
         source: The incident source.
-        background: The model's background stack.
+        background: The solved model's background stack.
         layers: The perfectly matched layer's regions, where the incident
             part is zero.
         is_incident: The field is the incident part itself
@@ -106,6 +112,9 @@ class IncidentPart:
     background: Background
     layers: tuple[str, ...] = ()
     is_incident: bool = False
+
+
+register_fields(IncidentPart, ("background",))
 
 
 def layered(background: Background) -> bool:
@@ -264,6 +273,27 @@ def jacobian(
     """
     points = np.asarray(points, float).reshape(-1, 3)
     return kind_of(source).jacobian(source, background, points, frequency)
+
+
+def plane_derivative(
+    source: Incident,
+    background: Background,
+    points: np.ndarray,
+    frequency: float,
+) -> np.ndarray | None:
+    r""":math:`\partial w_a/\partial z_i` of ``source``'s field by the stack's planes.
+
+    A `gfem.PlaneWave` in a layered stack (`StackWave.plane_derivative`),
+    each point keeping its layer: ``(n, 3, m)`` complex, V/m², with the
+    interfaces from the bottom up, then the ground plane. ``None`` where the
+    field does not read the planes: a homogeneous background, or another
+    source (a `gfem.GaussianBeam` is refused in a layered stack, an
+    `gfem.IncidentField`'s values are the user's own).
+    """
+    if not isinstance(source, PlaneWave) or not layered(background):
+        return None
+    points = np.asarray(points, float).reshape(-1, 3)
+    return StackWave(background, source, frequency).plane_derivative(points)
 
 
 def _function_values(

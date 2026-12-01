@@ -1025,13 +1025,14 @@ class Model:
     # --- pytree ---------------------------------------------------------------
 
     def tree_flatten_with_keys(self):
-        """JAX pytree protocol: the mesh, materials, boundaries and ports."""
+        """JAX pytree protocol: mesh, materials, boundaries, ports, background."""
         key = jax.tree_util.GetAttrKey
         children = (
             (key("mesh"), self.mesh),
             (key("materials"), dict(self.materials)),
             (key("boundaries"), self.boundaries),
             (key("ports"), self.ports),
+            (key("background"), self.background),
         )
         aux = (
             tuple(self.materials),
@@ -1040,7 +1041,6 @@ class Model:
             self._periodic,
             self.pml,
             self._layers,
-            self.background,
         )
         return children, aux
 
@@ -1052,8 +1052,8 @@ class Model:
     @classmethod
     def tree_unflatten(cls, aux, children) -> Model:
         """JAX pytree protocol (no validation: the structure is unchanged)."""
-        order, excluded_by, domains, periodic, pml, layers, background = aux
-        mesh, materials, boundaries, ports = children
+        order, excluded_by, domains, periodic, pml, layers = aux
+        mesh, materials, boundaries, ports, background = children
         new = object.__new__(cls)
         set_ = object.__setattr__
         set_(new, "mesh", mesh)

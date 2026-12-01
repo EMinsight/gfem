@@ -57,12 +57,19 @@ from gfem._engine.cache import Entry, discretization
 from gfem._engine.domain import em_region
 from gfem._engine.driven import DrivenRule, operator_terms
 from gfem._engine.driven2d import Driven2DRule
-from gfem._engine.sensitivity import Derivative, FieldPair, Integrated, Term
+from gfem._engine.sensitivity import (
+    Derivative,
+    FieldPair,
+    Integrated,
+    Term,
+    is_background_kind,
+    is_port_offset,
+)
 from gfem._floquet import floquet_ports_in
 from gfem._linalg import factorize
 from gfem._linalg.base import free_mask
 from gfem._materials import MaterialField, PermittivityLaw
-from gfem.errors import KerrConvergenceError
+from gfem.errors import KerrConvergenceError, NonDifferentiableError
 from gfem.options import SolverOptions
 from gfem.problems import Driven, KerrDriven
 from gfem.results import Field, KerrDrivenResult
@@ -1440,6 +1447,7 @@ def refuse_unsolvable(
     Raises:
         NotImplementedError: A periodic pair, a Floquet port, a wave port
             with a de-embedding offset or an MPI communicator.
+        NonDifferentiableError: A wave port's offset is traced.
         ValueError: ``excite`` is not a port, no region is nonlinear, a
             nonlinear region touches a port face, ``linear_solver`` is not
             ``"auto"`` or ``"direct"``, or ``frequency_workers`` is above 1.
@@ -1478,7 +1486,13 @@ def refuse_unsolvable(
     for port in model.ports:
         if not isinstance(port, WavePort):
             continue
-        if not is_traced(port.offset) and float(port.offset) != 0:
+        if is_traced(port.offset):
+            raise NonDifferentiableError(
+                f"KerrDriven does not de-embed WavePort {port.name!r}, so a "
+                "traced offset has no meaning there: the port waves are read at "
+                "the port surface. Leave the offset at 0."
+            )
+        if float(port.offset) != 0:
             raise NotImplementedError(
                 f"KerrDriven does not de-embed WavePort {port.name!r} (offset="
                 f"{float(port.offset):.6g}): the port waves are read at the port "
@@ -1508,6 +1522,8 @@ class _KerrRule(DrivenRule):
     """
 
     form = "kerr driven"
+    #: Its result reads no port offset: a Kerr solve takes none.
+    result_reads_model = False
     differentiable_outputs = frozenset({"port_waves", "fields"})
     input_aware = False
     pieces = frozenset()
@@ -1603,9 +1619,13 @@ class _KerrRule(DrivenRule):
     # --- the differentiation interface ----------------------------------------------
 
     def role(self, kind: tuple) -> str:
-        """Every input kind is read by the solve."""
-        del kind
-        return "read"
+        """Every input kind is read by the solve, but a port's offset and the stack.
+
+        A traced offset is refused at the rule's construction, where the
+        waves are read at the port surface. The background stack's planes are
+        read by incident fields alone, which a Kerr solve has none of.
+        """
+        return "unread" if is_port_offset(kind) or is_background_kind(kind) else "read"
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated, or ``None``.

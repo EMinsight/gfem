@@ -69,7 +69,8 @@ import scipy.constants as const
 
 from gfem import _mpi, _timing
 from gfem._adjoint import adjoint_tolerance
-from gfem._boundaries import PEC, PMC, Absorbing, WavePort
+from gfem._boundaries import PEC, PMC, Absorbing, WavePort, port_offsets
+from gfem._checks import frequency_unverified, is_traced
 from gfem._dim2 import refuse_anisotropic
 from gfem._domain import h1_unknowns
 from gfem._engine import dispersion, points, quadrature, terms
@@ -149,9 +150,12 @@ class Driven2DRule(DrivenRule):
         if polarization is None or polarization not in _POLARIZATIONS:
             # the solve entry checks it first
             raise ValueError(f"Unknown polarization {polarization!r}.")
+        if is_traced(problem.frequency):
+            raise frequency_unverified("a 2D model")
         self.problem = problem
         self.options = options
         self.comm = comm
+        self._init_frequency(None)
         self.polarization: Polarization = polarization
         self.swept = False
         self.wave_vector = None
@@ -181,7 +185,6 @@ class Driven2DRule(DrivenRule):
             )
         names = model.port_names
         self._init_columns(names, problem)
-        self.order_frequency = tuple(problem.frequency)
         self.kept = tuple(problem.frequency.index(f) for f in problem.kept_frequencies)
         self.adaptive = False
         mesh, active = model.mesh, model._domain.active  # noqa: SLF001
@@ -193,9 +196,6 @@ class Driven2DRule(DrivenRule):
         }
         self.lumped_loads = ()
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
-        self.offsets = tuple(
-            (p.name, p.offset) for p in model.ports if isinstance(p, WavePort)
-        )
         self.port_design = PortDesign.of(model, sheets=False)
         self.nodes_unsupported = _NO_GRADIENTS
         self._mesh = model.mesh
@@ -203,31 +203,36 @@ class Driven2DRule(DrivenRule):
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
-        self.systems = DrivenSystemBuilder(
-            frequency=problem.frequency,
-            columns=tuple(names.index(n) for n in self.excite),
-            excite=tuple(self.excite),
-            port_mode_tolerance=options.port_mode_tolerance,
-            floquet_order_tolerance=options.floquet_order_tolerance,
-            orders=self.orders,
-            order_frequency=self.order_frequency,
-            wave_vector=self.wave_vector,
-            problem_wave_vector=problem.wave_vector,
-            wave_vector_frequency=problem.wave_vector_frequency,
-            swept_spaces=self.swept_spaces,
-            comm=comm,
-            linear=self.linear,
-            adjoint_tolerance=adjoint_tolerance(options),
-            retain_memory=options.retain_memory,
-            gauge=self.gauge.on,
-            polarization=self.polarization,
-        )
+        self._frequency_finish(tuple(problem.frequency))
         #: No fixed-angle sweep in 2D.
         self.children = None
         #: Frequency workers' blocks, or ``None``.
         self.split = SweepSplit.of(self)
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
+
+    def _systems(self, grid: tuple[float, ...]) -> DrivenSystemBuilder:
+        """The scalar system builder over the problem's frequencies."""
+        problem, options = self.problem, self.options
+        return DrivenSystemBuilder(
+            frequency=problem.frequency,
+            columns=tuple(self.port_names.index(n) for n in self.excite),
+            excite=tuple(self.excite),
+            port_mode_tolerance=options.port_mode_tolerance,
+            floquet_order_tolerance=options.floquet_order_tolerance,
+            orders=self.orders,
+            order_frequency=grid,
+            wave_vector=self.wave_vector,
+            problem_wave_vector=problem.wave_vector,
+            wave_vector_frequency=problem.wave_vector_frequency,
+            swept_spaces=self.swept_spaces,
+            comm=self.comm,
+            linear=self.linear,
+            adjoint_tolerance=adjoint_tolerance(options),
+            retain_memory=options.retain_memory,
+            gauge=self.gauge.on,
+            polarization=self.polarization,
+        )
 
     def _init_columns(self, names: tuple[str, ...], problem: Driven) -> None:
         """The excited ports, and the source attributes the shared code reads.
@@ -253,7 +258,6 @@ class Driven2DRule(DrivenRule):
         self.emitting = ()
         self.polarized = ()
         self.columns = tuple(self.excite)
-        self.background = None
         self.layers = ()
 
     def operator(self, model: Model) -> DrivenOperator:
@@ -301,11 +305,14 @@ class Driven2DRule(DrivenRule):
             return _HZ_FREQUENCY_DEPENDENT
         return super().unsupported_input(kind)
 
-    def result(self, outputs: dict) -> DrivenResult:
-        """The public result from the forward outputs."""
-        return self._uniform_result(SweepOutputs.read(outputs))
+    def result(self, outputs: dict, model: Model) -> DrivenResult:
+        """The public result from the forward outputs.
 
-    def _uniform_result(self, out: SweepOutputs) -> DrivenResult:
+        ``model`` is the solved one: the result reads the ports' offsets from it.
+        """
+        return self._uniform_result(SweepOutputs.read(outputs), model)
+
+    def _uniform_result(self, out: SweepOutputs, model: Model) -> DrivenResult:
         """`result` of the uniform sweep over the grid indices ``out.rows``.
 
         S and the kept fields take each port's sign (`signs`): S as
@@ -341,7 +348,7 @@ class Driven2DRule(DrivenRule):
                         _comm=_mpi.static_comm(self.comm),
                     )
                 )
-        return DrivenResult(
+        result = DrivenResult(
             s=NetworkParameters(
                 values=s,
                 z_ref=jnp.asarray(out.z_ref),
@@ -359,8 +366,9 @@ class Driven2DRule(DrivenRule):
                 preconditioner_reused=out.reused,
             ),
             port_modes=self._port_modes(out),
-            offsets=self.offsets,
+            offsets=port_offsets(model),
         )
+        return result._build_offsets()  # noqa: SLF001
 
 
 #: Why a 2D model's other inputs cannot be differentiated in this version.

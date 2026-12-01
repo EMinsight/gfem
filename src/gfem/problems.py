@@ -19,8 +19,15 @@ import jax.numpy as jnp
 import numpy as np
 
 from gfem._boundaries import LumpedPort, _direction, _temperature
-from gfem._checks import check_fixed, is_traced, same_lattice, static_float
-from gfem._pytree import register_fields
+from gfem._checks import (
+    NonDifferentiableError,
+    check_fixed,
+    frequency_unverified,
+    is_traced,
+    same_lattice,
+    static_float,
+)
+from gfem._pytree import float_view, readonly, register_fields
 from gfem._sources import (
     DIPOLES,
     INCIDENT,
@@ -1003,11 +1010,46 @@ def _frequencies(value: Any, owner: str = "PortMode") -> tuple[float, ...]:
     return out
 
 
+def _frequency_leaf(value: Any) -> Any:
+    """A `Driven`'s frequencies as a float64 ``(n,)`` array.
+
+    The shape and a real dtype are checked always; the values (finite,
+    positive, distinct) only when they are concrete, with the messages of a
+    fixed frequency grid. A traced grid is checked by the host solve and kept
+    as the JAX array; a concrete one is a read-only NumPy array, since a JAX
+    array built from constants inside `jax.jit` would be traced.
+    """
+    if not is_traced(value):
+        return readonly(np.asarray(_frequencies(value, "Driven"), dtype=np.float64))
+    try:
+        f = jnp.asarray(value)
+    except (TypeError, ValueError):
+        f = jnp.empty((0, 0))
+    if (
+        f.ndim > 1
+        or f.size == 0
+        or not (
+            jnp.issubdtype(f.dtype, jnp.floating)
+            or jnp.issubdtype(f.dtype, jnp.integer)
+        )
+    ):
+        raise ValueError(
+            "Driven.frequency must be one frequency or a 1D sequence of real "
+            f"frequencies, in Hz; got {value!r}."
+        )
+    return f.reshape(-1).astype(jnp.float64)
+
+
+def _frequency_view(self: Any) -> Any:
+    """`Driven.frequency`: a tuple of floats when concrete, the array when traced."""
+    return float_view(self, "_frequency")
+
+
 Polarization = Literal["Ez", "Hz"]
 _POLARIZATIONS = get_args(Polarization)
 
 
-@dataclasses.dataclass(frozen=True, init=False)
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
 class Bend:
     r"""A bend of a wave port's guide: the port mode of the curved guide.
 
@@ -1024,7 +1066,11 @@ class Bend:
     :math:`\gamma`, the effective index, the group index and the dispersion of
     the result are per unit length of the reference arc, and
     :math:`\nu = -i\gamma R` is the constant per radian. Changing
-    ``radius`` moves the axis and leaves the guide where it is.
+    ``radius`` moves the axis and leaves the guide where it is; moving ``at``
+    along ``outward`` moves the axis with it. The mode depends on the axis
+    :math:`\mathbf{at}\cdot\mathbf{outward} - R` alone, so shifting ``at`` and
+    ``radius`` together by one distance leaves :math:`\nu` and the field
+    unchanged.
 
     Args:
         radius: The radius :math:`R` of the reference arc, m: positive and
@@ -1035,19 +1081,22 @@ class Bend:
             port.
         at: A point of the reference arc, a 3-vector in m, in the port plane
             (only its coordinate along ``outward`` counts); the arc is the
-            line :math:`h = 1` of the section. For a guide, its centre.
+            line :math:`h = 1` of the section. For a guide, its centre. Read
+            back as a tuple of three floats (an array of three under a trace); the
+            derivative by it is along ``outward`` alone.
 
     Raises:
         ValueError: ``radius`` is not positive and finite, ``outward`` is not
             an axis or a non-zero 3-vector, or ``at`` is not a finite
             3-vector.
-        NonDifferentiableError: ``outward`` or ``at`` is traced by JAX; only
-            ``radius`` differentiates.
+        NonDifferentiableError: ``outward`` is traced by JAX; ``radius`` and
+            ``at`` differentiate.
     """
 
     radius: Any
     outward: tuple[float, float, float]
-    at: tuple[float, float, float]
+    #: The point, m: a JAX-compatible array ``(3,)`` (a leaf).
+    _at: Any
 
     def __init__(self, radius: Any, *, outward: Any, at: Any) -> None:
         """Validate and normalize (see the class docstring)."""
@@ -1062,24 +1111,62 @@ class Bend:
                 )
             radius = value
         outward = _direction(outward, "Bend.outward")
-        check_fixed(at, "Bend.at must be fixed numbers")
-        try:
-            point = np.asarray(at, dtype=float)
-        except (TypeError, ValueError):
-            point = np.empty(0)
-        if point.shape != (3,) or not np.isfinite(point).all():
-            raise ValueError(f"Bend.at must be a finite 3-vector, in m; got {at!r}.")
+        # a traced point is checked for its shape alone; its values are checked
+        # again where they are concrete (the host forward builds the bend anew)
+        if is_traced(at):
+            point = jnp.asarray(at, dtype=jnp.float64)
+            if point.shape != (3,):
+                raise ValueError(
+                    f"Bend.at must be a finite 3-vector, in m; got shape {point.shape}."
+                )
+        else:
+            try:
+                point = np.array(at, dtype=float)
+            except (TypeError, ValueError):
+                point = np.empty(0)
+            if point.shape != (3,) or not np.isfinite(point).all():
+                raise ValueError(
+                    f"Bend.at must be a finite 3-vector, in m; got {at!r}."
+                )
+            point.flags.writeable = False
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "outward", outward)
-        x, y, z = (float(v) for v in point)
-        object.__setattr__(self, "at", (x, y, z))
+        object.__setattr__(self, "_at", point)
+
+    @property
+    def at(self) -> tuple[float, float, float] | jax.Array:
+        """The point of the reference arc, m (the array when traced)."""
+        if is_traced(self._at):
+            return self._at
+        x, y, z = (float(v) for v in self._at)
+        return (x, y, z)
+
+    def _key(self) -> tuple | None:
+        """The value of a concrete bend, ``None`` when a leaf is traced."""
+        if is_traced(self.radius) or is_traced(self._at):
+            return None
+        return (float(self.radius), self.outward, self.at)
+
+    def __eq__(self, other: object) -> bool:
+        """Equal values; a bend with a traced leaf is equal to itself alone."""
+        if not isinstance(other, Bend):
+            return NotImplemented
+        if self is other:
+            return True
+        key = self._key()
+        return key is not None and key == other._key()
+
+    def __hash__(self) -> int:
+        key = self._key()
+        return id(self) if key is None else hash(key)
 
     def __repr__(self) -> str:
         r = "traced" if is_traced(self.radius) else f"{float(self.radius):.6g} m"
-        return f"Bend(radius={r}, outward={self.outward}, at={self.at})"
+        at = "traced" if is_traced(self._at) else self.at
+        return f"Bend(radius={r}, outward={self.outward}, at={at})"
 
 
-register_fields(Bend, ("radius",))
+register_fields(Bend, ("radius", "_at"))
 
 
 @dataclasses.dataclass(frozen=True, init=False)
@@ -1323,6 +1410,8 @@ def _check_sources(problem: Driven) -> None:
 
 def _check_polarization_sources(problem: Driven, polarized: Sequence[Source]) -> None:
     """The refusals of polarization sources that the problem alone shows."""
+    if is_traced(problem.frequency):
+        raise frequency_unverified("a PolarizationSource")
     for source in polarized:
         f = float(source.frequency)  # ty: ignore[unresolved-attribute]
         if len(problem.frequency) != 1 or not math.isclose(
@@ -1365,7 +1454,7 @@ def _check_reciprocal_sources(problem: Driven, incident: Sequence[Source]) -> No
             f"({type(incident[0]).__name__}) is not supported. Solve it with "
             "source_fields=True (the default)."
         )
-    if problem.excite == () and problem.kept_frequencies:
+    if problem.excite == () and problem.keep_fields:
         raise ValueError(
             "Driven(source_fields=False, excite=()) solves no field that "
             "keep_fields could keep: the sources' fields are not solved and no "
@@ -1408,6 +1497,27 @@ class Driven:
     On a 2D model (a mesh of dimension 2) the solve computes one
     polarization, ``polarization="Ez"`` or ``"Hz"``, and each excited port is
     fed 1 W/m per metre along :math:`z` (`gfem.conventions`, 2D models).
+
+    ``frequency`` is differentiable on a 3D uniform sweep: `jax.grad` by the
+    frequencies reaches S, the port waves, the fields, a dipole's emitted
+    power and each wave port's mode (``gamma``, ``Z_PV``), with lumped ports,
+    wave ports and point dipoles. The group delay of a transmission is one
+    reverse pass::
+
+        def phase(f):
+            s = gfem.solve(model, gfem.Driven(f)).s.values
+            return jnp.sum(jnp.angle(s[:, 1, 0]))
+
+
+        delay = -jax.grad(phase)(f) / (2 * jnp.pi)
+
+    With more than three frequencies, a wave port's mode at the rows between
+    the port mode sweep's exact solves comes from its reduced model (within
+    ``SolverOptions.port_mode_tolerance``), while the gradient is that of
+    the exact mode there: the two agree to about that tolerance. A traced
+    frequency needs a `gfem.PML` with a ``reference_frequency``: the layer's
+    stretch is held at that frequency and does not move with :math:`\omega`,
+    so the gradients are those of the held stretch.
 
     Example:
         Solve 100 frequencies in full, or read a 300-point sweep from a few
@@ -1559,10 +1669,17 @@ class Driven:
             pair; and for a
             `gfem.GaussianBeam` in a layered or a lossy background or a
             `gfem.PlaneWave` from a lossy layer.
-        NonDifferentiableError: ``frequency``, ``samples``, ``keep_fields``,
-            ``wave_vector`` or ``wave_vector_frequency`` is computed inside
-            `jax.grad`, `jax.jit` or `jax.vmap` from their arguments; pass a
-            fixed value.
+        NonDifferentiableError: ``samples``, ``keep_fields`` (other than
+            ``True`` or ``False``), ``wave_vector`` or ``wave_vector_frequency``
+            is computed inside `jax.grad`, `jax.jit` or `jax.vmap` from their
+            arguments, or ``frequency`` is and the problem reads it by value
+            (``keep_fields`` or ``samples`` as frequencies,
+            ``wave_vector_frequency``, a `gfem.PolarizationSource`); pass a
+            fixed value. `gfem.solve` raises it for a computed ``frequency``
+            with ``sweep="adaptive"``, a Bloch ``wave_vector``, a
+            `gfem.FloquetPort`, incident fields, a `gfem.PML` without a
+            ``reference_frequency``, several ``frequency_workers``, a 2D
+            model or several MPI ranks.
         LinearSolverConvergenceError: `gfem.solve` raises it when an
             iterative linear solve (``linear_solver="bddc_gmres"`` or
             ``"pmg_gmres"``, or ``"petsc"`` with a Krylov ``ksp_type``) does
@@ -1625,6 +1742,11 @@ class Driven:
     polarization: Polarization | None = None
     sources: tuple[Source, ...] = ()
     source_fields: bool = True
+    #: The frequencies as a float64 ``(n,)`` array: the leaf JAX traces.
+    #: ``frequency`` reads it.
+    _frequency: Any = dataclasses.field(
+        default=None, init=False, compare=False, repr=False
+    )
     _rule: ClassVar[str] = "gfem._engine.driven:DrivenRule"
     #: The rule on a 2D mesh: the scalar field normal to the plane.
     _rule_2d: ClassVar[str] = "gfem._engine.driven2d:Driven2DRule"
@@ -1649,13 +1771,15 @@ class Driven:
                 f"Driven.sweep must be 'uniform' or 'adaptive', got {sweep!r}."
             )
         _polarization(polarization, "Driven")
-        frequencies = _frequencies(frequency, "Driven")
-        object.__setattr__(self, "frequency", frequencies)
+        object.__setattr__(self, "_frequency", _frequency_leaf(frequency))
+        frequencies = self.frequency
         object.__setattr__(self, "excite", _port_names(excite))
         object.__setattr__(self, "sweep", sweep)
         object.__setattr__(self, "keep_fields", _kept(keep_fields, frequencies))
         object.__setattr__(self, "samples", _samples(samples, sweep, frequencies))
         object.__setattr__(self, "wave_vector", _wave_vector(wave_vector, "Driven"))
+        if wave_vector_frequency is not None and is_traced(frequencies):
+            raise frequency_unverified("wave_vector_frequency")
         object.__setattr__(
             self,
             "wave_vector_frequency",
@@ -1861,11 +1985,18 @@ def _check_polarization(problem: Any, dim: int) -> None:
 
 
 def _kept(
-    value: Any, frequencies: tuple[float, ...], owner: str = "Driven"
+    value: Any, frequencies: Any, owner: str = "Driven"
 ) -> bool | tuple[float, ...]:
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     check_fixed(value, f"{owner}.keep_fields must be fixed frequencies")
+    if is_traced(frequencies):
+        raise NonDifferentiableError(
+            f"{owner}.keep_fields names frequencies by value, so it needs a fixed "
+            f"{owner}.frequency, not one computed inside jax.grad, jax.jit or "
+            "jax.vmap: pass keep_fields=True to keep every frequency, or build "
+            "the frequencies from concrete values."
+        )
     try:
         wanted = np.asarray(value, dtype=float).reshape(-1)
     except (TypeError, ValueError):
@@ -1877,9 +2008,7 @@ def _kept(
     return tuple(frequencies[i] for i in sorted(kept))
 
 
-def _samples(
-    value: Any, sweep: str, frequencies: tuple[float, ...]
-) -> tuple[float, ...] | None:
+def _samples(value: Any, sweep: str, frequencies: Any) -> tuple[float, ...] | None:
     if value is None:
         return None
     if sweep != "adaptive":
@@ -1888,6 +2017,8 @@ def _samples(
             "sweep='adaptive' with it."
         )
     check_fixed(value, "Driven.samples must be fixed frequencies")
+    if is_traced(frequencies):
+        raise frequency_unverified("the adaptive sweep")
     try:
         wanted = np.asarray(value, dtype=float).reshape(-1)
     except (TypeError, ValueError):
@@ -1927,9 +2058,16 @@ def _on_grid(
     return out
 
 
-# the sources are children: only a polarization source has leaves (its values),
-# so a problem without one flattens to no leaf
-register_fields(Driven, ("sources",))
+# ``frequency`` stays a declared field, so that ``dataclasses.replace``, ``==``
+# and the job codec see it; reading it gives the leaf's value (`_frequency_view`)
+Driven.frequency = property(_frequency_view)  # ty: ignore[invalid-assignment]
+# the sources are children: only a polarization source has leaves (its values).
+# The frequency is a leaf only when it was traced at construction (a
+# ``Driven(f)`` inside a transformation, the frequency gradient); one built
+# from numbers is static, so a problem passed into jax.jit keeps it concrete
+# and runs every configuration that needs a concrete frequency, as before the
+# frequency became an input
+register_fields(Driven, ("sources", "_frequency"), host_static=("_frequency",))
 
 
 @dataclasses.dataclass(frozen=True, init=False)

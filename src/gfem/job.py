@@ -1129,7 +1129,17 @@ _codec.register(
     to_args=_unset_omitted(Driven, polarization=None, sources=(), source_fields=True),
 )
 # a bend only when set, so a straight port mode is written as before
-_codec.register(Bend)
+# (its point as three numbers, as it was written when it was a tuple)
+_codec.register(
+    Bend,
+    to_args=lambda bend, _: {
+        "radius": bend.radius,
+        "outward": bend.outward,
+        "at": tuple(float(v) for v in bend.at),
+    },
+    from_args=lambda args, _: Bend(**args),
+    names=("radius", "outward", "at"),
+)
 _codec.register(
     PortMode, to_args=_unset_omitted(PortMode, polarization=None, bend=None)
 )
@@ -1168,9 +1178,20 @@ for _cls in (
     PolarizationSource,
 ):
     _codec.register(_cls)
-_codec.register(
-    Background, to_args=_unset_omitted(Background, interfaces=(), ground=None)
-)
+_background_fields = _unset_omitted(Background, interfaces=(), ground=None)
+
+
+def _background_args(stack: Background, context: _codec.Context) -> dict[str, Any]:
+    # the planes as plain floats, as files written before they were arrays
+    args = dict(_background_fields(stack, context))
+    if "interfaces" in args:
+        args["interfaces"] = tuple(float(z) for z in np.asarray(args["interfaces"]))
+    if "ground" in args:
+        args["ground"] = float(args["ground"])
+    return args
+
+
+_codec.register(Background, to_args=_background_args)
 _codec.register(
     IncidentPart, to_args=_unset_omitted(IncidentPart, layers=(), is_incident=False)
 )

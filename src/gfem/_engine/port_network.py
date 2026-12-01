@@ -38,6 +38,7 @@ port's conjugated on the fly (`AffineTerm.conjugate`). The system operator
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
 from collections.abc import Iterable, Sequence
@@ -266,10 +267,16 @@ class PortNetwork:
         layout: The DOF layout of the excitation and output vectors, load columns
             under ranks; S is their pairing with state columns.
         floquet: The Floquet ports' couplings, in model port order.
+        lumped: The lumped ports' term of ``excitation`` (its load is
+            :math:`ik_0 b`, linear in the frequency), or ``None`` when no
+            lumped port is excited.
         deembedding: ``(n_freq, n_ports)``: S_ij is scaled by ``d_i d_j``
             (1 for lumped; a wave or Floquet port's ``exp(gamma offset)``
             moves its reference plane, 1 where a Floquet order does not
             propagate).
+        offsets: ``(n_ports,)`` the offsets (m) ``deembedding`` is at, 0 for
+            a lumped port: the couplings' ports' at build, the solve's model's
+            after `at_offsets`.
     """
 
     excitation: list[AffineTerm]
@@ -280,14 +287,36 @@ class PortNetwork:
     reciprocal: bool = True
     layout: DofLayout = ONE_PROCESS
     floquet: list[FloquetPortCoupling] = dataclasses.field(default_factory=list)
+    lumped: AffineTerm | None = None
     deembedding: np.ndarray = dataclasses.field(init=False)
+    offsets: np.ndarray = dataclasses.field(init=False)
 
     def __post_init__(self) -> None:
-        n_ports = self.z_ref.shape[1]
-        d = np.ones((len(self.z_ref), n_ports), complex)
+        offsets = np.zeros(self.z_ref.shape[1])
         for c in (*self.waves, *self.floquet):
-            d[:, c.index] = [c.deembedding(w) for w in c.omegas]
-        self.deembedding = d
+            offsets[c.index] = float(c.port.offset)
+        self._deembed(offsets)
+
+    def _deembed(self, offsets: np.ndarray) -> None:
+        d = np.ones((len(self.z_ref), len(offsets)), complex)
+        for c in (*self.waves, *self.floquet):
+            d[:, c.index] = [c.deembedding(w, offsets[c.index]) for w in c.omegas]
+        self.offsets, self.deembedding = offsets, d
+
+    def at_offsets(self, offsets: Sequence[float]) -> PortNetwork:
+        """This network de-embedded at ``offsets`` (m, one per port, 0 for lumped).
+
+        A kept network serves every solve whose ports differ only in their
+        offsets (`gfem._engine.driven_system.ports_key`): each solve
+        de-embeds at its own model's. Returns this network when they are its
+        offsets, a shallow copy otherwise.
+        """
+        at = np.asarray(offsets, dtype=float)
+        if np.array_equal(at, self.offsets):
+            return self
+        out = copy.copy(self)
+        out._deembed(at)  # noqa: SLF001 - the copy's own
+        return out
 
     @classmethod
     def build(
@@ -320,6 +349,7 @@ class PortNetwork:
         n_ports, width = len(names), len(columns)
         excitation: list[AffineTerm] = []
         outputs: list[AffineTerm] = []
+        fed_lumped = None
         lumped = [names.index(data.port.name) for data in operator.ports]
         if lumped:
             vectors = [
@@ -340,7 +370,8 @@ class PortNetwork:
                 ) -> np.ndarray:
                     return 1j * terms.wavenumber(w, scale) * select
 
-                excitation.append(AffineTerm(b, lumped_rhs))
+                fed_lumped = AffineTerm(b, lumped_rhs)
+                excitation.append(fed_lumped)
             rows = np.zeros((n_ports, len(lumped)))
             rows[lumped, range(len(lumped))] = 1.0 / np.sqrt(2 * r)
             voltage = np.stack([v[1] for v in vectors], axis=1)
@@ -408,6 +439,7 @@ class PortNetwork:
             reciprocal=operator.symmetric,
             layout=operator.layout or ONE_PROCESS,
             floquet=orders,
+            lumped=fed_lumped,
         )
 
     def rhs(self, omega: float) -> np.ndarray:
@@ -415,6 +447,11 @@ class PortNetwork:
         return sum(
             t.vectors @ np.asarray(t.coefficients(omega)) for t in self.excitation
         )
+
+    def lumped_rhs(self, omega: float) -> np.ndarray | None:
+        """The lumped ports' part of `rhs` at ω, ``(N, width)``, or ``None``."""
+        t = self.lumped
+        return None if t is None else t.vectors @ np.asarray(t.coefficients(omega))
 
     def outgoing(self, omega: float, x: np.ndarray) -> np.ndarray:
         """``(n_ports, width)``: each port's outgoing wave in the solutions ``x``."""

@@ -158,6 +158,7 @@ and ``("problem", ".face_density")`` (`FACE_LOAD_KIND`) its face density.
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import Any, Literal
 
@@ -632,8 +633,8 @@ LOAD_FORMS = frozenset({"steady_thermal", "transient_thermal"})
 #: contracts their cotangents itself (`explicit_problem`): every problem leaf is
 #: read, and none is a load's density.
 SELF_CONTRACTED_FORMS = frozenset({"drift_diffusion", "kerr driven"})
-#: Operator families whose sources' leaves (a polarization's values) are read:
-#: the rule's explicit terms (`explicit_problem`) give them.
+#: Operator families whose polarization sources' values are read: the rule's
+#: explicit terms (`explicit_problem`) give them.
 SOURCE_FORMS = frozenset({"driven"})
 #: The input kind of a load form's power density per tetrahedron.
 LOAD_KIND = ("problem", ".density")
@@ -642,11 +643,25 @@ FACE_LOAD_KIND = ("problem", ".face_density")
 #: The input kind of a bent port mode's radius (`gfem.Bend.radius`): the port
 #: mode rule differentiates it itself, as a derivative of its 2D forms.
 BEND_RADIUS_KIND = ("problem", ".bend.radius")
+#: The input kind of a bent port mode's anchor point along its outward axis
+#: (`gfem.Bend.at`).
+BEND_AT_KIND = ("problem", ".bend._at")
+#: The input kind of a driven problem's frequencies (the hidden leaf behind
+#: `Driven.frequency`).
+FREQUENCY_KIND = ("problem", "._frequency")
+#: The input kinds of a model's background stack planes.
+BACKGROUND_INTERFACES_KIND = ("model", "background", "interfaces")
+BACKGROUND_GROUND_KIND = ("model", "background", "ground")
 #: The lumped values that are design inputs, by owner.
 _LUMPED = {
     "port": ("inductance", "capacitance"),
     "boundary": ("resistance", "inductance", "capacitance"),
 }
+
+
+def is_background_kind(kind: tuple) -> bool:
+    """Whether input ``kind`` is a background stack's plane heights or ground."""
+    return tuple(kind) in (BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND)
 
 
 def is_sheet(kind: tuple) -> bool:
@@ -664,6 +679,18 @@ def is_lumped(kind: tuple) -> bool:
     return len(kind) == 3 and kind[2] in _LUMPED.get(kind[0], ())
 
 
+def is_port_offset(kind: tuple) -> bool:
+    """Whether input ``kind`` is a wave or Floquet port's offset.
+
+    The kind is ``("port", i, "offset")``.
+
+    No rule reads it: the host de-embeds at its value, and the derivative is
+    the result-build factor's (`gfem._adjoint.result_build.result_build_factor`),
+    so every rule's role for it is ``"unread"``.
+    """
+    return kind[0] == "port" and len(kind) == 3 and kind[2] == "offset"
+
+
 def is_thermal_value(kind: tuple) -> bool:
     """Whether input ``kind`` is a thermal boundary value (a temperature, an h...)."""
     return kind[0] == "boundary" and len(kind) == 3 and kind[2] in THERMAL_VALUES
@@ -678,13 +705,48 @@ def law_key(name: str, parameter: tuple) -> str:
     return f"{name} d/d " + ".".join(str(p) for p in parameter)
 
 
+_POLARIZATION_LEAF = re.compile(r"\.sources\[\d+\]\.(re|im)")
+
+
 def is_source_leaf(kind: tuple) -> bool:
-    """Whether input ``kind`` is a leaf of a problem's source (``.sources[k]...``)."""
-    return kind[0] == "problem" and str(kind[1]).startswith(".sources[")
+    """Whether input ``kind`` is a polarization source's value (``.re`` or ``.im``).
+
+    Any other leaf of a source (a dipole's position, ...) is not listed, so the
+    kernel gate refuses it by default.
+    """
+    return (
+        kind[0] == "problem"
+        and len(kind) == 2
+        and _POLARIZATION_LEAF.fullmatch(str(kind[1])) is not None
+    )
+
+
+#: Input kinds that a rule differentiates itself (its `explicit_problem` or
+#: `explicit_inputs` terms), with the operator families that do. Each entry is
+#: ``(kind or predicate of a kind, forms)``. A listed pair passes `unsupported`
+#: and `sensitivity` leaves it out of the kernel passes; a rule that lists none
+#: of its wanted kinds' terms is a bug (`gfem._adjoint.solve_vjp` raises).
+RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = [
+    (is_source_leaf, SOURCE_FORMS),
+    (BEND_RADIUS_KIND, frozenset({"port mode"})),
+    (is_background_kind, frozenset({"driven"})),
+    (FREQUENCY_KIND, frozenset({"driven"})),
+]
+
+
+def rule_contracted(form: str, kind: tuple) -> bool:
+    """Whether the rules of ``form`` differentiate input ``kind`` themselves."""
+    return any(
+        form in forms
+        and (match(kind) if callable(match) else tuple(kind) == tuple(match))
+        for match, forms in RULE_CONTRACTED
+    )
 
 
 def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911
     """Why the kernel cannot differentiate ``form`` by input ``kind``, or None."""
+    if rule_contracted(form, kind):
+        return None
     for kinds, forms, what in (
         (is_sheet, SHEET_FORMS, "sheet fields"),
         (is_lumped, LUMPED_FORMS, "lumped values"),
@@ -719,13 +781,7 @@ def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911
             f"gradients of {form} results with respect to mesh node coordinates "
             "(shape gradients) are not available in this version of gfem"
         )
-    if kind[0] == "problem" and (
-        form in LOAD_FORMS
-        or form in SELF_CONTRACTED_FORMS
-        or (form in SOURCE_FORMS and is_source_leaf(kind))
-    ):
-        return None
-    if kind == BEND_RADIUS_KIND and form == "port mode":
+    if kind[0] == "problem" and (form in LOAD_FORMS or form in SELF_CONTRACTED_FORMS):
         return None
     return "this version of gfem has no gradient for this input"
 
@@ -1655,8 +1711,13 @@ def sensitivity(  # noqa: PLR0912
         out[LOAD_KIND] = _load_pass(model, loads, comm)
     if FACE_LOAD_KIND in wants:
         out[FACE_LOAD_KIND] = _face_load_pass(model, loads, comm)
-    # a load form's other problem leaves are the rule's explicit terms
-    wants = {k for k in wants if k[0] != "problem"}  # ty: ignore[not-subscriptable]
+    # a load form's other problem leaves and the rule-contracted kinds are the
+    # rule's explicit terms
+    wants = {
+        k
+        for k in wants
+        if k[0] != "problem" and not rule_contracted(form, k)  # ty: ignore[not-subscriptable,invalid-argument-type]
+    }
     if tensors is not None:
         tensor_kinds = {k for k in wants if k[0] == "material"}  # ty: ignore[not-subscriptable]
         if tensor_kinds:

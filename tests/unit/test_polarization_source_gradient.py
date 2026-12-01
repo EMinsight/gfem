@@ -96,18 +96,20 @@ def test_a_driven_without_a_polarization_has_no_leaves_and_keeps_its_key(mesh):
     model = slab_model(mesh, 2.2, chi2=False)
     plain = gfem.Driven(FREQUENCY, excite="z_min TM")
     again = gfem.Driven(FREQUENCY, excite="z_min TM")
+    # a frequency given as numbers is static, so jit keeps it concrete
     assert jax.tree_util.tree_leaves(plain) == []
     leaves, treedef = jax.tree_util.tree_flatten(plain)
     assert jax.tree_util.tree_unflatten(treedef, leaves) == plain
     assert solve_key(model, plain, OPTIONS)[0] == solve_key(model, again, OPTIONS)[0]
 
 
-def test_a_driven_with_a_polarization_has_two_leaves(mesh, pump):
+def test_a_polarization_adds_two_leaves_to_a_driven(mesh, pump):
     model = slab_model(mesh, 2.2, chi2=True)
     source = gfem.second_order_polarization(
         model, gfem.Pump(pump, FREQUENCY, incident_power=1.0)
     )
     problem = gfem.Driven(source.frequency, excite=(), sources=source)
+    # the polarization's real and imaginary parts (the frequency is static)
     assert len(jax.tree_util.tree_leaves(problem)) == 2
 
 
