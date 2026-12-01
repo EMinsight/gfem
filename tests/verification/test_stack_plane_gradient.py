@@ -52,6 +52,12 @@ and 8 threads (measured on the film and ground cases at order 2), so the
 round-off of a difference is about :math:`1.5\,\delta L/h \approx 1.3\times
 10^{-9}` of the derivative. Both sit far below the :math:`10^{-6}` gate. The
 measured errors are in each test.
+
+That relative round-off holds for a derivative of the natural size
+:math:`|J|/L`. A derivative far below it (the TE order 1 probe, about
+:math:`2\times10^{3}` times smaller: its node and stack terms cancel) carries
+the same absolute round-off :math:`1.5\,\delta|J|/h`, so `_assert_matches`
+allows that on top of the relative gate (``DELTA``).
 """
 
 import dataclasses
@@ -85,6 +91,10 @@ THICKNESS = Z1 - Z0
 #: :math:`10^{-3}` of the thickness: truncation and round-off both near
 #: :math:`10^{-12}` relative (module docstring).
 STEP = 1e-3 * THICKNESS
+#: The outputs' relative spread between solves, :math:`\delta` (module
+#: docstring): measured 8.4e-13 over 1, 2, 4 and 8 threads, and 4.9e-13
+#: between the MKL PARDISO and the default direct solver.
+DELTA = 8.4e-13
 F = pc.F0
 #: From the top, off every axis.
 THETA, PHI = np.pi - 0.5, 0.3
@@ -264,10 +274,18 @@ def _options(order):
     return gfem.SolverOptions(order=order, linear_solver="direct")
 
 
+def _samples(objective, h):
+    """A vector ``objective`` at :math:`-2h, -h, h, 2h`, each as if alone."""
+    return [np.asarray(_alone(objective, jnp.asarray(k * h))) for k in (-2, -1, 1, 2)]
+
+
+def _fourth_order(f, h):
+    return (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
+
+
 def _difference(objective, h):
     """Fourth-order central difference of a vector ``objective`` at 0."""
-    f = [np.asarray(_alone(objective, jnp.asarray(k * h))) for k in (-2, -1, 1, 2)]
-    return (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
+    return _fourth_order(_samples(objective, h), h)
 
 
 def _jacobian(objective):
@@ -279,9 +297,15 @@ def _assert_matches(case, problem, options):
         return case.outputs(t, problem, options)
 
     gradient = _jacobian(objective)
-    difference = _difference(objective, STEP)
-    error = np.abs(gradient - difference) / np.abs(difference)
-    assert (error < RTOL).all(), (gradient, difference, error)
+    samples = _samples(objective, STEP)
+    difference = _fourth_order(samples, STEP)
+    # each sample off by up to DELTA |J|, and the weights' magnitudes sum to
+    # 18/12: the difference's round-off is at most 1.5 DELTA |J| / h, whatever
+    # the derivative's size (module docstring)
+    roundoff = 1.5 * DELTA * np.max(np.abs(samples), axis=0) / STEP
+    error = np.abs(gradient - difference)
+    allowed = RTOL * np.abs(difference) + roundoff
+    assert (error < allowed).all(), (gradient, difference, error / allowed)
 
 
 # --- the film-top plane -------------------------------------------------------------
@@ -291,8 +315,12 @@ def _assert_matches(case, problem, options):
 @pytest.mark.parametrize("polarization", ["TE", "TM"])
 def test_outputs_by_the_film_top_plane(film, polarization, order):
     # measured, probe and norm, at h and h/2: TE order 1 2.1e-7 and 3.4e-10,
-    # 1.2e-7 and 8.6e-11 (the probe's node and stack terms cancel to 1e-4 of
-    # either); TE order 2 2.7e-10 and 2.9e-10, 4.5e-10 and 9.3e-11; TM order
+    # 1.2e-7 and 8.6e-11 (the probe's node and stack terms cancel to 1.4e-4
+    # of either: its derivative, -1.1e3, is 2.1e3 times below |J|/L, against
+    # -1.1e6 at order 2, so its round-off allowance is 2.6e-6 of it; with
+    # MKL PARDISO 8.4e-7 and 8.5e-7, and 1.4e-6 at h on a CI runner, within
+    # it, while the truncation is 1.9e-7 at h, scaling as h^4 from 2h and
+    # 4h); TE order 2 2.7e-10 and 2.9e-10, 4.5e-10 and 9.3e-11; TM order
     # 1 4.5e-10 and 2.1e-10, 2.1e-9 and 1.9e-10; TM order 2 5.3e-11 and
     # 4.8e-10, 9.9e-10 and 3.8e-10
     _assert_matches(film, _problem(polarization), _options(order))
