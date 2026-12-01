@@ -102,8 +102,8 @@ def test_the_traced_value_equals_the_concrete_one_beside_a_pml(tmp_path, kind):
     mesh = bc.slab_mesh(tmp_path / "slab.msh", "Ey", 0.4)
     problem = gfem.PortMode("p1", (bc.SLAB_F,))
     paths = {
-        "Z_PV": {"voltage_path": ((0.0, 0.0, 0.0), (0.0, 0.1, 0.0))},
-        "Z_PI": {"current_path": ((-0.5, 0.05, 0.0), (0.5, 0.05, 0.0))},
+        "Z_PV": {"voltage_path": ((0.0, 0.0, 0.0), (0.0, 0.1e-6, 0.0))},
+        "Z_PI": {"current_path": ((-0.5e-6, 0.05e-6, 0.0), (0.5e-6, 0.05e-6, 0.0))},
     }[kind]
     seen = []
 
@@ -121,6 +121,7 @@ def test_the_traced_value_equals_the_concrete_one_beside_a_pml(tmp_path, kind):
 
     jax.grad(lambda x: impedance(x, True))(bc.SLAB["nco"])
     concrete = complex(impedance(bc.SLAB["nco"], False))
+    assert np.isfinite(concrete)  # a path off the section would give nan twice
     np.testing.assert_allclose(seen[-1], concrete, rtol=1e-9)
 
 
