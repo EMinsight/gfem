@@ -63,6 +63,7 @@ def draw_brightness(data, save):
 
 def draw_jsa(data, save):
     """$|f|^2$ of the pulse, the signal frequency down and the idler across."""
+    import numpy as np
     from gfem_recipe_figures import field_map, new_figure
 
     idler, signal = data["idler_thz"], data["jsa_signal_thz"]
@@ -74,11 +75,18 @@ def draw_jsa(data, save):
         (idler[0], idler[-1], signal[0], signal[-1]),
         jsa,
         "magnitude",
-        label="joint spectral intensity $|f|^2$, relative to its peak (1)",
+        label="$|f|^2$ relative to its peak (dimensionless)",
     )
     ax.set_xlabel("idler frequency (THz)")
     ax.set_ylabel("signal frequency (THz)")
     ax.set_aspect("equal")
+    # zoom on where the intensity exceeds 1e-2 of its peak, plus a margin
+    # (the 1e-3 level fills the whole grid)
+    rows, cols = np.nonzero(jsa > 1e-2)
+    lo = min(idler[cols].min(), signal[rows].min()) - 1.0
+    hi = max(idler[cols].max(), signal[rows].max()) + 1.0
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
     save(
         fig,
         "jsa",

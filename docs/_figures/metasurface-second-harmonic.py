@@ -27,11 +27,12 @@ def draw(data, save):
     ax.bar(at - 0.2, data["top_nw"], 0.4, label="into the air")
     ax.bar(at + 0.2, data["bottom_nw"], 0.4, label="into the silica")
     ax.set_xticks(at, orders)
-    ax.set_xlabel("diffraction order $(m, n)$ (1)")
+    ax.set_xlabel("diffraction order $(m, n)$")
     ax.set_ylabel("SH power per cell (nW)")
     ax.legend(loc="upper left")
     save(
         fig,
+        dimensionless=("diffraction order $(m, n)$",),
         alt=(
             "Second-harmonic power per unit cell in the three diffraction orders "
             "of a lithium niobate grating, upward into air and downward into "

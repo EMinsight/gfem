@@ -96,13 +96,34 @@ def draw_static(data, save):
     field_map(
         ax, (x[0], x[-1], y[0], y[-1]), phi, "signed", label=r"potential $\varphi$ (V)"
     )
-    sx, sy = slice(None, None, 4), slice(None, None, 4)
+    sx, sy = slice(None, None, 6), slice(None, None, 6)
+    xs, ys = x[sx], y[sy]
+    us, vs = ex[sy, sx].copy(), ey[sy, sx].copy()
+    keep_out = 0.5  # um: about one arrow length around the metal
+    gx, gy = np.meshgrid(xs, ys)
+    near = np.zeros(gx.shape, dtype=bool)
+    spans = [(-SIGNAL_HALF_UM, SIGNAL_HALF_UM)]
+    for sign in (1, -1):
+        edge = sign * (SIGNAL_HALF_UM + gap)
+        spans.append(
+            (min(edge, sign * (SIGNAL_HALF_UM + gap + GROUND_UM)),) * 1
+            + (max(edge, sign * (SIGNAL_HALF_UM + gap + GROUND_UM)),)
+        )
+    for lo, hi in spans:
+        near |= (
+            (gx > lo - keep_out)
+            & (gx < hi + keep_out)
+            & (gy > ELECTRODE_UM[0] - keep_out)
+            & (gy < ELECTRODE_UM[1] + keep_out)
+        )
+    us[near] = 0.0
+    vs[near] = 0.0
     quiver(
         ax,
-        x[sx],
-        y[sy],
-        ex[sy, sx].astype(complex),
-        ey[sy, sx].astype(complex),
+        xs,
+        ys,
+        us.astype(complex),
+        vs.astype(complex),
         quantity="field",
         phase=0.0,
     )

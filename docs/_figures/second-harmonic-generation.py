@@ -80,7 +80,7 @@ def draw_band(data, save):
         data["page_nm"], data["page_pct"], "o", color=line.get_color(), markersize=4
     )
     ax.set_xlabel("pump wavelength (nm)")
-    ax.set_ylabel("efficiency, harmonic over pump power (%)")
+    ax.set_ylabel("SHG efficiency (%)")
     save(
         fig,
         alt=(

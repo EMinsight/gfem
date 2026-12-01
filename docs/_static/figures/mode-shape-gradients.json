@@ -8,12 +8,12 @@
  "alt": "Group index of the TE10 mode of a filled rectangular guide against the scale of its section, the stencil and the closed form agreeing, with the slope that the adjoint gives at zero",
  "axes": [
   {
-   "x": "face scale $s$ (1)",
+   "x": "face scale $s$ (dimensionless)",
    "y": "group index $n_g$"
   }
  ],
  "dimensionless": [
-  "face scale $s$ (1)",
+  "face scale $s$ (dimensionless)",
   "group index $n_g$"
  ],
  "colours": {

@@ -9,7 +9,7 @@
  "axes": [
   {
    "x": "pump wavelength (nm)",
-   "y": "efficiency, harmonic over pump power (%)"
+   "y": "SHG efficiency (%)"
   }
  ],
  "dimensionless": [],

@@ -43,12 +43,12 @@ def draw(data, save):
     slope, n_0 = float(data["slope"]), float(data["n_g_0"])
     short = data["scale"][[2, 6]]
     ax.plot(short, n_0 + slope * short, "-", lw=2.2, label="adjoint slope at $s=0$")
-    ax.set_xlabel("face scale $s$ (1)")
+    ax.set_xlabel("face scale $s$ (dimensionless)")
     ax.set_ylabel("group index $n_g$")
     ax.legend(loc="upper right")
     save(
         fig,
-        dimensionless=("face scale $s$ (1)", "group index $n_g$"),
+        dimensionless=("face scale $s$ (dimensionless)", "group index $n_g$"),
         alt=(
             "Group index of the TE10 mode of a filled rectangular guide against "
             "the scale of its section, the stencil and the closed form agreeing, "

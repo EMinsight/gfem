@@ -8,11 +8,13 @@
  "alt": "Second-harmonic power per unit cell in the three diffraction orders of a lithium niobate grating, upward into air and downward into silica, the specular order strongest upward",
  "axes": [
   {
-   "x": "diffraction order $(m, n)$ (1)",
+   "x": "diffraction order $(m, n)$",
    "y": "SH power per cell (nW)"
   }
  ],
- "dimensionless": [],
+ "dimensionless": [
+  "diffraction order $(m, n)$"
+ ],
  "colours": {
   "light": [
    "#262626",

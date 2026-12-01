@@ -13,7 +13,7 @@
   },
   {
    "x": null,
-   "y": "joint spectral intensity $|f|^2$, relative to its peak (1)"
+   "y": "$|f|^2$ relative to its peak (dimensionless)"
   }
  ],
  "dimensionless": [],
@@ -49,7 +49,7 @@
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "joint spectral intensity $|f|^2$, relative to its peak (1)"
+   "label": "$|f|^2$ relative to its peak (dimensionless)"
   }
  ],
  "vectors": [],

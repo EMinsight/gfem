@@ -96,9 +96,7 @@ def draw_shares(data, save):
     ax.set_yticks(np.arange(len(names)), names)
     ax.invert_yaxis()
     ax.axvline(0.0, color="#262626", lw=0.8)
-    ax.set_xlabel(
-        "share of the phase, $x\\,\\partial\\varphi/\\partial x\\,/\\,\\varphi$ (1)"
-    )
+    ax.set_xlabel("share of the phase (dimensionless)")
     ax.set_ylabel("input")
     save(
         fig,

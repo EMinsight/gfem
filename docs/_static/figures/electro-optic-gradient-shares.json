@@ -8,7 +8,7 @@
  "alt": "Share of the phase of arm a carried by each tensor entry and each static permittivity, the tensor entries adding to one and the others to zero",
  "axes": [
   {
-   "x": "share of the phase, $x\\,\\partial\\varphi/\\partial x\\,/\\,\\varphi$ (1)",
+   "x": "share of the phase (dimensionless)",
    "y": "input"
   }
  ],
