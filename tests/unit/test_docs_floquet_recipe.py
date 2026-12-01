@@ -89,6 +89,9 @@ def test_the_page_states_the_option_default_it_quotes(page):
         "{doc}`../verification`",
         "{doc}`../tutorials/metagrating`",
         "{doc}`diffraction-efficiency`",
+        "argnums=(0, 1)",
+        "{term}`Angular sensitivity`",
+        "differentiating the slope again raises",
     ],
 )
 def test_the_page_carries(page, text):

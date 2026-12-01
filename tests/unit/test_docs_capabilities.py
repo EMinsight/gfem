@@ -158,6 +158,21 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         ("port_mode", ["lumped values"], 1),
         ("port_mode", ["permittivity-law parameters"], 1),
         ("driven_periodic_plain", ["permittivity-law parameters"], 1),
+        # eps_r and mu_r of the half-spaces behind the faces of the Floquet cell
+        (
+            "driven_periodic_plain",
+            ["permittivity and permeability of a Floquet port's half-spaces"],
+            1,
+        ),
+        # the lumped-port cells (direct, fixed angle, field, BDDC + GMRES), the
+        # two-port wave-port slab and the Floquet-port cells (direct, fixed
+        # angle, BDDC + GMRES)
+        ("driven_periodic_bloch", ["Bloch wave vector"], 8),
+        (
+            "driven_periodic_bloch",
+            ["permittivity and permeability of a Floquet port's half-spaces"],
+            2,
+        ),
         ("eigenmode_participation", ["lumped values"], 6),
         ("eigenmode_field", ["lumped values"], 1),
         ("electric_energy", ["loss tangent"], 1),
@@ -217,6 +232,19 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         (
             "Driven, plain periodic with respect to the permittivity-law "
             "parameters (direct solver, uniform sweep)"
+        ),
+        (
+            "Driven, plain periodic with respect to the permittivity and "
+            "permeability of a Floquet port's half-spaces "
+            "(direct solver, uniform sweep)"
+        ),
+        (
+            "Driven, Bloch with respect to the Bloch wave vector "
+            "(direct solver, BDDC + GMRES, uniform sweep)"
+        ),
+        (
+            "Driven, Bloch with respect to the permittivity and permeability "
+            "of a Floquet port's half-spaces (direct solver, uniform sweep)"
         ),
         "Eigenmode, participations with respect to the lumped values (direct solver)",
         "Eigenmode, mode field with respect to the lumped values (direct solver)",
@@ -347,7 +375,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 101
+    assert len(rows) == 107
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
@@ -409,6 +437,35 @@ PERIODIC_RAISES = {
     "band_diagram inside jax.jit or jax.vmap": "NonDifferentiableError",
     "band_diagram x wave vectors or target": "NonDifferentiableError",
 }
+
+
+#: The Floquet half-space rows of the raises list (test labels), with their errors.
+HALF_SPACE_RAISES = {
+    "driven x per-element material of a Floquet port's half-space": (
+        "NotImplementedError"
+    ),
+    "driven x loss of a Floquet port's half-space": "NonDifferentiableError",
+    "Floquet port x complex half-space": "NotImplementedError",
+    "Floquet port x anisotropic half-space": "NotImplementedError",
+    "Floquet port x blended half-space": "NotImplementedError",
+    "Floquet port x dispersive half-space": "NotImplementedError",
+    **{
+        f"{who} x traced medium behind a Floquet face": "NonDifferentiableError"
+        for who in (
+            "Model.propagating_orders",
+            "floquet_ports",
+            "angle_sweep",
+            "effective_medium",
+            "cell_response",
+        )
+    },
+}
+
+
+def test_half_space_raises_rows_publish_their_labels_and_errors(derived):
+    rows = {r["key"]: r["error"] for r in derived["raises"]}
+    assert {k: rows.get(k) for k in HALF_SPACE_RAISES} == HALF_SPACE_RAISES
+    assert "driven x material of a Floquet port's half-space" not in rows
 
 
 def test_periodic_raises_rows_publish_their_labels_and_errors(derived):

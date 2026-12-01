@@ -417,17 +417,20 @@ def test_bloch_wave_vector_reads_the_index_behind_the_face(model):
     )
 
 
-def test_bloch_wave_vector_refuses_a_traced_angle(model):
-    def f(theta):
-        return model.bloch_wave_vector("z_max", F0, theta=theta)[0]
+def test_bloch_wave_vector_takes_a_traced_angle(model):
+    theta, phi = 0.3, 0.2
+    direction = np.array([math.cos(phi), math.sin(phi), 0.0])
 
-    with pytest.raises(
-        gfem.NonDifferentiableError,
-        match=r"Model\.bloch_wave_vector: theta and phi must be fixed numbers: the "
-        r"incidence of a Floquet port is a constant of the solve, not a design "
-        r"variable",
-    ):
-        jax.grad(f)(0.3)
+    def f(t):
+        return model.bloch_wave_vector("z_max", F0, theta=t, phi=phi)
+
+    # one expression of the angle: rounding only
+    np.testing.assert_allclose(
+        jax.jit(f)(theta), K0 * math.sin(theta) * direction, rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        jax.jacfwd(f)(theta), K0 * math.cos(theta) * direction, rtol=1e-14
+    )
 
 
 def test_bloch_wave_vector_checks_its_numbers(model):
@@ -592,14 +595,11 @@ def test_several_regions_behind_the_face_are_not_implemented(tmp_path):
             ),
             "a permittivity law",
         ),
-        ("field", "a MaterialField"),
     ],
 )
 def test_a_lossy_anisotropic_dispersive_or_field_half_space_is_not_implemented(
     mesh, material, what
 ):
-    if material == "field":
-        material = gfem.MaterialField.uniform("air", gfem.Material())
     with pytest.raises(
         NotImplementedError,
         match=rf"FloquetPort 'R' on surface 'z_max': region 'air' behind it has "
@@ -608,6 +608,22 @@ def test_a_lossy_anisotropic_dispersive_or_field_half_space_is_not_implemented(
         r"lossless layer between the face and that material\.",
     ):
         _model(mesh, materials={**MATERIALS, "air": material})
+
+
+def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):
+    # one value per element is not one medium: the text points to the uniform
+    # field, the form that differentiates
+    field = gfem.MaterialField(eps_r=np.ones(len(mesh.elements("air"))))
+    with pytest.raises(
+        NotImplementedError,
+        match=r"FloquetPort 'R' on surface 'z_max': region 'air' behind it has a "
+        r"MaterialField with one value per element\. In this version of gfem a "
+        r"Floquet port needs one homogeneous lossless isotropic medium behind its "
+        r"face; to differentiate with respect to that medium, assign "
+        r"gfem\.MaterialField\.uniform\(region, material\), or a MaterialField "
+        r"with one value of eps_r and mu_r\.",
+    ):
+        _model(mesh, materials={**MATERIALS, "air": field})
 
 
 def test_a_floquet_surface_takes_only_floquet_ports_each_its_own_order(mesh):

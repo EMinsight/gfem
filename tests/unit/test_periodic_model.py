@@ -429,17 +429,26 @@ def test_wave_vector_must_be_a_finite_three_vector(problem, value):
         PROBLEMS[problem](wave_vector=value)
 
 
-@pytest.mark.parametrize("problem", list(PROBLEMS))
 @pytest.mark.parametrize("transform", [jax.jit, jax.grad])
-def test_a_traced_wave_vector_is_not_differentiable(problem, transform):
+def test_a_traced_eigenmode_wave_vector_is_not_differentiable(transform):
     def objective(k):
-        PROBLEMS[problem](wave_vector=(k, 0.0, 0.0))
+        gfem.Eigenmode(5e9, wave_vector=(k, 0.0, 0.0))
         return k
 
     with pytest.raises(
-        gfem.NonDifferentiableError, match=f"{problem}.wave_vector must be fixed"
+        gfem.NonDifferentiableError, match=r"Eigenmode\.wave_vector must be fixed"
     ):
         transform(objective)(1.0)
+
+
+@pytest.mark.parametrize("transform", [jax.jit, jax.grad])
+def test_a_traced_driven_wave_vector_is_a_leaf_of_the_problem(transform):
+    def objective(k):
+        problem = gfem.Driven(5e9, wave_vector=(k, 0.0, 0.0))
+        assert jax.tree.leaves(problem)[0].shape == (3,)
+        return k
+
+    transform(objective)(1.0)
 
 
 def test_the_bloch_phase_convention_is_stated():

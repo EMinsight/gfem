@@ -237,6 +237,8 @@ class FixedAngleChildren:
             physics=rule.physics,
         )
         self.rules: dict[int, DrivenRule] = {}
+        #: The explicit cotangents of the last backward, summed over frequencies.
+        self.explicit = _Explicit()
         self.handed: dict[int, list[dict[str, np.ndarray]] | None] = {}
 
     def child(self, model: Model, n: int) -> DrivenRule:
@@ -352,18 +354,23 @@ class FixedAngleChildren:
         parent = self.parent
         solution = entry.fields["solution"]
         width = len(parent.excite)
-        ct_s = cotangents.get("s")
         ct_e = cotangents.get("e_field")
+        per_frequency = {
+            name: np.asarray(cotangents[name])
+            for name in _PER_FREQUENCY
+            if cotangents.get(name) is not None
+        }
         pairs: list[FieldPair | Integrated] = []
         frequencies = parent.problem.frequency
+        self.explicit = _Explicit()
         with _progress.task(
             _progress.UNIFORM_SWEEP_ADJOINT, total=len(frequencies)
         ) as row:
             for n in range(len(frequencies)):
                 rule = self.child(model, n)
-                part: dict[str, np.ndarray] = {}
-                if ct_s is not None:
-                    part["s"] = np.asarray(ct_s)[n : n + 1]
+                part: dict[str, np.ndarray] = {
+                    name: ct[n : n + 1] for name, ct in per_frequency.items()
+                }
                 if ct_e is not None and n in parent.kept:
                     k = parent.kept.index(n)
                     part["e_field"] = np.asarray(ct_e)[:, k * width : (k + 1) * width]
@@ -385,11 +392,48 @@ class FixedAngleChildren:
                             port_modes=self.handed.get(n),
                         )
                     )
+                    self.explicit.add(rule)
                 finally:
                     if isinstance(sub.handle, _Kept):
                         sub.handle.free()
                     rule.forget_operator()
         return pairs
+
+
+#: The cotangents whose leading axis is the frequency: a child takes row n.
+_PER_FREQUENCY = (
+    "s",
+    "z_ref",
+    "port_gamma",
+    "port_z_pv",
+    "port_waves",
+    "emitted_power",
+)
+
+
+@dataclasses.dataclass(eq=False)
+class _Explicit:
+    """The explicit cotangents of a fixed-angle backward, summed over frequencies.
+
+    Each frequency's rule runs its own port pass and explicit terms; the
+    parent rule hands the sums to its caller.
+    """
+
+    inputs: dict = dataclasses.field(default_factory=dict)
+    nodes: Any = None
+    problem: dict = dataclasses.field(default_factory=dict)
+
+    def add(self, rule: Any) -> None:
+        """Add one frequency's rule's, read right after its backward."""
+        for mine, theirs in (
+            (self.inputs, rule.explicit_inputs()),
+            (self.problem, rule.explicit_problem()),
+        ):
+            for k, v in theirs.items():
+                mine[k] = v if k not in mine else mine[k] + v
+        nodes = rule.explicit_nodes()
+        if nodes is not None:
+            self.nodes = nodes if self.nodes is None else self.nodes + nodes
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

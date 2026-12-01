@@ -88,8 +88,10 @@ tier.
 
 import dataclasses
 import functools
+import math
 from collections.abc import Callable
 
+import bloch_port_cases as bp
 import jax
 import jax.numpy as jnp
 import kerr_driven_cases as kdc
@@ -99,14 +101,19 @@ import periodic_cases as pc
 import piezo_cases as pz
 import pml_cases
 import pytest
+import scipy.constants
 import second_order_cases as so
 import semiconductor_cases as sdc
 import thermal_cases as tc
 from anisotropy import TILTED, turned
 from eigen_cases import steer_search
 from finite_differences import (
+    RTOL as GATE,
+)
+from finite_differences import (
     assert_gradient_matches,
     assert_taylor_second_order,
+    derivative,
     unit_directions,
 )
 from gradient_cases import (  # the port mode cells
@@ -213,7 +220,7 @@ from periodic_cases import (
 )
 
 import gfem
-from gfem import _pml
+from gfem import _floquet, _pml
 from gfem._port_section import port_section
 from gfem.shape import boundary_morph
 from gfem.thermal import _tet_volumes
@@ -355,6 +362,20 @@ def _driven_periodic_cells() -> list[Cell]:
             for name in inputs
         ),
         Cell("driven_periodic_plain", "eps_r", "bddc_gmres", "uniform"),
+        # the Bloch wave vector, in the cell's plane: S, a probed field, S of
+        # a fixed-angle sweep (k(f) = k f / f_ref), BDDC + GMRES
+        Cell("driven_periodic_bloch", "wave_vector", "direct", "uniform"),
+        Cell("driven_periodic_bloch", "wave_vector", "direct", "uniform", "field"),
+        Cell(
+            "driven_periodic_bloch",
+            "wave_vector",
+            "direct",
+            "uniform",
+            "fixed_angle",
+        ),
+        Cell("driven_periodic_bloch", "wave_vector", "bddc_gmres", "uniform"),
+        # the two-port wave-port slab of `bloch_port_cases`
+        Cell("driven_wave_bloch", "wave_vector", "direct", "uniform"),
     ]
 
 
@@ -366,15 +387,18 @@ def _driven_floquet_cells() -> list[Cell]:
 
     Plain periodicity and a conical Bloch wave vector (20°, 30° from the
     air) on the uniform sweep, in the permittivity and the nodes on the
-    direct solver, and in the permittivity on BDDC + GMRES (the transposed
-    system's Floquet term under Bloch). The objective (`_floquet_value`)
+    direct solver (the nodes of the Floquet faces move too: in their plane
+    and along their normal), and in the permittivity on BDDC + GMRES (the
+    transposed system's Floquet term under Bloch). The objective (`_floquet_value`)
     reads a ±1 order's efficiency, a cross-polarized entry and a row that
     does not propagate at one frequency at least. One more Bloch cell keeps
     the angle fixed over its two frequencies (``fixed_angle``: ±k(f) per
-    frequency), in the permittivity on the direct solver.
+    frequency), in the permittivity and the nodes on the direct solver. The Bloch wave
+    vector itself is a cell input on both solvers and at a fixed angle.
     """
     return [
         Cell("driven_floquet_bloch", "eps_r", "direct", "uniform", "fixed_angle"),
+        Cell("driven_floquet_bloch", "nodes", "direct", "uniform", "fixed_angle"),
         *(
             Cell(problem, name, "direct", "uniform")
             for problem in FLOQUET_PROBLEMS
@@ -384,6 +408,18 @@ def _driven_floquet_cells() -> list[Cell]:
             Cell(problem, "eps_r", "bddc_gmres", "uniform")
             for problem in FLOQUET_PROBLEMS
         ),
+        # the Bloch wave vector, in the cell's plane: on both solvers, and
+        # with the angle held over the two frequencies
+        Cell("driven_floquet_bloch", "wave_vector", "direct", "uniform"),
+        Cell("driven_floquet_bloch", "wave_vector", "direct", "uniform", "fixed_angle"),
+        Cell("driven_floquet_bloch", "wave_vector", "bddc_gmres", "uniform"),
+        # eps_r and mu_r of the half-spaces behind the two faces, each a
+        # uniform field of its region (the medium's orders, weight and reading)
+        *(
+            Cell(problem, "half_space", "direct", "uniform")
+            for problem in FLOQUET_PROBLEMS
+        ),
+        Cell("driven_floquet_bloch", "half_space", "direct", "uniform", "fixed_angle"),
     ]
 
 
@@ -1083,6 +1119,10 @@ class Designs:
         return pc.f2_mesh(self._dir("floquet"))
 
     @functools.cached_property
+    def bloch_slab(self):
+        return bp.slab_mesh(self._dir("bloch_port_slab"))
+
+    @functools.cached_property
     def eigen_cell(self):
         return eigen_cell_mesh(self._dir("eigen_cell"))
 
@@ -1335,6 +1375,13 @@ STEPS = {
     "heat": 1e-2,
     # a two-port drive's incident powers (W) and phase (rad), O(1)
     "drive": 1e-2,
+    # the Bloch wave vector, rad/m: 2e-3 of k0 at the lowest frequency of the
+    # lumped cell G (`K0_G`), on a cell with no singularity of S in k nearer
+    # than k0. The fourth-order difference's relative error is a t^4 + 1.5 d / t
+    # with t = h / k0: the truncation is a ~ 0.64 (measured on f1), so 1e-11,
+    # and the round-off d ~ 2e-15 (one serial direct solve; 1e-12 across
+    # threads) gives 1.5e-12 .. 7.5e-10, both far under the 1e-6 gate.
+    "wave_vector": 2e-3 * 2 * math.pi * pc.G_FREQUENCIES[0] / scipy.constants.c,
 }
 #: Ranges a cell draws its own ``mu_r`` or ``tan_delta`` from (the other
 #: cells' designs carry neither).
@@ -2593,6 +2640,60 @@ def _periodic_material(d: Designs, cell: Cell, options, seed: int) -> Case:
     return Case(objective, values[name], rng, step=STEPS[name], taylor=taylor)
 
 
+def _periodic_wave_vector(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """S (or probed E) of G in its Bloch wave vector, in the plane of its pairs.
+
+    The input is ``(k_x, k_y)``: the phases read no normal component, which
+    the forward refuses. The variant ``"fixed_angle"`` holds the vector's
+    angle over G's two frequencies (``wave_vector_frequency`` the first).
+    """
+    model = pc.g(d.periodic)
+    rng = np.random.default_rng(30 + seed)
+    angle = cell.variant == "fixed_angle"
+    field = cell.variant == "field"
+    rows = [0, 1]
+
+    def objective(p):
+        problem = gfem.Driven(
+            frequency=pc.G_FREQUENCIES,
+            wave_vector=jnp.stack([p[0], p[1], 0.0 * p[0]]),
+            wave_vector_frequency=pc.G_FREQUENCIES[0] if angle else None,
+            keep_fields=pc.G_FREQUENCIES[1] if field else False,
+        )
+        return _periodic_value(cell, gfem.solve(model, problem, options=options), rows)
+
+    # the Taylor steps: 0.1 k0 down to 0.01 k0 leave a remainder of 1e-4
+    # relative at the smallest, far above the BDDC + GMRES error (1e-7)
+    return Case(
+        objective,
+        jnp.asarray(pc.G_K[:2]),
+        rng,
+        step=STEPS["wave_vector"],
+        taylor=50 * STEPS["wave_vector"],
+    )
+
+
+def _bloch_slab_wave_vector(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """S of the two-port wave-port slab in its Bloch wave vector (along x)."""
+    del cell
+    model = bp.slab_model(d.bloch_slab)
+    rng = np.random.default_rng(40 + seed)
+
+    def objective(p):
+        problem = gfem.Driven(
+            frequency=bp.F0, wave_vector=jnp.stack([p[0], 0.0 * p[0], 0.0 * p[0]])
+        )
+        return bp.s_objective(gfem.solve(model, problem, options=options).s.values)
+
+    return Case(
+        objective,
+        jnp.asarray(bp.K[:1]),
+        rng,
+        step=2e-3 * 2 * math.pi * bp.F0 / scipy.constants.c,
+        taylor=0.05 * 2 * math.pi * bp.F0 / scipy.constants.c,
+    )
+
+
 def _periodic_fill(d: Designs, cell: Cell, options, seed: int) -> Case:
     """S of G in the per-face fill of its sheet, which touches both pairs."""
     mesh = d.periodic
@@ -2660,12 +2761,182 @@ def _floquet_material(d: Designs, cell: Cell, options, seed: int) -> Case:
     return Case(objective, eps, rng, step=STEPS["eps_r"], taylor=3e-1, imaginary=True)
 
 
-def _floquet_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """F2's objective in the nodes of its ridge layer (interfaces included).
+def _floquet_wave_vector(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """F2's objective in its Bloch wave vector, in the plane of its pairs.
 
-    The raw node gradient, along directions on the nodes of the ridge layer
-    off the seams: the ridge's walls, top and bottom move, the Floquet
-    surfaces and the pairs do not.
+    The input is ``(k_x, k_y)`` (the phases read no normal component). The
+    step is ``2e-3 L``, ``L`` the distance in k to the nearest singularity
+    of S: the medium's wavenumber, or an order's in-plane wave number from
+    it (a Rayleigh anomaly), over both faces, every modelled order and both
+    frequencies. The fourth-order difference's relative error is
+    ``a t^4 + 1.5 delta / t`` with ``t = h / L``, ``a`` about 0.64 (measured
+    on the slab) and ``delta`` about 2e-15 (one serial direct solve; 1e-12
+    across threads): 1e-11 and at most 7.5e-10, both under the gate. At a
+    fixed angle the input is k at the first frequency, so the lower
+    frequency's distance in that input is ``L f0 / f``.
+    """
+    mesh = d.floquet
+    rng = np.random.default_rng(30 + seed)
+    model = pc.floquet_gradient_model(mesh, pc.floquet_gradient_design(mesh, rng))
+    fixed = cell.variant == "fixed_angle"
+    base = pc.floquet_gradient_problem(model, bloch=True, fixed_angle=fixed)
+    k = np.asarray(base.wave_vector, float)
+    f0 = pc.FLOQUET_FREQUENCIES[0]
+
+    def objective(p):
+        problem = gfem.Driven(
+            frequency=base.frequency,
+            wave_vector=jnp.stack([p[0], p[1], 0.0 * p[0]]),
+            wave_vector_frequency=f0 if fixed else None,
+            excite=base.excite,
+        )
+        return _floquet_value(gfem.solve(model, problem, options=options))
+
+    # the distance L of the nearest singularity, in the input's units
+    scales = [f / f0 if fixed else 1.0 for f in pc.FLOQUET_FREQUENCIES]
+    table = _floquet.order_table(
+        model,
+        pc.FLOQUET_FREQUENCIES,
+        [(s * k[0], s * k[1], 0.0) for s in scales],
+        options,
+    )
+    distance = np.inf
+    for t in table.values():
+        kappa = t.rows.wave_vector
+        kt = np.hypot(kappa @ t.face.frame[0], kappa @ t.face.frame[1])
+        medium = t.rows.wavenumber[:, None]
+        distance = min(
+            distance,
+            *(
+                (np.minimum(medium, np.abs(medium - kt))[i] / s).min()
+                for i, s in enumerate(scales)
+            ),
+        )
+    step = 2e-3 * float(distance)
+    # the directions are the polar angle's (along k_t) and the azimuth's: a
+    # random direction can sit where the curvature of S nearly vanishes (1e-3
+    # of the polar one), where a Taylor remainder is dominated by its cubic
+    # term and its slope reads 2.7 instead of 2
+    radial = k[:2] / np.hypot(*k[:2])
+    axes = [radial, np.array([-radial[1], radial[0]])]
+    return Case(
+        objective,
+        jnp.asarray(k[:2]),
+        rng,
+        step=step,
+        taylor=50 * step,
+        mask=lambda directions: axes[: len(directions)],
+    )
+
+
+#: The directions of the half-space cells, in (eps_r, mu_r) of the air then of
+#: the substrate: the air's eps_r, the substrate's mu_r and their normalized
+#: sum. A random direction can sit where the curvature of the objective nearly
+#: vanishes, where a Taylor remainder is dominated by its cubic term. The
+#: curvatures (second difference of the gradient along the direction, at five
+#: times the cell's step) measured on the cells (plain, Bloch, Bloch at a fixed
+#: angle), against the largest over seven candidates (the four axes, their sum, and two
+#: mixtures):
+#:   air eps_r        -1.32  +0.24  +0.17   (largest -1.46  -2.25  +0.26)
+#:   sub mu_r         -0.26  -2.25  -0.25
+#:   their sum / sqrt 2   -0.86  -0.83  -0.13
+#: so each direction keeps a curvature within a factor 10 of the largest of
+#: its cell, and a slope of 1e-2 or more (the sum of the four, whose slope is
+#: 4e-3 at a fixed angle, is left out).
+HALF_SPACE_DIRECTIONS = [
+    np.array([1.0, 0.0, 0.0, 0.0]),
+    np.array([0.0, 0.0, 0.0, 1.0]),
+    np.array([1.0, 0.0, 0.0, 1.0]) / np.sqrt(2),
+]
+
+
+def _floquet_half_space(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """F2's objective in eps_r and mu_r of the air and of the substrate.
+
+    The input is ``(eps_r, mu_r)`` of the air then of the substrate, each a
+    uniform `gfem.MaterialField` of its region: the half-spaces behind the
+    two Floquet faces. The wave vector is the one of the base media (the
+    incidence from the air at 20 and 30 degrees), a constant of the solve.
+    The step is ``2e-3 L``, ``L`` the distance in the input to the nearest
+    singularity of S: a property of zero, or an order's grazing value
+    :math:`p^*_o = |\\kappa_{o,t}|^2 / (k_0^2 q)` (q the other property of
+    the same medium), over both faces, every modelled order and both
+    frequencies; a direction moves each input by at most the step. The
+    fourth-order difference's relative error is ``a t^4 + 1.5 delta / t``
+    with ``t = h / L``, ``a`` about 0.64 (measured on the slab) and ``delta``
+    about 2e-15 (one serial direct solve): 1e-11 and at most 7.5e-10, both
+    under the gate. The modelled-order set must be the same over the whole
+    stencil, asserted here.
+    """
+    mesh = d.floquet
+    rng = np.random.default_rng(30 + seed)
+    model = pc.floquet_gradient_model(mesh, pc.floquet_gradient_design(mesh, rng))
+    base = pc.floquet_gradient_problem(
+        model,
+        bloch=cell.problem == "driven_floquet_bloch",
+        fixed_angle=cell.variant == "fixed_angle",
+    )
+    p0 = np.array([1.0, 1.0, pc.F1_EPS_SUB, 1.0])
+
+    def with_media(p):
+        out = model
+        for region in ("air", "sub"):
+            i = 0 if region == "air" else 2
+            field = gfem.MaterialField.uniform(region, out.materials[region])
+            field = dataclasses.replace(field, eps_r=p[i], mu_r=p[i + 1])
+            out = out.with_material(region, field)
+        return out
+
+    def objective(p):
+        return _floquet_value(gfem.solve(with_media(p), base, options=options))
+
+    f0 = pc.FLOQUET_FREQUENCIES[0]
+    fixed = cell.variant == "fixed_angle"
+    k = None if base.wave_vector is None else np.asarray(base.wave_vector, float)
+
+    def tables(p):
+        scales = [f / f0 if fixed else 1.0 for f in pc.FLOQUET_FREQUENCIES]
+        vectors = None if k is None else [(s * k[0], s * k[1], 0.0) for s in scales]
+        return _floquet.order_table(
+            with_media(p), pc.FLOQUET_FREQUENCIES, vectors, options
+        )
+
+    def orders(p):
+        return {s: (t.orders, tuple(t.modelled)) for s, t in tables(p).items()}
+
+    distance = np.inf
+    for t in tables(p0).values():
+        kappa = t.rows.wave_vector
+        kt2 = (kappa @ t.face.frame[0]) ** 2 + (kappa @ t.face.frame[1]) ** 2
+        k0 = 2 * np.pi * np.asarray(pc.FLOQUET_FREQUENCIES)[:, None] / scipy.constants.c
+        j = 0 if t.face.region == "air" else 2
+        for i, name in ((j, "eps_r"), (j + 1, "mu_r")):
+            other = p0[j + 1] if name == "eps_r" else p0[j]
+            star = kt2 / (k0**2 * other)
+            distance = min(distance, p0[i], float(np.abs(star - p0[i]).min()))
+    step = 2e-3 * float(distance)
+    for sign in (-2, 2):
+        for direction in HALF_SPACE_DIRECTIONS:
+            assert orders(p0 + sign * step * direction) == orders(p0)
+    return Case(
+        objective,
+        jnp.asarray(p0),
+        rng,
+        step=step,
+        taylor=50 * step,
+        mask=lambda directions: HALF_SPACE_DIRECTIONS[: len(directions)],
+    )
+
+
+def _floquet_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """F2's objective in the nodes of its ridge layer and of its Floquet faces.
+
+    The raw node gradient, along directions that move the ridge layer's nodes
+    off the seams (the ridge's walls, top and bottom, interfaces included)
+    and both Floquet faces: the nodes of a face move in its plane, the twins
+    of its rim together and a rim node along its rim (the pairs stay planes),
+    and the face translates along its normal as a whole. A bump of a face
+    is refused by the forward, so no direction has one.
     """
     mesh = d.floquet
     model = pc.floquet_gradient_model(
@@ -2685,7 +2956,13 @@ def _floquet_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
     weight = inside[:, None].astype(float)
 
     def mask(directions):
-        return [w / np.linalg.norm(w) for w in (dd * weight for dd in directions)]
+        out = []
+        for dd in directions:
+            w = dd * weight
+            for surface in ("z_max", "z_min"):
+                w = w + pc.floquet_face_motion(mesh, surface, dd, normal=True)
+            out.append(w / np.linalg.norm(w))
+        return out
 
     def objective(nodes):
         moved = jax.tree_util.tree_unflatten(
@@ -4240,11 +4517,15 @@ BUILDERS = {
             ("nodes", _periodic_nodes),
         )
     },
+    ("driven_periodic_bloch", "wave_vector"): _periodic_wave_vector,
+    ("driven_wave_bloch", "wave_vector"): _bloch_slab_wave_vector,
     **{
         (problem, name): builder
         for problem in FLOQUET_PROBLEMS
         for name, builder in (("eps_r", _floquet_material), ("nodes", _floquet_nodes))
     },
+    ("driven_floquet_bloch", "wave_vector"): _floquet_wave_vector,
+    **{(problem, "half_space"): _floquet_half_space for problem in FLOQUET_PROBLEMS},
     **{
         (problem, name): _eigen_periodic
         for problem in ("eigenmode_periodic_plain", "eigenmode_periodic_bloch")
@@ -5629,3 +5910,162 @@ def test_gradient_matrix_adaptive_face_gamma_alone_matches_the_uniform_gradient(
 
     got, want = gamma_gradient(adaptive), gamma_gradient(uniform)
     assert _relative_norm(got, want) <= 1e-6
+
+
+# --- wave ports under a Bloch wave vector ----------------------------------------
+
+#: The wave-port cells of a periodic cell (`bloch_port_cases`): the problem is
+#: one frequency at a wave vector (``bloch``, adjoint at -k) or a fixed-angle
+#: sweep of two frequencies at the same k (``angle``, one rule per frequency).
+#: The inputs a wave port's mode reads: the permittivity of the layer on its
+#: face, a Drude and a Lorentz law inside the cell and at the face, and the
+#: in-plane coordinates of the nodes of one and of both port faces.
+BLOCH_PORT_CELLS = [
+    (problem, name)
+    for problem in ("bloch", "angle")
+    for name in (
+        "eps_r-face",
+        *(f"law-{law}-{where}" for law in bp.LAWS for where in ("inner", "face")),
+        "nodes-p1",
+        "nodes-p1p2",
+    )
+]
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    return bp.slab_mesh(tmp_path_factory.mktemp("bloch_port_slab"))
+
+
+def _bloch_port_case(mesh, problem_name, name, seed) -> Case:
+    """The cell's objective of the slab's S in its input, and the input."""
+    options = tight("direct")
+    problem = bp.problem(problem_name)
+    base = bp.slab_model(mesh)
+    rng = np.random.default_rng(seed)
+    kind, *rest = name.split("-")
+
+    def value(model):
+        return bp.s_objective(gfem.solve(model, problem, options=options).s.values)
+
+    if kind == "eps_r":
+        n = len(mesh.elements("face"))
+        p0 = jnp.asarray(rng.uniform(3.5, 4.5, n) * (1 - 0.02j))
+
+        def objective(eps):
+            m = base.with_material("face", gfem.MaterialField(eps_r=eps))
+            return value(m.replace(mesh=jax.lax.stop_gradient(m.mesh)))
+
+        return Case(objective, p0, rng, step=STEPS["eps_r"], taylor=0, imaginary=True)
+    if kind == "law":
+        law, where = bp.LAWS[rest[0]], rest[1]
+
+        def objective(t):
+            m = base.with_material(where, gfem.Material(eps_r=bp.scaled_law(law, t)))
+            return value(m.replace(mesh=jax.lax.stop_gradient(m.mesh)))
+
+        return _law_case(objective, law, seed)
+    nodes = bp.face_nodes(mesh, *("p1", "p2")[: 2 if rest[0] == "p1p2" else 1])
+
+    def objective(t):
+        return value(bp.moved(base, nodes, t))
+
+    p0 = jnp.zeros(2 * len(nodes))
+    return Case(objective, p0, rng, step=STEPS["nodes"], taylor=0)
+
+
+def _relative_errors(case: Case, steps, n_directions):
+    """Per step, the worst relative error of ``grad . d`` against the difference."""
+    grad = jax.grad(case.objective)(case.p)
+    worst = []
+    for h in steps:
+        errors = []
+        for d in case.directions(n_directions):
+            fd = derivative(case.objective, case.p, d, h)
+            got = float(jnp.real(jnp.sum(jnp.asarray(grad) * d)))
+            errors.append(abs(got - fd) / abs(fd))
+        worst.append(max(errors))
+    return worst
+
+
+@pytest.mark.parametrize(
+    ("problem", "name"), BLOCH_PORT_CELLS, ids=["-".join(c) for c in BLOCH_PORT_CELLS]
+)
+def test_gradient_matrix_wave_ports_under_a_wave_vector_match_central_differences(
+    slab, problem, name, record_property
+):
+    # The step is the matrix's (`STEPS`): the truncation of the fourth-order
+    # difference is (h / L)^4 about 1e-11 and its round-off 1.5 delta / h about
+    # 1e-12 to 1e-13 at the direct solve's delta of 1e-15, both far under the
+    # 1e-6 gate. Halving the step must keep the error under the gate too; the
+    # two errors are recorded: flat means round-off bound, a drop of about 16
+    # truncation bound.
+    case = _bloch_port_case(slab, problem, name, seed=0)
+    h = case.step
+    errors = _relative_errors(case, (h, h / 2), 3 if case.imaginary else 2)
+    record_property("relative_error_at_h", errors[0])
+    record_property("relative_error_at_half_h", errors[1])
+    assert max(errors) < GATE, f"errors at h and h/2: {errors}"
+
+
+#: The Bloch wave vector's cells, each also at half the step.
+WAVE_VECTOR_CELLS = [c for c in CELLS if c.input == "wave_vector"]
+
+
+@pytest.mark.parametrize("cell", WAVE_VECTOR_CELLS, ids=str)
+def test_gradient_matrix_wave_vector_errors_at_h_and_half_h(
+    designs, cell, record_property
+):
+    # The step is `STEPS["wave_vector"]` (derivation there). Halving it must
+    # keep the error under the gate: flat means round-off bound, a drop of
+    # about 16 truncation bound. Both errors are recorded.
+    case = _case(designs, cell, production=False)
+    h = case.step
+    errors = _relative_errors(case, (h, h / 2), 2)
+    record_property("relative_error_at_h", errors[0])
+    record_property("relative_error_at_half_h", errors[1])
+    assert max(errors) < GATE, f"{cell}: errors at h and h/2: {errors}"
+
+
+#: The Floquet faces' node cells, each also at half the step.
+FLOQUET_NODE_CELLS = [
+    c for c in CELLS if c.problem in FLOQUET_PROBLEMS and c.input == "nodes"
+]
+
+
+@pytest.mark.parametrize("cell", FLOQUET_NODE_CELLS, ids=str)
+def test_gradient_matrix_floquet_nodes_errors_at_h_and_half_h(
+    designs, cell, record_property
+):
+    # The step is 2e-9 m (L / 75 on the cell's 0.15 um elements): the
+    # fourth-order difference's relative error is h^4 |J^(5)| / (30 |J'|) +
+    # 1.5 delta / h, measured 6e-9 of truncation on the hardest direction and
+    # 5e-8 of round-off at 2.5e-10 m (so 6e-9 at h), both far under the gate.
+    # Halving the step must keep the error under the gate: flat means round-off
+    # bound, a drop of about 16 truncation bound. Both errors are recorded.
+    case = _case(designs, cell, production=False)
+    h = case.step
+    errors = _relative_errors(case, (h, h / 2), 2)
+    record_property("relative_error_at_h", errors[0])
+    record_property("relative_error_at_half_h", errors[1])
+    assert max(errors) < GATE, f"{cell}: errors at h and h/2: {errors}"
+
+
+#: The half-space cells, each also at half the step.
+HALF_SPACE_CELLS = [c for c in CELLS if c.input == "half_space"]
+
+
+@pytest.mark.parametrize("cell", HALF_SPACE_CELLS, ids=str)
+def test_gradient_matrix_half_space_errors_at_h_and_half_h(
+    designs, cell, record_property
+):
+    # The step is 2e-3 L (derivation in `_floquet_half_space`): truncation
+    # 1e-11 and round-off at most 7.5e-10, both far under the gate. Halving
+    # the step must keep the error under the gate too: flat means round-off
+    # bound, a drop of about 16 truncation bound. Both errors are recorded.
+    case = _case(designs, cell, production=False)
+    h = case.step
+    errors = _relative_errors(case, (h, h / 2), 3)
+    record_property("relative_error_at_h", errors[0])
+    record_property("relative_error_at_half_h", errors[1])
+    assert max(errors) < GATE, f"{cell}: errors at h and h/2: {errors}"

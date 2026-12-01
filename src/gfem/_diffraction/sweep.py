@@ -12,10 +12,10 @@ from typing import TYPE_CHECKING, Any, overload
 import numpy as np
 
 from gfem import _floquet, _progress
-from gfem._checks import check_fixed
+from gfem._checks import check_fixed, is_traced
 from gfem._pytree import register_fields
 from gfem._text import hertz_band
-from gfem.errors import UnrequestedOrderWarning
+from gfem.errors import NonDifferentiableError, UnrequestedOrderWarning
 
 if TYPE_CHECKING:
     import os
@@ -29,8 +29,10 @@ if TYPE_CHECKING:
 __all__ = ["AngleSweepResult", "angle_sweep"]
 
 _TRACED = (
-    "angle_sweep: theta and phi must be fixed numbers: each incidence is a "
-    "constant of its solve, not a design variable"
+    "angle_sweep: theta and phi must be fixed numbers. To differentiate with "
+    "respect to an incidence angle, solve that incidence with "
+    "gfem.Driven(frequency, wave_vector=model.bloch_wave_vector(surface, "
+    "f_ref, theta=theta, phi=phi), wave_vector_frequency=f_ref)."
 )
 #: At most this many incidences are listed in the unrequested-order warning.
 _LISTED = 4
@@ -287,12 +289,19 @@ def angle_sweep(
     from gfem.problems import Driven
 
     who = "angle_sweep"
-    check_fixed((theta, phi), _TRACED)
+    if is_traced((theta, phi)):
+        raise NonDifferentiableError(_TRACED)
     check_fixed(frequency, f"{who}: frequency must be fixed numbers")
     t, p = _flat_angles(theta, phi)
     options = SolverOptions() if options is None else options
     grid = Driven(frequency).frequency
     f_ref = grid[0]
+    _floquet.check_medium_fixed(
+        model._face(surface, who),  # noqa: SLF001
+        who,
+        "the angles' wave vectors, their dedupe and the pre-solve checks read "
+        "it as a number",
+    )
     # the range checks of `bloch_wave_vector`, for every incidence
     vectors = [
         model.bloch_wave_vector(surface, f_ref, theta=float(a), phi=float(b))

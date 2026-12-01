@@ -1027,6 +1027,11 @@ Diffraction efficiency
   {term}`diffraction order` and polarization: $|S|^2$ of its
   {term}`Floquet port`'s row. See {doc}`recipes/diffraction-efficiency`.
 
+Angular sensitivity
+  The derivative of a periodic cell's result with respect to the incidence
+  angles $\theta$ and $\varphi$, taken through the {term}`Bloch wave vector` they
+  set. See {doc}`recipes/floquet-ports`.
+
 Rayleigh anomaly
   The frequency or angle at which a {term}`diffraction order` grazes its face
   ($|\boldsymbol{\kappa}|$ equal to the medium's wavenumber), changing from evanescent to

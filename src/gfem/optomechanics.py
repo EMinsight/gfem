@@ -29,7 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants
 
-from gfem._checks import is_staging, is_traced
+from gfem._checks import host_zero, is_staging, is_traced
 from gfem._dim2 import refuse_entry
 from gfem._materials import Material
 from gfem._optical_shift import (
@@ -782,24 +782,7 @@ def _check_walls(
             raise ValueError(message)
         return np.zeros((), np.float64)
 
-    return w + _host_zero(host, value)
-
-
-def _host_zero(host: Any, value: jax.Array) -> jax.Array:
-    """A zero that depends on ``host(value)``, which raises at run time.
-
-    ``host`` returns a float64 scalar zero. The zero is added to the quantity
-    to protect (a value that is not used is removed before it runs), and it
-    carries no derivative. ``vmap_method="sequential"`` runs the check per
-    batch element.
-    """
-    flag = jax.pure_callback(
-        host,
-        jax.ShapeDtypeStruct((), jnp.float64),
-        value,
-        vmap_method="sequential",
-    )
-    return jax.lax.stop_gradient(flag)
+    return w + host_zero(host, value)
 
 
 def _parts(
@@ -1386,7 +1369,7 @@ def _refuse_lossless(
         refuse(np.asarray(im))
         return np.zeros((), np.float64)
 
-    return omega + _host_zero(host, value)
+    return omega + host_zero(host, value)
 
 
 def brillouin_gain(

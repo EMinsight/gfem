@@ -263,6 +263,10 @@ class Piece:
             element: a perfectly matched layer's stretch composed into a
             volume piece (shape gradients read it at the moved quadrature
             points).
+        shape: ``"surface"`` for a ``"port"`` piece whose form shape
+            gradients differentiate as a surface form (a Floquet surface's
+            Robin term): power flow and cross sections still skip it, the
+            node pass reads it. ``None`` otherwise.
 
     Raises:
         ValueError: ``theta`` does not give one scalar: the term is not
@@ -300,6 +304,7 @@ class Piece:
         dataclasses.field(default=None, compare=False)
     )
     points: str | None = None
+    shape: Literal["surface"] | None = dataclasses.field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         """Check that θ is a scalar function of ω."""

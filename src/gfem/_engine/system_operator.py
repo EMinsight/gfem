@@ -488,6 +488,10 @@ class SystemOperator:
         By object identity, so that the entry cache counts each once.
         """
         held = {id(c.vectors): int(c.vectors.nbytes) for c in self.surfaces}
+        for c in self.surfaces:
+            kept = getattr(c, "projections", None)
+            if kept is not None:
+                held[id(kept)] = int(kept.nbytes)
         systems = [self]
         if self._transposed_system is not None:
             systems.append(self._transposed_system)

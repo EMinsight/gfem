@@ -35,10 +35,24 @@ _C0 = 299792458.0
 _UNIFORM_RTOL = 1e-6
 
 _CONSTANTS = (
-    "ApertureField: {name} must be fixed numbers: sample positions, frequencies, "
-    "index and distance are constants of the field. Build them outside "
+    "ApertureField: {name} must be fixed numbers: sample positions, frequencies "
+    "and index are constants of the field. Build them outside "
     "jax.grad, jax.jit or jax.vmap."
 )
+
+
+_DISTANCE_SHAPE = (
+    "{who}: distance must be one real length in m, got shape {shape} and dtype "
+    "{dtype}; vmap over several distances."
+)
+
+
+def _check_traced_distance(who: str, distance: Any) -> None:
+    """A traced distance is one real scalar; its range is not checked."""
+    shape = jnp.shape(distance)
+    dtype = jnp.result_type(distance)
+    if shape != () or jnp.issubdtype(dtype, jnp.complexfloating):
+        raise ValueError(_DISTANCE_SHAPE.format(who=who, shape=shape, dtype=dtype))
 
 
 def _axis(name: str, value: Any) -> np.ndarray:
@@ -81,13 +95,15 @@ class ApertureField:
             one-axis aperture.
         index: Refractive index of the half-space the field propagates into.
         distance: Distance in m from the outgoing reference plane (0 at the
-            aperture).
+            aperture). It is a pytree leaf with ``values``: a concrete value
+            is a finite float :math:`\ge 0`, a traced one is one real scalar
+            and is only a label of the plane.
 
     Raises:
         ValueError: The shapes, the sample spacing, the frequencies, the
             index or the distance are not valid.
-        NonDifferentiableError: A position, frequency, index or distance is
-            traced by JAX (only ``values`` is a design-dependent input).
+        NonDifferentiableError: A position, frequency or index is traced by
+            JAX (``values`` and ``distance`` are the pytree leaves).
     """
 
     values: jax.Array
@@ -95,10 +111,10 @@ class ApertureField:
     x: np.ndarray
     y: np.ndarray | None = None
     index: float = 1.0
-    distance: float = 0.0
+    distance: float | jax.Array = 0.0
 
     def __post_init__(self) -> None:
-        for name in ("frequency", "x", "y", "index", "distance"):
+        for name in ("frequency", "x", "y", "index"):
             if is_traced(getattr(self, name)):
                 raise NonDifferentiableError(_CONSTANTS.format(name=name))
         values = jnp.asarray(self.values)
@@ -134,12 +150,16 @@ class ApertureField:
             raise ValueError(
                 f"ApertureField: index must be a finite number > 0, got {self.index!r}."
             )
-        distance = float(self.distance)
-        if not (math.isfinite(distance) and distance >= 0):
-            raise ValueError(
-                "ApertureField: distance must be a finite length >= 0 in m, "
-                f"got {self.distance!r}."
-            )
+        if is_traced(self.distance):
+            _check_traced_distance("ApertureField", self.distance)
+            distance = self.distance
+        else:
+            distance = float(self.distance)
+            if not (math.isfinite(distance) and distance >= 0):
+                raise ValueError(
+                    "ApertureField: distance must be a finite length >= 0 in m, "
+                    f"got {self.distance!r}."
+                )
         object.__setattr__(self, "values", values)
         object.__setattr__(self, "frequency", readonly(freq))
         object.__setattr__(self, "x", x)
@@ -156,7 +176,7 @@ class ApertureField:
         return jnp.sum(jnp.abs(self.values) ** 2, axis=1)
 
 
-register_fields(ApertureField, ("values",))
+register_fields(ApertureField, ("values", "distance"))
 
 
 def _wavenumber_z(q2: np.ndarray, k: float) -> np.ndarray:
@@ -167,28 +187,66 @@ def _wavenumber_z(q2: np.ndarray, k: float) -> np.ndarray:
     )
 
 
-def _transfer(field: ApertureField, distance: float, padded: tuple[int, ...]):
-    """Band-limited transfer function, shape ``(n_freq, *padded)``, host NumPy."""
+def _grids(
+    field: ApertureField, padded: tuple[int, ...]
+) -> tuple[tuple[Any, ...], list[float], np.ndarray]:
+    """The angular-frequency grids, the sample pitches and :math:`|q|^2` (NumPy)."""
     axes = (field.x,) if field.y is None else (field.x, field.y)
     pitches = [float(a[1] - a[0]) for a in axes]
     qs = [
         2 * np.pi * np.fft.fftfreq(n, p) for n, p in zip(padded, pitches, strict=True)
     ]
-    grids = np.meshgrid(*qs, indexing="ij")
+    grids = tuple(np.meshgrid(*qs, indexing="ij"))
     q2 = np.sum([g**2 for g in grids], axis=0)
-    out = np.empty((len(field.frequency), *padded), dtype=complex)
-    for i, f in enumerate(field.frequency):
-        k = 2 * np.pi * field.index * float(f) / _C0
-        kz = _wavenumber_z(q2, k)
-        h = np.exp(-1j * kz * distance)
+    return grids, pitches, q2
+
+
+def _kz_per_frequency(field: ApertureField, q2: np.ndarray) -> list[np.ndarray]:
+    """:math:`k_z` on the grid for each frequency (NumPy)."""
+    return [
+        _wavenumber_z(q2, 2 * np.pi * field.index * float(f) / _C0)
+        for f in field.frequency
+    ]
+
+
+def _band_limit(
+    field: ApertureField,
+    distance,
+    padded: tuple[int, ...],
+    xp=jnp,
+    kzs: list[np.ndarray] | None = None,
+):
+    r"""The band-limit mask, shape ``(n_freq, *padded)``; the one `_transfer` applies.
+
+    Component :math:`i` is kept when :math:`d|q_i| \le L_i\,\mathrm{Re}\,k_z/2`
+    or when it is evanescent. ``xp`` is `jax.numpy` (traced ``distance``) or
+    NumPy (a concrete one). ``kzs`` are the :math:`k_z` of each frequency when
+    the caller has them already.
+    """
+    grids, pitches, q2 = _grids(field, padded)
+    if kzs is None:
+        kzs = _kz_per_frequency(field, q2)
+    keeps = []
+    for kz in kzs:
         propagating = np.real(kz) > 0
-        keep = np.ones(q2.shape, dtype=bool)
+        rkz = np.maximum(np.real(kz), 1e-300)
+        keep = xp.ones(kz.shape, dtype=bool)
         for g, n, p in zip(grids, padded, pitches, strict=True):
-            keep &= ~propagating | (
-                distance * np.abs(g) <= 0.5 * n * p * np.maximum(np.real(kz), 1e-300)
-            )
-        out[i] = np.where(keep, h, 0.0)
-    return out
+            keep = keep & (~propagating | (distance * np.abs(g) <= 0.5 * n * p * rkz))
+        keeps.append(keep)
+    return xp.stack(keeps)
+
+
+def _transfer(field: ApertureField, distance, padded: tuple[int, ...]):
+    r"""Band-limited transfer function, shape ``(n_freq, *padded)``.
+
+    JAX in the distance, NumPy constants otherwise: :math:`\partial/\partial d`
+    of :math:`e^{-ik_zd}` is :math:`-ik_z e^{-ik_zd}` at a fixed band limit.
+    """
+    _, _, q2 = _grids(field, padded)
+    kz = np.stack(_kz_per_frequency(field, q2))
+    keep = _band_limit(field, distance, padded, jnp, list(kz))
+    return jnp.where(keep, jnp.exp(-1j * kz * distance), 0.0)
 
 
 def propagate(
@@ -206,15 +264,21 @@ def propagate(
     cropped back to the input grid. A one-axis aperture propagates along
     :math:`\hat e_1` only.
 
-    The transfer function is a host NumPy constant, so the whole map is a
-    linear JAX operation on ``values``: `jax.jit`, `jax.grad` and `jax.vmap`
-    work through it. Padding 2 keeps the focal spot of a lens within
-    :math:`1.4\times10^{-4}` of the peak and the field across the footprint
-    within :math:`1.1\times10^{-3}`; padding 3 gives :math:`4\times10^{-5}`.
+    The map is linear in ``values`` and differentiable in ``distance``
+    (:math:`\partial/\partial d = -ik_z` per component) at a fixed band limit,
+    whose dropped components change in steps as the distance grows:
+    `jax.jit`, `jax.grad` and `jax.vmap` work through both. Padding 2 keeps the
+    focal spot of a lens within :math:`1.4\times10^{-4}` of the peak and the
+    field across the footprint within :math:`1.1\times10^{-3}`; padding 3 gives
+    :math:`4\times10^{-5}`.
 
     Args:
         field: The field to propagate.
-        distance: Propagation distance in m, :math:`\ge 0`; a fixed number.
+        distance: Propagation distance in m, :math:`\ge 0`; differentiable. A
+            concrete negative distance raises `ValueError`. A traced value
+            has no host check (it is unknown while tracing under ``jit``,
+            ``grad`` or ``vmap``), so a negative one gives NaN in the value
+            and the gradient, never a silent back-propagation.
         padding: FFT window as a multiple of the aperture's width, :math:`\ge 1`;
             a fixed number.
 
@@ -225,24 +289,28 @@ def propagate(
     Raises:
         TypeError: ``field`` is not an `ApertureField`.
         ValueError: ``distance`` or ``padding`` is not valid.
-        NonDifferentiableError: ``distance`` or ``padding`` is traced.
+        NonDifferentiableError: ``padding`` is traced.
     """
     if not isinstance(field, ApertureField):
         raise TypeError(
             "propagate needs a gfem.diffraction.ApertureField, got "
             f"{type(field).__name__}."
         )
-    if is_traced(distance) or is_traced(padding):
+    if is_traced(padding):
         raise NonDifferentiableError(
-            "propagate: distance and padding must be fixed numbers: the transfer "
-            "function is built once, outside the trace. Build them outside "
-            "jax.grad, jax.jit or jax.vmap."
+            "propagate: padding must be a fixed number: it sets the size of the "
+            "FFT window. Build it outside jax.grad, jax.jit or jax.vmap."
         )
-    d = _real(distance)
-    if d is None or d < 0:
-        raise ValueError(
-            f"propagate: distance must be a finite length >= 0 in m, got {distance!r}."
-        )
+    if is_traced(distance):
+        _check_traced_distance("propagate", distance)
+        d = distance
+    else:
+        d = _real(distance)
+        if d is None or d < 0:
+            raise ValueError(
+                "propagate: distance must be a finite length >= 0 in m, got "
+                f"{distance!r}."
+            )
     pad = _real(padding)
     if pad is None or pad < 1:
         raise ValueError(
@@ -259,6 +327,9 @@ def propagate(
     axes = tuple(range(-nd, 0))
     spec = jnp.fft.fftn(jnp.pad(field.values, pads), axes=axes)
     out = jnp.fft.ifftn(spec * h, axes=axes)
+    if is_traced(distance):
+        # NaN in value and gradient, not a silent back-propagation
+        out = out * jnp.where(d >= 0, 1.0, jnp.nan)
     crop = (
         slice(None),
         slice(None),

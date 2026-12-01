@@ -51,6 +51,7 @@ from gradient_cases import (
     wave_guide,
     wave_resonator,
 )
+from second_order_cases import slab_mesh, slab_model
 
 import gfem
 from gfem._adjoint import solve_vjp
@@ -652,12 +653,19 @@ EXPECTED |= {
 # Floquet ports (F1's slab between Floquet ports on both faces, the design
 # the slab, away from both faces; plain and at a conical Bloch wave vector):
 # S differentiates like the periodic line's, in the materials and the node
-# coordinates; z_ref (the orders' wave impedances) and every leaf of the
-# diffraction orders are constants of the solve. The half-space's
-# medium, the incidence and the Floquet surfaces' nodes raise (`OUT_OF_SCOPE`).
+# coordinates. The half-spaces behind the faces are uniform fields of air and
+# sub: their eps_r and mu_r differentiate (S, the wave impedances z_ref, and
+# the propagation constant, index and polar angle of the orders behind the
+# face), their loss is refused while tracing (the orders are plane waves of a
+# lossless medium) and their other properties are read by nothing. The
+# orders' frequency, wave vector and propagating flag are constants of the
+# solve, and the incidence raises (`OUT_OF_SCOPE`), and so does a move of a
+# Floquet surface that bends it off its plane (an in-plane move and a rigid
+# translation along its normal differentiate).
 FLOQUET_PORTS = ("R_TE", "R_TM", "T_TE", "T_TM")
 DIFFRACTION_ORDER_OUTPUTS = (
     "frequency",
+    "index",
     "wave_vector",
     "gamma",
     "propagating",
@@ -683,6 +691,81 @@ EXPECTED |= {
         ),
     )
     for kind in [("nodes",)] + [("material", "slab", p) for p in ALL_PROPERTIES]
+}
+
+#: The surface each Floquet port reads (its half-space is the region behind it).
+FLOQUET_PORT_REGION = {"R": "air", "T": "sub"}
+
+
+def _half_space_outcome(problem, out, region, prop):
+    """The outcome of ``out`` against ``prop`` of a half-space behind a Floquet face."""
+    if prop in ("tan_delta", "conductivity"):
+        return RAISES
+    if prop not in ("eps_r", "mu_r"):
+        return ZERO
+    if out in ("s.values", "s.z_ref"):
+        return GRADIENT
+    port, leaf = out.removeprefix("diffraction_orders.").rsplit(".", 1)
+    # the orders behind the face: kappa is the incidence's, fixed
+    if FLOQUET_PORT_REGION[port[0]] == region and leaf in ("gamma", "index"):
+        return GRADIENT
+    # theta is the order's polar angle: 0 at normal incidence, whatever the medium
+    if FLOQUET_PORT_REGION[port[0]] == region and leaf == "theta":
+        return GRADIENT if problem == "driven_floquet_bloch" else ZERO
+    return ZERO
+
+
+EXPECTED |= {
+    (problem, out, ("material", region, prop)): _half_space_outcome(
+        problem, out, region, prop
+    )
+    for problem in ("driven_floquet_plain", "driven_floquet_bloch")
+    for out in sorted({out for name, out, _ in EXPECTED if name == problem})
+    for region in ("air", "sub")
+    for prop in ALL_PROPERTIES
+}
+
+# The Bloch wave vector is a leaf of the problem. On a lumped-port cell it
+# differentiates (the volume term of the periodic expansion: S and the kept
+# fields read it, nothing else does). With Floquet ports it also moves the
+# orders' wave vectors: S, the wave impedances (z_ref) and the orders' wave
+# vector, normal propagation constant and angles differentiate, while their
+# frequency and the propagating flag are constant of the solve.
+WAVE_VECTOR_KIND = ("problem", "._wave_vector")
+
+
+def _wave_vector_outcome(problem, out):
+    """The outcome of ``out`` against the wave vector on a Bloch cell."""
+    if problem == "driven_floquet_bloch" and out.startswith("diffraction_orders."):
+        leaf = out.rsplit(".", 1)[1]
+        return ZERO if leaf in ("frequency", "index", "propagating") else GRADIENT
+    if problem == "driven_floquet_bloch" and out == "s.z_ref":
+        return GRADIENT
+    return GRADIENT if out == "s.values" or out.endswith("coefficients") else ZERO
+
+
+EXPECTED |= {
+    (problem, out, WAVE_VECTOR_KIND): _wave_vector_outcome(problem, out)
+    for problem in ("driven_periodic_bloch", "driven_floquet_bloch")
+    for out in sorted({out for name, out, _ in EXPECTED if name == problem})
+}
+# Each kept field carries the vector as a leaf: the nodes and the materials
+# never move it (an exact zero).
+EXPECTED |= {
+    (problem, out.replace("coefficients", "_wave_vector"), kind): (
+        _wave_vector_outcome(problem, out) if kind == WAVE_VECTOR_KIND else ZERO
+    )
+    for problem in ("driven_periodic_bloch", "driven_floquet_bloch")
+    for out in sorted(
+        {
+            out
+            for name, out, _ in EXPECTED
+            if name == problem and out.endswith("coefficients")
+        }
+    )
+    for kind in sorted(
+        {kind for name, _, kind in EXPECTED if name == problem}, key=repr
+    )
 }
 
 # A shared port surface (two requested modes at each end of a hybrid line):
@@ -2041,10 +2124,18 @@ def driven_periodic_cases(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def driven_floquet_cases(tmp_path_factory):
-    # F1 (coarse): a material field over its slab, plain and at F1's conical
-    # incidence from the air
+    # F1 (coarse): a material field over its slab, uniform fields of every
+    # property on the half-spaces (lossless and real, as a Floquet port needs
+    # them), plain and at F1's conical incidence from the air
     mesh = pc.f1_mesh(tmp_path_factory.mktemp("f1_table"))
     model = pc.f1(mesh).with_material("slab", _field(mesh, "slab"))
+    for region, eps_r in (("air", 1.0), ("sub", pc.F1_EPS_SUB)):
+        values = ALL_PROPERTIES | {
+            "eps_r": eps_r,
+            "tan_delta": 0.0,
+            "conductivity": 0.0,
+        }
+        model = model.with_material(region, gfem.MaterialField(**values))
     k = model.bloch_wave_vector(
         "z_max", pc.F1_FREQUENCY, theta=pc.F1_THETA, phi=pc.F1_PHI
     )
@@ -2985,7 +3076,12 @@ def _objective(model, problem, out_path, index):
             if p == out_path
         ]
         weights = np.random.default_rng(1).uniform(0.5, 1.5, np.shape(value))
-        return jnp.sum(jnp.real(value) * weights)
+        # a propagating order's gamma is purely imaginary (e^{+i omega t}):
+        # its real part is a constant 0 whatever moves, so read the imaginary
+        name = jax.tree_util.keystr(out_path)
+        imaginary = "diffraction_orders" in name and name.endswith(".gamma")
+        part = jnp.imag if imaginary else jnp.real
+        return jnp.sum(part(value) * weights)
 
     return objective, leaves[index]
 
@@ -3438,14 +3534,14 @@ def _out_bessel_traced_center(_request):
     jax.grad(objective)(0.0)
 
 
-def _out_propagate_distance(_request):
-    # the transfer function is built once, outside the trace (raised by propagate)
+def _out_propagate_padding(_request):
+    # the padding sets the FFT window's size (raised by propagate)
     from gfem import diffraction as dif
 
     x = (np.arange(8) - 3.5) * 0.5e-6
     values = np.ones((1, 2, 8), dtype=complex)
     field = dif.ApertureField(values, [3e14], x, None, 1.0, 0.0)
-    jax.grad(lambda d: dif.propagate(field, d).intensity.sum())(1e-5)
+    jax.grad(lambda p: dif.propagate(field, 1e-5, padding=p).intensity.sum())(2.0)
 
 
 def _out_cell_response_design(request):
@@ -3468,40 +3564,6 @@ def _out_cell_response_design(request):
         return jnp.sum(response.values.real)
 
     jax.grad(objective)(5.0)
-
-
-def _out_bloch_wave_vector_angle(request):
-    # the incidence of a Floquet port is a constant of the solve
-    edges = (np.linspace(0, 1, 3), np.linspace(0, 1, 3), np.linspace(0, 1, 3))
-    path = sm.write_msh22(
-        request.getfixturevalue("tmp_path") / "cell.msh", sm.periodic_cell(edges)
-    )
-    model = gfem.Model(
-        gfem.Mesh.from_gmsh(path),
-        materials={"cell": gfem.Material()},
-        boundaries=[
-            gfem.Periodic(("x_min", "x_max")),
-            gfem.Periodic(("y_min", "y_max")),
-        ],
-    )
-
-    def objective(theta):
-        return model.bloch_wave_vector("z_max", 2e14, theta=theta)[0]
-
-    jax.grad(objective)(0.3)
-
-
-def _out_law_under_a_bloch_wave_vector(request):
-    model, problem = request.getfixturevalue("driven_periodic_cases")[
-        "driven_periodic_bloch"
-    ]
-
-    def objective(eps_inf):
-        law = dataclasses.replace(TABLE_LAW, eps_inf=eps_inf)
-        m = model.with_material("cell", gfem.Material(eps_r=law))
-        return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
-
-    jax.make_jaxpr(jax.grad(objective))(2.0)
 
 
 def _out_law_of_a_blend_end(_request):
@@ -3654,23 +3716,6 @@ def _out_driven_port_mode_residual(request):
     jax.make_jaxpr(jax.grad(objective))(
         jnp.full(len(model.mesh.elements("dielectric")), 2.0)
     )
-
-
-def _out_port_face_design_under_bloch(**problem):
-    def call(request):
-        model = request.getfixturevalue("bloch_wave_port_model")
-        driven = gfem.Driven(frequency=10e9, wave_vector=(1e2, 0.0, 0.0), **problem)
-
-        def objective(eps):
-            m = model.with_material("cell", gfem.MaterialField(eps_r=eps))
-            m = m.replace(mesh=jax.lax.stop_gradient(m.mesh))
-            return jnp.sum(jnp.abs(gfem.solve(m, driven).s.values) ** 2)
-
-        jax.make_jaxpr(jax.grad(objective))(
-            jnp.full(len(model.mesh.elements("cell")), 2.0)
-        )
-
-    return call
 
 
 def _moved_port_objective(model, value):
@@ -4142,14 +4187,30 @@ def _out_traced_pml_knob(knob):
 
 
 def _out_driven_traced_wave_vector(request):
-    # the wave vector is static: a Bloch phase is not a design variable
-    model, _ = request.getfixturevalue("driven_periodic_cases")["driven_periodic_bloch"]
+    # a polarization source pins the Bloch wave vector to its pumps' (gate 1,
+    # at construction: raised while the function is traced)
+    mesh = slab_mesh(
+        request.getfixturevalue("tmp_path_factory").mktemp("pol") / "c.msh", 10
+    )
+    pump_model = slab_model(mesh, 2.2, chi2=True)
+    options = gfem.SolverOptions(order=2, threads=1, linear_solver="direct")
+    pump = gfem.solve(
+        pump_model,
+        gfem.Driven([3e14], excite="z_min TM", keep_fields=True),
+        options=options,
+    )
+    source = gfem.second_order_polarization(
+        pump_model, gfem.Pump(pump, 3e14, incident_power=1.0)
+    )
+    model = slab_model(mesh, 2.2, chi2=False)
 
-    def objective(kx):
-        problem = gfem.Driven(frequency=5e9, wave_vector=(kx, 0.0, 0.0))
-        return jnp.sum(jnp.abs(gfem.solve(model, problem).s.values) ** 2)
+    def objective(v):
+        problem = gfem.Driven(
+            source.frequency, excite=(), sources=source, wave_vector=v
+        )
+        return jnp.sum(jnp.abs(gfem.solve(model, problem, options=options).s.values))
 
-    jax.grad(objective)(pc.C1_K[0])
+    jax.grad(objective)(jnp.zeros(3))
 
 
 def _out_driven_traced_wave_vector_frequency(request):
@@ -4233,20 +4294,87 @@ def _floquet_slab_objective(model, problem, options=None):
 
 
 def _out_material_of_a_floquet_half_space(request):
-    # the medium behind a Floquet surface fixes its orders: raised while tracing
+    # one medium behind a Floquet surface, not one value per element: refused
+    # when the model is built, naming the uniform field
     model = request.getfixturevalue("floquet_cell")
     n = len(model.mesh.elements("air"))
+    model.with_material("air", gfem.MaterialField(eps_r=jnp.ones(n)))
+
+
+def _out_traced_loss_of_a_floquet_half_space(request, name):
+    # the orders are plane waves of a lossless medium: its loss has no
+    # derivative, refused while tracing (gate 2)
+    model = request.getfixturevalue("floquet_cell")
     problem = gfem.Driven(frequency=pc.F1_FREQUENCY)
 
-    def objective(e):
-        m = model.with_material("air", gfem.MaterialField(eps_r=jnp.full(n, e)))
+    def objective(x):
+        field = gfem.MaterialField.uniform("air", model.materials["air"])
+        m = model.with_material("air", dataclasses.replace(field, **{name: x}))
         return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
 
-    jax.make_jaxpr(jax.grad(objective))(1.0)
+    jax.make_jaxpr(jax.grad(objective))(0.01)
+
+
+def _out_unsupported_floquet_half_space(request, material):
+    # a complex, anisotropic, blended or dispersive medium: refused when the
+    # model is built, before any solve
+    model = request.getfixturevalue("floquet_cell")
+    model.with_material("air", material(model))
+
+
+def _complex_field(_model):
+    # e^{+i omega t}: a lossy eps_r has a negative imaginary part
+    return gfem.MaterialField(eps_r=1.0 - 0.1j)
+
+
+def _anisotropic_field(_model):
+    return gfem.MaterialField(eps_r=np.array([1.0, 1.0, 2.0]), axes=np.eye(3))
+
+
+def _blended_field(model):
+    # a blend that carries a permittivity law's density leaf; a blend of two
+    # plain materials is a field with one value per element
+    return gfem.MaterialField.interpolate(
+        jnp.full(len(model.mesh.elements("air")), 0.5),
+        gfem.Material(),
+        _law_material(model),
+    )
+
+
+def _law_material(_model):
+    return gfem.Material(
+        eps_r=gfem.PermittivityLaw(
+            terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
+        )
+    )
+
+
+def _out_traced_floquet_half_space_helper(request, call):
+    # a helper that reads the medium behind a face as a number
+    model = request.getfixturevalue("floquet_cell")
+
+    def objective(e):
+        field = gfem.MaterialField.uniform("air", model.materials["air"])
+        call(model.with_material("air", dataclasses.replace(field, eps_r=e)))
+        return e
+
+    jax.grad(objective)(1.0)
+
+
+def _solved_effective_medium(model):
+    problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE", "R_TM"])
+    solved = gfem.solve(model, problem)
+    gfem.diffraction.effective_medium(solved, "z_max", "z_min", model=model)
+
+
+def _traced_cell_response(model):
+    gfem.diffraction.cell_response(
+        lambda _p, _dp: model, [0.0], frequency=[pc.F1_FREQUENCY], excite=["R_TE"]
+    )
 
 
 def _out_floquet_port_nodes_moved(request):
-    # shape gradients hold a Floquet surface too: raised on the host
+    # a bump of the face is not a Floquet surface: refused by the forward
     model = request.getfixturevalue("floquet_cell")
     mesh = model.mesh
     face = np.unique(mesh.triangles[mesh.triangle_tags == mesh.region("z_max").tag])
@@ -4257,7 +4385,7 @@ def _out_floquet_port_nodes_moved(request):
     problem = gfem.Driven(frequency=pc.F1_FREQUENCY)
 
     def objective(dx):
-        nodes = jnp.asarray(mesh.nodes).at[node, 0].add(dx)
+        nodes = jnp.asarray(mesh.nodes).at[node, 2].add(dx)
         moved = jax.tree_util.tree_unflatten(
             jax.tree_util.tree_structure(mesh), [nodes]
         )
@@ -4988,18 +5116,6 @@ OUT_OF_SCOPE = [
         r"BesselBeam\.center is a fixed value",
     ),
     (
-        "Model.bloch_wave_vector under a traced angle",
-        _out_bloch_wave_vector_angle,
-        gfem.NonDifferentiableError,
-        r"Model\.bloch_wave_vector: theta and phi must be fixed numbers",
-    ),
-    (
-        "driven x law parameter under a Bloch wave vector",
-        _out_law_under_a_bloch_wave_vector,
-        gfem.NonDifferentiableError,
-        r"eps_r\.eps_inf.*Bloch wave vector",
-    ),
-    (
         "material axes (orientation)",
         _out_material_axes,
         gfem.NonDifferentiableError,
@@ -5040,18 +5156,6 @@ OUT_OF_SCOPE = [
         _out_driven_port_mode_residual,
         gfem.NonDifferentiableError,
         r"'residual'.*diagnostic.*stop_gradient",
-    ),
-    (
-        "driven x port-face design under a Bloch wave vector",
-        _out_port_face_design_under_bloch(),
-        gfem.NonDifferentiableError,
-        r"mode of wave port 'w' reads it.*not verified under a Bloch wave vector",
-    ),
-    (
-        "driven x port-face design on a fixed-angle sweep",
-        _out_port_face_design_under_bloch(wave_vector_frequency=10e9),
-        gfem.NonDifferentiableError,
-        r"mode of wave port 'w' reads it.*not verified on a fixed-angle sweep",
     ),
     (
         "eigenmode x material on a wave port face",
@@ -5194,7 +5298,7 @@ OUT_OF_SCOPE = [
         "driven x wave_vector",
         _out_driven_traced_wave_vector,
         gfem.NonDifferentiableError,
-        "wave_vector must be fixed",
+        r"a PolarizationSource fixes the Bloch wave vector",
     ),
     (
         "driven x traced wave_vector_frequency",
@@ -5222,25 +5326,112 @@ OUT_OF_SCOPE = [
     ),
     # Floquet gradient rows
     (
-        "driven x material of a Floquet port's half-space",
+        "driven x per-element material of a Floquet port's half-space",
         _out_material_of_a_floquet_half_space,
-        gfem.NonDifferentiableError,
+        NotImplementedError,
         (
-            r"FloquetPort 'R_TE' on surface 'z_max': region 'air' is the half-space "
-            r"behind it, and its eps_r fixes the diffraction orders"
+            r"FloquetPort 'R_TE' on surface 'z_max': region 'air' behind it has a "
+            r"MaterialField with one value per element\. .*assign "
+            r"gfem\.MaterialField\.uniform\(region, material\)"
         ),
     ),
     (
-        "driven x nodes of a Floquet port surface",
-        _out_floquet_port_nodes_moved,
-        HOST,
-        r"PortGeometryError: FloquetPort 'R_TE': 1 node\(s\) of its surface 'z_max'",
+        "driven x loss of a Floquet port's half-space",
+        lambda request: _out_traced_loss_of_a_floquet_half_space(request, "tan_delta"),
+        gfem.NonDifferentiableError,
+        (
+            r"model\.materials\['air'\]\.tan_delta: region 'air' is the half-space "
+            r"behind Floquet surface 'z_max', which stays lossless in this version"
+        ),
+    ),
+    *(
+        (
+            f"Floquet port x {what} half-space",
+            lambda request, make=make: _out_unsupported_floquet_half_space(
+                request, make
+            ),
+            error,
+            match,
+        )
+        for what, make, error, match in (
+            (
+                "complex",
+                _complex_field,
+                NotImplementedError,
+                r"region 'air' behind it has a complex eps_r\.",
+            ),
+            (
+                "anisotropic",
+                _anisotropic_field,
+                NotImplementedError,
+                r"region 'air' behind it has anisotropic eps_r or mu_r\.",
+            ),
+            (
+                "blended",
+                _blended_field,
+                NotImplementedError,
+                r"region 'air' behind it has a blended MaterialField\.",
+            ),
+            (
+                "dispersive",
+                _law_material,
+                NotImplementedError,
+                r"region 'air' behind it has a permittivity law\.",
+            ),
+        )
+    ),
+    *(
+        (
+            f"{who} x traced medium behind a Floquet face",
+            lambda request, call=call: _out_traced_floquet_half_space_helper(
+                request, call
+            ),
+            gfem.NonDifferentiableError,
+            (
+                rf"{who}: the medium behind surface 'z_max' \(region 'air'\) is "
+                r"traced by JAX"
+            ),
+        )
+        for who, call in (
+            (
+                "Model.propagating_orders",
+                lambda m: m.propagating_orders("z_max", pc.F1_FREQUENCY),
+            ),
+            (
+                "floquet_ports",
+                lambda m: gfem.diffraction.floquet_ports(m, "z_max", pc.F1_FREQUENCY),
+            ),
+            (
+                "angle_sweep",
+                lambda m: gfem.diffraction.angle_sweep(
+                    m, [pc.F1_FREQUENCY], surface="z_max", theta=[0.1]
+                ),
+            ),
+            ("effective_medium", _solved_effective_medium),
+        )
     ),
     (
-        "propagate x distance",
-        _out_propagate_distance,
+        "cell_response x traced medium behind a Floquet face",
+        lambda request: _out_traced_floquet_half_space_helper(
+            request, _traced_cell_response
+        ),
         gfem.NonDifferentiableError,
-        r"propagate: distance and padding must be fixed numbers",
+        r"cell_response: the cell's design is traced by JAX",
+    ),
+    (
+        "driven x non-planar move of a Floquet port surface",
+        _out_floquet_port_nodes_moved,
+        HOST,
+        (
+            r"PortGeometryError: FloquetPort 'R_TE' on surface 'z_max': the surface "
+            r"is not planar"
+        ),
+    ),
+    (
+        "propagate x padding",
+        _out_propagate_padding,
+        gfem.NonDifferentiableError,
+        r"propagate: padding must be a fixed number",
     ),
     # Floquet path rows
     (
@@ -5284,7 +5475,7 @@ OUT_OF_SCOPE = [
         "eigenmode x wave_vector",
         _out_eigenmode_traced_wave_vector,
         gfem.NonDifferentiableError,
-        "wave_vector must be fixed",
+        r"Eigenmode\.wave_vector must be fixed numbers",
     ),
     (
         "Bloch eigenmode x bddc_gmres",

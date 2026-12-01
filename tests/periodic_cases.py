@@ -1387,6 +1387,47 @@ def floquet_gradient_design(mesh: gfem.Mesh, rng: np.random.Generator) -> jax.Ar
     return jnp.asarray(np.concatenate([ridge, groove]) * (1 - 0.02j))
 
 
+def floquet_face_motion(
+    mesh: gfem.Mesh,
+    surface: str,
+    random: np.ndarray,
+    *,
+    rim: bool = True,
+    normal: bool = False,
+) -> np.ndarray:
+    """A motion of F2's Floquet face ``surface`` that keeps it a face of the cell.
+
+    ``random`` is ``(n_nodes, 3)``. The nodes of the face move in its plane
+    (x and y) with their periodic twins moving together, one random vector
+    per class of nodes equal modulo the periods: a rim node moves along its
+    rim only (the pair's sides stay planes), so a corner stays. With
+    ``rim=False`` only the interior nodes move. With ``normal`` the whole face
+    also translates along z by one random amount, which keeps it flat.
+    Returns ``(n_nodes, 3)``, not normalized.
+    """
+    x = np.asarray(mesh.imported_nodes)
+    tris = mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag]
+    face = np.unique(tris)
+    a = np.array(F2_A) * UM
+    tol = 1e-3 * UM
+    key = np.round(x[:, :2] / tol).astype(np.int64) % np.round(a / tol).astype(np.int64)
+    out = np.zeros_like(x)
+    first: dict[tuple[int, int], int] = {}
+    for i in face:
+        j = first.setdefault((int(key[i, 0]), int(key[i, 1])), int(i))
+        out[i, :2] = random[j, :2]
+    on_x = (x[:, 0] < tol) | (x[:, 0] > a[0] - tol)
+    on_y = (x[:, 1] < tol) | (x[:, 1] > a[1] - tol)
+    if not rim:
+        out[on_x | on_y] = 0.0
+    out[on_x, 0] = 0.0  # a rim node slides along its rim
+    out[on_y, 1] = 0.0
+    out[np.setdiff1d(np.arange(len(x)), face)] = 0.0
+    if normal:
+        out[face, 2] = random[face[0], 2]
+    return out
+
+
 # --- the ridge cell: a dielectric meta-atom, infinite along y ----------------------
 
 #: A dielectric ridge (eps 5, 0.6 um high, width ``RIDGE_W0``) on glass

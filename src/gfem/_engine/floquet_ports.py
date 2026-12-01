@@ -43,6 +43,8 @@ from gfem._boundaries import FloquetPort
 from gfem._engine import quadrature, terms
 from gfem._engine.domain import boundary_region
 from gfem._engine.mesh import EngineMesh
+from gfem._engine.sensitivity import _gridfunctions as _grid_fields
+from gfem._engine.sensitivity import assembled_nodes, velocity_space
 from gfem._engine.system_operator import LowRankTerm
 from gfem._engine.wave_ports import deembedding
 from gfem._floquet import POLARIZATIONS, SurfaceOrders, floquet_ports_in
@@ -51,11 +53,13 @@ from gfem._text import hertz
 from gfem.model import Model
 
 __all__ = [
+    "FloquetNodePass",
     "FloquetPortCoupling",
     "FloquetSurfaceCoupling",
     "check_excitable",
     "floquet_couplings",
     "floquet_piece",
+    "projections",
 ]
 
 
@@ -146,6 +150,10 @@ class FloquetSurfaceCoupling:
         ports: The surface's Floquet ports, in model port order.
         transpose: Whether this is the transposed system's coupling
             (``conj(U) Cᵀ Uᵀ``).
+        projections: ``(unpaired ndof, 2 n_o)``: the Fourier projections
+            ``v`` themselves, before ``Pᴴ`` (zero on the unpaired space's
+            fixed DOFs), which a wave-vector derivative differentiates
+            (`gfem._engine.floquet_derivatives`).
     """
 
     surface: str
@@ -156,6 +164,11 @@ class FloquetSurfaceCoupling:
     omegas: np.ndarray
     ports: tuple[FloquetPortCoupling, ...]
     transpose: bool = False
+    projections: np.ndarray | None = None
+
+    def shift_at(self, omega: float) -> np.ndarray:
+        """``(2 n_o,)`` the diagonal of ``C`` at ``omega``."""
+        return self.shift[_at(self.omegas, omega)]
 
     def term(self, omega: float) -> LowRankTerm:
         """``W(ω) = U C Uᴴ`` (``V = conj(U)``), or its transpose."""
@@ -192,10 +205,23 @@ def floquet_piece(
         lambda w: 1j * w * scale / const.c,  # i k0, per file unit
         integrand,
         kind="port",
+        shape="surface",
     )
 
 
-def _projections(
+def _pinned_ds(built: EngineMesh, order: int, surface: str) -> Any:
+    """``ds`` of a Floquet surface on the forward's pinned rule.
+
+    The projections oscillate across the face: they are integrated above the
+    default rule (``2 order + 6`` on triangles), and a shape derivative of
+    them must use the same one.
+    """
+    region = boundary_region(built, (surface,))
+    rule = ngs.IntegrationRule(ngs.ET.TRIG, 2 * order + 6)
+    return ngs.ds(definedon=region, intrules={ngs.ET.TRIG: rule})
+
+
+def projections(
     built: EngineMesh,
     unpaired: ngs.FESpace,
     order: int,
@@ -209,10 +235,8 @@ def _projections(
     solve (a fixed-angle sweep solves each frequency on its own).
     Zero on the unpaired space's fixed DOFs.
     """
-    region = boundary_region(built, (surface_orders.face.surface,))
-    # ψ oscillates across the face: integrate it above the pinned rule
-    rule = ngs.IntegrationRule(ngs.ET.TRIG, 2 * order + 6)
-    ds = ngs.ds(definedon=region, intrules={ngs.ET.TRIG: rule})
+    # ψ oscillates across the face: integrate it above the default rule
+    ds = _pinned_ds(built, order, surface_orders.face.surface)
     v = unpaired.TestFunction()
     free = free_mask(unpaired.FreeDofs(), unpaired.ndof)
     kappa = surface_orders.rows.wave_vector[row] * built.scale  # rad per file unit
@@ -272,7 +296,7 @@ def floquet_couplings(
     for surface, surface_orders in table.items():
         face = surface_orders.face
         area = face.area / scale**2
-        v = _projections(built, op.expansion.space, op.order, surface_orders, at[0])
+        v = projections(built, op.expansion.space, op.order, surface_orders, at[0])
         vectors = (expansion.conj().T @ v) * free[:, None]
         n_o = len(surface_orders.orders)
         infinite = surface_orders.infinite[at].reshape(len(omegas), 2 * n_o)
@@ -314,9 +338,182 @@ def floquet_couplings(
                 infinite=infinite,
                 omegas=omegas,
                 ports=tuple(ports),
+                projections=v,
             )
         )
     return out
+
+
+class FloquetNodePass:
+    r"""The node cotangent of the Floquet projections, collected per frequency.
+
+    The Robin term of a Floquet surface differentiates through the node pass
+    like any surface form (`floquet_piece`); this collector adds what the
+    projections :math:`v_c=\int_\Gamma N\cdot\psi_c\,dS`,
+    :math:`\psi_c=\hat e_c\,e^{-i\kappa_c\cdot r}`, contribute: they enter
+    the Woodbury term, the load and the S row, so the cotangent of the nodes
+    is :math:`\mathrm{Re}\,(\alpha_c^\mathsf{T}\partial v_c
+    +\beta_c^\mathsf{T}\partial\bar v_c)`. With :math:`\ell=-\Lambda`
+    the unpaired adjoint (`FieldPair.left`), :math:`\xi=Px` the solution
+    and :math:`s_c` the shift (`FloquetSurfaceCoupling.shift`)
+
+    .. math::
+
+        \alpha_c = \sum_{q\,\text{fed at}\,c} e_q\,\ell_q
+        - s_c\sum_q(v_c^\mathsf{H}\xi_q)\,\ell_q,\qquad
+        \beta_c = \sum_{p\,\text{read at}\,c} f_p\sum_q W_{pq}\,\xi_q
+        - s_c\sum_q(\ell_q^\mathsf{T}v_c)\,\xi_q,
+
+    with :math:`e_q` the load factor, :math:`f_p` the row factor and
+    :math:`W_{pq}=\mathrm{ct}_{pq}\,d_pd_q` the S cotangent folded with the
+    de-embedding :math:`d_p`. The columns :math:`q` are the excited ports':
+    a periodic model takes no dipole and no incident field, and the node
+    coordinates are refused beside a polarization source, so no source column
+    reaches this pass. Because
+    :math:`\mathrm{Re}(\beta^\mathsf{T}\partial\bar v)
+    =\mathrm{Re}(\bar\beta^\mathsf{T}\partial v)` the whole term is one
+    field per column, :math:`Y_c=\sum_\omega(\alpha_c+\bar\beta_c)`, and `nodes`
+    differentiates
+
+    .. math::
+
+        \mathrm{Re}\sum_c\int_\Gamma Y_c\cdot\hat e_c\,
+        e^{-i\kappa_c\cdot r}\,dS
+
+    by the shape derivative (its transport, the area change and the phase
+    :math:`-i\,(\kappa_c\cdot V)\,\psi_c`). The period, the face area, the
+    references :math:`\hat e_c` and :math:`\kappa_c` are constants of an
+    allowed motion (in-plane with the twins tied, or a rigid normal
+    translation).
+
+    Args:
+        surfaces: The Floquet surface couplings of the system.
+        orders: Each Floquet surface's order table.
+        row: The table's row the forward read: the output grid's first
+            frequency (a fixed-angle child's table is the parent's grid).
+        built: The engine mesh.
+        order: The element order.
+        real_space: A real H(curl) space with the pairs' DOF numbering.
+        model: The model.
+
+    Raises:
+        NotImplementedError: A modelled order of a surface has an infinite TM
+            shift (exact grazing): its projection is a constraint row.
+    """
+
+    def __init__(  # noqa: PLR0917
+        self,
+        surfaces: Sequence[FloquetSurfaceCoupling],
+        orders: dict[str, SurfaceOrders],
+        row: int,
+        built: EngineMesh,
+        order: int,
+        real_space: ngs.FESpace,
+        model: Model,
+    ) -> None:
+        self.surfaces = list(surfaces)
+        self.orders, self.row = orders, row
+        self.built, self.order = built, order
+        self.space, self.model = real_space, model
+        for s in self.surfaces:
+            if s.infinite.any():
+                k, c = np.argwhere(s.infinite)[0]
+                found = orders[s.surface]
+                label = found.orders[c // 2]
+                raise NotImplementedError(
+                    f"the node coordinates cannot be differentiated here: the "
+                    f"{POLARIZATIONS[c % 2]} order {label} of surface "
+                    f"{s.surface!r} is exactly grazing (gamma = 0) at "
+                    f"{s.omegas[k] / (2 * math.pi):g} Hz, where its shift is "
+                    "infinite and the solve holds it as a constraint row. Move "
+                    "the frequency or the wave vector off the anomaly, or hold "
+                    "the nodes with jax.lax.stop_gradient."
+                )
+        self.v = {}
+        for s in self.surfaces:
+            if s.projections is None:  # pragma: no cover - built by floquet_couplings
+                raise ValueError("a Floquet surface coupling holds no projections")
+            self.v[s.surface] = s.projections
+        self.y = {k: np.zeros_like(v) for k, v in self.v.items()}
+
+    @property
+    def active(self) -> bool:
+        """Whether there is a Floquet surface."""
+        return bool(self.surfaces)
+
+    def collect(
+        self,
+        n: int,
+        omega: float,
+        pair: Any,
+        ports: Any,
+        cotangents: dict[str, np.ndarray],
+    ) -> None:
+        r"""Add frequency ``n``'s :math:`\alpha_c+\bar\beta_c` to :math:`Y_c`.
+
+        Args:
+            n: The frequency's index in the problem's grid.
+            omega: The angular frequency.
+            pair: The frequency's `FieldPair` on the unpaired space.
+            ports: The port network (`gfem._engine.port_network.PortNetwork`).
+            cotangents: The cotangents by output name.
+        """
+        columns = list(ports.columns)
+        width = len(columns)
+        left = -np.asarray(pair.left)  # conj(P) Lambda, unpaired
+        right = np.asarray(pair.right)  # P x, unpaired
+        # no source column reaches the node pass: a periodic model refuses
+        # dipoles and incident fields, and the nodes are refused beside a
+        # polarization source; the S cotangent is the only reading
+        ct_s = cotangents.get("s")
+        d = ports.deembedding[n]
+        w_s = None
+        if ct_s is not None and width:
+            w_s = np.asarray(ct_s[n]) * d[:, None] * d[columns][None, :]
+        for s in self.surfaces:
+            v = self.v[s.surface]
+            shift = s.shift_at(omega)
+            a = v.conj().T @ right  # (2 n_o, q): v^H xi
+            b = v.T @ left  # (2 n_o, q): l^T v
+            alpha = -(left @ a.T) * shift[None, :]
+            beta = -(right @ b.T) * shift[None, :]
+            for c in s.ports:
+                if c.index in columns:
+                    alpha[:, c.column] += (
+                        c.excitation(omega) * left[:, columns.index(c.index)]
+                    )
+                f = c.functional(omega)
+                if f and w_s is not None:
+                    beta[:, c.column] += f * (right[:, :width] @ w_s[c.index])
+            self.y[s.surface] += alpha + beta.conj()
+
+    def nodes(self) -> np.ndarray:
+        """The projections' node cotangent, ``(n_nodes, 3)``, per m."""
+        built = self.built
+        space = velocity_space(built)
+        w = space.TestFunction()
+        form = ngs.LinearForm(space)
+        for s in self.surfaces:
+            so = self.orders[s.surface]
+            ds = _pinned_ds(built, self.order, so.face.surface)
+            kappa = so.rows.wave_vector[self.row] * built.scale  # rad per file unit
+            references = (so.rows.te[self.row], so.rows.tm[self.row])
+            y = self.y[s.surface]
+            re = _grid_fields(self.space, np.ascontiguousarray(y.real))
+            im = _grid_fields(self.space, np.ascontiguousarray(y.imag))
+            lagrangian = None
+            for o, k in enumerate(kappa):
+                phase = k[0] * ngs.x + k[1] * ngs.y + k[2] * ngs.z
+                cos, sin = ngs.cos(phase), ngs.sin(phase)
+                for p, reference in enumerate(references):
+                    e = ngs.CF(tuple(float(c) for c in reference[o]))
+                    c = 2 * o + p
+                    # Re[(Yr + i Yi)(cos - i sin)] = Yr cos + Yi sin
+                    part = (re[c].Trace() * e) * cos + (im[c].Trace() * e) * sin
+                    lagrangian = part if lagrangian is None else lagrangian + part
+            if lagrangian is not None:
+                form += (lagrangian * ds).DiffShape(w)
+        return assembled_nodes(self.model, built, space, form)
 
 
 def check_excitable(

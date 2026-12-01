@@ -373,9 +373,16 @@ def bloch_phases(
 
 
 def check_wave_vector(
-    model: Model, wave_vector: tuple[float, float, float] | None, owner: str
+    model: Model,
+    wave_vector: tuple[float, float, float] | None,
+    owner: str,
+    *,
+    span: bool = True,
 ) -> None:
     """A wave vector needs a periodic pair, and must lie in their translations' span.
+
+    With ``span=False`` only the first half runs (the wave vector's values are
+    not read: it is traced by JAX).
 
     Raises:
         ValueError: ``wave_vector`` is set on a model without a
@@ -391,6 +398,8 @@ def check_wave_vector(
             "gfem.Periodic pair. Pair the cell's opposite surfaces with "
             "gfem.Periodic, or leave wave_vector=None."
         )
+    if not span:
+        return
     k = np.asarray(wave_vector, dtype=float)
     basis, _ = np.linalg.qr(translations.T)
     projected = basis @ (basis.T @ k)

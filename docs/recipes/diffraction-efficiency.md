@@ -174,10 +174,10 @@ lines of a grating, the incidence is {term}`conical <Conical incidence>`:
 - Accuracy falls with angle: refine the lateral mesh and check each incidence's
   power balance.
 
-**The angle is not differentiable.** `theta` and `phi` must be fixed numbers
-(`NonDifferentiableError`), since $|S|$ varies as $\sqrt{|\gamma|}$ at a
-{term}`Rayleigh anomaly`. Gradients with respect to materials flow through every
-incidence; difference two incidences for the angle's sensitivity.
+**The angles of a sweep are fixed.** `theta` and `phi` must be numbers
+(`NonDifferentiableError`). Gradients with respect to materials flow through
+every incidence; for the slope at one incidence, differentiate a solve through
+`Model.bloch_wave_vector` ({doc}`floquet-ports`).
 
 ## Check your results
 

@@ -128,7 +128,7 @@ def _terminals(
 
 
 def _wave_vector(value: Any, owner: str) -> tuple[float, float, float] | None:
-    """``None``, or a Bloch wave vector as three finite floats (rad/m)."""
+    """``None``, or an `Eigenmode`'s Bloch wave vector as three finite floats."""
     if value is None:
         return None
     check_fixed(value, f"{owner}.wave_vector must be fixed numbers")
@@ -137,11 +137,45 @@ def _wave_vector(value: Any, owner: str) -> tuple[float, float, float] | None:
     except (TypeError, ValueError):
         k = np.empty(0)
     if k.shape != (3,) or not np.isfinite(k).all():
-        raise ValueError(
-            f"{owner}.wave_vector must be a 3-vector in rad/m (kx, ky, kz), or "
-            f"None for plain periodicity; got {value!r}."
-        )
+        raise ValueError(_WAVE_VECTOR_TEXT.format(owner=owner, value=value))
     return (float(k[0]), float(k[1]), float(k[2]))
+
+
+_WAVE_VECTOR_TEXT = (
+    "{owner}.wave_vector must be a 3-vector in rad/m (kx, ky, kz), or "
+    "None for plain periodicity; got {value!r}."
+)
+
+
+def _wave_vector_leaf(value: Any) -> Any:
+    """``None``, or a `Driven`'s Bloch wave vector as a float64 ``(3,)`` JAX array.
+
+    The shape and a real dtype are checked always; finiteness only when the
+    value is concrete (a traced value is checked by the host solve).
+    """
+    if value is None:
+        return None
+    try:
+        k = jnp.asarray(value)
+    except (TypeError, ValueError):
+        k = jnp.empty(0)
+    if k.shape != (3,) or jnp.issubdtype(k.dtype, jnp.complexfloating):
+        raise ValueError(_WAVE_VECTOR_TEXT.format(owner="Driven", value=value))
+    if not is_traced(k) and not bool(np.isfinite(np.asarray(k, float)).all()):
+        raise ValueError(_WAVE_VECTOR_TEXT.format(owner="Driven", value=value))
+    return k.astype(jnp.float64)
+
+
+def _wave_vector_view(self: Any) -> Any:
+    """`Driven.wave_vector`: three floats when concrete, the array when traced."""
+    k = self._wave_vector
+    if k is None or is_traced(k):
+        return k
+    try:
+        a = np.asarray(k, float)
+    except (TypeError, ValueError):  # a placeholder leaf of a tree operation
+        return k
+    return (float(a[0]), float(a[1]), float(a[2]))
 
 
 def _wave_vector_frequency(value: Any, wave_vector: Any) -> float | None:
@@ -1747,6 +1781,11 @@ class Driven:
     _frequency: Any = dataclasses.field(
         default=None, init=False, compare=False, repr=False
     )
+    #: The Bloch wave vector as a float64 ``(3,)`` JAX array, or ``None``: the
+    #: leaf JAX differentiates. ``wave_vector`` reads it.
+    _wave_vector: Any = dataclasses.field(
+        default=None, init=False, compare=False, repr=False
+    )
     _rule: ClassVar[str] = "gfem._engine.driven:DrivenRule"
     #: The rule on a 2D mesh: the scalar field normal to the plane.
     _rule_2d: ClassVar[str] = "gfem._engine.driven2d:Driven2DRule"
@@ -1777,13 +1816,13 @@ class Driven:
         object.__setattr__(self, "sweep", sweep)
         object.__setattr__(self, "keep_fields", _kept(keep_fields, frequencies))
         object.__setattr__(self, "samples", _samples(samples, sweep, frequencies))
-        object.__setattr__(self, "wave_vector", _wave_vector(wave_vector, "Driven"))
+        object.__setattr__(self, "_wave_vector", _wave_vector_leaf(wave_vector))
         if wave_vector_frequency is not None and is_traced(frequencies):
             raise frequency_unverified("wave_vector_frequency")
         object.__setattr__(
             self,
             "wave_vector_frequency",
-            _wave_vector_frequency(wave_vector_frequency, self.wave_vector),
+            _wave_vector_frequency(wave_vector_frequency, self._wave_vector),
         )
         object.__setattr__(self, "polarization", polarization)
         object.__setattr__(self, "sources", _sources(sources))
@@ -1884,6 +1923,7 @@ def _check_polarization_lattice(source: Any, problem: Any, model: Any) -> None:
         ValueError: The model's periodic pairs are not the pumps', or the
             wave vector is not the source's (the message gives the one to
             write).
+        NonDifferentiableError: The wave vector is traced by JAX.
     """
     lattice = tuple(model.periodic_translations)
     if not same_lattice(lattice, source.lattice):
@@ -1907,6 +1947,12 @@ def _check_polarization_lattice(source: Any, problem: Any, model: Any) -> None:
         )
     if not lattice:
         return
+    if is_traced(problem.wave_vector):
+        raise NonDifferentiableError(
+            "Driven: a PolarizationSource fixes the Bloch wave vector to its "
+            "pumps' (sum of their vectors), so wave_vector cannot be traced by "
+            "JAX here; pass that concrete vector."
+        )
     k = np.zeros(3) if problem.wave_vector is None else np.asarray(problem.wave_vector)
     if problem.wave_vector_frequency is not None:
         k = k * (source.frequency / problem.wave_vector_frequency)
@@ -2058,16 +2104,20 @@ def _on_grid(
     return out
 
 
-# ``frequency`` stays a declared field, so that ``dataclasses.replace``, ``==``
-# and the job codec see it; reading it gives the leaf's value (`_frequency_view`)
+# ``frequency`` and ``wave_vector`` stay declared fields, so that
+# ``dataclasses.replace``, ``==`` and the job codec see them; reading one gives
+# its leaf's value (`_frequency_view`, `_wave_vector_view`)
 Driven.frequency = property(_frequency_view)  # ty: ignore[invalid-assignment]
+Driven.wave_vector = property(_wave_vector_view)  # ty: ignore[invalid-assignment]
 # the sources are children: only a polarization source has leaves (its values).
 # The frequency is a leaf only when it was traced at construction (a
 # ``Driven(f)`` inside a transformation, the frequency gradient); one built
 # from numbers is static, so a problem passed into jax.jit keeps it concrete
 # and runs every configuration that needs a concrete frequency, as before the
-# frequency became an input
-register_fields(Driven, ("sources", "_frequency"), host_static=("_frequency",))
+# frequency became an input. The Bloch wave vector is one leaf, or none.
+register_fields(
+    Driven, ("sources", "_frequency", "_wave_vector"), host_static=("_frequency",)
+)
 
 
 @dataclasses.dataclass(frozen=True, init=False)

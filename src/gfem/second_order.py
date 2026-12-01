@@ -550,6 +550,12 @@ def _bloch(
                 "needs both pumps on the same lattice."
             )
     vectors = [f._wave_vector for f in fields]  # noqa: SLF001
+    if any(is_traced(v) for v in vectors):
+        raise NonDifferentiableError(
+            "second-order source: a pump's Bloch wave vector is traced by JAX; "
+            "the generated field's Bloch problem needs a concrete one. Build "
+            "the pump's Driven outside the transformed function."
+        )
     if all(v is None for v in vectors):
         return lattice, None
     k = [np.zeros(3) if v is None else np.asarray(v, float) for v in vectors]

@@ -23,7 +23,11 @@ waves in the homogeneous lossless medium behind it:
 
 Everything here is NumPy on host values: the order table is a pure
 function of the model, the frequencies, the wave vector(s) and the options,
-so the parent and every frequency worker compute the same rows.
+so the parent and every frequency worker compute the same rows. The one
+exception is the half-space medium of a face: a uniform `MaterialField` may
+carry JAX tracers, which `FloquetFace` holds as they are (its geometry does not
+depend on them), so the model builds under a transformation; the order table
+reads the concrete values.
 """
 
 from __future__ import annotations
@@ -34,12 +38,14 @@ import warnings
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
+import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
 from gfem._boundaries import Absorbing, FloquetPort, Periodic, surfaces_of
+from gfem._checks import is_traced
 from gfem._domain import physics_of
-from gfem._materials import PROPERTIES, Material, MaterialField, PermittivityLaw
+from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._periodic import Pairing, side_edges
 from gfem._text import hertz, hertz_band
 from gfem.errors import (
@@ -61,10 +67,13 @@ __all__ = [
     "OrderRows",
     "SurfaceOrders",
     "Truncation",
+    "check_medium_fixed",
+    "check_planar",
     "dtn",
     "floquet_face",
     "floquet_ports_in",
     "floquet_surfaces",
+    "half_space_leaves",
     "lattice_frame",
     "modelled_orders",
     "order_cap",
@@ -113,9 +122,15 @@ def reciprocal_lattice(a1: Iterable[float], a2: Iterable[float]) -> np.ndarray:
     return 2 * np.pi * np.linalg.solve(a @ a.T, a)
 
 
-def wavenumber(frequency: Any, eps_r: float, mu_r: float) -> np.ndarray:
-    """K = 2πf/c0 · sqrt(eps_r mu_r), rad/m."""
-    return 2 * np.pi * np.asarray(frequency, float) / C0 * math.sqrt(eps_r * mu_r)
+def wavenumber(frequency: Any, eps_r: Any, mu_r: Any) -> Any:
+    """K = 2πf/c0 · sqrt(eps_r mu_r), rad/m.
+
+    A JAX array when the medium is traced by JAX, a NumPy array otherwise.
+    """
+    f = np.asarray(frequency, float)
+    if is_traced((eps_r, mu_r)):
+        return 2 * jnp.pi * jnp.asarray(f) / C0 * jnp.sqrt(eps_r * mu_r)
+    return 2 * np.pi * f / C0 * math.sqrt(eps_r * mu_r)
 
 
 def sort_orders(orders: Iterable[Order]) -> tuple[Order, ...]:
@@ -203,28 +218,39 @@ def order_rows(
     return _rows(tuple(orders), f, k, _wave_vectors(wave_vector, len(f)), a1=a1, a2=a2)
 
 
-def _rows(orders, f, k, kt, *, a1, a2) -> OrderRows:
+def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
+    """`order_rows` from the medium's wavenumber ``k`` and the wave vectors ``kt``.
+
+    With ``xp=jax.numpy`` and a traced ``kt`` the values are traced, exact
+    functions of it: square roots and arctangents are taken on safe arguments
+    where their branch is not the one taken, so the branch not taken has no NaN
+    derivative. With ``xp=numpy`` they are the same values as ever.
+    """
     frame = lattice_frame(a1, a2)
     b = reciprocal_lattice(a1, a2)
     mn = np.asarray(orders, float).reshape(-1, 2)
     kappa = kt[:, None, :] + (mn @ b)[None, :, :]
     k1 = kappa @ frame[0]
     k2 = kappa @ frame[1]
-    norm = np.hypot(k1, k2)
-    g2 = norm**2 - k[:, None] ** 2
-    gamma = np.where(
-        g2 >= 0, np.sqrt(np.maximum(g2, 0)) + 0j, 1j * np.sqrt(np.maximum(-g2, 0))
-    )
-    propagating = g2 < 0
+    if xp is np:
+        norm = np.hypot(k1, k2)
+        g2 = norm**2 - k[:, None] ** 2
+    else:  # the square root of 0 has an infinite derivative: take it off 0
+        n2 = k1**2 + k2**2
+        norm = xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
+        g2 = n2 - k[:, None] ** 2
     evanescent = g2 > 0
-    beta = np.sqrt(np.maximum(-g2, 0))
-    theta = np.where(evanescent, np.nan, np.arctan2(norm, beta))
+    propagating = g2 < 0
+    root_up = xp.sqrt(xp.where(evanescent, g2, 1.0))
+    beta = xp.where(propagating, xp.sqrt(xp.where(propagating, -g2, 1.0)), 0.0)
+    gamma = xp.where(g2 >= 0, xp.where(evanescent, root_up, 0.0) + 0j, 1j * beta)
+    theta = xp.where(evanescent, xp.nan, xp.arctan2(norm, beta))
     zero = norm <= ZERO_KAPPA_RTOL * float(np.linalg.norm(b, axis=1).max())
-    c = np.where(zero, 1.0, k1 / np.where(zero, 1.0, norm))
-    s = np.where(zero, 0.0, k2 / np.where(zero, 1.0, norm))
-    phi = np.where(evanescent, np.nan, np.arctan2(s, c))
+    c = xp.where(zero, 1.0, k1 / xp.where(zero, 1.0, norm))
+    s = xp.where(zero, 0.0, k2 / xp.where(zero, 1.0, norm))
+    phi = xp.where(evanescent, xp.nan, xp.arctan2(s, c))
     tm = c[..., None] * frame[0] + s[..., None] * frame[1]
-    te = np.cross(frame[2], tm)
+    te = xp.cross(frame[2], tm)
     return OrderRows(
         orders=tuple((int(m), int(n)) for m, n in orders),
         frequency=f,
@@ -429,8 +455,9 @@ class FloquetFace:
     Attributes:
         surface: The surface name.
         region: The one volume region behind it.
-        eps_r: The region's relative permittivity (real).
-        mu_r: The region's relative permeability (real).
+        eps_r: The region's relative permittivity (real): a float, or the 0-d
+            JAX tracer of a uniform field traced by JAX.
+        mu_r: The region's relative permeability (real), as ``eps_r``.
         normal: The unit normal pointing into the solve domain.
         origin: A point of the face plane (its nodes' mean), m.
         a1: The first in-plane pair's translation, m.
@@ -446,8 +473,8 @@ class FloquetFace:
 
     surface: str
     region: str
-    eps_r: float
-    mu_r: float
+    eps_r: Any
+    mu_r: Any
     normal: np.ndarray
     origin: np.ndarray
     a1: np.ndarray
@@ -468,8 +495,10 @@ class FloquetFace:
         return reciprocal_lattice(self.a1, self.a2)
 
     @property
-    def index(self) -> float:
-        """N = sqrt(eps_r mu_r)."""
+    def index(self) -> Any:
+        """N = sqrt(eps_r mu_r): a JAX scalar where the medium is traced."""
+        if is_traced((self.eps_r, self.mu_r)):
+            return jnp.sqrt(self.eps_r * self.mu_r)
         return math.sqrt(self.eps_r * self.mu_r)
 
     def cap(self, order: int) -> tuple[int, int]:
@@ -576,8 +605,8 @@ def floquet_face(
     return FloquetFace(
         surface=surface,
         region=region,
-        eps_r=float(material.eps_r),  # ty: ignore[invalid-argument-type]
-        mu_r=float(material.mu_r),  # ty: ignore[invalid-argument-type]
+        eps_r=_medium_value(material, "eps_r"),
+        mu_r=_medium_value(material, "mu_r"),
         normal=normal,
         origin=origin,
         a1=np.asarray(p1.translation, float),
@@ -587,6 +616,48 @@ def floquet_face(
         h_face=float(np.linalg.norm(nodes[e[:, 0]] - nodes[e[:, 1]], axis=1).max()),
         distance=_distance(model, region, origin, normal),
     )
+
+
+def _flat(x: np.ndarray, used: np.ndarray, lead: str) -> tuple[np.ndarray, np.ndarray]:
+    """The centroid and best-fit normal of the nodes ``used`` of ``x``.
+
+    Raises:
+        PortGeometryError: A node is off the best-fit plane by more than
+            `PLANE_RTOL` of the face's size.
+    """
+    origin = x[used].mean(axis=0)
+    *_, vt = np.linalg.svd(x[used] - origin, full_matrices=False)
+    normal = vt[2]
+    size = float(np.ptp(x[used], axis=0).max())
+    off = float(np.abs((x[used] - origin) @ normal).max())
+    if off > PLANE_RTOL * size:
+        raise PortGeometryError(
+            f"{lead}: the surface is not planar (its nodes are up to {off:.3g} m "
+            "off their best-fit plane). A Floquet surface is one flat face across "
+            "the cell."
+        )
+    return origin, normal
+
+
+def check_planar(model: Model) -> None:
+    """Raise when a moved node has bent a Floquet surface off its plane.
+
+    The face terms of a Floquet port assume a flat face: a rigid translation
+    along its normal and any motion in its plane keep it flat (the shape
+    derivative of the face's terms is exact for those only), a bump does not.
+    Nothing is checked while the nodes sit at their imported positions
+    (`floquet_face` checked those).
+
+    Raises:
+        PortGeometryError: A Floquet surface is not planar at the moved nodes.
+    """
+    mesh = model.mesh
+    nodes = np.asarray(mesh.nodes)
+    if not np.any(nodes != mesh.imported_nodes):
+        return
+    for surface, ports in floquet_surfaces(model.ports).items():
+        used = np.unique(mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag])
+        _flat(nodes, used, surface_lead(surface, ports))
 
 
 def _plane(
@@ -602,17 +673,7 @@ def _plane(
     sel = np.flatnonzero(mesh.triangle_tags == mesh.region(surface).tag)
     tris = mesh.triangles[sel]
     used = np.unique(tris)
-    origin = x[used].mean(axis=0)
-    *_, vt = np.linalg.svd(x[used] - origin, full_matrices=False)
-    normal = vt[2]
-    size = float(np.ptp(x[used], axis=0).max())
-    off = float(np.abs((x[used] - origin) @ normal).max())
-    if off > PLANE_RTOL * size:
-        raise PortGeometryError(
-            f"{lead}: the surface is not planar (its nodes are up to {off:.3g} m "
-            "off their best-fit plane). A Floquet surface is one flat face across "
-            "the cell."
-        )
+    origin, normal = _flat(x, used, lead)
     active = model._domain.active  # noqa: SLF001
     nb = mesh.triangle_neighbours[sel]
     side_ok = (nb >= 0) & active[np.maximum(nb, 0)]
@@ -718,7 +779,7 @@ def _check_twins(
 
 def _medium(
     model: Model, surface: str, lead: str, tets: np.ndarray
-) -> tuple[str, Material]:
+) -> tuple[str, Material | MaterialField]:
     """The one region behind the face and its material.
 
     Raises:
@@ -737,9 +798,16 @@ def _medium(
         )
     region = regions[0]
     material = model.materials[region]
-    _check_fixed_medium(material, region, lead)
     what = _unsupported_medium(material)
-    if what or not isinstance(material, Material):
+    if what == _PER_ELEMENT:
+        raise NotImplementedError(
+            f"{lead}: region {region!r} behind it has {what}. In this version of "
+            "gfem a Floquet port needs one homogeneous lossless isotropic medium "
+            "behind its face; to differentiate with respect to that medium, assign "
+            "gfem.MaterialField.uniform(region, material), or a MaterialField with "
+            "one value of eps_r and mu_r."
+        )
+    if what:
         raise NotImplementedError(
             f"{lead}: region {region!r} behind it has {what}. In this version of "
             "gfem a Floquet port needs a lossless isotropic material with constant "
@@ -749,42 +817,95 @@ def _medium(
     return region, material
 
 
-def _check_fixed_medium(material: Any, region: str, lead: str) -> None:
-    """Raise if an electromagnetic property of the half-space is traced.
-
-    The medium fixes the orders, so it is a constant of the solve, like the
-    incidence; checked before the medium's own checks, which cannot read a
-    tracer. A traced thermal property is left to them (the solve never reads
-    it).
-
-    Raises:
-        NonDifferentiableError: An electromagnetic property is traced by JAX.
-    """
-    from gfem._checks import is_traced
-
-    for prop in PROPERTIES:
-        if prop.physics == "em" and is_traced(getattr(material, prop.name, None)):
-            raise NonDifferentiableError(
-                f"{lead}: region {region!r} is the half-space behind it, and its "
-                f"{prop.name} fixes the diffraction orders (their wave numbers, "
-                "impedances and the face's absorbing term); it is not "
-                "differentiable. Hold it fixed with jax.lax.stop_gradient, or "
-                "design a layer of another region inside the cell."
-            )
+_PER_ELEMENT = "a MaterialField with one value per element"
+_LOSS = ("tan_delta", "conductivity")
 
 
 def _unsupported_medium(material: Material | MaterialField) -> str:
-    """What makes a half-space medium unsupported, or ``""``."""
+    """What makes a half-space medium unsupported, or ``""``.
+
+    A uniform `MaterialField` (one real, isotropic value of eps_r and of mu_r
+    for the region) is supported, and may be traced by JAX: this reads only
+    its structure (type, ``n_elements``, ``axes``, ``blend`` and dtype), and
+    the loss and the sign only where the values are concrete. A traced value
+    is checked on the host, where the solve runs on concrete values.
+    """
     if isinstance(material, MaterialField):
-        return "a MaterialField"
-    checks = (
+        held = {n: getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS)}
+        concrete = {n: v for n, v in held.items() if v is not None and not is_traced(v)}
+        checks = [
+            (material.blend is not None, "a blended MaterialField"),
+            (material.axes is not None, "anisotropic eps_r or mu_r"),
+            (material.n_elements is not None, _PER_ELEMENT),
+        ]
+        checks += [
+            (held[n] is not None and jnp.iscomplexobj(held[n]), f"a complex {n}")
+            for n in ("eps_r", "mu_r")
+        ]
+        loss = {"tan_delta": "a loss tangent", "conductivity": "a conductivity"}
+        checks += [
+            (n in concrete and bool(np.any(np.asarray(concrete[n]) != 0)), what)
+            for n, what in loss.items()
+        ]
+        checks += [
+            (
+                n in concrete and bool(np.any(np.asarray(concrete[n]) <= 0)),
+                f"a non-positive {n}",
+            )
+            for n in ("eps_r", "mu_r")
+        ]
+        return next((what for bad, what in checks if bad), "")
+    checks = [
         (isinstance(material.eps_r, PermittivityLaw), "a permittivity law"),
         (not material.isotropic, "anisotropic eps_r or mu_r"),
         (np.iscomplexobj(np.asarray(material.eps_r)), "a complex eps_r"),
         (material.conductivity != 0, "a conductivity"),
         (material.tan_delta != 0, "a loss tangent"),
-    )
+    ]
     return next((what for bad, what in checks if bad), "")
+
+
+def _medium_value(material: Material | MaterialField, name: str) -> Any:
+    """eps_r or mu_r of a supported half-space medium: a float, or a 0-d tracer."""
+    value = getattr(material, name)
+    if value is None:
+        return 1.0
+    if is_traced(value):
+        return jnp.asarray(value, jnp.float64)
+    return float(value)
+
+
+def check_medium_fixed(face: FloquetFace, who: str, because: str) -> None:
+    """Raise if the medium behind ``face`` is traced by JAX.
+
+    For the helpers that return structure of the model (labels, orders, a
+    signature) or compare the medium's values: they read it as a number.
+
+    Args:
+        face: The face.
+        who: The helper's name, which opens the message.
+        because: What the helper does with the medium, completing "but ...".
+
+    Raises:
+        NonDifferentiableError: eps_r or mu_r of the region behind the face is
+            traced by JAX.
+    """
+    if is_traced((face.eps_r, face.mu_r)):
+        raise NonDifferentiableError(
+            f"{who}: the medium behind surface {face.surface!r} (region "
+            f"{face.region!r}) is traced by JAX, but {because}. Call it outside "
+            "the transformed function, with the medium as a fixed number; a "
+            "solve of the traced model differentiates with respect to it."
+        )
+
+
+def half_space_leaves(material: Material | MaterialField) -> tuple[Any, ...]:
+    """The electromagnetic values a half-space medium's orders read, as held.
+
+    eps_r, mu_r, the loss tangent and the conductivity (a `Material`'s are
+    floats; a field's may be tracers, or ``None``).
+    """
+    return tuple(getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS))
 
 
 def _distance(

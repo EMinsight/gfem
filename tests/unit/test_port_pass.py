@@ -290,24 +290,38 @@ def test_the_residual_of_a_port_mode_is_refused_beside_a_face_design(line):
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "where"),
+    "kwargs",
     [
-        ({"wave_vector": (1.0, 0.0, 0.0)}, "under a Bloch wave vector"),
-        (
-            {"wave_vector": (1.0, 0.0, 0.0), "wave_vector_frequency": 12e9},
-            "on a fixed-angle sweep",
-        ),
+        {"wave_vector": (1.0, 0.0, 0.0)},
+        {"wave_vector": (1.0, 0.0, 0.0), "wave_vector_frequency": 12e9},
     ],
     ids=["bloch", "fixed-angle"],
 )
-def test_a_bloch_problem_refuses_a_port_face_input(line, kwargs, where):
+def test_a_bloch_problem_no_longer_refuses_a_port_face_input(line, kwargs):
     rule = _rule(line, gfem.Driven(frequency=FREQUENCIES))
     # the static answer reads the problem's wave vector: swap in a Bloch one
     # (the model has no periodic pair, which the rule's constructor checks)
     rule.problem = gfem.Driven(frequency=FREQUENCIES, **kwargs)
-    reason = rule.unsupported_input(("material", "lo", "eps_r"))
+    assert rule.unsupported_input(("material", "lo", "eps_r")) is None
+    assert rule.unsupported_input(("material", "core", "eps_r")) is None
+    assert rule.unsupported_input(("law", "lo", "eps_inf")) is None
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [("material", "lo", "eps_r"), ("law", "lo", "eps_inf"), ("nodes",)],
+    ids=["face material", "law", "nodes"],
+)
+def test_ranks_with_a_wave_vector_refuse_a_port_face_input(line, kind):
+    rule = _rule(line, gfem.Driven(frequency=FREQUENCIES))
+    rule.problem = gfem.Driven(frequency=FREQUENCIES, wave_vector=(1.0, 0.0, 0.0))
+    assert rule.unsupported_input(kind) is None
+    rule.comm = object()  # a stand-in for the communicator of an MPI run
+    reason = rule.unsupported_input(kind)
     assert reason is not None
-    assert where in reason
+    assert "are not verified under MPI ranks with a Bloch wave vector" in reason
+    assert "jax.lax.stop_gradient" in reason
+    # a design away from every wave port face is not read by a port's mode
     assert rule.unsupported_input(("material", "core", "eps_r")) is None
 
 
@@ -382,9 +396,9 @@ def test_the_voltage_functional_on_the_free_dofs_reads_the_swept_voltage():
         assert functional @ stored == pytest.approx(v, rel=1e-12)
 
 
-def test_a_bloch_wave_vector_holds_the_face_nodes_and_runs_no_node_pass(line):
-    # the faces are held under a Bloch wave vector: their nodes are not wanted
-    # inputs of the pass, whose face terms nothing there verifies
+def test_a_bloch_wave_vector_runs_the_node_pass(line):
+    # the port pass reads only the traces of the solution and of its adjoint,
+    # which a wave vector does not change: the face nodes are inputs under one
     rule = _rule(line, gfem.Driven(frequency=FREQUENCIES))
     system, ports = rule.system(line)
     wanted = frozenset({("nodes",)})
@@ -392,9 +406,9 @@ def test_a_bloch_wave_vector_holds_the_face_nodes_and_runs_no_node_pass(line):
     assert free.wants_nodes
     assert free.active
     rule.problem = gfem.Driven(frequency=FREQUENCIES, wave_vector=(1.0, 0.0, 0.0))
-    held = port_pass.PortPass(rule, line, system, ports, wanted)
-    assert not held.wants_nodes
-    assert not held.active
+    bloch = port_pass.PortPass(rule, line, system, ports, wanted)
+    assert bloch.wants_nodes
+    assert bloch.active
 
 
 def _face_psi(port_pass_, position, row, omega):

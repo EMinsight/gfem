@@ -194,6 +194,7 @@ __all__ = [
     "MomentBlock",
     "Tensors",
     "Term",
+    "assembled_nodes",
     "element_integrals",
     "energy_term",
     "is_load",
@@ -202,6 +203,7 @@ __all__ = [
     "law_key",
     "sensitivity",
     "unsupported",
+    "velocity_space",
 ]
 
 
@@ -643,6 +645,9 @@ FACE_LOAD_KIND = ("problem", ".face_density")
 #: The input kind of a bent port mode's radius (`gfem.Bend.radius`): the port
 #: mode rule differentiates it itself, as a derivative of its 2D forms.
 BEND_RADIUS_KIND = ("problem", ".bend.radius")
+#: The input kind of a driven problem's Bloch wave vector (`gfem.Driven.wave_vector`,
+#: a float64 ``(3,)`` leaf), rad/m.
+WAVE_VECTOR_KIND = ("problem", "._wave_vector")
 #: The input kind of a bent port mode's anchor point along its outward axis
 #: (`gfem.Bend.at`).
 BEND_AT_KIND = ("problem", ".bend._at")
@@ -731,6 +736,7 @@ RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = 
     (BEND_RADIUS_KIND, frozenset({"port mode"})),
     (is_background_kind, frozenset({"driven"})),
     (FREQUENCY_KIND, frozenset({"driven"})),
+    (WAVE_VECTOR_KIND, frozenset({"driven"})),
 ]
 
 
@@ -1599,10 +1605,8 @@ def _node_pass(
     (`_nodal`).
     """
     built = discretization(model.mesh, model._periodic, comm).built  # noqa: SLF001
-    n_nodes = len(model.mesh.imported_nodes)
     curved = built.edge_nodes is not None
-    with serial_spaces():
-        space = ngs.VectorH1(built.mesh, order=2 if curved else 1)
+    space = velocity_space(built)
     w = space.TestFunction()
     form = ngs.LinearForm(space)
     empty = True
@@ -1635,14 +1639,35 @@ def _node_pass(
             if part is not None:
                 form += part
                 empty = False
-    dim = model.mesh.dim
-    out = np.zeros((n_nodes, dim))
     if empty:
-        return out
+        return np.zeros((len(model.mesh.imported_nodes), model.mesh.dim))
+    return assembled_nodes(model, built, space, form)
+
+
+def velocity_space(built: Any) -> ngs.FESpace:
+    """The shape velocity's space: ``VectorH1``, of order 2 on a curved mesh.
+
+    Order 2 moves corners and mid-edge nodes alike (`_nodal`).
+    """
+    with serial_spaces():
+        return ngs.VectorH1(built.mesh, order=2 if built.edge_nodes is not None else 1)
+
+
+def assembled_nodes(
+    model: Model, built: Any, space: ngs.FESpace, form: ngs.LinearForm
+) -> np.ndarray:
+    """The nodal cotangent ``(n_nodes, dim)``, per m, of a shape form on ``space``.
+
+    ``form`` is a sum of ``DiffShape`` forms on `velocity_space`: assembled
+    here, its values on a curved mesh's hierarchical basis map to the nodal
+    cotangents (`_nodal`), on a straight one they sit at the vertices.
+    """
+    dim = model.mesh.dim
+    out = np.zeros((len(model.mesh.imported_nodes), dim))
     form.Assemble()
     # a rank with no elements has no vertices: its count is not to be inferred
     values = form.vec.FV().NumPy().reshape(dim, space.ndof // dim).T
-    if curved:
+    if built.edge_nodes is not None:
         _nodal(out, values, built)
         return out / built.scale
     np.add.at(out, built.node_order, values[: len(built.node_order)])

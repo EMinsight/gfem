@@ -24,7 +24,7 @@ from gfem._diffraction.outputs import (
     check_surface,
     jones_block,
 )
-from gfem._floquet import C0, IN_PLANE_SINE
+from gfem._floquet import C0, IN_PLANE_SINE, check_medium_fixed
 from gfem._pytree import register_fields
 from gfem.errors import NonDifferentiableError
 
@@ -204,10 +204,12 @@ def _check_normal(who: str, cell: Any, names: dict[str, list[str]]) -> None:
             if is_traced(wv):
                 raise NonDifferentiableError(
                     f"{who}: the result's diffraction orders are traced by JAX "
-                    "(the result entered jax.jit or jax.vmap as an argument), so "
-                    "normal incidence cannot be checked; they are constants of "
-                    f"the solve. Call {who} on the result inside the function "
-                    "that calls gfem.solve, or outside the transformation."
+                    "(a traced wave vector, or the result entered jax.jit as an "
+                    "argument), so normal incidence cannot be checked; the "
+                    "retrieval is for normal incidence only. Call "
+                    f"{who} on a result of Driven(...) without wave_vector, "
+                    "outside the transformation or inside the function that "
+                    "calls gfem.solve."
                 )
             if np.any(np.asarray(wv) != 0.0):
                 raise ValueError(
@@ -215,6 +217,14 @@ def _check_normal(who: str, cell: Any, names: dict[str, list[str]]) -> None:
                     "tangential part (oblique incidence); the retrieval is for "
                     "normal incidence. Solve with Driven(...) without wave_vector."
                 )
+
+
+def _check_media_fixed(who: str, *faces: Any) -> None:
+    """Refuse a traced medium behind either face: the retrieval reads its values."""
+    for face in faces:
+        check_medium_fixed(
+            face, who, "the retrieval compares and prints the media of the two faces"
+        )
 
 
 def effective_medium(
@@ -288,8 +298,9 @@ def effective_medium(
     Raises:
         TypeError: ``result`` or ``model`` has the wrong type, ``branch`` is
             neither an int nor a pair of ints.
-        NonDifferentiableError: ``branch`` or the result's wave vectors are
-            traced.
+        NonDifferentiableError: ``branch`` is traced, or the result's wave
+            vectors are (a traced Bloch wave vector, or a result that entered
+            ``jit`` as an argument): normal incidence cannot be checked.
         NotImplementedError: The two faces have different media behind them.
         ValueError: An angle sweep (a sequence of results), a wave vector with
             a tangential part (oblique incidence), a face without Floquet
@@ -347,6 +358,7 @@ def effective_medium(
     check_offsets(cell, transmitted, order)
     _check_normal(who, cell, names)
     f_in, f_tr = cell.face(incident), cell.face(transmitted)
+    _check_media_fixed(who, f_in, f_tr)
     if f_in.eps_r != f_tr.eps_r or f_in.mu_r != f_tr.mu_r:
         raise NotImplementedError(
             f"{who}: the media behind {incident!r} (eps_r {f_in.eps_r:g}, mu_r "

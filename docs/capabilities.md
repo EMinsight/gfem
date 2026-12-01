@@ -89,7 +89,7 @@ feature also runs in 2D.
 |---|---|---|---|---|
 | Bloch wave vector, fixed-angle sweep | `wave_vector=`, `wave_vector_frequency` | Yes | Matrix | {doc}`recipes/periodic-cell` |
 | Floquet ports | {py:obj}`gfem.FloquetPort` | Yes | Matrix (periodic rows) | {doc}`recipes/floquet-ports` |
-| Diffraction efficiency, Jones and Mueller matrices | `gfem.diffraction` | Yes | Partial: not the angle | {doc}`recipes/diffraction-efficiency` |
+| Diffraction efficiency, Jones and Mueller matrices | `gfem.diffraction` | Yes | Partial: not `angle_sweep`'s angles | {doc}`recipes/diffraction-efficiency` |
 | Effective medium | `gfem.diffraction` | Yes | Yes | {doc}`recipes/effective-medium` |
 | Emissivity | `gfem.diffraction` | Yes | Partial: not the angles | {doc}`recipes/emissivity` |
 | Metasurface aperture fields | `gfem.diffraction` | Yes | Partial: not the angle | {doc}`recipes/metasurface-from-cells` |
@@ -186,8 +186,8 @@ returning a wrong value:
 | **Gyrotropic materials** | Non-symmetric tensors, such as magnetized ferrite, raise `ValueError` | {doc}`recipes/anisotropic-materials` |
 | **Anisotropic materials** | At wave ports, a principal axis must lie along the port normal; second-order absorbing boundaries raise next to them | {doc}`recipes/anisotropic-materials` |
 | **Periodic models** | Bloch needs the direct solver (eigenmode) or direct or BDDC (driven); no adaptive sweep; band diagram eager, one process | {doc}`recipes/periodic-cell` |
-| **Floquet ports** | Uniform driven sweep, direct or BDDC; homogeneous lossless half-space; no incidence gradient | {doc}`recipes/floquet-ports` |
-| **Periodic surfaces** | No gradient in the angle; power balance needs a port per propagating order; aperture fields at normal incidence | {doc}`recipes/diffraction-efficiency` |
+| **Floquet ports** | Uniform driven sweep, direct or BDDC; homogeneous lossless half-space, differentiable in its `eps_r` and `mu_r` as a uniform field; S differentiable in `offset`, not in the frequency | {doc}`recipes/floquet-ports` |
+| **Periodic surfaces** | No gradient in `angle_sweep`'s angles; power balance needs a port per propagating order; aperture fields at normal incidence | {doc}`recipes/diffraction-efficiency` |
 | **Perfectly matched layers** | Box shells only; no error estimates; refuses `"bddc_gmres"` | {doc}`recipes/perfectly-matched-layer` |
 | **Curved meshes** | 3D, second order, one process. On curved elements, wave ports, lumped ports, Floquet ports, periodic pairs, perfectly matched layers, sheet frames, point reads, incident fields, multipoles, current moments, cross sections, beam coupling, heat inputs, far field and interface participation raise {py:obj}`gfem.CurvedMeshUnsupportedError`, and differentiate along motions that keep their elements straight; optical force raises on any curved mesh | {doc}`recipes/prepare-a-mesh` |
 | **Free space** | 3D only; needs a perfectly matched layer or absorbing faces; refused on periodic models and the adaptive sweep | {doc}`recipes/incident-fields` |
