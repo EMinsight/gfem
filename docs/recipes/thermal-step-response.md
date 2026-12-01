@@ -102,6 +102,9 @@ heater centre at switch-off: 331.80 K
 phase at switch-off: 3.1203 rad
 ```
 
+```{recipe-figure} thermal-step-response
+```
+
 - `run.time` has `steps + 1` times from 0 to `duration`. A switch time must be
   on the grid; one off it raises, naming the nearest grid times.
 - The {term}`waveform` scales every heat source: off before its first start
@@ -127,6 +130,9 @@ print(f"mean core rise at 40 us: {float(gfem.region_mean(halfway, 'core')):.3f} 
 ```text
 [ 40. 160.]
 mean core rise at 40 us: 11.818 K
+```
+
+```{recipe-figure} thermal-step-response-field
 ```
 
 `run.temperature(time)` gives the absolute temperature. A time that was not

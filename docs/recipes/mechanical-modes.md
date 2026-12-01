@@ -46,6 +46,9 @@ print(res)
 MechanicalEigenmodeResult([974.596 MHz (Q 1000), 1.08455 GHz (Q 1000), 1.11127 GHz (Q 1000)], wavenumber=2e+06 rad/m)
 ```
 
+```{recipe-figure} mechanical-modes
+```
+
 The device is a silica-like plate held at both ends by a frame;
 {download}`plate_section.py <plate_section.py>` meshes it. The frames' outer
 ends are the line `"end"`.

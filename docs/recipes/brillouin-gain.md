@@ -115,6 +115,9 @@ backward
 18.233 GHz: moving boundary 468, photoelastic 35, total 248 1/(W m)
 ```
 
+```{recipe-figure} brillouin-gain
+```
+
 Four of these are Qiu's modes, E4, E2, E1 and E3, even under both mirrors of
 the section. The 27.13 GHz mode is a higher mode of the same class. The two
 parts of each of Qiu's modes have opposite signs except at 27.13 GHz, where

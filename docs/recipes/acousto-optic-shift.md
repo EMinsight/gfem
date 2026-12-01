@@ -236,6 +236,9 @@ for f, pp, k in zip(a.acoustic_frequency, v_pi_l, refer, strict=True):
 0.8750 GHz: 4.74 V cm per volt on the fingers, 2.52 V cm incident
 ```
 
+```{recipe-figure} acousto-optic-shift
+```
+
 Arms of length $L$ (the aperture) driven with $V$ on the fingers differ in phase
 by $\pi V L / (V_\pi L)$, so $V_\pi = V_\pi L / L$.
 

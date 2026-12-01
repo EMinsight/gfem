@@ -113,6 +113,9 @@ mean rise: core 12.074 K, heater 31.508 K
 core temperature: 312.074 K
 ```
 
+```{recipe-figure} heater-temperature
+```
+
 
 - `steady.temperature` is absolute, in K. `steady.rise` is the {term}`temperature rise` above the {term}`source-free temperature`, the temperature with every source off.
 - Both are fields: read them with `.at(points)`, {py:obj}`gfem.region_mean`, {py:obj}`gfem.element_mean` or `to_xarray`.

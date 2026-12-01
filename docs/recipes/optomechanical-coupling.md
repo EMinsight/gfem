@@ -111,6 +111,9 @@ mode 1: 12.670 GHz, motion along z 1.00
 mode 2: 13.140 GHz, motion along z 0.00
 ```
 
+```{recipe-figure} optomechanical-coupling
+```
+
 
 ## The coupling of every mode
 
@@ -132,6 +135,9 @@ n_eff 1.8392, n_g 5.6650
 mode 0: |g0 sqrt(L)| = 1.09e+04 rad/s m^1/2
 mode 1: |g0 sqrt(L)| = 2.281e-11 rad/s m^1/2
 mode 2: |g0 sqrt(L)| = 157.3 rad/s m^1/2
+```
+
+```{recipe-figure} optomechanical-coupling-coupling
 ```
 
 

@@ -1,0 +1,89 @@
+{
+ "figure": "optomechanical-coupling",
+ "format": "png",
+ "size_px": [
+  600,
+  221
+ ],
+ "alt": "The three lowest vibrations of a 315 nm by 283.5 nm silicon wire at 12.56, 12.67 and 13.14 GHz, coloured by their main displacement component with the outline warped by the in-plane motion: two in-plane modes and, in the middle, a mode moving along the wire",
+ "axes": [
+  {
+   "x": "$x$ (nm)",
+   "y": "$y$ (nm)"
+  },
+  {
+   "x": "$x$ (nm)",
+   "y": null
+  },
+  {
+   "x": "$x$ (nm)",
+   "y": null
+  },
+  {
+   "x": null,
+   "y": "Re $u_i$ / max|$u$|"
+  }
+ ],
+ "dimensionless": [
+  "Re $u_i$ / max|$u$|"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -1.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "Re $u_i$ / max|$u$|"
+  },
+  {
+   "kind": "signed",
+   "vmin": -1.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "Re $u_i$ / max|$u$|"
+  },
+  {
+   "kind": "signed",
+   "vmin": -1.0,
+   "vmax": 1.0,
+   "norm": "linear",
+   "data_max": 1.0,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "Re $u_i$ / max|$u$|"
+  }
+ ],
+ "vectors": [],
+ "media": []
+}

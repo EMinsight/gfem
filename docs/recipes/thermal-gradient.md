@@ -139,6 +139,9 @@ dphi/dc / phi:           1.000000
   substrate: -0.0226
 ```
 
+```{recipe-figure} thermal-gradient
+```
+
 The sum misses −1 by 2 × 10⁻⁵, of the order of the heat that leaves through
 the top, whose convection coefficient was not scaled. The oxide between the
 heater and the core and the buried oxide hold almost all of the sensitivity.
