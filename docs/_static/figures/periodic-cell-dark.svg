@@ -1233,7 +1233,6 @@ z
      <use xlink:href="#m2970ccaf50" x="428.263077" y="67.87725" style="fill: #d95926; stroke: #d95926"/>
     </g>
    </g>
-   <g id="line2d_29"/>
    <g id="patch_3">
     <path d="M 34.79274 178.49976 
 L 34.79274 3.00024 
@@ -1245,7 +1244,7 @@ L 446.99976 178.49976
 " style="fill: none; stroke: #5a5a57; stroke-width: 0.7; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="legend_1">
-    <g id="line2d_30">
+    <g id="line2d_29">
      <path d="M 350.516869 148.57476 
 L 360.016869 148.57476 
 L 369.516869 148.57476 
@@ -1485,22 +1484,9 @@ z
       <use xlink:href="#Barlow-Regular-158" transform="translate(597.90625 0)"/>
      </g>
     </g>
-    <g id="line2d_31">
-     <defs>
-      <path id="mc45ca3ec34" d="M 0 2 
-C 0.530406 2 1.03916 1.789267 1.414214 1.414214 
-C 1.789267 1.03916 2 0.530406 2 0 
-C 2 -0.530406 1.789267 -1.03916 1.414214 -1.414214 
-C 1.03916 -1.789267 0.530406 -2 0 -2 
-C -0.530406 -2 -1.03916 -1.789267 -1.414214 -1.414214 
-C -1.789267 -1.03916 -2 -0.530406 -2 0 
-C -2 0.530406 -1.789267 1.03916 -1.414214 1.414214 
-C -1.03916 1.789267 -0.530406 2 0 2 
-z
-" style="stroke: #ececea"/>
-     </defs>
+    <g id="line2d_30">
      <g>
-      <use xlink:href="#mc45ca3ec34" x="360.016869" y="164.72476" style="fill: #ececea; stroke: #ececea"/>
+      <use xlink:href="#m98c5f637a5" x="360.016869" y="164.72476" style="fill: #3987e5; stroke: #3987e5"/>
      </g>
     </g>
     <g id="text_16">

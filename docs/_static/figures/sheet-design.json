@@ -5,7 +5,7 @@
   600,
   278
  ],
- "alt": "Transmission power of the line against the density of the sheet bridging its plates, at 5 and 8 GHz: near 1 for a void sheet and near 0 for a solid one, with the drop around the dashed centre of the interpolation window and the start point with its tangent",
+ "alt": "Transmission power of the line against the density of the sheet bridging its plates, at 5 and 8 GHz: near 1 for a void sheet and near 0 for a solid one, with the drop around the dashed centre of the interpolation window, and the start point with the tangent of the page's 8 GHz objective there",
  "axes": [
   {
    "x": "projected density $\\tilde\\rho$",
