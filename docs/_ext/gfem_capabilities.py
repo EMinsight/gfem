@@ -636,6 +636,11 @@ RAISES_LABELS = {
         "`characteristic_impedance` of a port mode, with respect to node "
         "coordinates (`Z_PV` on the result differentiates)"
     ),
+    "characteristic_impedance of a traced mode x mu_r beside the port": (
+        "`characteristic_impedance` of a port mode, with respect to the "
+        "`mu_r` of a region beside the port (`Z_PV` on the result "
+        "differentiates)"
+    ),
     "driven x port mode residual at a port-face design": (
         "The `residual` of a wave port's mode in a driven result, with respect "
         "to a design a wave port's mode reads (the backward error of the mode "

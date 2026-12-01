@@ -1123,20 +1123,19 @@ class PortModeField:
         """Internal: the field as a JAX array of its full DOF vector, per frequency.
 
         A port mode solve traced by JAX returns this vector (``(n_freq,
-        n_dof)``, linear in the mode's normalized coordinates); ``locate()``
+        n_dof)``, linear in the mode's normalized coordinates). ``locate()``
         gives the port's discrete space, built from the geometry alone (at the
-        values of traced node coordinates), and ``locate(point_read=True)``
-        raises when the node coordinates are traced. ``traced_nodes`` records
-        that the solve's node coordinates were traced: the vector then carries
-        their derivative. ``real()`` gives the space of the solve itself, with
-        the section's material values (``locate`` has placeholders): what a
-        line integral of the magnetic field or the mode's power reads.
-        raises when the node coordinates are staged by ``jax.jit``.
-        ``traced_nodes`` records that the solve's node coordinates were traced:
-        the vector then carries their derivative. ``motion(section)`` gives the
-        traced motion of the section's nodes in its local plane (zero in value,
-        identity as derivative), or ``None`` when they are not traced: a point
-        read adds its Lie term.
+        values of traced node coordinates); ``locate(point_read=True)`` raises
+        when the node coordinates are staged by ``jax.jit`` or batched by
+        ``jax.vmap``, as a point is read on their values. ``traced_nodes``
+        records that the solve's node coordinates were traced: the vector then
+        carries their derivative. ``real()`` gives the space of the solve
+        itself, with the section's material values (``locate`` has
+        placeholders): what a line integral of the magnetic field or the
+        mode's power reads. ``motion(section)`` gives the traced motion of the
+        section's nodes in its local plane (zero in value, identity as
+        derivative), or ``None`` when they are not traced: a point read adds
+        its Lie term.
         """
         field = object.__new__(cls)
         field._parts = None

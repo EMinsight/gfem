@@ -231,6 +231,10 @@ def beam_coupling(
     out = []
     for field, frequency in zip(fields, frequencies, strict=True):
         concrete = concrete_field(field)
+        # the kernel rebuilds field and model from one node input: compare here
+        importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
+            field, model
+        )
         nodes = np.asarray(concrete.mesh.nodes)
         layer = engine("beam_coupling").coupling_layer(
             concrete, model, names, beam, frequency, nodes=nodes, incident=incident

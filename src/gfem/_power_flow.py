@@ -189,8 +189,7 @@ def balance(
     read it with at trace time.
     """
     pf = engine("power_flow")
-    if not is_traced((field.mesh.nodes, model.mesh.nodes)):
-        pf.check_nodes(field, model)
+    pf.check_nodes_at_values(field, model)
     inputs: dict[str, Any] = {}
     roles: dict[str, Role] = {}
     field_def = field_inputs(

@@ -125,6 +125,37 @@ def test_the_traced_value_equals_the_concrete_one_beside_a_pml(tmp_path, kind):
     np.testing.assert_allclose(seen[-1], concrete, rtol=1e-9)
 
 
+def test_the_gradient_by_the_core_index_of_a_slab_matches_a_central_difference(
+    tmp_path,
+):
+    # a slab whose mode shape depends on the core index (the parallel plate's
+    # TEM mode does not), so the derivative of the field's coordinates enters
+    import bend_cases as bc
+
+    mesh = bc.slab_mesh(tmp_path / "slab.msh", "Ey", 0.4)
+    problem = gfem.PortMode("p1", (bc.SLAB_F,))
+    path = {"voltage_path": ((0.0, 0.0, 0.0), (0.0, 0.1e-6, 0.0))}
+
+    def z_real(nco):
+        model = bc.slab_model(mesh)
+        n = len(model.mesh.elements("core"))
+        core = gfem.MaterialField(eps_r=nco**2 * jnp.ones(n))
+        model = model.replace(materials={**model.materials, "core": core})
+        mode = gfem.solve(model, problem, options=OPTIONS)
+        return jnp.real(gfem.characteristic_impedance(mode, **path)[0])
+
+    nco = bc.SLAB["nco"]
+    grad = float(jax.grad(z_real)(nco))
+    # Z is a smooth function of the index on the scale of the index itself, so
+    # the central difference's truncation is of order (h/nco)^2 / 6 times a
+    # factor of a few, 2e-7 to 1e-6 at h = 1e-3 nco; the solver noise
+    # (1e-12 relative) over h / nco gives 1e-9. The 1e-5 tolerance leaves a
+    # decade over the sum.
+    h = 1e-3 * nco
+    fd = (float(z_real(nco + h)) - float(z_real(nco - h))) / (2 * h)
+    np.testing.assert_allclose(grad, fd, rtol=1e-5)
+
+
 @pytest.mark.parametrize("kind", PATHS)
 def test_the_gradient_by_the_permittivity_matches_a_central_difference(kind):
     def z_real(eps):

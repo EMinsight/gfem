@@ -174,3 +174,37 @@ def test_the_default_degree_and_radii_read_the_imported_nodes(case):
 
     jax.grad(probe)(1.1 * jnp.asarray(model.mesh.nodes))
     assert seen == [fixed]
+
+
+def _beam():
+    return gfem.GaussianBeam(
+        "b", waist=1.5e-6, focus=(0, 0, 0), theta=0.0, polarization="TE"
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda m, r: gfem.power_flow(r.e_field(F, "w"), "scat", model=m),
+        lambda m, r: gfem.far_field(
+            r, "w", theta=np.array([0.3]), phi=np.array([0.2]), model=m
+        ).rcs,
+        lambda m, r: gfem.beam_coupling(r, "w", _beam(), model=m),
+    ],
+    ids=["power_flow", "far_field", "beam_coupling"],
+)
+def test_a_field_on_other_node_positions_than_the_model_is_refused(case, read):
+    # the field's nodes are traced and the model's are not, at other values:
+    # the kernels rebuild both from one node input, so the comparison of the
+    # two must happen before them
+    model, result = case
+    nodes = jnp.asarray(model.mesh.nodes)
+
+    def objective(x):
+        moved = model.mesh.with_nodes(x)
+        fields = tuple(dataclasses.replace(f, mesh=moved) for f in result.e_fields)
+        field_only = dataclasses.replace(result, e_fields=fields)
+        return jnp.real(jnp.sum(jnp.asarray(read(model, field_only))))
+
+    with pytest.raises(ValueError, match="another mesh"):
+        jax.grad(objective)(nodes * 1.01)

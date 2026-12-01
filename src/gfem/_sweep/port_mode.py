@@ -835,9 +835,7 @@ class PortModeRule:
             try:
                 values = _host_nodes(model.mesh)
             except TypeError:
-                if not point_read:
-                    raise
-                raise TypeError(_AT_BATCHED) from None
+                raise TypeError(_AT_BATCHED if point_read else _LOCATE_STAGED) from None
             model = model.replace(mesh=model.mesh.with_nodes(values))
         return self._geometry(model)
 
@@ -925,8 +923,13 @@ class PortModeRule:
 
 _REAL_STAGED = (
     "characteristic_impedance of a port mode needs the section's material "
-    "values, and the model is traced by jax.jit. Call it outside jax.jit, or "
-    "inside jax.grad alone."
+    "values, and the model is traced by jax.jit or jax.vmap. Call it outside "
+    "them, or inside jax.grad alone."
+)
+_LOCATE_STAGED = (
+    "A port mode's field is placed on the section from the values of the node "
+    "coordinates, and they are traced by jax.jit or batched by jax.vmap. Call "
+    "it outside them, or inside jax.grad alone."
 )
 _AT_BATCHED = (
     "PortModeResult.e_field.at locates the points on the values of the node "
@@ -3065,7 +3068,8 @@ def path_rows(
     rows = [np.zeros(n_dof, complex) for _ in weights]
     for p in range(len(pts)):
         owned = np.unique(dofs[p])
-        units = np.eye(n_dof)[owned]
+        units = np.zeros((len(owned), n_dof))
+        units[np.arange(len(owned)), owned] = 1.0
         for row, part, weight in zip(
             rows, parts(units, pts[p : p + 1]), weights, strict=True
         ):
@@ -3082,9 +3086,10 @@ def current_functionals(
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""The two parts of :math:`I = \int H \cdot dl` for each basis column.
 
-    ``I = i / (omega mu_0 s) (c . l_n + gamma s\, c . l_t)`` for a field of
-    coordinates ``c`` (`path_current`); ``l_n`` and ``l_t`` are the
-    line integrals of ``h_n`` and ``h_t`` of `PortModeSpace.magnetic_parts`.
+    :math:`I = \frac{i}{\omega \mu_0 s}(c \cdot l_n + \gamma s\, c \cdot l_t)`
+    for a field of coordinates :math:`c` (`path_current`); :math:`l_n` and
+    :math:`l_t` are the line integrals of :math:`h_n` and :math:`h_t` of
+    `PortModeSpace.magnetic_parts`.
     """
     pts, wts = _voltage_rule(space.section, path, name, "current_path", subject)
     hn, ht = space.magnetic_parts(basis.T, pts)

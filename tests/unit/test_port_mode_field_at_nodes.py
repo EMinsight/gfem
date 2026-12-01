@@ -52,7 +52,12 @@ def slab_solve(nodes):
 
 
 SLAB_NODES = np.asarray(SLAB.nodes, float)
-SLAB_SECTION = slab_solve(jnp.asarray(SLAB_NODES)).e_field._space.section
+
+
+@pytest.fixture(scope="module")
+def slab_section():
+    """The planar port's section, solved once for the module."""
+    return slab_solve(jnp.asarray(SLAB_NODES)).e_field._space.section
 
 
 def triangle_points(section, spots):
@@ -67,18 +72,20 @@ def triangle_points(section, spots):
 
 
 # a centroid, a point 5 % of the height from an edge, and one close to a vertex
-SLAB_POINTS = triangle_points(
-    SLAB_SECTION,
-    [(5, [1 / 3] * 3), (9, [0.5, 0.45, 0.05]), (12, [0.9, 0.05, 0.05])],
-)
+@pytest.fixture(scope="module")
+def slab_points(slab_section):
+    return triangle_points(
+        slab_section,
+        [(5, [1 / 3] * 3), (9, [0.5, 0.45, 0.05]), (12, [0.9, 0.05, 0.05])],
+    )
 
 
-WEIGHT = np.random.default_rng(11).uniform(0.5, 1.5, (len(SLAB_POINTS), 3))
+# one weight row per point of `slab_points`
+WEIGHT = np.random.default_rng(11).uniform(0.5, 1.5, (3, 3))
 
 
-def slab_motion():
+def slab_motion(section):
     """A random in-plane motion (m) of the port face's nodes, and its edge (m)."""
-    section = SLAB_SECTION
     used = np.unique(np.asarray(SLAB.triangles)[section.faces])
     local = np.random.default_rng(3).standard_normal((len(used), 2))
     v = np.zeros_like(SLAB_NODES)
@@ -88,14 +95,13 @@ def slab_motion():
     return v, edge
 
 
-def slab_point_value(vector, nodes, points):
+def slab_point_value(section, vector, nodes, points):
     """``(n_points, 3)`` the host value at ``points`` of ``vector`` on moved nodes.
 
     The space is rebuilt on the section's points at ``nodes`` in the base
     frame (the frame and origin are those of the base section), at the same
     DOFs: the quantity whose node derivative the point read claims.
     """
-    section = SLAB_SECTION
     used = np.unique(np.asarray(SLAB.triangles)[section.faces])
     moved = (nodes[used] - SLAB_NODES[used]) / section.scale @ section.frame[:2].T
     space = PortModeSpace(
@@ -107,8 +113,10 @@ def slab_point_value(vector, nodes, points):
     return space.evaluate(vector, local)[0] @ section.frame
 
 
-def test_the_planar_lie_term_matches_a_central_difference_of_the_point_value():
-    v, edge = slab_motion()
+def test_the_planar_lie_term_matches_a_central_difference_of_the_point_value(
+    slab_section, slab_points
+):
+    v, edge = slab_motion(slab_section)
     held = _vector(slab_solve(jnp.asarray(SLAB_NODES)).e_field)[0]
     vector = np.asarray(held)
 
@@ -121,19 +129,19 @@ def test_the_planar_lie_term_matches_a_central_difference_of_the_point_value():
             traced_nodes=True,
             motion=field._motion,
         )
-        return fixed.at(SLAB_POINTS)[0]
+        return fixed.at(slab_points)[0]
 
     # central difference: the point value is a smooth (rational) function of
     # the motion with a scale of one element edge, so the truncation is
     # $(h/\ell)^2/6 \approx 2 \cdot 10^{-9}$ at $h = 10^{-4}\ell$; the
     # round-off is $10^{-16}/(h/\ell) = 10^{-12}$. The gate leaves two decades.
     h = 1e-4 * edge
-    plus = slab_point_value(vector, SLAB_NODES + h * v, SLAB_POINTS)
-    minus = slab_point_value(vector, SLAB_NODES - h * v, SLAB_POINTS)
+    plus = slab_point_value(slab_section, vector, SLAB_NODES + h * v, slab_points)
+    minus = slab_point_value(slab_section, vector, SLAB_NODES - h * v, slab_points)
     fd = (plus - minus) / (2 * h)
     scale = np.abs(fd).max()
 
-    base = slab_point_value(vector, SLAB_NODES, SLAB_POINTS)
+    base = slab_point_value(slab_section, vector, SLAB_NODES, slab_points)
     for f, ref, value in (
         (jnp.real, fd.real, base.real),
         (jnp.imag, fd.imag, base.imag),
@@ -157,12 +165,14 @@ def test_the_planar_lie_term_matches_a_central_difference_of_the_point_value():
     assert float(jnp.sum(got * v)) == pytest.approx(ref, rel=1e-6)
 
 
-def test_a_planar_point_read_matches_a_central_difference_over_fresh_solves():
-    v, edge = slab_motion()
+def test_a_planar_point_read_matches_a_central_difference_over_fresh_solves(
+    slab_section, slab_points
+):
+    v, edge = slab_motion(slab_section)
 
     def objective(nodes):
         field = slab_solve(nodes).e_field
-        return jnp.sum(jnp.abs(field.at(SLAB_POINTS)) ** 2 * WEIGHT)
+        return jnp.sum(jnp.abs(field.at(slab_points)) ** 2 * WEIGHT)
 
     got = float(jnp.sum(jax.grad(objective)(jnp.asarray(SLAB_NODES)) * v))
     # fourth-order central difference: the truncation is $(h/\ell)^4 \sim
@@ -218,12 +228,16 @@ def line_field(nodes, vector):
     )
 
 
-LINE_SECTION = line_solve().e_field._space.section
+@pytest.fixture(scope="module")
+def line_section():
+    """The line port's section, solved once for the module."""
+    return line_solve().e_field._space.section
 
 
-def line_points():
+@pytest.fixture(scope="module")
+def line_points(line_section):
     """Global points (m): a segment centre and one 5 % from a segment end."""
-    section = LINE_SECTION
+    section = line_section
     seg = np.asarray(section.segments)
     t = [
         section.points[seg[2]] @ [0.5, 0.5],
@@ -232,12 +246,8 @@ def line_points():
     return section.to_global(np.array(t))
 
 
-LINE_POINTS = line_points()
-
-
-def line_motion():
+def line_motion(section):
     """A random motion (m) of the line's nodes along the line, and its segment (m)."""
-    section = LINE_SECTION
     used = np.unique(np.asarray(LINE._topology.surface_elements)[section.faces])
     along = np.random.default_rng(4).standard_normal(len(used))
     v = np.zeros_like(LINE_NODES)
@@ -246,8 +256,7 @@ def line_motion():
     return v, edge
 
 
-def line_point_value(vector, nodes, points):
-    section = LINE_SECTION
+def line_point_value(section, vector, nodes, points):
     used = np.unique(np.asarray(LINE._topology.surface_elements)[section.faces])
     moved = (nodes[used] - LINE_NODES[used]) / section.scale @ section.frame[0]
     space = LineModeSpace(
@@ -259,8 +268,10 @@ def line_point_value(vector, nodes, points):
     return space.evaluate(vector, local)[0]
 
 
-def test_the_line_lie_term_matches_a_central_difference_of_the_point_value():
-    v, edge = line_motion()
+def test_the_line_lie_term_matches_a_central_difference_of_the_point_value(
+    line_section, line_points
+):
+    v, edge = line_motion(line_section)
     space = line_solve().e_field._space
     ndof = space.space.ndof
     rng = np.random.default_rng(6)
@@ -268,18 +279,18 @@ def test_the_line_lie_term_matches_a_central_difference_of_the_point_value():
     weight = np.array([1.3, 0.7])
 
     def read(nodes):
-        return line_field(nodes, vector).at(LINE_POINTS)[0]
+        return line_field(nodes, vector).at(line_points)[0]
 
     # central difference of the point value at fixed DOFs: the value is a
     # smooth function of the motion with a scale of one segment, so the
     # truncation is $(h/\ell)^2/6 \approx 2 \cdot 10^{-9}$ at $h = 10^{-4}\ell$
     # and the round-off $10^{-16}/(h/\ell) = 10^{-12}$: two decades of margin
     h = 1e-4 * edge
-    plus = line_point_value(vector, LINE_NODES + h * v, LINE_POINTS)
-    minus = line_point_value(vector, LINE_NODES - h * v, LINE_POINTS)
+    plus = line_point_value(line_section, vector, LINE_NODES + h * v, line_points)
+    minus = line_point_value(line_section, vector, LINE_NODES - h * v, line_points)
     fd = (plus - minus) / (2 * h)
     scale = np.abs(fd).max()
-    base = line_point_value(vector, LINE_NODES, LINE_POINTS)
+    base = line_point_value(line_section, vector, LINE_NODES, line_points)
     for f, ref, value in (
         (jnp.real, fd.real, base.real),
         (jnp.imag, fd.imag, base.imag),

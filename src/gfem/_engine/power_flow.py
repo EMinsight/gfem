@@ -37,6 +37,7 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _pml
+from gfem._checks import host_values, is_traced
 from gfem._boundaries import FloquetPort, surfaces_of
 from gfem._engine import probe
 from gfem._engine.driven import DrivenOperator, driven_operator
@@ -58,6 +59,7 @@ __all__ = [
     "build",
     "check_field",
     "check_nodes",
+    "check_nodes_at_values",
     "check_size",
     "check_support",
     "dofs",
@@ -374,6 +376,31 @@ def check_nodes(field: Field, model: Model) -> None:
         ValueError: They differ.
     """
     if not np.array_equal(np.asarray(field.mesh.nodes), np.asarray(model.mesh.nodes)):
+        raise _other_mesh()
+
+
+def check_nodes_at_values(field: Field, model: Model) -> None:
+    """`check_nodes`, on the values of node coordinates a transformation traces.
+
+    The kernels rebuild the field and the model from one node input, so a field
+    and a model whose nodes differ would agree there: where only one of them
+    is traced, or both are, their values are compared before the kernel runs.
+    A node array staged by ``jax.jit`` or batched by ``jax.vmap`` has no value
+    to read; the comparison is then skipped, as it was before the nodes were
+    differentiable.
+
+    Raises:
+        ValueError: The values differ.
+    """
+    nodes = (field.mesh.nodes, model.mesh.nodes)
+    if not is_traced(nodes):
+        check_nodes(field, model)
+        return
+    try:
+        a, b = (host_values(x, "") for x in nodes)
+    except TypeError:
+        return
+    if a.shape != b.shape or not np.array_equal(a, b):
         raise _other_mesh()
 
 

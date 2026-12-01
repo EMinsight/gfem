@@ -716,8 +716,9 @@ def characteristic_impedance(
     port declared with a ``voltage_path`` the result already holds
     :math:`Z_{PV}` along it as ``Z_PV``; this measures any definition along
     any path, after the solve. Inside `jax.grad` it differentiates by the
-    material values, laws, sheets, impedances and the frequency of the solve,
-    not by node coordinates (:math:`\\mu_r`, a bend or a layer: see Raises).
+    material values, laws, sheets and impedances of the solve, not by node
+    coordinates, the :math:`\mu_r` beside the port, a bend or a perfectly
+    matched layer (see Raises).
 
     On a cross-section cut by a perfectly matched layer (`gfem.PML`),
     :math:`P` counts the section outside the layer only, so the
@@ -763,7 +764,8 @@ def characteristic_impedance(
             `jax.jit` or `jax.vmap` from their arguments; pass a fixed value.
             Or ``mode`` is traced (a port mode solved inside `jax.grad`) by
             the node coordinates, the :math:`\mu_r` of a region beside the
-            port, a bend or a layer, which the impedance reads at their values
+            port, a bend or a perfectly matched layer, which the impedance reads at
+            their values
             (:math:`Z_{PV}` on the result differentiates by them).
     """
     from gfem._sweep.port_mode import path_current, path_voltage, planar

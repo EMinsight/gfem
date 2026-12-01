@@ -352,6 +352,10 @@ def far_field(
     part = "scattered" if incident else "total"
     fields = [result.e_field(f, name, part=part) for f in frequencies]
     concrete = concrete_field(fields[0])
+    # the kernel rebuilds field and model from one node input: compare them here
+    importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
+        fields[0], model
+    )
     ff = engine("far_field")
     layer = ff.exterior_layer(
         concrete,

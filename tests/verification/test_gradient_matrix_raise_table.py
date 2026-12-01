@@ -3682,6 +3682,23 @@ def _out_characteristic_impedance_at_nodes(_request):
     jax.grad(impedance)(jnp.asarray(model.mesh.nodes))
 
 
+def _out_characteristic_impedance_at_mu_r(_request):
+    # the impedance reads the permeability beside the port at its value
+    _, model = _plate_mode(4.0)
+    n = len(model.mesh.elements("fill"))
+
+    def impedance(mu):
+        field = gfem.MaterialField(eps_r=4.0 * jnp.ones(n), mu_r=mu * jnp.ones(n))
+        mode = gfem.solve(
+            model.replace(materials={"fill": field}), gfem.PortMode("p1", 10e9)
+        )
+        return jnp.real(
+            gfem.characteristic_impedance(mode, voltage_path=PORT_FACE_PATH)[0]
+        )
+
+    jax.grad(impedance)(1.0)
+
+
 def _out_driven_port_mode_residual(request):
     # the backward error of a mode is a diagnostic: a cotangent on it raises
     # where a wanted input moves the mode
@@ -5704,6 +5721,12 @@ OUT_OF_SCOPE = [
         _out_characteristic_impedance_at_nodes,
         gfem.NonDifferentiableError,
         r"reads the node coordinates.*PortModeResult\.Z_PV",
+    ),
+    (
+        "characteristic_impedance of a traced mode x mu_r beside the port",
+        _out_characteristic_impedance_at_mu_r,
+        gfem.NonDifferentiableError,
+        r"reads the mu_r.*PortModeResult\.Z_PV",
     ),
 ]
 
