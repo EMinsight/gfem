@@ -57,10 +57,11 @@ def draw(data, save):
         1,
         what="sideways bending mode at 849.6 kHz",
         along="sideways (y)",
+        top=True,
     )
 
 
-def draw_mode(data, save, k, suffix, c, *, what, along):
+def draw_mode(data, save, k, suffix, c, *, what, along, top=False):
     """One mode: the warped surface coloured by its signed main component."""
     import numpy as np
     import pyvista as pv
@@ -70,11 +71,18 @@ def draw_mode(data, save, k, suffix, c, *, what, along):
     body = pv.PolyData(
         nodes, np.column_stack([np.full(len(triangles), 3), triangles]).ravel()
     )
-    moved = warp(body, u, scale=SWING * float(np.ptp(nodes, axis=0).max()))
+    moved = warp(
+        body,
+        u,
+        scale=(2 * SWING if top else SWING) * float(np.ptp(nodes, axis=0).max()),
+    )
     view = pv.Plotter(off_screen=True)
-    view.view_xz()  # from the side: the bend is in the thickness
-    view.camera.azimuth = 12.0
-    view.camera.elevation = 18.0
+    if top:  # from above: the sideways bend is in the plane of the plate
+        view.view_xy()
+    else:  # from the side: the bend is in the thickness
+        view.view_xz()
+        view.camera.azimuth = 12.0
+        view.camera.elevation = 18.0
     shown = surface(view, moved.points, triangles, np.real(u[:, c]), "signed")
     shown._gfem_warp = moved._gfem_warp  # noqa: SLF001  (the sidecar's displacement)
     save(
@@ -83,7 +91,8 @@ def draw_mode(data, save, k, suffix, c, *, what, along):
         kind="signed",
         alt=(
             f"The {what}, of a 100 um by 10 um by 2 um silica cantilever clamped at "
-            "its anchor, drawn warped by its displacement and coloured by the "
-            f"{along} displacement, red positive and blue negative"
+            f"its anchor, seen {'from above' if top else 'from the side'}, drawn "
+            f"warped by its displacement and coloured by the {along} displacement, "
+            "red positive and blue negative"
         ),
     )

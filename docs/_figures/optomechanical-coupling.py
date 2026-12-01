@@ -9,7 +9,7 @@ LABEL = r"Re $u_i$ / max|$u$|"  # $i$ is the main component, named in each panel
 
 
 def compute(ns):
-    r"""Each mode's main displacement on the wire, its edges, and $g_0\sqrt{L}$.
+    r"""Each mode on the wire, its edges, and $g_0\sqrt{L}$ with its two parts.
 
     A mode is divided by its largest $|u|$ and its phase turned so that the peak of
     its main component is real and positive. Couplings are in rad s$^{-1}$ m$^{1/2}$.
@@ -35,10 +35,12 @@ def compute(ns):
         "x_nm": x * 1e9,
         "y_nm": y * 1e9,
         "frequency_ghz": np.asarray(modes.frequency)[:3] / 1e9,
-        "total": np.abs(np.asarray(coupling.total)),
-        "moving_boundary": np.abs(np.asarray(coupling.moving_boundary)),
-        "photoelastic": np.abs(np.asarray(coupling.photoelastic)),
     }
+    total = np.asarray(coupling.total)[:3]
+    turn = np.conj(total) / np.maximum(np.abs(total), 1e-300)  # total made positive
+    out["total"] = np.abs(total)
+    for key in ("moving_boundary", "photoelastic"):
+        out[key] = np.real(np.asarray(getattr(coupling, key))[:3] * turn)
     for k in range(3):
         u = modes.displacement(k)
         grids = [np.nan_to_num(np.asarray(u[c].at(points[:, :2]))) for c in COMPONENTS]
@@ -107,32 +109,42 @@ def draw_modes(data, save):
 
 
 def draw_coupling(data, save):
-    r"""$|g_0\sqrt{L}|$ of each mode: the two mechanisms and their sum, log axis."""
+    r"""Signed $g_0\sqrt{L}$ of each mode: the two mechanisms and their sum, in bars."""
+    import numpy as np
     from gfem_recipe_figures import new_figure
 
     fig = new_figure(2.8)
     ax = fig.subplots()
-    modes = [0, 1, 2]
-    for key, label, marker, shift in (
-        ("moving_boundary", "moving boundary", "s", -0.08),
-        ("photoelastic", "photoelastic", "^", 0.0),
-        ("total", "total", "o", 0.08),
-    ):
-        ax.semilogy(
-            [m + shift for m in modes], data[key][:3], marker, markersize=5, label=label
+    unit = 1e4
+    width = 0.26
+    forbidden = data["total"][:3] < 1e-6 * data["total"][:3].max()
+    for j, (key, label) in enumerate(
+        (
+            ("moving_boundary", "moving boundary"),
+            ("photoelastic", "photoelastic"),
+            ("total", "total"),
         )
-    ax.set_xticks(modes, [f"{float(f):.2f}" for f in data["frequency_ghz"]])
+    ):
+        values = np.where(forbidden, np.nan, data[key][:3] / unit)
+        ax.bar(np.arange(3) + (j - 1) * width, values, width, label=label)
+    for k in np.flatnonzero(forbidden):
+        ax.text(
+            k, 0.0, "≈ 0 (forbidden\nby symmetry)", ha="center", va="bottom", fontsize=7
+        )
+    ax.axhline(0.0, color="#262626", lw=0.6)
+    ax.set_xticks(range(3), [f"{float(f):.2f}" for f in data["frequency_ghz"]])
     ax.set_xlabel("mechanical mode frequency (GHz)")
-    ax.set_ylabel(r"$|g_0\sqrt{L}|$ (rad s$^{-1}$ m$^{1/2}$)")
-    ax.legend(loc="center right")
+    ax.set_ylabel(r"$g_0\sqrt{L}$ ($10^4$ rad s$^{-1}$ m$^{1/2}$)")
+    ax.legend(loc="upper right")
     save(
         fig,
         "coupling",
         alt=(
-            "Coupling of the wire's three lowest modes to the optical mode on a "
-            "logarithmic axis: the first mode couples at 1.1e4 rad per second per "
-            "square-root metre, from a moving boundary and the photoelastic effect "
-            "of equal size; the third at 157; the middle mode, which moves along "
-            "the wire, at 1e-11, which is zero"
+            "Grouped bars of the coupling of the wire's three lowest modes to the "
+            "optical mode, signed so the total is positive: the first mode, at "
+            "12.56 GHz, has a moving-boundary part of 0.55 and a photoelastic part "
+            "of 0.54 in units of 1e4 rad per second per square-root metre, adding "
+            "to a total of 1.1; the middle mode is zero by symmetry; the third is "
+            "about 0.016"
         ),
     )

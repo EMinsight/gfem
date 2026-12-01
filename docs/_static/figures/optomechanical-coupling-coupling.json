@@ -5,11 +5,11 @@
   600,
   269
  ],
- "alt": "Coupling of the wire's three lowest modes to the optical mode on a logarithmic axis: the first mode couples at 1.1e4 rad per second per square-root metre, from a moving boundary and the photoelastic effect of equal size; the third at 157; the middle mode, which moves along the wire, at 1e-11, which is zero",
+ "alt": "Grouped bars of the coupling of the wire's three lowest modes to the optical mode, signed so the total is positive: the first mode, at 12.56 GHz, has a moving-boundary part of 0.55 and a photoelastic part of 0.54 in units of 1e4 rad per second per square-root metre, adding to a total of 1.1; the middle mode is zero by symmetry; the third is about 0.016",
  "axes": [
   {
    "x": "mechanical mode frequency (GHz)",
-   "y": "$|g_0\\sqrt{L}|$ (rad s$^{-1}$ m$^{1/2}$)"
+   "y": "$g_0\\sqrt{L}$ ($10^4$ rad s$^{-1}$ m$^{1/2}$)"
   }
  ],
  "dimensionless": [],
