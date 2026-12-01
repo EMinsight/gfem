@@ -5,7 +5,7 @@
   600,
   269
  ],
- "alt": "Temperature rise along the 20 um route through the core of a 3D heater dissipating 1 mW, against the section's uniform value for the same power per length",
+ "alt": "Temperature rise along the 20 um route through the core of a 3D heater dissipating 1 mW, against the section's value at the same point for the same power per length",
  "axes": [
   {
    "x": "position along the route $z$ (\u00b5m)",

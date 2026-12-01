@@ -21,11 +21,11 @@
   },
   {
    "x": null,
-   "y": "Re $u_i$ / max|$u$|"
+   "y": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
   }
  ],
  "dimensionless": [
-  "Re $u_i$ / max|$u$|"
+  "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
  ],
  "colours": {
   "light": [
@@ -59,7 +59,7 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "Re $u_i$ / max|$u$|"
+   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
   },
   {
    "kind": "signed",
@@ -70,7 +70,7 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "Re $u_i$ / max|$u$|"
+   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
   },
   {
    "kind": "signed",
@@ -81,7 +81,7 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "Re $u_i$ / max|$u$|"
+   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
   }
  ],
  "vectors": [],

@@ -120,7 +120,7 @@ def draw_coupling(data, save):
     unit = 1e4
     width = 0.26
     # A coupling forbidden by symmetry is left at the overlap integrals' round-off
-    # (about 1e-12 of the largest); the weakest allowed one here is 1e-2 of it. 1e-6
+    # (6e-14 of the largest here); the weakest allowed one is 1.4e-2 of it. 1e-6
     # sits between, many decades from either.
     forbidden = data["total"][:3] < 1e-6 * data["total"][:3].max()
     for j, (key, label) in enumerate(

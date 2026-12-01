@@ -5,7 +5,7 @@
   600,
   288
  ],
- "alt": "Capacitance of the parallel-plate cell in attofarads against the strip width from 0.3 to 1.5 um: it rises almost linearly, from 37.5 aF to 43.6 aF, and the dashed gradient line at 1.18 um, where C is 42 aF, lies along it",
+ "alt": "Capacitance of the parallel-plate cell in attofarads against the strip width from 0.3 to 1.5 um: it rises almost linearly, from 37.5 aF to 43.6 aF, the dashed target level is 42 aF, three Newton iterates (0.5, 1.17 and 1.18 um) climb to it, and the dotted gradient line at 1.18 um lies along the curve",
  "axes": [
   {
    "x": "strip width $w$ (\u00b5m)",

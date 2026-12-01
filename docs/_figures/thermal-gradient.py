@@ -3,7 +3,7 @@
 SECTION = "Check the gradient against closed forms"
 
 LABEL = r"$k\,\partial\phi/\partial k\,/\,\phi$"
-REGIONS = {  # the page's regions, the largest elasticity first (its printed order)
+REGIONS = {  # the page's regions: the three oxide layers by elasticity, then the rest
     "box": "box",
     "cladding": "cladding",
     "window": "window",

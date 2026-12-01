@@ -5,7 +5,7 @@
   600,
   230
  ],
- "alt": "Vertical displacement of the lithium niobate on silicon transducer at 0.86 GHz over one period: the wave launched by the two fingers (marked above the surface) travels sideways and into the depth, and fades in the damping frames beyond the dashed lines",
+ "alt": "Out-of-plane (z) shear displacement of the lithium niobate on silicon transducer at 0.86 GHz over one period: the wave launched by the two fingers (marked above the surface) travels sideways and into the depth, and fades in the damping frames beyond the dashed lines",
  "axes": [
   {
    "x": "$x$ (\u00b5m)",
@@ -13,11 +13,11 @@
   },
   {
    "x": null,
-   "y": "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u_y|$"
+   "y": "$\\mathrm{Re}\\,u_z\\,/\\,\\max|u_z|$"
   }
  ],
  "dimensionless": [
-  "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u_y|$"
+  "$\\mathrm{Re}\\,u_z\\,/\\,\\max|u_z|$"
  ],
  "colours": {
   "light": [
@@ -44,14 +44,14 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -1.0,
-   "vmax": 1.0,
+   "vmin": -0.9999999999999998,
+   "vmax": 0.9999999999999998,
    "norm": "linear",
-   "data_max": 1.0,
+   "data_max": 0.9999999999999998,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u_y|$"
+   "label": "$\\mathrm{Re}\\,u_z\\,/\\,\\max|u_z|$"
   }
  ],
  "vectors": [],

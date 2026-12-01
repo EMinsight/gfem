@@ -9,11 +9,12 @@
  "axes": [
   {
    "x": "change of $|S_{21}|^2$ at $+$tolerance (dimensionless)",
-   "y": "parameter (moved by its tolerance)"
+   "y": "parameter"
   }
  ],
  "dimensionless": [
-  "change of $|S_{21}|^2$ at $+$tolerance (dimensionless)"
+  "change of $|S_{21}|^2$ at $+$tolerance (dimensionless)",
+  "parameter"
  ],
  "colours": {
   "light": [

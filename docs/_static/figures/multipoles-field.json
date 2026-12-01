@@ -48,9 +48,9 @@
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 3.001964651598774,
+   "vmax": 3.001964651598721,
    "norm": "linear",
-   "data_max": 3.001964651598774,
+   "data_max": 3.001964651598721,
    "complex": false,
    "decades_span": null,
    "floor": null,
