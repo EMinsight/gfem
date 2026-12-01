@@ -345,3 +345,27 @@ def test_every_card_script_is_anchored_or_a_section_still():
             assert stem in named, (
                 f"{stem}.py is neither anchored by a tutorial nor a section still"
             )
+
+
+@pytest.mark.parametrize(
+    ("name", "theme", "expected"),
+    [
+        ("gfem_magnitude", "dark", "gfem_magnitude_dark"),
+        ("gfem_magnitude_dark", "dark", "gfem_magnitude_dark"),
+        ("gfem_signed_dark", "light", "gfem_signed"),
+        ("gfem_phase", "light", "gfem_phase"),
+        ("magma", "dark", None),  # not the site's: left as it is
+        ("viridis", "light", None),
+    ],
+)
+def test_theme_ramp_swaps_a_site_ramp_to_the_theme_and_leaves_others(
+    name, theme, expected
+):
+    assert scenes.theme_ramp(name, theme) == expected
+
+
+def test_every_theme_ramp_answer_is_a_registered_ramp():
+    figures = _module("gfem_figures")
+    for name in figures.RAMPS:
+        for theme in ("light", "dark"):
+            assert scenes.theme_ramp(name, theme) in figures.RAMPS

@@ -42,6 +42,9 @@ s["out_TE0", "in_TE0"]  # TE0 transmitted as TE0
 s["out_TM0", "in_TE0"]  # TE0 converted to TM0
 ```
 
+```{recipe-figure} shared-port-surface
+```
+
 Every API keyed by port name works per mode: `Driven(excite=...)`,
 `result.port_modes["in_TM0"]`, `s.z_ref`, Touchstone and xarray export, and
 the saved job.

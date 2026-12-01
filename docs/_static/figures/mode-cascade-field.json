@@ -42,10 +42,10 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -30.96667350966898,
-   "vmax": 30.96667350966898,
+   "vmin": -30.966673509669,
+   "vmax": 30.966673509669,
    "norm": "linear",
-   "data_max": 30.96667350966898,
+   "data_max": 30.966673509669,
    "complex": true,
    "decades_span": null,
    "floor": null,

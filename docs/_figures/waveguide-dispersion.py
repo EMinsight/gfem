@@ -1,6 +1,8 @@
 """The group index and dispersion of the 500 nm strip over the band of the page."""
 
-SECTION = "Over a band"
+# The page runs through the frozen-index guide: the same 500 nm strip, whose mesh
+# gives the core's outline.
+SECTION = "Material and waveguide dispersion"
 
 
 def compute(ns):
@@ -15,7 +17,18 @@ def compute(ns):
         "D_ps_nm_km": mode.D.real * 1e6,  # s/m^2 -> ps/(nm km)
         "printed": np.array([0, 5, 10, 15, 20]),  # the rows the page prints
         **_mode_field(ns, wavelength),
+        "core_um": _core_um(ns["frozen"].mesh),
     }
+
+
+def _core_um(mesh):
+    """The core's section $(x_0, x_1, y_0, y_1)$ in um, from the page's own mesh."""
+    import numpy as np
+
+    elements = np.asarray(mesh.volume_elements)[np.asarray(mesh.elements("core"))]
+    corners = np.asarray(mesh.nodes)[elements.ravel()][:, :2] * 1e6  # m -> um
+    (x0, y0), (x1, y1) = corners.min(axis=0), corners.max(axis=0)
+    return np.array([x0, x1, y0, y1])
 
 
 def _mode_field(ns, wavelength):
@@ -25,16 +38,16 @@ def _mode_field(ns, wavelength):
     real and positive, which makes phase 0 the instant of the field's peak.
     """
     import numpy as np
-    from gfem_recipe_figures import grid
+    from gfem_recipe_figures import grid, rotate_phase
 
     index = int(np.argmin(np.abs(wavelength - 1.55e-6)))
-    x = np.linspace(-0.9e-6, 0.9e-6, 91)
-    y = np.linspace(-0.45e-6, 0.67e-6, 57)
+    # The window: 0.65 um beside the core and 0.45 um above and below it.
+    x0, x1, y0, y1 = _core_um(ns["frozen"].mesh) * 1e-6
+    x = np.linspace(x0 - 0.65e-6, x1 + 0.65e-6, 91)
+    y = np.linspace(y0 - 0.45e-6, y1 + 0.45e-6, 57)
     points, shape = grid(x=x, y=y, z=0.0)
     field = np.asarray(ns["mode"].e_field.at(points))[index]
-    field = np.nan_to_num(field)
-    turn = np.exp(-1j * np.angle(field[np.argmax(np.abs(field[:, 0]))][0]))
-    field = field * turn
+    field = rotate_phase(np.nan_to_num(field), 0)
     return {
         "mode_x_um": x * 1e6,
         "mode_y_um": y * 1e6,
@@ -76,8 +89,7 @@ def draw(data, save):
 
 def draw_mode(data, save):
     r"""The fundamental mode: $\mathrm{Re}\,E_x$ and its arrows at phase 0."""
-    from gfem_recipe_figures import field_map, new_figure, quiver
-    from matplotlib.patches import Rectangle
+    from gfem_recipe_figures import field_map, new_figure, quiver, rectangle
 
     x, y = data["mode_x_um"], data["mode_y_um"]
     e = data["mode_e"] / 1e6  # V/m -> MV/m: a scaled unit, no offset text
@@ -91,7 +103,7 @@ def draw_mode(data, save):
         label="$\\mathrm{Re}\\,E_x$ (MV/m)",
     )
     quiver(ax, x, y, e[..., 0], e[..., 1], quantity="field", phase=0.0)
-    ax.add_patch(Rectangle((-0.25, 0.0), 0.5, 0.22, fill=False, lw=0.8, ec="#262626"))
+    ax.add_patch(rectangle(*data["core_um"]))
     ax.set_xlabel("$x$ (\u00b5m)")
     ax.set_ylabel("$y$ (\u00b5m)")
     ax.set_aspect("equal")

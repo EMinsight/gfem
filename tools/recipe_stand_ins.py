@@ -262,3 +262,21 @@ def transmon_pads(workdir, name="transmon.msh"):
     path = Path(workdir) / name
     path.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
     return path
+
+
+#: The in-plane cell of the straight strip (um): 173 280 tetrahedra, the finest
+#: the four-port solve fits in a node's memory with room to spare.
+STRIP_CELL = 0.15
+
+
+def straight_strip(workdir, name="strip.msh"):
+    """Write the straight strip with its design gap into ``workdir``, in um.
+
+    A 500 x 220 nm core along x through a 5 x 5 x 2.2 um box of cladding, cut by
+    the 3 um square ``design`` region; surfaces ``port1`` (x = -2.5), ``port2``
+    (x = 2.5) and ``outer``.
+    """
+    import bend3d_mesh
+
+    mesh = bend3d_mesh.bend3d(STRIP_CELL, half=False, kind="straight")
+    return sm.write_msh22(Path(workdir) / name, mesh)

@@ -1,0 +1,98 @@
+{
+ "figure": "shared-port-surface",
+ "format": "png",
+ "size_px": [
+  600,
+  250
+ ],
+ "alt": "Electric field magnitude of the TE0 and TM0 modes of a 500 nm by 220 nm silicon strip on the port face, with arrows of the transverse field at the instant of its peak: TE0 points along the wafer, TM0 normal to it",
+ "axes": [
+  {
+   "x": "$y$ (\u00b5m)",
+   "y": "$z$ (\u00b5m)"
+  },
+  {
+   "x": "$y$ (\u00b5m)",
+   "y": null
+  },
+  {
+   "x": null,
+   "y": "$|\\mathbf{E}|$ (MV/m)"
+  },
+  {
+   "x": null,
+   "y": "$|\\mathbf{E}|$ (MV/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_magnitude"
+  ],
+  "dark": [
+   "gfem_magnitude_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 66.76859171813655,
+   "norm": "linear",
+   "data_max": 66.76859171813655,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "$|\\mathbf{E}|$ (MV/m)"
+  },
+  {
+   "kind": "magnitude",
+   "vmin": 0.0,
+   "vmax": 75.03172909824156,
+   "norm": "linear",
+   "data_max": 75.03172909824156,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "$|\\mathbf{E}|$ (MV/m)"
+  }
+ ],
+ "vectors": [
+  {
+   "style": "quiver",
+   "quantity": "field",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    21,
+    13
+   ]
+  },
+  {
+   "style": "quiver",
+   "quantity": "field",
+   "phase": 0.0,
+   "colour": "ink",
+   "grid": [
+    21,
+    13
+   ]
+  }
+ ],
+ "media": [],
+ "stand_in": "a 500 by 220 nm silicon strip in oxide, cut by a 3 \u00b5m oxide-filled design gap, in a 5 by 5 by 2.2 \u00b5m box"
+}

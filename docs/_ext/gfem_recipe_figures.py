@@ -205,6 +205,25 @@ def phases(n=FRAMES):
     return 2.0 * np.pi * np.arange(n) / n
 
 
+def rotate_phase(field, component=None):
+    r"""``field`` turned so that its largest $|F|$ is real and positive.
+
+    A mode's phase is arbitrary: with the turn, phase 0 is the instant of the
+    field's peak. ``component`` picks the last-axis component that sets the turn of
+    a vector field, whose rows are the points; the turn applies to all of them.
+    """
+    array = np.asarray(field)
+    ref = (array if component is None else array[..., component]).reshape(-1)
+    return array * np.exp(-1j * np.angle(ref[np.argmax(np.abs(ref))]))
+
+
+def rectangle(x0, x1, y0, y1):
+    """The outline (no fill) of a core or a heater, a patch in the figure's ink."""
+    from matplotlib.patches import Rectangle
+
+    return Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, lw=0.8, ec="#262626")
+
+
 def grid(**axes):
     """Points of a plane for `gfem.Field.at`, and the shape of the values read there.
 

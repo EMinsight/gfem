@@ -48,11 +48,59 @@ THEMES = {
 INKS = {"#000000", *(theme["ink"] for theme in THEMES.values())}
 
 
+def theme_ramp(name: str, theme: str) -> str | None:
+    """The ramp of a theme that matches the ``gfem_*`` ramp ``name``, or None.
+
+    ``gfem_magnitude`` and ``gfem_magnitude_dark`` are the same ramp for the light
+    and the dark ground; any other colormap name is not the site's and has no
+    counterpart.
+    """
+    if not name.startswith("gfem_"):
+        return None
+    return name.removesuffix("_dark") + ("_dark" if theme == "dark" else "")
+
+
+def _figures():
+    """The ``gfem_figures`` module (the site's ramps), loaded by path."""
+    spec = importlib.util.spec_from_file_location(
+        "gfem_figures", DOCS / "_ext" / "gfem_figures.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gfem_figures"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _swap_ramps(plotter, theme: str) -> None:
+    """Set the theme's ramp, in place, on every actor a ``gfem_*`` ramp colours."""
+    import pyvista as pv
+
+    figures = None
+    table = None
+    for renderer in plotter.renderers:
+        for actor in renderer.actors.values():
+            mapper = getattr(actor, "mapper", None)
+            current = getattr(getattr(mapper, "lookup_table", None), "cmap", None)
+            name = getattr(current, "name", "")
+            wanted = theme_ramp(name, theme)
+            if wanted is None or wanted == name:
+                continue
+            figures = figures or _figures()
+            span = mapper.scalar_range  # the swap keeps the range
+            table = pv.LookupTable(cmap=figures.ramp(wanted), scalar_range=span)
+            mapper.lookup_table = table
+            mapper.scalar_range = span
+    if table is not None:
+        for bar in plotter.scalar_bars.values():
+            bar.SetLookupTable(table)  # the bar's own table
+
+
 def _paint(plotter, theme: str) -> None:
-    """Put the scene on the theme's ground, its black lines and text in its ink."""
+    """Put the scene on the theme's ground and ramps, its lines and text in ink."""
     import pyvista as pv
 
     ground, ink = THEMES[theme]["ground"], THEMES[theme]["ink"]
+    _swap_ramps(plotter, theme)
     for renderer in plotter.renderers:
         renderer.set_background(ground)
         for actor in renderer.actors.values():

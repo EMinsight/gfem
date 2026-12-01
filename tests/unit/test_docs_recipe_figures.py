@@ -45,6 +45,7 @@ STAND_IN = {
     "recipes/periodic-cell",
     "recipes/quantum-metrics",
     "recipes/s-parameter-gradient",
+    "recipes/shared-port-surface",
     "recipes/sheet-design",
 }
 
