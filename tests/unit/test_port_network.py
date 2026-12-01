@@ -137,7 +137,8 @@ def _wave(index, offset=0.0):
     return SimpleNamespace(
         index=index,
         omegas=np.array(OMEGAS),
-        deembedding=lambda w, offset=offset: complex(np.exp(1j * offset * w / 1e10)),
+        port=SimpleNamespace(offset=offset),
+        deembedding=lambda w, offset: complex(np.exp(1j * offset * w / 1e10)),
     )
 
 
@@ -228,7 +229,8 @@ def _mode(index, column):
         excitation=lambda w, column=column: column * w / OMEGAS[0],
         functional=lambda _, column=column: 2j * column,
         z_ref=np.full(len(OMEGAS), 10.0 * (index + 1)),
-        deembedding=lambda _: 1.0,
+        port=SimpleNamespace(offset=0.0),
+        deembedding=lambda _, __: 1.0,
     )
 
 

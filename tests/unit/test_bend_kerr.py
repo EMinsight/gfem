@@ -6,7 +6,9 @@ import copy
 import dataclasses
 
 import bend_cases as bc
+import finite_differences as fd
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -192,8 +194,6 @@ def test_jit_agrees_with_eager_for_its_radius_gradient(model):
 
 
 def test_the_node_derivative_of_a_bent_overlap_is_refused(model, bent):
-    import jax.numpy as jnp
-
     nodes = jnp.asarray(model.mesh.nodes)
 
     def objective(n):
@@ -202,6 +202,40 @@ def test_the_node_derivative_of_a_bent_overlap_is_refused(model, bent):
 
     with pytest.raises(gfem.NonDifferentiableError, match="bent"):
         jax.grad(objective)(nodes)
+
+
+# A traced point of the arc reaches the overlap twice: through the mode, solved
+# on the re-anchored bend ($R_\mathrm{in} = R - (a - \mathrm{sg}(a))$ about
+# $\mathrm{sg}(a)$), and through the result's own bend, whose metric $h$ reads
+# $a$ and $R$. The difference checks that the two meet. As for the radius
+# derivative: step $\delta = 10^{-3}\rho$ ($\rho = R - a/2$, the distance of
+# the nearest wall from the axis), truncation of the fourth-order difference
+# $(\delta/\rho)^4 \approx 10^{-12}$, round-off $1.5\,\epsilon\,\rho/\delta
+# \approx 1.5\times10^{-10}$ for a solve accurate to $10^{-13}$; at $\delta$
+# and $\delta/2$ (measured $2\times10^{-12}$ and $7\times10^{-12}$), far below
+# the repository's gate $10^{-6}$.
+AT_STEP_FRACTION = 1e-3
+AT_GATE = 1e-6
+
+
+@pytest.mark.parametrize("halving", [1, 2])
+def test_the_point_derivative_of_the_nonlinear_coefficient_matches_differences(
+    model, halving
+):
+    radius = 30e-3
+    centre = A / 2
+    options = gfem.SolverOptions(order=3, threads=1)
+
+    def gamma(x):
+        bend = gfem.Bend(radius, outward="+x", at=jnp.stack([x, 0.0, 0.0]))
+        problem = gfem.PortMode("p1", (bc.WR90_F,), bend=bend)
+        result = gfem.solve(model, problem, options=options)
+        return jnp.real(gfem.kerr_nonlinearity(model, result).gamma_nl[0])
+
+    step = AT_STEP_FRACTION * (radius - centre) / halving
+    fd.assert_gradient_matches(
+        gamma, jnp.asarray(centre), [1.0], step=step, rel=AT_GATE
+    )
 
 
 def test_a_bent_mode_in_an_anisotropic_kerr_material_is_refused(tmp_path):

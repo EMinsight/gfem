@@ -91,6 +91,9 @@ class Background:
     other planes' nodes held (a node map such as
     ``mesh.with_nodes(x0 + t * v)``); a mesh that does not follow a moved
     plane crosses it, and the solve refuses it once the planes are concrete.
+    A gradient by a plane on the mesh's faces with the nodes held raises
+    `gfem.NonDifferentiableError` in the backward pass; a plane off the mesh
+    moves no node and needs no map.
 
     Example:
         Silicon on a 2 µm buried oxide over a silicon substrate, under air::

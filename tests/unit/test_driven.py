@@ -118,12 +118,24 @@ def test_driven_normalizes_its_frequencies_and_excitations():
     assert gfem.Driven(frequency=1e9, excite=["a", "b"]).excite == ("a", "b")
 
 
-def test_driven_is_frozen_hashable_and_its_frequency_is_its_one_leaf():
+def test_driven_is_frozen_hashable_and_its_frequency_is_a_leaf_only_when_traced():
     p = gfem.Driven(frequency=np.array([1e9, 2e9]))
     assert p == gfem.Driven(frequency=(1e9, 2e9))
     assert hash(p) == hash(gfem.Driven(frequency=[1e9, 2e9]))
-    (leaf,) = jax.tree.leaves(p)
-    assert leaf.tolist() == [1e9, 2e9]
+    # built from numbers: static, so jax.jit keeps the frequency concrete
+    assert jax.tree.leaves(p) == []
+    leaves, tree = jax.tree.flatten(p)
+    q = jax.tree.unflatten(tree, leaves)
+    assert q == p
+    assert q.frequency == (1e9, 2e9)
+    assert dataclasses.replace(p, excite="p1").frequency == (1e9, 2e9)
+
+    # built from a traced value (the frequency gradient): its one leaf
+    def leaves_of(f):
+        (leaf,) = jax.tree.leaves(gfem.Driven(f))
+        return leaf
+
+    assert jax.jit(leaves_of)(jnp.asarray([1e9, 2e9])).tolist() == [1e9, 2e9]
     with pytest.raises(AttributeError):
         p.sweep = "adaptive"  # ty: ignore[invalid-assignment]
 

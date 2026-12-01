@@ -607,7 +607,7 @@ class PortPass:
         row_gamma = np.zeros(n_ports, complex)
         for c in network.waves:
             outside = ct_gamma[self.waves[c.index]]
-            outside += bar_d[c.index] * d[c.index] * c.port.offset
+            outside += bar_d[c.index] * d[c.index] * network.offsets[c.index]
             row_gamma[c.index] = outside / c.scale
         stored = [self._trace(face, traces, face.space.n_t) for face in self.faces]
         line_traces = [

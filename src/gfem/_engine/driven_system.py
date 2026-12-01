@@ -18,9 +18,19 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from gfem._boundaries import lead_port, wave_port_surfaces
+import jax
+import numpy as np
+
+from gfem._boundaries import (
+    Port,
+    lead_port,
+    offset_free,
+    port_offsets,
+    wave_port_surfaces,
+)
 from gfem._engine.cache import Discretization, cached, retain_budget
 from gfem._engine.floquet_ports import FloquetSurfaceCoupling, floquet_couplings
 from gfem._engine.gauge import gauge_basis
@@ -32,8 +42,6 @@ from gfem._linalg.layout import ONE_PROCESS
 from gfem._port_section import port_section_key
 
 if TYPE_CHECKING:
-    import numpy as np
-
     from gfem import _floquet
     from gfem._engine.driven import DrivenOperator
     from gfem._linalg import ResolvedLinearSolver
@@ -41,7 +49,13 @@ if TYPE_CHECKING:
     from gfem.model import Model
     from gfem.problems import Polarization
 
-__all__ = ["DesignGuess", "DrivenSystemBuilder", "FloquetKey", "KeptPorts"]
+__all__ = [
+    "DesignGuess",
+    "DrivenSystemBuilder",
+    "FloquetKey",
+    "KeptPorts",
+    "ports_key",
+]
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -115,7 +129,9 @@ class DrivenSystemBuilder:
 
         The couplings and the network are kept on the discretization
         (`KeptPorts`) and reused while their key holds: a design away from
-        the port faces runs no port mode sweep. A frequency block's
+        the port faces runs no port mode sweep, nor does a new port offset
+        (the network returned de-embeds at ``model``'s offsets,
+        `PortNetwork.at_offsets`). A frequency block's
         couplings stand on ``handed``, its rows of its parent's sweep per wave
         port surface (`SolveRequest.port_modes`).
         """
@@ -201,6 +217,8 @@ class DrivenSystemBuilder:
                 floquet=kept.floquet,
             )
             kept.keep(network_key, ports)
+        offsets = dict(port_offsets(model))
+        ports = ports.at_offsets([float(offsets.get(n, 0.0)) for n in model.port_names])
         return system, ports
 
     def design_guess(self, system: SystemOperator) -> DesignGuess:
@@ -345,6 +363,18 @@ class FloquetKey(NamedTuple):
         return cls(tolerance, grid, wave_vector, wave_vector_frequency, media)
 
 
+def ports_key(ports: Sequence[Port]) -> tuple:
+    """An exact key of ``ports`` at zero offsets.
+
+    Their tree structure with its static values, and the bytes of each leaf:
+    a repr would round a host leaf (a 0-d array) to 8 digits. The offsets
+    are left out (`offset_free`): they enter only the de-embedding.
+    """
+    leaves, tree = jax.tree_util.tree_flatten(tuple(map(offset_free, ports)))
+    arrays = [np.asarray(leaf) for leaf in leaves]
+    return tree, tuple((a.shape, a.dtype.str, a.tobytes()) for a in arrays)
+
+
 @dataclasses.dataclass(eq=False)
 class KeptPorts:
     """Wave port couplings kept across driven solves, and their port networks.
@@ -384,7 +414,9 @@ class KeptPorts:
         stable, and a Bloch-phased space is its wave vector's), the order,
         the output grid, the port mode tolerance, the Floquet surfaces'
         `FloquetKey` (order table settings and half-space media), the
-        ports, per wave port surface
+        ports exactly (`ports_key`: their offsets left out, since the
+        couplings do not read them and each solve de-embeds at its own,
+        `PortNetwork.at_offsets`), per wave port surface
         `port_section_key` with the layer's ``stretch``
         (never the port section itself), and a 2D model's ``polarization``.
         """
@@ -398,7 +430,7 @@ class KeptPorts:
             tuple(frequency),
             tolerance,
             floquet,
-            repr(model.ports),
+            ports_key(model.ports),
             sections,
         )
         return key if polarization is None else (*key, polarization)

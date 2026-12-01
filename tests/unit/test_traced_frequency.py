@@ -14,10 +14,12 @@ from pathlib import Path
 
 import jax
 import jax.numpy as jnp
+import multipole_cases as mc
 import numpy as np
 import periodic_cases as pc
 import pml_cases
 import pytest
+import scipy.constants
 from gradient_cases import LUMPED, lumped_line, sheet_mesh, wave_line, wave_mesh
 
 import gfem
@@ -80,8 +82,8 @@ def test_a_jitted_solve_gives_the_eager_s(lines, name):
     s = _s(model)
     eager = np.asarray(s(grid))
     traced = np.asarray(jax.jit(s)(jnp.asarray(grid)))
-    # the same host operations on the same frequencies: the same bits
-    np.testing.assert_array_equal(traced, eager)
+    # two solves of one grid: equal to their round-off (VMAP_ATOL, |S| <= 1)
+    np.testing.assert_allclose(traced, eager, rtol=0, atol=VMAP_ATOL)
 
 
 @pytest.mark.parametrize("name", ["lumped", "wave", "pml"])
@@ -103,8 +105,13 @@ def test_the_kept_fields_and_the_frequency_follow_the_traced_grid(lumped):
 
     eager = gfem.solve(lumped, gfem.Driven(grid, keep_fields=True), options=OPTIONS)
     frequency, field = jax.jit(solved)(jnp.asarray(grid))
+    # the frequency is the input carried through, not computed: the same bits
     np.testing.assert_array_equal(frequency, grid)
-    np.testing.assert_array_equal(field, eager.e_fields[-1].coefficients)
+    # the field of two solves: their round-off, VMAP_ATOL relative to its largest
+    # coefficient (the gate is measured on S, whose largest entry is about 1)
+    reference = np.asarray(eager.e_fields[-1].coefficients)
+    atol = VMAP_ATOL * np.abs(reference).max()
+    np.testing.assert_allclose(field, reference, rtol=0, atol=atol)
 
 
 def test_a_concrete_solve_keeps_a_tuple_frequency(lumped):
@@ -167,17 +174,17 @@ def test_a_bloch_wave_vector_refuses(c1):
     _refused(_s(c1, wave_vector=pc.C1_K), "Bloch wave_vector")
 
 
-def test_a_fixed_angle_sweep_refuses(c1):
-    # its problem built eagerly, its frequency leaf traced as an argument
+def test_jit_over_a_concrete_fixed_angle_problem_gives_the_eager_s(c1):
+    # built from numbers, its frequency is static: jit keeps it concrete
     problem = gfem.Driven(
         pc.C1_FREQUENCY, wave_vector=pc.C1_K, wave_vector_frequency=pc.C1_FREQUENCY
     )
 
-    def s(p):
-        return gfem.solve(c1, p, options=OPTIONS).s.values
+    def s(m, p):
+        return gfem.solve(m, p, options=OPTIONS).s.values
 
-    with pytest.raises(gfem.NonDifferentiableError, match="fixed-angle"):
-        jax.jit(s)(problem)
+    traced = np.asarray(jax.jit(s)(c1, problem))
+    np.testing.assert_allclose(traced, s(c1, problem), rtol=0, atol=VMAP_ATOL)
 
 
 def test_wave_vector_frequency_refuses_a_traced_frequency():
@@ -270,6 +277,50 @@ def test_mpi_ranks_refuse_the_frequency_input(lumped):
     reason = rule.unsupported_input(FREQUENCY_KIND)
     assert reason is not None
     assert "MPI ranks" in reason
+
+
+# --- a problem built from numbers keeps a concrete frequency under jit ------------
+
+
+def _concrete(name, tmp_path, lumped):
+    """``(model, problem, read)`` of a configuration that refuses a traced frequency."""
+    if name == "unpinned layer":
+        model = _pml_line(tmp_path, gfem.PML(("pml",)))
+        return model, gfem.Driven(pml_cases.F0), lambda r: r.s.values
+    if name == "incident field":
+        # air around a dielectric cube, in a layer with no reference frequency
+        model = mc.portless_scatterer_model(mc.cube(tmp_path / "c.msh", centred=True))
+        wave = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TE")
+        problem = gfem.Driven(
+            scipy.constants.c / 1e-6, sources=[wave], keep_fields=True
+        )
+        return model, problem, lambda r: r.e_fields[0].coefficients
+    # a transformation needs the adaptive samples frozen, whatever the frequency
+    grid = (5e9, 6e9)
+    first = gfem.solve(lumped, gfem.Driven(grid, sweep="adaptive"), options=OPTIONS)
+    assert first.sweep is not None
+    samples = first.sweep.sampled_frequencies
+    problem = gfem.Driven(grid, sweep="adaptive", samples=samples)
+    return lumped, problem, lambda r: r.s.values
+
+
+@pytest.mark.parametrize("name", ["unpinned layer", "incident field", "adaptive"])
+def test_jit_over_a_concrete_model_and_problem_runs_as_eagerly(tmp_path, lumped, name):
+    """``jax.jit(f)(model, problem)``: the frequency built from numbers stays static.
+
+    These configurations refuse a frequency traced at construction; a problem
+    passed in as an argument is not one. The gate is VMAP_ATOL relative to the
+    largest entry (two solves, as in the vmapped solve test).
+    """
+    model, problem, read = _concrete(name, tmp_path, lumped)
+
+    def f(m, p):
+        return read(gfem.solve(m, p, options=OPTIONS))
+
+    eager = np.asarray(f(model, problem))
+    traced = np.asarray(jax.jit(f)(model, problem))
+    atol = VMAP_ATOL * max(np.abs(eager).max(), 1.0)
+    np.testing.assert_allclose(traced, eager, rtol=0, atol=atol)
 
 
 # --- readers under a traced frequency --------------------------------------------

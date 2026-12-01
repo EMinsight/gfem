@@ -81,7 +81,9 @@ def _unwrap(v):
     return v.value if isinstance(v, _Static) else v
 
 
-def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
+def register_fields[T](
+    cls: type[T], children: tuple[str, ...], *, host_static: tuple[str, ...] = ()
+) -> type[T]:
     """Register a frozen dataclass as a pytree.
 
     The ``children`` fields are subtrees (array leaves, ``None`` for absent
@@ -90,6 +92,11 @@ def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
     ``property`` (a view of a child, which flattens through the child).
     Unflattening bypasses ``__init__``, so validation runs once, when the user
     builds the object, never on the placeholder leaves JAX passes around.
+
+    A child named in ``host_static`` is static when it holds a NumPy array
+    (a value that was concrete when the object was built) and a leaf
+    otherwise (a value traced at construction): an object built from numbers
+    keeps them concrete inside `jax.jit`, as `NamedValues` keeps a host zero.
     """
     names = tuple(f.name for f in dataclasses.fields(cls))  # ty: ignore[invalid-argument-type]
     # a field the class reads through a property (a view of a child) is neither
@@ -100,19 +107,36 @@ def register_fields[T](cls: type[T], children: tuple[str, ...]) -> type[T]:
         and not isinstance(inspect.getattr_static(cls, n, None), property)
     )
 
+    def split(obj):
+        kids, held = [], []
+        for n in children:
+            v = getattr(obj, n)
+            if n in host_static and isinstance(v, np.ndarray):
+                held.append(_Static(v))
+                continue
+            kids.append((n, v))
+            if n in host_static:
+                held.append(None)
+        aux = tuple(_wrap(getattr(obj, n)) for n in statics)
+        return kids, (*aux, tuple(held)) if host_static else aux
+
     def flatten_with_keys(obj):
-        kids = tuple((jax.tree_util.GetAttrKey(n), getattr(obj, n)) for n in children)
-        return kids, tuple(_wrap(getattr(obj, n)) for n in statics)
+        kids, aux = split(obj)
+        return tuple((jax.tree_util.GetAttrKey(n), v) for n, v in kids), aux
 
     def flatten(obj):
-        kids = tuple(getattr(obj, n) for n in children)
-        return kids, tuple(_wrap(getattr(obj, n)) for n in statics)
+        kids, aux = split(obj)
+        return tuple(v for _, v in kids), aux
 
     def unflatten(aux, kids):
         obj = object.__new__(cls)
-        for n, v in zip(children, kids, strict=True):
-            object.__setattr__(obj, n, v)
-        for n, v in zip(statics, aux, strict=True):
+        held = iter(aux[-1] if host_static else ())
+        values = iter(kids)
+        for n in children:
+            static = next(held) if n in host_static else None
+            value = next(values) if static is None else static.value
+            object.__setattr__(obj, n, value)
+        for n, v in zip(statics, aux[: len(statics)], strict=True):
             object.__setattr__(obj, n, _unwrap(v))
         return obj
 

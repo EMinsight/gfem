@@ -853,7 +853,11 @@ RAISES_LABELS = {
     ),
 }
 STATUS_TEXT = {"verified": "FD-verified", "zero": "exact zero", "raises": "raises"}
-OUTCOMES = {"gradient", "zero", "raises"}
+OUTCOMES = {"gradient", "zero", "raises", "raises on the host"}
+#: An outcome the page reads as another: a stack plane on the mesh's faces
+#: refuses its gradient on the host only when the nodes are held, and gives
+#: it (FD-verified in the matrix) when the nodes move with it.
+CLAIMED_AS = {"raises on the host": "gradient"}
 #: How a gfem error raised in the backward pass reaches the caller.
 GRADIENT = "while the gradient is computed"
 WRAPPED = f"{GRADIENT}, inside a `jax.errors.JaxRuntimeError`"
@@ -1009,7 +1013,7 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
         cells: ``CELLS``, each with ``problem``, ``input``, ``solver``,
             ``sweep`` and ``variant``.
         expected: ``EXPECTED``, ``(problem, result leaf, input kind) ->
-            "gradient" | "zero" | "raises"``.
+            "gradient" | "zero" | "raises" | "raises on the host"``.
         out_of_scope: ``OUT_OF_SCOPE``, rows ``(label, call, error, match)``.
 
     Returns:
@@ -1045,13 +1049,14 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
                 f"{RAISE_TEST}: outcome {outcome!r} of {(key, leaf, kind)!r} is not "
                 f"one of {sorted(OUTCOMES)}"
             )
+        claim = CLAIMED_AS.get(outcome, outcome)
         rows = _claiming_rows(problem, leaf)
         if leaf == problem.headline:
             headlines.add(key)
         if column is not None:
-            _claim(claimed, rows, column, outcome)
+            _claim(claimed, rows, column, claim)
         else:
-            _claim(claimed_off, rows, _off_grid_input(kind), outcome)
+            _claim(claimed_off, rows, _off_grid_input(kind), claim)
     missing = sorted({k for k, _, _ in expected} - headlines)
     if missing:
         leaves = ", ".join(f"{k!r} ({PROBLEMS[k].headline!r})" for k in missing)

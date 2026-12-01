@@ -20,6 +20,7 @@ from gfem._boundaries import (
     Conductor,
     Impedance,
     WavePort,
+    offset_free,
     sheet_of,
     surfaces_of,
 )
@@ -633,8 +634,9 @@ def port_section_key(
     equal Robin coefficients on the port's surface
     (`gfem._engine.terms.wave_port_coefficients`). The key holds the length
     unit, the solve domain, the port, every boundary condition and port (what
-    each surface is to the section's edges), the electromagnetic material
-    values (eps_r, mu_r, tan_delta, conductivity, principal axes) of the
+    each surface is to the section's edges; a port's offset only de-embeds,
+    so it is left out), the electromagnetic material values (eps_r, mu_r,
+    tan_delta, conductivity, principal axes) of the
     solve-domain tetrahedra beside the port's faces, and the sheet fill of the
     faces sharing an edge with them, a layer's ``stretch`` (its sides,
     target reflection and reference frequency) and a ``bend``'s radius,
@@ -651,7 +653,13 @@ def port_section_key(
     def add(*parts: object) -> None:
         digest.update(repr(parts).encode())
 
-    add(mesh.length_unit, domain.excluded, port, model.ports)
+    # the offsets enter only the de-embedding, never the section
+    add(
+        mesh.length_unit,
+        domain.excluded,
+        offset_free(port),
+        tuple(map(offset_free, model.ports)),
+    )
     if stretch is not None:
         add(stretch.key)
     if bend is not None:

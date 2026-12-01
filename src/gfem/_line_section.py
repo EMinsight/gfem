@@ -15,7 +15,7 @@ import math
 
 import numpy as np
 
-from gfem._boundaries import WavePort
+from gfem._boundaries import WavePort, offset_free
 from gfem._domain import physics_of
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem.errors import PortGeometryError
@@ -371,8 +371,9 @@ def line_section_key(model: Model, port: WavePort) -> str:
     """A digest of what `line_section` reads of ``model`` beyond its mesh.
 
     As `gfem._port_section.port_section_key`: the length unit, the solve
-    domain, the port, every electromagnetic boundary condition and port, and
-    the material values of the solve-domain area elements beside the line.
+    domain, the port, every electromagnetic boundary condition and port (at
+    zero offset), and the material values of the solve-domain area elements
+    beside the line.
     """
     mesh = model.mesh
     topology = mesh._topology  # noqa: SLF001
@@ -382,7 +383,13 @@ def line_section_key(model: Model, port: WavePort) -> str:
     def add(*parts: object) -> None:
         digest.update(repr(parts).encode())
 
-    add(mesh.length_unit, domain.excluded, port, model.ports)
+    # the offsets enter only the de-embedding, never the section
+    add(
+        mesh.length_unit,
+        domain.excluded,
+        offset_free(port),
+        tuple(map(offset_free, model.ports)),
+    )
     add(tuple(b for b in model.boundaries if physics_of(b) == "em"))
     nb = topology.surface_neighbours[mesh.elements(port.surface)]
     cells = np.unique(nb[(nb >= 0) & domain.active[np.maximum(nb, 0)]])

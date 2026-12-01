@@ -325,6 +325,56 @@ def test_the_gradient_through_a_port_offset_is_the_one_through_with_offsets(wave
     assert np.abs(np.asarray(g_direct - g_shifted)).max() <= SHIFT_GATE * scale
 
 
+# --- offsets closer than a repr's digits each de-embed at their own plane ----------
+
+#: The second planes' relative move: below the 8 digits of a NumPy repr, so a
+#: key on the ports' repr would not tell the two models apart.
+NUDGE = 4e-9
+#: Both solves share the couplings (bit-identical $\gamma$), but two solves of
+#: one model in a row differ: measured on this line (one thread, order 2,
+#: direct solver), the de-embedded S of two calls at the same planes moves by
+#: $3.3\times10^{-14}$ relative to the largest entry, and at the two planes
+#: here by $6.9\times10^{-14}$ after the factor is taken out. The gate
+#: $10^{-11}$ is 150 times that spread and still 137 times below the signal,
+#: the factor's own $|\gamma\delta| \approx 1.37\times10^{-9}$ (asserted
+#: below at 50 times the gate).
+NUDGE_GATE = 1e-11
+
+
+def test_offsets_closer_than_a_repr_each_de_embed_at_their_own_plane(wave):
+    r"""Under `jax.jit` the host reads 0-d arrays, whose repr keeps 8 digits.
+
+    Two solves in a row at planes $\ell$ and $\ell' = \ell(1 + 4\times10^{-9})$
+    give $S_{ij}(\ell') = S_{ij}(\ell)\,d_i d_j$ with
+    $d_k = e^{\gamma_k(\ell'_k - \ell_k)}$, every port excited.
+    """
+    model = wave_line(wave, "lossy")
+
+    @jax.jit
+    def solve(l):
+        built = model.replace(
+            ports=[
+                gfem.WavePort("p1", "port1", offset=l[0]),
+                gfem.WavePort("p2", "port2", offset=l[1]),
+            ]
+        )
+        s, gammas = driven(
+            gfem.solve(built, gfem.Driven(FREQUENCIES), options=OPTIONS),
+            ("p1", "p2"),
+        )
+        return s.values, jnp.stack([gammas["p1"], gammas["p2"]], axis=1)
+
+    planes = np.asarray(WAVE_OFFSETS["lossy"])
+    nudged = planes * (1 + NUDGE)
+    s, gammas = (np.asarray(a) for a in solve(jnp.asarray(planes)))
+    moved = np.asarray(solve(jnp.asarray(nudged))[0])
+    d = np.exp(gammas * (nudged - planes))  # (n_f, port)
+    expected = s * d[:, :, None] * d[:, None, :]
+    scale = np.abs(expected).max()
+    assert np.abs(expected - s).max() > 50 * NUDGE_GATE * scale
+    assert np.abs(moved - expected).max() <= NUDGE_GATE * scale
+
+
 # --- heating: the two plane shifts cancel -------------------------------------------
 
 #: A drive fed at a plane moved by $\ell$ reaches the port surface as
