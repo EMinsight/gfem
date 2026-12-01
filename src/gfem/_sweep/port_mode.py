@@ -3016,6 +3016,35 @@ def path_current(
     return 1j / (omega * scipy.constants.mu_0 * s) * (coords @ ln + g * (coords @ lt))
 
 
+def path_rows(
+    space: PortModeSpace,
+    rule: tuple[np.ndarray, np.ndarray],
+    parts: Callable[[np.ndarray, np.ndarray], Sequence[np.ndarray]],
+    weights: Sequence[np.ndarray],
+) -> list[np.ndarray]:
+    r"""Line integrals along a path as rows over the full DOF vector.
+
+    ``parts(coefficients, local)`` gives arrays ``(m, n, c)`` of the field
+    parts at plane points for ``m`` coefficient vectors (`PortModeSpace.evaluate`,
+    `PortModeSpace.magnetic_parts`); row ``i`` sums ``parts[i]`` against
+    ``weights[i]`` (``(n, c)``) over the path's points. A point reads only
+    the DOFs of the element that holds it, so each point is evaluated on the
+    unit vectors of those DOFs instead of on all of them.
+    """
+    pts, _ = rule
+    n_dof = space.space.ndof
+    dofs, _ = space.point_columns(pts)
+    rows = [np.zeros(n_dof, complex) for _ in weights]
+    for p in range(len(pts)):
+        owned = np.unique(dofs[p])
+        units = np.eye(n_dof)[owned]
+        for row, part, weight in zip(
+            rows, parts(units, pts[p : p + 1]), weights, strict=True
+        ):
+            row[owned] += part[:, 0, :] @ weight[p]
+    return rows
+
+
 def current_functionals(
     space: PortModeSpace,
     basis: np.ndarray,

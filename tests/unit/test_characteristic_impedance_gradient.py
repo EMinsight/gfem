@@ -33,21 +33,26 @@ PATHS = {
 }
 
 
-def _model(eps, mu=1.0, nodes=None):
+def _model(eps, mu=1.0, nodes=None, loss=0.0):
     mesh = gfem.Mesh.from_gmsh(DATA / "parallel_plate.msh", length_unit="um")
     if nodes is not None:
         mesh = mesh.with_nodes(nodes)
     n = len(mesh.elements("fill"))
     return gfem.Model(
         mesh,
-        materials={"fill": gfem.MaterialField(eps_r=eps * jnp.ones(n), mu_r=mu)},
+        materials={
+            "fill": gfem.MaterialField(
+                eps_r=eps * (1 - 1j * loss) * jnp.ones(n), mu_r=mu
+            )
+        },
         boundaries=[gfem.PEC("plates")],
         ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
     )
 
 
-def _impedance(model, kind):
-    mode = gfem.solve(model, gfem.PortMode("p1", FREQUENCY), options=OPTIONS)
+def _impedance(model, kind, problem=None):
+    problem = gfem.PortMode("p1", FREQUENCY) if problem is None else problem
+    mode = gfem.solve(model, problem, options=OPTIONS)
     return gfem.characteristic_impedance(mode, **PATHS[kind])[0]
 
 
@@ -71,6 +76,51 @@ def test_the_traced_value_equals_the_concrete_one(kind):
 
 
 @pytest.mark.parametrize("kind", PATHS)
+@pytest.mark.parametrize("kind", PATHS)
+def test_the_traced_value_equals_the_concrete_one_on_a_lossy_section(kind):
+    # a lossy fill (negative imaginary part of eps_r under exp(+i omega t)):
+    # Z is complex, and the sign fold and conj(P) are exercised
+    seen = []
+
+    def traced(eps):
+        z = _impedance(_model(eps, loss=0.05), kind)
+        seen.append(complex(np.asarray(jax.lax.stop_gradient(z))))
+        return jnp.real(z)
+
+    jax.grad(traced)(EPS)
+    concrete = complex(_impedance(_model(EPS, loss=0.05), kind))
+    assert abs(concrete.imag) > 1e-3 * abs(concrete)  # the section is lossy
+    # same tolerance as the lossless test (round-off of the summed terms)
+    np.testing.assert_allclose(seen[-1], concrete, rtol=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["Z_PV", "Z_PI"])
+def test_the_traced_value_equals_the_concrete_one_beside_a_pml(tmp_path, kind):
+    # a section cut by a layer: the power counts the physical part only. The
+    # layer is not traced; the slab's core index is
+    import bend_cases as bc
+
+    mesh = bc.slab_mesh(tmp_path / "slab.msh", "Ey", 0.4)
+    problem = gfem.PortMode("p1", (bc.SLAB_F,))
+    paths = {
+        "Z_PV": {"voltage_path": ((0.0, 0.0, 0.0), (0.0, 0.1, 0.0))},
+        "Z_PI": {"current_path": ((-0.5, 0.05, 0.0), (0.5, 0.05, 0.0))},
+    }[kind]
+    seen = []
+
+    def impedance(nco, grad):
+        model = bc.slab_model(mesh, nco=nco)
+        mode = gfem.solve(model, problem, options=OPTIONS)
+        z = gfem.characteristic_impedance(mode, **paths)[0]
+        if grad:
+            seen.append(complex(np.asarray(jax.lax.stop_gradient(z))))
+        return jnp.real(z)
+
+    jax.grad(lambda x: impedance(x, True))(bc.SLAB["nco"])
+    concrete = complex(impedance(bc.SLAB["nco"], False))
+    np.testing.assert_allclose(seen[-1], concrete, rtol=1e-9)
+
+
 def test_the_gradient_by_the_permittivity_matches_a_central_difference(kind):
     def z_real(eps):
         return jnp.real(_impedance(_model(eps), kind))

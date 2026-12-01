@@ -847,18 +847,17 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
     r"""`characteristic_impedance` of a mode traced by JAX.
 
     The functionals of the paths and the power's two forms are built on the
-    host from the solve's own section, one column per DOF (the identity
-    basis), and contracted with the traced DOF vector, :math:`\gamma` and the
-    frequency in JAX: the same sums as the concrete path, differentiable by
+    host from the solve's own section (the paths' on the DOFs of the elements
+    they cross) and contracted with the traced DOF vector, :math:`\gamma` and
+    the frequency in JAX: the same sums as the concrete path, differentiable by
     whatever the mode is. What the host functionals read (the permeability,
     the bend, the layer, the nodes) is refused where it is traced.
     """
     from jax.experimental import sparse as jsparse
 
     from gfem._sweep.port_mode import (
-        _voltage_functional,
         _voltage_rule,
-        current_functionals,
+        path_rows,
         planar,
     )
 
@@ -868,7 +867,6 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
         )
     space = planar(field._real())  # noqa: SLF001
     vector = jnp.asarray(field._vector)  # noqa: SLF001
-    identity = np.eye(vector.shape[1])
     scale = space.section.scale
     omega = 2 * jnp.pi * jnp.asarray(mode.frequency, float)
     gamma = jnp.asarray(mode.gamma, complex)
@@ -880,14 +878,20 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
             mode.port,
             subject="characteristic_impedance",
         )
-        volts = vector @ jnp.asarray(_voltage_functional(space, identity, rule))
+        (row,) = path_rows(
+            space, rule, lambda c, loc: (space.evaluate(c, loc),), (rule[1],)
+        )
+        volts = vector @ jnp.asarray(row)
     if "current_path" in paths:
-        ln, lt = current_functionals(
-            space,
-            identity,
+        rule = _voltage_rule(
+            space.section,
             paths["current_path"],
             mode.port,
+            "current_path",
             "characteristic_impedance",
+        )
+        ln, lt = path_rows(
+            space, rule, space.magnetic_parts, (rule[1][:, :2], rule[1][:, :2])
         )
         amps = (
             1j
