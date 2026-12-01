@@ -79,7 +79,8 @@ def draw_mode(data, save):
     from gfem_recipe_figures import field_map, new_figure, quiver
     from matplotlib.patches import Rectangle
 
-    x, y, e = data["mode_x_um"], data["mode_y_um"], data["mode_e"]
+    x, y = data["mode_x_um"], data["mode_y_um"]
+    e = data["mode_e"] / 1e6  # V/m -> MV/m: a scaled unit, no offset text
     fig = new_figure(3.2)
     ax = fig.subplots()
     field_map(
@@ -87,7 +88,7 @@ def draw_mode(data, save):
         (x[0], x[-1], y[0], y[-1]),
         e[..., 0],
         "signed",
-        label="$\\mathrm{Re}\\,E_x$ (V/m)",
+        label="$\\mathrm{Re}\\,E_x$ (MV/m)",
     )
     quiver(ax, x, y, e[..., 0], e[..., 1], quantity="field", phase=0.0)
     ax.add_patch(Rectangle((-0.25, 0.0), 0.5, 0.22, fill=False, lw=0.8, ec="#262626"))

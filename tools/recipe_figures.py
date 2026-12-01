@@ -25,8 +25,8 @@ cache only, so restyling never solves again.
 eye (not committed): the committed SVGs rasterised in the preinstalled Chromium
 (Playwright; the figure is drawn again without it), the PNGs and renders as they
 are, and frames 0 and 8 of a loop decoded from its MP4. Scenes and loops need
-``uv run --with imageio-ffmpeg`` (``just recipe-figures``). A name that fails does not stop the others: they are
-listed at the end and the exit status is 1.
+``uv run --with imageio-ffmpeg`` (``just recipe-figures``). A name that fails does
+not stop the others: they are listed at the end and the exit status is 1.
 """
 
 import argparse

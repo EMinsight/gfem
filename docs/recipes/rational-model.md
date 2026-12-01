@@ -47,6 +47,9 @@ RationalModel(ports=['p1', 'p2'], n_poles=24, 0.05-20 GHz, error=0.000449, passi
 [62.78833333 62.78833333]
 ```
 
+```{recipe-figure} rational-model
+```
+
 - The model is poles shared by every element of S plus a constant,
   $S(f) = D + \sum_n R_n / (2\pi i f - p_n)$, with $p_n$ in rad/s,
   $\mathrm{Re}\,p_n < 0$, and phases $e^{+i\omega t}$
@@ -148,6 +151,9 @@ print(gap < rational.error)  # about 3.5e-4 here
 
 ```text
 True
+```
+
+```{recipe-figure} rational-model-step
 ```
 
 ## Long lines

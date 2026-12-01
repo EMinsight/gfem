@@ -3,9 +3,9 @@
  "format": "png",
  "size_px": [
   600,
-  250
+  374
  ],
- "alt": "Horizontal electric field of the mode of a 500 nm by 220 nm silicon strip bent at a 1 um radius, over one period: the field is pushed towards the outer side of the bend",
+ "alt": "Top view of the mode of a silicon strip bent at a 1 um radius, travelling round a 90 degree turn: the field sits in the strip and leaks outward beyond the caustic",
  "axes": [
   {
    "x": "$x$ (\u00b5m)",
@@ -13,7 +13,7 @@
   },
   {
    "x": null,
-   "y": "$\\mathrm{Re}\\,E_x$ (V/m)"
+   "y": "$\\mathrm{Re}\\,E_r$ (MV/m)"
   }
  ],
  "dimensionless": [],
@@ -42,14 +42,14 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -61979215.13560442,
-   "vmax": 61979215.13560442,
+   "vmin": -62.014298720277225,
+   "vmax": 62.014298720277225,
    "norm": "linear",
-   "data_max": 61979215.13560442,
+   "data_max": 62.014298720277225,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_x$ (V/m)"
+   "label": "$\\mathrm{Re}\\,E_r$ (MV/m)"
   }
  ],
  "vectors": [],
@@ -61,7 +61,7 @@
   "fps": 16,
   "size_px": [
    1200,
-   500
+   748
   ]
  }
 }

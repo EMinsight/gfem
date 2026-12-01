@@ -1,0 +1,41 @@
+{
+ "figure": "waveguide-bends-loss",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Bend loss per 90 degrees of a 500 nm by 220 nm silicon strip against the bend radius from 1 to 1.5 um on a logarithmic axis: it falls by a factor of 4 for each 0.25 um, as the gradient at 1.5 um says",
+ "axes": [
+  {
+   "x": "bend radius $R$ (\u00b5m)",
+   "y": "loss (dB per 90\u00b0)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

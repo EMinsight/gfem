@@ -142,6 +142,9 @@ R = 1.50 um: 3.87e-03 dB per 90 deg
 d(loss)/dR at 1.5 um: -2.17e-02 dB/um, -5.6 per um
 ```
 
+```{recipe-figure} waveguide-bends-loss
+```
+
 The loss at 1.5 µm falls by $e^{5.6}$ per µm, a factor 4 for each 0.25 µm, as
 the table says. The gradient is exact, not a difference of solves, and the
 same call differentiates with respect to the materials ({doc}`port-mode-gradient`).

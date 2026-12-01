@@ -56,6 +56,9 @@ by hand 19.86 ohm and 62.79 ohm
 11 full solves
 ```
 
+```{recipe-figure} time-responses
+```
+
 - `step.values[m, i, j]` is the wave leaving port `ports[i]` at time
   `step.time[m]` for a unit step of incident wave at port `excited[j]`, every
   other port ending on its reference impedance. `step["p1", "p1"]` is the
@@ -111,6 +114,9 @@ print(f"rise {rise * 1e12:.1f} ps, 0.99 / f_max = {0.99 / f_max * 1e12:.1f} ps")
 ```text
 the TDT settles at 1.0000
 rise 49.2 ps, 0.99 / f_max = 49.5 ps
+```
+
+```{recipe-figure} time-responses-step
 ```
 
 - The TDT is a ratio of power waves; with different reference impedances the

@@ -193,6 +193,12 @@ print(spectrum.shape, f"{spectrum.min():.2f} to {spectrum.max():.2f}")
 (1001,) 0.00 to 0.70
 ```
 
+```{recipe-figure} sax-circuit-spectrum
+```
+
+```{recipe-figure} sax-circuit-bend
+```
+
 - A wavelength outside the band raises `ValueError`; under `jax.jit` or
   `jax.grad` the value and the gradient are NaN. The derivative with respect
   to `wl` is that of the interpolant.

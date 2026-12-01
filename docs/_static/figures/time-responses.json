@@ -1,0 +1,41 @@
+{
+ "figure": "time-responses",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Impedance profile seen from port 1 of the ceramic line against time, from 0 to 3 ns: it reads the ceramic's 19.9 ohm from 67 ps and settles on the line's 62.8 ohm after the ceramic's echoes",
+ "axes": [
+  {
+   "x": "time (ns)",
+   "y": "impedance $Z(t)$ (\u03a9)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

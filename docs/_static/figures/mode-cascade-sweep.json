@@ -1,0 +1,43 @@
+{
+ "figure": "mode-cascade-sweep",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Power at the first output of the multimode coupler against its length from 1 to 12 um: it peaks at 0.95 near 3.2 um, where a full solve agrees",
+ "axes": [
+  {
+   "x": "coupler length $L$ (\u00b5m)",
+   "y": "$T$ at the first output"
+  }
+ ],
+ "dimensionless": [
+  "$T$ at the first output"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}
