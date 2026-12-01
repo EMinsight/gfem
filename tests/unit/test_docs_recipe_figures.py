@@ -40,6 +40,7 @@ PENDING: set[str] = set()
 # mesh built by their script's ``build_stand_in``. The set only grows.
 STAND_IN = {
     "recipes/periodic-cell",
+    "recipes/shared-port-surface",
 }
 
 # The caps keep the site small: the largest committed card is 148 KB, and
