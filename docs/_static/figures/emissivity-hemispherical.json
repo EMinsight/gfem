@@ -1,0 +1,44 @@
+{
+ "figure": "emissivity-hemispherical",
+ "format": "svg",
+ "size_px": [
+  600,
+  288
+ ],
+ "alt": "Hemispherical emissivity of the film against wavelength from 8.3 to 12.5 micrometres: it rises from 0.47 to 0.55 near 9.5 micrometres and falls to 0.32, the computed points on the closed-form curve",
+ "axes": [
+  {
+   "x": "wavelength (\u00b5m)",
+   "y": "$e_h$ (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "$e_h$ (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a flat 1.4 \u00b5m film (\u03b5 = 4, tan \u03b4 = 0.1) on a perfect conductor in a 2 \u00b5m cell"
+}

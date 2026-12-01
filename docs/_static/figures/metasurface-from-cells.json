@@ -1,0 +1,50 @@
+{
+ "figure": "metasurface-from-cells",
+ "format": "svg",
+ "size_px": [
+  600,
+  403
+ ],
+ "alt": "Phase and transmittance of the specular order of a silicon nitride ridge cell against ridge width from 70 to 230 nanometres at 532 and 633 nanometres: the phase falls by about 170 degrees at 532 nm and 150 at 633 nm, the transmittance stays between 0.83 and 0.98, and the interpolating lines pass through the 21 solved widths",
+ "axes": [
+  {
+   "x": null,
+   "y": "$\\arg t$ (\u00b0)"
+  },
+  {
+   "x": "ridge width (nm)",
+   "y": "$|t|^2$ (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "$|t|^2$ (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "stand_in": "silicon nitride ridges 0.6 \u00b5m tall at a 0.3 \u00b5m pitch on glass, infinite along e2"
+}

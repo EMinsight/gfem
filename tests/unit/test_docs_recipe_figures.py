@@ -39,6 +39,11 @@ PENDING: set[str] = set()
 # Recipes with no output block that still carry a figure, drawn on a stand-in
 # mesh built by their script's ``build_stand_in``. The set only grows.
 STAND_IN = {
+    "recipes/diffraction-efficiency",
+    "recipes/effective-medium",
+    "recipes/emissivity",
+    "recipes/floquet-ports",
+    "recipes/metasurface-from-cells",
     "recipes/periodic-cell",
 }
 
