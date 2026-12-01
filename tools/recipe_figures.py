@@ -54,7 +54,8 @@ SCRIPTS = DOCS / "_figures"
 RECIPES = DOCS / "recipes"
 FIGURES = DOCS / "_static" / "figures"
 DEFAULT_CACHE = DOCS / "_build" / "recipe-figures"
-sys.path[:0] = [str(DOCS / "_ext"), str(ROOT / "tests")]
+# tools: the stand-in mesh builders (structured_meshes, recipe_stand_ins).
+sys.path[:0] = [str(DOCS / "_ext"), str(ROOT / "tests"), str(ROOT / "tools")]
 
 COMMANDS = ("compute", "update", "draw", "sizes")
 KINDS = {
@@ -134,6 +135,22 @@ def git(*args):
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def check_output(stem, script, ran):
+    """Raise when the page's output blocks differ from what its code printed.
+
+    ``script.TOLERANCE`` (optional) is the loosest relative tolerance of the page's
+    own test, for a page whose printed numbers move more than the default between
+    runs; the page test stays the precise gate.
+    """
+    import docs_pages as dp
+
+    options = {"tolerance": script.TOLERANCE} if hasattr(script, "TOLERANCE") else {}
+    problems = dp.output_problems(ran, **options)
+    if problems:
+        msg = f"{stem}: the page's output differs from what its code printed:\n"
+        raise RuntimeError(msg + "\n".join(problems))
+
+
 def compute(stem, cache):
     """Run the page, call the script's ``compute`` and cache the arrays."""
     import docs_pages as dp
@@ -147,12 +164,17 @@ def compute(stem, cache):
     with tempfile.TemporaryDirectory() as workdir:
         sys.path.insert(0, workdir)  # a recipe imports the files it downloads
         try:
-            dp.run_page(
+            stand_in = getattr(script, "build_stand_in", None)
+            if stand_in is not None:  # writes the files the page reads, seeds names
+                namespace.update(stand_in(Path(workdir)) or {})
+            ran = dp.run_page(
                 path,
                 Path(workdir),
                 skip=skipped_sections(page, script),
                 namespace=namespace,
             )
+            if stand_in is None:  # a stand-in page shows no output to compare
+                check_output(stem, script, ran)
             data = script.compute(namespace)
         finally:
             sys.path.remove(workdir)
@@ -186,7 +208,9 @@ def draw(stem, cache, preview):
     with np.load(cache / f"{stem}.npz", allow_pickle=False) as npz:
         data = {key: npz[key] for key in npz.files}
     gfem_figures.apply_style()
-    save = gfem_recipe_figures.Saver(stem, FIGURES, preview)
+    save = gfem_recipe_figures.Saver(
+        stem, FIGURES, preview, stand_in=getattr(script, "STAND_IN", None)
+    )
     script.draw(data, save)
     if not save.records:
         msg = f"{stem}: draw saved no figure"
