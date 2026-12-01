@@ -3229,7 +3229,8 @@ def test_a_field_cotangent_under_wanted_nodes_is_not_refused_by_the_rule():
 
 
 def test_the_characteristic_impedance_of_a_traced_mode_refuses_node_coordinates():
-    _out_characteristic_impedance_at_nodes(None)
+    with pytest.raises(gfem.NonDifferentiableError, match=r"PortModeResult\.Z_PV"):
+        _out_characteristic_impedance_at_nodes(None)
 
 
 @pytest.fixture
