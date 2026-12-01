@@ -124,7 +124,11 @@ def shell(field: Field, body: SideSpec, model: Model) -> Shell:
     check_nodes(field, model)
     support = check_support(field, model)
     selected = selection(
-        mesh, body, subject="The body", refuse_surfaces="optical_force"
+        mesh,
+        body,
+        subject="The body",
+        measurement="optical_force",
+        refuse_surfaces="optical_force",
     )
     if not selected.any():
         raise ValueError("The body selects no element: name a volume region.")

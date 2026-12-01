@@ -190,7 +190,14 @@ def surface(field: Field, side: SideSpec, model: Model) -> Surface:
             within one element of a port (see `gfem.power_flow`).
     """
     return surface_of(
-        field, selection(model.mesh, side, refuse_surfaces="power_flow"), model
+        field,
+        selection(
+            model.mesh,
+            side,
+            measurement="power_flow",
+            refuse_surfaces="power_flow",
+        ),
+        model,
     )
 
 

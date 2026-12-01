@@ -29,7 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants
 
-from gfem._checks import host_zero, is_staging, is_traced
+from gfem._checks import host_values, host_zero, is_staging, is_traced
 from gfem._dim2 import refuse_entry
 from gfem._materials import Material
 from gfem._optical_shift import (
@@ -236,18 +236,13 @@ def _host_nodes(mesh: Any) -> np.ndarray:
     The support is a place, not a design variable: its tests read the value of
     node coordinates a node map traces.
     """
-    nodes = mesh.nodes
-    if is_traced(nodes):
-        nodes = jax.lax.stop_gradient(nodes)
-    try:
-        return np.asarray(nodes, float)
-    except jax.errors.TracerArrayConversionError:
-        raise TypeError(
-            "the mechanical mesh's node coordinates are computed inside "
-            "jax.jit and are read at their values (the support is a place); "
-            "differentiate with jax.grad outside jax.jit, or wrap them in "
-            "jax.lax.stop_gradient and build them outside the jitted function."
-        ) from None
+    return host_values(
+        mesh.nodes,
+        "the mechanical mesh's node coordinates are computed inside "
+        "jax.jit and are read at their values (the support is a place); "
+        "differentiate with jax.grad outside jax.jit, or wrap them in "
+        "jax.lax.stop_gradient and build them outside the jitted function.",
+    )
 
 
 def _covered(displacement: FieldMap, xy: np.ndarray) -> np.ndarray:

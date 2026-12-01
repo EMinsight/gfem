@@ -961,9 +961,11 @@ def power_flow(
             differentiated, or the node coordinates of an incident-field
             column or beside an anisotropic `gfem.Absorbing` face; the field
             is one of an
-            adaptive sweep (`gfem.ReducedFields`) and is differentiated. And
-            whenever the node coordinates are traced and ``side`` is a
-            predicate: name its regions.
+            adaptive sweep (`gfem.ReducedFields`) and is differentiated.
+        TypeError: ``side`` is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap` (under `jax.grad` it
+            reads their values: name the regions, or call outside
+            `jax.jit`).
     """
     from gfem._field import Field
     from gfem.model import Model
@@ -988,13 +990,6 @@ def power_flow(
     if not (incident or ranked or is_traced(field) or is_traced(model)):
         engine = importlib.import_module("gfem._engine.power_flow")
         return jnp.asarray(engine.power_flow(field, names, model), dtype=float)
-    if callable(names) and is_traced((field.mesh.nodes, model.mesh.nodes)):
-        raise NonDifferentiableError(
-            "power_flow's side is a predicate on element centroids, which needs "
-            "the node coordinates as numbers, but they are computed inside "
-            "jax.grad, jax.jit or jax.vmap here: name the side's volume regions "
-            "instead, so that its surface is known before the transformation runs."
-        )
     from gfem._power_flow import power_flow as traced_power_flow
 
     return traced_power_flow(field, names, model)
@@ -1194,6 +1189,9 @@ def optical_force(
         NonDifferentiableError: A differentiated input is the node
             coordinates, the medium of a region in the shell, or the
             coefficients of an adaptive sweep's field.
+        TypeError: ``body`` is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap` (name the regions, or
+            call outside `jax.jit`).
     """
     from gfem._field import Field
     from gfem._optical_force import evaluate
@@ -1215,14 +1213,6 @@ def optical_force(
         _mpi.refuse_feature("optical_force")
     names = _body_names(body)
     around = _origin(origin)
-    if callable(names) and is_traced((field.mesh.nodes, model.mesh.nodes)):
-        raise NonDifferentiableError(
-            "optical_force's body is a predicate on element centroids, which "
-            "needs the node coordinates as numbers, but they are computed "
-            "inside jax.grad, jax.jit or jax.vmap here: name the body's volume "
-            "regions instead, so that its elements are known before the "
-            "transformation runs."
-        )
     if _objective.recording() is not None:
         raise MeshRefinementUnsupportedError(
             "optical_force",
@@ -1518,6 +1508,9 @@ def heat_flow(
         MeshRefinementUnsupportedError: Called inside a refined objective.
         NonDifferentiableError: While `jax.grad` traces it, the node
             coordinates are differentiated.
+        TypeError: ``side`` is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap` (name the regions, or
+            call outside `jax.jit`).
     """
     names = _heat_side(result, side, model, "heat_flow")
     if result.temperature.mesh.section_thickness is not None:
@@ -1580,7 +1573,6 @@ def _heat_side(
         ValueError: The result was not solved on ``model``.
         gfem.DistributedUnsupportedError: Fields across ranks.
         MeshRefinementUnsupportedError: Inside a refined objective.
-        NonDifferentiableError: A predicate side on traced node coordinates.
     """
     from gfem.model import Model
     from gfem.results import SteadyThermalResult, TransientThermalResult
@@ -1617,12 +1609,6 @@ def _heat_side(
             f"a predicate on element centroids, got {side!r}."
         )
     _check_thermal_field(result.temperature, model, who)
-    if callable(names) and is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            f"{who}'s side is a predicate on element centroids, which needs the "
-            "node coordinates as numbers, but they are computed inside jax.grad, "
-            "jax.jit or jax.vmap here: name the side's volume regions instead."
-        )
     return names
 
 

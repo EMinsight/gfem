@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from gfem._checks import host_values
+
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
 
@@ -26,6 +28,7 @@ def selection(
     side: SideSpec,
     *,
     subject: str = "The side",
+    measurement: str = "the measurement",
     refuse_surfaces: str | None = None,
 ) -> np.ndarray:
     """The selected tetrahedra: named volume regions or a centroid predicate.
@@ -36,6 +39,8 @@ def selection(
             ``(n_tetrahedra, 3)`` element centroids.
         subject: How messages name the side (``"The side"``,
             ``"heat_flow's side"``).
+        measurement: The measurement named in the message when the node
+            coordinates have no values to read.
         refuse_surfaces: The measurement that refuses a surface name, named
             in its message; ``None`` when the caller has kept volume
             regions only.
@@ -44,10 +49,25 @@ def selection(
         RegionNotFoundError: A named region does not exist.
         ValueError: A name is a surface (with ``refuse_surfaces``), or the
             predicate does not return one boolean per tetrahedron.
+        TypeError: The side is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap`.
+
+    The predicate reads the values of the node coordinates, also while
+    `jax.grad` traces them: the selected set is discrete, locally constant
+    in the nodes, so a measurement's derivative at the set is the whole
+    derivative.
     """
     n = len(mesh.tetrahedra)
     if callable(side):
-        centroids = np.asarray(mesh.nodes)[mesh.tetrahedra].mean(axis=1)
+        nodes = host_values(
+            mesh.nodes,
+            f"{measurement}: a predicate on element centroids needs the node "
+            "coordinates as numbers, but they are computed inside jax.jit or "
+            "jax.vmap here: name the volume regions instead, or call "
+            f"{measurement} outside jax.jit and jax.vmap (under jax.grad the "
+            "predicate reads their values).",
+        )
+        centroids = nodes[mesh.tetrahedra].mean(axis=1)
         out = np.asarray(side(centroids))
         if out.dtype != bool or out.shape != (n,):
             raise ValueError(
