@@ -5,11 +5,11 @@
   600,
   403
  ],
- "alt": "Phase and transmittance of the specular order of a silicon nitride ridge cell against ridge width from 70 to 230 nanometres at 532 and 633 nanometres: the phase falls by about 170 degrees at 532 nm and 150 at 633 nm, the transmittance stays between 0.83 and 0.98, and the interpolating lines pass through the 21 solved widths",
+ "alt": "Phase and transmittance of the specular order of a silicon nitride ridge cell against ridge width from 70 to 230 nanometres at 532 and 633 nanometres: the phase, relative to the narrowest ridge, falls by about 170 degrees at 532 nm and 150 at 633 nm, the transmittance stays between 0.83 and 0.98, and the interpolating lines pass through the 21 solved widths",
  "axes": [
   {
    "x": null,
-   "y": "$\\arg t$ (\u00b0)"
+   "y": "$\\Delta \\arg t$ (\u00b0)"
   },
   {
    "x": "ridge width (nm)",

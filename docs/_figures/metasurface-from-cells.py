@@ -35,7 +35,7 @@ def compute(ns):
 
 
 def draw(data, save):
-    """Unwrapped phase and transmittance of the specular order against the width."""
+    """Phase delay and transmittance of the specular order against the width."""
     import numpy as np
     from gfem_recipe_figures import new_figure
 
@@ -47,6 +47,10 @@ def draw(data, save):
         phase = np.degrees(np.unwrap(np.angle(data["line"][:, k])))
         samples = np.degrees(np.unwrap(np.angle(data["samples"][:, k])))
         samples += 360.0 * np.round((phase[0] - samples[0]) / 360.0)
+        # the absolute branch is arbitrary; a metasurface uses the phase delay
+        # across the library, so both curves start at 0 deg at the narrowest ridge
+        samples -= phase[0]
+        phase -= phase[0]
         (line,) = top.plot(data["fine_nm"], phase, lw=1.2, label=f"{wavelength:.0f} nm")
         top.plot(data["width_nm"], samples, "o", color=line.get_color(), markersize=4)
         bottom.plot(
@@ -62,7 +66,7 @@ def draw(data, save):
             color=line.get_color(),
             markersize=4,
         )
-    top.set_ylabel(r"$\arg t$ (°)")
+    top.set_ylabel(r"$\Delta \arg t$ (°)")
     bottom.set_ylabel(r"$|t|^2$ (dimensionless)")
     bottom.set_xlabel("ridge width (nm)")
     top.legend(loc="best")
@@ -72,7 +76,8 @@ def draw(data, save):
         alt=(
             "Phase and transmittance of the specular order of a silicon nitride ridge "
             "cell against ridge width from 70 to 230 nanometres at 532 and 633 "
-            "nanometres: the phase falls by about 170 degrees at 532 nm and 150 at "
+            "nanometres: the phase, relative to the narrowest ridge, falls by about "
+            "170 degrees at 532 nm and 150 at "
             "633 nm, the transmittance stays between 0.83 and 0.98, and the "
             "interpolating lines pass through the 21 solved widths"
         ),
