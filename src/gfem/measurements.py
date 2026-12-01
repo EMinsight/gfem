@@ -1213,6 +1213,13 @@ def optical_force(
         _mpi.refuse_feature("optical_force")
     names = _body_names(body)
     around = _origin(origin)
+    # the body's elements are fixed from the imported mesh at trace time: a
+    # predicate on nodes without values would select on other positions
+    from gfem._engine.sides import require_predicate_nodes
+
+    require_predicate_nodes(
+        names, (field.mesh.nodes, model.mesh.nodes), "optical_force"
+    )
     if _objective.recording() is not None:
         raise MeshRefinementUnsupportedError(
             "optical_force",
@@ -1609,6 +1616,9 @@ def _heat_side(
             f"a predicate on element centroids, got {side!r}."
         )
     _check_thermal_field(result.temperature, model, who)
+    from gfem._engine.sides import require_predicate_nodes
+
+    require_predicate_nodes(names, model.mesh.nodes, who)
     return names
 
 

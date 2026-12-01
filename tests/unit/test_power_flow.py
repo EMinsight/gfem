@@ -389,5 +389,5 @@ def test_power_flow_maps_over_fields_and_compiles(step):
 
 def test_a_predicate_side_needs_fixed_node_coordinates(step):
     model, e, _, _ = step
-    with pytest.raises(gfem.NonDifferentiableError, match="name the side's volume"):
+    with pytest.raises(TypeError, match=r"power_flow.*jax\.jit.*region"):
         jax.jit(lambda m: gfem.power_flow(e, _below(7.5), model=m))(model)
