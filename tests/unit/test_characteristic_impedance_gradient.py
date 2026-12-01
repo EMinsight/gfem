@@ -200,3 +200,16 @@ def test_a_mode_traced_inside_jit_asks_for_the_call_outside_it():
 
     with pytest.raises(TypeError, match=r"jax\.jit"):
         z(EPS)
+
+
+def test_a_field_read_under_batched_nodes_names_the_port_mode():
+    nodes = jnp.asarray(_model(EPS).mesh.nodes)
+
+    def scale(x):
+        mode = gfem.solve(
+            _model(EPS, nodes=x), gfem.PortMode("p1", FREQUENCY), options=OPTIONS
+        )
+        return jnp.asarray(mode.e_field.section.scale)
+
+    with pytest.raises(TypeError, match=r"port mode's field is placed.*jax\.vmap"):
+        jax.vmap(scale)(nodes[None])
