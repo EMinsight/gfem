@@ -51,8 +51,7 @@ def draw(data, save):
 
 def draw_section(data, save):
     """The temperature rise for 1 W/m in the heater, over the core and its neighbour."""
-    from gfem_recipe_figures import field_map, new_figure
-    from matplotlib.patches import Rectangle
+    from gfem_recipe_figures import field_map, new_figure, rectangle
 
     x, y = data["x_um"], data["y_um"]
     fig = new_figure(2.6)
@@ -64,10 +63,8 @@ def draw_section(data, save):
         "temperature",
         label="rise (K m/W)",
     )
-    for x0, x1, y0, y1 in PLATE:
-        ax.add_patch(
-            Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, lw=0.8, ec="#262626")
-        )
+    for box in PLATE:
+        ax.add_patch(rectangle(*box))
     ax.set_xlabel("$x$ (µm)")
     ax.set_ylabel("$y$ (µm)")
     ax.set_aspect("equal")

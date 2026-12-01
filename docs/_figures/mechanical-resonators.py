@@ -2,6 +2,10 @@
 
 SECTION = "A 3D body"
 
+# The pages print four significant digits: 1e-3 relative covers the rounding, as
+# the page's own test does.
+TOLERANCE = 1e-3
+
 SWING = (
     0.1  # the largest displacement, of the length: the beam is thin, so show the bend
 )

@@ -16,6 +16,7 @@ def compute(ns):
     which makes phase 0 the instant of the field's peak.
     """
     import numpy as np
+    from gfem_recipe_figures import rotate_phase
 
     bent = ns["bent"]
     radii = np.linspace(1.0, 1.5, RADII)
@@ -24,7 +25,6 @@ def compute(ns):
     points[:, 0] = x
     points[:, 1] = 0.5 * sum(CORE_UM) * 1e-6
     field = np.nan_to_num(np.asarray(bent.e_field.at(points))[0])
-    turn = np.exp(-1j * np.angle(field[np.argmax(np.abs(field[:, 0]))][0]))
     radius = float(bent.bend.radius)
     return {
         "radius_um": radii,
@@ -35,7 +35,7 @@ def compute(ns):
         ),
         "slope_db_um": np.array(float(ns["slope"])),
         "x_um": x * 1e6,
-        "e_x": (field * turn)[:, 0],
+        "e_x": rotate_phase(field, 0)[:, 0],
         "nu": np.array(-1j * complex(bent.gamma[0]) * radius),
         "radius_ref_um": np.array(radius * 1e6),
         "caustic_um": np.array(float(ns["x_c"])),
