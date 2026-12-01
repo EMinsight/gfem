@@ -32,7 +32,8 @@ mesh = gfem.Mesh.from_gmsh("ridge_cell.msh", length_unit="um")
 base = gfem.Model(
     mesh,
     materials={
-        "substrate": gfem.materials.silica(),
+        # a Floquet port needs a constant lossless material behind its face
+        "substrate": gfem.Material(eps_r=1.46**2),  # glass near 600 nm
         "ridge": gfem.materials.silicon_nitride(),
         "air": gfem.Material(),
     },
@@ -63,6 +64,7 @@ on a vertical edge and $\tfrac12$ elsewhere.
 
 ```python
 # the pillar's map, from the morph's own nodes and normals
+centre = np.array([0.15, 0.08]) * um  # m, the pillar's axis (here the ridge's)
 rel = np.asarray(morph.points)[:, :2] - centre  # m, centre = the pillar's axis
 on_wall = np.isclose(np.abs(rel), w0 / 2 * um, atol=1e-9)
 u = 0.5 * np.sign(rel) * on_wall
