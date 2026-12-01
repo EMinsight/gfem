@@ -10,6 +10,7 @@ the standard library only (the test environment has no Pillow, and
 """
 
 import ast
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -130,3 +131,81 @@ def off_ramp(entries, hues):
         if min(gaps) > HUE_TOLERANCE:
             stray.append(rgb)
     return stray
+
+
+# --- the site's colours, and the checks of a rendered still ----------------------
+
+_HEX = re.compile(r"(?<![\w.#])#?([0-9a-fA-F]{6})(?![\w.])")
+
+
+def _literal(name):
+    # Read like `_ramps`: gfem_figures imports matplotlib, which the test
+    # environment lacks.
+    tree = ast.parse((DOCS / "_ext" / "gfem_figures.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == name
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"gfem_figures.{name} not found")
+
+
+def _style_hex(path):
+    """The 6-hex-digit colours written in the values of a matplotlib style file."""
+    found = set()
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("#") or ":" not in line:
+            continue
+        value = line.split(":", 1)[1].split("  #")[0]  # a trailing comment
+        found |= {"#" + h.lower() for h in _HEX.findall(value)}
+    return found
+
+
+def site_colours():
+    """The solid colours a figure may draw, by theme: ``{"light": set, "dark": set}``.
+
+    The recolour table of ``gfem_figures`` (its ``TOKENS`` and ``PLAIN`` pairs)
+    plus every colour the light and dark matplotlib styles name, as lower-case
+    ``#rrggbb``.
+    """
+    pairs = {**_literal("TOKENS"), **_literal("PLAIN")}
+    mpl = DOCS / "_mpl"
+    return {
+        "light": {*pairs, *_style_hex(mpl / "gfem.mplstyle")},
+        "dark": {*pairs.values(), *_style_hex(mpl / "gfem-dark.mplstyle")},
+    }
+
+
+def render_problems(png, record, theme, *, size, bodies, ground):
+    """What is off in a rendered still's PNG against its sidecar, as messages.
+
+    ``record`` is the sidecar, ``theme`` ``"light"`` or ``"dark"``, ``size`` the
+    ``(width, height)`` every render has, ``bodies`` the solid grey of each
+    theme and ``ground`` its ground colour. The checks: the kind's ramp (and
+    only it) is drawn, the solids are the bodies' grey, the PNG has the size and
+    corner pixel (the ground) the sidecar records, and no palette entry is off
+    the ramp's hues.
+    """
+    problems = []
+    side = record[theme]
+    ramp = f"gfem_{record['kind']}" + ("_dark" if theme == "dark" else "")
+    if ramp not in RAMPS:
+        return [f"{ramp} is not in gfem_figures.RAMPS"]
+    if not side["colormaps"]:
+        problems.append(f"the {theme} render draws no field")
+    if not set(side["colormaps"]) <= {ramp}:
+        problems.append(f"colormaps {side['colormaps']} are not {ramp}")
+    if not set(side["solids"]) <= {bodies[theme]}:
+        problems.append(f"solids {side['solids']} are not the bodies' {bodies[theme]}")
+    if side["ground"] != ground:
+        problems.append(f"ground {side['ground']} is not the theme's {ground}")
+    if record["size"] != list(size) or list(header(png)) != list(size):
+        problems.append(f"{Path(png).name} is not {size[0]} x {size[1]} px")
+    if corner(png) != tuple(int(ground[i : i + 2], 16) for i in (1, 3, 5)):
+        problems.append(f"{Path(png).name} does not start on the ground {ground}")
+    stray = off_ramp(palette(png), ramp_hues(ramp))
+    if stray:
+        problems.append(f"{Path(png).name} has off-palette colours {stray}")
+    return problems

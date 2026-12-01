@@ -28,6 +28,10 @@ notebooks *names:
 stills *names:
     JAX_PLATFORMS=cpu {{ docs_env }} python tools/stills.py {{ names }}
 
+# Write the recipe figures (docs/_static/figures): all of them, or only those named (`just recipe-figures waveguide-dispersion`). Runs each recipe's own code blocks, caches the arrays under docs/_build/recipe-figures, then draws from the cache; `draw`, `compute`, `sizes`, `--heavy`, `--cache DIR` and `--preview DIR` are in tools/recipe_figures.py. Run heavy computes elsewhere and draw here.
+recipe-figures *args:
+    JAX_PLATFORMS=cpu uv run --python 3.13 --group docs --group site --with imageio-ffmpeg python tools/recipe_figures.py {{ args }}
+
 # Rebuild the transmon tutorial's meshes, docs/tutorials/data/transmon{,_coarse}.msh (tools/transmon_mesh.py, gmsh pinned; a new mesh means re-measuring the tutorial's values).
 transmon-mesh:
     uv run --with gmsh==4.15.2 --no-project python tools/transmon_mesh.py docs/tutorials/data
