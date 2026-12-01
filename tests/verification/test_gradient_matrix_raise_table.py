@@ -3350,6 +3350,58 @@ def _out_beam_coupling_traced_beam(_request):
     jax.grad(objective)(0.3e-6)
 
 
+def _out_laguerre_gaussian_traced(name, value):
+    def raiser(_request):
+        # a vortex beam's parameters are fixed values (raised by the constructor)
+        def objective(x):
+            args = {"waist": 0.3e-6, "theta": 0.2, "phi": 0.1, "charge": 1}
+            gfem.LaguerreGaussianBeam("b", **(args | {name: x}), polarization="RCP")
+            return x
+
+        jax.grad(objective)(value)
+
+    return raiser
+
+
+def _out_laguerre_gaussian_traced_focus(_request):
+    def objective(z):
+        gfem.LaguerreGaussianBeam(
+            "b", waist=0.3e-6, focus=(0, 0, z), theta=0.2, polarization="TE"
+        )
+        return z
+
+    jax.grad(objective)(0.0)
+
+
+def _out_bessel_traced(name, value):
+    def raiser(_request):
+        # a Bessel beam's parameters are fixed values (raised by the constructor)
+        def objective(x):
+            args = {
+                "cone_angle": 0.3,
+                "theta": 0.2,
+                "phi": 0.1,
+                "charge": 1,
+                "amplitude": 1.0,
+            }
+            gfem.BesselBeam("b", **(args | {name: x}), polarization="RCP")
+            return x
+
+        jax.grad(objective)(value)
+
+    return raiser
+
+
+def _out_bessel_traced_center(_request):
+    def objective(z):
+        gfem.BesselBeam(
+            "b", cone_angle=0.3, center=(0, 0, z), theta=0.2, polarization="TE"
+        )
+        return z
+
+    jax.grad(objective)(0.0)
+
+
 def _out_propagate_distance(_request):
     # the transfer function is built once, outside the trace (raised by propagate)
     from gfem import diffraction as dif
@@ -4844,6 +4896,60 @@ OUT_OF_SCOPE = [
         _out_beam_coupling_traced_beam,
         gfem.NonDifferentiableError,
         r"GaussianBeam\.waist is a fixed value",
+    ),
+    (
+        "traced Laguerre-Gaussian waist",
+        _out_laguerre_gaussian_traced("waist", 0.3e-6),
+        gfem.NonDifferentiableError,
+        r"LaguerreGaussianBeam\.waist is a fixed value",
+    ),
+    (
+        "traced Laguerre-Gaussian charge",
+        _out_laguerre_gaussian_traced("charge", 1.0),
+        gfem.NonDifferentiableError,
+        r"LaguerreGaussianBeam\.charge is a fixed value",
+    ),
+    (
+        "traced Laguerre-Gaussian direction",
+        _out_laguerre_gaussian_traced("theta", 0.2),
+        gfem.NonDifferentiableError,
+        r"LaguerreGaussianBeam\.theta is a fixed value",
+    ),
+    (
+        "traced Laguerre-Gaussian focus",
+        _out_laguerre_gaussian_traced_focus,
+        gfem.NonDifferentiableError,
+        r"LaguerreGaussianBeam\.focus is a fixed value",
+    ),
+    (
+        "traced Bessel beam cone angle",
+        _out_bessel_traced("cone_angle", 0.3),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.cone_angle is a fixed value",
+    ),
+    (
+        "traced Bessel beam charge",
+        _out_bessel_traced("charge", 1.0),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.charge is a fixed value",
+    ),
+    (
+        "traced Bessel beam direction",
+        _out_bessel_traced("theta", 0.2),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.theta is a fixed value",
+    ),
+    (
+        "traced Bessel beam amplitude",
+        _out_bessel_traced("amplitude", 1.0),
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.amplitude is a fixed value",
+    ),
+    (
+        "traced Bessel beam center",
+        _out_bessel_traced_center,
+        gfem.NonDifferentiableError,
+        r"BesselBeam\.center is a fixed value",
     ),
     (
         "Model.bloch_wave_vector under a traced angle",

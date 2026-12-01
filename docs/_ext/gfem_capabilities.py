@@ -475,6 +475,33 @@ GRID_LABELS = {
 #: match key). A row off the grid with no label here, or a label with no row,
 #: fails the build.
 RAISES_LABELS = {
+    "traced Laguerre-Gaussian waist": (
+        "A `gfem.LaguerreGaussianBeam` waist (a fixed value; raised by the constructor)"
+    ),
+    "traced Laguerre-Gaussian charge": (
+        "A `gfem.LaguerreGaussianBeam` charge (an integer; raised by the constructor)"
+    ),
+    "traced Laguerre-Gaussian direction": (
+        "A `gfem.LaguerreGaussianBeam` direction angle (raised by the constructor)"
+    ),
+    "traced Laguerre-Gaussian focus": (
+        "A `gfem.LaguerreGaussianBeam` focus (raised by the constructor)"
+    ),
+    "traced Bessel beam cone angle": (
+        "A `gfem.BesselBeam` cone angle (a fixed value; raised by the constructor)"
+    ),
+    "traced Bessel beam charge": (
+        "A `gfem.BesselBeam` charge (an integer; raised by the constructor)"
+    ),
+    "traced Bessel beam direction": (
+        "A `gfem.BesselBeam` direction angle (raised by the constructor)"
+    ),
+    "traced Bessel beam amplitude": (
+        "A `gfem.BesselBeam` amplitude (raised by the constructor)"
+    ),
+    "traced Bessel beam center": (
+        "A `gfem.BesselBeam` center (raised by the constructor)"
+    ),
     "eigenmode mode-field output x law parameter": (
         "Eigenmode participations, port Q and mode fields, with respect to the "
         "parameters of a permittivity law (the frequency and Q differentiate)"

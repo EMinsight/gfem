@@ -15,6 +15,7 @@ of {doc}`get-started`.
 | `gfem.conventions.INCIDENT_POWER` | 1 W | the incident power behind every driven field |
 | `gfem.conventions.MODE_ENERGY` | 1 J | the electric energy every mode field stores |
 | `gfem.conventions.BLOCH_PHASE` | `E(r + a) = exp(-i k·a) E(r)` | the phase across a periodic pair |
+| `gfem.conventions.CHARGE_PHASE` | `exp(-iℓφ), φ right-handed about the propagation direction` | the phase of a vortex beam of charge $\ell$ |
 | `gfem.conventions.INTERIOR_SHEET_ADMITTANCE` | 0.5 | a thin `Conductor` film on an interior surface, in units of $\sigma t$ |
 | `gfem.conventions.EXTERIOR_THICKNESS_FACTOR` | 2 | how often a `Conductor`'s thickness counts on an exterior surface |
 
@@ -359,6 +360,9 @@ $(\hat{\mathbf{E}}_\mathrm{TM} + i\hat{\mathbf{E}}_\mathrm{TE})/\sqrt2$ of the R
 $-(\hat{\boldsymbol\theta} - i\hat{\boldsymbol\phi})/\sqrt2$: the same right-handed
 wave as `"RCP"`, with the opposite phase. A plane wave's `amplitude` is a peak
 value in V/m (`PHASOR`).
+A {py:obj}`gfem.LaguerreGaussianBeam` of charge $\ell$ has the phase
+{py:data}`~gfem.conventions.CHARGE_PHASE`, $e^{-i\ell\phi}$ about its axis,
+so $\ell > 0$ carries $+\ell\hbar$ per photon along the propagation direction.
 Derivation and a check on a solve: {ref}`Incident fields <theory-plane-waves-and-floquet-orders-incident-fields>`.
 
 ## Point dipoles

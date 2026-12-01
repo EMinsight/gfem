@@ -20,9 +20,11 @@ from gfem._pytree import register_fields
 from gfem.errors import NonDifferentiableError
 
 __all__ = [
+    "BesselBeam",
     "ElectricDipole",
     "GaussianBeam",
     "IncidentField",
+    "LaguerreGaussianBeam",
     "MagneticDipole",
     "PlaneWave",
     "PolarizationSource",
@@ -32,6 +34,9 @@ __all__ = [
 #: A named polarization: the Jones pair :math:`(a_\mathrm{TM}, a_\mathrm{TE})`
 #: it stands for.
 Polarization = Literal["TE", "TM", "RCP", "LCP"]
+#: The polarizations of a `LaguerreGaussianBeam` beyond `Polarization`: the
+#: transverse field pointing outward from the axis, or around it.
+VECTOR_POLARIZATIONS = ("radial", "azimuthal")
 _NAMED = {
     "TE": (0.0, 1.0),
     "TM": (1.0, 0.0),
@@ -121,13 +126,25 @@ def _complex(value: Any, what: str) -> complex:
     return out
 
 
-def _polarization(value: Any, owner: str) -> Polarization | tuple[complex, complex]:
+def _polarization(
+    value: Any, owner: str, *, vector: bool = False
+) -> Polarization | tuple[complex, complex] | str:
     what = f"{owner}.polarization"
     if isinstance(value, str):
-        if value not in _POLARIZATIONS:
+        if vector and value in VECTOR_POLARIZATIONS:
+            return value
+        if value in VECTOR_POLARIZATIONS and owner == "GaussianBeam":
             raise ValueError(
-                f"{what} must be 'TE', 'TM', 'RCP', 'LCP' or a Jones pair "
-                f"(a_TM, a_TE), got {value!r}."
+                f"{what} {value!r} is a vector beam, whose field is not a "
+                "Gaussian beam's: use gfem.LaguerreGaussianBeam("
+                f"..., charge=0, polarization={value!r})."
+            )
+        if value not in _POLARIZATIONS:
+            names = "'TE', 'TM', 'RCP', 'LCP'"
+            if vector:
+                names += ", 'radial', 'azimuthal'"
+            raise ValueError(
+                f"{what} must be {names} or a Jones pair (a_TM, a_TE), got {value!r}."
             )
         return value
     _check_traced(value, what)
@@ -396,18 +413,311 @@ class GaussianBeam:
         )
 
 
-def _background(model: Any, name: str) -> Any:
+def _charge(value: Any, what: str) -> int:
+    r"""``value`` as an int :math:`\ell`, refusing a bool, a non-integer or a tracer."""
+    _check_traced(value, what)
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise TypeError(
+            f"{what} must be an integer, the topological charge (not a bool or a "
+            f"float), got {value!r} of type {type(value).__name__}."
+        )
+    return int(value)
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class LaguerreGaussianBeam:
+    r"""A focused Laguerre-Gaussian (vortex or vector) beam carrying 1 W.
+
+    The beam of `GaussianBeam` (an exact solution of Maxwell's equations in a
+    homogeneous lossless background, regular everywhere) whose angular
+    spectrum is multiplied by :math:`\sin^{|\ell|}\theta\,e^{-i\ell\phi}`,
+    :math:`\ell` the topological charge: a phase vortex about the axis, a zero
+    of the field on it for :math:`\ell \ne 0` (`gfem.conventions`, Incident
+    fields). Each plane wave of the spectrum has the weight
+    :math:`(1 + \cos\theta)\,e^{a(\cos\theta - 1)}\sin^{|\ell|}\theta`,
+    :math:`a = k^2 w_0^2/2`, real and non-negative, and the Jones pair
+    :math:`(a_\mathrm{TM}, a_\mathrm{TE})` of ``polarization``, given in the
+    beam's frame and turned with each wave's azimuth about the axis, as for
+    `GaussianBeam`; ``"radial"`` and ``"azimuthal"`` make every wave TM or TE
+    about the axis (with the weight of :math:`|\ell| = 1`), so the
+    transverse field points outward from the axis or around it, with a
+    longitudinal field on the axis for the radial one.
+
+    The beam carries 1 W through any plane normal to its axis. A circularly
+    polarized beam is an eigenstate of the angular momentum along its axis,
+    :math:`(\ell + \sigma)\hbar` per photon with :math:`\sigma = \pm1` for
+    RCP and LCP. Every output is linear in the power, so there is no
+    amplitude. The beam has no ``focal_field``: its field vanishes on the axis
+    for :math:`\ell \ne 0`. `gfem.cross_sections` divides by
+    `reference_intensity`.
+
+    The background must be one lossless material, and :math:`k w_0` at least
+    0.2 at every solved frequency, where the 1 W normalization is exact to
+    round-off; `gfem.solve` refuses anything else. A beam through a layered
+    background is a `gfem.BesselBeam` or a `gfem.IncidentField`. The beam is
+    beam-like where :math:`\sqrt{2|\ell|} \ll k w_0`.
+
+    Example:
+        A left-handed vortex of charge 1 coming down the z axis, focused on
+        the origin::
+
+            beam = gfem.LaguerreGaussianBeam(
+                "vortex", waist=1e-6, theta=np.pi, charge=1, polarization="LCP"
+            )
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        waist: :math:`w_0`, m, the same at every frequency.
+        focus: The point the phase is referred to, m, model coordinates.
+        theta: The angle of the beam axis (the propagation direction) from
+            +z, rad, in :math:`[0, \pi]`, as for `PlaneWave`.
+        phi: Its azimuth from +x, rad.
+        charge: The topological charge :math:`\ell`, an integer with
+            :math:`|\ell| \le 20`; the phase is :math:`e^{-i\ell\phi}`
+            about the propagation direction.
+        polarization: ``"TE"``, ``"TM"``, ``"RCP"``, ``"LCP"``, a Jones pair
+            :math:`(a_\mathrm{TM}, a_\mathrm{TE})`, or, with ``charge=0``,
+            ``"radial"`` or ``"azimuthal"``.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string, or ``charge`` is a
+            bool or not an integer.
+        ValueError: ``waist`` is not finite and positive, ``focus`` is not 3
+            finite coordinates, ``theta`` is outside :math:`[0, \pi]`,
+            :math:`|\ell| > 20`, ``polarization`` is not one of the values
+            or a finite nonzero pair, or it is ``"radial"`` or
+            ``"azimuthal"`` with a charge.
+        NonDifferentiableError: A parameter is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+    """
+
+    name: str
+    waist: float
+    focus: tuple[float, float, float]
+    theta: float
+    phi: float
+    charge: int
+    polarization: Polarization | tuple[complex, complex] | str
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        waist: float,
+        focus: Sequence[float] = (0.0, 0.0, 0.0),
+        theta: float,
+        phi: float = 0.0,
+        charge: int = 0,
+        polarization: Polarization | tuple[complex, complex] | str,
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        from gfem._vortex import MAX_CHARGE
+
+        w0 = static_float(waist, "LaguerreGaussianBeam.waist", _FIXED)
+        if w0 <= 0:
+            raise ValueError(f"LaguerreGaussianBeam.waist must be > 0 m, got {w0}.")
+        ell = _charge(charge, "LaguerreGaussianBeam.charge")
+        if abs(ell) > MAX_CHARGE:
+            raise ValueError(
+                f"LaguerreGaussianBeam.charge is at most {MAX_CHARGE} in "
+                f"magnitude (its special functions lose accuracy beyond), got "
+                f"{ell}. Give the field as a gfem.IncidentField."
+            )
+        pol = _polarization(polarization, "LaguerreGaussianBeam", vector=True)
+        if pol in VECTOR_POLARIZATIONS and ell:
+            raise ValueError(
+                f"LaguerreGaussianBeam.polarization {pol!r} needs charge=0, got "
+                f"charge={ell}: a radial or azimuthal beam has no vortex of its "
+                "own. Use a circular or Jones polarization for a charge."
+            )
+        _set(
+            self,
+            name=_name(name, "LaguerreGaussianBeam"),
+            waist=w0,
+            focus=_point(focus, "LaguerreGaussianBeam.focus"),
+            theta=_angle(theta, "LaguerreGaussianBeam.theta", polar=True),
+            phi=_angle(phi, "LaguerreGaussianBeam.phi", polar=False),
+            charge=ell,
+            polarization=pol,
+        )
+
+    def reference_intensity(self, frequency: float, *, model: Any) -> float:
+        r"""The intensity `gfem.cross_sections` divides by, W/m².
+
+        The focal intensity :math:`|E(r_f)|^2/(2\eta)` of the
+        `GaussianBeam` of the same waist, in the model's background at
+        ``frequency``: the same for every charge and polarization, and
+        equal to that beam's `GaussianBeam.focal_intensity`. The beam's own
+        focal intensity is zero or varies by orders of magnitude with the
+        polarization, so it is no reference.
+
+        Args:
+            frequency: Hz.
+            model: The model the beam lights, whose background
+                (``Model(background=...)``) it travels in.
+
+        Raises:
+            TypeError: ``model`` is not a `gfem.Model`.
+            ValueError: The model has no background, or :math:`k w_0 < 0.2`,
+                too tight to normalize.
+            NotImplementedError: A layered or lossy background.
+        """
+        from gfem import _vortex
+
+        background = _background(model, self.name, "LaguerreGaussianBeam")
+        return _vortex.reference_intensity(self, background, frequency)
+
+    def __repr__(self) -> str:
+        return (
+            f"LaguerreGaussianBeam({self.name!r}, waist={self.waist!r}, "
+            f"focus={self.focus!r}, theta={self.theta!r}, phi={self.phi!r}, "
+            f"charge={self.charge!r}, polarization={self.polarization!r})"
+        )
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class BesselBeam:
+    r"""A Bessel beam: a cone of plane waves about an axis, of one peak field each.
+
+    The beam is the azimuthal mean of the plane waves whose directions make
+    the half-angle :math:`\theta_0` (``cone_angle``) with its axis, each of
+    peak field ``amplitude`` :math:`E_0` in the layer the beam comes from,
+    with the phase :math:`e^{-i\ell\phi_s}` of the topological charge
+    :math:`\ell` (`gfem.conventions`, Incident fields) and the Jones pair of
+    ``polarization`` turned with the azimuth :math:`\phi_s` of each wave about
+    the axis, as for `LaguerreGaussianBeam`. In a homogeneous medium of
+    wavenumber :math:`k` and :math:`k_t = k\sin\theta_0` the field is a ring
+    pattern of Bessel functions :math:`J_n(k_t\rho)` that does not diffract; in
+    a layered background (`gfem.Background`) each wave is the transfer matrix's
+    whole solution, as for `PlaneWave`, and the field is exact to round-off at
+    any charge. As the cone closes and for
+    :math:`\ell = 0` the beam tends to the `PlaneWave` of the same axis,
+    polarization and amplitude, with an error of order :math:`\theta_0^2`.
+
+    The beam carries infinite power: its intensity is that of one cone wave,
+    :math:`|E_0|^2/(2\eta_\mathrm{in})` in the layer it comes from, which
+    `gfem.cross_sections` divides by, and `gfem.beam_coupling` and a pump's
+    ``incident_power`` refuse it. The scattered far field of its column is
+    read, its radar cross section is a plane wave's.
+
+    The background is a lossless homogeneous material or a stack whose
+    incidence layer is lossless, and a layered background needs the axis along
+    :math:`\pm z` (``theta`` 0 or :math:`\pi`), from above over a ground
+    plane; `gfem.solve` refuses anything else.
+
+    Example:
+        A cone of 20 degrees coming down the z axis, with a charge of 2 and
+        left-handed polarization, referred to the origin::
+
+            beam = gfem.BesselBeam(
+                "cone",
+                cone_angle=np.radians(20),
+                theta=np.pi,
+                charge=2,
+                polarization="LCP",
+            )
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        cone_angle: :math:`\theta_0`, rad, in the open interval
+            :math:`(0, \pi/2)`, between the axis and each cone wave, in the layer
+            the beam comes from; the same at every frequency.
+        center: A point on the axis, m, model coordinates, where the phase is
+            referred.
+        theta: The angle of the beam axis (the propagation direction) from
+            +z, rad, in :math:`[0, \pi]`, as for `PlaneWave`.
+        phi: Its azimuth from +x, rad.
+        charge: The topological charge :math:`\ell`, any integer; the phase
+            is :math:`e^{-i\ell\phi_s}` about the propagation direction.
+        polarization: ``"TE"``, ``"TM"``, ``"RCP"``, ``"LCP"``, a Jones pair
+            :math:`(a_\mathrm{TM}, a_\mathrm{TE})`, or, with ``charge=0``,
+            ``"radial"`` or ``"azimuthal"``.
+        amplitude: :math:`E_0`, the peak field of each cone wave, V/m, in the
+            layer the beam comes from; complex for a phase.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string, or ``charge`` is a
+            bool or not an integer.
+        ValueError: ``cone_angle`` is outside :math:`(0, \pi/2)`, ``center``
+            is not 3 finite coordinates, ``theta`` is outside
+            :math:`[0, \pi]`, an angle or the amplitude is not finite,
+            ``polarization`` is not one of the values or a finite nonzero
+            pair, or it is ``"radial"`` or ``"azimuthal"`` with a charge.
+        NonDifferentiableError: A parameter is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+    """
+
+    name: str
+    cone_angle: float
+    center: tuple[float, float, float]
+    theta: float
+    phi: float
+    charge: int
+    polarization: Polarization | tuple[complex, complex] | str
+    amplitude: complex
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        cone_angle: float,
+        center: Sequence[float] = (0.0, 0.0, 0.0),
+        theta: float,
+        phi: float = 0.0,
+        charge: int = 0,
+        polarization: Polarization | tuple[complex, complex] | str,
+        amplitude: complex = 1.0,
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        cone = static_float(cone_angle, "BesselBeam.cone_angle", _FIXED)
+        if not 0.0 < cone < math.pi / 2:
+            raise ValueError(
+                "BesselBeam.cone_angle must lie in the open interval (0, pi/2) rad "
+                f"(the half-angle between the axis and each cone wave), got {cone}."
+            )
+        ell = _charge(charge, "BesselBeam.charge")
+        pol = _polarization(polarization, "BesselBeam", vector=True)
+        if pol in VECTOR_POLARIZATIONS and ell:
+            raise ValueError(
+                f"BesselBeam.polarization {pol!r} needs charge=0, got "
+                f"charge={ell}: a radial or azimuthal beam has no vortex of its "
+                "own. Use a circular or Jones polarization for a charge."
+            )
+        _set(
+            self,
+            name=_name(name, "BesselBeam"),
+            cone_angle=cone,
+            center=_point(center, "BesselBeam.center"),
+            theta=_angle(theta, "BesselBeam.theta", polar=True),
+            phi=_angle(phi, "BesselBeam.phi", polar=False),
+            charge=ell,
+            polarization=pol,
+            amplitude=_complex(amplitude, "BesselBeam.amplitude"),
+        )
+
+    def __repr__(self) -> str:
+        amplitude = "" if self.amplitude == 1 else f", amplitude={self.amplitude!r}"
+        return (
+            f"BesselBeam({self.name!r}, cone_angle={self.cone_angle!r}, "
+            f"center={self.center!r}, theta={self.theta!r}, phi={self.phi!r}, "
+            f"charge={self.charge!r}, polarization={self.polarization!r}{amplitude})"
+        )
+
+
+def _background(model: Any, name: str, owner: str = "GaussianBeam") -> Any:
     """The background of ``model``, which a beam's focal values read."""
     from gfem.model import Model
 
     if not isinstance(model, Model):
         raise TypeError(
-            f"The GaussianBeam {name!r} reads its medium from model= a "
+            f"The {owner} {name!r} reads its medium from model= a "
             f"gfem.Model, got {type(model).__name__}."
         )
     if model.background is None:
         raise ValueError(
-            f"The GaussianBeam {name!r} travels in the model's background: "
+            f"The {owner} {name!r} travels in the model's background: "
             "give it one, Model(background=...)."
         )
     return model.background
@@ -663,17 +973,33 @@ register_fields(PolarizationSource, ("re", "im"))
 Source = (
     PlaneWave
     | GaussianBeam
+    | LaguerreGaussianBeam
+    | BesselBeam
     | IncidentField
     | ElectricDipole
     | MagneticDipole
     | PolarizationSource
 )
 #: The sources whose column is an incident field in the background stack.
-INCIDENT = (PlaneWave, GaussianBeam, IncidentField)
+INCIDENT = (
+    PlaneWave,
+    GaussianBeam,
+    LaguerreGaussianBeam,
+    BesselBeam,
+    IncidentField,
+)
 #: The point sources.
 DIPOLES = (ElectricDipole, MagneticDipole)
 #: The sources whose column is a load spread over elements.
 POLARIZATION = (PolarizationSource,)
 
-for _cls in (PlaneWave, GaussianBeam, IncidentField, ElectricDipole, MagneticDipole):
+for _cls in (
+    PlaneWave,
+    GaussianBeam,
+    LaguerreGaussianBeam,
+    BesselBeam,
+    IncidentField,
+    ElectricDipole,
+    MagneticDipole,
+):
     jax.tree_util.register_static(_cls)

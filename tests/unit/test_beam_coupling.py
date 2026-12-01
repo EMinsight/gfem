@@ -24,6 +24,7 @@ import pytest
 from finite_differences import assert_gradient_matches, unit_directions
 
 import gfem
+from gfem import _beam_coupling as coupling_api
 from gfem._engine import beam_coupling as bc
 from gfem._engine import far_field as ff
 
@@ -156,6 +157,72 @@ def test_a_coupling_per_kept_frequency(dipole):
     assert c.shape == (1,)
     assert np.iscomplexobj(np.asarray(c))
     assert abs(complex(c[0])) > 0
+
+
+def _vortex(name="vortex", *, charge=0, waist=0.5, z=0.6, polarization="TM"):
+    """`_beam`'s geometry as a `gfem.LaguerreGaussianBeam`."""
+    return gfem.LaguerreGaussianBeam(
+        name,
+        waist=waist * UM,
+        focus=(0.1 * UM, 0.0, z * UM),
+        theta=math.pi - 0.2,
+        phi=0.3,
+        charge=charge,
+        polarization=polarization,
+    )
+
+
+def test_a_laguerre_gaussian_beam_of_charge_zero_couples_as_a_gaussian_beam(dipole):
+    model, result = dipole
+    gaussian = complex(gfem.beam_coupling(result, "d", _beam(), model=model)[0])
+    vortex = complex(gfem.beam_coupling(result, "d", _vortex(), model=model)[0])
+    # the same reaction with the same 1 W field: the two closed forms agree to
+    # 1e-13 relative (their normalizations come from two quadratures that differ
+    # by at most 3.4e-15) and the coupling is a linear functional of the field, so
+    # the gate is 1e-11, two decades over that for the functional's conditioning
+    # (measured on this mesh: no difference at all)
+    assert vortex == pytest.approx(gaussian, rel=1e-11)
+
+
+def test_the_radial_beam_couples_as_its_two_circular_vortex_halves(dipole, monkeypatch):
+    # the radial beam is [(l = -1, RCP) + (l = +1, LCP)] / sqrt(2) as a field
+    # (to 2e-16). The coupling is the reaction R of that field with the solved
+    # one divided by the square root of the power P the beam brings through the
+    # side, and these beams are clipped by it, so each has its own P: R = c
+    # sqrt(P) is linear in the incident field and must obey the relation, up
+    # to the round-off of the overlap sums, 2e-15 of the largest R measured; the
+    # gate is 1e-12
+    model, result = dipole
+    powers = []
+    check_power = coupling_api._check_power
+
+    def record(kernel, layer, nodes, frequency, beam):
+        powers.append(kernel.power(nodes, 2 * math.pi * frequency))
+        check_power(kernel, layer, nodes, frequency, beam)
+
+    monkeypatch.setattr(coupling_api, "_check_power", record)
+    reactions = {}
+    for key, beam in {
+        "minus": _vortex(charge=-1, polarization="RCP"),
+        "plus": _vortex(charge=1, polarization="LCP"),
+        "radial": _vortex(polarization="radial"),
+    }.items():
+        with warnings.catch_warnings():
+            # the ring beams are wider than the side holds: the clipping
+            # warning is the other test's
+            warnings.simplefilter("ignore", UserWarning)
+            c = complex(gfem.beam_coupling(result, "d", beam, model=model)[0])
+        reactions[key] = c * math.sqrt(powers[-1])
+    combined = (reactions["minus"] + reactions["plus"]) / math.sqrt(2)
+    scale = max(abs(r) for r in reactions.values())
+    assert scale > 0
+    assert abs(reactions["radial"] - combined) < 1e-12 * scale
+
+
+def test_a_vortex_beam_wider_than_the_side_is_clipped(dipole):
+    model, result = dipole
+    with pytest.warns(UserWarning, match=r"'wide' carries .* W through.*clips it"):
+        gfem.beam_coupling(result, "d", _vortex("wide", charge=1, z=0.0), model=model)
 
 
 def test_a_beam_wider_than_the_side_is_clipped(dipole):
