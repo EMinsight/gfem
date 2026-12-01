@@ -60,17 +60,17 @@ def draw(data, save):
         (line,) = ax.plot(
             data["fine_ka"], data["exact"][:, band] / 1e9, "--", color=ink, lw=1.0
         )
-        ax.plot(
+        (points,) = ax.plot(
             data["ka_over_pi"],
             data["frequency"][:, band] / 1e9,
             "o",
             markersize=4,
         )
-        if band == 0:
+        if band == 0:  # the legend's markers are the first band's, in its colour
             line.set_label("transfer matrix")
+            points.set_label("gfem")
     ax.set_xlabel(r"$ka/\pi$")
     ax.set_ylabel("frequency (GHz)")
-    ax.plot([], [], "o", color=ink, markersize=4, label="gfem")  # both bands
     ax.legend(loc="lower right")
     save(
         fig,

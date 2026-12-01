@@ -65,7 +65,7 @@ on a vertical edge and $\tfrac12$ elsewhere.
 ```python
 # the pillar's map, from the morph's own nodes and normals
 centre = np.array([0.15, 0.08]) * um  # m, the pillar's axis (here the ridge's)
-rel = np.asarray(morph.points)[:, :2] - centre  # m, centre = the pillar's axis
+rel = np.asarray(morph.points)[:, :2] - centre
 on_wall = np.isclose(np.abs(rel), w0 / 2 * um, atol=1e-9)
 u = 0.5 * np.sign(rel) * on_wall
 width_map = jnp.asarray(np.einsum("ij,ij->i", u, np.asarray(morph.normals)[:, :2]))

@@ -27,7 +27,7 @@ def compute(ns):
     is real and positive, which makes phase 0 the instant of the field's peak.
     """
     import numpy as np
-    from gfem_recipe_figures import grid
+    from gfem_recipe_figures import grid, rotate_phase
 
     y = np.linspace(-HALF_Y_UM, HALF_Y_UM, 81) * 1e-6
     z = np.linspace(-HALF_Z_UM, HALF_Z_UM, 49) * 1e-6
@@ -36,9 +36,7 @@ def compute(ns):
     for name in MODES:
         mode = ns["result"].port_modes[name]
         field = np.nan_to_num(np.asarray(mode.e_field.at(points))[0])
-        flat = field.reshape(-1)
-        turn = np.exp(-1j * np.angle(flat[np.argmax(np.abs(flat))]))
-        data[f"{name}_e"] = (field * turn).reshape(*shape, 3)
+        data[f"{name}_e"] = rotate_phase(field).reshape(*shape, 3)
         data[f"{name}_n_eff"] = np.array(float(np.real(mode.n_eff[0])))
     data["tm0_n_eff_page"] = np.array(float(np.real(ns["tm0"].n_eff[0])))
     return data
@@ -46,8 +44,7 @@ def compute(ns):
 
 def draw(data, save):
     r"""$|\mathbf{E}|$ of TE0 and TM0 on the port face, with the transverse arrows."""
-    from gfem_recipe_figures import field_map, new_figure, quiver
-    from matplotlib.patches import Rectangle
+    from gfem_recipe_figures import field_map, new_figure, quiver, rectangle
 
     y, z = data["y_um"], data["z_um"]
     fig = new_figure(2.6)
@@ -63,16 +60,7 @@ def draw(data, save):
         )
         quiver(ax, y, z, e[..., 1], e[..., 2], quantity="field", phase=0.0)
         half_w, half_t = CORE_UM[0] / 2, CORE_UM[1] / 2
-        ax.add_patch(
-            Rectangle(
-                (-half_w, -half_t),
-                CORE_UM[0],
-                CORE_UM[1],
-                fill=False,
-                lw=0.8,
-                ec="#262626",
-            )
-        )
+        ax.add_patch(rectangle(-half_w, half_w, -half_t, half_t))
         n_eff = float(data[f"{name}_n_eff"])
         ax.set_title(f"{title}, $n_\\mathrm{{eff}}={n_eff:.3f}$")
         ax.set_xlabel("$y$ (µm)")

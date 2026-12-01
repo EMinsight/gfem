@@ -42,7 +42,6 @@ def compute(ns):
         "inverse_q": inverse,
         "t1_us": 1e6 / (omega * inverse),
         "frequency_ghz": np.array(omega / (2 * np.pi) / 1e9),
-        "inverse_q_model": np.array(float(1 / ns["modes"].q[mode])),
     }
 
 

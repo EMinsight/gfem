@@ -25,12 +25,13 @@ def compute(ns):
 
     ``grad`` is summed over each column of elements (one across the depth, so one
     value per cell of the section) and divided by the cell's volume, a derivative
-    per unit $\varepsilon_r$ and per $\mu\mathrm{m}^3$ (fF). The gap is
+    in fF per unit $\varepsilon_r$ and per $\mu\mathrm{m}^3$. The gap is
     $|g\cdot v - D_h|/|g\cdot v|$ against the central difference $D_h$ of the
     page's ``coupling`` along one random $v$.
     """
     import jax.numpy as jnp
     import numpy as np
+    from recipe_stand_ins import STACK_OXIDE
 
     import gfem
 
@@ -51,7 +52,7 @@ def compute(ns):
         / 6
     )
     x_edges, z_edges = (np.unique(np.round(nodes[:, i], 9)) for i in (0, 2))
-    z_edges = z_edges[z_edges <= 0.5 + 1e-9]
+    z_edges = z_edges[z_edges <= STACK_OXIDE + 1e-9]
     column = np.searchsorted(x_edges, centre[:, 0]) - 1
     layer = np.searchsorted(z_edges, centre[:, 2]) - 1
     total = np.zeros((len(z_edges) - 1, len(x_edges) - 1))

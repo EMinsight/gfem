@@ -50,17 +50,19 @@ def _axis(*knots, cell):
 #: gap between feed and resonator, feed length, resonator length.
 FILTER_HEIGHT, FILTER_WIDTH, FILTER_GAP, FILTER_FEED = 800.0, 2880.0, 50.0, 2000.0
 FILTER_PATCH = 400.0  # half-length bound of the absorbing patch on a side wall
-FILTER_LENGTH = 12400.0  # tuned so that the passband centre sits at 5 GHz
+FILTER_LENGTH = 12400.0  # tuned so that the passband peaks near 4.9 GHz
 
 
 def filter_line(workdir, name="filter.msh"):
     """Write the page's ``filter.msh``: a gap-coupled half-wave line, in um.
 
     One volume ``substrate`` between a ground plane (``ground``, z = 0) and a top
-    face that carries the strips (``ground`` again: feed, resonator, feed) and the
-    two gaps between them (``outer``, where the top face is open to radiation).
-    ``port1`` and ``port2`` are the end faces, from the ground plane to the strip.
-    The side walls carry no surface: magnetic walls, so the line is a
+    face that carries the strips (``ground`` again: feed, resonator, feed). The two
+    top gaps between the strips keep the default boundary (no name: the page's
+    default magnetic wall), as do the side walls but for one patch: ``outer``
+    is only the side face y = 0, within 400 um of the resonator's centre. ``port1``
+    and ``port2`` are the end faces, from the ground plane to the strip.
+    The side walls carry no other surface: magnetic walls, so the line is a
     parallel-plate TEM line of the width of the box.
     """
     h, w = FILTER_HEIGHT, FILTER_WIDTH
@@ -409,6 +411,13 @@ def ridge_cell(workdir, name="ridge_cell.msh"):
     return _write(workdir, name, sm.structured((x, y, z), volume, surface))
 
 
+#: The layer of lines of the effective-medium recipe, in um: pitch, line width,
+#: line thickness and air gap to each open face; and the lines' relative
+#: permittivity, which the page sets (the mesh carries none).
+ROD_PITCH, ROD_WIDTH, ROD_THICKNESS, ROD_GAP = 0.2, 0.1, 0.2, 0.4
+ROD_EPS = 4.0
+
+
 def rod_cell(workdir, name="rod_cell.msh"):
     """Write a layer of lines along y, in um, into ``workdir``.
 
@@ -416,7 +425,7 @@ def rod_cell(workdir, name="rod_cell.msh"):
     each open face. Volumes ``rod`` and ``air``; faces ``bottom`` and ``top`` and
     the x and y pairs; 1440 tetrahedra.
     """
-    pitch, width, thickness, gap = 0.2, 0.1, 0.2, 0.4
+    pitch, width, thickness, gap = ROD_PITCH, ROD_WIDTH, ROD_THICKNESS, ROD_GAP
     x = np.linspace(0.0, pitch, 9)
     y = np.linspace(0.0, 0.1, 3)
     z = np.concatenate(

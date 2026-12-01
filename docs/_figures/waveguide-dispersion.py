@@ -11,13 +11,14 @@ def compute(ns):
 
     mode = ns["mode"]
     wavelength = np.asarray(ns["wavelength"])
+    core = _core_um(ns["frozen"].mesh)
     return {
         "wavelength_nm": wavelength * 1e9,
         "n_g": mode.n_g.real,
         "D_ps_nm_km": mode.D.real * 1e6,  # s/m^2 -> ps/(nm km)
         "printed": np.array([0, 5, 10, 15, 20]),  # the rows the page prints
-        **_mode_field(ns, wavelength),
-        "core_um": _core_um(ns["frozen"].mesh),
+        **_mode_field(ns, wavelength, core),
+        "core_um": core,
     }
 
 
@@ -31,7 +32,7 @@ def _core_um(mesh):
     return np.array([x0, x1, y0, y1])
 
 
-def _mode_field(ns, wavelength):
+def _mode_field(ns, wavelength, core_um):
     """The transverse field of the mode at 1.55 um on a plane of the section, in V/m.
 
     The mode's phase is arbitrary: it is turned so that the largest $|E_x|$ is
@@ -42,7 +43,7 @@ def _mode_field(ns, wavelength):
 
     index = int(np.argmin(np.abs(wavelength - 1.55e-6)))
     # The window: 0.65 um beside the core and 0.45 um above and below it.
-    x0, x1, y0, y1 = _core_um(ns["frozen"].mesh) * 1e-6
+    x0, x1, y0, y1 = core_um * 1e-6
     x = np.linspace(x0 - 0.65e-6, x1 + 0.65e-6, 91)
     y = np.linspace(y0 - 0.45e-6, y1 + 0.45e-6, 57)
     points, shape = grid(x=x, y=y, z=0.0)

@@ -9,7 +9,7 @@ PIXEL_UM = 25.0  # the map's pixel: half the narrowest cell (the 50 µm gap)
 
 
 def build_stand_in(workdir):
-    """Write the page's ``filter.msh``: the line resonator, 3 264 tets, in µm."""
+    """Write the page's ``filter.msh``: the line resonator, 6 912 tets, in µm."""
     from recipe_stand_ins import filter_line
 
     filter_line(workdir)
@@ -45,17 +45,13 @@ def compute(ns):
     image = total[np.searchsorted(y_edges, y) - 1, :][
         :, np.searchsorted(x_edges, x) - 1
     ]
-    gap = _check(ns)
+    _check(ns)  # prints the gaps; no check is drawn
     return {
-        "check_h": np.array(CHECK_H),
-        "check_gap": gap,
         "frequency_ghz": np.asarray(ns["problem"].frequency) / 1e9,
         "s21_power": s21,
         "x_um": x,
         "y_um": y,
         "grad_column": image,
-        "value": np.array(float(ns["value"])),
-        "grad_sum": np.array(float(np.sum(ns["grad"]))),
     }
 
 
@@ -68,7 +64,7 @@ CHECK_H = (1e-3, 1e-4)
 
 
 def _check(ns):
-    """Relative gap between ``grad @ v`` and a central difference, per step."""
+    """Print the relative gap of ``grad @ v`` to a central difference, per step."""
     import jax.numpy as jnp
     import numpy as np
 
@@ -88,7 +84,6 @@ def _check(ns):
         print(  # noqa: T201  (the check's result is read on the console)
             f"h={h:g}: adjoint {exact:.6e}, central {fd:.6e}, gap {gaps[-1]:.2e}"
         )
-    return np.array(gaps)
 
 
 def draw(data, save):
@@ -106,7 +101,7 @@ def draw(data, save):
         dimensionless=(r"$|S_{21}|^2$",),
         alt=(
             "Transmission power of a gap-coupled half-wave line between 4 and "
-            "6 GHz on 21 points: a passband peaks near 4.8 GHz at about 0.9 and "
+            "6 GHz on 21 points: a passband peaks near 4.9 GHz at about 0.9 and "
             "falls below 0.1 at the edges of the band"
         ),
     )

@@ -22,7 +22,8 @@ def build_stand_in(workdir):
     path = sheet_design_line(workdir)
     mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
     eta0 = physical_constants["characteristic impedance of vacuum"][0]
-    # the line is 40 um between the plates and 40 um across: Z = eta0 w / h
+    # a parallel-plate line of plate separation d = 40 um and width w = 40 um has
+    # Z = eta0 d / w
     z = eta0 * 40.0 / 40.0
     fixed = [gfem.PEC("plate1"), gfem.PEC("plate2")]
     model = gfem.Model(
@@ -136,7 +137,11 @@ def draw(data, save):
     )
     ax.plot([x0], [y0], "o", color="#262626", markersize=5)
     ax.plot(
-        [x0 - 0.12, x0 + 0.12], [y0 - 0.12 * m, y0 + 0.12 * m], color="#262626", lw=1.2
+        [x0 - 0.12, x0 + 0.12],
+        [y0 - 0.12 * m, y0 + 0.12 * m],
+        color="#262626",
+        lw=1.2,
+        label="start and tangent (8 GHz objective)",
     )
     ax.set_xlabel(r"projected density $\tilde\rho$")
     ax.set_ylabel(r"$|S_{21}|^2$")
@@ -149,6 +154,7 @@ def draw(data, save):
             "Transmission power of the line against the density of the sheet "
             "bridging its plates, at 5 and 8 GHz: near 1 for a void sheet and near "
             "0 for a solid one, with the drop around the dashed centre of the "
-            "interpolation window and the start point with its tangent"
+            "interpolation window, and the start point with the tangent of the "
+            "page's 8 GHz objective there"
         ),
     )

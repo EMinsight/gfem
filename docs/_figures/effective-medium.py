@@ -23,11 +23,12 @@ def compute(ns):
     lines and $\varepsilon_\parallel = f\varepsilon + 1 - f$ along them.
     """
     import numpy as np
+    from recipe_stand_ins import ROD_EPS, ROD_PITCH, ROD_WIDTH
     from scipy.constants import c
 
     em = ns["em"]
-    eps = 4.0
-    fill = 0.1 / 0.2
+    eps = ROD_EPS
+    fill = ROD_WIDTH / ROD_PITCH
     return {
         "wavelength_um": c / np.asarray(em.frequency, dtype=float) * 1e6,
         "permittivity": np.asarray(em.permittivity).real,

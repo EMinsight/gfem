@@ -5,18 +5,23 @@ STAND_IN = (
     "a 5.5 mm half-wave stripline resonator in a silicon-filled copper box; "
     "frequency gradient only"
 )
-PIXEL_UM = 50.0  # the map's pixel: a quarter of the coarsest cell
+PIXEL_UM = 50.0  # the map's pixel: a fifth of the coarsest cell (250 µm)
 # Central difference along a random direction v with entries in [-1, 1] of the
-# first eigenfrequency. Its error is about h^2 |f'''| / 6 (truncation) plus
-# eps_eig f / h (the eigensolver's relative tolerance 1e-10, which the page sets,
-# times the 7.6 GHz frequency, over the step): at h = 1e-3 the noise is 7.6e-4 Hz /
-# 1e-3 = 0.8 Hz against a directional derivative of order 1e9 Hz, so 1e-3 is
-# noise-limited at 1e-9 and 1e-2 shows the truncation side.
+# first eigenfrequency, f = 7.54 GHz; the directional derivative g.v is -2.78e6 Hz.
+# Its error is about h^2 |f'''| / 6 (truncation) plus the eigensolver's noise over
+# h. The tolerance 1e-10 that the page sets bounds the error of one frequency by
+# 1e-10 f = 0.75 Hz, so the noise of the difference at h = 1e-3 by
+# 0.75 Hz / 1e-3 = 7.5e2 Hz, 2.7e-4 of g.v. The measured gaps are far below that
+# bound (the eigenvalue is second order in the residual): 3.7e-8 at h = 1e-2 and
+# 7.2e-9 at h = 1e-3. The truncation falls as h^2, so 3.7e-8 at 1e-2 is 3.7e-10 at
+# 1e-3, and the 7.2e-9 left at 1e-3 is noise: 20 Hz of the derivative, 5e-12 f of
+# a frequency difference. So 1e-2 shows the truncation side and 1e-3 the noise
+# side, as intended; the steps stay.
 CHECK_H = (1e-2, 1e-3)
 
 
 def build_stand_in(workdir):
-    """Write the page's ``resonator.msh``: the stripline in its box, 26 112 tets."""
+    """Write the page's ``resonator.msh``: the stripline in its box, 24 576 tets."""
     from recipe_stand_ins import resonator_box
 
     resonator_box(workdir)
@@ -100,8 +105,7 @@ def compute(ns):
 
 def draw(data, save):
     r"""$-\partial f_0/\partial\varepsilon_r$ on the plan, the strip outlined in ink."""
-    from gfem_recipe_figures import field_map, new_figure
-    from matplotlib.patches import Rectangle
+    from gfem_recipe_figures import field_map, new_figure, rectangle
 
     x, y = data["x_um"] / 1e3, data["y_um"] / 1e3
     fig = new_figure(2.7)
@@ -113,7 +117,7 @@ def draw(data, save):
         "sensitivity",
         label=r"$-\partial f_0/\partial\varepsilon_r$ (GHz/mm$^2$)",
     )
-    ax.add_patch(Rectangle((1.25, 1.3), 5.5, 0.4, fill=False, lw=0.8, ec="#262626"))
+    ax.add_patch(rectangle(1.25, 6.75, 1.3, 1.7))
     ax.set_xlabel("$x$ (mm)")
     ax.set_ylabel("$y$ (mm)")
     ax.set_aspect("equal")
