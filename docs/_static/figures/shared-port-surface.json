@@ -51,9 +51,9 @@
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 72.87246768806713,
+   "vmax": 66.76859171813655,
    "norm": "linear",
-   "data_max": 72.87246768806713,
+   "data_max": 66.76859171813655,
    "complex": false,
    "decades_span": null,
    "floor": null,
@@ -62,9 +62,9 @@
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 72.38415480767377,
+   "vmax": 75.03172909824156,
    "norm": "linear",
-   "data_max": 72.38415480767377,
+   "data_max": 75.03172909824156,
    "complex": false,
    "decades_span": null,
    "floor": null,
@@ -78,8 +78,8 @@
    "phase": 0.0,
    "colour": "ink",
    "grid": [
-    20,
-    11
+    21,
+    13
    ]
   },
   {
@@ -88,8 +88,8 @@
    "phase": 0.0,
    "colour": "ink",
    "grid": [
-    20,
-    11
+    21,
+    13
    ]
   }
  ],
