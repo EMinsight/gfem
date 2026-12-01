@@ -787,6 +787,7 @@ class PortModeRule:
                 traced_nodes=is_traced(self._model.mesh.nodes),
                 bend=bend,
                 real=self._real_space,
+                motion=self._node_motion,
             )
         hz = polarization == "Hz"
         return PortModeResult(
@@ -818,22 +819,26 @@ class PortModeRule:
             point_read: The space is for a point read (`PortModeField.at`).
 
         Raises:
-            NonDifferentiableError: A point is read while the node coordinates
-                are traced by differentiation: a point value on a moving
-                section is not available.
-            TypeError: They are traced by `jax.jit`.
+            TypeError: The node coordinates are traced by `jax.jit` or batched
+                by `jax.vmap` and a point is read.
         """
         model = self._model
         nodes = model.mesh.nodes
         if is_traced(nodes):
             staged = partial_eval.DynamicJaxprTracer
-            if any(isinstance(x, staged) for x in jax.tree.leaves(nodes)):
+            if point_read and any(
+                isinstance(x, staged) for x in jax.tree.leaves(nodes)
+            ):
                 raise TypeError(_AT_STAGED)
-            if point_read:
-                raise NonDifferentiableError(_AT_NODES)
             from gfem.optomechanics import _host_nodes
 
-            model = model.replace(mesh=model.mesh.with_nodes(_host_nodes(model.mesh)))
+            try:
+                values = _host_nodes(model.mesh)
+            except TypeError:
+                if not point_read:
+                    raise
+                raise TypeError(_AT_BATCHED) from None
+            model = model.replace(mesh=model.mesh.with_nodes(values))
         return self._geometry(model)
 
     def _real_space(self) -> PortModeSpace:
@@ -893,17 +898,40 @@ class PortModeRule:
         assert isinstance(space, PortModeSpace)  # noqa: S101 - a planar port
         return space
 
+    def _node_motion(self, section: PortSection | LineSection) -> jax.Array | None:
+        r"""The traced motion of ``section``'s nodes in its local plane, or ``None``.
+
+        :math:`\Delta = x - \mathrm{stop\_gradient}(x)`, zero in value and with
+        the identity as derivative, on the section's nodes in the section's
+        local units and fixed frame: ``(n_points, 2)`` on a planar section,
+        ``(n_points,)`` along the tangent of a line. ``None`` when the node
+        coordinates are not traced. A motion along the port normal moves no
+        point of the section and is dropped.
+        """
+        mesh = self._model.mesh
+        if not is_traced(mesh.nodes):
+            return None
+        if isinstance(section, LineSection):
+            segments = mesh._topology.surface_elements[section.faces]  # noqa: SLF001
+            used = np.unique(segments)
+            axes = section.frame[0]
+        else:
+            used = np.unique(np.asarray(mesh.triangles)[section.faces])
+            axes = section.frame[:2].T
+        x = jnp.asarray(mesh.nodes)
+        delta = (x - jax.lax.stop_gradient(x))[used] / section.scale
+        return delta @ jnp.asarray(axes)
+
 
 _REAL_STAGED = (
     "characteristic_impedance of a port mode needs the section's material "
     "values, and the model is traced by jax.jit. Call it outside jax.jit, or "
     "inside jax.grad alone."
 )
-_AT_NODES = (
-    "PortModeField.at reads the mode at fixed points while gfem differentiates the "
-    "node coordinates: the derivative of a point value on a moving section is not "
-    "available in this version. Differentiate gamma, n_eff or Z_PV, or wrap the "
-    "node coordinates in jax.lax.stop_gradient."
+_AT_BATCHED = (
+    "PortModeResult.e_field.at locates the points on the values of the node "
+    "coordinates, which jax.vmap batches: map over the points outside the "
+    "transformation, or give each batch member its own call."
 )
 _AT_STAGED = (
     "PortModeResult.e_field.at needs concrete node coordinates to locate the "

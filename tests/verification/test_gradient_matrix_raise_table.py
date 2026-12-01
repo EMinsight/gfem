@@ -3199,7 +3199,7 @@ def _plate_mode(eps, path=True):
 
 
 def test_a_port_mode_field_under_batched_nodes_is_refused():
-    """`PortModeField.at` reads fixed points: traced nodes are not available."""
+    """`PortModeField.at` locates its points on node values, which a vmap batches."""
     _, model = _plate_mode(4.0)
     nodes = jnp.asarray(model.mesh.nodes)
 
@@ -3210,9 +3210,7 @@ def test_a_port_mode_field_under_batched_nodes_is_refused():
         result = gfem.solve(model.replace(mesh=moved), gfem.PortMode("p1", 10e9))
         return result.e_field.at([20e-6, 5e-6, 0.0])
 
-    with pytest.raises(
-        gfem.NonDifferentiableError, match=r"PortModeField\.at reads the mode at fixed"
-    ):
+    with pytest.raises(TypeError, match=r"jax\.vmap batches"):
         jax.vmap(field)(nodes[None])
 
 
@@ -3666,20 +3664,6 @@ def _out_port_mode_dispersion(_request):
         return jnp.real(mode.n_g[0])
 
     jax.make_jaxpr(jax.grad(group_index))(4.0)
-
-
-def _out_port_mode_field_at_nodes(_request):
-    # `PortModeField.at` reads fixed points: traced nodes are not available
-    _, model = _plate_mode(4.0)
-
-    def field(nodes):
-        moved = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.mesh), [nodes]
-        )
-        result = gfem.solve(model.replace(mesh=moved), gfem.PortMode("p1", 10e9))
-        return jnp.real(result.e_field.at([20e-6, 5e-6, 0.0])[0])
-
-    jax.grad(field)(jnp.asarray(model.mesh.nodes))
 
 
 def _out_characteristic_impedance_at_nodes(_request):
@@ -5714,12 +5698,6 @@ OUT_OF_SCOPE = [
         _out_port_mode_dispersion,
         gfem.NonDifferentiableError,
         r"'n_g'.*group index and dispersion.*stop_gradient",
-    ),
-    (
-        "port mode field at points x node coordinates",
-        _out_port_mode_field_at_nodes,
-        gfem.NonDifferentiableError,
-        r"PortModeField\.at reads the mode at fixed",
     ),
     (
         "characteristic_impedance of a traced mode x node coordinates",
