@@ -110,6 +110,9 @@ at 0.70 µm: n 0.0986, law 0.1163
 at 0.70 µm: k 4.305, law 4.302
 ```
 
+```{recipe-figure} fit-measured-data
+```
+
 There the law's $\mathrm{Im}\,\varepsilon$ is about 18 % larger than the
 table's, so a device whose loss comes from the gold near 0.7 µm loses that much
 more. Fit a narrower range around the wavelengths you solve at when it matters.

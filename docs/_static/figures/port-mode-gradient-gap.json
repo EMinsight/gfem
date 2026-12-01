@@ -1,0 +1,44 @@
+{
+ "figure": "port-mode-gradient-gap",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Distance between the central difference and the adjoint gradient against the step, on logarithmic axes: it falls as the square of the step until the solves' noise takes over, so the difference converges to it",
+ "axes": [
+  {
+   "x": "step $h$ in $\\varepsilon_r$ (dimensionless)",
+   "y": "gap to the adjoint (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "step $h$ in $\\varepsilon_r$ (dimensionless)",
+  "gap to the adjoint (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

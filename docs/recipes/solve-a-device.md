@@ -52,6 +52,9 @@ print(s.z_ref[0])  # ohm, the reference impedance of each port at 2 GHz
 [62.78833333 62.78833333]
 ```
 
+```{recipe-figure} solve-a-device-spectrum
+```
+
 ```{recipe-figure} solve-a-device
 ```
 

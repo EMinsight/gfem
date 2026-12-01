@@ -1,0 +1,44 @@
+{
+ "figure": "port-mode-gradient",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Mean reflected power of the line into 50 ohm terminations against the relative permittivity of its feed filling from 1 to 4: it falls from 0.63, and the dashed line of the adjoint gradient is tangent to it at 1",
+ "axes": [
+  {
+   "x": "feed permittivity $\\varepsilon_r$ (dimensionless)",
+   "y": "mean $|S_{11}|^2$ (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "feed permittivity $\\varepsilon_r$ (dimensionless)",
+  "mean $|S_{11}|^2$ (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

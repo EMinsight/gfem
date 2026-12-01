@@ -106,6 +106,9 @@ w = 1.1725 um: C = 41.9728 aF, dC/dw = 5.0377 aF/um
 w = 1.1779 um: C = 42.0000 aF, dC/dw = 5.0372 aF/um
 ```
 
+```{recipe-figure} cad-parameter-gradient
+```
+
 - The morph is linear and fixed at its starting width. The first step left its
   reach, so the same build function remeshed where the step landed.
 - After a remesh, rebuild the objective on the new morph and reset any

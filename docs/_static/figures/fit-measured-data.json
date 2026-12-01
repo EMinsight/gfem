@@ -1,0 +1,48 @@
+{
+ "figure": "fit-measured-data",
+ "format": "svg",
+ "size_px": [
+  600,
+  384
+ ],
+ "alt": "Refractive index n and extinction coefficient k of gold from 0.4 to 1.7 um, the table as dots and the fitted law as a line: k follows the table, and n, on a logarithmic axis, departs from it near 0.7 um where n is smallest",
+ "axes": [
+  {
+   "x": null,
+   "y": "$n$ (dimensionless)"
+  },
+  {
+   "x": "wavelength (\u00b5m)",
+   "y": "$k$ (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "$n$ (dimensionless)",
+  "$k$ (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

@@ -86,6 +86,9 @@ Linearity, checked on edge bias (forward solves at ±0.0003): linear error at mo
 Mean shift: |S21|² at 5 GHz -0.00028, |S21|² at 8 GHz +3.8e-06.
 ```
 
+```{recipe-figure} tolerance-report
+```
+
 - `quantities` is any JAX function of a dict of named real scalars returning a
   dict of named real scalars. A complex or array value is refused: take
   `jnp.abs`, `.real`, `jnp.angle` or `s.db()`.

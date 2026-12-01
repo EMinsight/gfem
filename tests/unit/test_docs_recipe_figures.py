@@ -36,25 +36,17 @@ INFRASTRUCTURE = {
 # Recipes with an output block and no figure yet. A figure removes its entry
 # (a stale entry fails), so the list only shrinks.
 PENDING = {
-    "recipes/cad-parameter-gradient",
     "recipes/crystal-kerr",
     "recipes/depletion-phase-shifter",
     "recipes/electro-optic-gradient",
     "recipes/electro-optic-phase",
-    "recipes/fabricable-layout",
-    "recipes/fit-measured-data",
     "recipes/free-carriers",
-    "recipes/frequency-thickness-gradient",
     "recipes/kerr-ring-bistability",
     "recipes/metasurface-second-harmonic",
     "recipes/mode-shape-gradients",
-    "recipes/perfectly-matched-layer",
     "recipes/photon-pair-sources",
-    "recipes/port-mode-gradient",
-    "recipes/prepare-a-mesh",
     "recipes/raman-gain",
     "recipes/second-harmonic-generation",
-    "recipes/tolerance-report",
     "recipes/waveguide-nonlinearity",
 }
 

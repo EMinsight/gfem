@@ -1,0 +1,45 @@
+{
+ "figure": "tolerance-report",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Bars of the change of the transmitted power at 5 and 8 GHz when each parameter moves by its tolerance: at 5 GHz the permittivity lowers it by 0.06 and the edge bias raises it by 0.035; at 8 GHz the edge bias lowers it by 0.058 and the permittivity by 0.026",
+ "axes": [
+  {
+   "x": "change of $|S_{21}|^2$ at $+$tolerance (dimensionless)",
+   "y": "parameter (moved by its tolerance)"
+  }
+ ],
+ "dimensionless": [
+  "change of $|S_{21}|^2$ at $+$tolerance (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

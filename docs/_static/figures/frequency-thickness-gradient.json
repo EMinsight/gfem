@@ -1,0 +1,41 @@
+{
+ "figure": "frequency-thickness-gradient",
+ "format": "svg",
+ "size_px": [
+  600,
+  288
+ ],
+ "alt": "Group delay of the ceramic line from 3 to 8 GHz in picoseconds: the closed-form cascade oscillates between about 190 and 435 ps, and the adjoint and the central difference at six frequencies sit on it",
+ "axes": [
+  {
+   "x": "frequency (GHz)",
+   "y": "group delay $\\tau$ (ps)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": []
+}

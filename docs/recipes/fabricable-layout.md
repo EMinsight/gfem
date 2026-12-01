@@ -50,6 +50,9 @@ print(pattern)
 LayerPattern('design', 1 polygon, 0 holes, 122 vertices, solid 14.4 % of 9e-12 m^2, eta=0.5)
 ```
 
+```{recipe-figure} fabricable-layout
+```
+
 - `grid.pattern` contours the **filtered** density `blur(rho)` at the projection
   threshold, the $\beta \to \infty$ edge of `design.project(blur(rho), beta)`,
   to a few hundredths of a pixel; a projected density only to about half a pixel.

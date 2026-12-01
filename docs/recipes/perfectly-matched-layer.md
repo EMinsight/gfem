@@ -42,6 +42,9 @@ f = 1.0 f0: |S11| = 1.000e-02, R0^(f/f0) = 1.000e-02
 f = 1.5 f0: |S11| = 1.005e-03, R0^(f/f0) = 1.000e-03
 ```
 
+```{recipe-figure} perfectly-matched-layer
+```
+
 - The reflection is the layer's own, $R_0$ at the lowest solve frequency (the
   reference frequency when none is given), and less above it.
 - The mesh, not $R_0$, sets how small a reflection you can see.
