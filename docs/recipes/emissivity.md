@@ -54,6 +54,9 @@ e.values  # (n_incidence, n_freq)
 e.theta, e.phi  # the emission directions: phi is the sweep's phi + pi
 ```
 
+```{recipe-figure} emissivity
+```
+
 - `polarization` is `"TE"`, `"TM"`, `"RCP"`, `"LCP"` or `"unpolarized"` (the
   default, as thermal emission is). RCP is right-handed about the emission
   direction. A Jones pair is refused: use `dif.power_balance`.
@@ -97,6 +100,9 @@ sweep = dif.angle_sweep(
     cache="hemisphere",
 )
 e_h = dif.hemispherical_emissivity(sweep, rule, model=cell)  # (n_freq,)
+```
+
+```{recipe-figure} emissivity-hemispherical
 ```
 
 **Symmetry folding.** `rotation=r` asserts invariance under a rotation by

@@ -107,6 +107,9 @@ incident = "R+0,+0 TE"
 efficiency = {name: abs(result.s[name, incident][0]) ** 2 for name in result.s.ports}
 ```
 
+```{recipe-figure} floquet-ports
+```
+
 - `gfem.diffraction.floquet_ports(model, face, f)` declares a TE and a TM port
   of every propagating order, named `"top (0, 0) TE"`.
 - Order +1 leans along $+\mathbf{b}_1$; swapping the first pair's faces flips it.

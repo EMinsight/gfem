@@ -56,6 +56,9 @@ em.index, em.impedance  # (n_freq, 2): n and Z / Z_0 of each polarization column
 em.thickness, em.frequency  # the slab thickness in m, the frequencies in Hz
 ```
 
+```{recipe-figure} effective-medium
+```
+
 The slab is read as a diagonal tensor in the lattice frame
 $(\hat{\mathbf{e}}_1, \hat{\mathbf{e}}_2)$. The wave with $\mathbf{E}$ along
 $\hat{\mathbf{e}}_1$ has the refractive index $n_0$ and relative impedance

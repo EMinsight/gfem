@@ -97,6 +97,9 @@ response = dif.cell_response(
 )
 ```
 
+```{recipe-figure} metasurface-from-cells
+```
+
 - `out=` writes the response after every sample, so rerunning resumes an
   interrupted build. `response.to_json(path)` and
   `dif.CellResponse.from_json(path)` write and read one built another way.

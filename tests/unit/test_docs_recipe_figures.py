@@ -40,8 +40,13 @@ PENDING: set[str] = set()
 # mesh built by their script's ``build_stand_in``. The set only grows.
 STAND_IN = {
     "recipes/capacitance-gradient",
+    "recipes/diffraction-efficiency",
+    "recipes/effective-medium",
     "recipes/eigenmode-gradient",
+    "recipes/emissivity",
+    "recipes/floquet-ports",
     "recipes/loss-budget",
+    "recipes/metasurface-from-cells",
     "recipes/periodic-cell",
     "recipes/quantum-metrics",
     "recipes/s-parameter-gradient",
