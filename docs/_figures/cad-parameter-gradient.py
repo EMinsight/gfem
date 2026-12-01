@@ -2,6 +2,11 @@
 
 SECTION = "Size the strip for 42 aF"
 
+# Over distinct gmsh meshes at one width the capacitance spreads 7e-6 relative, the
+# gradient 1.4e-4 and the next Newton width 3.5e-4 (range): the page's own test
+# takes 1e-3 for the blocks up to this section, which clears them.
+TOLERANCE = 1e-3
+
 WIDTHS_UM = (0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5)  # the page's widths run 0.5-1.18 um
 
 
@@ -79,7 +84,7 @@ def draw(data, save):
     )
     ax.set_xlabel("strip width $w$ (µm)")
     ax.set_ylabel("capacitance $C$ (aF)")
-    ax.legend(loc="upper left")
+    ax.legend(loc="lower right")
     save(
         fig,
         alt=(

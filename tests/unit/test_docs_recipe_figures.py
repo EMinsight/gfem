@@ -45,6 +45,7 @@ STAND_IN = {
     "recipes/floquet-ports",
     "recipes/metasurface-from-cells",
     "recipes/periodic-cell",
+    "recipes/shared-port-surface",
 }
 
 # The caps keep the site small: the largest committed card is 148 KB, and

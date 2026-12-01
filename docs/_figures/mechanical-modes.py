@@ -2,6 +2,10 @@
 
 SECTION = "A solid and its modes"
 
+# The pages print four significant digits: 1e-3 relative covers the rounding, as
+# the page's own test does.
+TOLERANCE = 1e-3
+
 LABEL = r"$\mathrm{Re}\,u_y\,/\,\max|u|$"
 SAMPLES = 200  # points along each edge of the outline
 

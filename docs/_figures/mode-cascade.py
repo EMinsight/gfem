@@ -9,12 +9,16 @@ def compute(ns):
     The field is $E_z$ of the whole coupler at $L^*$ for the first guide's mode at
     1 W, turned so that the largest $|E_z|$ is real and positive.
     """
+    import sys
+
     import numpy as np
-    from gfem_recipe_figures import grid
+    from gfem_recipe_figures import grid, rotate_phase
 
     import gfem
 
     best = float(ns["best"])
+    device = sys.modules[ns["full_device"].__module__]  # the page's mmi_blocks
+    lead, guide, core, mid = device.LEAD, device.GUIDE, device.CORE, device.WIDTH / 2
     table = np.asarray(ns["table"], float)  # the page's printed lengths
     model = gfem.Model(
         ns["full_device"](best),
@@ -31,13 +35,13 @@ def compute(ns):
         gfem.Driven(ns["FREQUENCY"], polarization="Ez", excite="in1", keep_fields=True),
         options=ns["options"],
     )
-    x = np.linspace(-1.0, best + 1.0, 321)
-    y = np.linspace(0.0, 3.0, 101)
+    x = np.linspace(-lead, best + lead, 321)
+    y = np.linspace(0.0, device.WIDTH, 101)
     points, shape = grid(x=x * 1e-6, y=y * 1e-6, z=0.0)
     field = np.nan_to_num(
         np.asarray(solved.e_field(ns["FREQUENCY"], excite="in1").at(points[:, :2]))
     )
-    field = field * np.exp(-1j * np.angle(field[np.argmax(np.abs(field))]))
+    field = rotate_phase(field)
     return {
         "length_um": np.asarray(ns["lengths"]),
         "transmission": np.asarray(ns["power"]),
@@ -49,6 +53,25 @@ def compute(ns):
         "x_um": x,
         "y_um": y,
         "e_z": field.reshape(shape),
+        # the cores' outlines: the input guide, the section, the two output guides
+        "cores_um": np.array(
+            [
+                (-lead, 0.0, mid - guide / 2, mid + guide / 2),
+                (0.0, best, mid - core / 2, mid + core / 2),
+                (
+                    best,
+                    best + lead,
+                    mid + core / 4 - guide / 2,
+                    mid + core / 4 + guide / 2,
+                ),
+                (
+                    best,
+                    best + lead,
+                    mid - core / 4 - guide / 2,
+                    mid - core / 4 + guide / 2,
+                ),
+            ]
+        ),
     }
 
 
@@ -80,38 +103,28 @@ def draw_sweep(data, save):
     ax.set_xlabel("coupler length $L$ (µm)")
     ax.set_ylabel("$T$ at the first output")
     ax.legend(loc="lower right")
+    low, high = (f"{float(data['length_um'][i]):.0f}" for i in (0, -1))
     save(
         fig,
         "sweep",
         dimensionless=("$T$ at the first output",),
         alt=(
             "Power at the first output of the multimode coupler against its length "
-            "from 1 to 12 um: it peaks at 0.95 near 3.2 um, where a full solve agrees"
+            f"from {low} to {high} um: it peaks at {float(data['best_t']):.2f} near "
+            f"{float(data['best_um']):.1f} um, where a full solve agrees"
         ),
     )
 
 
 def draw_field(data, save):
     r"""$\mathrm{Re}\,E_z$ of the whole coupler at $L^*$ over one period."""
-    from gfem_recipe_figures import field_map, harmonic, new_figure
-    from matplotlib.collections import LineCollection
+    from gfem_recipe_figures import field_map, harmonic, new_figure, rectangle
 
     x, y, e = (
         data["x_um"],
         data["y_um"],
         data["e_z"] / 1e3,
     )  # kV/m: a scaled unit, no offset text
-    length = float(data["best_um"])
-    guide, core, mid = 0.5, 2.0, 1.5  # um: the page's input guide, box and axis
-    boxes = [
-        (-1.0, 0.0, mid - guide / 2, mid + guide / 2),
-        (0.0, length, mid - core / 2, mid + core / 2),
-        (length, length + 1.0, mid + core / 4 - guide / 2, mid + core / 4 + guide / 2),
-        (length, length + 1.0, mid - core / 4 - guide / 2, mid - core / 4 + guide / 2),
-    ]
-    segments = [
-        [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)] for x0, x1, y0, y1 in boxes
-    ]
     fig = new_figure(2.8)
     ax = fig.subplots()
     image = field_map(
@@ -121,7 +134,8 @@ def draw_field(data, save):
         "signed",
         label=r"$\mathrm{Re}\,E_z$ (kV/m)",
     )
-    ax.add_collection(LineCollection(segments, colors="#262626", linewidths=0.7))
+    for box in data["cores_um"]:
+        ax.add_patch(rectangle(*box))
     ax.set_xlabel("$x$ (µm)")
     ax.set_ylabel("$y$ (µm)")
     ax.set_aspect("equal")
