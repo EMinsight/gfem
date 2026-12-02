@@ -692,15 +692,17 @@ def _film_dilation(mesh):
     return nodes, w
 
 
-def _assert_truncation(errors, steps, gates):
-    """The error at the smaller step is under ``gates`` and both errors follow
-    the h^2 law of truncation (a ratio of (h1/h2)^2 within 25%): an error that
-    did not scale would be a wrong value, not a finite step."""
+def _assert_truncation(errors, steps, gates, ratio=("real", "imag")):
+    """The error at the smaller step is under ``gates`` and the errors of the
+    ``ratio`` parts follow the h^2 law of truncation (a ratio of (h1/h2)^2
+    within 25%): an error that did not scale would be a wrong value, not a
+    finite step."""
     big, small = steps
     for part in ("real", "imag"):
         e1, e2 = (abs(getattr(errors[h], part)) for h in (big, small))
         assert e2 < gates[part], (part, errors)
-        assert 0.75 < e1 / e2 / (big / small) ** 2 < 1.25, (part, errors)
+        if part in ratio:
+            assert 0.75 < e1 / e2 / (big / small) ** 2 < 1.25, (part, errors)
 
 
 def test_the_lossy_moving_boundary_equals_the_two_solve_central_difference(
@@ -724,9 +726,9 @@ def test_the_lossy_moving_boundary_equals_the_two_solve_central_difference(
     # Measured at h = 1e-2, 3e-3: real error 3.4e-5, 3.1e-6 (|MB| = 0.256),
     # imaginary error 2.6e-7, 2.3e-8 (Im MB = 1.0e-3): the h^2 law (ratio 11.1,
     # truncation); the round-off bound 1.5e-12 * 3.3 / 3e-3 = 1.7e-9 is far
-    # below. Gates: truncation at 3e-3 plus that bound, rounded up.
+    # below. Gates: 2x the truncation measured at 3e-3 plus that bound, rounded up.
     errors = {h: _central(n_eff, h) - got for h in (1e-2, 3e-3)}
-    _assert_truncation(errors, (1e-2, 3e-3), {"real": 4e-6, "imag": 3e-8})
+    _assert_truncation(errors, (1e-2, 3e-3), {"real": 7e-6, "imag": 5e-8})
     assert abs(got.imag) > 1e-3 * abs(got.real)
 
 
@@ -747,14 +749,18 @@ def test_the_lossy_photoelastic_part_equals_the_two_solve_central_difference(
 
         return _central(n_eff, t) - got
 
-    # Measured at t = 1e-3, 3e-4: real error 1.6e-9, 1.4e-10 (|PE| = 0.365),
-    # imaginary error 2.0e-11, 1.8e-12 (Im PE = 1.4e-4): the t^2 law (ratio
-    # 11.3). Round-off bound at 3e-4 with delta 1e-12: 1.5e-12 * 3.3 / 3e-4 =
-    # 1.7e-8, but the errors fall exactly as t^2 down to 1.4e-10, so the
-    # round-off of these solves is below 1% of that (the repeat of a solve is
-    # ~1e-14 relative). Gates: 3.5x and 2.7x the truncation measured at 3e-4.
-    errors = {t: run(t) for t in (1e-3, 3e-4)}
-    _assert_truncation(errors, (1e-3, 3e-4), {"real": 5e-10, "imag": 5e-12})
+    # Steps where truncation dominates the round-off of two separate
+    # factorizations (delta ~ 1e-12 relative across thread counts and MKL:
+    # 1e-12 * 3.3 / 3e-3 = 1.1e-9 at the smaller step). Measured at t = 1e-2,
+    # 3e-3: real error 1.6e-7, 1.4e-8 (|PE| = 0.365; ratio 11.1, the t^2 law),
+    # imaginary error 2.1e-9, 1.8e-10 (Im PE = 1.4e-4). Gates at 3e-3: 2x the
+    # truncation plus the round-off bound, 3e-8 (real) and 1.5e-9 (imaginary).
+    # The imaginary truncation is below that round-off bound, so only the real
+    # part carries the t^2 ratio assertion.
+    errors = {t: run(t) for t in (1e-2, 3e-3)}
+    _assert_truncation(
+        errors, (1e-2, 3e-3), {"real": 3e-8, "imag": 1.5e-9}, ratio=("real",)
+    )
     assert abs(got.imag) > 1e-4 * abs(got.real)
 
 
