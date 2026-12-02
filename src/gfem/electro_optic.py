@@ -109,7 +109,7 @@ class ElectroOpticShift:
             n = np.asarray(self.n_eff).item()
             dn = np.asarray(self.delta_n_eff_per_volt).item()
             vl = float(np.asarray(self.v_pi_l))
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return f"ElectroOpticShift(port {self.port!r}, mode {self.mode})"
         n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
         dn_text = f"{dn:.6g}" if np.isrealobj(dn) else f"({dn.real:.6g}{dn.imag:+.3g}j)"
@@ -155,17 +155,15 @@ def _check_potential(potential: Any) -> None:
         )
 
 
-def _permittivity(
-    material: Any, pos: np.ndarray, frequency: float | None = None
-) -> Any:
+def _permittivity(material: Any, pos: np.ndarray, frequency: float) -> Any:
     r"""The optical permittivity of elements ``pos``, ``(n, 3, 3)``, global frame.
 
-    Real for a lossless region. With ``frequency``, a lossy region gives the
+    Real for a lossless region. A lossy region gives the
     complex :math:`\tilde\varepsilon` its port mode solves with
     (:math:`\varepsilon_r(1 - i\tan\delta) - i\sigma/(\omega\varepsilon_0)`),
     :math:`\sum_k \tilde\varepsilon_k a_k a_k^{\mathsf T}` along the axes.
     """
-    if frequency is not None and _coupling_lossy(material, pos):
+    if _coupling_lossy(material, pos):
         principal = _complex_principal(material, pos, frequency)
         principal = jnp.broadcast_to(
             principal if principal.ndim == 2 else principal[:, None], (len(pos), 3)

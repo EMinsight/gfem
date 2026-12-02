@@ -783,7 +783,8 @@ def test_a_lossy_section_without_a_tensor_gives_the_moving_boundary_alone(
 ):
     got = _overlap(oc.model(rough, gfem.Material(eps_r=EPS), tan_delta=LOSS), dilation)
     assert got.photoelastic == 0
-    assert abs(got.moving_boundary.imag) > 0
+    # measured Im / Re = 4.0e-3 at tan_delta 0.05; the gate is a tenth of it
+    assert abs(got.moving_boundary.imag) > 4e-4 * abs(got.moving_boundary.real)
 
 
 def test_a_backward_pair_on_a_lossy_section_raises(rough, mechanical):
@@ -803,6 +804,47 @@ def test_a_backward_pair_on_a_lossy_section_raises(rough, mechanical):
     beta /= scipy.constants.c
     with pytest.raises(NotImplementedError, match=r"backward pair.*lossless section"):
         _overlap(model, u(2 * beta), mode=2)
+
+
+def test_the_lossy_backward_refusal_comes_before_the_two_pullbacks(
+    rough, mechanical, monkeypatch
+):
+    # the refusal classifies the pair from the primal index, so none of the
+    # node gradient's backward passes runs; a forward pair runs both
+    pulls = []
+    real_vjp = jax.vjp
+
+    def counting_vjp(fun, *args, has_aux=False, **kwargs):
+        if not (has_aux and fun.__name__ == "parts"):
+            return real_vjp(fun, *args, has_aux=has_aux, **kwargs)
+        primal, pull, aux = real_vjp(fun, *args, has_aux=True, **kwargs)
+
+        def counted(cotangent):
+            pulls.append(1)
+            return pull(cotangent)
+
+        return primal, counted, aux
+
+    monkeypatch.setattr(jax, "vjp", counting_vjp)
+    model = _lossy_model(rough)
+
+    def u(q):
+        return oc.displacement(
+            mechanical,
+            ("film",),
+            gradients=[(0, 0), (0, 1), (0, 0)],
+            offsets=(0.0, -D / 2, 0.0),
+            wavenumber=q,
+        )
+
+    forward = _overlap(model, u(0.0), mode=2)
+    assert len(pulls) == 2
+    beta = 2 * np.pi * FREQUENCY * complex(np.asarray(forward.n_eff)).real
+    beta /= scipy.constants.c
+    pulls.clear()
+    with pytest.raises(NotImplementedError, match=r"backward pair.*lossless section"):
+        _overlap(model, u(2 * beta), mode=2)
+    assert not pulls
 
 
 #: The film's loss tangent in the lossy-coupling-region check.

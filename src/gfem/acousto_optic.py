@@ -162,7 +162,7 @@ class AcoustoOpticShift:
         try:
             n = np.asarray(self.n_eff).item()
             vl = np.asarray(self.v_pi_l)
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return f"{head}, terminal {self.terminal!r})"
         f = self.acoustic_frequency
         n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
@@ -378,7 +378,7 @@ def _crystal(
     electro_optic: bool = True,
     require: bool = True,
     allow_loss: bool = False,
-    frequency: float | None = None,
+    frequency: float,
 ) -> _Crystal:
     """The section's elements with a photoelastic or electro-optic tensor.
 
