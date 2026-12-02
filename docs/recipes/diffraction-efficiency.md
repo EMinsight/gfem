@@ -151,6 +151,9 @@ bal.absorptance  # (n_incidence, n_freq)
 sweep.theta, sweep.frequency  # the labels
 ```
 
+```{recipe-figure} diffraction-efficiency
+```
+
 `theta` is the angle from the face's inward normal and `phi` the azimuth from
 $\hat{\mathbf{e}}_1$, in radians; they broadcast to one flat list, so ravel a
 grid (`np.meshgrid(...)[k].ravel()`). Equal wave vectors are solved once. A

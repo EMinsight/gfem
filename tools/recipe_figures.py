@@ -8,9 +8,10 @@ A name is a recipe stem with a script in ``docs/_figures``; none means every
 script. The script runs the recipe's own Python blocks (tests/docs_pages.py,
 meshes swapped for the repository's copies), cut after the script's
 ``SECTION``, then ``compute(ns)`` turns the page's variables into plain arrays,
-cached in ``<cache>/<stem>.npz`` beside ``<stem>.json`` (the hashes of the page and
-of the script, the commit, the host and the seconds taken). ``draw(data, save)``
-draws from the cache only, so restyling never solves again.
+cached in ``<cache>/<stem>.npz`` beside ``<stem>.json`` (the hashes of the page,
+of the script and, for a stand-in script, of its mesh builders; the commit, the
+host and the seconds taken). ``draw(data, save)`` draws from the cache only, so
+restyling never solves again.
 
 - no subcommand: compute the names whose cache is missing or stale, then draw;
 - ``compute``: solve and cache only (``--compute`` forces a re-solve with no
@@ -32,6 +33,7 @@ not stop the others: they are listed at the end and the exit status is 1.
 """
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import importlib.util
@@ -54,7 +56,13 @@ SCRIPTS = DOCS / "_figures"
 RECIPES = DOCS / "recipes"
 FIGURES = DOCS / "_static" / "figures"
 DEFAULT_CACHE = DOCS / "_build" / "recipe-figures"
-sys.path[:0] = [str(DOCS / "_ext"), str(ROOT / "tests")]
+# tools: the stand-in mesh builders (structured_meshes, recipe_stand_ins).
+#: The files a stand-in script's arrays also depend on: the builders it calls.
+TOOL_FILES = tuple(
+    ROOT / "tools" / f
+    for f in ("recipe_stand_ins.py", "structured_meshes.py", "bend3d_mesh.py")
+)
+sys.path[:0] = [str(DOCS / "_ext"), str(ROOT / "tests"), str(ROOT / "tools")]
 
 COMMANDS = ("compute", "update", "draw", "sizes")
 KINDS = {
@@ -89,21 +97,38 @@ def script_hash(stem):
     return hashlib.sha256((SCRIPTS / f"{stem}.py").read_bytes()).hexdigest()
 
 
+def has_stand_in(stem):
+    """Whether the script of ``stem`` defines ``build_stand_in`` (read, not run)."""
+    tree = ast.parse((SCRIPTS / f"{stem}.py").read_text(encoding="utf-8"))
+    return any(
+        isinstance(n, ast.FunctionDef) and n.name == "build_stand_in" for n in tree.body
+    )
+
+
+def tools_hash():
+    """The sha256 of the stand-in builders (``TOOL_FILES``), in order."""
+    digest = hashlib.sha256()
+    for path in TOOL_FILES:
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def cache_state(stem, cache):
     """Why the cache of ``stem`` cannot be drawn from, or ``None`` if it can.
 
     A cache is the arrays and the record of the page and script they came from:
     missing when either file is absent, stale when the page or the script changed
-    since (or the record predates the script's hash).
+    since (or the record predates the script's hash). A script with a stand-in also
+    depends on the builders it calls (``TOOL_FILES``): stale when they changed, or
+    when the record has no ``tools_sha256``.
     """
     if not (cache / f"{stem}.npz").is_file() or not (cache / f"{stem}.json").is_file():
         return "missing"
     meta = json.loads((cache / f"{stem}.json").read_text(encoding="utf-8"))
-    changed = [
-        what
-        for what, now in (("page", page_hash(stem)), ("script", script_hash(stem)))
-        if meta.get(f"{what}_sha256") != now
-    ]
+    hashes = [("page", page_hash(stem)), ("script", script_hash(stem))]
+    if has_stand_in(stem):
+        hashes.append(("tools", tools_hash()))
+    changed = [what for what, now in hashes if meta.get(f"{what}_sha256") != now]
     return f"stale ({' and '.join(changed)} changed since compute)" if changed else None
 
 
@@ -134,6 +159,22 @@ def git(*args):
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def check_output(stem, script, ran):
+    """Raise when the page's output blocks differ from what its code printed.
+
+    ``script.TOLERANCE`` (optional) is the loosest relative tolerance of the page's
+    own test, for a page whose printed numbers move more than the default between
+    runs; the page test stays the precise gate.
+    """
+    import docs_pages as dp
+
+    options = {"tolerance": script.TOLERANCE} if hasattr(script, "TOLERANCE") else {}
+    problems = dp.output_problems(ran, **options)
+    if problems:
+        msg = f"{stem}: the page's output differs from what its code printed:\n"
+        raise RuntimeError(msg + "\n".join(problems))
+
+
 def compute(stem, cache):
     """Run the page, call the script's ``compute`` and cache the arrays."""
     import docs_pages as dp
@@ -147,12 +188,17 @@ def compute(stem, cache):
     with tempfile.TemporaryDirectory() as workdir:
         sys.path.insert(0, workdir)  # a recipe imports the files it downloads
         try:
-            dp.run_page(
+            stand_in = getattr(script, "build_stand_in", None)
+            if stand_in is not None:  # writes the files the page reads, seeds names
+                namespace.update(stand_in(Path(workdir)) or {})
+            ran = dp.run_page(
                 path,
                 Path(workdir),
                 skip=skipped_sections(page, script),
                 namespace=namespace,
             )
+            if stand_in is None:  # a stand-in page shows no output to compare
+                check_output(stem, script, ran)
             data = script.compute(namespace)
         finally:
             sys.path.remove(workdir)
@@ -166,6 +212,8 @@ def compute(stem, cache):
         "host": socket.gethostname(),
         "seconds": round(seconds, 1),
     }
+    if stand_in is not None:
+        record["tools_sha256"] = tools_hash()
     (cache / f"{stem}.json").write_text(
         json.dumps(record, indent=1) + "\n", encoding="utf-8"
     )
@@ -186,7 +234,9 @@ def draw(stem, cache, preview):
     with np.load(cache / f"{stem}.npz", allow_pickle=False) as npz:
         data = {key: npz[key] for key in npz.files}
     gfem_figures.apply_style()
-    save = gfem_recipe_figures.Saver(stem, FIGURES, preview)
+    save = gfem_recipe_figures.Saver(
+        stem, FIGURES, preview, stand_in=getattr(script, "STAND_IN", None)
+    )
     script.draw(data, save)
     if not save.records:
         msg = f"{stem}: draw saved no figure"

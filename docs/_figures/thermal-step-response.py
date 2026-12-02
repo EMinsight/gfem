@@ -84,8 +84,7 @@ def draw_traces(data, save):
 
 def draw_halfway(data, save):
     """The temperature of the section 40 us after the step."""
-    from gfem_recipe_figures import field_map, new_figure
-    from matplotlib.patches import Rectangle
+    from gfem_recipe_figures import field_map, new_figure, rectangle
 
     x, y = data["x_um"], data["y_um"]
     fig = new_figure(3.6)
@@ -97,10 +96,8 @@ def draw_halfway(data, save):
         "temperature",
         label="temperature at 40 µs (K)",
     )
-    for x0, x1, y0, y1 in ((-0.25, 0.25, 0.0, 0.22), (-1.0, 1.0, 2.22, 2.36)):
-        ax.add_patch(
-            Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, lw=0.8, ec="#262626")
-        )
+    for box in ((-0.25, 0.25, 0.0, 0.22), (-1.0, 1.0, 2.22, 2.36)):
+        ax.add_patch(rectangle(*box))
     ax.set_xlabel("$x$ (µm)")
     ax.set_ylabel("$y$ (µm)")
     ax.set_aspect("equal")

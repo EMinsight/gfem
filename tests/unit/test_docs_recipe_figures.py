@@ -17,6 +17,7 @@ import json
 import re
 import struct
 import zipfile
+from pathlib import Path
 
 import docs_pages as dp
 import numpy as np
@@ -36,6 +37,23 @@ INFRASTRUCTURE = {
 # Recipes with an output block and no figure yet. A figure removes its entry
 # (a stale entry fails), so the list only shrinks.
 PENDING: set[str] = set()
+# Recipes with no output block that still carry a figure, drawn on a stand-in
+# mesh built by their script's ``build_stand_in``. The set only grows.
+STAND_IN = {
+    "recipes/capacitance-gradient",
+    "recipes/diffraction-efficiency",
+    "recipes/effective-medium",
+    "recipes/eigenmode-gradient",
+    "recipes/emissivity",
+    "recipes/floquet-ports",
+    "recipes/loss-budget",
+    "recipes/metasurface-from-cells",
+    "recipes/periodic-cell",
+    "recipes/quantum-metrics",
+    "recipes/s-parameter-gradient",
+    "recipes/shared-port-surface",
+    "recipes/sheet-design",
+}
 
 # The caps keep the site small: the largest committed card is 148 KB, and
 # about 60 recipes x 1.3 figures x 2 themes x 50 KB is about 8 MB.
@@ -242,6 +260,25 @@ def allow_list_problems(with_output, with_figure, infrastructure, pending, recip
     return problems
 
 
+def stand_in_problems(stand_in, with_output, with_figure, with_hook, recipes):
+    """What is wrong with the stand-in set against the pages and scripts."""
+    problems = []
+    for doc in sorted(stand_in):
+        if doc not in recipes:
+            problems.append(f"STAND_IN {doc}: not a recipe of the tree")
+        elif doc in with_output:
+            problems.append(f"STAND_IN {doc}: the page has an output block")
+        elif doc not in with_figure:
+            problems.append(f"STAND_IN {doc}: the page has no figure")
+        elif doc not in with_hook:
+            problems.append(f"STAND_IN {doc}: the script has no build_stand_in")
+    problems += [
+        f"{doc}: its script has build_stand_in but the page is not in STAND_IN"
+        for doc in sorted(with_hook - stand_in)
+    ]
+    return problems
+
+
 # --- the helpers on synthetic input --------------------------------------------
 
 PAGE = """# A
@@ -398,6 +435,34 @@ def test_the_allow_lists_flag_missing_stale_unknown_and_overlapping_entries():
     assert any(
         "both" in p
         for p in allow_list_problems(with_output, {"a"}, {"b"}, {"b", "c"}, recipes)
+    )
+
+
+def test_the_stand_in_set_flags_missing_figures_hooks_and_unlisted_hooks():
+    recipes = {"a", "b", "c", "d"}
+    with_output = {"b"}
+    figure, hook = {"a", "b", "c"}, {"a", "c"}
+    assert stand_in_problems({"a", "c"}, with_output, figure, hook, recipes) == []
+    assert any(
+        "not a recipe" in p
+        for p in stand_in_problems({"a", "c", "z"}, with_output, figure, hook, recipes)
+    )
+    assert any(
+        "has an output block" in p
+        for p in stand_in_problems({"a", "b", "c"}, with_output, figure, hook, recipes)
+    )
+    assert any(
+        "has no figure" in p
+        for p in stand_in_problems({"a", "c", "d"}, with_output, figure, hook, recipes)
+    )
+    assert any(
+        "no build_stand_in" in p
+        for p in stand_in_problems({"a", "c"}, with_output, figure, {"a"}, recipes)
+    )
+    # Dropping a page from the set while its script keeps the hook fails too.
+    assert any(
+        "not in STAND_IN" in p
+        for p in stand_in_problems({"a"}, with_output, figure, hook, recipes)
     )
 
 
@@ -591,6 +656,54 @@ def test_a_scene_url_is_named_from_the_static_directory_at_any_page_depth():
                 f'?fileURL=figures/scene-fig-{theme}.vtksz"'
             ) in html
         assert "fileURL=.." not in html
+
+
+def _plain_record(**extra):
+    return {
+        "figure": "fig",
+        "format": "svg",
+        "size_px": [600, 300],
+        "alt": "a plot",
+        "media": [],
+        **extra,
+    }
+
+
+def _html(record):
+    return _rf().figure_html(record, lambda t, e: f"fig-{t}.{e}", viewer="viewer.html")
+
+
+def test_a_stand_in_caption_is_escaped_and_absent_without_a_stand_in():
+    assert "figcaption" not in _html(_plain_record())
+    text = 'a 10 mm cell of \u03b5 < 9 & "pec"'
+    page = _html(_plain_record(stand_in=text))
+    assert page.count("<figcaption>") == 1
+    assert (
+        "<figcaption>Drawn on a stand-in mesh: a 10 mm cell of \u03b5 &lt; 9 "
+        "&amp; &quot;pec&quot;.</figcaption>\n</figure>"
+    ) in page
+    assert "<script" not in _html(_plain_record(stand_in="<script>"))
+
+
+def test_a_stand_in_caption_closes_each_of_the_three_forms():
+    scene = _plain_record(format="render", media=["scene"], stand_in="a cell")
+    loop = _plain_record(
+        media=["video"], video={"size_px": [600, 300]}, stand_in="a cell"
+    )
+    for record in (_plain_record(stand_in="a cell"), scene, loop):
+        page = _html(record)
+        assert page.endswith(
+            "<figcaption>Drawn on a stand-in mesh: a cell.</figcaption>\n</figure>"
+        )
+        assert page.count("figcaption") == 2  # the opening and the closing tag
+    assert "figcaption" not in _html({**scene, "stand_in": None})
+
+
+def test_a_render_is_sized_by_its_sidecar_with_the_old_size_as_the_fallback():
+    record = _plain_record(format="render", size=[640, 400])
+    assert 'width="640" height="400"' in _html(record)
+    del record["size"]
+    assert 'width="1280" height="800"' in _html(record)
 
 
 def test_the_phases_of_a_loop_stop_short_of_a_full_turn_so_that_it_closes():
@@ -798,6 +911,130 @@ def test_draw_refuses_a_stale_cache_and_asks_to_recompute(tmp_path):
         runner.draw(stem, tmp_path, None)
     with pytest.raises(RuntimeError, match=r"missing.*recompute"):
         runner.draw(stem, tmp_path / "elsewhere", None)
+
+
+# A page of one section whose code prints 2 and whose output block says ``shown``.
+SYNTHETIC_PAGE = "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n"
+SYNTHETIC_SCRIPT = (
+    'SECTION = "S"\n\n\ndef compute(ns):\n'
+    '    import numpy as np\n\n    return {"x": np.array(float(ns["value"]))}\n'
+)
+
+
+def _synthetic(runner, monkeypatch, tmp_path, shown, script=SYNTHETIC_SCRIPT):
+    """A recipe ``t`` in ``tmp_path``, its page showing ``shown``; the cache path."""
+    recipes, scripts = tmp_path / "recipes", tmp_path / "scripts"
+    recipes.mkdir(parents=True)
+    scripts.mkdir(parents=True)
+    out = "" if shown is None else f"\n```text\n{shown}\n```\n"
+    (recipes / "t.md").write_text(SYNTHETIC_PAGE + out, encoding="utf-8")
+    (scripts / "t.py").write_text(script, encoding="utf-8")
+    monkeypatch.setattr(runner, "RECIPES", recipes)
+    monkeypatch.setattr(runner, "SCRIPTS", scripts)
+    return tmp_path / "cache"
+
+
+def test_compute_refuses_a_page_whose_output_differs_from_what_its_code_printed(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    cache = _synthetic(runner, monkeypatch, tmp_path, "3")
+    with pytest.raises(RuntimeError, match=r"t: .*output differs"):
+        runner.compute("t", cache)
+    assert not (cache / "t.npz").exists()  # nothing is cached
+    cache = _synthetic(runner, monkeypatch, tmp_path / "ok", "2")
+    runner.compute("t", cache)
+    assert (cache / "t.npz").is_file()
+
+
+def test_a_script_tolerance_loosens_the_output_check(tmp_path, monkeypatch):
+    runner = _runner()
+    # 2 against 2.001 differs by 5e-4 relative: over the default 1e-5, under 1e-3.
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2.001")
+    with pytest.raises(RuntimeError, match="output differs"):
+        runner.compute("t", cache)
+    loose = SYNTHETIC_SCRIPT + "\nTOLERANCE = 1e-3\n"
+    cache = _synthetic(runner, monkeypatch, tmp_path / "loose", "2.001", loose)
+    runner.compute("t", cache)
+    assert (cache / "t.npz").is_file()
+
+
+def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    page_reads_a_file = (
+        "# T\n\n## S\n\n```python\n"
+        'value = int(open("n.txt", encoding="utf-8").read()) + seed\n'
+        "print(value)\n```\n"
+    )
+    hook = (
+        "\n\ndef build_stand_in(workdir):\n"
+        '    (workdir / "n.txt").write_text("40", encoding="utf-8")\n'
+        '    return {"seed": 2}\n'
+    )
+    cache = _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT + hook)
+    (tmp_path / "recipes" / "t.md").write_text(page_reads_a_file, encoding="utf-8")
+    runner.compute("t", cache)  # prints 42 with no output block: no complaint
+    with np.load(cache / "t.npz") as npz:
+        assert float(npz["x"]) == 42.0
+    record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
+    assert record["page_sha256"] == runner.page_hash("t")
+
+
+def test_the_runner_finds_the_stand_in_builders_in_tools():
+    runner = _runner()
+    tools = runner.ROOT / "tools"
+    assert str(tools) in runner.sys.path
+    # the module the figure scripts import is the file under tools/, and it is one
+    # of the files whose change makes a stand-in cache stale
+    import recipe_stand_ins
+
+    assert Path(recipe_stand_ins.__file__).resolve().parent == tools.resolve()
+    assert {p.name for p in runner.TOOL_FILES} == {
+        "recipe_stand_ins.py",
+        "structured_meshes.py",
+        "bend3d_mesh.py",
+    }
+    assert all(p.is_file() and p.parent == tools for p in runner.TOOL_FILES)
+
+
+def test_a_stand_in_cache_is_stale_when_a_mesh_builder_changed(tmp_path, monkeypatch):
+    runner = _runner()
+    builder = tmp_path / "builder.py"
+    builder.write_text("EDGES = 10\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "TOOL_FILES", (builder,))
+    hook = '\n\ndef build_stand_in(workdir):\n    return {"seed": 2}\n'
+    cache = _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT + hook)
+    (tmp_path / "recipes" / "t.md").write_text(
+        "# T\n\n## S\n\n```python\nvalue = seed\n```\n", encoding="utf-8"
+    )
+    runner.compute("t", cache)
+    assert runner.cache_state("t", cache) is None
+    # one byte of a builder: the arrays came from another mesh
+    builder.write_text("EDGES = 11\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) == "stale (tools changed since compute)"
+    builder.write_text("EDGES = 10\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) is None
+    # a cache made before the field existed is stale for a stand-in script
+    record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
+    del record["tools_sha256"]
+    (cache / "t.json").write_text(json.dumps(record), encoding="utf-8")
+    assert "tools changed" in runner.cache_state("t", cache)
+
+
+def test_a_cache_without_a_stand_in_ignores_the_mesh_builders(tmp_path, monkeypatch):
+    runner = _runner()
+    builder = tmp_path / "builder.py"
+    builder.write_text("EDGES = 10\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "TOOL_FILES", (builder,))
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
+    runner.compute("t", cache)
+    assert "tools_sha256" not in json.loads(
+        (cache / "t.json").read_text(encoding="utf-8")
+    )
+    builder.write_text("EDGES = 11\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) is None
 
 
 # --- fields, vectors, scenes and videos -----------------------------------------------
@@ -1212,6 +1449,16 @@ NAMES = sorted(
 )
 
 
+def _stem_of(name):
+    """The recipe stem of a figure name: the page that carries its directive."""
+    (stem,) = [
+        doc.split("/", 1)[1]
+        for doc in WITH_FIGURE
+        if name in {n for n, _, _ in directives(TEXT[doc])}
+    ]
+    return stem
+
+
 def _sidecar(name):
     return json.loads((FIGURES / f"{name}.json").read_text(encoding="utf-8"))
 
@@ -1249,6 +1496,61 @@ def test_every_recipe_with_an_output_block_has_a_figure_or_an_allow_list_entry()
     assert problems == []
 
 
+def _script_tree(path):
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _literal(tree, name):
+    """The string literals bound to ``name`` at the top of a script."""
+    return [
+        n.value.value
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and [t.id for t in n.targets if isinstance(t, ast.Name)] == [name]
+        and isinstance(n.value, ast.Constant)
+        and isinstance(n.value.value, str)
+    ]
+
+
+WITH_HOOK = {
+    f"recipes/{p.stem}"
+    for p in SCRIPTS.glob("*.py")
+    if any(
+        isinstance(n, ast.FunctionDef) and n.name == "build_stand_in"
+        for n in _script_tree(p).body
+    )
+}
+
+
+def test_the_stand_in_recipes_have_no_output_a_figure_and_a_hook():
+    problems = stand_in_problems(
+        STAND_IN, WITH_OUTPUT, WITH_FIGURE, WITH_HOOK, set(RECIPES)
+    )
+    assert problems == []
+
+
+def test_the_stand_in_set_is_exactly_the_recipes_whose_script_has_a_hook():
+    assert STAND_IN == WITH_HOOK
+
+
+@pytest.mark.parametrize("path", sorted(SCRIPTS.glob("*.py")), ids=lambda p: p.stem)
+def test_a_stand_in_hook_and_its_caption_come_together(path):
+    tree = _script_tree(path)
+    hooks = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "build_stand_in"
+    ]
+    captions = _literal(tree, "STAND_IN")
+    assert bool(hooks) == bool(captions), f"{path.name}: hook and STAND_IN go together"
+    if hooks:
+        assert [a.arg for a in hooks[0].args.args] == ["workdir"]
+        (caption,) = captions
+        assert 1 <= len(caption.split()) <= 30
+        assert "$" not in caption
+        assert not caption.endswith(".")
+
+
 @pytest.mark.parametrize("path", sorted(SCRIPTS.glob("*.py")), ids=lambda p: p.stem)
 def test_a_figure_script_belongs_to_a_page_with_a_directive_and_defines_its_api(path):
     doc = f"recipes/{path.stem}"
@@ -1280,6 +1582,8 @@ def test_a_figure_has_a_sidecar_and_both_themes(name):
     record = _sidecar(name)
     assert record["figure"] == name
     assert record["format"] in {"svg", "png", "render"}
+    script = _literal(_script_tree(SCRIPTS / f"{_stem_of(name)}.py"), "STAND_IN")
+    assert record.get("stand_in") == (script[0] if script else None)
     for theme in ("light", "dark"):
         assert (FIGURES / f"{name}-{theme}.{_extension(record)}").is_file()
         for medium in record["media"]:
@@ -1469,3 +1773,51 @@ def test_the_figures_directory_stays_under_its_totals():
     assert total(FIGURE_SUFFIXES) <= MAX_TOTAL
     assert total((".vtksz",)) <= MAX_SCENES_TOTAL
     assert total((".mp4",)) <= MAX_VIDEOS_TOTAL
+
+
+# --- the dark swap of a scene's ramps ------------------------------------------
+
+# --- the dark swap of a scene's ramps ---------------------------------------------
+
+
+def test_each_scalar_bar_follows_the_table_of_its_own_actor_in_the_dark_swap():
+    pv = pytest.importorskip("pyvista")
+    scenes = _module("gfem_scenes")
+    key = scenes._table_key
+    figures = scenes._figures()
+    plotter = pv.Plotter(off_screen=True)
+    spans = {"a": (0.0, 2.0), "b": (-1.0, 3.0), "c": (5.0, 7.0)}
+    cmaps = {"a": "gfem_magnitude", "b": "gfem_signed", "c": "viridis"}
+    actors = {}
+    for k, (name, span) in enumerate(spans.items()):
+        mesh = pv.Sphere(center=(2.0 * k, 0.0, 0.0))
+        mesh[name] = mesh.points[:, 2]
+        actors[name] = plotter.add_mesh(
+            mesh,
+            scalars=name,
+            cmap=figures.ramp(cmaps[name]) if name != "c" else "viridis",
+            clim=span,
+            n_colors=17 if name == "a" else 256,
+            nan_color="#123456" if name == "a" else "white",
+            scalar_bar_args={"title": name},
+        )
+    before = {
+        title: key(bar.GetLookupTable()) for title, bar in plotter.scalar_bars.items()
+    }
+    scenes._swap_ramps(plotter, "dark")
+    tables = {name: actor.mapper.lookup_table for name, actor in actors.items()}
+    for title, bar in plotter.scalar_bars.items():
+        assert key(bar.GetLookupTable()) == key(tables[title]), (
+            f"bar {title} is on another actor's table"
+        )
+    assert tables["a"].cmap.name == "gfem_magnitude_dark"
+    assert tables["b"].cmap.name == "gfem_signed_dark"
+    assert tables["c"].cmap.name == "viridis"  # not the site's: untouched
+    assert key(tables["c"]) == before["c"]
+    # the old table's range, number of colours and NaN colour are kept
+    assert tuple(tables["a"].scalar_range) == spans["a"]
+    assert tuple(tables["b"].scalar_range) == spans["b"]
+    assert tables["a"].n_values == 17
+    assert tuple(tables["a"].nan_color)[:3] == pytest.approx(
+        (0x12 / 255, 0x34 / 255, 0x56 / 255)
+    )

@@ -48,11 +48,91 @@ THEMES = {
 INKS = {"#000000", *(theme["ink"] for theme in THEMES.values())}
 
 
+def theme_ramp(name: str, theme: str) -> str | None:
+    """The ramp of a theme that matches the ``gfem_*`` ramp ``name``, or None.
+
+    ``gfem_magnitude`` and ``gfem_magnitude_dark`` are the same ramp for the light
+    and the dark ground; any other colormap name is not the site's and has no
+    counterpart.
+    """
+    if not name.startswith("gfem_"):
+        return None
+    return name.removesuffix("_dark") + ("_dark" if theme == "dark" else "")
+
+
+def _figures():
+    """The ``gfem_figures`` module (the site's ramps), loaded by path."""
+    spec = importlib.util.spec_from_file_location(
+        "gfem_figures", DOCS / "_ext" / "gfem_figures.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gfem_figures"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _table_key(table) -> str:
+    """The identity of a VTK lookup table (pyvista wraps the same object anew)."""
+    return table.GetAddressAsString("")
+
+
+def _same_table_as(old, wanted: str, figures):
+    """The theme's table for ``wanted`` with the old table's range and settings.
+
+    The range, the number of colours, the log scale, the colours of NaN and of the
+    values below and above the range and the annotations are the old table's: only
+    the colours of the ramp change.
+    """
+    import pyvista as pv
+
+    options = {"n_values": old.n_values, "log_scale": old.log_scale}
+    for name in ("nan_color", "below_range_color", "above_range_color"):
+        value = getattr(old, name, None)
+        if value is not None:
+            options[name] = value
+    table = pv.LookupTable(
+        cmap=figures.ramp(wanted), scalar_range=old.scalar_range, **options
+    )
+    if old.annotations:
+        table.annotations = dict(old.annotations)
+    return table
+
+
+def _swap_ramps(plotter, theme: str) -> None:
+    """Set the theme's ramp, in place, on every actor a ``gfem_*`` ramp colours.
+
+    Each scalar bar follows the table of its own actor (matched by the lookup table
+    it shows), so that two ramps in one scene keep their own bars and an actor of
+    another colormap keeps its bar untouched.
+    """
+    figures = None
+    swapped = {}  # key of the old table -> the theme's table
+    for renderer in plotter.renderers:
+        for actor in renderer.actors.values():
+            mapper = getattr(actor, "mapper", None)
+            old = getattr(mapper, "lookup_table", None)
+            name = getattr(getattr(old, "cmap", None), "name", "")
+            wanted = theme_ramp(name, theme)
+            if wanted is None or wanted == name:
+                continue
+            figures = figures or _figures()
+            span = mapper.scalar_range  # the swap keeps the range
+            table = _same_table_as(old, wanted, figures)
+            swapped[_table_key(old)] = table
+            mapper.lookup_table = table
+            mapper.scalar_range = span
+    for bar in plotter.scalar_bars.values():
+        new = swapped.get(_table_key(bar.GetLookupTable()))
+        if new is not None:
+            bar.SetLookupTable(new)  # the bar's own table
+
+
 def _paint(plotter, theme: str) -> None:
-    """Put the scene on the theme's ground, its black lines and text in its ink."""
+    """Put the scene on the theme's ground and ramps, its lines and text in ink."""
     import pyvista as pv
 
     ground, ink = THEMES[theme]["ground"], THEMES[theme]["ink"]
+    _swap_ramps(plotter, theme)
     for renderer in plotter.renderers:
         renderer.set_background(ground)
         for actor in renderer.actors.values():

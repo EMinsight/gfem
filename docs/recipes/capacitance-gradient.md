@@ -38,6 +38,12 @@ n = len(mesh.elements("oxide"))
 value, grad = jax.value_and_grad(coupling)(jnp.full(n, 3.9))  # grad: (n,), fF
 ```
 
+```{recipe-figure} capacitance-gradient
+```
+
+```{recipe-figure} capacitance-gradient-check
+```
+
 - `grad[i]` is the change of the mutual capacitance, in fF, per unit change of
   the relative permittivity of oxide element `i`.
 - `result.mutual` and `result.inverse` differentiate like

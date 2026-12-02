@@ -36,6 +36,9 @@ bands = gfem.band_diagram(cell, path, target=2e9, n_bands=2, options=options)
 bands.frequency  # (11, 2) Hz: band 0, the lowest, then band 1, at each wave vector
 ```
 
+```{recipe-figure} periodic-cell
+```
+
 - `bands.frequency` is $\operatorname{Re} \omega / 2\pi$ in Hz, one row per wave
   vector and one column per {term}`band`; `bands.q` is the Q.
 - Put the target below half the lowest frequency of the highest band you ask

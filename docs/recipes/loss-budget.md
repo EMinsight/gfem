@@ -30,6 +30,9 @@ inverse_q = 1 / modes.q + ma.inverse_q + ms.inverse_q + sa.inverse_q + substrate
 t1 = 1 / (jnp.real(modes.omega) * inverse_q)  # s, per mode
 ```
 
+```{recipe-figure} loss-budget
+```
+
 - `1 / modes.q` is the loss in the model: materials with a loss, `Conductor`
   walls, resistive sheets and ports, `Absorbing` boundaries, and the
   radiation a {term}`perfectly matched layer` absorbs

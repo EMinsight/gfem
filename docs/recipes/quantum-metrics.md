@@ -87,6 +87,9 @@ dressed = quantum.dressed_modes(omega, participation, inductance=7.5e-9)
 shift_hz = dressed.dispersive_shift[0, 1] / (2 * np.pi)
 ```
 
+```{recipe-figure} quantum-metrics
+```
+
 `inductance` is the junction's `L_J`, the value its `LumpedPort` was given;
 the Josephson energy is `E_J = (ħ/2e)² / L_J`.
 

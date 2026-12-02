@@ -1,0 +1,58 @@
+{
+ "figure": "eigenmode-gradient",
+ "format": "png",
+ "size_px": [
+  600,
+  259
+ ],
+ "alt": "Sensitivity of the first eigenfrequency to the substrate permittivity on the plan of an 8 by 3 millimetre box, with the strip outlined: strongest under the strip's two open ends and weak elsewhere",
+ "axes": [
+  {
+   "x": "$x$ (mm)",
+   "y": "$y$ (mm)"
+  },
+  {
+   "x": null,
+   "y": "$-\\partial f_0/\\partial\\varepsilon_r$ (GHz/mm$^2$)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_sensitivity"
+  ],
+  "dark": [
+   "gfem_sensitivity_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "sensitivity",
+   "vmin": 0.0,
+   "vmax": 0.1584574456667522,
+   "norm": "linear",
+   "data_max": 0.1584574456667522,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "$-\\partial f_0/\\partial\\varepsilon_r$ (GHz/mm$^2$)"
+  }
+ ],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a 5.5 mm half-wave stripline resonator in a silicon-filled copper box; frequency gradient only"
+}

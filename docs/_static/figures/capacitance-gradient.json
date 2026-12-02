@@ -1,0 +1,58 @@
+{
+ "figure": "capacitance-gradient",
+ "format": "png",
+ "size_px": [
+  600,
+  240
+ ],
+ "alt": "Gradient of the mutual capacitance with respect to the permittivity of each oxide element, on a section 4 \u00b5m wide and 0.5 \u00b5m high: it is confined to the edges of the strip electrode on the oxide's top face and nearly zero elsewhere",
+ "axes": [
+  {
+   "x": "$x$ (\u00b5m)",
+   "y": "$z$ (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "$\\partial C/\\partial\\varepsilon_r$ (fF/\u00b5m$^3$)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -0.1612356077005193,
+   "vmax": 0.1612356077005193,
+   "norm": "linear",
+   "data_max": 0.1612356077005193,
+   "complex": false,
+   "decades_span": null,
+   "floor": null,
+   "label": "$\\partial C/\\partial\\varepsilon_r$ (fF/\u00b5m$^3$)"
+  }
+ ],
+ "vectors": [],
+ "media": [],
+ "stand_in": "a 1 \u00b5m strip electrode on the oxide-nitride interface under a full top electrode, oxide 0.5 \u00b5m, nitride 0.25 \u00b5m"
+}

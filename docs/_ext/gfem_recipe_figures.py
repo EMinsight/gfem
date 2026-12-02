@@ -205,6 +205,25 @@ def phases(n=FRAMES):
     return 2.0 * np.pi * np.arange(n) / n
 
 
+def rotate_phase(field, component=None):
+    r"""``field`` turned so that its largest $|F|$ is real and positive.
+
+    A mode's phase is arbitrary: with the turn, phase 0 is the instant of the
+    field's peak. ``component`` picks the last-axis component that sets the turn of
+    a vector field, whose rows are the points; the turn applies to all of them.
+    """
+    array = np.asarray(field)
+    ref = (array if component is None else array[..., component]).reshape(-1)
+    return array * np.exp(-1j * np.angle(ref[np.argmax(np.abs(ref))]))
+
+
+def rectangle(x0, x1, y0, y1):
+    """The outline (no fill) of a core or a heater, a patch in the figure's ink."""
+    from matplotlib.patches import Rectangle
+
+    return Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, lw=0.8, ec="#262626")
+
+
 def grid(**axes):
     """Points of a plane for `gfem.Field.at`, and the shape of the values read there.
 
@@ -1263,12 +1282,14 @@ class Saver:
     ``-suffix`` when there is one. ``frames`` is an ``update(phase)`` callback
     (`harmonic`): the figure is then a loop, its image the poster. A render with
     no loop also gets a scene unless ``scene=False``. The sidecar of each figure is
-    kept in ``records``.
+    kept in ``records``. ``stand_in``, the script's ``STAND_IN`` text, is recorded in
+    every sidecar and captions the figure on the page.
     """
 
-    def __init__(self, stem, directory=FIGURES, preview=None):
+    def __init__(self, stem, directory=FIGURES, preview=None, stand_in=None):
         """Write ``stem``'s figures into ``directory``; PNG reviews into ``preview``."""
         self.stem = stem
+        self.stand_in = stand_in
         self.directory = Path(directory)
         self.preview = None if preview is None else Path(preview)
         self.records = {}
@@ -1324,6 +1345,8 @@ class Saver:
                 scene=scene,
             )
             fallback = None
+        if self.stand_in:
+            record["stand_in"] = self.stand_in
         (self.directory / f"{name}.json").write_text(
             json.dumps(record, indent=1) + "\n", encoding="utf-8"
         )
@@ -1390,9 +1413,19 @@ def figure_html(record, src, viewer=None):
     ``autoplay``: without JavaScript it is the poster with a play button.
     """
     ext = "png" if record["format"] == "render" else record["format"]
-    size = [1280, 800] if record["format"] == "render" else record["size_px"]
+    size = (
+        record.get("size", [1280, 800])
+        if record["format"] == "render"
+        else record["size_px"]
+    )
     media = record.get("media", [])
     alt = record["alt"]
+    stand_in = record.get("stand_in")
+    caption = (
+        f"\n<figcaption>Drawn on a stand-in mesh: {html.escape(stand_in)}.</figcaption>"
+        if stand_in
+        else ""
+    )
     if "video" in media:
         width, height = record["video"]["size_px"]
         videos = "\n".join(
@@ -1402,10 +1435,10 @@ def figure_html(record, src, viewer=None):
             f'<source src="{html.escape(src(t, "mp4"))}" type="video/mp4"></video>'
             for t in THEMES
         )
-        return f'<figure class="gfem-figure gfem-loop">\n{videos}\n</figure>'
+        return f'<figure class="gfem-figure gfem-loop">\n{videos}{caption}\n</figure>'
     imgs = "\n".join(_img(t, src(t, ext), size, alt) for t in THEMES)
     if "scene" not in media:
-        return f'<figure class="gfem-figure">\n{imgs}\n</figure>'
+        return f'<figure class="gfem-figure">\n{imgs}{caption}\n</figure>'
     # The viewer resolves the scene from ``_static`` (as the tutorials' scenes
     # are), not from the page, so the URL is the same from any page depth.
     frames = "\n".join(
@@ -1420,7 +1453,7 @@ def figure_html(record, src, viewer=None):
     )
     return (
         f'<figure class="gfem-figure gfem-scene-figure">\n{imgs}\n{frames}\n'
-        f"{button}\n</figure>"
+        f"{button}{caption}\n</figure>"
     )
 
 
