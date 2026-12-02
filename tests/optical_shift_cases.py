@@ -11,6 +11,7 @@ heater on a fixed-temperature bottom; the route phase reads the rise of a small
 from pathlib import Path
 
 import numpy as np
+import scipy.constants
 import thermal_cases as tc
 
 import gfem
@@ -58,12 +59,24 @@ def build(directory: Path) -> dict:
     return {"mesh": mesh, "section_rise": section_rise, "block_rise": block_rise}
 
 
-def window(mesh, eps=None, fill=None) -> gfem.Model:
-    """The optical window with the core's ``eps_r`` and the sheet's ``fill``."""
+#: The core's conductivity of the lossy window, S/m: Im eps = -0.12 at FREQUENCY
+#: (sigma / (omega eps_0)), a loss far above the solver's round-off and far from
+#: a leaky mode.
+CORE_SIGMA = 0.12 * 2 * np.pi * FREQUENCY * scipy.constants.epsilon_0
+
+
+def window(mesh, eps=None, fill=None, sigma=None) -> gfem.Model:
+    """The optical window with the core's ``eps_r`` and the sheet's ``fill``.
+
+    ``sigma``, a multiplier per core element of `CORE_SIGMA`, makes the core
+    conductive (lossy); without it the window is lossless.
+    """
     n = len(mesh.elements("core"))
+    loss = {} if sigma is None else {"conductivity": CORE_SIGMA * sigma}
     core = gfem.MaterialField(
         eps_r=CORE_EPS * (np.ones(n) if eps is None else eps),
         thermo_optic_coefficient=np.full(n, DN_CORE),
+        **loss,
     )
     clad = gfem.Material(eps_r=2.085, thermo_optic_coefficient=1e-5)
     sheet_fill = np.full(len(mesh.elements("sheet")), 0.5) if fill is None else fill

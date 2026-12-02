@@ -518,7 +518,9 @@ def test_a_traced_loss_of_the_crystal_differentiates(mesh, potential, name):
         electro_optic_tensor=jnp.asarray(R_LN),
     )
     s0 = np.max(
-        np.abs(np.asarray(_shift(_optical(mesh, crystal0), potential).delta_n_eff_per_volt))
+        np.abs(
+            np.asarray(_shift(_optical(mesh, crystal0), potential).delta_n_eff_per_volt)
+        )
     )
     share = (
         1.0

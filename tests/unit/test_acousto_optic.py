@@ -655,7 +655,9 @@ def test_a_traced_loss_of_the_film_differentiates(coarse, acoustic, name):
         photoelastic_tensor=jnp.asarray(P_LN),
     )
     s0 = np.max(
-        np.abs(np.asarray(_shift(_optical(coarse, film0), acoustic).delta_n_eff_per_volt))
+        np.abs(
+            np.asarray(_shift(_optical(coarse, film0), acoustic).delta_n_eff_per_volt)
+        )
     )
     share = (
         1.0

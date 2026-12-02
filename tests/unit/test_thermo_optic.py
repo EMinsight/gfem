@@ -361,11 +361,7 @@ def test_a_mode_number_needs_its_port_and_frequency(model, steady, mode):
 def test_a_traced_loss_of_the_coefficient_region_differentiates(mesh, steady, name):
     # the core carries dn/dT: its loss enters the index change and the mode
     def phase(x):
-        loss = (
-            {"eps_r": N_SI**2 - 1j * x}
-            if name == "complex_eps_r"
-            else {name: x}
-        )
+        loss = {"eps_r": N_SI**2 - 1j * x} if name == "complex_eps_r" else {name: x}
         return jnp.imag(_phase_of(mesh, steady, **loss))
 
     g = jax.grad(phase)(0.0)
@@ -377,7 +373,8 @@ def test_a_traced_loss_of_the_coefficient_region_differentiates(mesh, steady, na
     # measure and 15 orders above the round-off of a vanishing derivative.
     share = {
         "tan_delta": 1.0,
-        "conductivity": 1 / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * N_SI**2),
+        "conductivity": 1
+        / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * N_SI**2),
         "complex_eps_r": 1 / N_SI**2,
     }[name]
     scale = abs(complex(_phase_of(mesh, steady)))

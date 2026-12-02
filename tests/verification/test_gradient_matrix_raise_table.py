@@ -4767,33 +4767,6 @@ def thermo_optic_section(tmp_path_factory):
     return tc.section(path, rects, 0.5, [])
 
 
-def _thermo_optic_objective(mesh, core):
-    def objective(x):
-        materials = {
-            "clad": gfem.Material(eps_r=2.085, thermo_optic_coefficient=1e-5),
-            "core": core(x),
-        }
-        model = gfem.Model(
-            mesh, materials=materials, ports=[gfem.WavePort("p", "front")]
-        )
-        shift = gfem.thermo_optic_shift(model, None, port="p", frequency=1.934e14)
-        return jnp.sum(shift.trace()._weights) + shift.n_eff
-
-    return objective
-
-
-def _out_optical_shift_by_a_traced_loss(request):
-    # the region with the coefficient: its loss would enter the index change
-    mesh = request.getfixturevalue("thermo_optic_section")
-    objective = _thermo_optic_objective(
-        mesh,
-        lambda tan: gfem.MaterialField(
-            eps_r=12.1, tan_delta=tan, thermo_optic_coefficient=1.86e-4
-        ),
-    )
-    jax.make_jaxpr(jax.grad(objective))(0.0)
-
-
 def _out_optical_shift_by_a_mode_solved_outside(request):
     # the mode a shift reads must be solved inside the differentiated function
     mesh = request.getfixturevalue("thermo_optic_section")
@@ -5696,12 +5669,6 @@ OUT_OF_SCOPE = [
         _out_kerr_driven_turning_point,
         HOST,
         r"sits on the turning point.*where it has no derivative",
-    ),
-    (
-        "optical shift x traced loss of the coefficient region",
-        _out_optical_shift_by_a_traced_loss,
-        NotImplementedError,
-        r"carries the thermo-optic coefficient and has a traced tan_delta",
     ),
     (
         "optical shift x mode solved outside with a traced material",
