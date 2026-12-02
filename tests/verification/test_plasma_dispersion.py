@@ -341,7 +341,8 @@ def test_a_lossy_cladding_makes_n_eff_complex_and_the_shift_real(
         assert np.isrealobj(np.asarray(field))
     assert "j" in repr(shift)
     # the conjugated weights of a lossless section are not what the lossy one
-    # takes: on this very model the two weight sets differ
+    # takes: on this very model the two weight sets differ by 5.8e-3 of their
+    # norm (measured), gated at 1e-3, nine orders above the solver's round-off
     optical = _lossy_optical(coarse_mesh, LOSS)
     faces = _section(optical, _wave_port(optical, "wg"))[0]
     conjugated = _mode_weights(optical, "wg", F, None, faces, lossy=False)[2]
@@ -605,7 +606,8 @@ def test_the_law_carrier_resolve_agrees_with_the_shift_to_first_order(
         exact = _n_eff(optical.with_carriers(coarse_dd, point=point, frequency=F)) - n0
         predicted = complex(shift.delta_n_eff[point], -shift.attenuation[point] / K0)
         # as the lossy-carrier check: the first order drops terms of order
-        # |dn~| / |n~_0| ~ 1.7e-4 of the shift; gate 3e-4, 1.7 times that bound
+        # |dn~| / |n~_0| ~ 1.7e-4 of the shift (measured 1.05e-4 and 8.1e-5);
+        # gate 3e-4, 1.7 times that bound
         assert abs(exact - predicted) < 3e-4 * abs(predicted)
 
 

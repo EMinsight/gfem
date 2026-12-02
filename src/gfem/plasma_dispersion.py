@@ -426,18 +426,20 @@ def with_carriers(
             continue
         _refuse(material, region, owner)
         if isinstance(material, Material):
-            # a permittivity law is evaluated at ``frequency``, as the port
-            # mode reads it; the law's permittivity then stands as a number
-            eps_at_f = (
-                {"eps_r": material.eps_r(f)}
-                if isinstance(material.eps_r, PermittivityLaw)
-                else {}
-            )
+            law_at_f = isinstance(material.eps_r, PermittivityLaw)
             # the mobility is the electrical solve's: an optical solve never
-            # reads it, and a field does not carry it
+            # reads it, and a field does not carry it; a permittivity law
+            # (not a Material's complex value) is set aside and read at f below
             field = MaterialField.uniform(
-                region, dataclasses.replace(material, mobility=None, **eps_at_f)
+                region,
+                dataclasses.replace(
+                    material, mobility=None, eps_r=1.0 if law_at_f else material.eps_r
+                ),
             )
+            if law_at_f:
+                # evaluated at ``frequency``, as the port mode reads it; its
+                # complex value stands as the field's eps_r
+                field = dataclasses.replace(field, eps_r=jnp.asarray(material.eps_r(f)))
         else:
             field = material
         dn, da = _means(

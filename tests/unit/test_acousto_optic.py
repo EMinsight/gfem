@@ -967,7 +967,7 @@ def test_v_pi_l_of_a_lossy_section_reads_the_real_part_of_the_weights(
     )
     weights = np.asarray(weights)
     assert np.iscomplexobj(weights)
-    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
     rows = np.isin(tets, base.mesh.elements("film"))
     voigt = np.zeros(6, complex)
     voigt[0] = STRAIN * phasor
@@ -1019,7 +1019,7 @@ def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     base = _optical(coarse, _film(), tan_delta=LOSS)
     shift = _shift(base, uniform)
     _, tets = _section(base, _wave_port(base, "p"))
-    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
     voigt = np.zeros(6)
     voigt[0] = STRAIN
     eta = np.asarray(crystal.p[0]) @ voigt
