@@ -313,3 +313,75 @@ def test_a_route_trace_refuses_traced_window_nodes(window):
 
     with pytest.raises(gfem.NonDifferentiableError, match=r"RoutePhase.trace"):
         jax.grad(phase)(jnp.asarray(mesh.nodes))
+
+
+# --- a lossy window ----------------------------------------------------------------
+
+#: A lossy cladding without a coefficient: the loss tangent 0.05 puts the
+#: mode's attenuation some 1e-2 of its index, far above the solver's round-off.
+LOSS = 0.05
+
+
+def _lossy_window(mesh, tan=LOSS):
+    materials = {
+        "clad": gfem.MaterialField(eps_r=N_OX**2, tan_delta=tan),
+        "core": gfem.MaterialField(eps_r=N_SI**2, thermo_optic_coefficient=DN_SI),
+    }
+    return gfem.Model(mesh, materials=materials, ports=[gfem.WavePort("p", "front")])
+
+
+def test_a_lossless_window_stays_real(window, steady):
+    result = _phase(window, steady.rise, {"line": ALONG_Y})
+    assert np.isrealobj(np.asarray(result.n_eff))
+    assert np.isrealobj(np.asarray(result.phase["line"]))
+    assert np.isrealobj(np.asarray(result.phase_per_length["line"]))
+    assert np.isrealobj(np.asarray(result.trace("line")._weights))
+
+
+def test_a_lossy_window_gives_complex_phases_and_trace(window, steady):
+    lossy = _lossy_window(window.mesh)
+    result = _phase(lossy, steady.rise, {"line": ALONG_Y})
+    assert np.asarray(result.n_eff).imag < 0
+    assert np.iscomplexobj(np.asarray(result.phase["line"]))
+    assert np.iscomplexobj(np.asarray(result.phase_per_length["line"]))
+    assert float(np.asarray(result.phase["line"]).real) > 0
+    value = result.trace("line")._sample(None, steady.rise)
+    np.testing.assert_allclose(value, result.phase["line"], rtol=1e-12)
+    # the weights are those of the section's thermo-optic shift, which a
+    # two-solve central difference checks (tests/unit/test_thermo_optic.py):
+    # the same operations in another order, a few ulp
+    section = gfem.thermo_optic_shift(lossy, None, port="p", frequency=FREQUENCY)
+    k0 = 2 * np.pi / WAVELENGTH
+    np.testing.assert_allclose(
+        np.asarray(result.trace("line")._weights),
+        np.asarray(section.trace()._weights),
+        rtol=1e-13,
+        atol=1e-13 * k0,
+    )
+    np.testing.assert_allclose(result.n_eff, section.n_eff, rtol=1e-12)
+
+
+def test_a_lossy_coefficient_region_raises(window):
+    clad = gfem.MaterialField(
+        eps_r=N_OX**2, tan_delta=LOSS, thermo_optic_coefficient=DN_OX
+    )
+    lossy = window.replace(materials={**window.materials, "clad": clad})
+    with pytest.raises(
+        NotImplementedError,
+        match=r"route_phase: region 'clad'.*carries the thermo-optic coefficient",
+    ):
+        _phase(lossy, None, {"line": ALONG_Y})
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_phase_gradient_matches_finite_differences(window, steady, part):
+    # The phase's gradient in the lossy cladding's loss tangent. Fourth-order
+    # difference: truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h with
+    # delta ~ 1e-12 of one mode solve; the steps are those the section's shift
+    # needs for the same cladding (the imaginary part is far from linear).
+    def phase(tan):
+        lossy = _lossy_window(window.mesh, tan)
+        return part(_phase(lossy, steady.rise, {"y": ALONG_Y}).phase["y"])
+
+    step = 5e-4 if part is jnp.imag else 1e-3
+    assert_gradient_matches(phase, jnp.asarray(LOSS), [np.asarray(1.0)], step=step)

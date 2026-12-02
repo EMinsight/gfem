@@ -43,6 +43,8 @@ from gfem._optical_shift import (
     _region_rows,
     _request,
     _section,
+    _section_lossy,
+    _traced_loss,
     _wave_port,
 )
 from gfem._pytree import readonly, register_fields
@@ -108,8 +110,9 @@ class AcoustoOpticShift:
         frequency: The optical frequency, Hz.
         acoustic_frequency: The acoustic frequencies, Hz, ``(n_f,)``, those the
             result kept fields at for ``terminal`` (static, not differentiable).
-        n_eff: The unperturbed effective index (real; the section is
-            lossless), differentiable with the mode.
+        n_eff: The unperturbed effective index, differentiable with the mode:
+            real on a lossless section, complex on a lossy one
+            (:math:`e^{+i\omega t}`: a negative imaginary part is loss).
         delta_n_eff_per_volt: :math:`\delta n = \partial n_\mathrm{eff} /
             \partial V` at each acoustic frequency, 1/V, complex ``(n_f,)``:
             ``photoelastic_per_volt + electro_optic_per_volt``.
@@ -147,14 +150,15 @@ class AcoustoOpticShift:
     def __repr__(self) -> str:
         head = f"AcoustoOpticShift(port {self.port!r}, mode {self.mode}"
         try:
-            n = float(np.asarray(self.n_eff))
+            n = np.asarray(self.n_eff).item()
             vl = np.asarray(self.v_pi_l)
         except (TypeError, jax.errors.TracerArrayConversionError):
             return f"{head}, terminal {self.terminal!r})"
         f = self.acoustic_frequency
+        n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
         return (
             f"{head}, terminal {self.terminal!r}, {self.frequency:.6g} Hz, "
-            f"n_eff {n:.6f}, {len(f)} acoustic frequencies "
+            f"n_eff {n_text}, {len(f)} acoustic frequencies "
             f"{f.min():.6g} to {f.max():.6g} Hz, v_pi_l {vl.min():.6g} to "
             f"{vl.max():.6g} V m)"
         )
@@ -362,17 +366,20 @@ def _crystal(
     *,
     electro_optic: bool = True,
     require: bool = True,
+    allow_loss: bool = False,
 ) -> _Crystal:
     """The section's elements with a photoelastic or electro-optic tensor.
 
     ``electro_optic=False`` counts the photoelastic tensor alone (the overlap
     of a displacement). Lossy regions raise whatever they carry. With no
     element holding a counted tensor, ``require`` raises and its absence gives
-    an empty crystal.
+    an empty crystal. With ``allow_loss`` only a lossy region that carries a
+    counted tensor raises (the weights of a lossy section are the caller's).
 
     Raises:
         ValueError: No element behind the section has a tensor.
-        NotImplementedError: The section is lossy.
+        NotImplementedError: A region is lossy (with ``allow_loss``, a region
+            with a counted tensor).
     """
     mesh = model.mesh
     rows, eps, p, r, has_p, has_r = [], [], [], [], [], []
@@ -380,8 +387,21 @@ def _crystal(
     for region, at in regions.items():
         material = model.materials[region]
         pos = np.searchsorted(mesh.elements(region), tets[at])
-        loss = _lossy(material, pos)
-        if loss is not None:
+        photoelastic = material.photoelastic_tensor is not None
+        electric = electro_optic and material.electro_optic_tensor is not None
+        if allow_loss:
+            if not (photoelastic or electric):
+                continue
+            loss = _lossy(material, pos) or _traced_loss(material)
+            if loss is not None:
+                raise NotImplementedError(
+                    f"{caller.owner}: region {region!r} of wave port {port!r}'s "
+                    f"section carries a tensor of the coupling and has {loss}. "
+                    "The coupling region must be lossless (its permittivity "
+                    "change needs a real eps_r); lossy electrodes or claddings "
+                    "around it are allowed."
+                )
+        elif (loss := _lossy(material, pos)) is not None:
             raise NotImplementedError(
                 f"{caller.owner}: region {region!r} of wave port {port!r}'s section "
                 f"has {loss}. The first-order shift weighs Re(E E^H), which holds for "
@@ -389,8 +409,6 @@ def _crystal(
                 "with no tan_delta or conductivity (an optical window or "
                 "EM-excluded electrodes keep the loss out of the section)."
             )
-        photoelastic = material.photoelastic_tensor is not None
-        electric = electro_optic and material.electro_optic_tensor is not None
         if not (photoelastic or electric):
             continue
         n = len(at)
@@ -609,8 +627,9 @@ def acousto_optic_shift(
     photoelastic part is the :math:`p` term alone and the electro-optic part
     the :math:`r` term alone.
 
-    ``model`` is the optical model: a lossless section with ``eps_r`` at the
-    optical frequency and the tensors, the acoustic crystal given as another
+    ``model`` is the optical model: a section with ``eps_r`` at the
+    optical frequency and the tensors, the regions carrying a tensor
+    lossless, the acoustic crystal given as another
     `gfem.Material` of the acoustic model. ``photoelastic_tensor`` is
     :math:`p^E` and ``electro_optic_tensor`` the clamped :math:`r^S`: the
     strain is counted through :math:`p` and the piezoelectric field through
@@ -625,6 +644,26 @@ def acousto_optic_shift(
     section (shear polarized along the guide) and an approximation for
     in-plane motion.
 
+    A lossy section (a region with a complex ``eps_r``, a ``tan_delta`` or
+    ``conductivity``: a metal strip, a lossy cladding) takes the unconjugated
+    reciprocity weight
+
+    .. math::
+
+        W_t = \frac{c\varepsilon_0}{4}\,\frac{\mathrm{sym}\int_t
+        \tilde E_0 E_0^{\mathsf T}\,dA}{N}, \qquad
+        \tilde E = E - 2(E\cdot n)\,n, \qquad
+        N = \tfrac12\int (E\times H)\cdot n\,dA,
+
+    with :math:`n` the section's normal and :math:`N` the unconjugated power
+    of the mode over the whole section: ``n_eff`` and the shifts are then
+    complex beyond the acoustic phasor, :math:`e^{+i\omega t}`, and
+    :math:`-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}` Np/m is the change of
+    the field's attenuation. ``v_pi_l`` is then the modulus of the whole
+    complex shift. A lossless section keeps the real weight above. A region
+    carrying a tensor must be lossless, and a lossy section's permittivity
+    must not couple the normal with the section's plane.
+
     `jax.grad` reaches the ``photoelastic_tensor`` and ``electro_optic_tensor``
     of a `gfem.MaterialField`, every input of the piezoelectric solve through
     the kept fields (its materials, geometry and the acoustic node maps of
@@ -633,9 +672,9 @@ def acousto_optic_shift(
     ``eps_r`` and ``mu_r``, through the mode and the tensors' own
     permittivity factors, and the optical model's node coordinates, through
     the mode and the points the acoustic fields are read at (the fields held
-    in space). A loss of a section region (``tan_delta``,
-    ``conductivity``, a complex ``eps_r``) has no derivative: the shift weighs
-    the mode of a lossless section.
+    in space). The loss of a lossy section's regions (``tan_delta``,
+    ``conductivity``, the imaginary part of ``eps_r``) differentiates too; on
+    a lossy section the node coordinates and ``mu_r`` have no derivative.
 
     ``mode`` may be a `gfem.PortModeResult` of ``model`` (one frequency, not
     bent) to solve the mode once for several shifts: ``port`` and
@@ -699,14 +738,12 @@ def acousto_optic_shift(
             message names the point), or the port's section is not in a plane
             z = const.
         NotImplementedError: The model is on a 2D mesh (a 2D `gfem.PortMode`
-            is a line mode) or the section is lossy (a complex ``eps_r``, a
-            ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
-            law), or ``mode`` is a bent result.
-        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
-            ``conductivity`` or complex ``eps_r`` of a section region (a
-            lossless mode has no derivative with respect to a loss), or an
-            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-            differentiated function.
+            is a line mode), a region with a tensor is lossy (a complex
+            ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0, or a
+            permittivity law), or ``mode`` is a bent result.
+        NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
+            with a ``mode`` result solved outside the differentiated function,
+            or, on a lossy section, traced node coordinates or ``mu_r``.
     """
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     _check_model(model, _OWNER)
@@ -715,7 +752,7 @@ def acousto_optic_shift(
     port, f = request.port, request.frequency
     shift = _offset(offset)
     faces, tets = _section(model, _wave_port(model, port))
-    crystal = _crystal(model, port, tets)
+    crystal = _crystal(model, port, tets, allow_loss=True)
     _check_plane(model.mesh, faces, port)
     owner = f"{_OWNER} (wave port {port!r})"
     rows = crystal.rows
@@ -748,7 +785,14 @@ def acousto_optic_shift(
             moved=moved,
         )
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, request.mode, faces, tensor=True, owner=_OWNER
+        model,
+        port,
+        f,
+        request.mode,
+        faces,
+        tensor=True,
+        owner=_OWNER,
+        lossy=_section_lossy(model, tets),
     )
     if mean_s is not None:
         eta = jnp.einsum("nIJ,fnJ->fnI", crystal.p[ip], mean_s)

@@ -218,3 +218,22 @@ def test_a_mode_result_with_several_frequencies_or_a_bend_is_refused(section):
     # an int or None mode needs both
     with pytest.raises(TypeError, match="port is needed"):
         _request("a shift", None, FREQUENCY, 0)
+
+
+def test_a_traced_loss_is_refused_unless_the_caller_takes_a_lossy_section(section):
+    # plasma dispersion and the optomechanical overlap call the weights without
+    # `lossy`: they keep refusing a traced loss of a section region
+    import jax
+    import jax.numpy as jnp
+
+    model, faces, *_ = section[0]
+
+    def weights(tan):
+        clad = gfem.MaterialField(eps_r=jnp.asarray(N_OX**2), tan_delta=tan)
+        lossy = model.replace(materials={**model.materials, "clad": clad})
+        return jnp.sum(_mode_weights(lossy, "p", FREQUENCY, None, faces)[2])
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+    ):
+        jax.grad(weights)(0.0)
