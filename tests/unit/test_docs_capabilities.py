@@ -387,8 +387,8 @@ def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
         assert layer["error"] == "NonDifferentiableError"
         assert "perfectly matched layer" in layer["label"]
     assert "route phase x window node coordinates" not in rows
-    loss = rows["optical shift x traced loss of a section region"]
-    assert loss["error"] == "NonDifferentiableError"
+    loss = rows["optical shift x traced loss of the coefficient region"]
+    assert loss["error"] == "NotImplementedError"
     assert rows["law parameter of a blend's end"]["error"] == "NonDifferentiableError"
     assert rows["probe x node coordinates"]["error"] == "NonDifferentiableError"
     heat = rows["heat_flow x node coordinates"]

@@ -82,8 +82,13 @@ P_pi = 22.55 mW
   $P_\pi = \pi P' / \varphi'$ for every length, and one solve at 1 W/m serves every drive.
 - `shift.delta_n_eff` is the change of the effective index and `shift.n_eff`
   the index without heat; $\varphi' = k_0 \Delta n_\mathrm{eff}$.
-- The optical section must be lossless: a complex `eps_r`, a `tan_delta` or a
-  `conductivity` in its regions raises. Leave the heater out, as here.
+- A lossy section (a metal heater near the mode, a lossy cladding) is allowed:
+  the shift and `n_eff` are complex there.
+- With $e^{+i\omega t}$, a negative $\mathrm{Im}\,\delta n_\mathrm{eff}$ is added
+  loss: the field attenuates by $-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}$ Np/m.
+- The region carrying the thermal coupling must stay lossless.
+- On a lossy section the node-coordinate and `mu_r` gradients raise, and a
+  transient trace records the real part only.
 - `mode=` picks another mode of the port, numbered as in {py:obj}`gfem.PortMode`.
 
 ## Thermal crosstalk on a second waveguide
@@ -186,8 +191,8 @@ across the section, and the section's own.
 
 - First order in the rise: the mode is the unperturbed one, and its own change
   with temperature is left out.
-- A lossless optical section only: no metal, absorber or `tan_delta` in the
-  optical solve's regions.
+- The region carrying the coupling stays lossless; metal or `tan_delta`
+  elsewhere in the optical section gives a complex shift.
 - The coefficient is constant per material: no temperature-dependent $dn/dT$, no
   strain-optic effect.
 - The window is a straight guide's section: the route phase does not see the

@@ -221,10 +221,10 @@ The full table, with how each mark is checked, is on {doc}`../capabilities`.
 
 Rather than return a wrong value, these raise:
 
-- the optical model's `tan_delta`, `conductivity` or a complex `eps_r` under
+- the optical model's node coordinates or `mu_r` on a lossy section under
   `thermo_optic_shift` or `route_phase`
-  ({py:obj}`gfem.NonDifferentiableError`): the shift weighs the mode of a
-  lossless section, which has no derivative with respect to a loss;
+  ({py:obj}`gfem.NonDifferentiableError`): its `tan_delta`, `conductivity` and
+  `eps_r` differentiate;
 - the optical model's `eps_r` or `mu_r` with a `mode=` result solved outside
   the differentiated function: its field carries no derivative, so solve the
   mode inside;
@@ -242,6 +242,8 @@ Rather than return a wrong value, these raise:
   and the gradient includes how it moves with the optical model's inputs, not
   how the temperature moves it. When the optical nodes move, the rise is held
   in space.
+- A lossy optical section gives a complex shift; a transient trace records
+  its real part only.
 - The materials are constant: there is no temperature-dependent property to
   differentiate through.
 - MPI ranks and the GPU solver do not run thermal problems.

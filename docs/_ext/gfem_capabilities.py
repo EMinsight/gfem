@@ -869,11 +869,11 @@ RAISES_LABELS = {
         "`KerrDriven` at a power on a turning point of its response curve, "
         "where the state has no derivative"
     ),
-    "optical shift x traced loss of a section region": (
-        "The thermo-optic, electro-optic, acousto-optic and plasma-dispersion "
-        "shifts and `route_phase`, with respect to the loss tangent, "
-        "conductivity or a complex permittivity of a region of the section (the "
-        "shift weighs the mode of a lossless section)"
+    "optical shift x traced loss of the coefficient region": (
+        "The thermo-optic, electro-optic and acousto-optic shifts and "
+        "`route_phase`, with respect to the loss tangent, conductivity or a "
+        "complex permittivity of the region that carries the coupling (it must "
+        "stay lossless; a lossy cladding or electrode differentiates)"
     ),
     "optical shift x mode solved outside with a traced material": (
         "The same shifts given a port mode solved outside `jax.grad`, with "
@@ -882,11 +882,12 @@ RAISES_LABELS = {
     ),
 }
 STATUS_TEXT = {"verified": "FD-verified", "zero": "exact zero", "raises": "raises"}
-OUTCOMES = {"gradient", "zero", "raises", "raises on the host"}
+OUTCOMES = {"gradient", "zero", "raises", "raises on the host", "lossy coupling region"}
 #: An outcome the page reads as another: a stack plane on the mesh's faces
 #: refuses its gradient on the host only when the nodes are held, and gives
 #: it (FD-verified in the matrix) when the nodes move with it.
-CLAIMED_AS = {"raises on the host": "gradient"}
+#: A traced loss of the region carrying a shift's coupling is refused outright.
+CLAIMED_AS = {"raises on the host": "gradient", "lossy coupling region": "raises"}
 #: How a gfem error raised in the backward pass reaches the caller.
 GRADIENT = "while the gradient is computed"
 WRAPPED = f"{GRADIENT}, inside a `jax.errors.JaxRuntimeError`"
