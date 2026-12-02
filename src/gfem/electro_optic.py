@@ -35,13 +35,14 @@ from gfem._materials import (
 )
 from gfem._optical_shift import (
     _check_model,
-    _lossy,
+    _complex_principal,
+    _coupling_lossy,
     _mode_weights,
+    _refuse_blend_end,
     _region_rows,
     _request,
     _section,
     _section_lossy,
-    _traced_loss,
     _wave_port,
 )
 from gfem._pytree import register_fields
@@ -154,8 +155,23 @@ def _check_potential(potential: Any) -> None:
         )
 
 
-def _permittivity(material: Any, pos: np.ndarray) -> Any:
-    """The optical permittivity of elements ``pos``, ``(n, 3, 3)``, global frame."""
+def _permittivity(
+    material: Any, pos: np.ndarray, frequency: float | None = None
+) -> Any:
+    r"""The optical permittivity of elements ``pos``, ``(n, 3, 3)``, global frame.
+
+    Real for a lossless region. With ``frequency``, a lossy region gives the
+    complex :math:`\tilde\varepsilon` its port mode solves with
+    (:math:`\varepsilon_r(1 - i\tan\delta) - i\sigma/(\omega\varepsilon_0)`),
+    :math:`\sum_k \tilde\varepsilon_k a_k a_k^{\mathsf T}` along the axes.
+    """
+    if frequency is not None and _coupling_lossy(material, pos):
+        principal = _complex_principal(material, pos, frequency)
+        principal = jnp.broadcast_to(
+            principal if principal.ndim == 2 else principal[:, None], (len(pos), 3)
+        )
+        a = jnp.eye(3) if material.axes is None else jnp.asarray(material.axes)
+        return jnp.einsum("nk,ki,kj->nij", principal, a, a)
     if isinstance(material, Material):
         eps = principal_tensor(np.real(material.eps_r), material.axes)
         return jnp.broadcast_to(jnp.asarray(eps), (len(pos), 3, 3))
@@ -179,13 +195,16 @@ def _tensor(material: Any, pos: np.ndarray) -> Any:
 
 
 def _crystal(
-    model: Model, port: str, tets: np.ndarray
+    model: Model, port: str, tets: np.ndarray, frequency: float
 ) -> tuple[np.ndarray, jax.Array, jax.Array]:
     """The section's elements with a tensor: rows into ``tets``, eps and r.
 
+    A lossy region gives its complex permittivity at ``frequency``.
+
     Raises:
         ValueError: No element behind the section has a tensor.
-        NotImplementedError: A region with a tensor is lossy.
+        NotImplementedError: A region with a tensor is a density blend with a
+            permittivity-law end.
     """
     mesh = model.mesh
     rows, eps, r = [], [], []
@@ -195,17 +214,9 @@ def _crystal(
         pos = np.searchsorted(mesh.elements(region), tets[at])
         if material.electro_optic_tensor is None:
             continue
-        loss = _lossy(material, pos) or _traced_loss(material)
-        if loss is not None:
-            raise NotImplementedError(
-                f"{_OWNER}: region {region!r} of wave port {port!r}'s section "
-                f"carries the electro-optic tensor and has {loss}. The coupling "
-                "region must be lossless (its permittivity change needs a real "
-                "eps_r); lossy electrodes, heaters or claddings around it are "
-                "allowed."
-            )
+        _refuse_blend_end(material, _OWNER, port, region)
         rows.append(at)
-        eps.append(_permittivity(material, pos))
+        eps.append(_permittivity(material, pos, frequency))
         r.append(_tensor(material, pos))
     if not rows:
         names = ", ".join(repr(name) for name in regions)
@@ -441,9 +452,8 @@ def electro_optic_shift(
             potential's mesh or support (the message names the point).
         NotImplementedError: The model or the potential is on a 2D mesh, the
             potential is split across ranks, a region with an
-            ``electro_optic_tensor`` is lossy (the coupling region must be
-            lossless; lossy electrodes or claddings around it are allowed), or
-            ``mode`` is a bent result.
+            ``electro_optic_tensor`` is a density blend with a permittivity-law
+            end, or ``mode`` is a bent result.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated
             function; on a lossy section, traced node coordinates or ``mu_r``.
@@ -455,7 +465,7 @@ def electro_optic_shift(
     request = _request(_OWNER, port, frequency, mode)
     port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
-    rows, eps, r = _crystal(model, port, tets)
+    rows, eps, r = _crystal(model, port, tets, f)
     owner = f"{_OWNER} (wave port {port!r})"
     field = _static_field(potential, model.mesh, tets[rows], owner)
     found, n_eff, weights, k0 = _mode_weights(

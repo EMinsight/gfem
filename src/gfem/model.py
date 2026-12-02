@@ -1014,8 +1014,12 @@ class Model:
         ``law`` at the absolute electron and hole densities averaged over the
         element (the exact element mean on the carriers' own mesh, else the
         degree-4 quadrature mean at points located in it) and :math:`k_0 =
-        2\pi f/c`. Any optical solve then reads the carriers: a `gfem.PortMode`
-        re-solve checks `gfem.plasma_dispersion_shift`'s first order.
+        2\pi f/c`. A lossy carrier region (a ``tan_delta``, ``conductivity`` or
+        complex ``eps_r``) has the complex :math:`\tilde n_0 =
+        \sqrt{\tilde\varepsilon_r}` of the permittivity its port mode solves
+        with, and its loss moves into the new ``eps_r``. Any optical solve then
+        reads the carriers: a `gfem.PortMode` re-solve checks
+        `gfem.plasma_dispersion_shift`'s first order.
 
         Args:
             carriers: A `gfem.DriftDiffusionResult`.
@@ -1030,8 +1034,8 @@ class Model:
                 range, no region shares a name with a carrier region, or an
                 element lies outside the carriers' mesh or support (the message
                 names the point).
-            NotImplementedError: A carrier region is lossy, has a permittivity
-                law or is anisotropic.
+            NotImplementedError: A carrier region has a permittivity law, is
+                a density blend with a permittivity-law end, or is anisotropic.
         """
         from gfem.plasma_dispersion import with_carriers
 

@@ -799,16 +799,52 @@ def test_a_backward_pair_on_a_lossy_section_raises(rough, mechanical):
         _overlap(model, u(2 * beta), mode=2)
 
 
+#: The film's loss tangent in the lossy-coupling-region check.
+FILM_TAN = 0.01
+
+
 @pytest.mark.parametrize(
-    ("loss", "match"),
-    [({"tan_delta": 1e-3}, "tan_delta"), ({"conductivity": 1.0}, "conductivity")],
+    "loss",
+    [{"tan_delta": 1e-3}, {"conductivity": 1.0}],
+    ids=["tan_delta", "conductivity"],
 )
-def test_a_lossy_film_with_a_tensor_still_raises(rough, dilation, loss, match):
-    # the coupling region itself must be lossless: its permittivity change
-    # needs a real eps_r
-    model = oc.model(rough, _film(**loss))
-    with pytest.raises(NotImplementedError, match=rf"optomechanical_overlap.*{match}"):
-        _overlap(model, dilation)
+def test_a_lossy_film_with_a_tensor_gives_a_complex_overlap(rough, dilation, loss):
+    # the coupling region may be lossy: its permittivity change reads eps~
+    got = _overlap(oc.model(rough, _film(**loss)), dilation)
+    assert np.iscomplexobj(np.asarray(got.photoelastic))
+    assert np.asarray(got.n_eff).imag < 0
+
+
+def test_the_lossy_film_photoelastic_part_equals_the_two_solve_central_difference(
+    rough, dilation
+):
+    # The lossy film (eps~ = eps (1 - i tan), tan = 0.01) with strain S_yy =
+    # alpha changes its permittivity by Delta eps_ii = -eps~^2 p_iy alpha
+    # (diagonal on the cubic axes, complex, written out here from eps~), so
+    # the PE part is d n~_eff / dt of two full mode solves at eps~ +- t Delta
+    # eps (n_eff is holomorphic in eps~; |t Delta eps| << |Im eps~|, no gain
+    # medium).
+    model = oc.model(rough, _film(tan_delta=FILM_TAN))
+    got = complex(np.asarray(_overlap(model, dilation).photoelastic))
+    eps = EPS * (1 - 1j * FILM_TAN)
+    d = -(eps**2) * np.array([oc.P12, oc.P11, oc.P12])
+
+    def run(t):
+        def n_eff(s):
+            film = gfem.MaterialField(eps_r=eps + s * d, axes=np.eye(3))
+            return _solved_n_eff(oc.model(rough, film))
+
+        return _central(n_eff, t) - got
+
+    # Measured at t = 1e-3, 3e-4: real error 1.6e-9, 1.4e-10 (|PE| = 0.365),
+    # imaginary error 5.2e-11, 4.7e-12 (Im PE = 5.5e-3): the t^2 law (ratios
+    # 11.1 and 11.0, truncation). The round-off bound at 3e-4 with delta
+    # 1e-12 is 1.5e-12 * 3.3 / 3e-4 = 1.7e-8, but the errors fall as t^2 down
+    # to 1.4e-10, so the round-off of these solves is below 1% of that.
+    # Gates: 3.5x and 3.2x the truncation measured at 3e-4.
+    errors = {t: run(t) for t in (1e-3, 3e-4)}
+    _assert_truncation(errors, (1e-3, 3e-4), {"real": 5e-10, "imag": 1.5e-11})
+    assert abs(got.imag) > 1e-3 * abs(got.real)
 
 
 def _translated(u, shift):
