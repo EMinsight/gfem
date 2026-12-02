@@ -274,10 +274,17 @@ jobs:
     # and Open MPI's refusal of another MPI. Direct solves under ranks need the MPI
     # PETSc stack, whose cold build is too long for every pull request: petsc.yml.
     # Pinned, not ubuntu-latest: apt's Open MPI 4.1.6 is MareNostrum 5's version.
-    name: launched tests (ubuntu-24.04, py3.12, Open MPI)
+    name: ${{ matrix.tier }} tests (ubuntu-24.04, py3.12, Open MPI)
     needs: changes
     if: ${{ !cancelled() && inputs.tests == '' && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
-    # The tier took 53 min on 8 cores, on Open MPI 5.0.11: a liveness bound, no gate.
+    # The unit tier with mpi4py installed (one process, 80-98 min on a runner,
+    # growing with the suite) and the launched tier (about 21 min) ran in one
+    # job and reached its 120 min bound: one job per tier, each well inside it.
+    # A liveness bound, no gate.
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [unit, launched]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -302,11 +309,14 @@ jobs:
         assert size == 2 and vendor[0] == 'Open MPI', (size, vendor);
         print(vendor)"
     - name: Unit tier
+      if: matrix.tier == 'unit'
       run: uv run pytest -m "${{ env.UNIT_MARK }}"
     - name: Launched tier
+      if: matrix.tier == 'launched'
       # Without the MPI PETSc stack its cases skip, and BDDC's coarse is on rank 0.
       run: uv run pytest -m "mpi and not reference" -rs
     - name: Another MPI is refused
+      if: matrix.tier == 'launched'
       # A throwaway environment: PyPI's mpich is no dependency of gfem's, and the
       # licence gate never sees it. The wheel's UCX would try an Azure RDMA
       # device (mana_0) some runners carry and hang in MPI_Init; both ranks
