@@ -25,6 +25,10 @@ with :math:`n_0 = \sqrt{\varepsilon_r}` of the optical material and
 
   over the triangles of the port's section, :math:`E_0` the mode at 1 W and
   :math:`\Delta\tilde n_e` the mean over the tetrahedron behind each triangle.
+  A lossy section (a metal contact or a lossy cladding beside the carriers)
+  takes the unconjugated reciprocity weights instead, complex: the carrier-free
+  ``n_eff`` is complex, and the outputs are the real part of the complex shift
+  and :math:`-k_0` times its imaginary part.
 - `gfem.Model.with_carriers`: the model with :math:`\varepsilon_r = \tilde n^2`
   per element, for any optical solve (a `gfem.PortMode` re-solve checks the
   first order).
@@ -58,6 +62,7 @@ from gfem._optical_shift import (
     _region_rows,
     _request,
     _section,
+    _section_lossy,
     _wave_port,
 )
 from gfem._pytree import register_fields
@@ -87,15 +92,19 @@ class PlasmaDispersionShift:
         port: The wave port's name.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
-        n_eff: The carrier-free effective index (real; the section is
-            lossless), differentiable with the mode.
+        n_eff: The carrier-free effective index, differentiable with the
+            mode: real on a lossless section, complex on a lossy one (a region
+            with a complex ``eps_r``, a ``tan_delta`` or ``conductivity``;
+            :math:`e^{+i\omega t}`, a negative imaginary part is loss).
         delta_n_eff: The change of the effective index at each bias point,
-            ``(n_points,)``: :math:`\mathrm{Re}\sum_e w_e \Delta\tilde n_e`.
+            ``(n_points,)``: :math:`\mathrm{Re}\sum_e w_e \Delta\tilde n_e`
+            (real on a lossy section too).
         phase_per_length: ``k0 delta_n_eff`` at each bias point, rad/m: the
             extra phase delay per unit length of guide, negative for a
             reduction of the index.
         attenuation: The change of the amplitude attenuation at each bias
-            point, 1/m: :math:`\mathrm{Re}\,\delta\gamma`, the sign of
+            point, 1/m: :math:`\mathrm{Re}\,\delta\gamma`
+            (:math:`= -k_0\,\mathrm{Im}\sum_e w_e \Delta\tilde n_e`), the sign of
             `gfem.PortModeResult.gamma`, positive for loss. The power loss in
             dB/m is ``20 log10(e) * attenuation``.
     """
@@ -110,13 +119,14 @@ class PlasmaDispersionShift:
 
     def __repr__(self) -> str:
         try:
-            n = float(np.asarray(self.n_eff))
+            n = np.asarray(self.n_eff).item()
             count = int(np.shape(self.delta_n_eff)[0])
         except (TypeError, jax.errors.TracerArrayConversionError):
             return f"PlasmaDispersionShift(port {self.port!r}, mode {self.mode})"
+        n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
         return (
             f"PlasmaDispersionShift(port {self.port!r}, mode {self.mode}, "
-            f"{self.frequency:.6g} Hz, n_eff {n:.6f}, {count} bias points)"
+            f"{self.frequency:.6g} Hz, n_eff {n_text}, {count} bias points)"
         )
 
 
@@ -240,13 +250,30 @@ def plasma_dispersion_shift(
     ``port`` and ``frequency`` may then be left out and must equal the
     result's when given.
 
+    A lossy section (a region of it with a complex ``eps_r``, a ``tan_delta``
+    or ``conductivity`` other than 0, or a permittivity law) weighs the mode
+    with the unconjugated reciprocity weights: the weights are complex,
+
+    .. math::
+
+        \delta\tilde n_\mathrm{eff} = \sum_e w_e\,\Delta\tilde n_e, \quad
+        \Delta\tilde n = \Delta n - i\,\frac{\Delta\alpha}{2 k_0}, \quad
+        \delta n_\mathrm{eff} = \mathrm{Re}\,\delta\tilde n_\mathrm{eff}, \quad
+        \delta\alpha_\mathrm{amp} = -k_0\,\mathrm{Im}\,\delta\tilde n_\mathrm{eff}
+
+    (:math:`e^{+i\omega t}`), ``n_eff`` is complex, and ``delta_n_eff``,
+    ``phase_per_length`` and ``attenuation`` stay real. On a lossless section
+    these are the sums above.
+
     Under `jax.grad` the shift differentiates with respect to the carriers
     (the electrical inputs behind them) and the optical model's ``eps_r`` and
-    ``mu_r`` (through the mode and :math:`n_{0,e}`). A loss of a section region
-    has no derivative: the shift weighs the mode of a lossless section. The
-    optical model's node coordinates differentiate too, through the mode and
-    the points the carriers are read at, the carriers held in space (the
-    electrical model's own nodes raise). An ``eps_r`` or ``mu_r`` with a
+    ``mu_r`` (through the mode and :math:`n_{0,e}`). On a lossless section a
+    loss of a section region (a traced ``tan_delta``, ``conductivity`` or
+    complex ``eps_r``) has no derivative; on a lossy section it differentiates,
+    through the complex weights and ``n_eff``. The optical model's node
+    coordinates differentiate too, through the mode and the points the
+    carriers are read at, the carriers held in space (the electrical model's
+    own nodes raise), on a lossless section only. An ``eps_r`` or ``mu_r`` with a
     ``mode`` result solved outside the differentiated function raises
     `gfem.NonDifferentiableError` (solve it with `gfem.solve` on ``model``,
     inside).
@@ -288,11 +315,12 @@ def plasma_dispersion_shift(
         NotImplementedError: A carrier region of the section is lossy (a
             complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
             0, or a permittivity law) or anisotropic, or ``mode`` is a bent
-            result.
-        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
-            ``conductivity`` or complex ``eps_r`` of a section region, or an
-            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-            differentiated function.
+            result. A lossy region that is not a carrier region is allowed.
+        NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r`` with
+            a ``mode`` result solved outside the differentiated function; on a
+            lossless section a ``tan_delta``, ``conductivity`` or complex
+            ``eps_r`` of a section region; on a lossy section traced node
+            coordinates, ``mu_r`` or ``axes``.
     """
     owner = "plasma_dispersion_shift"
     _check_model(model, owner)
@@ -329,13 +357,22 @@ def plasma_dispersion_shift(
         )
         for k in range(int(carriers.bias.shape[0]))
     ]
+    lossy = _section_lossy(model, tets)
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, request.mode, faces, owner=owner
+        model, port, f, request.mode, faces, owner=owner, lossy=lossy
     )
     weights = (2 * n0 * weights)[carrying]
-    delta = [jnp.sum(weights * dn) for dn, _ in means]
-    attenuation = [jnp.sum(weights * da) / 2 for _, da in means]
-    delta = jnp.stack(delta)
+    if lossy:
+        # complex weights: one complex shift, split into the two real fields
+        # (e^{+i omega t}: Re delta gamma = -k0 Im delta n~)
+        shift = jnp.stack(
+            [jnp.sum(weights * (dn - 0.5j * da / k0)) for dn, da in means]
+        )
+        delta = jnp.real(shift)
+        attenuation = -k0 * jnp.imag(shift)
+    else:
+        delta = jnp.stack([jnp.sum(weights * dn) for dn, _ in means])
+        attenuation = jnp.stack([jnp.sum(weights * da) / 2 for _, da in means])
     return PlasmaDispersionShift(
         port=port,
         mode=found,
@@ -343,7 +380,7 @@ def plasma_dispersion_shift(
         n_eff=n_eff,
         delta_n_eff=delta,
         phase_per_length=k0 * delta,
-        attenuation=jnp.stack(attenuation),
+        attenuation=attenuation,
     )
 
 

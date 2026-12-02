@@ -22,6 +22,7 @@ from gfem import _probe
 from gfem._engine.plasma_dispersion import law_fields
 from gfem._optical_shift import _section, _wave_port
 from gfem.mesh import Mesh
+from gfem.plasma_dispersion import _means
 
 F = cases.FREQUENCY
 K0 = 2 * np.pi * F / sc.c
@@ -315,3 +316,128 @@ def test_the_rib_nodes_match_finite_differences_with_the_carriers_held(coarse_dd
     assert_keeps_cells(field, points, box, d, step)
     assert float(jnp.sum(jax.grad(shift)(x0) * d)) != 0.0
     assert_gradient_matches(shift, x0, [d], step=step)
+
+
+# --- a lossy non-carrier region ------------------------------------------------------
+
+#: A lossy cladding above the rib (loss tangent 0.05: Im n_eff of some 1e-3, far above
+#: the solver's round-off and far from a leaky mode).
+LOSS = 0.05
+
+
+def _lossy_optical(mesh, loss):
+    """The rib model with a cladding of loss tangent ``loss`` (a float or a tracer)."""
+    silicon = gfem.Material(eps_r=cases.N_SI**2)
+    oxide = gfem.Material(eps_r=cases.N_OX**2)
+    clad = gfem.MaterialField(eps_r=jnp.asarray(cases.N_OX**2), tan_delta=loss)
+    return gfem.Model(
+        mesh,
+        materials={"rib": silicon, "slab": silicon, "box": oxide, "clad": clad},
+        ports=[gfem.WavePort("wg", "front")],
+    )
+
+
+def test_a_lossless_section_keeps_real_outputs(coarse_mesh, coarse_dd):
+    shift = gfem.plasma_dispersion_shift(
+        cases.rib_optical(coarse_mesh), coarse_dd, port="wg", frequency=F
+    )
+    assert np.isrealobj(np.asarray(shift.n_eff))
+    assert "j" not in repr(shift)
+
+
+def test_a_lossy_cladding_makes_n_eff_complex_and_the_shift_real(
+    coarse_mesh, coarse_dd
+):
+    shift = gfem.plasma_dispersion_shift(
+        _lossy_optical(coarse_mesh, LOSS), coarse_dd, port="wg", frequency=F
+    )
+    # e^{+i omega t}: a lossy mode decays, Im n_eff < 0
+    assert np.iscomplexobj(np.asarray(shift.n_eff))
+    assert np.asarray(shift.n_eff).imag < 0
+    for field in (shift.delta_n_eff, shift.phase_per_length, shift.attenuation):
+        assert np.isrealobj(np.asarray(field))
+    assert "j" in repr(shift)
+    # the conjugated weights of a lossless section are not what the lossy one takes
+    lossless = gfem.plasma_dispersion_shift(
+        cases.rib_optical(coarse_mesh), coarse_dd, port="wg", frequency=F
+    )
+    assert not np.allclose(shift.attenuation, lossless.attenuation, rtol=1e-3)
+
+
+def _carrier_eps_model(mesh, dd, point, t):
+    """The lossy model with ``t`` times the first-order carriers' permittivity.
+
+    Each section element of the carrier regions gets
+    :math:`\\varepsilon_e = n_{0,e}^2 + t\\,2 n_{0,e}\\Delta\\tilde n_e`, built
+    here from the law's element means, independently of the shift's weights.
+    """
+    optical = _lossy_optical(mesh, LOSS)
+    tets = _section(optical, _wave_port(optical, "wg"))[1]
+    rows = np.isin(tets, np.concatenate([mesh.elements("rib"), mesh.elements("slab")]))
+    dn, da = _means(dd, point, "nedeljkovic", optical, tets[rows], owner="test")
+    delta = np.asarray(dn) - 0.5j * np.asarray(da) / K0
+    n0 = cases.N_SI
+    materials = dict(optical.materials)
+    start = 0
+    for region in ("rib", "slab"):
+        elements = mesh.elements(region)
+        eps = np.full(len(elements), n0**2, dtype=complex)
+        inside = np.isin(tets[rows], elements)
+        eps[np.searchsorted(elements, tets[rows][inside])] += t * 2 * n0 * delta[inside]
+        start += int(inside.sum())
+        materials[region] = gfem.MaterialField(eps_r=jnp.asarray(eps))
+    assert start == int(rows.sum())
+    return optical.replace(materials=materials)
+
+
+def _n_eff(model):
+    result = gfem.solve(model, gfem.PortMode("wg", F))
+    return complex(np.asarray(result.gamma).ravel()[0] / (1j * K0))
+
+
+def test_the_lossy_shift_equals_the_independent_mode_solves(coarse_mesh, coarse_dd):
+    # Independent of the weights: full mode solves with the carrier regions'
+    # section elements at eps + t 2 n0 dn~ (the carriers' law, scaled by t); the
+    # derivative of n_eff at t = 0 is the first-order shift. A passive material
+    # cannot take t < 0 (the imaginary part of eps would turn to gain), so the
+    # difference is one-sided and Richardson-extrapolated: with the derivatives
+    # n1, n2, n3 in t, D(s) = (n(s) - n(0)) / s = n1 + s n2 / 2 + s^2 n3 / 6 and
+    # 2 D(s) - D(2 s) = n1 - s^2 n3 / 3 (the central difference's order). The
+    # response is a series in t |dn~| / n0 ~ 1.7e-4 t, so n2 / n1 ~ 1e-5 (measured:
+    # D(s) is off by 4.6e-7 relative at s = 0.1, linear in s) and the truncation
+    # s^2 n3 / 3 is ~ 1e-10 relative. Round-off: each solve is good to
+    # delta ~ 1e-12 relative (separate solves differ by that across thread
+    # counts), and the combination weighs the solves by up to 4 / s (s = 0.1):
+    # 4 * 2.6e-12 / 0.1 = 1e-10 absolute, i.e. 2e-7 of the real part (6e-4) and
+    # 3e-6 of the imaginary part (3.5e-5). Gates 1e-6 (real) and 1e-5 (imaginary),
+    # above the round-off; measured at the pairs (s, 2 s) = (0.1, 0.2) and
+    # (0.2, 0.4) the same combination stays within the gates.
+    shift = gfem.plasma_dispersion_shift(
+        _lossy_optical(coarse_mesh, LOSS), coarse_dd, port="wg", frequency=F
+    )
+    for point in (0, 1):
+        predicted = complex(shift.delta_n_eff[point], -shift.attenuation[point] / K0)
+        free = _n_eff(_carrier_eps_model(coarse_mesh, coarse_dd, point, 0.0))
+        values = {
+            t: _n_eff(_carrier_eps_model(coarse_mesh, coarse_dd, point, t))
+            for t in (0.1, 0.2, 0.4)
+        }
+        for s in (0.1, 0.2):
+            derivative = 2 * (values[s] - free) / s - (values[2 * s] - free) / (2 * s)
+            assert abs(derivative.real - predicted.real) < 1e-6 * abs(predicted.real)
+            assert abs(derivative.imag - predicted.imag) < 1e-5 * abs(predicted.imag)
+
+
+@pytest.mark.parametrize("name", ["delta_n_eff", "attenuation"])
+def test_the_lossy_shift_gradient_in_the_cladding_loss_matches_finite_differences(
+    coarse_mesh, coarse_dd, name
+):
+    def objective(loss):
+        shift = gfem.plasma_dispersion_shift(
+            _lossy_optical(coarse_mesh, loss), coarse_dd, port="wg", frequency=F
+        )
+        return getattr(shift, name)[1]
+
+    x = jnp.asarray(LOSS)
+    assert float(jax.grad(objective)(x)) != 0.0
+    assert_gradient_matches(objective, x, [np.array(1.0)], step=1e-3)
