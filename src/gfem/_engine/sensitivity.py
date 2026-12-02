@@ -166,17 +166,26 @@ import ngsolve as ngs
 import numpy as np
 
 from gfem import _mpi
-from gfem._boundaries import THERMAL_VALUES, Conductor, Impedance
+from gfem._boundaries import Conductor, Impedance
 from gfem._engine import quadrature
 from gfem._engine.cache import discretization
 from gfem._engine.coefficients import element_axes, facet_space, per_axis_elements
 from gfem._engine.domain import boundary_region
+from gfem._engine.input_kinds import (
+    BACKGROUND_GROUND_KIND,
+    BACKGROUND_INTERFACES_KIND,
+    is_background_kind,
+    is_port_offset,
+    is_thermal_value,
+)
 from gfem._engine.runtime import serial_spaces
 from gfem._materials import MaterialField
 from gfem.errors import NonDifferentiableError
 from gfem.model import Model
 
 __all__ = [
+    "BACKGROUND_GROUND_KIND",
+    "BACKGROUND_INTERFACES_KIND",
     "FACE_LOAD_KIND",
     "INTEGRANDS",
     "LAW_FORMS",
@@ -197,9 +206,12 @@ __all__ = [
     "assembled_nodes",
     "element_integrals",
     "energy_term",
+    "is_background_kind",
     "is_load",
     "is_lumped",
+    "is_port_offset",
     "is_sheet",
+    "is_thermal_value",
     "law_key",
     "sensitivity",
     "unsupported",
@@ -654,19 +666,11 @@ BEND_AT_KIND = ("problem", ".bend._at")
 #: The input kind of a driven problem's frequencies (the hidden leaf behind
 #: `Driven.frequency`).
 FREQUENCY_KIND = ("problem", "._frequency")
-#: The input kinds of a model's background stack planes.
-BACKGROUND_INTERFACES_KIND = ("model", "background", "interfaces")
-BACKGROUND_GROUND_KIND = ("model", "background", "ground")
 #: The lumped values that are design inputs, by owner.
 _LUMPED = {
     "port": ("inductance", "capacitance"),
     "boundary": ("resistance", "inductance", "capacitance"),
 }
-
-
-def is_background_kind(kind: tuple) -> bool:
-    """Whether input ``kind`` is a background stack's plane heights or ground."""
-    return tuple(kind) in (BACKGROUND_INTERFACES_KIND, BACKGROUND_GROUND_KIND)
 
 
 def is_sheet(kind: tuple) -> bool:
@@ -682,23 +686,6 @@ def is_load(kind: tuple) -> bool:
 def is_lumped(kind: tuple) -> bool:
     """Whether input ``kind`` is a lumped value: a port's L or C, an `Impedance`'s."""
     return len(kind) == 3 and kind[2] in _LUMPED.get(kind[0], ())
-
-
-def is_port_offset(kind: tuple) -> bool:
-    """Whether input ``kind`` is a wave or Floquet port's offset.
-
-    The kind is ``("port", i, "offset")``.
-
-    No rule reads it: the host de-embeds at its value, and the derivative is
-    the result-build factor's (`gfem._adjoint.result_build.result_build_factor`),
-    so every rule's role for it is ``"unread"``.
-    """
-    return kind[0] == "port" and len(kind) == 3 and kind[2] == "offset"
-
-
-def is_thermal_value(kind: tuple) -> bool:
-    """Whether input ``kind`` is a thermal boundary value (a temperature, an h...)."""
-    return kind[0] == "boundary" and len(kind) == 3 and kind[2] in THERMAL_VALUES
 
 
 def law_key(name: str, parameter: tuple) -> str:

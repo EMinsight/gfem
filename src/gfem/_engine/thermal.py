@@ -74,6 +74,7 @@ from gfem._engine.fields import (
     tetrahedron_face_keys,
     vertex_dofs,
 )
+from gfem._engine.input_kinds import input_role
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.runtime import task_manager
 from gfem._engine.scalar_plans import (
@@ -92,7 +93,6 @@ from gfem._engine.sensitivity import (
     LoadField,
     Term,
     element_integrals,
-    is_background_kind,
     is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -399,6 +399,11 @@ class _Boundaries:
         if len(values) != 1 or self.flux:
             return None
         return next(iter(values))
+
+
+#: The input families the thermal solve does not read (the background planes
+#: are read by incident fields alone).
+_UNREAD = frozenset({"background", "port offset", "law", "boundary", "port"})
 
 
 class ThermalRule:
@@ -795,15 +800,7 @@ class ThermalRule:
         ``conductivity``) and every electromagnetic boundary or port value
         is not: an exact zero.
         """
-        if is_background_kind(kind):  # read by incident fields alone
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        if is_thermal_value(kind):
-            return "read"
-        if kind[0] in ("law", "boundary", "port"):
-            return "unread"
-        return "read"
+        return input_role(kind, unread=_UNREAD, properties=self.reads)
 
     def nondifferentiable_output(self, name: str) -> str:
         """The error message for a cotangent on output ``name``."""

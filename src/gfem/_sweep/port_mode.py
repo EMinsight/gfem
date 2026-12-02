@@ -68,6 +68,7 @@ from gfem._dim2 import refuse_anisotropic
 from gfem._engine import dispersion
 from gfem._engine import terms as driven_terms
 from gfem._engine.cache import Entry, discretization
+from gfem._engine.input_kinds import input_role
 from gfem._engine.line_mode import LineModeSpace, ModeSpace, mode_space
 from gfem._engine.line_mode_sensitivity import line_integrated
 from gfem._engine.mode_derivative import (
@@ -88,9 +89,6 @@ from gfem._engine.sensitivity import (
     BEND_AT_KIND,
     BEND_RADIUS_KIND,
     Term,
-    is_background_kind,
-    is_port_offset,
-    is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import report
@@ -305,6 +303,11 @@ class PortModeEntry(Entry):
         self.sweeps = []
 
 
+#: The input families the port mode problem does not read (the background
+#: planes are read by incident fields alone, the offset by the result build).
+_UNREAD = frozenset({"background", "port offset", "thermal value"})
+
+
 class PortModeRule:
     """Host-side solve of a `PortMode` problem on a `Model`.
 
@@ -438,13 +441,9 @@ class PortModeRule:
         point is not: the mode depends on the axis alone, so `vjp_problem` hands
         the solve a radius that carries the point's derivative.
         """
-        if is_background_kind(kind) or is_port_offset(kind):
-            return "unread"  # read by incident fields alone, or by the result build
         if tuple(kind) == BEND_AT_KIND:
             return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        return "unread" if is_thermal_value(kind) else "read"
+        return input_role(kind, unread=_UNREAD, properties=self.reads)
 
     def _reanchored(self) -> tuple[Any, Any] | None:
         r"""The bend's radius :math:`R_\mathrm{in}` and the factor to the result.

@@ -57,13 +57,12 @@ from gfem._engine.cache import Entry, discretization
 from gfem._engine.domain import em_region
 from gfem._engine.driven import DrivenRule, operator_terms
 from gfem._engine.driven2d import Driven2DRule
+from gfem._engine.input_kinds import input_role
 from gfem._engine.sensitivity import (
     Derivative,
     FieldPair,
     Integrated,
     Term,
-    is_background_kind,
-    is_port_offset,
 )
 from gfem._floquet import floquet_ports_in
 from gfem._linalg import factorize
@@ -1510,6 +1509,11 @@ def refuse_unsolvable(
             )
 
 
+#: The input families a Kerr solve does not read (the background planes are
+#: read by incident fields alone).
+_UNREAD = frozenset({"port offset", "background"})
+
+
 class _KerrRule(DrivenRule):
     r"""Host-side forward and backward of a `KerrDriven` problem, on any mesh.
 
@@ -1625,7 +1629,7 @@ class _KerrRule(DrivenRule):
         waves are read at the port surface. The background stack's planes are
         read by incident fields alone, which a Kerr solve has none of.
         """
-        return "unread" if is_port_offset(kind) or is_background_kind(kind) else "read"
+        return input_role(kind, unread=_UNREAD)
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated, or ``None``.

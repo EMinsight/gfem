@@ -161,6 +161,7 @@ from gfem._engine.incident import (
     layer_regions,
     planes_on_faces,
 )
+from gfem._engine.input_kinds import input_role
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_network import (
     PortNetwork,
@@ -182,10 +183,8 @@ from gfem._engine.sensitivity import (
     Term,
     is_background_kind,
     is_lumped,
-    is_port_offset,
     is_sheet,
     is_source_leaf,
-    is_thermal_value,
     law_key,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -986,6 +985,13 @@ class _HostState:
     systems: DrivenSystemBuilder
     children: FixedAngleChildren | None = None
     split: SweepSplit | None = None
+
+
+#: The input families the driven solve does not read: thermal values and the
+#: wave and Floquet ports' offsets, and the background planes unless there are
+#: incident columns, whose load alone reads them.
+_UNREAD_NO_INCIDENT = frozenset({"background", "port offset", "thermal value"})
+_UNREAD = _UNREAD_NO_INCIDENT - {"background"}
 
 
 class DrivenRule:
@@ -2230,13 +2236,8 @@ class DrivenRule:
         zero. The background stack's planes are read by the incident columns'
         load alone: unread without one.
         """
-        if is_port_offset(kind):
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        if is_background_kind(kind):
-            return "read" if getattr(self, "incident", ()) else "unread"
-        return "unread" if is_thermal_value(kind) else "read"
+        unread = _UNREAD if getattr(self, "incident", ()) else _UNREAD_NO_INCIDENT
+        return input_role(kind, unread=unread, properties=self.reads)
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:
         """The operator's pieces as the kernel sees them: one `Term` per piece.
