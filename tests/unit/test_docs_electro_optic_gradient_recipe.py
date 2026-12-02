@@ -7,8 +7,8 @@ jax.grad of an arm's phase with respect to the tensor, the static
 permittivities and the drive, whose gradients times their inputs sum to 1, 0
 and 1 times the phase; the gap gradient through two summed morphs against a
 difference at 1 nm; V_pi L and its gradient in the ridge's width and the gap,
-with one difference over remeshes beside it; and a traced mu_r on a lossy section raising
-under jax.grad.
+with one difference over remeshes beside it; and a traced mu_r on a lossy section
+raising under jax.grad.
 """
 
 import docs_pages as dp
