@@ -735,14 +735,14 @@ def test_a_lossy_shift_gradient_matches_finite_differences(coarse, part):
     eps = jnp.asarray(LN_OPTICAL)
     rng = np.random.default_rng(11)
     assert_gradient_matches(of_eps, eps, unit_directions(rng, eps.shape, 2), step=3e-4)
-    # Im of the shift is 7e-3 and its derivative in the loss tangent 6e-6, far
-    # below the natural size: the round-off allowance 1.5 delta |J| / (h |J'|)
-    # = 1.5e-12 * 7e-3 / (1e-3 * 6e-6) = 1.8e-6 relative (measured 4.4e-6
-    # at h = 1e-3), so that quantity is gated at 1e-5.
-    rel = 1e-5 if part is jnp.imag else 1e-6
-    assert_gradient_matches(
-        of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=1e-3, rel=rel
-    )
+    # Im of the shift in the loss tangent is far from linear (a second-order
+    # loss effect): the fourth-order difference is truncation-limited, 6e-2
+    # off at h = 1e-2 and 4.4e-6 at h = 1e-3, the h^4 law. h = 5e-4 brings the
+    # truncation to ~3e-7; the round-off 1.5 delta |J| / (h |J'|) of the
+    # separate solves (delta ~ 1e-12) stays below the default gate there. Re
+    # is of natural size and keeps h = 1e-3.
+    step = 5e-4 if part is jnp.imag else 1e-3
+    assert_gradient_matches(of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=step)
     assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
 
 
