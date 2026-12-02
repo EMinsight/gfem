@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from gfem.model import Model
     from gfem.results import PortModeResult
 
-__all__ = ["junction_tau2"]
+__all__ = ["junction_tau2", "reciprocity_norm"]
 
 _NODES = (
     "junction_coupling reads the modes on the section while gfem differentiates "
@@ -425,3 +425,126 @@ def _static(bend: Bend | None) -> Bend | None:
     if bend is None:
         return None
     return Bend(1.0, outward=bend.outward, at=bend.at)
+
+
+_LOSSY_NODES = (
+    "{owner}: on a lossy section the weights read the mode's reciprocity norm "
+    "on the section, and its derivative with respect to {what} is not "
+    "available in this version: {path} is traced. Differentiate with respect "
+    "to the permittivity or the other materials, or wrap it in "
+    "jax.lax.stop_gradient."
+)
+
+
+def _norm_forward(spec: _Spec, leaves, freq, x, g) -> np.ndarray:
+    spec = dataclasses.replace(spec, frequency=np.atleast_1d(np.asarray(freq, float)))
+    model = _model(spec, tuple(leaves))
+    pair = _pairing(model, spec, spec.modes[0], 1.0)
+    omega = 2 * np.pi * spec.frequency[0]
+    s = np.asarray(x)[pair.free]
+    return np.asarray(s @ (pair.at(complex(g), omega) @ s), complex)
+
+
+def _norm_backward(spec: _Spec, leaves, freq, x, g, ct):  # noqa: PLR0917
+    spec = dataclasses.replace(spec, frequency=np.atleast_1d(np.asarray(freq, float)))
+    model = _model(spec, tuple(leaves))
+    pair = _pairing(model, spec, spec.modes[0], 1.0)
+    omega = 2 * np.pi * spec.frequency[0]
+    x = np.asarray(x)
+    s = x[pair.free]
+    p = pair.at(complex(g), omega)
+    d_x = np.zeros_like(x)
+    d_x[pair.free] = complex(ct) * ((p + p.T) @ s)
+    d_g = complex(ct) * (s @ (pair.d_gamma(omega) @ s))
+    return d_x, np.asarray(d_g, complex)
+
+
+@functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
+def _norm(spec: _Spec, leaves, freq, x, g):
+    return jax.pure_callback(
+        lambda *args: _norm_forward(spec, *args),
+        jax.ShapeDtypeStruct((), jnp.complex128),
+        leaves,
+        freq,
+        x,
+        g,
+        vmap_method="sequential",
+    )
+
+
+def _norm_fwd(spec, leaves, freq, x, g):
+    return _norm(spec, leaves, freq, x, g), (leaves, freq, x, g)
+
+
+def _norm_bwd(spec, residual, ct):
+    leaves, freq, x, g = residual
+    shapes = (
+        jax.ShapeDtypeStruct(np.shape(x), x.dtype),
+        jax.ShapeDtypeStruct((), jnp.complex128),
+    )
+    d_x, d_g = jax.pure_callback(
+        lambda *args: _norm_backward(spec, *args),
+        shapes,
+        leaves,
+        freq,
+        x,
+        g,
+        ct,
+        vmap_method="sequential",
+    )
+    return jax.tree.map(jnp.zeros_like, leaves), jnp.zeros_like(freq), d_x, d_g
+
+
+_norm.defvjp(_norm_fwd, _norm_bwd)
+
+
+def reciprocity_norm(
+    model: Model, result: PortModeResult, x: jax.Array, owner: str
+) -> jax.Array:
+    r"""The unconjugated power norm :math:`N = \tfrac12\int (E\times H)\cdot n\,dA`.
+
+    Of the one mode of ``result`` (a straight planar port mode at one
+    frequency) with DOF vector ``x`` on the section, as the host pairing
+    :math:`N = c\,x^T (G + \gamma T)\,x` with the propagation constant of
+    ``result``. It differentiates in ``x`` and :math:`\gamma` (one custom VJP);
+    the matrices are built on host from the model's concrete leaves, so the
+    call also stages.
+
+    Raises:
+        NonDifferentiableError: The node coordinates, ``mu_r`` or ``axes`` of
+            the model are traced.
+    """
+    assert result.e_field is not None  # noqa: S101 - checked by the caller
+    sec = result.e_field._space  # noqa: SLF001
+    if is_traced(model.mesh.nodes):
+        raise NonDifferentiableError(
+            _LOSSY_NODES.format(
+                owner=owner, what="the node coordinates", path="mesh.nodes"
+            )
+        )
+    paths, treedef = jax.tree.flatten_with_path(model)
+    leaves = [leaf for _, leaf in paths]
+    traced = tuple(i for i, leaf in enumerate(leaves) if is_traced(leaf))
+    for i in traced:
+        name = jax.tree_util.keystr(paths[i][0])
+        if any(key in name for key in _NU_LEAVES):
+            raise NonDifferentiableError(
+                _LOSSY_NODES.format(
+                    owner=owner, what="the permeability or axes", path=name
+                )
+            )
+    spec = _Spec(
+        result.port,
+        np.zeros(0),
+        (_Mode(None, sec.order), _Mode(None, sec.order)),
+        treedef,
+        tuple(None if i in traced else leaves[i] for i in range(len(leaves))),
+        traced,
+    )
+    return _norm(
+        spec,
+        tuple(leaves[i] for i in traced),
+        jnp.atleast_1d(jnp.asarray(result.frequency, jnp.float64))[:1],
+        jnp.asarray(x, jnp.complex128),
+        jnp.asarray(jnp.atleast_1d(result.gamma)[0], jnp.complex128),
+    )

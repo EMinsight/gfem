@@ -416,10 +416,15 @@ def test_a_section_without_a_tensor_raises_naming_the_port(mesh, potential):
     ("loss", "match"),
     [({"tan_delta": 1e-3}, "tan_delta"), ({"conductivity": 1.0}, "conductivity")],
 )
-def test_a_lossy_section_raises(mesh, potential, loss, match):
-    model = _optical(mesh, _crystal(X_CUT, LN_OPTICAL), **loss)
-    with pytest.raises(NotImplementedError, match=match):
-        _shift(model, potential)
+def test_a_lossy_crystal_region_raises(mesh, potential, loss, match):
+    # the coupling region must be lossless; its cladding may not be
+    crystal = gfem.Material(
+        eps_r=LN_OPTICAL, axes=X_CUT, electro_optic_tensor=R_LN, **loss
+    )
+    with pytest.raises(
+        NotImplementedError, match=rf"carries the electro-optic tensor and has.*{match}"
+    ):
+        _shift(_optical(mesh, crystal), potential)
 
 
 def test_crystal_axes_tilted_at_the_port_raise(mesh, potential):
@@ -488,7 +493,7 @@ def test_a_sequence_of_frequencies_or_an_unknown_port_raises(model, potential):
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
 def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
-    # the weights are those of a lossless section: a loss derivative is not there
+    # the crystal carries the coupling: its loss would enter the permittivity change
     def shift(x):
         crystal = gfem.MaterialField(
             eps_r=jnp.asarray(LN_OPTICAL),
@@ -499,7 +504,8 @@ def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
         return _shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt
 
     with pytest.raises(
-        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+        NotImplementedError,
+        match=rf"carries the electro-optic tensor and has a traced {name}",
     ):
         jax.grad(shift)(jnp.zeros(3))
 
@@ -595,3 +601,163 @@ def test_a_traced_crystal_outside_the_potential_raises_naming_the_port(tmp_path,
 
     with pytest.raises(ValueError, match=r"wave port 'p'.*Point \(.*outside the mesh"):
         jax.grad(delta)(jnp.asarray(model.mesh.nodes))
+
+
+# --- a lossy section ---------------------------------------------------------------
+
+#: A lossy cladding (loss tangent 0.05: the mode's attenuation is some 1e-2 of
+#: its index, well above the solver's round-off and far from a leaky mode).
+LOSS = 0.05
+
+
+def _uniform_eps(mesh, d, **clad):
+    """The section with ``d`` added to each principal permittivity of the crystal."""
+    return _optical(mesh, _crystal(X_CUT, tuple(np.array(LN_OPTICAL) + d)), **clad)
+
+
+def test_a_lossless_section_stays_real(shift):
+    assert np.isrealobj(np.asarray(shift.n_eff))
+    assert np.isrealobj(np.asarray(shift.delta_n_eff_per_volt))
+    assert np.isrealobj(np.asarray(shift.phase_per_length_per_volt))
+    assert "j" not in repr(shift)
+
+
+def test_a_lossy_cladding_makes_the_shift_and_the_index_complex(mesh, potential):
+    model = _uniform_eps(mesh, 0.0, tan_delta=LOSS)
+    lossy = _shift(model, potential)
+    assert np.iscomplexobj(np.asarray(lossy.n_eff))
+    assert np.iscomplexobj(np.asarray(lossy.delta_n_eff_per_volt))
+    assert np.iscomplexobj(np.asarray(lossy.phase_per_length_per_volt))
+    # e^{+i omega t}: a lossy mode decays, Im n_eff < 0
+    assert np.asarray(lossy.n_eff).imag < 0
+    # the length uses the real part, and the repr prints the complex values
+    assert float(lossy.v_pi_l) > 0
+    assert "j" in repr(lossy)
+
+
+def test_a_lossy_shift_equals_the_two_solve_central_difference(mesh):
+    # A uniform permittivity change d on the crystal region: the shift's
+    # sum of W_t : d I over the crystal triangles is d n_eff / d d, the central
+    # difference of two full mode solves at eps +- h. Truncation h^2 |n'''| / 6,
+    # round-off delta |n| / h with delta ~ 1e-12 (separate solves differ by
+    # that across thread counts). Measured |FD - shift| / |shift| at
+    # h = 1e-2, 3e-3, 1e-3:
+    # 1.0e-5, 9.2e-7, 1.0e-7 (the h^2 law: |n'''| ~ 0.1, truncation
+    # 2e-8 absolute at h = 1e-3); the round-off 1.5 delta |n| / h is 4e-9.
+    # The real part (0.2) is gated at 1e-6 relative; the imaginary part
+    # (7e-3, derivative far below its natural size) at the absolute
+    # allowance truncation + round-off = 2e-8 + 4e-9, rounded up to 3e-8.
+
+    from gfem._optical_shift import _mode_weights, _region_rows, _section, _wave_port
+
+    k0 = 2 * np.pi * FREQUENCY / scipy.constants.c
+
+    def n_eff(d):
+        model = _uniform_eps(mesh, d, tan_delta=LOSS)
+        result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    model = _uniform_eps(mesh, 0.0, tan_delta=LOSS)
+    faces, tets = _section(model, _wave_port(model, "p"))
+    rows = np.concatenate(
+        [at for name, at in _region_rows(mesh, tets).items() if name != "clad"]
+    )
+    _, _, weights, _ = _mode_weights(
+        model, "p", FREQUENCY, None, faces, tensor=True, lossy=True
+    )
+    predicted = np.asarray(weights)[rows].trace(axis1=1, axis2=2).sum()
+    h = 1e-3
+    difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=1e-6)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=3e-8)
+
+
+def test_the_unconjugated_weights_reduce_to_the_lossless_ones(model):
+    # On a lossless section E_t is in phase and E_n in quadrature, so the
+    # backward mode is the conjugate and N = 1 W: the same weights up to the
+    # round-off of the pairing's sparse sums and of the complex product, a few
+    # ulp (1e-15) times the number of terms of a sum (~1e3); the gate is 1e-10
+    # of the largest weight (measured 4e-16).
+    from gfem._optical_shift import _mode_weights, _section, _wave_port
+
+    faces, _ = _section(model, _wave_port(model, "p"))
+    result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    args = (model, "p", FREQUENCY, result, faces)
+    today = np.asarray(_mode_weights(*args, tensor=True)[2])
+    forced = np.asarray(_mode_weights(*args, tensor=True, _unconjugated=True)[2])
+    scale = np.abs(today).max()
+    assert np.abs(forced.real - today).max() < 1e-10 * scale
+    assert np.abs(forced.imag).max() < 1e-10 * scale
+
+
+def test_the_lossless_branch_is_unchanged_by_the_helper(model):
+    from gfem._optical_shift import _mode_weights, _section, _wave_port
+
+    faces, _ = _section(model, _wave_port(model, "p"))
+    result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    a = _mode_weights(model, "p", FREQUENCY, result, faces, tensor=True)
+    b = _mode_weights(model, "p", FREQUENCY, result, faces, tensor=True, lossy=False)
+    # the same operations on the same inputs
+    np.testing.assert_array_equal(np.asarray(a[2]), np.asarray(b[2]))
+
+
+def _lossy_shift(coarse, clad, crystal=None):
+    optical = _optical(coarse, crystal or _crystal(X_CUT, LN_OPTICAL))
+    optical = optical.replace(materials={**optical.materials, "clad": clad})
+    return _shift(optical, _potential(coarse)).delta_n_eff_per_volt
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_shift_gradient_matches_finite_differences(coarse, part):
+    # Gradients of Re and Im of the shift in the crystal's principal
+    # permittivities (a lossless region), in the cladding's loss tangent and in
+    # the imaginary part of its permittivity (the lossy region). Fourth-order
+    # differences: truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h with
+    # delta ~ 1e-12 of one mode solve.
+    def of_eps(p):
+        crystal = gfem.MaterialField(
+            eps_r=p, axes=X_CUT, electro_optic_tensor=jnp.asarray(R_LN)
+        )
+        clad = gfem.Material(eps_r=N_OX**2, tan_delta=LOSS)
+        return part(_lossy_shift(coarse, clad, crystal))
+
+    def of_tan(x):
+        return part(
+            _lossy_shift(
+                coarse, gfem.MaterialField(eps_r=jnp.asarray(N_OX**2), tan_delta=x)
+            )
+        )
+
+    def of_imag(x):
+        return part(_lossy_shift(coarse, gfem.MaterialField(eps_r=N_OX**2 - 1j * x)))
+
+    eps = jnp.asarray(LN_OPTICAL)
+    rng = np.random.default_rng(11)
+    assert_gradient_matches(of_eps, eps, unit_directions(rng, eps.shape, 2), step=3e-4)
+    # Im of the shift is 7e-3 and its derivative in the loss tangent 6e-6, far
+    # below the natural size: the round-off allowance 1.5 delta |J| / (h |J'|)
+    # = 1.5e-12 * 7e-3 / (1e-3 * 6e-6) = 1.8e-6 relative (measured 4.4e-6
+    # at h = 1e-3), so that quantity is gated at 1e-5.
+    rel = 1e-5 if part is jnp.imag else 1e-6
+    assert_gradient_matches(
+        of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=1e-3, rel=rel
+    )
+    assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
+
+
+def test_traced_nodes_on_a_lossy_section_raise(coarse):
+    potential = _potential(coarse)
+    clad = gfem.Material(eps_r=N_OX**2, tan_delta=LOSS)
+    optical = _optical(coarse, _crystal(X_CUT, LN_OPTICAL))
+    optical = optical.replace(materials={**optical.materials, "clad": clad})
+
+    def shift(nodes):
+        moved = optical.replace(mesh=Mesh(nodes, coarse._topology))
+        return jnp.real(_shift(moved, potential).delta_n_eff_per_volt)
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"lossy section.*not available.*stop_gradient",
+    ):
+        jax.grad(shift)(jnp.asarray(coarse.nodes))

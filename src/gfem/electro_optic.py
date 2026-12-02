@@ -40,6 +40,8 @@ from gfem._optical_shift import (
     _region_rows,
     _request,
     _section,
+    _section_lossy,
+    _traced_loss,
     _wave_port,
 )
 from gfem._pytree import register_fields
@@ -96,19 +98,21 @@ class ElectroOpticShift:
         :math:`L` is ``v_pi_l / L``; ``v_pi_l * 100`` is in V cm.
         """
         wavelength = scipy.constants.c / self.frequency
-        return wavelength / (2 * jnp.abs(self.delta_n_eff_per_volt))
+        return wavelength / (2 * jnp.abs(jnp.real(self.delta_n_eff_per_volt)))
 
     def __repr__(self) -> str:
         try:
-            n = float(np.asarray(self.n_eff))
-            dn = float(np.asarray(self.delta_n_eff_per_volt))
+            n = np.asarray(self.n_eff).item()
+            dn = np.asarray(self.delta_n_eff_per_volt).item()
             vl = float(np.asarray(self.v_pi_l))
         except (TypeError, jax.errors.TracerArrayConversionError):
             return f"ElectroOpticShift(port {self.port!r}, mode {self.mode})"
+        n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
+        dn_text = f"{dn:.6g}" if np.isrealobj(dn) else f"({dn.real:.6g}{dn.imag:+.3g}j)"
         return (
             f"ElectroOpticShift(port {self.port!r}, mode {self.mode}, "
-            f"{self.frequency:.6g} Hz, n_eff {n:.6f}, delta_n_eff_per_volt "
-            f"{dn:.6g} /V, v_pi_l {vl:.6g} V m)"
+            f"{self.frequency:.6g} Hz, n_eff {n_text}, delta_n_eff_per_volt "
+            f"{dn_text} /V, v_pi_l {vl:.6g} V m)"
         )
 
 
@@ -178,7 +182,7 @@ def _crystal(
 
     Raises:
         ValueError: No element behind the section has a tensor.
-        NotImplementedError: The section is lossy.
+        NotImplementedError: A region with a tensor is lossy.
     """
     mesh = model.mesh
     rows, eps, r = [], [], []
@@ -186,17 +190,17 @@ def _crystal(
     for region, at in regions.items():
         material = model.materials[region]
         pos = np.searchsorted(mesh.elements(region), tets[at])
-        loss = _lossy(material, pos)
-        if loss is not None:
-            raise NotImplementedError(
-                f"{_OWNER}: region {region!r} of wave port {port!r}'s section has "
-                f"{loss}. The first-order shift weighs Re(E E^H), which holds for "
-                "a lossless section only: give the section's regions a real eps_r "
-                "with no tan_delta or conductivity (an optical window or "
-                "EM-excluded electrodes keep the loss out of the section)."
-            )
         if material.electro_optic_tensor is None:
             continue
+        loss = _lossy(material, pos) or _traced_loss(material)
+        if loss is not None:
+            raise NotImplementedError(
+                f"{_OWNER}: region {region!r} of wave port {port!r}'s section "
+                f"carries the electro-optic tensor and has {loss}. The coupling "
+                "region must be lossless (its permittivity change needs a real "
+                "eps_r); lossy electrodes, heaters or claddings around it are "
+                "allowed."
+            )
         rows.append(at)
         eps.append(_permittivity(material, pos))
         r.append(_tensor(material, pos))
@@ -436,7 +440,14 @@ def electro_optic_shift(
     owner = f"{_OWNER} (wave port {port!r})"
     field = _static_field(potential, model.mesh, tets[rows], owner)
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, request.mode, faces, tensor=True, owner=_OWNER
+        model,
+        port,
+        f,
+        request.mode,
+        faces,
+        tensor=True,
+        owner=_OWNER,
+        lossy=_section_lossy(model, tets),
     )
     eta = jnp.einsum("nIk,nk->nI", r, field)[:, _VOIGT_ROW]
     delta_eps = -eps @ eta @ eps
