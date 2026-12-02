@@ -135,6 +135,9 @@ class AcoustoOpticShift:
     photoelastic_per_volt: jax.Array
     electro_optic_per_volt: jax.Array
     phase_per_length_per_volt: jax.Array
+    # the shift with the real part of the weights (None on a lossless section,
+    # where the weights are real already): the phase-modulation amplitude
+    _real_weight_delta: jax.Array | None = None
 
     @property
     def v_pi_l(self) -> jax.Array:
@@ -143,9 +146,16 @@ class AcoustoOpticShift:
         :math:`V_\pi L = \lambda / (2\,|\delta n|)`, :math:`\lambda = c/f` the
         optical wavelength: the amplitude of the drive times the length that
         turns the phase by :math:`\pi`; infinite for a zero shift. ``(n_f,)``.
+        On a lossy section :math:`\delta n` is the shift with the real part of
+        the weights, :math:`|\sum_t \mathrm{Re}\,W_t : \Delta\hat\varepsilon_t|`
+        (the phase modulation; the acoustic phasor stays complex), not the
+        modulus of ``delta_n_eff_per_volt``.
         """
         wavelength = scipy.constants.c / self.frequency
-        return wavelength / (2 * jnp.abs(self.delta_n_eff_per_volt))
+        delta = self._real_weight_delta
+        if delta is None:
+            delta = self.delta_n_eff_per_volt
+        return wavelength / (2 * jnp.abs(delta))
 
     def __repr__(self) -> str:
         head = f"AcoustoOpticShift(port {self.port!r}, mode {self.mode}"
@@ -172,6 +182,7 @@ register_fields(
         "photoelastic_per_volt",
         "electro_optic_per_volt",
         "phase_per_length_per_volt",
+        "_real_weight_delta",
     ),
 )
 
@@ -795,12 +806,23 @@ def acousto_optic_shift(
         lossy=_section_lossy(model, tets),
     )
     if mean_s is not None:
-        eta = jnp.einsum("nIJ,fnJ->fnI", crystal.p[ip], mean_s)
-        pe = _contribution(weights[rows[ip]], crystal.eps[ip], eta)
+        eta_s = jnp.einsum("nIJ,fnJ->fnI", crystal.p[ip], mean_s)
+        pe = _contribution(weights[rows[ip]], crystal.eps[ip], eta_s)
     if mean_e is not None:
-        eta = jnp.einsum("nIk,fnk->fnI", crystal.r[ir], mean_e)
-        er = _contribution(weights[rows[ir]], crystal.eps[ir], eta)
+        eta_e = jnp.einsum("nIk,fnk->fnI", crystal.r[ir], mean_e)
+        er = _contribution(weights[rows[ir]], crystal.eps[ir], eta_e)
     delta = pe + er
+    real_delta = None
+    if jnp.iscomplexobj(weights):
+        real_delta = jnp.zeros_like(delta)
+        if mean_s is not None:
+            real_delta = real_delta + _contribution(
+                jnp.real(weights[rows[ip]]), crystal.eps[ip], eta_s
+            )
+        if mean_e is not None:
+            real_delta = real_delta + _contribution(
+                jnp.real(weights[rows[ir]]), crystal.eps[ir], eta_e
+            )
     return AcoustoOpticShift(
         port=port,
         mode=found,
@@ -812,4 +834,5 @@ def acousto_optic_shift(
         photoelastic_per_volt=pe,
         electro_optic_per_volt=er,
         phase_per_length_per_volt=k0 * delta,
+        _real_weight_delta=real_delta,
     )

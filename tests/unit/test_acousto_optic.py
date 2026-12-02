@@ -923,6 +923,58 @@ def test_a_lossless_section_has_a_real_index_and_a_lossy_one_a_complex_index(
     assert "j" not in repr(shift)
 
 
+def test_v_pi_l_of_a_lossy_section_reads_the_real_part_of_the_weights(
+    coarse, acoustic_mesh
+):
+    # A uniform complex strain phasor c S_xx on the film is a constant
+    # permittivity change D = c d with d real, so the shift is c sum_t W_t : d
+    # and v_pi_l = lambda / (2 |sum_t Re W_t : D|). Both read one mode result,
+    # so the weights are the same numbers and the sums differ only in order:
+    # a few ulp of 1e2 terms, rtol 1e-12. The modulus of the complex shift
+    # differs from it by the imaginary parts of the weights: measured 2.1e-5
+    # relative, gated at 1e-6, five orders above the summation round-off.
+    from gfem._materials import _VOIGT_ROW
+    from gfem._optical_shift import _mode_weights, _section, _wave_port
+    from gfem.acousto_optic import _crystal as film_tensors
+
+    phasor = 1.0 + 0.5j
+    strains, fields = _lateral(np.full(2, STRAIN * phasor), np.zeros(2))
+    uniform = _uniform(acoustic_mesh, strains, fields)
+    base = _optical(coarse, _film(), tan_delta=LOSS)
+    mode = gfem.solve(base, gfem.PortMode("p", FREQUENCY))
+    shift = _shift(base, uniform, mode=mode)
+    faces, tets = _section(base, _wave_port(base, "p"))
+    _, _, weights, _ = _mode_weights(
+        base, "p", FREQUENCY, mode, faces, tensor=True, lossy=True
+    )
+    weights = np.asarray(weights)
+    assert np.iscomplexobj(weights)
+    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    rows = np.isin(tets, base.mesh.elements("film"))
+    voigt = np.zeros(6, complex)
+    voigt[0] = STRAIN * phasor
+    eta = np.asarray(crystal.p[0]) @ voigt
+    eps = np.asarray(crystal.eps[0])
+    d = -eps @ eta[_VOIGT_ROW] @ eps
+    wavelength = scipy.constants.c / FREQUENCY
+    real_shift = np.einsum("nij,ij->", weights[rows].real, d)
+    complex_shift = np.einsum("nij,ij->", weights[rows], d)
+    np.testing.assert_allclose(
+        complex_shift, np.asarray(shift.photoelastic_per_volt)[0], rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        np.asarray(shift.v_pi_l)[0], wavelength / (2 * abs(real_shift)), rtol=1e-12
+    )
+    assert abs(abs(real_shift) / abs(complex_shift) - 1) > 1e-6
+    # a lossless section: the real weights are the weights, the modulus as before
+    plain = _shift(_optical(coarse, _film()), uniform)
+    np.testing.assert_allclose(
+        plain.v_pi_l,
+        wavelength / (2 * np.abs(np.asarray(plain.delta_n_eff_per_volt))),
+        rtol=1e-14,
+    )
+
+
 def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     coarse, acoustic_mesh
 ):
@@ -936,8 +988,10 @@ def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     # its size 2.2e-6) at t = 10, 3, 1: 3.5e-7, 3.1e-8, 3.5e-9 and 4.9e-11,
     # 4.4e-12, 4.9e-13: the t^2 law, truncation. At t = 3 the truncation is
     # 3.1e-8 relative and the round-off bound 1.5e-12 * 3 / 3 / 3.4e-4 = 4.4e-9,
-    # so the real part is gated at 5e-8; the imaginary part at its truncation
-    # 4.4e-12 rounded up to 5e-12 (round-off on Im n_eff ~ 1e-2 is 5e-15).
+    # so the real part is gated at 5e-8. The round-off of a complex eigenvalue
+    # has an arbitrary phase, so the imaginary part carries the absolute error
+    # 1.5 * 1e-12 * 3.4 / 3 = 1.7e-12 as well: gated at truncation plus
+    # round-off, 4.4e-12 + 1.7e-12 = 6.1e-12, rounded up to 7e-12.
     from gfem._materials import _VOIGT_ROW, principal_tensor
     from gfem._optical_shift import _section, _wave_port
     from gfem.acousto_optic import _crystal as film_tensors
@@ -970,7 +1024,7 @@ def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     difference = (n_eff(t) - n_eff(-t)) / (2 * t)
     assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
     np.testing.assert_allclose(difference.real, predicted.real, rtol=5e-8)
-    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=5e-12)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=7e-12)
 
 
 def _lossy_oxide(mesh, film, tan):
