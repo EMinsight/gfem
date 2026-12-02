@@ -11,9 +11,9 @@ import contextlib
 import os
 import pathlib
 import shutil
-import tempfile
 import urllib.error
 import urllib.request
+import uuid
 import warnings
 
 __all__ = ["fetch"]
@@ -85,30 +85,77 @@ _FILES: dict[str, str] = {
 
 
 def _checkout(repo_path: str) -> pathlib.Path | None:
-    """The file in the source tree gfem runs from, or None outside a checkout."""
-    candidate = pathlib.Path(__file__).resolve().parents[2] / repo_path
+    """The file in the source tree gfem runs from, or None outside a checkout.
+
+    The tree is a checkout only when this module sits in ``<root>/src/`` and
+    ``<root>`` has a ``pyproject.toml``: an installed copy in ``site-packages``
+    can have a stray ``docs`` folder two levels up, which is not the repository.
+    """
+    return _checkout_in(pathlib.Path(__file__).resolve(), repo_path)
+
+
+def _checkout_in(module: pathlib.Path, repo_path: str) -> pathlib.Path | None:
+    """`_checkout` for a module file path ``module`` (split out to test layouts)."""
+    parents = module.parents
+    if len(parents) < 3 or parents[1].name != "src":
+        return None
+    root = parents[2]
+    if not (root / "pyproject.toml").is_file():
+        return None
+    candidate = root / repo_path
     return candidate if candidate.is_file() else None
 
 
-def _download(ref: str, repo_path: str) -> bytes:
-    with urllib.request.urlopen(f"{_HOST}/{ref}/{repo_path}", timeout=60) as response:  # noqa: S310
-        return response.read()
+def _download(
+    ref: str,
+    repo_path: str,
+    *,
+    name: str,
+    directory: pathlib.Path,
+    fall_back: bool = False,
+) -> bytes:
+    """The file's bytes at ``ref``.
+
+    An HTTP 404 propagates as it is when ``fall_back`` is true (the caller tries
+    another ref); every other failure is an `OSError` that says which file, which
+    URL and where to put the file by hand.
+    """
+    url = f"{_HOST}/{ref}/{repo_path}"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
+            return response.read()
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and fall_back:
+            raise
+        reason = f"HTTP {error.code}"
+        failure = error
+    except urllib.error.URLError as error:
+        reason = str(error.reason)
+        failure = error
+    raise OSError(
+        f"could not download {name!r} from {url} ({reason}); "
+        f"put it in {directory} by hand"
+    ) from failure
 
 
 def _write(content: bytes | pathlib.Path, target: pathlib.Path) -> None:
-    """Write ``content`` to ``target`` through a temporary file and a rename."""
-    handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
+    """Write ``content`` to ``target`` through a temporary file and a rename.
+
+    The temporary file is a uniquely named sibling opened for exclusive creation,
+    so the file it becomes has the permissions the process umask gives.
+    """
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
     try:
-        with os.fdopen(handle, "wb") as file:
+        with temporary.open("xb") as file:
             if isinstance(content, bytes):
                 file.write(content)
             else:
                 with content.open("rb") as source:
                     shutil.copyfileobj(source, file)
-        pathlib.Path(temporary).replace(target)
+        temporary.replace(target)
     except BaseException:
         with contextlib.suppress(OSError):
-            pathlib.Path(temporary).unlink()
+            temporary.unlink()
         raise
 
 
@@ -137,6 +184,9 @@ def fetch(name: str, directory: str | os.PathLike = ".") -> pathlib.Path:
     Raises:
         ValueError: ``name`` is not one of the documentation's files; the
             message lists them.
+        OSError: The download failed (no network, an HTTP error other than a
+            404 on the release tag); the message names the file and the URL and
+            says to put the file in ``directory`` by hand.
     """
     if name not in _FILES:
         known = ", ".join(sorted(_FILES))
@@ -154,19 +204,20 @@ def fetch(name: str, directory: str | os.PathLike = ".") -> pathlib.Path:
 
     release = gfem.__version__
     if "dev" in release or "+" in release:
-        _write(_download("main", repo_path), target)
+        content = _download("main", repo_path, name=name, directory=target.parent)
+        _write(content, target)
         return target
     try:
-        content = _download(release, repo_path)
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
+        content = _download(
+            release, repo_path, name=name, directory=target.parent, fall_back=True
+        )
+    except urllib.error.HTTPError:
         warnings.warn(
             f"{name!r} is not in the repository at tag {release}; "
             "downloaded from the main branch instead",
             UserWarning,
             stacklevel=2,
         )
-        content = _download("main", repo_path)
+        content = _download("main", repo_path, name=name, directory=target.parent)
     _write(content, target)
     return target

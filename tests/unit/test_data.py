@@ -2,6 +2,7 @@
 
 import email.message
 import io
+import os
 import pathlib
 import urllib.error
 import warnings
@@ -129,7 +130,43 @@ def test_another_http_error_is_not_swallowed(tmp_path, monkeypatch):
         raise urllib.error.HTTPError(url, 500, "Boom", email.message.Message(), None)
 
     monkeypatch.setattr(data.urllib.request, "urlopen", urlopen)
-    with pytest.raises(urllib.error.HTTPError):
+    with pytest.raises(OSError, match=r"line\.msh.*HTTP 500.*by hand") as error:
+        data.fetch("line.msh", tmp_path)
+    assert str(tmp_path) in str(error.value)
+    assert _url("0.2.0", "line.msh") in str(error.value)
+    assert isinstance(error.value.__cause__, urllib.error.HTTPError)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("version", ["0.2.0", "0.3.dev1"])
+def test_an_unreachable_network_names_the_file_the_url_and_the_directory(
+    tmp_path, monkeypatch, version
+):
+    _outside_a_checkout(monkeypatch)
+    monkeypatch.setattr(gfem, "__version__", version)
+
+    def urlopen(_url, **_options):
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(data.urllib.request, "urlopen", urlopen)
+    with pytest.raises(
+        OSError, match=r"line\.msh.*raw\.githubusercontent.*by hand"
+    ) as e:
+        data.fetch("line.msh", tmp_path)
+    assert "Name or service not known" in str(e.value)
+    assert str(tmp_path) in str(e.value)
+    assert isinstance(e.value.__cause__, urllib.error.URLError)
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_file_missing_on_main_too_is_an_error_naming_it(tmp_path, monkeypatch):
+    _outside_a_checkout(monkeypatch)
+    monkeypatch.setattr(gfem, "__version__", "0.2.0")
+    _urlopen(monkeypatch, {})  # every URL is a 404
+    with (
+        pytest.warns(UserWarning, match="main"),
+        pytest.raises(OSError, match=r"line\.msh.*by hand"),
+    ):
         data.fetch("line.msh", tmp_path)
     assert not list(tmp_path.iterdir())
 
@@ -158,3 +195,47 @@ def test_a_failed_write_leaves_no_half_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="rename failed"):
         data.fetch("line.msh", tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_a_fetched_file_follows_the_umask(tmp_path):
+    import stat
+
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits")
+    old = os.umask(0o027)
+    try:
+        path = data.fetch("line.msh", tmp_path)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o666 & ~0o027
+
+
+def test_the_source_checkout_is_the_root_of_a_src_layout(tmp_path):
+    root = tmp_path / "repo"
+    module = root / "src" / "gfem" / "data.py"
+    module.parent.mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "docs" / "x.msh").write_text("x", encoding="utf-8")
+    # No pyproject.toml: not a checkout, even though docs/x.msh exists.
+    assert data._checkout_in(module, "docs/x.msh") is None
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    assert data._checkout_in(module, "docs/x.msh") == root / "docs" / "x.msh"
+    assert data._checkout_in(module, "docs/other.msh") is None
+
+
+def test_an_installed_layout_is_not_a_checkout(tmp_path):
+    # site-packages/gfem/data.py with a stray docs folder and pyproject two
+    # levels up: parents[1] is "site-packages", not "src".
+    module = tmp_path / "lib" / "site-packages" / "gfem" / "data.py"
+    module.parent.mkdir(parents=True)
+    (tmp_path / "lib" / "docs").mkdir()
+    (tmp_path / "lib" / "docs" / "x.msh").write_text("x", encoding="utf-8")
+    (tmp_path / "lib" / "pyproject.toml").write_text("", encoding="utf-8")
+    assert data._checkout_in(module, "docs/x.msh") is None
+
+
+def test_the_installed_module_outside_a_checkout_gives_none(tmp_path, monkeypatch):
+    fake = tmp_path / "site-packages" / "gfem" / "data.py"
+    fake.parent.mkdir(parents=True)
+    monkeypatch.setattr(data, "__file__", str(fake))
+    assert data._checkout("docs/tutorials/data/line.msh") is None
