@@ -255,7 +255,7 @@ def side(
 
 def _volume_side(layout: _Layout, which: SideSpec) -> Side:
     who, active, mesh = layout.who, layout.active, layout.mesh
-    selected = selection(mesh, which, subject=f"{who}'s side") & active
+    selected = selection(mesh, which, subject=f"{who}'s side", measurement=who) & active
     if not selected.any():
         raise ValueError(
             f"{who}'s side selects no element of the thermal domain, so it has no "

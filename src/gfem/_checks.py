@@ -18,6 +18,29 @@ def is_traced(value: Any) -> bool:
     return any(isinstance(leaf, Tracer) for leaf in jax.tree.leaves(value))
 
 
+def host_values(value: Any, message: str) -> np.ndarray:
+    """``value`` as float64 numbers, at its value if `jax.grad` traces it.
+
+    A value computed inside `jax.grad` or `jax.jvp` (eagerly) has a value to
+    read: it is taken through `jax.lax.stop_gradient`, so what is read from it
+    is a constant of the derivative. A value of `jax.jit` or `jax.vmap` has
+    none.
+
+    Args:
+        value: An array, or a tracer of one.
+        message: The ``TypeError``'s message when there is no value.
+
+    Raises:
+        TypeError: ``value`` is staged by `jax.jit` or batched by `jax.vmap`.
+    """
+    if is_traced(value):
+        value = jax.lax.stop_gradient(value)
+    try:
+        return np.asarray(value, float)
+    except jax.errors.TracerArrayConversionError:
+        raise TypeError(message) from None
+
+
 def is_staging() -> bool:
     """Whether JAX is staging operations here (inside `jax.jit`, a scan body).
 

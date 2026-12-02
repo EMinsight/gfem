@@ -85,10 +85,11 @@ z_pi = gfem.characteristic_impedance(mode, current_path=loop)
 z_vi = gfem.characteristic_impedance(mode, v_path, current_path=loop)
 ```
 
-A wave port with a `voltage_path` already holds $Z_{PV}$ as `mode.Z_PV`, and
-`result.port_modes["p1"]` takes the place of `mode`.
-`characteristic_impedance` raises `gfem.NonDifferentiableError` on a traced
-`PortMode`: differentiate `mode.Z_PV` instead.
+A wave port with a `voltage_path` holds $Z_{PV}$ as `mode.Z_PV`, and
+`result.port_modes["p1"]` stands for `mode`.
+`characteristic_impedance` differentiates, except by node coordinates, the
+$\mu_r$ beside the port, a bend or a PML (use `mode.Z_PV`), and refuses
+`jax.jit`.
 
 ## Power through a surface
 

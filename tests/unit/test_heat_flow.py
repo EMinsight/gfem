@@ -412,6 +412,27 @@ def test_the_node_coordinates_raise_under_grad(solved):
         jax.grad(objective)(jnp.asarray(model.mesh.nodes))
 
 
+def test_a_predicate_side_on_traced_nodes_reads_their_values(solved):
+    # the predicate is read on the values of the nodes: under jax.grad it is
+    # the node coordinates that are refused, as for a named side; under
+    # jax.jit they have no values to select the side with
+    model, result = solved
+
+    def objective(nodes):
+        mesh = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(model.mesh), [nodes]
+        )
+        return gfem.heat_flow(
+            result, lambda c: c[:, 1] < 1.5e-6, model=model.replace(mesh=mesh)
+        )
+
+    nodes = jnp.asarray(model.mesh.nodes)
+    with pytest.raises(gfem.NonDifferentiableError, match="mesh node coordinates"):
+        jax.grad(objective)(nodes)
+    with pytest.raises(TypeError, match=r"heat_flow.*jax\.jit.*region"):
+        jax.jit(objective)(nodes)
+
+
 # --- the residual's face load: what face heat will read ---------------------------
 
 

@@ -473,6 +473,44 @@ class LineModeSpace:
                 weights[i, j] = gf(mip)
         return dofs, weights
 
+    def point_gradients(self, local: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The derivative of the field along the line at points, per DOF.
+
+        The companion of `point_columns` (same DOF numbers, same order).
+
+        Args:
+            local: Coordinates along ``t`` ``(n,)``, local units.
+
+        Returns:
+            ``grads (n, k)`` with ``grads[p] @ x[dofs[p]]`` the derivative of
+            ``u`` along ``t`` at point ``p``, and ``elements (n,)`` the segment
+            of the section holding it (-1 off the line).
+        """
+        points = np.asarray(local, float)
+        mips = [self.mesh(float(t)) for t in points]
+        owners = [
+            list(self.space.GetDofNrs(ngs.ElementId(ngs.VOL, mip.nr)))
+            if mip.nr >= 0
+            else []
+            for mip in mips
+        ]
+        width = max((len(d) for d in owners), default=0)
+        grads = np.zeros((len(mips), width), complex)
+        gf = ngs.GridFunction(self.space)
+        values = gf.vec.FV().NumPy()
+        for i, (mip, element) in enumerate(zip(mips, owners, strict=True)):
+            for j, dof in enumerate(element):
+                if dof < 0:  # an unnumbered DOF of the element
+                    continue
+                values[:] = 0.0
+                values[dof] = 1.0
+                grads[i, j] = np.asarray(ngs.grad(gf)(mip)).reshape(-1)[0]
+        elements = np.array(
+            [int(self.element_segment[mip.nr]) if mip.nr >= 0 else -1 for mip in mips],
+            np.int64,
+        )
+        return grads, elements
+
     def evaluate(self, coeffs: np.ndarray, local: np.ndarray) -> np.ndarray:
         """``u`` at coordinates ``t`` along the line; zero off it.
 

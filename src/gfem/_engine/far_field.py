@@ -311,7 +311,10 @@ def exterior_layer(
         used[np.unique(tets[support])] = True
         chi[~used] = 0.0
     else:
-        selected = selection(mesh, side, refuse_surfaces="power_flow") & support
+        selected = (
+            selection(mesh, side, measurement="far_field", refuse_surfaces="power_flow")
+            & support
+        )
         if not selected.any():
             raise ValueError(
                 "far_field's side selects no element of the field's support: "

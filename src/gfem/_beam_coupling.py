@@ -30,7 +30,7 @@ import numpy as np
 
 from gfem import _curved as curved
 from gfem._adjoint.measure import measure
-from gfem._checks import is_traced, require_fixed_frequency
+from gfem._checks import require_fixed_frequency
 from gfem._dim2 import refuse_entry
 from gfem._field_kernels import (
     Role,
@@ -50,7 +50,6 @@ from gfem._sources import (
     IncidentField,
     LaguerreGaussianBeam,
 )
-from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -165,7 +164,10 @@ def beam_coupling(
             `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
             `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result``, ``beam`` or ``model`` is of the wrong type,
-            or ``side`` is neither names, a predicate nor ``None``.
+            or ``side`` is neither names, a predicate nor ``None``; or the
+            side is a predicate and the node coordinates are computed inside
+            `jax.jit` or `jax.vmap` (name the regions, or call outside
+            `jax.jit`).
         KeyError: ``name`` is neither an excited port nor a source.
         RegionNotFoundError: A named region does not exist.
         ValueError: No field of ``name`` was kept; the model has no PML
@@ -177,8 +179,7 @@ def beam_coupling(
             satisfies; the beam carries no power into the side; an
             `gfem.IncidentField` beam's layer has moved from the imported
             mesh.
-        NonDifferentiableError: The side is a predicate while the node
-            coordinates are traced; and, while `jax.grad` traces it, the
+        NonDifferentiableError: While `jax.grad` traces it, the
             field's ``omega`` or a material of the layer.
     """
     from gfem.model import Model
@@ -227,16 +228,13 @@ def beam_coupling(
     incident = isinstance(source, INCIDENT)
     part = "scattered" if incident else "total"
     fields = [result.e_field(f, name, part=part) for f in frequencies]
-    if callable(names) and is_traced((fields[0].mesh.nodes, model.mesh.nodes)):
-        raise NonDifferentiableError(
-            "beam_coupling's side is a predicate on element centroids, which "
-            "needs the node coordinates as numbers, but they are computed inside "
-            "jax.grad, jax.jit or jax.vjp here: name the side's volume regions "
-            "instead, so that its surface is known before the transformation runs."
-        )
     out = []
     for field, frequency in zip(fields, frequencies, strict=True):
         concrete = concrete_field(field)
+        # the kernel rebuilds field and model from one node input: compare here
+        importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
+            field, model
+        )
         nodes = np.asarray(concrete.mesh.nodes)
         layer = engine("beam_coupling").coupling_layer(
             concrete, model, names, beam, frequency, nodes=nodes, incident=incident

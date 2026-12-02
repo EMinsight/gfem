@@ -786,6 +786,8 @@ class PortModeRule:
                 unit=unit,
                 traced_nodes=is_traced(self._model.mesh.nodes),
                 bend=bend,
+                real=self._real_space,
+                motion=self._node_motion,
             )
         hz = polarization == "Hz"
         return PortModeResult(
@@ -817,30 +819,122 @@ class PortModeRule:
             point_read: The space is for a point read (`PortModeField.at`).
 
         Raises:
-            NonDifferentiableError: A point is read while the node coordinates
-                are traced by differentiation: a point value on a moving
-                section is not available.
-            TypeError: They are traced by `jax.jit`.
+            TypeError: The node coordinates are traced by `jax.jit` or batched
+                by `jax.vmap` and a point is read.
         """
         model = self._model
         nodes = model.mesh.nodes
         if is_traced(nodes):
             staged = partial_eval.DynamicJaxprTracer
-            if any(isinstance(x, staged) for x in jax.tree.leaves(nodes)):
+            if point_read and any(
+                isinstance(x, staged) for x in jax.tree.leaves(nodes)
+            ):
                 raise TypeError(_AT_STAGED)
-            if point_read:
-                raise NonDifferentiableError(_AT_NODES)
             from gfem.optomechanics import _host_nodes
 
-            model = model.replace(mesh=model.mesh.with_nodes(_host_nodes(model.mesh)))
+            try:
+                values = _host_nodes(model.mesh)
+            except TypeError:
+                raise TypeError(_AT_BATCHED if point_read else _LOCATE_STAGED) from None
+            model = model.replace(mesh=model.mesh.with_nodes(values))
         return self._geometry(model)
 
+    def _real_space(self) -> PortModeSpace:
+        """The solve's own space at the model's values, for a traced field.
 
-_AT_NODES = (
-    "PortModeField.at reads the mode at fixed points while gfem differentiates the "
-    "node coordinates: the derivative of a point value on a moving section is not "
-    "available in this version. Differentiate gamma, n_eff or Z_PV, or wrap the "
-    "node coordinates in jax.lax.stop_gradient."
+        The located space (`_locate`) has placeholder material arrays, so the
+        magnetic field and the power, which read the inverse permeability, the
+        bend's metric and the layer, need this one. Built from the values of
+        the model (host numbers): a derivative of the functionals that read
+        them is not available, so what they read must not be traced.
+
+        Raises:
+            NonDifferentiableError: The node coordinates, the permeability of
+                a region beside the port, the bend or the layer are traced by
+                differentiation.
+            TypeError: The model is traced by `jax.jit`.
+        """
+        model = self._model
+        bend = self.problem.bend
+        read = _section_regions(model, self.port)
+        traced = [
+            what
+            for what, value in (
+                ("node coordinates", model.mesh.nodes),
+                (
+                    "mu_r",
+                    [getattr(model.materials[r], "mu_r", None) for r in sorted(read)],
+                ),
+                ("bend", None if bend is None else (bend.radius, bend.at)),
+                ("PML", model.pml),
+            )
+            if is_traced(value)
+        ]
+        if traced:
+            raise NonDifferentiableError(
+                f"characteristic_impedance of a traced port mode reads the "
+                f"{' and '.join(traced)} of the section at their values, so it "
+                "is not differentiable by them in this version. Z_PV along the "
+                "port's voltage_path (PortModeResult.Z_PV, "
+                "WavePort(voltage_path=...)) is; or wrap them in "
+                "jax.lax.stop_gradient."
+            )
+
+        def host(x: Any) -> Any:
+            if not is_traced(x):
+                return x
+            try:
+                return np.asarray(jax.lax.stop_gradient(x))
+            except jax.errors.TracerArrayConversionError:
+                raise TypeError(_REAL_STAGED) from None
+
+        concrete = jax.tree.map(host, model)
+        lead = lead_port(self._ports)
+        stretch = _pml.stretch(concrete, self.problem.frequency)
+        section = port_section(concrete, lead, stretch, bend)
+        space = mode_space(section, self.options.order, self.problem.polarization)
+        assert isinstance(space, PortModeSpace)  # noqa: S101 - a planar port
+        return space
+
+    def _node_motion(self, section: PortSection | LineSection) -> jax.Array | None:
+        r"""The traced motion of ``section``'s nodes in its local plane, or ``None``.
+
+        :math:`\Delta = x - \mathrm{stop\_gradient}(x)`, zero in value and with
+        the identity as derivative, on the section's nodes in the section's
+        local units and fixed frame: ``(n_points, 2)`` on a planar section,
+        ``(n_points,)`` along the tangent of a line. ``None`` when the node
+        coordinates are not traced. A motion along the port normal moves no
+        point of the section and is dropped.
+        """
+        mesh = self._model.mesh
+        if not is_traced(mesh.nodes):
+            return None
+        if isinstance(section, LineSection):
+            segments = mesh._topology.surface_elements[section.faces]  # noqa: SLF001
+            used = np.unique(segments)
+            axes = section.frame[0]
+        else:
+            used = np.unique(np.asarray(mesh.triangles)[section.faces])
+            axes = section.frame[:2].T
+        x = jnp.asarray(mesh.nodes)
+        delta = (x - jax.lax.stop_gradient(x))[used] / section.scale
+        return delta @ jnp.asarray(axes)
+
+
+_REAL_STAGED = (
+    "characteristic_impedance of a port mode needs the section's material "
+    "values, and the model is traced by jax.jit or jax.vmap. Call it outside "
+    "them, or inside jax.grad alone."
+)
+_LOCATE_STAGED = (
+    "A port mode's field is placed on the section from the values of the node "
+    "coordinates, and they are traced by jax.jit or batched by jax.vmap. Call "
+    "it outside them, or inside jax.grad alone."
+)
+_AT_BATCHED = (
+    "PortModeResult.e_field.at locates the points on the values of the node "
+    "coordinates, which jax.vmap batches: map over the points outside the "
+    "transformation, or give each batch member its own call."
 )
 _AT_STAGED = (
     "PortModeResult.e_field.at needs concrete node coordinates to locate the "
@@ -2946,12 +3040,59 @@ def path_current(
     ``gamma[i]`` (1/m) and ``frequency[i]`` (Hz). ``name`` is the wave port
     the field belongs to and ``subject`` what reads it, for messages.
     """
-    rule = _voltage_rule(space.section, path, name, "current_path", subject)
-    pts, wts = rule
-    hn, ht = space.magnetic_parts(basis.T, pts)
-    ln = np.einsum("kpc,pc->k", hn, wts[:, :2])
-    lt = np.einsum("kpc,pc->k", ht, wts[:, :2])
+    ln, lt = current_functionals(space, basis, path, name, subject)
     s = space.section.scale
     omega = 2 * math.pi * np.asarray(frequency, float)
     g = np.asarray(gamma) * s  # per local unit
     return 1j / (omega * scipy.constants.mu_0 * s) * (coords @ ln + g * (coords @ lt))
+
+
+def path_rows(
+    space: PortModeSpace,
+    rule: tuple[np.ndarray, np.ndarray],
+    parts: Callable[[np.ndarray, np.ndarray], Sequence[np.ndarray]],
+    weights: Sequence[np.ndarray],
+) -> list[np.ndarray]:
+    r"""Line integrals along a path as rows over the full DOF vector.
+
+    ``parts(coefficients, local)`` gives arrays ``(m, n, c)`` of the field
+    parts at plane points for ``m`` coefficient vectors (`PortModeSpace.evaluate`,
+    `PortModeSpace.magnetic_parts`); row ``i`` sums ``parts[i]`` against
+    ``weights[i]`` (``(n, c)``) over the path's points. A point reads only
+    the DOFs of the element that holds it, so each point is evaluated on the
+    unit vectors of those DOFs instead of on all of them.
+    """
+    pts, _ = rule
+    n_dof = space.space.ndof
+    dofs, _ = space.point_columns(pts)
+    rows = [np.zeros(n_dof, complex) for _ in weights]
+    for p in range(len(pts)):
+        owned = np.unique(dofs[p])
+        units = np.zeros((len(owned), n_dof))
+        units[np.arange(len(owned)), owned] = 1.0
+        for row, part, weight in zip(
+            rows, parts(units, pts[p : p + 1]), weights, strict=True
+        ):
+            row[owned] += part[:, 0, :] @ weight[p]
+    return rows
+
+
+def current_functionals(
+    space: PortModeSpace,
+    basis: np.ndarray,
+    path: np.ndarray,
+    name: str,
+    subject: str = "WavePort",
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""The two parts of :math:`I = \int H \cdot dl` for each basis column.
+
+    :math:`I = \frac{i}{\omega \mu_0 s}(c \cdot l_n + \gamma s\, c \cdot l_t)`
+    for a field of coordinates :math:`c` (`path_current`); :math:`l_n` and
+    :math:`l_t` are the line integrals of :math:`h_n` and :math:`h_t` of
+    `PortModeSpace.magnetic_parts`.
+    """
+    pts, wts = _voltage_rule(space.section, path, name, "current_path", subject)
+    hn, ht = space.magnetic_parts(basis.T, pts)
+    ln = np.einsum("kpc,pc->k", hn, wts[:, :2])
+    lt = np.einsum("kpc,pc->k", ht, wts[:, :2])
+    return ln, lt

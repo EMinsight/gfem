@@ -4,8 +4,7 @@ The field's DOF vector differentiates with respect to the face's node
 coordinates at fixed DOFs (the Lagrangian derivative). The check is a
 phase-invariant quadratic form of the vector on the slab guide, against a
 fourth-order central difference over moved nodes and a fresh solve; an
-objective that depends on the phase of the field, and a point read (`at`),
-raise.
+objective that depends on the phase of the field raises.
 """
 
 from pathlib import Path
@@ -79,13 +78,4 @@ def test_a_phase_dependent_objective_under_node_gradients_raises():
 
     # raised on the host in the backward pass: jax.grad hands it on
     with pytest.raises(jax.errors.JaxRuntimeError, match="through the field's phase"):
-        jax.grad(objective)(jnp.asarray(NODES))
-
-
-def test_a_point_read_under_node_gradients_still_raises():
-    def objective(nodes):
-        field = solve_at(nodes).e_field
-        return jnp.abs(field.at([0.0, 0.0, 0.0])[0, 0])
-
-    with pytest.raises(gfem.NonDifferentiableError, match=r"PortModeField\.at"):
         jax.grad(objective)(jnp.asarray(NODES))

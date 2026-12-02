@@ -813,6 +813,50 @@ class PortModeSpace:
                 weights[i, 2, j] = en(mip)
         return dofs, weights
 
+    def point_gradients(self, local: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        r"""The in-plane gradient of the field at plane points, per DOF.
+
+        The companion of `point_columns` (same DOF numbers, same order): the
+        field's first derivatives in the plane, in local units, as a linear map
+        of the full DOF vector, and the section triangle holding each point.
+        NGSolve returns the four values of :math:`\nabla E_t` as
+        :math:`(\partial_u E_u,\ \partial_u E_v,\ \partial_v E_u,\ \partial_v E_v)`:
+        the derivative direction runs slowest.
+
+        Args:
+            local: Plane coordinates ``(n, 2)`` in local units.
+
+        Returns:
+            ``grads (n, 3, 2, k)`` with ``grads[p, c, d] @ x[dofs[p]]`` the
+            derivative of component ``c`` of :math:`(E_u, E_v, E_n)` along
+            ``d`` (``u``, ``v``) at point ``p``, and ``elements (n,)`` the
+            row of ``section.triangles`` holding it (-1 off the cross-section;
+            NGSolve numbers the elements as the triangles were added).
+        """
+        points = np.asarray(local, float)
+        mips = [self.mesh(float(x), float(y)) for x, y in points]
+        owners = [
+            list(self.space.GetDofNrs(ngs.ElementId(ngs.VOL, mip.nr)))
+            if mip.nr >= 0
+            else []
+            for mip in mips
+        ]
+        width = max((len(d) for d in owners), default=0)
+        grads = np.zeros((len(mips), 3, 2, width), complex)
+        gf = ngs.GridFunction(self.space)
+        et, en = gf.components
+        values = gf.vec.FV().NumPy()
+        for i, (mip, element) in enumerate(zip(mips, owners, strict=True)):
+            for j, dof in enumerate(element):
+                if dof < 0:  # an unnumbered DOF of the element
+                    continue
+                values[:] = 0.0
+                values[dof] = 1.0
+                grads[i, :2, :, j] = np.asarray(ngs.grad(et)(mip)).reshape(2, 2).T
+                grads[i, 2, :, j] = ngs.grad(en)(mip)
+        elements = np.array([mip.nr for mip in mips], np.int64)
+        return grads, elements
+
     def magnetic_parts(
         self, coeffs: np.ndarray, local: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:

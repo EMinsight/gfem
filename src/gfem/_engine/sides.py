@@ -8,17 +8,50 @@ module turns either into a per-tetrahedron mask.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from gfem._checks import host_values, is_traced
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
 
-__all__ = ["SideSpec", "selection"]
+__all__ = ["SideSpec", "predicate_nodes", "require_predicate_nodes", "selection"]
 
 #: A side: names, or a centroid predicate.
 SideSpec = tuple[str, ...] | Callable[[np.ndarray], np.ndarray]
+
+
+def predicate_nodes(nodes: Any, measurement: str) -> np.ndarray:
+    """The node coordinates a predicate side is read on, as numbers (m).
+
+    Raises:
+        TypeError: The coordinates are computed inside `jax.jit` or
+            `jax.vmap`, which have no values to read.
+    """
+    return host_values(
+        nodes,
+        f"{measurement}: a predicate on element centroids needs the node "
+        "coordinates as numbers, but they are computed inside jax.jit or "
+        "jax.vmap here: name the volume regions instead, or call "
+        f"{measurement} outside jax.jit and jax.vmap (under jax.grad the "
+        "predicate reads their values).",
+    )
+
+
+def require_predicate_nodes(side: SideSpec, nodes: Any, measurement: str) -> None:
+    """Raise if ``side`` is a predicate and ``nodes`` have no values to read.
+
+    For a measurement that fixes its elements from the imported mesh at trace
+    time: a predicate there would select on other positions than the traced
+    ones, so the staged or batched case is refused at the entry.
+
+    Raises:
+        TypeError: As `predicate_nodes`.
+    """
+    if callable(side) and is_traced(nodes):
+        predicate_nodes(nodes, measurement)
 
 
 def selection(
@@ -26,6 +59,7 @@ def selection(
     side: SideSpec,
     *,
     subject: str = "The side",
+    measurement: str = "the measurement",
     refuse_surfaces: str | None = None,
 ) -> np.ndarray:
     """The selected tetrahedra: named volume regions or a centroid predicate.
@@ -36,6 +70,8 @@ def selection(
             ``(n_tetrahedra, 3)`` element centroids.
         subject: How messages name the side (``"The side"``,
             ``"heat_flow's side"``).
+        measurement: The measurement named in the message when the node
+            coordinates have no values to read.
         refuse_surfaces: The measurement that refuses a surface name, named
             in its message; ``None`` when the caller has kept volume
             regions only.
@@ -44,10 +80,18 @@ def selection(
         RegionNotFoundError: A named region does not exist.
         ValueError: A name is a surface (with ``refuse_surfaces``), or the
             predicate does not return one boolean per tetrahedron.
+        TypeError: The side is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap`.
+
+    The predicate reads the values of the node coordinates, also while
+    `jax.grad` traces them: the selected set is discrete, locally constant
+    in the nodes, so a measurement's derivative at the set is the whole
+    derivative.
     """
     n = len(mesh.tetrahedra)
     if callable(side):
-        centroids = np.asarray(mesh.nodes)[mesh.tetrahedra].mean(axis=1)
+        nodes = predicate_nodes(mesh.nodes, measurement)
+        centroids = nodes[mesh.tetrahedra].mean(axis=1)
         out = np.asarray(side(centroids))
         if out.dtype != bool or out.shape != (n,):
             raise ValueError(

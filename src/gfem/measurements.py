@@ -715,7 +715,10 @@ def characteristic_impedance(
     a line with conductor loss has :math:`\mathrm{Im}\, Z < 0`. For a wave
     port declared with a ``voltage_path`` the result already holds
     :math:`Z_{PV}` along it as ``Z_PV``; this measures any definition along
-    any path, after the solve. Not differentiable; ``Z_PV`` on the result is.
+    any path, after the solve. Inside `jax.grad` it differentiates by the
+    material values, laws, sheets and impedances of the solve, not by node
+    coordinates, the :math:`\mu_r` beside the port, a bend or a perfectly
+    matched layer (see Raises).
 
     On a cross-section cut by a perfectly matched layer (`gfem.PML`),
     :math:`P` counts the section outside the layer only, so the
@@ -751,13 +754,19 @@ def characteristic_impedance(
     Raises:
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or neither path
             is given.
+        TypeError: ``mode`` is a port mode solved inside `jax.jit`: call this
+            outside it.
         ValueError: A path is malformed, leaves the port plane or passes
             through a perfectly matched layer, or ``mode`` carries no
             field (a driven result computed inside `jax.jit`, `jax.grad` or
             `jax.vmap`).
         NonDifferentiableError: A path is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap` from their arguments; pass a fixed value.
-            Or ``mode`` is traced (a port mode solved inside them).
+            Or ``mode`` is traced (a port mode solved inside `jax.grad`) by
+            the node coordinates, the :math:`\mu_r` of a region beside the
+            port, a bend or a perfectly matched layer, which the impedance reads at
+            their values
+            (:math:`Z_{PV}` on the result differentiates by them).
     """
     from gfem._sweep.port_mode import path_current, path_voltage, planar
     from gfem.results import PortModeResult
@@ -768,13 +777,6 @@ def characteristic_impedance(
             f"{type(mode).__name__}."
         )
     field = mode.e_field if mode.e_field is not None else mode.h_field
-    if field is not None and getattr(field, "_vector", None) is not None:
-        raise NonDifferentiableError(
-            "characteristic_impedance is not differentiable in this version. "
-            "Z_PV along the port's own voltage_path is (PortModeResult.Z_PV, "
-            "WavePort(voltage_path=...)). Compute it outside jax.grad, or from "
-            "jax.lax.stop_gradient(mode)."
-        )
     if field is not None and len(field.normal) == 2:
         # a 2-component normal (or an Hz field): the mode of a line port
         raise entry_refusal("characteristic_impedance")
@@ -799,6 +801,8 @@ def characteristic_impedance(
             "port's mode field is not available. Port modes are constants of the "
             "solve: solve gfem.PortMode for the port outside the transformation."
         )
+    if field._vector is not None:  # noqa: SLF001
+        return _traced_impedance(mode, field, paths)
     space, basis, coords = planar(field._space), field._basis, field._coords  # noqa: SLF001
     frequency = np.asarray(mode.frequency, float)
     gamma = np.asarray(mode.gamma, complex)
@@ -839,6 +843,86 @@ def characteristic_impedance(
     if amps is not None:
         return jnp.asarray(2.0 * power / np.abs(amps) ** 2)
     raise AssertionError  # unreachable: a path was given
+
+
+def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> jax.Array:
+    r"""`characteristic_impedance` of a mode traced by JAX.
+
+    The functionals of the paths and the power's two forms are built on the
+    host from the solve's own section (the paths' on the DOFs of the elements
+    they cross) and contracted with the traced DOF vector, :math:`\gamma` and
+    the frequency in JAX: the same sums as the concrete path, differentiable by
+    whatever the mode is. What the host functionals read (the permeability,
+    the bend, the layer, the nodes) is refused where it is traced.
+    """
+    from jax.experimental import sparse as jsparse
+
+    from gfem._sweep.port_mode import (
+        _voltage_rule,
+        path_rows,
+        planar,
+    )
+
+    if field._real is None:  # noqa: SLF001
+        raise NonDifferentiableError(
+            "characteristic_impedance is not available for this traced port mode."
+        )
+    space = planar(field._real())  # noqa: SLF001
+    vector = jnp.asarray(field._vector)  # noqa: SLF001
+    scale = space.section.scale
+    omega = 2 * jnp.pi * jnp.asarray(mode.frequency, float)
+    gamma = jnp.asarray(mode.gamma, complex)
+    volts = amps = None
+    if "voltage_path" in paths:
+        rule = _voltage_rule(
+            space.section,
+            paths["voltage_path"],
+            mode.port,
+            subject="characteristic_impedance",
+        )
+        (row,) = path_rows(
+            space, rule, lambda c, loc: (space.evaluate(c, loc),), (rule[1],)
+        )
+        volts = vector @ jnp.asarray(row)
+    if "current_path" in paths:
+        rule = _voltage_rule(
+            space.section,
+            paths["current_path"],
+            mode.port,
+            "current_path",
+            "characteristic_impedance",
+        )
+        ln, lt = path_rows(
+            space, rule, space.magnetic_parts, (rule[1][:, :2], rule[1][:, :2])
+        )
+        amps = (
+            1j
+            / (omega * const.mu_0 * scale)
+            * (vector @ jnp.asarray(ln) + gamma * scale * (vector @ jnp.asarray(lt)))
+        )
+    if volts is not None and amps is not None:
+        z = volts / amps
+        return jnp.where(z.real < 0, -z, z)
+    # the power form lives on the free DOFs: P = 1/2 s i / (omega mu_0) *
+    # (z G z^* + gamma^* s z T z^*), as `PortModeSpace.power`
+    g_form, t_form = space.power_forms
+    z = vector[:, jnp.asarray(space.free)]
+
+    def bilinear(form: Any) -> jax.Array:
+        matrix = jsparse.BCOO.from_scipy_sparse(form.tocsr())
+        return jnp.einsum("fi,fi->f", z, (matrix @ z.conj().T).T)
+
+    power = (
+        0.5
+        * scale
+        * 1j
+        / (omega * const.mu_0)
+        * (bilinear(g_form) + jnp.conj(gamma * scale) * bilinear(t_form))
+    )
+    if volts is not None:
+        return jnp.abs(volts) ** 2 / (2.0 * jnp.conj(power))
+    assert amps is not None  # noqa: S101 - a path was given
+    return 2.0 * power / jnp.abs(amps) ** 2
 
 
 def _impedance_path(value: Any, what: str) -> np.ndarray:
@@ -961,9 +1045,11 @@ def power_flow(
             differentiated, or the node coordinates of an incident-field
             column or beside an anisotropic `gfem.Absorbing` face; the field
             is one of an
-            adaptive sweep (`gfem.ReducedFields`) and is differentiated. And
-            whenever the node coordinates are traced and ``side`` is a
-            predicate: name its regions.
+            adaptive sweep (`gfem.ReducedFields`) and is differentiated.
+        TypeError: ``side`` is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap` (under `jax.grad` it
+            reads their values: name the regions, or call outside
+            `jax.jit`).
     """
     from gfem._field import Field
     from gfem.model import Model
@@ -988,13 +1074,6 @@ def power_flow(
     if not (incident or ranked or is_traced(field) or is_traced(model)):
         engine = importlib.import_module("gfem._engine.power_flow")
         return jnp.asarray(engine.power_flow(field, names, model), dtype=float)
-    if callable(names) and is_traced((field.mesh.nodes, model.mesh.nodes)):
-        raise NonDifferentiableError(
-            "power_flow's side is a predicate on element centroids, which needs "
-            "the node coordinates as numbers, but they are computed inside "
-            "jax.grad, jax.jit or jax.vmap here: name the side's volume regions "
-            "instead, so that its surface is known before the transformation runs."
-        )
     from gfem._power_flow import power_flow as traced_power_flow
 
     return traced_power_flow(field, names, model)
@@ -1194,6 +1273,9 @@ def optical_force(
         NonDifferentiableError: A differentiated input is the node
             coordinates, the medium of a region in the shell, or the
             coefficients of an adaptive sweep's field.
+        TypeError: ``body`` is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap` (name the regions, or
+            call outside `jax.jit`).
     """
     from gfem._field import Field
     from gfem._optical_force import evaluate
@@ -1215,14 +1297,13 @@ def optical_force(
         _mpi.refuse_feature("optical_force")
     names = _body_names(body)
     around = _origin(origin)
-    if callable(names) and is_traced((field.mesh.nodes, model.mesh.nodes)):
-        raise NonDifferentiableError(
-            "optical_force's body is a predicate on element centroids, which "
-            "needs the node coordinates as numbers, but they are computed "
-            "inside jax.grad, jax.jit or jax.vmap here: name the body's volume "
-            "regions instead, so that its elements are known before the "
-            "transformation runs."
-        )
+    # the body's elements are fixed from the imported mesh at trace time: a
+    # predicate on nodes without values would select on other positions
+    from gfem._engine.sides import require_predicate_nodes
+
+    require_predicate_nodes(
+        names, (field.mesh.nodes, model.mesh.nodes), "optical_force"
+    )
     if _objective.recording() is not None:
         raise MeshRefinementUnsupportedError(
             "optical_force",
@@ -1518,6 +1599,9 @@ def heat_flow(
         MeshRefinementUnsupportedError: Called inside a refined objective.
         NonDifferentiableError: While `jax.grad` traces it, the node
             coordinates are differentiated.
+        TypeError: ``side`` is a predicate and the node coordinates are
+            computed inside `jax.jit` or `jax.vmap` (name the regions, or
+            call outside `jax.jit`).
     """
     names = _heat_side(result, side, model, "heat_flow")
     if result.temperature.mesh.section_thickness is not None:
@@ -1580,7 +1664,6 @@ def _heat_side(
         ValueError: The result was not solved on ``model``.
         gfem.DistributedUnsupportedError: Fields across ranks.
         MeshRefinementUnsupportedError: Inside a refined objective.
-        NonDifferentiableError: A predicate side on traced node coordinates.
     """
     from gfem.model import Model
     from gfem.results import SteadyThermalResult, TransientThermalResult
@@ -1617,12 +1700,9 @@ def _heat_side(
             f"a predicate on element centroids, got {side!r}."
         )
     _check_thermal_field(result.temperature, model, who)
-    if callable(names) and is_traced(model.mesh.nodes):
-        raise NonDifferentiableError(
-            f"{who}'s side is a predicate on element centroids, which needs the "
-            "node coordinates as numbers, but they are computed inside jax.grad, "
-            "jax.jit or jax.vmap here: name the side's volume regions instead."
-        )
+    from gfem._engine.sides import require_predicate_nodes
+
+    require_predicate_nodes(names, model.mesh.nodes, who)
     return names
 
 

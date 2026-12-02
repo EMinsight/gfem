@@ -179,7 +179,12 @@ def coupling_layer(
         chi[np.unique(tets[support])] = 1.0
         chi[cut] = 0.0
     else:
-        selected = selection(mesh, side, refuse_surfaces="power_flow") & support
+        selected = (
+            selection(
+                mesh, side, measurement="beam_coupling", refuse_surfaces="power_flow"
+            )
+            & support
+        )
         if not selected.any():
             raise ValueError(
                 "beam_coupling's side selects no element of the field's support: "

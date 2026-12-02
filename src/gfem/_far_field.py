@@ -33,7 +33,7 @@ import scipy.constants as const
 from gfem import _curved as curved
 from gfem import _incident, _pml
 from gfem._adjoint.measure import measure
-from gfem._checks import check_fixed, is_traced, require_fixed_frequency
+from gfem._checks import check_fixed, require_fixed_frequency
 from gfem._dim2 import refuse_entry
 from gfem._field_kernels import (
     Role,
@@ -49,7 +49,6 @@ from gfem._field_kernels import (
 from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
 from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
-from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -281,7 +280,9 @@ def far_field(
             `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
             `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result`` or ``model`` is of the wrong type, or ``side``
-            is neither names, a predicate nor ``None``.
+            is neither names, a predicate nor ``None``; or the side is a
+            predicate and the node coordinates are computed inside `jax.jit`
+            or `jax.vmap` (name the regions, or call outside `jax.jit`).
         KeyError: ``name`` is neither an excited port nor a source.
         RegionNotFoundError: A named region does not exist.
         ValueError: No field of ``name`` was kept, or ``name`` is a dipole of
@@ -297,8 +298,7 @@ def far_field(
             ground plane.
         NotImplementedError: A layered background (a dielectric or layered
             half-space) or a lossy one; ``name`` is a `gfem.PolarizationSource`.
-        NonDifferentiableError: ``theta`` or ``phi`` is traced; the side is
-            a predicate while the node coordinates are traced; and, while
+        NonDifferentiableError: ``theta`` or ``phi`` is traced; and, while
             `jax.grad` traces it, the field's ``omega`` or a design in
             `power_flow`'s layer; and the node coordinates of an incident
             column on a result of a distributed solve. Every output is
@@ -351,15 +351,11 @@ def far_field(
     incident = isinstance(source, INCIDENT)
     part = "scattered" if incident else "total"
     fields = [result.e_field(f, name, part=part) for f in frequencies]
-    traced_nodes = is_traced((fields[0].mesh.nodes, model.mesh.nodes))
-    if callable(names) and traced_nodes:
-        raise NonDifferentiableError(
-            "far_field's side is a predicate on element centroids, which needs "
-            "the node coordinates as numbers, but they are computed inside "
-            "jax.grad, jax.jit or jax.vjp here: name the side's volume regions "
-            "instead, so that its surface is known before the transformation runs."
-        )
     concrete = concrete_field(fields[0])
+    # the kernel rebuilds field and model from one node input: compare them here
+    importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
+        fields[0], model
+    )
     ff = engine("far_field")
     layer = ff.exterior_layer(
         concrete,
