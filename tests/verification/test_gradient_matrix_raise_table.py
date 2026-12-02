@@ -2318,7 +2318,8 @@ def measurement_cases(tmp_path_factory):
     """The thermo-optic shift on a section, the route phase through a 3D block.
 
     Each as ``(model, rise, measure)``: ``measure(model, rise)`` is the
-    measurement. The core holds every material property (a loss included), a sheet inside the cladding.
+    measurement. The core holds every material property (a loss included), a
+    sheet inside the cladding.
     """
     directory = tmp_path_factory.mktemp("measurements")
     rects = [
