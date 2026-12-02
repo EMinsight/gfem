@@ -413,18 +413,18 @@ def test_a_section_without_a_tensor_raises_naming_the_port(mesh, potential):
 
 
 @pytest.mark.parametrize(
-    ("loss", "match"),
-    [({"tan_delta": 1e-3}, "tan_delta"), ({"conductivity": 1.0}, "conductivity")],
+    "loss",
+    [{"tan_delta": 1e-3}, {"conductivity": 1.0}],
+    ids=["tan_delta", "conductivity"],
 )
-def test_a_lossy_crystal_region_raises(mesh, potential, loss, match):
-    # the coupling region must be lossless; its cladding may not be
+def test_a_lossy_crystal_region_gives_a_complex_shift(mesh, potential, loss):
+    # the coupling region may be lossy: the shift and the index are complex
     crystal = gfem.Material(
         eps_r=LN_OPTICAL, axes=X_CUT, electro_optic_tensor=R_LN, **loss
     )
-    with pytest.raises(
-        NotImplementedError, match=rf"carries the electro-optic tensor and has.*{match}"
-    ):
-        _shift(_optical(mesh, crystal), potential)
+    lossy = _shift(_optical(mesh, crystal), potential)
+    assert np.iscomplexobj(np.asarray(lossy.delta_n_eff_per_volt))
+    assert np.asarray(lossy.n_eff).imag < 0
 
 
 def test_crystal_axes_tilted_at_the_port_raise(mesh, potential):
@@ -492,8 +492,10 @@ def test_a_sequence_of_frequencies_or_an_unknown_port_raises(model, potential):
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
-def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
-    # the crystal carries the coupling: its loss would enter the permittivity change
+def test_a_traced_loss_of_the_crystal_differentiates(mesh, potential, name):
+    # the crystal carries the coupling: its loss enters the permittivity change
+    # and the mode, so the imaginary part of the shift responds to it; the
+    # values against finite differences are checked by the gradient test below
     def shift(x):
         crystal = gfem.MaterialField(
             eps_r=jnp.asarray(LN_OPTICAL),
@@ -501,13 +503,11 @@ def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
             electro_optic_tensor=jnp.asarray(R_LN),
             **{name: x},
         )
-        return _shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt
+        return _shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt.imag
 
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"carries the electro-optic tensor and has a traced {name}",
-    ):
-        jax.grad(shift)(jnp.zeros(3))
+    g = jax.grad(shift)(jnp.zeros(3))
+    assert np.all(np.isfinite(g))
+    assert np.max(np.abs(g)) > 0
 
 
 def _in_plane_direction(mesh, seed):
@@ -673,6 +673,67 @@ def test_a_lossy_shift_equals_the_two_solve_central_difference(mesh):
     np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=3e-8)
 
 
+#: The crystal's loss tangent in the lossy-coupling-region checks.
+CRYSTAL_TAN = 0.01
+
+
+def _diagonal_tensor():
+    """The 3m tensor with its shear rows zeroed: the change is diagonal in the frame."""
+    diagonal = eo.tensor_3m()
+    diagonal[3:] = 0.0
+    return diagonal
+
+
+def test_a_lossy_crystal_shift_equals_the_two_solve_central_difference(mesh, potential):
+    # The crystal (loss tangent 0.01, complex eps~_k = eps_k (1 - i tan) along the
+    # axes) with the diagonal rows of the tensor: the change is diagonal in the
+    # crystal frame, -eps~_k^2 sum_j r_kj E_j per volt, a complex principal-value
+    # change per element. Two full solves with the crystal's principal values
+    # eps~ +- h change (n_eff holomorphic in eps~) give the shift per volt as
+    # their central difference; the change per volt is 1e-4, h in volts. The
+    # imaginary part of eps~ is 0.2, far from a gain medium. Truncation
+    # h^2 |n'''| / 6, round-off delta |n| / h (delta ~ 1e-12 across separate
+    # solves). Measured relative error of the shift (4.8e-7 per volt) at
+    # h = 20, 10, 5 V: 1.0e-7, 2.6e-8, 6.4e-9 (the h^2 law: truncation). At
+    # h = 10 V the round-off bound delta |n| / h = 2.1e-13 absolute dominates
+    # the truncation (1.2e-14 absolute): both parts are gated at 2 x
+    # truncation + round-off = 2.4e-13, rounded to 2.5e-13 absolute.
+    from gfem.electro_optic import _static_field
+
+    k0 = 2 * np.pi * FREQUENCY / scipy.constants.c
+    diagonal = _diagonal_tensor()
+    crystal = gfem.Material(
+        eps_r=LN_OPTICAL,
+        axes=X_CUT,
+        tan_delta=CRYSTAL_TAN,
+        electro_optic_tensor=diagonal,
+    )
+    predicted = complex(_shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt)
+    eps = np.asarray(LN_OPTICAL) * (1 - 1j * CRYSTAL_TAN)
+    change = {}
+    for region in ("core", "foot"):
+        field = np.asarray(
+            _static_field(potential, mesh, mesh.elements(region), "test")
+        )
+        change[region] = -(eps**2) * ((field @ np.asarray(X_CUT).T) @ diagonal[:3].T)
+
+    def n_eff(volts):
+        core, foot = (
+            gfem.MaterialField(eps_r=eps + volts * change[r], axes=X_CUT)
+            for r in ("core", "foot")
+        )
+        model = _optical(mesh, crystal)
+        model = model.replace(materials={**model.materials, "core": core, "foot": foot})
+        result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    h = 10.0
+    difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=0, atol=2.5e-13)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2.5e-13)
+
+
 def test_the_unconjugated_weights_reduce_to_the_lossless_ones(model):
     # On a lossless section E_t is in phase and E_n in quadrature, so the
     # backward mode is the conjugate and N = 1 W: the same weights up to the
@@ -743,6 +804,40 @@ def test_a_lossy_shift_gradient_matches_finite_differences(coarse, part):
     # is of natural size and keeps h = 1e-3.
     step = 5e-4 if part is jnp.imag else 1e-3
     assert_gradient_matches(of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=step)
+    assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_coupling_region_gradient_matches_finite_differences(coarse, part):
+    # Gradients of Re and Im of the shift in the crystal's own loss: its loss
+    # tangent (one value along each principal axis) and the imaginary part of
+    # its principal permittivities, the region that carries the tensor. The
+    # shift reads eps~ in -eps~ eta eps~ and the mode's weights, both
+    # traced. Fourth-order differences: truncation h^4 J^(5)/30, round-off
+    # 1.5 delta |J| / h with delta ~ 1e-12 of one mode solve (6e-10 relative to
+    # the derivative at h = 1e-3). Measured relative error at h = 2e-3, 1e-3,
+    # 5e-4 (the h^4 law, a factor 16 per halving): Re in tan 5.8e-7, 3.6e-8,
+    # 3.5e-9; Re in Im eps 4.6e-6, 2.9e-7, 1.8e-8; Im in tan 6.3e-9, 4.0e-10,
+    # 2.6e-11; Im in Im eps 1.6e-6, 9.9e-8, 6.2e-9. At h = 1e-3 each is below
+    # the 1e-6 gate by 2 x truncation + round-off.
+    def of_tan(x):
+        crystal = gfem.MaterialField(
+            eps_r=jnp.asarray(LN_OPTICAL),
+            axes=X_CUT,
+            tan_delta=jnp.full(3, x),
+            electro_optic_tensor=jnp.asarray(R_LN),
+        )
+        return part(_lossy_shift(coarse, gfem.Material(eps_r=N_OX**2), crystal))
+
+    def of_imag(x):
+        crystal = gfem.MaterialField(
+            eps_r=jnp.asarray(LN_OPTICAL) - 1j * x * jnp.asarray([1.0, 1.0, 2.0]),
+            axes=X_CUT,
+            electro_optic_tensor=jnp.asarray(R_LN),
+        )
+        return part(_lossy_shift(coarse, gfem.Material(eps_r=N_OX**2), crystal))
+
+    assert_gradient_matches(of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=1e-3)
     assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
 
 

@@ -62,8 +62,6 @@ from gfem.shape import boundary_morph
 
 DATA = Path(__file__).parents[1] / "unit" / "data"
 GRADIENT, ZERO, RAISES = "gradient", "zero", "raises"
-#: A traced loss of the region that carries the coupling (`NotImplementedError`).
-COUPLING_LOSS = "lossy coupling region"
 #: Refused on the host, in the backward pass: the cause is in the values.
 HOST_RAISES = "raises on the host"
 
@@ -1491,7 +1489,9 @@ def _optical_outcome(kind, reads):
         # is read at; the stations' arc lengths are constants
         return GRADIENT if reads else ZERO
     if kind[0] == "material" and kind[2] in ("tan_delta", "conductivity"):
-        return COUPLING_LOSS
+        # a traced loss of the coupling region moves the mode and the complex
+        # permittivity in the factor: it is read wherever eps_r is
+        return GRADIENT if ("material", kind[1], "eps_r") in reads else ZERO
     return GRADIENT if kind in reads else ZERO
 
 
@@ -2318,8 +2318,8 @@ def measurement_cases(tmp_path_factory):
     """The thermo-optic shift on a section, the route phase through a 3D block.
 
     Each as ``(model, rise, measure)``: ``measure(model, rise)`` is the
-    measurement. The core holds every material property (its loss is
-    refused: the coupling region must be lossless), a sheet inside the cladding.
+    measurement. The core holds every material property (a loss included), a
+    sheet inside the cladding.
     """
     directory = tmp_path_factory.mktemp("measurements")
     rects = [
@@ -2416,7 +2416,9 @@ def _measurement_objective(model, rise, measure, out_path, index):
             if p == out_path
         ]
         weights = np.random.default_rng(1).uniform(0.5, 1.5, np.shape(value))
-        return jnp.sum(jnp.real(value) * weights)
+        # the imaginary part too: a loss moves it first, the real part second
+        # order, so a real-part objective would read zero there
+        return jnp.sum((jnp.real(value) + 0.7 * jnp.imag(value)) * weights)
 
     return objective, inputs[index]
 
@@ -2440,13 +2442,6 @@ def test_measurement_raise_table(measurement_cases):
         expected = EXPECTED[(name, out_name, kind)]
         objective, x = _measurement_objective(model, rise, measure, out_path, index)
         cell = f"{name} {out_name} x {kind}"
-        if expected == COUPLING_LOSS:
-            with pytest.raises(  # noqa: PT012
-                NotImplementedError, match=r"carries the thermo-optic coefficient"
-            ):
-                jax.make_jaxpr(jax.grad(objective))(x)
-                pytest.fail(f"{cell}: no NotImplementedError")
-            continue
         if expected == RAISES:
             with pytest.raises(gfem.NonDifferentiableError):  # noqa: PT012
                 jax.make_jaxpr(jax.grad(objective))(x)

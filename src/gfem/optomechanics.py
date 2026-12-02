@@ -519,6 +519,7 @@ def _read_setup(
         electro_optic=False,
         require=False,
         allow_loss=lossy,
+        frequency=f,
     )
     _check_optical_fixed(model, caller)
     if is_traced(model.mesh.nodes):
@@ -922,7 +923,8 @@ def optomechanical_overlap(
     :math:`\partial(\kappa/2)/\partial\alpha =
     -(\omega/n_g)\,\mathrm{Im}\,\partial\tilde n/\partial\alpha`
     (:math:`e^{+i\omega t}`, :math:`\kappa` the energy decay rate). A region with
-    a ``photoelastic_tensor`` must be lossless.
+    a ``photoelastic_tensor`` may be lossy: :math:`\varepsilon_t` is then its
+    complex permittivity.
 
     The moving-boundary part is the gradient of the port mode's effective
     index in the nodes :math:`\mathbf r_i` of its section, contracted with the
@@ -998,7 +1000,7 @@ def optomechanical_overlap(
 
     Args:
         model: The optical model: a 3D slab (`gfem.Mesh.from_gmsh_cross_section`);
-            its regions with a ``photoelastic_tensor`` are lossless.
+            its regions with a ``photoelastic_tensor`` may be lossy.
         displacement: A displacement ``FieldMap`` with the components
             ``x``, ``y``, ``z`` (m) at :math:`q \approx 0` or :math:`q \approx
             2\beta s`, on a native 2D mesh with
@@ -1027,12 +1029,11 @@ def optomechanical_overlap(
             displacement moves a node of the section's outer edge across it
             (the message names the node).
         NotImplementedError: The model is on a 2D mesh (a 2D `gfem.PortMode` is
-            a line mode), a region with a ``photoelastic_tensor`` is lossy (a
-            complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0,
-            or a permittivity law), a backward pair meets a lossy section (its
-            weights pair the pump with its conjugated twin, valid on a lossless
-            section only), or a backward pair meets a section element with
-            :math:`\mu_r \ne 1`.
+            a line mode), a region with a ``photoelastic_tensor`` is a
+            density blend with a permittivity-law end, a backward pair meets a
+            lossy section (its weights pair the pump with its conjugated twin,
+            valid on a lossless section only), or a backward pair meets a
+            section element with :math:`\mu_r \ne 1`.
         NonDifferentiableError: Under `jax.grad`, an input of the optical
             model other than the photoelastic tensors (its ``eps_r``,
             ``tan_delta``, ``mu_r``, ``conductivity`` or node coordinates):

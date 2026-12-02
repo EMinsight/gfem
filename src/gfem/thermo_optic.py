@@ -44,14 +44,13 @@ from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._optical_shift import (
     _check_model,
     _index,
-    _lossy,
     _mode_weights,
+    _refuse_blend_end,
     _region_rows,
     _request,
     _Sampling,
     _section,
     _section_lossy,
-    _traced_loss,
     _values,
     _wave_port,
 )
@@ -75,37 +74,34 @@ def _text(value: complex, spec: str) -> str:
 
 
 def _coefficients(
-    model: Model, port: str, tets: np.ndarray, owner: str = "thermo_optic_shift"
+    model: Model,
+    port: str,
+    tets: np.ndarray,
+    owner: str = "thermo_optic_shift",
+    frequency: float | None = None,
 ) -> jax.Array:
     r"""The factor :math:`2 n_0\,dn/dT` of each tetrahedron behind the section.
 
     :math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` is the material's own, a
     traced `gfem.MaterialField` value included; 0 where no coefficient is
-    given.
+    given. A lossy coefficient region (with ``frequency``) has the complex
+    :math:`\tilde n_0 = \sqrt{\tilde\varepsilon}` of its permittivity at that
+    frequency, so the factor is complex.
 
     Raises:
         ValueError: No region behind the section has a coefficient.
-        NotImplementedError: A region with a coefficient is lossy or
-            anisotropic.
+        NotImplementedError: A region with a coefficient is anisotropic or a
+            density blend with a permittivity-law end.
     """
     mesh = model.mesh
-    out = jnp.zeros(len(tets))
-    given = False
+    pieces = []
     for region, rows in _region_rows(mesh, tets).items():
         material = model.materials[region]
         pos = np.searchsorted(mesh.elements(region), tets[rows])
         coefficient = material.thermo_optic_coefficient
         if coefficient is None:
             continue
-        loss = _lossy(material, pos) or _traced_loss(material)
-        if loss is not None:
-            raise NotImplementedError(
-                f"{owner}: region {region!r} of wave port {port!r}'s section "
-                f"carries the thermo-optic coefficient and has {loss}. The "
-                "coupling region must be lossless (its index change needs a real "
-                "eps_r); lossy electrodes, heaters or claddings around it are "
-                "allowed."
-            )
+        _refuse_blend_end(material, owner, port, region)
         anisotropic = (
             not material.isotropic
             if isinstance(material, Material)
@@ -118,15 +114,22 @@ def _coefficients(
                 "scalar dn/dT on a permittivity tensor is not defined in this "
                 "version. Give the region an isotropic eps_r."
             )
-        given = True
-        out = out.at[rows].set(2 * _index(material, pos) * _values(coefficient, pos))
-    if not given:
+        pieces.append(
+            (rows, 2 * _index(material, pos, frequency) * _values(coefficient, pos))
+        )
+    if not pieces:
         regions = ", ".join(repr(r) for r in _region_rows(mesh, tets))
         raise ValueError(
             f"{owner}: no element of wave port {port!r}'s section has a "
             f"thermo_optic_coefficient (its regions are {regions}), so the shift "
             "is zero. Set thermo_optic_coefficient on the core's material."
         )
+    # complex only when a coefficient region is lossy: the lossless factor
+    # keeps its real dtype and values
+    complex_ = any(jnp.iscomplexobj(v) for _, v in pieces)
+    out = jnp.zeros(len(tets), complex if complex_ else float)
+    for rows, value in pieces:
+        out = out.at[rows].set(value)
     return out
 
 
@@ -340,8 +343,12 @@ def thermo_optic_shift(
     ``phase_per_length`` are then complex (:math:`e^{+i\omega t}`: the field
     attenuation changes by :math:`-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}`
     Np/m); a lossless section keeps the real weight above. A region with a
-    coefficient must be lossless, and a lossy section's permittivity must not
-    couple the normal with the section's plane. `ThermoOpticShift.trace` of a
+    coefficient may be lossy: its factor is then
+    :math:`2\tilde n_0\,\mathrm{d}n/\mathrm{d}T` with
+    :math:`\tilde n_0 = \sqrt{\tilde\varepsilon}` (principal root,
+    :math:`\mathrm{Im} \le 0`) of the permittivity its port mode solves with.
+    A lossy section's permittivity must not couple the normal with the
+    section's plane. `ThermoOpticShift.trace` of a
     lossy section is complex; a transient solve records its real part, the
     phase.
 
@@ -409,7 +416,7 @@ def thermo_optic_shift(
     request = _request("thermo_optic_shift", port, frequency, mode)
     port, f = request.port, request.frequency
     faces, tets = _section(model, _wave_port(model, port))
-    coefficients = _coefficients(model, port, tets)
+    coefficients = _coefficients(model, port, tets, frequency=f)
     owner = f"thermo_optic_shift (wave port {port!r})"
     if rise is not None:
         rise_e = _element_rise(rise, model.mesh, tets, owner)
@@ -1080,7 +1087,7 @@ def route_phase(
     if rise is not None:
         _check_rise(rise)
     faces, tets = _section(window, _wave_port(window, port))
-    coefficients = _coefficients(window, port, tets, "route_phase")
+    coefficients = _coefficients(window, port, tets, "route_phase", f)
     corners = _window_corners(window, faces, port)
     found, n_eff, weights, k0 = _mode_weights(
         window,
