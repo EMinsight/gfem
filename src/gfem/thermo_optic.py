@@ -244,7 +244,8 @@ class ThermoOpticShift:
             through length ``L`` turns its argument by minus
             ``phase_per_length * L`` (`gfem.conventions`). With the heater's
             power per length :math:`P'`, :math:`P_\pi = \pi P' /`
-            ``phase_per_length``.
+            ``phase_per_length`` (its real part on a lossy section, where
+            ``phase_per_length`` is complex).
     """
 
     port: str
@@ -372,7 +373,7 @@ def thermo_optic_shift(
             shift = gfem.thermo_optic_shift(
                 model, steady.rise, port="p", frequency=299792458.0 / 1.55e-6
             )
-            p_pi = np.pi * steady.power_per_length / shift.phase_per_length
+            p_pi = np.real(np.pi * steady.power_per_length / shift.phase_per_length)
 
     Args:
         model: The optical model.
@@ -1027,7 +1028,7 @@ def route_phase(
                 port="core",
                 frequency=299792458.0 / 1.55e-6,
             )
-            p_pi = np.pi * steady.power / route.phase["spiral"]
+            p_pi = np.real(np.pi * steady.power / route.phase["spiral"])
 
     Args:
         window: The optical window model.
