@@ -231,20 +231,23 @@ def repo_file(name: str) -> Path:
 
 @contextlib.contextmanager
 def no_network():
-    """Make every socket connection in this process raise, so a page that
-    reaches the network fails instead of passing on a download."""
+    """Make every socket connection and name lookup in this process raise, so a
+    page that reaches the network fails instead of passing on a download."""
     original = socket.socket.connect
+    original_lookup = socket.getaddrinfo
 
-    def refuse(*arguments):
+    def refuse(*arguments, **_options):
         raise AssertionError(
             f"a documentation page reached the network: {arguments[1:]}"
         )
 
     socket.socket.connect = refuse
+    socket.getaddrinfo = refuse
     try:
         yield
     finally:
         socket.socket.connect = original
+        socket.getaddrinfo = original_lookup
 
 
 def run_page(

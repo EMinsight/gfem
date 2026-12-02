@@ -13,7 +13,10 @@ Markdown into that sequence and writes it twice, from the same cut:
 ``{directive}``) and the front matter are dropped; ``bash`` blocks stay in the
 prose, as ``# $ command`` lines in the script and as fenced blocks in the
 notebook. MyST roles (``{py:func}`name```) become plain code spans, since a
-notebook does not resolve them.
+notebook does not resolve them; ``{term}`` and ``{doc}`` roles keep their text,
+``(label)=`` target lines go, and ``:::`` fence lines go with their content kept.
+A page that includes a Python file with ``literalinclude`` has no export (the
+file is not in the downloaded copy).
 
 On a recipe page with at least one Python block, `setup` puts one line right
 after the title with links to the two files, and writes them into
@@ -41,7 +44,15 @@ _FENCE = re.compile(
     r"^(?P<indent>[ \t]*)```(?P<lang>[^\n`]*)\n(?P<body>.*?)^(?P=indent)```[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
-_ROLE = re.compile(r"\{[\w:.-]+\}(`[^`\n]+`)")
+# A role may wrap onto the next line; its text is flattened to one line.
+_ROLE = re.compile(r"\{(?P<name>[\w:.-]+)\}`(?P<text>[^`]+)`")
+_TARGET_ROLES = {"term", "doc", "ref", "numref"}
+_TITLED = re.compile(r"\A(?P<text>.*?)\s*<[^<>]*>\Z", re.DOTALL)
+_LABEL = re.compile(r"^[ \t]*\([\w.:-]+\)=[ \t]*\n", re.MULTILINE)
+_COLON_FENCE = re.compile(r"^[ \t]*:{3,}[^\n]*\n?", re.MULTILINE)
+# A page whose code depends on a Python file the page includes cannot be
+# exported: the included file is not in the downloaded copy.
+_PY_INCLUDE = re.compile(r"^[ \t]*```\{literalinclude\}[ \t]+\S+\.py\b", re.MULTILINE)
 _FRONT = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
 _TITLE = re.compile(r"^# (.+)$", re.MULTILINE)
 
@@ -53,6 +64,26 @@ def _version():
     except Exception:  # noqa: BLE001 - a header line must never fail the build
         return "unknown"
     return gfem.__version__
+
+
+def _plain(role):
+    """The text of a MyST role match as a code span, or plain text for a target."""
+    text = " ".join(role["text"].split())
+    if role["name"] in _TARGET_ROLES:
+        titled = _TITLED.match(text)
+        return titled["text"] if titled else text
+    return f"`{text}`"
+
+
+def _prose(run):
+    """Prose without MyST syntax: roles, ``(label)=`` targets and ``:::`` fences."""
+    run = _COLON_FENCE.sub("", _LABEL.sub("", run))
+    return _ROLE.sub(_plain, run)
+
+
+def has_python_include(text):
+    """Whether the page includes a Python file with a ``literalinclude`` fence."""
+    return _PY_INCLUDE.search(text) is not None
 
 
 def _cells(text):
@@ -68,8 +99,9 @@ def _cells(text):
 
     def flush():
         run = "".join(prose).strip("\n")
+        run = _prose(run).strip("\n") if run.strip() else run
         if run.strip():
-            cells.append(("prose", _ROLE.sub(r"\1", run)))
+            cells.append(("prose", run))
         prose.clear()
 
     for fence in _FENCE.finditer(text):
@@ -119,7 +151,8 @@ def script(text, *, title, stem=None):
     stem = stem or re.sub(r"\W+", "_", title.lower()).strip("_") or "recipe"
     header = (
         f"# {title}\n#\n# Generated from the gfem documentation (gfem {_version()}).\n"
-        f"# Run: python {stem}.py\n"
+        f"# Run: cd to this file's folder, then python {stem}.py\n"
+        "# (helper modules are fetched into the current directory and imported there)\n"
     )
     parts = [header]
     for kind, body in _cells(text):
@@ -173,7 +206,8 @@ def _kind(docname, path):
     if "/" in stem:
         return None
     if head == "recipes" and path.suffix == ".md":
-        return "recipes" if code_cells(path.read_text(encoding="utf-8")) else None
+        text = path.read_text(encoding="utf-8")
+        return "recipes" if code_cells(text) and not has_python_include(text) else None
     if head == "tutorials" and path.suffix == ".ipynb":
         return "tutorials"
     return None

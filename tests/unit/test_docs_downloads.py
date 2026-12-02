@@ -25,12 +25,21 @@ from gfem import data
 sys.path.insert(0, str(dp.DOCS / "_ext"))
 import gfem_downloads as gd
 
-RECIPES = [
+
+def _doc_name(path):
+    return f"{path.parent.name}/{path.stem}"
+
+
+WITH_CODE = [
     path
     for path in sorted((dp.DOCS / "recipes").glob("*.md"))
     if dp.examples(path.read_text(encoding="utf-8"))
 ]
-PAGES = [*RECIPES, *sorted((dp.DOCS / "tutorials").glob("*.ipynb"))]
+#: Recipes with code that have no export: their code depends on a Python file
+#: the page includes with ``literalinclude``, which a downloaded copy lacks.
+NO_EXPORT = ["recipes/distributed-solve"]
+RECIPES = [path for path in WITH_CODE if _doc_name(path) not in NO_EXPORT]
+PAGES = [*WITH_CODE, *sorted((dp.DOCS / "tutorials").glob("*.ipynb"))]
 
 #: Data files that a page reads or writes and does not fetch: the reader's own
 #: mesh (a page that cannot run without one) or a file the page writes itself.
@@ -68,8 +77,7 @@ _DATA_LITERAL = re.compile(r"""["']([\w./-]+\.(?:msh|npz|csv|json))["']""")
 _FETCH = re.compile(r"""gfem\.data\.fetch\(\s*["']([^"'\n]+)["']""")
 
 
-def _doc(path):
-    return f"{path.parent.name}/{path.stem}"
+_doc = _doc_name
 
 
 def _id(path):
@@ -103,6 +111,37 @@ def test_the_script_is_the_pages_code(path):
         c.strip("\n") for c in codes
     ]
     assert f"python {path.stem}.py" in script.splitlines()[3]
+    assert "folder" in script.splitlines()[3]
+
+
+def test_the_pages_without_an_export_are_those_that_include_python_files():
+    # The page's code runs a Python file the page includes with literalinclude:
+    # the downloaded copy would not have it, so no export and no download line.
+    found = [
+        _doc(path)
+        for path in WITH_CODE
+        if gd.has_python_include(path.read_text(encoding="utf-8"))
+    ]
+    assert found == NO_EXPORT
+    assert not {_doc(path) for path in RECIPES} & set(NO_EXPORT)
+    for doc in NO_EXPORT:
+        path = dp.DOCS / f"{doc}.md"
+        assert gd._kind(doc, path) is None
+
+
+@pytest.mark.parametrize("path", RECIPES, ids=_id)
+def test_an_export_has_no_myst_syntax_left(path):
+    text = path.read_text(encoding="utf-8")
+    script = gd.script(text, title=dp.title(text), stem=path.stem)
+    book = gd.notebook(text, title=dp.title(text))
+    prose = [
+        body for kind, body in gd._cells(text) if kind == "prose"
+    ]  # what both exports write
+    assert prose == [c["source"] for c in book["cells"] if c["cell_type"] != "code"]
+    for body in (*prose, *(b for k, b in _cells(script) if k == "prose")):
+        assert not re.search(r"\{[\w:.-]+\}`", body), body
+        assert not re.search(r"^#? ?\([\w.:-]+\)=\s*$", body, re.MULTILINE), body
+        assert not re.search(r"^#? ?[ \t]*:{3,}", body, re.MULTILINE), body
 
 
 @pytest.mark.parametrize("path", RECIPES, ids=_id)
@@ -152,6 +191,29 @@ def test_an_export_drops_outputs_figures_and_roles_and_keeps_commands():
     assert [c["cell_type"] for c in book["cells"]] == ["markdown", "code", "markdown"]
     assert "```bash\npip install gfem\n```" in book["cells"][0]["source"]
     assert book["cells"][2]["source"] == "After."
+
+
+def test_prose_cleanup_flattens_wrapped_roles_targets_and_colon_fences():
+    page = (
+        "# T\n\n(my-label)=\n## Heading\n\n"
+        "See {py:func}`gfem.solve\nand more` and {term}`mode <mode-glossary>` and\n"
+        "{doc}`the guide <../guide>` and {term}`plain`.\n\n"
+        ":::{note}\nKept text.\n:::\n\n::::{tip}\nAlso kept.\n::::\n\n"
+        "```python\nx = 1\n```\n"
+    )
+    script = gd.script(page, title="T", stem="t")
+    assert "# See `gfem.solve and more` and mode and" in script
+    assert "# the guide and plain." in script
+    assert "my-label" not in script
+    assert ":::" not in script
+    assert "# Kept text." in script
+    assert "# Also kept." in script
+    book = gd.notebook(page, title="T")
+    text = "\n".join(c["source"] for c in book["cells"])
+    assert "{" not in text.replace("{note", "")
+    assert ":::" not in text
+    assert "(my-label)=" not in text
+    assert "Kept text." in text
 
 
 # -- Pages fetch their data ----------------------------------------------------
@@ -237,7 +299,8 @@ def test_an_exported_script_runs_in_an_empty_directory_offline(tmp_path):
         cwd=tmp_path,
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
         check=False,
     )
