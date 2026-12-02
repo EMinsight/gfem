@@ -16,7 +16,8 @@ meshes the wire twice, for the light and for the sound.
 
 - Intramodal: the Stokes wave is the pump's own mode travelling the other way
   (backward) or the same way (forward).
-- The optical section is lossless, and its mode is held constant.
+- The optical section is lossless (a lossy one raises), and its mode is held
+  constant.
 - The phonon travels with the pump, $q = 2\beta$, and the Stokes shift
   $\Omega n_g/c$ is dropped (about $10^{-4}$ of $q$ here).
 - The wire is isotropic silicon (170 GPa, $\nu = 0.28$) with the cubic
@@ -221,7 +222,9 @@ d ln G / d ln E = -1.00000
 - Intramodal only: the pump and the Stokes wave are the same optical mode, so
   pairs of two different modes ($q = \beta_p \mp \beta_s$) raise `ValueError`.
 - A lossless optical section, with $\mu_r = 1$ for the backward gain; a lossy
-  one raises `NotImplementedError`, as does a 2D model.
+  one raises `NotImplementedError` (the gain of a lossy mode needs the pair's
+  reciprocity couplings and its Petermann factor), as does a 2D model. The
+  forward overlap of a lossy section is in {doc}`optomechanical-coupling`.
 - The optical mode is held constant. The call runs under `jax.jit` with the
   optical model closed over (built outside the jitted function).
 - A mechanical mode with no loss ($Q_m$ unset) has no linewidth and raises

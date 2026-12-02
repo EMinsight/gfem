@@ -229,9 +229,9 @@ mode 2: n_eff 1.9076, TE fraction 0.994
   cladding) is allowed and the shift is complex there.
 - **Sign of the loss.** With $e^{+i\omega t}$, a negative
   $\mathrm{Im}\,\delta n_\mathrm{eff}$ is added loss, $-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}$ Np/m.
-- **Lossless coupling region.** The region carrying the electro-optic
-  coupling stays lossless; the tutorial keeps electrodes clear of the mode with
-  an {term}`electrode clearance`.
+- **Lossy coupling region.** The region carrying the electro-optic coupling may
+  be lossy: the shift then uses its complex permittivity. The tutorial still
+  keeps electrodes clear of the mode with an {term}`electrode clearance`.
 - **Raises.** A 2D model, a potential split across ranks, and on a lossy
   section the node-coordinate and `mu_r` gradients.
 

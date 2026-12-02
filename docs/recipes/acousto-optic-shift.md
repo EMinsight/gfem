@@ -317,8 +317,8 @@ d/dslide = -3.9568e-01 per V and per m, central difference -3.9568e-01
 - A lossy optical section (metal, lossy cladding) is allowed: the shift is
   complex, and with $e^{+i\omega t}$ a negative $\mathrm{Im}\,\delta n_\mathrm{eff}$
   is added loss.
-- The region carrying the coupling stays lossless; on a lossy section the
-  node-coordinate and `mu_r` gradients raise.
+- The region carrying the coupling may be lossy (its complex permittivity is
+  used); on a lossy section the node-coordinate and `mu_r` gradients raise.
 - A 2D optical model and a sequence of optical frequencies raise
   `NotImplementedError`.
 - A point outside the acoustic mechanical domain (with a `photoelastic_tensor`)

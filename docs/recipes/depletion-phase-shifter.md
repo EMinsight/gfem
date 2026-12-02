@@ -137,6 +137,10 @@ n_eff of the carrier-free section: 2.56758
   against the carrier-free section.
 - The 20 nm optical mesh is an error of about 1 % in the shift: the carriers
   vary within an element.
+- A lossy optical section (metal contacts, a lossy cladding, or a lossy carrier
+  region) is allowed: `n_eff` is complex, the shift is weighted by the
+  reciprocity weights, and `attenuation` includes the section's own loss. A
+  blended or anisotropic carrier region raises.
 
 Reed et al., Front. Phys. 2 (2014), doi:10.3389/fphy.2014.00077, report
 1.4 to 1.9 V cm for such junctions from 0 to $-6$ V, on a slightly different
