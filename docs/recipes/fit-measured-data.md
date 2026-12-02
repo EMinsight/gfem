@@ -35,7 +35,9 @@ from scipy.constants import c
 import gfem
 
 gfem.data.fetch("gold_mcpeak2015.csv")
-wavelength, n, k = np.loadtxt("gold_mcpeak2015.csv", delimiter=",", unpack=True)  # µm, n, k
+wavelength, n, k = np.loadtxt(
+    "gold_mcpeak2015.csv", delimiter=",", unpack=True
+)  # µm, n, k
 rows = (wavelength >= 0.4) & (wavelength <= 1.7)
 frequency = c / (wavelength[rows] * 1e-6)  # Hz
 fit = gfem.fit_permittivity(frequency, n=n[rows], k=k[rows], drude=True)

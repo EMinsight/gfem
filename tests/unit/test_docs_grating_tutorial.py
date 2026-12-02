@@ -72,7 +72,7 @@ def test_the_page_designs_through_the_morph_and_the_coupling(cells):
 
 def test_the_page_reads_its_mesh_from_the_data_folder(cells):
     code = " ".join(_source(c) for c in _code(cells))
-    assert '"data/grating.msh"' in code
+    assert 'fetch("grating.msh", "data")' in code
     assert (MESH_DATA / "grating.msh").is_file()
 
 

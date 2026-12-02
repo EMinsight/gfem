@@ -10,13 +10,16 @@ the exports are not run a second time here.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import docs_pages as dp
 import pytest
 
+import gfem
 from gfem import data
 
 sys.path.insert(0, str(dp.DOCS / "_ext"))
@@ -56,6 +59,10 @@ OWN_DATA = {
     "recipes/save-and-export": {"job.json", "result.json"},
     "recipes/shared-port-surface": {"strip.msh"},
 }
+
+#: Own meshes that share a registered name without being that file: the
+#: quantum-metrics page names surfaces ("pads") the committed transmon.msh lacks.
+SAME_NAME = {"recipes/quantum-metrics": {"transmon.msh"}}
 
 _DATA_LITERAL = re.compile(r"""["']([\w./-]+\.(?:msh|npz|csv|json))["']""")
 _FETCH = re.compile(r"""gfem\.data\.fetch\(\s*["']([^"'\n]+)["']""")
@@ -169,8 +176,8 @@ def test_a_registry_path_exists_in_the_repository():
         assert repo_path.rpartition("/")[2] == name
 
 
-@pytest.mark.parametrize("path", RECIPES, ids=_id)
-def test_a_data_file_of_a_recipe_is_fetched_or_the_readers_own(path):
+@pytest.mark.parametrize("path", PAGES, ids=_id)
+def test_a_data_file_of_a_page_is_fetched_or_the_readers_own(path):
     code = _code(path)
     named = {literal.rpartition("/")[2] for literal in _DATA_LITERAL.findall(code)}
     own = OWN_DATA.get(_doc(path), set())
@@ -184,7 +191,8 @@ def test_a_data_file_of_a_recipe_is_fetched_or_the_readers_own(path):
 def test_the_readers_own_data_is_not_in_the_registry():
     for doc, names in OWN_DATA.items():
         assert (dp.DOCS / f"{doc}.md").is_file(), doc
-        assert not set(names) & set(data._FILES), f"{doc}: fetch {names} instead"
+        clash = set(names) & set(data._FILES) - SAME_NAME.get(doc, set())
+        assert not clash, f"{doc}: fetch {sorted(clash)} instead"
 
 
 # -- One exported script, as a reader runs it ------------------------------------
@@ -216,9 +224,18 @@ def test_an_exported_script_runs_in_an_empty_directory_offline(tmp_path):
     )
     assert _FETCH.search(_code(page)), "the smoke recipe must fetch a file"
     # No -I: the runners put gfem on PYTHONPATH, and isolation would import another.
+    # The child imports the gfem under test even when the parent's PYTHONPATH is
+    # relative (the child's working directory is tmp_path).
+    gfem_root = str(Path(gfem.__file__).resolve().parents[1])
+    inherited = os.environ.get("PYTHONPATH")
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([gfem_root, *([inherited] if inherited else [])]),
+    }
     run = subprocess.run(
         [sys.executable, "-c", WRAPPER, "recipe.py"],
         cwd=tmp_path,
+        env=env,
         capture_output=True,
         text=True,
         timeout=300,

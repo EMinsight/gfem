@@ -71,7 +71,7 @@ def test_the_numbers_the_closing_cell_asserts_are_quoted(cells):
 def test_the_page_reads_its_meshes_from_the_data_folder(cells):
     code = " ".join(_source(c) for c in _code(cells))
     for name in ("metalens_cell.msh", "metalens_supercell.msh"):
-        assert f'"data/{name}"' in code
+        assert f'fetch("{name}", "data")' in code
         assert (MESH_DATA / name).is_file()
 
 
