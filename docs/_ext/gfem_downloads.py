@@ -50,10 +50,9 @@ def _version():
     """The installed gfem version, or ``unknown`` when it cannot be imported."""
     try:
         import gfem
-
-        return gfem.__version__
     except Exception:  # noqa: BLE001 - a header line must never fail the build
         return "unknown"
+    return gfem.__version__
 
 
 def _cells(text):
@@ -118,13 +117,11 @@ def script(text, *, title, stem=None):
     own stem); by default it is made from the title.
     """
     stem = stem or re.sub(r"\W+", "_", title.lower()).strip("_") or "recipe"
-    parts = [
-        f"# {title}\n"
-        "#\n"
-        "# Generated from the gfem documentation"
-        f" (gfem {_version()}).\n"
+    header = (
+        f"# {title}\n#\n# Generated from the gfem documentation (gfem {_version()}).\n"
         f"# Run: python {stem}.py\n"
-    ]
+    )
+    parts = [header]
     for kind, body in _cells(text):
         if kind == "code":
             parts.append("# %%\n" + body.rstrip("\n") + "\n")
@@ -228,7 +225,9 @@ def setup(app):
                 continue
             text = path.read_text(encoding="utf-8")
             name = title(text)
-            (out / f"{stem}.py").write_text(script(text, title=name, stem=stem), encoding="utf-8")
+            (out / f"{stem}.py").write_text(
+                script(text, title=name, stem=stem), encoding="utf-8"
+            )
             (out / f"{stem}.ipynb").write_text(
                 json.dumps(notebook(text, title=name), indent=1) + "\n",
                 encoding="utf-8",
