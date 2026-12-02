@@ -401,13 +401,16 @@ def test_the_lossy_shift_equals_the_independent_mode_solves(coarse_mesh, coarse_
     # 2 D(s) - D(2 s) = n1 - s^2 n3 / 3 (the central difference's order). The
     # response is a series in t |dn~| / n0 ~ 1.7e-4 t, so n2 / n1 ~ 1e-5 (measured:
     # D(s) is off by 4.6e-7 relative at s = 0.1, linear in s) and the truncation
-    # s^2 n3 / 3 is ~ 1e-10 relative. Round-off: each solve is good to
+    # s^2 n3 / 3 is ~ 1e-9 relative (measured at s = 0.1 and 0.2, the larger
+    # point: 4.2e-13 and 1.7e-12 absolute on the real part, 5e-14 and 1.9e-13
+    # on the imaginary part, the s^2 law). Round-off: each solve is good to
     # delta ~ 1e-12 relative (separate solves differ by that across thread
-    # counts), and the combination weighs the solves by up to 4 / s (s = 0.1):
-    # 4 * 2.6e-12 / 0.1 = 1e-10 absolute, i.e. 2e-7 of the real part (6e-4) and
-    # 3e-6 of the imaginary part (3.5e-5). Gates 1e-6 (real) and 1e-5 (imaginary),
-    # above the round-off; measured at the pairs (s, 2 s) = (0.1, 0.2) and
-    # (0.2, 0.4) the same combination stays within the gates.
+    # counts), and the combination weighs the solves by 2 / s, 1.5 / s and
+    # 1 / (2 s), so its round-off is under 5 delta |n| / s = 1.3e-10 absolute
+    # at s = 0.1 (|n~_eff| = 2.57), i.e. 3.1e-7 of the smaller real part
+    # (4.2e-4) and 5.3e-6 of the smaller imaginary part (2.5e-5). Gates 1e-6
+    # (real) and 1e-5 (imaginary), above 2 x truncation + round-off at both
+    # pairs (s, 2 s) = (0.1, 0.2) and (0.2, 0.4).
     shift = gfem.plasma_dispersion_shift(
         _lossy_optical(coarse_mesh, LOSS), coarse_dd, port="wg", frequency=F
     )
@@ -434,9 +437,16 @@ def test_the_lossy_shift_gradient_in_the_cladding_loss_matches_finite_difference
         )
         return getattr(shift, name)[1]
 
+    # Fourth-order difference: truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h
+    # with delta ~ 1e-12 of one mode solve and |J| the complex shift (4.2e-4 in
+    # the index, K0 times that in the attenuation). Relative to the derivative
+    # (1.6e-6 in the index, 129 / m in the attenuation) the round-off bound at
+    # h = 4e-3 is 9.7e-8 and 4.9e-9; the measured relative error at h = 4e-3,
+    # 2e-3, 1e-3 stays at 1e-10 (index) and 3e-11 (attenuation), so the
+    # truncation is under 2e-10 and both sit far below the 1e-6 gate.
     x = jnp.asarray(LOSS)
     assert float(jax.grad(objective)(x)) != 0.0
-    assert_gradient_matches(objective, x, [np.array(1.0)], step=1e-3)
+    assert_gradient_matches(objective, x, [np.array(1.0)], step=4e-3)
 
 
 # --- a lossy carrier region -----------------------------------------------------

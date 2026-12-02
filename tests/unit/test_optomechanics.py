@@ -842,14 +842,19 @@ def test_the_lossy_film_photoelastic_part_equals_the_two_solve_central_differenc
 
         return _central(n_eff, t) - got
 
-    # Measured at t = 1e-3, 3e-4: real error 1.6e-9, 1.4e-10 (|PE| = 0.365),
-    # imaginary error 5.2e-11, 4.7e-12 (Im PE = 5.5e-3): the t^2 law (ratios
-    # 11.1 and 11.0, truncation). The round-off bound at 3e-4 with delta
-    # 1e-12 is 1.5e-12 * 3.3 / 3e-4 = 1.7e-8, but the errors fall as t^2 down
-    # to 1.4e-10, so the round-off of these solves is below 1% of that.
-    # Gates: 3.5x and 3.2x the truncation measured at 3e-4.
-    errors = {t: run(t) for t in (1e-3, 3e-4)}
-    _assert_truncation(errors, (1e-3, 3e-4), {"real": 5e-10, "imag": 1.5e-11})
+    # Steps where truncation dominates the round-off of two separate
+    # factorizations (delta ~ 1e-12 relative across thread counts and BLAS,
+    # |n~_eff| = 3.3: delta |n| / t = 1.1e-9 at the smaller step, 3.3e-10 at
+    # the larger). Measured at t = 1e-2, 3e-3: real error 1.6e-7, 1.4e-8
+    # (|PE| = 0.365; ratio 11.1, the t^2 law, 13x the round-off bound at
+    # 3e-3), imaginary error 5.1e-9, 4.7e-10 (Im PE = 5.5e-3). Gates at 3e-3:
+    # 2x the truncation plus the round-off bound, 3e-8 (real) and 2.1e-9
+    # (imaginary). The imaginary truncation at 3e-3 is below that round-off
+    # bound, so only the real part carries the t^2 ratio assertion.
+    errors = {t: run(t) for t in (1e-2, 3e-3)}
+    _assert_truncation(
+        errors, (1e-2, 3e-3), {"real": 3e-8, "imag": 2.1e-9}, ratio=("real",)
+    )
     assert abs(got.imag) > 1e-3 * abs(got.real)
 
 

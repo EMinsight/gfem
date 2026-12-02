@@ -361,11 +361,7 @@ def test_a_mode_number_needs_its_port_and_frequency(model, steady, mode):
 def test_a_traced_loss_of_the_coefficient_region_differentiates(mesh, steady, name):
     # the core carries dn/dT: its loss enters the index change and the mode
     def phase(x):
-        loss = (
-            {"eps_r": N_SI**2 - 1j * x}
-            if name == "complex_eps_r"
-            else {name: x}
-        )
+        loss = {"eps_r": N_SI**2 - 1j * x} if name == "complex_eps_r" else {name: x}
         return jnp.imag(_phase_of(mesh, steady, **loss))
 
     g = jax.grad(phase)(0.0)
@@ -732,6 +728,34 @@ def test_a_lossy_phase_gradient_matches_finite_differences(mesh, steady, part):
     step = 5e-4 if part is jnp.imag else 1e-3
     assert_gradient_matches(of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=step)
     assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_coefficient_region_gradient_matches_finite_differences(
+    mesh, steady, part
+):
+    # Gradients of Re and Im of the phase per length in the loss of the core,
+    # the region that carries dn/dT: its loss tangent (at 0.01) and the
+    # imaginary part of its permittivity (at 0.12, the same loss). The loss
+    # enters the mode and the factor 2 n0~ dn/dT. Fourth-order differences:
+    # truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h with delta ~ 1e-12
+    # of one mode solve and |J| = 190 / m the complex phase per length, in each
+    # part. Relative to the derivative that bound is 1.0e-7 (Re in tan, 2.7 / m
+    # at h = 1e-3), 6e-9 (Im in tan, 47 / m), 1.3e-7 (Re in Im eps, 0.23 / m at
+    # h = 1e-2) and 7e-9 (Im in Im eps, 3.9 / m). Measured relative error at
+    # h = 2e-3, 1e-3, 5e-4 in tan: Re 9.6e-11, 5.4e-11, 3.6e-11, Im 3.3e-10,
+    # 2.7e-11, 8.2e-12 (the h^4 law); at h = 2e-2, 1e-2, 5e-3 in Im eps: Re
+    # 3.4e-11, 1.2e-10, 2.9e-11, Im 1.6e-10, 1.6e-11, 7.6e-12. Truncation under
+    # 2e-10 at the steps used: 2 x truncation + round-off is under 1.4e-7, far
+    # below the 1e-6 gate.
+    def of_tan(x):
+        return part(_phase_of(mesh, steady, tan_delta=x))
+
+    def of_imag(x):
+        return part(_phase_of(mesh, steady, eps_r=N_SI**2 - 1j * x))
+
+    assert_gradient_matches(of_tan, jnp.asarray(CORE_TAN), [np.asarray(1.0)], step=1e-3)
+    assert_gradient_matches(of_imag, jnp.asarray(0.12), [np.asarray(1.0)], step=1e-2)
 
 
 def test_traced_nodes_on_a_lossy_section_raise(mesh, steady):

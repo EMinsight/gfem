@@ -695,9 +695,10 @@ def test_a_lossy_crystal_shift_equals_the_two_solve_central_difference(mesh, pot
     # h^2 |n'''| / 6, round-off delta |n| / h (delta ~ 1e-12 across separate
     # solves). Measured relative error of the shift (4.8e-7 per volt) at
     # h = 20, 10, 5 V: 1.0e-7, 2.6e-8, 6.4e-9 (the h^2 law: truncation). At
-    # h = 10 V the round-off bound delta |n| / h = 2.1e-13 absolute dominates
-    # the truncation (1.2e-14 absolute): both parts are gated at 2 x
-    # truncation + round-off = 2.4e-13, rounded to 2.5e-13 absolute.
+    # h = 10 V the round-off bound delta |n| / h = 1.9e-13 absolute
+    # (|n~_eff| = 1.88) dominates the truncation (1.2e-14 absolute on the real
+    # part, 6.6e-16 on the imaginary one): both parts are gated at 2 x
+    # truncation + round-off = 2.1e-13, rounded up to 2.5e-13 absolute.
     from gfem.electro_optic import _static_field
 
     k0 = 2 * np.pi * FREQUENCY / scipy.constants.c
@@ -814,12 +815,16 @@ def test_a_lossy_coupling_region_gradient_matches_finite_differences(coarse, par
     # its principal permittivities, the region that carries the tensor. The
     # shift reads eps~ in -eps~ eta eps~ and the mode's weights, both
     # traced. Fourth-order differences: truncation h^4 J^(5)/30, round-off
-    # 1.5 delta |J| / h with delta ~ 1e-12 of one mode solve (6e-10 relative to
-    # the derivative at h = 1e-3). Measured relative error at h = 2e-3, 1e-3,
-    # 5e-4 (the h^4 law, a factor 16 per halving): Re in tan 5.8e-7, 3.6e-8,
-    # 3.5e-9; Re in Im eps 4.6e-6, 2.9e-7, 1.8e-8; Im in tan 6.3e-9, 4.0e-10,
-    # 2.6e-11; Im in Im eps 1.6e-6, 9.9e-8, 6.2e-9. At h = 1e-3 each is below
-    # the 1e-6 gate by 2 x truncation + round-off.
+    # 1.5 delta |J| / h with delta ~ 1e-12 of one mode solve and |J| the
+    # complex shift (4.7e-6 per volt at tan 0.05, 1.5e-6 at Im eps 0.1), in
+    # each part. Relative to the derivative at h = 1e-3 that is 1.4e-7 (Re in
+    # tan, 5.3e-8), 1.8e-9 (Re in Im eps, 1.2e-6), 8e-10 (Im in tan, 8.5e-6)
+    # and 1.3e-10 (Im in Im eps, 1.7e-5). Measured relative error at h = 2e-3,
+    # 1e-3, 5e-4 (the h^4 law, a factor 16 per halving): Re in tan 5.8e-7,
+    # 3.6e-8, 3.5e-9; Re in Im eps 4.6e-6, 2.9e-7, 1.8e-8; Im in tan 6.3e-9,
+    # 4.0e-10, 2.6e-11; Im in Im eps 1.6e-6, 9.9e-8, 6.2e-9. At h = 1e-3,
+    # 2 x truncation + round-off is at most 5.7e-7 (Re in Im eps), under the
+    # 1e-6 gate.
     def of_tan(x):
         crystal = gfem.MaterialField(
             eps_r=jnp.asarray(LN_OPTICAL),

@@ -1106,6 +1106,30 @@ def test_a_lossy_shift_gradient_matches_finite_differences(rough, acoustic, part
     _assert_gradient_matches(objective, jnp.asarray(LOSS), [np.asarray(1.0)], step=1e-3)
 
 
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_film_gradient_matches_finite_differences(coarse, acoustic, part):
+    # Gradient of Re and Im of the shift at the first acoustic frequency in the
+    # loss tangent of the film (at 0.01), the region that carries the tensors:
+    # its loss enters the mode and the permittivity change. Fourth-order
+    # difference: truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h with
+    # delta ~ 1e-12 of one mode solve and |J| = 3.8e-4 per volt the complex
+    # shift, in each part: 5.7e-13 at h = 1e-3, 2e-9 of the real part's
+    # derivative (2.8e-4) and 1e-9 of the imaginary part's (5.7e-4). Measured
+    # relative error at h = 2e-3, 1e-3 (Re, Im): 1.7e-11 and 1.4e-11, 1.7e-12
+    # and 6.4e-13, truncation; 2 x truncation + round-off is under 3e-9, far
+    # below the gate.
+    def objective(tan):
+        film = gfem.MaterialField(
+            eps_r=jnp.asarray(eo.LN_OPTICAL),
+            axes=X_CUT,
+            photoelastic_tensor=jnp.asarray(P_LN),
+            tan_delta=jnp.full(3, tan),
+        )
+        return part(_shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt[0])
+
+    _assert_gradient_matches(objective, jnp.asarray(0.01), [np.asarray(1.0)], step=1e-3)
+
+
 def test_traced_nodes_on_a_lossy_section_raise(rough, acoustic):
     optical = _optical(rough, _film(), tan_delta=LOSS)
 
