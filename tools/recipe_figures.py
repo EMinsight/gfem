@@ -149,13 +149,16 @@ def skipped_sections(page, script):
 
 def git(*args):
     """The output of a git command in the repository ("" if it fails)."""
-    done = subprocess.run(
-        ["git", *args],  # noqa: S607
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        done = subprocess.run(
+            ["git", *args],  # noqa: S607
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:  # no git executable on the PATH (some Windows runners)
+        return ""
     return done.stdout.strip() if done.returncode == 0 else ""
 
 

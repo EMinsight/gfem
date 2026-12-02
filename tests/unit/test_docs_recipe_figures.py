@@ -1821,3 +1821,13 @@ def test_each_scalar_bar_follows_the_table_of_its_own_actor_in_the_dark_swap():
     assert tuple(tables["a"].nan_color)[:3] == pytest.approx(
         (0x12 / 255, 0x34 / 255, 0x56 / 255)
     )
+
+
+def test_git_gives_an_empty_string_without_a_git_executable(monkeypatch):
+    runner = _runner()
+
+    def missing(*_args, **_kwargs):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(runner.subprocess, "run", missing)
+    assert runner.git("rev-parse", "HEAD") == ""
