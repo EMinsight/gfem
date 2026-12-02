@@ -69,13 +69,13 @@ from gfem._engine import quadrature
 from gfem._engine.cache import Entry, discretization, retain_budget
 from gfem._engine.coefficients import element_axes, p0, permittivity
 from gfem._engine.domain import boundary_region, em_region, h1_space, region_domain
+from gfem._engine.input_kinds import input_role
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.sensitivity import (
     FieldPair,
     MomentBlock,
     Tensors,
     Term,
-    is_background_kind,
 )
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
@@ -92,6 +92,11 @@ from gfem.results import Field, PiezoelectricResult
 __all__ = ["PiezoelectricRule", "PiezoelectricSystem"]
 
 EPS0 = scipy.constants.epsilon_0
+
+
+#: The input families the solve does not read (the background planes are
+#: read by incident fields alone).
+_UNREAD = frozenset({"background", "port offset", "thermal value", "boundary", "port"})
 
 
 class PiezoelectricRule:
@@ -317,13 +322,7 @@ class PiezoelectricRule:
         other property, boundary and port value is not, so its gradient is an
         exact zero.
         """
-        if is_background_kind(kind):  # read by incident fields alone
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        if kind[0] in ("boundary", "port"):
-            return "unread"
-        return "read"
+        return input_role(kind, unread=_UNREAD, properties=self.reads)
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why input ``kind`` cannot be differentiated, or ``None``."""

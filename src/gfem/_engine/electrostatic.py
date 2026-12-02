@@ -53,13 +53,13 @@ from gfem._engine.domain import (
     region_domain,
 )
 from gfem._engine.fields import dof_shape, rank_piece
+from gfem._engine.input_kinds import input_role
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
     Derivative,
     FieldPair,
     Term,
-    is_background_kind,
     law_key,
 )
 from gfem._engine.solve_request import SolveRequest
@@ -612,15 +612,12 @@ class ElectrostaticRule:
         permittivity law, the static permittivity reads eps_inf and the
         strengths only; its frequency parameters are exact zeros.
         """
-        if is_background_kind(kind):  # read by incident fields alone
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        if kind[0] == "law":
-            return "read" if kind[-1] in _STATIC_PARAMETERS else "unread"
-        if kind[0] in ("boundary", "port"):
-            return "unread"
-        return "read"
+        return input_role(
+            kind,
+            unread=_UNREAD,
+            properties=self.reads,
+            law_parameters=_STATIC_PARAMETERS,
+        )
 
     def nondifferentiable_output(self, name: str) -> str:
         """The error message for a cotangent on output ``name``."""
@@ -895,6 +892,9 @@ class ElectrostaticRule:
 #: The law parameters the static permittivity reads: eps(0) = eps_inf + the
 #: strengths (a Drude term, which has no strength, is refused).
 _STATIC_PARAMETERS = frozenset({"eps_inf", "delta_eps"})
+#: The input families the electrostatic solve does not read (the background
+#: planes are read by incident fields alone).
+_UNREAD = frozenset({"background", "port offset", "thermal value", "boundary", "port"})
 
 
 def _law_term(region: str) -> str:

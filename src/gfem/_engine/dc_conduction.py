@@ -54,6 +54,7 @@ from gfem._engine.fields import (
     surface_triangles,
     tetrahedron_face_keys,
 )
+from gfem._engine.input_kinds import input_role
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.runtime import task_manager
 from gfem._engine.scalar_plans import (
@@ -62,7 +63,7 @@ from gfem._engine.scalar_plans import (
     prepare_pooled,
     release,
 )
-from gfem._engine.sensitivity import Derivative, FieldPair, Term, is_background_kind
+from gfem._engine.sensitivity import Derivative, FieldPair, Term
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
 from gfem._linalg import Handle, Kind, Operator, ResolvedLinearSolver, report
@@ -232,6 +233,13 @@ def _check_positive(model: Model, domain: _Conductors) -> None:
         f"positive void conductivity), or exclude {where!r} from DC conduction "
         f'(excluded={{"dc_conduction": ({where!r},)}}) if it carries no current.'
     )
+
+
+#: The input families the conduction solve does not read (the background
+#: planes are read by incident fields alone).
+_UNREAD = frozenset(
+    {"background", "port offset", "thermal value", "law", "boundary", "port"}
+)
 
 
 class DCConductionRule:
@@ -462,13 +470,7 @@ class DCConductionRule:
         ``mu_r``, thermal values), boundary and port value is not, so its
         gradient is an exact zero.
         """
-        if is_background_kind(kind):  # read by incident fields alone
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        if kind[0] in ("law", "boundary", "port"):
-            return "unread"
-        return "read"
+        return input_role(kind, unread=_UNREAD, properties=self.reads)
 
     def nondifferentiable_output(self, name: str) -> str:
         """The error message for a cotangent on output ``name``."""

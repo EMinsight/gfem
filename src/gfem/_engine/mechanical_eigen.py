@@ -62,6 +62,7 @@ from gfem._engine import quadrature
 from gfem._engine.cache import Entry, discretization
 from gfem._engine.domain import em_region, h1_space, region_domain
 from gfem._engine.elastic_pml import ElasticStretch, check_layer
+from gfem._engine.input_kinds import input_role
 from gfem._engine.piezoelectric import (
     _check_absorbing,
     _check_clamped,
@@ -75,7 +76,7 @@ from gfem._engine.piezoelectric import (
     _weak_forms,
 )
 from gfem._engine.runtime import serial_spaces, task_manager
-from gfem._engine.sensitivity import FieldPair, Tensors, Term, is_background_kind
+from gfem._engine.sensitivity import FieldPair, Tensors, Term
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
 from gfem._linalg import KRYLOV_KINDS
@@ -196,6 +197,11 @@ _COUPLED = {
     "k1": (("coupling1", 1.0), ("dielectric1", 1.0)),
     "k2": (("coupling2", 1.0), ("dielectric2", 1.0)),
 }
+
+
+#: The input families the solve does not read (the background planes are
+#: read by incident fields alone).
+_UNREAD = frozenset({"background", "port offset", "thermal value", "boundary", "port"})
 
 
 class MechanicalEigenmodeRule:
@@ -407,13 +413,7 @@ class MechanicalEigenmodeRule:
         every other property, boundary and port value is not, so its gradient
         is an exact zero.
         """
-        if is_background_kind(kind):  # read by incident fields alone
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        if kind[0] in ("boundary", "port"):
-            return "unread"
-        return "read"
+        return input_role(kind, unread=_UNREAD, properties=self.reads)
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why input ``kind`` cannot be differentiated, or ``None``."""

@@ -137,14 +137,12 @@ from gfem._engine.eigen import (
     scale_per_tetrahedron,
 )
 from gfem._engine.fields import dof_shape, fe_space, one_process_dofs, rank_piece
+from gfem._engine.input_kinds import input_role
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
     FieldPair,
     Term,
-    is_background_kind,
     is_lumped,
-    is_port_offset,
-    is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import Kind, ResolvedLinearSolver
@@ -270,6 +268,11 @@ class ParticipationDual:
     lam: np.ndarray
     weights: dict[str, float]
     applies: int
+
+
+#: The input families the eigenmode solve does not read (the background
+#: planes are read by incident fields alone, the offset by the result build).
+_UNREAD = frozenset({"port offset", "background", "thermal value"})
 
 
 class EigenmodeRule:
@@ -1279,11 +1282,7 @@ class EigenmodeRule:
         A thermal boundary value and a port's offset are not read: their
         gradient is an exact zero.
         """
-        if is_port_offset(kind) or is_background_kind(kind):  # incident fields alone
-            return "unread"
-        if kind[0] == "material":
-            return "read" if kind[2] in self.reads else "unread"
-        return "unread" if is_thermal_value(kind) else "read"
+        return input_role(kind, unread=_UNREAD, properties=self.reads)
 
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated here, or ``None``.
