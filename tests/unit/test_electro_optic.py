@@ -492,8 +492,10 @@ def test_a_sequence_of_frequencies_or_an_unknown_port_raises(model, potential):
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
-def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
-    # the crystal carries the coupling: its loss would enter the permittivity change
+def test_a_traced_loss_of_the_crystal_differentiates(mesh, potential, name):
+    # the crystal carries the coupling: its loss enters the permittivity change
+    # and the mode, so the imaginary part of the shift responds to it; the
+    # values against finite differences are checked by the gradient test below
     def shift(x):
         crystal = gfem.MaterialField(
             eps_r=jnp.asarray(LN_OPTICAL),
@@ -501,13 +503,11 @@ def test_a_traced_loss_of_the_crystal_raises(mesh, potential, name):
             electro_optic_tensor=jnp.asarray(R_LN),
             **{name: x},
         )
-        return _shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt
+        return _shift(_optical(mesh, crystal), potential).delta_n_eff_per_volt.imag
 
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"carries the electro-optic tensor and has a traced {name}",
-    ):
-        jax.grad(shift)(jnp.zeros(3))
+    g = jax.grad(shift)(jnp.zeros(3))
+    assert np.all(np.isfinite(g))
+    assert np.max(np.abs(g)) > 0
 
 
 def _in_plane_direction(mesh, seed):

@@ -358,21 +358,19 @@ def test_a_mode_number_needs_its_port_and_frequency(model, steady, mode):
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity", "complex_eps_r"])
-def test_a_traced_loss_of_the_coefficient_region_raises(mesh, steady, name):
-    # the core carries dn/dT: its loss would enter the index change
+def test_a_traced_loss_of_the_coefficient_region_differentiates(mesh, steady, name):
+    # the core carries dn/dT: its loss enters the index change and the mode
     def phase(x):
         loss = (
-            {"eps_r": (N_SI**2 + 0j) * (1 + 0j * x)}
+            {"eps_r": N_SI**2 - 1j * x}
             if name == "complex_eps_r"
             else {name: x}
         )
-        return _phase_of(mesh, steady, **loss)
+        return jnp.imag(_phase_of(mesh, steady, **loss))
 
-    with pytest.raises(
-        NotImplementedError,
-        match=r"carries the thermo-optic coefficient and has a traced",
-    ):
-        jax.grad(phase)(0.0)
+    g = jax.grad(phase)(0.0)
+    assert np.isfinite(g)
+    assert g != 0
 
 
 @pytest.fixture(scope="module")

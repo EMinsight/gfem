@@ -630,8 +630,9 @@ def test_the_optical_node_coordinates_match_finite_differences(rough, acoustic_m
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
-def test_a_traced_loss_of_the_film_raises(coarse, acoustic, name):
-    # the film carries the tensors: its loss would enter the permittivity change
+def test_a_traced_loss_of_the_film_differentiates(coarse, acoustic, name):
+    # the film carries the tensors: its loss enters the permittivity change and
+    # the mode, so the imaginary part of the shift responds to it
     def f(x):
         film = gfem.MaterialField(
             eps_r=jnp.asarray(eo.LN_OPTICAL),
@@ -639,13 +640,11 @@ def test_a_traced_loss_of_the_film_raises(coarse, acoustic, name):
             photoelastic_tensor=jnp.asarray(P_LN),
             **{name: x},
         )
-        return _shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt.real
+        return _shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt.imag
 
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"carries a tensor of the coupling and has a traced {name}",
-    ):
-        jax.jacrev(f)(jnp.zeros(3))
+    g = jax.jacrev(f)(jnp.zeros(3))
+    assert np.all(np.isfinite(g))
+    assert np.max(np.abs(g)) > 0
 
 
 # --- gradients ---------------------------------------------------------------------
