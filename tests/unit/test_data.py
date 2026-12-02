@@ -22,6 +22,10 @@ class _Response(io.BytesIO):
         self.close()
 
 
+#: The module's own checkout lookup (the unit conftest maps it to the repository).
+CHECKOUT = data._checkout
+
+
 def _outside_a_checkout(monkeypatch):
     monkeypatch.setattr(data, "_checkout", lambda _repo_path: None)
 
@@ -238,4 +242,4 @@ def test_the_installed_module_outside_a_checkout_gives_none(tmp_path, monkeypatc
     fake = tmp_path / "site-packages" / "gfem" / "data.py"
     fake.parent.mkdir(parents=True)
     monkeypatch.setattr(data, "__file__", str(fake))
-    assert data._checkout("docs/tutorials/data/line.msh") is None
+    assert CHECKOUT("docs/tutorials/data/line.msh") is None

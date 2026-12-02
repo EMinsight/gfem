@@ -222,6 +222,16 @@ def examples(page: str) -> list[Example]:
     return found
 
 
+def repo_checkout(repo_path: str) -> Path | None:
+    """The repository's copy of ``repo_path``, where `gfem.data.fetch` takes it from.
+
+    The suite may run on an installed wheel (no source tree beside the package)
+    and with no network, so the tests map the fetch to the repository's files.
+    """
+    path = ROOT / repo_path
+    return path if path.is_file() else None
+
+
 def repo_file(name: str) -> Path:
     """The repository's copy of the documentation file ``name``."""
     from gfem import data

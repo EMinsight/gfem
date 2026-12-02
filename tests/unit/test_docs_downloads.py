@@ -262,18 +262,30 @@ def test_the_readers_own_data_is_not_in_the_registry():
 #: The cheapest recipe the per-page tests execute that also fetches a file.
 SMOKE = "recipes/point-dipoles"
 
-#: Run first in the subprocess: a connection attempt fails, then the script.
+#: Run first in the subprocess: connections and name lookups fail, `gfem.data.fetch`
+#: copies the repository's files (argv[2]; the package may be an installed wheel),
+#: then the script runs.
 WRAPPER = """
+import pathlib
 import runpy
 import socket
 import sys
 
+from gfem import data
 
-def _blocked(self, *args, **kwargs):
+
+def _blocked(*args, **kwargs):
     raise OSError("network access is blocked in this test")
 
 
+def _repository(repo_path):
+    path = pathlib.Path(sys.argv[2]) / repo_path
+    return path if path.is_file() else None
+
+
 socket.socket.connect = _blocked
+socket.getaddrinfo = _blocked
+data._checkout = _repository
 runpy.run_path(sys.argv[1], run_name="__main__")
 """
 
@@ -295,7 +307,7 @@ def test_an_exported_script_runs_in_an_empty_directory_offline(tmp_path):
         "PYTHONPATH": os.pathsep.join([gfem_root, *([inherited] if inherited else [])]),
     }
     run = subprocess.run(
-        [sys.executable, "-c", WRAPPER, "recipe.py"],
+        [sys.executable, "-c", WRAPPER, "recipe.py", str(dp.ROOT)],
         cwd=tmp_path,
         env=env,
         capture_output=True,
