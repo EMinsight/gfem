@@ -51,8 +51,8 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Electro-optic shift, $V_\pi L$ | {py:obj}`gfem.electro_optic_shift` | No | Partial: lossy section complex; its node gradients raise | {doc}`recipes/electro-optic-phase` |
-| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | Partial: carriers held in space; optical loss raises | {doc}`recipes/depletion-phase-shifter` |
+| Electro-optic shift, $V_\pi L$ | {py:obj}`gfem.electro_optic_shift` | No | Partial: lossy section and coupling region complex; node gradients of a lossy section raise | {doc}`recipes/electro-optic-phase` |
+| Plasma dispersion shift of a PN junction, exact re-solve | {py:obj}`gfem.plasma_dispersion_shift`, {py:obj}`gfem.Model.with_carriers` | No | Partial: carriers held in space; lossy section complex, its node gradients raise | {doc}`recipes/depletion-phase-shifter` |
 
 ### Heat and thermo-optics
 
@@ -69,8 +69,8 @@ feature also runs in 2D.
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
 | Acousto-optic shift | {py:obj}`gfem.acousto_optic_shift` | No | Partial: acoustic fields held in space; lossy section complex, its node gradients raise | {doc}`recipes/acousto-optic-shift` |
-| Optomechanical $g_0$ | {py:obj}`gfem.optomechanical_coupling`, {py:obj}`gfem.optomechanical_overlap` | No | Partial: optical mode held | {doc}`recipes/optomechanical-coupling` |
-| Brillouin gain | {py:obj}`gfem.brillouin_gain` | No | Partial: optical mode held | {doc}`recipes/brillouin-gain` |
+| Optomechanical $g_0$ | {py:obj}`gfem.optomechanical_coupling`, {py:obj}`gfem.optomechanical_overlap` | No | Partial: optical mode held; lossy section complex (dissipative Im), its node gradients raise | {doc}`recipes/optomechanical-coupling` |
+| Brillouin gain | {py:obj}`gfem.brillouin_gain` | No | Partial: optical mode held; lossy section raises | {doc}`recipes/brillouin-gain` |
 
 ### Free-space scattering
 
@@ -205,7 +205,7 @@ returning a wrong value:
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
 | **Kerr driven problems** | $E_z$ on 2D models or the vector field on 3D ones (ungauged), one excited port and one frequency, direct solver on the CPU, one process; no periodic or Floquet models; a nonlinear region must not touch a wave port; continuous wave, no heating or free carriers | {doc}`recipes/kerr-ring-bistability` |
 | **Thermal problems** | Linear, constant isotropic properties; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
-| **Electro-optic shift** | Lossless coupling region, DC, first order in the field; no 2D model | {doc}`recipes/electro-optic-phase` |
+| **Electro-optic shift** | DC, first order in the field; no 2D model | {doc}`recipes/electro-optic-phase` |
 | **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |
 | **Piezoelectric problems** | 2D sections, one process, direct solver; no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
 | **Mechanical eigenmodes** | 2D sections and 3D bodies; one process, direct solver; `group_velocity` NaN in 3D and refused under `jax.grad` | {doc}`recipes/mechanical-modes` |
