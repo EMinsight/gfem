@@ -507,7 +507,27 @@ def test_a_traced_loss_of_the_crystal_differentiates(mesh, potential, name):
 
     g = jax.grad(shift)(jnp.zeros(3))
     assert np.all(np.isfinite(g))
-    assert np.max(np.abs(g)) > 0
+    # relative size: the loss moves eps by eps_r (tan_delta) or
+    # 1 / (omega eps_0) (conductivity), a share of the index (eps_r ~ 4.6);
+    # the lossless shift's size times that share is the scale. Measured
+    # |g| / scale: 6.4 (tan_delta) and 6.4 (conductivity); the gate is a tenth
+    # of 1, far above the round-off of a vanishing derivative
+    crystal0 = gfem.MaterialField(
+        eps_r=jnp.asarray(LN_OPTICAL),
+        axes=X_CUT,
+        electro_optic_tensor=jnp.asarray(R_LN),
+    )
+    s0 = np.max(
+        np.abs(
+            np.asarray(_shift(_optical(mesh, crystal0), potential).delta_n_eff_per_volt)
+        )
+    )
+    share = (
+        1.0
+        if name == "tan_delta"
+        else 1 / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * 4.6)
+    )
+    assert np.max(np.abs(g)) > 0.1 * share * s0
 
 
 def _in_plane_direction(mesh, seed):

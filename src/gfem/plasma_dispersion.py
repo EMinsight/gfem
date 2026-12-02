@@ -122,7 +122,7 @@ class PlasmaDispersionShift:
         try:
             n = np.asarray(self.n_eff).item()
             count = int(np.shape(self.delta_n_eff)[0])
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return f"PlasmaDispersionShift(port {self.port!r}, mode {self.mode})"
         n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
         return (
@@ -272,10 +272,10 @@ def plasma_dispersion_shift(
 
     Under `jax.grad` the shift differentiates with respect to the carriers
     (the electrical inputs behind them) and the optical model's ``eps_r`` and
-    ``mu_r`` (through the mode and :math:`n_{0,e}`). On a lossless section a
-    loss of a section region (a traced ``tan_delta``, ``conductivity`` or
-    complex ``eps_r``) has no derivative; on a lossy section it differentiates,
-    through the complex weights and ``n_eff``. The optical model's node
+    ``mu_r`` (through the mode and :math:`n_{0,e}`). A traced loss of a section
+    region (``tan_delta``, ``conductivity`` or complex ``eps_r``) makes the
+    section lossy, and differentiates through the complex weights and
+    ``n_eff``. The optical model's node
     coordinates differentiate too, through the mode and the points the
     carriers are read at, the carriers held in space (the electrical model's
     own nodes raise), on a lossless section only. An ``eps_r`` or ``mu_r`` with a
@@ -322,9 +322,7 @@ def plasma_dispersion_shift(
             result. A lossy region, a carrier region included, is allowed.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r`` with
             a ``mode`` result solved outside the differentiated function; on a
-            lossless section a ``tan_delta``, ``conductivity`` or complex
-            ``eps_r`` of a section region; on a lossy section traced node
-            coordinates, ``mu_r`` or ``axes``.
+            lossy section traced node coordinates, ``mu_r`` or ``axes``.
     """
     owner = "plasma_dispersion_shift"
     _check_model(model, owner)
@@ -428,15 +426,20 @@ def with_carriers(
             continue
         _refuse(material, region, owner)
         if isinstance(material, Material):
-            if isinstance(material.eps_r, PermittivityLaw):
-                raise NotImplementedError(
-                    f"{owner}: carrier region {region!r} has a permittivity law."
-                )
+            law_at_f = isinstance(material.eps_r, PermittivityLaw)
             # the mobility is the electrical solve's: an optical solve never
-            # reads it, and a field does not carry it
+            # reads it, and a field does not carry it; a permittivity law
+            # (not a Material's complex value) is set aside and read at f below
             field = MaterialField.uniform(
-                region, dataclasses.replace(material, mobility=None)
+                region,
+                dataclasses.replace(
+                    material, mobility=None, eps_r=1.0 if law_at_f else material.eps_r
+                ),
             )
+            if law_at_f:
+                # evaluated at ``frequency``, as the port mode reads it; its
+                # complex value stands as the field's eps_r
+                field = dataclasses.replace(field, eps_r=jnp.asarray(material.eps_r(f)))
         else:
             field = material
         dn, da = _means(

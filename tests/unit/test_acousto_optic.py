@@ -644,7 +644,27 @@ def test_a_traced_loss_of_the_film_differentiates(coarse, acoustic, name):
 
     g = jax.jacrev(f)(jnp.zeros(3))
     assert np.all(np.isfinite(g))
-    assert np.max(np.abs(g)) > 0
+    # relative size: the loss moves eps by eps_r (tan_delta) or
+    # 1 / (omega eps_0) (conductivity), a share of the index; the lossless
+    # shift's size times that share is the scale. Measured |g| / scale: 1.05
+    # (tan_delta) and 1.0 (conductivity, over 2.1e-5); the gate is a tenth,
+    # far above the round-off of a vanishing derivative
+    film0 = gfem.MaterialField(
+        eps_r=jnp.asarray(eo.LN_OPTICAL),
+        axes=X_CUT,
+        photoelastic_tensor=jnp.asarray(P_LN),
+    )
+    s0 = np.max(
+        np.abs(
+            np.asarray(_shift(_optical(coarse, film0), acoustic).delta_n_eff_per_volt)
+        )
+    )
+    share = (
+        1.0
+        if name == "tan_delta"
+        else 1 / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * 4.6)
+    )
+    assert np.max(np.abs(g)) > 0.1 * share * s0
 
 
 # --- gradients ---------------------------------------------------------------------
@@ -947,7 +967,7 @@ def test_v_pi_l_of_a_lossy_section_reads_the_real_part_of_the_weights(
     )
     weights = np.asarray(weights)
     assert np.iscomplexobj(weights)
-    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
     rows = np.isin(tets, base.mesh.elements("film"))
     voigt = np.zeros(6, complex)
     voigt[0] = STRAIN * phasor
@@ -999,7 +1019,7 @@ def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     base = _optical(coarse, _film(), tan_delta=LOSS)
     shift = _shift(base, uniform)
     _, tets = _section(base, _wave_port(base, "p"))
-    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
     voigt = np.zeros(6)
     voigt[0] = STRAIN
     eta = np.asarray(crystal.p[0]) @ voigt

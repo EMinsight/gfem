@@ -78,13 +78,14 @@ def _coefficients(
     port: str,
     tets: np.ndarray,
     owner: str = "thermo_optic_shift",
-    frequency: float | None = None,
+    *,
+    frequency: float,
 ) -> jax.Array:
     r"""The factor :math:`2 n_0\,dn/dT` of each tetrahedron behind the section.
 
     :math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` is the material's own, a
     traced `gfem.MaterialField` value included; 0 where no coefficient is
-    given. A lossy coefficient region (with ``frequency``) has the complex
+    given. A lossy coefficient region has the complex
     :math:`\tilde n_0 = \sqrt{\tilde\varepsilon}` of its permittivity at that
     frequency, so the factor is complex.
 
@@ -279,7 +280,7 @@ class ThermoOpticShift:
     def __repr__(self) -> str:
         try:
             n = np.asarray(self.n_eff).item()
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return f"ThermoOpticShift(port {self.port!r}, mode {self.mode})"
         head = (
             f"ThermoOpticShift(port {self.port!r}, mode {self.mode}, "
@@ -290,7 +291,7 @@ class ThermoOpticShift:
         try:
             dn = np.asarray(self.delta_n_eff).item()
             phi = np.asarray(self.phase_per_length).item()
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return head + ")"
         return head + (
             f", delta_n_eff {_text(dn, '.6g')}, "
@@ -403,9 +404,9 @@ def thermo_optic_shift(
             frequency, a sequence of frequencies is given, no element of the section
             has a thermo_optic_coefficient, or a section element lies outside the
             rise's mesh or support (the message names the point).
-        NotImplementedError: A region with a coefficient is lossy (a complex
-            ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0, or a
-            permittivity law) or anisotropic, or ``mode`` is a bent result.
+        NotImplementedError: A region with a coefficient is anisotropic or a
+            density blend with a permittivity-law end, or ``mode`` is a bent
+            result.
         TypeError: ``rise`` is not a scalar `gfem.Field`, or ``port`` or
             ``frequency`` is missing with an int or ``None`` ``mode``.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
@@ -1067,9 +1068,9 @@ def route_phase(
             named), the port's surface is not in a plane z = constant, no section
             element has a thermo_optic_coefficient, or a sequence of frequencies is
             given.
-        NotImplementedError: A region with a coefficient is lossy or
-            anisotropic, the rise is split across ranks, or ``mode`` is a bent
-            result.
+        NotImplementedError: A region with a coefficient is anisotropic or a
+            density blend with a permittivity-law end, the rise is split across
+            ranks, or ``mode`` is a bent result.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated function,
             or, on a lossy window, traced node coordinates or ``mu_r``.
@@ -1087,7 +1088,7 @@ def route_phase(
     if rise is not None:
         _check_rise(rise)
     faces, tets = _section(window, _wave_port(window, port))
-    coefficients = _coefficients(window, port, tets, "route_phase", f)
+    coefficients = _coefficients(window, port, tets, "route_phase", frequency=f)
     corners = _window_corners(window, faces, port)
     found, n_eff, weights, k0 = _mode_weights(
         window,

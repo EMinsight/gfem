@@ -366,7 +366,19 @@ def test_a_traced_loss_of_the_coefficient_region_differentiates(mesh, steady, na
 
     g = jax.grad(phase)(0.0)
     assert np.isfinite(g)
-    assert g != 0
+    # The loss moves the permittivity by d eps / dx = N_SI^2 (tan_delta),
+    # 1 / (omega eps_0) (conductivity) or 1 (complex eps_r): a share
+    # d eps / (N_SI^2 dx) of it. Measured |g| / |phase| = 0.25 times that
+    # share in all three cases; the gate is 0.1 times, 2.5 times below the
+    # measure and 15 orders above the round-off of a vanishing derivative.
+    share = {
+        "tan_delta": 1.0,
+        "conductivity": 1
+        / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * N_SI**2),
+        "complex_eps_r": 1 / N_SI**2,
+    }[name]
+    scale = abs(complex(_phase_of(mesh, steady)))
+    assert abs(g) > 0.1 * share * scale
 
 
 @pytest.fixture(scope="module")
@@ -684,6 +696,45 @@ def test_a_lossy_coefficient_region_shift_equals_the_two_solve_central_differenc
     assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
     np.testing.assert_allclose(difference.real, predicted.real, rtol=1.1e-7)
     np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2e-12)
+
+
+def test_a_conductive_coefficient_region_shift_equals_the_two_solve_central_difference(
+    mesh,
+):
+    # As the loss-tangent region above, with the loss a conductivity: eps~ =
+    # eps_r - i sigma / (omega eps_0), sigma chosen for Im eps~ = -0.12. The
+    # uniform 1 K rise changes eps~ by c = 2 n0~ dn/dT, n0~ = sqrt(eps~), and
+    # the shift per kelvin is d n_eff / d eps~ times c, the central difference
+    # of two full mode solves at eps~ +- h c (n_eff is holomorphic in eps~);
+    # |h c| = 0.026 stays far below |Im eps~| = 0.12, so the lower solve is no
+    # gain medium. Truncation h^2 |n'''| / 6, round-off delta |n| / h with
+    # delta ~ 1e-12 (separate solves); h in kelvin (|c| = 1.3e-3 per kelvin).
+    # Measured at h = 20, 10, 5 K: the real part's relative error 8.1e-7,
+    # 2.0e-7, 5.1e-8 and the imaginary part's absolute error 1.1e-11, 2.8e-12,
+    # 7.0e-13 (the h^2 law: truncation; nearly the numbers of the loss-tangent
+    # region, whose eps~ is nearly the same). The gate is at h = 20 K, where the
+    # truncation is 66 times the imaginary part's round-off bound 1.7e-13
+    # (delta |n| / h; it is 1 times at 5 K): 2 x truncation + round-off, 1.7e-6
+    # relative on the real part (round-off 8.6e-10 relative) and 2.4e-11
+    # absolute on the imaginary one.
+    k0 = 2 * np.pi / WAVELENGTH
+    sigma = 0.12 * 2 * np.pi * FREQUENCY * scipy.constants.epsilon_0
+    eps0 = N_SI**2 - 1j * 0.12
+    c = 2 * np.sqrt(eps0) * DN_SI
+
+    def n_eff(h):
+        model = _lossy_core_model(mesh, eps_r=complex(eps0 + h * c))
+        result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    model = _lossy_core_model(mesh, eps_r=N_SI**2, conductivity=sigma)
+    bare = gfem.thermo_optic_shift(model, None, port="p", frequency=FREQUENCY)
+    predicted = complex(np.sum(np.asarray(bare.trace()._weights))) / k0
+    h = 20.0
+    difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=1.7e-6)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2.4e-11)
 
 
 def _lossy_phase(mesh, steady, clad, **core):

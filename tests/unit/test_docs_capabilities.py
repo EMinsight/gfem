@@ -58,11 +58,13 @@ GRID = {
     # the permittivity and the conductivity enter the Kerr line's wave equation;
     # a 2D solve refuses a sheet's fill and moved nodes
     "kerr_driven": (V, V, R, R),
-    # the mode's solve reads a sheet's fill too and differentiates it; the
+    # the mode's solve reads a sheet's fill too and differentiates it, and the
+    # conductivity of the coefficient region (a loss moves the mode and the
+    # complex permittivity in the factor); the
     # shift's nodes move the mode and the points the rise is read at; the
     # route phase's window nodes move the mode and the window along the routes
-    "thermo_optic_shift": (V, R, V, V),
-    "route_phase": (V, R, V, V),
+    "thermo_optic_shift": (V, V, V, V),
+    "route_phase": (V, V, V, V),
 }
 FRONT = ("driven", "eigenmode", "electrostatic", "port_mode")
 

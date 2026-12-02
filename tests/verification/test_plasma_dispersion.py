@@ -20,7 +20,7 @@ from finite_differences import assert_gradient_matches, assert_keeps_cells
 import gfem
 from gfem import _probe
 from gfem._engine.plasma_dispersion import law_fields
-from gfem._optical_shift import _section, _wave_port
+from gfem._optical_shift import _mode_weights, _section, _wave_port
 from gfem.mesh import Mesh
 from gfem.plasma_dispersion import _means
 
@@ -221,19 +221,6 @@ def test_an_optical_material_with_a_mobility_takes_the_carriers(coarse_mesh, coa
         )
 
 
-def test_permittivity_law_in_a_carrier_region_is_refused(coarse_mesh, coarse_dd):
-    law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=3e12, damping=1e11)])
-    silicon = gfem.Material(eps_r=law)
-    oxide = gfem.Material(eps_r=cases.N_OX**2)
-    optical = gfem.Model(
-        coarse_mesh,
-        materials={"rib": silicon, "slab": silicon, "box": oxide, "clad": oxide},
-        ports=[gfem.WavePort("wg", "front")],
-    )
-    with pytest.raises(NotImplementedError, match="permittivity law"):
-        optical.with_carriers(coarse_dd, point=0, frequency=F)
-
-
 def test_the_rib_permittivity_matches_finite_differences(coarse_mesh, coarse_dd):
     # the carrier-free mode, n0 and the weights move with the rib's permittivity;
     # the carriers' law is the fixed one of the density. Fourth-order difference
@@ -353,11 +340,15 @@ def test_a_lossy_cladding_makes_n_eff_complex_and_the_shift_real(
     for field in (shift.delta_n_eff, shift.phase_per_length, shift.attenuation):
         assert np.isrealobj(np.asarray(field))
     assert "j" in repr(shift)
-    # the conjugated weights of a lossless section are not what the lossy one takes
-    lossless = gfem.plasma_dispersion_shift(
-        cases.rib_optical(coarse_mesh), coarse_dd, port="wg", frequency=F
-    )
-    assert not np.allclose(shift.attenuation, lossless.attenuation, rtol=1e-3)
+    # the conjugated weights of a lossless section are not what the lossy one
+    # takes: on this very model the two weight sets differ by 5.8e-3 of their
+    # norm (measured), gated at 1e-3, nine orders above the solver's round-off
+    optical = _lossy_optical(coarse_mesh, LOSS)
+    faces = _section(optical, _wave_port(optical, "wg"))[0]
+    conjugated = _mode_weights(optical, "wg", F, None, faces, lossy=False)[2]
+    unconjugated = _mode_weights(optical, "wg", F, None, faces, lossy=True)[2]
+    relative = jnp.linalg.norm(unconjugated - conjugated) / jnp.linalg.norm(conjugated)
+    assert relative > 1e-3
 
 
 def _carrier_eps_model(mesh, dd, point, t):
@@ -445,7 +436,9 @@ def test_the_lossy_shift_gradient_in_the_cladding_loss_matches_finite_difference
     # 2e-3, 1e-3 stays at 1e-10 (index) and 3e-11 (attenuation), so the
     # truncation is under 2e-10 and both sit far below the 1e-6 gate.
     x = jnp.asarray(LOSS)
-    assert float(jax.grad(objective)(x)) != 0.0
+    # per unit loss tangent; measured |g| / |objective| 3.9e-3 (delta_n_eff)
+    # and 1.3 (attenuation): the gate 1e-4 is a 39th of the smaller
+    assert abs(float(jax.grad(objective)(x))) > 1e-4 * abs(float(objective(x)))
     assert_gradient_matches(objective, x, [np.array(1.0)], step=4e-3)
 
 
@@ -568,6 +561,63 @@ def test_the_lossy_carrier_resolve_agrees_with_the_shift_to_first_order(
         # 1.7e-4 of the shift (measured 1.05e-4 and 8.1e-5 at the two points);
         # the gate is 3e-4, 1.7 times that bound. The complex relative error
         # covers both parts (the imaginary part is 5e-2 of the real).
+        assert abs(exact - predicted) < 3e-4 * abs(predicted)
+
+
+#: A weakly lossy law of silicon's permittivity at F: eps_inf plus a Drude term
+#: of 5e13 Hz (Re eps drops 0.02, Im eps = -3e-3 at F).
+CARRIER_LAW = gfem.PermittivityLaw(
+    eps_inf=cases.N_SI**2,
+    terms=[gfem.Drude(plasma_frequency=5e13, damping=5e13)],
+)
+
+
+def _law_carrier_optical(mesh):
+    silicon = gfem.Material(eps_r=CARRIER_LAW)
+    oxide = gfem.Material(eps_r=cases.N_OX**2)
+    return gfem.Model(
+        mesh,
+        materials={"rib": silicon, "slab": silicon, "box": oxide, "clad": oxide},
+        ports=[gfem.WavePort("wg", "front")],
+    )
+
+
+def test_with_carriers_on_a_permittivity_law_region_evaluates_the_law_at_f(
+    coarse_mesh, coarse_dd
+):
+    # eps = (n0~ + dn~)^2 with n0~ = sqrt(law(F)): built here from the law's
+    # element means, the same operations as the model's (a few ulp of the square)
+    optical = _law_carrier_optical(coarse_mesh)
+    doped = optical.with_carriers(coarse_dd, point=1, frequency=F)
+    n0 = np.sqrt(complex(CARRIER_LAW(F)))
+    for region in ("rib", "slab"):
+        material = doped.materials[region]
+        assert material.tan_delta is None
+        assert not isinstance(material.eps_r, gfem.PermittivityLaw)
+        dn, da = _means(
+            coarse_dd,
+            1,
+            "nedeljkovic",
+            optical,
+            coarse_mesh.elements(region),
+            owner="test",
+        )
+        want = (n0 + np.asarray(dn) - 0.5j * np.asarray(da) / K0) ** 2
+        np.testing.assert_allclose(np.asarray(material.eps_r), want, rtol=1e-13)
+
+
+def test_the_law_carrier_resolve_agrees_with_the_shift_to_first_order(
+    coarse_mesh, coarse_dd
+):
+    optical = _law_carrier_optical(coarse_mesh)
+    shift = gfem.plasma_dispersion_shift(optical, coarse_dd, port="wg", frequency=F)
+    n0 = complex(np.asarray(shift.n_eff))
+    for point in (0, 1):
+        exact = _n_eff(optical.with_carriers(coarse_dd, point=point, frequency=F)) - n0
+        predicted = complex(shift.delta_n_eff[point], -shift.attenuation[point] / K0)
+        # as the lossy-carrier check: the first order drops terms of order
+        # |dn~| / |n~_0| ~ 1.7e-4 of the shift (measured 1.05e-4 and 8.1e-5);
+        # gate 3e-4, 1.7 times that bound
         assert abs(exact - predicted) < 3e-4 * abs(predicted)
 
 

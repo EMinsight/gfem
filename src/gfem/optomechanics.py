@@ -56,7 +56,7 @@ from gfem.acousto_optic import (
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from gfem._field import Field, FieldMap
     from gfem.acousto_optic import _Crystal
@@ -178,9 +178,11 @@ class OptomechanicalOverlap:
         )
         try:
             n = complex(np.asarray(self.n_eff))
+            # real on a lossless section, complex on a lossy one
+            n_text = f"{n.real:.6f}" if n.imag == 0 else f"{n.real:.6f}{n.imag:+.3g}j"
             if np.ndim(self.moving_boundary):
                 return (
-                    f"{head}, {self.frequency:.6g} Hz, n_eff {n.real:.6f}, "
+                    f"{head}, {self.frequency:.6g} Hz, n_eff {n_text}, "
                     f"{np.shape(self.moving_boundary)[0]} displacements{tail})"
                 )
             mb, pe = (
@@ -190,7 +192,7 @@ class OptomechanicalOverlap:
         except (TypeError, jax.errors.TracerArrayConversionError):
             return f"{head})"
         return (
-            f"{head}, {self.frequency:.6g} Hz, n_eff {n.real:.6f}, "
+            f"{head}, {self.frequency:.6g} Hz, n_eff {n_text}, "
             f"moving_boundary {mb:.6g}, photoelastic {pe:.6g}{tail})"
         )
 
@@ -222,6 +224,7 @@ def _node_gradient(
     mode: int | None,
     *,
     lossy: bool = False,
+    primal_check: Callable[[jax.Array], None] | None = None,
 ) -> tuple[np.ndarray, jax.Array, jax.Array, int]:
     r"""The gradient of :math:`\mathrm{Re}\,n_\mathrm{eff}` in the mesh nodes.
 
@@ -230,7 +233,9 @@ def _node_gradient(
     number. On a ``lossy`` section the gradient is the complex one,
     :math:`\nabla\mathrm{Re}\,\tilde n + i\,\nabla\mathrm{Im}\,\tilde n`
     of the complex index (one solve, two backward passes), and ``n_eff`` is
-    complex.
+    complex. ``primal_check`` is called with the complex ``n_eff`` of a lossy
+    section after the solve and before its two backward passes, so a refusal
+    that needs the index costs no pullback.
     """
     import gfem
     from gfem.problems import PortMode
@@ -262,6 +267,8 @@ def _node_gradient(
     # the two cotangents (1, 0) and (0, 1) of the real pair (Re n, Im n): the
     # derivative of the complex index is linear in the nodes, never conjugated
     _, pull, (n, n_g) = jax.vjp(parts, nodes0, has_aux=True)
+    if primal_check is not None:
+        primal_check(n)
     g_re = pull(jnp.array([1.0, 0.0]))[0]
     g_im = pull(jnp.array([0.0, 1.0]))[0]
     return np.asarray(g_re) + 1j * np.asarray(g_im), n, n_g, found[0]
@@ -577,7 +584,11 @@ class _Solved:
 
 
 def _solve_gradient(
-    model: Model, setup: _Setup, port: str, mode: int | None
+    model: Model,
+    setup: _Setup,
+    port: str,
+    mode: int | None,
+    primal_check: Callable[[jax.Array], None] | None = None,
 ) -> tuple[Model, np.ndarray, jax.Array, jax.Array, int]:
     """The optical-only model, the node gradient, ``n_eff``, ``n_g`` and the mode.
 
@@ -585,7 +596,12 @@ def _solve_gradient(
     """
     optical = _optical_only(model)
     grad, n_eff, n_g, found = _node_gradient(
-        optical, port, setup.frequency, mode, lossy=setup.lossy
+        optical,
+        port,
+        setup.frequency,
+        mode,
+        lossy=setup.lossy,
+        primal_check=primal_check,
     )
     return optical, grad, n_eff, n_g, found
 
@@ -769,12 +785,22 @@ def _solve_optical_now(
     caller: _Caller,
 ) -> _Solved:
     """`_solve_optical` on numbers (at trace time under `jax.jit`)."""
-    optical, grad, n_eff, n_g, found = _solve_gradient(model, setup, port, mode)
+
+    def refuse_lossy_backward(n: jax.Array) -> None:
+        # classified from the primal, so a refused pair costs no pullback
+        direction = _direction(
+            wavenumber, n, setup.frequency, setup.sign, caller, port=port
+        )
+        if direction == "backward":
+            _refuse_lossy_backward(setup, caller)
+
+    optical, grad, n_eff, n_g, found = _solve_gradient(
+        model, setup, port, mode, refuse_lossy_backward
+    )
     direction = _direction(
         wavenumber, n_eff, setup.frequency, setup.sign, caller, port=port
     )
     if direction == "backward":
-        _refuse_lossy_backward(setup, caller)
         _check_nonmagnetic(model, setup, port, caller)
         weights, ez = _solve_pair_weights(optical, setup, port, mode)
         return _Solved(grad, n_eff, n_g, found, weights, direction, ez)

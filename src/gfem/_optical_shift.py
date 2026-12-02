@@ -383,17 +383,17 @@ def _complex_principal(
 
 
 def _index(
-    material: Material | MaterialField, pos: np.ndarray, frequency: float | None = None
+    material: Material | MaterialField, pos: np.ndarray, frequency: float
 ) -> Any:
     r""":math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` of elements ``pos`` of a region.
 
     The material of an isotropic carrying region: a traced `gfem.MaterialField`
-    value differentiates. With ``frequency``, a lossy region gives the complex
+    value differentiates. A lossy region gives the complex
     :math:`\tilde n_0 = \sqrt{\tilde\varepsilon}` (principal root,
     :math:`\mathrm{Im} \le 0`) of its permittivity at that frequency; a lossless
     one keeps the real index.
     """
-    if frequency is not None and _coupling_lossy(material, pos):
+    if _coupling_lossy(material, pos):
         return jnp.sqrt(_complex_principal(material, pos, frequency))
     eps = 1.0 if material.eps_r is None else material.eps_r
     return jnp.sqrt(jnp.real(jnp.asarray(_values(eps, pos))))

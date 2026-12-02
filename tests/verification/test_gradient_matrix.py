@@ -712,7 +712,7 @@ def _optical_shift_cells() -> list[Cell]:
         *(
             Cell(problem, name, "direct")
             for problem in ("thermo_optic_shift", "route_phase")
-            for name in ("eps_r", "fill")
+            for name in ("eps_r", "fill", "conductivity")
         ),
         *(
             Cell(problem, "nodes", "direct")
@@ -3817,7 +3817,21 @@ def _kerr_driven(_d: Designs, cell: Cell, options, seed: int) -> Case:
 #: their tetrahedra, is 4e-8 at 10, 4e-10 at 3, 1e-10 at 1, 9e-12 at 0.3 (h^4
 #: truncation down to the plateau) and 3e-10 at 0.1 (round-off, delta = 1e-15
 #: of one mode solve over |J'|).
-OPTICAL_SHIFT_STEPS = {"eps_r": 3e-2, "fill": 1e-2, "nodes": 3e-1}
+#: The conductivity cell (a multiplier per core element of the conductivity that
+#: gives Im eps = -0.12, the objective Re + 0.7 Im of the complex phase) is
+#: truncation-free at these steps: the relative error of the difference is
+#: 6e-11 and 7e-11 (shift, route phase) at h = 0.3, 1.7e-10 and 2.2e-10 at 0.1,
+#: 2e-9 and 9e-10 at 0.03, 6e-9 and 4e-9 at 0.01, rising as 1/h: round-off,
+#: delta |J| / (h |J' d|) with delta ~ 1e-15 of one mode solve. Its truncation
+#: h^4 is below 7e-11 at 0.3, so below 1e-12 at 0.1. The step 0.1 keeps every
+#: perturbed conductivity (the multiplier 1 - 2 h d) passive, for a unit
+#: direction over the core's elements (steps of 1 and above do not).
+OPTICAL_SHIFT_STEPS = {
+    "eps_r": 3e-2,
+    "fill": 1e-2,
+    "nodes": 3e-1,
+    "conductivity": 1e-1,
+}
 NODE_UNIT = 1e-9
 
 
@@ -3855,6 +3869,12 @@ def _optical_shift(d: Designs, cell: Cell, _options, seed: int) -> Case:
 
         def build(x):
             return osc.window(mesh, eps=x)
+    elif cell.input == "conductivity":
+        p = jnp.ones(len(mesh.elements("core")))
+
+        def build(x):
+            return osc.window(mesh, sigma=x)
+
     else:
         p = jnp.asarray(rng.uniform(0.3, 0.8, len(mesh.elements("sheet"))))
 
@@ -3862,7 +3882,12 @@ def _optical_shift(d: Designs, cell: Cell, _options, seed: int) -> Case:
             return osc.window(mesh, fill=x)
 
     def objective(x):
-        return jnp.real(osc.phase(cell.problem, build(x), rises))
+        value = osc.phase(cell.problem, build(x), rises)
+        if cell.input == "conductivity":
+            # the loss moves the imaginary part first and the real part too, at
+            # a loss this large; both are differenced
+            return jnp.real(value) + 0.7 * jnp.imag(value)
+        return jnp.real(value)
 
     return Case(
         objective,
