@@ -50,6 +50,8 @@ from gfem._optical_shift import (
     _request,
     _Sampling,
     _section,
+    _section_lossy,
+    _traced_loss,
     _values,
     _wave_port,
 )
@@ -65,6 +67,13 @@ if TYPE_CHECKING:
 __all__ = ["RoutePhase", "ThermoOpticShift", "route_phase", "thermo_optic_shift"]
 
 
+def _text(value: complex, spec: str) -> str:
+    """A real or complex number for a repr."""
+    if isinstance(value, complex):
+        return f"({value.real:{spec}}{value.imag:+.3g}j)"
+    return f"{value:{spec}}"
+
+
 def _coefficients(
     model: Model, port: str, tets: np.ndarray, owner: str = "thermo_optic_shift"
 ) -> jax.Array:
@@ -76,8 +85,8 @@ def _coefficients(
 
     Raises:
         ValueError: No region behind the section has a coefficient.
-        NotImplementedError: The section is lossy, or a region with a
-            coefficient is anisotropic.
+        NotImplementedError: A region with a coefficient is lossy or
+            anisotropic.
     """
     mesh = model.mesh
     out = jnp.zeros(len(tets))
@@ -85,18 +94,18 @@ def _coefficients(
     for region, rows in _region_rows(mesh, tets).items():
         material = model.materials[region]
         pos = np.searchsorted(mesh.elements(region), tets[rows])
-        loss = _lossy(material, pos)
-        if loss is not None:
-            raise NotImplementedError(
-                f"{owner}: region {region!r} of wave port {port!r}'s "
-                f"section has {loss}. The first-order shift reads |E|^2, which "
-                "holds for a lossless section only: give the section's regions a "
-                "real eps_r with no tan_delta or conductivity (an optical window "
-                "or EM-excluded metal keeps the loss out of the section)."
-            )
         coefficient = material.thermo_optic_coefficient
         if coefficient is None:
             continue
+        loss = _lossy(material, pos) or _traced_loss(material)
+        if loss is not None:
+            raise NotImplementedError(
+                f"{owner}: region {region!r} of wave port {port!r}'s section "
+                f"carries the thermo-optic coefficient and has {loss}. The "
+                "coupling region must be lossless (its index change needs a real "
+                "eps_r); lossy electrodes, heaters or claddings around it are "
+                "allowed."
+            )
         anisotropic = (
             not material.isotropic
             if isinstance(material, Material)
@@ -220,17 +229,23 @@ class ThermoOpticShift:
         port: The wave port's name.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
-        n_eff: The unperturbed effective index (real; the section is
-            lossless), differentiable with the mode.
+        n_eff: The unperturbed effective index, differentiable with the mode:
+            real on a lossless section, complex on a lossy one
+            (:math:`e^{+i\omega t}`: a negative imaginary part is loss).
         delta_n_eff: The change of the effective index for the rise given,
-            ``None`` without one.
+            ``None`` without one; complex on a lossy section (the imaginary
+            part, negative for added loss, changes the field attenuation by
+            :math:`-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}` Np/m).
         phase_per_length: ``k0 delta_n_eff``, rad/m, ``None`` without a
             rise: the extra phase delay per unit length of guide, positive
-            for a positive coefficient and a positive rise. A transmission
+            for a positive coefficient and a positive rise; complex on a
+            lossy section, its imaginary part the change of the field's gain
+            per length. A transmission
             through length ``L`` turns its argument by minus
             ``phase_per_length * L`` (`gfem.conventions`). With the heater's
             power per length :math:`P'`, :math:`P_\pi = \pi P' /`
-            ``phase_per_length``.
+            ``phase_per_length`` (its real part on a lossy section, where
+            ``phase_per_length`` is complex).
     """
 
     port: str
@@ -260,21 +275,24 @@ class ThermoOpticShift:
 
     def __repr__(self) -> str:
         try:
-            n = float(np.asarray(self.n_eff))
+            n = np.asarray(self.n_eff).item()
         except (TypeError, jax.errors.TracerArrayConversionError):
             return f"ThermoOpticShift(port {self.port!r}, mode {self.mode})"
         head = (
             f"ThermoOpticShift(port {self.port!r}, mode {self.mode}, "
-            f"{self.frequency:.6g} Hz, n_eff {n:.6f}"
+            f"{self.frequency:.6g} Hz, n_eff {_text(n, '.6f')}"
         )
         if self.phase_per_length is None:
             return head + ", no rise)"
         try:
-            dn = float(np.asarray(self.delta_n_eff))
-            phi = float(np.asarray(self.phase_per_length))
+            dn = np.asarray(self.delta_n_eff).item()
+            phi = np.asarray(self.phase_per_length).item()
         except (TypeError, jax.errors.TracerArrayConversionError):
             return head + ")"
-        return head + f", delta_n_eff {dn:.6g}, phase_per_length {phi:.6g} rad/m)"
+        return head + (
+            f", delta_n_eff {_text(dn, '.6g')}, "
+            f"phase_per_length {_text(phi, '.6g')} rad/m)"
+        )
 
 
 register_fields(
@@ -306,6 +324,27 @@ def thermo_optic_shift(
     of the tetrahedron behind it, and :math:`\Delta T_e` is the mean rise
     over that tetrahedron. Elements without a coefficient contribute nothing.
 
+    A lossy section (a region with a complex ``eps_r``, a ``tan_delta`` or
+    ``conductivity``: a metal strip, a lossy cladding) takes the unconjugated
+    reciprocity weight instead of :math:`|E_0|^2`:
+
+    .. math::
+
+        \int_e |E_0|^2\,dA \to \frac{\mathrm{tr}\int_e
+        \tilde E_0 E_0^{\mathsf T}\,dA}{N}, \qquad
+        \tilde E = E - 2(E\cdot n)\,n, \qquad
+        N = \tfrac12\int (E\times H)\cdot n\,dA,
+
+    with :math:`n` the section's normal and :math:`N` the unconjugated power
+    of the mode over the whole section. ``n_eff``, ``delta_n_eff`` and
+    ``phase_per_length`` are then complex (:math:`e^{+i\omega t}`: the field
+    attenuation changes by :math:`-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}`
+    Np/m); a lossless section keeps the real weight above. A region with a
+    coefficient must be lossless, and a lossy section's permittivity must not
+    couple the normal with the section's plane. `ThermoOpticShift.trace` of a
+    lossy section is complex; a transient solve records its real part, the
+    phase.
+
     ``model`` is the optical model, which carries ``eps_r`` and the
     coefficient: the thermal model with the substrate and heater excluded
     from electromagnetic solves (``excluded={"em": [...]}``), or a separate
@@ -319,13 +358,13 @@ def thermo_optic_shift(
     Under `jax.grad` the shift differentiates with respect to the rise (the
     thermal inputs behind it), the thermo-optic coefficient and the optical
     model's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,e}`).
-    A loss of a section region (``tan_delta``, ``conductivity``, a complex
-    ``eps_r``) has no derivative: the shift weighs the mode of a lossless
-    section. The node coordinates of ``model`` differentiate too, through the
-    mode and the points the rise is read at, the rise held in space (the
-    thermal model's own nodes raise). With a ``mode`` result, differentiate
-    the optical model by solving the mode with `gfem.solve` on the model
-    passed here, inside the differentiated function.
+    The loss of a lossy section's regions (``tan_delta``, ``conductivity``,
+    the imaginary part of ``eps_r``) differentiates too. The node coordinates
+    of ``model`` differentiate too, through the mode and the points the rise is
+    read at, the rise held in space (the thermal model's own nodes raise); on
+    a lossy section they and ``mu_r`` have no derivative. With a ``mode``
+    result, differentiate the optical model by solving the mode with
+    `gfem.solve` on the model passed here, inside the differentiated function.
 
     Example:
         P_pi of a heater driven at power per length ``P1`` (W/m)::
@@ -334,7 +373,7 @@ def thermo_optic_shift(
             shift = gfem.thermo_optic_shift(
                 model, steady.rise, port="p", frequency=299792458.0 / 1.55e-6
             )
-            p_pi = np.pi * steady.power_per_length / shift.phase_per_length
+            p_pi = np.real(np.pi * steady.power_per_length / shift.phase_per_length)
 
     Args:
         model: The optical model.
@@ -357,16 +396,14 @@ def thermo_optic_shift(
             frequency, a sequence of frequencies is given, no element of the section
             has a thermo_optic_coefficient, or a section element lies outside the
             rise's mesh or support (the message names the point).
-        NotImplementedError: The section is lossy (a complex ``eps_r``, a
-            ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
-            law), a region with a coefficient is anisotropic, or ``mode`` is
-            a bent result.
+        NotImplementedError: A region with a coefficient is lossy (a complex
+            ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0, or a
+            permittivity law) or anisotropic, or ``mode`` is a bent result.
         TypeError: ``rise`` is not a scalar `gfem.Field`, or ``port`` or
             ``frequency`` is missing with an int or ``None`` ``mode``.
-        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
-            ``conductivity`` or complex ``eps_r`` of a section region, or an
-            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-            differentiated function.
+        NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
+            with a ``mode`` result solved outside the differentiated function,
+            or, on a lossy section, traced node coordinates or ``mu_r``.
     """
     _check_model(model, "thermo_optic_shift")
     request = _request("thermo_optic_shift", port, frequency, mode)
@@ -377,7 +414,13 @@ def thermo_optic_shift(
     if rise is not None:
         rise_e = _element_rise(rise, model.mesh, tets, owner)
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, request.mode, faces, owner="thermo_optic_shift"
+        model,
+        port,
+        f,
+        request.mode,
+        faces,
+        owner="thermo_optic_shift",
+        lossy=_section_lossy(model, tets),
     )
     weights = weights * coefficients
     trace = _ShiftTrace(
@@ -809,12 +852,16 @@ class RoutePhase:
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
         n_eff: The window's unperturbed effective index, differentiable with
-            the mode.
+            the mode; complex on a lossy window.
         phase: Per route name, the extra phase delay along the route, rad
             (positive for a positive coefficient and rise); ``None`` without
-            a rise. ``P_pi = pi * steady.power / phase[name]``.
+            a rise; complex on a lossy window, its imaginary part the change
+            of the field's gain along the route.
+            ``P_pi = pi * steady.power / phase[name]`` (the real part on a
+            lossy window).
         phase_per_length: Per route name, the phase per length at each
-            station, rad/m (``None`` without a rise).
+            station, rad/m (``None`` without a rise); complex on a lossy
+            window.
         arc_length: Per route name, the stations' arc lengths, m (constants).
         length: Per route name, the route's length, m.
     """
@@ -935,7 +982,7 @@ def route_phase(
     spacing: float = 0.5e-6,
     mode: int | PortModeResult | None = None,
 ) -> RoutePhase:
-    """The thermo-optic phase along routes through a 3D temperature rise.
+    r"""The thermo-optic phase along routes through a 3D temperature rise.
 
     Solves the mode of an optical window (a model of one isolated guide's
     cross-section with a wave port, ``port``) once, and sweeps its first-order
@@ -944,11 +991,12 @@ def route_phase(
         phase = int sum_t k0 w_t (dn/dT)_t rise_t(s) ds
 
     ``w_t`` are `thermo_optic_shift`'s weights on the window's section
-    triangles, the same everywhere (straight-guide weights, also in bends),
-    and ``rise_t(s)`` is the quadrature mean of ``rise`` over triangle ``t``
-    placed at the station at arc length ``s``. Stations are spaced evenly
-    along each polyline, ends included, at most ``spacing`` apart, and the
-    integral is the trapezoid rule.
+    triangles (unconjugated and complex on a lossy window, so that ``n_eff``
+    and the phases are complex, :math:`e^{+i\omega t}`), the same everywhere
+    (straight-guide weights, also in bends), and ``rise_t(s)`` is the
+    quadrature mean of ``rise`` over triangle ``t`` placed at the station at
+    arc length ``s``. Stations are spaced evenly along each polyline, ends
+    included, at most ``spacing`` apart, and the integral is the trapezoid rule.
 
     The window lives in route-local coordinates: its section is its port's
     surface in a plane z = constant, read in its own x and y; at each station
@@ -959,9 +1007,9 @@ def route_phase(
     Under `jax.grad` the phase differentiates with respect to the rise (the
     thermal inputs behind it) and the window's thermo-optic coefficient;
     the window's ``eps_r`` and ``mu_r`` (through the mode and :math:`n_{0,t}`)
-    also differentiate. A loss of a section region has no derivative (the
-    mode is that of a lossless section). The window's node coordinates differentiate
-    too: they move the section's triangles in the window's plane (the weights
+    also differentiate, and so does the loss of a lossy window's regions. The
+    window's node coordinates differentiate too (not on a lossy window, nor
+    ``mu_r``): they move the section's triangles in the window's plane (the weights
     follow through the mode) and so place the window along the routes; a
     node moving out of the plane z = constant has no derivative. ``mode`` may be the
     `gfem.PortModeResult` of the window's mode (one frequency, not bent);
@@ -980,7 +1028,7 @@ def route_phase(
                 port="core",
                 frequency=299792458.0 / 1.55e-6,
             )
-            p_pi = np.pi * steady.power / route.phase["spiral"]
+            p_pi = np.real(np.pi * steady.power / route.phase["spiral"])
 
     Args:
         window: The optical window model.
@@ -1012,13 +1060,12 @@ def route_phase(
             named), the port's surface is not in a plane z = constant, no section
             element has a thermo_optic_coefficient, or a sequence of frequencies is
             given.
-        NotImplementedError: The window's section is lossy, a region with a
-            coefficient is anisotropic, the rise is split across ranks, or
-            ``mode`` is a bent result.
-        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
-            ``conductivity`` or complex ``eps_r`` of a section region, or an
-            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-            differentiated function.
+        NotImplementedError: A region with a coefficient is lossy or
+            anisotropic, the rise is split across ranks, or ``mode`` is a bent
+            result.
+        NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
+            with a ``mode`` result solved outside the differentiated function,
+            or, on a lossy window, traced node coordinates or ``mu_r``.
     """
     _check_model(window, "route_phase")
     request = _request("route_phase", port, frequency, mode)
@@ -1036,7 +1083,13 @@ def route_phase(
     coefficients = _coefficients(window, port, tets, "route_phase")
     corners = _window_corners(window, faces, port)
     found, n_eff, weights, k0 = _mode_weights(
-        window, port, f, request.mode, faces, owner="route_phase"
+        window,
+        port,
+        f,
+        request.mode,
+        faces,
+        owner="route_phase",
+        lossy=_section_lossy(window, tets),
     )
     samplers = {}
     for name, points in paths.items():

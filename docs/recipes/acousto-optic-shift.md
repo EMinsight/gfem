@@ -314,9 +314,13 @@ d/dslide = -3.9568e-01 per V and per m, central difference -3.9568e-01
   roto-optic rotation are not counted. They vanish to first order for a wave that
   moves no boundary of the section, such as the shear wave here; for Rayleigh and
   Lamb waves this is an approximation.
-- Lossless optical section: a complex `eps_r`, a `tan_delta` or a `conductivity`
-  raises `NotImplementedError`, as do a 2D optical model and a sequence of
-  optical frequencies.
+- A lossy optical section (metal, lossy cladding) is allowed: the shift is
+  complex, and with $e^{+i\omega t}$ a negative $\mathrm{Im}\,\delta n_\mathrm{eff}$
+  is added loss.
+- The region carrying the coupling stays lossless; on a lossy section the
+  node-coordinate and `mu_r` gradients raise.
+- A 2D optical model and a sequence of optical frequencies raise
+  `NotImplementedError`.
 - A point outside the acoustic mechanical domain (with a `photoelastic_tensor`)
   or outside the potential's support (with an `electro_optic_tensor`) raises
   `ValueError`, naming it. A model with neither tensor raises.

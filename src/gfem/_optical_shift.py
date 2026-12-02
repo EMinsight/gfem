@@ -78,8 +78,11 @@ def _lossy(material: Material | MaterialField, pos: np.ndarray) -> str | None:
     if isinstance(material, Material):
         if isinstance(material.eps_r, PermittivityLaw):
             return "a permittivity law"
-        eps = np.asarray(material.eps_r, complex)
-        tan, sigma = material.tan_delta, material.conductivity
+        eps = None if is_traced(material.eps_r) else np.asarray(material.eps_r, complex)
+        tan, sigma = (
+            None if is_traced(v) else v
+            for v in (material.tan_delta, material.conductivity)
+        )
     else:
         if material.blend_ends is not None:
             return "a permittivity law (a density blend's end)"
@@ -94,6 +97,31 @@ def _lossy(material: Material | MaterialField, pos: np.ndarray) -> str | None:
     if sigma is not None and np.any(np.asarray(sigma) != 0):
         return "a nonzero conductivity"
     return None
+
+
+def _traced_loss(material: Material | MaterialField) -> str | None:
+    """Which traced loss a region's material has, or ``None``."""
+    for name in ("tan_delta", "conductivity"):
+        if is_traced(getattr(material, name, None)):
+            return f"a traced {name}"
+    if is_traced(material.eps_r) and jnp.iscomplexobj(material.eps_r):
+        return "a traced complex eps_r"
+    return None
+
+
+def _section_lossy(model: Model, tets: np.ndarray) -> bool:
+    """Whether a region behind the section's triangles has a loss.
+
+    A complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0, a
+    permittivity law, or one of these traced.
+    """
+    mesh = model.mesh
+    for region, at in _region_rows(mesh, tets).items():
+        material = model.materials[region]
+        pos = np.searchsorted(mesh.elements(region), tets[at])
+        if _lossy(material, pos) is not None or _traced_loss(material) is not None:
+            return True
+    return False
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -205,7 +233,12 @@ _SOLVED_OUTSIDE = (
 
 
 def _check_traced_materials(
-    model: Model, tets: np.ndarray, owner: str, *, solved_inside: bool
+    model: Model,
+    tets: np.ndarray,
+    owner: str,
+    *,
+    solved_inside: bool,
+    allow_loss: bool = False,
 ) -> None:
     """Refuse the traced inputs of a section the first-order weights cannot follow.
 
@@ -227,7 +260,7 @@ def _check_traced_materials(
             lossy = name in ("tan_delta", "conductivity") or (
                 name == "eps_r" and jnp.iscomplexobj(value)
             )
-            if lossy:
+            if lossy and not allow_loss:
                 raise NonDifferentiableError(
                     _LOSSLESS.format(owner=owner, region=region, name=name)
                 )
@@ -324,6 +357,8 @@ def _mode_weights(
     tensor: bool = False,
     owner: str = "the optical shift",
     pml: bool = False,
+    lossy: bool = False,
+    _unconjugated: bool = False,
 ) -> tuple[int, jax.Array, jax.Array, float]:
     r"""The port's mode on ``model`` and its first-order weight per section triangle.
 
@@ -349,6 +384,15 @@ def _mode_weights(
         owner: The caller's name, for the messages.
         pml: Whether the triangles on a perfectly matched layer weigh as the
             others (the optomechanical overlap's convention) instead of zero.
+        lossy: The section is lossy (`_section_lossy`): the weights are the
+            unconjugated reciprocity ones
+            :math:`W_t = \tfrac{c\varepsilon_0}{4}\,\mathrm{sym}\int_t
+            \tilde E_0 E_0^{\mathsf T}\,dA\,/N` with
+            :math:`\tilde E = E - 2(E\cdot n)\,n` and
+            :math:`N = \tfrac12\int (E\times H)\cdot n\,dA` (unconjugated, the
+            whole section), complex, and ``n_eff`` is complex. A traced loss
+            of a section region is allowed; traced node coordinates, ``mu_r``
+            or ``axes`` raise.
 
     Returns:
         The mode number, ``n_eff``, the weights (``(n_tri,)`` :math:`u_t` or
@@ -356,9 +400,10 @@ def _mode_weights(
         (1/m).
 
     Raises:
-        NonDifferentiableError: A traced loss of a section region, or a traced
-            ``eps_r`` or ``mu_r``, boundary or port input with a mode result of
-            concrete field.
+        NonDifferentiableError: A traced loss of a section region (without
+            ``lossy``), or a traced ``eps_r`` or ``mu_r``, boundary or port
+            input with a mode result of concrete field; with ``lossy``, traced
+            node coordinates, ``mu_r`` or ``axes``.
         RuntimeError: The port's section is not the one of ``faces``.
     """
     from gfem._mode_overlap import _waves
@@ -377,7 +422,7 @@ def _mode_weights(
             field._vector if field._vector is not None else field._data()  # noqa: SLF001
         )
     _check_traced_materials(
-        model, tets, owner, solved_inside=solved_inside or not given
+        model, tets, owner, solved_inside=solved_inside or not given, allow_loss=lossy
     )
     if given and not solved_inside:
         _check_traced_boundaries(model, owner)
@@ -389,9 +434,22 @@ def _mode_weights(
     waves = _waves(model, result, owner, functools.partial(_read, pml=pml), shape=True)
     e = waves.row(waves.vectors[0])
     c_eps0 = scipy.constants.c * scipy.constants.epsilon_0
-    weights = c_eps0 / 4 * jnp.einsum("eq,eqi,eqj->eij", waves.weights, e, jnp.conj(e))
-    weights = jnp.real(weights)
-    weights = (weights + jnp.swapaxes(weights, 1, 2)) / 2
+    if lossy or _unconjugated:
+        from gfem._engine.junction import reciprocity_norm
+
+        # the backward mode of a section mirror-symmetric in z: the normal
+        # component changes sign
+        normal = jnp.asarray(waves.section.frame[2])
+        backward = e - 2 * (e @ normal)[..., None] * normal
+        weights = c_eps0 / 4 * jnp.einsum("eq,eqi,eqj->eij", waves.weights, backward, e)
+        weights = (weights + jnp.swapaxes(weights, 1, 2)) / 2
+        weights = weights / reciprocity_norm(model, result, waves.vectors[0], owner)
+    else:
+        weights = (
+            c_eps0 / 4 * jnp.einsum("eq,eqi,eqj->eij", waves.weights, e, jnp.conj(e))
+        )
+        weights = jnp.real(weights)
+        weights = (weights + jnp.swapaxes(weights, 1, 2)) / 2
     # the section's triangles in the order of `faces`
     own = np.asarray(waves.section.faces)
     order = np.argsort(own)
@@ -404,5 +462,7 @@ def _mode_weights(
     if not tensor:
         weights = jnp.trace(weights, axis1=1, axis2=2)
     k0 = 2 * math.pi * frequency / scipy.constants.c
-    n_eff = jnp.real(jnp.asarray(result.gamma)[0] / (1j * k0))
+    n_eff = jnp.asarray(result.gamma)[0] / (1j * k0)
+    if not lossy:
+        n_eff = jnp.real(n_eff)
     return int(result.mode), n_eff, weights, k0

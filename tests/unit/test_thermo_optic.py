@@ -169,8 +169,9 @@ def test_a_section_without_a_coefficient_raises_naming_the_port(mesh, steady):
         ({"eps_r": LAW}, "permittivity law"),
     ],
 )
-def test_a_lossy_section_raises(mesh, steady, loss, match):
-    # a field holds a complex eps_r; a Material any other loss
+def test_a_lossy_coefficient_region_raises(mesh, steady, loss, match):
+    # the region with dn/dT must be lossless; a field holds a complex eps_r, a
+    # Material any other loss
     kind = gfem.MaterialField if np.iscomplexobj(loss.get("eps_r")) else gfem.Material
     clad = kind(
         **{"eps_r": N_OX**2, **loss},
@@ -178,7 +179,10 @@ def test_a_lossy_section_raises(mesh, steady, loss, match):
         thermo_optic_coefficient=DN_OX,
     )
     model = _model(mesh, {**_materials(), "clad": clad})
-    with pytest.raises(NotImplementedError, match=rf"'clad'.*{match}.*lossless"):
+    with pytest.raises(
+        NotImplementedError,
+        match=rf"'clad'.*carries the thermo-optic coefficient and has.*{match}",
+    ):
         gfem.thermo_optic_shift(model, steady.rise, port="p", frequency=FREQUENCY)
 
 
@@ -342,7 +346,8 @@ def test_a_mode_number_needs_its_port_and_frequency(model, steady, mode):
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity", "complex_eps_r"])
-def test_a_traced_loss_of_a_section_region_raises(mesh, steady, name):
+def test_a_traced_loss_of_the_coefficient_region_raises(mesh, steady, name):
+    # the core carries dn/dT: its loss would enter the index change
     def phase(x):
         loss = (
             {"eps_r": (N_SI**2 + 0j) * (1 + 0j * x)}
@@ -352,7 +357,8 @@ def test_a_traced_loss_of_a_section_region_raises(mesh, steady, name):
         return _phase_of(mesh, steady, **loss)
 
     with pytest.raises(
-        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+        NotImplementedError,
+        match=r"carries the thermo-optic coefficient and has a traced",
     ):
         jax.grad(phase)(0.0)
 
@@ -511,3 +517,177 @@ def test_a_mode_solved_outside_refuses_a_traced_sheet_fill(tmp_path):
     )(x)
     assert float(jnp.linalg.norm(inside)) > 0.0
     assert np.isfinite(float(reused(np.asarray(x))))
+
+
+# --- a lossy section ---------------------------------------------------------------
+
+#: A lossy cladding without a coefficient (loss tangent 0.05: the mode's
+#: attenuation is some 1e-2 of its index, far above the solver's round-off and
+#: far from a leaky mode).
+LOSS = 0.05
+
+
+def _lossy_model(mesh, tan=LOSS, core_eps=N_SI**2, thermal=False):
+    extra = {"mass_density": 2200.0, "specific_heat": 700.0} if thermal else {}
+    clad = gfem.Material(
+        eps_r=N_OX**2, tan_delta=tan, thermal_conductivity=1.38, **extra
+    )
+    core = gfem.Material(
+        eps_r=core_eps,
+        thermal_conductivity=90.0,
+        thermo_optic_coefficient=DN_SI,
+        **extra,
+    )
+    heater = gfem.Material(thermal_conductivity=28.0, **extra)
+    return _model(mesh, {"clad": clad, "core": core, "heater": heater})
+
+
+@pytest.fixture(scope="module")
+def lossy(mesh, steady):
+    model = _lossy_model(mesh)
+    return gfem.thermo_optic_shift(model, steady.rise, port="p", frequency=FREQUENCY)
+
+
+def test_a_lossless_section_stays_real(shift):
+    assert np.isrealobj(np.asarray(shift.n_eff))
+    assert np.isrealobj(np.asarray(shift.delta_n_eff))
+    assert np.isrealobj(np.asarray(shift.phase_per_length))
+    assert np.isrealobj(np.asarray(shift.trace()._weights))
+    assert "j" not in repr(shift)
+
+
+def test_a_lossy_cladding_makes_the_shift_and_the_index_complex(lossy):
+    assert np.iscomplexobj(np.asarray(lossy.n_eff))
+    assert np.iscomplexobj(np.asarray(lossy.delta_n_eff))
+    assert np.iscomplexobj(np.asarray(lossy.phase_per_length))
+    assert np.iscomplexobj(np.asarray(lossy.trace()._weights))
+    # e^{+i omega t}: a lossy mode decays
+    assert np.asarray(lossy.n_eff).imag < 0
+    assert float(np.asarray(lossy.delta_n_eff).real) > 0
+    k0 = 2 * np.pi / WAVELENGTH
+    np.testing.assert_allclose(
+        lossy.phase_per_length, k0 * lossy.delta_n_eff, rtol=1e-14
+    )
+    assert "j" in repr(lossy)
+
+
+def test_a_lossy_trace_samples_the_complex_phase_per_length(steady, lossy):
+    np.testing.assert_allclose(
+        lossy.trace()._sample(None, steady.rise), lossy.phase_per_length, rtol=1e-12
+    )
+
+
+def test_a_transient_solve_records_the_real_part_of_a_lossy_trace(mesh):
+    # a trace is a functional of a real temperature: the solve records the real
+    # part (the phase) of the complex trace
+    model = _lossy_model(mesh, thermal=True)
+    bare = gfem.thermo_optic_shift(model, None, port="p", frequency=FREQUENCY)
+    problem = gfem.TransientThermal(
+        _heat(1.0), duration=5e-6, steps=4, traces={"phase": bare.trace()}
+    )
+    result = gfem.solve(model, problem)
+    end = result.kept_times[-1]
+    expected = gfem.thermo_optic_shift(
+        model, result.rise(end), port="p", frequency=FREQUENCY
+    ).phase_per_length
+    recorded = np.asarray(result.traces["phase"])
+    assert np.isrealobj(recorded)
+    assert recorded[0] == 0.0
+    # one linear functional applied twice: the same operations up to the sums'
+    # order (a few ulp of 1e3 terms)
+    np.testing.assert_allclose(recorded[-1], np.real(expected), rtol=1e-10)
+
+
+def test_a_lossy_shift_equals_the_two_solve_central_difference(mesh):
+    # A uniform rise on the core (the only region with dn/dT) changes its
+    # permittivity by 2 n0 dn/dT per kelvin, so the shift per kelvin is
+    # 2 n0 dn/dT times d n_eff / d eps_core, the central difference of two full
+    # mode solves at eps_core +- h. Truncation h^2 |n'''| / 6, round-off
+    # 1.5 delta |n| / h with delta ~ 1e-12 (separate solves). Measured relative
+    # error of the real part (0.153) and absolute error of the imaginary part
+    # (1.6e-3) at h = 3e-2, 1e-2, 3e-3, 1e-3:
+    # 1.1e-6, 1.2e-7, 1.1e-8, 1.2e-9 and 1.5e-8, 1.7e-9, 1.5e-10, 1.7e-11:
+    # the h^2 law, truncation. At h = 3e-3 the truncation is 1.1e-8 relative;
+    # the round-off bound 1.5e-12 * 3 / 3e-3 / 0.153 = 1e-8 is above what the
+    # law leaves (nothing measurable), so the real part is gated at their sum,
+    # 3e-8. The round-off of a complex eigenvalue has an arbitrary phase, so
+    # the imaginary part carries the same absolute error delta |n| / h =
+    # 1.5e-12 * 3.4 / 3e-3 = 1.7e-9 as the real part, plus the truncation
+    # 1.5e-10: gated at their sum rounded up, 2e-9.
+    k0 = 2 * np.pi / WAVELENGTH
+
+    def n_eff(d):
+        model = _lossy_model(mesh, core_eps=N_SI**2 + d)
+        result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    model = _lossy_model(mesh)
+    bare = gfem.thermo_optic_shift(model, None, port="p", frequency=FREQUENCY)
+    per_kelvin = np.sum(np.asarray(bare.trace()._weights)) / k0
+    predicted = complex(per_kelvin) / (2 * N_SI * DN_SI)
+    h = 3e-3
+    difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=3e-8)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2e-9)
+
+
+def _lossy_phase(mesh, steady, clad, **core):
+    values = {
+        "eps_r": N_SI**2,
+        "thermal_conductivity": 90.0,
+        "thermo_optic_coefficient": DN_SI,
+    } | core
+    materials = {
+        **_materials(),
+        "clad": gfem.MaterialField(thermal_conductivity=1.38, **clad),
+        "core": gfem.MaterialField(**values),
+    }
+    return gfem.thermo_optic_shift(
+        _model(mesh, materials), steady.rise, port="p", frequency=FREQUENCY
+    ).phase_per_length
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_phase_gradient_matches_finite_differences(mesh, steady, part):
+    # Gradients of Re and Im of the phase per length in the core's permittivity
+    # (a lossless region), in the cladding's loss tangent and in the imaginary
+    # part of its permittivity (the lossy region). Fourth-order differences:
+    # truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h, delta ~ 1e-12 of
+    # one mode solve. The steps are the measured truncation-limited ones.
+    def of_eps(x):
+        return part(
+            _lossy_phase(mesh, steady, {"eps_r": N_OX**2, "tan_delta": LOSS}, eps_r=x)
+        )
+
+    def of_tan(x):
+        return part(
+            _lossy_phase(mesh, steady, {"eps_r": jnp.asarray(N_OX**2), "tan_delta": x})
+        )
+
+    def of_imag(x):
+        return part(_lossy_phase(mesh, steady, {"eps_r": N_OX**2 - 1j * x}))
+
+    assert_gradient_matches(
+        of_eps, jnp.asarray(N_SI**2), [np.asarray(1.0)], step=4e-3 * N_SI**2
+    )
+    step = 5e-4 if part is jnp.imag else 1e-3
+    assert_gradient_matches(of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=step)
+    assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
+
+
+def test_traced_nodes_on_a_lossy_section_raise(mesh, steady):
+    model = _lossy_model(mesh)
+
+    def phase(nodes):
+        moved = model.replace(mesh=Mesh(nodes, mesh._topology))
+        shift = gfem.thermo_optic_shift(
+            moved, steady.rise, port="p", frequency=FREQUENCY
+        )
+        return jnp.real(shift.phase_per_length)
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"lossy section.*not available.*stop_gradient",
+    ):
+        jax.grad(phase)(jnp.asarray(mesh.nodes))

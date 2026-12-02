@@ -17,6 +17,7 @@ section's own mesh (tests/section_weights_reference.py).
 
 import dataclasses
 
+import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
@@ -167,6 +168,61 @@ def test_section_triangles_on_a_layer_weigh_exactly_zero(strip):
     )
 
 
+def test_a_lossy_section_with_a_layer_weighs_zero_on_it_and_matches_two_solves(strip):
+    # The strip's cladding gets a loss tangent (the layer keeps its lossless
+    # background Material: a layer takes no MaterialField). The unconjugated
+    # weights are 0 on the layer's triangles, and the shift of a uniform change
+    # d of the core's permittivity, sum_core tr W_t, is the central difference
+    # d n_eff / d eps_core of two full mode solves at eps_core +- h.
+    # Truncation h^2 |n'''| / 6, round-off 1.5 delta |n| / h, delta ~ 1e-12
+    # (separate solves), 1.5e-12 * 1.64 / 3e-3 = 8e-10. Measured error of the
+    # real part (0.1852) and of the imaginary part (0.00677) at h = 3e-2, 1e-2,
+    # 3e-3: 7.4e-6, 8.2e-7, 7.4e-8 and 1.4e-6, 1.6e-7, 1.4e-8: the h^2 law
+    # (ratio 11.1 per step of 3.33), truncation. The gates are the truncation
+    # measured at 3e-3 plus the round-off, 7.4e-8 + 8e-10 = 8.2e-8 rounded up to
+    # 9e-8, and 1.4e-8 + 8e-10 = 1.5e-8 rounded up to 1.6e-8.
+    model, _ = strip
+    loss = 0.05
+
+    def lossy(d=0.0):
+        materials = dict(model.materials)
+        materials["clad"] = gfem.MaterialField(
+            eps_r=jnp.asarray(pml_cases.STRIP_CLADDING**2), tan_delta=loss
+        )
+        materials["core"] = gfem.Material(eps_r=pml_cases.STRIP_CORE**2 + d)
+        return model.replace(materials=materials)
+
+    k0 = 2 * np.pi * pml_cases.STRIP_F / scipy.constants.c
+
+    def n_eff(d):
+        result = gfem.solve(lossy(d), gfem.PortMode("p1", pml_cases.STRIP_F))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    base = lossy()
+    result = gfem.solve(base, gfem.PortMode("p1", pml_cases.STRIP_F))
+    faces, tets = _section(base, _wave_port(base, "p1"))
+    on_layer = np.isin(tets, base.mesh.elements("pml"))
+    assert on_layer.any()
+    _, _, weights, _ = _mode_weights(
+        base, "p1", pml_cases.STRIP_F, result, faces, tensor=True, lossy=True
+    )
+    weights = np.asarray(weights)
+    assert np.iscomplexobj(weights)
+    assert np.all(weights[on_layer] == 0)
+    assert np.abs(weights[~on_layer]).max() > 1e-3
+    core = np.isin(tets, base.mesh.elements("core"))
+    predicted = np.trace(weights[core], axis1=1, axis2=2).sum()
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    errors = []
+    for h in (1e-2, 3e-3):
+        difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+        errors.append(abs(difference - predicted))
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=0, atol=9e-8)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=1.6e-8)
+    # the h^2 law: the error shrinks by (1e-2 / 3e-3)^2 = 11.1 (truncation)
+    assert 9 < errors[0] / errors[1] < 13
+
+
 def test_the_optomechanical_convention_weighs_the_layer_triangles(strip):
     # pml=True keeps the triangles on the layer: every triangle weighs the
     # reference weights of the same DOF vector, to the round-off of one
@@ -218,3 +274,22 @@ def test_a_mode_result_with_several_frequencies_or_a_bend_is_refused(section):
     # an int or None mode needs both
     with pytest.raises(TypeError, match="port is needed"):
         _request("a shift", None, FREQUENCY, 0)
+
+
+def test_a_traced_loss_is_refused_unless_the_caller_takes_a_lossy_section(section):
+    # plasma dispersion and the optomechanical overlap call the weights without
+    # `lossy`: they keep refusing a traced loss of a section region
+    import jax
+    import jax.numpy as jnp
+
+    model, faces, *_ = section[0]
+
+    def weights(tan):
+        clad = gfem.MaterialField(eps_r=jnp.asarray(N_OX**2), tan_delta=tan)
+        lossy = model.replace(materials={**model.materials, "clad": clad})
+        return jnp.sum(_mode_weights(lossy, "p", FREQUENCY, None, faces)[2])
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"lossless section.*stop_gradient"
+    ):
+        jax.grad(weights)(0.0)

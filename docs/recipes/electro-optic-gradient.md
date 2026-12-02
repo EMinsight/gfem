@@ -347,24 +347,16 @@ difference it stops at.
 ## What raises
 
 `jax.grad` of the shift raises {py:obj}`gfem.NonDifferentiableError` when it
-reaches the optical model's `tan_delta`, `conductivity` or a complex `eps_r`
-(the shift weighs the mode of a lossless section, which has no derivative with
-respect to a loss), its node coordinates (the points the static field is read
-at), or its `eps_r` or `mu_r` with a `mode=` result solved outside the
-function. The `eps_r` and `mu_r` of a mode solved by the shift differentiate.
+reaches, on a lossy section, the optical model's node coordinates or `mu_r`
+(its `tan_delta`, `conductivity` and `eps_r` differentiate), or its `eps_r` or
+`mu_r` with a `mode=` result solved outside the function. On a lossless
+section the `eps_r` and `mu_r` of a mode solved by the shift differentiate.
 To use a value without its derivative, wrap it in `jax.lax.stop_gradient`.
 
 ```python
-def with_optical_loss(tan_delta):
-    crystal = gfem.MaterialField(
-        eps_r=jnp.array([2.2111**2, 2.2111**2, 2.1376**2]),
-        tan_delta=tan_delta,
-        axes=axes,
-        electro_optic_tensor=tensor_3m(*inputs[0]),
-    )
-    optical = window.replace(
-        materials={**window.materials, "slab": crystal, "ridge": crystal}
-    )
+def with_lossy_mu(mu):
+    lossy = gfem.Material(eps_r=1.45**2, tan_delta=1e-4, mu_r=mu)
+    optical = window.replace(materials={**window.materials, "cladding": lossy})
     potential = gfem.solve(static, drive, options=options).potential["signal"]
     return gfem.electro_optic_shift(
         optical, potential, port="arm", frequency=frequency, mode=2
@@ -372,7 +364,7 @@ def with_optical_loss(tan_delta):
 
 
 try:
-    jax.grad(with_optical_loss)(jnp.zeros(3))
+    jax.grad(with_lossy_mu)(1.0)
 except gfem.NonDifferentiableError as error:
     print(type(error).__name__)
 ```

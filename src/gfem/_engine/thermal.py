@@ -2306,7 +2306,8 @@ class TransientThermalRule(ThermalRule):
             def sample(
                 tr: Any, temperature: Field = temperature, rise: Field = rise
             ) -> Any:
-                return jnp.reshape(tr._sample(temperature, rise), ())  # noqa: SLF001
+                value = tr._sample(temperature, rise)  # noqa: SLF001
+                return jnp.real(jnp.reshape(value, ()))
 
             _, pull = jax.vjp(sample, trace)
             (grad,) = pull(jnp.ones(()))
@@ -2462,7 +2463,9 @@ def trace_rows(
 
     def sample(on_t: jax.Array, on_rise: jax.Array) -> jax.Array:
         value = trace._sample(field(on_t, "T"), field(on_rise, "dT"))  # noqa: SLF001
-        return jnp.reshape(value, ())
+        # a thermo-optic phase on a lossy section is complex: the solve records
+        # its real part (the phase), the temperature being real
+        return jnp.real(jnp.reshape(value, ()))
 
     _, pull = jax.vjp(sample, zero, zero)
     on_t, on_rise = pull(jnp.ones(()))
