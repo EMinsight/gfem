@@ -340,7 +340,10 @@ def test_a_lossless_window_stays_real(window, steady):
 
 def test_a_lossy_window_gives_complex_phases_and_trace(window, steady):
     lossy = _lossy_window(window.mesh)
-    result = _phase(lossy, steady.rise, {"line": ALONG_Y})
+    # one mode solve shared by the route and the section shift, so their
+    # weights come from the same field
+    mode = gfem.solve(lossy, gfem.PortMode("p", FREQUENCY))
+    result = _phase(lossy, steady.rise, {"line": ALONG_Y}, mode=mode)
     assert np.asarray(result.n_eff).imag < 0
     assert np.iscomplexobj(np.asarray(result.phase["line"]))
     assert np.iscomplexobj(np.asarray(result.phase_per_length["line"]))
@@ -350,7 +353,9 @@ def test_a_lossy_window_gives_complex_phases_and_trace(window, steady):
     # the weights are those of the section's thermo-optic shift, which a
     # two-solve central difference checks (tests/unit/test_thermo_optic.py):
     # the same operations in another order, a few ulp
-    section = gfem.thermo_optic_shift(lossy, None, port="p", frequency=FREQUENCY)
+    section = gfem.thermo_optic_shift(
+        lossy, None, port="p", frequency=FREQUENCY, mode=mode
+    )
     k0 = 2 * np.pi / WAVELENGTH
     np.testing.assert_allclose(
         np.asarray(result.trace("line")._weights),

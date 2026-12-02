@@ -610,8 +610,10 @@ def test_a_lossy_shift_equals_the_two_solve_central_difference(mesh):
     # the h^2 law, truncation. At h = 3e-3 the truncation is 1.1e-8 relative;
     # the round-off bound 1.5e-12 * 3 / 3e-3 / 0.153 = 1e-8 is above what the
     # law leaves (nothing measurable), so the real part is gated at their sum,
-    # 3e-8, and the imaginary part (round-off on Im n_eff ~ 1e-2 is 5e-12)
-    # at truncation 1.5e-10 rounded up to 3e-10.
+    # 3e-8. The round-off of a complex eigenvalue has an arbitrary phase, so
+    # the imaginary part carries the same absolute error delta |n| / h =
+    # 1.5e-12 * 3.4 / 3e-3 = 1.7e-9 as the real part, plus the truncation
+    # 1.5e-10: gated at their sum rounded up, 2e-9.
     k0 = 2 * np.pi / WAVELENGTH
 
     def n_eff(d):
@@ -627,7 +629,7 @@ def test_a_lossy_shift_equals_the_two_solve_central_difference(mesh):
     difference = (n_eff(h) - n_eff(-h)) / (2 * h)
     assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
     np.testing.assert_allclose(difference.real, predicted.real, rtol=3e-8)
-    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=3e-10)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2e-9)
 
 
 def _lossy_phase(mesh, steady, clad, **core):
