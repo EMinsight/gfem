@@ -14,17 +14,12 @@ a 3 µm square between them (0.05 µm pixels, 0.3 µm filter radius). `rho` hold
 a quarter ring joining the guides.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 from gfem import design
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/bend2d.msh"
-)
-urllib.request.urlretrieve(url, "bend2d.msh")
+gfem.data.fetch("bend2d.msh")
 mesh = gfem.Mesh.from_gmsh("bend2d.msh", length_unit="um")
 um = 1e-6
 

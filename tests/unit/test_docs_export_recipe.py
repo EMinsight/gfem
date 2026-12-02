@@ -105,7 +105,8 @@ def _touchstone(path) -> tuple[float, np.ndarray]:
 
 def test_the_page_downloads_the_tutorial_mesh():
     first = dp.examples(PAGE.read_text(encoding="utf-8"))[0]
-    assert f'url = "{dp.MESH_URL}"' in first.code
+    assert 'gfem.data.fetch("line.msh")' in first.code
+    assert dp.repo_file("line.msh").is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):

@@ -23,16 +23,13 @@ A linear sweep across the resonance gives its centre and width. A wide scan
 and a Lorentzian dip fits the transmission:
 
 ```python
-import urllib.request
-
 import numpy as np
 import scipy.constants
 from scipy.optimize import curve_fit
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/kerr_ring.py"
-urllib.request.urlretrieve(url, "kerr_ring.py")
+gfem.data.fetch("kerr_ring.py")
 from kerr_ring import kerr_ring  # noqa: E402
 
 c = scipy.constants.c

@@ -13,7 +13,6 @@ frame of its `axes` ({doc}`../conventions`, "Photoelastic tensor").
 
 ```python
 import dataclasses
-import urllib.request
 
 import jax
 import jax.numpy as jnp
@@ -22,9 +21,8 @@ import scipy.constants as sc
 
 import gfem
 
-base = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/"
 for name in ("transducer_section.py", "aom_section.py"):
-    urllib.request.urlretrieve(base + name, name)
+    gfem.data.fetch(name)
 from aom_section import optical_window  # noqa: E402
 from transducer_section import transducer_section  # noqa: E402
 

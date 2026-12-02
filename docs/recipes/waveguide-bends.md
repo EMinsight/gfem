@@ -26,7 +26,6 @@ above 0.5.
 
 ```python
 import dataclasses
-import urllib.request
 
 import jax
 import numpy as np
@@ -61,10 +60,7 @@ oxide = gfem.Material(
 f0 = c / 1.55e-6  # Hz
 n_ox = float(np.sqrt(oxide.eps_r(f0).real))
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/strip_section.py"
-)
-urllib.request.urlretrieve(url, "strip_section.py")
+gfem.data.fetch("strip_section.py")
 from strip_section import strip_section  # noqa: E402
 
 options = gfem.SolverOptions(order=3)

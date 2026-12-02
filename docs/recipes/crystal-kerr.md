@@ -34,7 +34,6 @@ with `axes` and $\rho$:
 
 ```python
 import dataclasses
-import urllib.request
 
 import numpy as np
 import scipy.constants
@@ -43,10 +42,7 @@ import gfem
 from gfem import materials
 
 c = scipy.constants.c  # m/s
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/strip_section.py"
-)
-urllib.request.urlretrieve(url, "strip_section.py")
+gfem.data.fetch("strip_section.py")
 from strip_section import strip_section  # noqa: E402
 
 options = gfem.SolverOptions(order=3)

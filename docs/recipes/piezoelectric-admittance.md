@@ -17,14 +17,11 @@ A material takes the {term}`stiffness` $c^E$ (6 × 6, Pa), the
 ({doc}`../conventions`, "Piezoelectric problems").
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/transducer_section.py"
-urllib.request.urlretrieve(url, "transducer_section.py")
+gfem.data.fetch("transducer_section.py")
 from transducer_section import transducer_section  # noqa: E402
 
 c11, c12, c13, c14, c33, c44 = 203e9, 53e9, 75e9, 9e9, 245e9, 60e9

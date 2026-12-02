@@ -14,17 +14,12 @@ plane wave at 30° from +z with $E$ along y, at order 3. It is a
 {py:obj}`gfem.MaterialField`, so the force can be differentiated below:
 
 ```python
-import urllib.request
-
 import jax.numpy as jnp
 import numpy as np
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/sphere.msh"
-)
-urllib.request.urlretrieve(url, "sphere.msh")
+gfem.data.fetch("sphere.msh")
 mesh = gfem.Mesh.from_gmsh("sphere.msh", length_unit="um")
 air = gfem.Material()
 n_sphere = len(mesh.elements("sphere"))
@@ -162,8 +157,7 @@ conducting walls along the electric field:
 import jax
 import scipy.constants
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/slab_pair_section.py"
-urllib.request.urlretrieve(url, "slab_pair_section.py")
+gfem.data.fetch("slab_pair_section.py")
 from slab_pair_section import slab_pair_section  # noqa: E402
 
 c = scipy.constants.c

@@ -14,14 +14,11 @@ gap, in air wrapped in a {term}`perfectly matched layer`, at 1 µm. The
 model's background is the {term}`exterior medium` the field radiates into:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/antenna_box.msh"
-urllib.request.urlretrieve(url, "antenna_box.msh")
+gfem.data.fetch("antenna_box.msh")
 mesh = gfem.Mesh.from_gmsh("antenna_box.msh", length_unit="um")
 
 air = gfem.Material()

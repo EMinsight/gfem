@@ -39,8 +39,6 @@ for the light, and a quality factor of 1000 for the sound, which only enters the
 gain.
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -48,8 +46,7 @@ import scipy.constants as sc
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/wire_section.py"
-urllib.request.urlretrieve(url, "wire_section.py")
+gfem.data.fetch("wire_section.py")
 from wire_section import mechanical_section, optical_section  # noqa: E402
 
 width, height = 315e-9, 283.5e-9  # m

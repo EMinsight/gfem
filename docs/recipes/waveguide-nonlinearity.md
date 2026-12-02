@@ -19,7 +19,6 @@ of the dispersion recipe:
 
 ```python
 import dataclasses
-import urllib.request
 
 import numpy as np
 import scipy.constants
@@ -73,10 +72,7 @@ its end face `"front"` carries the wave port. Solve the mode on a grid, then
 read $\gamma_\mathrm{NL}$ on every row of it:
 
 ```python
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/strip_section.py"
-)
-urllib.request.urlretrieve(url, "strip_section.py")
+gfem.data.fetch("strip_section.py")
 from strip_section import strip_section  # noqa: E402
 
 options = gfem.SolverOptions(order=3)

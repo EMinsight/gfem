@@ -18,7 +18,6 @@ figures on every row of the mode's grid:
 
 ```python
 import dataclasses
-import urllib.request
 
 import numpy as np
 import scipy.constants
@@ -49,10 +48,7 @@ oxide = gfem.Material(
     eps_r=sellmeier((0.6961663, 0.4079426, 0.8974794), (0.0684043, 0.1162414, 9.896161))
 )
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/strip_section.py"
-)
-urllib.request.urlretrieve(url, "strip_section.py")
+gfem.data.fetch("strip_section.py")
 from strip_section import strip_section  # noqa: E402
 
 model = gfem.Model(

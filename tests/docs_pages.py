@@ -14,9 +14,8 @@ import inspect
 import io
 import json
 import re
-import shutil
+import socket
 import textwrap
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,72 +23,8 @@ import numpy as np
 
 ROOT = Path(__file__).parents[1]
 DOCS = ROOT / "docs"
-#: The mesh every executed page downloads, and the address it downloads it from.
+#: The mesh the executed pages fetch most (`gfem.data.fetch("line.msh")`).
 MESH = DOCS / "tutorials" / "data" / "line.msh"
-MESH_URL = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-)
-#: Every file an executed page may download (meshes, a measured table, and
-#: the modulator tutorial's section builder): its address -> the repository's
-#: copy.
-MESHES = {
-    MESH_URL: MESH,
-    MESH_URL.replace("line.msh", "metagrating.msh"): MESH.with_name("metagrating.msh"),
-    MESH_URL.replace("line.msh", "heater_w2.msh"): MESH.with_name("heater_w2.msh"),
-    MESH_URL.replace("line.msh", "heater_straight.msh"): MESH.with_name(
-        "heater_straight.msh"
-    ),
-    MESH_URL.replace("line.msh", "pml_line.msh"): MESH.with_name("pml_line.msh"),
-    MESH_URL.replace("line.msh", "gold_mcpeak2015.csv"): MESH.with_name(
-        "gold_mcpeak2015.csv"
-    ),
-    MESH_URL.replace("line.msh", "bend2d.msh"): MESH.with_name("bend2d.msh"),
-    MESH_URL.replace("data/line.msh", "tfln_section.py"): DOCS
-    / "tutorials"
-    / "tfln_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/strip_section.py"): DOCS
-    / "recipes"
-    / "strip_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/mmi_blocks.py"): DOCS
-    / "recipes"
-    / "mmi_blocks.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/taper_blocks.py"): DOCS
-    / "recipes"
-    / "taper_blocks.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/ridge_section.py"): DOCS
-    / "recipes"
-    / "ridge_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/grating_cell.py"): DOCS
-    / "recipes"
-    / "grating_cell.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/slab_pair_section.py"): DOCS
-    / "recipes"
-    / "slab_pair_section.py",
-    MESH_URL.replace("line.msh", "antenna_box.msh"): MESH.with_name("antenna_box.msh"),
-    MESH_URL.replace("line.msh", "sphere.msh"): MESH.with_name("sphere.msh"),
-    MESH_URL.replace("line.msh", "wr90_guide.msh"): MESH.with_name("wr90_guide.msh"),
-    MESH_URL.replace("data/line.msh", "transducer_section.py"): DOCS
-    / "tutorials"
-    / "transducer_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/plate_section.py"): DOCS
-    / "recipes"
-    / "plate_section.py",
-    MESH_URL.replace("data/line.msh", "aom_section.py"): DOCS
-    / "tutorials"
-    / "aom_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/wire_section.py"): DOCS
-    / "recipes"
-    / "wire_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/resonator_meshes.py"): DOCS
-    / "recipes"
-    / "resonator_meshes.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/pn_rib_section.py"): DOCS
-    / "recipes"
-    / "pn_rib_section.py",
-    MESH_URL.replace("tutorials/data/line.msh", "recipes/kerr_ring.py"): DOCS
-    / "recipes"
-    / "kerr_ring.py",
-}
 
 _FENCE = re.compile(
     r"^(?P<indent>[ \t]*)```(?P<lang>[^\n`]*)\n(?P<body>.*?)^(?P=indent)```[ \t]*$",
@@ -287,6 +222,31 @@ def examples(page: str) -> list[Example]:
     return found
 
 
+def repo_file(name: str) -> Path:
+    """The repository's copy of the documentation file ``name``."""
+    from gfem import data
+
+    return ROOT / data._FILES[name]
+
+
+@contextlib.contextmanager
+def no_network():
+    """Make every socket connection in this process raise, so a page that
+    reaches the network fails instead of passing on a download."""
+    original = socket.socket.connect
+
+    def refuse(*arguments):
+        raise AssertionError(
+            f"a documentation page reached the network: {arguments[1:]}"
+        )
+
+    socket.socket.connect = refuse
+    try:
+        yield
+    finally:
+        socket.socket.connect = original
+
+
 def run_page(
     path: Path,
     workdir: Path,
@@ -297,18 +257,15 @@ def run_page(
 ) -> list[Example]:
     """Run a page's Python blocks as a reader does, and record what each prints.
 
-    The blocks run in order in one namespace, in ``workdir``, with each mesh
-    download swapped for the repository's own copy (`MESHES`). The blocks of the
+    The blocks run in order in one namespace, in ``workdir``, with the network
+    blocked: a page gets its files from ``gfem.data.fetch``, which copies them
+    from the source tree, and a page that reaches the network fails. The blocks of the
     sections named in ``skip`` are left out (code the test cannot run, such
     as a gmsh script). With ``shell``, each ``bash`` block is passed to it in
     its place among the Python blocks, in ``workdir``. The blocks run in
     ``namespace`` when one is given (a caller that reads the page's variables
     afterwards), in a fresh one otherwise.
     """
-
-    def urlretrieve(url, filename):
-        assert url in MESHES, url
-        shutil.copy(MESHES[url], Path(workdir) / filename)
 
     if namespace is None:
         namespace = {"__name__": path.stem}
@@ -327,21 +284,16 @@ def run_page(
             if m["lang"].strip() == "bash"
         ]
     ran = []
-    original = urllib.request.urlretrieve
-    urllib.request.urlretrieve = urlretrieve
-    try:
-        with contextlib.chdir(workdir):
-            for example in found:
-                while commands and commands[0][0] < example.start:
-                    run_shell(commands.pop(0)[1])
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    exec(compile(example.code, str(path), "exec"), namespace)  # noqa: S102
-                ran.append(dataclasses.replace(example, printed=out.getvalue()))
-            for _, command in commands:
-                run_shell(command)
-    finally:
-        urllib.request.urlretrieve = original
+    with no_network(), contextlib.chdir(workdir):
+        for example in found:
+            while commands and commands[0][0] < example.start:
+                run_shell(commands.pop(0)[1])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                exec(compile(example.code, str(path), "exec"), namespace)  # noqa: S102
+            ran.append(dataclasses.replace(example, printed=out.getvalue()))
+        for _, command in commands:
+            run_shell(command)
     return ran
 
 

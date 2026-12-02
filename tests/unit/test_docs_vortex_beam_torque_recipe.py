@@ -8,8 +8,6 @@ discretization error of the mesh at two orders.
 """
 
 import re
-import shutil
-import urllib.request
 
 import docs_pages as dp
 import numpy as np
@@ -47,10 +45,6 @@ def ran(tmp_path_factory):
 def namespace(ran, tmp_path_factory, monkeypatch_module):
     tmp_path = tmp_path_factory.mktemp("vortex_recipe_ns")
 
-    def urlretrieve(url, filename):
-        shutil.copy(dp.MESHES[url], tmp_path / filename)
-
-    monkeypatch_module.setattr(urllib.request, "urlretrieve", urlretrieve)
     monkeypatch_module.chdir(tmp_path)
     space = {}
     for example in ran:
@@ -85,9 +79,8 @@ def _errors(ratios):
 
 def test_the_page_downloads_the_sphere_mesh(page):
     first = dp.examples(page)[0]
-    url = dp.MESH_URL.replace("line.msh", "sphere.msh")
-    assert f'"{url}"' in first.code
-    assert dp.MESHES[url].is_file()
+    assert 'gfem.data.fetch("sphere.msh")' in first.code
+    assert dp.repo_file("sphere.msh").is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):

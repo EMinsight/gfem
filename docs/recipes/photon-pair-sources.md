@@ -16,7 +16,6 @@ with the paper's geometry and $d_{33}$ = 27 pm/V:
 
 ```python
 import dataclasses
-import urllib.request
 import warnings
 
 import jax
@@ -57,10 +56,7 @@ def lithium_niobate(frequency):
     return dataclasses.replace(crystal, second_order_nonlinear_tensor=d_ln)
 
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/ridge_section.py"
-)
-urllib.request.urlretrieve(url, "ridge_section.py")
+gfem.data.fetch("ridge_section.py")
 from ridge_section import ridge_section  # noqa: E402
 
 mesh = ridge_section(1.24e-6, film=0.3e-6, etch=0.05e-6, margin=1.8e-6)
@@ -323,10 +319,7 @@ silicon = gfem.Material(
 silicon_kerr = dataclasses.replace(
     silicon, nonlinear_index=4e-18, two_photon_absorption=8e-12
 )
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/strip_section.py"
-)
-urllib.request.urlretrieve(url, "strip_section.py")
+gfem.data.fetch("strip_section.py")
 from strip_section import strip_section  # noqa: E402
 
 wire = gfem.Model(

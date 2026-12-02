@@ -10,8 +10,6 @@ and so does a page line without one.
 
 import ast
 import re
-import shutil
-import urllib.request
 
 import docs_pages as dp
 import numpy as np
@@ -95,9 +93,8 @@ def ran(tmp_path_factory):
 
 def test_the_page_downloads_the_sphere_mesh(page):
     first = dp.examples(page)[0]
-    url = dp.MESH_URL.replace("line.msh", "sphere.msh")
-    assert f'"{url}"' in first.code
-    assert dp.MESHES[url].is_file()
+    assert 'gfem.data.fetch("sphere.msh")' in first.code
+    assert dp.repo_file("sphere.msh").is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):
@@ -105,10 +102,6 @@ def test_every_output_block_is_what_the_code_prints(ran):
 
 
 def test_the_absorbed_power_is_the_cross_section_s(ran, tmp_path, monkeypatch):
-    def urlretrieve(url, filename):
-        shutil.copy(dp.MESHES[url], tmp_path / filename)
-
-    monkeypatch.setattr(urllib.request, "urlretrieve", urlretrieve)
     monkeypatch.chdir(tmp_path)
     namespace = {}
     for example in ran:

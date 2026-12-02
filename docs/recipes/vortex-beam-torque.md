@@ -33,16 +33,11 @@ at 1 µm. Each {py:obj}`gfem.LaguerreGaussianBeam` is a source with a waist of
 four beams share one factorization:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/sphere.msh"
-)
-urllib.request.urlretrieve(url, "sphere.msh")
+gfem.data.fetch("sphere.msh")
 mesh = gfem.Mesh.from_gmsh("sphere.msh", length_unit="um")
 air = gfem.Material()
 model = gfem.Model(

@@ -22,7 +22,6 @@ both models take the same ports:
 
 ```python
 import dataclasses
-import urllib.request
 
 import jax
 import jax.numpy as jnp
@@ -33,8 +32,7 @@ import gfem
 from gfem import diffraction
 
 c = scipy.constants.c  # m/s
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/grating_cell.py"
-urllib.request.urlretrieve(url, "grating_cell.py")
+gfem.data.fetch("grating_cell.py")
 from grating_cell import grating_cell  # noqa: E402
 
 d33, d31, d22 = 25e-12, 4.6e-12, 2.2e-12  # m/V, as in the guide recipe

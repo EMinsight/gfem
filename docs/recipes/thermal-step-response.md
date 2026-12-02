@@ -16,15 +16,13 @@ The heater dissipates 70 W/m, about a $\pi$ phase ({doc}`thermo-optic-phase`),
 from $t = 0$ to 80 µs; the run lasts 160 µs in 320 steps.
 
 ```python
-import urllib.request
 import warnings
 
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/heater_w2.msh"
-urllib.request.urlretrieve(url, "heater_w2.msh")
+gfem.data.fetch("heater_w2.msh")
 section = gfem.Mesh.from_gmsh_cross_section("heater_w2.msh", length_unit="um")
 
 oxide = gfem.Material(

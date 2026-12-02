@@ -18,16 +18,13 @@ Per-element values go in a {py:obj}`gfem.MaterialField`, in the order of
 `mesh.elements(region)`; the optical model's coefficient is scaled by one number:
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/heater_w2.msh"
-urllib.request.urlretrieve(url, "heater_w2.msh")
+gfem.data.fetch("heater_w2.msh")
 section = gfem.Mesh.from_gmsh_cross_section("heater_w2.msh", length_unit="um")
 
 k_bulk = {  # W/m/K

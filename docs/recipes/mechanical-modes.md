@@ -14,16 +14,11 @@ A solid needs a `stiffness` ({py:obj}`gfem.isotropic_stiffness`), a
 takes $q$ in rad/m, a `target` in Hz, `n_modes` and the `clamped` line.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/plate_section.py"
-)
-urllib.request.urlretrieve(url, "plate_section.py")
+gfem.data.fetch("plate_section.py")
 from plate_section import plate_section  # noqa: E402
 
 mesh = plate_section()

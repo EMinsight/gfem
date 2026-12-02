@@ -15,7 +15,6 @@ along the chip's horizontal axis:
 
 ```python
 import dataclasses
-import urllib.request
 
 import numpy as np
 import scipy.constants
@@ -117,10 +116,7 @@ its end face `"front"` carries a wave port. The pump and the harmonic each get a
 model of the same mesh, with the crystal's indices at their frequency:
 
 ```python
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/ridge_section.py"
-)
-urllib.request.urlretrieve(url, "ridge_section.py")
+gfem.data.fetch("ridge_section.py")
 from ridge_section import ridge_section  # noqa: E402
 
 mesh = ridge_section(1.4e-6)

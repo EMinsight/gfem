@@ -11,14 +11,11 @@ The device is the cross-section of the {doc}`heater tutorial <../tutorials/heate
 The mesh is a {term}`slab cross-section` with {term}`end faces <End faces>` `"front"` and `"back"`. Only the heater has a `conductivity`, so only it carries current.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/heater_w2.msh"
-urllib.request.urlretrieve(url, "heater_w2.msh")
+gfem.data.fetch("heater_w2.msh")
 mesh = gfem.Mesh.from_gmsh_cross_section("heater_w2.msh", length_unit="um")
 
 oxide = gfem.Material(eps_r=1.444**2, thermal_conductivity=1.38)  # W/m/K
