@@ -70,10 +70,12 @@ class ElectroOpticShift:
         port: The wave port's name.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
-        n_eff: The unperturbed effective index (real; the section is
-            lossless), differentiable with the mode.
+        n_eff: The unperturbed effective index, differentiable with the mode;
+            real on a lossless section, complex on a lossy one.
         delta_n_eff_per_volt: :math:`\partial n_\mathrm{eff}/\partial V`,
-            1/V.
+            1/V; complex on a lossy section (:math:`e^{+i\omega t}`: the
+            field attenuation grows by :math:`-k_0\,\mathrm{Im}\,\delta
+            n_\mathrm{eff}` Np/m).
         phase_per_length_per_volt: :math:`k_0\,\partial n_\mathrm{eff}/
             \partial V`, rad/(V m): the extra phase delay per unit length of
             guide and per volt. A transmission through length :math:`L`
@@ -92,7 +94,8 @@ class ElectroOpticShift:
     def v_pi_l(self) -> jax.Array:
         r"""The voltage-length product of this arm, V m.
 
-        :math:`V_\pi L = \lambda / (2\,|\partial n_\mathrm{eff}/\partial V|)`,
+        :math:`V_\pi L = \lambda / (2\,|\mathrm{Re}\,\delta n_\mathrm{eff}|)`
+        with :math:`\delta n_\mathrm{eff}` per volt and
         :math:`\lambda = c/f`: the drive times length that turns the phase by
         :math:`\pi`; infinite for a zero shift. :math:`V_\pi` of a length
         :math:`L` is ``v_pi_l / L``; ``v_pi_l * 100`` is in V cm.
@@ -331,6 +334,21 @@ def electro_optic_shift(
     tetrahedron. Elements without a tensor contribute nothing. The full
     tensor counts, off-diagonal entries included.
 
+    A lossy section (a region with a complex ``eps_r``, a ``tan_delta`` or
+    ``conductivity``, a metal strip or a lossy cladding) takes the
+    unconjugated weight
+
+    .. math::
+
+        W_t = \frac{c\varepsilon_0}{4}\,
+        \frac{\mathrm{sym}\int_t \tilde E_0 E_0^{\mathsf T}\,dA}{N},
+        \quad \tilde E = E - 2(E\cdot n)\,n, \quad
+        N = \tfrac12\int (E\times H)\cdot n\,dA
+
+    with :math:`N` over the whole section (the reciprocity pairing of the
+    mode with its backward mode). The values are then complex; a lossless
+    section keeps the real weight above.
+
     ``model`` is the optical model: ``eps_r`` at the optical frequency and
     the tensor, with the electrodes excluded from electromagnetic solves
     (``excluded={"em": [...]}``), or a separate window model around one
@@ -350,9 +368,10 @@ def electro_optic_shift(
 
     `jax.grad` reaches the optical model's ``eps_r`` and ``mu_r`` (through
     the mode and the permittivity factors of :math:`\Delta\varepsilon_t`),
-    as well as the tensor and the potential. A loss of a section region
-    (``tan_delta``, ``conductivity``, a complex ``eps_r``) has no derivative:
-    the shift weighs the mode of a lossless section. With a ``mode`` result,
+    as well as the tensor and the potential, and on a lossy section the
+    losses of its regions (``tan_delta``, ``conductivity``, a complex
+    ``eps_r``). On a lossy section the node coordinates and ``mu_r`` have no
+    derivative in this version. With a ``mode`` result,
     differentiate the optical model by solving the mode with `gfem.solve` on
     the model passed here, inside the differentiated function.
 
@@ -407,7 +426,8 @@ def electro_optic_shift(
 
     Returns:
         The shift: ``n_eff``, ``delta_n_eff_per_volt``,
-        ``phase_per_length_per_volt`` and ``v_pi_l``.
+        ``phase_per_length_per_volt`` (complex on a lossy section) and
+        ``v_pi_l``.
 
     Raises:
         TypeError: ``model`` is not a `gfem.Model`; ``potential`` is not one
@@ -420,14 +440,13 @@ def electro_optic_shift(
             has an ``electro_optic_tensor``, or a crystal element lies outside the
             potential's mesh or support (the message names the point).
         NotImplementedError: The model or the potential is on a 2D mesh, the
-            potential is split across ranks, the section is lossy (a
-            complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
-            0, or a permittivity law), or ``mode`` is a bent result.
-        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
-            ``conductivity`` or complex ``eps_r`` of a section region (a
-            lossless mode has no derivative with respect to a loss), or an
-            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-            differentiated function.
+            potential is split across ranks, a region with an
+            ``electro_optic_tensor`` is lossy (the coupling region must be
+            lossless; lossy electrodes or claddings around it are allowed), or
+            ``mode`` is a bent result.
+        NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
+            with a ``mode`` result solved outside the differentiated
+            function; on a lossy section, traced node coordinates or ``mu_r``.
     """
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     refuse_entry(getattr(potential, "mesh", None), _OWNER)
