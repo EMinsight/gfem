@@ -507,23 +507,33 @@ class EigenOperator:
             out = out + self._low_rank(k, x, transpose=transpose and self.general)
         return out
 
-    def derivative(self, k: complex, x: np.ndarray) -> np.ndarray:
-        """``T'(k) x = D x + 2 k M x + Σ θ_p'(k) A_p x + Σ U C'(k) U^T x``.
+    def derivative(
+        self, k: complex, x: np.ndarray, *, transpose: bool = False
+    ) -> np.ndarray:
+        r"""$T'(k)\,x$, the derivative of the operator at ``k`` on ``x``.
 
-        ``'`` is ``d/dk``.
+        $T'(k)\,x = D x + 2 k M x + \sum_p \theta_p'(k) A_p x + \sum U C'(k)
+        U^\mathsf{T} x$.
 
-        The denominator of the eigenvalue derivative ``dk/dp = -y^T (dT/dp)
-        x / y^T T'(k) x`` (``y`` the left eigenvector, ``x`` when complex
-        symmetric; and of the Rayleigh functional's Newton step).
+        $'$ is $\mathrm d/\mathrm dk$. With ``transpose``, $T'(k)^\mathsf{T} x$
+        (the same on a complex-symmetric operator): the left vector's
+        derivative load under a Bloch wave vector.
+
+        The denominator of the eigenvalue derivative $\mathrm dk/\mathrm dp =
+        -y^\mathsf{T}(\partial_p T)x / y^\mathsf{T} T'(k) x$ ($y$ the left
+        eigenvector, $x$ when complex symmetric; and of the Rayleigh
+        functional's Newton step).
         """
         x = np.where(self.free, x, 0)
-        out = 2 * k * self._matvec(self.mass, x)
+        out = 2 * k * self._matvec(self.mass, x, transpose=transpose)
         if self.damping is not None:
-            out = out + self._matvec(self.damping, x)
+            out = out + self._matvec(self.damping, x, transpose=transpose)
         for t in self.nonpolynomial:
-            out = out + t.derivative(k) * self._matvec(t.matrix, x)
+            out = out + t.derivative(k) * self._matvec(t.matrix, x, transpose=transpose)
         if self.low_rank:
-            out = out + self._low_rank(k, x, slope=True)
+            out = out + self._low_rank(
+                k, x, slope=True, transpose=transpose and self.general
+            )
         return out
 
     def curl_ratio(self, k: complex, x: np.ndarray) -> float:

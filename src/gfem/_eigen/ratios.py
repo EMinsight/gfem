@@ -61,6 +61,7 @@ import dataclasses
 import functools
 import math
 from collections.abc import Callable, Mapping
+from typing import Literal
 
 import numpy as np
 import scipy.constants as const
@@ -70,6 +71,7 @@ from gfem._engine.driven import DrivenOperator
 from gfem._engine.eigen import energy_parts
 from gfem._engine.port_term import PortTerm
 from gfem._engine.sensitivity import Term, energy_term
+from gfem._sign import largest_entry
 from gfem.errors import NonDifferentiableError
 from gfem.model import Model
 
@@ -232,8 +234,9 @@ class Ratios:
         *,
         mode: int,
         field: np.ndarray | None = None,
+        gauge: Literal["energy", "largest"] = "energy",
     ) -> Load:
-        """The load of the cotangents ``ct`` on the mode ``(k, u)``.
+        r"""The load of the cotangents ``ct`` on the mode ``(k, u)``.
 
         Args:
             u: The mode on the solve space (any scale for the ratios, which
@@ -247,6 +250,10 @@ class Ratios:
             mode: The mode's index, for the error message.
             field: The cotangent on the normalized field's coefficients
                 (solve space, complex), or ``None``.
+            gauge: The phase rule of the normalized field: ``"energy"``
+                (:math:`u^\mathsf{T} B u` real and positive) or
+                ``"largest"`` (a Bloch mode: the largest solve-space
+                coefficient real and positive).
 
         Raises:
             NonDifferentiableError: A nonzero cotangent on an infinite
@@ -278,7 +285,7 @@ class Ratios:
         load = partials.load(mode_state)
         if field is None or not np.any(field):
             return load
-        return _normalized(self, mode_state, load, field)
+        return _normalized(self, mode_state, load, field, gauge)
 
     def _q_port(
         self,
@@ -524,7 +531,13 @@ class _Partials:
         return Load(w=w, kappa=complex(kappa), energy=weights, lumped=lumped)
 
 
-def _normalized(ratios: Ratios, mode: _Mode, load: Load, field: np.ndarray) -> Load:
+def _normalized(
+    ratios: Ratios,
+    mode: _Mode,
+    load: Load,
+    field: np.ndarray,
+    gauge: Literal["energy", "largest"] = "energy",
+) -> Load:
     """``load`` plus a cotangent ``field`` on the normalized mode ``u``.
 
     ``w = field / 2`` (``dG = Re(field^T du)``), and the normalization
@@ -534,13 +547,25 @@ def _normalized(ratios: Ratios, mode: _Mode, load: Load, field: np.ndarray) -> L
     u`` in ``w``, ``-i mu2`` on each region's ``(u, u)`` pair). ``s = u^T
     w`` is taken over the whole ``w``, whose ratio part has ``u^T w = 0`` up
     to round-off.
+
+    With the ``"largest"`` gauge (a Bloch mode: the largest solve-space
+    coefficient ``u_i`` real and positive, ``i`` locally constant),
+    ``mu2 = Im(s) / u_i`` and the multiplier is ``-i mu2 e_i``, a unit
+    vector independent of the design: no ``B`` term and no phase pair. The
+    energy's multiplier is the same.
     """
     u = mode.u
     w = load.w + 0.5 * field
-    b_u = sum(mode.region_applied, np.zeros_like(u, dtype=complex))
     s = complex(u @ w)
     mu1 = -s.real / mode.energy
-    mu2 = s.imag / float(np.real(u @ b_u))
+    if gauge == "largest":
+        i = largest_entry(u)
+        multiplier = np.zeros_like(u, dtype=complex)
+        multiplier[i] = 1.0
+        mu2 = s.imag / float(np.real(u[i]))
+    else:
+        multiplier = sum(mode.region_applied, np.zeros_like(u, dtype=complex))
+        mu2 = s.imag / float(np.real(u @ multiplier))
     # conj(W u): the energy's Wirtinger partial (volume, port capacitors and
     # capacitive sheets); W weighs a law region with eps_W, B with eps_inf
     w_u = ratios.unit * np.conj(
@@ -553,7 +578,7 @@ def _normalized(ratios: Ratios, mode: _Mode, load: Load, field: np.ndarray) -> L
         w_u = w_u + 0.5 * c * np.conj(mode.volts[name]) * ratios.voltage[name]
     for applied in mode.sheet_applied:
         w_u = w_u + ratios.unit * np.conj(applied)
-    w = w + mu1 * w_u - 1j * mu2 * b_u
+    w = w + mu1 * w_u - 1j * mu2 * multiplier
     energy = dict(load.energy)
     for piece in ratios.capacitors:
         name = ratios.piece_name(piece)
@@ -562,7 +587,8 @@ def _normalized(ratios: Ratios, mode: _Mode, load: Load, field: np.ndarray) -> L
     for region, s in zip(ratios.regions, mode.factor, strict=True):
         name = energy_name(region)
         energy[name] = energy.get(name, 0.0) + mu1 * s * ratios.unit
-        phase[name] = -1j * mu2
+        if gauge == "energy":
+            phase[name] = -1j * mu2
     # mu1 u^H (dW/dC) u: a capacitive port's term of the energy
     lumped = dict(load.lumped)
     for name in mode.capacitors:

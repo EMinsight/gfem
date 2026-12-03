@@ -793,12 +793,14 @@ EXPECTED |= {
 # participations, region, principal and sheet shares) differentiate with respect to
 # the electromagnetic properties, sheet fills, node coordinates and lumped
 # values, and the normalized mode fields'
-# coefficients with respect to the electromagnetic properties, sheet fills
-# and lumped values (never the node coordinates); the backward error raises
+# coefficients with respect to the electromagnetic properties, sheet fills,
+# node coordinates and lumped values; the backward error raises
 # with respect to anything. The
 # cluster labels are integers: exact zeros. The mode fields' mesh is the
 # input mesh passed through (identity in the nodes, constant otherwise). A
-# periodic model's mode-field outputs raise whatever the input.
+# periodic model's mode-field outputs differentiate as the non-periodic
+# ones (its lumped values and a wave port's Q are refused: no fixture here
+# has a port, tests/unit/test_periodic_mode_field_refusals.py).
 _EIGEN_DEPENDENT = ("omega", "e_fields.0.omega")
 _EIGEN_CONSTANT = ("cluster", "e_fields.0.mesh.nodes")
 _EIGEN_RATIOS = (
@@ -811,12 +813,12 @@ _EIGEN_RATIOS = (
 )
 
 
-def _eigen_outcome(out, kind, *, periodic=False):
+def _eigen_outcome(out, kind):
     if kind == ("nodes",):
         if out == "cluster":
             return ZERO
         dependent = (*_EIGEN_DEPENDENT, "e_fields.0.mesh.nodes")
-        ratio = out.startswith(_EIGEN_RATIOS) and not periodic
+        ratio = out.startswith(_EIGEN_RATIOS)
         return GRADIENT if out in dependent or ratio else RAISES
     if (kind[0] == "material" and kind[2] not in EM_PROPERTIES) or (
         out in _EIGEN_CONSTANT
@@ -825,7 +827,7 @@ def _eigen_outcome(out, kind, *, periodic=False):
     if out in _EIGEN_DEPENDENT:
         return GRADIENT
     ratio = out.startswith(_EIGEN_RATIOS)
-    return GRADIENT if ratio and not periodic else RAISES
+    return GRADIENT if ratio else RAISES
 
 
 EIGEN_KINDS = [
@@ -958,7 +960,7 @@ EXPECTED |= {
             else ZERO
         )
         if out.startswith("materials.low.")
-        else _eigen_outcome(out, kind, periodic=True)
+        else _eigen_outcome(out, kind)
     )
     for problem in ("eigenmode_periodic_plain", "eigenmode_periodic_bloch")
     for out in (
@@ -978,9 +980,7 @@ EXPECTED |= {
 # by anything: every cell of its leaf raises (OUT_OF_SCOPE, "eigenmode band
 # group velocity"). Only a Bloch solve has the leaf.
 EXPECTED |= {
-    ("eigenmode_periodic_bloch", "v_g", kind): _eigen_outcome(
-        "v_g", kind, periodic=True
-    )
+    ("eigenmode_periodic_bloch", "v_g", kind): _eigen_outcome("v_g", kind)
     for kind in [("nodes",)]
     + [("material", "low", p) for p in PERIODIC_EIGEN_PROPERTIES]
 }
@@ -4649,23 +4649,55 @@ def _out_eigenmode_field_tolerance(request):
     _trace_eigen_q_port(request, eigen_tolerance=1e-8)
 
 
-def _bragg_bulk(request, problem):
-    model = request.getfixturevalue("bragg_cell")
-    n = len(model.mesh.elements("low"))
-
-    def objective(e):
-        m = model.with_material("low", gfem.MaterialField(eps_r=e))
-        return gfem.solve(m, problem).bulk_participation["low"][0]
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.full(n, pc.C3_EPS_LOW))
-
-
-def _out_eigenmode_field_periodic(request):
-    _bragg_bulk(request, gfem.Eigenmode(target=pc.C3_PLAIN_TARGET))
+@pytest.fixture(scope="module")
+def periodic_port_cell(tmp_path_factory):
+    """A cell periodic in x and y with a lumped-port sheet at x = 5 mm."""
+    edges = tuple(
+        np.linspace(0.0, s, n + 1)
+        for s, n in zip((10.0, 3.0, 1.0), (8, 2, 2), strict=True)
+    )
+    cell = sm.periodic_cell(edges, sheets=(("port", 5.0),))
+    path = sm.write_msh22(tmp_path_factory.mktemp("port_cell") / "cell.msh", cell)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
 
 
-def _out_eigenmode_field_bloch(request):
-    _bragg_bulk(request, _bloch_eigenmode(math.pi / (pc.C3_A * pc.MM)))
+def _periodic_lumped(request, problem, read):
+    """``read(result)`` by the capacitance of a lumped port on a periodic cell."""
+    mesh = request.getfixturevalue("periodic_port_cell")
+
+    def objective(c):
+        model = gfem.Model(
+            mesh,
+            materials={"cell": gfem.Material(eps_r=4.0)},
+            boundaries=[
+                gfem.Periodic(("x_min", "x_max")),
+                gfem.Periodic(("y_min", "y_max")),
+                gfem.PEC("z_min"),
+                gfem.PEC("z_max"),
+            ],
+            ports=[
+                gfem.LumpedPort("p1", "port", "+z", resistance=2000.0, capacitance=c)
+            ],
+        )
+        return read(gfem.solve(model, problem))
+
+    return objective
+
+
+def _out_eigenmode_field_periodic_lumped(request):
+    problem = gfem.Eigenmode(target=14e9, n_modes=2)
+    objective = _periodic_lumped(
+        request, problem, lambda r: r.bulk_participation["cell"][0]
+    )
+    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(1e-14))
+
+
+def _out_eigenmode_field_bloch_lumped(request):
+    problem = gfem.Eigenmode(target=14e9, n_modes=2, wave_vector=pc.EG_K)
+    objective = _periodic_lumped(
+        request, problem, lambda r: r.bulk_participation["cell"][0]
+    )
+    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(1e-14))
 
 
 @pytest.fixture(scope="module")
@@ -5478,16 +5510,16 @@ OUT_OF_SCOPE = [
         "eigen_tolerance = 1e-08",
     ),
     (
-        "eigenmode mode-field output x plain periodic model",
-        _out_eigenmode_field_periodic,
+        "eigenmode mode-field output x lumped value of a periodic model",
+        _out_eigenmode_field_periodic_lumped,
         gfem.NonDifferentiableError,
-        "periodic model",
+        r"periodic model with respect to model\.ports\[0\]\.capacitance",
     ),
     (
-        "eigenmode mode-field output x Bloch wave vector",
-        _out_eigenmode_field_bloch,
+        "eigenmode mode-field output x lumped value at a Bloch wave vector",
+        _out_eigenmode_field_bloch_lumped,
         gfem.NonDifferentiableError,
-        "Bloch wave vector",
+        r"periodic model with respect to model\.ports\[0\]\.capacitance",
     ),
     (
         "eigenmode mode-field output x nodes of a port surface",
@@ -5695,15 +5727,14 @@ def _omega_petsc(request):
     _omega_options(request, linear_solver="petsc")
 
 
-def _omega_bragg(request, problem):
-    model = request.getfixturevalue("bragg_cell")
-    n = len(model.mesh.elements("low"))
-
-    def objective(e):
-        m = model.with_material("low", gfem.MaterialField(eps_r=e))
-        return jnp.real(gfem.solve(m, problem).omega[0]) * 1e-9
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.full(n, pc.C3_EPS_LOW))
+def _omega_periodic_lumped(request, *, wave_vector):
+    problem = gfem.Eigenmode(target=14e9, n_modes=2, wave_vector=wave_vector)
+    objective = _periodic_lumped(
+        request, problem, lambda r: jnp.real(r.omega[0]) * 1e-9
+    )
+    grad = jax.grad(objective)(jnp.asarray(1e-14))
+    assert np.isfinite(grad)
+    assert grad != 0
 
 
 def _omega_corner(request, *, delta, read):
@@ -5732,12 +5763,12 @@ OMEGA_BESIDE_ROWS = [
     ("cuda", lambda r: _omega_options(r, device="cuda")),
     ("eigen_tolerance above 1e-10", lambda r: _omega_options(r, eigen_tolerance=1e-8)),
     (
-        "plain periodic model",
-        lambda r: _omega_bragg(r, gfem.Eigenmode(target=pc.C3_PLAIN_TARGET)),
+        "lumped value of a periodic model",
+        lambda r: _omega_periodic_lumped(r, wave_vector=None),
     ),
     (
-        "Bloch wave vector",
-        lambda r: _omega_bragg(r, _bloch_eigenmode(math.pi / (pc.C3_A * pc.MM))),
+        "lumped value at a Bloch wave vector",
+        lambda r: _omega_periodic_lumped(r, wave_vector=pc.EG_K),
     ),
     ("cluster sum", lambda r: _omega_corner(r, delta=0.0, read=jnp.sum)),
     (
