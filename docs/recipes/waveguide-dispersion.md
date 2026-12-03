@@ -17,8 +17,6 @@ A Sellmeier term $B \lambda^2 / (\lambda^2 - \lambda_i^2)$ is a lossless
 of a fit's $\lambda_i^2$). A fit holds over its band only:
 
 ```python
-import urllib.request
-
 import numpy as np
 import scipy.constants
 import scipy.optimize
@@ -63,10 +61,7 @@ a `width` × `height` core in an oxide cladding that reaches `clearance`
 beyond it on every side. The end face `"front"` carries the wave port.
 
 ```python
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/strip_section.py"
-)
-urllib.request.urlretrieve(url, "strip_section.py")
+gfem.data.fetch("strip_section.py")
 from strip_section import strip_section  # noqa: E402
 
 options = gfem.SolverOptions(order=3)

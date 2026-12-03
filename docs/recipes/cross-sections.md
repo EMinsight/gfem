@@ -13,16 +13,11 @@ The sphere of {doc}`incident-fields` ($\varepsilon = 4 - i$, radius 0.25 µm,
 $ka = \pi/2$) under the same two plane waves, solved at order 3:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/sphere.msh"
-)
-urllib.request.urlretrieve(url, "sphere.msh")
+gfem.data.fetch("sphere.msh")
 mesh = gfem.Mesh.from_gmsh("sphere.msh", length_unit="um")
 
 air = gfem.Material()

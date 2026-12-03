@@ -14,6 +14,7 @@ _jax.config.update("jax_enable_x64", True)
 # Submodules are imported after the switch, so no gfem array is ever float32.
 from gfem import (  # noqa: E402
     conventions,
+    data,
     design,
     diffraction,
     log,
@@ -415,6 +416,7 @@ __all__ = [
     "cross_sections",
     "cuda_available",
     "current_moments",
+    "data",
     "design",
     "diffraction",
     "dissipated_power",

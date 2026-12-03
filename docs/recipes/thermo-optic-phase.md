@@ -15,14 +15,11 @@ The optical solve keeps the core and its oxide, the
 {term}`optical window`; `excluded={"em": [...]}` leaves the rest out.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/heater_w2.msh"
-urllib.request.urlretrieve(url, "heater_w2.msh")
+gfem.data.fetch("heater_w2.msh")
 section = gfem.Mesh.from_gmsh_cross_section("heater_w2.msh", length_unit="um")
 
 oxide = gfem.Material(
@@ -125,8 +122,7 @@ along z, so the route phase must equal the section's phase per length times
 20 µm:
 
 ```python
-url = url.replace("heater_w2.msh", "heater_straight.msh")
-urllib.request.urlretrieve(url, "heater_straight.msh")
+gfem.data.fetch("heater_straight.msh")
 straight = gfem.Model(
     gfem.Mesh.from_gmsh("heater_straight.msh", length_unit="um"),
     materials=materials,

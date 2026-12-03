@@ -21,7 +21,6 @@ carry {term}`kept mode`s: the six propagating modes of the section and
 
 ```python
 import functools
-import urllib.request
 
 import jax
 import jax.numpy as jnp
@@ -30,8 +29,7 @@ from scipy.constants import c
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/mmi_blocks.py"
-urllib.request.urlretrieve(url, "mmi_blocks.py")
+gfem.data.fetch("mmi_blocks.py")
 from mmi_blocks import full_device, input_block, output_block  # noqa: E402
 
 FREQUENCY = c / 1.55e-6  # Hz
@@ -192,7 +190,7 @@ their midpoints, so the taper is $M + 1$ steps, each solved once between planes
 $16/M - 2\,\mathrm{PLANE}$ long:
 
 ```python
-urllib.request.urlretrieve(url.replace("mmi_blocks", "taper_blocks"), "taper_blocks.py")
+gfem.data.fetch("taper_blocks.py")
 import taper_blocks as tb  # noqa: E402
 
 PLANE = 0.2  # um from each step to its planes

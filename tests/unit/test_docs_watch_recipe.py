@@ -13,8 +13,6 @@ an output block writes nothing.
 import contextlib
 import io
 import re
-import shutil
-import urllib.request
 
 import docs_pages as dp
 import pytest
@@ -41,31 +39,25 @@ def ran(tmp_path_factory):
     """Each Python block of the page with what it wrote to stderr."""
     workdir = tmp_path_factory.mktemp("watch_a_solve")
 
-    def urlretrieve(url, filename):
-        shutil.copy(dp.MESHES[url], workdir / filename)
-
     # The page's lines start from a process that holds no factorization.
     gfem.release_memory()
     namespace = {"__name__": PAGE.stem}
     written = []
-    original = urllib.request.urlretrieve
-    urllib.request.urlretrieve = urlretrieve
     try:
-        with contextlib.chdir(workdir):
+        with dp.no_network(), contextlib.chdir(workdir):
             for example in dp.examples(PAGE.read_text(encoding="utf-8")):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     exec(compile(example.code, str(PAGE), "exec"), namespace)  # noqa: S102
                 written.append((example, err.getvalue()))
     finally:
-        urllib.request.urlretrieve = original
         gfem.log.disable()
     return written
 
 
 def test_the_page_downloads_the_tutorial_mesh():
     first = dp.examples(PAGE.read_text(encoding="utf-8"))[0]
-    assert f'url = "{dp.MESH_URL}"' in first.code
+    assert 'gfem.data.fetch("line.msh")' in first.code
     assert "gfem.log.enable()" in first.code
 
 

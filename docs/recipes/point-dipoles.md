@@ -15,14 +15,11 @@ The layer's TEM line (0.2 µm × 0.2 µm, metal plates on its $y$ walls, a
 dipole along $y$ in its air, solved at 1 µm:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/pml_line.msh"
-urllib.request.urlretrieve(url, "pml_line.msh")
+gfem.data.fetch("pml_line.msh")
 mesh = gfem.Mesh.from_gmsh("pml_line.msh", length_unit="um")
 
 air = gfem.Material()

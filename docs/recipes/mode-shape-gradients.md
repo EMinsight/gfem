@@ -32,8 +32,6 @@ $\beta$, is divided by $\delta$ or $\delta^2$; these two steps balance them
 near the cutoff. The PML stretch, if any, stays fixed across the rows.
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -44,8 +42,7 @@ import gfem
 c = scipy.constants.c  # m/s
 N, f0 = 1.5, 8e9
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/wr90_guide.msh"
-urllib.request.urlretrieve(url, "wr90_guide.msh")
+gfem.data.fetch("wr90_guide.msh")
 mesh = gfem.Mesh.from_gmsh("wr90_guide.msh", length_unit="mm")
 options = gfem.SolverOptions(order=2)
 

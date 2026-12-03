@@ -9,8 +9,6 @@ effects and shares against their closed forms.
 """
 
 import contextlib
-import shutil
-import urllib.request
 
 import docs_pages as dp
 import numpy as np
@@ -56,16 +54,8 @@ def script(ran, tmp_path_factory):
     """The first block run again in a namespace of its own: report and quantities."""
     workdir = tmp_path_factory.mktemp("tolerance_script")
 
-    def copy(url, filename):
-        shutil.copy(dp.MESHES[url], workdir / filename)
-
     namespace = {"__name__": "tolerance_script"}
-    with (
-        pytest.MonkeyPatch.context() as patch,
-        contextlib.chdir(workdir),
-        contextlib.redirect_stdout(None),
-    ):
-        patch.setattr(urllib.request, "urlretrieve", copy)
+    with contextlib.chdir(workdir), contextlib.redirect_stdout(None):
         exec(compile(ran[0].code, str(PAGE), "exec"), namespace)  # noqa: S102
     return namespace
 

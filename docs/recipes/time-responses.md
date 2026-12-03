@@ -15,14 +15,12 @@ record lasts $1/\Delta f$ and the top frequency sets how sharp the edges are.
 
 ```python
 import math
-import urllib.request
 
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-urllib.request.urlretrieve(url, "line.msh")
+gfem.data.fetch("line.msh")
 mesh = gfem.Mesh.from_gmsh("line.msh", length_unit="mm")
 
 z_line = 376.73 / 6  # ohm: the 6 mm wide, 1 mm high parallel-plate line in air

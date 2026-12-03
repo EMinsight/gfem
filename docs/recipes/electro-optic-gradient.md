@@ -14,8 +14,6 @@ crystal's static principal values on its `axes`, the oxide's and the air's
 static permittivity, and the crystal's tensor from its four class-3m entries.
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -23,10 +21,7 @@ import numpy as np
 import gfem
 from gfem.shape import boundary_morph
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/tfln_section.py"
-)
-urllib.request.urlretrieve(url, "tfln_section.py")
+gfem.data.fetch("tfln_section.py")
 from tfln_section import tfln_section  # noqa: E402
 
 um = 1e-6

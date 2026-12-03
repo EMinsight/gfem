@@ -16,14 +16,11 @@ you read it, and gfem converts the coordinates. The table of units is on
 {doc}`conventions`.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-urllib.request.urlretrieve(url, "line.msh")
+gfem.data.fetch("line.msh")
 mesh = gfem.Mesh.from_gmsh("line.msh", length_unit="mm")
 print(mesh.length_unit)  # the unit of the file
 print(mesh.imported_nodes.max(axis=0))  # the far corner of the line, m

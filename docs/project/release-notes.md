@@ -6,6 +6,7 @@ Get started:
 
 - **Physics pages.** The front page opens on a card per field of physics, each
   leading to a page of its tutorials and recipes ({doc}`../index`).
+- **Downloads.** Each recipe page offers its code as a script and a notebook, each tutorial its notebook, and `gfem.data.fetch` gets a page's meshes at the installed version ({doc}`../get-started`).
 
 Integrated photonics:
 

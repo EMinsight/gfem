@@ -8,7 +8,6 @@ and checks the printed |S21| against the transmission-line formula for a
 block the page shows.
 """
 
-import shutil
 from pathlib import Path
 
 import numpy as np
@@ -21,9 +20,6 @@ ROOT = Path(__file__).parents[2]
 PAGE = ROOT / "docs" / "get-started.md"
 README = ROOT / "README.md"
 MESH = ROOT / "docs" / "tutorials" / "data" / "line.msh"
-MESH_URL = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-)
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +29,7 @@ def first_solve():
 
 def test_the_first_solve_downloads_the_tutorial_mesh(first_solve):
     (code,) = _blocks(first_solve, "python")
-    assert f'url = "{MESH_URL}"' in code
+    assert 'gfem.data.fetch("line.msh")' in code
     assert MESH.is_file()
 
 
@@ -43,11 +39,6 @@ def test_the_first_solve_prints_the_transmission_line_values(
     (code,) = _blocks(first_solve, "python")
     (shown,) = _blocks(first_solve, "text")
 
-    def urlretrieve(url, filename):
-        assert url == MESH_URL
-        shutil.copy(MESH, filename)
-
-    monkeypatch.setattr("urllib.request.urlretrieve", urlretrieve)
     monkeypatch.chdir(tmp_path)
     # The page's own code, run as a reader runs it.
     exec(compile(code, str(PAGE), "exec"), {"__name__": "get_started"})  # noqa: S102

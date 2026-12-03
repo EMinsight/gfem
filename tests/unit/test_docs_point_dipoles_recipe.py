@@ -76,9 +76,8 @@ def ran(tmp_path_factory):
 
 def test_the_page_downloads_the_layer_mesh():
     first = dp.examples(PAGE.read_text(encoding="utf-8"))[0]
-    url = dp.MESH_URL.replace("line.msh", "pml_line.msh")
-    assert f'url = "{url}"' in first.code
-    assert dp.MESHES[url].is_file()
+    assert 'gfem.data.fetch("pml_line.msh")' in first.code
+    assert dp.repo_file("pml_line.msh").is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):
@@ -176,8 +175,7 @@ def test_the_reciprocity_formula_is_on_the_page_and_holds(page):
     assert (
         r"b_i = -\frac{i\omega}{4}\,\mathbf{p}\cdot\mathbf{E}_i(\mathbf{r}_0)" in page
     )
-    url = dp.MESH_URL.replace("line.msh", "pml_line.msh")
-    mesh = gfem.Mesh.from_gmsh(str(dp.MESHES[url]), length_unit="um")
+    mesh = gfem.Mesh.from_gmsh(str(dp.repo_file("pml_line.msh")), length_unit="um")
     air = gfem.Material()
     model = gfem.Model(
         mesh,

@@ -12,8 +12,6 @@ against central differences of those independent versions.
 
 import contextlib
 import re
-import shutil
-import urllib.request
 
 import docs_pages as dp
 import numpy as np
@@ -54,14 +52,10 @@ def model(code, tmp_path_factory):
     """The page's models, without their components: its code up to each one."""
     workdir = tmp_path_factory.mktemp("sax_circuit_model")
 
-    def urlretrieve(url, filename):
-        shutil.copy(dp.MESHES[url], workdir / filename)
-
     namespace: dict = {}
     first = next(block for block in code if "bend2d.msh" in block)
     second = next(block for block in code if "line.msh" in block)
-    with pytest.MonkeyPatch.context() as mp, contextlib.chdir(workdir):
-        mp.setattr(urllib.request, "urlretrieve", urlretrieve)
+    with contextlib.chdir(workdir):
         for source in (
             first.split("wl = np.linspace(1.50")[0],
             second.split("section = gfem.SaxComponent")[0],
@@ -72,8 +66,8 @@ def model(code, tmp_path_factory):
 
 def test_the_page_downloads_both_meshes(code):
     for name in ("bend2d.msh", "line.msh"):
-        (block,) = [b for b in code if f'tutorials/data/{name}"' in b]
-        assert f'urlretrieve(url, "{name}")' in block
+        assert sum(f'gfem.data.fetch("{name}")' in b for b in code) == 1
+        assert dp.repo_file(name).is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):

@@ -17,8 +17,6 @@ own solve. Compare it with a central difference of the solves and with the
 closed-form cascade of the three line sections.
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -26,8 +24,7 @@ from scipy.constants import c
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-urllib.request.urlretrieve(url, "line.msh")
+gfem.data.fetch("line.msh")
 mesh = gfem.Mesh.from_gmsh("line.msh", length_unit="mm")
 z_line = 376.73 / 6  # ohm: the 6 mm wide, 1 mm high parallel-plate line in air
 model = gfem.Model(

@@ -15,16 +15,13 @@ How does the effective index of a 500 × 220 nm silicon strip's TE mode at
 ({doc}`thermo-optic-phase` has the window)?
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/heater_w2.msh"
-urllib.request.urlretrieve(url, "heater_w2.msh")
+gfem.data.fetch("heater_w2.msh")
 section = gfem.Mesh.from_gmsh_cross_section("heater_w2.msh", length_unit="um")
 frequency = 299_792_458.0 / 1.55e-6  # Hz
 outside = ["substrate", "box", "cladding", "heater", "neighbour", "neighbour_window"]
@@ -99,7 +96,7 @@ ports are named in `sliding_ports`: their faces slide in their plane and each
 port's mode follows.
 
 ```python
-urllib.request.urlretrieve(url.replace("heater_w2.msh", "line.msh"), "line.msh")
+gfem.data.fetch("line.msh")
 mesh = gfem.Mesh.from_gmsh("line.msh", length_unit="mm")
 air = gfem.Material()
 line = gfem.Model(

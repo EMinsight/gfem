@@ -73,7 +73,7 @@ def test_the_page_writes_out_the_closed_form_series(cells):
 
 def test_the_page_reads_its_mesh_from_the_data_folder(cells):
     code = " ".join(_source(c) for c in _code(cells))
-    assert '"data/nanosphere.msh"' in code
+    assert 'fetch("nanosphere.msh", "data")' in code
     assert (MESH_DATA / "nanosphere.msh").is_file()
 
 

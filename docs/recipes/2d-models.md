@@ -27,6 +27,7 @@ from scipy.constants import c
 
 import gfem
 
+gfem.data.fetch("bend2d.msh")
 mesh = gfem.Mesh.from_gmsh("bend2d.msh", length_unit="um")
 print(mesh.dim)  # 2: a plane of triangles
 print(mesh.volumes, mesh.surfaces)  # the areas, then the lines

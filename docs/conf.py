@@ -267,6 +267,9 @@ gfem_capabilities_source_url = f"{REPO_URL}/blob/main/"
 extensions.append("gfem_sections")
 # The {recipe-figure} directive of the recipe pages (docs/_ext/gfem_recipe_figures.py).
 extensions.append("gfem_recipe_figures")
+# The .py/.ipynb downloads of the recipes and the tutorials' notebook link
+# (docs/_ext/gfem_downloads.py).
+extensions.append("gfem_downloads")
 # --- end Capabilities ------------------------------------------------------------
 
 # --- Front page: layout/gfem-home.html (index.md: `layout: gfem-home`) -----------

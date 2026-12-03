@@ -37,7 +37,8 @@ def _lines(ran, section: str) -> list[np.ndarray]:
 
 def test_the_page_downloads_the_line(page):
     first = dp.examples(page)[0]
-    assert dp.MESH_URL in first.code
+    assert 'gfem.data.fetch("line.msh")' in first.code
+    assert dp.repo_file("line.msh").is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):

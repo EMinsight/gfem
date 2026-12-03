@@ -20,14 +20,11 @@ silicon waveguide, read as a {term}`slab cross-section`.
 **Kelvin.** A temperature at or below 0 K raises, whatever its origin:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/heater_w2.msh"
-urllib.request.urlretrieve(url, "heater_w2.msh")
+gfem.data.fetch("heater_w2.msh")
 heater_section = gfem.Mesh.from_gmsh_cross_section("heater_w2.msh", length_unit="um")
 try:
     gfem.FixedTemperature("bottom", temperature=25.0 - 273.15)  # 25 degC as -248 K
@@ -181,10 +178,7 @@ field points along the crystal's $+z$ and lowers the index, so the delay is
 negative and the argument turns forward:
 
 ```python
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/tfln_section.py"
-)
-urllib.request.urlretrieve(url, "tfln_section.py")
+gfem.data.fetch("tfln_section.py")
 from tfln_section import tfln_section  # noqa: E402
 
 axes = ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))  # x-cut

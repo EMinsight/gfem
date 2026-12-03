@@ -29,19 +29,15 @@ The table is McPeak et al. (2015), a template-stripped evaporated gold film,
 cut to 0.4-1.7 µm:
 
 ```python
-import urllib.request
-
 import numpy as np
 from scipy.constants import c
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/"
-    "gold_mcpeak2015.csv"
-)
-urllib.request.urlretrieve(url, "gold.csv")
-wavelength, n, k = np.loadtxt("gold.csv", delimiter=",", unpack=True)  # µm, n, k
+gfem.data.fetch("gold_mcpeak2015.csv")
+wavelength, n, k = np.loadtxt(
+    "gold_mcpeak2015.csv", delimiter=",", unpack=True
+)  # µm, n, k
 rows = (wavelength >= 0.4) & (wavelength <= 1.7)
 frequency = c / (wavelength[rows] * 1e-6)  # Hz
 fit = gfem.fit_permittivity(frequency, n=n[rows], k=k[rows], drude=True)

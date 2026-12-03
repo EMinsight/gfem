@@ -15,14 +15,11 @@ surface holds the displacement at zero; {download}`resonator_meshes.py
 <resonator_meshes.py>` meshes the beam and names its root face `"anchor"`.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/resonator_meshes.py"
-urllib.request.urlretrieve(url, "resonator_meshes.py")
+gfem.data.fetch("resonator_meshes.py")
 from resonator_meshes import cantilever  # noqa: E402
 
 silica = gfem.Material(

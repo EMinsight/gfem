@@ -26,17 +26,13 @@ resistance. The mesh is
 
 ```python
 import math
-import urllib.request
 
 import numpy as np
 import scipy.constants
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/recipes/pn_rib_section.py"
-)
-urllib.request.urlretrieve(url, "pn_rib_section.py")
+gfem.data.fetch("pn_rib_section.py")
 from pn_rib_section import pn_rib_section  # noqa: E402
 
 um = 1e-6

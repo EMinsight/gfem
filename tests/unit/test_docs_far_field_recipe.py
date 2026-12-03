@@ -62,9 +62,8 @@ def ran(tmp_path_factory):
 
 def test_the_page_downloads_the_antenna_mesh():
     first = dp.examples(PAGE.read_text(encoding="utf-8"))[0]
-    url = dp.MESH_URL.replace("line.msh", "antenna_box.msh")
-    assert f'url = "{url}"' in first.code
-    assert dp.MESHES[url].is_file()
+    assert 'gfem.data.fetch("antenna_box.msh")' in first.code
+    assert dp.repo_file("antenna_box.msh").is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):

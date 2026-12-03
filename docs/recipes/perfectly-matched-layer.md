@@ -14,12 +14,9 @@ $R_0 = 10^{-2}$; the solve is at a 1 µm wavelength and 1.5 times that
 frequency:
 
 ```python
-import urllib.request
-
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/pml_line.msh"
-urllib.request.urlretrieve(url, "pml_line.msh")
+gfem.data.fetch("pml_line.msh")
 mesh = gfem.Mesh.from_gmsh("pml_line.msh", length_unit="um")
 
 air = gfem.Material()

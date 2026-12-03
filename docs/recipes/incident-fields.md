@@ -16,16 +16,11 @@ material is not the background's. A sphere of radius 0.25 µm
 ($\varepsilon = 4 - i$) in air, at 1 µm:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/sphere.msh"
-)
-urllib.request.urlretrieve(url, "sphere.msh")
+gfem.data.fetch("sphere.msh")
 mesh = gfem.Mesh.from_gmsh("sphere.msh", length_unit="um")
 
 air = gfem.Material()

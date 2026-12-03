@@ -77,12 +77,9 @@ def ran(tmp_path_factory):
 
 def test_the_page_downloads_the_sphere_mesh_and_the_slab_section(page):
     code = "\n".join(e.code for e in dp.examples(page))
-    for url in (
-        dp.MESH_URL.replace("line.msh", "sphere.msh"),
-        dp.MESH_URL.replace("tutorials/data/line.msh", "recipes/slab_pair_section.py"),
-    ):
-        assert f'"{url}"' in code or url in code
-        assert dp.MESHES[url].is_file()
+    for name in ("sphere.msh", "slab_pair_section.py"):
+        assert f'gfem.data.fetch("{name}")' in code
+        assert dp.repo_file(name).is_file()
 
 
 def test_every_output_block_is_what_the_code_prints(ran):

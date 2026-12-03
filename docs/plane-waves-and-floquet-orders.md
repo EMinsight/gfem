@@ -28,15 +28,12 @@ $|\boldsymbol{\kappa}| < k_0 n$; at 1.55 µm the orders −1, 0 and +1 do, at 3.
 specular one:
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
 c = 299_792_458.0  # m/s
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/metagrating.msh"
-urllib.request.urlretrieve(url, "metagrating.msh")
+gfem.data.fetch("metagrating.msh")
 cell_mesh = gfem.Mesh.from_gmsh("metagrating.msh", length_unit="um")
 n_glass = 1.444
 air = gfem.Material()

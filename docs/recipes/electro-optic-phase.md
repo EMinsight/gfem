@@ -20,16 +20,11 @@ in m/V, in the frame of its right-handed `axes` ({doc}`../conventions`,
 with the same `axes` from one variable (the shift cannot check that):
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/tfln_section.py"
-)
-urllib.request.urlretrieve(url, "tfln_section.py")
+gfem.data.fetch("tfln_section.py")
 from tfln_section import tfln_section  # noqa: E402
 
 um = 1e-6

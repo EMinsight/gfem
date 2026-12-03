@@ -15,8 +15,6 @@ bend of the {doc}`../tutorials/bend`. How does the power at the bar output at
 The component takes the bend as a function of its design, and a band:
 
 ```python
-import urllib.request
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -26,10 +24,7 @@ from scipy.constants import c
 import gfem
 from gfem import design
 
-url = (
-    "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/bend2d.msh"
-)
-urllib.request.urlretrieve(url, "bend2d.msh")
+gfem.data.fetch("bend2d.msh")
 mesh = gfem.Mesh.from_gmsh("bend2d.msh", length_unit="um")
 
 um = 1e-6
@@ -212,8 +207,7 @@ with an ideal capacitor. How does its reflection at 5 GHz change with the
 ceramic's permittivity and the capacitance?
 
 ```python
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-urllib.request.urlretrieve(url, "line.msh")
+gfem.data.fetch("line.msh")
 line_mesh = gfem.Mesh.from_gmsh("line.msh", length_unit="mm")
 z_line = 376.73 / 6  # ohm: the empty line's impedance, the ports' resistance
 n_design = len(line_mesh.elements("design"))

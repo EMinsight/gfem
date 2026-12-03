@@ -15,14 +15,11 @@ device is the line of {doc}`../get-started` with a lossy ceramic
 port, the loss in each volume region and on each sheet surface.
 
 ```python
-import urllib.request
-
 import numpy as np
 
 import gfem
 
-url = "https://raw.githubusercontent.com/benvial/gfem/main/docs/tutorials/data/line.msh"
-urllib.request.urlretrieve(url, "line.msh")
+gfem.data.fetch("line.msh")
 mesh = gfem.Mesh.from_gmsh("line.msh", length_unit="mm")
 
 z_line = 376.73 / 6  # ohm: the empty line's impedance
