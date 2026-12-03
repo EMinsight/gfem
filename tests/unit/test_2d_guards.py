@@ -236,18 +236,6 @@ def line_port_mode():
 
 
 ENTRIES = {
-    "region_mean": (
-        lambda model: gfem.region_mean(field_on(model.mesh), "a"),
-        r"region_mean.*Field\.at",
-    ),
-    "element_mean": (
-        lambda model: gfem.element_mean(field_on(model.mesh), "a"),
-        r"element_mean.*Field\.at",
-    ),
-    "electric_energy": (
-        lambda model: gfem.electric_energy(field_on(model.mesh), model=model),
-        rf"electric_energy.*{SLAB}",
-    ),
     "electromagnetic_heating": (
         lambda model: gfem.electromagnetic_heating(
             object.__new__(gfem.DrivenResult),

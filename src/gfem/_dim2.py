@@ -229,9 +229,6 @@ _ENTRIES = {
     "optical_force": "A 2D model has no body to push: pose the bodies on a 3D "
     "mesh, or read the force per length between two guides from the gradient "
     "of a port mode's effective index in their separation.",
-    "region_mean": f"Read the field at points with Field.at, or {SLAB}.",
-    "element_mean": f"Read the field at points with Field.at, or {SLAB}.",
-    "electric_energy": f"For the energies, {SLAB}.",
     "electromagnetic_heating": "Pose the driven solve on the slab from "
     "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on, "
     "and give incident_power_per_length=.",
