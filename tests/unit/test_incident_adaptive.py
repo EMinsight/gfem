@@ -22,6 +22,8 @@ against their largest value. Absorption is held against extinction.
 """
 
 import free_space_cases as fs
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pml_cases as pc
 import pytest
@@ -220,6 +222,7 @@ def test_the_port_waves_of_incident_columns_read_the_scattered_field(solved):
     assert np.abs(got - want).max() <= 2 * FIELD_BOUND * rho * np.abs(want).max()
 
 
+@pytest.mark.slow
 def test_the_cross_sections_follow_the_uniform_sweep(bare):
     model, uniform, adaptive = bare
     for name in ("w", "v"):
@@ -244,6 +247,7 @@ def test_the_cross_sections_follow_the_uniform_sweep(bare):
         assert np.all(np.abs(a - b) <= bound * np.abs(np.asarray(want.extinction)))
 
 
+@pytest.mark.slow
 def test_the_corrected_power_flow_reads_an_adaptive_field_as_a_uniform_one(bare):
     model, uniform, adaptive = bare
     f = GRID[4]
@@ -320,3 +324,142 @@ def test_a_step_in_frequency_is_tabulated_and_follows_the_uniform_sweep(
         np.abs(np.asarray(adaptive.s.values) - np.asarray(uniform.s.values)).max()
         <= FIELD_BOUND
     )
+
+
+# --- gradients -----------------------------------------------------------------
+
+
+#: Three samples frozen on the grid, one of them the frequency read.
+SAMPLES = (GRID[0], GRID[4], GRID[-1])
+
+
+@pytest.fixture(scope="module")
+def designed(tmp_path_factory):
+    """The cube as a `MaterialField` beside its port, and its design size."""
+    path = fs.scatterer_box(tmp_path_factory.mktemp("design") / "b.msh")
+    model = fs.scatterer_model(path, field=True)
+    return model, len(model.mesh.elements("scat"))
+
+
+def _wave(model, eps, sweep, *, samples=None):
+    """:math:`|b|^2` of the plane wave's port wave at the sample ``GRID[4]``."""
+    problem = gfem.Driven(GRID, excite=(), sources=WAVE, sweep=sweep, samples=samples)
+    moved = model.with_material("scat", gfem.MaterialField(eps_r=eps))
+    result = gfem.solve(moved, problem, options=OPTIONS)
+    return jnp.abs(result.port_wave("p1", "w")[4]) ** 2
+
+
+def _gradients(designed):
+    model, n = designed
+    eps = jnp.full(n, fs.SCATTERER_EPS)
+    want = jax.grad(lambda e: _wave(model, e, "uniform"))(eps)
+    got = jax.grad(lambda e: _wave(model, e, "adaptive", samples=SAMPLES))(eps)
+    return np.asarray(got), np.asarray(want)
+
+
+def test_a_material_gradient_follows_the_uniform_sweep_at_a_sample(designed):
+    got, want = _gradients(designed)
+    assert np.abs(want).max() > 0
+    # At a sample the basis holds the solution and the adjoint of the port
+    # wave read there, so the frozen-basis gradient is the full one of the
+    # system with the expanded load, and its only error is the load's
+    # truncation: a relative tail of 0.1 `tolerance` of the load. That error
+    # reaches the solution and the adjoint through the system's inverse,
+    # amplified by at most K = 1e2 (the resonances of a lossy cube in a
+    # perfectly matched box are broad), and the gradient is bilinear in the
+    # two: 2 K 0.1 tolerance rho^2 of its largest entry, with rho = 10 the
+    # ratio of the field to the scattered field that the port reads (the feed
+    # port sits inside the cube, where the incident field is of order one).
+    bound = 2 * 1e2 * 0.1 * OPTIONS.tolerance * 1e1**2
+    assert np.abs(got - want).max() <= bound * np.abs(want).max()
+
+
+# --- refusals, before anything is factored ---------------------------------------
+
+
+@pytest.fixture
+def unfactored(monkeypatch):
+    """Fail the test when a forward starts: the refusals come first."""
+    from gfem._engine import driven
+
+    def started(*_args, **_kwargs):
+        pytest.fail("the forward ran before the refusal")
+
+    monkeypatch.setattr(driven.DrivenRule, "forward", started)
+
+
+@pytest.mark.usefixtures("unfactored")
+def test_node_coordinates_are_refused_beside_an_adaptive_incident_field(designed):
+    model, _ = designed
+    problem = gfem.Driven(
+        GRID, excite=(), sources=WAVE, sweep="adaptive", samples=SAMPLES
+    )
+    structure = jax.tree_util.tree_structure(model.mesh)
+
+    def objective(x):
+        moved = model.replace(mesh=jax.tree_util.tree_unflatten(structure, [x]))
+        result = gfem.solve(moved, problem, options=OPTIONS)
+        return jnp.abs(result.port_wave("p1", "w")[4]) ** 2
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"node coordinates are not available on an adaptive sweep with "
+        r"the incident field 'w' in this version.*sweep=\"uniform\".*"
+        r"jax\.lax\.stop_gradient",
+    ):
+        jax.grad(objective)(jnp.asarray(model.mesh.nodes))
+
+
+@pytest.fixture(scope="module")
+def waveguide(tmp_path_factory):
+    """A line closed by a wave port, its "air" a design, driven by an incident field."""
+    mesh = gfem.Mesh.from_gmsh(
+        pc.slab_line(tmp_path_factory.mktemp("line") / "line.msh")
+    )
+    n = len(mesh.elements("slab"))
+    return gfem.Model(
+        mesh,
+        materials={
+            "air": gfem.MaterialField(eps_r=np.ones(len(mesh.elements("air")))),
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.ones(n)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+
+
+def _along_z(points, frequency):
+    k = 2 * np.pi * frequency / 299792458.0
+    e = np.exp(-1j * k * points[:, 2])
+    return np.stack([0 * e, e, 0 * e], axis=1)
+
+
+@pytest.mark.usefixtures("unfactored")
+def test_a_design_at_a_wave_port_face_is_refused_beside_an_adaptive_incident_field(
+    waveguide,
+):
+    band = tuple(np.linspace(pc.F0, 1.01 * pc.F0, 5))
+    problem = gfem.Driven(
+        band,
+        excite=(),
+        sources=gfem.IncidentField("g", _along_z),
+        sweep="adaptive",
+        samples=(band[0], band[-1]),
+    )
+    n = len(waveguide.mesh.elements("air"))
+
+    def objective(eps):
+        moved = waveguide.with_material("air", gfem.MaterialField(eps_r=eps))
+        result = gfem.solve(moved, problem, options=OPTIONS)
+        return jnp.abs(result.port_wave("p1", "g")[0]) ** 2
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"design at wave port 'p1' are not available on an adaptive "
+        r"sweep with the incident field 'g' in this version.*"
+        r"sweep=\"uniform\".*jax\.lax\.stop_gradient",
+    ):
+        jax.grad(objective)(jnp.ones(n))

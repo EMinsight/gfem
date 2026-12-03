@@ -326,3 +326,38 @@ def test_a_particle_on_the_film_sweeps_adaptively(meshes):
             )
             error = np.linalg.norm(got - want) / np.linalg.norm(want)
             assert error <= 1e2 * tau * rho, (f, part)
+
+
+def test_the_stack_planes_are_refused_beside_an_adaptive_incident_field(
+    meshes, monkeypatch
+):
+    import jax
+    import jax.numpy as jnp
+
+    from gfem._engine import driven
+
+    def started(*_args, **_kwargs):
+        pytest.fail("the forward ran before the refusal")
+
+    monkeypatch.setattr(driven.DrivenRule, "forward", started)
+    model = _model(meshes["particle"], materials={"particle": gfem.Material(eps_r=6)})
+    grid = tuple(np.linspace(F, 1.05 * F, 5))
+    problem = gfem.Driven(
+        grid,
+        sources=gfem.PlaneWave("w", theta=TOP, polarization="TM"),
+        sweep="adaptive",
+        samples=(grid[0], grid[-1]),
+    )
+
+    def objective(height):
+        stack = gfem.Background([SUB, FILM, AIR], interfaces=[height, 0.5 * UM])
+        result = gfem.solve(model.replace(background=stack), problem, options=OPTIONS)
+        return jnp.abs(result.s.values).sum() + jnp.abs(result.port_waves).sum()
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"heights of the background stack's planes are not available on "
+        r"an adaptive sweep with the incident field 'w' in this version.*"
+        r"sweep=\"uniform\".*jax\.lax\.stop_gradient",
+    ):
+        jax.grad(objective)(0.25 * UM)
