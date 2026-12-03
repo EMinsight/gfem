@@ -1463,7 +1463,7 @@ def test_thermo_optic_shift_and_route_traces_round_trip_in_a_thermal_job(tmp_pat
 
 
 def test_a_field_writes_its_scattered_flag_only_when_set(model):
-    from gfem.job import _field_args
+    from gfem import _codec
 
     field = gfem.Field(
         coefficients=np.zeros(3, complex),
@@ -1475,9 +1475,13 @@ def test_a_field_writes_its_scattered_flag_only_when_set(model):
         support=(),
         omega=1.0,
     )
+
+    def encoded(f):
+        return _codec.Encoder(_codec.Context(Path("/"), key=True)).encode(f)
+
     # a field of 0.2.0 has no such key: it must encode as it did
-    assert "_scattered" not in _field_args(field, None)
-    assert _field_args(dataclasses.replace(field, _scattered=True), None)["_scattered"]
+    assert "_scattered" not in encoded(field)
+    assert encoded(dataclasses.replace(field, _scattered=True))["_scattered"] is True
 
 
 def test_a_drift_diffusion_job_round_trips_contacts_mobility_and_the_semiconductor_key(
