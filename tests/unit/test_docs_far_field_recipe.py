@@ -24,7 +24,9 @@ LIMITS = {
     "A radiating truncation": ("test_far_field_refuses_a_closed_model",),
     "One lossless exterior medium": (
         "test_far_field_needs_the_background",
-        "test_far_field_refuses_a_layered_or_lossy_exterior",
+        "test_far_field_refuses_a_lossy_exterior_or_layer",
+        "test_far_field_refuses_a_layer_off_the_stack",
+        "test_far_field_refuses_traced_stack_planes",
         "test_far_field_refuses_a_layer_that_is_not_the_exterior_medium",
         "test_far_field_refuses_a_design_in_its_layer",
         "test_far_field_refuses_a_side_whose_layer_is_the_pml",
@@ -36,6 +38,9 @@ LIMITS = {
     ),
     "Ground planes flat, PEC or PMC": (
         "test_a_direction_below_the_ground_plane_is_refused",
+        "test_far_field_refuses_a_pmc_wall_over_a_stack",
+        "test_far_field_refuses_an_undeclared_ground_under_a_stack",
+        "test_a_direction_below_a_stack_ground_plane_is_refused",
     ),
 }
 #: Refusal tests of the measurement's input, not limits of the transform.
