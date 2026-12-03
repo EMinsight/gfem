@@ -99,7 +99,9 @@ def test_a_grid_shorter_than_the_first_level_is_tabulated_at_once():
 
 
 def test_a_constant_function_has_one_term():
-    series = expand(lambda omega: np.ones((3, 2)) * (1 + 2j), np.linspace(LO, HI, 50), TAIL)
+    series = expand(
+        lambda _omega: np.ones((3, 2)) * (1 + 2j), np.linspace(LO, HI, 50), TAIL
+    )
     assert len(series.coefficients) == 1
     np.testing.assert_allclose(series.at(0.5 * (LO + HI)), (1 + 2j) * np.ones((3, 2)))
 

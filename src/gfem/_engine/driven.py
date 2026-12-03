@@ -1993,7 +1993,10 @@ class DrivenRule:
         # Dimensionless frequency: omega times the largest extent / c
         extent = np.ptp(np.asarray(model.mesh.nodes), axis=0).max()
         z_scale = float(extent) / scipy.constants.c
+        omegas = 2 * np.pi * np.asarray(frequencies)
         with task_manager(options.threads):
+            # the incident fields' rules read the source alone: before the ports
+            check_contact(model, self.incident, frequencies)
             system, ports = self.system(model)
             sources = self._source_columns(model, system)
             size = int(system.operator.space.ndof)
@@ -2020,7 +2023,15 @@ class DrivenRule:
                     apply=system.operator.apply,
                     excitation=ports.excitation
                     if sources is None or self.reciprocal
-                    else sources.excitation(ports.excitation, len(self.excite)),
+                    else sources.excitation(
+                        ports.excitation,
+                        len(self.excite),
+                        omegas,
+                        # the load's truncation sits a tenth below what the
+                        # sample solves resolve, so a sample is exact to
+                        # 1.1 tolerance
+                        0.1 * options.tolerance,
+                    ),
                     outputs=ports.outputs,
                     solve=solve,
                     corrections=[
@@ -2036,7 +2047,7 @@ class DrivenRule:
                 )
                 sweep = adaptive_sweep(
                     affine,
-                    2 * np.pi * np.asarray(frequencies),
+                    omegas,
                     tolerance=options.adaptive_tolerance,
                     max_samples=options.adaptive_max_samples,
                     memory=options.adaptive_memory,
@@ -2119,7 +2130,20 @@ class DrivenRule:
         if self.reciprocal:
             return self._reciprocal_waves(ports, sources, sweep), None
         # (n_freq, 0, n_sources) without ports: the traced outputs' width
-        port_waves = waves[:, :, n_exc:] * ports.deembedding[:, :, None]
+        port_waves = np.array(waves[:, :, n_exc:], complex)
+        incident = sources.incident
+        if incident is not None and sources.expansion is not None and ports.outputs:
+            # an incident column's reduced waves read the total field: the
+            # ports' condition holds for u - chi Pi w, so each grid frequency
+            # takes the ports' reading of the expansion out, as the uniform
+            # sweep reads them
+            positions = incident[0]
+            for n, f in enumerate(self.problem.frequency):
+                omega = 2 * math.pi * f
+                port_waves[n][:, positions] -= ports.outgoing(
+                    omega, sources.expansion.at(omega)
+                )
+        port_waves *= ports.deembedding[:, :, None]
         if sources.dipoles is None:
             return port_waves, None
         projected = (sources.dipoles[1].vectors.T @ sweep.basis).T
@@ -3836,14 +3860,7 @@ class DrivenRule:
         kept_rows = KeptRows.of(
             [(at[n], label) for n in self.kept if n in at for label in self.columns]
         )
-        # the stack of the model passed here: its planes are the leaves of this
-        # trace (or concrete), never those of the trace that built the rule
-        background = model.background
-        incident = {
-            s.name: IncidentPart(s, background, self.layers)
-            for s in self.incident
-            if background is not None
-        }
+        incident = self._incident_by_name(model)
         # NumPy rows, which Field takes as they are
         coefficients: Any = out.e_field
         e_fields = []
@@ -4012,6 +4029,28 @@ class DrivenRule:
             )
         return modes
 
+    def _incident_by_name(self, model: Model) -> dict[str, IncidentPart]:
+        """The incident part of each incident source's fields, by source name.
+
+        The stack of the model passed here: its planes are the leaves of this
+        trace (or concrete), never those of the trace that built the rule.
+        """
+        background = model.background
+        return {
+            s.name: IncidentPart(s, background, self.layers)
+            for s in self.incident
+            if background is not None
+        }
+
+    def _incident_parts(
+        self, kept: Sequence[tuple[float, str]], model: Model
+    ) -> tuple[IncidentPart | None, ...]:
+        """Per kept field its incident part, ``()`` when no kept field has one."""
+        parts = self._incident_by_name(model)
+        if not parts:
+            return ()
+        return tuple(parts.get(label) for _, label in kept)
+
     def _adaptive_result(
         self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
     ) -> DrivenResult:
@@ -4060,6 +4099,7 @@ class DrivenRule:
                 _point_sources=tuple(self._point_sources(label) for _, label in kept)
                 if self.dipoles
                 else (),
+                _incident=self._incident_parts(kept, model),
             )
         result = DrivenResult(
             s=NetworkParameters(

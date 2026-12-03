@@ -38,32 +38,30 @@ from collections.abc import Callable
 import numpy as np
 import scipy.fft
 
-__all__ = ["Expansion", "expand"]
+__all__ = ["Expansion", "Weights", "expand"]
 
 #: Smallest nested level: five nodes.
 _MIN_LEVEL = 2
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
-class Expansion:
-    r"""A function of ω as :math:`\sum_k c_k\,t_k(\omega)`, fixed terms and weights.
+class Weights:
+    r"""The weights :math:`t_k(\omega)` of an expansion's terms.
 
     Attributes:
-        coefficients: The terms :math:`c_k`, ``(m, ...)``.
-        omegas: The grid the series was built for, rad/s, in the order given.
+        omegas: The grid the expansion was built for, rad/s, in the order given.
+        terms: The number of terms.
         tabulated: ``True``: one term per grid frequency, the weight of a term
             the indicator of its frequency (exact at the grid, undefined off it).
             ``False``: Chebyshev terms over ``[omegas.min(), omegas.max()]``.
-        nodes: How many times the function was evaluated.
     """
 
-    coefficients: np.ndarray
     omegas: np.ndarray
+    terms: int
     tabulated: bool
-    nodes: int
 
-    def weights(self, omega: float) -> np.ndarray:
-        r"""The terms' weights :math:`t_k(\omega)`, ``(m,)``.
+    def __call__(self, omega: float) -> np.ndarray:
+        r"""The weights at ω, ``(terms,)``.
 
         Raises:
             ValueError: A tabulated expansion asked at a frequency off its grid.
@@ -76,12 +74,32 @@ class Expansion:
                     f"A tabulated expansion is defined at its grid only, not at "
                     f"{omega / (2 * np.pi):g} Hz."
                 )
-            out = np.zeros(len(self.coefficients))
+            out = np.zeros(self.terms)
             out[k] = 1.0
             return out
         lo, hi = float(self.omegas.min()), float(self.omegas.max())
         x = np.clip((2 * omega - lo - hi) / (hi - lo), -1.0, 1.0)
-        return np.cos(np.arange(len(self.coefficients)) * np.arccos(x))
+        return np.cos(np.arange(self.terms) * np.arccos(x))
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Expansion:
+    r"""A function of ω as :math:`\sum_k c_k\,t_k(\omega)`, fixed terms and weights.
+
+    Attributes:
+        coefficients: The terms :math:`c_k`, ``(m, ...)``.
+        weights: Their weights :math:`t_k`.
+        nodes: How many times the function was evaluated.
+    """
+
+    coefficients: np.ndarray
+    weights: Weights
+    nodes: int
+
+    @property
+    def tabulated(self) -> bool:
+        """Whether the terms are the grid's values (`Weights.tabulated`)."""
+        return self.weights.tabulated
 
     def at(self, omega: float) -> np.ndarray:
         r"""The expanded function at ω, ``coefficients.shape[1:]``."""
@@ -129,10 +147,12 @@ def expand(
         values = nodes
         coefficients, converged = _series(values, tail)
         if converged:
-            return Expansion(coefficients, omegas, False, evaluated)
+            return Expansion(
+                coefficients, Weights(omegas, len(coefficients), False), evaluated
+            )
         level += 1
     table = np.stack([f(float(w)) for w in omegas])
-    return Expansion(table, omegas, True, evaluated + n_grid)
+    return Expansion(table, Weights(omegas, n_grid, True), evaluated + n_grid)
 
 
 def _node(lo: float, hi: float, j: int, m: int) -> float:

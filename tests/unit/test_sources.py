@@ -581,9 +581,9 @@ def test_sources_refuse_a_bloch_wave_vector():
         gfem.IncidentField("f", _wave),
     ],
 )
-def test_the_adaptive_sweep_refuses_an_incident_field(incident):
-    with pytest.raises(NotImplementedError, match=r"adaptive.*incident field.*uniform"):
-        gfem.Driven([5e9, 6e9], sweep="adaptive", sources=[DIPOLE, incident])
+def test_the_adaptive_sweep_takes_an_incident_field(incident):
+    problem = gfem.Driven([5e9, 6e9], sweep="adaptive", sources=[DIPOLE, incident])
+    assert problem.sources == (DIPOLE, incident)
 
 
 def test_the_adaptive_sweep_takes_dipoles():
@@ -652,8 +652,8 @@ def test_source_fields_false_without_a_source_is_refused():
         gfem.Driven(5e9, source_fields=False)
 
 
-def test_an_adaptive_incident_field_is_refused_before_source_fields():
-    with pytest.raises(NotImplementedError, match="adaptive sweep cannot take"):
+def test_an_adaptive_incident_field_is_refused_by_source_fields_false():
+    with pytest.raises(NotImplementedError, match="reads port waves by reciprocity"):
         gfem.Driven(
             (5e9, 6e9, 7e9), sources=WAVE, sweep="adaptive", source_fields=False
         )

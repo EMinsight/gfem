@@ -393,7 +393,10 @@ class ReducedFields(Sequence[Field]):
     the coefficients ``basis @ coordinates[k]``, formed when it is read, so
     the result holds one ``(n_dofs, n)`` real basis instead of one
     ``n_dofs`` complex vector per field. Indexing and iterating give
-    ordinary `Field` objects; every field shares the descriptor below.
+    ordinary `Field` objects; every field shares the descriptor below. The
+    basis holds the total field: a field of an incident column carries its
+    incident part, rebuilt from the source at the field's own frequency, so
+    its incident and scattered parts read as on a uniform sweep.
 
     The basis is frozen for gradients: a field's coefficients differentiate
     through its coordinates only, and a gradient that reaches ``basis``
@@ -429,6 +432,11 @@ class ReducedFields(Sequence[Field]):
     _lattice: tuple[tuple[float, float, float], ...] = ()
     #: Per field, the point dipoles whose load solved it (`Field`).
     _point_sources: tuple[tuple[tuple[str, tuple[float, float, float]], ...], ...] = ()
+    #: Per field, its incident part (`Field`), or ``None`` for a field without
+    #: one; ``()`` when no field has one. The part holds the source, so a
+    #: field's incident and scattered parts are rebuilt exactly at its
+    #: frequency, as on a uniform sweep.
+    _incident: tuple[IncidentPart | None, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the arrays as JAX arrays with matching shapes."""
@@ -476,6 +484,7 @@ class ReducedFields(Sequence[Field]):
             _wave_vector=self._wave_vector,
             _lattice=self._lattice,
             _point_sources=self._point_sources[k] if self._point_sources else (),
+            _incident=self._incident[k] if self._incident else None,
         )
 
     def __iter__(self) -> Iterator[Field]:
@@ -490,7 +499,7 @@ class ReducedFields(Sequence[Field]):
         )
 
 
-register_fields(ReducedFields, ("basis", "coordinates", "omega", "mesh"))
+register_fields(ReducedFields, ("basis", "coordinates", "omega", "mesh", "_incident"))
 
 
 class FieldMap(Mapping[str, Field]):

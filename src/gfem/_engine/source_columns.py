@@ -23,6 +23,7 @@ from gfem._sweep.adaptive import AffineTerm
 if TYPE_CHECKING:
     from gfem._engine.dipoles import PointLoads
     from gfem._engine.incident import IncidentColumns
+    from gfem._engine.incident_expansion import IncidentExpansion
     from gfem._engine.system_operator import SystemOperator
     from gfem._engine.volume_loads import VolumeLoads
     from gfem._pml import Stretch
@@ -134,6 +135,8 @@ class SourceColumns:
     names: tuple[str, ...]
     ndof: int
     kinds: list[tuple[list[int], Callable[[float], np.ndarray]]]
+    #: The incident fields' load expansion of the adaptive sweep (`excitation`).
+    expansion: IncidentExpansion | None = None
 
     @classmethod
     def build(cls, sources: Sequence[Source], context: ColumnContext) -> SourceColumns:
@@ -324,17 +327,26 @@ class SourceColumns:
         return out
 
     def excitation(
-        self, port_terms: Sequence[AffineTerm], n_excited: int
+        self,
+        port_terms: Sequence[AffineTerm],
+        n_excited: int,
+        omegas: np.ndarray,
+        tail: float,
     ) -> list[AffineTerm]:
-        """An adaptive sweep's excitation terms of the whole block.
+        r"""An adaptive sweep's excitation terms of the whole block.
 
         The ports' terms widened by zero source columns, then the dipoles'
-        (a fixed vector times a scalar of ω, `PointLoads.coefficients`).
+        (a fixed vector times a scalar of ω, `PointLoads.coefficients`), then
+        the incident fields': their :math:`\chi\Pi w` expanded over the
+        grid ``omegas`` (rad/s) to the relative ``tail``, kept as
+        ``expansion`` (`IncidentExpansion`).
 
         Raises:
-            NotImplementedError: A source whose load is not affine in ω (an
-                incident field; `gfem.Driven` refuses it first).
+            NotImplementedError: A source whose load is neither (a
+                polarization source; `gfem.Driven` refuses it first).
         """
+        from gfem._engine.incident_expansion import IncidentExpansion
+
         width = n_excited + len(self.names)
 
         def widen(term: AffineTerm) -> AffineTerm:
@@ -348,9 +360,12 @@ class SourceColumns:
 
         out = [widen(t) for t in port_terms]
         found = self.dipoles
-        affine = 0 if found is None else len(found[0])
+        incident = self.incident
+        affine = sum(len(f[0]) for f in (found, incident) if f is not None)
         if affine != len(self.names):  # pragma: no cover - refused at Driven
-            raise NotImplementedError("only point dipoles are affine in frequency")
+            raise NotImplementedError(
+                "only point dipoles and incident fields are affine in frequency"
+            )
         if found is not None:
             positions, loads = found
             block = [n_excited + k for k in positions]
@@ -361,4 +376,8 @@ class SourceColumns:
                 return c
 
             out.append(AffineTerm(loads.vectors, dipole_coefficients))
+        if incident is not None:
+            at, columns = incident
+            self.expansion = IncidentExpansion(columns, omegas, tail)
+            out.extend(self.expansion.affine_terms([n_excited + k for k in at], width))
         return out

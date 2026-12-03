@@ -1431,13 +1431,6 @@ def _check_sources(problem: Driven) -> None:
             "one element thick, for a 2D-like geometry."
         )
     incident = [s for s in sources if isinstance(s, INCIDENT)]
-    if problem.sweep == "adaptive" and incident:
-        raise NotImplementedError(
-            f"The adaptive sweep cannot take the incident field {incident[0].name!r} "
-            f"({type(incident[0]).__name__}): its load is not a fixed vector times "
-            "a function of frequency. Use sweep='uniform'; dipoles are accepted "
-            "by the adaptive sweep."
-        )
     if not problem.source_fields:
         _check_reciprocal_sources(problem, incident)
 
@@ -1628,7 +1621,19 @@ class Driven:
             names. An
             incident field needs ``Model(background=...)``, the medium it is
             a solution of. A polarization source drives one frequency, its
-            own, and is solved on a model of its pumps' mesh.
+            own, and is solved on a model of its pumps' mesh. On an adaptive
+            sweep an incident field's load is the field expanded in Chebyshev
+            polynomials of the frequency over the band of ``frequency``,
+            :math:`m` terms per field to a relative tail of a tenth of
+            ``SolverOptions.tolerance`` (or the field tabulated at every
+            frequency, when that is no more work), each term one vector of
+            the solve's size. :math:`m` grows with the field's phase spread
+            over the band, about :math:`a + O(a^{1/3})` for
+            :math:`a = \pi n R (1/\lambda_\mathrm{min} -
+            1/\lambda_\mathrm{max})`, :math:`R` the extent of the model along
+            the propagation direction and :math:`n` the background's index.
+            The kept fields' incident parts are rebuilt exactly at each
+            frequency, as on a uniform sweep.
         source_fields: Whether each source's own field is solved. ``True``
             (the default): each source is a column (see ``sources``).
             ``False``: no source is solved, and nothing that needs a source's
@@ -1694,9 +1699,9 @@ class Driven:
             worker cannot load (a lambda, a closure, or a function of a
             notebook or REPL).
         NotImplementedError: incident fields or dipoles with a ``wave_vector``,
-            or ``sources`` with a 2D ``polarization``, an incident field or a
-            polarization source with ``sweep="adaptive"`` (dipoles are
-            accepted) or with ``source_fields=False``. `gfem.solve` raises
+            or ``sources`` with a 2D ``polarization``, a polarization source
+            with ``sweep="adaptive"``, an incident field or a polarization
+            source with ``source_fields=False``. `gfem.solve` raises
             it for ``wave_vector`` with ``sweep="adaptive"`` or a GPU
             ``device``; solve a uniform sweep on the CPU; for
             incident fields and dipoles on a model with a `gfem.Periodic`

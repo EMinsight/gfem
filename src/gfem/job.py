@@ -1049,6 +1049,7 @@ _codec.register(
     names=[f.name for f in dataclasses.fields(ReducedFields)],
     omitted={
         "_reference_frequency": None,
+        "_incident": (),
         "_wave_vector": None,
         "_lattice": (),
         "_point_sources": (),
