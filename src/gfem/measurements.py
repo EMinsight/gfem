@@ -768,7 +768,7 @@ def characteristic_impedance(
             their values
             (:math:`Z_{PV}` on the result differentiates by them).
     """
-    from gfem._sweep.port_paths import path_current, path_voltage, planar
+    from gfem._sweep.port_paths import impedance, path_current, path_voltage, planar
     from gfem.results import PortModeResult
 
     if not isinstance(mode, PortModeResult):
@@ -827,22 +827,17 @@ def characteristic_impedance(
             name=mode.port,
             subject="characteristic_impedance",
         )
-    if volts is not None and amps is not None:
-        z = volts / amps
-        return jnp.asarray(np.where(z.real < 0, -z, z))
-    omega = 2 * np.pi * frequency
-    scale = space.section.scale
-    power = np.array(
-        [
-            space.power(basis @ c, g * scale, w)
-            for c, g, w in zip(coords, gamma, omega, strict=True)
-        ]
-    )
-    if volts is not None:
-        return jnp.asarray(np.abs(volts) ** 2 / (2.0 * np.conj(power)))
-    if amps is not None:
-        return jnp.asarray(2.0 * power / np.abs(amps) ** 2)
-    raise AssertionError  # unreachable: a path was given
+    power = None
+    if volts is None or amps is None:
+        omega = 2 * np.pi * frequency
+        scale = space.section.scale
+        power = np.array(
+            [
+                space.power(basis @ c, g * scale, w)
+                for c, g, w in zip(coords, gamma, omega, strict=True)
+            ]
+        )
+    return jnp.asarray(impedance(np, volts, amps, power))
 
 
 def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> jax.Array:
@@ -857,7 +852,7 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
     """
     from jax.experimental import sparse as jsparse
 
-    from gfem._sweep.port_paths import path_rows, path_rule, planar
+    from gfem._sweep.port_paths import impedance, path_rows, path_rule, planar
 
     if field._real is None:  # noqa: SLF001
         raise NonDifferentiableError(
@@ -897,8 +892,7 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
             * (vector @ jnp.asarray(ln) + gamma * scale * (vector @ jnp.asarray(lt)))
         )
     if volts is not None and amps is not None:
-        z = volts / amps
-        return jnp.where(z.real < 0, -z, z)
+        return impedance(jnp, volts, amps, None)
     # the power form lives on the free DOFs: P = 1/2 s i / (omega mu_0) *
     # (z G z^* + gamma^* s z T z^*), as `PortModeSpace.power`
     g_form, t_form = space.power_forms
@@ -915,10 +909,7 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
         / (omega * const.mu_0)
         * (bilinear(g_form) + jnp.conj(gamma * scale) * bilinear(t_form))
     )
-    if volts is not None:
-        return jnp.abs(volts) ** 2 / (2.0 * jnp.conj(power))
-    assert amps is not None  # noqa: S101 - a path was given
-    return 2.0 * power / jnp.abs(amps) ** 2
+    return impedance(jnp, volts, amps, power)
 
 
 def _impedance_path(value: Any, what: str) -> np.ndarray:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 import scipy.constants
@@ -25,6 +26,7 @@ from gfem._port_section import PLANE_RTOL, PortSection
 
 __all__ = [
     "current_functionals",
+    "impedance",
     "layer_regions",
     "path_current",
     "path_rows",
@@ -280,3 +282,24 @@ def current_functionals(
     ln = np.einsum("kpc,pc->k", hn, wts[:, :2])
     lt = np.einsum("kpc,pc->k", ht, wts[:, :2])
     return ln, lt
+
+
+def impedance(xp: Any, volts: Any, amps: Any, power: Any) -> Any:
+    r"""The characteristic impedance of a mode from what its paths and its power give.
+
+    ``xp`` is the array module, `numpy` for a concrete mode or `jax.numpy` for
+    a traced one; ``volts`` and ``amps`` are the path voltage and current, or
+    ``None`` for a path not given, and ``power`` is the mode's complex power
+    (read only when one of the paths is missing).
+
+    With both paths, :math:`Z_{VI} = V / I`, folded by :math:`Z \to -Z` where
+    :math:`\operatorname{Re} Z < 0` (the sign of the path's orientation);
+    with the voltage path only, :math:`Z_{PV} = |V|^2 / (2 P^*)`; with the
+    current path only, :math:`Z_{PI} = 2 P / |I|^2`.
+    """
+    if volts is not None and amps is not None:
+        z = volts / amps
+        return xp.where(z.real < 0, -z, z)
+    if volts is not None:
+        return xp.abs(volts) ** 2 / (2.0 * xp.conj(power))
+    return 2.0 * power / xp.abs(amps) ** 2

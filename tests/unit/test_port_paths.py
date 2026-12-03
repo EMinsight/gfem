@@ -296,3 +296,49 @@ def test_the_traced_impedance_and_its_gradient_are_pinned(fill, kind):
     # characteristic-impedance gradient tests)
     concrete = gfem.characteristic_impedance(_mode(fill), **PATHS[kind])[0]
     _close(value, concrete, RTOL_MODE)
+
+
+# Fixed complex V, I and P over several decades, with negative real parts of V
+# and of I (the sign fold fires on some of V / I, not on others). The real part
+# of every V / I stays well away from zero, so that no ulp of difference between
+# the two array modules can move a value across the fold's test.
+_VOLTS = np.array(
+    [1 + 2j, -3 + 0.5j, 2.5 - 1j, -0.7 - 0.2j, 1e-6 * (4 - 3j), 1e6 * (-2 + 5j)]
+)
+_AMPS = np.array(
+    [-3 + 0.5j, 1.5 + 0.25j, -0.4 - 1.2j, 0.9 - 0.1j, 1e-3 * (-1 + 2j), 1e3 * (3 - 1j)]
+)
+_POWER = np.array(
+    [0.3 + 0.01j, 1.2 - 0.4j, 5.0 + 0.0j, 1e-9 * (2 + 1j), 7e5 * (1 - 0.2j), 0.04j + 2]
+)
+
+
+@pytest.mark.parametrize("kind", ["Z_PV", "Z_PI", "Z_VI"])
+def test_the_numpy_and_the_jax_combine_agree(kind):
+    from gfem._sweep.port_paths import impedance
+
+    volts = None if kind == "Z_PI" else _VOLTS
+    amps = None if kind == "Z_PV" else _AMPS
+    power = None if kind == "Z_VI" else _POWER
+
+    def as_jax(x):
+        return None if x is None else jnp.asarray(x, dtype=jnp.complex128)
+
+    expected = impedance(np, volts, amps, power)
+    actual = np.asarray(impedance(jnp, as_jax(volts), as_jax(amps), as_jax(power)))
+    assert actual.dtype == np.complex128
+    if kind == "Z_VI":
+        # the fold fires on some entries and not on others
+        raw = _VOLTS / _AMPS
+        assert (raw.real < 0).any()
+        assert (raw.real > 0).any()
+        assert (actual.real > 0).all()
+    # Each side is within a few ulps of the exact value, u = 2**-53 = 1.1e-16:
+    # |z| is a hypot, at most 2 u whether numpy's or XLA's computes it; its
+    # square doubles that and adds 1 u, 5 u; a complex division is at most 5 u
+    # in the normwise sense. Z_PV and Z_PI chain abs, square and one division
+    # (Z_PI's real denominator is promoted to complex): 10 u = 1.1e-15 per
+    # side. Z_VI is the one division, 5 u. Two sides: 2.2e-15 at most, taken
+    # for all three. rtol = 1e-14 leaves a factor 4.5. Entries are compared by
+    # magnitude, so a small real or imaginary part is no issue.
+    np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
