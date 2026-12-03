@@ -127,3 +127,35 @@ def test_ranks_naming_different_caches_raise_an_agreed_error(tmp_path, kind):
     )
     assert named
     assert ranks == RANKS
+
+
+def _kept_electrostatic(directory, cache):
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        model = cases.capacitor(Path(directory))
+        problem = gfem.Electrostatic(terminals={"top": "top"}, ground="bottom")
+        use = SolveCache(cache)
+        _solve(
+            model,
+            problem,
+            options=gfem.SolverOptions(
+                order=3, linear_solver="bddc_gmres", tolerance=1e-12, threads=1
+            ),
+            cache=use,
+        )
+    return use.report()["status"], [
+        str(w.message) for w in seen if issubclass(w.category, gfem.SolveCacheWarning)
+    ]
+
+
+def test_an_electrostatic_solve_on_two_ranks_warns_once_and_stores_nothing(tmp_path):
+    # Electrostatic has no keep_fields switch: it always keeps its fields
+    cache = tmp_path / "cache"
+    values = on_ranks(
+        _kept_electrostatic, tmp_path, cache, ranks=RANKS, limit=300, replicated=False
+    )
+    assert [status for status, _ in values] == ["bypass"] * RANKS
+    (_, shown), *others = values
+    assert [o for _, o in others] == [[]] * (RANKS - 1)
+    assert len(shown) == 1
+    assert not cache.exists() or not [p for p in cache.iterdir() if len(p.name) == 64]

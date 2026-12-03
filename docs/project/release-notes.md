@@ -284,6 +284,7 @@ Results and files:
   `jax.grad`, `jax.jit` and `jax.vmap` ({doc}`../recipes/measurements`).
 - **A refused value names both versions.** A job or result written by another
   gfem version now says which versions are involved.
+- **Eigenmode jobs across ranks write whole mode fields.** `Job.run(out)` of a `gfem.Eigenmode` under `mpiexec` or `srun` wrote rank 0's piece of each mode field; it now writes the one-process field ({doc}`../recipes/distributed-solve`).
 
 ## 0.2.0 (2026-11-23)
 

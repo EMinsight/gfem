@@ -293,7 +293,13 @@ def _solve(
         raise TypeError(
             f"options must be a gfem.SolverOptions, got {type(options).__name__}."
         )
-    refuse_solve(model, problem, options, comm)
+    # a launcher's ranks count as several processes: with comm=None the
+    # resolved communicator (None on one process) stands in, so the 2D refusal
+    # also fires under mpiexec or srun. A given comm= is passed as it is, so
+    # the refusal still comes before its own validation.
+    refuse_solve(
+        model, problem, options, _mpi.resolve_comm(None) if comm is None else comm
+    )
     refuse_incident(model, problem)
     resolved = _mpi.resolve_comm(comm)
     session = (

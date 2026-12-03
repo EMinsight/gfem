@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+import eigen_cases
 import gradient_cases as cases
 import jax
 import jax.numpy as jnp
@@ -17,6 +18,7 @@ import ngsolve as ngs
 import numpy as np
 import pytest
 from ranks import RanksFailed, on_ranks, on_ranks_argv
+from strip2d import write_strip
 
 import gfem
 from gfem import _mpi, _petsc
@@ -279,6 +281,55 @@ def test_a_bundle_with_wave_ports_holds_their_modes(tmp_path):
         )
 
 
+#: Relative to each mode's |omega|: SLEPc on a direct seed, as in the eigenmode
+#: tier's rank comparison.
+EIGEN_OMEGA_GATE = 1e-10
+#: Relative to the largest one-process coefficient, sign included: the eigenmode
+#: tier's field gate between one process and ranks.
+EIGEN_FIELD_GATE = 1e-8
+
+
+def _eigen_job(directory):
+    mesh = eigen_cases.line_mesh(Path(directory))
+    return gfem.Job(
+        eigen_cases.terminated_line(mesh, 1000.0),
+        gfem.Eigenmode(8e9, n_modes=2),
+        gfem.SolverOptions(
+            order=2,
+            linear_solver="direct",
+            eigen_solver="slepc",
+            tolerance=1e-12,
+            threads=1,
+        ),
+    )
+
+
+def _run_eigen_bundle(directory, out):
+    job = gfem.Job.from_json(Path(directory) / "job.json")
+    return np.asarray(job.run(out).omega)
+
+
+@pytest.mark.skipif(not _petsc.has_mpi(), reason="needs the MPI stack")
+def test_an_eigenmode_bundle_holds_one_process_mode_fields(tmp_path):
+    _eigen_job(tmp_path).to_json(tmp_path / "job.json")
+    on_ranks(_run_eigen_bundle, tmp_path, tmp_path / "one", ranks=1, limit=300)
+    on_ranks(_run_eigen_bundle, tmp_path, tmp_path / "two", ranks=2, limit=300)
+    one, two = gfem.load_result(tmp_path / "one"), gfem.load_result(tmp_path / "two")
+    error = _relative(two.omega, one.omega)
+    print(f"eigen omega error={error:.3g}")  # noqa: T201
+    assert error < EIGEN_OMEGA_GATE
+    assert len(two.e_fields) == len(one.e_fields) == 2
+    for got, expected in zip(two.e_fields, one.e_fields, strict=True):
+        assert got.coefficients.shape == expected.coefficients.shape
+        error = _relative(got.coefficients, expected.coefficients)
+        print(f"eigen field error={error:.3g}")  # noqa: T201
+        assert error < EIGEN_FIELD_GATE
+    points = _inside(one.e_fields[0].mesh)
+    error = _relative(two.e_fields[0].at(points), one.e_fields[0].at(points))
+    print(f"eigen field at error={error:.3g}")  # noqa: T201
+    assert error < EIGEN_FIELD_GATE
+
+
 # --- what raises on every rank ----------------------------------------------------
 
 
@@ -289,6 +340,28 @@ def _error_then_a_collective(call):
     except Exception as err:  # noqa: BLE001 - the test reads it
         return type(err).__name__, str(err), _world().allreduce(1)
     return None, None, _world().allreduce(1)
+
+
+def _solve_2d_under_a_launcher(directory):
+    mesh = gfem.Mesh.from_gmsh(Path(directory) / "strip.msh", length_unit="um")
+    model = gfem.Model(
+        mesh,
+        materials={name: gfem.Material(eps_r=2.0) for name in "abc"},
+        boundaries=(gfem.PEC("outer"),),
+    )
+    return _error_then_a_collective(
+        lambda: gfem.solve(model, gfem.Driven(1e9, polarization="Ez"))
+    )
+
+
+def test_a_2d_solve_under_a_launcher_raises_on_every_rank(tmp_path):
+    # no comm=: the launcher alone makes the solve one of several processes
+    write_strip(tmp_path / "strip.msh")
+    got = on_ranks(_solve_2d_under_a_launcher, tmp_path, ranks=2, limit=120)
+    for kind, message, count in got:
+        assert kind == "NotImplementedError"
+        assert "mpiexec or srun" in message
+        assert count == 2
 
 
 def _write_under_a_file(directory, out):

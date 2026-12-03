@@ -136,6 +136,16 @@ class ElectrostaticResult:
             fields = FieldMap(self.potential, label="terminal")
             object.__setattr__(self, "potential", fields)
 
+    def _gathered(self) -> Self:
+        """A copy with the potentials as one-process fields. Collective."""
+        return dataclasses.replace(
+            self,
+            potential={
+                name: field._gathered()  # noqa: SLF001
+                for name, field in self.potential.items()
+            },
+        )
+
     @property
     def mutual(self) -> jax.Array:
         """The mutual capacitance matrix in farads.
@@ -2868,6 +2878,14 @@ class DrivenResult:
         object.__setattr__(self, "emitted_power", dict(self.emitted_power))
         self._check_port_waves()
 
+    def _gathered(self) -> Self:
+        """A copy with the fields as one-process fields. Collective."""
+        return dataclasses.replace(
+            self,
+            e_fields=tuple(field._gathered() for field in self.e_fields),  # noqa: SLF001
+            h_fields=tuple(field._gathered() for field in self.h_fields),  # noqa: SLF001
+        )
+
     def _check_port_waves(self) -> None:
         """Drop empty port waves; check the shape of the others."""
         waves = self.port_waves
@@ -3621,6 +3639,13 @@ class EigenmodeResult:
         if self.cluster is None:  # every mode simple (results of older files)
             n = int(np.shape(self.omega)[0])
             object.__setattr__(self, "cluster", jnp.arange(n))
+
+    def _gathered(self) -> Self:
+        """A copy with the mode fields as one-process fields. Collective."""
+        return dataclasses.replace(
+            self,
+            e_fields=tuple(field._gathered() for field in self.e_fields),  # noqa: SLF001
+        )
 
     @property
     def frequency(self) -> jax.Array:

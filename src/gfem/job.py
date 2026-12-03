@@ -467,20 +467,10 @@ def _write_result(
                 )
             )
         _mpi.check_call(comm, "Job.run's bundle", {"the directory": str(out)})
-        if isinstance(result, DrivenResult):
-            result = dataclasses.replace(
-                result,
-                e_fields=tuple(field._gathered() for field in result.e_fields),  # noqa: SLF001
-                h_fields=tuple(field._gathered() for field in result.h_fields),  # noqa: SLF001
-            )
-        elif isinstance(result, ElectrostaticResult):
-            result = dataclasses.replace(
-                result,
-                potential={
-                    name: field._gathered()  # noqa: SLF001
-                    for name, field in result.potential.items()
-                },
-            )
+        # A result whose fields can be pieces across ranks gathers them itself.
+        gather = getattr(result, "_gathered", None)
+        if gather is not None:
+            result = gather()
 
     def write() -> dict[str, np.ndarray]:
         out.mkdir(parents=True, exist_ok=True)

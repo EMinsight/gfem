@@ -194,8 +194,8 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
     # one check per refused input, in order
     if comm is not None:
         raise _refusal(
-            "A solve under several processes (comm=)",
-            "Solve on one process: leave comm out.",
+            "A solve under several processes (comm= or mpiexec/srun)",
+            "Solve on one process: leave comm out and run without mpiexec or srun.",
         )
     from gfem._linalg import KRYLOV_KINDS  # loads NGSolve, which `import gfem` defers
 
