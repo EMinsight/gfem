@@ -5016,13 +5016,24 @@ def _port_mode_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
     )
 
 
-def _port_mode_pml_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:  # noqa: ARG001
-    """The strip's face nodes inside the layer move in the face's plane."""
+def _port_mode_pml_nodes(
+    d: Designs,
+    cell: Cell,  # noqa: ARG001
+    options,
+    seed: int,
+    layer_material: gfem.Material | None = None,
+) -> Case:
+    """The strip's face nodes inside the layer move in the face's plane.
+
+    ``layer_material`` replaces the layer's material when given.
+    """
     options = _port_mode_tight(options)
     path = pml_cases.strip_guide(
         d._dir("portmode_strip_nodes") / "strip.msh", 0.4, quarter=False, length=0.15
     )
     model = pml_cases.strip_model(path)
+    if layer_material is not None:
+        model = model.with_material("pml", layer_material)
     problem = gfem.PortMode("p1", pml_cases.STRIP_F)
     mesh = model.mesh
     section = port_section(
@@ -5135,16 +5146,19 @@ def _leaf_line(d: Designs):
 
 
 def _leaf_line_value(result):
-    """``sum |S11|^2 + Re(c S11)`` over the sweep: the modulus and the phase."""
+    r""":math:`\sum |S_{11}|^2 + \operatorname{Re}(c\,S_{11})` over the sweep.
+
+    The modulus and the phase.
+    """
     s = result.s.values[:, 0, 0]
     return jnp.sum(jnp.abs(s) ** 2) + jnp.sum(jnp.real((0.3 - 0.7j) * s))
 
 
 def _leaf_law_case(objective, law, seed: int) -> Case:
-    """A law cell inside a layer, its Taylor steps a sixth of the shared ones.
+    r"""A law cell inside a layer, its Taylor steps a sixth of the shared ones.
 
-    The remainder is ``a h^2 + b h^3``, so its log-log slope departs from 2
-    by about ``b h / a``, linearly in the step. At the shared start step the
+    The remainder is :math:`a h^2 + b h^3`, so its log-log slope departs from
+    2 by about :math:`b h / a`, linearly in the step. At the shared start step the
     measured first slope was 1.66 (driven) and 2.25 (port mode), 0.34 and
     0.25 from 2 against a gate of 0.1; a sixth of the step gives 0.057 and
     0.042. The smallest remainder, 5.5e-6 / 36 = 1.5e-7, stays far above the
@@ -5328,42 +5342,13 @@ def _port_mode_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
             seed,
         )
     # nodes: as the pml cell, the layer filled by the law
-    model = model.with_material("pml", gfem.Material(eps_r=LEAF_STRIP_LAW))
-    mesh = model.mesh
-    section = port_section(
-        model, model.ports[0], _pml.stretch(model, [pml_cases.STRIP_F])
+    case = _port_mode_pml_nodes(
+        d, cell, options, seed, gfem.Material(eps_r=LEAF_STRIP_LAW)
     )
-    assert section.layer is not None
-    used = np.unique(mesh.triangles[section.faces])
-    nodes0 = np.asarray(mesh.nodes)
-    layer = used[np.unique(section.triangles[section.layer])]
-    sides = section.stretch.layers.sides
-    depth = np.max([s.sign * (nodes0[layer, s.axis] - s.face) for s in sides], axis=0)
-    inside = layer[depth > 1e-7]
-    assert len(inside)
-    frame = section.frame[:2]
-    treedef = jax.tree_util.tree_structure(mesh)
-
-    def objective(t):
-        # t in millimetres, in the face's two directions
-        shift = (jnp.reshape(t, (-1, 2)) @ jnp.asarray(frame)) * 1e-3
-        moved = jnp.asarray(nodes0).at[inside].add(shift)
-        shifted = model.replace(mesh=jax.tree_util.tree_unflatten(treedef, [moved]))
-        result = gfem.solve(shifted, problem, options=options)
-        return port_mode_functional(result, [pml_cases.STRIP_F], field=False)
-
-    size = 2 * len(inside)
-    return Case(
-        objective,
-        jnp.zeros(size),
-        np.random.default_rng(seed),
-        step=STEPS["nodes"],
-        # 5e-6: a sixth of the shared 3e-5. The first slope was 1.71, 0.29 from
-        # 2, and the departure is linear in the step: 0.05 now. The smallest
-        # remainder 1.35e-9 / 36 = 3.7e-11 sits far above round-off.
-        taylor=5e-6,
-        taylor_at=jnp.full(size, 1e-6),
-    )
+    # 5e-6: a sixth of the shared 3e-5. The first slope was 1.71, 0.29 from
+    # 2, and the departure is linear in the step: 0.05 now. The smallest
+    # remainder 1.35e-9 / 36 = 3.7e-11 sits far above round-off.
+    return dataclasses.replace(case, taylor=5e-6)
 
 
 #: The pml-leaf cells' builders, by (problem, input, variant).
