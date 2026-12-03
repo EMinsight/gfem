@@ -619,7 +619,7 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
             from its mean as its farthest member.
         NotImplementedError: ``model`` holds a metal-dielectric blend
             (`MaterialField.interpolate` with a permittivity law), which is
-            supported on the driven uniform sweep only.
+            supported by the driven problem only.
         DistributedUnsupportedError: The result was solved across ranks.
         NonDifferentiableError: A model or result leaf is a JAX tracer, or
             the call is inside `jax.jit`.
@@ -797,7 +797,7 @@ def refine_mesh(
             reached one mode.
         NotImplementedError: ``model`` holds a metal-dielectric blend
             (`MaterialField.interpolate` with a permittivity law), which is
-            supported on the driven uniform sweep only.
+            supported by the driven problem only.
         DistributedUnsupportedError: Launched on more than one rank.
         MeshQualityError: The input mesh's nodes have moved and an element is
             inverted.

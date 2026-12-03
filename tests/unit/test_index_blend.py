@@ -192,9 +192,9 @@ def _constant_eps_solve(mesh, eps, problem):
 # --- the paths that refuse a blend ------------------------------------------------
 
 #: The remedy every refusal of a law blend names.
-UNIFORM_ONLY = (
+DRIVEN_ONLY = (
     r"metal-dielectric blend \(MaterialField.interpolate with a permittivity "
-    r"law\) is supported on the driven uniform sweep only"
+    r"law\) is supported by the driven problem only"
 )
 
 
@@ -206,16 +206,12 @@ def _blend(mesh, end=METAL, scheme="index"):
     ("problem", "match"),
     [
         (gfem.Eigenmode(target=10 * GHZ), "Eigenmode problem"),
-        (
-            gfem.Driven(frequency=np.linspace(4, 6, 11) * GHZ, sweep="adaptive"),
-            "adaptive sweep",
-        ),
         (gfem.PortMode("p1", 5 * GHZ), "PortMode problem"),
     ],
-    ids=["eigenmode", "adaptive", "port_mode"],
+    ids=["eigenmode", "port_mode"],
 )
-def test_a_blend_off_the_driven_uniform_sweep_raises(mesh, problem, match):
-    with pytest.raises(NotImplementedError, match=f"'core'.*{match}.*{UNIFORM_ONLY}"):
+def test_a_blend_off_the_driven_problem_raises(mesh, problem, match):
+    with pytest.raises(NotImplementedError, match=f"'core'.*{match}.*{DRIVEN_ONLY}"):
         gfem.solve(_line(mesh, _blend(mesh)), problem, options=OPTIONS)
 
 
@@ -291,7 +287,7 @@ def test_the_static_check_refuses_a_blend_without_a_drude_end_as_unsupported(mes
     )
     from gfem._engine.dispersion import check_static
 
-    with pytest.raises(NotImplementedError, match=f"'core'.*{UNIFORM_ONLY}"):
+    with pytest.raises(NotImplementedError, match=f"'core'.*{DRIVEN_ONLY}"):
         check_static(_line(mesh, _blend(mesh, end=lossy)))
 
 
@@ -305,7 +301,7 @@ def solved_blend(mesh):
 def test_an_error_estimate_of_a_blend_raises_with_the_remedy(solved_blend):
     model, result = solved_blend
     with pytest.raises(
-        NotImplementedError, match=f"'core'.*error_estimate.*{UNIFORM_ONLY}"
+        NotImplementedError, match=f"'core'.*error_estimate.*{DRIVEN_ONLY}"
     ):
         gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
 
@@ -313,7 +309,7 @@ def test_an_error_estimate_of_a_blend_raises_with_the_remedy(solved_blend):
 def test_the_electric_energy_of_a_blend_raises_with_the_remedy(solved_blend):
     model, result = solved_blend
     with pytest.raises(
-        NotImplementedError, match=f"'core'.*electric_energy.*{UNIFORM_ONLY}"
+        NotImplementedError, match=f"'core'.*electric_energy.*{DRIVEN_ONLY}"
     ):
         gfem.electric_energy(result.e_field(5 * GHZ), model=model)
 
@@ -331,7 +327,7 @@ def test_mesh_refinement_of_a_blend_raises_before_any_solve(
 
     monkeypatch.setattr("gfem.refinement._solve", solve)
     with pytest.raises(
-        NotImplementedError, match=f"'core'.*refine_mesh.*{UNIFORM_ONLY}"
+        NotImplementedError, match=f"'core'.*refine_mesh.*{DRIVEN_ONLY}"
     ):
         gfem.refine_mesh(
             _line(mesh, _blend(mesh)),
@@ -343,7 +339,7 @@ def test_mesh_refinement_of_a_blend_raises_before_any_solve(
 def test_a_reader_that_takes_no_frequency_names_the_remedy(mesh):
     from gfem._engine.coefficients import lossy_eps
 
-    with pytest.raises(NotImplementedError, match=f"'core'.*{UNIFORM_ONLY}") as err:
+    with pytest.raises(NotImplementedError, match=f"'core'.*{DRIVEN_ONLY}") as err:
         lossy_eps(_line(mesh, _blend(mesh)))
     assert "internal" not in str(err.value)
 
@@ -392,3 +388,127 @@ def test_a_traced_blend_density_outside_0_1_raises_naming_the_region(mesh, value
     with pytest.raises(Exception, match=r"blend.*\[0, 1\]") as raised:
         jax.grad(objective)(jnp.asarray(rho))
     assert "region 'core'" in str(raised.value)
+
+
+# --- the adaptive sweep ------------------------------------------------------------
+
+#: The adaptive greedy's tolerance tau, and the linear solve's 0.1 tau or below.
+TAU = 1e-5
+ADAPTIVE_OPTIONS = gfem.SolverOptions(
+    linear_solver="direct", adaptive_tolerance=TAU, tolerance=1e-9
+)
+GRID = list(np.linspace(4, 6, 21) * GHZ)
+
+
+@pytest.mark.parametrize("scheme", ["index", "linear", "simp"])
+def test_a_law_blend_sweeps_adaptively_as_the_uniform_sweep_does(mesh, scheme):
+    model = _line(mesh, _blend(mesh, scheme=scheme))
+    uniform = gfem.solve(model, gfem.Driven(frequency=GRID), options=ADAPTIVE_OPTIONS)
+    adaptive = gfem.solve(
+        model, gfem.Driven(frequency=GRID, sweep="adaptive"), options=ADAPTIVE_OPTIONS
+    )
+    err = np.max(np.abs(adaptive.s.values - uniform.s.values))
+    # S is a bounded linear read of the field, and the greedy keeps the field's
+    # error within 1e2 tau (the adaptive sweep's field bound), relative to the
+    # largest S. Measured <= 4e-13: this short line's basis spans the whole
+    # band, so the test guards the admission and the pieces' wiring, not the
+    # reduction's accuracy.
+    assert err <= 1e2 * TAU * np.max(np.abs(uniform.s.values))
+    assert len(adaptive.sweep.sampled_frequencies) < len(GRID)
+
+
+def test_a_blend_end_resonance_in_the_band_seeds_the_adaptive_sweep(mesh):
+    from gfem._engine.dispersion import resonance_seeds
+
+    def lorentz(f0):
+        return gfem.Material(
+            eps_r=gfem.PermittivityLaw(
+                eps_inf=3.0,
+                terms=[
+                    gfem.Lorentz(
+                        delta_eps=2.0, resonance_frequency=f0, damping=0.2 * GHZ
+                    )
+                ],
+            )
+        )
+
+    grid = np.linspace(4, 6, 11) * GHZ  # 0.2 GHz steps
+    # a law region with a pole at 4.5 GHz (between grid points 2 and 3), then a
+    # blend whose solid end has one at 5.3 GHz (between 6 and 7), in
+    # model.materials order
+    materials = {
+        "dielectric": lorentz(4.5 * GHZ),
+        "core": gfem.MaterialField.interpolate(
+            _rho(mesh), DIELECTRIC, lorentz(5.3 * GHZ), scheme="index"
+        ),
+    }
+    model = gfem.Model(mesh, materials=materials, boundaries=[gfem.PEC("top")])
+    assert resonance_seeds(model, grid) == [2, 3, 6, 7]
+    # a pole outside the grid, and constant ends, add none
+    out = {**materials, "core": _blend(mesh, end=lorentz(7 * GHZ))}
+    assert resonance_seeds(gfem.Model(mesh, materials=out), grid) == [2, 3]
+    const = {**materials, "core": _blend(mesh, end=DIELECTRIC)}
+    assert resonance_seeds(gfem.Model(mesh, materials=const), grid) == [2, 3]
+
+
+@pytest.mark.parametrize("scheme", ["index", "linear"])
+def test_the_density_gradient_of_a_blend_at_a_sample_is_the_uniform_one(mesh, scheme):
+    rho0 = jnp.asarray(_rho(mesh))
+    first = gfem.solve(
+        _line(mesh, _blend(mesh, scheme=scheme)),
+        gfem.Driven(frequency=GRID, sweep="adaptive"),
+        options=ADAPTIVE_OPTIONS,
+    )
+    samples = list(first.sweep.sampled_frequencies)
+    k = GRID.index(samples[len(samples) // 2])
+
+    def objective(rho, adaptive):
+        field = gfem.MaterialField.interpolate(rho, DIELECTRIC, METAL, scheme=scheme)
+        problem = (
+            gfem.Driven(frequency=GRID, sweep="adaptive", samples=samples)
+            if adaptive
+            else gfem.Driven(frequency=GRID)
+        )
+        s = gfem.solve(_line(mesh, field), problem, options=ADAPTIVE_OPTIONS).s.values
+        return jnp.abs(s[k, 1, 0]) ** 2
+
+    ga = np.asarray(jax.grad(lambda r: objective(r, True))(rho0))
+    gu = np.asarray(jax.grad(lambda r: objective(r, False))(rho0))
+    # At a sample the adjoint loads put the adjoint in the basis, so the two
+    # gradients differ by C (eps_u + eps_lambda), each term <= the linear
+    # solve's tolerance 1e-9, with C <= 10 and a factor 5 for threaded PARDISO
+    # noise: 1e2 * 1e-9 = 1e-7. Measured 3e-14.
+    assert np.linalg.norm(ga - gu) <= 1e-7 * np.linalg.norm(gu)
+
+
+def test_the_heat_of_a_blend_on_an_adaptive_field_is_the_uniform_one(mesh):
+    rho0 = jnp.asarray(_rho(mesh))
+    first = gfem.solve(
+        _line(mesh, _blend(mesh)),
+        gfem.Driven(frequency=GRID, sweep="adaptive"),
+        options=ADAPTIVE_OPTIONS,
+    )
+    samples = list(first.sweep.sampled_frequencies)
+    f = samples[len(samples) // 2]
+
+    def heat(rho, adaptive):
+        field = gfem.MaterialField.interpolate(rho, DIELECTRIC, METAL, scheme="index")
+        model = _line(mesh, field)
+        kwargs = {"keep_fields": [f], "excite": ["p1"]}
+        problem = (
+            gfem.Driven(frequency=GRID, sweep="adaptive", samples=samples, **kwargs)
+            if adaptive
+            else gfem.Driven(frequency=GRID, **kwargs)
+        )
+        result = gfem.solve(model, problem, options=ADAPTIVE_OPTIONS)
+        return gfem.dissipated_power(result.e_field(f, "p1"), model=model)["core"]
+
+    va, ga = jax.value_and_grad(lambda r: heat(r, True))(rho0)
+    vu, gu = jax.value_and_grad(lambda r: heat(r, False))(rho0)
+    # Same bound as the S gradient: the field at a sample is in the basis, so
+    # both differ by C * tolerance (1e-9) with C <= 10 and a factor 5 for
+    # threaded PARDISO noise. Measured 1e-14 (value), 1e-13 (gradient).
+    assert abs(float(va) - float(vu)) <= 1e-7 * abs(float(vu))
+    assert np.linalg.norm(np.asarray(ga) - np.asarray(gu)) <= 1e-7 * np.linalg.norm(
+        np.asarray(gu)
+    )

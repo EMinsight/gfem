@@ -2519,7 +2519,7 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             linewidth).
         NotImplementedError: ``model`` holds a metal-dielectric blend
             (`MaterialField.interpolate` with a permittivity law), which is
-            supported on the driven uniform sweep only; on a 2D model, an Hz
+            supported by the driven problem only; on a 2D model, an Hz
             field with a permittivity law region.
         gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: The coordinates of an adaptive sweep's

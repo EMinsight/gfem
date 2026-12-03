@@ -353,10 +353,10 @@ def check_static(model: Model) -> None:
 
 
 #: The remedy of every refusal of a law blend.
-_UNIFORM_ONLY = (
+_DRIVEN_ONLY = (
     "a metal-dielectric blend (MaterialField.interpolate with a permittivity "
-    "law) is supported on the driven uniform sweep only (gfem.Driven with "
-    'sweep="uniform")'
+    "law) is supported by the driven problem only (gfem.Driven, uniform or "
+    "adaptive sweep)"
 )
 
 
@@ -377,8 +377,8 @@ def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
     """Raise if the model has a law blend: ``where`` does not support one.
 
     A density blend with a permittivity-law end is solved by
-    `gfem.Driven` on the uniform sweep only: its cross piece's square root
-    has branch cuts in complex omega (eigenmode), the adaptive sweep, the
+    `gfem.Driven`, on the uniform and the adaptive sweep, only: its cross
+    piece's square root has branch cuts in complex omega (eigenmode), and the
     port mode problem, the estimators and the energies do not read it.
     ``where`` names the caller in the message (``"the Eigenmode problem"``,
     ``"error_estimate"``); with ``static`` a `Drude` end is named first,
@@ -407,7 +407,7 @@ def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
         )
     raise NotImplementedError(
         f"Region {region!r} holds a density blend with a permittivity-law end, "
-        f"which {where} does not support: {_UNIFORM_ONLY}."
+        f"which {where} does not support: {_DRIVEN_ONLY}."
     )
 
 
@@ -691,8 +691,10 @@ def brillouin_eps(law: PermittivityLaw, omega: float) -> float:
 def resonance_seeds(model: Model, frequencies: Sequence[float]) -> list[int]:
     """Indices into ``frequencies`` the adaptive greedy solves first.
 
-    For each `Lorentz` term of each law region, in ``model.materials`` and
-    term order, whose resonance frequency lies strictly inside the grid's
+    For each `Lorentz` term of each law region and each law end of a density
+    blend (void, then solid; an end's resonance shapes its own piece and,
+    under ``"index"``, the cross piece), in ``model.materials`` and term
+    order, whose resonance frequency lies strictly inside the grid's
     range: the grid frequency just below it (or on it) and the one just
     above. The field shapes next to a resonance are absent from a basis
     built away from it, so a greedy that has not touched them can stop with
@@ -701,8 +703,19 @@ def resonance_seeds(model: Model, frequencies: Sequence[float]) -> list[int]:
     """
     grid = np.asarray(frequencies, dtype=float)
     seeds: dict[int, None] = {}
-    for lr in law_regions(model):
-        for term in lr.law.terms:
+    laws: list[PermittivityLaw] = []
+    for material in model.materials.values():
+        if isinstance(material, Material):
+            if isinstance(material.eps_r, PermittivityLaw):
+                laws.append(material.eps_r)
+        elif isinstance(material, MaterialField) and material.blend_ends is not None:
+            laws.extend(
+                end
+                for end in (material.blend_ends.void, material.blend_ends.solid)
+                if isinstance(end, PermittivityLaw)
+            )
+    for law in laws:
+        for term in law.terms:
             if not isinstance(term, Lorentz):
                 continue
             f0 = float(term.resonance_frequency)

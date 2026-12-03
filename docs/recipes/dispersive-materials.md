@@ -137,9 +137,9 @@ n = len(mesh.elements("design"))
 value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 2.0))
 ```
 
-- The adaptive sweep needs no setting for a law
-  ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, such
-  as one of a library or fitted metal law, costs samples.
+- The adaptive sweep needs no setting for a law or a law blend
+  ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, of a
+  region's law or a blend's end, costs samples.
 - A grid frequency exactly on a lossless resonance raises `ValueError`.
 
 ## Metals in a topology optimization
@@ -160,8 +160,9 @@ blended = model.with_material("design", field)
   $n - i\kappa$, so a grey element absorbs.
 - **Start from a binary design**: at density 0.5 everywhere the gradient
   vanishes.
-- **Driven uniform sweep only.** A blend with a law end raises elsewhere,
-  behind an `Absorbing` face and on a wave port's face.
+- **Driven problem only.** A blend with a law end takes the uniform and the
+  adaptive sweep. It raises on the other problems, behind an `Absorbing` face
+  and on a wave port's face.
 
 The tutorial {doc}`../tutorials/metal-bend` optimizes a gold bend this way.
 
