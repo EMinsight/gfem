@@ -472,11 +472,12 @@ LUMPED_TARGET = 6e9
 LOSSLESS_LUMPED = (2e-9, 5e-14, 1e-6, 2e-16)
 
 
-def lumped_line(mesh: gfem.Mesh, values) -> gfem.Model:
+def lumped_line(mesh: gfem.Mesh, values, lower=None) -> gfem.Model:
     """The glued line with an R, L, C port p1 and an R, L, C `gfem.Impedance` sheet.
 
     ``values``: port p1's inductance and capacitance, the sheet's resistance,
     inductance and capacitance (`LUMPED`); the ports' resistances are 1000 ohm.
+    ``lower``: the material of the "lower" region (default ``eps_r=3``).
     """
     l_port, c_port, r_sheet, l_sheet, c_sheet = (values[i] for i in range(5))
     sheet = gfem.Impedance(
@@ -484,7 +485,10 @@ def lumped_line(mesh: gfem.Mesh, values) -> gfem.Model:
     )
     return gfem.Model(
         mesh,
-        materials={"lower": gfem.Material(eps_r=3.0), "upper": gfem.Material()},
+        materials={
+            "lower": gfem.Material(eps_r=3.0) if lower is None else lower,
+            "upper": gfem.Material(),
+        },
         boundaries=[gfem.PEC("plate1"), gfem.PEC("plate2"), sheet],
         ports=[
             gfem.LumpedPort(

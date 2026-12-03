@@ -794,9 +794,8 @@ EXPECTED |= {
 # the electromagnetic properties, sheet fills, node coordinates and lumped
 # values, and the normalized mode fields'
 # coefficients with respect to the electromagnetic properties, sheet fills
-# and lumped values (never the node coordinates); the principal shares raise
-# with respect to the lumped values in this version, as does the backward
-# error with respect to anything. The
+# and lumped values (never the node coordinates); the backward error raises
+# with respect to anything. The
 # cluster labels are integers: exact zeros. The mode fields' mesh is the
 # input mesh passed through (identity in the nodes, constant otherwise). A
 # periodic model's mode-field outputs raise whatever the input.
@@ -826,9 +825,7 @@ def _eigen_outcome(out, kind, *, periodic=False):
     if out in _EIGEN_DEPENDENT:
         return GRADIENT
     ratio = out.startswith(_EIGEN_RATIOS)
-    lumped = kind[0] in ("port", "boundary") and kind[2:] != ("fill", "fill")
-    principal = out.startswith("principal_participation.")
-    return GRADIENT if ratio and not periodic and not (lumped and principal) else RAISES
+    return GRADIENT if ratio and not periodic else RAISES
 
 
 EIGEN_KINDS = [
@@ -4728,22 +4725,6 @@ def _out_eigenmode_q_port_without_voltage(request):
     jax.grad(objective)(eps)
 
 
-def _out_eigenmode_principal_by_a_lumped_value(request):
-    # the glued line's lumped model with principal values in "lower": its
-    # principal shares by port p1's inductance (no cell checks that pair yet)
-    mesh = request.getfixturevalue("sheet_mesh")
-    lower = gfem.Material(eps_r=(2.0, 2.4, 1.8))
-
-    def objective(inductance):
-        p1 = dataclasses.replace(_rlc_port("p1", "port1"), inductance=inductance)
-        p2 = gfem.LumpedPort("p2", "port2", "+y", impedance=1e3)
-        model = _lumped_model(mesh, [p1, p2], lower=lower)
-        result = gfem.solve(model, gfem.Eigenmode(target=LUMPED_TARGET))
-        return jnp.sum(result.principal_participation["lower"][0])
-
-    jax.make_jaxpr(jax.grad(objective))(LUMPED[0])
-
-
 @pytest.fixture(scope="module")
 def thermo_optic_section(tmp_path_factory):
     """A silicon core in oxide on a cross-section slab, dn/dT in both."""
@@ -5543,12 +5524,6 @@ OUT_OF_SCOPE = [
         _out_law_of_a_blend_end,
         gfem.NonDifferentiableError,
         "differentiate the law on a `Material` region",
-    ),
-    (
-        "eigenmode principal_participation x lumped value",
-        _out_eigenmode_principal_by_a_lumped_value,
-        gfem.NonDifferentiableError,
-        r"'principal_participation'.*model\.ports\[0\]\.inductance.*stop_gradient",
     ),
     (
         "eigenmode mode-field output x law parameter",

@@ -142,7 +142,6 @@ from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
     FieldPair,
     Term,
-    is_lumped,
 )
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import Kind, ResolvedLinearSolver
@@ -222,13 +221,12 @@ class _InputRefusal:
     """Why a mode-field output does not differentiate by a wanted input.
 
     Attributes:
-        kind: ``"lumped"`` (a lumped value the output has no gradient by
-            yet) or ``"law"`` (a permittivity law's parameter: the mode-field
+        kind: ``"law"`` (a permittivity law's parameter: the mode-field
             outputs read the mode energy).
         message: The reason, starting "with respect to".
     """
 
-    kind: Literal["lumped", "law"]
+    kind: Literal["law"]
     message: str
 
 
@@ -1320,9 +1318,8 @@ class EigenmodeRule:
         differentiate on one CPU process with ``linear_solver="direct"``,
         ``eigen_tolerance`` at most 1e-10, without periodic pairs or a Bloch
         wave vector, with respect to materials, sheet fills, node
-        coordinates (port surfaces held) and lumped values; the principal
-        shares not with respect to a lumped value, and none of them with
-        respect to a permittivity law's parameter. What depends on the modes
+        coordinates (port surfaces held) and lumped values, but none of them
+        with respect to a permittivity law's parameter. What depends on the modes
         (a cluster, a near pair, a port without voltage) raises in the
         backward.
 
@@ -1361,7 +1358,7 @@ class EigenmodeRule:
                 )
             return f"{head}: it is {what}. " + opt_out
         why = self._solve_refusal()
-        refusal = None if why is not None else self._input_refusal(name, kinds)
+        refusal = None if why is not None else self._input_refusal(kinds)
         if refusal is not None and refusal.kind == "law":
             return (
                 f"{head} {refusal.message}: the mode fields and the ratios of a "
@@ -1369,12 +1366,6 @@ class EigenmodeRule:
                 "law in this version. Differentiate the eigenfrequency or Q "
                 "(omega) instead, or wrap the value in jax.lax.stop_gradient to "
                 "use it without its derivative."
-            )
-        if refusal is not None and refusal.kind == "lumped":
-            return (
-                f"{head} {refusal.message} in this version; the eigenfrequencies "
-                "differentiate with respect to it. Wrap the value in "
-                "jax.lax.stop_gradient to hold it."
             )
         if refusal is not None:
             why = refusal.message
@@ -1422,13 +1413,10 @@ class EigenmodeRule:
         return texts[why]
 
     @staticmethod
-    def _input_refusal(
-        name: str, kinds: frozenset[tuple] | set[tuple]
-    ) -> _InputRefusal | None:
-        """Why output ``name`` does not differentiate by ``kinds``, or ``None``.
+    def _input_refusal(kinds: frozenset[tuple] | set[tuple]) -> _InputRefusal | None:
+        """Why the mode-field outputs do not differentiate by ``kinds``, or ``None``.
 
-        Every mode-field output by a permittivity law's parameter, and the
-        principal shares by a lumped value.
+        Every mode-field output by a permittivity law's parameter.
         """
         laws = [k for k in kinds if k[0] == "law"]
         if laws:
@@ -1436,15 +1424,6 @@ class EigenmodeRule:
             return _InputRefusal(
                 "law",
                 f"with respect to the permittivity law of model.materials[{region!r}]",
-            )
-        lumped = sorted(k for k in kinds if is_lumped(k))
-        # the principal shares have no finite-difference cell by a lumped
-        # value yet; every other output does
-        if lumped and name == "principal":
-            kind = lumped[0]
-            where = "ports" if kind[0] == "port" else "boundaries"
-            return _InputRefusal(
-                "lumped", f"with respect to model.{where}[{kind[1]}].{kind[2]}"
             )
         return None
 

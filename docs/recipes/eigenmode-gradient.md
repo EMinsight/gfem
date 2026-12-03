@@ -180,9 +180,8 @@ How gfem itself is checked: {doc}`../verification`.
   `gfem.DegenerateModeError`, also for a symmetric objective: separate the
   modes in the design, or build the objective from frequencies.
 - **Mode-field exceptions.** The mode field raises with respect to node
-  coordinates (use finite differences over moved meshes, {doc}`loss-budget`),
-  and `principal_participation` with respect to a lumped value (use
-  `bulk_participation`). Periodic and Bloch models, `linear_solver` other than
+  coordinates (use finite differences over moved meshes, {doc}`loss-budget`).
+  Periodic and Bloch models, `linear_solver` other than
   `"direct"`, `device="cuda"`, `result.error` and MPI ranks raise for a
   mode-field gradient; the frequencies still differentiate
   ({doc}`../capabilities`).

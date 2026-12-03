@@ -339,12 +339,17 @@ PROBLEMS = {
     "route_phase": Problem("route_phase", "phase.r"),
 }
 #: The rows whose cell-only keys have no ``EXPECTED`` entries of their own:
-#: the raise table's leaves of their row's keys answer for them, by prefix
-#: (the principal shares, which raise by a lumped value, are not among them).
+#: the raise table's leaves of their row's keys answer for them, by prefix.
 CELL_ONLY_LEAVES = {
     "eigenmode_participation": (
         "eigenmode",
-        ("q_port.", "participation.", "bulk_participation.", "sheet_participation."),
+        (
+            "q_port.",
+            "participation.",
+            "bulk_participation.",
+            "principal_participation.",
+            "sheet_participation.",
+        ),
     ),
     "eigenmode_field": ("eigenmode", ("e_fields.0.coefficients",)),
 }
@@ -830,10 +835,6 @@ RAISES_LABELS = {
     ),
     "eigenmode q_port of a mode with no voltage on the port": (
         "Port Q of a mode that does not load the port (differentiate `1 / q_port`)"
-    ),
-    "eigenmode principal_participation x lumped value": (
-        "Eigenmode principal participation, with respect to a lumped port's or "
-        "an `Impedance`'s values"
     ),
     **{
         f"TransientThermal {what}": (

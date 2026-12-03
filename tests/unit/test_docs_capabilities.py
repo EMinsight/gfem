@@ -175,7 +175,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             ["permittivity and permeability of a Floquet port's half-spaces"],
             2,
         ),
-        ("eigenmode_participation", ["lumped values"], 6),
+        ("eigenmode_participation", ["lumped values"], 7),
         ("eigenmode_field", ["lumped values"], 1),
         ("electric_energy", ["loss tangent"], 1),
         ("electric_energy", ["permittivity-law parameters"], 1),
@@ -377,7 +377,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 106
+    assert len(rows) == 105
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
