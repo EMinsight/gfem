@@ -310,7 +310,11 @@ def test_probe_runs_under_jit_and_vmap(mode):
     np.testing.assert_allclose(stacked[:, 0], eager, rtol=1e-14)
 
 
-def test_probe_node_and_point_gradients_raise(mode):
+def test_a_vector_probe_of_fixed_coefficients_has_node_and_point_gradients(mode):
+    # the coefficients are held (a field built by hand, no solve), so the nodes'
+    # and the points' derivatives are the read's own; the transport of the value
+    # with its element makes them nonzero (checked against differences in
+    # test_probe_vector_nodes)
     p = jnp.asarray(IN_LINE)
     topology = mode.mesh._topology
 
@@ -318,11 +322,12 @@ def test_probe_node_and_point_gradients_raise(mode):
         field = gfem.Field(**{**_kwargs(mode), "mesh": gfem.Mesh(nodes, topology)})
         return jnp.abs(field.at(p)).sum()
 
-    with pytest.raises(gfem.NonDifferentiableError, match="node coordinates"):
-        jax.grad(moved)(mode.mesh.nodes)
-    with pytest.raises(gfem.NonDifferentiableError, match="probe points"):
-        jax.grad(lambda q: jnp.abs(mode.at(q)).sum())(p)
-    # stop_gradient is the opt-out
+    nodes = jax.grad(moved)(mode.mesh.nodes)
+    assert np.isfinite(np.asarray(nodes)).all()
+    assert np.asarray(nodes).any()
+    points = jax.grad(lambda q: jnp.abs(mode.at(q)).sum())(p)
+    assert np.isfinite(np.asarray(points)).all()
+    # stop_gradient is still the opt-out
     g = jax.grad(lambda q: jnp.abs(mode.at(jax.lax.stop_gradient(q))).sum())(p)
     assert not np.asarray(g).any()
 

@@ -368,3 +368,16 @@ def test_a_reduced_field_refuses_nodes_and_keeps_its_points(mesh):
         jax.grad(by_nodes)(jnp.asarray(mesh.nodes))
     # the points stay allowed: the read at fixed coefficients is exact
     assert_matches(lambda p: real_loss(field.at(p)), points)
+
+
+def test_the_flux_density_of_a_reduced_field_refuses_nodes_too(mesh):
+    # b() keeps the frozen-basis marker: its coefficients are as frozen as E's
+    field = reduced_member(mesh)
+    points, _, _ = interior_points(mesh)
+
+    def by_nodes(nodes):
+        moved = dataclasses.replace(field, mesh=mesh.with_nodes(nodes))
+        return real_loss(moved.b().at(points))
+
+    with pytest.raises(gfem.NonDifferentiableError, match="adaptive sweep"):
+        jax.grad(by_nodes)(jnp.asarray(mesh.nodes))
