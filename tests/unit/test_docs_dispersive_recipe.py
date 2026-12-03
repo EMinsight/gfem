@@ -248,7 +248,7 @@ def test_the_release_notes_announce_the_library_and_the_fit():
     (unreleased,) = (
         s
         for s in _read("project/release-notes.md").split("\n## ")
-        if s.startswith("Unreleased")
+        if s.startswith("0.3.0 ")
     )
     for name in ("gfem.materials", "gfem.fit_permittivity", "gfem.FittedRangeWarning"):
         assert name in unreleased, name

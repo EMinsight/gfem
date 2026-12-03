@@ -1,6 +1,6 @@
 [project]
 name = "gfem"
-version = "0.2.0"
+version = "0.3.0"
 description = "Differentiable finite-element electromagnetics, heat and mechanics for photonic, RF, microwave and superconducting quantum devices."
 readme = "README.md"
 requires-python = ">=3.12"

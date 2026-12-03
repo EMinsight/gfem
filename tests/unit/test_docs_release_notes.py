@@ -57,7 +57,7 @@ def test_the_unreleased_thermal_block_flags_the_joule_heating_type_error():
     import gfem
 
     notes = (DOCS / "project" / "release-notes.md").read_text(encoding="utf-8")
-    (unreleased,) = (s for s in notes.split("\n## ") if s.startswith("Unreleased\n"))
+    (unreleased,) = (s for s in notes.split("\n## ") if s.startswith("0.3.0 "))
     block = " ".join(unreleased.split("\nHeat and thermo-optics:\n")[1].split())
     flag = (
         "**Behaviour change: `joule_heating` of a driven result raises `TypeError`.**"
