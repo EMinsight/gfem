@@ -65,6 +65,19 @@ GRADIENT, ZERO, RAISES = "gradient", "zero", "raises"
 #: Refused on the host, in the backward pass: the cause is in the values.
 HOST_RAISES = "raises on the host"
 
+
+@pytest.fixture(autouse=True)
+def _release_memory_after_each_test():
+    """Drop what gfem keeps between solves after each test.
+
+    No test here reuses another's solves; the differentiated driven Floquet
+    cells alone leave about 8 GB kept, which would sit under the rest of the
+    module and of its shard.
+    """
+    yield
+    gfem.release_memory()
+
+
 ALL_PROPERTIES = {
     "eps_r": 3.9 * (1 - 0.01j),
     "mu_r": 1.0,

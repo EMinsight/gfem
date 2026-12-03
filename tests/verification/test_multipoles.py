@@ -72,6 +72,18 @@ SOURCES = (
 SHIFT = (30e-9, -20e-9, 50e-9)
 
 
+@pytest.fixture(autouse=True)
+def _release_memory_after_each_test():
+    """Drop what gfem keeps between solves after each test.
+
+    Each test solves its own sphere or box; the spaces of the last one would
+    otherwise stay resident under the next, whose order-3 box solve peaks at
+    about 7 GB.
+    """
+    yield
+    gfem.release_memory()
+
+
 def _solve(model, frequency, sources):
     problem = gfem.Driven(frequency, sources=sources, keep_fields=True)
     return gfem.solve(model, problem, options=OPTIONS)
