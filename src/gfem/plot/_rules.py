@@ -53,6 +53,12 @@ RAMPS = {
 # zero of each theme (as the ramps' own grey ends).
 BAD = {"gfem_phase": "#dcdcdc", "gfem_phase_dark": "#474747"}
 
+# The 3D scene themes: the site's ground and ink, light and dark.
+SCENE_THEMES = {
+    "light": {"background": "#f2f2f2", "ink": "#262626"},
+    "dark": {"background": "#1b1b1b", "ink": "#ececea"},
+}
+
 PHASE_FLOOR = 1e-2  # a phase is masked where |F| is below this fraction of its maximum
 LOG_DECADES = 3  # a log norm spans this many decades down from the maximum
 # Each quantity kind and the rule that fixes its colour limits: ``zero`` runs

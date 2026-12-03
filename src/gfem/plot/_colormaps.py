@@ -48,12 +48,14 @@ def _luminance(colour):
     return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
 
 
-def ramp_name(kind):
-    """The registered colormap name of a quantity ``kind`` under the active style.
+def ramp_name(kind, *, ink=None):
+    """The registered colormap name of a quantity ``kind`` under an ink.
 
-    The ``_dark`` ramp when the text colour of the active style is light
-    (relative luminance above 0.5), else the light one. Read when called, so
-    call it inside the style context that made the figure.
+    The ``_dark`` ramp when the ink is light (relative luminance above 0.5), else
+    the light one. ``ink`` is any matplotlib colour; ``None`` reads the text
+    colour of the active style when called, so call it inside the style context
+    that made the figure.
     """
-    dark = _luminance(mpl.rcParams["text.color"]) > 0.5
+    colour = mpl.rcParams["text.color"] if ink is None else ink
+    dark = _luminance(colour) > 0.5
     return f"gfem_{kind}_dark" if dark else f"gfem_{kind}"

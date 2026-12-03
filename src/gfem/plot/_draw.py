@@ -86,25 +86,39 @@ def _turn(values: np.ndarray, phase: float) -> np.ndarray:
     return values
 
 
-def _kind_of(sample: gfem.FieldSample) -> str:
-    if np.iscomplexobj(sample.values):
+def _infer_kind(is_complex: bool, quantity: str, unit: str) -> str:
+    """The quantity kind of a field (see `field`), shared with the 3D scenes."""
+    if is_complex:
         return "signed"
-    if sample.quantity.startswith("|"):
+    if quantity.startswith("|"):
         return "magnitude"
-    if sample.unit == "K":
+    if unit == "K":
         return "temperature"
     return "signed"
 
 
-def _label(sample: gfem.FieldSample, kind: str) -> str:
-    quantity, unit = sample.quantity, sample.unit or "dimensionless"
+def _kind_of(sample: gfem.FieldSample) -> str:
+    return _infer_kind(
+        bool(np.iscomplexobj(sample.values)), sample.quantity, sample.unit
+    )
+
+
+def _label_of(quantity: str, unit: str, is_complex: bool, kind: str) -> str:
+    """The colour bar label of a field: its quantity and unit under ``kind``."""
+    unit = unit or "dimensionless"
     if kind == "phase":
         return f"arg {quantity} (rad)"
     if kind in ("magnitude", "sensitivity") and not quantity.startswith("|"):
         quantity = f"|{quantity}|"
-    elif kind == "signed" and np.iscomplexobj(sample.values):
+    elif kind == "signed" and is_complex:
         quantity = f"Re {quantity}"
     return f"{quantity} ({unit})"
+
+
+def _label(sample: gfem.FieldSample, kind: str) -> str:
+    return _label_of(
+        sample.quantity, sample.unit, bool(np.iscomplexobj(sample.values)), kind
+    )
 
 
 def _log_label(label: str) -> str:
@@ -155,22 +169,12 @@ def _shown(values: np.ndarray, kind: str, phase: float) -> np.ndarray:
     return values
 
 
-def _check_field(
-    sample: Any, kind: str | None, log: bool, phase: float
-) -> tuple[str, dict[str, Any]]:
-    _need_sample(sample, "field")
-    if sample.values.ndim > len(sample.dims):
-        msg = (
-            "gfem.plot.field draws a scalar; sample one component "
-            "(component='x', 'y', 'z' or 'magnitude'), or draw the in-plane "
-            "vectors with gfem.plot.arrows"
-        )
-        raise ValueError(msg)
-    kind = _kind_of(sample) if kind is None else kind
+def _check_kind(kind: str | None, inferred: str, is_complex: bool, phase: float) -> str:
+    """The kind to draw, refusing a kind or ``phase`` the data cannot take."""
+    kind = inferred if kind is None else kind
     if kind not in KIND_RULES:
         msg = f"unknown kind {kind!r}; choose one of {tuple(KIND_RULES)}"
         raise ValueError(msg)
-    is_complex = bool(np.iscomplexobj(sample.values))
     if kind == "phase" and not is_complex:
         msg = "a phase needs a complex sample"
         raise ValueError(msg)
@@ -184,6 +188,23 @@ def _check_field(
                 f"a {kind} map does not depend on it"
             )
             raise ValueError(msg)
+    return kind
+
+
+def _check_field(
+    sample: Any, kind: str | None, log: bool, phase: float
+) -> tuple[str, dict[str, Any]]:
+    _need_sample(sample, "field")
+    if sample.values.ndim > len(sample.dims):
+        msg = (
+            "gfem.plot.field draws a scalar; sample one component "
+            "(component='x', 'y', 'z' or 'magnitude'), or draw the in-plane "
+            "vectors with gfem.plot.arrows"
+        )
+        raise ValueError(msg)
+    kind = _check_kind(
+        kind, _kind_of(sample), bool(np.iscomplexobj(sample.values)), phase
+    )
     if not np.isfinite(sample.values).any():
         msg = (
             "nothing to draw: no sample point lies where the field is defined (all NaN)"
