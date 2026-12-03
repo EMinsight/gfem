@@ -1631,13 +1631,18 @@ class Driven:
             sweep an incident field's load is the field expanded in Chebyshev
             polynomials of the frequency over the band of ``frequency``,
             :math:`m` terms per field to a relative tail of a tenth of
-            ``SolverOptions.tolerance`` (or the field tabulated at every
-            frequency, when that is no more work), each term one vector of
-            the solve's size. :math:`m` grows with the field's phase spread
+            ``SolverOptions.tolerance`` (or, when the next doubling of the
+            expansion would evaluate the field more often than the grid has
+            frequencies, the field tabulated at every frequency: one term per
+            frequency). Each term holds a few vectors of the solve's size (the
+            term and each operator piece applied to it, the wave ports'
+            pieces included). :math:`m` grows with the field's phase spread
             over the band, about :math:`a + O(a^{1/3})` for
             :math:`a = \pi n R (1/\lambda_\mathrm{min} -
-            1/\lambda_\mathrm{max})`, :math:`R` the extent of the model along
-            the propagation direction and :math:`n` the background's index.
+            1/\lambda_\mathrm{max})`, :math:`R = \max_x |\hat k\cdot x|` the
+            largest distance of the model's points along the propagation
+            direction from the source's phase origin and :math:`n` the
+            background's index.
             The kept fields' incident parts are rebuilt exactly at each
             frequency, as on a uniform sweep.
         source_fields: Whether each source's own field is solved. ``True``

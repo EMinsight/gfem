@@ -6,8 +6,8 @@ eigenfrequency with respect to a few geometric parameters that move the mesh.
 coordinates, `model.mesh.nodes` (metres, shape `(n_nodes, 3)`), for
 electrostatic, driven (uniform sweeps, and adaptive sweeps with frozen
 samples) and eigenmode problems (eigenfrequencies and participation
-ratios), and driven problems lit by an incident field or a dipole of either
-kind. A shape design is a JAX function from a few parameters to moved
+ratios), and driven problems lit by an incident field (not on an adaptive
+sweep: solve `sweep="uniform"`) or a dipole of either kind. A shape design is a JAX function from a few parameters to moved
 node coordinates, usually through {py:obj}`gfem.shape.boundary_morph`. A wave
 port's face moves too when the morph names the port in `sliding_ports`.
 For the dimensions of a gmsh model you draw, {py:obj}`gfem.shape.cad_morph` builds the map from named CAD

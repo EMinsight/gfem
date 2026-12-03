@@ -14,6 +14,7 @@ $ka = \pi/2$) under the same two plane waves, solved at order 3:
 
 ```python
 import numpy as np
+import scipy.constants
 
 import gfem
 
@@ -36,7 +37,7 @@ waves = (
     gfem.PlaneWave("te", theta=theta, phi=0.0, polarization="TE"),
     gfem.PlaneWave("tm", theta=theta, phi=0.0, polarization="TM"),
 )
-f = 299792458.0 / 1e-6
+f = scipy.constants.c / 1e-6
 problem = gfem.Driven(f, sources=waves, keep_fields=True)
 result = gfem.solve(model, problem, options=gfem.SolverOptions(order=3))
 
@@ -133,13 +134,14 @@ A spectrum is one solve per frequency. Ask for `sweep="adaptive"` and the
 incident fields sweep like any other source: the sweep solves a few sample
 frequencies in full and reads the kept fields, and so the cross sections, at
 every other frequency of the grid from a {term}`reduced model`
-({doc}`frequency-sweep`). Here the sphere at order 1, 41 wavelengths from 0.9
-to 1.1 µm, against the uniform sweep on the same grid:
+({doc}`frequency-sweep`). Here the sphere at order 1, 41 frequencies evenly
+spaced over the band of 0.9 to 1.1 µm wavelengths, against the uniform sweep on the same grid:
 
 ```python
 wave = waves[0]
 tau = 1e-4
-grid = np.linspace(299792458.0 / 1.1e-6, 299792458.0 / 0.9e-6, 41)
+c0 = scipy.constants.c
+grid = np.linspace(c0 / 1.1e-6, c0 / 0.9e-6, 41)
 # tolerance, the expansion of the incident load, is a tenth of tau or less.
 options = gfem.SolverOptions(
     order=1, linear_solver="direct", adaptive_tolerance=tau, tolerance=1e-5
@@ -187,7 +189,7 @@ samples.
 
 How much the sweep saves depends on the spectrum. A broad, low-$Q$ band, such
 as a Mie sphere's, needs a good share of the grid as samples, and the gain
-there is modest (about 1.1 to 2.8 times on a broad band in our trials). It
+there is modest (here about a quarter of the grid is solved in full). It
 grows with the density of the grid and with sharp resonances, where the
 uniform sweep pays for every frequency and the adaptive one only for the
 samples. Below about 20 frequencies, keep the uniform sweep.
