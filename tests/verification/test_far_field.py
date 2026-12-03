@@ -113,7 +113,10 @@ def test_t11_a_hertzian_dipole_radiates_its_closed_form_pattern(vacuum):
     exact = _dipoles_far_field(_basis(theta, phi)[0], [((0, 0, P), R0)])
     assert _pattern_error(ff, theta, phi, exact) < 5e-3
     total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
-    assert total == pytest.approx(float(ff.radiated_power[0]), rel=5e-3)
+    # a ratio: pytest.approx's default abs=1e-12 W would swallow powers of 1e-15
+    # W. Measured 2026-12-03 on MN5, order 3, 6 cells per um: +5.9e-6; the gate
+    # is the pattern's
+    assert total / float(ff.radiated_power[0]) == pytest.approx(1.0, rel=5e-3)
     # the peak at theta = pi/2
     peak = gfem.far_field(result, "z", math.pi / 2, 0.3, model=model)
     assert float(peak.directivity[0]) == pytest.approx(1.5, rel=1e-2)

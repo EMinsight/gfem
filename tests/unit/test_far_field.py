@@ -79,15 +79,26 @@ def _sphere(n=16):
     return theta, phi[None, :], weights
 
 
+#: The intensity integrated over the sphere (16 x 32 nodes) over the radiated
+#: power. Measured 2026-12-03, order 2, 4 cells per um, PML 1/2 um: +7.1e-3,
+#: the same to three digits at 24 and 32 nodes, so the pattern's
+#: discretization, not the quadrature. Gate 2e-2, 2.8 x measured.
+INTENSITY_GATE = 2e-2
+
+
 def test_the_intensity_integrates_to_the_radiated_power(dipole):
     model, result = dipole
     theta, phi, weights = _sphere()
     ff = gfem.far_field(result, "d", theta, phi, model=model)
     total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
     radiated = float(ff.radiated_power[0])
-    assert total == pytest.approx(radiated, rel=3e-2)
-    # the residual flux through a lossless layer is the emitted power
-    assert radiated == pytest.approx(float(result.emitted_power["d"][0]), rel=1e-8)
+    # ratios: pytest.approx's default abs=1e-12 W would swallow powers of 1e-15 W
+    assert total / radiated == pytest.approx(1.0, rel=INTENSITY_GATE)
+    # the residual flux through a lossless layer is the emitted power: one
+    # bilinear form of the solved field, equal up to the direct solve's
+    # residual (1.4e-15 apart measured 2026-12-03); gate 1e-8
+    emitted = float(result.emitted_power["d"][0])
+    assert radiated / emitted == pytest.approx(1.0, rel=1e-8)
     directivity = np.asarray(ff.directivity[0])
     assert directivity.max() == pytest.approx(1.5, rel=3e-2)
     assert float(np.sum(directivity * weights)) == pytest.approx(4 * math.pi, rel=3e-2)
@@ -426,6 +437,15 @@ def block(tmp_path_factory):
     return model, gfem.solve(model, problem, options=ORDER2)
 
 
+#: The block's cross sections over the scattered power (the residual flux over
+#: the incident intensity). Measured 2026-12-03, order 2, 4 cells per um, PML
+#: 1/2 um: the radar cross section integrated over the sphere (16 x 32 nodes)
+#: -1.24e-2, the same at 24 and 32 nodes, and the extinction of the forward
+#: amplitude -9.4e-3: the far field's discretization. Gate 3e-2, 2.4 x and
+#: 3.2 x measured.
+OPTICAL_THEOREM_GATE = 3e-2
+
+
 def test_a_lossless_scatterer_meets_the_optical_theorem(block):
     model, result = block
     theta, phi, weights = _sphere()
@@ -435,11 +455,12 @@ def test_a_lossless_scatterer_meets_the_optical_theorem(block):
     # the scattered power: the residual flux, and the radar cross section
     scattering = float(ff.radiated_power[0]) / intensity
     integrated = float(np.sum(np.asarray(ff.rcs[0]) * weights)) / (4 * math.pi)
-    assert integrated == pytest.approx(scattering, rel=3e-2)
+    # ratios: pytest.approx's default abs=1e-12 would swallow areas of ~3e-13 m2
+    assert integrated / scattering == pytest.approx(1.0, rel=OPTICAL_THEOREM_GATE)
     # extinction from the forward amplitude (theta = 0: TM is along +x)
     forward = gfem.far_field(result, "w", 0.0, 0.0, model=model)
     extinction = -4 * math.pi / fsc.K0 * float(np.imag(forward.e_theta[0])) / e0
-    assert extinction == pytest.approx(scattering, rel=5e-2)
+    assert extinction / scattering == pytest.approx(1.0, rel=OPTICAL_THEOREM_GATE)
 
 
 # --- over a background stack -------------------------------------------------------
