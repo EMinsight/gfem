@@ -678,8 +678,9 @@ RAISES_LABELS = {
         "`jax.jit` or `jax.vmap`"
     ),
     "forward mode": "Forward mode: `jax.jvp` of a solve",
-    "probe x node coordinates": (
-        "A field value at points (`Field.at`), with respect to node coordinates"
+    "adaptive-sweep field x node coordinates": (
+        "A field value at points (`Field.at`) of an adaptive sweep, with respect "
+        "to node coordinates"
     ),
     "electric energy of an adaptive sweep's field": (
         "The electric energy of a field per region (`electric_energy`) of a "

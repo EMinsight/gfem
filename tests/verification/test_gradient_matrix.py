@@ -252,8 +252,7 @@ class Cell:
 
 
 def _cells() -> list[Cell]:
-    # E and B probed at element centroids (`Field.at`), the interface moving
-    cells = [Cell("driven", "nodes", "direct", "uniform", "field_probe")]
+    cells = []
     for solver in SOLVERS:
         cells += [
             Cell("electrostatic", "eps_r", solver),
@@ -273,6 +272,13 @@ def _cells() -> list[Cell]:
                 Cell("driven", "eps_r_axes", solver, sweep),
                 Cell("driven", "conductivity_axes", solver, sweep),
                 Cell("driven", "nodes", solver, sweep),
+                # E and B probed at element centroids (`Field.at`), the
+                # interface moving
+                *(
+                    [Cell("driven", "nodes", solver, sweep, "field_probe")]
+                    if (solver, sweep) == ("direct", "uniform")
+                    else []
+                ),
             ]
             sheets = (
                 ("conductor", "impedance") if sweep == "uniform" else ("impedance",)

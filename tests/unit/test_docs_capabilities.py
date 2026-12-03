@@ -391,7 +391,10 @@ def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     assert "route phase x window node coordinates" not in rows
     assert "optical shift x traced loss of the coefficient region" not in rows
     assert rows["law parameter of a blend's end"]["error"] == "NonDifferentiableError"
-    assert rows["probe x node coordinates"]["error"] == "NonDifferentiableError"
+    assert (
+        rows["adaptive-sweep field x node coordinates"]["error"]
+        == "NonDifferentiableError"
+    )
     heat = rows["heat_flow x node coordinates"]
     assert heat["error"] == "NonDifferentiableError"
     assert heat["label"].startswith("The heat through a surface")
