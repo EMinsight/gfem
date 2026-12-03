@@ -10,7 +10,9 @@ The error contracts by about ``|k - sigma| / |k' - sigma|`` per step (``k'``
 the next eigenvalue). When it contracts by less than 2x over two steps, the
 operator is refactorized at the current ``k`` (complex: a low-Q mode is far
 from any real shift), at most `MAX_SHIFTS` times per mode; the iteration
-then converges like Rayleigh quotient iteration.
+then converges like Rayleigh quotient iteration. A pair that converges on
+its shift, but too slowly to meet the tolerance in the steps left, is
+refactorized at its ``k`` too, past `MAX_SHIFTS` (`_misses`).
 
 A general ``T`` (a Bloch wave vector, `EigenOperator.general`) is refined
 two-sided: a left vector ``y`` (``T(k)^T y = 0``), started at ``conj(x)``
@@ -49,6 +51,11 @@ MAX_SHIFTS = 3
 #: nearest that shift. A polynomial operator's Ritz values are its own, so
 #: its seeds are always refactorized at.
 TRUSTED = 1e-6
+#: A slowly converging pair is refactorized at its ``k`` (past `MAX_SHIFTS`)
+#: only once its backward error is this fraction of its first one on the
+#: current shift: each such refactorization needs a tenfold fall on the last
+#: shift, so a seed that wanders, its error not falling, takes none.
+_CONVERGING = 0.1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,7 +129,8 @@ def refine(
             stalled = len(history) >= 3 and history[-1] > 0.5 * history[-3]
             rough = bool(op.nonpolynomial) and error > TRUSTED
             trusted = reshift_first and step == 0 and not rough
-            if reshift and (trusted or (stalled and shifts < MAX_SHIFTS)):
+            slow = _misses(history, tolerance, max_iterations - step)
+            if reshift and (trusted or (stalled and shifts < MAX_SHIFTS) or slow):
                 op.reshift(k)
                 shifts += 1
                 history.clear()
@@ -140,3 +148,28 @@ def refine(
     if best is None:  # pragma: no cover - the loop runs at least once
         raise RuntimeError("No refinement step ran.")
     return best
+
+
+def _misses(history: list[float], tolerance: float, steps: int) -> bool:
+    r"""Whether a converging pair misses ``tolerance`` in its ``steps`` left.
+
+    ``history`` holds the backward errors on the current shift. Residual
+    inverse iteration contracts the error by a steady
+    :math:`\rho = |k - \sigma| / |k' - \sigma|` per step, read off the last
+    two steps as :math:`\rho = \sqrt{e_n / e_{n-2}}`; reaching the
+    tolerance :math:`\tau` takes :math:`\log(\tau / e_n) / \log \rho` more
+    steps. A low-Q mode whose shift was set while its seed was still rough
+    contracts by 0.6 to 0.7 a step (measured on a second-order absorbing
+    wall): about 45 steps from :math:`10^{-3}` to :math:`10^{-10}`, as many as
+    the refinement allows, so round-off decided whether it converged. A
+    refactorization at its ``k``, accurate to second order in the vector's
+    error, makes :math:`|k - \sigma|` and so :math:`\rho` small. Only a pair
+    whose error has fallen to `_CONVERGING` of its first on this shift
+    counts: a stall is the stall rule's.
+    """
+    if len(history) < 3 or history[-1] > _CONVERGING * history[0]:
+        return False
+    rate = math.sqrt(history[-1] / history[-3])
+    if not 0 < rate < 1:
+        return False
+    return math.log(tolerance / history[-1]) / math.log(rate) > steps
