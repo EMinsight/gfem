@@ -1,0 +1,166 @@
+r"""Expansion of a smooth array-valued function of ω over a frequency grid.
+
+The adaptive sweep needs a load as :math:`\sum_j \phi_j(\omega) b_j` with
+fixed vectors :math:`b_j`. An incident field's interpolant :math:`g(\omega)`
+is not of that form, so it is written as a Chebyshev series over the grid's
+band :math:`[\omega_\mathrm{min}, \omega_\mathrm{max}]`,
+
+.. math::
+
+    g(\omega) \approx \sum_{k<m} c_k\, T_k(x), \qquad
+    x = \frac{2\omega - \omega_\mathrm{min} - \omega_\mathrm{max}}
+        {\omega_\mathrm{max} - \omega_\mathrm{min}},
+
+from nested Clenshaw-Curtis nodes: level :math:`L` holds the :math:`2^L + 1`
+points :math:`x_j = \cos(\pi j / 2^L)`, and level :math:`L + 1` keeps them and
+adds the midpoints, so a doubling evaluates :math:`g` at the new nodes only.
+
+The doubling stops at the first level :math:`L \ge 2` whose top quarter of
+coefficients is negligible, :math:`\sum_{k \ge 3M/4} \|c_k\| \le \epsilon
+\min_j \|g(\omega_j)\|` with :math:`M = 2^L` (per column, norms over the
+function's own axes, :math:`\omega_j` the nodes), and the series is chopped to
+the smallest :math:`m` whose dropped tail :math:`\sum_{k \ge m} \|c_k\|`
+passes the same test; that sum bounds the truncation at every :math:`\omega`
+of the band, and the converged top quarter keeps the aliasing from beyond
+:math:`M` below it.
+
+When the next level would evaluate more nodes than the grid has frequencies,
+the function is tabulated on the grid instead: one term per frequency and
+the weight of a term the indicator of its frequency. That is exact at the
+grid and costs no more evaluations than the grid has.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable
+
+import numpy as np
+import scipy.fft
+
+__all__ = ["Expansion", "expand"]
+
+#: Smallest nested level: five nodes.
+_MIN_LEVEL = 2
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Expansion:
+    r"""A function of ω as :math:`\sum_k c_k\,t_k(\omega)`, fixed terms and weights.
+
+    Attributes:
+        coefficients: The terms :math:`c_k`, ``(m, ...)``.
+        omegas: The grid the series was built for, rad/s, in the order given.
+        tabulated: ``True``: one term per grid frequency, the weight of a term
+            the indicator of its frequency (exact at the grid, undefined off it).
+            ``False``: Chebyshev terms over ``[omegas.min(), omegas.max()]``.
+        nodes: How many times the function was evaluated.
+    """
+
+    coefficients: np.ndarray
+    omegas: np.ndarray
+    tabulated: bool
+    nodes: int
+
+    def weights(self, omega: float) -> np.ndarray:
+        r"""The terms' weights :math:`t_k(\omega)`, ``(m,)``.
+
+        Raises:
+            ValueError: A tabulated expansion asked at a frequency off its grid.
+        """
+        if self.tabulated:
+            k = int(np.argmin(np.abs(self.omegas - omega)))
+            # the sweep hands back the frequencies it was given
+            if abs(self.omegas[k] - omega) > 1e-9 * abs(omega):
+                raise ValueError(
+                    f"A tabulated expansion is defined at its grid only, not at "
+                    f"{omega / (2 * np.pi):g} Hz."
+                )
+            out = np.zeros(len(self.coefficients))
+            out[k] = 1.0
+            return out
+        lo, hi = float(self.omegas.min()), float(self.omegas.max())
+        x = np.clip((2 * omega - lo - hi) / (hi - lo), -1.0, 1.0)
+        return np.cos(np.arange(len(self.coefficients)) * np.arccos(x))
+
+    def at(self, omega: float) -> np.ndarray:
+        r"""The expanded function at ω, ``coefficients.shape[1:]``."""
+        return np.tensordot(self.weights(omega), self.coefficients, axes=(0, 0))
+
+
+def expand(
+    f: Callable[[float], np.ndarray], omegas: np.ndarray, tail: float
+) -> Expansion:
+    r"""The expansion of ``f`` over the grid ``omegas``, to a relative ``tail``.
+
+    Args:
+        f: :math:`\omega \mapsto g(\omega)`, ``(N, n)`` complex, called at
+            the Clenshaw-Curtis nodes only (and at the grid frequencies when
+            tabulating), each at most once.
+        omegas: The grid, rad/s, distinct, any order.
+        tail: The relative tail :math:`\epsilon` of the dropped coefficients
+            (per column, against the smallest norm of the column at a node).
+
+    Returns:
+        A Chebyshev expansion, or the tabulation when the doubling would
+        evaluate more nodes than the grid has frequencies.
+    """
+    omegas = np.asarray(omegas, float)
+    lo, hi = float(omegas.min()), float(omegas.max())
+    n_grid = len(omegas)
+    level = _MIN_LEVEL
+    values: np.ndarray | None = None
+    evaluated = 0
+    while 2**level + 1 <= n_grid:
+        m = 2**level
+        if values is None:
+            first = np.asarray(f(_node(lo, hi, 0, m)), complex)
+            evaluated += 1
+            nodes = np.empty((m + 1, *first.shape), complex)
+            nodes[0] = first
+            todo = range(1, m + 1)
+        else:
+            nodes = np.empty((m + 1, *values.shape[1:]), complex)
+            nodes[::2] = values  # the nested nodes: kept
+            todo = range(1, m + 1, 2)
+        for j in todo:
+            nodes[j] = f(_node(lo, hi, j, m))
+            evaluated += 1
+        values = nodes
+        coefficients, converged = _series(values, tail)
+        if converged:
+            return Expansion(coefficients, omegas, False, evaluated)
+        level += 1
+    table = np.stack([f(float(w)) for w in omegas])
+    return Expansion(table, omegas, True, evaluated + n_grid)
+
+
+def _node(lo: float, hi: float, j: int, m: int) -> float:
+    """Node ``j`` of ``m`` intervals, from ``hi`` (``j = 0``) down to ``lo``."""
+    return 0.5 * (lo + hi) + 0.5 * (hi - lo) * float(np.cos(np.pi * j / m))
+
+
+def _series(values: np.ndarray, tail: float) -> tuple[np.ndarray, bool]:
+    """Chebyshev coefficients of the node values and whether they converged.
+
+    The converged series is chopped to its smallest passing length.
+    """
+    m = values.shape[0] - 1
+    # DCT-I: y_k = x_0 + (-1)^k x_M + 2 sum_j x_j cos(pi k j / M)
+    coefficients = scipy.fft.dct(values, type=1, axis=0) / m
+    coefficients[0] *= 0.5
+    coefficients[-1] *= 0.5
+    norms = np.linalg.norm(coefficients, axis=1)  # (M + 1, n)
+    scale = np.linalg.norm(values, axis=1).min(axis=0)  # (n,)
+    # a column that vanishes at a node is measured against its largest norm
+    # there (and against 1 when it vanishes everywhere)
+    largest = np.linalg.norm(values, axis=1).max(axis=0)
+    scale = np.where(scale > 0, scale, np.where(largest > 0, largest, 1.0))
+    relative = norms / scale
+    top = relative[(3 * m) // 4 :].sum(axis=0)
+    if not np.all(top <= tail):
+        return coefficients, False
+    tails = np.cumsum(relative[::-1], axis=0)[::-1]  # tails[k] = sum_{j >= k}
+    passing = np.all(tails <= tail, axis=1)
+    keep = int(np.argmax(passing)) if passing.any() else len(passing)
+    return coefficients[: max(keep, 1)], True
