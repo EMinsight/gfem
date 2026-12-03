@@ -58,7 +58,7 @@ _FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
 #: The edges of a triangle, each opposite node ``k``.
 _EDGES = np.array([[1, 2], [0, 2], [0, 1]])
 #: Largest component of a unit vector counted as zero (a face normal across
-#: a stretch axis, a port normal across it, an axis-aligned principal axis).
+#: a stretch axis, a port normal across it).
 _ALIGN_TOL = 1e-6
 _FIXED = (
     "The stretch of a perfectly matched layer is fixed: give a plain number, "

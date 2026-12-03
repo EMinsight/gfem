@@ -114,7 +114,7 @@ class StretchMetric:
         A 3x3 coefficient is multiplied entrywise by :math:`M` (the
         diagonal :math:`T` makes the congruence a Hadamard product, with
         no zero terms); a scalar keeps :math:`C\Lambda^{\pm1}`, a diagonal
-        3x3 result, bitwise today's product.
+        3x3 result, bitwise $C\Lambda^{\pm1}$.
         """
         if len(tuple(coefficient.dims)) != 2:
             return coefficient * self.diagonal

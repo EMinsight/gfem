@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+import scipy.constants
 import structured_meshes as sm
 
 #: The six sides of the interior box, as they are written in messages.
@@ -81,7 +82,7 @@ def box(
 # --- closed-form cases ----------------------------------------------------------
 
 #: Speed of light, m/s.
-C0 = 299792458.0
+C0 = scipy.constants.c
 #: The cases' vacuum wavelength, um (the mesh unit), and its frequency, Hz.
 WAVELENGTH = 1.0
 F0 = C0 / (WAVELENGTH * 1e-6)
