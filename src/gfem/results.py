@@ -3466,10 +3466,11 @@ class EigenmodeResult:
     ``n_modes`` included) and to the guard mode (the nearest converged mode
     beyond ``n_modes``), on
     ``linear_solver="direct"`` on the CPU, in one process, with
-    ``eigen_tolerance`` at most 1e-10, on a non-periodic model. The fields
-    raise with respect to node coordinates, and `principal_participation`
-    with respect to a lumped value. Outside that reach a gradient through
-    them raises `gfem.NonDifferentiableError` (or `gfem.DegenerateModeError`
+    ``eigen_tolerance`` at most 1e-10, periodic pairs and a Bloch wave vector
+    included. On a periodic model a lumped value and a wave port's ``q_port``
+    still raise, and a phase-sensitive Bloch read jumps where the largest
+    coefficient of the mode changes index. Outside that reach a gradient
+    through them raises `gfem.NonDifferentiableError` (or `gfem.DegenerateModeError`
     for a mode that is not isolated); ``error`` is not differentiable. With
     wave ports, a design region touching a wave port face raises
     `gfem.PortGeometryError`, as in a driven problem.

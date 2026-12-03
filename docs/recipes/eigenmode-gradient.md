@@ -50,11 +50,9 @@ value, grad = jax.value_and_grad(objective)(jnp.full(n, 11.45))
   are only as smooth in the design as the eigensolve is converged.
 - An eigenfrequency gradient needs no solve: for a mode `x` with wavenumber
   `k` of the operator `T(k)`, `dk/dp = -xᵀ (∂T/∂p) x / xᵀ T'(k) x`, one
-  element-wise integral per mode your objective uses, with `T'(k)` including
-  the frequency dependence of conductor surface impedance and of the
+  element-wise integral per mode your objective uses; `T'(k)` includes the
+  frequency dependence of conductor surface impedance and of the
   second-order absorbing term.
-- Next to a {term}`perfectly matched layer` the eigenfrequency gradients are
-  exact ({doc}`perfectly-matched-layer`).
 - For a field with `axes` the gradient has the field's shape, one value per
   principal axis ({doc}`anisotropic-materials`).
 
@@ -111,8 +109,8 @@ reference = modes.e_field(int(tracked(modes, reference))).coefficients
 
 - Overlaps need the same mesh topology across iterations: material designs and
   moved nodes keep it, a remesh does not.
-- Ask for a few more modes than you track, so the mode stays in the result as
-  it drifts from `target`.
+- Ask for a few more modes than you track, so it stays in the result as it
+  drifts from `target`.
 
 ## Participation ratios and port Q
 
@@ -140,11 +138,11 @@ g = jax.grad(loss)(jnp.full(n, 11.45))
   `e_field`, `field.at` and `gfem.interface_participation`, with respect to
   the materials, the sheet fill and the lumped values.
 - Each mode read through its field costs one extra linear solve, on the
-  factorization the eigensolve already made. The default `eigen_tolerance` is
-  enough: gfem polishes each such mode, and above 1e-10 the gradient raises
+  eigensolve's factorization. The default `eigen_tolerance` is enough: gfem
+  polishes each such mode, and above 1e-10 the gradient raises
   `gfem.NonDifferentiableError`.
-- Prefer `1 / q_port` to `q_port`: a gradient through an infinite `q_port`
-  raises `gfem.NonDifferentiableError`.
+- Prefer `1 / q_port` to `q_port`, which is infinite for a lossless mode and
+  then raises under `jax.grad`.
 - The dressed modes of a junction (anharmonicity, dispersive shift) build on
   the junction participation: see {doc}`quantum-metrics`.
 
@@ -152,11 +150,16 @@ g = jax.grad(loss)(jnp.full(n, 11.45))
 
 - The fill of a {py:obj}`gfem.SheetField` differentiates ({doc}`sheet-design`).
 - The mesh node coordinates differentiate, with every port surface held where
-  it was imported ({doc}`shape-gradient`).
+  it was imported ({doc}`shape-gradient`). So does the normalized
+  mode field (`e_field`, `field.at`, `gfem.interface_participation`) on
+  straight 3D meshes ({doc}`loss-budget`).
 - The {term}`lumped values <lumped value>` that enter only the operator
   differentiate (a `LumpedPort`'s `inductance` and `capacitance`, an
   `Impedance`'s `resistance`, `inductance` and `capacitance`): build the port
-  or the sheet inside the differentiated function.
+  or the sheet inside the differentiated function. `principal_participation`
+  differentiates by them too.
+- Periodic and Bloch eigenmodes differentiate their mode-field outputs too
+  ({doc}`periodic-cell`).
 - The numbers of a permittivity law differentiate the eigenfrequency and Q; by
   them, participations, port Q and the mode field raise
   `gfem.NonDifferentiableError` ({doc}`dispersive-materials`).
@@ -179,12 +182,11 @@ How gfem itself is checked: {doc}`../verification`.
   nearer pair, or a mode whose polishing did not converge raises
   `gfem.DegenerateModeError`, also for a symmetric objective: separate the
   modes in the design, or build the objective from frequencies.
-- **Mode-field exceptions.** The mode field raises with respect to node
-  coordinates (use finite differences over moved meshes, {doc}`loss-budget`).
-  Periodic and Bloch models, `linear_solver` other than
-  `"direct"`, `device="cuda"`, `result.error` and MPI ranks raise for a
-  mode-field gradient; the frequencies still differentiate
-  ({doc}`../capabilities`).
+- **Mode-field exceptions.** `linear_solver` other than `"direct"`,
+  `device="cuda"`, `result.error`, MPI ranks, curved meshes and 2D vector
+  fields raise for a mode-field gradient; the frequencies still differentiate
+  ({doc}`../capabilities`). On a periodic or Bloch model a lumped value and a
+  wave port's `q_port` also raise.
 - **Wave ports.** A design region touching a wave port face raises
   `gfem.PortGeometryError`; a driven solve differentiates it. A wave port's
   `q_port` raises `gfem.NonDifferentiableError` for a mode with no amplitude

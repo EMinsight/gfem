@@ -54,9 +54,9 @@ properties and `gfem.SheetField` fills for an isolated mode (see the
 "Differentiate eigenfrequencies, Q and participation ratios" recipe), and
 with the mesh node coordinates for a straight mesh with the port surfaces
 held (`gfem.interface_participation` and point reads of an eigenmode field).
-Other mesh-node gradients raise `gfem.NonDifferentiableError`: for a shape
-derivative of such a measurement, take finite differences of it over meshes
-moved by `gfem.shape.boundary_morph`.
+A curved mesh, or a port surface that moves, raises
+`gfem.NonDifferentiableError`; for a shape derivative, move the nodes with
+`gfem.shape.boundary_morph`.
 """
 
 from __future__ import annotations
