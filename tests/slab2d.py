@@ -21,12 +21,17 @@ def write_slab(
     h_core: float,
     h_clad: float,
     length: float = 0.2,
+    n_x: int = 2,
+    split_core: bool = False,
 ) -> Path:
     """A slab of thickness ``thick`` ("core") in "clad" to ``clear`` beyond each face.
 
     Cells are at most ``h_core`` in the core and ``h_clad`` outside; lengths in um.
     Line "port1" is at $x = 0$, "port2" at $x$ = ``length``, "outer" runs along
-    $y = \\pm Y$. A gmsh msh 2.2 ASCII file.
+    $y = \\pm Y$. A gmsh msh 2.2 ASCII file. ``n_x`` is the number of cell
+    columns along $x$; with ``split_core`` the core is three regions,
+    "core_left", "core_mid" and "core_right": the first and last quarter of the
+    columns and the half between.
     """
     half = thick / 2
     n_core = max(1, int(np.ceil(half / h_core - 1e-9)))
@@ -35,7 +40,9 @@ def write_slab(
         [np.linspace(0, half, n_core + 1), half + np.linspace(0, clear, n_clad + 1)[1:]]
     )
     ys = np.concatenate([-up[::-1], up[1:]])
-    xs = np.array([0.0, length / 2, length])
+    xs = np.linspace(0, length, n_x + 1)
+    if n_x == 2:
+        xs = np.array([0.0, length / 2, length])
     ny = len(ys)
 
     def node(i, j):
@@ -46,6 +53,9 @@ def write_slab(
     for i in range(len(xs) - 1):
         for j in range(ny - 1):
             tag = 1 if abs(0.5 * (ys[j] + ys[j + 1])) < half else 2
+            if split_core and tag == 1:
+                # left, middle and right quarters-half-quarters of the core
+                tag = 6 if i < n_x // 4 else 7 if i >= n_x - n_x // 4 else 8
             a, b, c, d = node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)
             elements += [(2, tag, (a, b, c)), (2, tag, (a, c, d))]
     for j in range(ny - 1):
@@ -61,7 +71,12 @@ def write_slab(
         "$PhysicalNames",
         str(len(NAMES)),
     ]
-    text += [f'{dim} {tag} "{name}"' for dim, tag, name in NAMES]
+    names = NAMES
+    if split_core:
+        names = [n for n in NAMES if n[2] != "core"]
+        names += [(2, 6, "core_left"), (2, 7, "core_right"), (2, 8, "core_mid")]
+    text = [*text[:4], str(len(names))]
+    text += [f'{dim} {tag} "{name}"' for dim, tag, name in names]
     text += ["$EndPhysicalNames", "$Nodes", str(len(nodes))]
     text += [f"{k} {float(x)!r} {float(y)!r} 0" for k, x, y in nodes]
     text += ["$EndNodes", "$Elements", str(len(elements))]

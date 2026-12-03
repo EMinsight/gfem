@@ -978,6 +978,15 @@ def power_flow(
     beside it does, so a sheet lying on the surface counts as outside.
     A side may cross or touch a `gfem.Periodic` pair.
 
+    On a 2D model the elements are triangles and ``side`` a set of area
+    regions or a predicate on the ``(n_triangles, 2)`` centroids in m; the
+    field is the ``Ez`` or ``Hz`` of a 2D driven solve and the power is in W
+    per metre along z, the fraction of the 1 W/m fed at the excited port.
+    The surface is read on the triangles that share a vertex with the
+    side, and the identity is the same residual one (the Hz power is the Ez
+    one under duality, with :math:`\varepsilon_0` for :math:`\mu_0`). The
+    node coordinates are not differentiable on 2D.
+
     With a perfectly matched layer (`gfem.PML`), ``side`` set to the layer
     regions gives the power they absorb, with the stretch the field was
     solved with; a side whose surface cuts through the layer has no
@@ -1054,7 +1063,6 @@ def power_flow(
     from gfem._field import Field
     from gfem.model import Model
 
-    refuse_entry(getattr(field, "mesh", None), "power_flow")
     if not isinstance(field, Field):
         raise TypeError(f"power_flow needs a gfem.Field, got {type(field).__name__}.")
     if not isinstance(model, Model):
@@ -1431,9 +1439,7 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
             coefficients), or was not solved on ``model``; or a name is
             both a volume region and a sheet surface.
         NotImplementedError: A region has a complex ``mu_r`` (magnetic loss
-            is not heat in this version), or the model is
-            2D (pose the driven solve on the slab of
-            `gfem.Mesh.from_gmsh_cross_section`).
+            is not heat in this version).
         gfem.MeshRefinementUnsupportedError: Called while an objective is
             classified for `gfem.refine_mesh`.
         gfem.DistributedUnsupportedError: The field is a piece across ranks.
@@ -1444,6 +1450,8 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     from gfem._engine.heat import sheet_surfaces
     from gfem._heat import heated_regions, loss_matrices
 
+    if getattr(getattr(field, "mesh", None), "dim", None) == 2:
+        return _dissipated_power_2d(field, model)
     check_heat_field(field, model, "dissipated_power")
 
     sheets = sheet_surfaces(model)
@@ -1458,6 +1466,35 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     for name in sheets:
         out[name] = jnp.sum(faces[mesh.elements(name)])
     return out
+
+
+def _dissipated_power_2d(field: Field, model: Model) -> dict[str, jax.Array]:
+    """`dissipated_power` of a 2D driven field (`gfem._heat2d`)."""
+    from gfem._field import Field
+    from gfem.model import Model
+
+    if not isinstance(field, Field):
+        raise TypeError(
+            f"dissipated_power needs a gfem.Field, got {type(field).__name__}."
+        )
+    if not isinstance(model, Model):
+        raise TypeError(
+            f"dissipated_power needs model= a gfem.Model, got {type(model).__name__}."
+        )
+    if _objective.recording() is not None:
+        raise MeshRefinementUnsupportedError(
+            "dissipated_power",
+            "The objective reads gfem.dissipated_power, whose error is not "
+            "estimated in this version: refine on the S-parameters or on "
+            "gfem.power_flow instead.",
+        )
+    _check_driven(field, "dissipated_power")
+    from gfem._heat import heated_regions
+
+    heat2d = importlib.import_module("gfem._heat2d")
+    regions = heated_regions(field, model)
+    heat2d.check_magnetic_loss(model, regions)
+    return heat2d.absorbed(field, model, regions)
 
 
 def check_heat_field(field: Any, model: Any, who: str) -> None:
@@ -2534,22 +2571,39 @@ def _check_time_harmonic(field: Field, who: str, *, static: str) -> None:
         )
 
 
-def _check_driven(field: Field) -> None:
+def _check_driven(field: Field, who: str = "power_flow") -> None:
     """Raise unless ``field`` is a driven electric field.
+
+    On a 2D mesh the field is the scalar of a 2D driven solve: ``Ez`` or ``Hz``
+    in ``"h1"``.
 
     Raises:
         ValueError: Another quantity or space, real coefficients, or an
             ``omega`` that is missing or complex.
     """
-    _check_time_harmonic(field, "power_flow", static="solve a gfem.Driven problem")
+    if field.mesh.dim == 2:
+        if field.quantity not in ("Ez", "Hz") or field.space != "h1":
+            raise ValueError(
+                f"{who} on a 2D model needs the field of a 2D driven solve "
+                "(quantity 'Ez' or 'Hz' in 'h1'), got quantity "
+                f"{field.quantity!r} in {field.space!r}: pass result.e_field(f) "
+                "of a gfem.Driven solve."
+            )
+        if field.omega is None:
+            raise ValueError(
+                f"{who} needs a time-harmonic field; this one is static "
+                "(omega is None): solve a gfem.Driven problem."
+            )
+    else:
+        _check_time_harmonic(field, who, static="solve a gfem.Driven problem")
     if jnp.iscomplexobj(field.omega):
         raise ValueError(
-            "power_flow needs a driven field with a real omega; eigenmode fields "
+            f"{who} needs a driven field with a real omega; eigenmode fields "
             "have no time-averaged power flow (complex omega, arbitrary "
             "normalization)."
         )
     if not field.is_complex:
         raise ValueError(
-            "power_flow needs a complex phasor field, got real coefficients: "
+            f"{who} needs a complex phasor field, got real coefficients: "
             "solve a gfem.Driven problem."
         )
