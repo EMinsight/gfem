@@ -272,24 +272,24 @@ def _gmres(
 
 
 def polish(eop: EigenOperator, mode: Refined, gap: float, *, index: int) -> Refined:
-    """Mode polishing: Newton corrections of a converged mode on live factors.
+    r"""Mode polishing: Newton corrections of a converged mode on live factors.
 
-    Each step solves ``T(k) d = -T(k) x`` (`deflated_solve`, stop
-    `POLISH_STOP`, accept `POLISH_ACCEPT`), sets ``x <- x + d`` and takes
-    ``k`` from the Rayleigh functional. Steps repeat while ``|d| > 1e-4
-    |x|``, at most `POLISH_STEPS`. The mode keeps its refinement's step
-    count; its error is the polished pair's backward error.
+    Each step solves :math:`T(k) d = -T(k) x` (`deflated_solve`, stop
+    `POLISH_STOP`, accept `POLISH_ACCEPT`), sets :math:`x \leftarrow x + d`
+    and takes :math:`k` from the Rayleigh functional. Steps repeat while
+    :math:`|d| > 10^{-4} |x|`, at most `POLISH_STEPS`. The mode keeps its
+    refinement's step count; its error is the polished pair's backward error.
 
     A mode with a left eigenvector (``mode.y``, a non-symmetric operator:
     a Bloch wave vector) is polished two-sided: each step also solves
-    ``T(k)^T e = -T(k)^T y`` for the left vector, ``k`` is the two-sided
-    Rayleigh functional of the pair, the steps stop on the larger
+    :math:`T(k)^T e = -T(k)^T y` for the left vector, :math:`k` is the
+    two-sided Rayleigh functional of the pair, the steps stop on the larger
     correction, and the error is the larger backward error. The adjoint
     reads the left vector, so it needs its own polish.
 
     Raises:
         EigenmodeConvergenceError: The last step's correction is still
-            above ``1e-4 |x|``.
+            above :math:`10^{-4} |x|`.
         LinearSolverConvergenceError: A step's solve was not accepted.
     """
     norm = eop.layout.state_norm
