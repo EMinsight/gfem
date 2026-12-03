@@ -1,4 +1,4 @@
-r"""The far field against closed forms, at order 3.
+r"""The far field against closed forms, at order 3 (T31 at order 4).
 
 - T11: a Hertzian dipole in vacuum (:math:`h = \lambda/6`, a
   :math:`\lambda/3` layer): its pattern :math:`F = k^2 p_\perp
@@ -253,6 +253,12 @@ def test_t30_the_intensity_over_glass_integrates_to_the_radiated_power(half_spac
 
 SLAB_AT = np.array([0.47, 0.53, fsc.SLAB_THICKNESS + 0.21]) * fsc.UM
 T31_MOMENTS = {"z": (0, 0, P), "x": (P, 0, 0)}
+#: Order 4: the pattern error is the order's, not the slab's. Measured
+#: 2026-12-03 on MN5, 6 cells per um, PML 2/6 um, z dipole: 6.0e-3 at order 3,
+#: unchanged (6.1e-3) with the slab split into 2, 3 or 4 cells or a 1/2 um
+#: PML, 3.5e-3 with 9 cells per um in the air; 2.1e-4 at order 4, 8.3e-6 at
+#: order 5. Order 4 solves in 17 s at 8 threads (7 GB), order 3 in 5 s.
+T31_OPTIONS = gfem.SolverOptions(order=4, linear_solver="direct")
 
 
 @pytest.fixture(scope="module")
@@ -263,7 +269,7 @@ def grounded_slab(tmp_path_factory):
         for name, moment in T31_MOMENTS.items()
     ]
     problem = gfem.Driven(fsc.F0, sources=dipoles, keep_fields=True)
-    return model, gfem.solve(model, problem, options=OPTIONS)
+    return model, gfem.solve(model, problem, options=T31_OPTIONS)
 
 
 def _slab_reference(rhat, moment):
@@ -278,14 +284,13 @@ def _slab_reference(rhat, moment):
 
 
 #: Upper pattern of the grounded slab over its peak, 8 polar nodes of the
-#: upper segment x 16 azimuths. Measured 2026-12-03 on MN5, order 3, 6 cells per
-#: um, PML 2/6 um: 6.0e-3 (z), 1.2e-3 (x). The slab is one cell thick, which
-#: puts the z dipole's TM0 coupling beyond the 3.8e-3 of the half-space.
-#: Gate 3 x measured.
-T31_PATTERN_GATE = 1.8e-2
+#: upper segment x 16 azimuths. Measured 2026-12-03 on MN5, order 4, 6 cells per
+#: um, PML 2/6 um: 2.1e-4 (z), 1.4e-4 (x). Gate 3 x measured.
+T31_PATTERN_GATE = 6.5e-4
 #: The upper intensity integral against the closed form's (the same
-#: quadrature on both). Measured: +3.2e-3 (z), +1.1e-4 (x). Gate 3 x measured.
-T31_POWER_GATE = 1e-2
+#: quadrature on both). Measured 2026-12-03, order 4, same mesh: +1.5e-4 (z),
+#: -1.2e-5 (x). Gate 3 x measured.
+T31_POWER_GATE = 5e-4
 
 
 def test_t31_a_dipole_over_a_grounded_slab_radiates_its_airy_pattern(grounded_slab):
@@ -318,8 +323,8 @@ def test_t31_the_intensity_above_a_grounded_slab_is_the_closed_forms(grounded_sl
         guided[name] = 1 - closed / float(ff.radiated_power[0])
     assert max(abs(e) for e in errors.values()) < T31_POWER_GATE, errors
     # the slab guides a TM0 mode: the radiated power exceeds what the upper
-    # half-space carries by 70 % (z) and 8 % (x) measured, 8 x the power gate
-    # or more
+    # half-space carries by 70 % (z) and 8 % (x) measured, 160 x the power
+    # gate or more
     assert min(guided.values()) > 0, guided
 
 
