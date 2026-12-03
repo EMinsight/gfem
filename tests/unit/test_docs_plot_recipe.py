@@ -62,9 +62,10 @@ def workdir(page):
     return page[0]
 
 
-def test_the_page_downloads_the_tutorial_mesh():
+def test_the_page_fetches_the_tutorial_mesh():
     first = dp.examples(PAGE.read_text(encoding="utf-8"))[0]
-    assert f'url = "{dp.MESH_URL}"' in first.code
+    assert 'gfem.data.fetch("line.msh")' in first.code
+    assert dp.repo_file("line.msh").is_file()
 
 
 def test_the_page_names_the_extra_and_shows_no_output_block():
