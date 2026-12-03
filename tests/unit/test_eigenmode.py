@@ -55,6 +55,7 @@ from gfem._engine.runtime import task_manager
 from gfem._linalg import prepare
 from gfem._linalg.base import PlannedHandle
 from gfem._linalg.krylov_handle import KrylovHandle
+from gfem._linalg.layout import ONE_PROCESS
 
 
 @pytest.fixture(scope="module")
@@ -563,6 +564,59 @@ def _count_shift_prepares(monkeypatch) -> list[int]:
 
     monkeypatch.setattr("gfem._linalg.prepare", spy)
     return calls
+
+
+class _LinearStub:
+    """``T(k) = diag(lam) - k I``: residual inverse iteration on its exact factors.
+
+    At shift 0 the error of the pair at ``lam[0]`` contracts by
+    ``lam[0] / lam[1]`` per step.
+    """
+
+    general = False
+    nonpolynomial = ()
+    layout = ONE_PROCESS
+
+    def __init__(self, lam):
+        self.lam = np.asarray(lam, dtype=complex)
+        self.free = np.ones(len(lam), dtype=bool)
+        self.shift = 0j
+        self.reshifts: list[complex] = []
+
+    def apply(self, k, x):
+        return self.lam * x - k * x
+
+    def solve(self, b):
+        return b / (self.lam - self.shift)
+
+    def reshift(self, k, **_):
+        self.shift = complex(k)
+        self.reshifts.append(self.shift)
+
+    def rayleigh(self, x, k, *, left=None):  # noqa: ARG002
+        return complex((x * self.lam) @ x / (x @ x))
+
+    def backward_error(self, k, x):
+        den = (np.max(np.abs(self.lam)) + abs(k)) * np.linalg.norm(x)
+        return float(np.linalg.norm(self.apply(k, x)) / den)
+
+
+@pytest.mark.parametrize(("steps", "reshifted"), [(30, True), (60, False)])
+def test_a_slowly_converging_pair_is_refactorized_at_its_k_when_it_would_miss(
+    monkeypatch, steps, reshifted
+):
+    # contraction 0.66 a step: 37 steps from 1e-3 to 1e-10, which no
+    # stall reshift shortens (0.66^2 < 0.5); with no reshift budget left, a
+    # pair that would miss the tolerance in its steps is still refactorized
+    monkeypatch.setattr("gfem._eigen.refine.MAX_SHIFTS", 0)
+    stub = _LinearStub([1.0, 1 / 0.66, 5.0, 10.0])
+    x = np.array([1.0, 1e-2, 1e-3, 1e-3], dtype=complex)
+    mode = refine(stub, 1.0, x, tolerance=1e-10, max_iterations=steps)
+    assert mode.converged
+    assert mode.k == pytest.approx(1.0, abs=1e-9)
+    assert bool(stub.reshifts) is reshifted
+    if reshifted:
+        assert mode.iterations < 15
 
 
 @pytest.mark.parametrize(
