@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from gfem._engine.incident import IncidentColumns
+    from gfem._engine.port_network import PortNetwork
 
 
 class IncidentExpansion:
@@ -63,6 +64,29 @@ class IncidentExpansion:
         r""":math:`W\,t(\omega)`, ``(N, n_sources)``: the expanded :math:`\chi\Pi w`."""
         w = self.vectors.reshape(self.vectors.shape[0], self.terms, self.n_sources)
         return np.tensordot(w, self.weights(omega), axes=(1, 0))
+
+    def outgoing(self, ports: PortNetwork, omegas: Sequence[float]) -> list[np.ndarray]:
+        r"""The ports' reading of :math:`W\,t(\omega)` at each of ``omegas``.
+
+        The projection of :math:`W` on the ports' output terms is formed
+        once, so each frequency costs the weights' contraction alone: the
+        same as ``ports.outgoing(omega, self.at(omega))``.
+
+        Returns:
+            Per frequency, ``(n_ports, n_sources)``.
+        """
+        pair = ports.layout.pair
+        projected = [
+            t.project(self.vectors, pair).reshape(-1, self.terms, self.n_sources)
+            for t in ports.outputs
+        ]
+        return [
+            ports.reduced_functional(
+                omega,
+                [np.tensordot(p, self.weights(omega), axes=(1, 0)) for p in projected],
+            )
+            for omega in omegas
+        ]
 
     def affine_terms(self, columns: Sequence[int], width: int) -> list[AffineTerm]:
         r"""The load as `AffineTerm` blocks, the sources in block columns ``columns``.
