@@ -27,10 +27,17 @@ jobs share a tier. Tests are dealt longest first to the least-loaded shard, by t
 seconds recorded in tests/durations.json (see tests/shards.py); a test the file
 does not know costs the median of the positive recorded times.
 
+After each test module, gfem drops what it keeps between solves and the freed heap
+goes back to the system, so one module's factorizations do not stay resident
+under the next modules of a shard.
+
 A test whose recorded duration is `SLOW_SECONDS` or more, or that carries a hand
 ``@pytest.mark.slow``, is marked ``slow``, so ``-m "not slow"`` leaves it out.
 """
 
+import ctypes
+import ctypes.util
+import gc
 import os
 import sys
 from pathlib import Path
@@ -163,6 +170,34 @@ def _skip_without_mpi(items: list[pytest.Item]) -> None:
     if reason is not None:
         for item in marked:
             item.add_marker(pytest.mark.skip(reason=reason))
+
+
+def _return_freed_heap() -> None:
+    """Give the heap glibc keeps after frees back to the system (Linux only)."""
+    if not sys.platform.startswith("linux"):
+        return
+    name = ctypes.util.find_library("c")
+    trim = getattr(ctypes.CDLL(name), "malloc_trim", None) if name else None
+    if trim is not None:
+        trim(0)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _release_memory_after_module():
+    """Free gfem's kept solves once a module's tests and fixtures are done.
+
+    By default gfem keeps factorizations and discretizations between solves, up to
+    half of the process's memory. A shard runs many modules in one process, so
+    what earlier modules left kept adds to the peak of a later heavy solve: on a
+    16 GB runner that sum ran out of memory. Module-scoped fixtures of the module
+    are torn down before this one, so their results are gone too.
+    """
+    yield
+    release = getattr(sys.modules.get("gfem.solve"), "release_memory", None)
+    if release is not None:
+        release()
+    gc.collect()
+    _return_freed_heap()
 
 
 @pytest.fixture(autouse=True)
