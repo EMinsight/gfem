@@ -18,6 +18,7 @@ import ngsolve as ngs
 import numpy as np
 import pytest
 from ranks import RanksFailed, on_ranks, on_ranks_argv
+from strip2d import write_strip
 
 import gfem
 from gfem import _mpi, _petsc
@@ -339,6 +340,28 @@ def _error_then_a_collective(call):
     except Exception as err:  # noqa: BLE001 - the test reads it
         return type(err).__name__, str(err), _world().allreduce(1)
     return None, None, _world().allreduce(1)
+
+
+def _solve_2d_under_a_launcher(directory):
+    mesh = gfem.Mesh.from_gmsh(Path(directory) / "strip.msh", length_unit="um")
+    model = gfem.Model(
+        mesh,
+        materials={name: gfem.Material(eps_r=2.0) for name in "abc"},
+        boundaries=(gfem.PEC("outer"),),
+    )
+    return _error_then_a_collective(
+        lambda: gfem.solve(model, gfem.Driven(1e9, polarization="Ez"))
+    )
+
+
+def test_a_2d_solve_under_a_launcher_raises_on_every_rank(tmp_path):
+    # no comm=: the launcher alone makes the solve one of several processes
+    write_strip(tmp_path / "strip.msh")
+    got = on_ranks(_solve_2d_under_a_launcher, tmp_path, ranks=2, limit=120)
+    for kind, message, count in got:
+        assert kind == "NotImplementedError"
+        assert "mpiexec or srun" in message
+        assert count == 2
 
 
 def _write_under_a_file(directory, out):
