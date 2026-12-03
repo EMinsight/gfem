@@ -563,6 +563,15 @@ def polynomial_law(law: Any) -> bool:
     )
 
 
+def _meets_layer(stretch: Stretch | None, mask: np.ndarray) -> bool:
+    """Whether a region's tetrahedra (``mask``) include a layer tetrahedron.
+
+    The metric is the identity off the layer, so a region wholly outside it
+    keeps its plain scalar coefficient.
+    """
+    return stretch is not None and bool(mask[stretch.layers.elements].any())
+
+
 def susceptibility_pieces(
     model: Model,
     built: EngineMesh,
@@ -596,8 +605,9 @@ def susceptibility_pieces(
     for lr in dispersion.law_regions(model):
         values = lr.mask.astype(float)
         cf = coefficient(built, values)
-        if metric is not None:
-            cf = metric.compose(cf)
+        region_metric = metric if _meets_layer(stretch, lr.mask) else None
+        if region_metric is not None:
+            cf = region_metric.compose(cf)
         law = lr.law
 
         def theta(w: complex, law: Any = law) -> complex:
@@ -623,7 +633,7 @@ def susceptibility_pieces(
                 kind="value",
                 coefficient=cf,
                 values=values,
-                stretch=metric,
+                stretch=region_metric,
                 frequency_class=(
                     "polynomial" if polynomial_law(law) else "nonpolynomial"
                 ),
@@ -664,8 +674,9 @@ def blend_pieces(
     for br in dispersion.blend_regions(model):
         for part in dispersion.blend_parts(br):
             cf = coefficient(built, part.c)
-            if metric is not None:
-                cf = metric.compose(cf)
+            region_metric = metric if _meets_layer(stretch, br.mask) else None
+            if region_metric is not None:
+                cf = region_metric.compose(cf)
 
             def theta(w: complex, part: Any = part) -> complex:
                 return -k2(w) * part.chi(w)
@@ -681,7 +692,7 @@ def blend_pieces(
                     kind="value",
                     coefficient=cf,
                     values=part.c,
-                    stretch=metric,
+                    stretch=region_metric,
                     frequency_class="nonpolynomial",
                     d_theta=d_theta,
                     derivatives={

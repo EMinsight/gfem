@@ -14,8 +14,9 @@ import pytest
 
 import gfem
 from gfem import _pml
-from gfem._engine import dispersion
-from gfem._engine.stretch import pml_tensor, stretch_metric
+from gfem._engine import dispersion, terms
+from gfem._engine.mesh import to_ngsolve
+from gfem._engine.stretch import pml_tensor, stretch_factors, stretch_metric
 
 AIR = gfem.Material()
 
@@ -90,24 +91,27 @@ def test_the_metric_composes_the_transformation_optics_congruence(tmp_path, kind
     cf_diag = ngs.CF(tuple(complex(v) for v in diag.ravel()), dims=(3, 3))
     lam, lam_inv = pml_tensor(stretch, scale=1e-6)
     composed, composed_diag = metric.compose(cf), metric.compose(cf_diag)
-    # smax = -3 ln(1e-4) / (2 k_ref d) with k_ref d = pi (d = 0.5 um)
-    smax = -3 * math.log(1e-4) / (2 * math.pi)
-    for point, depths in [
-        ((0.5, 0.5, 0.5), (0.0, 0.0, 0.0)),
-        ((1.25, 0.5, 0.5), (0.25, 0.0, 0.0)),
-        ((1.4, -0.2, 0.3), (0.4, 0.2, 0.0)),
-        ((1.1, -0.3, 1.45), (0.1, 0.3, 0.45)),
+    factors = stretch_factors(stretch, 1e-6)
+    for point in [
+        (0.5, 0.5, 0.5),
+        (1.25, 0.5, 0.5),
+        (1.4, -0.2, 0.3),
+        (1.1, -0.3, 1.45),
     ]:
-        s = 1 - 1j * smax * (np.array(depths) / 0.5) ** 2
+        mp = mesh(*point)
+        # the reference reads the very factors the coefficient reads, at the
+        # mesh point (coordinates as netgen reconstructs them), so only the
+        # operation chains differ
+        s = np.array([complex(f(mp)) for f in factors])
         jac = np.diag(s)
         inv = np.linalg.inv(jac)
         det = np.prod(s)
         want = det * inv @ c @ inv if kind == "value" else jac @ c @ jac / det
-        mp = mesh(*point)
         got = np.array(composed(mp)).reshape(3, 3)
-        # per entry, relative: the CF forms one product M_ij C_ij with M_ij
-        # from at most one product and one quotient of the s_i (about 7u at
-        # worst per complex operation chain), the numpy reference three
+        # per entry, relative: both sides start from the same s_i, so only
+        # operation chains differ: the CF forms one product M_ij C_ij with
+        # M_ij from at most one product and one quotient of the s_i (about 7u
+        # at worst per complex operation chain), the numpy reference three
         # operations of 2-5u each (det, two quotients, one product), so
         # the two differ by at most ~25u; 64u leaves a 2.5x margin
         np.testing.assert_allclose(got, want, rtol=64 * U, atol=0)
@@ -118,8 +122,8 @@ def test_the_metric_composes_the_transformation_optics_congruence(tmp_path, kind
         factor = lam if kind == "value" else lam_inv
         want_diag = np.array(factor(mp)).reshape(3, 3) @ diag
         got_diag = np.array(composed_diag(mp)).reshape(3, 3)
-        # two complex products per entry: 2 * 3u, then the PML tensor's own
-        # chain: 64u again covers both
+        # the PML tensor is built from the same factors at the same point;
+        # two complex products per entry (2 * 3u) remain: 64u covers them
         np.testing.assert_allclose(got_diag, want_diag, rtol=64 * U, atol=0)
         # an isotropic coefficient keeps C * Lambda^{+-1}
         iso = np.array(metric.compose(ngs.CF(2.5))(mp)).reshape(3, 3)
@@ -190,6 +194,38 @@ def test_with_material_accepts_a_field_in_the_layer(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model.with_material("pml", gfem.MaterialField.uniform("pml", AIR))
+
+
+def _interior_law_pieces(tmp_path, material, layer_material):
+    mesh = gfem.Mesh.from_gmsh(pml_cases.slab_line(tmp_path / "slab.msh"))
+    model = gfem.Model(
+        mesh,
+        materials={"air": AIR, "slab": material, "pml": layer_material},
+        pml=gfem.PML("pml"),
+    )
+    stretch = _pml.Stretch(model._layers, 1e-4, _pml.C0 / 1e-6)
+    built = to_ngsolve(mesh)
+    out = terms.susceptibility_pieces(model, built, 2, stretch=stretch)
+    return out + terms.blend_pieces(model, built, 2, stretch=stretch)
+
+
+def test_a_law_region_off_the_layer_is_not_stretched(tmp_path):
+    ones = np.ones(
+        len(
+            gfem.Mesh.from_gmsh(pml_cases.slab_line(tmp_path / "n.msh")).elements(
+                "slab"
+            )
+        )
+    )
+    blend = gfem.MaterialField.interpolate(ones, AIR, gfem.Material(eps_r=LAW))
+    for interior in (gfem.Material(eps_r=LAW), blend):
+        pieces = _interior_law_pieces(tmp_path, interior, AIR)
+        assert pieces
+        assert all(p.stretch is None and not p.position for p in pieces)
+    # negative control: the same law in the layer is stretched
+    pieces = _interior_law_pieces(tmp_path, AIR, gfem.Material(eps_r=LAW))
+    assert pieces
+    assert all(p.stretch is not None and p.position for p in pieces)
 
 
 # --- U-K: the energy check skips the layer -------------------------------------------
