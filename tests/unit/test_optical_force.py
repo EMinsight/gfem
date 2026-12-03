@@ -754,7 +754,7 @@ def test_the_wrench_maps_over_fields_and_compiles(cavity):
     )
 
 
-def test_the_node_coordinates_the_shell_material_and_a_reduced_field_raise_by_name(
+def test_the_node_coordinates_and_the_shell_material_raise_by_name(
     cavity,
 ):
     x = jnp.asarray(cavity.mesh.nodes)
@@ -796,15 +796,6 @@ def test_the_node_coordinates_the_shell_material_and_a_reduced_field_raise_by_na
         jax.grad(predicate)(1.0)
     with pytest.raises(TypeError, match=r"optical_force.*jax\.jit.*region"):
         jax.jit(predicate)(1.0)
-
-    reduced = dataclasses.replace(cavity.field, _reduced=True)
-
-    def through(c):
-        field = dataclasses.replace(reduced, coefficients=c)
-        return gfem.optical_force(field, "block", model=cavity.model).force[0]
-
-    with pytest.raises(gfem.NonDifferentiableError, match="adaptive sweep"):
-        jax.grad(through)(reduced.coefficients)
 
 
 def test_an_input_the_force_does_not_read_has_an_exact_zero_gradient(cavity):

@@ -363,10 +363,12 @@ EXPECTED |= {
     for out in sorted({out for name, out, _ in EXPECTED if name == "driven"})
     for kind in [("nodes",), *(("law", "cell", *k[2:]) for k in LAW_KINDS)]
 }
-# Adaptive sweep (frozen samples, so it traces): S and the kept fields'
-# reduced coordinates differentiate like the uniform sweep's S and fields.
-# The reduced basis is frozen by definition of the gradient, so a cotangent
-# on it raises for every input the solve reads.
+# Adaptive sweep (frozen samples, so it traces): S differentiates like the
+# uniform sweep's. The kept fields differentiate through their cotangent
+# carrier, read as `e_fields[k].coefficients` (the adaptive field gradients
+# test checks them against the uniform sweep). The reduced basis and the
+# coordinates on it are frozen by definition of the gradient, so a cotangent
+# on either raises for every input the solve reads.
 ADAPTIVE = gfem.Driven(
     frequency=(4e9, 5e9, 6e9), sweep="adaptive", samples=(4e9, 6e9), keep_fields=5e9
 )
@@ -374,7 +376,7 @@ EXPECTED |= {
     ("driven_adaptive", out, kind): (
         (
             RAISES
-            if out == "e_fields.basis"
+            if out in ("e_fields.basis", "e_fields.coordinates")
             else GRADIENT
             if out in _NODE_DEPENDENT
             else ZERO
@@ -383,9 +385,9 @@ EXPECTED |= {
         else ZERO
         if kind[2] not in EM_PROPERTIES
         else GRADIENT
-        if out in ("s.values", "e_fields.coordinates")
+        if out == "s.values"
         else RAISES
-        if out == "e_fields.basis"
+        if out in ("e_fields.basis", "e_fields.coordinates")
         else ZERO
     )
     for out in (
@@ -398,17 +400,17 @@ EXPECTED |= {
     )
     for kind in [("nodes",)] + [("material", "dielectric", p) for p in ALL_PROPERTIES]
 }
-# The law line on the adaptive sweep: the law's leaves
-# differentiate S and the kept fields' reduced coordinates, like the host's
-# material; the frozen basis raises; the other inputs as `driven_adaptive`.
+# The law line on the adaptive sweep: the law's leaves differentiate S, like
+# the host's material; the frozen basis and the coordinates on it raise; the
+# other inputs as `driven_adaptive`.
 EXPECTED |= {
     ("driven_law_adaptive", out, kind): (
         EXPECTED[("driven_adaptive", out, kind)]
         if kind[0] != "law"
         else GRADIENT
-        if out in ("s.values", "e_fields.coordinates")
+        if out == "s.values"
         else RAISES
-        if out == "e_fields.basis"
+        if out in ("e_fields.basis", "e_fields.coordinates")
         else ZERO
     )
     for out in (
@@ -1098,9 +1100,9 @@ EXPECTED |= {
         EXPECTED[("driven_adaptive", out, ("nodes",))]
         if kind == ("nodes",)
         else GRADIENT
-        if out in ("s.values", "e_fields.coordinates")
+        if out == "s.values"
         else RAISES
-        if out == "e_fields.basis"
+        if out in ("e_fields.basis", "e_fields.coordinates")
         else ZERO
     )
     for out in (
@@ -3847,6 +3849,24 @@ def _out_greedy_adaptive_sweep(request):
     jax.make_jaxpr(jax.grad(objective))(eps)
 
 
+def _out_adaptive_field_coordinates(request):
+    # the coordinates on the frozen basis have no design derivative: the fields do
+    model = request.getfixturevalue("wave_model")
+    problem = gfem.Driven(
+        frequency=(18e9, 20e9, 22e9),
+        sweep="adaptive",
+        samples=(18e9, 22e9),
+        keep_fields=20e9,
+    )
+    eps = model.materials["core"].eps_r
+
+    def objective(e):
+        m = model.with_material("core", gfem.MaterialField(eps_r=e))
+        return jnp.sum(jnp.abs(gfem.solve(m, problem).e_fields.coordinates))
+
+    jax.make_jaxpr(jax.grad(objective))(eps)
+
+
 def _out_forward_mode(request):
     # reverse mode only: jax.jvp of a solve is JAX's own TypeError
     model = request.getfixturevalue("model")
@@ -3882,25 +3902,6 @@ def _out_adaptive_sweep_field_in_the_node_coordinates(request):
         return jnp.sum(jnp.abs(field.at(points)) ** 2)
 
     jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
-
-
-def _out_electric_energy_of_a_reduced_field(request):
-    # an adaptive sweep's basis holds no adjoint of the energy
-    model = request.getfixturevalue("wave_model")
-    problem = gfem.Driven(
-        frequency=(18e9, 20e9, 22e9),
-        sweep="adaptive",
-        samples=(18e9, 22e9),
-        keep_fields=20e9,
-    )
-    eps = model.materials["core"].eps_r
-
-    def objective(e):
-        m = model.with_material("core", gfem.MaterialField(eps_r=e))
-        field = gfem.solve(m, problem).e_field(20e9, "p1")
-        return gfem.electric_energy(field, model=m)["core"]
-
-    jax.make_jaxpr(jax.grad(objective))(eps)
 
 
 def _out_power_flow_of_a_material_in_its_layer(request):
@@ -4039,25 +4040,6 @@ def _out_current_moments_of_a_traced_design(request):
     jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.materials["scat"].eps_r))
 
 
-def _out_power_flow_of_a_reduced_field(request):
-    # an adaptive sweep's basis holds no adjoint of the power
-    model = request.getfixturevalue("wave_model")
-    problem = gfem.Driven(
-        frequency=(18e9, 20e9, 22e9),
-        sweep="adaptive",
-        samples=(18e9, 22e9),
-        keep_fields=20e9,
-    )
-    eps = model.materials["core"].eps_r
-
-    def objective(e):
-        m = model.with_material("core", gfem.MaterialField(eps_r=e))
-        field = gfem.solve(m, problem).e_field(20e9, "p1")
-        return gfem.power_flow(field, "core", model=m)
-
-    jax.make_jaxpr(jax.grad(objective))(eps)
-
-
 def _out_heat_flow_in_the_node_coordinates(request):
     # the residual integrates on the elements the nodes move
     path = request.getfixturevalue("tmp_path") / "heat.msh"
@@ -4102,25 +4084,6 @@ def _out_dissipated_power_in_the_node_coordinates(request):
     jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
 
 
-def _out_dissipated_power_of_a_reduced_field(request):
-    # an adaptive sweep's basis holds no adjoint of the dissipated power
-    model = request.getfixturevalue("wave_model")
-    problem = gfem.Driven(
-        frequency=(18e9, 20e9, 22e9),
-        sweep="adaptive",
-        samples=(18e9, 22e9),
-        keep_fields=20e9,
-    )
-    eps = model.materials["core"].eps_r
-
-    def objective(e):
-        m = model.with_material("core", gfem.MaterialField(eps_r=e))
-        field = gfem.solve(m, problem).e_field(20e9, "p1")
-        return gfem.dissipated_power(field, model=m)["core"]
-
-    jax.make_jaxpr(jax.grad(objective))(eps)
-
-
 def _out_dissipated_power_in_the_frequency(request):
     # the frequency is a fixed input of the driven solve
     model = request.getfixturevalue("wave_model")
@@ -4147,30 +4110,6 @@ def _out_electromagnetic_heating_in_the_frequency(request):
         return jnp.sum(heat._density_on(model.mesh))
 
     jax.make_jaxpr(jax.grad(objective))(20e9)
-
-
-def _out_electromagnetic_heating_of_a_reduced_field(request):
-    # the heat reads the adaptive sweep's field as the dissipated power does
-    model = request.getfixturevalue("wave_model")
-    problem = gfem.Driven(
-        frequency=(18e9, 20e9, 22e9),
-        sweep="adaptive",
-        samples=(18e9, 22e9),
-        keep_fields=20e9,
-    )
-    eps = model.materials["core"].eps_r
-
-    def objective(e):
-        m = model.with_material("core", gfem.MaterialField(eps_r=e))
-        heat = gfem.electromagnetic_heating(
-            gfem.solve(m, problem),
-            model=m,
-            frequency=20e9,
-            incident_power={"p1": 1.0},
-        )
-        return jnp.sum(heat._density_on(m.mesh))
-
-    jax.make_jaxpr(jax.grad(objective))(eps)
 
 
 def _out_conductor_conductivity(request):
@@ -5187,16 +5126,16 @@ OUT_OF_SCOPE = [
         NotImplementedError,
         "samples=",
     ),
+    (
+        "coordinates of an adaptive sweep's kept fields",
+        _out_adaptive_field_coordinates,
+        gfem.NonDifferentiableError,
+        r"coordinates of an adaptive sweep.*no design derivative.*stop_gradient",
+    ),
     ("forward mode", _out_forward_mode, TypeError, "jvp"),
     (
         "adaptive-sweep field x node coordinates",
         _out_adaptive_sweep_field_in_the_node_coordinates,
-        gfem.NonDifferentiableError,
-        r"adaptive sweep.*frozen reduced basis.*sweep=\"uniform\"",
-    ),
-    (
-        "electric energy of an adaptive sweep's field",
-        _out_electric_energy_of_a_reduced_field,
         gfem.NonDifferentiableError,
         r"adaptive sweep.*frozen reduced basis.*sweep=\"uniform\"",
     ),
@@ -5243,18 +5182,6 @@ OUT_OF_SCOPE = [
         r"mesh node coordinates.*stop_gradient",
     ),
     (
-        "power_flow x reduced field",
-        _out_power_flow_of_a_reduced_field,
-        gfem.NonDifferentiableError,
-        r"adaptive sweep.*frozen reduced basis.*sweep=\"uniform\"",
-    ),
-    (
-        "electromagnetic_heating x reduced field",
-        _out_electromagnetic_heating_of_a_reduced_field,
-        gfem.NonDifferentiableError,
-        r"adaptive sweep.*frozen reduced basis.*sweep=\"uniform\"",
-    ),
-    (
         "Conductor conductivity",
         _out_conductor_conductivity,
         gfem.NonDifferentiableError,
@@ -5265,12 +5192,6 @@ OUT_OF_SCOPE = [
         _out_dissipated_power_in_the_node_coordinates,
         gfem.NonDifferentiableError,
         r"mesh node coordinates.*stop_gradient",
-    ),
-    (
-        "dissipated_power x reduced field",
-        _out_dissipated_power_of_a_reduced_field,
-        gfem.NonDifferentiableError,
-        r"adaptive sweep.*frozen reduced basis.*sweep=\"uniform\"",
     ),
     (
         "dissipated_power x frequency",

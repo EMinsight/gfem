@@ -97,13 +97,15 @@ def test_gradient_error_between_samples_follows_the_field_error(line, name):
         assert _relative(grad, full_grad) <= 10 * error
 
 
-# --- kept fields: their cotangents take the same reduced adjoint as S ------------
+# --- kept fields: their cotangents take a full-size adjoint at their frequency --
 
 
 def test_a_port_voltage_read_from_a_field_differentiates_like_s(line):
     # Port 2's voltage functional applied to port 1's field is S21 (times
-    # sqrt(2 R)): through the kept field's reduced coordinates it must give
-    # the S gradient, on and between the samples alike.
+    # sqrt(2 R)). At a sample the field's gradient (a full-size adjoint) and
+    # S's (the reduced one) both equal the full solve's; between samples S's
+    # frozen-basis gradient and the field's differ by the order of the field
+    # error.
     from gfem._engine import terms
     from gfem._engine.driven import driven_operator
 
@@ -112,31 +114,41 @@ def test_a_port_voltage_read_from_a_field_differentiates_like_s(line):
     op = driven_operator(with_fields(line, values), options.order)
     voltage = terms.port_vectors(op.space, op.built, op.order, op.ports[1])[1]
     c = (0.3 - 0.7j) / np.sqrt(2 * 50.0)
-    kept = [GRID[4], GRID[7]]  # a sample and a frequency between samples
-    problem = gfem.Driven(
-        frequency=GRID, sweep="adaptive", samples=SAMPLES, keep_fields=kept
-    )
-
-    def from_field(eps):
-        result = gfem.solve(
-            with_fields(line, {**values, "eps_r": eps}), problem, options=options
-        )
-        return sum(
-            jnp.real(c * jnp.sum(voltage * result.e_field(f, "p1").coefficients))
-            for f in kept
-        )
-
-    def from_s(eps):
-        s = gfem.solve(
-            with_fields(line, {**values, "eps_r": eps}), problem, options=options
-        ).s
-        return jnp.sum(jnp.real((0.3 - 0.7j) * s["p2", "p1"][jnp.asarray([4, 7])]))
-
     eps = values["eps_r"]
+
+    def objectives(row):
+        problem = gfem.Driven(
+            frequency=GRID, sweep="adaptive", samples=SAMPLES, keep_fields=[GRID[row]]
+        )
+
+        def solved(e):
+            return gfem.solve(
+                with_fields(line, {**values, "eps_r": e}), problem, options=options
+            )
+
+        def from_field(e):
+            field = solved(e).e_field(GRID[row], "p1")
+            return jnp.real(c * jnp.sum(voltage * field.coefficients))
+
+        def from_s(e):
+            return jnp.real((0.3 - 0.7j) * solved(e).s["p2", "p1"][row])
+
+        return from_field, from_s
+
+    # at the sample 4: the value and the gradient agree to the solver's error
+    # (tolerance 1e-12, a factor 1e3 for the conditioning of the line)
+    from_field, from_s = objectives(4)
     assert float(from_field(eps)) == pytest.approx(float(from_s(eps)), rel=1e-10)
     np.testing.assert_allclose(
         jax.grad(from_field)(eps), jax.grad(from_s)(eps), rtol=1e-9
     )
+    # between samples (index 7): the frozen-basis gradient of S is within the
+    # field error's order of the field's; the toy's factor is at most 8.4 and
+    # 20 leaves a margin of 2.4
+    error = _field_errors(line, values, options)[OFF.index(7)]
+    from_field, from_s = objectives(7)
+    assert float(from_field(eps)) == pytest.approx(float(from_s(eps)), rel=1e-10)
+    assert 0 < _relative(jax.grad(from_field)(eps), jax.grad(from_s)(eps)) <= 20 * error
 
 
 # --- transformations and the kept reduced model ----------------------------------

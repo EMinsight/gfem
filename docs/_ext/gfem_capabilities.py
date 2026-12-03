@@ -686,9 +686,9 @@ RAISES_LABELS = {
         "A field value at points (`Field.at`) of an adaptive sweep, with respect "
         "to node coordinates"
     ),
-    "electric energy of an adaptive sweep's field": (
-        "The electric energy of a field per region (`electric_energy`) of a "
-        "field of an adaptive sweep, with respect to anything the field depends on"
+    "coordinates of an adaptive sweep's kept fields": (
+        "The coordinates of an adaptive sweep's kept fields on its frozen basis "
+        "(`ReducedFields.coordinates`): differentiate the fields instead"
     ),
     "cross_sections x design in the truncation layer": (
         "Cross sections (`cross_sections`), with respect to a material field "
@@ -735,25 +735,13 @@ RAISES_LABELS = {
         "The heat through a surface (`heat_flow`, `heat_flow_per_length`), with "
         "respect to node coordinates"
     ),
-    "power_flow x reduced field": (
-        "The power through a surface (`power_flow`) of a field of an adaptive "
-        "sweep, with respect to anything the field depends on"
-    ),
     "dissipated_power x node coordinates": (
         "The dissipated power per region and sheet (`dissipated_power`), with "
         "respect to node coordinates"
     ),
-    "dissipated_power x reduced field": (
-        "The dissipated power per region and sheet (`dissipated_power`) of a "
-        "field of an adaptive sweep, with respect to anything the field depends on"
-    ),
     "dissipated_power x frequency": (
         "The dissipated power per region and sheet (`dissipated_power`), with "
         "respect to the field's frequency (a fixed input of the driven solve)"
-    ),
-    "electromagnetic_heating x reduced field": (
-        "The heat of a driven result (`electromagnetic_heating`) of an adaptive "
-        "sweep, with respect to anything its fields depend on"
     ),
     "Conductor conductivity": (
         "Any result, with respect to a `Conductor`'s conductivity or thickness "

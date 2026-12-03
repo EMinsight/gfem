@@ -301,6 +301,50 @@ def test_the_frozen_basis_itself_is_not_differentiable(line):
         jax.grad(basis_sum)(jax.numpy.full(n, EPS))
 
 
+def test_an_untraced_solve_carries_no_cotangent_carrier(line):
+    result = gfem.solve(line, FROZEN, options=OPTIONS)
+    assert result.e_fields._carrier == ()
+    fields = result.e_fields
+    # the fields are the basis times the coordinates, as given
+    np.testing.assert_allclose(
+        fields[0].coefficients, fields.basis @ fields.coordinates[0], rtol=1e-15
+    )
+
+
+def test_a_traced_fields_coefficients_are_the_basis_times_the_coordinates(line):
+    n = len(line.mesh.tetrahedra)
+
+    def residual(eps):
+        result = gfem.solve(_eps_model(line, eps), FROZEN, options=OPTIONS)
+        fields = result.e_fields
+        carrier = fields._carrier
+        # adding the carrier's zeros is exact, so the field is the product of
+        # the same arrays, formed by the same operation, to rounding of one
+        # product at most (rtol 1e-15 is a few ulp)
+        return (
+            carrier,
+            fields[1].coefficients,
+            jax.lax.stop_gradient(fields.basis @ fields.coordinates[1]),
+        )
+
+    carrier, field, product = jax.jit(residual)(jax.numpy.full(n, EPS))
+    # two kept frequencies, two excited ports
+    assert carrier.shape == (field.shape[0], 4)
+    assert not np.any(carrier)
+    np.testing.assert_allclose(field, product, rtol=1e-15, atol=0)
+
+
+def test_the_coordinates_have_no_design_derivative(line):
+    n = len(line.mesh.tetrahedra)
+
+    def coordinate_sum(eps):
+        result = gfem.solve(_eps_model(line, eps), FROZEN, options=OPTIONS)
+        return jax.numpy.sum(jax.numpy.abs(result.e_fields.coordinates))
+
+    with pytest.raises(gfem.NonDifferentiableError, match="coordinates"):
+        jax.grad(coordinate_sum)(jax.numpy.full(n, EPS))
+
+
 def test_adaptive_job_and_result_round_trip(line, tmp_path):
     grid = GRID[::4]
     problem = gfem.Driven(

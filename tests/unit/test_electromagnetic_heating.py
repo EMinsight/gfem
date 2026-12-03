@@ -328,7 +328,7 @@ def test_node_coordinates_and_frequency_are_refused_under_grad(lossy):
         jax.grad(by_omega)(1.0)
 
 
-def test_an_adaptive_sweep_field_is_refused_under_grad(mesh):
+def test_an_adaptive_sweep_field_differentiates_like_a_uniform_ones(mesh):
     model = _line(mesh, gfem.Material(eps_r=3.0, tan_delta=0.05))
     problem = gfem.Driven(
         frequency=np.linspace(6e9, 8e9, 5).tolist(),
@@ -345,8 +345,8 @@ def test_an_adaptive_sweep_field_is_refused_under_grad(mesh):
         field = dataclasses.replace(e, coefficients=a * e.coefficients)
         return gfem.dissipated_power(field, model=model)["core"]
 
-    with pytest.raises(gfem.NonDifferentiableError, match='sweep="uniform"'):
-        jax.grad(scaled)(1.0)
+    # quadratic in the field: d(a^2 P)/da = 2 P at a = 1, a few ulp
+    assert float(jax.grad(scaled)(1.0)) == pytest.approx(2 * float(forward), rel=1e-12)
 
 
 # --- gradients -----------------------------------------------------------------

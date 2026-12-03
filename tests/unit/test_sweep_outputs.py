@@ -235,9 +235,14 @@ def test_an_adaptive_encoding_matches_its_specs():
         n_fields=N_EXC,
         reduced=6,
     )
-    assert list(specs)[-2:] == ["e_basis", "e_coordinates"]
+    assert list(specs)[-3:] == ["e_basis", "e_coordinates", "e_carrier"]
     assert "sweep" in out.outputs()
     _check_specs(out, specs)
+    # the carrier is zeros read through a view: it holds no memory
+    carrier = out.outputs()["e_carrier"]
+    assert carrier.shape == (NDOF, N_EXC)
+    assert not np.any(carrier)
+    assert carrier.strides == (0, 0)
 
 
 def test_a_fieldless_encoding_matches_its_specs():
@@ -265,7 +270,11 @@ def test_the_differentiable_outputs_are_spec_names():
         n_freq=1, n_ports=1, n_excited=1, n_wave=0, ndof=1, n_fields=1, reduced=1
     )
     assert set(specs) | set(reduced) >= DIFFERENTIABLE
+    # the basis is frozen and the coordinates hold it fixed: only the fields,
+    # through their carrier, differentiate
     assert "e_basis" not in DIFFERENTIABLE
+    assert "e_coordinates" not in DIFFERENTIABLE
+    assert "e_carrier" in DIFFERENTIABLE
 
 
 @pytest.mark.parametrize("kind", ["uniform", "adaptive"])
