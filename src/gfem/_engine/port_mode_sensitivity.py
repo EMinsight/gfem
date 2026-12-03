@@ -393,10 +393,12 @@ class SectionKernel:
             )
         (lt, _), (rt, rn) = left, right
         field = ngs.grad(rn) if form.endswith("_g") else rt
-        # the power forms carry the conjugate of nu (a layer is outside their
-        # physical triangles, where Q = 1)
-        qq = _conj(q) if form.startswith("power") else q
-        pt = wh * (qq * lt)
+        # the power forms carry the conjugate of nu and of the weight (a layer
+        # is outside their physical triangles, where Q = 1 and the weight is
+        # real)
+        power = form.startswith("power")
+        qq = _conj(q) if power else q
+        pt = (_conj(wh) if power else wh) * (qq * lt)
         field = qq * field
         phys = self._physical if form.startswith("power") else 1.0
         cfs = [phys * pt[i] * field[j] for i in (0, 1) for j in (0, 1)]
