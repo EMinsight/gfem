@@ -330,6 +330,7 @@ def shelled(tmp_path_factory):
     )
 
 
+@pytest.mark.slow  # 60 s on one thread: two gradients through the layer
 def test_an_optical_force_at_a_sample_has_the_uniform_sweeps_gradient(shelled):
     eps = jnp.asarray(shelled.materials["scat"].eps_r)
 
@@ -350,6 +351,33 @@ def test_an_optical_force_at_a_sample_has_the_uniform_sweeps_gradient(shelled):
     uniform = grad("uniform")
     assert float(jnp.linalg.norm(uniform)) > 0
     assert _relative(grad("adaptive"), uniform) <= AT_SAMPLE
+
+
+def test_an_optical_force_between_samples_follows_the_uniform_sweeps(shelled):
+    f = pml_cases.F0
+    wave = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TM")
+    grid = (0.95 * f, f, 1.05 * f)
+    kept = {"keep_fields": grid[:2], "sources": wave}
+    uniform = gfem.solve(shelled, gfem.Driven(grid, **kept), options=OPTIONS)
+    adaptive = gfem.solve(
+        shelled,
+        gfem.Driven(grid, sweep="adaptive", samples=(grid[0], grid[2]), **kept),
+        options=OPTIONS,
+    )
+    ad, un = (r.e_field(grid[1], "w") for r in (adaptive, uniform))
+    e = _relative(ad.coefficients, un.coefficients)
+    scattered = uniform.e_field(grid[1], "w", part="scattered").coefficients
+    rho = float(jnp.linalg.norm(un.coefficients) / jnp.linalg.norm(scattered))
+    got, want = (
+        np.asarray(gfem.optical_force(x, "scat", model=shelled).force) for x in (ad, un)
+    )
+    assert 0 < e < 1e-1
+    # the force is quadratic in the field and reads the scattered part against
+    # the incident one: to first order twice the field's relative error times
+    # rho = |u| / |u - w|; the second-order term (e rho)^2 is added
+    assert np.linalg.norm(got - want) <= (
+        2 * e * rho + (e * rho) ** 2
+    ) * np.linalg.norm(want)
 
 
 def test_the_value_and_the_gradient_at_a_sample_are_consistent(wave_model):

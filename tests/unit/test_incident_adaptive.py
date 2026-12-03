@@ -271,13 +271,11 @@ def test_the_corrected_power_flow_reads_an_adaptive_field_as_a_uniform_one(bare)
 
 
 @pytest.mark.slow
-def test_the_far_field_multipoles_force_and_heating_follow_the_uniform_sweep(bare):
+def test_the_far_field_multipoles_and_heating_follow_the_uniform_sweep(bare):
     model, uniform, adaptive = bare
     # the far field and the multipole coefficients are linear in the scattered
-    # field, the force and the dissipated power quadratic in the total one:
-    # the bound of the cross sections, twice the field's times rho, holds
-    # for all (the force of a closed shell reads the scattered field against
-    # the incident one: its error is of that order too)
+    # field, the dissipated power quadratic in the total one: the bound of the
+    # cross sections, twice the field's times rho, holds for all
     rho = np.array([_rho(uniform, f, "w") for f in GRID])
     bound = 2 * FIELD_BOUND * rho
     angles = np.linspace(0.2, 2.8, 4)
@@ -297,11 +295,6 @@ def test_the_far_field_multipoles_force_and_heating_follow_the_uniform_sweep(bar
     k = int(np.flatnonzero(~np.asarray(adaptive.sweep.solved))[0])
     got = adaptive.e_field(GRID[k], "w")
     want = uniform.e_field(GRID[k], "w")
-    force = [
-        np.asarray(gfem.optical_force(f, "scat", model=model).force)
-        for f in (got, want)
-    ]
-    assert np.linalg.norm(force[0] - force[1]) <= bound[k] * np.linalg.norm(force[1])
     heat = [float(gfem.dissipated_power(f, model=model)["scat"]) for f in (got, want)]
     assert heat[1] > 0
     assert abs(heat[0] - heat[1]) <= bound[k] * heat[1]
