@@ -15,8 +15,8 @@ differentiate exactly.
 The inputs are the field's coefficients, node coordinates and ``omega`` and
 the model's leaves:
 
-- the coefficients: differentiable (the field term), unless the field is
-  formed from an adaptive sweep's frozen basis;
+- the coefficients: differentiable (the field term; through the cotangent
+  carrier for a field of an adaptive sweep);
 - the permittivity of a region off a law (scalar, per element, per axis),
   and the node coordinates: read and differentiable (the explicit term of
   the energy, and the sensitivity kernel's node pass);

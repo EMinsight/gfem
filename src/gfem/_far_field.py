@@ -8,8 +8,8 @@ so the directivity integrates to :math:`4\pi` to the discretization of
 :math:`U` alone. One host kernel computes both, behind gfem's gradient
 wrapper (`gfem._adjoint.measure`):
 
-- the field coefficients: differentiable (both outputs), unless the field
-  is formed from an adaptive sweep's frozen basis;
+- the field coefficients: differentiable (both outputs; through the cotangent
+  carrier for a field of an adaptive sweep);
 - the field's node coordinates: differentiable (both outputs; the radiated
   power through `power_flow`'s node pass);
 - ``omega``: read, not differentiable;

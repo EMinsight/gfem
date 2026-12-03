@@ -11,8 +11,8 @@ The inputs are the field's coefficients, node coordinates and ``omega``,
 and the model's leaves. The surface is fixed at trace time from the mesh
 topology, so the inputs the measurement reads are known then:
 
-- the coefficients: differentiable, unless the field is formed from an
-  adaptive sweep's frozen basis;
+- the coefficients: differentiable (through the cotangent carrier for a
+  field of an adaptive sweep);
 - the node coordinates: differentiable, through the sensitivity kernel's
   node pass on the layer's pieces (`gfem._engine.power_flow.node_pullback`);
   for the corrected power and the cross sections of an incident column also

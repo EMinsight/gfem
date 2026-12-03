@@ -1581,9 +1581,10 @@ class Driven:
             model's sample set fixed while the model changes, e.g. across
             optimizer iterations, so the objective is smooth in the design.
             Under `jax.grad`, `jax.jit` or `jax.vmap` an adaptive sweep
-            needs frozen samples. Its gradients hold the reduced basis
-            fixed: equal to the full solve's at the sample frequencies,
-            accurate to the sweep's field error between them.
+            needs frozen samples. Its gradients, including those of
+            measurements of the kept fields, equal the full solve's at the
+            sample frequencies and are accurate to the sweep's field error
+            between them.
             With an incident field the gradients with respect to a material
             design in the scatterer (a `gfem.MaterialField`, a law's
             parameters, a sheet or lumped value) are these; the node

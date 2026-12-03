@@ -5,7 +5,7 @@ differentiate an adaptive sweep with its samples frozen. An adaptive sweep
 (`Driven(sweep="adaptive")`, see {doc}`frequency-sweep`) solves a few
 frequencies in full and reads S and the kept fields at every frequency of the
 grid from a reduced model built on those solutions. Its gradient holds the
-reduced basis, and the sample frequencies it came from, fixed.
+sample frequencies it came from fixed, and is exact at them.
 
 ## Freeze the samples, then optimize
 
@@ -134,9 +134,13 @@ How gfem itself is checked: {doc}`../verification`.
 ## Limits
 
 - Differentiating the kept fields' reduced basis, `result.e_fields.basis`,
-  raises `gfem.NonDifferentiableError`. Differentiate the fields themselves
-  (`result.e_field(f, port)`), whose gradient reaches the design through
-  their reduced coordinates.
+  and their coordinates, `result.e_fields.coordinates`, raise
+  `gfem.NonDifferentiableError`. Differentiate the fields themselves
+  (`result.e_field(f, port)`) or a measurement of them: the gradient is
+  exact at the sample frequencies and accurate to the sweep's field error
+  between them.
+- A measurement of a kept field costs one full-size solve per kept frequency
+  that carries a field cotangent, on top of the sweep's own adjoint.
 
 ## Next
 

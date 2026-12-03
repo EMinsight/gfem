@@ -11,8 +11,8 @@ kernel the solve's JAX semantics, as for `gfem.power_flow`.
 The inputs are the fields' coefficients, node coordinates and ``omega``,
 and the model's leaves:
 
-- the coefficients: differentiable (the field term), unless a field is
-  formed from an adaptive sweep's frozen basis;
+- the coefficients: differentiable (the field term; through the cotangent
+  carrier for a field of an adaptive sweep);
 - the node coordinates and ``omega``: read, not differentiable;
 - the permittivity, loss tangent and conductivity of a region with heated
   elements, its permittivity law's parameters, the fill of a `Conductor`

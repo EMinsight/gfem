@@ -12,8 +12,8 @@ masked in, which `gfem._adjoint.measure` gives the solve's JAX semantics.
 The inputs are the field's coefficients, node coordinates and ``omega``, and the
 model's leaves:
 
-- the coefficients: differentiable, unless the field is formed from an adaptive
-  sweep's frozen basis;
+- the coefficients: differentiable (through the cotangent carrier for a field
+  of an adaptive sweep);
 - ``omega``, the node coordinates, and every material leaf of a lossy region:
   read, not differentiable (the region's own coefficients enter the operator
   that is contracted, and that direct share has no kernel on 2D);

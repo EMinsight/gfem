@@ -982,7 +982,9 @@ def power_flow(
     physical meaning, since the field there is the stretched one.
 
     A field of an adaptive sweep (`gfem.ReducedFields`) is exact at the
-    solved frequencies and accurate to the sweep's tolerance in between.
+    solved frequencies and accurate to the sweep's tolerance in between;
+    its gradient is exact at the solved frequencies and accurate to the
+    sweep's field error in between (one full solve per kept frequency).
 
     The total field of an incident-field column (``result.e_field(f,
     "wave")``) is not fed through a port: its residual holds the pairing
@@ -1041,9 +1043,9 @@ def power_flow(
             surface one element away from the design region, or wrap the
             value in `jax.lax.stop_gradient`); the field's ``omega`` is
             differentiated, or the node coordinates of an incident-field
-            column or beside an anisotropic `gfem.Absorbing` face; the field
-            is one of an
-            adaptive sweep (`gfem.ReducedFields`) and is differentiated.
+            column or beside an anisotropic `gfem.Absorbing` face; the
+            coordinates of an adaptive sweep's field
+            (`gfem.ReducedFields.coordinates`) are differentiated.
         TypeError: ``side`` is a predicate and the node coordinates are
             computed inside `jax.jit` or `jax.vmap` (under `jax.grad` it
             reads their values: name the regions, or call outside
@@ -1269,7 +1271,7 @@ def optical_force(
         gfem.MeshRefinementUnsupportedError: Under the refinement recorder.
         NonDifferentiableError: A differentiated input is the node
             coordinates, the medium of a region in the shell, or the
-            coefficients of an adaptive sweep's field.
+            coordinates of an adaptive sweep's field.
         TypeError: ``body`` is a predicate and the node coordinates are
             computed inside `jax.jit` or `jax.vmap` (name the regions, or
             call outside `jax.jit`).
@@ -1407,7 +1409,9 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     conductivity and permittivity (real or complex, per axis) of a lossy
     region, a permittivity law's parameters, a `gfem.SheetField` fill and an
     `gfem.Impedance` resistance add their direct share. An adaptive sweep's
-    field, the field's frequency and the node coordinates raise.
+    field carries the gradient through the sweep's full solves, exact at the
+    solved frequencies; the field's frequency and the node coordinates
+    raise.
 
     Args:
         field: A driven electric field (quantity ``"E"``, in H(curl),
@@ -1434,7 +1438,7 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
         gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: While `jax.grad` traces it: the node
             coordinates or the field's ``omega`` are differentiated, or the
-            field is one of an adaptive sweep (`gfem.ReducedFields`).
+            coordinates of an adaptive sweep's field are.
     """
     from gfem._engine.heat import sheet_surfaces
     from gfem._heat import heated_regions, loss_matrices
@@ -2482,15 +2486,16 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
     The integral is exact for the solved field and the model's element-wise
     permittivity. A field of an adaptive sweep (`gfem.ReducedFields`) is
     exact at the solved frequencies and accurate to the sweep's tolerance in
-    between.
+    between. Its gradient has the same accuracy.
 
     Differentiable with respect to the field's coefficients, the
     permittivity of a region without a law (a scalar, per element or per
     axis), a permittivity law's parameters, a mode field's frequency and the
     node coordinates. The loss tangent, conductivity and permeability are
-    not read: only the field carries them. The coefficients of an adaptive
-    sweep's field are read but have no gradient (solve with
-    ``sweep="uniform"`` at the frequency you differentiate).
+    not read: only the field carries them. The gradient through an adaptive
+    sweep's field is exact at the solved frequencies and accurate to the
+    sweep's field error in between; the coordinates of that field are not
+    differentiable.
 
     Args:
         field: A time-harmonic electric field (quantity ``"E"``, in H(curl),
@@ -2517,8 +2522,8 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             supported on the driven uniform sweep only; on a 2D model, an Hz
             field with a permittivity law region.
         gfem.DistributedUnsupportedError: The field is a piece across ranks.
-        NonDifferentiableError: The field's coefficients, formed from an
-            adaptive sweep, are differentiated; on a 2D model, a material
+        NonDifferentiableError: The coordinates of an adaptive sweep's
+            field are differentiated; on a 2D model, a material
             value or the node coordinates are.
     """
     from gfem._field import Field

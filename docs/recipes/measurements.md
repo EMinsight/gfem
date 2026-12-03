@@ -225,8 +225,9 @@ How gfem itself is checked: {doc}`../verification`.
   {term}`perfectly matched layer`, or a side in a region with a permittivity
   law raises `ValueError`; model such a metal as `gfem.Conductor`
   ({doc}`dispersive-materials`).
-- An adaptive sweep's field raises under `jax.grad` for the power
-  measurements: solve with `sweep="uniform"`.
+- An adaptive sweep's field differentiates through one full solve per kept
+  frequency: exact at the solved frequencies, accurate to the sweep's field
+  error in between. Its `coordinates` are not differentiable.
 
 ## Next
 
