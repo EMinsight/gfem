@@ -521,7 +521,9 @@ def _field_cells() -> list[Cell]:
     `gfem.Conductor` film, in its fill); a probed field component times a
     phase, so the phase rule's multiplier is nonzero, on fixture J with a
     resistive port and on the terminated resonator (in its conductivity),
-    and on the lossy glued line in its lumped values (`_lumped_ratio`).
+    and on the lossy glued line in its lumped values (`_lumped_ratio`). The
+    node cells move fixture J's interface "sub__cover" (ports held) under the
+    same two readings.
     """
     key = "eigenmode_field"
     return [
@@ -530,6 +532,8 @@ def _field_cells() -> list[Cell]:
         Cell(key, "conductivity", "direct", variant="probe"),
         Cell(key, "fill", "direct", variant="interface"),
         Cell(key, "lumped", "direct", variant="probe"),
+        Cell(key, "nodes", "direct", variant="probe"),
+        Cell(key, "nodes", "direct", variant="interface"),
     ]
 
 
@@ -2351,8 +2355,22 @@ def _probe(result) -> jax.Array:
 
 
 def _field(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """A measurement of mode 0's normalized field in one input (`_field_cells`)."""
+    """A measurement of mode 0's normalized field in one input (`_field_cells`).
+
+    ``nodes``: fixture J's interface "sub__cover" moves, the ports held; the
+    probe point sits in "sub", whose extension carries it, and the cells'
+    coefficients are comparable across the moved meshes (same DOFs). The
+    step 2e-6 m is the minimum of the fourth-order central difference's
+    error: truncation $(h/L)^4/30$ with $L \\approx 1$ mm (the layers' and
+    elements' size) is 5e-13 and round-off $1.5\\epsilon S / (|\\nabla G| h)$
+    with $\\epsilon \\approx 2\\times10^{-14}$ (one factorization per
+    sample) and $S / |\\nabla G| \\approx 8$ mm is 1.2e-10, both far under
+    the 1e-6 gate unless a direction is nearly orthogonal to the gradient
+    (measured worst 8.5e-8 at $|G'\\cdot d| = 10^{-3} |G'|$).
+    """
     thickness, eps_layer = FIELD_LAYER
+    if cell.input == "nodes":
+        return _field_nodes(d, cell, options, seed)
     if cell.input == "fill":
         mesh = d.sheet_cavity
         fill, rng = cavity_fill(mesh, seed=1 + seed)
@@ -2548,6 +2566,35 @@ def _chi(d: Designs, cell: Cell, options, seed: int) -> Case:
         rng,
         step=STEPS["eps_r"],
         taylor=1e-1,
+    )
+
+
+def _field_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """Mode 0's probed field or interface participation as "sub__cover" moves."""
+    thickness, eps_layer = FIELD_LAYER
+    fixture = "resistive" if cell.variant == "probe" else "inductive"
+    model = junction_line(d.junction, fixture)
+    morph = boundary_morph(model, "sub__cover", grows="sub")
+    problem = gfem.Eigenmode(target=JUNCTION_TARGET)
+
+    def objective(t):
+        result = gfem.solve(model.replace(mesh=morph(t)), problem, options=options)
+        if cell.variant == "probe":
+            return _probe(result)
+        return (
+            1e3
+            * gfem.interface_participation(
+                result, "sub__cover", thickness, eps_layer
+            ).participation[0]
+        )
+
+    return Case(
+        objective,
+        jnp.zeros(morph.n_params),
+        np.random.default_rng(seed),
+        step=STEPS["nodes"],
+        taylor=4e-5,
+        taylor_at=jnp.full(morph.n_params, 1e-5),
     )
 
 
@@ -4623,7 +4670,10 @@ BUILDERS = {
         ("eigenmode_participation", name): _participation
         for name in ("eps_r", "conductivity", "eps_r_axes", "fill")
     },
-    **{("eigenmode_field", name): _field for name in ("eps_r", "conductivity", "fill")},
+    **{
+        ("eigenmode_field", name): _field
+        for name in ("eps_r", "conductivity", "fill", "nodes")
+    },
     ("eigenmode_participation", "nodes"): _participation_nodes,
     ("eigenmode_participation", "lumped"): _lumped_ratio,
     ("eigenmode_field", "lumped"): _lumped_ratio,

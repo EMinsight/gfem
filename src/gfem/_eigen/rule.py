@@ -39,8 +39,8 @@ principal and sheet shares) differentiate for isolated modes with
 respect to materials, sheet fills and node coordinates (port surfaces
 held), and the normalized mode fields themselves (through the
 normalization multipliers of `gfem._eigen.ratios`) with respect to
-materials and sheet fills, never the node coordinates; on one CPU process
-with the ``direct`` linear solver: per mode with a cotangent, one deflated
+materials, sheet fills and node coordinates (port surfaces held); on one
+CPU process with the ``direct`` linear solver: per mode with a cotangent, one deflated
 GMRES solve of the singular system of the mode-field adjoint, ``T(k) lam0
 = -w``, ``t^T lam0 = 0``, on the live factors the forward kept
 (`gfem._eigen.adjoint`), the load ``(w, kappa, explicit terms)``
@@ -222,14 +222,13 @@ class _InputRefusal:
     """Why a mode-field output does not differentiate by a wanted input.
 
     Attributes:
-        kind: ``"nodes"`` (no node gradient of the normalized field),
-            ``"lumped"`` (a lumped value the output has no gradient by yet)
-            or ``"law"`` (a permittivity law's parameter: the mode-field
+        kind: ``"lumped"`` (a lumped value the output has no gradient by
+            yet) or ``"law"`` (a permittivity law's parameter: the mode-field
             outputs read the mode energy).
         message: The reason, starting "with respect to".
     """
 
-    kind: Literal["nodes", "lumped", "law"]
+    kind: Literal["lumped", "law"]
     message: str
 
 
@@ -1321,8 +1320,7 @@ class EigenmodeRule:
         differentiate on one CPU process with ``linear_solver="direct"``,
         ``eigen_tolerance`` at most 1e-10, without periodic pairs or a Bloch
         wave vector, with respect to materials, sheet fills, node
-        coordinates (port surfaces held) and lumped values; the normalized
-        fields never with respect to the node coordinates, the principal
+        coordinates (port surfaces held) and lumped values; the principal
         shares not with respect to a lumped value, and none of them with
         respect to a permittivity law's parameter. What depends on the modes
         (a cluster, a near pair, a port without voltage) raises in the
@@ -1429,9 +1427,8 @@ class EigenmodeRule:
     ) -> _InputRefusal | None:
         """Why output ``name`` does not differentiate by ``kinds``, or ``None``.
 
-        Every mode-field output by a permittivity law's parameter,
-        the normalized field by the node coordinates, and the principal
-        shares by a lumped value.
+        Every mode-field output by a permittivity law's parameter, and the
+        principal shares by a lumped value.
         """
         laws = [k for k in kinds if k[0] == "law"]
         if laws:
@@ -1439,16 +1436,6 @@ class EigenmodeRule:
             return _InputRefusal(
                 "law",
                 f"with respect to the permittivity law of model.materials[{region!r}]",
-            )
-        if name == "e_field" and ("nodes",) in kinds:
-            return _InputRefusal(
-                "nodes",
-                "with respect to the mesh node coordinates: the normalized mode "
-                "field (and the measurements of it: Field.at, "
-                "interface_participation) has no node gradient; it "
-                "differentiates with respect to materials and sheet fills. For "
-                "a shape derivative take finite differences of the measurement "
-                "over meshes moved by gfem.shape.boundary_morph",
             )
         lumped = sorted(k for k in kinds if is_lumped(k))
         # the principal shares have no finite-difference cell by a lumped

@@ -41,7 +41,7 @@ GRID = {
     "eigenmode_periodic_plain": (V, V, V, V),
     "eigenmode_periodic_bloch": (V, V, V, V),
     "eigenmode_participation": (V, V, V, V),
-    "eigenmode_field": (V, V, V, R),
+    "eigenmode_field": (V, V, V, V),
     # the energy has node terms; the heat kernel has none
     "electric_energy": (V, V, V, V),
     "dissipated_power": (V, V, V, R),

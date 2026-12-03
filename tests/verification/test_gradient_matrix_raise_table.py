@@ -817,10 +817,8 @@ def _eigen_outcome(out, kind, *, periodic=False):
         if out == "cluster":
             return ZERO
         dependent = (*_EIGEN_DEPENDENT, "e_fields.0.mesh.nodes")
-        # the normalized field has no node gradient
         ratio = out.startswith(_EIGEN_RATIOS) and not periodic
-        field = out == "e_fields.0.coefficients"
-        return GRADIENT if out in dependent or (ratio and not field) else RAISES
+        return GRADIENT if out in dependent or ratio else RAISES
     if (kind[0] == "material" and kind[2] not in EM_PROPERTIES) or (
         out in _EIGEN_CONSTANT
     ):
@@ -4654,22 +4652,6 @@ def _out_eigenmode_field_tolerance(request):
     _trace_eigen_q_port(request, eigen_tolerance=1e-8)
 
 
-def _out_eigenmode_mode_field_nodes(request):
-    # the normalized field (so Field.at, interface_participation) by the node
-    # coordinates: never in reach (finite differences over morphed meshes)
-    model = request.getfixturevalue("eigen_model")
-    problem = gfem.Eigenmode(target=17e9)
-
-    def objective(nodes):
-        mesh = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.mesh), [nodes]
-        )
-        field = gfem.solve(model.replace(mesh=mesh), problem).e_fields[0]
-        return jnp.sum(jnp.abs(field.coefficients) ** 2)
-
-    jax.make_jaxpr(jax.grad(objective))(jnp.asarray(model.mesh.nodes))
-
-
 def _bragg_bulk(request, problem):
     model = request.getfixturevalue("bragg_cell")
     n = len(model.mesh.elements("low"))
@@ -5531,12 +5513,6 @@ OUT_OF_SCOPE = [
         _out_eigenmode_field_port_nodes_moved,
         HOST,
         r"PortGeometryError.*port1",
-    ),
-    (
-        "eigenmode mode field x node coordinates",
-        _out_eigenmode_mode_field_nodes,
-        gfem.NonDifferentiableError,
-        r"'e_fields.*' with respect to the mesh node coordinates.*finite differences",
     ),
     (
         "eigenmode mode-field output x member of a cluster",
