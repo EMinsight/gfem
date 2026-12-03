@@ -760,9 +760,8 @@ def _model_args(model: Model, _: _codec.Context) -> dict[str, Any]:
         "boundaries": model.boundaries,
         "ports": model.ports,
         "excluded": _excluded_args(model),
-        # written only when set: a model without a layer encodes as before
-        **({"pml": model.pml} if model.pml is not None else {}),
-        **({"background": model.background} if model.background is not None else {}),
+        "pml": model.pml,
+        "background": model.background,
     }
 
 
@@ -798,13 +797,8 @@ def _mechanical_eigenmode_args(
         "clamped": dict(problem.clamped),
         "ground": problem.ground,
         "damping_frame": problem.damping_frame,
-        # written only when set: a problem without them encodes as before
-        **({"pml": problem.pml} if problem.pml is not None else {}),
-        **(
-            {"target_quality_factor": problem.target_quality_factor}
-            if problem.target_quality_factor is not None
-            else {}
-        ),
+        "pml": problem.pml,
+        "target_quality_factor": problem.target_quality_factor,
     }
 
 
@@ -844,62 +838,30 @@ def _transient_from_args(args: dict[str, Any], _: _codec.Context) -> TransientTh
 
 
 def _field_args(field: Any, _: _codec.Context) -> dict[str, Any]:
-    """A field's arguments: a communicator is not part of what it is.
-
-    A layer's reference frequency, an incident column's incident part, the
-    point dipoles, the Bloch wave vector, the lattice translations and the
-    scattered flag are written only when set, so that a field without them
-    encodes as before.
-    """
+    """A field's arguments: a communicator is not part of what it is."""
     out = {
         f.name: getattr(field, f.name)
         for f in dataclasses.fields(field)
         if f.name != "_comm"
     }
-    for name in ("_reference_frequency", "_incident", "_wave_vector"):
-        if out.get(name, 0) is None:
-            del out[name]
     k = out.get("_wave_vector")
     if k is not None and not is_traced(k):
         # three floats, as a file has always held them
         out["_wave_vector"] = tuple(float(c) for c in np.asarray(k, float))
-    if not out.get("_lattice", 1):
-        del out["_lattice"]
-    if not out.get("_point_sources", 0):
-        out.pop("_point_sources", None)
-    if not out.get("_scattered", 1):
-        del out["_scattered"]
-    return out
-
-
-def _with_layer_args(result: Any, _: _codec.Context) -> dict[str, Any]:
-    """A result's arguments, its layer and group velocity only when set.
-
-    A result without them then encodes as before.
-    """
-    out = {f.name: getattr(result, f.name) for f in dataclasses.fields(result)}
-    for name in ("pml", "v_g"):
-        if name in out and out[name] is None:
-            del out[name]
     return out
 
 
 def _port_mode_field_args(field: PortModeField, _: _codec.Context) -> dict[str, Any]:
     space = field._space  # noqa: SLF001
-    # a line port's polarization; a planar port's field is written as before
-    polarization = getattr(space, "polarization", None)
-    return (
-        {
-            "section": space.section,
-            "order": space.order,
-            "basis": field._basis,  # noqa: SLF001
-            "coords": field._coords,  # noqa: SLF001
-        }
-        | ({} if polarization is None else {"polarization": polarization})
-        | (
-            {} if field._bend is None else {"bend": field._bend}  # noqa: SLF001
-        )
-    )
+    return {
+        "section": space.section,
+        "order": space.order,
+        "basis": field._basis,  # noqa: SLF001
+        "coords": field._coords,  # noqa: SLF001
+        # a line port's polarization, which a planar port's space lacks
+        "polarization": getattr(space, "polarization", None),
+        "bend": field._bend,  # noqa: SLF001
+    }
 
 
 def _port_mode_field_from_args(args: dict[str, Any], _: _codec.Context) -> Any:
@@ -926,46 +888,7 @@ def _options_args(options: SolverOptions, _: _codec.Context) -> dict[str, Any]:
     args = {f.name: getattr(options, f.name) for f in dataclasses.fields(options)}
     # a JSON object, as a user writes it; the constructor sorts it back
     args["petsc_options"] = dict(options.petsc_options)
-    # the time-stepping options and the gauge are written only when set, so a
-    # job that leaves them at their defaults reads in a gfem that predates them
-    for name, default in (
-        ("time_scheme", "tr_bdf2"),
-        ("theta", 1.0),
-        ("gauge", "auto"),
-    ):
-        if args[name] == default:
-            del args[name]
     return args
-
-
-def _unset_omitted(cls: Any, **defaults: Any) -> _codec.ToArgs:
-    """Write ``cls``'s init fields, leaving out each of ``defaults`` at its default.
-
-    It serves any optional field added after files were written (the fields
-    of 2D meshes, a material's electro-optic tensor, a permittivity law's
-    fitted range): left at its default, the field is absent from the file,
-    which stays as an older gfem wrote it and reads there, and its solve key
-    is unchanged.
-    """
-    names = [f.name for f in dataclasses.fields(cls) if f.init]
-
-    def to_args(obj: Any, _: _codec.Context) -> dict[str, Any]:
-        args = {n: getattr(obj, n) for n in names}
-        for name, default in defaults.items():
-            # a field sequence or mapping equals no default: only an empty one
-            # is left out; an array is never compared with None
-            value = args[name]
-            if default is None:  # an array field is unset only when None
-                unset = value is None
-            elif isinstance(default, (tuple, dict)):
-                unset = not len(value)
-            else:
-                unset = value == default
-            if unset:
-                del args[name]
-        return args
-
-    return to_args
 
 
 def _job_from_args(args: dict[str, Any], _: _codec.Context) -> Job:
@@ -995,11 +918,13 @@ _codec.register(
     to_args=_model_args,
     from_args=_model_from_args,
     names=("mesh", "materials", "boundaries", "ports", "excluded", "pml", "background"),
+    # written only when set: a model without a layer encodes as before
+    omitted={"pml": None, "background": None},
 )
 _codec.register(
     _Excluded,
     tag="Excluded",
-    to_args=_unset_omitted(_Excluded, mechanical=(), semiconductor=()),
+    omitted={"mechanical": (), "semiconductor": ()},
     from_args=lambda a, _: dict(a),
     names=("em", "thermal", "dc_conduction", "mechanical", "semiconductor"),
 )
@@ -1028,26 +953,25 @@ for _cls in (Material, MaterialField):
         _cls,
         # no electro-optic tensor, no solid and no Kerr property: written as
         # an older gfem wrote it, so the file and its solve key are unchanged
-        to_args=_unset_omitted(
-            _cls,
-            nonlinear_index=None,
-            two_photon_absorption=None,
-            electro_optic_tensor=None,
-            stiffness=None,
-            piezoelectric_tensor=None,
-            mechanical_quality_factor=None,
-            photoelastic_tensor=None,
-            second_order_nonlinear_tensor=None,
+        omitted={
+            "nonlinear_index": None,
+            "two_photon_absorption": None,
+            "electro_optic_tensor": None,
+            "stiffness": None,
+            "piezoelectric_tensor": None,
+            "mechanical_quality_factor": None,
+            "photoelastic_tensor": None,
+            "second_order_nonlinear_tensor": None,
             # no semiconductor row and no mobility law: as an older gfem wrote it
             **dict.fromkeys(_SEMICONDUCTOR_ROWS),
-            mobility=None,
+            "mobility": None,
             # only a Material carries a Raman spectrum or a Kerr anisotropy
             **(
                 {"raman_spectrum": None, "nonlinear_anisotropy": None}
                 if _cls is Material
                 else {}
             ),
-        ),
+        },
         from_args=_renamed_density_from_args(_cls),
         # "density": the mass density as gfem 0.1 wrote it (a read alias)
         names=[f.name for f in dataclasses.fields(_cls) if f.init] + ["density"],
@@ -1057,7 +981,7 @@ for _cls in (Material, MaterialField):
 # and its solve key are unchanged
 _codec.register(
     PermittivityLaw,
-    to_args=_unset_omitted(PermittivityLaw, frequency_range=None),
+    omitted={"frequency_range": None},
 )
 for _cls in (
     Drude,
@@ -1098,29 +1022,52 @@ for _cls in (
     KerrDrivenResult,
 ):
     _codec.register(_cls)
-_codec.register(EigenmodeResult, to_args=_with_layer_args)
+# a layer and a group velocity only when set, so a result without them is
+# written as before
+_codec.register(EigenmodeResult, omitted={"pml": None, "v_g": None})
 # a polarity only when set, so a port without one is written as before
-_codec.register(
-    WavePort, to_args=_unset_omitted(WavePort, polarity=None, allow_evanescent=False)
-)
+_codec.register(WavePort, omitted={"polarity": None, "allow_evanescent": False})
 _codec.register(
     Field,
     to_args=_field_args,
     names=[f.name for f in dataclasses.fields(Field) if f.name != "_comm"],
+    # a layer's reference frequency, an incident column's incident part, the
+    # Bloch wave vector, the lattice translations, the point dipoles and the
+    # scattered flag only when set, so a field without them encodes as before
+    omitted={
+        "_reference_frequency": None,
+        "_incident": None,
+        "_wave_vector": None,
+        "_lattice": (),
+        "_point_sources": (),
+        "_scattered": False,
+    },
 )
 _codec.register(
     ReducedFields,
     to_args=_field_args,
     names=[f.name for f in dataclasses.fields(ReducedFields)],
+    omitted={
+        "_reference_frequency": None,
+        "_wave_vector": None,
+        "_lattice": (),
+        "_point_sources": (),
+    },
 )
 # a blend's fixed ends (MaterialField.blend_ends); a layer density's grid and
 # other properties only when set, so a 3D blend is written as before
-_codec.register(Blend, to_args=_unset_omitted(Blend, others=(), pixels=None))
+_codec.register(Blend, omitted={"others": (), "pixels": None})
 _codec.register(PixelGeometry)
-_codec.register(SolverOptions, to_args=_options_args)
+# the time-stepping options and the gauge only when set, so a job that leaves
+# them at their defaults reads in a gfem that predates them
+_codec.register(
+    SolverOptions,
+    to_args=_options_args,
+    omitted={"time_scheme": "tr_bdf2", "theta": 1.0, "gauge": "auto"},
+)
 _codec.register(
     Driven,
-    to_args=_unset_omitted(Driven, polarization=None, sources=(), source_fields=True),
+    omitted={"polarization": None, "sources": (), "source_fields": True},
 )
 # a bend only when set, so a straight port mode is written as before
 # (its point as three numbers, as it was written when it was a tuple)
@@ -1134,33 +1081,29 @@ _codec.register(
     from_args=lambda args, _: Bend(**args),
     names=("radius", "outward", "at"),
 )
-_codec.register(
-    PortMode, to_args=_unset_omitted(PortMode, polarization=None, bend=None)
-)
+_codec.register(PortMode, omitted={"polarization": None, "bend": None})
 _codec.register(
     PortModeResult,
-    to_args=_unset_omitted(
-        PortModeResult,
-        h_field=None,
-        pml=None,
-        n_g=None,
-        beta_2=None,
-        beta_3=None,
-        bend=None,
-        allow_evanescent=False,
-        polarity=None,
-    ),
+    omitted={
+        "h_field": None,
+        "pml": None,
+        "n_g": None,
+        "beta_2": None,
+        "beta_3": None,
+        "bend": None,
+        "allow_evanescent": False,
+        "polarity": None,
+    },
 )
 _codec.register(
     DrivenResult,
-    to_args=_unset_omitted(
-        DrivenResult,
-        h_fields=(),
-        polarization=None,
-        sources={},
-        port_waves=None,
-        emitted_power={},
-    ),
+    omitted={
+        "h_fields": (),
+        "polarization": None,
+        "sources": {},
+        "port_waves": None,
+        "emitted_power": {},
+    },
 )
 for _cls in (
     PlaneWave,
@@ -1172,23 +1115,26 @@ for _cls in (
     PolarizationSource,
 ):
     _codec.register(_cls)
-_background_fields = _unset_omitted(Background, interfaces=(), ground=None)
 
 
-def _background_args(stack: Background, context: _codec.Context) -> dict[str, Any]:
+def _background_args(stack: Background, _: _codec.Context) -> dict[str, Any]:
     # the planes as plain floats, as files written before they were arrays
-    args = dict(_background_fields(stack, context))
-    if "interfaces" in args:
-        args["interfaces"] = tuple(float(z) for z in np.asarray(args["interfaces"]))
-    if "ground" in args:
-        args["ground"] = float(args["ground"])
-    return args
+    return {
+        "layers": stack.layers,
+        "interfaces": tuple(float(z) for z in np.asarray(stack.interfaces)),
+        "ground": None if stack.ground is None else float(stack.ground),
+    }
 
 
-_codec.register(Background, to_args=_background_args)
 _codec.register(
-    IncidentPart, to_args=_unset_omitted(IncidentPart, layers=(), is_incident=False)
+    Background,
+    to_args=_background_args,
+    names=("layers", "interfaces", "ground"),
+    # the planes and the ground only when set, so a stack without them is
+    # written as before
+    omitted={"interfaces": (), "ground": None},
 )
+_codec.register(IncidentPart, omitted={"layers": (), "is_incident": False})
 
 
 def _incident_field_args(field: IncidentField, _: _codec.Context) -> dict[str, Any]:
@@ -1214,13 +1160,11 @@ _codec.register(
 )
 # a cross-section's slab thickness only when set, so a 3D result is written as
 # before
-_codec.register(
-    ElectrostaticResult, to_args=_unset_omitted(ElectrostaticResult, _thickness=None)
-)
+_codec.register(ElectrostaticResult, omitted={"_thickness": None})
 # a bend only when set, so a straight section is written as before
 _codec.register(
     PortSection,
-    to_args=_unset_omitted(PortSection, bend=None),
+    omitted={"bend": None},
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0
     names=[f.name for f in dataclasses.fields(PortSection) if f.init] + ["sigma"],
@@ -1232,7 +1176,13 @@ for _cls in (Side, Layers, Stretch, SectionBend):
 _codec.register(Piezoelectric, to_args=_piezoelectric_args)
 _codec.register(DampingFrame)
 _codec.register(PiezoelectricResult)
-_codec.register(MechanicalEigenmode, to_args=_mechanical_eigenmode_args)
+_codec.register(
+    MechanicalEigenmode,
+    to_args=_mechanical_eigenmode_args,
+    # a layer and a target quality factor only when set, so a problem without
+    # them encodes as before
+    omitted={"pml": None, "target_quality_factor": None},
+)
 _codec.register(MechanicalEigenmodeResult)
 _codec.register(Electrostatic, to_args=_terminal_args)
 _codec.register(DCConduction, to_args=_terminal_args)
@@ -1297,6 +1247,9 @@ _codec.register(
     to_args=_port_mode_field_args,
     from_args=_port_mode_field_from_args,
     names=("section", "order", "basis", "coords", "polarization", "bend"),
+    # a line port's polarization and a bend only when set, so a planar,
+    # straight port's field is written as before
+    omitted={"polarization": None, "bend": None},
 )
 _codec.register(LineSection)
 _codec.register(Job, from_args=_job_from_args, names=("model", "problem", "options"))
