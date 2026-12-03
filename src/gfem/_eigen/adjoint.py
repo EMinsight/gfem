@@ -302,7 +302,6 @@ def polish(eop: EigenOperator, mode: Refined, gap: float, *, index: int) -> Refi
     k = complex(mode.k)
     reshift = True
     size = math.inf
-    options = {"gap": gap, "mode": index, "stop": POLISH_STOP, "accept": POLISH_ACCEPT}
     for _ in range(POLISH_STEPS):
         step = deflated_solve(
             eop,
@@ -312,7 +311,10 @@ def polish(eop: EigenOperator, mode: Refined, gap: float, *, index: int) -> Refi
             k=k,
             reshift=reshift,
             purpose="polish",
-            **options,
+            gap=gap,
+            mode=index,
+            stop=POLISH_STOP,
+            accept=POLISH_ACCEPT,
         )
         reshift = reshift and not step.reshifted
         size = float(norm(step.z))  # relative: |x| = 1
@@ -328,7 +330,10 @@ def polish(eop: EigenOperator, mode: Refined, gap: float, *, index: int) -> Refi
                 reshift=reshift,
                 purpose="polish",
                 transpose=True,
-                **options,
+                gap=gap,
+                mode=index,
+                stop=POLISH_STOP,
+                accept=POLISH_ACCEPT,
             )
             reshift = reshift and not left.reshifted
             size = max(size, float(norm(left.z)))
