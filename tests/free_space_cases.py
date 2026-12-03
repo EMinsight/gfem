@@ -748,6 +748,125 @@ def lid_box(path: str | Path, *, field: bool = False) -> gfem.Model:
     )
 
 
+# --- dipoles and blocks over a stack ------------------------------------------------
+
+#: The interface of the half-space cases, um (a grid plane of 6 cells per um).
+STACK_INTERFACE = 0.5 * UM
+#: Cells per um and PML thickness (um) of the stack cases.
+STACK_CELLS, STACK_PML = 6, 1 / 3
+GLASS = gfem.Material(eps_r=2.25)
+
+
+def _stack_mesh(path, layer_of, region_of, *, sides=pc.SIDES, surface=None):
+    """A unit cube in a PML, a region from ``region_of``, the PML split by layer."""
+
+    def volume(c):
+        if ((c > 0) & (c < 1)).all():
+            return region_of(c)
+        return f"pml_{layer_of(c)}"
+
+    path = pc.box(
+        path,
+        sides,
+        thickness=STACK_PML,
+        cells=STACK_CELLS,
+        volume=volume,
+        surface=surface,
+    )
+    return gfem.Mesh.from_gmsh(path)
+
+
+def half_space_model(path: str | Path, *, block: bool = False) -> gfem.Model:
+    r"""The unit cube over a glass half-space, in a PML split at the interface.
+
+    With ``block`` a lossless block (:math:`\varepsilon = 4`,
+    0.25-0.75 um wide, 0.5-0.75 um high) sits on the glass.
+    """
+    air = gfem.Material()
+
+    def layer(c):
+        return "lower" if c[2] < 0.5 else "air"
+
+    def region(c):
+        if block and ((c[:2] > 0.25) & (c[:2] < 0.75)).all() and 0.5 < c[2] < 0.75:
+            return "block"
+        return layer(c)
+
+    mesh = _stack_mesh(path, layer, region)
+    materials = {"lower": GLASS, "air": air, "pml_lower": GLASS, "pml_air": air}
+    if block:
+        materials["block"] = gfem.Material(eps_r=4.0)
+    return gfem.Model(
+        mesh,
+        materials=materials,
+        pml=gfem.PML(["pml_lower", "pml_air"]),
+        background=gfem.Background([GLASS, air], interfaces=[STACK_INTERFACE]),
+    )
+
+
+def split_sphere(
+    n: int, index: float = 1.5, azimuths: int | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""A quadrature of the sphere split where a stack's far field is not smooth.
+
+    The intensity radiated into a medium of refractive index ``index`` below
+    an interface has a cusp at the critical angle :math:`\pi - \theta_c`,
+    :math:`\sin\theta_c = 1/n`, and a jump of its impedance at
+    :math:`\pi/2`. Gauss-Legendre nodes in :math:`\theta`, ``n`` on each of
+    the three segments between those angles, with the weight
+    :math:`\sin\theta`, and ``azimuths`` (default ``2 n``) uniform azimuths.
+
+    Returns:
+        ``theta`` of shape ``(3 n, 1)``, ``phi`` of shape ``(1, azimuths)`` and
+        the weights, shape ``(3 n, azimuths)``, which sum to :math:`4\pi`.
+    """
+    critical = math.pi - math.asin(1 / index)
+    x, w = np.polynomial.legendre.leggauss(n)
+    theta, weights = [], []
+    for a, b in ((0.0, math.pi / 2), (math.pi / 2, critical), (critical, math.pi)):
+        t = (b - a) / 2 * x + (a + b) / 2
+        theta.append(t)
+        weights.append((b - a) / 2 * w * np.sin(t))
+    m = 2 * n if azimuths is None else azimuths
+    phi = np.arange(m) * 2 * math.pi / m
+    theta, weights = np.concatenate(theta), np.concatenate(weights)
+    return (
+        theta[:, None],
+        phi[None, :],
+        weights[:, None] * np.full(m, 2 * math.pi / m)[None, :],
+    )
+
+
+#: The grounded slab's thickness (um) and permittivity: only TM0 is guided.
+SLAB_THICKNESS = 1 / 6
+SLAB = gfem.Material(eps_r=2.25)
+
+
+def grounded_slab_model(path: str | Path) -> gfem.Model:
+    """A slab on a perfect conductor (the cube's bottom), air above, in a PML."""
+    air = gfem.Material()
+
+    def layer(c):
+        return "slab" if c[2] < SLAB_THICKNESS else "air"
+
+    mesh = _stack_mesh(
+        path,
+        layer,
+        layer,
+        sides=("-x", "+x", "-y", "+y", "+z"),
+        surface=lambda c: "ground" if abs(c[2]) < 1e-9 else "",
+    )
+    return gfem.Model(
+        mesh,
+        materials={"slab": SLAB, "air": air, "pml_slab": SLAB, "pml_air": air},
+        pml=gfem.PML(["pml_slab", "pml_air"]),
+        boundaries=[gfem.PEC("ground")],
+        background=gfem.Background(
+            [SLAB, air], interfaces=[SLAB_THICKNESS * UM], ground=0.0
+        ),
+    )
+
+
 # --- a grating coupler on a slab (beam coupling) ---------------------------------
 
 #: The grating slab's wavelength (um) and frequency (Hz), and its indices.

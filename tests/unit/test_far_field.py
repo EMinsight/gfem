@@ -508,23 +508,6 @@ def _split_angles(n):
     return up, math.pi - up[::-1]
 
 
-def _hemisphere_sphere(n=16):
-    """Gauss-Legendre in cos(theta) on each hemisphere, a uniform phi grid.
-
-    The weights sum to 4 pi; the polar grid is split at the interface's
-    horizon so that the critical angle's kink sits in one hemisphere.
-    """
-    x, w = np.polynomial.legendre.leggauss(n)
-    theta = np.concatenate([np.arccos((x + 1) / 2), np.arccos((x - 1) / 2)])
-    weights = np.concatenate([w / 2, w / 2])
-    phi = np.arange(2 * n) * math.pi / n
-    return (
-        theta[:, None],
-        phi[None, :],
-        weights[:, None] * np.full(2 * n, math.pi / n)[None, :],
-    )
-
-
 #: Error of the pattern relative to each half-space's peak. Measured
 #: 2026-12-03, order 2, 6 cells per um, PML 2/6 um (glass, magnetic): 4.5 %,
 #: 3.9 % at the worst of (z, x dipole) x (above, below). On 4 cells per um
@@ -551,26 +534,29 @@ def test_a_dipole_over_a_half_space_radiates_its_fresnel_pattern(half_space):
     assert max(worst.values()) < PATTERN_GATE, worst
 
 
-#: Integral of U (16 Gauss-Legendre nodes per hemisphere in cos theta, 32
-#: azimuths) against the radiated power. Measured 2026-12-03, order 2, 6
-#: cells per um (glass, magnetic; z, x dipole): +1.1 %, -0.5 %, -1.0 %,
-#: +0.2 %. It holds the discretization of U (the pattern's few percent) and
-#: the quadrature across the critical angle's kink (9e-4 measured on the
-#: closed form at 16 nodes). Gate 3 %, like the homogeneous test.
-POWER_GATE = 3e-2
+#: Integral of U (16 Gauss-Legendre nodes per segment of the sphere split at
+#: the horizon and the critical angle, 32 azimuths) over the radiated power.
+#: Measured 2026-12-03, order 2, 6 cells per um (glass: z, x dipole; magnetic:
+#: z, x dipole): +0.33 %, +0.11 %, +0.13 %, +0.26 %. Those are the pattern's
+#: discretization (the quadrature of the closed form is 9e-4 at 16 nodes).
+#: Gate 1 %, 3 x measured.
+POWER_GATE = 1e-2
 
 
 def test_the_intensity_over_a_half_space_integrates_to_the_radiated_power(half_space):
     model, result, _ = half_space
-    theta, phi, weights = _hemisphere_sphere()
+    theta, phi, weights = fsc.split_sphere(16)
+    errors = {}
     for name in ("v", "h"):
         ff = gfem.far_field(result, name, theta, phi, model=model)
         total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
         radiated = float(ff.radiated_power[0])
-        assert total == pytest.approx(radiated, rel=POWER_GATE)
-        # a lossless layer: the residual flux is the emitted power
+        errors[name] = total / radiated - 1
+        # a lossless layer: the residual flux is the emitted power (a ratio:
+        # pytest.approx's default abs=1e-12 W would swallow powers of 1e-15 W)
         emitted = float(result.emitted_power[name][0])
-        assert radiated == pytest.approx(emitted, rel=1e-8)
+        assert radiated / emitted == pytest.approx(1.0, abs=1e-8)
+    assert max(abs(e) for e in errors.values()) < POWER_GATE, errors
 
 
 def test_the_impedance_of_a_direction_is_its_half_spaces(half_space):
@@ -730,3 +716,73 @@ def test_the_radar_cross_section_is_a_power_ratio_over_a_stack():
     )
     expected = 4 * math.pi * (1 / (2 * eta[0])) / (4 / (2 * 100.0))
     np.testing.assert_allclose(ff.rcs[0], expected, rtol=1e-14)
+
+
+# --- a plane wave's scatterer over a substrate --------------------------------------
+
+#: Incidence 40 degrees from the top; from the glass at 50 degrees, past
+#: the critical angle (41.8 degrees) of the glass/air interface.
+TOP_WAVE = math.pi - math.radians(40)
+GLASS_WAVE = math.radians(50)
+
+
+def _block_volume(c):
+    layer = "lower" if c[2] < 0.5 else "air"
+    if not ((c > 0) & (c < 1)).all():
+        return f"pml_{layer}"
+    if ((c[:2] > 0.25) & (c[:2] < 0.75)).all() and 0.5 < c[2] < 0.75:
+        return "block"
+    return layer
+
+
+@pytest.fixture(scope="module")
+def glass_block(tmp_path_factory):
+    """A lossless block (eps 4) on glass, lit from the top and from the glass."""
+    glass = HALF_SPACES["glass"]
+    path = pml_cases.box(
+        tmp_path_factory.mktemp("glassblock") / "block.msh",
+        pml_cases.SIDES,
+        thickness=STACK_PML,
+        cells=STACK_CELLS,
+        volume=_block_volume,
+    )
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={
+            "lower": glass,
+            "air": AIR,
+            "block": gfem.Material(eps_r=4.0),
+            "pml_lower": glass,
+            "pml_air": AIR,
+        },
+        pml=gfem.PML(["pml_lower", "pml_air"]),
+        background=gfem.Background([glass, AIR], interfaces=[INTERFACE]),
+    )
+    waves = [
+        gfem.PlaneWave("tm", theta=TOP_WAVE, phi=0.3, polarization="TM"),
+        gfem.PlaneWave("te", theta=GLASS_WAVE, phi=0.3, polarization="TE"),
+    ]
+    problem = gfem.Driven(fsc.F0, sources=waves, keep_fields=True)
+    return model, gfem.solve(model, problem, options=ORDER2)
+
+
+#: The radar cross section integrated over the sphere (16 Gauss-Legendre
+#: nodes per segment of the sphere split at the horizon and the critical
+#: angle, 32 azimuths) over the scattered power, per wave; the incident
+#: impedance is the layer the wave comes from. Measured 2026-12-03, order 2,
+#: 6 cells per um, PML 2/6 um: 0.9951 and 0.9959 (TM from the top at 40
+#: degrees, TE from the glass at 50 degrees). Both sides read the same
+#: discrete field, so the gap is the quadrature (9e-4 on the closed form) and
+#: the flux's discretization. Gate 1.5 %, 3 x measured.
+SCATTERING_GATE = 1.5e-2
+
+
+@pytest.mark.parametrize("name", ["tm", "te"])
+def test_a_block_on_glass_scatters_what_its_far_field_carries(glass_block, name):
+    model, result = glass_block
+    theta, phi, weights = fsc.split_sphere(16)
+    ff = gfem.far_field(result, name, theta, phi, model=model)
+    integrated = float(np.sum(np.asarray(ff.rcs[0]) * weights)) / (4 * math.pi)
+    scattering = float(gfem.cross_sections(result, name, model=model).scattering[0])
+    # a ratio: pytest.approx's default abs=1e-12 would swallow areas of ~1e-13 m2
+    assert integrated / scattering == pytest.approx(1.0, rel=SCATTERING_GATE)
