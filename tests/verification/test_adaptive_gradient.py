@@ -142,9 +142,14 @@ def test_a_port_voltage_read_from_a_field_differentiates_like_s(line):
     np.testing.assert_allclose(
         jax.grad(from_field)(eps), jax.grad(from_s)(eps), rtol=1e-9
     )
-    # between samples (index 7): the frozen-basis gradient of S is within the
-    # field error's order of the field's; the toy's factor is at most 8.4 and
-    # 20 leaves a margin of 2.4
+    # between samples (index 7): the two gradients differ by the field
+    # error's order. Each is the full solve's gradient with the reduced
+    # solution in place of the solution in its bilinear form, so each is off
+    # by about e kappa, e the field error measured below and kappa >= 1 the
+    # conditioning of the gradient in the field (the cancellation between
+    # entries): the difference is at most 2 kappa e. The ratio measured here
+    # is 0.3; kappa = 10 leaves a factor 70 for a stiffer line, so the bound
+    # is 20 e.
     error = _field_errors(line, values, options)[OFF.index(7)]
     from_field, from_s = objectives(7)
     assert float(from_field(eps)) == pytest.approx(float(from_s(eps)), rel=1e-10)

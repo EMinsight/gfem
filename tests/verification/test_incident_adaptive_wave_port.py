@@ -64,14 +64,15 @@ class _Checked(Exception):  # noqa: N818 - a stop signal, not an error
 
 @pytest.fixture
 def checked(monkeypatch):
-    """Per grid frequency of each expansion a solve builds, its errors.
+    r"""Per grid frequency of each expansion a solve builds, its errors.
 
     ``(tabulated, load error, correction error)``: the sum of the terms
     against the uniform load, and the modal correction's terms alone against
-    the correction on the exact :math:`\\chi\\Pi w` (each relative to the
+    the correction on the exact :math:`\chi\Pi w` (each relative to the
     uniform load's largest entry: on this port the correction is structurally
     zero, its two modal vectors being equal with opposite coefficients, so the
-    check bounds the terms' round-off and their shape, not a nonzero value).
+    check bounds the terms' round-off and their shape, not a nonzero value;
+    a nonzero correction is checked in ``test_incident_expansion_terms.py``).
     """
     errors = []
     build = incident_expansion.IncidentExpansion.affine_terms

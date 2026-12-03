@@ -6,19 +6,20 @@ with a 50 ohm lumped port on the cube's +x face
 identities of the formulation, not of the discretization), driven by two
 plane waves and an electric dipole beside the excited port.
 
-Error bounds, derived (not tuned). Let :math:`\tau` be ``adaptive_tolerance``
-and ``tolerance`` :math:`\le 0.1\tau`, so the load's truncation
-:math:`\epsilon = 0.1\,` ``tolerance`` is a hundredth of :math:`\tau`. The
-sweep certifies :math:`\tau` at its last samples only; between samples the
-rational interpolation's error measured on a resonant case was about
-:math:`50\tau`, so the kept total field is held to :math:`10^2\tau`
-(relative, per grid frequency). Scattering is quadratic in
-:math:`e_s = u - \chi\Pi w` and :math:`u` carries the error, so its relative
-error is at most :math:`2\,\delta_u\,\rho` to first order, with
-:math:`\rho = \|u\|/\|e_s\|` from the uniform fields (Cauchy-Schwarz on the
-flux form): the bound is :math:`2\cdot10^2\tau\rho`. The port waves of an
-incident column are linear in :math:`e_s`, and are held to the same bound
-against their largest value. Absorption is held against extinction.
+Error bounds. Let :math:`\tau` be ``adaptive_tolerance`` and ``tolerance``
+:math:`\le 0.1\tau`, so the load's truncation :math:`\epsilon = 0.1\,`
+``tolerance`` is a hundredth of :math:`\tau`. The sweep certifies :math:`\tau`
+at its last samples only; between samples the rational interpolation's error
+is not bounded by :math:`\tau`, and the one measured constant here is its
+size on a resonant case, about :math:`50\tau`, so the kept total field is
+held to :math:`10^2\tau` (relative, per grid frequency), twice that. The rest
+is derived. Scattering is quadratic in :math:`e_s = u - \chi\Pi w` and
+:math:`u` carries the error, so its relative error is at most
+:math:`2\,\delta_u\,\rho` to first order, with :math:`\rho = \|u\|/\|e_s\|`
+from the uniform fields (Cauchy-Schwarz on the flux form): the bound is
+:math:`2\cdot10^2\tau\rho`. The port waves of an incident column are linear in
+:math:`e_s`, and are held to the same bound against their largest value.
+Absorption is held against extinction.
 """
 
 import free_space_cases as fs
@@ -27,6 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 import pml_cases as pc
 import pytest
+import scipy.constants
 
 import gfem
 from gfem._engine import incident_expansion
@@ -143,6 +145,13 @@ def _relative(a, b):
     return float(np.linalg.norm(a - b) / np.linalg.norm(b))
 
 
+def _rho(uniform, f, name):
+    r""":math:`\rho = \|u\| / \|u - \chi\Pi w\|` of a source's field at ``f``."""
+    return np.linalg.norm(_coefficients(uniform, f, name)) / np.linalg.norm(
+        _coefficients(uniform, f, name, "scattered")
+    )
+
+
 def test_the_adaptive_sweep_leaves_frequencies_unsampled(solved):
     _, adaptive = solved
     assert not all(adaptive.sweep.solved)
@@ -187,9 +196,7 @@ def test_the_scattered_fields_follow_the_uniform_sweep_to_the_bound_times_rho(so
     for f in GRID:
         for name in ("w", "v"):
             scattered = _coefficients(uniform, f, name, "scattered")
-            rho = np.linalg.norm(_coefficients(uniform, f, name)) / np.linalg.norm(
-                scattered
-            )
+            rho = _rho(uniform, f, name)
             error = _relative(_coefficients(adaptive, f, name, "scattered"), scattered)
             assert error <= FIELD_BOUND * rho, (f, name)
 
@@ -209,12 +216,7 @@ def test_s_and_the_dipole_power_follow_the_uniform_sweep(solved):
 def test_the_port_waves_of_incident_columns_read_the_scattered_field(solved):
     uniform, adaptive = solved
     got, want = np.asarray(adaptive.port_waves), np.asarray(uniform.port_waves)
-    rho = max(
-        np.linalg.norm(_coefficients(uniform, f, name))
-        / np.linalg.norm(_coefficients(uniform, f, name, "scattered"))
-        for f in GRID
-        for name in ("w", "v")
-    )
+    rho = max(_rho(uniform, f, name) for f in GRID for name in ("w", "v"))
     # the feed port sits inside the cube, where the incident field is of order
     # one: reading the total field instead of the scattered one is off by that
     # (the wave of the incident column, order one against the bound)
@@ -228,13 +230,7 @@ def test_the_cross_sections_follow_the_uniform_sweep(bare):
     for name in ("w", "v"):
         got = gfem.cross_sections(adaptive, name, model=model)
         want = gfem.cross_sections(uniform, name, model=model)
-        rho = np.array(
-            [
-                np.linalg.norm(_coefficients(uniform, f, name))
-                / np.linalg.norm(_coefficients(uniform, f, name, "scattered"))
-                for f in GRID
-            ]
-        )
+        rho = np.array([_rho(uniform, f, name) for f in GRID])
         bound = 2 * FIELD_BOUND * rho
         for quantity in ("extinction", "scattering"):
             a, b = (
@@ -269,11 +265,46 @@ def test_the_corrected_power_flow_reads_an_adaptive_field_as_a_uniform_one(bare)
                 )
             )
         )
-        rho = np.linalg.norm(_coefficients(uniform, f, "w")) / np.linalg.norm(
-            _coefficients(uniform, f, "w", "scattered")
-        )
+        rho = _rho(uniform, f, "w")
         # a flux is quadratic in the field: twice the field's relative error
         assert abs(got - want) <= 2 * FIELD_BOUND * rho * abs(scale), part
+
+
+@pytest.mark.slow
+def test_the_far_field_multipoles_force_and_heating_follow_the_uniform_sweep(bare):
+    model, uniform, adaptive = bare
+    # the far field and the multipole coefficients are linear in the scattered
+    # field, the force and the dissipated power quadratic in the total one:
+    # the bound of the cross sections, twice the field's times rho, holds
+    # for all (the force of a closed shell reads the scattered field against
+    # the incident one: its error is of that order too)
+    rho = np.array([_rho(uniform, f, "w") for f in GRID])
+    bound = 2 * FIELD_BOUND * rho
+    angles = np.linspace(0.2, 2.8, 4)
+    got = gfem.far_field(adaptive, "w", angles, 0.3, model=model)
+    want = gfem.far_field(uniform, "w", angles, 0.3, model=model)
+    for k in range(len(GRID)):
+        for part in ("e_theta", "e_phi"):
+            a, b = np.asarray(getattr(got, part))[k], np.asarray(getattr(want, part))[k]
+            assert np.linalg.norm(a - b) <= bound[k] * np.linalg.norm(b), (k, part)
+    got = gfem.multipoles(adaptive, "w", model=model, lmax=2)
+    want = gfem.multipoles(uniform, "w", model=model, lmax=2)
+    for part in ("alpha", "beta"):
+        a, b = np.asarray(getattr(got, part)), np.asarray(getattr(want, part))
+        for k in range(len(GRID)):
+            assert np.linalg.norm(a[k] - b[k]) <= bound[k] * np.linalg.norm(b[k])
+    # a frequency the sweep did not solve: the reduced model's own reading
+    k = int(np.flatnonzero(~np.asarray(adaptive.sweep.solved))[0])
+    got = adaptive.e_field(GRID[k], "w")
+    want = uniform.e_field(GRID[k], "w")
+    force = [
+        np.asarray(gfem.optical_force(f, "scat", model=model).force)
+        for f in (got, want)
+    ]
+    assert np.linalg.norm(force[0] - force[1]) <= bound[k] * np.linalg.norm(force[1])
+    heat = [float(gfem.dissipated_power(f, model=model)["scat"]) for f in (got, want)]
+    assert heat[1] > 0
+    assert abs(heat[0] - heat[1]) <= bound[k] * heat[1]
 
 
 def test_a_written_adaptive_result_rebuilds_its_parts(model, tmp_path):
@@ -362,15 +393,23 @@ def test_a_material_gradient_follows_the_uniform_sweep_at_a_sample(designed):
     assert np.abs(want).max() > 0
     # At a sample the basis holds the solution and the adjoint of the port
     # wave read there, so the frozen-basis gradient is the full one of the
-    # system with the expanded load, and its only error is the load's
-    # truncation: a relative tail of 0.1 `tolerance` of the load. That error
-    # reaches the solution and the adjoint through the system's inverse,
-    # amplified by at most K = 1e2 (the resonances of a lossy cube in a
-    # perfectly matched box are broad), and the gradient is bilinear in the
-    # two: 2 K 0.1 tolerance rho^2 of its largest entry, with rho = 10 the
-    # ratio of the field to the scattered field that the port reads (the feed
-    # port sits inside the cube, where the incident field is of order one).
-    bound = 2 * 1e2 * 0.1 * OPTIONS.tolerance * 1e1**2
+    # system with the expanded load. The system and the readout are the
+    # uniform sweep's, so the adjoint is the same and the only difference is
+    # the field u the gradient is bilinear in: the load's truncation (a
+    # relative tail of 0.1 `tolerance` of chi Pi w, mapped one to one onto the
+    # field by the system's inverse, and onto the port's reading of the
+    # scattered field u - chi Pi w by the same amount of the total u) and the
+    # solve's own error (`tolerance`). The wave read is b = L^T (u - chi Pi w)
+    # and the gradient 2 Re(conj(b) db/dp), with db/dp linear in u: both
+    # factors carry the relative error 1.1 `tolerance` ||u|| / ||e_s|| = 1.1
+    # `tolerance` rho at most, rho the ratio of the field to the scattered
+    # field from the uniform solve (the feed port sits inside the cube, where
+    # the incident field is of order one), so the gradient's relative error
+    # is at most 2 * 1.1 `tolerance` rho.
+    model, _ = designed
+    lit = gfem.Driven(GRID[4], excite=(), sources=WAVE, keep_fields=True)
+    rho = _rho(gfem.solve(model, lit, options=OPTIONS), GRID[4], "w")
+    bound = 2 * 1.1 * OPTIONS.tolerance * rho
     assert np.abs(got - want).max() <= bound * np.abs(want).max()
 
 
@@ -432,7 +471,7 @@ def waveguide(tmp_path_factory):
 
 
 def _along_z(points, frequency):
-    k = 2 * np.pi * frequency / 299792458.0
+    k = 2 * np.pi * frequency / scipy.constants.c
     e = np.exp(-1j * k * points[:, 2])
     return np.stack([0 * e, e, 0 * e], axis=1)
 

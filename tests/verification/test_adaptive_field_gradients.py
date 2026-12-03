@@ -31,12 +31,16 @@ SAMPLES = (18e9, 22e9)
 # the iterative or direct solve error of one solve and of one adjoint solve
 TOLERANCE = 1e-8
 OPTIONS = gfem.SolverOptions(tolerance=TOLERANCE)
-# The gradient error is about C (eps_u + eps_lambda) with eps_u, eps_lambda <=
-# TOLERANCE the forward and adjoint solve errors. C <= 10 covers the quadratic
-# objective's conditioning (the toy probe's carrier-to-field-error ratio is
-# at most 8.4 on 1D) and a further factor 5 the threaded direct solver's
-# noise: 10 * 5 * TOLERANCE would be 5e-7; the bound is the round 1e-6
-# = 1e2 TOLERANCE. A frozen basis misses this objective by more than 5e-3.
+# At a sample the reduced solution is the full one, so the gradient is the full
+# solve's and its error is that of one solve and one adjoint solve:
+# C (eps_u + eps_lambda) with eps_u, eps_lambda <= TOLERANCE, and C the
+# objective's conditioning (the largest entry of the gradient against the
+# norms of u and of the adjoint, a quadratic form's cancellation). C = 10
+# covers it: the same cancellation makes the gradient error 0.5 to 1.4 times
+# the field's between samples (measured, see below). A further factor 5 covers
+# the threaded direct solver's noise, so 10 * 5 * TOLERANCE would be 5e-7;
+# the bound is the round 1e-6 = 1e2 TOLERANCE. A frozen basis misses this
+# objective by more than 5e-3.
 AT_SAMPLE = 1e2 * TOLERANCE
 # a point next to the design, in the lead (design: core) or the core (design:
 # the lead's material), one element away
@@ -141,8 +145,12 @@ def test_the_gradient_between_samples_follows_the_field_error(wave_model, region
     uniform = jax.grad(_objective(wave_model, region, kind, GRID[1], "uniform"))(eps)
     error = _field_error(wave_model, region, GRID[1])
     assert 0 < error < 1e-1
-    # the toy's carrier-to-field-error ratio is at most 8.4; 20 leaves a
-    # margin of 2.4, and the solves add the same-sample bound
+    # The gradient is bilinear in the solution and its adjoint, and the reduced
+    # solution replaces the solution in both, so the error is about 2 kappa e
+    # for e the field error measured above and kappa >= 1 the objective's
+    # conditioning. The ratio measured on these cells is 0.5 to 1.4, so
+    # kappa = 10 (bound 20 e) leaves a factor 14; the solves add the
+    # same-sample bound.
     assert _relative(adaptive, uniform) <= 20 * error + AT_SAMPLE
 
 
@@ -283,6 +291,59 @@ def test_an_incident_measurement_at_a_sample_has_the_uniform_sweeps_gradient(
                 "scat", dataclasses.replace(scatterer.materials["scat"], eps_r=e)
             )
             return measure(gfem.solve(m, problem, options=OPTIONS), m)
+
+        return jax.grad(objective)(eps)
+
+    uniform = grad("uniform")
+    assert float(jnp.linalg.norm(uniform)) > 0
+    assert _relative(grad("adaptive"), uniform) <= AT_SAMPLE
+
+
+def _shelled(c):
+    # the cube of the middle third, in air to the layer one third thick
+    if ((c > 1 / 3) & (c < 2 / 3)).all():
+        return "scat"
+    return "air" if ((c > 0) & (c < 1)).all() else "pml"
+
+
+@pytest.fixture(scope="module")
+def shelled(tmp_path_factory):
+    """A cube with a shell of air a cell thick before the layer."""
+    path = pml_cases.box(
+        tmp_path_factory.mktemp("shelled") / "box.msh",
+        ("-x", "+x", "-y", "+y", "-z", "+z"),
+        thickness=1 / 3,
+        cells=6,
+        volume=_shelled,
+    )
+    mesh = gfem.Mesh.from_gmsh(path)
+    n = len(mesh.elements("scat"))
+    return gfem.Model(
+        mesh,
+        materials={
+            "air": gfem.Material(),
+            "pml": gfem.Material(),
+            "scat": gfem.MaterialField(eps_r=np.linspace(2.0, 3.0, n)),
+        },
+        pml=gfem.PML("pml", reference_frequency=pml_cases.F0),
+        background=gfem.Material(),
+    )
+
+
+def test_an_optical_force_at_a_sample_has_the_uniform_sweeps_gradient(shelled):
+    eps = jnp.asarray(shelled.materials["scat"].eps_r)
+
+    def grad(sweep):
+        problem = _scatterer_problem(sweep)
+
+        def objective(e):
+            m = shelled.with_material(
+                "scat", dataclasses.replace(shelled.materials["scat"], eps_r=e)
+            )
+            result = gfem.solve(m, problem, options=OPTIONS)
+            field = result.e_field(0.95 * pml_cases.F0, "w")
+            # the stress of the shell of air around the cube, its three components
+            return jnp.sum(gfem.optical_force(field, "scat", model=m).force)
 
         return jax.grad(objective)(eps)
 
