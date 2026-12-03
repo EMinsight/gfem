@@ -815,11 +815,13 @@ RAISES_LABELS = {
         "Eigenmode participations, port Q and mode fields solved with "
         "`eigen_tolerance` above 1e-10"
     ),
-    "eigenmode mode-field output x plain periodic model": (
-        "Eigenmode participations, port Q and mode fields of a periodic model"
+    "eigenmode mode-field output x lumped value of a periodic model": (
+        "Eigenmode participations, port Q and mode fields of a periodic model, "
+        "with respect to a lumped value"
     ),
-    "eigenmode mode-field output x Bloch wave vector": (
-        "Eigenmode participations, port Q and mode fields at a Bloch wave vector"
+    "eigenmode mode-field output x lumped value at a Bloch wave vector": (
+        "Eigenmode participations, port Q and mode fields at a Bloch wave "
+        "vector, with respect to a lumped value"
     ),
     "eigenmode mode-field output x member of a cluster": (
         "Eigenmode participations, port Q and mode fields of one mode of a "
