@@ -893,7 +893,8 @@ Radiative efficiency
 Exterior medium
   The constant, isotropic, lossless material a field radiates into, the
   model's background: its wavenumber and wave impedance scale the
-  {term}`far-field amplitude`. See {doc}`tutorials/nanosphere`.
+  {term}`far-field amplitude`. Over a layered background it is the layer a
+  direction points into (top for $\hat r_z \ge 0$, bottom below). See {doc}`tutorials/nanosphere`.
 
 Far-field amplitude
   The field far from every source with its outgoing spherical factor

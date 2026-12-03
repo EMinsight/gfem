@@ -416,6 +416,16 @@ $U = |\mathbf{F}|^2/(2\eta)$ in W/sr (`PHASOR`), and directivity, gain and
 realized gain divide $4\pi U$ by the radiated, accepted and incident power
 (IEEE 145); a port column is fed `INCIDENT_POWER`.
 
+Over a background stack, $\mathbf F$ is defined in each half-space $j$, the
+stack's top or bottom layer: $\mathbf F(\hat{\mathbf r}) = \lim r\,e^{+ik_jr}
+\mathbf E(r\hat{\mathbf r})$, with $k_j$ and $\eta_j$ of the half-space
+$\hat{\mathbf r}$ points into ($\hat r_z \ge 0$: top), and the phase referred
+to the model origin wherever it lies in the stack. $U$, gain and directivity
+use $\eta_j$. `rcs` is $4\pi U/I$ with $I = |E_0|^2/(2\eta)$ in the layer the
+plane wave comes from. The radiated power includes power guided along the
+layers, so the directivity integrates to $4\pi P_\text{sp}/P_\text{rad}$,
+$P_\text{sp} = \oint U\,d\Omega$.
+
 ## Multipoles
 
 `gfem.Multipoles` expands the scattered field about an origin in outgoing

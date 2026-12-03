@@ -22,7 +22,7 @@ REFUSALS = dp.ROOT / "tests" / "unit" / "test_far_field.py"
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
     "A radiating truncation": ("test_far_field_refuses_a_closed_model",),
-    "One lossless exterior medium": (
+    "A lossless background, layered or not": (
         "test_far_field_needs_the_background",
         "test_far_field_refuses_a_lossy_exterior_or_layer",
         "test_far_field_refuses_a_layer_off_the_stack",
