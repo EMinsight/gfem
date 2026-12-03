@@ -90,7 +90,7 @@ class Field:
     omega: jax.Array | None = None
     _excluded: tuple[tuple[int, int], ...] = ()
     _comm: _mpi.StaticComm | None = None
-    #: Formed from a `ReducedFields`; no gradient rule reads it.
+    #: Formed from a `ReducedFields`; a point read refuses its node gradient.
     _reduced: bool = False
     #: The reference frequency (Hz) of the perfectly matched layer the field
     #: was solved with, so that readers of the operator stretch it as the
