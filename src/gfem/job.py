@@ -1053,6 +1053,8 @@ _codec.register(
         "_wave_vector": None,
         "_lattice": (),
         "_point_sources": (),
+        # present under a JAX transformation only
+        "_carrier": (),
     },
 )
 # a blend's fixed ends (MaterialField.blend_ends); a layer density's grid and

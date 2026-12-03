@@ -43,7 +43,6 @@ __all__ = [
     "field_role",
     "model_inputs",
     "rebuild",
-    "reduced_reason",
 ]
 
 #: A field leaf's input name, by its attribute.
@@ -107,16 +106,6 @@ def engine(name: str) -> Any:
     return importlib.import_module(f"gfem._engine.{name}")
 
 
-def reduced_reason(quantity: str) -> str:
-    """Why a field of an adaptive sweep has no gradient of ``quantity``."""
-    return (
-        "the field is formed from an adaptive sweep's frozen reduced basis, "
-        f"which holds no adjoint of the {quantity}, so the frozen-basis "
-        'gradient is not the solve\'s: solve with sweep="uniform" at the '
-        f"frequency whose {quantity} you differentiate"
-    )
-
-
 #: Why a field's frequency has no gradient.
 FREQUENCY_REASON = (
     "a field's angular frequency is fixed: differentiate the solve's "
@@ -126,18 +115,17 @@ FREQUENCY_REASON = (
 
 def field_role(
     name: str,
-    field: Field,
+    field: Field,  # noqa: ARG001 - the roles of a kind of field read it
     *,
     omega: str = FREQUENCY_REASON,
-    reduced: str,
     nodes: str | None = NODES_REASON,
 ) -> Role:
     """The role of a driven field's input ``name`` (a `FIELD_INPUTS` value).
 
-    ``omega`` is why the field's frequency has no gradient, ``reduced`` why
-    an adaptive sweep's field has none (`reduced_reason`), ``nodes`` why its
+    ``omega`` is why the field's frequency has no gradient, ``nodes`` why its
     node coordinates have none (``None`` for a measurement that
-    differentiates them).
+    differentiates them). An adaptive sweep's field differentiates like a
+    uniform sweep's (`gfem.ReducedFields`), so its coefficients are read.
     """
     if name == "wave_vector":
         # the kept coefficients are already the expanded full-space field, so no
@@ -147,12 +135,6 @@ def field_role(
         return Role("read", nodes, "the mesh node coordinates (field.mesh.nodes)")
     if name == "omega":
         return Role("read", omega, "the field's omega")
-    if field._reduced:  # noqa: SLF001
-        return Role(
-            "read",
-            reduced,
-            "the coefficients of a field of an adaptive sweep (gfem.ReducedFields)",
-        )
     return Role("read", None, "the field coefficients")
 
 

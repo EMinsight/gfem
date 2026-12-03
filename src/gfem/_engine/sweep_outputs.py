@@ -37,15 +37,17 @@ __all__ = ["DIFFERENTIABLE", "PortModeRows", "SweepOutputs"]
 #: Outputs whose cotangents the backward pass handles. ``z_ref`` and the
 #: wave ports' modes (``port_gamma``, ``port_z_pv``) follow a design at a wave
 #: port face (the port pass); the modes' ``port_residual`` is a diagnostic, and
-#: refused beside such a design. An adaptive sweep's kept
-#: fields differentiate through their reduced coordinates; its basis
-#: ``e_basis`` is frozen, so not differentiable.
+#: refused beside such a design. An adaptive sweep's kept fields differentiate
+#: through their cotangent carrier ``e_carrier`` (a zero output that takes a
+#: full-size adjoint at the field's frequency); its basis ``e_basis`` is
+#: frozen and its ``e_coordinates`` hold the basis fixed, so neither is
+#: differentiable.
 DIFFERENTIABLE = frozenset(
     {
         "s",
         "z_ref",
         "e_field",
-        "e_coordinates",
+        "e_carrier",
         "port_waves",
         "emitted_power",
         "port_gamma",
@@ -138,6 +140,8 @@ class SweepOutputs:
             ``(len(rows), n_ports, n_sources)``, or ``None`` without sources.
         emitted_power: ``(len(rows), n_dipoles)`` W, or ``None`` without
             dipoles.
+        carrier: An adaptive sweep's cotangent carrier ``(ndof, n_fields)``
+            complex (read from the outputs of a traced solve), or ``None``.
     """
 
     rows: tuple[int, ...]
@@ -151,6 +155,7 @@ class SweepOutputs:
     sweep: Mapping[str, Any] | None
     port_waves: np.ndarray | None = None
     emitted_power: np.ndarray | None = None
+    carrier: np.ndarray | None = None
 
     @classmethod
     def uniform(
@@ -278,8 +283,8 @@ class SweepOutputs:
         wave ports' ``"port_gamma"``, ``"port_z_pv"``, ``"port_residual"``,
         ``"port_solved"`` and ``"port_sweeps"``, ``"port_waves"``,
         ``"emitted_power"``, then
-        ``"e_field"`` or ``"e_basis"`` and ``"e_coordinates"``; only the ones
-        present.
+        ``"e_field"`` or ``"e_basis"``, ``"e_coordinates"`` and the zero
+        ``"e_carrier"``; only the ones present.
         """
         outputs: dict[str, object] = {"s": self.s, "z_ref": self.z_ref}
         if self.iterations is not None:
@@ -302,7 +307,14 @@ class SweepOutputs:
         if self.e_field is not None:
             outputs["e_field"] = self.e_field
         if self.reduced is not None:
-            outputs["e_basis"], outputs["e_coordinates"] = self.reduced
+            basis, coordinates = self.reduced
+            outputs["e_basis"], outputs["e_coordinates"] = basis, coordinates
+            # zeros, so a broadcast view: a solve that reads no cotangent
+            # carrier (specs name the outputs a transformation reads) holds
+            # no memory for it
+            outputs["e_carrier"] = np.broadcast_to(
+                np.zeros((), complex), (basis.shape[0], coordinates.shape[0])
+            )
         return outputs
 
     @classmethod
@@ -341,6 +353,7 @@ class SweepOutputs:
             sweep=outputs.get("sweep"),
             port_waves=outputs.get("port_waves"),
             emitted_power=outputs.get("emitted_power"),
+            carrier=outputs.get("e_carrier"),
         )
 
     @staticmethod
@@ -399,6 +412,9 @@ class SweepOutputs:
                 specs["e_basis"] = jax.ShapeDtypeStruct((ndof, reduced), jnp.float64)
                 specs["e_coordinates"] = jax.ShapeDtypeStruct(
                     (n_fields, reduced), jnp.complex128
+                )
+                specs["e_carrier"] = jax.ShapeDtypeStruct(
+                    (ndof, n_fields), jnp.complex128
                 )
             else:
                 specs["e_field"] = jax.ShapeDtypeStruct(

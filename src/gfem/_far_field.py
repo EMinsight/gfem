@@ -44,7 +44,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
@@ -466,7 +465,6 @@ def _measure(
         lambda name: field_role(
             name,
             field,
-            reduced=reduced_reason("far field"),
             nodes=None,
         ),
     )

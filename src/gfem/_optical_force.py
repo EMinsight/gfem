@@ -40,7 +40,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._power_flow import concrete_field
 from gfem.mesh import _at_imported_nodes
@@ -115,7 +114,7 @@ def _field_role(name: str, field: Field) -> Role:
         )
     if name == "omega":
         return Role("read", None, "the field's omega")
-    return field_role(name, field, reduced=reduced_reason("force and torque"))
+    return field_role(name, field)
 
 
 def _model_role(kind: tuple[Any, ...], shell_regions: set[str]) -> Role:

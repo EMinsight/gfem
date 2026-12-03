@@ -45,7 +45,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._materials import Blend, PermittivityLaw
 from gfem._power_flow import NODES_2D_REASON
@@ -165,7 +164,6 @@ def absorbed(
                 name,
                 field,
                 omega=FREQUENCY_REASON,
-                reduced=reduced_reason("dissipated power"),
             )
         ),
     )

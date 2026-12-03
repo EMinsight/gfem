@@ -47,7 +47,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._materials import PermittivityLaw
 
@@ -55,10 +54,7 @@ if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
 
-__all__ = ["REDUCED_REASON", "brillouin_weight", "electric_energy"]
-
-#: Why a field of an adaptive sweep has no gradient here.
-REDUCED_REASON = reduced_reason("electric energy")
+__all__ = ["brillouin_weight", "electric_energy"]
 
 
 def brillouin_weight(law: PermittivityLaw, omega: jax.Array) -> jax.Array:
@@ -209,7 +205,7 @@ def _field_role(name: str, field: Field) -> Role:
     """The role of a field input: ``omega`` is JAX's, not the kernel's."""
     if name == "omega":
         return Role("unread", None, "the field's omega")
-    return field_role(name, field, omega="", reduced=REDUCED_REASON, nodes=None)
+    return field_role(name, field, omega="", nodes=None)
 
 
 def _model_role(kind: tuple, laws: dict[str, PermittivityLaw]) -> Role:

@@ -527,6 +527,7 @@ class PortPass:
         coordinates: np.ndarray,
         functional: np.ndarray,
         cotangents: Mapping[str, np.ndarray],
+        extra: np.ndarray | None = None,
     ) -> None:
         r"""Store frequency ``n``'s traces from a frozen reduced basis.
 
@@ -544,6 +545,9 @@ class PortPass:
             coordinates: ``(n, width)`` the reduced solutions.
             functional: ``(n_ports, n)`` the reduced S functionals.
             cotangents: The outputs' cotangents.
+            extra: ``(N, width)`` a full-size adjoint beside the reduced
+                one (a kept field's cotangent carrier), whose face traces
+                are added to the reduced adjoint's, or ``None``.
         """
         omega = 2 * math.pi * self.rule.problem.frequency[n]
         if adjoint is None:  # no reduced solve: the adjoint is zero
@@ -561,6 +565,8 @@ class PortPass:
             a = np.zeros((n_t, safe.shape[1]), complex)
             u = np.zeros((n_t, coordinates.shape[1]), complex)
             a[trace.idx2], u[trace.idx2] = rows @ safe, rows @ coordinates
+            if extra is not None:
+                a += trace.gather(extra, n_t)
             return a, u
 
         self._store(
@@ -570,7 +576,7 @@ class PortPass:
             cotangents,
             outgoing=outgoing,
             traces=traces,
-            live=bool(adjoint.any()),
+            live=bool(adjoint.any() or (extra is not None and extra.any())),
         )
 
     def _store(

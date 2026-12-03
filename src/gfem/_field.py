@@ -387,7 +387,7 @@ register_fields(Field, ("coefficients", "mesh", "omega", "_wave_vector", "_incid
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class ReducedFields(Sequence[Field]):
-    """Fields stored as one shared basis and a short coordinate vector each.
+    r"""Fields stored as one shared basis and a short coordinate vector each.
 
     An adaptive frequency sweep keeps its fields this way: field ``k`` has
     the coefficients ``basis @ coordinates[k]``, formed when it is read, so
@@ -398,10 +398,16 @@ class ReducedFields(Sequence[Field]):
     incident part, rebuilt from the source at the field's own frequency, so
     its incident and scattered parts read as on a uniform sweep.
 
-    The basis is frozen for gradients: a field's coefficients differentiate
-    through its coordinates only, and a gradient that reaches ``basis``
-    itself raises `gfem.NonDifferentiableError` while `jax.grad` computes
-    the gradient. With
+    Under a JAX transformation a field is
+    :math:`\operatorname{sg}(V c_k) + z_k`, with :math:`\operatorname{sg}`
+    the stop-gradient and :math:`z_k = 0` a full-size zero output of the
+    solve (the cotangent carrier): a measurement's cotangent on the field
+    reaches the solve whole, which solves a full-size adjoint at the field's
+    frequency. The gradient is then the full solve's, read with the reduced
+    solution: exact at the sample frequencies and accurate to the sweep's
+    field error between them. A gradient that reaches ``basis`` or
+    ``coordinates`` themselves raises `gfem.NonDifferentiableError` while
+    `jax.grad` computes the gradient. With
     frozen samples (``Driven.samples``) the basis may end in zero columns:
     it is padded to a size known before the solve.
 
@@ -437,6 +443,10 @@ class ReducedFields(Sequence[Field]):
     #: field's incident and scattered parts are rebuilt exactly at its
     #: frequency, as on a uniform sweep.
     _incident: tuple[IncidentPart | None, ...] = ()
+    #: The cotangent carrier ``(n_dofs, n_fields)``: zeros, present under a
+    #: JAX transformation only (``()`` otherwise), added to each field's
+    #: coefficients so its cotangent reaches the solve whole.
+    _carrier: Any = ()
 
     def __post_init__(self) -> None:
         """Hold the arrays as JAX arrays with matching shapes."""
@@ -468,9 +478,16 @@ class ReducedFields(Sequence[Field]):
             raise TypeError(f"ReducedFields indices are ints, got {k!r}.")
         if not -len(self) <= k < len(self):
             raise IndexError(f"Field {k} of {len(self)}.")
-        # the basis is frozen: gradients flow through the coordinates only
+        if isinstance(self._carrier, tuple):  # no carrier: the arrays as given
+            coefficients = jax.lax.stop_gradient(self.basis) @ self.coordinates[k]
+        else:
+            # the field's gradient is the full-size adjoint's, through the carrier
+            coefficients = (
+                jax.lax.stop_gradient(self.basis @ self.coordinates[k])
+                + self._carrier[:, k]
+            )
         return Field(
-            coefficients=jax.lax.stop_gradient(self.basis) @ self.coordinates[k],
+            coefficients=coefficients,
             mesh=self.mesh,
             quantity=self.quantity,
             unit=self.unit,
@@ -499,7 +516,10 @@ class ReducedFields(Sequence[Field]):
         )
 
 
-register_fields(ReducedFields, ("basis", "coordinates", "omega", "mesh", "_incident"))
+register_fields(
+    ReducedFields,
+    ("basis", "coordinates", "omega", "mesh", "_incident", "_carrier"),
+)
 
 
 class FieldMap(Mapping[str, Field]):

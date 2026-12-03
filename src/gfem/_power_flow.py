@@ -57,7 +57,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._probe import NODES_REASON
 from gfem.mesh import _at_imported_nodes
@@ -200,13 +199,7 @@ def balance(
         inputs,
         roles,
         lambda name: (
-            _nodes_role("field", model)
-            if name == "nodes"
-            else field_role(
-                name,
-                field,
-                reduced=reduced_reason("power"),
-            )
+            _nodes_role("field", model) if name == "nodes" else field_role(name, field)
         ),
     )
     model_def, _ = model_inputs(

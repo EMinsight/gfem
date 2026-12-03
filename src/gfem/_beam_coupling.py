@@ -40,7 +40,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._power_flow import concrete_field, side_names
 from gfem._sources import (
@@ -332,7 +331,6 @@ def _kernel(
         lambda name: field_role(
             name,
             field,
-            reduced=reduced_reason("far field"),
             nodes=None,
         ),
     )
