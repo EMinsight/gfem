@@ -50,7 +50,7 @@ LIMITS = {
         "test_a_distributed_field_the_recorder_and_a_2d_mesh_are_refused",
     ),
     "No gradient through the geometry or the shell": (
-        "test_the_node_coordinates_the_shell_material_and_a_reduced_field_raise_by_name",
+        "test_the_node_coordinates_and_the_shell_material_raise_by_name",
     ),
     "Typed arguments": (
         "test_wrong_argument_types_raise_type_errors",
