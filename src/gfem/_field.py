@@ -90,8 +90,7 @@ class Field:
     omega: jax.Array | None = None
     _excluded: tuple[tuple[int, int], ...] = ()
     _comm: _mpi.StaticComm | None = None
-    #: Formed from a frozen reduced basis (`ReducedFields`): its coefficients
-    #: differentiate through the reduced coordinates alone.
+    #: Formed from a `ReducedFields`; no gradient rule reads it.
     _reduced: bool = False
     #: The reference frequency (Hz) of the perfectly matched layer the field
     #: was solved with, so that readers of the operator stretch it as the
@@ -405,9 +404,12 @@ class ReducedFields(Sequence[Field]):
     reaches the solve whole, which solves a full-size adjoint at the field's
     frequency. The gradient is then the full solve's, read with the reduced
     solution: exact at the sample frequencies and accurate to the sweep's
-    field error between them. A gradient that reaches ``basis`` or
-    ``coordinates`` themselves raises `gfem.NonDifferentiableError` while
-    `jax.grad` computes the gradient. With
+    field error between them. The carrier costs :math:`16 N` bytes per kept
+    field while the transformation traces the solve, and a result returned
+    out of `jax.jit` or `jax.vmap` holds it as zeros (a field read from it
+    then ignores it, and a written result does not store it). A gradient that
+    reaches ``basis`` or ``coordinates`` themselves raises
+    `gfem.NonDifferentiableError` while `jax.grad` computes the gradient. With
     frozen samples (``Driven.samples``) the basis may end in zero columns:
     it is padded to a size known before the solve.
 
@@ -478,7 +480,7 @@ class ReducedFields(Sequence[Field]):
             raise TypeError(f"ReducedFields indices are ints, got {k!r}.")
         if not -len(self) <= k < len(self):
             raise IndexError(f"Field {k} of {len(self)}.")
-        if isinstance(self._carrier, tuple):  # no carrier: the arrays as given
+        if not is_traced(self._carrier):  # no carrier to differentiate through
             coefficients = jax.lax.stop_gradient(self.basis) @ self.coordinates[k]
         else:
             # the field's gradient is the full-size adjoint's, through the carrier
