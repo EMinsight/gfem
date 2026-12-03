@@ -10,6 +10,11 @@ Get started:
 
 Integrated photonics:
 
+- **Point reads by nodes.** `Field.at` of a driven or eigen H(curl) or H(div) field differentiates with respect to the node coordinates and the points on straight 3D meshes ({doc}`../recipes/shape-gradient`).
+- **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
+- **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
+- **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
+
 - **2D power and loss.** `gfem.power_flow`, `gfem.dissipated_power`, `gfem.electric_energy`, `gfem.region_mean` and `gfem.element_mean` accept 2D fields, per metre along z ({doc}`../recipes/2d-models`).
 - **Lossy sections.** The electro-optic, thermo-optic, route-phase and acousto-optic shifts accept metal electrodes, heaters and lossy claddings near the mode and return complex shifts, with node and `mu_r` gradients raising there ({doc}`../recipes/electro-optic-phase`).
 - **Lossy sections, continued.** The plasma dispersion shift and the forward optomechanical overlap and coupling accept a lossy section, and every shift above accepts a lossy coupling region; Brillouin gain and the backward pair on a lossy section raise ({doc}`../recipes/depletion-phase-shifter`).
