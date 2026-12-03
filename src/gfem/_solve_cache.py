@@ -747,7 +747,9 @@ class SolveCache:
             self._bypass("traced inputs")
         elif adjoint:
             self._bypass("adjoint loads (refine_mesh)")
-        elif comm is not None and getattr(problem, "keep_fields", False):
+        elif comm is not None and getattr(problem, "keep_fields", True):
+            # a problem without a keep_fields switch (Eigenmode, Electrostatic)
+            # always keeps its fields, and above one rank each holds a piece
             self._kept_on = comm.size
             self._bypass(f"fields kept on {comm.size} ranks")
         return self
