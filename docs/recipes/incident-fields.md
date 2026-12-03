@@ -211,7 +211,6 @@ Each rule is checked before factorization and names the face and the remedy.
   cross sections, the multipoles and the radar cross section. An
   {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
   multipoles still need background elements between a design and the
-  truncation. The heights of a background stack's planes are not available
-  on an adaptive sweep with an incident field; use `sweep="uniform"`.
+  truncation. Stack plane heights need a uniform sweep.
 - **Functions are not written**: a result or job with an
   {py:obj}`gfem.IncidentField` cannot be saved.

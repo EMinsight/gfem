@@ -5130,9 +5130,11 @@ OUT_OF_SCOPE = [
         "coordinates of an adaptive sweep's kept fields",
         _out_adaptive_field_coordinates,
         gfem.NonDifferentiableError,
-        r"cannot differentiate the coordinates of an adaptive sweep's fields "
-        r"\(ReducedFields\.coordinates\).*Differentiate the fields.*"
-        r"jax\.lax\.stop_gradient",
+        (
+            r"cannot differentiate the coordinates of an adaptive sweep's fields "
+            r"\(ReducedFields\.coordinates\).*Differentiate the fields.*"
+            r"jax\.lax\.stop_gradient"
+        ),
     ),
     ("forward mode", _out_forward_mode, TypeError, "jvp"),
     (
