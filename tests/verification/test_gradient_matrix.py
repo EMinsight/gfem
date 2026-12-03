@@ -5140,6 +5140,20 @@ def _leaf_line_value(result):
     return jnp.sum(jnp.abs(s) ** 2) + jnp.sum(jnp.real((0.3 - 0.7j) * s))
 
 
+def _leaf_law_case(objective, law, seed: int) -> Case:
+    """A law cell inside a layer, its Taylor steps a sixth of the shared ones.
+
+    The remainder is ``a h^2 + b h^3``, so its log-log slope departs from 2
+    by about ``b h / a``, linearly in the step. At the shared start step the
+    measured first slope was 1.66 (driven) and 2.25 (port mode), 0.34 and
+    0.25 from 2 against a gate of 0.1; a sixth of the step gives 0.057 and
+    0.042. The smallest remainder, 5.5e-6 / 36 = 1.5e-7, stays far above the
+    1e-15 round-off of an O(1) objective.
+    """
+    case = _law_case(objective, law, seed)
+    return dataclasses.replace(case, taylor=case.taylor / 6)
+
+
 def _driven_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
     """S11 of the TEM line in its layer's design: a field, tilted axes, a blend, a law.
 
@@ -5185,7 +5199,7 @@ def _driven_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
             taylor=3e-2,
         )
     if cell.input == "law":
-        return _law_case(
+        return _leaf_law_case(
             lambda t: solved(gfem.Material(eps_r=scaled_law(LEAF_LINE_LAW, t))),
             LEAF_LINE_LAW,
             seed,
@@ -5304,7 +5318,7 @@ def _port_mode_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
             taylor=PORT_MODE_TAYLOR["eps_r"],
         )
     if cell.input == "law":
-        return _law_case(
+        return _leaf_law_case(
             lambda t: value(
                 model.with_material(
                     "pml", gfem.Material(eps_r=scaled_law(LEAF_STRIP_LAW, t))
@@ -5344,7 +5358,10 @@ def _port_mode_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
         jnp.zeros(size),
         np.random.default_rng(seed),
         step=STEPS["nodes"],
-        taylor=3e-5,
+        # 5e-6: a sixth of the shared 3e-5. The first slope was 1.71, 0.29 from
+        # 2, and the departure is linear in the step: 0.05 now. The smallest
+        # remainder 1.35e-9 / 36 = 3.7e-11 sits far above round-off.
+        taylor=5e-6,
         taylor_at=jnp.full(size, 1e-6),
     )
 
