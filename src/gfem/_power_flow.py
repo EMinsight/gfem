@@ -68,7 +68,10 @@ if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
 
-__all__ = ["LAYER_REMEDY", "balance", "concrete_field", "power_flow"]
+__all__ = ["LAYER_REMEDY", "NODES_2D_REASON", "balance", "concrete_field", "power_flow"]
+
+#: Why the node coordinates of a 2D measurement have no gradient.
+NODES_2D_REASON = "node-coordinate gradients of 2D measurements are not in this version"
 
 #: How to keep a design out of the surface's element layer (the measure
 #: wrapper adds jax.lax.stop_gradient as the other way out).
@@ -238,8 +241,10 @@ def balance(
 
 def _nodes_role(owner: str, model: Model) -> Role:
     """The role of the node coordinates of the field or of the model."""
-    terms = importlib.import_module("gfem._engine.terms")
     described = f"the mesh node coordinates ({owner}.mesh.nodes)"
+    if model.mesh.dim == 2:
+        return Role("read", NODES_2D_REASON, described)
+    terms = importlib.import_module("gfem._engine.terms")
     return Role("read", terms.absorbing_shape_unsupported(model), described)
 
 
@@ -248,7 +253,9 @@ def _model_role(kind: tuple[Any, ...], model: Model, where: Surface) -> Role:
     mesh = model.mesh
     if kind[0] == "nodes":
         return Role(
-            "read", NODES_REASON, "the mesh node coordinates (model.mesh.nodes)"
+            "read",
+            NODES_2D_REASON if mesh.dim == 2 else NODES_REASON,
+            "the mesh node coordinates (model.mesh.nodes)",
         )
     if kind[0] == "material":
         region = kind[1]

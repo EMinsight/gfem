@@ -530,9 +530,20 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
 
 
 def driven2d_operator(
-    model: Model, order: int, polarization: Polarization
+    model: Model,
+    order: int,
+    polarization: Polarization,
+    *,
+    elements: np.ndarray | None = None,
+    faces: np.ndarray | None = None,
 ) -> DrivenOperator:
-    """The scalar driven operator of a 2D ``model`` (see the module docstring)."""
+    """The scalar driven operator of a 2D ``model`` (see the module docstring).
+
+    ``elements`` and ``faces`` restrict the pieces to those area triangles and
+    line segments (boolean masks, ``None`` for all); the space is the
+    unrestricted one and the kept-parts split of the material fields is left
+    out, as for a restricted 3D operator.
+    """
     disc = discretization(model.mesh, (), None)
     built = disc.built
     dirichlet, fixed_edges = _fixed(model, polarization)
@@ -546,14 +557,17 @@ def driven2d_operator(
         return space
 
     space = disc.space(key, build)
-    pieces, latent = scalar_pieces(model, built, order, polarization)
+    pieces, latent = scalar_pieces(
+        model, built, order, polarization, elements=elements, faces=faces
+    )
     mesh = model.mesh
     inside = np.zeros(len(mesh.volume_elements), bool)
     for region, material in model.materials.items():
         if isinstance(material, MaterialField):
             inside[mesh.elements(region)] = True
     fixed = None
-    if inside.any() and not inside.all():
+    restricted = elements is not None or faces is not None
+    if inside.any() and not inside.all() and not restricted:
         no_faces = np.zeros(len(mesh.surface_elements), bool)
         fixed = FixedPieces(
             disc.space((*key, "fixed pieces"), KeptParts),
