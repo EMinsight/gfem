@@ -42,7 +42,7 @@ Every rule below lives in one named place; reuse the name, not the value.
   wireframes, scalar bars, text and axes are always dropped. A flat cut is
   drawn unlit so that its colour is the value; a curved surface is lit.
 - Colour: one colormap per quantity kind, `KINDS`, through `ramp_name` to the
-  ``gfem_<kind>`` entries of ``gfem_figures.RAMPS`` and their ``_dark``
+  ``gfem_<kind>`` entries of ``gfem.plot._rules.RAMPS`` and their ``_dark``
   siblings. ``magnitude`` is for field magnitudes (also the default for a
   density or a norm), ``signed`` for signed real parts and for displacements
   on warped geometry, ``temperature`` for temperatures, ``sensitivity`` for a
@@ -56,10 +56,10 @@ To use the style outside the tutorials, write a standalone script
 in `save_still`, as ``docs/_stills/waveguide-nonlinearity.py`` does;
 ``tools/stills.py`` runs it.
 
-The top of this module needs only the standard library, NumPy and gfem.plot's
-colour rules, so that
-the tests import the pure helpers; PyVista, Pillow and matplotlib load inside the
-functions that draw.
+The top of this module imports the standard library, NumPy and gfem.plot's
+colour rules (which runs the ``gfem.plot`` package, so matplotlib is imported
+with it), so that the tests import the pure helpers; PyVista and Pillow load
+inside the functions that draw.
 """
 
 import hashlib
@@ -128,7 +128,7 @@ def ink(theme):
 
 
 def ramp_name(kind, theme):
-    """The name in ``gfem_figures.RAMPS`` of the kind's colormap on a theme."""
+    """The name in ``gfem.plot._rules.RAMPS`` of the kind's colormap on a theme."""
     return f"gfem_{kind}" + ("_dark" if theme == "dark" else "")
 
 

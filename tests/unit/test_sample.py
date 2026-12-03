@@ -542,6 +542,8 @@ def test_a_2d_mesh_lies_in_the_xy_plane(mesh2d):
         (np.array([1.0, np.inf]), "x must be finite"),
         (np.ones((2, 2)), r"x must be a number or a 1D array, got shape \(2, 2\)"),
         (np.nan, "x must be finite"),
+        (np.array([1.0, 3.0, 2.0]), "x must be strictly increasing or strictly"),
+        (np.array([1.0, 1.0, 2.0]), "x must be strictly increasing or strictly"),
     ],
 )
 def test_a_coordinate_is_a_finite_number_or_a_1d_array_of_two_or_more(
@@ -757,3 +759,34 @@ def test_a_sample_built_by_hand_holds_numpy_arrays():
 def test_a_sample_built_by_hand_that_does_not_fit_together_is_refused(changes, message):
     with pytest.raises(ValueError, match=message):
         _hand(**changes)
+
+
+def test_a_decreasing_coordinate_is_sampled_and_has_its_extent(potential):
+    z = np.array([0.3, 0.1]) * UM
+    s = gfem.sample(potential["mid"], x=np.array([1.0, 2.0]) * UM, y=1.5 * UM, z=z)
+    # edges half a (negative) step beyond the end points
+    np.testing.assert_allclose(
+        s.extent, np.array([0.5, 2.5, 0.4, 0.0]) * UM, rtol=1e-12, atol=1e-12 * UM
+    )
+    assert all(isinstance(e, float) for e in s.extent)
+
+
+@pytest.mark.parametrize(
+    ("x", "message"),
+    [
+        (np.array([1.0]), "x varies: give at least 2 values, got 1"),
+        (np.array([0.0, 2.0, 1.0]), "x must be strictly increasing or strictly"),
+        (np.array([0.0, 0.0]), "x must be strictly increasing or strictly"),
+    ],
+)
+def test_a_sample_built_by_hand_needs_two_strictly_monotonic_values(x, message):
+    with pytest.raises(ValueError, match=message):
+        gfem.FieldSample(
+            values=np.zeros(len(x)),
+            x=x,
+            y=np.asarray(0.0),
+            z=np.asarray(0.0),
+            dims=("x",),
+            quantity="V",
+            unit="V",
+        )

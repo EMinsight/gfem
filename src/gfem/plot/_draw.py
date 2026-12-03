@@ -48,8 +48,9 @@ class Drawn:
     kind: str
     complex: bool
     phase: float
-    # Sets the artist to the real data at a phase (rad); None when it is static.
-    update: Callable[[float], None] | None
+    # Sets an artist to the real data at a phase (rad); None when it is static.
+    # It takes the artist, so the registry value holds no reference to its key.
+    update: Callable[[Any, float], None] | None
 
 
 # Artist -> Drawn. Kept here, not as an attribute of the matplotlib objects.
@@ -269,16 +270,17 @@ def field(
             colorbar=colorbar,
             kwargs=kwargs,
         )
-        _set_data = artist.set_data
+        image = True
     else:
         artist = _curve(
             ax, sample, drawn_kind, found, shown, label=label, kwargs=kwargs
         )
-        _set_data = artist.set_ydata
+        image = False
     if drawn_kind == "signed" and drawn.complex:
 
-        def update(angle: float) -> None:
-            _set_data(_turn(values, angle))
+        def update(artist: Any, angle: float) -> None:
+            data = _turn(values, angle)
+            artist.set_data(data) if image else artist.set_ydata(data)
 
         drawn.update = update
     REGISTRY[artist] = drawn
@@ -298,8 +300,13 @@ def _image(
 ) -> AxesImage:
     if "norm" in kwargs:
         scale: dict[str, Any] = {}
-    elif found["norm"] == "log" and not ({"vmin", "vmax"} & kwargs.keys()):
-        scale = {"norm": LogNorm(found["vmin"], found["vmax"])}
+    elif found["norm"] == "log":
+        # A caller's vmin/vmax bound the log scale; the rule's fill the rest.
+        scale = {
+            "norm": LogNorm(
+                kwargs.pop("vmin", found["vmin"]), kwargs.pop("vmax", found["vmax"])
+            )
+        }
     else:
         scale = {"vmin": found["vmin"], "vmax": found["vmax"]}
     options: dict[str, Any] = {
@@ -424,8 +431,8 @@ def arrows(
     quiver = ax.quiver(grid_x, grid_y, _turn(fu, phase), _turn(fv, phase), **options)
     _length_axes(ax, sample)
 
-    def update(angle: float) -> None:
-        quiver.set_UVC(_turn(fu, angle), _turn(fv, angle))
+    def update(artist: Any, angle: float) -> None:
+        artist.set_UVC(_turn(fu, angle), _turn(fv, angle))
 
     REGISTRY[quiver] = Drawn(
         "signed", is_complex, phase, update if is_complex else None

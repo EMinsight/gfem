@@ -223,6 +223,7 @@ ENTRIES: dict[str, tuple[str, str | None]] = {
     "second_harmonic": (ACCEPTED, None),
     "second_order_polarization": (ACCEPTED, None),
     "sfwm": (ACCEPTED, None),
+    "sample": (GATED, "point_read"),
     "solve": (GATED, "incident_field"),
     "spdc": (ACCEPTED, None),
     "strain": (REFUSED, "2d_mesh"),

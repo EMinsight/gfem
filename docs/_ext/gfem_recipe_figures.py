@@ -47,9 +47,10 @@ would be prose the page's word budget never counts. It emits raw HTML, not
 image nodes, because Sphinx copies the file of every image node into
 ``_images/`` while ``_static/`` is copied already.
 
-The module imports only the standard library, numpy and gfem.plot's colour rules
-at the top; matplotlib,
-Pillow and PyVista are imported inside the functions that need them.
+The top of the module imports the standard library, numpy and gfem.plot's colour
+rules; importing those runs the ``gfem.plot`` package, which imports matplotlib,
+so matplotlib is needed to import this module. Pillow and PyVista are imported
+inside the functions that need them.
 """
 
 import contextlib

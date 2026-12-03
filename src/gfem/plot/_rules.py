@@ -1,8 +1,9 @@
 """The colour rules of gfem's plots, numpy and standard library only.
 
 The colormap stops of every quantity kind and theme, the rule that fixes each
-kind's colour limits, and the helpers that apply them. No matplotlib here, so
-that code which only reads the rules does not need it.
+kind's colour limits, and the helpers that apply them. This module itself
+imports no matplotlib, but importing it runs ``gfem.plot``'s package, which
+does, so matplotlib must be installed to read the rules by import.
 """
 
 import math

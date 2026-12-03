@@ -298,7 +298,7 @@ def render_problems(png, record, theme, *, size, bodies, ground, ink=None):
     side = record[theme]
     ramp = f"gfem_{record['kind']}" + ("_dark" if theme == "dark" else "")
     if ramp not in RAMPS:
-        return [f"{ramp} is not in gfem_figures.RAMPS"]
+        return [f"{ramp} is not in gfem.plot._rules.RAMPS"]
     if not side["colormaps"]:
         problems.append(f"the {theme} render draws no field")
     if not set(side["colormaps"]) <= {ramp}:

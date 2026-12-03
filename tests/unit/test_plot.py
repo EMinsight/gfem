@@ -3,8 +3,10 @@
 # Verbatim error messages are long; stub signatures must match matplotlib's.
 # ruff: noqa: E501, ARG001, ARG005
 
+import gc
 import math
 import sys
+import weakref
 
 import jax.numpy as jnp
 import numpy as np
@@ -16,6 +18,7 @@ import gfem
 mpl = pytest.importorskip("matplotlib")
 mpl.use("Agg")  # no display; before any pyplot import
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
 
 import gfem.plot  # noqa: E402
 
@@ -257,6 +260,23 @@ def test_log_scale_labels_and_floors_values():
     assert np.asarray(image.get_array()).min() == pytest.approx(1e-3)
 
 
+def test_log_scale_keeps_the_callers_limits():
+    values = np.logspace(-4, 0, 65).reshape(5, 13)
+    image = gfem.plot.field(
+        _plane(values, "|E|"),
+        ax=plt.figure().subplots(),
+        log=True,
+        vmin=1e-2,
+        vmax=10.0,
+    )
+    assert isinstance(image.norm, mpl.colors.LogNorm)
+    assert (image.norm.vmin, image.norm.vmax) == (1e-2, 10.0)
+    only = gfem.plot.field(
+        _plane(values, "|E|"), ax=plt.figure().subplots(), log=True, vmax=10.0
+    )
+    assert (only.norm.vmin, only.norm.vmax) == (pytest.approx(1e-3), 10.0)
+
+
 def test_nan_points_stay_nan_and_do_not_set_limits():
     values = _complex_plane().values.copy()
     values[0, 0] = np.nan
@@ -394,9 +414,10 @@ def test_spectrum_default_pairs_labels_and_legend():
     assert ax.get_legend() is not None
     assert ax.get_ylabel() == "|S| (dB)"
     assert ax.get_xlabel() == "frequency (THz)"
-    # the dB curve is the network's own db(); same 20 log10 |S| on the same data
-    np.testing.assert_allclose(
-        lines[1].get_ydata(), np.asarray(net.db("o2", "o1")), rtol=1e-6
+    # the dB curve is the network's own db(), the same call on the same data:
+    # the same operations, so equal bit for bit
+    np.testing.assert_array_equal(
+        lines[1].get_ydata(), np.asarray(net.db("o2", "o1"), float)
     )
     assert ax.xaxis.get_major_formatter()(193e12, 0) == "193"
 
@@ -410,8 +431,9 @@ def test_spectrum_pairs_linear_and_wavelength():
     assert ax.get_xlabel() == "wavelength (µm)"
     freq = np.asarray(net.frequency)
     np.testing.assert_allclose(line.get_xdata(), speed_of_light / freq, rtol=1e-14)
-    np.testing.assert_allclose(
-        line.get_ydata(), np.abs(np.asarray(net["o2", "o1"])) ** 2, rtol=1e-6
+    # the same |S|^2 operations as the plot, so equal bit for bit
+    np.testing.assert_array_equal(
+        line.get_ydata(), np.abs(np.asarray(net["o2", "o1"])) ** 2
     )
     # lambda = c / 193.4 THz = 1.5502 um
     assert ax.xaxis.get_major_formatter()(1.55e-6, 0) == "1.55"
@@ -640,6 +662,39 @@ def test_arrows_value_errors():
     assert len(ax.collections) == 0
 
 
+def test_loop_accepts_any_integer_type_of_frames():
+    image = gfem.plot.field(_complex_plane(), ax=plt.figure().subplots())
+    animation = gfem.plot.loop(image, frames=np.int64(16))
+    assert animation._save_count == 16
+
+
+def test_drawn_artists_and_their_figure_are_freed():
+    from gfem.plot._draw import REGISTRY
+
+    gc.collect()
+    before = len(REGISTRY)  # artists of other tests that are still alive
+    figure = Figure()
+    ax = figure.subplots()
+    image = gfem.plot.field(_complex_plane(), ax=ax)
+    sample = gfem.FieldSample(
+        values=np.ones((5, 13, 3), complex),
+        x=X,
+        y=Y,
+        z=np.asarray(0.0),
+        dims=("y", "x"),
+        quantity="E",
+        unit="V/m",
+    )
+    quiver = gfem.plot.arrows(sample, ax=ax)
+    line = gfem.plot.field(_line(np.ones(13) * (1 + 1j)), ax=figure.subplots())
+    assert all(a in REGISTRY for a in (image, quiver, line))
+    ref = weakref.ref(figure)
+    del figure, ax, image, quiver, line, sample
+    gc.collect()
+    assert ref() is None
+    assert len(REGISTRY) == before
+
+
 def test_loop_errors():
     ax = plt.figure().subplots()
     image = gfem.plot.field(_complex_plane(), ax=ax)
@@ -665,7 +720,7 @@ def test_loop_errors():
     assert _message(lambda: gfem.plot.loop(image, other), ValueError) == (
         "the artists of one loop must be on one figure"
     )
-    for frames in (1, 0, 2.5):
+    for frames in (1, 0, 2.5, True, "8", np.int64(1)):
         assert _message(
             lambda f=frames: gfem.plot.loop(image, frames=f), ValueError
         ) == ("frames must be an integer of at least 2")

@@ -42,7 +42,8 @@ class FieldSample:
         values: The field, NaN where it is not defined (outside the mesh, its
             support, an excluded volume, or a port's section). Complex for a
             phasor, unless a magnitude was asked for.
-        x: The :math:`x` coordinates, m: 1D when varying, 0-d when fixed.
+        x: The :math:`x` coordinates, m: 1D when varying (at least two
+            values, strictly increasing or decreasing), 0-d when fixed.
         y: The :math:`y` coordinates, m, as ``x``.
         z: The :math:`z` coordinates, m, as ``x``; ``None`` on a 2D mesh and
             for a line port.
@@ -98,6 +99,11 @@ class FieldSample:
                         f"length of values' axis {dims.index(axis)} "
                         f"({n}), got shape {c.shape}."
                     )
+                if len(c) < 2:
+                    raise ValueError(
+                        f"{axis} varies: give at least 2 values, got {len(c)}."
+                    )
+                _check_monotonic(axis, c)
             elif c.ndim != 0:
                 raise ValueError(
                     f"{axis} is fixed (not in dims {dims}): it must be a number "
@@ -129,7 +135,7 @@ class FieldSample:
         for axis in (u_axis, v_axis):
             c = np.asarray(self._coordinate(axis), float)
             edges += [c[0] - (c[1] - c[0]) / 2, c[-1] + (c[-1] - c[-2]) / 2]
-        return (edges[0], edges[1], edges[2], edges[3])
+        return (float(edges[0]), float(edges[1]), float(edges[2]), float(edges[3]))
 
     def __repr__(self) -> str:
         sizes = ", ".join(
@@ -162,10 +168,10 @@ def sample(
     r"""Read a field on an axis-aligned line or plane, NaN where it is undefined.
 
     Each of ``x``, ``y``, ``z`` is a number (that coordinate is fixed) or a 1D
-    array of at least two finite values (it varies). One array gives a line,
-    two a plane. The field is read as `Field.at` reads it, on the points the
-    field is defined at; the others are NaN, so that plots mask them. Oblique
-    lines and planes are not sampled: build the points and call `Field.at`.
+    array of at least two finite, strictly monotonic values (it varies). One array
+    gives a line, two a plane. The field is read as `Field.at` reads it, on the
+    points the field is defined at; the others are NaN, so that plots mask them.
+    Oblique lines and planes are not sampled: build the points and call `Field.at`.
 
     A point of the mesh's boundary counts as in the mesh, as for `Field.at`.
     The field of a perfectly matched layer (`gfem.PML`) is the stretched one,
@@ -201,7 +207,8 @@ def sample(
 
     Raises:
         ValueError: Not exactly one or two varying coordinates, a coordinate
-            that is not a number or a 1D array of at least two finite values,
+            that is not a number or a 1D array of at least two finite, strictly
+            monotonic values,
             ``z`` missing on a 3D mesh or given on a 2D one, an unknown
             ``component`` or ``phase``, a component of a scalar field, ``phase``
             with the magnitude, ``frequency`` with a `Field` or not among the
@@ -323,6 +330,16 @@ _TRACED = (
 )
 
 
+def _check_monotonic(axis: str, c: np.ndarray) -> None:
+    """Refuse coordinates that do not strictly increase or strictly decrease."""
+    steps = np.diff(c)
+    if not (np.all(steps > 0) or np.all(steps < 0)):
+        raise ValueError(
+            f"{axis} must be strictly increasing or strictly decreasing "
+            f"(a plot draws it as an axis), got {c!r}."
+        )
+
+
 def _grid_axes(
     x: Any, y: Any, z: Any, dim: int
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -353,6 +370,8 @@ def _grid_axes(
             )
         if not np.isfinite(c).all():
             raise ValueError(f"{axis} must be finite, got {c!r}.")
+        if c.ndim == 1:
+            _check_monotonic(axis, c)
         coords[axis] = c
     dims = tuple(a for a in AXES if coords[a] is not None and coords[a].ndim == 1)
     if len(dims) == 0:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import operator
 from typing import TYPE_CHECKING, Any
 
 import matplotlib as mpl
@@ -106,7 +107,7 @@ def loop(
             )
             raise TypeError(msg) from None
     updates = []
-    for entry in entries:
+    for artist, entry in zip(artists, entries, strict=True):
         if not entry.complex:
             msg = "a real sample does not oscillate"
             raise ValueError(msg)
@@ -116,18 +117,24 @@ def loop(
                 "loop a complex field drawn as signed"
             )
             raise ValueError(msg)
-        updates.append((entry.update, entry.phase))
+        updates.append((artist, entry.update, entry.phase))
     figures = {id(_root(artist)): _root(artist) for artist in artists}
     if len(figures) != 1:
         msg = "the artists of one loop must be on one figure"
         raise ValueError(msg)
-    if isinstance(frames, bool) or not isinstance(frames, int) or frames < 2:
+    try:
+        count = -1 if isinstance(frames, bool) else operator.index(frames)
+    except TypeError:
+        count = -1  # not an integer
+    if count < 2:
         msg = "frames must be an integer of at least 2"
         raise ValueError(msg)
 
+    frames = count  # any integer type, numpy included, as a Python int
+
     def draw(k: int) -> list[Any]:
-        for update, start in updates:
-            update(start + 2.0 * math.pi * k / frames)
+        for artist, update, start in updates:
+            update(artist, start + 2.0 * math.pi * k / frames)
         return list(artists)
 
     (figure,) = figures.values()

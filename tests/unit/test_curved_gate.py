@@ -277,6 +277,14 @@ def test_a_point_in_a_curved_tetrahedron_refuses(cell, potential):
     assert "point" in str(caught.value)
 
 
+def test_sampling_through_a_curved_tetrahedron_refuses(cell, potential):
+    curved = np.flatnonzero(_curved.curved_tetrahedra(cell))
+    x, y, z = _centroids(cell, curved[:1])[0]
+    with pytest.raises(gfem.CurvedMeshUnsupportedError) as caught:
+        gfem.sample(potential, x=np.array([x - 0.01, x + 0.01]), y=y, z=z)
+    assert caught.value.feature == "point_read"
+
+
 def test_a_point_in_a_straight_tetrahedron_reads_the_field(cell, potential):
     straight = np.flatnonzero(~_curved.curved_tetrahedra(cell))
     point = _centroids(cell, straight[:1])
