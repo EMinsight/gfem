@@ -501,6 +501,7 @@ def _participation_cells() -> list[Cell]:
                 "bulk",
                 "sheet_participation",
                 "anharmonicity",
+                "principal",
             )
         ),
     ]
@@ -2423,7 +2424,9 @@ def _lumped_ratio(d: Designs, cell: Cell, options, seed: int) -> Case:
 
     All five values scaled by ``1 + t`` (`_lumped_values`). By variant: port
     p1's participation, its port Q, "lower"'s share of the mode energy, the
-    sheet's participation, or (``eigenmode_field``) the probed field's
+    sheet's participation, "lower"'s principal shares (weighted by
+    `PRINCIPAL_WEIGHTS`, "lower" a biaxial field on the `TILTED` axes), or
+    (``eigenmode_field``) the probed field's
     component along the plates (y) times a phase. The ``"anharmonicity"``
     variant is the lossless line's instead (`_lumped_anharmonicity`).
     """
@@ -2436,20 +2439,38 @@ def _lumped_ratio(d: Designs, cell: Cell, options, seed: int) -> Case:
         "q_port": lambda r: r.q_port["p1"][0],
         "bulk": lambda r: r.bulk_participation["lower"][0],
         "sheet_participation": lambda r: r.sheet_participation["sheet"][0],
+        "principal": lambda r: jnp.dot(
+            PRINCIPAL_WEIGHTS, r.principal_participation["lower"][0]
+        ),
         "probe": lambda r: (
             FIELD_SCALE * jnp.real(FIELD_PHASE * r.e_fields[0].at(FIELD_POINT)[1])
         ),
     }[cell.variant]
+    lower = None
+    if cell.variant == "principal":
+        # principal values on tilted axes, so the shares are not the axes' trivial split
+        lower = gfem.MaterialField(
+            axes=TILTED, eps_r=ramp(mesh, "lower", 2.5, 3.5)[:, None] * BIAXIAL
+        )
 
     def objective(t):
-        model = lumped_line(mesh, _lumped_values(t))
+        model = lumped_line(mesh, _lumped_values(t), lower=lower)
         return read(gfem.solve(model, problem, options=options))
 
+    # Step: the objective's round-off delta ~ 3.4e-15 (3 repeats, the eigen
+    # solve is not bit-repeatable); the smallest |g.d| ~ 2.7e-4 makes the
+    # relative round-off delta_r ~ 1.3e-11. A 4th-order difference has
+    # truncation a h^4 with a ~ 6 measured (sheet R), so
+    # h* = (1.5 delta_r / (4 a))^(1/5) ~ 3.8e-3; 3e-3 leaves truncation
+    # ~ 5e-10 and round-off ~ 6e-9, both far under the 1e-6 gate. The other
+    # ratios keep 1e-3. The next modes sit near 1.8 GHz, so 2h (0.6 % of each
+    # value) never swaps the mode order.
+    step = 3e-3 if cell.variant == "principal" else 1e-3
     return Case(
         objective,
         jnp.zeros(len(LUMPED)),
         np.random.default_rng(seed),
-        step=1e-3,
+        step=step,
         taylor=1e-1,
     )
 

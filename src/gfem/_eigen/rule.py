@@ -142,7 +142,6 @@ from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
     FieldPair,
     Term,
-    is_lumped,
 )
 from gfem._engine.solve_request import SolveRequest
 from gfem._linalg import Kind, ResolvedLinearSolver
@@ -222,14 +221,13 @@ class _InputRefusal:
     """Why a mode-field output does not differentiate by a wanted input.
 
     Attributes:
-        kind: ``"nodes"`` (no node gradient of the normalized field),
-            ``"lumped"`` (a lumped value the output has no gradient by yet)
-            or ``"law"`` (a permittivity law's parameter: the mode-field
+        kind: ``"nodes"`` (no node gradient of the normalized field) or
+            ``"law"`` (a permittivity law's parameter: the mode-field
             outputs read the mode energy).
         message: The reason, starting "with respect to".
     """
 
-    kind: Literal["nodes", "lumped", "law"]
+    kind: Literal["nodes", "law"]
     message: str
 
 
@@ -1322,9 +1320,8 @@ class EigenmodeRule:
         ``eigen_tolerance`` at most 1e-10, without periodic pairs or a Bloch
         wave vector, with respect to materials, sheet fills, node
         coordinates (port surfaces held) and lumped values; the normalized
-        fields never with respect to the node coordinates, the principal
-        shares not with respect to a lumped value, and none of them with
-        respect to a permittivity law's parameter. What depends on the modes
+        fields never with respect to the node coordinates, and none of them
+        with respect to a permittivity law's parameter. What depends on the modes
         (a cluster, a near pair, a port without voltage) raises in the
         backward.
 
@@ -1371,12 +1368,6 @@ class EigenmodeRule:
                 "law in this version. Differentiate the eigenfrequency or Q "
                 "(omega) instead, or wrap the value in jax.lax.stop_gradient to "
                 "use it without its derivative."
-            )
-        if refusal is not None and refusal.kind == "lumped":
-            return (
-                f"{head} {refusal.message} in this version; the eigenfrequencies "
-                "differentiate with respect to it. Wrap the value in "
-                "jax.lax.stop_gradient to hold it."
             )
         if refusal is not None:
             why = refusal.message
@@ -1429,9 +1420,8 @@ class EigenmodeRule:
     ) -> _InputRefusal | None:
         """Why output ``name`` does not differentiate by ``kinds``, or ``None``.
 
-        Every mode-field output by a permittivity law's parameter,
-        the normalized field by the node coordinates, and the principal
-        shares by a lumped value.
+        Every mode-field output by a permittivity law's parameter, and the
+        normalized field by the node coordinates.
         """
         laws = [k for k in kinds if k[0] == "law"]
         if laws:
@@ -1449,15 +1439,6 @@ class EigenmodeRule:
                 "differentiates with respect to materials and sheet fills. For "
                 "a shape derivative take finite differences of the measurement "
                 "over meshes moved by gfem.shape.boundary_morph",
-            )
-        lumped = sorted(k for k in kinds if is_lumped(k))
-        # the principal shares have no finite-difference cell by a lumped
-        # value yet; every other output does
-        if lumped and name == "principal":
-            kind = lumped[0]
-            where = "ports" if kind[0] == "port" else "boundaries"
-            return _InputRefusal(
-                "lumped", f"with respect to model.{where}[{kind[1]}].{kind[2]}"
             )
         return None
 
