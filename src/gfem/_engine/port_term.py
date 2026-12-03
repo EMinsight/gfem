@@ -65,10 +65,10 @@ from gfem._sweep.port_mode import (
     _overlaps,
     _Reduced,
     _wavenumbers,
-    planar,
     port_mode_sweep,
     propagating_modes,
 )
+from gfem._sweep.port_paths import planar
 from gfem._text import complex_hertz, hertz
 from gfem.errors import PortModeError
 from gfem.model import Model

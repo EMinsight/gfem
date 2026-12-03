@@ -768,7 +768,7 @@ def characteristic_impedance(
             their values
             (:math:`Z_{PV}` on the result differentiates by them).
     """
-    from gfem._sweep.port_mode import path_current, path_voltage, planar
+    from gfem._sweep.port_paths import path_current, path_voltage, planar
     from gfem.results import PortModeResult
 
     if not isinstance(mode, PortModeResult):
@@ -857,11 +857,7 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
     """
     from jax.experimental import sparse as jsparse
 
-    from gfem._sweep.port_mode import (
-        _voltage_rule,
-        path_rows,
-        planar,
-    )
+    from gfem._sweep.port_paths import path_rows, path_rule, planar
 
     if field._real is None:  # noqa: SLF001
         raise NonDifferentiableError(
@@ -874,7 +870,7 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
     gamma = jnp.asarray(mode.gamma, complex)
     volts = amps = None
     if "voltage_path" in paths:
-        rule = _voltage_rule(
+        rule = path_rule(
             space.section,
             paths["voltage_path"],
             mode.port,
@@ -885,7 +881,7 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
         )
         volts = vector @ jnp.asarray(row)
     if "current_path" in paths:
-        rule = _voltage_rule(
+        rule = path_rule(
             space.section,
             paths["current_path"],
             mode.port,

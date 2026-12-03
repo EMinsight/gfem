@@ -99,7 +99,6 @@ from gfem._linalg.superlu import (
 )
 from gfem._line_section import LineSection, line_elements, line_section
 from gfem._port_section import (
-    PLANE_RTOL,
     PortSection,
     anisotropic_absorbing,
     outer_edges_conduct,
@@ -108,6 +107,13 @@ from gfem._port_section import (
     port_section,
 )
 from gfem._sweep import port_mode_pass
+from gfem._sweep.port_paths import (
+    layer_regions,
+    path_rule,
+    planar,
+    voltage_functional,
+    voltage_row,
+)
 from gfem._text import hertz, hertz_band
 from gfem.errors import (
     LayerClearanceWarning,
@@ -125,7 +131,6 @@ __all__ = [
     "PortModeEntry",
     "PortModeRule",
     "PortModeSweep",
-    "path_voltage",
     "port_mode_sweep",
     "rows_of",
     "sweeps_on",
@@ -199,9 +204,6 @@ _NORMAL_ARROW = 1e-6
 # The per-mode fields of a `PortModeSweep` that only a sweep asked for its
 # modes' dispersion carries.
 _DISPERSION_FIELDS = ("n_g", "beta_2", "beta_3")
-# Gauss-Legendre rule for voltage line integrals: points per piece, pieces.
-_GAUSS = np.polynomial.legendre.leggauss(4)
-_PIECES = 32
 _Z0 = scipy.constants.mu_0 * scipy.constants.c
 
 
@@ -650,7 +652,7 @@ class PortModeRule:
         rule = (
             None
             if port.voltage_path is None
-            else _voltage_rule(section, np.asarray(port.voltage_path, float), port.name)
+            else path_rule(section, np.asarray(port.voltage_path, float), port.name)
         )
         polarity = (
             None
@@ -665,7 +667,7 @@ class PortModeRule:
             v=sweep.v,
             solved=sweep.solved,
             wavenumbers=lambda f: _wavenumbers(section, f),
-            volts=None if rule is None else _voltage_row(space, rule),
+            volts=None if rule is None else voltage_row(space, rule),
             polarity=polarity,
             ct_gamma=cotangents.get("gamma"),
             ct_z_pv=cotangents.get("Z_PV"),
@@ -1036,9 +1038,7 @@ def port_mode_sweep(
     rules = [
         None
         if p.voltage_path is None
-        else _voltage_rule(
-            planar(space).section, np.asarray(p.voltage_path, float), p.name
-        )
+        else path_rule(planar(space).section, np.asarray(p.voltage_path, float), p.name)
         for p in ports
     ]
     arrows = [
@@ -2184,9 +2184,7 @@ class _Greedy:
         omega = 2 * math.pi * self.f
         for k, (rule, arrow) in enumerate(zip(rules, arrows, strict=True)):
             volts = (
-                None
-                if rule is None
-                else _voltage_functional(planar(space), basis, rule)
+                None if rule is None else voltage_functional(planar(space), basis, rule)
             )
             y = np.array([self.coords_at(i, k) for i in range(n)])
             self.rows[k] = y
@@ -2759,29 +2757,6 @@ def _wavenumbers(
     return k0, k_max, -_TARGET * n2_shift * k0**2
 
 
-def planar(space: ModeSpace) -> PortModeSpace:
-    """``space`` as a planar port's: a voltage or current path needs one.
-
-    Raises:
-        TypeError: ``space`` is a line port's (a 2D model refuses its paths).
-    """
-    if not isinstance(space, PortModeSpace):
-        raise TypeError(
-            f"WavePort {space.section.port.name!r} is a line port: its mode has no "
-            "voltage or current path."
-        )
-    return space
-
-
-def _voltage_functional(
-    space: PortModeSpace, basis: np.ndarray, rule: tuple[np.ndarray, np.ndarray]
-) -> np.ndarray:
-    r""":math:`V = \int E \cdot dl` along the voltage path for each basis column."""
-    pts, wts = rule
-    e = space.evaluate(basis.T, pts)
-    return np.einsum("kpc,pc->k", e, wts)
-
-
 def _numbers(values: Sequence[float]) -> str:
     return "(" + ", ".join(f"{v:.6g}" for v in values) + ")"
 
@@ -2825,7 +2800,7 @@ def _polarity_rule(
         )
     if isinstance(section, LineSection):
         return local, np.array([direction[2]])
-    regions = _layer_regions(section, local)
+    regions = layer_regions(section, local)
     if regions:
         raise ValueError(
             f"{where} lies in the perfectly matched layer ({regions}), where the "
@@ -2878,220 +2853,3 @@ def _polarity_row(space: ModeSpace, arrow: tuple[np.ndarray, np.ndarray]) -> np.
     row = np.zeros(space.space.ndof, complex)
     np.add.at(row, dofs[0], reads)
     return row[space.free]
-
-
-def _voltage_row(
-    space: PortModeSpace, rule: tuple[np.ndarray, np.ndarray]
-) -> np.ndarray:
-    r""":math:`V = \int E \cdot dl` as a vector on the free DOFs.
-
-    The row of `_voltage_functional`.
-    """
-    pts, wts = rule
-    dofs, weights = space.point_columns(pts)
-    row = np.zeros(space.space.ndof, complex)
-    np.add.at(row, dofs, np.einsum("pc,pcl->pl", wts, weights))
-    return row[space.free]
-
-
-def _voltage_rule(
-    section: PortSection,
-    path: np.ndarray,
-    name: str,
-    what: str = "voltage_path",
-    subject: str = "WavePort",
-) -> tuple[np.ndarray, np.ndarray]:
-    """Plane points and weights (local direction x length, m) of a path.
-
-    ``name`` is the wave port the path belongs to, ``what`` the path's name
-    and ``subject`` what reads it, for messages.
-
-    Raises:
-        ValueError: The path leaves the port plane, has points outside the
-            port section or passes through a perfectly matched layer.
-    """
-    path = np.asarray(path, float)
-    _local, dist = section.to_local(path)
-    if (np.abs(dist) > 1e-5 * section.diameter).any():
-        raise ValueError(
-            f"WavePort {name!r}: {what} leaves the port plane; "
-            "give points (m) on the port surface."
-        )
-    x, w = _GAUSS
-    pts, wts = [], []
-    for p, q in itertools.pairwise(path):
-        d_local = section.frame @ (q - p)
-        for k in range(_PIECES):
-            s = (k + (x + 1) / 2) / _PIECES
-            pts.append(section.to_local(p + np.outer(s, q - p))[0])
-            wts.append(np.outer(w / (2 * _PIECES), d_local))
-    pts = np.concatenate(pts)
-    _refuse_outside_path(section, pts, name, what, subject)
-    _refuse_layer_path(section, pts, name, what, subject)
-    return pts, np.concatenate(wts)
-
-
-#: Barycentric slack of a path point at the rim of the port section.
-_RIM_TOL = 1e-6
-
-
-def _refuse_outside_path(
-    section: PortSection, local: np.ndarray, name: str, what: str, subject: str
-) -> None:
-    """Raise if a path has points outside the port section's triangles.
-
-    The path is a fixed set of points that the field is read at: off the
-    section the mode has no field, and a design that moves the face under a
-    path would integrate a segment that is no longer there.
-    """
-    pts = section.points
-    tri = section.triangles
-    a = pts[tri[:, 0]]
-    e1, e2 = pts[tri[:, 1]] - a, pts[tri[:, 2]] - a
-    det = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
-    step = max(1, 2_000_000 // max(len(tri), 1))
-    outside = []
-    for start in range(0, len(local), step):
-        d = local[start : start + step, None, :] - a[None]
-        l1 = (d[..., 0] * e2[:, 1] - d[..., 1] * e2[:, 0]) / det
-        l2 = (e1[:, 0] * d[..., 1] - e1[:, 1] * d[..., 0]) / det
-        inside = (l1 >= -_RIM_TOL) & (l2 >= -_RIM_TOL) & (1 - l1 - l2 >= -_RIM_TOL)
-        outside.extend(start + np.flatnonzero(~inside.any(axis=1)))
-    if not outside:
-        return
-    first = section.to_global(local[outside[:1]])[0]
-    raise ValueError(
-        f"{subject}: {what} on port {name!r} has {len(outside)} of its sample "
-        f"points outside the port section, the first at ({first[0]:.6g}, "
-        f"{first[1]:.6g}, {first[2]:.6g}) m. The mode has no field there: keep the "
-        "path on the port face, between the conductors it joins."
-    )
-
-
-def _refuse_layer_path(
-    section: PortSection, local: np.ndarray, name: str, what: str, subject: str
-) -> None:
-    """Raise if a path's points lie beyond a face of the layer's interior box.
-
-    The field there is the stretched one, so a line integral along real
-    coordinates is not a voltage or a current.
-    """
-    names = _layer_regions(section, local)
-    if names:
-        raise ValueError(
-            f"{subject}: {what} on port {name!r} passes through the perfectly "
-            f"matched layer ({names}), where the field is not physical. Keep the "
-            "path in the physical part of the port face."
-        )
-
-
-def _layer_regions(section: PortSection, local: np.ndarray) -> str:
-    """The layer regions beyond whose interior faces plane points lie, or ``""``."""
-    stretch = section.stretch
-    if stretch is None:
-        return ""
-    points = section.to_global(local)
-    tol = PLANE_RTOL * section.diameter * section.scale
-    regions = [
-        r
-        for side in stretch.layers.sides
-        if (side.sign * (points[:, side.axis] - side.face) > tol).any()
-        for r in side.regions
-    ]
-    return ", ".join(map(repr, dict.fromkeys(regions)))
-
-
-def path_voltage(
-    space: PortModeSpace,
-    basis: np.ndarray,
-    coords: np.ndarray,
-    path: np.ndarray,
-    name: str,
-    *,
-    subject: str = "WavePort",
-) -> np.ndarray:
-    r""":math:`V = \int E \cdot dl` along ``path`` (m) of each field.
-
-    The field of row ``i`` is ``basis @ coords[i]``.
-
-    ``name`` is the wave port the field belongs to and ``subject`` what
-    reads it, for messages.
-    """
-    rule = _voltage_rule(space.section, path, name, subject=subject)
-    return coords @ _voltage_functional(space, basis, rule)
-
-
-def path_current(
-    space: PortModeSpace,
-    basis: np.ndarray,
-    coords: np.ndarray,
-    *,
-    gamma: np.ndarray,
-    frequency: np.ndarray,
-    path: np.ndarray,
-    name: str,
-    subject: str = "WavePort",
-) -> np.ndarray:
-    r"""``I = int H . dl`` along ``path`` (m) of each field ``basis @ coords[i]``.
-
-    :math:`H_t = \frac{i}{\omega \mu_0} \nu (\nabla E_n + \gamma E_t)
-    \times n` (`PortModeSpace.magnetic_parts`), at the propagation constant
-    ``gamma[i]`` (1/m) and ``frequency[i]`` (Hz). ``name`` is the wave port
-    the field belongs to and ``subject`` what reads it, for messages.
-    """
-    ln, lt = current_functionals(space, basis, path, name, subject)
-    s = space.section.scale
-    omega = 2 * math.pi * np.asarray(frequency, float)
-    g = np.asarray(gamma) * s  # per local unit
-    return 1j / (omega * scipy.constants.mu_0 * s) * (coords @ ln + g * (coords @ lt))
-
-
-def path_rows(
-    space: PortModeSpace,
-    rule: tuple[np.ndarray, np.ndarray],
-    parts: Callable[[np.ndarray, np.ndarray], Sequence[np.ndarray]],
-    weights: Sequence[np.ndarray],
-) -> list[np.ndarray]:
-    r"""Line integrals along a path as rows over the full DOF vector.
-
-    ``parts(coefficients, local)`` gives arrays ``(m, n, c)`` of the field
-    parts at plane points for ``m`` coefficient vectors (`PortModeSpace.evaluate`,
-    `PortModeSpace.magnetic_parts`); row ``i`` sums ``parts[i]`` against
-    ``weights[i]`` (``(n, c)``) over the path's points. A point reads only
-    the DOFs of the element that holds it, so each point is evaluated on the
-    unit vectors of those DOFs instead of on all of them.
-    """
-    pts, _ = rule
-    n_dof = space.space.ndof
-    dofs, _ = space.point_columns(pts)
-    rows = [np.zeros(n_dof, complex) for _ in weights]
-    for p in range(len(pts)):
-        owned = np.unique(dofs[p])
-        units = np.zeros((len(owned), n_dof))
-        units[np.arange(len(owned)), owned] = 1.0
-        for row, part, weight in zip(
-            rows, parts(units, pts[p : p + 1]), weights, strict=True
-        ):
-            row[owned] += part[:, 0, :] @ weight[p]
-    return rows
-
-
-def current_functionals(
-    space: PortModeSpace,
-    basis: np.ndarray,
-    path: np.ndarray,
-    name: str,
-    subject: str = "WavePort",
-) -> tuple[np.ndarray, np.ndarray]:
-    r"""The two parts of :math:`I = \int H \cdot dl` for each basis column.
-
-    :math:`I = \frac{i}{\omega \mu_0 s}(c \cdot l_n + \gamma s\, c \cdot l_t)`
-    for a field of coordinates :math:`c` (`path_current`); :math:`l_n` and
-    :math:`l_t` are the line integrals of :math:`h_n` and :math:`h_t` of
-    `PortModeSpace.magnetic_parts`.
-    """
-    pts, wts = _voltage_rule(space.section, path, name, "current_path", subject)
-    hn, ht = space.magnetic_parts(basis.T, pts)
-    ln = np.einsum("kpc,pc->k", hn, wts[:, :2])
-    lt = np.einsum("kpc,pc->k", ht, wts[:, :2])
-    return ln, lt

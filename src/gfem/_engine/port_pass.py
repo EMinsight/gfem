@@ -85,12 +85,8 @@ from gfem._engine.port_mode_shape import ShapeForm, chain_to_nodes, voltage_eule
 from gfem._engine.port_rows import Mode, ModeValues, Row, RowInputs, sample_factor
 from gfem._engine.sensitivity import FREQUENCY_KIND, Integrated
 from gfem._engine.wave_ports import PortSurfaceCoupling
-from gfem._sweep.port_mode import (
-    _branch_gamma,
-    _voltage_row,
-    _voltage_rule,
-    _wavenumbers,
-)
+from gfem._sweep.port_mode import _branch_gamma, _wavenumbers
+from gfem._sweep.port_paths import path_rule, voltage_row
 from gfem.errors import PortModeError
 
 if TYPE_CHECKING:
@@ -853,12 +849,12 @@ class PortPass:
         path = c.port.voltage_path
         if path is None:
             return None
-        return _voltage_rule(space.section, np.asarray(path, float), c.port.name)
+        return path_rule(space.section, np.asarray(path, float), c.port.name)
 
     def _volts(self, space: PortModeSpace, c: Any) -> np.ndarray | None:
         """The voltage functional of a mode on the full field coordinates."""
         rule = self._rule(space, c)
-        return None if rule is None else _voltage_row(space, rule)
+        return None if rule is None else voltage_row(space, rule)
 
     def _normalization(
         self, context: _Context, k: int, state: Mode, bars: RowBars, omega: float

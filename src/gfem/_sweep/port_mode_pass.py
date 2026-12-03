@@ -122,7 +122,7 @@ def mode_pass(  # noqa: PLR0912, PLR0915
         nodes: Whether to also return the cotangent of the section's points
             (`ModePass.points`).
         voltage_rule: The voltage path's plane points and weights
-            (`gfem._sweep.port_mode._voltage_rule`), for its Eulerian node
+            (`gfem._sweep.port_paths.path_rule`), for its Eulerian node
             derivative; ``None`` without a path.
         radius: Whether to also return the derivative by the bend's radius
             (`ModePass.radius`) of a bent section.

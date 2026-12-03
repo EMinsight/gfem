@@ -36,10 +36,10 @@ import pytest
 import scipy.constants
 
 import gfem
-from gfem._sweep.port_mode import (
-    _voltage_rule,
+from gfem._sweep.port_paths import (
     path_current,
     path_rows,
+    path_rule,
     path_voltage,
     planar,
 )
@@ -195,7 +195,7 @@ def test_the_path_rows_are_pinned_and_contract_to_the_functionals(fill):
     mode, space, basis, coords = _field(fill)
     pins = PINS[fill]
     vector = coords @ basis.T
-    rule = _voltage_rule(space.section, np.asarray(VOLTAGE, float), "p1")
+    rule = path_rule(space.section, np.asarray(VOLTAGE, float), "p1")
     (row,) = path_rows(
         space, rule, lambda c, loc: (space.evaluate(c, loc),), (rule[1],)
     )
@@ -206,9 +206,7 @@ def test_the_path_rows_are_pinned_and_contract_to_the_functionals(fill):
     volts = path_voltage(space, basis, coords, VOLTAGE, "p1")[0]
     _close(vector[0] @ row, volts, RTOL_MODE)
 
-    rule = _voltage_rule(
-        space.section, np.asarray(CURRENT, float), "p1", "current_path"
-    )
+    rule = path_rule(space.section, np.asarray(CURRENT, float), "p1", "current_path")
     ln, lt = path_rows(
         space, rule, space.magnetic_parts, (rule[1][:, :2], rule[1][:, :2])
     )
