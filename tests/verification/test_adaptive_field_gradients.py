@@ -353,6 +353,7 @@ def test_an_optical_force_at_a_sample_has_the_uniform_sweeps_gradient(shelled):
     assert _relative(grad("adaptive"), uniform) <= AT_SAMPLE
 
 
+@pytest.mark.slow  # 40 s on one thread: a uniform and an adaptive solve
 def test_an_optical_force_between_samples_follows_the_uniform_sweeps(shelled):
     f = pml_cases.F0
     wave = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TM")
