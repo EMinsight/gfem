@@ -18,6 +18,9 @@ fourth-order central difference to :math:`10^{-6}` relative
   strip in a margin of air so that the shell around its core is no
   truncation layer; and :math:`|F|^2` of that wide strip under a morph of
   its arm on the side around its core, whose layer (the shell) moves;
+- N8: the intensity of a dipole over a glass half-space, above and below
+  the critical angle, at the solved coefficients by a random move of every
+  node but the interface's heights (the stack's planes are static);
 - N4: :math:`|F|^2` of an electric dipole under the same morph, whose
   extension moves the dipole's element (its point-transport term);
 - the directivity of the strip under the morph.
@@ -208,6 +211,46 @@ def test_the_directivity_of_the_strip_under_a_morph(strip):
     t = jnp.zeros(morph.n_params)
     directions = unit_directions(np.random.default_rng(4), t.shape, 2)
     assert_gradient_matches(directivity, t, directions, step=NODE_STEP)
+
+
+@pytest.fixture(scope="module")
+def glass_dipole(tmp_path_factory):
+    model = fsc.half_space_model(tmp_path_factory.mktemp("glass") / "glass.msh")
+    position = np.array([0.47, 0.53, 0.71]) * fsc.UM
+    dipole = gfem.ElectricDipole("d", position=position, moment=(0, 0, 1e-30))
+    problem = gfem.Driven(fsc.F0, sources=dipole, keep_fields=True)
+    return model, gfem.solve(model, problem, options=OPTIONS)
+
+
+def test_n8_the_far_field_over_a_stack_at_fixed_coefficients_by_every_node(
+    glass_dipole,
+):
+    # the directions read the layers on both sides of the interface, the lower
+    # one past the critical angle (41.8 degrees from the -z axis)
+    model, result = glass_dipole
+    x0 = jnp.asarray(model.mesh.nodes)
+    directions_at = ((1.1, 0.4), (math.pi - 1.0, 0.4))
+
+    def intensities(x):
+        moved, moved_model = _at(result, model, x)
+        return [
+            gfem.far_field(moved, "d", theta, phi, model=moved_model).intensity[0]
+            for theta, phi in directions_at
+        ]
+
+    scale = [float(i) for i in intensities(x0)]
+
+    def objective(x):
+        return sum(i / s for i, s in zip(intensities(x), scale, strict=True))
+
+    # an element may not cross the interface: its nodes slide in the plane
+    on_plane = np.abs(np.asarray(x0)[:, 2] - fsc.STACK_INTERFACE) < 1e-9 * fsc.UM
+    assert on_plane.any()
+    directions = []
+    for d in unit_directions(np.random.default_rng(8), x0.shape, 2):
+        d[on_plane, 2] = 0.0
+        directions.append(d / np.linalg.norm(d))
+    assert_gradient_matches(objective, x0, directions, step=NODE_STEP, rel=KERNEL)
 
 
 def test_far_field_directions_are_fixed(strip):

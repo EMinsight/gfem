@@ -8,6 +8,16 @@ r"""The far field against closed forms, at order 3.
   quadrature), right-hand circular along :math:`+z`: axial ratio 1.
 - T12: a dipole above a PEC and a PMC ground plane, normal and tangential,
   against image theory: the far field of the dipole and its image.
+- T30: dipoles over a glass half-space, the pattern above (direct and
+  Fresnel-reflected) and below (transmitted, past the critical angle too)
+  against the closed form `free_space_cases.half_space_far_field`, and the
+  intensity integrated over both half-spaces against the radiated power.
+- T31: dipoles over a glass slab on a perfect conductor (one guided mode),
+  the upper pattern against the closed form of the slab's Airy reflection
+  and its integrated intensity.
+- T32: a lossless block on the glass, lit by a TM wave from the top and a TE
+  wave from the glass past the critical angle: the radar cross section
+  integrated over the sphere against the scattered power.
 
 Pattern errors are the largest :math:`|F_h - F|` over the directions,
 relative to the largest :math:`|F|`. Measured (order 3, about 60 000
@@ -147,3 +157,200 @@ def test_t12_a_ground_plane_adds_the_image_of_the_dipole(grounded, wall, sign):
         exact = _dipoles_far_field(rhat, [(p, r0), (image_p, image_r)])
         ff = gfem.far_field(result, d.name, theta, phi, model=model)
         assert _pattern_error(ff, theta, phi, exact) < 1e-2, d.name
+
+
+# --- over a background stack -------------------------------------------------------
+
+
+def _half_errors(ff, theta, phi, exact):
+    """The pattern error above and below the horizon, each over its own peak."""
+    _, that, phat = _basis(theta, phi)
+    error = np.hypot(
+        np.abs(np.asarray(ff.e_theta[0]) - np.sum(exact * that, -1)),
+        np.abs(np.asarray(ff.e_phi[0]) - np.sum(exact * phat, -1)),
+    )
+    peak = np.linalg.norm(exact, axis=-1)
+    up = np.broadcast_to(theta < math.pi / 2, error.shape)
+    return {
+        half: error[mask].max() / peak[mask].max()
+        for half, mask in (("above", up), ("below", ~up))
+        if mask.any()
+    }
+
+
+STACK_AT = np.array([0.47, 0.53, 0.71]) * fsc.UM
+DIPOLE_MOMENTS = {
+    "z": (0, 0, P),
+    "x": (P, 0, 0),
+    "tilted": (0.6 * P, -0.3 * P, 0.8 * P),
+}
+
+
+def _dipoles(position):
+    return [
+        gfem.ElectricDipole(name, position=position, moment=moment)
+        for name, moment in DIPOLE_MOMENTS.items()
+    ]
+
+
+@pytest.fixture(scope="module")
+def half_space(tmp_path_factory):
+    model = fsc.half_space_model(tmp_path_factory.mktemp("t30") / "half.msh")
+    problem = gfem.Driven(fsc.F0, sources=_dipoles(STACK_AT), keep_fields=True)
+    return model, gfem.solve(model, problem, options=OPTIONS)
+
+
+#: Pattern error of each half-space against its own peak, the largest over
+#: the z, x and tilted dipoles. Measured 2026-12-03 on MN5, order 3, 6 cells
+#: per um, PML 2/6 um, 24 polar nodes (8 per segment) x 16 azimuths: 3.84e-3 (z, above;
+#: below 2.8e-3, x 1.3e-3 and 2.0e-3). Gate 2.6 x measured: three times would
+#: pass 1.1e-2, and a pattern within 1 % of its peak is the verification
+#: tier's standard.
+T30_PATTERN_GATE = 1e-2
+#: The integral of U (24 nodes per segment, 4 azimuths) against the radiated
+#: power. Measured 2026-12-03, order 3, same mesh: -8.2e-4 (z), -3.2e-4 (x),
+#: -3.8e-4 (tilted), of which the closed form's own quadrature is 3e-4 at 24
+#: nodes. Gate 3 x measured, half of T11's 5e-3.
+T30_POWER_GATE = 2.5e-3
+
+
+def test_t30_a_dipole_over_glass_radiates_its_fresnel_pattern(half_space):
+    model, result = half_space
+    theta, phi, _ = fsc.split_sphere(8)
+    rhat = _basis(theta, phi)[0]
+    worst = {}
+    for name, moment in DIPOLE_MOMENTS.items():
+        ff = gfem.far_field(result, name, theta, phi, model=model)
+        exact = fsc.half_space_far_field(
+            rhat,
+            STACK_AT,
+            np.asarray(moment, float),
+            interface=fsc.STACK_INTERFACE,
+            eps=fsc.GLASS.eps_r,
+        )
+        for half, error in _half_errors(ff, theta, phi, exact).items():
+            worst[name, half] = float(error)
+    assert max(worst.values()) < T30_PATTERN_GATE, worst
+
+
+def test_t30_the_intensity_over_glass_integrates_to_the_radiated_power(half_space):
+    model, result = half_space
+    # U holds the azimuthal harmonics 0-2 of a dipole's pattern: 4 azimuths
+    # integrate it exactly
+    theta, phi, weights = fsc.split_sphere(24, azimuths=4)
+    errors = {}
+    for name in DIPOLE_MOMENTS:
+        ff = gfem.far_field(result, name, theta, phi, model=model)
+        total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
+        errors[name] = total / float(ff.radiated_power[0]) - 1
+    assert max(abs(e) for e in errors.values()) < T30_POWER_GATE, errors
+
+
+# --- T31: a slab on a perfect conductor ---------------------------------------------
+
+SLAB_AT = np.array([0.47, 0.53, fsc.SLAB_THICKNESS + 0.21]) * fsc.UM
+T31_MOMENTS = {"z": (0, 0, P), "x": (P, 0, 0)}
+
+
+@pytest.fixture(scope="module")
+def grounded_slab(tmp_path_factory):
+    model = fsc.grounded_slab_model(tmp_path_factory.mktemp("t31") / "slab.msh")
+    dipoles = [
+        gfem.ElectricDipole(name, position=SLAB_AT, moment=moment)
+        for name, moment in T31_MOMENTS.items()
+    ]
+    problem = gfem.Driven(fsc.F0, sources=dipoles, keep_fields=True)
+    return model, gfem.solve(model, problem, options=OPTIONS)
+
+
+def _slab_reference(rhat, moment):
+    return fsc.half_space_far_field(
+        rhat,
+        SLAB_AT,
+        np.asarray(moment, float),
+        interface=fsc.SLAB_THICKNESS * fsc.UM,
+        eps=None,
+        slab=(fsc.SLAB.eps_r, fsc.SLAB_THICKNESS * fsc.UM),
+    )
+
+
+#: Upper pattern of the grounded slab over its peak, 8 polar nodes of the
+#: upper segment x 16 azimuths. Measured 2026-12-03 on MN5, order 3, 6 cells per
+#: um, PML 2/6 um: 6.0e-3 (z), 1.2e-3 (x). The slab is one cell thick, which
+#: puts the z dipole's TM0 coupling beyond the 3.8e-3 of the half-space.
+#: Gate 3 x measured.
+T31_PATTERN_GATE = 1.8e-2
+#: The upper intensity integral against the closed form's (the same
+#: quadrature on both). Measured: +3.2e-3 (z), +1.1e-4 (x). Gate 3 x measured.
+T31_POWER_GATE = 1e-2
+
+
+def test_t31_a_dipole_over_a_grounded_slab_radiates_its_airy_pattern(grounded_slab):
+    model, result = grounded_slab
+    theta, phi, _ = fsc.split_sphere(8)
+    theta = theta[theta[:, 0] < math.pi / 2]
+    rhat = _basis(theta, phi)[0]
+    worst = {}
+    for name, moment in T31_MOMENTS.items():
+        ff = gfem.far_field(result, name, theta, phi, model=model)
+        exact = _slab_reference(rhat, moment)
+        worst[name] = float(_pattern_error(ff, theta, phi, exact))
+    assert max(worst.values()) < T31_PATTERN_GATE, worst
+
+
+def test_t31_the_intensity_above_a_grounded_slab_is_the_closed_forms(grounded_slab):
+    model, result = grounded_slab
+    theta, phi, weights = fsc.split_sphere(16, azimuths=4)
+    up = theta[:, 0] < math.pi / 2
+    theta, weights = theta[up], weights[up]
+    rhat = _basis(theta, phi)[0]
+    eta0 = fsc.MU0 * fsc.C0
+    errors, guided = {}, {}
+    for name, moment in T31_MOMENTS.items():
+        ff = gfem.far_field(result, name, theta, phi, model=model)
+        exact = _slab_reference(rhat, moment)
+        closed = float(np.sum(np.sum(np.abs(exact) ** 2, -1) / (2 * eta0) * weights))
+        total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
+        errors[name] = total / closed - 1
+        guided[name] = 1 - closed / float(ff.radiated_power[0])
+    assert max(abs(e) for e in errors.values()) < T31_POWER_GATE, errors
+    # the slab guides a TM0 mode: the radiated power exceeds what the upper
+    # half-space carries by 70 % (z) and 8 % (x) measured, 8 x the power gate
+    # or more
+    assert min(guided.values()) > 0, guided
+
+
+# --- T32: a block on glass -----------------------------------------------------------
+
+#: The radar cross section integrated over the sphere over the scattered
+#: power, TM from the top at 40 degrees and TE from the glass at 50 degrees
+#: (past the critical angle). Measured 2026-12-03 on MN5, order 3, 6 cells per
+#: um, PML 2/6 um: +4.5e-4 (TM), +4.4e-4 (TE), the quadrature (9e-4 on the
+#: closed form at 16 nodes per segment) and the flux's discretization.
+#: Gate 3 x measured.
+T32_GATE = 1.5e-3
+
+
+@pytest.fixture(scope="module")
+def glass_block(tmp_path_factory):
+    model = fsc.half_space_model(tmp_path_factory.mktemp("t32") / "b.msh", block=True)
+    waves = [
+        gfem.PlaneWave(
+            "tm", theta=math.pi - math.radians(40), phi=0.3, polarization="TM"
+        ),
+        gfem.PlaneWave("te", theta=math.radians(50), phi=0.3, polarization="TE"),
+    ]
+    problem = gfem.Driven(fsc.F0, sources=waves, keep_fields=True)
+    return model, gfem.solve(model, problem, options=OPTIONS)
+
+
+def test_t32_a_block_on_glass_scatters_what_its_far_field_carries(glass_block):
+    model, result = glass_block
+    theta, phi, weights = fsc.split_sphere(16, azimuths=8)
+    errors = {}
+    for name in ("tm", "te"):
+        ff = gfem.far_field(result, name, theta, phi, model=model)
+        integrated = float(np.sum(np.asarray(ff.rcs[0]) * weights)) / (4 * math.pi)
+        scattering = float(gfem.cross_sections(result, name, model=model).scattering[0])
+        errors[name] = integrated / scattering - 1
+    assert max(abs(e) for e in errors.values()) < T32_GATE, errors
