@@ -42,8 +42,8 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.text import Text
 
-from gfem.plot._colormaps import ramp
-from gfem.plot._rules import RAMPS
+from gfem.plot._colormaps import ramp, register  # noqa: F401  (ramp: read by the stills)
+from gfem.plot._rules import RAMPS  # noqa: F401  (read by the stills)
 
 MPL_DIR = Path(__file__).resolve().parents[1] / "_mpl"
 LIGHT_STYLE = resources.files("gfem.plot") / "light.mplstyle"
@@ -137,9 +137,7 @@ def apply_style():
     logging.getLogger("matplotlib.font_manager").addFilter(_not_a_weight_fallback)
     for font in sorted(FONTS.glob("*.ttf")):
         font_manager.fontManager.addfont(font)
-    for name in RAMPS:
-        if name not in mpl.colormaps:
-            mpl.colormaps.register(ramp(name))
+    register()
     mstyle.use(["gfem.plot.light", FONT_STYLE])
 
 

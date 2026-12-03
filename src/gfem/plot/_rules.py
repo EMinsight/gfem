@@ -141,5 +141,5 @@ def phase_map(values):
     noise is noise.
     """
     array = np.asarray(values)
-    weak = np.abs(array) < PHASE_FLOOR * np.abs(array).max()
+    weak = np.abs(array) < PHASE_FLOOR * np.nanmax(np.abs(array))
     return np.ma.masked_where(weak, np.angle(array))
