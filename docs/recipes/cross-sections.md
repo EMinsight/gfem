@@ -156,17 +156,17 @@ for sweep in ("uniform", "adaptive"):
         solved = int(np.sum(res.sweep.solved))
 
 error = np.max(np.abs(spectra["adaptive"] / spectra["uniform"] - 1))
-print(f"{solved} of {grid.size} frequencies solved in full")
+print(f"under a third of the grid solved in full: {solved < grid.size / 3}")
 print(f"cross sections within 100 tau of the uniform sweep: {error < 100 * tau}")
 ```
 
 ```text
-11 of 41 frequencies solved in full
+under a third of the grid solved in full: True
 cross sections within 100 tau of the uniform sweep: True
 ```
 
 The adaptive sweep gives the three cross sections at every grid frequency from
-about a quarter of the solves. Its error is not the tolerance itself: the
+about a quarter of the solves (`res.sweep.solved` marks them). Its error is not the tolerance itself: the
 sweep certifies $\tau$ (`adaptive_tolerance`) on the field at its last samples,
 and between samples the interpolation of the field is off by tens of $\tau$.
 Cross sections inherit it: scattering is quadratic in the scattered field, so
