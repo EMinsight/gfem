@@ -495,13 +495,21 @@ def half_space_far_field(
     up = rz >= 0
     out = np.zeros((len(rh), 3), dtype=complex)
     f_theta, f_phi = _reflected_far_field(
-        rh[up], theta_hat[up], phi_hat[up], r0, p, interface, eps, mu, slab
+        rh[up],
+        theta_hat[up],
+        phi_hat[up],
+        r0,
+        p,
+        interface=interface,
+        eps=eps,
+        mu=mu,
+        slab=slab,
     )
     out[up] = scale * (f_theta[:, None] * theta_hat[up] + f_phi[:, None] * phi_hat[up])
     if eps is not None and slab is None:
         lo = ~up
         f_theta, f_phi = _transmitted_far_field(
-            rh[lo], phi_hat[lo], r0, p, interface, eps, mu
+            rh[lo], phi_hat[lo], r0, p, interface=interface, eps=eps, mu=mu
         )
         out[lo] = (scale * mu) * (
             f_theta[:, None] * theta_hat[lo] + f_phi[:, None] * phi_hat[lo]
@@ -509,7 +517,7 @@ def half_space_far_field(
     return out.reshape(*shape, 3)
 
 
-def _reflected_far_field(rh, theta_hat, phi_hat, r0, p, interface, eps, mu, slab):
+def _reflected_far_field(rh, theta_hat, phi_hat, r0, p, *, interface, eps, mu, slab):
     """The incident wave and the one reflected from the image point, over p."""
     kz1 = K0 * rh[:, 2]
     kt = K0 * np.hypot(rh[:, 0], rh[:, 1])
@@ -536,7 +544,7 @@ def _reflected_far_field(rh, theta_hat, phi_hat, r0, p, interface, eps, mu, slab
     return f_theta, f_phi
 
 
-def _transmitted_far_field(rh, phi_hat, r0, p, interface, eps, mu):
+def _transmitted_far_field(rh, phi_hat, r0, p, *, interface, eps, mu):
     """The wave transmitted from the half-space to the dipole, over p."""
     k2 = K0 * np.sqrt(complex(eps * mu))
     kza = -k2 * rh[:, 2]
