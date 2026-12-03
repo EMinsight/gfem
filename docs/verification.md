@@ -628,6 +628,10 @@ $|R| = R_0^{\,n f \cos\theta / f_\text{ref}}$, at order 3
 | Periodic cell over a layer at a Floquet port, TE and TM, three incidences | The formula; no cross-polarized reflection | {gfem-test}`tests/verification/test_pml.py` | Every change |
 | Leaky dielectric guide radiating into a layer, plain and Bloch | Root of its dispersion relation; modes stay put | {gfem-test}`tests/verification/test_pml.py` | Every change |
 | Strip guide through side layers between two wave ports | Own mode's propagation; symmetric passive S; wide closed section | {gfem-test}`tests/verification/test_pml.py` | Every change |
+| TEM line filled by a lossy Lorentz law, three frequencies | $\lvert S_{11}\rvert = e^{-2k_0\kappa_n(L+d)}R_0^{\,n'f/f_\text{ref}}$ | {gfem-test}`tests/verification/test_pml.py` | Every change |
+| Tilted uniaxial substrate running into the layer under a periodic cell, TE and TM, two incidences, both tilt signs; the same under a dense cover where the outgoing wave grows inside the layer | Complex $S$ of the stack over the layer's complex depth $d - i\Sigma$ | {gfem-test}`tests/verification/test_pml.py` | Every change |
+| Leaky guide with a law in its tail and layer | Complex root of its dispersion relation at complex $\omega$ | {gfem-test}`tests/verification/test_pml.py` | Every change |
+| Strip guide's port sections through side layers of a tilted cladding | $n_\text{eff}$ of a wide closed section | {gfem-test}`tests/verification/test_pml.py` | Every change |
 | Power absorbed; no layer unchanged; electrostatic and DC background; cache keys; port section cut by layers | Port balance; bitwise equal; identities | {gfem-test}`tests/unit/test_pml.py` | Every change |
 | Each refusal; solve across ranks | Named error; one process | {gfem-test}`tests/unit/test_pml.py` | Every change |
 | Gradients beside, inside and on a layer | Finite differences | {gfem-test}`tests/verification/test_pml_gradient.py` | Every change |

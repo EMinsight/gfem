@@ -244,31 +244,183 @@ CELL_CELLS = {1.0: 10, 2.25: 14}
 #: cross-polarized entries at most 2.5e-7; every closed form there
 #: (1e-3 to 0.1) sits more than 100 times above this floor.
 CELL_FLOOR = 3e-6
+#: Absolute gate on the complex S of the tilted cells (a relative 1 % would
+#: leave only 1.25e-4 at the 60 degree TM reflection of 1.25e-2): 100 times
+#: `CELL_FLOOR`. Measured at order 3 for R0 = 1e-6, where the closed form is
+#: below 1e-9 so |S - r| is the floor: at most 5.8e-7 in the tilted-substrate
+#: cell (cells 20, h = lambda / 20 along z, 40 and 60 degrees, both tilts, TE
+#: and TM; at most 1.2e-7 at 40 degrees) and 1.24e-6 under the dense cover (cells 40;
+#: 3.8e-6 at cells 30, above `CELL_FLOOR`, so the cover is refined, not the
+#: gate loosened). With R0 = 1e-2 the errors are at most 5.0e-7 (tilted) and
+#: 1.2e-6 (cover). The rules Lambda eps and eps Lambda miss the closed form by
+#: 8.6e-3 and 1.46e-2 at the two angles (0.58 in the backward sector), at
+#: least 28 times the gate. The cross-polarized entries are measured at most
+#: 2.8e-7 (tilted substrate) and 3.3e-6 (cover, cells 40; 9.1e-6 at cells 30),
+#: under the 1e-5 gate.
+TILT_TOL = 100 * CELL_FLOOR
+#: Cells per um of the law line: lambda / 10 leaves 6.0e-6, 1.4e-5 and 2.8e-5
+#: (at 0.8, 0.9 and 1.0 F0) for R0 = 1e-6, where the closed form is below
+#: 2e-9 so |S| is the floor. As for the eps_r = 2.25 filling the grid is
+#: lambda / 14: 1.5e-7, 3.2e-7 and 9.2e-7, under 3e-6 (4.9e-8 at most with 20
+#: cells). `LAW_FLOOR` bounds them, and a closed form is asserted 100 times
+#: above it.
+LAW_CELLS = 14
+LAW_FLOOR = 1e-6
 
 
-def bloch_cell(path: str | Path, *, cells: float = 10, lateral: int = 4) -> Path:
+def bloch_cell(
+    path: str | Path,
+    *,
+    cells: float = 10,
+    lateral: int = 4,
+    period: float = CELL_PERIOD,
+    substrate: float = 0.0,
+    cover: bool = False,
+) -> Path:
     """A periodic cell over a PEC-backed layer: "pml" below z = 0, "air" above.
 
-    The cell is ``CELL_PERIOD`` wide along x and y (paired faces "x_min" /
+    The cell is ``period`` wide along x and y (paired faces "x_min" /
     "x_max", "y_min" / "y_max"), with ``THICKNESS`` of "pml" from z = 0 down
-    to the PEC face "z_min" and ``CELL_DEPTH`` of "air" up to the open face
-    "z_max". The layer spans the whole period, so it stretches along z only.
+    to the PEC face "z_min", then ``substrate`` of "sub" (from z = 0), then
+    ``CELL_DEPTH`` of "air" up to the open face "z_max". The layer spans the
+    whole period, so it stretches along z only.
 
     Args:
         path: The gmsh 2.2 file to write.
-        cells: Cells per um along z (the layer's face is a grid plane).
+        cells: Cells per um along z (the layer's face, the substrate's face
+            and the open face are grid planes when the lengths are
+            multiples of ``1 / cells``).
         lateral: Cells across the period, along x and y.
+        period: The lateral period, um.
+        substrate: Thickness of the region "sub" between the layer and the
+            top region, um (none when 0).
+        cover: Name the top region "cover" instead of "air", for a dense
+            medium whose index the closed form carries.
 
     Returns:
         ``path``.
     """
-    side = np.linspace(0.0, CELL_PERIOD, lateral + 1)
-    z = np.linspace(-THICKNESS, CELL_DEPTH, round((THICKNESS + CELL_DEPTH) * cells) + 1)
+    side = np.linspace(0.0, period, lateral + 1)
+    top = substrate + CELL_DEPTH
+    z = np.linspace(-THICKNESS, top, round((THICKNESS + top) * cells) + 1)
+    upper = "cover" if cover else "air"
 
     def volume(c):
-        return "air" if c[2] > 0 else "pml"
+        if c[2] < 0:
+            return "pml"
+        return "sub" if c[2] < substrate else upper
 
     return sm.write_msh22(path, sm.periodic_cell((side, side, z), volume, paired="xy"))
+
+
+# --- closed forms of a layer in any background ---------------------------------------
+
+#: Vacuum wavenumber at ``F0``, rad/um.
+K0 = 2 * math.pi / WAVELENGTH
+
+
+def layer_sigma(r0: float, frequency: float = F0) -> float:
+    r"""The layer's stretch integral :math:`\Sigma = -\ln R_0 / (2 k_\text{ref})`, um.
+
+    The layer's complex depth is :math:`\tilde d = d - i\Sigma`, with the
+    vacuum wavenumber :math:`k_\text{ref}` at the reference ``frequency``.
+    """
+    return -math.log(r0) / (2 * 2 * math.pi * frequency / C0 * 1e-6)
+
+
+def uniaxial_tensor(eps_o: float, eps_e: float, tilt: float) -> np.ndarray:
+    """The uniaxial permittivity with its optic axis at ``(sin tilt, 0, cos tilt)``."""
+    a = np.array([math.sin(tilt), 0.0, math.cos(tilt)])
+    return eps_o * np.eye(3) + (eps_e - eps_o) * np.outer(a, a)
+
+
+def tilt_axes(tilt: float) -> tuple:
+    """Principal axes as rows for `uniaxial_tensor`: the optic axis is the third."""
+    s, c = math.sin(tilt), math.cos(tilt)
+    return ((c, 0.0, -s), (0.0, 1.0, 0.0), (s, 0.0, c))
+
+
+def _constants(eps: np.ndarray, kx: float, pol: str) -> tuple[complex, complex]:
+    r"""``(kappa, y)`` of a layer in the plane of incidence xz.
+
+    TE: :math:`k_z = \sqrt{\varepsilon_{yy}k_0^2 - k_x^2}` and :math:`y = k_z`.
+    TM, optic axis in the plane, :math:`\Delta = \varepsilon_{xx}\varepsilon_{zz}
+    - \varepsilon_{xz}^2`: :math:`\kappa = \sqrt{\Delta(\varepsilon_{zz}k_0^2 -
+    k_x^2)}/\varepsilon_{zz}` (half the difference of the two normal wavenumbers; the
+    common shift multiplies :math:`E_x` and :math:`H_y` alike) and
+    :math:`y = k_0^2\Delta/(\varepsilon_{zz}\kappa)`.
+    """
+    if pol == "TE":
+        kz = np.sqrt(complex(eps[1, 1] * K0**2 - kx**2))
+        return kz, kz
+    exx, exz, ezz = eps[0, 0], eps[0, 2], eps[2, 2]
+    delta = exx * ezz - exz**2
+    kappa = np.sqrt(complex(delta * (ezz * K0**2 - kx**2))) / ezz
+    return kappa, K0**2 * delta / (ezz * kappa)
+
+
+def uniaxial_pec_stack(
+    kx: float,
+    layers: list[tuple[np.ndarray, complex]],
+    pol: str,
+    cover: float = 1.0,
+    top_depth: float = CELL_DEPTH,
+) -> complex:
+    r"""The reflection of a PEC-backed stack at the plane ``top_depth`` above it.
+
+    ``layers`` run from the PEC up as ``(eps, thickness)``, ``eps`` a 3 x 3
+    permittivity whose optic axis lies in the plane of incidence xz and
+    ``thickness`` in um, complex for a perfectly matched layer: under the
+    stretch congruence the layer is the unstretched medium over its complex
+    depth :math:`d - i\Sigma` (`layer_sigma`), whatever the tilt. The cover
+    is vacuum scaled by ``cover`` (:math:`\varepsilon`). ``(E, H) = (0, 1)`` at
+    the PEC is carried up, and :math:`r = (Y_0 E - H)/(Y_0 E + H)`, the
+    Floquet port's convention (:math:`e^{+i\omega t}`, ``kx`` rad/um).
+    """
+    e, h = 0j, 1.0 + 0j
+    for eps, d in [*layers, (cover * np.eye(3), top_depth)]:
+        kz, y = _constants(eps, kx, pol)
+        c, s = np.cos(kz * d), np.sin(kz * d)
+        e, h = c * e + 1j * s * h / y, 1j * y * s * e + c * h
+    y0 = _constants(cover * np.eye(3), kx, pol)[1]
+    return complex((y0 * e - h) / (y0 * e + h))
+
+
+def backward_sector(eps: np.ndarray, kx: float) -> bool:
+    r"""Whether the wave leaving through the layer grows inside it.
+
+    The wave's normal wavenumber is :math:`q_- = (k_x\eta_{xz} - W)/\eta_{xx}`
+    in :math:`\eta = (\varepsilon_{xz\text{ block}})^{-1}`; it points back
+    toward the interior (``q_- > 0``) in the backward sector.
+    """
+    eta = np.linalg.inv(eps[np.ix_([0, 2], [0, 2])])
+    kappa, _ = _constants(eps, kx, "TM")
+    return bool((kx * eta[0, 1] / eta[0, 0] - kappa).real > 0)
+
+
+def law_line_s11(law, frequency: float, reference: float, r0: float) -> float:
+    r"""The TEM line's :math:`|S_{11}|` with ``law`` in the air and the layer.
+
+    :math:`|e^{-2ik_0n(L + d - i\Sigma)}|` for :math:`n = \sqrt{\varepsilon(f)}`,
+    the loss of the medium over :math:`L + d` times
+    :math:`R_0^{n' f/f_\text{ref}}` (`layer_sigma` at ``reference``).
+    """
+    n = np.sqrt(complex(law(frequency)))
+    k0 = 2 * math.pi * frequency / C0 * 1e-6
+    depth = AIR_LENGTH + THICKNESS - 1j * layer_sigma(r0, reference)
+    return float(abs(np.exp(-2j * k0 * n * depth)))
+
+
+def lorentz_law():
+    """The law of the TEM line sweep: eps_inf 1.5, one Lorentz term at 2 F0."""
+    import gfem
+
+    return gfem.PermittivityLaw(
+        eps_inf=1.5,
+        terms=[
+            gfem.Lorentz(delta_eps=0.5, resonance_frequency=2 * F0, damping=0.2 * F0)
+        ],
+    )
 
 
 # --- the leaky guide (eigenmodes) ---------------------------------------------------
@@ -295,15 +447,24 @@ GUIDE_MOVE = 5e-3
 GUIDE_ROOT = 0.505676 + 0.026784j
 
 
-def guide_root(k_guess: complex = GUIDE_ROOT) -> complex:
-    """`GUIDE_ROOT` to round-off, by Newton from ``k_guess`` (rad/mm)."""
+def leaky_root(law=None, k_guess: complex = GUIDE_ROOT) -> complex:
+    r"""The leaky guide's resonance to round-off, by Newton from ``k_guess`` (rad/mm).
+
+    With a ``law`` in the tail (and the layer) the tail's permittivity is
+    :math:`\varepsilon_t(\omega)`, continued to the complex :math:`\omega =
+    c k` of the root: :math:`b_2^2 = \varepsilon_t k^2 - k_t^2`. Without
+    one the tail is vacuum, and the root is `GUIDE_ROOT`.
+    """
     import cmath
 
     kt = np.pi / GUIDE_WIDTH
 
+    def eps_tail(k):
+        return 1.0 if law is None else complex(law(C0 * k * 1e3 / (2 * math.pi)))
+
     def residual(k):
         b1 = cmath.sqrt(k * k * GUIDE_EPS - kt * kt)
-        b2 = cmath.sqrt(k * k - kt * kt)
+        b2 = cmath.sqrt(k * k * eps_tail(k) - kt * kt)
         return b1 * cmath.cos(b1 * GUIDE_CORE) + 1j * b2 * cmath.sin(b1 * GUIDE_CORE)
 
     k = complex(k_guess)
@@ -316,17 +477,24 @@ def guide_root(k_guess: complex = GUIDE_ROOT) -> complex:
     return k
 
 
+def guide_root(k_guess: complex = GUIDE_ROOT) -> complex:
+    """`GUIDE_ROOT` to round-off, by Newton from ``k_guess`` (rad/mm)."""
+    return leaky_root(None, k_guess)
+
+
 def leaky_guide_model(
     path: str | Path,
     *,
     bloch: bool = False,
     target_reflection: float = 1e-6,
     write: bool = True,
+    tail=None,
 ):
     r"""The model of `leaky_guide`'s mesh at ``path`` (written there first).
 
     ``write=False`` reads a mesh already written, as ranks do: one process
-    writes it before they start.
+    writes it before they start. ``tail`` is the `gfem.Material` that fills
+    both "tail" and "pml" (vacuum by default).
 
     Returns:
         The model and the Bloch wave vector (rad/m) its solves take, ``None``
@@ -343,7 +511,7 @@ def leaky_guide_model(
     if bloch:
         boundaries.append(gfem.Periodic(("y_min", "y_max")))
         wave_vector = (0.0, np.pi / (GUIDE_WIDTH * 1e-3), 0.0)
-    air = gfem.Material()
+    air = gfem.Material() if tail is None else tail
     model = gfem.Model(
         mesh,
         materials={"core": gfem.Material(eps_r=GUIDE_EPS), "tail": air, "pml": air},
@@ -484,18 +652,21 @@ def strip_guide(
     return sm.write_msh22(path, sm.structured(edges, volume, surface))
 
 
-def strip_model(path: str | Path, pml: object = "default", **kw: object):
+def strip_model(path: str | Path, pml: object = "default", cladding=None, **kw: object):
     """The `gfem.Model` of a `strip_guide` mesh, wave ports "p1" and "p2".
 
     ``pml`` is the layer (by default ``gfem.PML("pml")``); a mesh without
-    a layer takes none.
+    a layer takes none. ``cladding`` is the `gfem.Material` of "clad" and
+    "pml" (isotropic `STRIP_CLADDING` by default).
     """
     import gfem
 
     mesh = gfem.Mesh.from_gmsh(path)
     materials = {
         "core": gfem.Material(eps_r=STRIP_CORE**2),
-        "clad": gfem.Material(eps_r=STRIP_CLADDING**2),
+        "clad": gfem.Material(eps_r=STRIP_CLADDING**2)
+        if cladding is None
+        else cladding,
     }
     if "pml" in mesh.volumes:
         materials["pml"] = materials["clad"]
