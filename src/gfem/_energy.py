@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.constants as const
 
 from gfem._adjoint.measure import measure
 from gfem._checks import is_traced
@@ -80,6 +81,8 @@ def electric_energy(field: Field, model: Model) -> dict[str, jax.Array]:
         ValueError: A law region's Brillouin weight is not positive at the
             field's frequency.
     """
+    if field.mesh.dim == 2:
+        return _electric_energy_2d(field, model)
     energy = engine("energy")
     power_flow = engine("power_flow")
     concrete = not is_traced((field.mesh.nodes, model.mesh.nodes))
@@ -127,6 +130,76 @@ def electric_energy(field: Field, model: Model) -> dict[str, jax.Array]:
     for i, region in enumerate(names):
         value = unit_weighted[i]
         if region in laws:
+            value = value * brillouin_weight(laws[region], omega)
+        out[region] = value
+    return out
+
+
+def _electric_energy_2d(field: Field, model: Model) -> dict[str, jax.Array]:
+    """`electric_energy` of an Ez or Hz field of a 2D model, J per metre along z.
+
+    Raises:
+        NotImplementedError: Hz with a permittivity law region.
+        NonDifferentiableError: A permittivity of the model, or the
+            frequency of a conductive Hz region, is traced.
+    """
+    from gfem._dim2 import refuse_anisotropic
+    from gfem._materials import Blend
+    from gfem.errors import NonDifferentiableError
+
+    energy, power_flow, e2d = engine("energy"), engine("power_flow"), engine("energy2d")
+    concrete = not is_traced((field.mesh.nodes, model.mesh.nodes))
+    support = (
+        power_flow.check_field(field, model)
+        if concrete
+        else power_flow.check_support(field, model)
+    )
+    refuse_anisotropic(model)
+    hz = field.quantity == "Hz"
+    names = energy.regions(model, support)
+    laws: dict[str, PermittivityLaw] = {}
+    for region, material in model.materials.items():
+        law = getattr(material, "eps_r", None)
+        if isinstance(law, PermittivityLaw):
+            laws[region] = law
+    if hz and laws:
+        raise NotImplementedError(
+            f"electric_energy of an Hz field on a 2D model cannot weigh the "
+            f"permittivity law of region(s) {sorted(laws)} (the dispersive "
+            "energy of the magnetic field is not implemented): read the energy "
+            "in the Ez polarization or on the slab (gfem.Mesh."
+            "from_gmsh_cross_section)."
+        )
+    read = ("eps_r", "tan_delta", "conductivity") if hz else ("eps_r",)
+    for region, material in model.materials.items():
+        for attribute in read:
+            value = getattr(material, attribute, None)
+            if value is None or isinstance(value, PermittivityLaw | Blend):
+                continue
+            if is_traced(value):
+                raise NonDifferentiableError(
+                    f"gfem cannot differentiate gfem.electric_energy with respect "
+                    f"to {attribute} of region {region!r} on a 2D model: the "
+                    "material share of the 2D energy is not in this version. "
+                    "Differentiate with respect to the field's coefficients, or "
+                    "wrap the value in jax.lax.stop_gradient."
+                )
+    omega = jnp.asarray(field.omega)
+    concrete_omega = None if is_traced(omega) else float(np.real(np.asarray(omega)))
+    weight = e2d.weights(model, field.quantity, concrete_omega)
+    if laws and concrete_omega is not None:
+        engine("dispersion").check_energy(
+            model, concrete_omega / (2 * math.pi), "field at", brillouin=True
+        )
+    kernel = e2d.EnergyKernel2D(field, names, support, weight)
+    inputs = {"coefficients": field.coefficients, "nodes": field.mesh.nodes}
+    integral = measure(kernel, inputs)["energy"]
+    out = {}
+    for i, region in enumerate(names):
+        value = integral[i]
+        if hz:
+            value = value / (4 * jnp.real(omega) ** 2 * const.epsilon_0)
+        elif region in laws:
             value = value * brillouin_weight(laws[region], omega)
         out[region] = value
     return out
