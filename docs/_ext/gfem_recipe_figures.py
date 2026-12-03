@@ -47,7 +47,8 @@ would be prose the page's word budget never counts. It emits raw HTML, not
 image nodes, because Sphinx copies the file of every image node into
 ``_images/`` while ``_static/`` is copied already.
 
-The module imports only the standard library and numpy at the top; matplotlib,
+The module imports only the standard library, numpy and gfem.plot's colour rules
+at the top; matplotlib,
 Pillow and PyVista are imported inside the functions that need them.
 """
 
@@ -67,6 +68,16 @@ from pathlib import Path
 
 import numpy as np
 
+# KIND_RULES, LOG_DECADES and PHASE_FLOOR are re-exported: the tests and the
+# tools read them as attributes of this module.
+from gfem.plot._rules import (  # noqa: F401
+    KIND_RULES,
+    LOG_DECADES,
+    PHASE_FLOOR,
+    limits,
+    phase_map,
+)
+
 DOCS = Path(__file__).resolve().parents[1]
 FIGURES = DOCS / "_static" / "figures"
 THEMES = ("light", "dark")
@@ -84,20 +95,11 @@ SVG_METADATA = {"Date": None, "Creator": "gfem"}
 FRAMES = 32  # a loop's frames over one period (the guard test accepts 24 to 32)
 FPS = 16  # so a period lasts two seconds
 CRF = 23  # H.264 constant rate factor
-PHASE_FLOOR = 1e-2  # a phase is masked where |F| is below this fraction of its maximum
-LOG_DECADES = 3  # a log norm spans this many decades down from the maximum
 ARROWS = 24  # arrows along the longer side of a quiver
 PLANE_MAX = 250  # samples per side of a scene's cut plane
 SCENE_MAX = 1_500_000  # B per .vtksz
 VIDEO_MAX = 500_000  # B per .mp4
 WARP_SPAN = 0.04  # the largest displacement of a warped mesh, of the span
-KIND_RULES = {
-    "magnitude": "zero",
-    "signed": "symmetric",
-    "temperature": "free",
-    "sensitivity": "zero",
-    "phase": "cyclic",
-}
 FLUXES = ("power flow", "heat flux")  # real, time-averaged or steady
 GLYPHED = ("field", "displacement")  # real parts at a stated phase
 VIEWER = "static_viewer.html"  # copied to _static/ by conf.py, as for the tutorials
@@ -120,84 +122,6 @@ def new_figure(height):
 
 
 # --- numbers: the norm of each kind, points and surfaces (NumPy only) ---------------
-
-
-def limits(values, kind, *, log=False):
-    r"""The colour limits of ``values`` under the rule of their quantity ``kind``.
-
-    Returns the ``fields`` entry of the sidecar: ``kind``, ``norm`` (``linear``,
-    ``log`` or ``cyclic``), ``vmin``, ``vmax``, ``data_max``, ``complex``,
-    ``decades_span`` and ``floor``.
-
-    - ``signed``: $\pm\max|F|$, the modulus of a complex field, so that a
-      static map ($\mathrm{Re}\,F$) and its loop share one scale;
-    - ``magnitude``, ``sensitivity``: from 0 to $\max|F|$; with ``log`` from
-      `LOG_DECADES` decades below the maximum, refused when the data do not span
-      that many (the 1st percentile of the positive values is above a thousandth
-      of the maximum), so that a log scale never hides a flat field;
-    - ``temperature``: the data range;
-    - ``phase``: $[-\pi, \pi]$, with the field's modulus floor `PHASE_FLOOR`.
-    """
-    if kind not in KIND_RULES:
-        msg = f"unknown kind {kind!r}; choose one of {tuple(KIND_RULES)}"
-        raise ValueError(msg)
-    array = np.asarray(values)
-    is_complex = bool(np.iscomplexobj(array))
-    modulus = np.abs(array[np.isfinite(array)])
-    peak = float(modulus.max()) if modulus.size else 0.0
-    if kind == "temperature":
-        if is_complex:
-            msg = "a temperature is real"
-            raise ValueError(msg)
-        finite = array[np.isfinite(array)]
-        low, high = float(finite.min()), float(finite.max())
-        if low == high:
-            msg = "nothing to draw: the temperature is uniform"
-            raise ValueError(msg)
-        entry = {"vmin": low, "vmax": high, "norm": "linear"}
-        peak = high
-    elif peak == 0.0:
-        msg = f"nothing to draw: every {kind} value is zero"
-        raise ValueError(msg)
-    elif kind == "signed":
-        entry = {"vmin": -peak, "vmax": peak, "norm": "linear"}
-    elif kind == "phase":
-        entry = {"vmin": -math.pi, "vmax": math.pi, "norm": "cyclic"}
-    else:
-        entry = {"vmin": 0.0, "vmax": peak, "norm": "linear"}
-    decades = None
-    if log:
-        if kind not in ("magnitude", "sensitivity"):
-            msg = f"log scale is for magnitudes and sensitivities, not {kind}"
-            raise ValueError(msg)
-        positive = modulus[modulus > 0]
-        if np.percentile(positive, 1) > 1e-3 * peak:
-            msg = (
-                "log scale needs data over 3 decades: the 1st percentile of the "
-                "positive values is above a thousandth of the maximum; draw it linearly"
-            )
-            raise ValueError(msg)
-        decades = LOG_DECADES
-        entry = {"vmin": peak / 10.0**LOG_DECADES, "vmax": peak, "norm": "log"}
-    return {
-        "kind": kind,
-        **entry,
-        "data_max": peak,
-        "complex": is_complex,
-        "decades_span": decades,
-        "floor": PHASE_FLOOR if kind == "phase" else None,
-    }
-
-
-def phase_map(values):
-    r"""The argument of a complex field in $[-\pi, \pi]$, masked where it is weak.
-
-    Masked where $|F|$ is under `PHASE_FLOOR` of its maximum: the argument of
-    noise is noise.
-    """
-    array = np.asarray(values)
-    weak = np.abs(array) < PHASE_FLOOR * np.abs(array).max()
-    return np.ma.masked_where(weak, np.angle(array))
 
 
 def phases(n=FRAMES):

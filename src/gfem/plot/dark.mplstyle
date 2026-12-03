@@ -1,11 +1,9 @@
-# gfem matplotlib style (dark): the same roles as gfem.mplstyle with the site's dark tokens.
-# Series take the same hues as gfem.mplstyle, stepped for the dark ground, and the same
-# line styles; the signal red is reserved for the sensitivity colormap.
-# docs/_ext/gfem_figures.py reads it as the dark side of the recolour table.
-font.family: Barlow, DejaVu Sans
+# gfem dark style: plt.style.use("gfem.plot.dark"), for plots on a dark ground.
+# The same roles and keys as gfem.plot.light with dark-ground colours: the same hues,
+# stepped for the dark ground, and the same line styles; the signal red is reserved
+# for the sensitivity colormap. Figure and axes grounds are transparent.
 font.size: 10.5
 axes.titlesize: 11
-axes.titleweight: semibold  # the site's titles are 500; the Barlow TTFs ship 400 and 600
 axes.titlelocation: left
 axes.labelsize: 10.5
 axes.labelcolor: c8c8c5

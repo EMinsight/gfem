@@ -56,8 +56,9 @@ To use the style outside the tutorials, write a standalone script
 in `save_still`, as ``docs/_stills/waveguide-nonlinearity.py`` does;
 ``tools/stills.py`` runs it.
 
-The top of this module needs only the standard library and NumPy, so that the
-tests import the pure helpers; PyVista, Pillow and matplotlib load inside the
+The top of this module needs only the standard library, NumPy and gfem.plot's
+colour rules, so that
+the tests import the pure helpers; PyVista, Pillow and matplotlib load inside the
 functions that draw.
 """
 
@@ -69,6 +70,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+
+from gfem.plot._rules import KIND_RULES as KINDS
 
 DOCS = Path(__file__).resolve().parents[1]
 CARDS = DOCS / "_static" / "cards"
@@ -88,17 +91,6 @@ SEE_THROUGH = (
     0.25  # translucent bodies are redrawn at this opacity: a core shows its field
 )
 
-# Each quantity kind and the rule that fixes its colour limits: ``zero`` runs
-# from 0 to the maximum, ``symmetric`` is +-max|v| about the ramp's zero, ``free``
-# is the data range and ``cyclic`` the phase in [-pi, pi]. The card stills keep
-# their own limits (see `_classify`); the recipe figures apply the rules.
-KINDS = {
-    "magnitude": "zero",
-    "signed": "symmetric",
-    "temperature": "free",
-    "sensitivity": "zero",
-    "phase": "cyclic",
-}
 # The bodies' grey on each ground. The light grey is the site's mesh token; the
 # dark mesh token is the field's zero, so the dark bodies take the light muted
 # grey, or they would vanish against it.
