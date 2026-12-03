@@ -453,9 +453,9 @@ class PortModeSpace:
         for g, (_, law) in enumerate(self.section.laws):
             slot = 3 + len(extra)
             inside = _p0(self.mesh, (np.asarray(index) == g).astype(float))
-            # a bend's metric scales the susceptibility as it scales eps
-            # (`_coefficients`); a straight section's law sees none: a layer's
-            # background is never a law, so its metric is the identity there
+            # a layer's or a bend's metric scales the susceptibility as it
+            # scales eps (`_coefficients`); a straight, unlayered section's
+            # law sees none
             tt, nn = (
                 (inside * c["law_tt"], inside * c["law_nn"])
                 if "law_tt" in c
@@ -1187,22 +1187,67 @@ def _coefficients(
         out["eps_bg_nn"] = _p0(mesh, s.eps_nn.real.astype(complex))
     elif s.bend is None:
         return out
-    lam_tt, lam_nn = _section_stretch(s, bend_u)
-    det = lam_tt[0, 0] * lam_tt[1, 1] - lam_tt[0, 1] * lam_tt[1, 0]
+    q, w, h = _section_congruence(s, bend_u)
+    # the congruence $\det J\,J^{-1}C J^{-1}$ of the stretch, restricted to the
+    # section: $Q = (F J^{-1} F^\mathsf{T})_{tt}$, $w = \det J$ and the bend's
+    # factor $h$ (`_section_congruence`); a tilted in-plane tensor does not
+    # commute with $\Lambda_{tt}$, so the one-sided product is wrong for it
+    hw = w if h is None else h * w
+    w_h = w if h is None else w / h
     for name in ("eps_tt", "sigma_tt"):
-        out[name] = out[name] * lam_tt
+        out[name] = (hw * q) * out[name] * q
     for name in ("eps_nn", "sigma_nn"):
-        out[name] = out[name] * lam_nn
-    if s.bend is not None:
-        # the metric of a law's susceptibility, the same as of eps
-        out["law_tt"], out["law_nn"] = lam_tt, lam_nn
-    # n x H of the stretched medium:
-    # $R^\mathsf{T}(\mu_{tt}\Lambda_{tt})^{-1}R$ with $Ra = a\times n$ is
-    # $(R^\mathsf{T}\Lambda_{tt}^{-1}R)\,\nu_{tt}
-    # = (\Lambda_{tt}^\mathsf{T}/\det\Lambda_{tt})\,\nu_{tt}$
-    out["nu_tt"] = ((1.0 / det) * lam_tt.trans) * out["nu_tt"]
-    out["nu_nn"] = out["nu_nn"] / lam_nn
+        out[name] = w_h * out[name]
+    # the metric of a law's susceptibility, the same as of eps: the
+    # congruence of an isotropic coefficient is $(\Lambda_{tt}, \Lambda_{nn})$
+    out["law_tt"], out["law_nn"] = hw * (q * q), w_h
+    # n x H of the stretched medium: with $Ra = a\times n$, the section's
+    # $R^\mathsf{T}(\mu'_{tt})^{-1}R$, $\mu'_{tt} = h w\,Q\mu_{tt}Q$, is
+    # $(w/h)\,Q\,\nu_{tt}Q$ in the rotated $\nu_{tt}$ the section stores
+    # ($\det Q = 1/w$, $R^\mathsf{T}Q^{-1}R = Q/\det Q$)
+    out["nu_tt"] = (w_h * q) * out["nu_tt"] * q
+    out["nu_nn"] = out["nu_nn"] / w_h
     return out
+
+
+def _section_congruence(
+    s: PortSection, bend_u: ngs.Parameter | None = None
+) -> tuple[
+    ngs.CoefficientFunction, ngs.CoefficientFunction, ngs.CoefficientFunction | None
+]:
+    r"""The section's congruence factors :math:`Q`, :math:`w` and the bend's :math:`h`.
+
+    :math:`Q = (F J^{-1} F^\mathsf{T})_{tt}` (2x2, symmetric) with :math:`F`
+    the frame's rows and :math:`J = \operatorname{diag}(s)` the stretch at
+    the global position of each plane point (the identity without a layer),
+    :math:`w = \det J`, and :math:`h` the bend's factor
+    (`_bend_factor`; ``None`` without a bend). A port normal across every
+    stretch axis it meets (checked when the model is built) has :math:`s_n =
+    1`, so :math:`w = \det J_{tt}` and the section's blocks are
+    :math:`\varepsilon'_{tt} = h w\,Q\varepsilon_{tt}Q`,
+    :math:`\varepsilon'_{nn} = (w/h)\varepsilon_{nn}`. ``bend_u`` is the
+    parameter :math:`1/R` of the bend, per local unit.
+    """
+    f = s.frame
+    if s.stretch is None or s.layer is None:
+        q = ngs.CF((1, 0, 0, 1), dims=(2, 2))
+        w = ngs.CF(1.0)
+    else:
+        glob = tuple(s.origin[k] + ngs.x * f[0, k] + ngs.y * f[1, k] for k in range(3))
+        sx, sy, sz = stretch_factors(s.stretch, s.scale, coords=glob)
+        inv = (1 / sx, 1 / sy, 1 / sz)
+
+        def entry(a: int, b: int) -> ngs.CoefficientFunction:
+            terms = [
+                float(f[a, i] * f[b, i]) * inv[i]
+                for i in range(3)
+                if abs(f[a, i] * f[b, i]) > 0
+            ]
+            return sum(terms[1:], terms[0]) if terms else ngs.CF(0.0)
+
+        q = ngs.CF(tuple(entry(a, b) for a in (0, 1) for b in (0, 1)), dims=(2, 2))
+        w = sx * sy * sz
+    return q, w, None if s.bend is None else _bend_factor(s, bend_u)
 
 
 def _section_stretch(

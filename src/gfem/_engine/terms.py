@@ -92,7 +92,7 @@ from gfem._engine.coefficients import (
 from gfem._engine.domain import boundary_region
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.sensitivity import Derivative
-from gfem._engine.stretch import pml_tensor
+from gfem._engine.stretch import StretchMetric, pml_tensor, stretch_metric
 from gfem._materials import Drude, MaterialField
 from gfem._morph import unit_normals
 from gfem._pml import Stretch
@@ -203,7 +203,7 @@ class LumpedValue:
 
 @dataclasses.dataclass(frozen=True)
 class Piece:
-    """One frequency-independent bilinear form and its scalar factor θ(ω).
+    r"""One frequency-independent bilinear form and its scalar factor θ(ω).
 
     Attributes:
         name: What the piece is (``"mass"``, ``"port p1 R"``, ...).
@@ -259,10 +259,12 @@ class Piece:
             (`gfem._engine.points`), that region: its derivatives are per
             point of the region, and the point pass reads them. ``None``
             otherwise.
-        position: Whether ``coefficient`` also varies in position within an
-            element: a perfectly matched layer's stretch composed into a
-            volume piece (shape gradients read it at the moved quadrature
-            points).
+        stretch: The perfectly matched layer's metric when ``coefficient``
+            is a stretch composed into a volume piece (`StretchMetric`:
+            ``coefficient`` is :math:`w\,T C T` of the background :math:`C`
+            in ``values``), ``None`` otherwise. The coefficient then also
+            varies in position within an element; shape gradients read it at
+            the moved quadrature points (the ``position`` property).
         shape: ``"surface"`` for a ``"port"`` piece whose form shape
             gradients differentiate as a surface form (a Floquet surface's
             Robin term): power flow and cross sections still skip it, the
@@ -298,13 +300,18 @@ class Piece:
     sheet: tuple[int, float] | None = None
     values: np.ndarray | None = dataclasses.field(default=None, compare=False)
     lumped: LumpedValue | None = dataclasses.field(default=None, compare=False)
-    position: bool = dataclasses.field(default=False, compare=False)
+    stretch: StretchMetric | None = dataclasses.field(default=None, compare=False)
     probe: complex = _PROBE
     law: tuple[str, Callable[[complex], dict[tuple, complex]]] | None = (
         dataclasses.field(default=None, compare=False)
     )
     points: str | None = None
     shape: Literal["surface"] | None = dataclasses.field(default=None, compare=False)
+
+    @property
+    def position(self) -> bool:
+        """Whether ``coefficient`` varies in position within an element."""
+        return self.stretch is not None
 
     def __post_init__(self) -> None:
         """Check that θ is a scalar function of ω."""
@@ -562,16 +569,22 @@ def susceptibility_pieces(
     order: int,
     *,
     elements: np.ndarray | None = None,
+    stretch: Stretch | None = None,
 ) -> list[Piece]:
-    """One susceptibility piece per permittivity law region.
+    r"""One susceptibility piece per permittivity law region.
 
     θ = -k0² chi(ω), chi = eps(ω) - eps_inf summed over the law's terms,
     with an analytic dθ/dω; the coefficient is the region's element
     indicator (its eps_inf is in the mass). The piece is probed at
     `_LAW_PROBE`. ``elements`` restricts the form as in `pieces`. A law of
     lossless Drude terms only gives a polynomial piece (`polynomial_law`).
+
+    A layer's ``stretch`` gives the coefficient the same metric as the mass,
+    :math:`w\,J^{-1}(\text{mask}\,I)J^{-1} = \text{mask}\,\Lambda`;
+    :math:`\theta(\omega)` and ``values`` keep the background.
     """
     scale = built.scale
+    metric = None if stretch is None else stretch_metric(stretch, "value", scale)
     tets = _bits(elements, built.cell_order, "tetrahedron", part=built.comm is not None)
     dx = quadrature.dx(order, definedonelements=tets)
 
@@ -583,6 +596,8 @@ def susceptibility_pieces(
     for lr in dispersion.law_regions(model):
         values = lr.mask.astype(float)
         cf = coefficient(built, values)
+        if metric is not None:
+            cf = metric.compose(cf)
         law = lr.law
 
         def theta(w: complex, law: Any = law) -> complex:
@@ -608,6 +623,7 @@ def susceptibility_pieces(
                 kind="value",
                 coefficient=cf,
                 values=values,
+                stretch=metric,
                 frequency_class=(
                     "polynomial" if polynomial_law(law) else "nonpolynomial"
                 ),
@@ -625,6 +641,7 @@ def blend_pieces(
     order: int,
     *,
     elements: np.ndarray | None = None,
+    stretch: Stretch | None = None,
 ) -> list[Piece]:
     """The susceptibility pieces of each law blend.
 
@@ -632,9 +649,11 @@ def blend_pieces(
     void, a solid and a cross piece per region): θ = -k0² X(ω) with an
     analytic dθ/dω, and the coefficient c(rho) per element, whose derivative
     by the density is the material pass's ``"blend"`` property. The eps_inf
-    limit is in the mass. ``elements`` restricts the form as in `pieces`.
+    limit is in the mass. ``elements`` restricts the form as in `pieces`; a
+    layer's ``stretch`` acts as in `susceptibility_pieces`.
     """
     scale = built.scale
+    metric = None if stretch is None else stretch_metric(stretch, "value", scale)
     tets = _bits(elements, built.cell_order, "tetrahedron", part=built.comm is not None)
     dx = quadrature.dx(order, definedonelements=tets)
 
@@ -645,6 +664,8 @@ def blend_pieces(
     for br in dispersion.blend_regions(model):
         for part in dispersion.blend_parts(br):
             cf = coefficient(built, part.c)
+            if metric is not None:
+                cf = metric.compose(cf)
 
             def theta(w: complex, part: Any = part) -> complex:
                 return -k2(w) * part.chi(w)
@@ -660,6 +681,7 @@ def blend_pieces(
                     kind="value",
                     coefficient=cf,
                     values=part.c,
+                    stretch=metric,
                     frequency_class="nonpolynomial",
                     d_theta=d_theta,
                     derivatives={
@@ -733,8 +755,9 @@ def conductivity_piece(
     # out the length scale
     values = ETA0 * scale * sigma
     cf = coefficient(built, values)
-    if stretch is not None:
-        cf = cf * pml_tensor(stretch, scale)[0]
+    metric = None if stretch is None else stretch_metric(stretch, "value", scale)
+    if metric is not None:
+        cf = metric.compose(cf)
     return Piece(
         "conductivity",
         lambda w: 1j * k(w),
@@ -743,7 +766,7 @@ def conductivity_piece(
         d_theta=lambda w: 1j * scale / const.c,  # noqa: ARG005
         coefficient=cf,
         values=values,
-        position=stretch is not None,
+        stretch=metric,
         derivatives={
             "conductivity": Derivative(
                 ETA0,
@@ -783,11 +806,15 @@ def pieces(
     change.
 
     A perfectly matched layer's ``stretch`` composes its PML tensor
-    :math:`\Lambda`, a coefficient of position, into the volume pieces: the
-    curl-curl coefficient becomes :math:`\mu_r^{-1}\Lambda^{-1}`, the mass
-    :math:`\varepsilon_r\Lambda` and the conductivity :math:`\sigma\Lambda`
-    (:math:`\Lambda` is the identity outside the layer). :math:`\theta`,
-    ``Piece.values`` and the derivatives keep the background material.
+    :math:`\Lambda`, a coefficient of position, into the volume pieces by
+    the congruence of `gfem._engine.stretch.StretchMetric` with
+    :math:`J = \operatorname{diag}(s)`: the curl-curl coefficient becomes
+    :math:`J\nu J/\det J` (:math:`\nu = \mu_r^{-1}`), the mass
+    :math:`\det J\,J^{-1}\varepsilon J^{-1}`, the conductivity and the
+    law and blend susceptibilities likewise (:math:`\Lambda\varepsilon`
+    for a diagonal background, and the identity outside the layer).
+    :math:`\theta`, ``Piece.values`` and the derivatives keep the
+    background material.
 
     Raises:
         ValueError: A mask is not one boolean per tetrahedron (triangle).
@@ -805,9 +832,10 @@ def pieces(
     nu_values = _inverse(element_tensors(model, "mu_r"))
     nu = coefficient(built, nu_values)
     eps_cf = coefficient(built, eps)
-    if stretch is not None:
-        lam, lam_inv = pml_tensor(stretch, scale)
-        nu, eps_cf = nu * lam_inv, eps_cf * lam
+    curl_metric = None if stretch is None else stretch_metric(stretch, "curl", scale)
+    value_metric = None if stretch is None else stretch_metric(stretch, "value", scale)
+    if curl_metric is not None and value_metric is not None:
+        nu, eps_cf = curl_metric.compose(nu), value_metric.compose(eps_cf)
     out = [
         Piece(
             "curl_curl",
@@ -817,7 +845,7 @@ def pieces(
             d_theta=_flat,
             coefficient=nu,
             values=nu_values,
-            position=stretch is not None,
+            stretch=curl_metric,
             derivatives={
                 "mu_r": Derivative(
                     lambda: -(element_values(model, "mu_r", per_axis=1.0) ** -2.0),
@@ -837,14 +865,16 @@ def pieces(
             d_theta=lambda w: -2 * k(w) * scale / const.c,
             coefficient=eps_cf,
             values=eps,
-            position=stretch is not None,
+            stretch=value_metric,
             derivatives=mass_derivatives(model),
         ),
     ]
     # the conductivity has its own i k0 piece, not folded into the mass (the
     # eigen operator splits the pieces by power of k)
-    out.extend(susceptibility_pieces(model, built, order, elements=elements))
-    out.extend(blend_pieces(model, built, order, elements=elements))
+    out.extend(
+        susceptibility_pieces(model, built, order, elements=elements, stretch=stretch)
+    )
+    out.extend(blend_pieces(model, built, order, elements=elements, stretch=stretch))
     conductivity = conductivity_piece(
         model, built, order, elements=elements, stretch=stretch
     )
@@ -1694,31 +1724,47 @@ def wave_port_piece(
     :math:`\mu_r^{-1}` for an isotropic element behind the face
     (`wave_port_coefficients`). Where the face cuts a perfectly matched
     layer (``stretch``) it is the stretched medium's,
-    :math:`N\Lambda^{-1}\mu_r^{-1}N^\mathsf{T} = (N\Lambda^{-1}N^\mathsf{T})\,A`
-    with :math:`N = [n]_\times` (:math:`n` a principal axis of both
-    :math:`\Lambda` and :math:`\mu_r` there), as the port section's: the
-    port stays exact for its own mode.
+    :math:`N\nu' N^\mathsf{T}` with :math:`\nu' = J\nu J/\det J` and
+    :math:`N = [n]_\times` (:math:`n` an axis the stretch leaves alone, so
+    :math:`NJ = PN` with :math:`P = NJN^\mathsf{T} + nn^\mathsf{T}`):
+    :math:`(\det J)^{-1} P A P^\mathsf{T}` for a tensor :math:`A`, and
+    :math:`(N\Lambda^{-1}N^\mathsf{T})\,A` for a scalar one, as the port
+    section's: the port stays exact for its own mode.
     """
     form = _tangential(built, (surface,), order)
     coef = surface_coefficient(built, wave_port_coefficients(model, surface))
     if stretch is not None:
-        coef = _stretched_trace(model, built, surface, stretch) * coef
+        coef = _stretched_trace(model, built, surface, stretch, coef)
     return Piece(f"waveport {port}", theta, lambda u, v: form(u, v, coef), kind="port")
 
 
 def _stretched_trace(
-    model: Model, built: EngineMesh, surface: str, stretch: Stretch
+    model: Model,
+    built: EngineMesh,
+    surface: str,
+    stretch: Stretch,
+    coef: ngs.CoefficientFunction,
 ) -> ngs.CoefficientFunction:
-    r""":math:`N\Lambda^{-1}N^\mathsf{T}` on a planar wave port ``surface``, 3x3.
+    r"""``coef`` (:math:`A`) stretched on a planar wave port ``surface``, 3x3.
 
     :math:`N = [n]_\times`, the cross-product matrix of the port's normal.
+    A scalar :math:`A` gives :math:`(N\Lambda^{-1}N^\mathsf{T})A`; a tensor
+    :math:`A = N\nu N^\mathsf{T}` gives :math:`(\det J)^{-1}PAP^\mathsf{T}`,
+    :math:`P = NJN^\mathsf{T} + nn^\mathsf{T}`, the same for a diagonal
+    :math:`\nu` and, unlike the one-sided product, complex symmetric for a
+    tilted one.
     """
     mesh = model.mesh
     n = _face_normals(mesh)[mesh.elements(surface)[0]]
     matrix = ((0.0, -n[2], n[1]), (n[2], 0.0, -n[0]), (-n[1], n[0], 0.0))
     cross = ngs.CF(tuple(float(v) for row in matrix for v in row), dims=(3, 3))
-    lam_inv = pml_tensor(stretch, built.scale)[1]
-    return cross * lam_inv * cross.trans
+    if len(tuple(coef.dims)) != 2:
+        lam_inv = pml_tensor(stretch, built.scale)[1]
+        return cross * lam_inv * cross.trans * coef
+    metric = stretch_metric(stretch, "curl", built.scale)
+    nn = ngs.CF(tuple(float(a * b) for a in n for b in n), dims=(3, 3))
+    p = cross * metric.T * cross.trans + nn
+    return metric.w * (p * coef * p.trans)
 
 
 def excitation_per_voltage(resistance: float) -> float:

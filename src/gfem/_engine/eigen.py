@@ -59,7 +59,7 @@ from gfem._engine.domain import (
 )
 from gfem._engine.driven import EXPANSION_FLOOR, DrivenOperator, real_space
 from gfem._engine.port_term import PortTerm, port_terms
-from gfem._engine.stretch import pml_tensor
+from gfem._engine.stretch import stretch_metric
 from gfem._linalg import Handle, Operator, ResolvedLinearSolver, Symmetry
 from gfem._linalg.base import free_mask, host_bytes
 from gfem._linalg.layout import ONE_PROCESS, DofLayout, RankLayout
@@ -574,8 +574,11 @@ def _stretched_projector(
         group=phases,
     )
     gradient = _bloch_gradient(model, op, h1, wave_vector, stretched=True)
-    lam = pml_tensor(stretch, built.scale)[0]
-    weight = coefficient(built, real_eps(model)) * lam
+    # the divergence constraint of the stretched medium: the same congruence
+    # as the mass, so a tilted background keeps the weight complex symmetric
+    weight = stretch_metric(stretch, "value", built.scale).compose(
+        coefficient(built, real_eps(model))
+    )
     nodes = np.asarray(model.mesh.nodes) / built.scale
     diameter = float(np.linalg.norm(np.ptp(nodes, axis=0)))
     h1_layout = None

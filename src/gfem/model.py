@@ -478,7 +478,7 @@ class Model:
         set_(self, "pml", pml)
         set_(self, "background", background_of(background))
         if pml is not None:
-            check_regions(mesh, pml, self._fully_excluded("em"), dict(self.materials))
+            check_regions(mesh, pml, self._fully_excluded("em"))
             if layers is None:
                 layers = derive_layers(mesh, pml, self._domain.active)
         set_(self, "_layers", layers if pml is not None else None)
