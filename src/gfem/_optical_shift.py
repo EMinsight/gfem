@@ -303,12 +303,98 @@ def _check_traced_boundaries(model: Model, owner: str) -> None:
                 )
 
 
-def _index(material: Material | MaterialField, pos: np.ndarray) -> Any:
+def _refuse_blend_end(
+    material: Material | MaterialField, owner: str, port: str, region: str
+) -> None:
+    """Refuse a coupling region that is a density blend with a law end.
+
+    The port mode reads the blend's own permittivity, which has no complex
+    value to perturb here.
+
+    Raises:
+        NotImplementedError: As above.
+    """
+    if isinstance(material, MaterialField) and material.blend_ends is not None:
+        raise NotImplementedError(
+            f"{owner}: region {region!r} of wave port {port!r}'s section carries "
+            "the coupling and is a density blend with a permittivity-law end "
+            "(MaterialField.interpolate), which has no permittivity of its own "
+            "to perturb. Give the coupling elements a region of their own with a "
+            "constant gfem.Material."
+        )
+
+
+def _coupling_lossy(material: Material | MaterialField, pos: np.ndarray) -> bool:
+    """Whether a coupling region has a loss on elements ``pos``.
+
+    A blend's end is refused earlier by `_refuse_blend_end`; the blend
+    has no region value to read here, so it counts as lossy.
+    """
+    if isinstance(material, MaterialField) and material.blend_ends is not None:
+        return True
+    return (_lossy(material, pos) or _traced_loss(material)) is not None
+
+
+def _complex_principal(
+    material: Material | MaterialField, pos: np.ndarray, frequency: float
+) -> Any:
+    r"""A region's complex permittivity on elements ``pos``, the port mode's own.
+
+    :math:`\tilde\varepsilon = \varepsilon_r(1 - i\tan\delta) -
+    i\sigma/(\omega\varepsilon_0)` per principal value (:math:`e^{+i\omega t}`):
+    the loss-tangent form the port mode reads, plus its conductivity term; a
+    permittivity law is evaluated at ``frequency``. Built in JAX from the
+    leaves, so a traced loss differentiates. ``(n,)`` for a scalar, ``(n, 3)``
+    for principal values.
+    """
+    n = len(pos)
+    omega = 2 * math.pi * frequency
+    if isinstance(material, Material):
+        eps = material.eps_r
+        eps = eps(frequency) if isinstance(eps, PermittivityLaw) else eps
+        eps = jnp.asarray(1.0 if eps is None else eps)
+        tan = jnp.real(
+            jnp.asarray(0.0 if material.tan_delta is None else material.tan_delta)
+        )
+        sigma = jnp.real(
+            jnp.asarray(0.0 if material.conductivity is None else material.conductivity)
+        )
+        out = eps * (1 - 1j * tan) - 1j * sigma / (omega * scipy.constants.epsilon_0)
+        return jnp.broadcast_to(out, (n, *out.shape))
+    if material.axes is not None:
+        from gfem._materials import field_principal_values
+
+        eps, tan, sigma = (
+            jnp.asarray(field_principal_values(material, name, pos))
+            for name in ("eps_r", "tan_delta", "conductivity")
+        )
+    else:
+        eps, tan, sigma = (
+            jnp.asarray(_values(value, pos)) if value is not None else 0.0
+            for value in (
+                1.0 if material.eps_r is None else material.eps_r,
+                material.tan_delta,
+                material.conductivity,
+            )
+        )
+    return eps * (1 - 1j * jnp.real(tan)) - 1j * jnp.real(sigma) / (
+        omega * scipy.constants.epsilon_0
+    )
+
+
+def _index(
+    material: Material | MaterialField, pos: np.ndarray, frequency: float
+) -> Any:
     r""":math:`n_0 = \sqrt{\mathrm{Re}\,\varepsilon_r}` of elements ``pos`` of a region.
 
-    The material of a lossless, isotropic carrying region: a traced
-    `gfem.MaterialField` value differentiates.
+    The material of an isotropic carrying region: a traced `gfem.MaterialField`
+    value differentiates. A lossy region gives the complex
+    :math:`\tilde n_0 = \sqrt{\tilde\varepsilon}` (principal root,
+    :math:`\mathrm{Im} \le 0`) of its permittivity at that frequency; a lossless
+    one keeps the real index.
     """
+    if _coupling_lossy(material, pos):
+        return jnp.sqrt(_complex_principal(material, pos, frequency))
     eps = 1.0 if material.eps_r is None else material.eps_r
     return jnp.sqrt(jnp.real(jnp.asarray(_values(eps, pos))))
 

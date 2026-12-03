@@ -645,16 +645,259 @@ def test_a_port_that_is_not_a_wave_port_or_a_sequence_of_frequencies_raises(
         )
 
 
+#: A lossy oxide cladding: loss tangent 0.05 puts the mode's attenuation some
+#: 1e-2 of its index, far above the solver's round-off and far from a leaky mode.
+LOSS = 0.05
+
+
+def _lossy_model(rough):
+    return oc.model(rough, _film(), tan_delta=LOSS)
+
+
+def test_a_lossy_cladding_gives_a_complex_index_and_complex_parts(rough, dilation):
+    got = _overlap(_lossy_model(rough), dilation)
+    plain = _overlap(oc.model(rough, _film()), dilation)
+    assert np.isrealobj(np.asarray(plain.n_eff))
+    # e^{+i omega t}: a lossy mode decays
+    assert np.iscomplexobj(np.asarray(got.n_eff))
+    assert complex(np.asarray(got.n_eff)).imag < 0
+    # n_g stays the real group index
+    assert np.isrealobj(np.asarray(got.n_g))
+    assert abs(got.moving_boundary.imag) > 1e-6 * abs(got.moving_boundary.real)
+    assert abs(got.photoelastic.imag) > 1e-6 * abs(got.photoelastic.real)
+    assert not np.allclose(got.moving_boundary, plain.moving_boundary, rtol=1e-3)
+    np.testing.assert_allclose(
+        got.total, got.moving_boundary + got.photoelastic, rtol=1e-15
+    )
+
+
+def _central(n_eff, h):
+    """The complex central difference of ``n_eff(t)`` at 0, step ``h``."""
+    return (n_eff(h) - n_eff(-h)) / (2 * h)
+
+
+def _solved_n_eff(model):
+    out = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+    return complex(np.asarray(out.n_eff)[0])
+
+
+def _film_dilation(mesh):
+    """The film's dilation u_y = y - D/2 on the optical nodes (front and back
+    faces alike); the cladding's nodes do not move."""
+    nodes = np.asarray(mesh.nodes)
+    y = nodes[:, 1]
+    in_film = np.abs(y - D / 2) <= D / 2 + 1e-12
+    w = np.zeros_like(nodes)
+    w[in_film, 1] = y[in_film] - D / 2
+    return nodes, w
+
+
+def _assert_truncation(errors, steps, gates, ratio=("real", "imag")):
+    """The error at the smaller step is under ``gates`` and the errors of the
+    ``ratio`` parts follow the h^2 law of truncation (a ratio of (h1/h2)^2
+    within 25%): an error that did not scale would be a wrong value, not a
+    finite step."""
+    big, small = steps
+    for part in ("real", "imag"):
+        e1, e2 = (abs(getattr(errors[h], part)) for h in (big, small))
+        assert e2 < gates[part], (part, errors)
+        if part in ratio:
+            assert 0.75 < e1 / e2 / (big / small) ** 2 < 1.25, (part, errors)
+
+
+def test_the_lossy_moving_boundary_equals_the_two_solve_central_difference(
+    rough, dilation
+):
+    # MB = d n~_eff / d alpha of the nodes moved by alpha u (the film's
+    # dilation), against the complex central difference of two full mode solves
+    # at +-h u. Truncation h^2 |f'''| / 6 with f(alpha) = n~_eff of a film
+    # thickness D (1 + alpha): f varies on the scale alpha ~ 1, so |f'''| ~
+    # |f'| and the error is ~ h^2 |MB| / 6; round-off 1.5 delta |n| / h with
+    # delta ~ 1e-12 (separate solves) and a complex eigenvalue's phase is
+    # arbitrary, so both parts carry that absolute round-off.
+    model = _lossy_model(rough)
+    nodes, w = _film_dilation(rough)
+
+    def n_eff(a):
+        moved = model.replace(mesh=rough.with_nodes(jnp.asarray(nodes + a * w)))
+        return _solved_n_eff(moved)
+
+    got = complex(np.asarray(_overlap(model, dilation).moving_boundary))
+    # Measured at h = 1e-2, 3e-3: real error 3.4e-5, 3.1e-6 (|MB| = 0.256),
+    # imaginary error 2.6e-7, 2.3e-8 (Im MB = 1.0e-3): the h^2 law (ratio 11.1,
+    # truncation); the round-off bound 1.5e-12 * 3.3 / 3e-3 = 1.7e-9 is far
+    # below. Gates: 2x the truncation measured at 3e-3 plus that bound, rounded up.
+    errors = {h: _central(n_eff, h) - got for h in (1e-2, 3e-3)}
+    _assert_truncation(errors, (1e-2, 3e-3), {"real": 7e-6, "imag": 5e-8})
+    assert abs(got.imag) > 1e-3 * abs(got.real)
+
+
+def test_the_lossy_photoelastic_part_equals_the_two_solve_central_difference(
+    rough, dilation
+):
+    # The film's strain S_yy = alpha changes its permittivity by
+    # Delta eps_ii = -n^4 p_iy alpha (diagonal on the cubic axes), so the PE part
+    # is d n~_eff / dt of two full mode solves at eps = eps_0 +- t Delta eps.
+    model = _lossy_model(rough)
+    got = complex(np.asarray(_overlap(model, dilation).photoelastic))
+    d = -(EPS**2) * np.array([oc.P12, oc.P11, oc.P12])
+
+    def run(t):
+        def n_eff(s):
+            film = gfem.Material(eps_r=tuple(EPS + s * d))
+            return _solved_n_eff(oc.model(rough, film, tan_delta=LOSS))
+
+        return _central(n_eff, t) - got
+
+    # Steps where truncation dominates the round-off of two separate
+    # factorizations (delta ~ 1e-12 relative across thread counts and MKL:
+    # 1e-12 * 3.3 / 3e-3 = 1.1e-9 at the smaller step). Measured at t = 1e-2,
+    # 3e-3: real error 1.6e-7, 1.4e-8 (|PE| = 0.365; ratio 11.1, the t^2 law),
+    # imaginary error 2.1e-9, 1.8e-10 (Im PE = 1.4e-4). Gates at 3e-3: 2x the
+    # truncation plus the round-off bound, 3e-8 (real) and 1.5e-9 (imaginary).
+    # The imaginary truncation is below that round-off bound, so only the real
+    # part carries the t^2 ratio assertion.
+    errors = {t: run(t) for t in (1e-2, 3e-3)}
+    _assert_truncation(
+        errors, (1e-2, 3e-3), {"real": 3e-8, "imag": 1.5e-9}, ratio=("real",)
+    )
+    assert abs(got.imag) > 1e-4 * abs(got.real)
+
+
+def test_the_lossy_overlap_is_linear_in_the_displacement(rough, dilation):
+    # linear and never conjugated: a displacement times a complex number scales
+    # the overlap by the same number (every step is linear in the coefficients;
+    # round-off of sums, gate 1e-10 as for the lossless test)
+    model = _lossy_model(rough)
+    a = 0.6 - 0.8j
+    first = _overlap(model, dilation)
+    scaled = _overlap(model, _linear(dilation, dilation, a, 0))
+    for name in ("moving_boundary", "photoelastic"):
+        np.testing.assert_allclose(
+            getattr(scaled, name), a * getattr(first, name), rtol=1e-10, atol=0
+        )
+
+
+def test_a_lossy_section_without_a_tensor_gives_the_moving_boundary_alone(
+    rough, dilation
+):
+    got = _overlap(oc.model(rough, gfem.Material(eps_r=EPS), tan_delta=LOSS), dilation)
+    assert got.photoelastic == 0
+    # measured Im / Re = 4.0e-3 at tan_delta 0.05; the gate is a tenth of it
+    assert abs(got.moving_boundary.imag) > 4e-4 * abs(got.moving_boundary.real)
+
+
+def test_a_backward_pair_on_a_lossy_section_raises(rough, mechanical):
+    model = _lossy_model(rough)
+
+    def u(q):
+        return oc.displacement(
+            mechanical,
+            ("film",),
+            gradients=[(0, 0), (0, 1), (0, 0)],
+            offsets=(0.0, -D / 2, 0.0),
+            wavenumber=q,
+        )
+
+    forward = _overlap(model, u(0.0), mode=2)
+    beta = 2 * np.pi * FREQUENCY * complex(np.asarray(forward.n_eff)).real
+    beta /= scipy.constants.c
+    with pytest.raises(NotImplementedError, match=r"backward pair.*lossless section"):
+        _overlap(model, u(2 * beta), mode=2)
+
+
+def test_the_lossy_backward_refusal_comes_before_the_two_pullbacks(
+    rough, mechanical, monkeypatch
+):
+    # the refusal classifies the pair from the primal index, so none of the
+    # node gradient's backward passes runs; a forward pair runs both
+    pulls = []
+    real_vjp = jax.vjp
+
+    def counting_vjp(fun, *args, has_aux=False, **kwargs):
+        if not (has_aux and fun.__name__ == "parts"):
+            return real_vjp(fun, *args, has_aux=has_aux, **kwargs)
+        primal, pull, aux = real_vjp(fun, *args, has_aux=True, **kwargs)
+
+        def counted(cotangent):
+            pulls.append(1)
+            return pull(cotangent)
+
+        return primal, counted, aux
+
+    monkeypatch.setattr(jax, "vjp", counting_vjp)
+    model = _lossy_model(rough)
+
+    def u(q):
+        return oc.displacement(
+            mechanical,
+            ("film",),
+            gradients=[(0, 0), (0, 1), (0, 0)],
+            offsets=(0.0, -D / 2, 0.0),
+            wavenumber=q,
+        )
+
+    forward = _overlap(model, u(0.0), mode=2)
+    assert len(pulls) == 2
+    beta = 2 * np.pi * FREQUENCY * complex(np.asarray(forward.n_eff)).real
+    beta /= scipy.constants.c
+    pulls.clear()
+    with pytest.raises(NotImplementedError, match=r"backward pair.*lossless section"):
+        _overlap(model, u(2 * beta), mode=2)
+    assert not pulls
+
+
+#: The film's loss tangent in the lossy-coupling-region check.
+FILM_TAN = 0.01
+
+
 @pytest.mark.parametrize(
-    ("loss", "match"),
-    [({"tan_delta": 1e-3}, "tan_delta"), ({"conductivity": 1.0}, "conductivity")],
+    "loss",
+    [{"tan_delta": 1e-3}, {"conductivity": 1.0}],
+    ids=["tan_delta", "conductivity"],
 )
-def test_a_lossy_section_raises(rough, dilation, loss, match):
-    # a lossy region without any photoelastic tensor still refuses: the weights
-    # of the first-order shift hold for a lossless section only
-    model = oc.model(rough, gfem.Material(eps_r=EPS, **loss))
-    with pytest.raises(NotImplementedError, match=rf"optomechanical_overlap.*{match}"):
-        _overlap(model, dilation)
+def test_a_lossy_film_with_a_tensor_gives_a_complex_overlap(rough, dilation, loss):
+    # the coupling region may be lossy: its permittivity change reads eps~
+    got = _overlap(oc.model(rough, _film(**loss)), dilation)
+    assert np.iscomplexobj(np.asarray(got.photoelastic))
+    assert np.asarray(got.n_eff).imag < 0
+
+
+def test_the_lossy_film_photoelastic_part_equals_the_two_solve_central_difference(
+    rough, dilation
+):
+    # The lossy film (eps~ = eps (1 - i tan), tan = 0.01) with strain S_yy =
+    # alpha changes its permittivity by Delta eps_ii = -eps~^2 p_iy alpha
+    # (diagonal on the cubic axes, complex, written out here from eps~), so
+    # the PE part is d n~_eff / dt of two full mode solves at eps~ +- t Delta
+    # eps (n_eff is holomorphic in eps~; |t Delta eps| << |Im eps~|, no gain
+    # medium).
+    model = oc.model(rough, _film(tan_delta=FILM_TAN))
+    got = complex(np.asarray(_overlap(model, dilation).photoelastic))
+    eps = EPS * (1 - 1j * FILM_TAN)
+    d = -(eps**2) * np.array([oc.P12, oc.P11, oc.P12])
+
+    def run(t):
+        def n_eff(s):
+            film = gfem.MaterialField(eps_r=eps + s * d, axes=np.eye(3))
+            return _solved_n_eff(oc.model(rough, film))
+
+        return _central(n_eff, t) - got
+
+    # Steps where truncation dominates the round-off of two separate
+    # factorizations (delta ~ 1e-12 relative across thread counts and BLAS,
+    # |n~_eff| = 3.3: delta |n| / t = 1.1e-9 at the smaller step, 3.3e-10 at
+    # the larger). Measured at t = 1e-2, 3e-3: real error 1.6e-7, 1.4e-8
+    # (|PE| = 0.365; ratio 11.1, the t^2 law, 13x the round-off bound at
+    # 3e-3), imaginary error 5.1e-9, 4.7e-10 (Im PE = 5.5e-3). Gates at 3e-3:
+    # 2x the truncation plus the round-off bound, 3e-8 (real) and 2.1e-9
+    # (imaginary). The imaginary truncation at 3e-3 is below that round-off
+    # bound, so only the real part carries the t^2 ratio assertion.
+    errors = {t: run(t) for t in (1e-2, 3e-3)}
+    _assert_truncation(
+        errors, (1e-2, 3e-3), {"real": 3e-8, "imag": 2.1e-9}, ratio=("real",)
+    )
+    assert abs(got.imag) > 1e-3 * abs(got.real)
 
 
 def _translated(u, shift):

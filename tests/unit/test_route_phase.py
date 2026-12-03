@@ -366,16 +366,30 @@ def test_a_lossy_window_gives_complex_phases_and_trace(window, steady):
     np.testing.assert_allclose(result.n_eff, section.n_eff, rtol=1e-12)
 
 
-def test_a_lossy_coefficient_region_raises(window):
+def test_a_lossy_coefficient_region_gives_complex_phases(window, steady):
+    # the cladding carries a coefficient and a loss: its factor 2 n0~ dn/dT is
+    # complex, as in the section's shift (the same coefficients, one mode solve
+    # shared so that the weights come from the same field)
     clad = gfem.MaterialField(
         eps_r=N_OX**2, tan_delta=LOSS, thermo_optic_coefficient=DN_OX
     )
     lossy = window.replace(materials={**window.materials, "clad": clad})
-    with pytest.raises(
-        NotImplementedError,
-        match=r"route_phase: region 'clad'.*carries the thermo-optic coefficient",
-    ):
-        _phase(lossy, None, {"line": ALONG_Y})
+    mode = gfem.solve(lossy, gfem.PortMode("p", FREQUENCY))
+    result = _phase(lossy, steady.rise, {"line": ALONG_Y}, mode=mode)
+    assert np.iscomplexobj(np.asarray(result.phase["line"]))
+    section = gfem.thermo_optic_shift(
+        lossy, None, port="p", frequency=FREQUENCY, mode=mode
+    )
+    k0 = 2 * np.pi / WAVELENGTH
+    # the same operations in another order, a few ulp
+    np.testing.assert_allclose(
+        np.asarray(result.trace("line")._weights),
+        np.asarray(section.trace()._weights),
+        rtol=1e-13,
+        atol=1e-13 * k0,
+    )
+    value = result.trace("line")._sample(None, steady.rise)
+    np.testing.assert_allclose(value, result.phase["line"], rtol=1e-12)
 
 
 @pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])

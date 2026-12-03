@@ -18,7 +18,8 @@ meshed twice by {download}`wire_section.py <wire_section.py>`.
 - The modes overlap at one cross-section, the mechanical one at $q = 0$: an
   intramodal forward interaction. The {term}`optomechanical overlap` is the
   first-order change of the optical $n_\mathrm{eff}$ at fixed frequency.
-- The optical section is lossless and its mode held constant. The wire is an
+- The optical mode is held constant; a lossy section makes the overlap and
+  $g_0$ complex. The wire is an
   isotropic solid (170 GPa, $\nu = 0.28$) with a cubic photoelastic tensor, as
   published.
 - The meshes need not share nodes. The optical outer wall is a truncation and
@@ -286,9 +287,13 @@ d ln g0 / d ln E = -0.25000
 
 - Forward intramodal couplings at $q = 0$ only: a mechanical mode or displacement
   with $q \ne 0$ raises `ValueError`; the backward gain is {doc}`brillouin-gain`.
-- A 3D slab model and a lossless section only: a 2D optical model or a lossy
-  section (a complex `eps_r`, a `tan_delta` or a `conductivity`) raises
-  `NotImplementedError`.
+- A 3D slab model only: a 2D optical model raises `NotImplementedError`. On a
+  lossy section (a complex `eps_r`, a `tan_delta` or a `conductivity`) the
+  overlap $\partial\tilde n/\partial\alpha$ and $g_0$ are complex: the real
+  part is dispersive, the imaginary part dissipative, with
+  $\partial(\kappa/2)/\partial\alpha = -(\omega/n_g)\,\mathrm{Im}\,\partial\tilde n/\partial\alpha$
+  for $e^{+i\omega t}$. The node-coordinate and `mu_r` gradients of a lossy
+  section raise.
 - The roto-optic rotation is not counted. A photoelastic element outside the
   mechanical mesh raises `ValueError`, naming its region.
 - The optical mode is held constant: a traced optical permittivity, conductivity

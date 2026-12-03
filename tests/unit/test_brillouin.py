@@ -291,6 +291,14 @@ def test_a_backward_pair_in_a_magnetic_film_raises(meshes, backward):
         _gain(model, moved)
 
 
+def test_a_lossy_optical_section_raises_for_the_gain(meshes, forward, backward):
+    lossy = oc.embedded_model(meshes[1], _film(), tan_delta=0.05)
+    with pytest.raises(NotImplementedError, match=r"brillouin_gain.*Petermann"):
+        _gain(lossy, forward)
+    with pytest.raises(NotImplementedError, match=r"brillouin_gain.*Petermann"):
+        _gain(lossy, backward)
+
+
 def test_the_coupling_at_a_wavenumber_names_the_gain(optical, backward):
     with pytest.raises(ValueError, match=r"use gfem\.brillouin_gain for the gain"):
         gfem.optomechanical_coupling(optical, backward, port="p", frequency=FREQUENCY)

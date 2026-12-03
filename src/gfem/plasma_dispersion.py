@@ -25,6 +25,10 @@ with :math:`n_0 = \sqrt{\varepsilon_r}` of the optical material and
 
   over the triangles of the port's section, :math:`E_0` the mode at 1 W and
   :math:`\Delta\tilde n_e` the mean over the tetrahedron behind each triangle.
+  A lossy section (a metal contact or a lossy cladding beside the carriers)
+  takes the unconjugated reciprocity weights instead, complex: the carrier-free
+  ``n_eff`` is complex, and the outputs are the real part of the complex shift
+  and :math:`-k_0` times its imaginary part.
 - `gfem.Model.with_carriers`: the model with :math:`\varepsilon_r = \tilde n^2`
   per element, for any optical solve (a `gfem.PortMode` re-solve checks the
   first order).
@@ -40,7 +44,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 import jax
 import jax.numpy as jnp
@@ -51,13 +55,15 @@ from gfem._engine.plasma_dispersion import LAWS, carrier_support, law_fields
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._optical_shift import (
     _check_model,
+    _complex_principal,
+    _coupling_lossy,
     _frequency,
     _index,
-    _lossy,
     _mode_weights,
     _region_rows,
     _request,
     _section,
+    _section_lossy,
     _wave_port,
 )
 from gfem._pytree import register_fields
@@ -87,15 +93,19 @@ class PlasmaDispersionShift:
         port: The wave port's name.
         mode: Which mode (1 = the most propagating).
         frequency: The frequency, Hz.
-        n_eff: The carrier-free effective index (real; the section is
-            lossless), differentiable with the mode.
+        n_eff: The carrier-free effective index, differentiable with the
+            mode: real on a lossless section, complex on a lossy one (a region
+            with a complex ``eps_r``, a ``tan_delta`` or ``conductivity``;
+            :math:`e^{+i\omega t}`, a negative imaginary part is loss).
         delta_n_eff: The change of the effective index at each bias point,
-            ``(n_points,)``: :math:`\mathrm{Re}\sum_e w_e \Delta\tilde n_e`.
+            ``(n_points,)``: :math:`\mathrm{Re}\sum_e w_e \Delta\tilde n_e`
+            (real on a lossy section too).
         phase_per_length: ``k0 delta_n_eff`` at each bias point, rad/m: the
             extra phase delay per unit length of guide, negative for a
             reduction of the index.
         attenuation: The change of the amplitude attenuation at each bias
-            point, 1/m: :math:`\mathrm{Re}\,\delta\gamma`, the sign of
+            point, 1/m: :math:`\mathrm{Re}\,\delta\gamma`
+            (:math:`= -k_0\,\mathrm{Im}\sum_e w_e \Delta\tilde n_e`), the sign of
             `gfem.PortModeResult.gamma`, positive for loss. The power loss in
             dB/m is ``20 log10(e) * attenuation``.
     """
@@ -110,13 +120,14 @@ class PlasmaDispersionShift:
 
     def __repr__(self) -> str:
         try:
-            n = float(np.asarray(self.n_eff))
+            n = np.asarray(self.n_eff).item()
             count = int(np.shape(self.delta_n_eff)[0])
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return f"PlasmaDispersionShift(port {self.port!r}, mode {self.mode})"
+        n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
         return (
             f"PlasmaDispersionShift(port {self.port!r}, mode {self.mode}, "
-            f"{self.frequency:.6g} Hz, n_eff {n:.6f}, {count} bias points)"
+            f"{self.frequency:.6g} Hz, n_eff {n_text}, {count} bias points)"
         )
 
 
@@ -159,13 +170,14 @@ def _carrier_regions(
     return shared
 
 
-def _refuse(material: Material | MaterialField, region: str, pos: Any, owner: str):
-    """Refuse a lossy, law or anisotropic carrier region."""
-    loss = _lossy(material, pos)
-    if loss is not None:
+def _refuse(material: Material | MaterialField, region: str, owner: str):
+    """Refuse a blended or anisotropic carrier region."""
+    if isinstance(material, MaterialField) and material.blend_ends is not None:
         raise NotImplementedError(
-            f"{owner}: carrier region {region!r} has {loss}. The carriers add the "
-            "loss: give the region a real eps_r with no tan_delta or conductivity."
+            f"{owner}: carrier region {region!r} is a density blend with a "
+            "permittivity-law end (MaterialField.interpolate), which has no "
+            "permittivity of its own to perturb. Give the carrier elements a "
+            "region of their own with a constant gfem.Material."
         )
     anisotropic = (
         not material.isotropic
@@ -240,13 +252,33 @@ def plasma_dispersion_shift(
     ``port`` and ``frequency`` may then be left out and must equal the
     result's when given.
 
+    A lossy section (a region of it with a complex ``eps_r``, a ``tan_delta``
+    or ``conductivity`` other than 0, or a permittivity law) weighs the mode
+    with the unconjugated reciprocity weights: the weights are complex,
+
+    .. math::
+
+        \delta\tilde n_\mathrm{eff} = \sum_e w_e\,\Delta\tilde n_e, \quad
+        \Delta\tilde n = \Delta n - i\,\frac{\Delta\alpha}{2 k_0}, \quad
+        \delta n_\mathrm{eff} = \mathrm{Re}\,\delta\tilde n_\mathrm{eff}, \quad
+        \delta\alpha_\mathrm{amp} = -k_0\,\mathrm{Im}\,\delta\tilde n_\mathrm{eff}
+
+    (:math:`e^{+i\omega t}`), ``n_eff`` is complex, and ``delta_n_eff``,
+    ``phase_per_length`` and ``attenuation`` stay real. On a lossless section
+    these are the sums above. A lossy carrier region has the complex
+    :math:`\tilde n_{0,e} = \sqrt{\tilde\varepsilon_e}` in the weights
+    :math:`2\tilde n_{0,e}`, with :math:`\tilde\varepsilon` the permittivity
+    its port mode solves with.
+
     Under `jax.grad` the shift differentiates with respect to the carriers
     (the electrical inputs behind them) and the optical model's ``eps_r`` and
-    ``mu_r`` (through the mode and :math:`n_{0,e}`). A loss of a section region
-    has no derivative: the shift weighs the mode of a lossless section. The
-    optical model's node coordinates differentiate too, through the mode and
-    the points the carriers are read at, the carriers held in space (the
-    electrical model's own nodes raise). An ``eps_r`` or ``mu_r`` with a
+    ``mu_r`` (through the mode and :math:`n_{0,e}`). A traced loss of a section
+    region (``tan_delta``, ``conductivity`` or complex ``eps_r``) makes the
+    section lossy, and differentiates through the complex weights and
+    ``n_eff``. The optical model's node
+    coordinates differentiate too, through the mode and the points the
+    carriers are read at, the carriers held in space (the electrical model's
+    own nodes raise), on a lossless section only. An ``eps_r`` or ``mu_r`` with a
     ``mode`` result solved outside the differentiated function raises
     `gfem.NonDifferentiableError` (solve it with `gfem.solve` on ``model``,
     inside).
@@ -285,14 +317,12 @@ def plasma_dispersion_shift(
             1.50 to 1.60 um, ``law`` is unknown, no optical region shares a name with
             a carrier region, or a section element of a carrier region lies outside
             the carriers' support (the message names the point).
-        NotImplementedError: A carrier region of the section is lossy (a
-            complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than
-            0, or a permittivity law) or anisotropic, or ``mode`` is a bent
-            result.
-        NonDifferentiableError: Under `jax.grad`, a ``tan_delta``,
-            ``conductivity`` or complex ``eps_r`` of a section region, or an
-            ``eps_r`` or ``mu_r`` with a ``mode`` result solved outside the
-            differentiated function.
+        NotImplementedError: A carrier region of the section is anisotropic or
+            a density blend with a permittivity-law end, or ``mode`` is a bent
+            result. A lossy region, a carrier region included, is allowed.
+        NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r`` with
+            a ``mode`` result solved outside the differentiated function; on a
+            lossy section traced node coordinates, ``mu_r`` or ``axes``.
     """
     owner = "plasma_dispersion_shift"
     _check_model(model, owner)
@@ -302,19 +332,26 @@ def plasma_dispersion_shift(
     regions = _carrier_regions(model, carriers, owner)
     faces, tets = _section(model, _wave_port(model, port))
     carrying = np.zeros(len(tets), bool)
-    n0 = jnp.zeros(len(tets))
+    pieces = []
     for region, rows in _region_rows(model.mesh, tets).items():
         if region not in regions:
             continue
         pos = np.searchsorted(model.mesh.elements(region), tets[rows])
-        _refuse(model.materials[region], region, pos, owner)
+        _refuse(model.materials[region], region, owner)
         carrying[rows] = True
-        n0 = n0.at[rows].set(_index(model.materials[region], pos))
+        pieces.append((rows, _index(model.materials[region], pos, f)))
     if not carrying.any():
         raise ValueError(
             f"{owner}: no element of wave port {port!r}'s section is in a carrier "
             f"region {list(regions)}, so the shift is zero."
         )
+    # complex only when a carrier region is lossy; a lossless one keeps the
+    # real index
+    n0 = jnp.zeros(
+        len(tets), complex if any(jnp.iscomplexobj(v) for _, v in pieces) else float
+    )
+    for rows, value in pieces:
+        n0 = n0.at[rows].set(value)
     section = tets[carrying]
     # the element means first: a section element outside the carriers' support
     # is refused before the mode solve
@@ -329,13 +366,22 @@ def plasma_dispersion_shift(
         )
         for k in range(int(carriers.bias.shape[0]))
     ]
+    lossy = _section_lossy(model, tets)
     found, n_eff, weights, k0 = _mode_weights(
-        model, port, f, request.mode, faces, owner=owner
+        model, port, f, request.mode, faces, owner=owner, lossy=lossy
     )
     weights = (2 * n0 * weights)[carrying]
-    delta = [jnp.sum(weights * dn) for dn, _ in means]
-    attenuation = [jnp.sum(weights * da) / 2 for _, da in means]
-    delta = jnp.stack(delta)
+    if lossy:
+        # complex weights: one complex shift, split into the two real fields
+        # (e^{+i omega t}: Re delta gamma = -k0 Im delta n~)
+        shift = jnp.stack(
+            [jnp.sum(weights * (dn - 0.5j * da / k0)) for dn, da in means]
+        )
+        delta = jnp.real(shift)
+        attenuation = -k0 * jnp.imag(shift)
+    else:
+        delta = jnp.stack([jnp.sum(weights * dn) for dn, _ in means])
+        attenuation = jnp.stack([jnp.sum(weights * da) / 2 for _, da in means])
     return PlasmaDispersionShift(
         port=port,
         mode=found,
@@ -343,7 +389,7 @@ def plasma_dispersion_shift(
         n_eff=n_eff,
         delta_n_eff=delta,
         phase_per_length=k0 * delta,
-        attenuation=jnp.stack(attenuation),
+        attenuation=attenuation,
     )
 
 
@@ -378,17 +424,22 @@ def with_carriers(
         read = active[tets]
         if not read.any():  # not in any electromagnetic solve
             continue
-        _refuse(material, region, np.flatnonzero(read), owner)
+        _refuse(material, region, owner)
         if isinstance(material, Material):
-            if isinstance(material.eps_r, PermittivityLaw):
-                raise NotImplementedError(
-                    f"{owner}: carrier region {region!r} has a permittivity law."
-                )
+            law_at_f = isinstance(material.eps_r, PermittivityLaw)
             # the mobility is the electrical solve's: an optical solve never
-            # reads it, and a field does not carry it
+            # reads it, and a field does not carry it; a permittivity law
+            # (not a Material's complex value) is set aside and read at f below
             field = MaterialField.uniform(
-                region, dataclasses.replace(material, mobility=None)
+                region,
+                dataclasses.replace(
+                    material, mobility=None, eps_r=1.0 if law_at_f else material.eps_r
+                ),
             )
+            if law_at_f:
+                # evaluated at ``frequency``, as the port mode reads it; its
+                # complex value stands as the field's eps_r
+                field = dataclasses.replace(field, eps_r=jnp.asarray(material.eps_r(f)))
         else:
             field = material
         dn, da = _means(
@@ -403,6 +454,15 @@ def with_carriers(
         dn = jnp.zeros(len(tets)).at[rows].set(dn)
         da = jnp.zeros(len(tets)).at[rows].set(da)
         eps = 1.0 if field.eps_r is None else field.eps_r
+        if _coupling_lossy(field, np.arange(len(tets))):
+            # eps = (n0~ + dn~)^2 with n0~ the root of the complex permittivity
+            # the port mode reads: the loss moves into eps_r
+            n0 = jnp.sqrt(_complex_principal(field, np.arange(len(tets)), f))
+            eps_r = (n0 + dn - 1j * da / (2 * k0)) ** 2
+            materials[region] = dataclasses.replace(
+                field, eps_r=eps_r, tan_delta=None, conductivity=None, region=region
+            )
+            continue
         n0 = jnp.sqrt(jnp.asarray(eps, float))
         eps_r = (n0 + dn - 1j * da / (2 * k0)) ** 2
         materials[region] = dataclasses.replace(field, eps_r=eps_r, region=region)

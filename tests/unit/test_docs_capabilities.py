@@ -58,11 +58,13 @@ GRID = {
     # the permittivity and the conductivity enter the Kerr line's wave equation;
     # a 2D solve refuses a sheet's fill and moved nodes
     "kerr_driven": (V, V, R, R),
-    # the mode's solve reads a sheet's fill too and differentiates it; the
+    # the mode's solve reads a sheet's fill too and differentiates it, and the
+    # conductivity of the coefficient region (a loss moves the mode and the
+    # complex permittivity in the factor); the
     # shift's nodes move the mode and the points the rise is read at; the
     # route phase's window nodes move the mode and the window along the routes
-    "thermo_optic_shift": (V, R, V, V),
-    "route_phase": (V, R, V, V),
+    "thermo_optic_shift": (V, V, V, V),
+    "route_phase": (V, V, V, V),
 }
 FRONT = ("driven", "eigenmode", "electrostatic", "port_mode")
 
@@ -375,7 +377,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 107
+    assert len(rows) == 106
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
@@ -387,8 +389,7 @@ def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
         assert layer["error"] == "NonDifferentiableError"
         assert "perfectly matched layer" in layer["label"]
     assert "route phase x window node coordinates" not in rows
-    loss = rows["optical shift x traced loss of the coefficient region"]
-    assert loss["error"] == "NotImplementedError"
+    assert "optical shift x traced loss of the coefficient region" not in rows
     assert rows["law parameter of a blend's end"]["error"] == "NonDifferentiableError"
     assert rows["probe x node coordinates"]["error"] == "NonDifferentiableError"
     heat = rows["heat_flow x node coordinates"]

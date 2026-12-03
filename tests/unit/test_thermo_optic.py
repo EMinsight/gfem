@@ -161,17 +161,18 @@ def test_a_section_without_a_coefficient_raises_naming_the_port(mesh, steady):
 
 
 @pytest.mark.parametrize(
-    ("loss", "match"),
+    "loss",
     [
-        ({"tan_delta": 1e-3}, "tan_delta"),
-        ({"conductivity": 1e-3}, "conductivity"),
-        ({"eps_r": N_OX**2 * (1 - 1e-4j)}, "complex eps_r"),
-        ({"eps_r": LAW}, "permittivity law"),
+        {"tan_delta": 1e-3},
+        {"conductivity": 1e-3},
+        {"eps_r": N_OX**2 * (1 - 1e-4j)},
+        {"eps_r": LAW},
     ],
+    ids=["tan_delta", "conductivity", "complex_eps_r", "law"],
 )
-def test_a_lossy_coefficient_region_raises(mesh, steady, loss, match):
-    # the region with dn/dT must be lossless; a field holds a complex eps_r, a
-    # Material any other loss
+def test_a_lossy_coefficient_region_gives_a_complex_shift(mesh, steady, loss):
+    # the coupling region may be lossy (a field holds a complex eps_r, a
+    # Material any other loss): the factor 2 n0~ dn/dT is complex
     kind = gfem.MaterialField if np.iscomplexobj(loss.get("eps_r")) else gfem.Material
     clad = kind(
         **{"eps_r": N_OX**2, **loss},
@@ -179,10 +180,21 @@ def test_a_lossy_coefficient_region_raises(mesh, steady, loss, match):
         thermo_optic_coefficient=DN_OX,
     )
     model = _model(mesh, {**_materials(), "clad": clad})
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"'clad'.*carries the thermo-optic coefficient and has.*{match}",
-    ):
+    shift = gfem.thermo_optic_shift(model, steady.rise, port="p", frequency=FREQUENCY)
+    assert np.iscomplexobj(np.asarray(shift.delta_n_eff))
+    assert np.iscomplexobj(np.asarray(shift.n_eff))
+
+
+def test_a_blend_end_in_the_coefficient_region_raises(mesh, steady):
+    ends = [
+        gfem.Material(eps_r=LAW, thermo_optic_coefficient=DN_OX),
+        gfem.Material(eps_r=LAW, thermo_optic_coefficient=DN_SI),
+    ]
+    blend = gfem.MaterialField.interpolate(
+        jnp.full(len(mesh.elements("clad")), 0.5), *ends
+    )
+    model = _model(mesh, {**_materials(), "clad": blend})
+    with pytest.raises(NotImplementedError, match=r"'clad'.*density blend"):
         gfem.thermo_optic_shift(model, steady.rise, port="p", frequency=FREQUENCY)
 
 
@@ -346,21 +358,27 @@ def test_a_mode_number_needs_its_port_and_frequency(model, steady, mode):
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity", "complex_eps_r"])
-def test_a_traced_loss_of_the_coefficient_region_raises(mesh, steady, name):
-    # the core carries dn/dT: its loss would enter the index change
+def test_a_traced_loss_of_the_coefficient_region_differentiates(mesh, steady, name):
+    # the core carries dn/dT: its loss enters the index change and the mode
     def phase(x):
-        loss = (
-            {"eps_r": (N_SI**2 + 0j) * (1 + 0j * x)}
-            if name == "complex_eps_r"
-            else {name: x}
-        )
-        return _phase_of(mesh, steady, **loss)
+        loss = {"eps_r": N_SI**2 - 1j * x} if name == "complex_eps_r" else {name: x}
+        return jnp.imag(_phase_of(mesh, steady, **loss))
 
-    with pytest.raises(
-        NotImplementedError,
-        match=r"carries the thermo-optic coefficient and has a traced",
-    ):
-        jax.grad(phase)(0.0)
+    g = jax.grad(phase)(0.0)
+    assert np.isfinite(g)
+    # The loss moves the permittivity by d eps / dx = N_SI^2 (tan_delta),
+    # 1 / (omega eps_0) (conductivity) or 1 (complex eps_r): a share
+    # d eps / (N_SI^2 dx) of it. Measured |g| / |phase| = 0.25 times that
+    # share in all three cases; the gate is 0.1 times, 2.5 times below the
+    # measure and 15 orders above the round-off of a vanishing derivative.
+    share = {
+        "tan_delta": 1.0,
+        "conductivity": 1
+        / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * N_SI**2),
+        "complex_eps_r": 1 / N_SI**2,
+    }[name]
+    scale = abs(complex(_phase_of(mesh, steady)))
+    assert abs(g) > 0.1 * share * scale
 
 
 @pytest.fixture(scope="module")
@@ -632,6 +650,93 @@ def test_a_lossy_shift_equals_the_two_solve_central_difference(mesh):
     np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2e-9)
 
 
+def _lossy_core_model(mesh, **core):
+    clad = gfem.Material(eps_r=N_OX**2, thermal_conductivity=1.38)
+    kind = gfem.MaterialField if np.iscomplexobj(core["eps_r"]) else gfem.Material
+    core = kind(thermal_conductivity=90.0, thermo_optic_coefficient=DN_SI, **core)
+    heater = gfem.Material(thermal_conductivity=28.0)
+    return _model(mesh, {"clad": clad, "core": core, "heater": heater})
+
+
+#: The lossy coefficient region's loss tangent (the core carries dn/dT).
+CORE_TAN = 0.01
+
+
+def test_a_lossy_coefficient_region_shift_equals_the_two_solve_central_difference(
+    mesh,
+):
+    # A uniform rise of 1 K on the core (the only region with dn/dT) changes its
+    # complex permittivity by c = 2 n0~ dn/dT, n0~ = sqrt(eps~), eps~ =
+    # eps_r (1 - i tan) (the permittivity the port mode reads), so the shift per
+    # kelvin is d n_eff / d eps~ times c: the central difference of two full
+    # mode solves at eps~ +- h c (n_eff is holomorphic in eps~). |h c| stays far
+    # below |Im eps~| = 0.12, so the lower solve is no gain medium. Truncation
+    # h^2 |n'''| / 6, round-off delta |n| / h with delta ~ 1e-12 (separate
+    # solves differ by that); h in kelvin (|c| = 1.3e-3 per kelvin). Measured
+    # at h = 20, 10, 5 K: the real part's relative error 8.2e-7, 2.0e-7,
+    # 5.1e-8 (the h^2 law: truncation) and the imaginary part's absolute error
+    # 1.1e-11, 2.8e-12, 7e-13. At h = 5 K the round-off of the difference,
+    # 2 delta |n| / (2 h) = 6e-13 absolute (3e-9 of the real part 2.0e-4), adds
+    # to the truncation: gates 2 x truncation + round-off, 1.1e-7 relative on
+    # the real part and 2e-12 absolute on the imaginary one.
+    k0 = 2 * np.pi / WAVELENGTH
+    eps0 = N_SI**2 * (1 - 1j * CORE_TAN)
+    c = 2 * np.sqrt(eps0) * DN_SI
+
+    def n_eff(h):
+        model = _lossy_core_model(mesh, eps_r=complex(eps0 + h * c))
+        result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    model = _lossy_core_model(mesh, eps_r=N_SI**2, tan_delta=CORE_TAN)
+    bare = gfem.thermo_optic_shift(model, None, port="p", frequency=FREQUENCY)
+    predicted = complex(np.sum(np.asarray(bare.trace()._weights))) / k0
+    h = 5.0
+    difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=1.1e-7)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2e-12)
+
+
+def test_a_conductive_coefficient_region_shift_equals_the_two_solve_central_difference(
+    mesh,
+):
+    # As the loss-tangent region above, with the loss a conductivity: eps~ =
+    # eps_r - i sigma / (omega eps_0), sigma chosen for Im eps~ = -0.12. The
+    # uniform 1 K rise changes eps~ by c = 2 n0~ dn/dT, n0~ = sqrt(eps~), and
+    # the shift per kelvin is d n_eff / d eps~ times c, the central difference
+    # of two full mode solves at eps~ +- h c (n_eff is holomorphic in eps~);
+    # |h c| = 0.026 stays far below |Im eps~| = 0.12, so the lower solve is no
+    # gain medium. Truncation h^2 |n'''| / 6, round-off delta |n| / h with
+    # delta ~ 1e-12 (separate solves); h in kelvin (|c| = 1.3e-3 per kelvin).
+    # Measured at h = 20, 10, 5 K: the real part's relative error 8.1e-7,
+    # 2.0e-7, 5.1e-8 and the imaginary part's absolute error 1.1e-11, 2.8e-12,
+    # 7.0e-13 (the h^2 law: truncation; nearly the numbers of the loss-tangent
+    # region, whose eps~ is nearly the same). The gate is at h = 20 K, where the
+    # truncation is 66 times the imaginary part's round-off bound 1.7e-13
+    # (delta |n| / h; it is 1 times at 5 K): 2 x truncation + round-off, 1.7e-6
+    # relative on the real part (round-off 8.6e-10 relative) and 2.4e-11
+    # absolute on the imaginary one.
+    k0 = 2 * np.pi / WAVELENGTH
+    sigma = 0.12 * 2 * np.pi * FREQUENCY * scipy.constants.epsilon_0
+    eps0 = N_SI**2 - 1j * 0.12
+    c = 2 * np.sqrt(eps0) * DN_SI
+
+    def n_eff(h):
+        model = _lossy_core_model(mesh, eps_r=complex(eps0 + h * c))
+        result = gfem.solve(model, gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    model = _lossy_core_model(mesh, eps_r=N_SI**2, conductivity=sigma)
+    bare = gfem.thermo_optic_shift(model, None, port="p", frequency=FREQUENCY)
+    predicted = complex(np.sum(np.asarray(bare.trace()._weights))) / k0
+    h = 20.0
+    difference = (n_eff(h) - n_eff(-h)) / (2 * h)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=1.7e-6)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=2.4e-11)
+
+
 def _lossy_phase(mesh, steady, clad, **core):
     values = {
         "eps_r": N_SI**2,
@@ -674,6 +779,34 @@ def test_a_lossy_phase_gradient_matches_finite_differences(mesh, steady, part):
     step = 5e-4 if part is jnp.imag else 1e-3
     assert_gradient_matches(of_tan, jnp.asarray(LOSS), [np.asarray(1.0)], step=step)
     assert_gradient_matches(of_imag, jnp.asarray(0.1), [np.asarray(1.0)], step=1e-3)
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_coefficient_region_gradient_matches_finite_differences(
+    mesh, steady, part
+):
+    # Gradients of Re and Im of the phase per length in the loss of the core,
+    # the region that carries dn/dT: its loss tangent (at 0.01) and the
+    # imaginary part of its permittivity (at 0.12, the same loss). The loss
+    # enters the mode and the factor 2 n0~ dn/dT. Fourth-order differences:
+    # truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h with delta ~ 1e-12
+    # of one mode solve and |J| = 190 / m the complex phase per length, in each
+    # part. Relative to the derivative that bound is 1.0e-7 (Re in tan, 2.7 / m
+    # at h = 1e-3), 6e-9 (Im in tan, 47 / m), 1.3e-7 (Re in Im eps, 0.23 / m at
+    # h = 1e-2) and 7e-9 (Im in Im eps, 3.9 / m). Measured relative error at
+    # h = 2e-3, 1e-3, 5e-4 in tan: Re 9.6e-11, 5.4e-11, 3.6e-11, Im 3.3e-10,
+    # 2.7e-11, 8.2e-12 (the h^4 law); at h = 2e-2, 1e-2, 5e-3 in Im eps: Re
+    # 3.4e-11, 1.2e-10, 2.9e-11, Im 1.6e-10, 1.6e-11, 7.6e-12. Truncation under
+    # 2e-10 at the steps used: 2 x truncation + round-off is under 1.4e-7, far
+    # below the 1e-6 gate.
+    def of_tan(x):
+        return part(_phase_of(mesh, steady, tan_delta=x))
+
+    def of_imag(x):
+        return part(_phase_of(mesh, steady, eps_r=N_SI**2 - 1j * x))
+
+    assert_gradient_matches(of_tan, jnp.asarray(CORE_TAN), [np.asarray(1.0)], step=1e-3)
+    assert_gradient_matches(of_imag, jnp.asarray(0.12), [np.asarray(1.0)], step=1e-2)
 
 
 def test_traced_nodes_on_a_lossy_section_raise(mesh, steady):

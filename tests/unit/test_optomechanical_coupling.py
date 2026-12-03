@@ -257,6 +257,43 @@ def test_a_lossy_mode_gives_complex_values_with_the_real_part_of_omega(optical, 
     np.testing.assert_allclose(got.moving_boundary, want, rtol=1e-14, atol=0)
 
 
+def test_a_lossy_optical_section_gives_a_complex_coupling_and_g0(meshes, modes):
+    # A lossy oxide cladding (loss tangent 0.05, attenuation ~1e-4 of the index):
+    # the optical index is complex, so is the coupling of a lossless mechanical
+    # mode, and it is the overlap of each mode scaled by the same few products
+    # (a few ulp, gate 1e-14 as the lossless identity). The overlap of each mode
+    # is that of optomechanical_overlap (same solves, thread-order noise 6e-14,
+    # gate 1e-10).
+    optical = oc.embedded_model(meshes[1], _film(), tan_delta=0.05)
+    got = _coupling(optical, modes)
+    o = got.overlap
+    assert complex(np.asarray(o.n_eff)).imag < 0
+    assert np.isrealobj(np.asarray(o.n_g))
+    assert np.iscomplexobj(np.asarray(got.total))
+    assert np.all(np.abs(np.asarray(got.total).imag) > 1e-8 * np.abs(got.total))
+    scale = (
+        2
+        * np.pi
+        * FREQUENCY
+        / float(o.n_g)
+        * np.sqrt(scipy.constants.hbar * np.real(np.asarray(modes.omega)) / 4)
+    )
+    for name in ("moving_boundary", "photoelastic"):
+        np.testing.assert_allclose(
+            getattr(got, name),
+            scale * np.asarray(getattr(o, name)),
+            rtol=1e-14,
+            atol=0,
+        )
+    np.testing.assert_allclose(got.g0(1e-3), got.total / np.sqrt(1e-3), rtol=1e-14)
+    assert np.iscomplexobj(np.asarray(got.g0(1e-3)))
+    for k in (0, 1):
+        single = gfem.optomechanical_overlap(
+            optical, modes.displacement(k), port="p", frequency=FREQUENCY
+        )
+        np.testing.assert_allclose(o.total[k], single.total, rtol=1e-10, atol=0)
+
+
 def test_the_result_is_a_pytree_with_a_readable_repr(coupling):
     leaves, tree = jax.tree_util.tree_flatten(coupling)
     again = jax.tree_util.tree_unflatten(tree, leaves)

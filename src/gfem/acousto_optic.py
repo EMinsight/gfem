@@ -40,11 +40,11 @@ from gfem._optical_shift import (
     _check_model,
     _lossy,
     _mode_weights,
+    _refuse_blend_end,
     _region_rows,
     _request,
     _section,
     _section_lossy,
-    _traced_loss,
     _wave_port,
 )
 from gfem._pytree import readonly, register_fields
@@ -162,7 +162,7 @@ class AcoustoOpticShift:
         try:
             n = np.asarray(self.n_eff).item()
             vl = np.asarray(self.v_pi_l)
-        except (TypeError, jax.errors.TracerArrayConversionError):
+        except (TypeError, ValueError, jax.errors.TracerArrayConversionError):
             return f"{head}, terminal {self.terminal!r})"
         f = self.acoustic_frequency
         n_text = f"{n:.6f}" if np.isrealobj(n) else f"{n.real:.6f}{n.imag:+.3g}j"
@@ -378,19 +378,22 @@ def _crystal(
     electro_optic: bool = True,
     require: bool = True,
     allow_loss: bool = False,
+    frequency: float,
 ) -> _Crystal:
     """The section's elements with a photoelastic or electro-optic tensor.
 
     ``electro_optic=False`` counts the photoelastic tensor alone (the overlap
     of a displacement). Lossy regions raise whatever they carry. With no
     element holding a counted tensor, ``require`` raises and its absence gives
-    an empty crystal. With ``allow_loss`` only a lossy region that carries a
-    counted tensor raises (the weights of a lossy section are the caller's).
+    an empty crystal. With ``allow_loss`` a lossy region is read at its
+    complex permittivity at ``frequency`` (the weights of a lossy section are
+    the caller's).
 
     Raises:
         ValueError: No element behind the section has a tensor.
         NotImplementedError: A region is lossy (with ``allow_loss``, a region
-            with a counted tensor).
+            with a counted tensor that is a density blend with a
+            permittivity-law end).
     """
     mesh = model.mesh
     rows, eps, p, r, has_p, has_r = [], [], [], [], [], []
@@ -403,15 +406,7 @@ def _crystal(
         if allow_loss:
             if not (photoelastic or electric):
                 continue
-            loss = _lossy(material, pos) or _traced_loss(material)
-            if loss is not None:
-                raise NotImplementedError(
-                    f"{caller.owner}: region {region!r} of wave port {port!r}'s "
-                    f"section carries a tensor of the coupling and has {loss}. "
-                    "The coupling region must be lossless (its permittivity "
-                    "change needs a real eps_r); lossy electrodes or claddings "
-                    "around it are allowed."
-                )
+            _refuse_blend_end(material, caller.owner, port, region)
         elif (loss := _lossy(material, pos)) is not None:
             raise NotImplementedError(
                 f"{caller.owner}: region {region!r} of wave port {port!r}'s section "
@@ -424,7 +419,7 @@ def _crystal(
             continue
         n = len(at)
         rows.append(at)
-        eps.append(_permittivity(material, pos))
+        eps.append(_permittivity(material, pos, frequency))
         p.append(_photoelastic(material, pos) if photoelastic else jnp.zeros((n, 6, 6)))
         r.append(_tensor(material, pos) if electric else jnp.zeros((n, 6, 3)))
         has_p.append(np.full(n, photoelastic))
@@ -672,8 +667,12 @@ def acousto_optic_shift(
     :math:`-k_0\,\mathrm{Im}\,\delta n_\mathrm{eff}` Np/m is the change of
     the field's attenuation. ``v_pi_l`` is then the modulus of the whole
     complex shift. A lossless section keeps the real weight above. A region
-    carrying a tensor must be lossless, and a lossy section's permittivity
-    must not couple the normal with the section's plane.
+    carrying a tensor may be lossy: :math:`\varepsilon` is then the complex
+    permittivity its port mode solves with,
+    :math:`\tilde\varepsilon = \varepsilon_r(1 - i\tan\delta) -
+    i\sigma/(\omega\varepsilon_0)`, in
+    :math:`-\tilde\varepsilon\,\Delta\eta\,\tilde\varepsilon`. A lossy
+    section's permittivity must not couple the normal with the section's plane.
 
     `jax.grad` reaches the ``photoelastic_tensor`` and ``electro_optic_tensor``
     of a `gfem.MaterialField`, every input of the piezoelectric solve through
@@ -749,9 +748,8 @@ def acousto_optic_shift(
             message names the point), or the port's section is not in a plane
             z = const.
         NotImplementedError: The model is on a 2D mesh (a 2D `gfem.PortMode`
-            is a line mode), a region with a tensor is lossy (a complex
-            ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0, or a
-            permittivity law), or ``mode`` is a bent result.
+            is a line mode), a region with a tensor is a density blend with a
+            permittivity-law end, or ``mode`` is a bent result.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated function,
             or, on a lossy section, traced node coordinates or ``mu_r``.
@@ -763,7 +761,7 @@ def acousto_optic_shift(
     port, f = request.port, request.frequency
     shift = _offset(offset)
     faces, tets = _section(model, _wave_port(model, port))
-    crystal = _crystal(model, port, tets, allow_loss=True)
+    crystal = _crystal(model, port, tets, allow_loss=True, frequency=f)
     _check_plane(model.mesh, faces, port)
     owner = f"{_OWNER} (wave port {port!r})"
     rows = crystal.rows

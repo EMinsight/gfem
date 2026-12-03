@@ -534,11 +534,12 @@ def test_a_section_without_a_tensor_raises_naming_the_port(coarse, acoustic):
 
 
 @pytest.mark.parametrize(
-    ("loss", "match"),
-    [({"tan_delta": 1e-3}, "tan_delta"), ({"conductivity": 1.0}, "conductivity")],
+    "loss",
+    [{"tan_delta": 1e-3}, {"conductivity": 1.0}],
+    ids=["tan_delta", "conductivity"],
 )
-def test_a_lossy_film_raises(coarse, acoustic, loss, match):
-    # the film carries the tensors: it must be lossless, its cladding may not be
+def test_a_lossy_film_gives_a_complex_shift(coarse, acoustic, loss):
+    # the film carries the tensors and may be lossy
     film = gfem.Material(
         eps_r=eo.LN_OPTICAL,
         axes=X_CUT,
@@ -546,11 +547,9 @@ def test_a_lossy_film_raises(coarse, acoustic, loss, match):
         electro_optic_tensor=R_LN,
         **loss,
     )
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"acousto_optic_shift.*carries a tensor.*coupling and has.*{match}",
-    ):
-        _shift(_optical(coarse, film), acoustic)
+    shift = _shift(_optical(coarse, film), acoustic)
+    assert np.iscomplexobj(np.asarray(shift.delta_n_eff_per_volt))
+    assert np.asarray(shift.n_eff).imag < 0
 
 
 def test_a_point_outside_the_mechanical_domain_or_the_potential_raises_naming_it(
@@ -631,8 +630,9 @@ def test_the_optical_node_coordinates_match_finite_differences(rough, acoustic_m
 
 
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
-def test_a_traced_loss_of_the_film_raises(coarse, acoustic, name):
-    # the film carries the tensors: its loss would enter the permittivity change
+def test_a_traced_loss_of_the_film_differentiates(coarse, acoustic, name):
+    # the film carries the tensors: its loss enters the permittivity change and
+    # the mode, so the imaginary part of the shift responds to it
     def f(x):
         film = gfem.MaterialField(
             eps_r=jnp.asarray(eo.LN_OPTICAL),
@@ -640,13 +640,31 @@ def test_a_traced_loss_of_the_film_raises(coarse, acoustic, name):
             photoelastic_tensor=jnp.asarray(P_LN),
             **{name: x},
         )
-        return _shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt.real
+        return _shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt.imag
 
-    with pytest.raises(
-        NotImplementedError,
-        match=rf"carries a tensor of the coupling and has a traced {name}",
-    ):
-        jax.jacrev(f)(jnp.zeros(3))
+    g = jax.jacrev(f)(jnp.zeros(3))
+    assert np.all(np.isfinite(g))
+    # relative size: the loss moves eps by eps_r (tan_delta) or
+    # 1 / (omega eps_0) (conductivity), a share of the index; the lossless
+    # shift's size times that share is the scale. Measured |g| / scale: 1.05
+    # (tan_delta) and 1.0 (conductivity, over 2.1e-5); the gate is a tenth,
+    # far above the round-off of a vanishing derivative
+    film0 = gfem.MaterialField(
+        eps_r=jnp.asarray(eo.LN_OPTICAL),
+        axes=X_CUT,
+        photoelastic_tensor=jnp.asarray(P_LN),
+    )
+    s0 = np.max(
+        np.abs(
+            np.asarray(_shift(_optical(coarse, film0), acoustic).delta_n_eff_per_volt)
+        )
+    )
+    share = (
+        1.0
+        if name == "tan_delta"
+        else 1 / (2 * np.pi * FREQUENCY * scipy.constants.epsilon_0 * 4.6)
+    )
+    assert np.max(np.abs(g)) > 0.1 * share * s0
 
 
 # --- gradients ---------------------------------------------------------------------
@@ -949,7 +967,7 @@ def test_v_pi_l_of_a_lossy_section_reads_the_real_part_of_the_weights(
     )
     weights = np.asarray(weights)
     assert np.iscomplexobj(weights)
-    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
     rows = np.isin(tets, base.mesh.elements("film"))
     voigt = np.zeros(6, complex)
     voigt[0] = STRAIN * phasor
@@ -1001,7 +1019,7 @@ def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     base = _optical(coarse, _film(), tan_delta=LOSS)
     shift = _shift(base, uniform)
     _, tets = _section(base, _wave_port(base, "p"))
-    crystal = film_tensors(base, "p", tets, allow_loss=True)
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
     voigt = np.zeros(6)
     voigt[0] = STRAIN
     eta = np.asarray(crystal.p[0]) @ voigt
@@ -1025,6 +1043,60 @@ def test_a_lossy_photoelastic_shift_equals_the_two_solve_central_difference(
     assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
     np.testing.assert_allclose(difference.real, predicted.real, rtol=5e-8)
     np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=7e-12)
+
+
+def test_a_lossy_film_photoelastic_shift_equals_the_two_solve_central_difference(
+    coarse, acoustic_mesh
+):
+    # The film itself is lossy (loss tangent 0.01, eps~_k = eps_k (1 - i tan)):
+    # a uniform real normal strain S_xx changes its permittivity by the constant
+    # complex tensor d = -eps~ (p S) eps~, diagonal on the principal axes, built
+    # here from eps~ written out, not from the shift's own. The photoelastic
+    # shift is the central difference of two full mode solves at eps~ +- t d
+    # (n_eff is holomorphic in eps~; |t d| << |Im eps~| = 0.05, no gain
+    # medium). Truncation t^2 |n'''| / 6, round-off delta |n| / t with
+    # delta ~ 1e-12 (separate solves). Measured relative error at t = 10, 3,
+    # 1: 3.4e-7, 3.0e-8, 3.4e-9 (the t^2 law: truncation). At t = 3 the
+    # truncation is 1.0e-11 absolute on the real part (3.4e-4) and 1.5e-12 on
+    # the imaginary part (5.7e-6), the round-off bound delta |n| / t =
+    # 7.3e-13 on both: gates 2 x truncation + round-off, 2.1e-11 and 4e-12
+    # absolute.
+    from gfem._materials import _VOIGT_ROW, principal_tensor
+    from gfem._optical_shift import _section, _wave_port
+    from gfem.acousto_optic import _crystal as film_tensors
+
+    tan = 0.01
+    strains, fields = _lateral(np.full(2, STRAIN), np.zeros(2))
+    uniform = _uniform(acoustic_mesh, strains, fields)
+    film = gfem.Material(
+        eps_r=eo.LN_OPTICAL, axes=X_CUT, tan_delta=tan, photoelastic_tensor=P_LN
+    )
+    base = _optical(coarse, film)
+    shift = _shift(base, uniform)
+    _, tets = _section(base, _wave_port(base, "p"))
+    crystal = film_tensors(base, "p", tets, allow_loss=True, frequency=FREQUENCY)
+    voigt = np.zeros(6)
+    voigt[0] = STRAIN
+    eta = np.asarray(crystal.p[0]) @ voigt
+    eps_k = np.asarray(eo.LN_OPTICAL) * (1 - 1j * tan)
+    eps = principal_tensor(eps_k, X_CUT)
+    d = -eps @ eta[_VOIGT_ROW] @ eps
+    basis = np.stack([principal_tensor(np.eye(3)[k], X_CUT).ravel() for k in range(3)])
+    values, *_ = np.linalg.lstsq(basis.T, d.ravel(), rcond=None)
+    assert np.abs(basis.T @ values - d.ravel()).max() < 1e-12 * np.abs(d).max()
+    k0 = 2 * np.pi * FREQUENCY / scipy.constants.c
+
+    def n_eff(t):
+        moved = gfem.MaterialField(eps_r=eps_k + t * values, axes=X_CUT)
+        result = gfem.solve(_optical(coarse, moved), gfem.PortMode("p", FREQUENCY))
+        return complex(np.asarray(result.gamma)[0] / (1j * k0))
+
+    predicted = complex(np.asarray(shift.photoelastic_per_volt)[0])
+    t = 3.0
+    difference = (n_eff(t) - n_eff(-t)) / (2 * t)
+    assert abs(predicted.imag) > 1e-3 * abs(predicted.real)
+    np.testing.assert_allclose(difference.real, predicted.real, rtol=0, atol=2.1e-11)
+    np.testing.assert_allclose(difference.imag, predicted.imag, rtol=0, atol=4e-12)
 
 
 def _lossy_oxide(mesh, film, tan):
@@ -1052,6 +1124,30 @@ def test_a_lossy_shift_gradient_matches_finite_differences(rough, acoustic, part
     # at h = 1e-3 it is 1.4e-10, the round-off 1.5 delta / (h |J'| / |J|) under
     # 1e-9, both far below the gate.
     _assert_gradient_matches(objective, jnp.asarray(LOSS), [np.asarray(1.0)], step=1e-3)
+
+
+@pytest.mark.parametrize("part", [jnp.real, jnp.imag], ids=["re", "im"])
+def test_a_lossy_film_gradient_matches_finite_differences(coarse, acoustic, part):
+    # Gradient of Re and Im of the shift at the first acoustic frequency in the
+    # loss tangent of the film (at 0.01), the region that carries the tensors:
+    # its loss enters the mode and the permittivity change. Fourth-order
+    # difference: truncation h^4 J^(5)/30, round-off 1.5 delta |J| / h with
+    # delta ~ 1e-12 of one mode solve and |J| = 3.8e-4 per volt the complex
+    # shift, in each part: 5.7e-13 at h = 1e-3, 2e-9 of the real part's
+    # derivative (2.8e-4) and 1e-9 of the imaginary part's (5.7e-4). Measured
+    # relative error at h = 2e-3, 1e-3 (Re, Im): 1.7e-11 and 1.4e-11, 1.7e-12
+    # and 6.4e-13, truncation; 2 x truncation + round-off is under 3e-9, far
+    # below the gate.
+    def objective(tan):
+        film = gfem.MaterialField(
+            eps_r=jnp.asarray(eo.LN_OPTICAL),
+            axes=X_CUT,
+            photoelastic_tensor=jnp.asarray(P_LN),
+            tan_delta=jnp.full(3, tan),
+        )
+        return part(_shift(_optical(coarse, film), acoustic).delta_n_eff_per_volt[0])
+
+    _assert_gradient_matches(objective, jnp.asarray(0.01), [np.asarray(1.0)], step=1e-3)
 
 
 def test_traced_nodes_on_a_lossy_section_raise(rough, acoustic):

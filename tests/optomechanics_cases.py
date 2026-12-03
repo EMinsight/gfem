@@ -104,10 +104,11 @@ def mechanical_mesh(path: Path, maxh: float = 0.3, margin: float = 0.5) -> gfem.
     return gfem.Mesh.from_gmsh(path, length_unit="um")
 
 
-def model(mesh, film, *, pec=True):
+def model(mesh, film, *, pec=True, **cladding):
     """The slab with ``film`` as the core between oxide layers; PEC side walls
-    keep the TE mode the 1D slab's, natural (PMC) ones the TM mode."""
-    oxide = gfem.Material(eps_r=eo.N_OX**2)
+    keep the TE mode the 1D slab's, natural (PMC) ones the TM mode. ``cladding``
+    (e.g. ``tan_delta``) goes to the oxide material."""
+    oxide = gfem.Material(eps_r=eo.N_OX**2, **cladding)
     return gfem.Model(
         mesh,
         materials={"below": oxide, "film": film, "above": oxide},
@@ -295,9 +296,10 @@ def embedded(path: Path, factor: float = 1.0) -> gfem.Mesh:
     return tc.section(path, rects, 0.3 * factor, edges)
 
 
-def embedded_model(mesh, film) -> gfem.Model:
-    """`embedded` with ``film`` in oxide and PEC side walls."""
-    oxide = gfem.Material(eps_r=eo.N_OX**2)
+def embedded_model(mesh, film, **cladding) -> gfem.Model:
+    """`embedded` with ``film`` in oxide and PEC side walls; ``cladding`` (e.g.
+    ``tan_delta``) goes to the oxide material."""
+    oxide = gfem.Material(eps_r=eo.N_OX**2, **cladding)
     return gfem.Model(
         mesh,
         materials={"below": oxide, "side": oxide, "film": film, "above": oxide},

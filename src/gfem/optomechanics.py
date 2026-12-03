@@ -39,6 +39,7 @@ from gfem._optical_shift import (
     _mode_weights,
     _region_rows,
     _section,
+    _section_lossy,
     _wave_port,
 )
 from gfem._port_section import port_geometry
@@ -55,7 +56,7 @@ from gfem.acousto_optic import (
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from gfem._field import Field, FieldMap
     from gfem.acousto_optic import _Crystal
@@ -107,6 +108,16 @@ class OptomechanicalOverlap:
     real one. A mechanical mode's sign follows its phase convention: an
     optimizer reads :math:`|\partial n_\mathrm{eff}/\partial\alpha|^2`.
 
+    On a lossy optical section the overlap is the derivative
+    :math:`\partial\tilde n_\mathrm{eff}/\partial\alpha` of the complex
+    effective index, linear in :math:`u` (never conjugated). For a real
+    displacement its real part is the dispersive coupling and its imaginary part
+    the dissipative one: with :math:`e^{+i\omega t}` the cavity's complex
+    frequency moves by :math:`-(\omega/n_g)\,\partial\tilde n/\partial\alpha`,
+    so the energy decay rate :math:`\kappa` changes as
+    :math:`\partial(\kappa/2)/\partial\alpha =
+    -(\omega/n_g)\,\mathrm{Im}\,\partial\tilde n/\partial\alpha`.
+
     `optomechanical_overlap` gives one displacement's overlap, with the parts
     complex scalars. The ``overlap`` of an `OptomechanicalCoupling` holds those
     of its ``n`` mechanical modes at once: ``moving_boundary`` and
@@ -118,9 +129,9 @@ class OptomechanicalOverlap:
         port: The wave port's name.
         mode: Which mode (1 = the most propagating).
         frequency: The optical frequency, Hz.
-        n_eff: The unperturbed effective index (real; the section is
-            lossless), a constant.
-        n_g: The mode's group index (real), a constant.
+        n_eff: The unperturbed effective index (real; complex on a lossy
+            section, with a negative imaginary part), a constant.
+        n_g: The mode's group index (real, also on a lossy section), a constant.
         moving_boundary: :math:`\delta n_\mathrm{MB}`, the moving-boundary
             part: a complex scalar, or ``(n,)`` over a coupling's modes.
         photoelastic: :math:`\delta n_\mathrm{PE}`, the photoelastic part:
@@ -167,9 +178,11 @@ class OptomechanicalOverlap:
         )
         try:
             n = complex(np.asarray(self.n_eff))
+            # real on a lossless section, complex on a lossy one
+            n_text = f"{n.real:.6f}" if n.imag == 0 else f"{n.real:.6f}{n.imag:+.3g}j"
             if np.ndim(self.moving_boundary):
                 return (
-                    f"{head}, {self.frequency:.6g} Hz, n_eff {n.real:.6f}, "
+                    f"{head}, {self.frequency:.6g} Hz, n_eff {n_text}, "
                     f"{np.shape(self.moving_boundary)[0]} displacements{tail})"
                 )
             mb, pe = (
@@ -179,7 +192,7 @@ class OptomechanicalOverlap:
         except (TypeError, jax.errors.TracerArrayConversionError):
             return f"{head})"
         return (
-            f"{head}, {self.frequency:.6g} Hz, n_eff {n.real:.6f}, "
+            f"{head}, {self.frequency:.6g} Hz, n_eff {n_text}, "
             f"moving_boundary {mb:.6g}, photoelastic {pe:.6g}{tail})"
         )
 
@@ -205,13 +218,24 @@ def _optical_only(model: Model) -> Model:
 
 
 def _node_gradient(
-    model: Model, port: str, frequency: float, mode: int | None
+    model: Model,
+    port: str,
+    frequency: float,
+    mode: int | None,
+    *,
+    lossy: bool = False,
+    primal_check: Callable[[jax.Array], None] | None = None,
 ) -> tuple[np.ndarray, jax.Array, jax.Array, int]:
     r"""The gradient of :math:`\mathrm{Re}\,n_\mathrm{eff}` in the mesh nodes.
 
     One port mode solve and its backward pass. Returns ``(n_nodes, 3)`` in
     1/m (non-zero on the port's nodes), ``n_eff``, ``n_g`` and the mode
-    number.
+    number. On a ``lossy`` section the gradient is the complex one,
+    :math:`\nabla\mathrm{Re}\,\tilde n + i\,\nabla\mathrm{Im}\,\tilde n`
+    of the complex index (one solve, two backward passes), and ``n_eff`` is
+    complex. ``primal_check`` is called with the complex ``n_eff`` of a lossy
+    section after the solve and before its two backward passes, so a refusal
+    that needs the index costs no pullback.
     """
     import gfem
     from gfem.problems import PortMode
@@ -226,8 +250,28 @@ def _node_gradient(
         value = jnp.real(out.n_eff[0])
         return value, (jax.lax.stop_gradient(value), jax.lax.stop_gradient(n_g))
 
-    grad, (n, n_g) = jax.grad(n_eff, has_aux=True)(jnp.asarray(model.mesh.nodes))
-    return np.asarray(grad), n, n_g, found[0]
+    nodes0 = jnp.asarray(model.mesh.nodes)
+    if not lossy:
+        grad, (n, n_g) = jax.grad(n_eff, has_aux=True)(nodes0)
+        return np.asarray(grad), n, n_g, found[0]
+
+    def parts(nodes: jax.Array) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
+        moved = model.replace(mesh=model.mesh.with_nodes(nodes))
+        out = gfem.solve(moved, PortMode(port, frequency, mode=mode))
+        found.append(out.mode)  # a Python int, not traced
+        n_g = jnp.real(jnp.asarray(out.n_g)[0])
+        value = jnp.asarray(out.n_eff)[0]
+        aux = (jax.lax.stop_gradient(value), jax.lax.stop_gradient(n_g))
+        return jnp.stack([jnp.real(value), jnp.imag(value)]), aux
+
+    # the two cotangents (1, 0) and (0, 1) of the real pair (Re n, Im n): the
+    # derivative of the complex index is linear in the nodes, never conjugated
+    _, pull, (n, n_g) = jax.vjp(parts, nodes0, has_aux=True)
+    if primal_check is not None:
+        primal_check(n)
+    g_re = pull(jnp.array([1.0, 0.0]))[0]
+    g_im = pull(jnp.array([0.0, 1.0]))[0]
+    return np.asarray(g_re) + 1j * np.asarray(g_im), n, n_g, found[0]
 
 
 def _host_nodes(mesh: Any) -> np.ndarray:
@@ -417,6 +461,7 @@ class _Setup(NamedTuple):
     photoelastic_rows: np.ndarray
     nodes_xy: np.ndarray
     sign: int
+    lossy: bool = False
 
 
 def _refuse_staged_optical(model: Model, caller: _Caller) -> None:
@@ -472,7 +517,17 @@ def _read_setup(
     _check_displacement(displacement, caller.owner, any_wavenumber=True)
     f = _frequency(frequency, caller.owner)
     faces, tets = _section(model, _wave_port(model, port))
-    crystal = _crystal(model, port, tets, caller, electro_optic=False, require=False)
+    lossy = _section_lossy(model, tets)
+    crystal = _crystal(
+        model,
+        port,
+        tets,
+        caller,
+        electro_optic=False,
+        require=False,
+        allow_loss=lossy,
+        frequency=f,
+    )
     _check_optical_fixed(model, caller)
     if is_traced(model.mesh.nodes):
         raise NonDifferentiableError(
@@ -493,6 +548,7 @@ def _read_setup(
         np.flatnonzero(crystal.has_p),
         np.asarray(model.mesh.nodes, float)[:, :2],
         1 if normal[2] > 0 else -1,
+        lossy,
     )
 
 
@@ -528,14 +584,25 @@ class _Solved:
 
 
 def _solve_gradient(
-    model: Model, setup: _Setup, port: str, mode: int | None
+    model: Model,
+    setup: _Setup,
+    port: str,
+    mode: int | None,
+    primal_check: Callable[[jax.Array], None] | None = None,
 ) -> tuple[Model, np.ndarray, jax.Array, jax.Array, int]:
     """The optical-only model, the node gradient, ``n_eff``, ``n_g`` and the mode.
 
     The first of the two port mode solves, with its backward pass.
     """
     optical = _optical_only(model)
-    grad, n_eff, n_g, found = _node_gradient(optical, port, setup.frequency, mode)
+    grad, n_eff, n_g, found = _node_gradient(
+        optical,
+        port,
+        setup.frequency,
+        mode,
+        lossy=setup.lossy,
+        primal_check=primal_check,
+    )
     return optical, grad, n_eff, n_g, found
 
 
@@ -554,6 +621,7 @@ def _solve_weights(
         tensor=True,
         owner="the optomechanical overlap",
         pml=True,
+        lossy=setup.lossy,
     )
     return weights
 
@@ -644,6 +712,18 @@ def _direction(
     )
 
 
+def _refuse_lossy_backward(setup: _Setup, caller: _Caller) -> None:
+    """Raise `NotImplementedError` for a backward pair on a lossy section."""
+    if setup.lossy:
+        raise NotImplementedError(
+            f"{caller.owner}: a backward pair on a lossy optical section is not "
+            "assembled: its weights pair the pump with its conjugated twin, "
+            "which is valid on a lossless section only. Use q = 0 (the forward "
+            "pair, which reads the complex index) or keep the loss out of the "
+            "section."
+        )
+
+
 def _solve_pair_weights(
     optical: Model, setup: _Setup, port: str, mode: int | None
 ) -> tuple[jax.Array, np.ndarray]:
@@ -705,7 +785,18 @@ def _solve_optical_now(
     caller: _Caller,
 ) -> _Solved:
     """`_solve_optical` on numbers (at trace time under `jax.jit`)."""
-    optical, grad, n_eff, n_g, found = _solve_gradient(model, setup, port, mode)
+
+    def refuse_lossy_backward(n: jax.Array) -> None:
+        # classified from the primal, so a refused pair costs no pullback
+        direction = _direction(
+            wavenumber, n, setup.frequency, setup.sign, caller, port=port
+        )
+        if direction == "backward":
+            _refuse_lossy_backward(setup, caller)
+
+    optical, grad, n_eff, n_g, found = _solve_gradient(
+        model, setup, port, mode, refuse_lossy_backward
+    )
     direction = _direction(
         wavenumber, n_eff, setup.frequency, setup.sign, caller, port=port
     )
@@ -839,11 +930,27 @@ def optomechanical_overlap(
 
         \frac{\partial n_\mathrm{eff}}{\partial\alpha}
         = \underbrace{\sum_{i\in\mathrm{section}}
-            \frac{\partial\,\mathrm{Re}\,n_\mathrm{eff}}{\partial \mathbf r_i}
+            \frac{\partial\,n_\mathrm{eff}}{\partial \mathbf r_i}
             \cdot \mathbf W_i}_{\delta n_\mathrm{MB}}
         + \underbrace{\sum_t W_t : \Delta\varepsilon_t}_{\delta n_\mathrm{PE}},
         \qquad
         \Delta\varepsilon_t = -\varepsilon_t\,(p_t \bar S_t)\,\varepsilon_t
+
+    On a lossy optical section (a complex ``eps_r``, a ``tan_delta`` or
+    ``conductivity`` other than 0, or a permittivity law, in a region that has no
+    ``photoelastic_tensor``: a lossy cladding or electrode) the same formula
+    gives the complex derivative :math:`\partial\tilde n_\mathrm{eff}/\partial\alpha`:
+    the moving-boundary part contracts the exact complex gradient
+    :math:`\nabla\mathrm{Re}\,\tilde n + i\,\nabla\mathrm{Im}\,\tilde n`
+    (one solve, two backward passes) and the photoelastic part weighs
+    :math:`\Delta\varepsilon_t` with the unconjugated reciprocity weights, both
+    linear in :math:`u`. For a real displacement the real part is the
+    dispersive coupling and the imaginary part the dissipative one, with
+    :math:`\partial(\kappa/2)/\partial\alpha =
+    -(\omega/n_g)\,\mathrm{Im}\,\partial\tilde n/\partial\alpha`
+    (:math:`e^{+i\omega t}`, :math:`\kappa` the energy decay rate). A region with
+    a ``photoelastic_tensor`` may be lossy: :math:`\varepsilon_t` is then its
+    complex permittivity.
 
     The moving-boundary part is the gradient of the port mode's effective
     index in the nodes :math:`\mathbf r_i` of its section, contracted with the
@@ -918,8 +1025,8 @@ def optomechanical_overlap(
     is refused.
 
     Args:
-        model: The optical model: a 3D slab (`gfem.Mesh.from_gmsh_cross_section`)
-            with a lossless section.
+        model: The optical model: a 3D slab (`gfem.Mesh.from_gmsh_cross_section`);
+            its regions with a ``photoelastic_tensor`` may be lossy.
         displacement: A displacement ``FieldMap`` with the components
             ``x``, ``y``, ``z`` (m) at :math:`q \approx 0` or :math:`q \approx
             2\beta s`, on a native 2D mesh with
@@ -948,10 +1055,11 @@ def optomechanical_overlap(
             displacement moves a node of the section's outer edge across it
             (the message names the node).
         NotImplementedError: The model is on a 2D mesh (a 2D `gfem.PortMode` is
-            a line mode), the section is lossy (a complex ``eps_r``, a
-            ``tan_delta`` or ``conductivity`` other than 0, or a permittivity
-            law), or a backward pair meets a section element with
-            :math:`\mu_r \ne 1`.
+            a line mode), a region with a ``photoelastic_tensor`` is a
+            density blend with a permittivity-law end, a backward pair meets a
+            lossy section (its weights pair the pump with its conjugated twin,
+            valid on a lossless section only), or a backward pair meets a
+            section element with :math:`\mu_r \ne 1`.
         NonDifferentiableError: Under `jax.grad`, an input of the optical
             model other than the photoelastic tensors (its ``eps_r``,
             ``tan_delta``, ``mu_r``, ``conductivity`` or node coordinates):
@@ -1228,7 +1336,13 @@ def optomechanical_coupling(
         \sqrt{\frac{\hbar\,\mathrm{Re}\,\Omega}{4}}
 
     with :math:`n_g` the port mode's group index and :math:`\hbar` from
-    `scipy.constants`. The sign is the
+    `scipy.constants`. On a lossy optical section the overlap is the complex
+    derivative :math:`\partial\tilde n/\partial\alpha` of the complex index
+    (real part dispersive, imaginary part dissipative for a real displacement), so
+    :math:`\tilde g_0` and :math:`g_0(L)` are complex, and
+    :math:`\partial(\kappa/2)/\partial\alpha =
+    -(\omega/n_g)\,\mathrm{Im}\,\partial\tilde n/\partial\alpha`
+    (:math:`e^{+i\omega t}`). The sign is the
     convention :math:`g_0 = -(\partial\omega_c/\partial\alpha)\,\alpha_\mathrm{zpf}`,
     positive when the mode's displacement raises the effective index, and it
     follows the mode's phase convention: read :math:`|g_0|`. The modes
@@ -1465,8 +1579,10 @@ def brillouin_gain(
             message holds the expected values, with sign; a counter-propagating
             phonon and an intermodal pair are named), ``mechanical_modes`` is
             empty, and every ``ValueError`` of `optomechanical_overlap`.
-        NotImplementedError: A backward pair meets a section element with
-            :math:`\mu_r \ne 1`, and as `optomechanical_overlap`.
+        NotImplementedError: The optical section is lossy (the gain per watt of
+            a lossy mode needs the couplings with its reciprocal twin and its
+            Petermann factor, not assembled), a backward pair meets a section
+            element with :math:`\mu_r \ne 1`, and as `optomechanical_overlap`.
         NonDifferentiableError: As `optomechanical_overlap`.
     """
     from gfem.results import MechanicalEigenmodeResult
@@ -1482,6 +1598,15 @@ def brillouin_gain(
     _check_displacement(first, _GAIN.owner, any_wavenumber=True)
     omega = _refuse_lossless(mechanical, modes)
     setup = _setup(model, port, frequency, _GAIN, first)
+    if setup.lossy:
+        raise NotImplementedError(
+            f"{_GAIN.owner}: the gain per watt of a lossy optical mode is not "
+            "assembled: it needs the couplings of the mode with its reciprocal "
+            "twin and the mode's Petermann factor in the power normalization, "
+            "not Q_m omega |dn|^2 / c^2. Keep the loss out of the optical "
+            "section, or use gfem.optomechanical_coupling for the complex "
+            "coupling of the forward pair."
+        )
     inside, points = _check_support(setup, first, _GAIN, port)
     solved = _solve_optical(
         model, setup, port, mode, wavenumber=mechanical.wavenumber, caller=_GAIN
