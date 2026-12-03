@@ -684,7 +684,7 @@ def free_dual_ratio(mode: Any, port: WavePort) -> np.ndarray:
         mode: The port's `gfem.PortModeResult`, with its field.
         port: The wave port.
     """
-    from gfem._sweep.port_mode import path_voltage
+    from gfem._sweep.port_paths import path_voltage
 
     n = len(np.asarray(mode.frequency))
     field = mode.e_field

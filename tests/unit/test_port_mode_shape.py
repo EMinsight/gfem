@@ -25,7 +25,7 @@ from gfem._engine.port_mode_shape import (
     voltage_eulerian,
 )
 from gfem._port_section import port_section
-from gfem._sweep.port_mode import _voltage_row, _voltage_rule
+from gfem._sweep.port_paths import path_rule, voltage_row
 
 DATA = Path(__file__).parent / "data"
 ORDER = 2
@@ -243,7 +243,7 @@ def test_the_voltage_functional_is_differentiated_at_fixed_points():
     )
     space = PortModeSpace(section, ORDER)
     path = np.asarray(model.ports[0].voltage_path, float)
-    pts, wts = _voltage_rule(section, path, "p1")
+    pts, wts = path_rule(section, path, "p1")
     _, x, _, _ = vectors(space, 8)
     bar = 0.5 - 1.5j
     w = displacement(section, 9)
@@ -252,7 +252,7 @@ def test_the_voltage_functional_is_differentiated_at_fixed_points():
 
     def value(sec):
         sp = PortModeSpace(sec, ORDER)
-        return (bar * (_voltage_row(sp, (pts, wts)) @ x)).real
+        return (bar * (voltage_row(sp, (pts, wts)) @ x)).real
 
     assert got == pytest.approx(central(value, section, w), rel=1e-8)
 
