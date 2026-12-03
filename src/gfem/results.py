@@ -250,6 +250,39 @@ class ElectrostaticResult:
 register_fields(ElectrostaticResult, ("capacitance", "energy", "potential"))
 
 
+def _require_kept(kept: Sequence[tuple[float, str]], *, problem: str) -> None:
+    """Refuse a field read on a result that kept no fields."""
+    if not kept:
+        raise ValueError(
+            f"This result keeps no fields: solve with {problem}(..., "
+            "keep_fields=True) or keep_fields=[frequencies] to keep them."
+        )
+
+
+def _kept_row(
+    kept: Sequence[tuple[float, str]],
+    frequency: float,
+    column: str,
+    *,
+    problem: str,
+) -> int:
+    """Index of the first kept field at ``frequency`` (to 1e-9 relative) in ``column``.
+
+    ``kept`` lists the ``(frequency, column)`` pair of each kept field. Callers
+    choose the column after :func:`_require_kept`, so a result that kept nothing
+    is refused before any column error.
+    """
+    _require_kept(kept, problem=problem)
+    for k, (f, name) in enumerate(kept):
+        if name == column and math.isclose(f, frequency, rel_tol=1e-9):
+            return k
+    listed = ", ".join(f"{f:g}" for f in sorted({f for f, _ in kept}))
+    raise ValueError(
+        f"No field kept at {frequency:g} Hz; the kept frequencies are {listed} "
+        f"Hz ({problem}.keep_fields)."
+    )
+
+
 def _terminal_index(terminals: Sequence[str], terminal: str) -> int:
     """The position of ``terminal`` in ``terminals``.
 
@@ -3062,11 +3095,7 @@ class DrivenResult:
     def _kept_field(
         self, fields: Sequence[Field], frequency: float, excite: str | None
     ) -> Field:
-        if not self.kept:
-            raise ValueError(
-                "This result keeps no fields: solve with Driven(..., "
-                "keep_fields=True) or keep_fields=[frequencies] to keep them."
-            )
+        _require_kept(self.kept, problem="Driven")
         # a dipole read by reciprocity was never solved: it is no column
         kept = {port for _, port in self.kept}
         columns = tuple(c for c in self._excitations if c in kept) or tuple(
@@ -3091,14 +3120,7 @@ class DrivenResult:
                 f"{excite!r} was not excited; the excited ports and the sources "
                 f"are {', '.join(map(repr, columns))}."
             )
-        frequencies = sorted({f for f, _ in self.kept})
-        for k, (f, port) in enumerate(self.kept):
-            if port == excite and math.isclose(f, frequency, rel_tol=1e-9):
-                return fields[k]
-        raise ValueError(
-            f"No field kept at {frequency:g} Hz; the kept frequencies are "
-            f"{', '.join(f'{f:g}' for f in frequencies)} Hz (Driven.keep_fields)."
-        )
+        return fields[_kept_row(self.kept, frequency, excite, problem="Driven")]
 
     def with_offsets(self, offsets: Mapping[str, float]) -> DrivenResult:
         r"""This result with S referred to other wave or Floquet port planes.
@@ -3907,11 +3929,7 @@ class PiezoelectricResult:
     def _kept_field(
         self, fields: Sequence[Any], frequency: float, terminal: str | None
     ) -> Any:
-        if not self.kept:
-            raise ValueError(
-                "This result keeps no fields: solve with Piezoelectric(..., "
-                "keep_fields=True) or keep_fields=[frequencies] to keep them."
-            )
+        _require_kept(self.kept, problem="Piezoelectric")
         if terminal is None:
             if len(self.terminals) > 1:
                 raise ValueError(
@@ -3920,14 +3938,9 @@ class PiezoelectricResult:
                 )
             terminal = self.terminals[0]
         self.index(terminal)
-        for k, (f, name) in enumerate(self.kept):
-            if name == terminal and math.isclose(f, frequency, rel_tol=1e-9):
-                return fields[k]
-        listed = ", ".join(f"{f:g}" for f in sorted({f for f, _ in self.kept}))
-        raise ValueError(
-            f"No field kept at {frequency:g} Hz; the kept frequencies are {listed} "
-            "Hz (Piezoelectric.keep_fields)."
-        )
+        return fields[
+            _kept_row(self.kept, frequency, terminal, problem="Piezoelectric")
+        ]
 
     def network_parameters(
         self,
