@@ -10,6 +10,18 @@ Design workflow:
 - **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
 - **Any background in a perfectly matched layer.** A permittivity law, a `MaterialField` or tilted axes may fill a layer, and design gradients inside it are exact ({doc}`../recipes/perfectly-matched-layer`).
 
+Solvers and scale-out:
+
+- **Adaptive sweeps of incident fields.** `sweep="adaptive"` takes `gfem.PlaneWave`,
+  `gfem.GaussianBeam` and `gfem.IncidentField` sources, so a cross-section spectrum
+  needs a fraction of the full solves ({doc}`../recipes/cross-sections`).
+- **Gradients of measurements on adaptive fields.** Power, heating, force and the
+  other field measurements of an adaptive sweep's fields are differentiable
+  ({doc}`../recipes/frequency-sweep`).
+- **Law blends on adaptive sweeps.** A density blend with a permittivity-law end
+  sweeps adaptively; the ends' in-band resonances seed the sampling
+  ({doc}`../recipes/dispersive-materials`).
+
 Results and files:
 
 - **Plot fields and spectra.** `gfem.sample` reads a field on a line or plane as arrays, and the `plot` extra draws it, S and its loop over a period ({doc}`../recipes/plot-results`).
