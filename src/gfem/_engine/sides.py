@@ -62,7 +62,7 @@ def selection(
     measurement: str = "the measurement",
     refuse_surfaces: str | None = None,
 ) -> np.ndarray:
-    """The selected tetrahedra: named volume regions or a centroid predicate.
+    """The selected elements: named volume regions or a centroid predicate.
 
     Args:
         mesh: The mesh.
@@ -88,16 +88,23 @@ def selection(
     in the nodes, so a measurement's derivative at the set is the whole
     derivative.
     """
-    n = len(mesh.tetrahedra)
+    cells = mesh.volume_elements
+    n = len(cells)
     if callable(side):
         nodes = predicate_nodes(mesh.nodes, measurement)
-        centroids = nodes[mesh.tetrahedra].mean(axis=1)
+        centroids = nodes[cells].mean(axis=1)
         out = np.asarray(side(centroids))
         if out.dtype != bool or out.shape != (n,):
+            # the 2D mesh's elements are triangles, centroids (n, 2)
+            kind, cname = (
+                ("tetrahedron", "tetrahedra")
+                if mesh.dim == 3
+                else ("triangle", "triangles")
+            )
             raise ValueError(
-                f"{subject} predicate must return one boolean per tetrahedron "
-                f"({n},) from the (n_tetrahedra, 3) element centroids, got an "
-                f"array of {out.dtype} of shape {out.shape}."
+                f"{subject} predicate must return one boolean per {kind} "
+                f"({n},) from the (n_{cname}, {centroids.shape[1]}) element "
+                f"centroids, got an array of {out.dtype} of shape {out.shape}."
             )
         return out
     out = np.zeros(n, bool)

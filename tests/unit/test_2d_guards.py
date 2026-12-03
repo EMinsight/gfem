@@ -236,26 +236,6 @@ def line_port_mode():
 
 
 ENTRIES = {
-    "power_flow": (
-        lambda model: gfem.power_flow(field_on(model.mesh), "a", model=model),
-        r"power_flow.*S-parameters",
-    ),
-    "region_mean": (
-        lambda model: gfem.region_mean(field_on(model.mesh), "a"),
-        r"region_mean.*Field\.at",
-    ),
-    "element_mean": (
-        lambda model: gfem.element_mean(field_on(model.mesh), "a"),
-        r"element_mean.*Field\.at",
-    ),
-    "electric_energy": (
-        lambda model: gfem.electric_energy(field_on(model.mesh), model=model),
-        rf"electric_energy.*{SLAB}",
-    ),
-    "dissipated_power": (
-        lambda model: gfem.dissipated_power(field_on(model.mesh), model=model),
-        r"dissipated_power.*from_gmsh_cross_section.*thermal problem",
-    ),
     "electromagnetic_heating": (
         lambda model: gfem.electromagnetic_heating(
             object.__new__(gfem.DrivenResult),

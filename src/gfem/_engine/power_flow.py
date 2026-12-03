@@ -30,7 +30,7 @@ space, expanded). No wave vector is needed.
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import ngsolve as ngs
 import numpy as np
@@ -39,8 +39,9 @@ import scipy.constants as const
 from gfem import _pml
 from gfem._boundaries import FloquetPort, surfaces_of
 from gfem._checks import host_values, is_traced
-from gfem._engine import probe
+from gfem._engine import power_flow2d, probe
 from gfem._engine.driven import DrivenOperator, driven_operator
+from gfem._engine.driven2d import driven2d_operator
 from gfem._engine.mesh import inverse_order
 from gfem._engine.sides import SideSpec, selection
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
@@ -51,6 +52,7 @@ from gfem.mesh import _TET_EDGES, Mesh, _same_topology
 if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
+    from gfem.problems import Polarization
 
 __all__ = [
     "TRI_EDGES",
@@ -86,6 +88,9 @@ class Surface:
             the elements whose terms the power reads.
         rim: The inside tetrahedra that share an edge with the outside.
         faces: The triangles whose terms the power reads (`_outside_faces`).
+        polarization: ``"Ez"`` or ``"Hz"`` on a 2D mesh, whose elements are then
+            triangles and ``faces`` line segments (`power_flow2d`); ``None``
+            on a tetrahedral one.
     """
 
     tie: np.ndarray
@@ -93,6 +98,7 @@ class Surface:
     layer: np.ndarray
     rim: np.ndarray
     faces: np.ndarray
+    polarization: Polarization | None = None
 
     def read_elements(self, mesh: Mesh) -> np.ndarray:
         """The tetrahedra whose materials the power reads.
@@ -100,6 +106,10 @@ class Surface:
         The layer, and the solve-domain tetrahedra beside a face it reads.
         """
         out = self.layer.copy()
+        if self.polarization is not None:
+            nb = mesh._topology.surface_neighbours[self.faces]  # noqa: SLF001
+            out[nb[nb >= 0]] = True
+            return out
         nb = mesh.triangle_neighbours[self.faces]
         out[nb[nb >= 0]] = True
         return out
@@ -107,10 +117,12 @@ class Surface:
 
 @dataclasses.dataclass(frozen=True)
 class Flux:
-    """The operator and test mask of a surface, ready to contract a field.
+    r"""The operator and test mask of a surface, ready to contract a field.
 
-    ``P = Im[conj(D e) . M e] / c0`` with ``D = diag(mask)``, ``M`` the sum
-    of the non-port pieces at ω and ``c0 = 2 ω mu0 scale``.
+    :math:`P = \mathrm{Im}[\overline{D e}^T M e] / c_0` with
+    :math:`D = \mathrm{diag}(\mathrm{mask})`, :math:`M` the sum of the non-port
+    pieces at :math:`\omega` and :math:`c_0 = 2 \omega \mu_0 s` (on a 2D mesh
+    :math:`2 \omega \mu_0` for Ez and :math:`2 \omega \varepsilon_0` for Hz).
 
     Under ranks ``e`` is a rank's piece of the state, ``M e`` its part of a
     load (its own elements' terms) and the mask agreed on every holder of a
@@ -121,6 +133,7 @@ class Flux:
     op: DrivenOperator
     mask: np.ndarray
     layout: DofLayout = ONE_PROCESS
+    polarization: Polarization | None = None
 
     def _apply(self, x: np.ndarray, omega: float) -> np.ndarray:
         """``M x`` at ``omega``, ``x`` of shape ``(ndof,)`` or ``(ndof, m)``."""
@@ -131,6 +144,15 @@ class Flux:
         return out
 
     def _scale(self, omega: float) -> float:
+        if self.polarization is not None:
+            # the 2D forms are physical (the stiffness is scale-invariant in 2D
+            # and the mass carries (omega scale / c)^2): no mesh scale, and the
+            # Hz identity is the Ez one under duality, mu_0 -> epsilon_0
+            return (
+                2
+                * omega
+                * (const.mu_0 if self.polarization == "Ez" else const.epsilon_0)
+            )
         return 2 * omega * const.mu_0 * self.op.built.scale
 
     def power(self, e: np.ndarray, omega: float) -> float:
@@ -224,6 +246,8 @@ def surface_of(field: Field, selected: np.ndarray, model: Model) -> Surface:
             "The side selects every element of the field's support, so it has "
             "no surface: the side holds the whole solve domain."
         )
+    if mesh.dim == 2:
+        return _surface_2d(field, model, inside, support)
     tie = tie_classes(len(mesh.nodes), model._periodic)  # noqa: SLF001
     tet_edges = edge_keys(tie, mesh.tetrahedra, np.array(_TET_EDGES))
     closure = np.unique(tet_edges[inside])
@@ -243,6 +267,22 @@ def surface_of(field: Field, selected: np.ndarray, model: Model) -> Surface:
                 )
     _check_point_sources(field, layer)
     return Surface(tie=tie, inside=inside, layer=layer, rim=rim, faces=faces)
+
+
+def _surface_2d(
+    field: Field, model: Model, inside: np.ndarray, support: np.ndarray
+) -> Surface:
+    """`surface_of` on a 2D mesh (`gfem._engine.power_flow2d`)."""
+    layer, rim, faces = power_flow2d.sets(model.mesh, inside, support)
+    power_flow2d.check_ports(model, faces)
+    return Surface(
+        tie=np.arange(len(model.mesh.nodes)),
+        inside=inside,
+        layer=layer,
+        rim=rim,
+        faces=faces,
+        polarization=cast("Polarization", field.quantity),
+    )
 
 
 def _check_point_sources(field: Field, layer: np.ndarray) -> None:
@@ -282,6 +322,16 @@ def build(
     (`gfem._pml.field_stretch`); ``comm`` the communicator of a field across
     ranks (collective).
     """
+    if where.polarization is not None:
+        op = driven2d_operator(
+            model,
+            order,
+            where.polarization,
+            elements=where.layer,
+            faces=where.faces,
+        )
+        mask = power_flow2d.dofs(op, where.rim)
+        return Flux(op=op, mask=mask, polarization=where.polarization)
     op = driven_operator(
         model,
         order,

@@ -9,6 +9,7 @@ Get started:
 
 Integrated photonics:
 
+- **2D power and loss.** `gfem.power_flow`, `gfem.dissipated_power`, `gfem.electric_energy`, `gfem.region_mean` and `gfem.element_mean` accept 2D fields, per metre along z ({doc}`../recipes/2d-models`).
 - **Lossy sections.** The electro-optic, thermo-optic, route-phase and acousto-optic shifts accept metal electrodes, heaters and lossy claddings near the mode and return complex shifts, with node and `mu_r` gradients raising there ({doc}`../recipes/electro-optic-phase`).
 - **Lossy sections, continued.** The plasma dispersion shift and the forward optomechanical overlap and coupling accept a lossy section, and every shift above accepts a lossy coupling region; Brillouin gain and the backward pair on a lossy section raise ({doc}`../recipes/depletion-phase-shifter`).
 - **Mode cascades.** A device's discontinuities are solved by FEM and joined through uniform sections that carry their port modes, evanescent ones included, so a length sweep needs no new mesh or solve and differentiates in each length ({doc}`../recipes/mode-cascade`).

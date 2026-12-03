@@ -308,13 +308,6 @@ def test_an_eigenmode_field_has_no_drive(lossy):
         gfem.dissipated_power(mode, model=model)
 
 
-def test_a_2d_model_is_refused_with_the_slab_remedy():
-    mesh = type("Mesh2D", (), {"dim": 2})()
-    field = type("F", (), {"mesh": mesh})()
-    with pytest.raises(NotImplementedError, match="from_gmsh_cross_section"):
-        gfem.dissipated_power(field, model=None)
-
-
 def test_node_coordinates_and_frequency_are_refused_under_grad(lossy):
     model, e = lossy
 

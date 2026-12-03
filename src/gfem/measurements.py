@@ -978,6 +978,15 @@ def power_flow(
     beside it does, so a sheet lying on the surface counts as outside.
     A side may cross or touch a `gfem.Periodic` pair.
 
+    On a 2D model the elements are triangles and ``side`` a set of area
+    regions or a predicate on the ``(n_triangles, 2)`` centroids in m; the
+    field is the ``Ez`` or ``Hz`` of a 2D driven solve and the power is in W
+    per metre along z, the fraction of the 1 W/m fed at the excited port.
+    The surface is read on the triangles that share a vertex with the
+    side, and the identity is the same residual one (the Hz power is the Ez
+    one under duality, with :math:`\varepsilon_0` for :math:`\mu_0`). The
+    node coordinates are not differentiable on 2D.
+
     With a perfectly matched layer (`gfem.PML`), ``side`` set to the layer
     regions gives the power they absorb, with the stretch the field was
     solved with; a side whose surface cuts through the layer has no
@@ -1054,7 +1063,6 @@ def power_flow(
     from gfem._field import Field
     from gfem.model import Model
 
-    refuse_entry(getattr(field, "mesh", None), "power_flow")
     if not isinstance(field, Field):
         raise TypeError(f"power_flow needs a gfem.Field, got {type(field).__name__}.")
     if not isinstance(model, Model):
@@ -1431,9 +1439,7 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
             coefficients), or was not solved on ``model``; or a name is
             both a volume region and a sheet surface.
         NotImplementedError: A region has a complex ``mu_r`` (magnetic loss
-            is not heat in this version), or the model is
-            2D (pose the driven solve on the slab of
-            `gfem.Mesh.from_gmsh_cross_section`).
+            is not heat in this version).
         gfem.MeshRefinementUnsupportedError: Called while an objective is
             classified for `gfem.refine_mesh`.
         gfem.DistributedUnsupportedError: The field is a piece across ranks.
@@ -1444,6 +1450,8 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     from gfem._engine.heat import sheet_surfaces
     from gfem._heat import heated_regions, loss_matrices
 
+    if getattr(getattr(field, "mesh", None), "dim", None) == 2:
+        return _dissipated_power_2d(field, model)
     check_heat_field(field, model, "dissipated_power")
 
     sheets = sheet_surfaces(model)
@@ -1458,6 +1466,35 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     for name in sheets:
         out[name] = jnp.sum(faces[mesh.elements(name)])
     return out
+
+
+def _dissipated_power_2d(field: Field, model: Model) -> dict[str, jax.Array]:
+    """`dissipated_power` of a 2D driven field (`gfem._heat2d`)."""
+    from gfem._field import Field
+    from gfem.model import Model
+
+    if not isinstance(field, Field):
+        raise TypeError(
+            f"dissipated_power needs a gfem.Field, got {type(field).__name__}."
+        )
+    if not isinstance(model, Model):
+        raise TypeError(
+            f"dissipated_power needs model= a gfem.Model, got {type(model).__name__}."
+        )
+    if _objective.recording() is not None:
+        raise MeshRefinementUnsupportedError(
+            "dissipated_power",
+            "The objective reads gfem.dissipated_power, whose error is not "
+            "estimated in this version: refine on the S-parameters or on "
+            "gfem.power_flow instead.",
+        )
+    _check_driven(field, "dissipated_power")
+    from gfem._heat import heated_regions
+
+    heat2d = importlib.import_module("gfem._heat2d")
+    regions = heated_regions(field, model)
+    heat2d.check_magnetic_loss(model, regions)
+    return heat2d.absorbed(field, model, regions)
 
 
 def check_heat_field(field: Any, model: Any, who: str) -> None:
@@ -2027,6 +2064,10 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     that made the field, and it works under `jax.jit` and `jax.vmap`. A
     weighted component ``w . mean`` is ``jnp.dot(w, region_mean(E, "R"))``.
 
+    On a 2D model the field is the scalar :math:`E_z` or :math:`H_z` and the
+    mean is the area mean :math:`\int_R f\, dA / |R|` over the region's
+    triangles, in the field's unit (no length enters).
+
     Regions are named, never selected by a predicate: mesh refinement
     (`gfem.refine_mesh`) keeps region tags, so a named mean is the same
     quantity on every refined mesh. Inside a perfectly matched layer
@@ -2056,7 +2097,6 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     """
     from gfem._field import Field
 
-    refuse_entry(getattr(field, "mesh", None), "region_mean")
     if not isinstance(field, Field):
         raise TypeError(f"region_mean needs a gfem.Field, got {type(field).__name__}.")
     if field._communicator is not None:  # noqa: SLF001
@@ -2192,11 +2232,12 @@ def _check_mean_regions(field: Field, names: tuple[str, ...]) -> None:
                 f"region_mean averages over volume regions, but {name!r} is a "
                 "surface region of the mesh."
             )
-    tags = np.asarray(mesh.tetrahedron_tags)
+    topology = mesh._topology  # noqa: SLF001
+    tags = np.asarray(topology.volume_tags)
     wanted = [mesh.region(n).tag for n in names if n in field.support]
     selected = np.isin(tags, wanted)
     if selected.any() and field._excluded:  # noqa: SLF001
-        entities = np.asarray(mesh.tetrahedron_entities)
+        entities = np.asarray(topology.volume_entities)
         for tag, entity in field._excluded:  # noqa: SLF001
             selected &= ~((tags == tag) & (entities == entity))
     if not selected.any():
@@ -2264,9 +2305,10 @@ class _MeanKernel:
 
 
 def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
-    r"""Mean of a scalar field over each tetrahedron of volume regions.
+    r"""Mean of a scalar field over each element of volume regions.
 
-    Each value is :math:`\int_e f\, dV / |e|`, exact for the solved field (the
+    Each value is :math:`\int_e f\, dV / |e|` (a tetrahedron, or a triangle
+    of a 2D model: :math:`\int_e f\, dA / |e|`), exact for the solved field (the
     integral of its finite-element polynomial), in ``mesh.elements(region)``
     order, the order a `gfem.MaterialField` on that region takes: a
     temperature rise per element gives a per-element permittivity, for
@@ -2290,7 +2332,8 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
             elements in turn).
 
     Returns:
-        ``(n_elements,)``, one mean per tetrahedron of the region(s).
+        ``(n_elements,)``, one mean per element (a triangle on a 2D model) of
+        the region(s).
 
     Raises:
         TypeError: ``field`` is not a scalar `gfem.Field`, or ``region``
@@ -2303,7 +2346,6 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     """
     from gfem._field import Field
 
-    refuse_entry(getattr(field, "mesh", None), "element_mean")
     if not isinstance(field, Field):
         raise TypeError(f"element_mean needs a gfem.Field, got {type(field).__name__}.")
     if _probe.COMPONENTS[field.space] != 1:
@@ -2316,34 +2358,35 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
         _mpi.refuse_feature("element_mean")
     names = _region_names(region)
     _check_mean_regions(field, names)
-    tets = np.concatenate([field.mesh.elements(n) for n in names])
+    elements = np.concatenate([field.mesh.elements(n) for n in names])
     return _element_means(
         field,
-        tets,
+        elements,
         f"element_mean over {list(names)}: {{n}} of their elements are outside "
         "the field's support (excluded from its solve), where it has no value. "
         "Average over regions the field is defined on.",
     )
 
 
-def _element_means(field: Field, tetrahedra: np.ndarray, outside: str) -> jax.Array:
-    """The exact mean of a scalar ``field`` over each of ``tetrahedra``.
+def _element_means(field: Field, elements: np.ndarray, outside: str) -> jax.Array:
+    """The exact mean of a scalar ``field`` over each of ``elements``.
 
-    `element_mean`'s kernel on given tetrahedra of the field's own mesh,
+    `element_mean`'s kernel on given volume elements of the field's own mesh,
     differentiable in the field's coefficients.
 
     Raises:
-        ValueError: Some tetrahedra are outside the field's support;
+        ValueError: Some elements are outside the field's support;
             ``outside`` is the message, ``{n}`` their count.
     """
     mesh = field.mesh
-    tets = np.asarray(tetrahedra)
+    topology = mesh._topology  # noqa: SLF001
+    tets = np.asarray(elements)
     inside = np.isin(
-        mesh.tetrahedron_tags[tets], [mesh.region(n).tag for n in field.support]
+        topology.volume_tags[tets], [mesh.region(n).tag for n in field.support]
     )
     if field._excluded:  # noqa: SLF001
-        entities = np.asarray(mesh.tetrahedron_entities)[tets]
-        tags = np.asarray(mesh.tetrahedron_tags)[tets]
+        entities = np.asarray(topology.volume_entities)[tets]
+        tags = np.asarray(topology.volume_tags)[tets]
         for tag, entity in field._excluded:  # noqa: SLF001
             inside &= ~((tags == tag) & (entities == entity))
     if not inside.all():
@@ -2359,16 +2402,16 @@ class _ElementMeanKernel(_MeanKernel):
 
     name = "an element mean"
 
-    def __init__(self, field: Field, tetrahedra: np.ndarray) -> None:
+    def __init__(self, field: Field, elements: np.ndarray) -> None:
         super().__init__(field, ())
-        self.tetrahedra = tetrahedra
+        self.elements = elements
         dtype = field.coefficients.dtype
-        self.output_specs = {"mean": jax.ShapeDtypeStruct((len(tetrahedra),), dtype)}
+        self.output_specs = {"mean": jax.ShapeDtypeStruct((len(elements),), dtype)}
 
     def _rows(self, nodes: np.ndarray) -> Any:
         from gfem._engine.fields import element_rows
 
-        return element_rows(Mesh(nodes, self.topology), self.layout, self.tetrahedra)
+        return element_rows(Mesh(nodes, self.topology), self.layout, self.elements)
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         return {"mean": self._rows(values["nodes"]) @ values["coefficients"]}
@@ -2432,6 +2475,17 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
     without a permittivity law (the mode energy weighs a law region with its
     energy permittivity instead, see `gfem.conventions`).
 
+    On a 2D model the field is the :math:`E_z` or :math:`H_z` phasor of a
+    driven solve and the energy is in J per metre along :math:`z`, per area
+    region: :math:`\frac{1}{4}\varepsilon_0 \int_r \mathrm{Re}(\varepsilon_r)
+    |E_z|^2\, dA` for :math:`E_z` (Brillouin weight in a law region), and
+    :math:`\int_r \frac{\mathrm{Re}\,\varepsilon_r}{4\omega^2\varepsilon_0
+    |\varepsilon_r|^2} |\nabla H_z|^2\, dA` for :math:`H_z`, with
+    :math:`\varepsilon_r` the complex permittivity including loss tangent and
+    conductivity. A permittivity law region raises for :math:`H_z`. The
+    gradient reaches the field's coefficients, not the material values or node
+    coordinates of a 2D model.
+
     On a model with a `gfem.PML` the layer regions get no entry: there the
     field is the stretched one, not a physical field, and its energy would
     depend on the layer's thickness and target reflection.
@@ -2471,15 +2525,16 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             linewidth).
         NotImplementedError: ``model`` holds a metal-dielectric blend
             (`MaterialField.interpolate` with a permittivity law), which is
-            supported on the driven uniform sweep only.
+            supported on the driven uniform sweep only; on a 2D model, an Hz
+            field with a permittivity law region.
         gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: The field's coefficients, formed from an
-            adaptive sweep, are differentiated.
+            adaptive sweep, are differentiated; on a 2D model, a material
+            value or the node coordinates are.
     """
     from gfem._field import Field
     from gfem.model import Model
 
-    refuse_entry(getattr(field, "mesh", None), "electric_energy")
     if not isinstance(field, Field):
         raise TypeError(
             f"electric_energy needs a gfem.Field, got {type(field).__name__}."
@@ -2500,16 +2555,38 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             "result.energy.",
         )
     refuse_blends(model, "electric_energy")
-    _check_time_harmonic(
-        field,
-        "electric_energy",
-        static="an electrostatic result has its energy per region in result.energy",
-    )
+    if field.mesh.dim == 2:
+        _check_time_harmonic_2d(field)
+    else:
+        _check_time_harmonic(
+            field,
+            "electric_energy",
+            static="an electrostatic result has its energy per region in result.energy",
+        )
     energy = importlib.import_module("gfem._energy")
     return {
         region: jnp.asarray(value, dtype=float)
         for region, value in energy.electric_energy(field, model).items()
     }
+
+
+def _check_time_harmonic_2d(field: Field) -> None:
+    """Raise unless ``field`` is the Ez or Hz phasor of a 2D model.
+
+    Raises:
+        ValueError: Another quantity or space, or no ``omega``.
+    """
+    if field.quantity not in ("Ez", "Hz") or field.space != "h1":
+        raise ValueError(
+            "electric_energy on a 2D model needs the Ez or Hz field of a driven "
+            f"solve (quantity 'Ez' or 'Hz' in 'h1'), got quantity "
+            f"{field.quantity!r} in {field.space!r}."
+        )
+    if field.omega is None:
+        raise ValueError(
+            "electric_energy needs a time-harmonic field; this one is static "
+            "(omega is None)."
+        )
 
 
 def _check_time_harmonic(field: Field, who: str, *, static: str) -> None:
@@ -2534,22 +2611,39 @@ def _check_time_harmonic(field: Field, who: str, *, static: str) -> None:
         )
 
 
-def _check_driven(field: Field) -> None:
+def _check_driven(field: Field, who: str = "power_flow") -> None:
     """Raise unless ``field`` is a driven electric field.
+
+    On a 2D mesh the field is the scalar of a 2D driven solve: ``Ez`` or ``Hz``
+    in ``"h1"``.
 
     Raises:
         ValueError: Another quantity or space, real coefficients, or an
             ``omega`` that is missing or complex.
     """
-    _check_time_harmonic(field, "power_flow", static="solve a gfem.Driven problem")
+    if field.mesh.dim == 2:
+        if field.quantity not in ("Ez", "Hz") or field.space != "h1":
+            raise ValueError(
+                f"{who} on a 2D model needs the field of a 2D driven solve "
+                "(quantity 'Ez' or 'Hz' in 'h1'), got quantity "
+                f"{field.quantity!r} in {field.space!r}: pass result.e_field(f) "
+                "(Ez) or result.h_field(f) (Hz) of a gfem.Driven solve."
+            )
+        if field.omega is None:
+            raise ValueError(
+                f"{who} needs a time-harmonic field; this one is static "
+                "(omega is None): solve a gfem.Driven problem."
+            )
+    else:
+        _check_time_harmonic(field, who, static="solve a gfem.Driven problem")
     if jnp.iscomplexobj(field.omega):
         raise ValueError(
-            "power_flow needs a driven field with a real omega; eigenmode fields "
+            f"{who} needs a driven field with a real omega; eigenmode fields "
             "have no time-averaged power flow (complex omega, arbitrary "
             "normalization)."
         )
     if not field.is_complex:
         raise ValueError(
-            "power_flow needs a complex phasor field, got real coefficients: "
+            f"{who} needs a complex phasor field, got real coefficients: "
             "solve a gfem.Driven problem."
         )

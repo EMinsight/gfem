@@ -226,15 +226,9 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
 
 #: Public entries with no 2D path, by name, and their remedies.
 _ENTRIES = {
-    "power_flow": f"Read the power through the ports from the S-parameters, or {SLAB}.",
     "optical_force": "A 2D model has no body to push: pose the bodies on a 3D "
     "mesh, or read the force per length between two guides from the gradient "
     "of a port mode's effective index in their separation.",
-    "region_mean": f"Read the field at points with Field.at, or {SLAB}.",
-    "element_mean": f"Read the field at points with Field.at, or {SLAB}.",
-    "electric_energy": f"For the energies, {SLAB}.",
-    "dissipated_power": "Pose the driven solve on the slab from "
-    "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on.",
     "electromagnetic_heating": "Pose the driven solve on the slab from "
     "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on, "
     "and give incident_power_per_length=.",
