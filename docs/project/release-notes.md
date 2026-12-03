@@ -1,5 +1,14 @@
 # Release notes
 
+## Unreleased
+
+Design workflow:
+
+- **Point reads by nodes.** `Field.at` of a driven or eigen H(curl) or H(div) field differentiates with respect to the node coordinates and the points on straight 3D meshes ({doc}`../recipes/shape-gradient`).
+- **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
+- **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
+- **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
+
 ## 0.3.0 (2026-12-03)
 
 Get started:
@@ -9,11 +18,6 @@ Get started:
 - **Downloads.** Each recipe page offers its code as a script and a notebook, each tutorial its notebook, and `gfem.data.fetch` gets a page's meshes at the installed version ({doc}`../get-started`).
 
 Integrated photonics:
-
-- **Point reads by nodes.** `Field.at` of a driven or eigen H(curl) or H(div) field differentiates with respect to the node coordinates and the points on straight 3D meshes ({doc}`../recipes/shape-gradient`).
-- **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
-- **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
-- **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
 
 - **2D power and loss.** `gfem.power_flow`, `gfem.dissipated_power`, `gfem.electric_energy`, `gfem.region_mean` and `gfem.element_mean` accept 2D fields, per metre along z ({doc}`../recipes/2d-models`).
 - **Lossy sections.** The electro-optic, thermo-optic, route-phase and acousto-optic shifts accept metal electrodes, heaters and lossy claddings near the mode and return complex shifts, with node and `mu_r` gradients raising there ({doc}`../recipes/electro-optic-phase`).
