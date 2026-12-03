@@ -25,6 +25,10 @@ noted with both versions.
 Argument names should be the pytree attribute names, so that the sidecar
 keys are the leaf paths.
 
+A field added to a class later is declared ``omitted`` at its default: while
+it holds the default it is absent from the encoding, so files and solve keys
+stay unchanged, and an older gfem and older files read as before.
+
 Reading never imports or calls anything that is not registered, and the
 sidecar is read with ``allow_pickle=False``.
 """
@@ -103,6 +107,7 @@ class _Codec:
     to_args: ToArgs
     from_args: FromArgs
     names: frozenset[str]
+    omitted: tuple[tuple[str, Any], ...] = ()
 
 
 _BY_TYPE: dict[type, _Codec] = {}
@@ -116,6 +121,7 @@ def register(
     to_args: ToArgs | None = None,
     from_args: FromArgs | None = None,
     names: Iterable[str] | None = None,
+    omitted: Mapping[str, Any] | None = None,
 ) -> None:
     """Make a class serializable.
 
@@ -160,7 +166,13 @@ def register(
         def from_args(args: dict[str, Any], _: Context) -> Any:
             return cls(**args)
 
-    codec = _Codec(cls, tag, to_args, from_args, frozenset(names))
+    names = frozenset(names)
+    omitted = dict(omitted or {})
+    if stray := sorted(omitted.keys() - names):
+        raise TypeError(
+            f"{cls.__name__}: omitted {stray} are not among the arguments it takes."
+        )
+    codec = _Codec(cls, tag, to_args, from_args, names, tuple(omitted.items()))
     _BY_TYPE[cls] = codec
     _BY_TAG[tag] = codec
 
@@ -212,6 +224,7 @@ class Encoder:
                     raise
                 where = path or "the value"
                 raise UnencodableError(f"Cannot write {where}: {err}.", path) from None
+            args = _without_unset(args, codec.omitted)
             return {"$type": codec.tag} | self._mapping(args, path, attrs=True)
         if isinstance(value, (tuple, list)):
             return [self.encode(v, f"{path}[{i}]") for i, v in enumerate(value)]
@@ -232,6 +245,29 @@ class Encoder:
             sub = f"{path}.{key}" if attrs else f"{path}[{key!r}]"
             out[key] = self.encode(item, sub)
         return out
+
+
+def _without_unset(
+    args: Mapping[str, Any], omitted: tuple[tuple[str, Any], ...]
+) -> Mapping[str, Any]:
+    """``args`` less each omitted argument that is present and unset."""
+    if not omitted:
+        return args
+    out = dict(args)
+    for name, default in omitted:
+        if name in out and _unset(out[name], default):
+            del out[name]
+    return out
+
+
+def _unset(value: Any, default: Any) -> bool:
+    """Whether ``value`` is the omitted ``default``."""
+    if default is None:  # an array field is unset only when None
+        return value is None
+    if isinstance(default, (tuple, dict)):
+        # a field sequence or mapping equals no default: only an empty one
+        return not len(value)
+    return bool(value == default)
 
 
 def _float(x: float) -> float | dict[str, str]:
