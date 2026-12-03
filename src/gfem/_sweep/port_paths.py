@@ -219,8 +219,9 @@ def path_current(
     name: str,
     subject: str = "WavePort",
 ) -> np.ndarray:
-    r"""``I = int H . dl`` along ``path`` (m) of each field ``basis @ coords[i]``.
+    r""":math:`I = \int H \cdot dl` along ``path`` (m) of each field.
 
+    The field of row ``i`` is ``basis @ coords[i]``, with
     :math:`H_t = \frac{i}{\omega \mu_0} \nu (\nabla E_n + \gamma E_t)
     \times n` (`PortModeSpace.magnetic_parts`), at the propagation constant
     ``gamma[i]`` (1/m) and ``frequency[i]`` (Hz). ``name`` is the wave port
@@ -296,10 +297,15 @@ def impedance(xp: Any, volts: Any, amps: Any, power: Any) -> Any:
     :math:`\operatorname{Re} Z < 0` (the sign of the path's orientation);
     with the voltage path only, :math:`Z_{PV} = |V|^2 / (2 P^*)`; with the
     current path only, :math:`Z_{PI} = 2 P / |I|^2`.
+
+    Raises:
+        ValueError: Neither ``volts`` nor ``amps`` is given.
     """
     if volts is not None and amps is not None:
         z = volts / amps
         return xp.where(z.real < 0, -z, z)
     if volts is not None:
         return xp.abs(volts) ** 2 / (2.0 * xp.conj(power))
+    if amps is None:
+        raise ValueError("The impedance needs a path voltage, a path current or both.")
     return 2.0 * power / xp.abs(amps) ** 2

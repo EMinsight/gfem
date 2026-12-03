@@ -1,4 +1,4 @@
-"""Path voltage, path current, path rows and the characteristic impedance pinned.
+r"""Path voltage, path current, path rows and the characteristic impedance pinned.
 
 The parallel-plate fixture (lossless and with a lossy fill) carries an exact TEM
 mode. The numbers below were recorded from the code as it stood before the path
@@ -13,16 +13,17 @@ platform to another is the solver's own noise (1e-12 relative) and the order of
 the sums in the BLAS and LAPACK kernels.
 
 - Quantities that read the mode (V, I, Z, the contraction of a row with the
-  mode's vector): ``rtol = 1e-9``. The recorded Z_PV departs from the closed
-  form of the TEM mode, eta0 d / (w sqrt(eps_r)), by 1.3e-11, a factor 13 over
-  the solve tolerance; 1e-9 leaves a factor 80 over that departure.
+  mode's vector): ``rtol = 1e-9``. The recorded Z_PV departs from the
+  closed form of the TEM mode, :math:`\eta_0 d / (w \sqrt{\varepsilon_r})`,
+  by 1.3e-11, a factor 13 over the solve tolerance; 1e-9 leaves a factor 80
+  over that departure.
 - Quantities that read the mesh and the quadrature only (the norms of a row):
   no solve enters, only sums of a few hundred terms of one sign, whose
   round-off is a few 1e-16 relative: ``rtol = 1e-12``.
 - Gradients by the permittivity, from the adjoint of the mode: the recorded
-  derivative departs from the closed form ``-Z / (2 eps)`` by at most 6.1e-11
-  relative, 60 times the solve tolerance, as the adjoint's conditioning
-  amplifies the noise; ``rtol = 1e-8`` leaves a factor 160 over that.
+  derivative departs from the closed form :math:`-Z / (2 \varepsilon_r)`
+  by at most 6.1e-11 relative, 60 times the solve tolerance, as the adjoint's
+  conditioning amplifies the noise; ``rtol = 1e-8`` leaves a factor 160 over that.
 """
 
 import functools
@@ -64,6 +65,11 @@ FILLS = {"lossless": 0.0, "lossy": LOSS}
 
 RTOL_MODE = 1e-9
 RTOL_MESH = 1e-12
+# two computations on one mode that differ only in the order of their sums (a
+# path run backwards visits the same 4 x 32 Gauss points per segment in reverse):
+# the sums' round-off is at most n u with n = 128 points and u = 1.1e-16, about
+# 1.4e-14; 1e-12 leaves a factor 70
+RTOL_ORDER = 1e-12
 RTOL_GRADIENT = 1e-8
 
 # Recorded on the code before the move. The parts of the lossless numbers that
@@ -174,6 +180,7 @@ def test_the_path_voltage_and_current_are_pinned(fill):
     frequency = np.asarray(mode.frequency, float)
     _close(gamma[0], pins["gamma"], RTOL_MODE)
     _close(path_voltage(space, basis, coords, VOLTAGE, "p1")[0], pins["V"], RTOL_MODE)
+    computed = {}
     for path, key in ((CURRENT, "I"), (CURRENT_REVERSED, "I_reversed")):
         amps = path_current(
             space,
@@ -185,9 +192,9 @@ def test_the_path_voltage_and_current_are_pinned(fill):
             name="p1",
         )
         _close(amps[0], pins[key], RTOL_MODE)
-    # TEM mode: the pins' two orientations differ by the sign, to the order of
-    # the summation (the reversed path visits the same points backwards, 1e-12)
-    _close(pins["I_reversed"], -pins["I"], RTOL_MESH)
+        computed[key] = amps[0]
+    # the two orientations differ by the sign, to the order of the summation
+    _close(computed["I_reversed"], -computed["I"], RTOL_ORDER)
 
 
 @pytest.mark.parametrize("fill", FILLS)
@@ -216,8 +223,8 @@ def test_the_path_rows_are_pinned_and_contract_to_the_functionals(fill):
     _close(np.linalg.norm(lt), pins["lt.norm"], RTOL_MESH)
     _close(np.abs(lt).sum(), pins["lt.l1"], RTOL_MESH)
     # the TEM mode has no normal gradient term along the path: the contraction
-    # with l_n is round-off (about 1e-13 recorded, 1e-14 of l_t's), and 1e-9
-    # of l_t's leaves four decades
+    # with l_n is round-off (about 1e-13 recorded against 36.9, so 3e-15 of
+    # l_t's), and 1e-9 of l_t's leaves more than five decades
     assert abs(vector[0] @ ln) < 1e-9 * abs(vector[0] @ lt)
     # the current from the rows is the one of the functional, to the sums' order
     gamma = complex(np.asarray(mode.gamma)[0])
@@ -257,9 +264,9 @@ def test_the_sign_fold_of_the_voltage_over_the_current_fires_on_one_orientation(
     z = gfem.characteristic_impedance(mode, **PATHS["Z_VI"])[0]
     z_reversed = gfem.characteristic_impedance(mode, **PATHS["Z_VI_reversed"])[0]
     assert complex(z).real > 0
-    _close(z, -forward[0], RTOL_MESH)
+    _close(z, -forward[0], RTOL_ORDER)
     # the two orientations give the same ratio up to the sums' order
-    _close(z_reversed, z, RTOL_MESH)
+    _close(z_reversed, z, RTOL_ORDER)
 
 
 @functools.cache
