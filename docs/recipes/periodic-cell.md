@@ -165,11 +165,9 @@ grad = jax.grad(lowest_band)(jnp.full(n, 9.0))  # Hz per unit eps_r
 ```
 
 - {py:obj}`gfem.shape.boundary_morph` moves a node and its partner together.
-- Mode-field gradients reach periodic and Bloch eigenmodes
-  ({doc}`eigenmode-gradient`). A Bloch mode's phase is fixed by its largest
-  coefficient, so a phase-sensitive read such as $\mathrm{Re}\,E_y$ jumps
-  where that coefficient changes index; $|\mathbf{E}|^2$ and participations
-  are smooth.
+- Mode fields differentiate ({doc}`eigenmode-gradient`); a Bloch read
+  such as $\mathrm{Re}\,E_y$ jumps where the largest coefficient, which fixes
+  the phase, changes index.
 - `wave_vector` differentiates in a driven solve only ({doc}`floquet-ports`).
 - A pixel design takes {py:obj}`gfem.design.LayerGrid` with
   `periodic=(True, False)`; the pitch must divide the period.
@@ -194,6 +192,7 @@ grad = jax.grad(lowest_band)(jnp.full(n, 9.0))  # Hz per unit eps_r
 
 - **Transpose.** `S(k).T` equals `S(−k)` to the solver tolerance; with Floquet
   ports the orders relabel ({doc}`floquet-ports`).
+- **Zero wave vector.** `wave_vector=(0, 0, 0)` equals `None` but is slower.
 - **Folding.** $\mathbf{k}$ and $\mathbf{k} + \mathbf{b}_1$, with $\mathbf{b}_1$
   in `cell.reciprocal_lattice`, give the same band frequencies.
 - **Band gap.** A {term}`band gap` has both edges on path points, or it reads
@@ -207,7 +206,8 @@ How gfem itself is checked: {doc}`../verification`.
 
 - **Oblique absorbers.** A {py:obj}`gfem.Absorbing` face reflects oblique waves
   $(1 - \cos\theta) / (1 + \cos\theta)$ in amplitude (7 % at 30°); a driven
-  solve warns ({py:obj}`gfem.ObliqueAbsorberWarning`). Use a {py:obj}`gfem.FloquetPort` or a
+  solve warns ({py:obj}`gfem.ObliqueAbsorberWarning`), an eigenmode solve
+  does not. Use a {py:obj}`gfem.FloquetPort` or a
   {term}`perfectly matched layer` ({doc}`perfectly-matched-layer`).
 - **Translations only**, one to three pairs.
 - **MPI.** One pair, no Bloch eigenmode ({doc}`distributed-solve`).

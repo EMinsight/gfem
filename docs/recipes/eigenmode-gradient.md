@@ -158,8 +158,7 @@ g = jax.grad(loss)(jnp.full(n, 11.45))
   `Impedance`'s `resistance`, `inductance` and `capacitance`): build the port
   or the sheet inside the differentiated function. `principal_participation`
   differentiates by them too.
-- Periodic and Bloch eigenmodes differentiate their mode-field outputs too
-  ({doc}`periodic-cell`).
+- Periodic and Bloch mode fields differentiate too ({doc}`periodic-cell`).
 - The numbers of a permittivity law differentiate the eigenfrequency and Q; by
   them, participations, port Q and the mode field raise
   `gfem.NonDifferentiableError` ({doc}`dispersive-materials`).
@@ -183,10 +182,10 @@ How gfem itself is checked: {doc}`../verification`.
   `gfem.DegenerateModeError`, also for a symmetric objective: separate the
   modes in the design, or build the objective from frequencies.
 - **Mode-field exceptions.** `linear_solver` other than `"direct"`,
-  `device="cuda"`, `result.error`, MPI ranks, curved meshes and 2D vector
-  fields raise for a mode-field gradient; the frequencies still differentiate
-  ({doc}`../capabilities`). On a periodic or Bloch model a lumped value and a
-  wave port's `q_port` also raise.
+  `device="cuda"`, `result.error` and MPI ranks raise for a mode-field
+  gradient, curved meshes for one by node coordinates; the frequencies still
+  differentiate ({doc}`../capabilities`). On a periodic or Bloch model a
+  lumped value and a wave port's `q_port` also raise.
 - **Wave ports.** A design region touching a wave port face raises
   `gfem.PortGeometryError`; a driven solve differentiates it. A wave port's
   `q_port` raises `gfem.NonDifferentiableError` for a mode with no amplitude
