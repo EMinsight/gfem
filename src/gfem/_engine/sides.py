@@ -62,7 +62,7 @@ def selection(
     measurement: str = "the measurement",
     refuse_surfaces: str | None = None,
 ) -> np.ndarray:
-    """The selected tetrahedra (triangles on a 2D mesh): named volume regions or a centroid predicate.
+    """The selected elements: named volume regions or a centroid predicate.
 
     Args:
         mesh: The mesh.

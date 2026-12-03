@@ -9,10 +9,12 @@ on each port's mode, which is not the discrete flux, so the balances with
 them hold to the mesh's discretization error only.
 """
 
+import dataclasses
 import sys
 from pathlib import Path
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from scipy.constants import c
@@ -20,7 +22,8 @@ from scipy.constants import c
 import gfem
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from slab2d import write_slab  # noqa: E402
+from finite_differences import assert_gradient_matches
+from slab2d import write_slab
 
 LENGTH = 2.0e-6
 F = c / 1.55e-6
@@ -50,16 +53,29 @@ def mesh(tmp_path_factory):
     return gfem.Mesh.from_gmsh(path, length_unit="um")
 
 
-def make_model(mesh, tan_left=0.0, tan_mid=TAN, tan_right=0.0):
-    def core(tan):
-        return gfem.Material(eps_r=3.476**2, tan_delta=tan)
+def make_model(
+    mesh,
+    *,
+    tan_left=0.0,
+    tan_mid=TAN,
+    tan_right=0.0,
+    eps_left=3.476**2,
+    eps_mid=3.476**2,
+):
+    def core(region, tan, eps):
+        material = gfem.Material(eps_r=3.476**2, tan_delta=tan)
+        if isinstance(eps, float):
+            return material
+        # a traced permittivity lives in a MaterialField
+        field = gfem.MaterialField.uniform(region, material)
+        return dataclasses.replace(field, eps_r=eps)
 
     return gfem.Model(
         mesh,
         materials={
-            "core_left": core(tan_left),
-            "core_mid": core(tan_mid),
-            "core_right": core(tan_right),
+            "core_left": core("core_left", tan_left, eps_left),
+            "core_mid": core("core_mid", tan_mid, eps_mid),
+            "core_right": core("core_right", tan_right, 3.476**2),
             "clad": gfem.Material(eps_r=1.444**2),
         },
         boundaries=[gfem.PEC("outer")],
@@ -105,7 +121,9 @@ def test_lossless_power_is_the_same_through_every_cut_and_matches_s(lossless):
     assert cuts[1] == pytest.approx(1 - r, abs=S_TOL)
     assert cuts[1] == pytest.approx(t, abs=S_TOL)
     # positive out of the side, minus into its complement
-    right = float(gfem.power_flow(field, lambda cent: cent[:, 0] > LENGTH / 2, model=model))
+    right = float(
+        gfem.power_flow(field, lambda cent: cent[:, 0] > LENGTH / 2, model=model)
+    )
     assert right == pytest.approx(-cuts[1], abs=DISCRETE)
 
 
@@ -137,3 +155,92 @@ def test_lossy_balances(lossy):
     assert 1 - r - t == pytest.approx(sum(float(v) for v in p.values()), abs=2 * S_TOL)
     # the clad is lossless
     assert float(p["clad"]) == 0.0
+
+
+# --- gradients ----------------------------------------------------------------------
+
+# the objective responds on the scale of the permittivity's tenths, and the
+# fourth-order difference's truncation (h^4 times the fifth derivative / 30)
+# is far below the 1e-6 gate at this step
+STEP = 1e-2
+DIRECT = gfem.SolverOptions(order=2, linear_solver="direct")
+
+
+def objective_of(mesh, pol, measure, leaf="eps_left"):
+    """``measure(field, model)`` as a function of one scalar permittivity."""
+
+    def objective(eps):
+        model = make_model(mesh, **{leaf: eps})
+        problem = gfem.Driven([F], excite="p1", polarization=pol, keep_fields=True)
+        result = gfem.solve(model, problem, options=DIRECT)
+        field = result.e_field(F) if pol == "Ez" else result.h_field(F)
+        return measure(field, model)
+
+    return objective
+
+
+@pytest.mark.parametrize("pol", ["Ez", "Hz"])
+def test_power_flow_gradient_in_a_material_outside_the_layer(mesh, pol):
+    objective = objective_of(
+        mesh, pol, lambda f, m: gfem.power_flow(f, left_of(0.5), model=m)
+    )
+    eps = jnp.asarray(3.476**2)
+    assert_gradient_matches(objective, eps, [np.array(1.0)], step=STEP)
+
+
+@pytest.mark.parametrize("pol", ["Ez", "Hz"])
+def test_dissipated_power_gradient_through_the_field(mesh, pol):
+    objective = objective_of(
+        mesh, pol, lambda f, m: gfem.dissipated_power(f, model=m)["core_mid"]
+    )
+    eps = jnp.asarray(3.476**2)
+    assert_gradient_matches(objective, eps, [np.array(1.0)], step=STEP)
+
+
+def test_a_traced_material_in_the_layer_raises(mesh):
+    objective = objective_of(
+        mesh,
+        "Ez",
+        lambda f, m: gfem.power_flow(f, left_of(0.5), model=m),
+        leaf="eps_mid",
+    )
+    with pytest.raises(gfem.NonDifferentiableError, match="element layer"):
+        jax.grad(objective)(jnp.asarray(3.476**2))
+
+
+def test_a_traced_material_of_a_lossy_region_raises(mesh):
+    objective = objective_of(
+        mesh,
+        "Ez",
+        lambda f, m: gfem.dissipated_power(f, model=m)["core_mid"],
+        leaf="eps_mid",
+    )
+    with pytest.raises(gfem.NonDifferentiableError, match="stop_gradient"):
+        jax.grad(objective)(jnp.asarray(3.476**2))
+
+
+def test_node_coordinates_of_a_measurement_are_not_differentiable_on_2d(mesh):
+    model = make_model(mesh)
+    field, _, _ = solve(model, "Ez")
+
+    def objective(shift):
+        nodes = jnp.asarray(mesh.nodes) + shift * jnp.asarray([1.0, 0.0])
+        moved = mesh.with_nodes(nodes)
+        return gfem.power_flow(
+            dataclasses.replace(field, mesh=moved),
+            left_of(0.5),
+            model=make_model(moved),
+        )
+
+    with pytest.raises(gfem.NonDifferentiableError, match="2D measurements"):
+        jax.grad(objective)(0.0)
+
+
+def test_a_field_that_is_not_ez_or_hz_is_refused(mesh):
+    model = make_model(mesh)
+    field, _, _ = solve(model, "Ez")
+    other = dataclasses.replace(field, quantity="E")
+    with pytest.raises(ValueError, match="'Ez' or 'Hz'"):
+        gfem.power_flow(other, left_of(0.5), model=model)
+    with pytest.raises(ValueError, match="'Ez' or 'Hz'"):
+        gfem.dissipated_power(other, model=model)

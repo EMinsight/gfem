@@ -74,6 +74,14 @@ def _value(x: Any) -> np.ndarray | None:
         return None
 
 
+def _real(value: Any) -> bool:
+    """Whether a permittivity or permeability is readable and real."""
+    if isinstance(value, Blend | PermittivityLaw):
+        return False
+    read = _value(value)
+    return read is not None and not (np.iscomplexobj(read) and np.any(read.imag != 0))
+
+
 def lossless(material: Any) -> bool:
     """Whether a region's ``material`` dissipates nothing, from its values.
 
@@ -84,27 +92,17 @@ def lossless(material: Any) -> bool:
     """
     if material is None:
         return True
-    eps = getattr(material, "eps_r", None)
-    if isinstance(eps, PermittivityLaw | Blend):
-        return False
     if getattr(material, "blend_ends", None) is not None:
         return False
     for name in ("tan_delta", "conductivity"):
         value = getattr(material, name, None)
-        if value is None:
-            continue
-        if is_traced(value) or np.any(np.asarray(value) != 0):
+        if value is not None and (is_traced(value) or np.any(np.asarray(value) != 0)):
             return False
-    for name in ("eps_r", "mu_r"):
-        value = getattr(material, name, None)
-        if value is None:
-            continue
-        if isinstance(value, Blend | PermittivityLaw):
-            return False
-        read = _value(value)
-        if read is None or np.iscomplexobj(read) and np.any(read.imag != 0):
-            return False
-    return True
+    return all(
+        _real(getattr(material, name))
+        for name in ("eps_r", "mu_r")
+        if getattr(material, name, None) is not None
+    )
 
 
 def check_magnetic_loss(model: Model, regions: dict[str, np.ndarray]) -> None:
@@ -153,7 +151,9 @@ def absorbed(
         inputs,
         roles,
         lambda name: (
-            Role("read", NODES_2D_REASON, "the mesh node coordinates (field.mesh.nodes)")
+            Role(
+                "read", NODES_2D_REASON, "the mesh node coordinates (field.mesh.nodes)"
+            )
             if name == "nodes"
             else field_role(
                 name,
@@ -216,13 +216,13 @@ class _Absorbed2DKernel(RoleKernel):
         self.masks = masks
         self.polarization = polarization
         self.order = order
-        self.output_specs = {
-            "power": jax.ShapeDtypeStruct((len(masks),), jnp.float64)
-        }
+        self.output_specs = {"power": jax.ShapeDtypeStruct((len(masks),), jnp.float64)}
         # the fluxes of the last design state and frequency
         self._cached: tuple[bytes, list[Any]] | None = None
 
-    def _host(self, values: dict[str, np.ndarray]) -> tuple[list[Any], np.ndarray, float]:
+    def _host(
+        self, values: dict[str, np.ndarray]
+    ) -> tuple[list[Any], np.ndarray, float]:
         """The regions' fluxes, the coefficients and the frequency."""
         pf = engine("power_flow")
         field = rebuild(self.field_def, values)

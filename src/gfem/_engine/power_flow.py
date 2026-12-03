@@ -30,7 +30,7 @@ space, expanded). No wave vector is needed.
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import ngsolve as ngs
 import numpy as np
@@ -52,6 +52,7 @@ from gfem.mesh import _TET_EDGES, Mesh, _same_topology
 if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
+    from gfem.problems import Polarization
 
 __all__ = [
     "TRI_EDGES",
@@ -97,7 +98,7 @@ class Surface:
     layer: np.ndarray
     rim: np.ndarray
     faces: np.ndarray
-    polarization: str | None = None
+    polarization: Polarization | None = None
 
     def read_elements(self, mesh: Mesh) -> np.ndarray:
         """The tetrahedra whose materials the power reads.
@@ -131,7 +132,7 @@ class Flux:
     op: DrivenOperator
     mask: np.ndarray
     layout: DofLayout = ONE_PROCESS
-    polarization: str | None = None
+    polarization: Polarization | None = None
 
     def _apply(self, x: np.ndarray, omega: float) -> np.ndarray:
         """``M x`` at ``omega``, ``x`` of shape ``(ndof,)`` or ``(ndof, m)``."""
@@ -146,7 +147,11 @@ class Flux:
             # the 2D forms are physical (the stiffness is scale-invariant in 2D
             # and the mass carries (omega scale / c)^2): no mesh scale, and the
             # Hz identity is the Ez one under duality, mu_0 -> epsilon_0
-            return 2 * omega * (const.mu_0 if self.polarization == "Ez" else const.epsilon_0)
+            return (
+                2
+                * omega
+                * (const.mu_0 if self.polarization == "Ez" else const.epsilon_0)
+            )
         return 2 * omega * const.mu_0 * self.op.built.scale
 
     def power(self, e: np.ndarray, omega: float) -> float:
@@ -275,7 +280,7 @@ def _surface_2d(
         layer=layer,
         rim=rim,
         faces=faces,
-        polarization=field.quantity,
+        polarization=cast("Polarization", field.quantity),
     )
 
 
@@ -320,7 +325,7 @@ def build(
         op = driven2d_operator(
             model,
             order,
-            where.polarization,  # type: ignore[arg-type]
+            where.polarization,
             elements=where.layer,
             faces=where.faces,
         )
