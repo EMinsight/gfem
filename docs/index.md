@@ -193,6 +193,7 @@ recipes/distributed-solve
 
 recipes/measurements
 recipes/save-and-export
+recipes/plot-results
 recipes/gsim
 ```
 

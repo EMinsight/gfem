@@ -207,8 +207,8 @@ def sample(
             with the magnitude, ``frequency`` with a `Field` or not among the
             result's, a point off a port's plane, a mode result without a field.
         TypeError: ``field`` is a `gfem.PortModeField` (pass the
-            `gfem.PortModeResult` that holds it), a `gfem.FieldMap` (pick a
-            label) or `gfem.ReducedFields` (index a field), or anything holds
+            `gfem.PortModeResult` that holds it), a ``FieldMap`` (pick a
+            label) or ``ReducedFields`` (index a field), or anything holds
             JAX tracers: a figure needs numbers.
 
     Examples:

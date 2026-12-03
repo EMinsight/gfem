@@ -290,6 +290,7 @@ Solvers and scale-out:
 
 Results and files:
 
+- **Plot fields and spectra.** `gfem.sample` reads a field on a line or plane as arrays, and the `plot` extra draws it, S and its loop over a period ({doc}`../recipes/plot-results`).
 - **Dissipated power and electric energy.** `gfem.electric_energy` may be traced by
   `jax.grad`, `jax.jit` and `jax.vmap` ({doc}`../recipes/measurements`).
 - **A refused value names both versions.** A job or result written by another
