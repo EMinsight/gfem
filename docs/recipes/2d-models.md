@@ -93,6 +93,19 @@ as a slab's; a field is the field for 1 W/m, so a slab of thickness $h$ fed
 1 W relates to it by $E^{\mathrm{2D}} = \sqrt{h}\,E^{\mathrm{slab}}$
 ({py:obj}`gfem.conventions`, "2D models").
 
+## Power and loss
+
+Measurements on a 2D field are per metre along z: power in W/m, energy in J/m,
+and region means are area means.
+
+```python
+x0 = -2e-6  # m, a cut across the input arm
+p_in = gfem.power_flow(ez, lambda c: c[:, 0] < x0, model=bend)  # W/m
+p_abs = gfem.dissipated_power(ez, model=bend)  # W/m
+```
+
+In a lossless model the absorbed power is zero up to round-off.
+
 ## Conductors in each polarization
 
 An exterior line no boundary names is a PMC.
@@ -168,8 +181,8 @@ most often the slab:
   former);
 - the adaptive sweep (use `sweep="uniform"`), iterative and GPU solvers,
   multi-process solves;
-- power flow, energies, participations, characteristic impedance, region means
-  (read `Field.at` instead);
+- participations, characteristic impedance, optical force and the heating
+  coupling to thermal problems (slab only);
 - mesh refinement, error estimates, moved nodes (change the mesh in gmsh;
   {doc}`piezoelectric-gradient` takes node maps).
 
