@@ -344,10 +344,10 @@ def far_field(
             one flat PEC or PMC ground plane (also over a layered
             background: a mixed or non-flat wall, an absorbing face); a
             direction points below the ground plane; over a layered
-            background, an element of the layer that is not the stack's layer at its height (the message names
-            the region, the layer and its :math:`z` range), or a horizontal PEC
-            face under the stack that ``Background(ground=...)`` does not
-            declare.
+            background, an element of the layer that is not the stack's layer
+            at its height (the message names the region, the layer and its
+            :math:`z` range), or a horizontal PEC face under the stack that
+            ``Background(ground=...)`` does not declare.
         NotImplementedError: A lossy background or a lossy layer of a
             layered one; over a layered background, a flat PMC wall or a flat PEC
             wall that is not the stack's ground plane; ``name`` is a
