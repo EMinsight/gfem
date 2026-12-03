@@ -1596,7 +1596,9 @@ class EigenmodeRule:
         explicit terms in the lumped ports' values (`Load.lumped`) add up
         in ``_explicit``. An entry without its operator (over
         ``retain_memory``) gets one from ``op``, prepared at ``k (1 + d)`` of
-        its first such mode, and freed at the end.
+        its first such mode, and freed at the end; a kept operator whose
+        shift sits on one of the entry's modes (`_shift_on_a_mode`) is
+        reshifted there first.
         """
         names = ("q_port", "participation", "bulk", "principal", "sheet")
         cts = {
@@ -1647,6 +1649,9 @@ class EigenmodeRule:
             eop = self.operator(
                 op, k[first] * (1 + reshift_offset(float(gap[first]))), ports=ports
             )
+        elif _shift_on_a_mode(eop.shift, k, gap):
+            first = wanted[0]
+            eop.reshift(k[first] * (1 + reshift_offset(float(gap[first]))))
         pairs = []
         try:
             # every mode's guard before any form is built
@@ -2108,6 +2113,24 @@ def _require_rank_slepc(comm: Any) -> None:
         lambda: _petsc.require_slepc("eigen_solver"),
         "eigen_solver='slepc' cannot run: another rank cannot use slepc4py "
         "(that rank's error names why).",
+    )
+
+
+def _shift_on_a_mode(shift: complex, k: np.ndarray, gap: np.ndarray) -> bool:
+    r"""Whether ``shift`` is nearer a mode than half its reshift offset.
+
+    Mode refinement leaves the kept factors at a mode's Rayleigh value,
+    $|\sigma - k_i| \approx 10^{-8} |k_i|$. Another mode's adjoint solve on
+    them meets $T(\sigma)^{-1}$ amplified by $|k_j - k_i| / |\sigma - k_i|
+    \approx 10^{8}$ along mode $i$: round-off in the preconditioned residual
+    then floors $\rho$ near $10^{-9}$, inside its acceptance, while the
+    solution is still $10^{-10}$ off (a Bloch field reading's gradient by a
+    sheet fill was $3 \cdot 10^{-6}$ off). At $k_j (1 + d_j)$, $d_j$ =
+    `reshift_offset`, the amplification is at most $\mathrm{gap}_j / d_j$.
+    """
+    return any(
+        abs(shift - kj) < 0.5 * reshift_offset(float(g)) * abs(kj)
+        for kj, g in zip(np.asarray(k), np.asarray(gap), strict=True)
     )
 
 

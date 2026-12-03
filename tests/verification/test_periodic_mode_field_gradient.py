@@ -111,17 +111,27 @@ def _projection(coefficients, seed_rng, scale_to):
     return jnp.asarray(c / np.linalg.norm(scale_to) / math.sqrt(n) * 10)
 
 
-def _check(f, p0, d, h, tol, *, guard=None):
+def _check(f, p0, d, h, tol, *, guard=None, richardson=False):
     """``jacrev(f) d`` equals a central difference at ``h`` to relative ``tol``.
 
     ``guard(p)``: a value that must be the same at ``p0`` and ``p0 +- h d``
     (the Bloch gauge's index): a difference across a switch is not a check.
+    ``richardson``: the extrapolation ``(4 D(h/2) - D(h)) / 3`` of the central
+    differences ``D`` at ``h`` and ``h/2`` instead, whose truncation is
+    ``O(h^4)`` and noise at most ``3 eps_f / h`` (the guard then also holds
+    at ``p0 +- h d / 2``).
     """
     p0, d = jnp.asarray(p0), jnp.asarray(d)
     ad = np.asarray(jax.jacrev(f)(p0) @ d)
+    steps = (h, h / 2) if richardson else (h,)
     if guard is not None:
-        assert guard(p0 + h * d) == guard(p0) == guard(p0 - h * d)
-    fd = (np.asarray(f(p0 + h * d)) - np.asarray(f(p0 - h * d))) / (2 * h)
+        index = guard(p0)
+        assert all(guard(p0 + s * d) == index == guard(p0 - s * d) for s in steps)
+
+    def central(s):
+        return (np.asarray(f(p0 + s * d)) - np.asarray(f(p0 - s * d))) / (2 * s)
+
+    fd = (4 * central(h / 2) - central(h)) / 3 if richardson else central(h)
     rel = np.abs(fd - ad) / np.abs(ad)
     assert np.all(rel <= tol), (rel, ad, fd)
 
@@ -260,15 +270,18 @@ def test_field_readings_by_permittivity(split, case):
 @pytest.mark.parametrize("case", ["gamma", "bloch"])
 def test_field_readings_by_sheet_fill(sheet_cell, case):
     # the damped cell with a resistive sheet. |E(p)|^2 (phase-invariant) at
-    # h = 1e-4 to 3e-8 (measured 1.8e-9 at Γ, 9.6e-9 under Bloch). Re E_y is
-    # noise-limited by fill: at h = 1e-4, where the truncation is 3e-8, the
-    # error is 2.4e-6 to 2.6e-6 at eigen_tolerance 1e-10 and 1e-12 alike, so
-    # the floor (about 1e-9 absolute on 3.7e3, the polish's 1e-4 stop) is not
-    # the eigen tolerance's. The model h^2 |f'''| / 6 + eps_f / h with
-    # |f'''| = 59 gives 2.7e-6 of truncation at h = 1e-3, plus the floor:
-    # 5.2e-6 to 5.9e-6 measured under Bloch (1.2e-7 at Γ). Tolerances: 5e-7
-    # at Γ, 1.2e-5 under Bloch (twice the measured error), with the gauge's
-    # index held.
+    # h = 1e-4 to 3e-8 (measured 1.8e-9 at Γ, 9.6e-9 under Bloch). Re E_y,
+    # relative to |f'|: at Γ h = 1e-3 to 5e-7 (measured 9.4e-8). Under Bloch
+    # Re E_y is 1/73 of |E_y|, so its relative noise is large: eps_f / |f'|
+    # = 5e-10 (the most measured, by central differences at h = 5e-5 and
+    # 1e-4, eigen_tolerance 1e-10 and 1e-12 alike); the truncation h^2 * 2.7
+    # (|f'''| = 60; measured 4.2e-5, 1.1e-5, 2.8e-6 at h = 4e-3, 2e-3, 1e-3).
+    # A central difference cannot reach 4e-6 (h* = 4.5e-4, 3 E(h*) = 5e-6);
+    # the Richardson extrapolation of h = 2e-3 and 1e-3 can: noise at most
+    # 3 eps_f / h = 7.5e-7, an h^4 remainder at most 1e-7 (the spread of the
+    # extrapolations from 4e-3 and from 2e-3), tolerance 3 E = 2.6e-6,
+    # rounded to 3e-6 (measured 1.1e-7), with the gauge's index held at the
+    # four points.
     bloch = case == "bloch"
     mode = BLOCH if bloch else PLAIN
     design = pc.eigen_cell_design(sheet_cell)
@@ -290,7 +303,8 @@ def test_field_readings_by_sheet_fill(sheet_cell, case):
         lambda f: reading(f)[:1],
         x0,
         d,
-        1e-3,
-        1.2e-5 if bloch else 5e-7,
+        2e-3 if bloch else 1e-3,
+        3e-6 if bloch else 5e-7,
         guard=(lambda f: _index(solve(f))) if bloch else None,
+        richardson=bloch,
     )

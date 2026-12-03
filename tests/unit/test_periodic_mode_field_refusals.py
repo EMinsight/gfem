@@ -7,8 +7,7 @@ and a wave port's coupling Q have no verified cell there and raise
 keep their gradients.
 """
 
-import types
-
+import bloch_port_cases as bpc
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -16,7 +15,6 @@ import pytest
 import structured_meshes as sm
 
 import gfem
-from gfem._eigen.rule import EigenmodeRule
 
 MM = 1e-3
 #: A generic Bloch wave vector along x and y (not the zone edge), rad/m.
@@ -74,20 +72,27 @@ def test_a_lumped_value_has_no_mode_field_gradient_on_a_periodic_model(
     assert np.isfinite(float(g))
 
 
-def test_a_wave_ports_q_is_refused_on_a_periodic_model():
-    # a wave port must be an exterior surface off the periodic pairs, which no
-    # periodic cell offers (the model refuses it), so the refusal is read off a
-    # stand-in carrying the rule's attributes it consults
-    rule = types.SimpleNamespace(
-        _periodic_surfaces=("x_min",),
-        problem=types.SimpleNamespace(wave_vector=None),
-        _wave_ports=("w",),
-    )
-    refusal = EigenmodeRule._periodic_refusal(rule, "q_port", frozenset({("nodes",)}))
-    assert refusal is not None
-    assert "wave port 'w'" in refusal.message
-    assert (
-        EigenmodeRule._periodic_refusal(rule, "bulk", frozenset({("nodes",)})) is None
-    )
-    rule._periodic_surfaces = ()
-    assert EigenmodeRule._periodic_refusal(rule, "q_port", frozenset()) is None
+@pytest.mark.filterwarnings("ignore::gfem.UnrequestedPortModeWarning")
+def test_a_wave_ports_q_is_refused_on_a_periodic_model(tmp_path):
+    # the slab periodic in x with wave ports on patches of z_min and z_max off
+    # the pair: its mode 0 (9.8 GHz) is trapped, hence the warning
+    mesh = bpc.slab_mesh(tmp_path)
+    n = len(mesh.elements("inner"))
+
+    def solve(eps):
+        inner = gfem.MaterialField(eps_r=eps * jnp.ones(n))
+        return gfem.solve(
+            bpc.slab_model(mesh, inner=inner),
+            gfem.Eigenmode(target=13e9, n_modes=1),
+            options=gfem.SolverOptions(linear_solver="direct"),
+        )
+
+    eps = jnp.asarray(4.0)
+    with pytest.raises(gfem.NonDifferentiableError) as raised:
+        jax.grad(lambda e: solve(e).q_port["p1"][0])(eps)
+    message = str(raised.value)
+    assert "periodic model" in message
+    assert "wave port 'p1'" in message
+    # the eigenfrequency of the same solve still differentiates
+    g = jax.grad(lambda e: jnp.real(solve(e).omega[0]))(eps)
+    assert np.isfinite(float(g))
