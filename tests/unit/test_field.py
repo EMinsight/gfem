@@ -279,7 +279,7 @@ def test_to_pyvista_carries_points_cells_and_values(cap):
 def test_to_pyvista_without_pyvista_names_the_extra(cap, monkeypatch):
     # a None entry in sys.modules makes `import pyvista` raise ImportError
     monkeypatch.setitem(sys.modules, "pyvista", None)
-    with pytest.raises(ImportError, match=r"gfem\[viz\]"):
+    with pytest.raises(ImportError, match=r"gfem\[plot\]"):
         cap.potential["top"].to_pyvista()
 
 

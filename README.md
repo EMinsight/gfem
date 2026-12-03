@@ -23,8 +23,7 @@ Each optional extra goes in brackets after `gfem`:
 pip install "gfem[mkl]"     # a faster CPU direct solver, MKL PARDISO (Linux x86_64, Windows); read the licence first
 pip install "gfem[cuda12]"  # the direct solver on an NVIDIA GPU, cuDSS (Linux x86_64, Windows); cuda13 for CUDA 13
 pip install "gfem[xarray]"  # results as xarray datasets (.to_xarray())
-pip install "gfem[viz]"     # fields as PyVista grids (.to_pyvista())
-pip install "gfem[plot]"    # 2D plots and light/dark styles (gfem.plot)
+pip install "gfem[plot]"    # 2D plots, 3D scenes and loops, offline scene export (gfem.plot, .to_pyvista())
 pip install "gfem[mpi]"     # one solve across MPI ranks (Linux x86_64; Open MPI from your machine)
 ```
 

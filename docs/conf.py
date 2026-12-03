@@ -296,7 +296,6 @@ gfem_extras = (
     "mkl",
     "cuda12",
     "xarray",
-    "viz",
     "plot",
     "mpi",
     "log",

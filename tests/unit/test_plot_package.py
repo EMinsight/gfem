@@ -126,3 +126,38 @@ def test_package_styles_draw_without_font_manager_logs(name, caplog):
         for fmt in ("png", "svg"):
             fig.savefig(os.devnull, format=fmt)
     assert [r.getMessage() for r in caplog.records if "font_manager" in r.name] == []
+
+
+def test_importing_gfem_plot_leaves_the_3d_stack_out():
+    # The 3D stack is heavy: gfem.plot loads it only when a scene is drawn.
+    out = _run_fresh(
+        "import sys, gfem, gfem.plot\n"
+        "heavy = ('pyvista', 'vtk', 'vtkmodules', 'imageio', 'imageio_ffmpeg')\n"
+        "print(sorted(m for m in sys.modules\n"
+        "             if m.split('.')[0] in heavy or m.startswith('trame')))"
+    )
+    assert out == "[]"
+
+
+def test_only_the_field_and_the_scene_module_import_pyvista():
+    root = Path(gfem.__file__).parent
+    allowed = {Path("_field.py"), Path("plot") / "_scene.py"}
+    offenders = [
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if p.relative_to(root) not in allowed
+        and "pyvista" in (_imports(p) | _dynamic_imports(p))
+    ]
+    assert offenders == []
+
+
+def test_gfem_never_imports_imageio_or_trame_itself():
+    # imageio_ffmpeg is allowed: gfem.plot._loop asks it for the ffmpeg path.
+    root = Path(gfem.__file__).parent
+    banned = {"imageio", "trame", "trame_vtk", "trame_pyvista"}
+    offenders = [
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if banned & (_imports(p) | _dynamic_imports(p))
+    ]
+    assert offenders == []
