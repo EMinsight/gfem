@@ -433,7 +433,7 @@ def test_through_the_eigenmode_solve_the_permittivity_gradient_is_exact(tmp_path
     # Mode fields differentiate with respect to materials. A
     # uniform dielectric's permittivity keeps the mode's shape: its 1 J field
     # scales as eps^(-1/2), so p_MS ~ |eps E_n|^2 grows as eps and dp/deps =
-    # p / eps. The node coordinates raise (the measurement refuses them).
+    # p / eps. The node coordinates differentiate too (checked along one direction).
     path = tmp_path / "line.msh"
     sm.write_msh22(path, sm.strip_line(L, 2.0, H, (8, 1, 1)))
     mesh = gfem.Mesh.from_gmsh(path, length_unit="mm")
@@ -460,8 +460,19 @@ def test_through_the_eigenmode_solve_the_permittivity_gradient_is_exact(tmp_path
     def moved(nodes):
         return participation(model(eps, jax.tree_util.tree_unflatten(tree, [nodes])))
 
-    with pytest.raises(gfem.NonDifferentiableError, match="mesh node coordinates"):
-        jax.grad(moved)(jnp.asarray(mesh.nodes))
+    # The node gradient (one process, no port surface) along a random
+    # direction d against a central difference at h = 1e-6 m. Truncation is
+    # O((h/L)^2) relative with the elements' size L ~ 1 mm: about 1e-7 at
+    # most; round-off is eps |p| / h with a polished mode's eps ~ 1e-13 and
+    # |p| ~ 1e-3 against a derivative of 2e-4: about 5e-7. The measured
+    # disagreement is 4e-8; the gate 1e-5 sits above both bounds.
+    nodes = jnp.asarray(mesh.nodes)
+    d = jnp.asarray(np.random.default_rng(3).standard_normal(nodes.shape))
+    d = d / jnp.linalg.norm(d)
+    gradient = jax.grad(moved)(nodes)
+    h = 1e-6
+    fd = (float(moved(nodes + h * d)) - float(moved(nodes - h * d))) / (2 * h)
+    np.testing.assert_allclose(float(jnp.sum(gradient * d)), fd, rtol=1e-5)
 
 
 def test_runs_under_jit(side):

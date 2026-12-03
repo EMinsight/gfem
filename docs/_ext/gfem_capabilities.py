@@ -469,7 +469,6 @@ SOLVERS = {"direct": "direct solver", "bddc_gmres": "BDDC + GMRES"}
 GRID_LABELS = {
     "electrostatic x sheet fill": ("electrostatic", "fill"),
     "piezoelectric x sheet fill": ("piezoelectric", "fill"),
-    "eigenmode mode field x node coordinates": ("eigenmode_field", "nodes"),
     # the shape-gradient refusal of the thermal and conduction forms
     "steady_thermal x node coordinates": ("steady_thermal", "nodes"),
     "transient_thermal x node coordinates": ("transient_thermal", "nodes"),
