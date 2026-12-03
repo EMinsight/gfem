@@ -32,11 +32,11 @@ import numpy as np
 import scipy.constants as const
 import scipy.sparse as sp
 
-from gfem import _probe
 from gfem._engine import quadrature
 from gfem._engine.coefficients import coefficient, element_values
 from gfem._engine.fields import fe_space
 from gfem._engine.terms import _bits
+from gfem._power_flow import NODES_2D_REASON
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
@@ -49,20 +49,23 @@ __all__ = ["EnergyKernel2D", "weights"]
 def weights(model: Model, polarization: str, omega: float | None) -> np.ndarray:
     r"""The integrand's weight per triangle.
 
-    ``Re(eps_r)`` (1 on a permittivity law's region) for ``"Ez"``,
-    :math:`\mathrm{Re}(\varepsilon_r)/|\varepsilon_r|^2` for ``"Hz"``, whose
-    conductive part needs the concrete ``omega``.
+    :math:`\mathrm{Re}(\varepsilon_r)` (1 on a permittivity law's region) for
+    ``"Ez"``, :math:`\mathrm{Re}(\varepsilon_c)/|\varepsilon_c|^2` for ``"Hz"``
+    with the complex :math:`\varepsilon_c = \varepsilon_r(1 - i\tan\delta) -
+    i\sigma/(\omega\varepsilon_0)` (the imaginary part of a complex
+    :math:`\varepsilon_r` included), whose conductive part needs the concrete
+    ``omega``.
 
     Raises:
         NonDifferentiableError: Hz with a conductivity and a traced ``omega``
             (``None`` here).
     """
-    eps = np.real(element_values(model, "eps_r", law=1.0)).astype(float)
+    eps_c = np.asarray(element_values(model, "eps_r", law=1.0))
     if polarization == "Ez":
-        return eps
+        return np.real(eps_c).astype(float)
     tan = np.real(element_values(model, "tan_delta", per_axis=0.0))
     sigma = np.real(element_values(model, "conductivity", per_axis=0.0))
-    loss = eps * tan
+    eps_c = eps_c * (1 - 1j * tan)
     if np.any(sigma != 0):
         if omega is None:
             raise NonDifferentiableError(
@@ -71,8 +74,8 @@ def weights(model: Model, polarization: str, omega: float | None) -> np.ndarray:
                 "model: the conductive weight is a host number. Close over the "
                 "frequency."
             )
-        loss = loss + sigma / (omega * const.epsilon_0)
-    return eps / (eps**2 + loss**2)
+        eps_c = eps_c - 1j * sigma / (omega * const.epsilon_0)
+    return (np.real(eps_c) / np.abs(eps_c) ** 2).astype(float)
 
 
 class EnergyKernel2D:
@@ -116,7 +119,7 @@ class EnergyKernel2D:
         return "read"
 
     def unsupported(self, name: str) -> str | None:
-        return _probe.NODES_REASON if name == "nodes" else None
+        return NODES_2D_REASON if name == "nodes" else None
 
     def describe(self, name: str) -> str:
         return {"nodes": "the mesh node coordinates (field.mesh.nodes)"}.get(

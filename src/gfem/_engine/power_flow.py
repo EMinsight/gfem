@@ -117,11 +117,12 @@ class Surface:
 
 @dataclasses.dataclass(frozen=True)
 class Flux:
-    """The operator and test mask of a surface, ready to contract a field.
+    r"""The operator and test mask of a surface, ready to contract a field.
 
-    ``P = Im[conj(D e) . M e] / c0`` with ``D = diag(mask)``, ``M`` the sum
-    of the non-port pieces at ω and ``c0 = 2 ω mu0 scale`` (on a 2D mesh
-    ``2 ω mu0`` for Ez and ``2 ω epsilon0`` for Hz).
+    :math:`P = \mathrm{Im}[\overline{D e}^T M e] / c_0` with
+    :math:`D = \mathrm{diag}(\mathrm{mask})`, :math:`M` the sum of the non-port
+    pieces at :math:`\omega` and :math:`c_0 = 2 \omega \mu_0 s` (on a 2D mesh
+    :math:`2 \omega \mu_0` for Ez and :math:`2 \omega \varepsilon_0` for Hz).
 
     Under ranks ``e`` is a rank's piece of the state, ``M e`` its part of a
     load (its own elements' terms) and the mask agreed on every holder of a

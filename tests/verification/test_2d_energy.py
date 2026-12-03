@@ -33,6 +33,13 @@ from gfem._engine.fields import fe_space, support_region
 UM = 1e-6
 OMEGA = 2 * np.pi * 150e12
 RTOL = 1e-11
+# dissipated_power is Im(e^H M e) of the assembled operator, where the real
+# stiffness part (of the size of the stored energy, about 1/tan_delta times the
+# absorbed power) cancels: round-off ~ 1e-16 * (stored / absorbed) * (growth of
+# the matrix apply over a few hundred terms) ~ 1e-16 * 50 * 10 = 5e-14 at
+# tan_delta = 0.02; 1e-9 leaves a platform margin (MKL or not) for the solver
+# residual of the field it is applied to
+LOSS_RTOL = 1e-9
 EPS_LEFT, EPS_RIGHT, TAN_LEFT = 4.0, 9.0, 0.03
 COEFF = 1 - 2j
 
@@ -207,7 +214,7 @@ def test_traced_node_coordinates_raise_non_differentiable(mesh):
         f = dataclasses.replace(field, mesh=moved)
         return gfem.electric_energy(f, model=model)["left"]
 
-    with pytest.raises((gfem.NonDifferentiableError, ValueError)):
+    with pytest.raises(gfem.NonDifferentiableError, match="2D measurements"):
         jax.grad(objective)(0.0)
 
 
@@ -430,11 +437,15 @@ def test_ez_loss_identity_in_a_lossy_core(driven):
     # absorbed per metre along z: 1/2 omega eps0 eps' tan(delta) int |Ez|^2 dA
     absorbed = 0.5 * omega_of(field) * epsilon_0 * CORE_EPS * CORE_TAN
     absorbed *= integral * built.scale**2
-    assert 2 * omega_of(field) * CORE_TAN * energy == pytest.approx(absorbed, rel=RTOL)
-    # the same identity against the library's loss measurement (same tolerance:
-    # two quadratures of one discrete form, equal to the direct solver's residual)
+    assert 2 * omega_of(field) * CORE_TAN * energy == pytest.approx(
+        absorbed, rel=RTOL, abs=0
+    )
+    # the same identity against the library's loss measurement (looser tolerance:
+    # Im of a cancelling sum, see LOSS_RTOL)
     lost = float(gfem.dissipated_power(field, model=model)["core"])
-    assert 2 * omega_of(field) * CORE_TAN * energy == pytest.approx(lost, rel=RTOL)
+    assert 2 * omega_of(field) * CORE_TAN * energy == pytest.approx(
+        lost, rel=LOSS_RTOL, abs=0
+    )
 
 
 def test_hz_loss_identity_in_a_lossy_core(driven):
@@ -450,10 +461,10 @@ def test_hz_loss_identity_in_a_lossy_core(driven):
     eps = CORE_EPS * (1 - 1j * CORE_TAN)
     # 1/2 Im(1/eps) / (omega eps0) int |grad Hz|^2 dA, scale-invariant
     absorbed = 0.5 * (1 / eps).imag / (omega * epsilon_0) * integral
-    assert 2 * omega * CORE_TAN * energy == pytest.approx(absorbed, rel=RTOL)
-    # the same identity against the library's loss measurement, same tolerance
+    assert 2 * omega * CORE_TAN * energy == pytest.approx(absorbed, rel=RTOL, abs=0)
+    # the same identity against the library's loss measurement, LOSS_RTOL
     lost = float(gfem.dissipated_power(field, model=model)["core"])
-    assert 2 * omega * CORE_TAN * energy == pytest.approx(lost, rel=RTOL)
+    assert 2 * omega * CORE_TAN * energy == pytest.approx(lost, rel=LOSS_RTOL, abs=0)
 
 
 def omega_of(field):
@@ -465,3 +476,69 @@ def test_the_driven_ez_energy_is_positive_in_every_region(driven):
     energy = gfem.electric_energy(fields["Ez"], model=model)
     assert set(energy) == {"core", "clad"}
     assert all(float(v) > 0 for v in energy.values())
+
+
+def _solve_core(mesh, core, polarization):
+    model = gfem.Model(
+        mesh,
+        materials={"core": core, "clad": gfem.Material(eps_r=2.1)},
+        ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+    )
+    result = gfem.solve(
+        model,
+        gfem.Driven(
+            [FREQUENCY], excite="p1", polarization=polarization, keep_fields=True
+        ),
+        options=gfem.SolverOptions(order=2, linear_solver="direct"),
+    )
+    field = (
+        result.e_field(FREQUENCY) if polarization == "Ez" else result.h_field(FREQUENCY)
+    )
+    return model, field
+
+
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_a_complex_permittivity_field_has_the_energy_of_the_loss_tangent(
+    driven, polarization
+):
+    model, _ = driven
+    tan = 0.2
+    eps = CORE_EPS * (1 - 1j * tan)
+    _, by_tan = _solve_core(
+        model.mesh, gfem.Material(eps_r=CORE_EPS, tan_delta=tan), polarization
+    )
+    complex_core = dataclasses.replace(
+        gfem.MaterialField.uniform("core", gfem.Material(eps_r=CORE_EPS)),
+        eps_r=jnp.asarray(eps),
+    )
+    model_c, by_eps = _solve_core(model.mesh, complex_core, polarization)
+    model_t = gfem.Model(
+        model.mesh,
+        materials={
+            "core": gfem.Material(eps_r=CORE_EPS, tan_delta=tan),
+            "clad": gfem.Material(eps_r=2.1),
+        },
+    )
+    want = float(gfem.electric_energy(by_tan, model=model_t)["core"])
+    got = float(gfem.electric_energy(by_eps, model=model_c)["core"])
+    # the two operators differ by one rounding of eps (1e-16 relative) and the
+    # direct solves carry a residual of ~1e-13 of the field: 1e-9 is the
+    # platform margin; dropping Im(eps) from |eps|^2 is an error of 1 + tan^2
+    # = 4e-2, far above it
+    assert got == pytest.approx(want, rel=1e-9, abs=0)
+
+
+def test_dissipated_power_of_a_conductive_region_is_half_sigma_e_squared(driven):
+    model, _ = driven
+    sigma = 2.0e4
+    model_s, field = _solve_core(
+        model.mesh, gfem.Material(eps_r=CORE_EPS, conductivity=sigma), "Ez"
+    )
+    integral, built = _core_integral(field, model_s, lambda re, im: re * re + im * im)
+    expected = 0.5 * sigma * integral * built.scale**2
+    lost = float(gfem.dissipated_power(field, model=model_s)["core"])
+    # Im(e^H M e) against the independent integral: the cancelling real part
+    # is the stored energy, at most ~1e3 times the absorbed power here, so
+    # round-off ~ 1e-16 * 1e3 = 1e-13 and the direct solver's residual ~1e-13:
+    # 1e-9 is the platform margin
+    assert lost == pytest.approx(expected, rel=1e-9, abs=0)

@@ -2627,7 +2627,7 @@ def _check_driven(field: Field, who: str = "power_flow") -> None:
                 f"{who} on a 2D model needs the field of a 2D driven solve "
                 "(quantity 'Ez' or 'Hz' in 'h1'), got quantity "
                 f"{field.quantity!r} in {field.space!r}: pass result.e_field(f) "
-                "of a gfem.Driven solve."
+                "(Ez) or result.h_field(f) (Hz) of a gfem.Driven solve."
             )
         if field.omega is None:
             raise ValueError(

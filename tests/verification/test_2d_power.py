@@ -219,6 +219,22 @@ def test_a_traced_material_of_a_lossy_region_raises(mesh):
         jax.grad(objective)(jnp.asarray(3.476**2))
 
 
+@pytest.mark.parametrize("pol", ["Ez", "Hz"])
+def test_a_traced_complex_permittivity_at_zero_loss_is_refused(mesh, pol):
+    # eps = n^2 - 1j t has a derivative in t at t = 0 although its value is
+    # real there: a silent zero would be wrong, so it is read and refused
+    def objective(t):
+        eps = 3.476**2 - 1j * t
+        model = make_model(mesh, eps_left=eps, tan_mid=0.0)
+        problem = gfem.Driven([F], excite="p1", polarization=pol, keep_fields=True)
+        result = gfem.solve(model, problem, options=DIRECT)
+        field = result.e_field(F) if pol == "Ez" else result.h_field(F)
+        return gfem.dissipated_power(field, model=model)["core_left"]
+
+    with pytest.raises(gfem.NonDifferentiableError, match="stop_gradient"):
+        jax.grad(objective)(jnp.asarray(0.0))
+
+
 def test_node_coordinates_of_a_measurement_are_not_differentiable_on_2d(mesh):
     model = make_model(mesh)
     field, _, _ = solve(model, "Ez")
@@ -244,3 +260,6 @@ def test_a_field_that_is_not_ez_or_hz_is_refused(mesh):
         gfem.power_flow(other, left_of(0.5), model=model)
     with pytest.raises(ValueError, match="'Ez' or 'Hz'"):
         gfem.dissipated_power(other, model=model)
+    # the message names the accessor of each polarization
+    with pytest.raises(ValueError, match=r"result\.h_field\(f\)"):
+        gfem.power_flow(other, left_of(0.5), model=model)

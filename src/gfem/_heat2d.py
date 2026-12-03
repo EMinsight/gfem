@@ -79,7 +79,13 @@ def _real(value: Any) -> bool:
     if isinstance(value, Blend | PermittivityLaw):
         return False
     read = _value(value)
-    return read is not None and not (np.iscomplexobj(read) and np.any(read.imag != 0))
+    if read is None:
+        return False
+    if is_traced(value) and np.iscomplexobj(read):
+        # A traced complex leaf has a derivative through its imaginary part
+        # even where that part's value is zero, so it counts as lossy.
+        return False
+    return not (np.iscomplexobj(read) and np.any(read.imag != 0))
 
 
 def lossless(material: Any) -> bool:
