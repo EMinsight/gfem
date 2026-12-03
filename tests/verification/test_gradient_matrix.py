@@ -89,6 +89,7 @@ tier.
 import dataclasses
 import functools
 import math
+import warnings
 from collections.abc import Callable
 
 import bloch_port_cases as bp
@@ -708,7 +709,7 @@ def _kerr_driven_cells() -> list[Cell]:
             "two_photon_absorption",
             "power",
         )
-    ]
+    ] + [Cell("kerr_driven", "eps_r", "direct", variant=PML_LEAF)]
 
 
 def _optical_shift_cells() -> list[Cell]:
@@ -943,6 +944,32 @@ def _port_mode_cells() -> list[Cell]:
     return cells
 
 
+#: The cells whose design leaves sit in a perfectly matched layer.
+PML_LEAF = "pml-leaf"
+
+
+def _pml_leaf_cells() -> list[Cell]:
+    """The leaves of a layer's elements: fields, tilted axes, blends, laws, nodes.
+
+    Driven on the TEM line closed by a layer holding the design, eigenmode
+    on the leaky guide's layer, the Kerr line's layer (the Kerr term is off
+    there, the linear passes are not), and the port mode of a strip guide
+    cut by its side layers. The stretch is inside every pass of these.
+    """
+    return [
+        *(
+            Cell("driven", name, "direct", "uniform", PML_LEAF)
+            for name in ("eps_r", "eps_r_axes", "blend", "law", "nodes")
+        ),
+        Cell("eigenmode", "eps_r", "direct", variant=PML_LEAF),
+        Cell("eigenmode", "law", "direct", variant=PML_LEAF),
+        *(
+            Cell("port_mode", name, "direct", variant=PML_LEAF)
+            for name in ("eps_r", "law", "nodes")
+        ),
+    ]
+
+
 CELLS = [
     *_cells(),
     *_piezoelectric_cells(),
@@ -965,6 +992,7 @@ CELLS = [
     *_heat_cells(),
     *_energy_cells(),
     *_port_mode_cells(),
+    *_pml_leaf_cells(),
 ]
 #: The PETSc stack's cells, one per path its solves take: electrostatic,
 #: driven on both sweeps, the adjoint through a wave port operator's
@@ -5048,6 +5076,295 @@ PORT_MODE_BUILDERS = {
 BUILDERS.update(PORT_MODE_BUILDERS)
 
 
+# --- the pml-leaf cells' objectives ---------------------------------------------------
+
+#: The TEM line's layer law (the line's wavelength is 1 um): a Lorentz line
+#: above the sweep, so the layer is dispersive and lossy at it.
+LEAF_LINE_LAW = gfem.PermittivityLaw(
+    eps_inf=1.5,
+    terms=[
+        gfem.Lorentz(
+            delta_eps=0.5,
+            resonance_frequency=2 * pml_cases.F0,
+            damping=0.2 * pml_cases.F0,
+        )
+    ],
+)
+#: The leaky guide's layer law: a Lorentz line at 60 GHz with a damping of
+#: 10 %, so that every parameter moves the resonance near 24 GHz.
+LEAF_GUIDE_LAW = gfem.PermittivityLaw(
+    eps_inf=1.0,
+    terms=[gfem.Lorentz(delta_eps=0.3, resonance_frequency=60e9, damping=6e9)],
+)
+#: The strip's layer law: a Lorentz line at twice the strip's frequency.
+LEAF_STRIP_LAW = gfem.PermittivityLaw(
+    eps_inf=2.0,
+    terms=[
+        gfem.Lorentz(
+            delta_eps=0.3,
+            resonance_frequency=2 * pml_cases.STRIP_F,
+            damping=0.2 * pml_cases.STRIP_F,
+        )
+    ],
+)
+#: The TEM line's sweep and its layer's reference frequency, Hz. The reference
+#: is pinned: a solve at perturbed values would otherwise normalize the
+#: stretch at its own lowest frequency, which no design moves.
+LEAF_LINE_FREQUENCIES = (0.9 * pml_cases.F0, 1.1 * pml_cases.F0)
+LEAF_LINE_REFERENCE = 0.8 * pml_cases.F0
+
+
+def _leaf_line(d: Designs):
+    """The TEM line (um) closed by a layer: its mesh, and the model of a layer."""
+    mesh = gfem.Mesh.from_gmsh(
+        pml_cases.tem_line(d._dir("leaf_line") / "line.msh", cells=6)
+    )
+
+    def model(layer):
+        return gfem.Model(
+            mesh,
+            materials={"air": gfem.Material(), "pml": layer},
+            boundaries=[gfem.PEC("pec")],
+            ports=[gfem.WavePort("p1", "port")],
+            pml=gfem.PML(
+                "pml", target_reflection=1e-2, reference_frequency=LEAF_LINE_REFERENCE
+            ),
+        )
+
+    return mesh, model
+
+
+def _leaf_line_value(result):
+    """``sum |S11|^2 + Re(c S11)`` over the sweep: the modulus and the phase."""
+    s = result.s.values[:, 0, 0]
+    return jnp.sum(jnp.abs(s) ** 2) + jnp.sum(jnp.real((0.3 - 0.7j) * s))
+
+
+def _driven_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """S11 of the TEM line in its layer's design: a field, tilted axes, a blend, a law.
+
+    A layer in another index mismatches the line, so the reflection reads
+    the layer's coefficient; ``nodes`` moves the layer's inner nodes along
+    the line, with a law filling the layer.
+    """
+    mesh, model = _leaf_line(d)
+    problem = gfem.Driven(LEAF_LINE_FREQUENCIES)
+    n = len(mesh.elements("pml"))
+    rng = np.random.default_rng(seed)
+
+    def solved(layer):
+        return _leaf_line_value(gfem.solve(model(layer), problem, options=options))
+
+    if cell.input == "eps_r":
+        return Case(
+            lambda p: solved(gfem.MaterialField(eps_r=p)),
+            jnp.asarray(np.linspace(2.0, 2.6, n)),
+            rng,
+            step=STEPS["eps_r"],
+            taylor=1e-1,
+        )
+    if cell.input == "eps_r_axes":
+        values = np.linspace(2.0, 2.6, n)[:, None] * BIAXIAL
+        return Case(
+            lambda p: solved(gfem.MaterialField(eps_r=p, axes=TILTED)),
+            jnp.asarray(values),
+            rng,
+            step=STEPS["eps_r"],
+            taylor=1e-1,
+        )
+    if cell.input == "blend":
+        return Case(
+            lambda p: solved(
+                gfem.MaterialField.interpolate(
+                    p, gfem.Material(), gfem.Material(eps_r=LEAF_LINE_LAW)
+                )
+            ),
+            jnp.asarray(rng.uniform(0.2, 0.8, n)),
+            rng,
+            step=STEPS["blend"],
+            taylor=3e-2,
+        )
+    if cell.input == "law":
+        return _law_case(
+            lambda t: solved(gfem.Material(eps_r=scaled_law(LEAF_LINE_LAW, t))),
+            LEAF_LINE_LAW,
+            seed,
+        )
+    # nodes: the layer's nodes strictly inside it (not on its faces), along z
+    nodes0 = np.asarray(mesh.nodes)
+    low = pml_cases.AIR_LENGTH
+    high = pml_cases.AIR_LENGTH + pml_cases.THICKNESS
+    z = nodes0[:, 2] * 1e6  # um
+    inside = np.flatnonzero((z > low + 1e-6) & (z < high - 1e-6))
+    assert len(inside)
+    treedef = jax.tree_util.tree_structure(mesh)
+    layer = gfem.Material(eps_r=LEAF_LINE_LAW)
+
+    def objective(t):
+        # t in um along z
+        moved = jnp.asarray(nodes0).at[inside, 2].add(t * 1e-6)
+        shifted = model(layer).replace(
+            mesh=jax.tree_util.tree_unflatten(treedef, [moved])
+        )
+        return _leaf_line_value(gfem.solve(shifted, problem, options=options))
+
+    # 1e-3 um = lambda / 1000: the fourth-order truncation (k h)^4 / 30 is
+    # 4e-11 relative and the round-off 1.5 delta / h with delta ~ 1e-15 is
+    # 1.5e-12, both far under the gate
+    return Case(objective, jnp.zeros(len(inside)), rng, step=1e-3, taylor=3e-2)
+
+
+def _eigen_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """omega of the leaky guide's resonance in its layer's field or law."""
+    path = d._dir("leaf_guide") / "guide.msh"
+    model, _ = pml_cases.leaky_guide_model(path)
+    root = pml_cases.guide_root()
+    problem = gfem.Eigenmode(target=root.real * pml_cases.C0 * 1e3 / (2 * math.pi))
+    n = len(model.mesh.elements("pml"))
+
+    def omega(layer):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", gfem.LayerClearanceWarning)
+            result = gfem.solve(
+                model.with_material("pml", layer), problem, options=options
+            )
+        return jnp.real(result.omega[0] * OMEGA_WEIGHT)
+
+    if cell.input == "eps_r":
+        return Case(
+            lambda p: omega(gfem.MaterialField(eps_r=p)),
+            jnp.asarray(np.linspace(1.0, 1.4, n)),
+            np.random.default_rng(seed),
+            step=STEPS["eps_r"],
+            taylor=1e-1,
+        )
+    return _law_case(
+        lambda t: omega(gfem.Material(eps_r=scaled_law(LEAF_GUIDE_LAW, t))),
+        LEAF_GUIDE_LAW,
+        seed,
+    )
+
+
+def _kerr_pml_leaf(d: Designs, _cell: Cell, options, seed: int) -> Case:
+    """The Kerr slab's port wave in its layer's permittivity (no Kerr term there)."""
+    mesh = gfem.Mesh.from_gmsh(
+        pml_cases.slab_line(d._dir("leaf_kerr") / "line.msh", cells=6)
+    )
+    n = len(mesh.elements("pml"))
+    # 1 W through the 0.2 x 0.2 um section: |E|^2 = 2 eta I = 1.9e16 V^2/m^2, so
+    # n2 = 3e-16 m^2/W moves the slab's permittivity by a few percent
+    problem = gfem.KerrDriven(pml_cases.F0, incident_power=1.0, excite="p1")
+
+    def objective(p):
+        model = gfem.Model(
+            mesh,
+            materials={
+                "air": gfem.Material(),
+                "slab": gfem.Material(eps_r=4.0, nonlinear_index=3e-16),
+                "pml": gfem.MaterialField(eps_r=p),
+            },
+            boundaries=[gfem.PEC("pec")],
+            ports=[gfem.WavePort("p1", "port")],
+            pml=gfem.PML("pml", target_reflection=1e-2),
+        )
+        wave = gfem.solve(model, problem, options=options).port_wave("p1")
+        return jnp.abs(wave[0]) ** 2 + jnp.real((0.3 - 0.7j) * wave[0])
+
+    return Case(
+        objective,
+        jnp.asarray(np.linspace(2.0, 2.6, n)),
+        np.random.default_rng(seed),
+        step=STEPS["eps_r"],
+        taylor=1e-1,
+    )
+
+
+def _port_mode_pml_leaf(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """The strip guide's mode in its side layer's field or law, or its layer's nodes."""
+    options = _port_mode_tight(options)
+    path = pml_cases.strip_guide(
+        d._dir("portmode_leaf") / "strip.msh", 0.4, quarter=False, length=0.15
+    )
+    model = pml_cases.strip_model(path)
+    problem = gfem.PortMode("p1", pml_cases.STRIP_F)
+    n = len(model.mesh.elements("pml"))
+
+    def value(model):
+        result = gfem.solve(model, problem, options=options)
+        return port_mode_functional(
+            result, [pml_cases.STRIP_F], PORT_MODE_STRIP_POINTS, PORT_MODE_STRIP_E0
+        )
+
+    if cell.input == "eps_r":
+        return Case(
+            lambda p: value(model.with_material("pml", gfem.MaterialField(eps_r=p))),
+            jnp.asarray(np.linspace(2.2, 2.3, n)),
+            np.random.default_rng(seed),
+            step=STEPS["eps_r"],
+            taylor=PORT_MODE_TAYLOR["eps_r"],
+        )
+    if cell.input == "law":
+        return _law_case(
+            lambda t: value(
+                model.with_material(
+                    "pml", gfem.Material(eps_r=scaled_law(LEAF_STRIP_LAW, t))
+                )
+            ),
+            LEAF_STRIP_LAW,
+            seed,
+        )
+    # nodes: as the pml cell, the layer filled by the law
+    model = model.with_material("pml", gfem.Material(eps_r=LEAF_STRIP_LAW))
+    mesh = model.mesh
+    section = port_section(
+        model, model.ports[0], _pml.stretch(model, [pml_cases.STRIP_F])
+    )
+    assert section.layer is not None
+    used = np.unique(mesh.triangles[section.faces])
+    nodes0 = np.asarray(mesh.nodes)
+    layer = used[np.unique(section.triangles[section.layer])]
+    sides = section.stretch.layers.sides
+    depth = np.max([s.sign * (nodes0[layer, s.axis] - s.face) for s in sides], axis=0)
+    inside = layer[depth > 1e-7]
+    assert len(inside)
+    frame = section.frame[:2]
+    treedef = jax.tree_util.tree_structure(mesh)
+
+    def objective(t):
+        # t in millimetres, in the face's two directions
+        shift = (jnp.reshape(t, (-1, 2)) @ jnp.asarray(frame)) * 1e-3
+        moved = jnp.asarray(nodes0).at[inside].add(shift)
+        shifted = model.replace(mesh=jax.tree_util.tree_unflatten(treedef, [moved]))
+        result = gfem.solve(shifted, problem, options=options)
+        return port_mode_functional(result, [pml_cases.STRIP_F], field=False)
+
+    size = 2 * len(inside)
+    return Case(
+        objective,
+        jnp.zeros(size),
+        np.random.default_rng(seed),
+        step=STEPS["nodes"],
+        taylor=3e-5,
+        taylor_at=jnp.full(size, 1e-6),
+    )
+
+
+#: The pml-leaf cells' builders, by (problem, input, variant).
+PML_LEAF_BUILDERS = {
+    **{
+        ("driven", name, PML_LEAF): _driven_pml_leaf
+        for name in ("eps_r", "eps_r_axes", "blend", "law", "nodes")
+    },
+    ("eigenmode", "eps_r", PML_LEAF): _eigen_pml_leaf,
+    ("eigenmode", "law", PML_LEAF): _eigen_pml_leaf,
+    ("kerr_driven", "eps_r", PML_LEAF): _kerr_pml_leaf,
+    **{
+        ("port_mode", name, PML_LEAF): _port_mode_pml_leaf
+        for name in ("eps_r", "law", "nodes")
+    },
+}
+
+
 #: Builders of the existing inputs beside a law, by (problem, input, variant).
 VARIANT_BUILDERS = {
     ("driven", "eps_r", "law"): _driven_host_law,
@@ -5065,6 +5382,7 @@ VARIANT_BUILDERS = {
 
 
 VARIANT_BUILDERS |= FACE_BUILDERS
+VARIANT_BUILDERS |= PML_LEAF_BUILDERS
 
 
 def _builder(cell: Cell) -> Callable:
