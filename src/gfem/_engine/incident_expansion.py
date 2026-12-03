@@ -99,7 +99,9 @@ class IncidentExpansion:
             projected = term.project(self.vectors).reshape(-1, m, n)
 
             def correct(w: float, coupling=coupling, projected=projected) -> np.ndarray:
-                reading = projected @ self.weights(w)  # (m2, n)
+                reading = np.tensordot(
+                    projected, self.weights(w), axes=(1, 0)
+                )  # (m2, n)
                 out = np.zeros((reading.shape[0], width), complex)
                 out[:, into] = coupling.correction_coefficients(w) @ reading
                 return out
