@@ -127,6 +127,71 @@ The absorption converges slowest: it lives inside the sphere, where the
 wavelength is half the vacuum one. Elements of about a sixth of that inner
 wavelength bring each of the three within 0.5 % of Mie.
 
+## Sweep a spectrum adaptively
+
+A spectrum is one solve per frequency. Ask for `sweep="adaptive"` and the
+incident fields sweep like any other source: the sweep solves a few sample
+frequencies in full and reads the kept fields, and so the cross sections, at
+every other frequency of the grid from a {term}`reduced model`
+({doc}`frequency-sweep`). Here the sphere at order 1, 41 wavelengths from 0.9
+to 1.1 µm, against the uniform sweep on the same grid:
+
+```python
+wave = waves[0]
+tau = 1e-4
+grid = np.linspace(299792458.0 / 1.1e-6, 299792458.0 / 0.9e-6, 41)
+# tolerance, the expansion of the incident load, is a tenth of tau or less.
+options = gfem.SolverOptions(
+    order=1, linear_solver="direct", adaptive_tolerance=tau, tolerance=1e-5
+)
+spectra = {}
+for sweep in ("uniform", "adaptive"):
+    problem = gfem.Driven(grid, sources=(wave,), keep_fields=True, sweep=sweep)
+    res = gfem.solve(model, problem, options=options)
+    xs = gfem.cross_sections(res, "te", model=model)
+    spectra[sweep] = np.array(
+        [np.asarray(x) * 1e12 for x in (xs.extinction, xs.absorption, xs.scattering)]
+    )
+    if sweep == "adaptive":
+        solved = int(np.sum(res.sweep.solved))
+
+error = np.max(np.abs(spectra["adaptive"] / spectra["uniform"] - 1))
+print(f"{solved} of {grid.size} frequencies solved in full")
+print(f"cross sections within 100 tau of the uniform sweep: {error < 100 * tau}")
+```
+
+```text
+11 of 41 frequencies solved in full
+cross sections within 100 tau of the uniform sweep: True
+```
+
+The adaptive sweep gives the three cross sections at every grid frequency from
+about a quarter of the solves. Its error is not the tolerance itself: the
+sweep certifies $\tau$ (`adaptive_tolerance`) on the field at its last samples,
+and between samples the interpolation of the field is off by tens of $\tau$.
+Cross sections inherit it: scattering is quadratic in the scattered field, so
+its relative error is bounded by twice the field's times the ratio of the total
+field's norm to the scattered one; absorption is compared with extinction.
+Keep `tolerance` at a tenth of `adaptive_tolerance` or below, so the expansion
+of the incident load adds a hundredth of it.
+
+The cost is in the incident load. Between samples the load of each source is
+read from a short Chebyshev expansion in the frequency, built once. Its number
+of terms grows with the width of the band times the size of the domain: with
+$a = \pi n R (1/\lambda_\text{min} - 1/\lambda_\text{max})$, the change of
+the number of wavelengths along the domain's half-extent $R$ across the band
+(in a background of index $n$), the count is about $a$ plus a few terms per
+decade of `tolerance`. Each term holds one field-sized vector per source. A
+large domain or a wide band thus costs memory and set-up time on top of the
+samples.
+
+How much the sweep saves depends on the spectrum. A broad, low-$Q$ band, such
+as a Mie sphere's, needs a good share of the grid as samples, and the gain
+there is modest (about 1.1 to 2.8 times on a broad band in our trials). It
+grows with the density of the grid and with sharp resonances, where the
+uniform sweep pays for every frequency and the adaptive one only for the
+samples. Below about 20 frequencies, keep the uniform sweep.
+
 ## How the power balance is read
 
 The {term}`truncation layer` is the physical elements touching the
@@ -191,7 +256,10 @@ Under {py:obj}`jax.grad`, a {py:obj}`gfem.MaterialField` in the scatterer gets
 its gradient, so maximizing absorption is an objective, and so does a shape
 design ({py:func}`gfem.shape.boundary_morph`) through the node coordinates,
 also one that touches the truncation layer. The source, its intensity and the
-frequency are static.
+frequency are static. On an adaptive sweep ({doc}`frequency-sweep`) the
+material gradient holds; a gradient through the node coordinates or the planes
+of a background stack is refused there, so use the uniform sweep for a shape
+design.
 
 To check the shape gradient against physics, grow the sphere by a normal
 displacement $t$ of its surface. The slope $d\sigma/dt$ is the Mie slope

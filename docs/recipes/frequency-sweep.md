@@ -30,8 +30,9 @@ result.sweep.sampled_frequencies  # the frequencies solved in full, Hz
   ({doc}`adaptive-sweep-gradient`).
 - Point dipoles (`Driven(sources=...)`, {doc}`point-dipoles`) sweep too, with
   or without ports. `Driven(source_fields=False)` keeps the basis from growing
-  with the number of dipoles. An incident field does not sweep: `Driven`
-  raises `NotImplementedError`.
+  with the number of dipoles. Incident fields sweep as well, their load
+  expanded in the frequency; a wide band or a large domain lengthens that
+  expansion ({doc}`cross-sections`).
 - It pays off above about 20 frequencies; below that, keep the uniform sweep.
 - `result.sweep.solved` marks the frequencies solved in full.
   `result.sweep.converged` says whether the last samples agreed with the
