@@ -272,6 +272,13 @@ def _cells() -> list[Cell]:
                 Cell("driven", "eps_r_axes", solver, sweep),
                 Cell("driven", "conductivity_axes", solver, sweep),
                 Cell("driven", "nodes", solver, sweep),
+                # E and B probed at element centroids (`Field.at`), the
+                # interface moving
+                *(
+                    [Cell("driven", "nodes", solver, sweep, "field_probe")]
+                    if (solver, sweep) == ("direct", "uniform")
+                    else []
+                ),
             ]
             sheets = (
                 ("conductor", "impedance") if sweep == "uniform" else ("impedance",)
@@ -501,6 +508,7 @@ def _participation_cells() -> list[Cell]:
                 "bulk",
                 "sheet_participation",
                 "anharmonicity",
+                "principal",
             )
         ),
     ]
@@ -514,7 +522,9 @@ def _field_cells() -> list[Cell]:
     `gfem.Conductor` film, in its fill); a probed field component times a
     phase, so the phase rule's multiplier is nonzero, on fixture J with a
     resistive port and on the terminated resonator (in its conductivity),
-    and on the lossy glued line in its lumped values (`_lumped_ratio`).
+    and on the lossy glued line in its lumped values (`_lumped_ratio`). The
+    node cells move fixture J's interface "sub__cover" (ports held) under the
+    same two readings.
     """
     key = "eigenmode_field"
     return [
@@ -523,6 +533,8 @@ def _field_cells() -> list[Cell]:
         Cell(key, "conductivity", "direct", variant="probe"),
         Cell(key, "fill", "direct", variant="interface"),
         Cell(key, "lumped", "direct", variant="probe"),
+        Cell(key, "nodes", "direct", variant="probe"),
+        Cell(key, "nodes", "direct", variant="interface"),
     ]
 
 
@@ -2344,8 +2356,22 @@ def _probe(result) -> jax.Array:
 
 
 def _field(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """A measurement of mode 0's normalized field in one input (`_field_cells`)."""
+    r"""A measurement of mode 0's normalized field in one input (`_field_cells`).
+
+    ``nodes``: fixture J's interface "sub__cover" moves, the ports held; the
+    probe point sits in "sub", whose extension carries it, and the cells'
+    coefficients are comparable across the moved meshes (same DOFs). The
+    step 2e-6 m is the minimum of the fourth-order central difference's
+    error: truncation $(h/L)^4/30$ with $L \approx 1$ mm (the layers' and
+    elements' size) is 5e-13 and round-off $1.5\epsilon S / (|\nabla G| h)$
+    with $\epsilon \approx 2\times10^{-14}$ (one factorization per
+    sample) and $S / |\nabla G| \approx 8$ mm is 1.2e-10, both far under
+    the 1e-6 gate unless a direction is nearly orthogonal to the gradient
+    (measured worst 8.5e-8 at $|G'\cdot d| = 10^{-3} |G'|$).
+    """
     thickness, eps_layer = FIELD_LAYER
+    if cell.input == "nodes":
+        return _field_nodes(d, cell, options, seed)
     if cell.input == "fill":
         mesh = d.sheet_cavity
         fill, rng = cavity_fill(mesh, seed=1 + seed)
@@ -2423,7 +2449,9 @@ def _lumped_ratio(d: Designs, cell: Cell, options, seed: int) -> Case:
 
     All five values scaled by ``1 + t`` (`_lumped_values`). By variant: port
     p1's participation, its port Q, "lower"'s share of the mode energy, the
-    sheet's participation, or (``eigenmode_field``) the probed field's
+    sheet's participation, "lower"'s principal shares (weighted by
+    `PRINCIPAL_WEIGHTS`, "lower" a biaxial field on the `TILTED` axes), or
+    (``eigenmode_field``) the probed field's
     component along the plates (y) times a phase. The ``"anharmonicity"``
     variant is the lossless line's instead (`_lumped_anharmonicity`).
     """
@@ -2436,20 +2464,38 @@ def _lumped_ratio(d: Designs, cell: Cell, options, seed: int) -> Case:
         "q_port": lambda r: r.q_port["p1"][0],
         "bulk": lambda r: r.bulk_participation["lower"][0],
         "sheet_participation": lambda r: r.sheet_participation["sheet"][0],
+        "principal": lambda r: jnp.dot(
+            PRINCIPAL_WEIGHTS, r.principal_participation["lower"][0]
+        ),
         "probe": lambda r: (
             FIELD_SCALE * jnp.real(FIELD_PHASE * r.e_fields[0].at(FIELD_POINT)[1])
         ),
     }[cell.variant]
+    lower = None
+    if cell.variant == "principal":
+        # principal values on tilted axes, so the shares are not the axes' trivial split
+        lower = gfem.MaterialField(
+            axes=TILTED, eps_r=ramp(mesh, "lower", 2.5, 3.5)[:, None] * BIAXIAL
+        )
 
     def objective(t):
-        model = lumped_line(mesh, _lumped_values(t))
+        model = lumped_line(mesh, _lumped_values(t), lower=lower)
         return read(gfem.solve(model, problem, options=options))
 
+    # Step: the objective's round-off delta ~ 3.4e-15 (3 repeats, the eigen
+    # solve is not bit-repeatable); the smallest |g.d| ~ 2.7e-4 makes the
+    # relative round-off delta_r ~ 1.3e-11. A 4th-order difference has
+    # truncation a h^4 with a ~ 6 measured (sheet R), so
+    # h* = (1.5 delta_r / (4 a))^(1/5) ~ 3.8e-3; 3e-3 leaves truncation
+    # ~ 5e-10 and round-off ~ 6e-9, both far under the 1e-6 gate. The other
+    # ratios keep 1e-3. The next modes sit near 1.8 GHz, so 2h (0.6 % of each
+    # value) never swaps the mode order.
+    step = 3e-3 if cell.variant == "principal" else 1e-3
     return Case(
         objective,
         jnp.zeros(len(LUMPED)),
         np.random.default_rng(seed),
-        step=1e-3,
+        step=step,
         taylor=1e-1,
     )
 
@@ -2541,6 +2587,35 @@ def _chi(d: Designs, cell: Cell, options, seed: int) -> Case:
         rng,
         step=STEPS["eps_r"],
         taylor=1e-1,
+    )
+
+
+def _field_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """Mode 0's probed field or interface participation as "sub__cover" moves."""
+    thickness, eps_layer = FIELD_LAYER
+    fixture = "resistive" if cell.variant == "probe" else "inductive"
+    model = junction_line(d.junction, fixture)
+    morph = boundary_morph(model, "sub__cover", grows="sub")
+    problem = gfem.Eigenmode(target=JUNCTION_TARGET)
+
+    def objective(t):
+        result = gfem.solve(model.replace(mesh=morph(t)), problem, options=options)
+        if cell.variant == "probe":
+            return _probe(result)
+        return (
+            1e3
+            * gfem.interface_participation(
+                result, "sub__cover", thickness, eps_layer
+            ).participation[0]
+        )
+
+    return Case(
+        objective,
+        jnp.zeros(morph.n_params),
+        np.random.default_rng(seed),
+        step=STEPS["nodes"],
+        taylor=4e-5,
+        taylor_at=jnp.full(morph.n_params, 1e-5),
     )
 
 
@@ -3178,6 +3253,110 @@ def _driven_blend(d: Designs, cell: Cell, options, seed: int) -> Case:
 def _driven_nodes_law(d: Designs, cell: Cell, options, seed: int) -> Case:
     """S of the shape line whose cover holds a law; its interface moves."""
     return _driven_nodes(d, cell, options, seed, line=d.law_shape_line)
+
+
+#: The field probe cell's points: centroids of this many elements of the shape
+#: line, spread along its element list; E and B are read there.
+FIELD_PROBE_ELEMENTS = 6
+#: Its field scale, V/m: E and c B are read in units of it (|E| is of order 1e4).
+FIELD_PROBE_SCALE = 1e4
+#: Its weights of the six points, so that no two reads weigh the same.
+FIELD_PROBE_WEIGHTS = np.linspace(0.6, 1.4, FIELD_PROBE_ELEMENTS)[:, None]
+
+
+def _driven_field_probe_nodes(d: Designs, _cell: Cell, options, seed: int) -> Case:
+    """E and B of the shape line at element centroids; its interface moves.
+
+    The points are fixed in space while the elements move under them, so the
+    reading's derivative holds the transport of the Piola map and the
+    convective term. Centroids keep the points away from the faces: the
+    difference step is 1e-5 m (``STEPS["nodes"]`` is 2e-6 m), and the largest
+    displacement of a point over the five-point stencil is ``2 h max|d|`` below
+    a tenth of its distance to a face, so no point crosses one (an Eulerian
+    reading is not smooth there). The solve's round-off is about 6e-15
+    relative, so the fourth-order difference errs by 1.5 * 6e-15 / 1e-5 =
+    1e-9 relative to its value, against the gate 1e-6; truncation is below that
+    at this step.
+    """
+    line = d.shape_line
+    n, moved = interface_move(line)
+    problem = gfem.Driven(frequency=SHAPE_FREQUENCIES, excite="p1", keep_fields=True)
+    nodes = np.asarray(line.mesh.nodes)
+    tets = np.asarray(line.mesh.tetrahedra)
+    pick = np.linspace(0, len(tets) - 1, FIELD_PROBE_ELEMENTS + 2, dtype=int)[1:-1]
+    points = nodes[tets[pick]].mean(axis=1)
+    c = scipy.constants.c
+
+    # The margin the docstring claims, checked. A centroid has every
+    # barycentric coordinate 1/4, its distance to a face H0 / 4 with H0 the
+    # element's height over that face. A node moved by at most 2 h = 2e-5 m
+    # (the stencil's reach along a unit direction) shifts the face plane by at
+    # most that, so the distance stays above H0 / 4 - reach, and the height
+    # below H0 + 2 reach (the opposite node moves too): the coordinate stays
+    # above (H0 / 4 - reach) / (H0 + 2 reach), 0.19 for the smallest height
+    # 4.5e-4 m, and the points are required above 0.15. The same is read off
+    # the moved elements: all nodes at +-2 h and four random sign patterns
+    # (measured minimum 0.219).
+    reach = 2e-5
+    margin = 0.15
+
+    def barycentric(x):
+        corners = x[tets[pick]]
+        edges = corners[:, 1:] - corners[:, :1]
+        local = np.linalg.solve(
+            edges.transpose(0, 2, 1), (points - corners[:, 0])[..., None]
+        )[..., 0]
+        return np.concatenate([1 - local.sum(axis=1, keepdims=True), local], axis=1)
+
+    def heights(x):
+        corners = x[tets[pick]]
+        volume = np.abs(np.linalg.det(corners[:, 1:] - corners[:, :1]) / 6)
+        faces = [
+            np.linalg.norm(
+                np.cross(
+                    corners[:, (i + 1) % 4] - corners[:, (i + 2) % 4],
+                    corners[:, (i + 1) % 4] - corners[:, (i + 3) % 4],
+                ),
+                axis=1,
+            )
+            / 2
+            for i in range(4)
+        ]
+        return 3 * volume[:, None] / np.stack(faces, axis=1)
+
+    h0 = heights(nodes).min()
+    assert (h0 / 4 - reach) / (h0 + 2 * reach) > margin
+    sign_rng = np.random.default_rng(seed + 1)
+    for pattern in (
+        np.ones(n),
+        -np.ones(n),
+        *(sign_rng.choice([-1.0, 1.0], n) for _ in range(4)),
+    ):
+        x_moved = np.asarray(moved(reach * pattern).nodes)
+        assert barycentric(x_moved).min() > margin
+
+    def objective(t):
+        result = gfem.solve(line.replace(mesh=moved(t)), problem, options=options)
+        total = 0.0
+        for f in SHAPE_FREQUENCIES:
+            e = result.e_field(f, "p1")
+            e_read = e.at(points) / FIELD_PROBE_SCALE
+            b_read = c * e.b().at(points) / FIELD_PROBE_SCALE
+            for read in (e_read, b_read):
+                total += jnp.sum(FIELD_PROBE_WEIGHTS * jnp.abs(read) ** 2) + jnp.sum(
+                    jnp.real((0.3 - 0.7j) * read[:, 1])
+                )
+        return total
+
+    return Case(
+        objective,
+        jnp.zeros(n),
+        np.random.default_rng(seed),
+        step=1e-5,
+        taylor=1e-4,
+        taylor_ratio=2.0,
+        taylor_at=jnp.full(n, 1e-5),
+    )
 
 
 def _wave_law(d: Designs, cell: Cell, options, seed: int) -> Case:
@@ -4560,7 +4739,10 @@ BUILDERS = {
         ("eigenmode_participation", name): _participation
         for name in ("eps_r", "conductivity", "eps_r_axes", "fill")
     },
-    **{("eigenmode_field", name): _field for name in ("eps_r", "conductivity", "fill")},
+    **{
+        ("eigenmode_field", name): _field
+        for name in ("eps_r", "conductivity", "fill", "nodes")
+    },
     ("eigenmode_participation", "nodes"): _participation_nodes,
     ("eigenmode_participation", "lumped"): _lumped_ratio,
     ("eigenmode_field", "lumped"): _lumped_ratio,
@@ -4870,6 +5052,7 @@ BUILDERS.update(PORT_MODE_BUILDERS)
 VARIANT_BUILDERS = {
     ("driven", "eps_r", "law"): _driven_host_law,
     ("driven", "nodes", "law"): _driven_nodes_law,
+    ("driven", "nodes", "field_probe"): _driven_field_probe_nodes,
     ("eigenmode", "eps_r", "lorentz"): _eigen_beside_law,
     ("eigenmode", "nodes", "lorentz"): _eigen_beside_law,
     **{

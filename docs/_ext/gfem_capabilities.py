@@ -339,12 +339,17 @@ PROBLEMS = {
     "route_phase": Problem("route_phase", "phase.r"),
 }
 #: The rows whose cell-only keys have no ``EXPECTED`` entries of their own:
-#: the raise table's leaves of their row's keys answer for them, by prefix
-#: (the principal shares, which raise by a lumped value, are not among them).
+#: the raise table's leaves of their row's keys answer for them, by prefix.
 CELL_ONLY_LEAVES = {
     "eigenmode_participation": (
         "eigenmode",
-        ("q_port.", "participation.", "bulk_participation.", "sheet_participation."),
+        (
+            "q_port.",
+            "participation.",
+            "bulk_participation.",
+            "principal_participation.",
+            "sheet_participation.",
+        ),
     ),
     "eigenmode_field": ("eigenmode", ("e_fields.0.coefficients",)),
 }
@@ -469,7 +474,6 @@ SOLVERS = {"direct": "direct solver", "bddc_gmres": "BDDC + GMRES"}
 GRID_LABELS = {
     "electrostatic x sheet fill": ("electrostatic", "fill"),
     "piezoelectric x sheet fill": ("piezoelectric", "fill"),
-    "eigenmode mode field x node coordinates": ("eigenmode_field", "nodes"),
     # the shape-gradient refusal of the thermal and conduction forms
     "steady_thermal x node coordinates": ("steady_thermal", "nodes"),
     "transient_thermal x node coordinates": ("transient_thermal", "nodes"),
@@ -678,8 +682,9 @@ RAISES_LABELS = {
         "`jax.jit` or `jax.vmap`"
     ),
     "forward mode": "Forward mode: `jax.jvp` of a solve",
-    "probe x node coordinates": (
-        "A field value at points (`Field.at`), with respect to node coordinates"
+    "adaptive-sweep field x node coordinates": (
+        "A field value at points (`Field.at`) of an adaptive sweep, with respect "
+        "to node coordinates"
     ),
     "electric energy of an adaptive sweep's field": (
         "The electric energy of a field per region (`electric_energy`) of a "
@@ -810,11 +815,13 @@ RAISES_LABELS = {
         "Eigenmode participations, port Q and mode fields solved with "
         "`eigen_tolerance` above 1e-10"
     ),
-    "eigenmode mode-field output x plain periodic model": (
-        "Eigenmode participations, port Q and mode fields of a periodic model"
+    "eigenmode mode-field output x lumped value of a periodic model": (
+        "Eigenmode participations, port Q and mode fields of a periodic model, "
+        "with respect to a lumped value"
     ),
-    "eigenmode mode-field output x Bloch wave vector": (
-        "Eigenmode participations, port Q and mode fields at a Bloch wave vector"
+    "eigenmode mode-field output x lumped value at a Bloch wave vector": (
+        "Eigenmode participations, port Q and mode fields at a Bloch wave "
+        "vector, with respect to a lumped value"
     ),
     "eigenmode mode-field output x member of a cluster": (
         "Eigenmode participations, port Q and mode fields of one mode of a "
@@ -830,10 +837,6 @@ RAISES_LABELS = {
     ),
     "eigenmode q_port of a mode with no voltage on the port": (
         "Port Q of a mode that does not load the port (differentiate `1 / q_port`)"
-    ),
-    "eigenmode principal_participation x lumped value": (
-        "Eigenmode principal participation, with respect to a lumped port's or "
-        "an `Impedance`'s values"
     ),
     **{
         f"TransientThermal {what}": (

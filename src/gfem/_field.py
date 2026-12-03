@@ -166,7 +166,9 @@ class Field:
 
         :math:`B = \nabla \times E / (-i\omega)`. Exact on the discrete
         field: B lives in H(div) of one order lower. Differentiable with
-        respect to the coefficients and ``omega``. A flux of point-sampled
+        respect to the coefficients and ``omega``, and its readings (`at`)
+        with respect to the mesh node coordinates and the points, as those of
+        the electric field. A flux of point-sampled
         :math:`E \times B^* / \mu_0` carries a mesh-periodic bias;
         use `gfem.power_flow` for the power through a surface. Inside a
         perfectly matched layer (`gfem.PML`) it is the curl of the stretched
@@ -212,16 +214,30 @@ class Field:
         )
 
     def at(self, points: Any) -> jax.Array:
-        """The field's values at points, in SI units.
+        r"""The field's values at points, in SI units.
 
         A JAX function of the coefficients: under `jax.grad` the gradient
         flows back into the solve that made the field (material-field
-        gradients of a probed driven field, for example). The points are
-        fixed: perturbing them raises `gfem.NonDifferentiableError`. So does
-        perturbing the mesh node coordinates, except for an H1 field of a 2D
-        mesh: the point stays where it is while the elements move under it,
-        and the reading's derivative includes that transport. Works under
+        gradients of a probed driven field, for example). Works under
         `jax.jit` and `jax.vmap`.
+
+        The reading is also differentiable by the mesh node coordinates and by
+        the points, on one process. The coefficients stay with the material
+        while a fixed point sees the elements move under it, so the derivative
+        by the nodes holds the transport of the value with its element (the
+        covariant Piola map of an H(curl) field, the contravariant one of an
+        H(div) field), and the convective term :math:`-(\nabla F)W` of the
+        field :math:`F` crossing the point under the node velocity :math:`W`.
+        This holds for an H1 field of a 2D or 3D mesh and for the electric
+        field of a driven solve (and its `b`) on a 3D straight mesh, where the
+        node coordinates reach the coefficients through the solve. Points on a
+        face, or moved across one by the nodes, sit where the reading is not
+        smooth: read at element interiors. Perturbing the points raises
+        `gfem.NonDifferentiableError` for an L2 field, a vector field of a 2D
+        mesh and under ranks; perturbing the nodes also raises for a curved
+        mesh, and for the field of an adaptive sweep, whose coefficients are
+        formed from a frozen reduced basis with no node derivative (its
+        points stay differentiable).
 
         A point inside a tetrahedron gets that tetrahedron's value, the same on
         any number of ranks. A point on a face, to round-off, gets the value from

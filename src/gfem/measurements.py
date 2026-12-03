@@ -51,10 +51,12 @@ material-field gradients flow through the solve that made the field) and
 the measurement's own numbers. That includes the normalized mode fields of
 an eigenmode solve, which differentiate with respect to `gfem.MaterialField`
 properties and `gfem.SheetField` fills for an isolated mode (see the
-"Differentiate eigenfrequencies, Q and participation ratios" recipe).
-Mesh-node gradients raise `gfem.NonDifferentiableError`: for a shape
-derivative of a measurement, take finite differences of it over meshes
-moved by `gfem.shape.boundary_morph`.
+"Differentiate eigenfrequencies, Q and participation ratios" recipe), and
+with the mesh node coordinates for a straight mesh with the port surfaces
+held (`gfem.interface_participation` and point reads of an eigenmode field).
+A curved mesh, or a port surface that moves, raises
+`gfem.NonDifferentiableError`; for a shape derivative, move the nodes with
+`gfem.shape.boundary_morph`.
 """
 
 from __future__ import annotations
@@ -246,9 +248,9 @@ def interface_participation(
     `gfem.MaterialField` properties and `gfem.SheetField` fills of an
     isolated mode (see the "Differentiate eigenfrequencies, Q and
     participation ratios" recipe; a mode of a degenerate cluster raises
-    `gfem.DegenerateModeError`). Mesh-node gradients raise
-    `gfem.NonDifferentiableError`: take finite differences of the
-    participation over meshes moved by `gfem.shape.boundary_morph` instead.
+    `gfem.DegenerateModeError`). The mesh node coordinates differentiate too
+    on one process with straight meshes and the port surfaces held (an
+    interface that moves through `gfem.shape.boundary_morph`).
 
     On a result solved across ranks the mode fields are each rank's pieces, and
     the call is collective: every rank makes it with the same arguments and gets

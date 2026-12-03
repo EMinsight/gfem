@@ -41,7 +41,7 @@ GRID = {
     "eigenmode_periodic_plain": (V, V, V, V),
     "eigenmode_periodic_bloch": (V, V, V, V),
     "eigenmode_participation": (V, V, V, V),
-    "eigenmode_field": (V, V, V, R),
+    "eigenmode_field": (V, V, V, V),
     # the energy has node terms; the heat kernel has none
     "electric_energy": (V, V, V, V),
     "dissipated_power": (V, V, V, R),
@@ -175,7 +175,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             ["permittivity and permeability of a Floquet port's half-spaces"],
             2,
         ),
-        ("eigenmode_participation", ["lumped values"], 6),
+        ("eigenmode_participation", ["lumped values"], 7),
         ("eigenmode_field", ["lumped values"], 1),
         ("electric_energy", ["loss tangent"], 1),
         ("electric_energy", ["permittivity-law parameters"], 1),
@@ -377,7 +377,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 106
+    assert len(rows) == 105
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
@@ -391,7 +391,10 @@ def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     assert "route phase x window node coordinates" not in rows
     assert "optical shift x traced loss of the coefficient region" not in rows
     assert rows["law parameter of a blend's end"]["error"] == "NonDifferentiableError"
-    assert rows["probe x node coordinates"]["error"] == "NonDifferentiableError"
+    assert (
+        rows["adaptive-sweep field x node coordinates"]["error"]
+        == "NonDifferentiableError"
+    )
     heat = rows["heat_flow x node coordinates"]
     assert heat["error"] == "NonDifferentiableError"
     assert heat["label"].startswith("The heat through a surface")

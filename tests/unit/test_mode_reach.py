@@ -20,31 +20,20 @@ from gfem._linalg.layout import ONE_PROCESS
 
 def test_the_reach_blocker_is_the_first_condition_in_order():
     loose = gfem.SolverOptions(eigen_tolerance=1e-6)
-    assert (
-        blocker(loose, "iterative", wave_vector=(1.0, 0.0, 0.0), periodic=True)
-        == "wave_vector"
-    )
-    assert blocker(loose, "iterative", wave_vector=None, periodic=True) == "periodic"
     cuda = gfem.SolverOptions(device="cuda", eigen_tolerance=1e-6)
-    assert blocker(cuda, "iterative", wave_vector=None, periodic=False) == "device"
-    assert blocker(loose, "iterative", wave_vector=None, periodic=False) == "linear"
-    assert blocker(loose, "direct", wave_vector=None, periodic=False) == "tolerance"
+    assert blocker(cuda, "iterative") == "device"
+    assert blocker(loose, "iterative") == "linear"
+    assert blocker(loose, "direct") == "tolerance"
     default = gfem.SolverOptions()
     assert default.eigen_tolerance <= FIELD_TOLERANCE
-    assert blocker(default, "direct", wave_vector=None, periodic=False) is None
+    assert blocker(default, "direct") is None
 
 
 def test_the_polish_subset_ignores_a_loose_eigen_tolerance():
     # the forward polishes at any tolerance; only mode-field gradients need it
     loose = gfem.SolverOptions(eigen_tolerance=1e-6)
-    assert (
-        blocker(loose, "direct", wave_vector=None, periodic=False, tolerance=False)
-        is None
-    )
-    assert (
-        blocker(loose, "iterative", wave_vector=None, periodic=False, tolerance=False)
-        == "linear"
-    )
+    assert blocker(loose, "direct", tolerance=False) is None
+    assert blocker(loose, "iterative", tolerance=False) == "linear"
 
 
 def test_threshold_is_the_isolation_gap_or_cluster_rtol_if_larger():

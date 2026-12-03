@@ -1,5 +1,14 @@
 # Release notes
 
+## Unreleased
+
+Design workflow:
+
+- **Point reads by nodes.** `Field.at` of a driven or eigen H(curl) or H(div) field differentiates with respect to the node coordinates and the points on straight 3D meshes ({doc}`../recipes/shape-gradient`).
+- **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
+- **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
+- **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
+
 ## 0.3.0 (2026-12-03)
 
 Get started:

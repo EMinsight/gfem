@@ -59,9 +59,9 @@ def seed_solves(monkeypatch):
     solves = [0]
     solve = EigenOperator.solve
 
-    def counted(self, b):
+    def counted(self, b, **kwargs):
         solves[0] += 1
-        return solve(self, b)
+        return solve(self, b, **kwargs)
 
     seen = []
 

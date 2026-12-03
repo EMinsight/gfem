@@ -77,17 +77,42 @@ A channel with contribution `1 / Q_i` limits the energy relaxation time to
 ## Gradients
 
 The whole budget differentiates with respect to the materials, the sheet
-fill and the {term}`lumped values <lumped value>`. Every term but `1 / q` is
-read from the mode fields, so it needs an isolated mode (see
-{doc}`eigenmode-gradient`). With respect to the mesh node coordinates,
-everything differentiates except the unmeshed layers:
+fill, the {term}`lumped values <lumped value>` and the mesh node coordinates.
+Every term but `1 / q` is read from
+the mode fields, so it needs an isolated mode (see {doc}`eigenmode-gradient`).
 
-- `1 / q`, `1 / q_port`, `bulk_participation` and `principal_participation`
-  differentiate with respect to the node coordinates too.
-- `interface_participation` raises `gfem.NonDifferentiableError` with respect
-  to the node coordinates: take finite differences over re-solves on meshes
-  moved by {py:obj}`gfem.shape.boundary_morph`, which keep the topology.
+Differentiate the interface participation against the shape of a qubit's pad
+by `jax.grad` over the node coordinates that {py:obj}`gfem.shape.boundary_morph` moves. `qubit`
+is a model whose pad has the boundary `"pad_wall"` and the surface `"metal"`:
+
+```python
+import jax
+import jax.numpy as jnp
+
+import gfem
+
+morph = gfem.shape.boundary_morph(qubit, "pad_wall")
+
+
+def ma_loss(dw):
+    """The pad's metal-air 1 / Q when its walls move out by dw metres."""
+    moved = qubit.replace(mesh=morph(dw * jnp.ones(morph.n_params)))
+    modes = gfem.solve(moved, gfem.Eigenmode(target=5e9, n_modes=2))
+    return gfem.interface_participation(modes, "metal", **layer, kind="MA").inverse_q[0]
+
+
+grad = jax.grad(ma_loss)(0.0)  # 1/Q per metre of pad growth
+```
+
+- `1 / q`, `1 / q_port`, `bulk_participation`, `principal_participation` and
+  `gfem.interface_participation` differentiate with respect to the node
+  coordinates; so do `e_field` and `field.at`, which `interface_participation`
+  reads. Every port surface is held where it was imported.
+- The mesh must be straight and keep its topology: `boundary_morph` does.
+  Curved meshes raise `gfem.CurvedMeshUnsupportedError`.
 - The layer's own thickness, permittivity and loss tangent differentiate.
+- `principal_participation` also differentiates with respect to the lumped
+  values.
 - A gradient through an infinite `q_port` raises
   `gfem.NonDifferentiableError`; differentiate `1 / q_port` instead.
 

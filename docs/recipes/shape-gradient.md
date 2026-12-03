@@ -93,12 +93,12 @@ How gfem itself is checked: {doc}`../verification`.
 
 - Participation ratios and port Q of an eigenmode differentiate with
   respect to the node coordinates, for an isolated mode (see
-  {doc}`eigenmode-gradient`). The mode field itself (`e_field`, `field.at`,
-  `gfem.interface_participation`) does not: it raises
-  `gfem.NonDifferentiableError`; take finite differences over moved meshes.
-- Measurements on result fields (`Field.at`, `gfem.interface_participation`)
-  raise with respect to the node coordinates, because the field's mesh is the
-  solve's mesh. To differentiate through the field values only, with the
+  {doc}`eigenmode-gradient`), and so does its normalized field (`e_field`,
+  `field.at`, `gfem.interface_participation`) on a straight 3D mesh.
+- `Field.at` of a driven H(curl) or H(div) field differentiates with respect
+  to the node coordinates and the points on a straight 3D mesh. Other
+  measurements on result fields raise with respect to the node coordinates,
+  because the field's mesh is the solve's mesh. To differentiate through the field values only, with the
   measurement's own geometry held fixed, freeze it:
   `dataclasses.replace(field, mesh=jax.lax.stop_gradient(field.mesh))`.
 - `result.energy` of an electrostatic problem differentiates with respect to

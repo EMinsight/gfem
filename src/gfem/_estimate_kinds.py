@@ -152,10 +152,7 @@ def mode_field_reach(options: SolverOptions) -> str | None:
     linear = ResolvedLinearSolver.resolve(
         options, default="direct", problem="eigenmode"
     ).kind
-    # refine_mesh refuses a Floquet port, a Bloch wave vector and a periodic
-    # model before any estimate, so neither of those conditions can block
-    # here: they have no text, and reaching one raises KeyError
-    why = blocker(options, linear, wave_vector=None, periodic=False)
+    why = blocker(options, linear)
     if why is None:
         return None
     return {

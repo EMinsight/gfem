@@ -1,9 +1,9 @@
 """Mode-field reach: the options that leave mode fields out, the isolated modes.
 
 A solve's mode fields differentiate only on the CPU with the direct linear
-solver, without a Bloch wave vector or a periodic pair, and at
-``SolverOptions.eigen_tolerance`` at most `FIELD_TOLERANCE`; `blocker` names
-the reach blocker, the first of these conditions a solve fails (the polish
+solver, and at ``SolverOptions.eigen_tolerance`` at most `FIELD_TOLERANCE`
+(periodic pairs and a Bloch wave vector included); `blocker` names the reach
+blocker, the first of these conditions a solve fails (the polish
 subset leaves the tolerance out).
 
 A found mode's mode fields differentiate, and the forward polishes it, only
@@ -50,30 +50,24 @@ ISOLATED = 1e-4
 FIELD_TOLERANCE = 1e-10
 
 #: A condition that leaves mode fields out of reach.
-Blocker = Literal["wave_vector", "periodic", "device", "linear", "tolerance"]
+Blocker = Literal["device", "linear", "tolerance"]
 
 
 def blocker(
     options: SolverOptions,
     linear: str,
     *,
-    wave_vector: object,
-    periodic: bool,
     tolerance: bool = True,
 ) -> Blocker | None:
     """The reach blocker: the first condition leaving mode fields out, or ``None``.
 
-    In this order: a Bloch ``wave_vector`` (not ``None``), a ``periodic``
-    pair, a device other than the CPU, a ``linear`` solver kind other than
-    ``"direct"`` (as resolved by the caller), and an
-    ``options.eigen_tolerance`` above `FIELD_TOLERANCE`. With ``tolerance``
-    false, the last is left out: the polish subset, where the forward
-    polishes its isolated modes.
+    In this order: a device other than the CPU, a ``linear`` solver kind
+    other than ``"direct"`` (as resolved by the caller), and an
+    ``options.eigen_tolerance`` above `FIELD_TOLERANCE`. Periodic pairs and
+    a Bloch wave vector do not block: the adjoint runs in the solve space
+    with a transposed solve. With ``tolerance`` false, the last is left
+    out: the polish subset, where the forward polishes its isolated modes.
     """
-    if wave_vector is not None:
-        return "wave_vector"
-    if periodic:
-        return "periodic"
     if options.device != "cpu":
         return "device"
     if linear != "direct":

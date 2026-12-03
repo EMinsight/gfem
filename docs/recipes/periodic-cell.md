@@ -165,6 +165,9 @@ grad = jax.grad(lowest_band)(jnp.full(n, 9.0))  # Hz per unit eps_r
 ```
 
 - {py:obj}`gfem.shape.boundary_morph` moves a node and its partner together.
+- Mode fields differentiate ({doc}`eigenmode-gradient`); a Bloch read
+  such as $\mathrm{Re}\,E_y$ jumps where the largest coefficient, which fixes
+  the phase, changes index.
 - `wave_vector` differentiates in a driven solve only ({doc}`floquet-ports`).
 - A pixel design takes {py:obj}`gfem.design.LayerGrid` with
   `periodic=(True, False)`; the pitch must divide the period.
@@ -202,8 +205,8 @@ How gfem itself is checked: {doc}`../verification`.
 ## Limits
 
 - **Oblique absorbers.** A {py:obj}`gfem.Absorbing` face reflects oblique waves
-  $(1 - \cos\theta) / (1 + \cos\theta)$ in amplitude (7 % at 30°). A driven
-  solve warns with {py:obj}`gfem.ObliqueAbsorberWarning`; an eigenmode solve
+  $(1 - \cos\theta) / (1 + \cos\theta)$ in amplitude (7 % at 30°); a driven
+  solve warns ({py:obj}`gfem.ObliqueAbsorberWarning`), an eigenmode solve
   does not. Use a {py:obj}`gfem.FloquetPort` or a
   {term}`perfectly matched layer` ({doc}`perfectly-matched-layer`).
 - **Translations only**, one to three pairs.
@@ -211,8 +214,7 @@ How gfem itself is checked: {doc}`../verification`.
 - **Unsupported.** `gfem.Electrostatic` and `gfem.interface_participation` on a
   paired face raise; move nodes only through {py:obj}`gfem.shape.boundary_morph`.
 - **One process.** `gfem.band_diagram` runs on one process, under `jax.grad` but
-  not `jax.jit` or `jax.vmap`; a gradient through an eigenmode's field raises,
-  so use `frequency` and `q`.
+  not `jax.jit` or `jax.vmap`.
 
 ## Next
 
