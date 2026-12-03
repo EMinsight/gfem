@@ -9,6 +9,7 @@ for the Jones vectors :math:`(1, 0)` (:math:`\hat q = \hat\theta`) and
 the critical angle, with a ground plane, and with a magnetic layer.
 """
 
+import itertools
 import math
 
 import numpy as np
@@ -61,7 +62,7 @@ def _points(background, n=12):
             rng.uniform(-1, 1, (n, 2)) * UM,
             rng.uniform(a, b, n),
         ]
-        for a, b in zip(edges[:-1], edges[1:], strict=True)
+        for a, b in itertools.pairwise(edges)
     ]
     return np.concatenate(points)
 
@@ -69,7 +70,7 @@ def _points(background, n=12):
 @pytest.mark.parametrize("name", list(STACKS))
 def test_partial_waves_equal_the_stack_wave_per_direction(name):
     background, above = STACKS[name]
-    theta = THETA[THETA < math.pi / 2] if above else THETA
+    theta = THETA[THETA <= 1.5] if above else THETA
     phi = PHI[: len(theta)] if above else PHI
     waves = StackWave.partial_waves(background, F, theta, phi)
     points = _points(background)
@@ -78,15 +79,18 @@ def test_partial_waves_equal_the_stack_wave_per_direction(name):
     worst = 0.0
     for i, (t, p) in enumerate(zip(theta, phi, strict=True)):
         for col, jones in enumerate(((1.0, 0.0), (0.0, -1.0))):
-            wave = gfem.PlaneWave("w", theta=math.pi - t, phi=p + math.pi, polarization=jones)
+            wave = gfem.PlaneWave(
+                "w", theta=math.pi - t, phi=p + math.pi, polarization=jones
+            )
             ref = StackWave(background, wave, F).electric(points)
             # field magnitude is up to ~3 (evanescent and standing waves)
-            worst = max(worst, np.abs(got[i, :, :, col] - ref).max() / np.abs(ref).max())
+            worst = max(
+                worst, np.abs(got[i, :, :, col] - ref).max() / np.abs(ref).max()
+            )
     # round-off: both solve the same 2n x 2n system (cond of a lossless Fresnel
     # stack below ~1e2) in LAPACK, phases below ~15 rad: ~1e2 * 2.2e-16 * 15;
     # gate 1e-12, two orders of margin over that bound
     assert worst < 1e-12, worst
-    print(f"partial waves vs StackWave, {name}: worst {worst:.2e}")
 
 
 def test_the_half_space_of_a_direction_sets_its_permeability():

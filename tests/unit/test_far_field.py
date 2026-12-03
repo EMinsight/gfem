@@ -9,6 +9,7 @@ tests/verification/test_far_field.py.
 import math
 
 import free_space_cases as fsc
+import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
@@ -288,18 +289,18 @@ def test_far_field_needs_the_background(split):
         gfem.far_field(result, "d", 0.0, 0.0, model=model)
 
 
-def test_far_field_refuses_a_layered_or_lossy_exterior(split):
+def test_far_field_refuses_a_lossy_exterior_or_layer(split):
     model, result = _split_solve(split)
-    layered = model.replace(
-        background=gfem.Background(
-            [gfem.Material(), gfem.Material(eps_r=2.0)], interfaces=[0.0]
-        )
-    )
-    with pytest.raises(NotImplementedError, match="layered background"):
-        gfem.far_field(result, "d", 0.0, 0.0, model=layered)
     lossy = model.replace(background=gfem.Material(tan_delta=0.1))
     with pytest.raises(NotImplementedError, match="lossy exterior"):
         gfem.far_field(result, "d", 0.0, 0.0, model=lossy)
+    layered = model.replace(
+        background=gfem.Background(
+            [gfem.Material(tan_delta=0.1), gfem.Material()], interfaces=[0.5 * fsc.UM]
+        )
+    )
+    with pytest.raises(NotImplementedError, match=r"lossy exterior.*layer 0"):
+        gfem.far_field(result, "d", 0.0, 0.0, model=layered)
 
 
 def test_far_field_refuses_a_layer_that_is_not_the_exterior_medium(split):
@@ -429,7 +430,7 @@ def test_a_lossless_scatterer_meets_the_optical_theorem(block):
     theta, phi, weights = _sphere()
     ff = gfem.far_field(result, "w", theta, phi, model=model)
     e0 = 2.0
-    intensity = e0**2 / (2 * ff.impedance)
+    intensity = e0**2 / (2 * float(ff.impedance[0, 0]))
     # the scattered power: the residual flux, and the radar cross section
     scattering = float(ff.radiated_power[0]) / intensity
     integrated = float(np.sum(np.asarray(ff.rcs[0]) * weights)) / (4 * math.pi)
@@ -438,3 +439,294 @@ def test_a_lossless_scatterer_meets_the_optical_theorem(block):
     forward = gfem.far_field(result, "w", 0.0, 0.0, model=model)
     extinction = -4 * math.pi / fsc.K0 * float(np.imag(forward.e_theta[0])) / e0
     assert extinction == pytest.approx(scattering, rel=5e-2)
+
+
+# --- over a background stack -------------------------------------------------------
+
+#: The interface of the half-space cases, um (a grid plane of the cells = 4 mesh).
+INTERFACE = 0.5 * fsc.UM
+#: Dipoles over the interface, 0.21 um above it (z normal, x tangential).
+STACK_AT = np.array([0.47, 0.53, 0.71]) * fsc.UM
+STACK_CELLS, STACK_PML = 6, 1 / 3
+AIR = gfem.Material()
+#: name: (lower material, closed form's eps and mu).
+HALF_SPACES = {
+    "glass": gfem.Material(eps_r=2.25),
+    "magnetic": gfem.Material(eps_r=1.125, mu_r=2.0),
+}
+
+
+def _stack_volume(c):
+    layer = "lower" if c[2] < 0.5 else "air"
+    return layer if ((c > 0) & (c < 1)).all() else f"pml_{layer}"
+
+
+@pytest.fixture(scope="module", params=list(HALF_SPACES))
+def half_space(request, tmp_path_factory):
+    """A z and an x dipole above a half-space (the same index 1.5 either way)."""
+    lower = HALF_SPACES[request.param]
+    path = pml_cases.box(
+        tmp_path_factory.mktemp("stack") / "half.msh",
+        pml_cases.SIDES,
+        thickness=STACK_PML,
+        cells=STACK_CELLS,
+        volume=_stack_volume,
+    )
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={
+            "lower": lower,
+            "air": AIR,
+            "pml_lower": lower,
+            "pml_air": AIR,
+        },
+        pml=gfem.PML(["pml_lower", "pml_air"]),
+        background=gfem.Background([lower, AIR], interfaces=[INTERFACE]),
+    )
+    dipoles = [
+        gfem.ElectricDipole("v", position=STACK_AT, moment=(0, 0, P)),
+        gfem.ElectricDipole("h", position=STACK_AT, moment=(P, 0, 0)),
+    ]
+    problem = gfem.Driven(fsc.F0, sources=dipoles, keep_fields=True)
+    return model, gfem.solve(model, problem, options=ORDER2), lower
+
+
+def _reference(rhat, moment, lower):
+    return fsc.half_space_far_field(
+        rhat,
+        STACK_AT,
+        np.asarray(moment, float),
+        interface=INTERFACE,
+        eps=lower.eps_r,
+        mu=lower.mu_r,
+    )
+
+
+def _split_angles(n):
+    """Polar angles above and below the grid, off the plane and the axis."""
+    up = np.linspace(0.05, math.pi / 2 - 0.05, n)
+    return up, math.pi - up[::-1]
+
+
+def _hemisphere_sphere(n=16):
+    """Gauss-Legendre in cos(theta) on each hemisphere, a uniform phi grid.
+
+    The weights sum to 4 pi; the polar grid is split at the interface's
+    horizon so that the critical angle's kink sits in one hemisphere.
+    """
+    x, w = np.polynomial.legendre.leggauss(n)
+    theta = np.concatenate([np.arccos((x + 1) / 2), np.arccos((x - 1) / 2)])
+    weights = np.concatenate([w / 2, w / 2])
+    phi = np.arange(2 * n) * math.pi / n
+    return (
+        theta[:, None],
+        phi[None, :],
+        weights[:, None] * np.full(2 * n, math.pi / n)[None, :],
+    )
+
+
+#: Error of the pattern relative to each half-space's peak. Measured
+#: 2026-12-03, order 2, 6 cells per um, PML 2/6 um (glass, magnetic): 4.5 %,
+#: 3.9 % at the worst of (z, x dipole) x (above, below). On 4 cells per um
+#: (PML 0.5 um) the same case measured up to 15.5 % (glass), so the pattern
+#: is mesh-limited, like the image test's 4.5-9 %. Gate 1.7 x measured.
+PATTERN_GATE = 0.08
+
+
+def test_a_dipole_over_a_half_space_radiates_its_fresnel_pattern(half_space):
+    model, result, lower = half_space
+    phi = np.linspace(0.0, 2 * math.pi, 5)[:, None]
+    worst = {}
+    for name, moment in (("v", (0, 0, P)), ("h", (P, 0, 0))):
+        for half, theta in zip(("above", "below"), _split_angles(6), strict=True):
+            ff = gfem.far_field(result, name, theta, phi, model=model)
+            rhat, that, phat = _basis(theta, phi)
+            exact = _reference(rhat, moment, lower)
+            peak = np.linalg.norm(exact, axis=-1).max()
+            error = np.hypot(
+                np.abs(ff.e_theta[0] - np.sum(exact * that, -1)),
+                np.abs(ff.e_phi[0] - np.sum(exact * phat, -1)),
+            ).max()
+            worst[name, half] = error / peak
+    assert max(worst.values()) < PATTERN_GATE, worst
+
+
+#: Integral of U (16 Gauss-Legendre nodes per hemisphere in cos theta, 32
+#: azimuths) against the radiated power. Measured 2026-12-03, order 2, 6
+#: cells per um (glass, magnetic; z, x dipole): +1.1 %, -0.5 %, -1.0 %,
+#: +0.2 %. It holds the discretization of U (the pattern's few percent) and
+#: the quadrature across the critical angle's kink (9e-4 measured on the
+#: closed form at 16 nodes). Gate 3 %, like the homogeneous test.
+POWER_GATE = 3e-2
+
+
+def test_the_intensity_over_a_half_space_integrates_to_the_radiated_power(half_space):
+    model, result, _ = half_space
+    theta, phi, weights = _hemisphere_sphere()
+    for name in ("v", "h"):
+        ff = gfem.far_field(result, name, theta, phi, model=model)
+        total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
+        radiated = float(ff.radiated_power[0])
+        assert total == pytest.approx(radiated, rel=POWER_GATE)
+        # a lossless layer: the residual flux is the emitted power
+        emitted = float(result.emitted_power[name][0])
+        assert radiated == pytest.approx(emitted, rel=1e-8)
+
+
+def test_the_impedance_of_a_direction_is_its_half_spaces(half_space):
+    model, result, lower = half_space
+    theta = np.array([0.4, math.pi / 2, 2.5])
+    ff = gfem.far_field(result, "v", theta, 0.3, model=model)
+    eta0 = 376.730313412
+    air = eta0
+    low = eta0 * math.sqrt(lower.mu_r / lower.eps_r)
+    # the horizon reads the top layer
+    np.testing.assert_allclose(ff.impedance, [air, air, low], rtol=1e-6)
+    assert ff.impedance.shape == (3,)
+    # exact grazing is assigned, not computed
+    assert complex(ff.e_theta[0, 1]) == 0
+    assert complex(ff.e_phi[0, 1]) == 0
+
+
+def _peak_difference(a, b):
+    """The largest vector difference of two amplitudes over their peak."""
+    scale = np.hypot(np.abs(a.e_theta), np.abs(a.e_phi)).max()
+    return float(
+        np.hypot(np.abs(a.e_theta - b.e_theta), np.abs(a.e_phi - b.e_phi)).max() / scale
+    )
+
+
+#: Two layers of one material, on the stack path, against the homogeneous
+#: path: the same physics, summed differently. Per-layer phases (at most 13
+#: rad, 1.5e-15 each) over a cancelling sum (at most 1e2) make 1e-13 at worst;
+#: gate 1e-10 of the peak. Measured 2026-12-03 (order 2, 4 cells per um):
+#: 7.2e-16 for the dipole in a box, 6.7e-16 for the PEC ground against its
+#: image. Any mapping, sign or permeability slip in the stack path is O(1).
+IDENTITY_GATE = 1e-10
+STACK_OF_AIR = gfem.Background([AIR, AIR], interfaces=[INTERFACE])
+
+
+def test_a_stack_of_one_material_equals_the_homogeneous_far_field(dipole):
+    model, result = dipole
+    # off the horizon, where the stack path assigns zero
+    theta = np.linspace(0.1, math.pi - 0.1, 8)
+    phi = np.linspace(0.0, 2 * math.pi, 5)[:, None]
+    plain = gfem.far_field(result, "d", theta, phi, model=model)
+    stack = gfem.far_field(
+        result, "d", theta, phi, model=model.replace(background=STACK_OF_AIR)
+    )
+    difference = _peak_difference(plain, stack)
+    assert difference < IDENTITY_GATE
+    np.testing.assert_allclose(stack.impedance, plain.impedance)
+    np.testing.assert_allclose(stack.radiated_power, plain.radiated_power)
+
+
+@pytest.fixture(scope="module", params=["PEC", "PMC"])
+def grounded_dipole(request, grounded):
+    wall = getattr(gfem, request.param)
+    model = _vacuum(grounded, boundaries=[wall("ground")])
+    r0 = np.array([0.47, 0.53, 0.21]) * fsc.UM
+    dipoles = [
+        gfem.ElectricDipole("v", position=r0, moment=(0, 0, P)),
+        gfem.ElectricDipole("h", position=r0, moment=(P, 0, 0)),
+    ]
+    problem = gfem.Driven(fsc.F0, sources=dipoles, keep_fields=True)
+    return request.param, model, gfem.solve(model, problem, options=ORDER2)
+
+
+def test_a_stack_over_a_ground_equals_the_image_far_field(grounded_dipole):
+    kind, model, result = grounded_dipole
+    if kind != "PEC":
+        pytest.skip("the stack's ground plane is a perfect conductor")
+    stacked = model.replace(
+        background=gfem.Background([AIR, AIR], interfaces=[INTERFACE], ground=0.0)
+    )
+    theta = np.linspace(0.05, 1.5, 7)
+    phi = np.linspace(0.0, 2 * math.pi, 5)[:, None]
+    worst = 0.0
+    for name in ("v", "h"):
+        image = gfem.far_field(result, name, theta, phi, model=model)
+        stack = gfem.far_field(result, name, theta, phi, model=stacked)
+        worst = max(worst, _peak_difference(image, stack))
+    assert worst < IDENTITY_GATE
+
+
+# --- refusals over a stack ---------------------------------------------------------
+
+
+def test_far_field_refuses_a_layer_off_the_stack(split):
+    model, result = _split_solve(split)
+    # the 'air' region lies below 0.75 um, where the stack says glass
+    off = model.replace(
+        background=gfem.Background(
+            [gfem.Material(eps_r=2.25), AIR], interfaces=[0.75 * fsc.UM]
+        )
+    )
+    with pytest.raises(ValueError, match=r"region 'air'.*layer 0 \(z from -inf to 7"):
+        gfem.far_field(result, "d", 0.0, 0.0, model=off)
+
+
+def test_far_field_refuses_a_pmc_wall_over_a_stack(grounded_dipole):
+    kind, model, result = grounded_dipole
+    if kind != "PMC":
+        pytest.skip("the PEC wall is the undeclared-ground case")
+    stacked = model.replace(background=STACK_OF_AIR)
+    with pytest.raises(NotImplementedError, match=r"PMC wall"):
+        gfem.far_field(result, "v", 0.5, 0.0, model=stacked)
+
+
+def test_far_field_refuses_an_undeclared_ground_under_a_stack(grounded_dipole):
+    kind, model, result = grounded_dipole
+    if kind != "PEC":
+        pytest.skip("the PMC wall is the unsupported-wall case")
+    stacked = model.replace(background=STACK_OF_AIR)
+    with pytest.raises(ValueError, match=r"Background\(ground="):
+        gfem.far_field(result, "v", 0.5, 0.0, model=stacked)
+
+
+def test_a_direction_below_a_stack_ground_plane_is_refused(grounded_dipole):
+    kind, model, result = grounded_dipole
+    if kind != "PEC":
+        pytest.skip("the stack's ground plane is a perfect conductor")
+    stacked = model.replace(
+        background=gfem.Background([AIR, AIR], interfaces=[INTERFACE], ground=0.0)
+    )
+    with pytest.raises(ValueError, match=r"PEC ground plane.*below it"):
+        gfem.far_field(result, "v", 2.0, 0.0, model=stacked)
+
+
+def test_far_field_refuses_traced_stack_planes(half_space):
+    import jax
+
+    model, result, lower = half_space
+
+    def objective(height):
+        background = gfem.Background([lower, AIR], interfaces=[height])
+        ff = gfem.far_field(
+            result, "v", 0.5, 0.0, model=model.replace(background=background)
+        )
+        return jnp.abs(ff.e_theta[0])
+
+    with pytest.raises(gfem.NonDifferentiableError, match="planes"):
+        jax.grad(objective)(INTERFACE)
+
+
+def test_the_radar_cross_section_is_a_power_ratio_over_a_stack():
+    # F = 1 V in two half-spaces, E_0 = 2 V/m from the layer of impedance 100 ohm:
+    # sigma = 4 pi U / I_inc with U = |F|^2 / (2 eta), I_inc = E_0^2 / (2 eta_in)
+    eta = np.array([[100.0, 250.0]])
+    ff = gfem.FarField(
+        frequency=(1e14,),
+        theta=np.zeros(2),
+        phi=np.zeros(2),
+        e_theta=jnp.ones((1, 2), complex),
+        e_phi=jnp.zeros((1, 2), complex),
+        radiated_power=jnp.ones(1),
+        accepted_power=None,
+        incident_power=None,
+        incident_amplitude=jnp.array([2.0]),
+        impedance=eta[0],
+        incident_impedance=100.0,
+    )
+    expected = 4 * math.pi * (1 / (2 * eta[0])) / (4 / (2 * 100.0))
+    np.testing.assert_allclose(ff.rcs[0], expected, rtol=1e-14)

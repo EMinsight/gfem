@@ -71,8 +71,10 @@ class FarField:
     Under :math:`e^{+i\omega t}` the field far from the sources is
     :math:`E(r\hat r) \approx F(\hat r)\,e^{-ikr}/r`, with :math:`k` and
     :math:`\eta` of the exterior medium and the phase referred to the
-    model's origin (`gfem.conventions`, Far fields). Every array has the
-    kept frequencies first, then the broadcast shape of ``theta`` and
+    model's origin (`gfem.conventions`, Far fields). Over a layered
+    background each direction reads the half-space it points into: the top
+    layer for :math:`\hat r_z \ge 0`, the bottom one below. Every array has
+    the kept frequencies first, then the broadcast shape of ``theta`` and
     ``phi``.
 
     Attributes:
@@ -277,6 +279,18 @@ def far_field(
     far field is that of the sources and their images, in the half-space
     above the plane only.
 
+    Over a background with several layers (a lossless half-space, a finite
+    stack, a stack over a PEC ground plane declared as
+    ``Background(ground=...)``) the test field :math:`w` is the stack's own
+    total field for the plane wave arriving from :math:`\hat r`, incident,
+    reflected and transmitted waves in every layer, and each layer element
+    weighs its :math:`1/\mu_r`; no image is added, the field meets the wall.
+    :math:`F` is defined with the :math:`k` of the half-space :math:`\hat r`
+    points into, and is exactly zero on the stack's horizon
+    (:math:`|\hat r_z| \le 10^{-12}`), where what remains is guided and
+    lateral power. :math:`P_\mathrm{rad}` counts every channel, guided
+    power included (see `FarField.directivity`).
+
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same far field.
 
@@ -328,10 +342,17 @@ def far_field(
             port, sheet, wall or scatterer is in that layer or outside the
             side; the layer meets a boundary of the solve domain that is not
             one flat PEC or PMC ground plane; a direction points below the
-            ground plane.
-        NotImplementedError: A layered background (a dielectric or layered
-            half-space) or a lossy one; ``name`` is a `gfem.PolarizationSource`.
-        NonDifferentiableError: ``theta`` or ``phi`` is traced; and, while
+            ground plane; over a layered background, an element of the layer
+            that is not the stack's layer at its height (the message names
+            the region, the layer and its :math:`z` range), or a horizontal PEC
+            face under the stack that ``Background(ground=...)`` does not
+            declare.
+        NotImplementedError: A lossy background or a lossy layer of a
+            layered one; a PMC or other wall the layer meets over a layered
+            background; ``name`` is a `gfem.PolarizationSource`.
+        NonDifferentiableError: ``theta`` or ``phi`` is traced; the planes of
+            a layered background (the interfaces and the ground) are traced;
+            and, while
             `jax.grad` traces it, the field's ``omega`` or a design in
             `power_flow`'s layer; and the node coordinates of an incident
             column on a result of a distributed solve. Every output is
@@ -654,18 +675,20 @@ class _FarFieldKernel(RoleKernel):
         zero its limit is: assigned, not solved.
         """
         layer = self.layer
+        stack = layer.stack
+        assert stack is not None  # noqa: S101 - the caller's branch
         theta, phi = self.basis[3:]
         n_dir = len(theta)
         keep = np.flatnonzero(np.abs(self.basis[0][:, 2]) > _GRAZING)
         bary, weights = ff.rule(self.order)
         waves = (
             StackWave.partial_waves(
-                layer.stack, omega / (2 * math.pi), theta[keep], phi[keep]
+                stack, omega / (2 * math.pi), theta[keep], phi[keep]
             )
             if len(keep)
             else None
         )
-        mu = np.array([number(m.mu_r) for m in layer.stack.layers])
+        mu = np.array([number(m.mu_r) for m in stack.layers])
 
         def function(corners: Any, e: Any, curl: Any) -> Any:
             out = jnp.zeros((n_dir, 2), complex)

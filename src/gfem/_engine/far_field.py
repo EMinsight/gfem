@@ -326,7 +326,7 @@ def stack_amplitudes(
         chi=chi,
         bary=bary,
         weights=weights,
-        mu=jnp.asarray(mu[layer_of]),
+        mu=mu[layer_of],
     )
     per_tet = len(bary)
     point_layer = np.repeat(layer_of, per_tet)
