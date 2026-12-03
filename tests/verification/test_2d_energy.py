@@ -431,6 +431,10 @@ def test_ez_loss_identity_in_a_lossy_core(driven):
     absorbed = 0.5 * omega_of(field) * epsilon_0 * CORE_EPS * CORE_TAN
     absorbed *= integral * built.scale**2
     assert 2 * omega_of(field) * CORE_TAN * energy == pytest.approx(absorbed, rel=RTOL)
+    # the same identity against the library's loss measurement (same tolerance:
+    # two quadratures of one discrete form, equal to the direct solver's residual)
+    lost = float(gfem.dissipated_power(field, model=model)["core"])
+    assert 2 * omega_of(field) * CORE_TAN * energy == pytest.approx(lost, rel=RTOL)
 
 
 def test_hz_loss_identity_in_a_lossy_core(driven):
@@ -447,6 +451,9 @@ def test_hz_loss_identity_in_a_lossy_core(driven):
     # 1/2 Im(1/eps) / (omega eps0) int |grad Hz|^2 dA, scale-invariant
     absorbed = 0.5 * (1 / eps).imag / (omega * epsilon_0) * integral
     assert 2 * omega * CORE_TAN * energy == pytest.approx(absorbed, rel=RTOL)
+    # the same identity against the library's loss measurement, same tolerance
+    lost = float(gfem.dissipated_power(field, model=model)["core"])
+    assert 2 * omega * CORE_TAN * energy == pytest.approx(lost, rel=RTOL)
 
 
 def omega_of(field):

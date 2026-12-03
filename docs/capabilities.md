@@ -133,7 +133,7 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Measurements | {py:obj}`gfem.power_flow`, {py:obj}`gfem.dissipated_power`, {py:obj}`gfem.electric_energy` | No | Matrix (energy, loss rows) | {doc}`recipes/measurements` |
+| Measurements | {py:obj}`gfem.power_flow`, {py:obj}`gfem.dissipated_power`, {py:obj}`gfem.electric_energy`, {py:obj}`gfem.region_mean`, {py:obj}`gfem.element_mean` | No; on a 2D model power flow, loss, energy and area means work, in W/m and J/m | Matrix (energy, loss rows) | {doc}`recipes/measurements` |
 
 ## Solvers
 
@@ -199,7 +199,7 @@ returning a wrong value:
 | **Designs at wave ports** | Renormalize S where a port meets a fixed line; eigenmode solves raise {py:obj}`gfem.PortGeometryError` | {doc}`recipes/port-mode-gradient` |
 | **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses line ports and a traced `mu_r`. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
 | **Group index and dispersion** | `PortMode` results only; not differentiable | {doc}`recipes/waveguide-dispersion` |
-| **2D models** | Normal incidence, one polarization; uniform driven sweep and piezo/mechanics only | {doc}`recipes/2d-models` |
+| **2D models** | Normal incidence, one polarization; uniform driven sweep and piezo/mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
 | **Dispersive materials** | Isotropic laws only; a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process, non-periodic models | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
