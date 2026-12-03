@@ -145,9 +145,9 @@ def solved_eps(monkeypatch):
     solves = [0]
     solve = EigenOperator.solve
 
-    def counted(self, b):
+    def counted(self, b, **kwargs):
         solves[0] += 1
-        return solve(self, b)
+        return solve(self, b, **kwargs)
 
     seen = []
 
@@ -230,11 +230,11 @@ def test_a_failed_shift_solve_raises_its_own_error(mesh, monkeypatch, petsc_opti
     solve = EigenOperator.solve
     calls = [0]
 
-    def failing(self, b):
+    def failing(self, b, **kwargs):
         calls[0] += 1
         if calls[0] == 5:
             raise ShiftSolveError("the shift solve failed")
-        return solve(self, b)
+        return solve(self, b, **kwargs)
 
     monkeypatch.setattr(EigenOperator, "solve", failing)
     solvers = _destroyed_eps(monkeypatch)

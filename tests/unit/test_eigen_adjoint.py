@@ -52,13 +52,14 @@ class Stub:
         self.reshifts: list[complex] = []
         self.exact = exact
 
-    def apply(self, k, x):
+    # K is symmetric, so every transposed operation is the plain one
+    def apply(self, k, x, *, transpose=False):  # noqa: ARG002
         return self.K @ x - k * k * x
 
-    def derivative(self, k, x):
+    def derivative(self, k, x, *, transpose=False):  # noqa: ARG002
         return -2 * k * x
 
-    def solve(self, b):
+    def solve(self, b, *, transpose=False):  # noqa: ARG002
         if not self.exact(len(self.reshifts)):
             return b
         return np.linalg.solve(self.K - self.shift**2 * np.eye(len(b)), b)
@@ -72,7 +73,7 @@ class Stub:
         root = np.sqrt(complex(k2))
         return root if abs(root - k) <= abs(root + k) else -root
 
-    def backward_error(self, k, x):
+    def backward_error(self, k, x, *, transpose=False):  # noqa: ARG002
         den = (np.linalg.norm(self.K, 2) + abs(k) ** 2) * np.linalg.norm(x)
         return float(np.linalg.norm(self.apply(k, x)) / den)
 
@@ -216,7 +217,7 @@ def test_a_polish_that_fails_keeps_the_unpolished_mode_and_marks_it():
 class _Defective(Stub):
     """A stub whose ``T'(k)`` is the identity: ``x^T T' x = x^T x``."""
 
-    def derivative(self, k, x):  # noqa: ARG002
+    def derivative(self, k, x, *, transpose=False):  # noqa: ARG002
         return x
 
 
