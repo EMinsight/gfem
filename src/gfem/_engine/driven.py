@@ -2337,10 +2337,13 @@ class DrivenRule:
         if kind == WAVE_VECTOR_KIND:
             return self._wave_vector_unsupported()
         if is_background_kind(kind):
-            return self._planes_unsupported()
+            return (
+                self._adaptive_incident_unsupported(kind) or self._planes_unsupported()
+            )
         if tuple(kind) == FREQUENCY_KIND:
             return self._frequency_unsupported()
         for check in (
+            self._adaptive_incident_unsupported,
             self._mpi_bloch_unsupported,
             self._port_face_unsupported,
             self._half_space_unsupported,
@@ -2351,6 +2354,46 @@ class DrivenRule:
         if kind == ("nodes",):
             return self.nodes_unsupported
         return None
+
+    def _adaptive_incident_unsupported(self, kind: tuple) -> str | None:
+        r"""Why ``kind`` is refused on an adaptive sweep with an incident field.
+
+        The uniform backward reads the scattered field :math:`u - \chi\Pi w`
+        (and the load's own derivative) at every frequency for the node
+        coordinates, the stack's planes and a wave port's mode. The reduced
+        basis holds :math:`u` only, :math:`\chi\Pi w` is not in its span, so
+        the frozen-basis pairs cannot carry these terms, and the port pass
+        would read :math:`u` where it must read the scattered field. A
+        material design in the scatterer needs none of them: the load reads
+        no design, so :math:`-\lambda^\mathsf{T}\,\delta A\,u` is its whole
+        derivative.
+        """
+        if not (self.adaptive and self.incident):
+            return None
+        if kind == ("nodes",):
+            what = "gradients with respect to the node coordinates"
+            why = "its load moves with the mesh at every frequency"
+            remedy = "wrap the coordinates"
+        elif is_background_kind(kind):
+            what = (
+                "gradients with respect to the heights of the background stack's planes"
+            )
+            why = "its load follows the planes at every frequency"
+            remedy = "wrap the heights"
+        elif ports := self.port_design.reading(kind):
+            what = f"gradients with respect to a design at wave port {ports[0]!r}"
+            why = (
+                "the port's mode would read the scattered field, which the "
+                "reduced model does not hold"
+            )
+            remedy = "wrap the input"
+        else:
+            return None
+        return (
+            f"{what} are not available on an adaptive sweep with the incident "
+            f"field {self.incident[0].name!r} in this version: {why}. Solve "
+            f'sweep="uniform", or {remedy} in jax.lax.stop_gradient'
+        )
 
     def _half_space_unsupported(self, kind: tuple) -> str | None:
         """Why the loss of a Floquet half-space cannot be differentiated, or ``None``.

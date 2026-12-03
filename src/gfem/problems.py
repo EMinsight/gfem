@@ -1584,6 +1584,11 @@ class Driven:
             needs frozen samples. Its gradients hold the reduced basis
             fixed: equal to the full solve's at the sample frequencies,
             accurate to the sweep's field error between them.
+            With an incident field the gradients with respect to a material
+            design in the scatterer (a `gfem.MaterialField`, a law's
+            parameters, a sheet or lumped value) are these; the node
+            coordinates, the heights of a background stack's planes and a
+            design at a `gfem.WavePort`'s face are refused (see Raises).
         keep_fields: Which electric fields the result keeps, one per kept
             frequency and column (each excited port and, unless
             ``source_fields=False``, each source): ``False`` (the default) none,
@@ -1719,6 +1724,12 @@ class Driven:
             `gfem.FloquetPort`, incident fields, a `gfem.PML` without a
             ``reference_frequency``, several ``frequency_workers``, a 2D
             model or several MPI ranks.
+            With ``sweep="adaptive"`` and an incident field, `jax.grad` of
+            the node coordinates, of the heights of a background stack's
+            planes or of a design at a wave port's face raises it too, before
+            any factorization: the reduced basis holds the total field, not
+            the scattered one these terms read. Solve ``sweep="uniform"``, or
+            wrap the input in `jax.lax.stop_gradient`.
         LinearSolverConvergenceError: `gfem.solve` raises it when an
             iterative linear solve (``linear_solver="bddc_gmres"`` or
             ``"pmg_gmres"``, or ``"petsc"`` with a Krylov ``ksp_type``) does
