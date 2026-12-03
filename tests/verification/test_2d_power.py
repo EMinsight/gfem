@@ -143,7 +143,7 @@ def test_lossy_balances(lossy):
     assert float(p["core_left"]) == 0.0
     # a region away from the ports: absorbed is minus the power leaving it
     out = float(gfem.power_flow(field, ["core_mid"], model=model))
-    assert mid == pytest.approx(-out, rel=DISCRETE)
+    assert mid == pytest.approx(-out, rel=DISCRETE, abs=0)
     # the cuts either side of the lossy middle enclose exactly its triangles
     # (the clad between them is lossless): the difference is what it absorbs
     before = float(gfem.power_flow(field, left_of(0.25), model=model))

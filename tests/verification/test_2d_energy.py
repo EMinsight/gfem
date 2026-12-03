@@ -123,7 +123,7 @@ def test_ez_energy_of_a_quadratic_matches_a_gauss_quadrature(mesh):
         # |a q|^2 = |a|^2 q^2 over the region (um^2), times 1e-12 m^2/um^2
         area_integral = _gauss(lambda u, v: _quadratic(u, v) ** 2, RECTANGLES[region])
         expected = 0.25 * epsilon_0 * eps * abs(COEFF) ** 2 * area_integral * UM**2
-        assert float(energy[region]) == pytest.approx(expected, rel=RTOL)
+        assert float(energy[region]) == pytest.approx(expected, rel=RTOL, abs=0)
 
 
 def test_hz_energy_of_a_quadratic_matches_a_gauss_quadrature(mesh):
@@ -136,7 +136,7 @@ def test_hz_energy_of_a_quadratic_matches_a_gauss_quadrature(mesh):
         )
         weight = eps.real / (4 * OMEGA**2 * epsilon_0 * abs(eps) ** 2)
         expected = weight * abs(COEFF) ** 2 * area_integral
-        assert float(energy[region]) == pytest.approx(expected, rel=RTOL)
+        assert float(energy[region]) == pytest.approx(expected, rel=RTOL, abs=0)
 
 
 def test_a_field_on_one_region_has_that_region_only(mesh):
@@ -158,7 +158,7 @@ def test_the_energy_gradient_is_the_hermitian_form_and_is_quadratic(mesh):
 
     got = float(jax.grad(objective)(1.0))
     # E(s) = s^2 E(1) for a real s: dE/ds = 2 E(1), to the round-off of the sums
-    assert got == pytest.approx(2 * float(objective(1.0)), rel=RTOL)
+    assert got == pytest.approx(2 * float(objective(1.0)), rel=RTOL, abs=0)
 
 
 @pytest.mark.parametrize("quantity", ["Ez", "Hz"])
@@ -184,7 +184,7 @@ def test_the_coefficient_gradient_matches_central_differences(mesh, quantity):
     h = 1e-3 * float(np.max(np.abs(e0)))
     plus = float(objective(e0 + h * direction))
     minus = float(objective(e0 - h * direction))
-    assert (plus - minus) / (2 * h) == pytest.approx(exact, rel=1e-6)
+    assert (plus - minus) / (2 * h) == pytest.approx(exact, rel=1e-6, abs=0)
 
 
 def test_a_traced_permittivity_raises_non_differentiable(mesh):
@@ -238,7 +238,7 @@ def test_hz_energy_weighs_the_conductivity_in_the_permittivity(mesh):
         * abs(COEFF) ** 2
         * area_integral
     )
-    assert got == pytest.approx(expected, rel=RTOL)
+    assert got == pytest.approx(expected, rel=RTOL, abs=0)
 
 
 def test_hz_with_a_law_region_raises(mesh):
@@ -274,7 +274,7 @@ def test_ez_law_region_takes_the_brillouin_weight(mesh):
     weight = float(np.real(d / (2 * h)))
     area_integral = _gauss(lambda u, v: _quadratic(u, v) ** 2, RECTANGLES["left"])
     expected = 0.25 * epsilon_0 * weight * abs(COEFF) ** 2 * area_integral * UM**2
-    assert got == pytest.approx(expected, rel=1e-6)
+    assert got == pytest.approx(expected, rel=1e-6, abs=0)
 
 
 @pytest.mark.parametrize("quantity", ["B", "H"])
@@ -309,9 +309,11 @@ def test_the_means_of_a_constant_field_are_one(mesh):
     gf = ngs.GridFunction(fes)
     gf.Set(1.0)
     ones = dataclasses.replace(ones, coefficients=gf.vec.FV().NumPy().astype(complex))
-    assert complex(gfem.region_mean(ones, "left")) == pytest.approx(1.0, rel=RTOL)
+    assert complex(gfem.region_mean(ones, "left")) == pytest.approx(
+        1.0, rel=RTOL, abs=0
+    )
     assert complex(gfem.region_mean(ones, ["left", "right"])) == pytest.approx(
-        1.0, rel=RTOL
+        1.0, rel=RTOL, abs=0
     )
     means = np.asarray(gfem.element_mean(ones, "right"))
     assert means.shape == (len(mesh.elements("right")),)
@@ -324,7 +326,7 @@ def test_the_region_mean_of_a_quadratic_matches_a_gauss_quadrature(mesh):
         area = (rect[1] - rect[0]) * (rect[3] - rect[2])
         expected = COEFF * _gauss(_quadratic, rect) / area
         assert complex(gfem.region_mean(field, region)) == pytest.approx(
-            expected, rel=RTOL
+            expected, rel=RTOL, abs=0
         )
 
 
@@ -336,7 +338,7 @@ def test_the_region_mean_is_the_area_weighted_sum_of_the_element_means(mesh):
     per_element = np.asarray(gfem.element_mean(field, names))
     got = complex(gfem.region_mean(field, names))
     assert got == pytest.approx(
-        np.sum(areas[rows] * per_element) / np.sum(areas[rows]), rel=RTOL
+        np.sum(areas[rows] * per_element) / np.sum(areas[rows]), rel=RTOL, abs=0
     )
 
 
@@ -369,7 +371,7 @@ def test_the_mean_is_differentiable_in_the_coefficients(mesh):
     value = float(objective(jnp.asarray(field.coefficients)))
     assert float(
         np.real(np.sum(np.asarray(grad) * np.asarray(field.coefficients)))
-    ) == (pytest.approx(value, rel=RTOL))
+    ) == (pytest.approx(value, rel=RTOL, abs=0))
 
 
 # --- a driven slab -------------------------------------------------------------------
