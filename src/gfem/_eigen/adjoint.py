@@ -96,14 +96,21 @@ class _System:
     """``T(k)`` deflated at the mode ``(k, x, y)``, on the operator's factors."""
 
     def __init__(
-        self, eop: EigenOperator, k: complex, x: np.ndarray, y: np.ndarray | None
+        self,
+        eop: EigenOperator,
+        k: complex,
+        x: np.ndarray,
+        y: np.ndarray | None,
+        *,
+        transpose: bool = False,
     ) -> None:
         self.eop = eop
         self.k = complex(k)
+        self.transpose = transpose
         self.x = np.where(eop.free, x, 0)
         self.y = self.x if y is None else np.where(eop.free, y, 0)
         self.layout = eop.layout
-        self.t = eop.derivative(self.k, self.x)
+        self.t = eop.derivative(self.k, self.x, transpose=transpose)
         self.yt = self.layout.pair(self.t, self.y)
         self.tx = self.layout.pair(self.t, self.x)
         self.applies = 0
@@ -116,14 +123,18 @@ class _System:
         """``Q v``: ``t^T (Q v) = 0``, along ``x``."""
         return v - self.x * (self.layout.pair(self.t, v) / self.tx)
 
+    def apply(self, z: np.ndarray) -> np.ndarray:
+        """``T(k) z`` (``T(k)^T z`` when transposed)."""
+        return self.eop.apply(self.k, z, transpose=self.transpose)
+
     def precondition(self, v: np.ndarray) -> np.ndarray:
         """``Q T(sigma)^-1 P v``: one factor solve."""
         self.applies += 1
-        return self.gauge(self.eop.solve(self.residual(v)))
+        return self.gauge(self.eop.solve(self.residual(v), transpose=self.transpose))
 
     def matvec(self, v: np.ndarray) -> np.ndarray:
         """The left-preconditioned deflated operator on ``v``."""
-        return self.precondition(self.eop.apply(self.k, self.gauge(v)))
+        return self.precondition(self.apply(self.gauge(v)))
 
 
 def deflated_solve(
@@ -139,6 +150,7 @@ def deflated_solve(
     accept: float = ACCEPT,
     reshift: bool = True,
     purpose: str = "adjoint solve",
+    transpose: bool = False,
 ) -> Deflated:
     """``T(k) z = P b`` with ``t^T z = 0`` at the mode ``(k, x, y)``.
 
@@ -157,13 +169,16 @@ def deflated_solve(
         reshift: Whether the mode may still reshift the operator (each mode
             reshifts it at most once).
         purpose: What the solve is for, for the error message.
+        transpose: Solve ``T(k)^T z = P b`` instead: ``x`` is then the
+            transposed system's null vector (the left eigenvector) and
+            ``y`` the right one (the Bloch adjoint's solve).
 
     Raises:
         LinearSolverConvergenceError: Not accepted after `APPLY_CAP` applies,
             the reshift and `APPLY_CAP` more (or `APPLY_CAP` without
             ``reshift``).
     """
-    system = _System(eop, k, x, y)
+    system = _System(eop, k, x, y, transpose=transpose)
     b = np.where(eop.free, b, 0).astype(complex)
     z = np.zeros_like(b)
     reshifted = False
@@ -192,12 +207,11 @@ def _cycles(
     system: _System, b: np.ndarray, z: np.ndarray, *, stop: float, accept: float
 ) -> tuple[np.ndarray, float, bool]:
     """Restarted GMRES from ``z`` on the current factors, `APPLY_CAP` applies."""
-    eop, k = system.eop, system.k
     norm = system.layout.state_norm
     start = system.applies
     # z is a state: a DOF's holders agree, but a rank may hold none of z's
     nonzero = _mpi.agree_any(system.layout.comm, flag=bool(z.any()))
-    r = system.precondition(b - eop.apply(k, z) if nonzero else b)
+    r = system.precondition(b - system.apply(z) if nonzero else b)
     size = norm(r)
     if size == 0:
         return z, 0.0, True
@@ -208,7 +222,7 @@ def _cycles(
         z = system.gauge(
             z + _gmres(system.matvec, r, tolerance, left, layout=system.layout)
         )
-        r = system.precondition(b - eop.apply(k, z))
+        r = system.precondition(b - system.apply(z))
         size = norm(z)
         rho = float(norm(r) / size) if size > 0 else math.inf
         if rho <= accept:
@@ -266,6 +280,13 @@ def polish(eop: EigenOperator, mode: Refined, gap: float, *, index: int) -> Refi
     |x|``, at most `POLISH_STEPS`. The mode keeps its refinement's step
     count; its error is the polished pair's backward error.
 
+    A mode with a left eigenvector (``mode.y``, a non-symmetric operator:
+    a Bloch wave vector) is polished two-sided: each step also solves
+    ``T(k)^T e = -T(k)^T y`` for the left vector, ``k`` is the two-sided
+    Rayleigh functional of the pair, the steps stop on the larger
+    correction, and the error is the larger backward error. The adjoint
+    reads the left vector, so it needs its own polish.
+
     Raises:
         EigenmodeConvergenceError: The last step's correction is still
             above ``1e-4 |x|``.
@@ -274,30 +295,51 @@ def polish(eop: EigenOperator, mode: Refined, gap: float, *, index: int) -> Refi
     norm = eop.layout.state_norm
     x = np.where(eop.free, mode.x, 0)
     x = x / norm(x)
+    two_sided = mode.y is not None
+    y = np.where(eop.free, mode.y, 0) if two_sided else None
+    if y is not None:
+        y = y / norm(y)
     k = complex(mode.k)
     reshift = True
     size = math.inf
+    options = {"gap": gap, "mode": index, "stop": POLISH_STOP, "accept": POLISH_ACCEPT}
     for _ in range(POLISH_STEPS):
         step = deflated_solve(
             eop,
             x,
-            None,
+            y,
             -eop.apply(k, x),
             k=k,
-            gap=gap,
-            mode=index,
-            stop=POLISH_STOP,
-            accept=POLISH_ACCEPT,
             reshift=reshift,
             purpose="polish",
+            **options,
         )
         reshift = reshift and not step.reshifted
         size = float(norm(step.z))  # relative: |x| = 1
         x = x + step.z
         x = x / norm(x)
-        k = eop.rayleigh(x, k)
+        if y is not None:
+            left = deflated_solve(
+                eop,
+                y,
+                x,
+                -eop.apply(k, y, transpose=True),
+                k=k,
+                reshift=reshift,
+                purpose="polish",
+                transpose=True,
+                **options,
+            )
+            reshift = reshift and not left.reshifted
+            size = max(size, float(norm(left.z)))
+            y = y + left.z
+            y = y / norm(y)
+        k = eop.rayleigh(x, k, left=y)
         if size <= POLISH_LIMIT:
-            return dataclasses.replace(mode, k=k, x=x, error=eop.backward_error(k, x))
+            error = eop.backward_error(k, x)
+            if y is not None:
+                error = max(error, eop.backward_error(k, y, transpose=True))
+            return dataclasses.replace(mode, k=k, x=x, y=y, error=error)
     raise EigenmodeConvergenceError(
         f"Polishing mode {index} did not converge: its Newton correction is "
         f"still {size:.3g} of its norm after {POLISH_STEPS} steps (at most "

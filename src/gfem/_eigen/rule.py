@@ -100,6 +100,7 @@ from gfem._eigen.adjoint import deflated_solve, reshift_offset
 from gfem._eigen.kept import KeptOperator
 from gfem._eigen.operator import EigenOperator
 from gfem._eigen.ratios import (
+    Load,
     Ratios,
     energy_name,
     sheet_capacitors,
@@ -223,13 +224,14 @@ class _InputRefusal:
 
     Attributes:
         kind: ``"nodes"`` (no node gradient of the normalized field),
-            ``"lumped"`` (a lumped value the output has no gradient by yet)
-            or ``"law"`` (a permittivity law's parameter: the mode-field
-            outputs read the mode energy).
+            ``"lumped"`` (a lumped value the output has no gradient by yet),
+            ``"law"`` (a permittivity law's parameter: the mode-field
+            outputs read the mode energy) or ``"periodic"`` (a periodic
+            model's lumped value or wave port's coupling Q).
         message: The reason, starting "with respect to".
     """
 
-    kind: Literal["nodes", "lumped", "law"]
+    kind: Literal["nodes", "lumped", "law", "periodic"]
     message: str
 
 
@@ -359,6 +361,8 @@ class EigenmodeRule:
             if isinstance(p, WavePort) or p.name in self.resistive
         )
         self.inductive = tuple(p.name for p in lumped if p.rlc[1] is not None)
+        #: The wave ports, in model order.
+        self._wave_ports = tuple(p.name for p in model.ports if isinstance(p, WavePort))
         #: The wave port surfaces (``requested_power_share``), in the order of
         #: each surface's first wave port.
         self.port_surfaces = tuple(wave_port_surfaces(model.ports))
@@ -823,19 +827,10 @@ class EigenmodeRule:
     def polishable(self) -> bool:
         """Whether the forward polishes its isolated modes.
 
-        On the CPU with ``linear_solver="direct"``, without a periodic pair
-        or a Bloch wave vector: where mode-field gradients reach.
+        On the CPU with ``linear_solver="direct"``: where mode-field gradients
+        reach (periodic pairs and a Bloch wave vector included).
         """
-        return (
-            blocker(
-                self.options,
-                self.linear.kind,
-                wave_vector=self.problem.wave_vector,
-                periodic=bool(self._periodic_surfaces),
-                tolerance=False,
-            )
-            is None
-        )
+        return blocker(self.options, self.linear.kind, tolerance=False) is None
 
     def search(self) -> ModeSearch:
         """The mode search of this problem and options.
@@ -1319,12 +1314,15 @@ class EigenmodeRule:
         ``bulk_participation``, ``principal_participation``,
         ``sheet_participation`` and the normalized fields ``e_fields``)
         differentiate on one CPU process with ``linear_solver="direct"``,
-        ``eigen_tolerance`` at most 1e-10, without periodic pairs or a Bloch
-        wave vector, with respect to materials, sheet fills, node
+        ``eigen_tolerance`` at most 1e-10, periodic pairs and a Bloch wave
+        vector included, with respect to materials, sheet fills, node
         coordinates (port surfaces held) and lumped values; the normalized
         fields never with respect to the node coordinates, the principal
-        shares not with respect to a lumped value, and none of them with
-        respect to a permittivity law's parameter. What depends on the modes
+        shares not with respect to a lumped value, none of them with
+        respect to a permittivity law's parameter, and on a periodic model
+        none with respect to a lumped value and no wave port's ``q_port``
+        (no verified cell; the eigenfrequencies still differentiate). What
+        depends on the modes
         (a cluster, a near pair, a port without voltage) raises in the
         backward.
 
@@ -1372,6 +1370,8 @@ class EigenmodeRule:
                 "(omega) instead, or wrap the value in jax.lax.stop_gradient to "
                 "use it without its derivative."
             )
+        if why is None and refusal is None:
+            refusal = self._periodic_refusal(name, kinds)
         if refusal is not None and refusal.kind == "lumped":
             return (
                 f"{head} {refusal.message} in this version; the eigenfrequencies "
@@ -1387,26 +1387,43 @@ class EigenmodeRule:
             "keep their gradients. " + opt_out
         )
 
+    def _periodic_refusal(
+        self, name: str, kinds: frozenset[tuple] | set[tuple]
+    ) -> _InputRefusal | None:
+        """Why a periodic model's mode-field output has no gradient by ``kinds``.
+
+        A periodic model (a periodic pair or a Bloch wave vector) has no
+        verified cell for a lumped value, and none for a wave port's ``q_port``
+        (the port's modal power on the paired space), so those refuse at
+        trace time rather than return an unchecked gradient.
+        """
+        if not (self._periodic_surfaces or self.problem.wave_vector is not None):
+            return None
+        lumped = sorted(k for k in kinds if is_lumped(k))
+        if lumped:
+            kind = lumped[0]
+            where = "ports" if kind[0] == "port" else "boundaries"
+            return _InputRefusal(
+                "periodic",
+                f"of a periodic model with respect to model.{where}[{kind[1]}]."
+                f"{kind[2]}: no verified mode-field gradient by a lumped value "
+                "there",
+            )
+        if name == "q_port" and self._wave_ports:
+            return _InputRefusal(
+                "periodic",
+                "of a periodic model: no verified gradient of the coupling Q of "
+                f"wave port {self._wave_ports[0]!r}",
+            )
+        return None
+
     def _solve_refusal(self) -> str | None:
         """Why no mode-field output of this solve differentiates, or ``None``."""
         options = self.options
-        why = blocker(
-            options,
-            self.linear.kind,
-            wave_vector=self.problem.wave_vector,
-            periodic=bool(self._periodic_surfaces),
-        )
+        why = blocker(options, self.linear.kind)
         if why is None:
             return None
         texts = {
-            "wave_vector": (
-                "at a Bloch wave vector: mode-field gradients are for "
-                "non-periodic models only"
-            ),
-            "periodic": (
-                "of a periodic model: mode-field gradients are for "
-                "non-periodic models only"
-            ),
             "device": (
                 f'on device="{options.device}": its mode-field adjoint runs on '
                 'the CPU with linear_solver="direct" only'
@@ -1564,16 +1581,22 @@ class EigenmodeRule:
         Per mode ``(k, x)`` with a nonzero cotangent on its ratios or on its
         normalized field: the load ``(w, kappa, explicit terms)``
         (`Ratios.load`, with the field's normalization multipliers ``mu1``,
-        ``mu2``), the deflated solve ``T(k) lam0 = -w``, ``t^T lam0 = 0``
-        (``t = T'(k) x``) on the kept operator's live factors
-        (`deflated_solve`), ``lam = lam0 - kappa x / (x^T t)``, and the pairs
+        ``mu2``), the deflated solve ``T(k)^T lam0 = -w`` with the gauge
+        ``(T'^T y)^T lam0 = 0`` (``T`` symmetric without a Bloch wave vector:
+        ``y = x``, ``T(k) lam0 = -w``; under one, the transposed solve on the
+        same kept factors, the left vector ``y`` from the entry) on the kept
+        operator's live factors (`deflated_solve`), ``lam = lam0 - (kappa +
+        lam0^T t) y / (y^T t)`` with ``t = T'(k) x``, and the pairs
         ``(2 lam, x)`` with the pieces' θ at the mode (``dG/dp = 2 Re(lam^T
         dT/dp x)``), ``(conj(x), x)`` with the explicit energy terms' weights
-        and ``(x, x)`` with the phase rule's. The load's explicit terms in
-        the lumped ports' values (`Load.lumped`) add up in ``_explicit``. An
-        entry without its operator (over ``retain_memory``) gets one from
-        ``op``, prepared at ``k (1 + d)`` of its first such mode, and freed
-        at the end.
+        and ``(x, x)`` with the phase rule's (none under Bloch: its phase rule
+        has no explicit term). On a periodic model the field cotangent is on
+        the field rows, ``dG = Re(ct^T P dx)``, so the solve-space cotangent
+        is ``P_field^T ct`` (unconjugated, as the driven adjoint's). The load's
+        explicit terms in the lumped ports' values (`Load.lumped`) add up
+        in ``_explicit``. An entry without its operator (over
+        ``retain_memory``) gets one from ``op``, prepared at ``k (1 + d)`` of
+        its first such mode, and freed at the end.
         """
         names = ("q_port", "participation", "bulk", "principal", "sheet")
         cts = {
@@ -1581,11 +1604,15 @@ class EigenmodeRule:
             for n in names
             if n in cotangents and np.any(cotangents[n])
         }
-        # the normalized field's cotangent, complex (non-periodic: the solve
-        # space is the unpaired one)
+        # the normalized field's cotangent, complex, on the solve space: a
+        # periodic model's is on the field rows, pulled back by the expansion's
+        # transpose (dG = Re(ct^T P dx))
         field = cotangents.get("e_field")
         if field is not None and not np.any(field):
             field = None
+        if field is not None and op.expansion is not None:
+            field = np.asarray(op.expansion.field.T @ np.asarray(field, complex))
+        bloch = self.problem.wave_vector is not None
         if not cts and field is None:
             return []
         fields = entry.fields
@@ -1623,18 +1650,7 @@ class EigenmodeRule:
         pairs = []
         try:
             # every mode's guard before any form is built
-            gram = {}
-            for j in wanted:
-                u, kj = x[:, j], complex(k[j])
-                t = eop.derivative(kj, u)
-                gram[j] = u @ t
-                size = np.linalg.norm(u) * np.linalg.norm(t)
-                if abs(gram[j]) < _DEFECTIVE_FIELD * size:
-                    raise DegenerateModeError(
-                        self._defective_message(
-                            k, np.array([j]), size / max(abs(gram[j]), 1e-300), per_k
-                        )
-                    )
+            left, gram = self._left_vectors(eop, fields, wanted, per_k, bloch=bloch)
             ratios = Ratios(
                 model,
                 op,
@@ -1663,12 +1679,14 @@ class EigenmodeRule:
                     field=None
                     if field is None
                     else np.where(eop.free, np.asarray(field[:, j], complex), 0),
+                    gauge="largest" if bloch else "energy",
                 )
-                lam = (
-                    deflated_solve(
-                        eop, u, None, -load.w, k=kj, gap=float(gap[j]), mode=j
-                    ).z
-                    - load.kappa * u / ut
+                lam = _mode_adjoint(
+                    eop,
+                    (u, left[j], ut),
+                    load,
+                    (kj, float(gap[j]), j),
+                    bloch=bloch,
                 )
                 pairs.append(
                     op.pair(
@@ -1700,6 +1718,40 @@ class EigenmodeRule:
             if own:
                 eop.free_handle()
         return pairs
+
+    def _left_vectors(
+        self,
+        eop: EigenOperator,
+        fields: dict[str, np.ndarray],
+        modes: list[int],
+        per_k: float,
+        *,
+        bloch: bool,
+    ) -> tuple[dict[int, np.ndarray], dict[int, complex]]:
+        """Each mode's left eigenvector and ``y^T T'(k) x``, guarded.
+
+        The left vector is ``x`` when ``T`` is complex symmetric, the entry's
+        ``y`` under a Bloch wave vector.
+
+        Raises:
+            DegenerateModeError: ``|y^T T'(k) x|`` is at round-off of
+                ``|y| |T'(k) x|``: a defective eigenvalue.
+        """
+        x, k = fields["x"], fields["k"]
+        left, gram = {}, {}
+        for j in modes:
+            u, kj = x[:, j], complex(k[j])
+            left[j] = np.where(eop.free, fields["y"][:, j], 0) if bloch else u
+            t = eop.derivative(kj, u)
+            gram[j] = left[j] @ t
+            size = np.linalg.norm(left[j]) * np.linalg.norm(t)
+            if abs(gram[j]) < _DEFECTIVE_FIELD * size:
+                raise DegenerateModeError(
+                    self._defective_message(
+                        k, np.array([j]), size / max(abs(gram[j]), 1e-300), per_k
+                    )
+                )
+        return left, gram
 
     def _check_reach(self, entry: Entry, modes: list[int], per_k: float) -> None:
         """Raise unless every mode of ``modes`` is isolated (`ModeReach.isolated`).
@@ -2057,6 +2109,36 @@ def _require_rank_slepc(comm: Any) -> None:
         "eigen_solver='slepc' cannot run: another rank cannot use slepc4py "
         "(that rank's error names why).",
     )
+
+
+def _mode_adjoint(
+    eop: EigenOperator,
+    vectors: tuple[np.ndarray, np.ndarray, complex],
+    load: Load,
+    where: tuple[complex, float, int],
+    *,
+    bloch: bool,
+) -> np.ndarray:
+    """``lam`` of one mode's load: ``dG = 2 Re(lam^T (dT/dp) x) + explicit``.
+
+    ``T^T lam0 = -w`` deflated at the mode (symmetric ``T``: ``y = u`` and
+    ``T lam0 = -w``; Bloch: the transposed solve on the kept factors, the
+    null vectors swapping roles). ``dk = -y^T (dT/dp) x / y^T t`` takes the
+    ``kappa`` term and ``lam0^T t`` the gauge's remainder (zero when ``T`` is
+    symmetric), ``t = T'(k) x``, ``yt = y^T t``. ``vectors`` is ``(x, y,
+    yt)``, ``where`` the mode's ``(k, gap, index)``.
+    """
+    u, y, yt = vectors
+    k, gap, mode = where
+    if bloch:
+        solved = deflated_solve(
+            eop, y, u, -load.w, k=k, gap=gap, mode=mode, transpose=True
+        )
+    else:
+        solved = deflated_solve(eop, u, None, -load.w, k=k, gap=gap, mode=mode)
+    lam0 = solved.z
+    t = eop.derivative(k, u)
+    return lam0 - (load.kappa + lam0 @ t) * y / yt
 
 
 def _layout(op: DrivenOperator) -> DofLayout:
