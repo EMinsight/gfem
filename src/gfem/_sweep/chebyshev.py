@@ -24,10 +24,15 @@ passes the same test; that sum bounds the truncation at every :math:`\omega`
 of the band, and the converged top quarter keeps the aliasing from beyond
 :math:`M` below it.
 
+A column's norm :math:`\min_j \|g(\omega_j)\|` is floored at a thousandth of
+its largest, so the rule is continuous in it, and the tail target at about a
+hundred times the round-off of the transform relative to that scale.
+
 When the next level would evaluate more nodes than the grid has frequencies,
 the function is tabulated on the grid instead: one term per frequency and
 the weight of a term the indicator of its frequency. That is exact at the
-grid and costs no more evaluations than the grid has.
+grid. The doubling's last level was evaluated for nothing then, so the cost
+is at most the grid's length plus that level, below twice the grid's.
 """
 
 from __future__ import annotations
@@ -171,16 +176,22 @@ def _series(values: np.ndarray, tail: float) -> tuple[np.ndarray, bool]:
     coefficients[0] *= 0.5
     coefficients[-1] *= 0.5
     norms = np.linalg.norm(coefficients, axis=1)  # (M + 1, n)
-    scale = np.linalg.norm(values, axis=1).min(axis=0)  # (n,)
-    # a column that vanishes at a node is measured against its largest norm
-    # there (and against 1 when it vanishes everywhere)
-    largest = np.linalg.norm(values, axis=1).max(axis=0)
-    scale = np.where(scale > 0, scale, np.where(largest > 0, largest, 1.0))
+    at_nodes = np.linalg.norm(values, axis=1)
+    smallest, largest = at_nodes.min(axis=0), at_nodes.max(axis=0)  # (n,)
+    # One rule per column, continuous in the smallest norm: the smallest norm
+    # at a node, but not below a thousandth of the largest (a column that dips
+    # to zero at a node is no stricter than one that dips to 1e-3 of its peak),
+    # and 1 for a column that vanishes everywhere.
+    scale = np.where(largest > 0, np.maximum(smallest, 1e-3 * largest), 1.0)
     relative = norms / scale
+    # The DCT's round-off is of the order of eps times the largest value over
+    # the scale; a tail target below a hundred times that is never reached,
+    # and the series would be tabulated for nothing.
+    limit = np.maximum(tail, 1e2 * np.finfo(float).eps * (largest / scale))
     top = relative[(3 * m) // 4 :].sum(axis=0)
-    if not np.all(top <= tail):
+    if not np.all(top <= limit):
         return coefficients, False
     tails = np.cumsum(relative[::-1], axis=0)[::-1]  # tails[k] = sum_{j >= k}
-    passing = np.all(tails <= tail, axis=1)
+    passing = np.all(tails <= limit, axis=1)
     keep = int(np.argmax(passing)) if passing.any() else len(passing)
     return coefficients[: max(keep, 1)], True

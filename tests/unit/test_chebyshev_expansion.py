@@ -115,3 +115,41 @@ def test_a_column_that_vanishes_is_measured_against_one():
     series = expand(f, np.linspace(LO, HI, 200), TAIL)
     assert not series.tabulated
     np.testing.assert_array_equal(series.at(LO)[:, 1], 0.0)
+
+
+def _dip(depth):
+    """A column whose norm at the band's centre node is ``depth`` of its peak."""
+
+    def f(omega):
+        xi = (2 * omega - LO - HI) / (HI - LO)
+        return (depth + xi**2) * np.exp(1j * A * xi) * np.ones((3, 1))
+
+    return f
+
+
+def test_a_column_that_dips_to_zero_at_a_node_is_measured_like_one_that_nearly_does():
+    grid = np.linspace(LO, HI, 400)
+    # the same rule on both sides of the exact zero: the two series have the
+    # length of the rule's floor (a thousandth of the peak), not a length
+    # that jumps with the smallest norm
+    at_zero = expand(_dip(0.0), grid, TAIL)
+    nearly = expand(_dip(1e-12), grid, TAIL)
+    assert not at_zero.tabulated
+    assert not nearly.tabulated
+    assert len(at_zero.coefficients) == len(nearly.coefficients)
+    # and the truncation is the target on that floor: tail * 1e-3 * peak,
+    # the peak being the norm of the column at the band's ends (sqrt(3))
+    peak = np.sqrt(3) * 1.0
+    omega = np.linspace(LO, HI, 301)
+    error = max(np.linalg.norm(at_zero.at(w) - _dip(0.0)(w)) for w in omega)
+    assert error <= TAIL * 1e-3 * peak
+
+
+def test_a_tail_below_the_transforms_round_off_still_converges():
+    # the transform's round-off over M = 64 nodes is below 1e-15 per
+    # coefficient, 16 coefficients in the top quarter: under the 1e2 eps
+    # (2.2e-14) floor, so a target of 1e-16 is met at that floor, not never
+    series = expand(_g, np.linspace(LO, HI, 400), 1e-16)
+    assert not series.tabulated
+    omega = 0.5 * (LO + 1.37 * LO)
+    assert np.abs(series.at(omega) - _g(omega)).max() <= 1e-12
