@@ -47,7 +47,8 @@ from gfem._field_kernels import (
 )
 from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
+from gfem._transfer_matrix import StackWave, number
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -58,6 +59,9 @@ if TYPE_CHECKING:
     from gfem.results import DrivenResult
 
 __all__ = ["FarField", "far_field"]
+
+#: A direction this close to the stack's plane (:math:`|\hat r_z|`) is grazing.
+_GRAZING = 1e-12
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -88,7 +92,10 @@ class FarField:
             incident field.
         incident_amplitude: :math:`|E_0|`, V/m, ``(n_freq,)``, of a
             `gfem.PlaneWave` column, ``None`` otherwise.
-        impedance: :math:`\eta`, the exterior medium's wave impedance, ohm.
+        impedance: :math:`\eta`, ohm, one per direction (the shape of the
+            broadcast ``theta`` and ``phi``, no frequency axis): the wave
+            impedance of the half-space :math:`\hat r` points into, the same
+            everywhere on a homogeneous background.
     """
 
     frequency: tuple[float, ...]
@@ -100,7 +107,8 @@ class FarField:
     accepted_power: jax.Array | None
     incident_power: jax.Array | None
     incident_amplitude: jax.Array | None
-    impedance: float
+    impedance: np.ndarray
+    incident_impedance: float | None = None
 
     def _per_frequency(self, x: Any) -> Any:
         """``x`` of shape ``(n_freq,)`` broadcast against the direction grid."""
@@ -108,14 +116,25 @@ class FarField:
 
     @property
     def intensity(self) -> jax.Array:
-        r"""The radiation intensity :math:`U = |F|^2 / (2\eta)`, W/sr."""
+        r"""The radiation intensity :math:`U = |F|^2 / (2\eta)`, W/sr.
+
+        With :math:`\eta` of the half-space each direction points into.
+        """
         return (jnp.abs(self.e_theta) ** 2 + jnp.abs(self.e_phi) ** 2) / (
             2 * self.impedance
         )
 
     @property
     def directivity(self) -> jax.Array:
-        r"""The directivity :math:`D = 4\pi U / P_\mathrm{rad}`."""
+        r"""The directivity :math:`D = 4\pi U / P_\mathrm{rad}`.
+
+        :math:`P_\mathrm{rad}` is the power leaving the side through every
+        channel, so over a stack that guides a wave (a slab, a grounded
+        substrate) :math:`\oint D\,d\Omega = 4\pi P_\mathrm{sp}/P_\mathrm{rad}
+        < 4\pi`, with :math:`P_\mathrm{sp} = \oint U\,d\Omega` the power
+        radiated into space; on a homogeneous background, over a ground
+        plane or over a lossless dielectric half-space it is :math:`4\pi`.
+        """
         return 4 * math.pi * self.intensity / self._per_frequency(self.radiated_power)
 
     def _driven(self, what: str) -> tuple[jax.Array, jax.Array]:
@@ -168,9 +187,14 @@ class FarField:
 
     @property
     def rcs(self) -> jax.Array:
-        r"""The bistatic radar cross section :math:`4\pi|F|^2/|E_0|^2`, m².
+        r"""The bistatic radar cross section :math:`4\pi U/I_\mathrm{inc}`, m².
 
-        Of a `gfem.PlaneWave` column's scattered field.
+        Of a `gfem.PlaneWave` column's scattered field, with
+        :math:`I_\mathrm{inc} = |E_0|^2/(2\eta_\mathrm{in})` and
+        :math:`\eta_\mathrm{in}` of the layer the wave comes from: a power
+        ratio in every half-space, :math:`4\pi|F|^2/|E_0|^2` on a homogeneous
+        background. :math:`\sigma/4\pi` is the differential scattering cross
+        section.
 
         Raises:
             ValueError: The column is not a plane wave's.
@@ -182,7 +206,16 @@ class FarField:
                 "4 pi |F|^2 / |E_0|^2 for another incident field."
             )
         f2 = jnp.abs(self.e_theta) ** 2 + jnp.abs(self.e_phi) ** 2
-        return 4 * math.pi * f2 / self._per_frequency(self.incident_amplitude) ** 2
+        # the ratio of the incidence layer's impedance to the direction's: 1
+        # where they are one medium
+        ratio = (
+            1.0
+            if self.incident_impedance is None
+            else self.incident_impedance / self.impedance
+        )
+        return (
+            4 * math.pi * f2 * ratio / self._per_frequency(self.incident_amplitude) ** 2
+        )
 
     def __repr__(self) -> str:
         shape = tuple(np.shape(self.e_theta))
@@ -200,6 +233,7 @@ register_fields(
         "accepted_power",
         "incident_power",
         "incident_amplitude",
+        "impedance",
     ),
 )
 
@@ -373,18 +407,21 @@ def far_field(
     pf = importlib.import_module("gfem._engine.power_flow")
     where = pf.surface_of(concrete, layer.inside, model)
     rhat, that, phat = ff.directions(theta_b.reshape(-1), phi_b.reshape(-1))
+    # the angles ride with the basis: the stack's waves are solved by them
+    basis = (rhat, that, phat, theta_b.reshape(-1), phi_b.reshape(-1))
     if layer.ground is not None:
         _check_half_space(rhat, layer.ground)
     amplitude = []
     power = []
     for field in fields:
-        a, p = _measure(field, model, layer, where, (rhat, that, phat))
+        a, p = _measure(field, model, layer, where, basis)
         amplitude.append(a)
         power.append(p)
     amp = jnp.stack(amplitude)  # (n_freq, n_dir, 2)
     shape = (len(fields), *theta_b.shape)
     accepted, offered, e0 = _normalization(result, name, source, frequencies)
-    eta = const.mu_0 * const.c * math.sqrt(layer.mu_r / layer.eps_r)
+    eta = layer.impedance(rhat).reshape(theta_b.shape)
+    eta_in = _incidence_impedance(layer, source, background)
     return FarField(
         frequency=tuple(float(f) for f in frequencies),
         theta=theta_b,
@@ -396,7 +433,17 @@ def far_field(
         incident_power=offered,
         incident_amplitude=e0,
         impedance=eta,
+        incident_impedance=eta_in,
     )
+
+
+def _incidence_impedance(layer: Layer, source: Any, background: Any) -> float | None:
+    """The impedance of the layer a plane wave comes from, ohm (else ``None``)."""
+    if not isinstance(source, PlaneWave):
+        return None
+    if layer.stack is None:  # one medium
+        return float(layer.impedance(np.zeros((1, 3)))[0])
+    return _incident.impedance_of(_incident.incidence_material(source, background))
 
 
 def _angles(theta: Any, phi: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -568,9 +615,11 @@ class _FarFieldKernel(RoleKernel):
         corners0 = ff.corners(mesh, self.layer, nodes)
         chi = ff.chi_corners(mesh, self.layer)
         bary, weights = ff.rule(self.order)
-        rhat, that, phat = self.basis
+        rhat, that, phat = self.basis[:3]
         k = omega / const.c * self.layer.index
         layer = self.layer
+        if layer.stack is not None:
+            return self._stack_function(ff, omega, corners0, chi), corners0
 
         def function(corners: Any, e: Any, curl: Any) -> Any:
             e_ref, c_ref = ff.reference_values(corners0, e, curl)
@@ -591,6 +640,52 @@ class _FarFieldKernel(RoleKernel):
             )
 
         return function, corners0
+
+    def _stack_function(
+        self,
+        ff: Any,
+        omega: float,
+        corners0: np.ndarray,
+        chi: np.ndarray,
+    ) -> Callable[..., Any]:
+        r"""``F(corners, E, curl E) -> (n_dir, 2)`` over the layered background.
+
+        A direction at grazing (:math:`|\hat r_z| \le 10^{-12}`) is the
+        zero its limit is: assigned, not solved.
+        """
+        layer = self.layer
+        theta, phi = self.basis[3:]
+        n_dir = len(theta)
+        keep = np.flatnonzero(np.abs(self.basis[0][:, 2]) > _GRAZING)
+        bary, weights = ff.rule(self.order)
+        waves = (
+            StackWave.partial_waves(
+                layer.stack, omega / (2 * math.pi), theta[keep], phi[keep]
+            )
+            if len(keep)
+            else None
+        )
+        mu = np.array([number(m.mu_r) for m in layer.stack.layers])
+
+        def function(corners: Any, e: Any, curl: Any) -> Any:
+            out = jnp.zeros((n_dir, 2), complex)
+            if waves is None:
+                return out
+            e_ref, c_ref = ff.reference_values(corners0, e, curl)
+            v = ff.stack_amplitudes(
+                corners,
+                e_ref,
+                c_ref,
+                chi=chi,
+                bary=bary,
+                weights=weights,
+                waves=waves,
+                layer_of=layer.layer_of,
+                mu=mu,
+            )
+            return out.at[keep].set(v / (4 * math.pi))
+
+        return function
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         field, model = (

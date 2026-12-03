@@ -43,8 +43,9 @@ from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
 import numpy as np
+import scipy.constants as const
 
-from gfem._background import lossless
+from gfem._background import lossless, traced_planes
 from gfem._boundaries import (
     PEC,
     PMC,
@@ -58,10 +59,20 @@ from gfem._boundaries import (
 )
 from gfem._engine import power_flow as pf
 from gfem._engine import probe
-from gfem._engine.incident import Faces, layer_regions, one_medium, region_of
+from gfem._engine.incident import (
+    Faces,
+    check_stack,
+    layer_regions,
+    one_medium,
+    region_of,
+    scatterer_elements,
+    stack_layers,
+)
 from gfem._engine.sides import selection
 from gfem._materials import MaterialField
+from gfem._transfer_matrix import PartialWaves, number
 from gfem._truncation import truncation
+from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -81,6 +92,7 @@ __all__ = [
     "jacobians",
     "layer_walls",
     "rule",
+    "stack_amplitudes",
 ]
 
 #: The boundaries and ports the side must hold, clear of the far-field layer
@@ -122,7 +134,14 @@ class Layer:
             radiated power.
         eps_r: The exterior medium's relative permittivity.
         mu_r: The exterior medium's relative permeability.
-        ground: The ground plane, or ``None``.
+        ground: The ground plane, or ``None``. Over a stack it only
+            serves to refuse directions below it: the stack's own field
+            already meets the wall.
+        stack: The layered background, or ``None`` on a homogeneous one
+            (one layer, with or without a ground plane): then the plane
+            wave test field is the one of that medium.
+        layer_of: The stack layer of each tetrahedron of ``tetrahedra``;
+            ``None`` without a stack.
     """
 
     chi: np.ndarray
@@ -131,11 +150,28 @@ class Layer:
     eps_r: float
     mu_r: float
     ground: Ground | None
+    stack: Background | None = None
+    layer_of: np.ndarray | None = None
 
     @property
     def index(self) -> float:
-        """The exterior medium's refractive index."""
+        """The exterior medium's refractive index (the top layer's over a stack)."""
         return math.sqrt(self.eps_r * self.mu_r)
+
+    def impedance(self, rhat: np.ndarray) -> np.ndarray:
+        r"""The wave impedance of the half-space each direction points into, ohm.
+
+        ``rhat`` is ``(n, 3)``. A direction with :math:`\hat r_z \ge 0` reads
+        the top layer, the others the bottom one; a homogeneous background has
+        one medium in both.
+        """
+        eta0 = const.mu_0 * const.c
+        top = eta0 * math.sqrt(self.mu_r / self.eps_r)
+        if self.stack is None:
+            return np.full(len(rhat), top)
+        bottom = self.stack.layers[0]
+        low = eta0 * math.sqrt(number(bottom.mu_r) / number(bottom.eps_r))
+        return np.where(rhat[:, 2] >= 0, top, low)
 
 
 def rule(order: int) -> tuple[np.ndarray, np.ndarray]:
@@ -189,6 +225,40 @@ def reference_values(corners: Any, e: Any, curl: Any) -> tuple[Any, Any]:
     return e_ref, c_ref
 
 
+def _moments(
+    corners: Any,
+    e_ref: Any,
+    c_ref: Any,
+    *,
+    chi: np.ndarray,
+    bary: np.ndarray,
+    weights: np.ndarray,
+    mu: np.ndarray | None = None,
+) -> tuple[Any, Any, Any]:
+    r"""The quadrature points :math:`x_p` and the weighted :math:`a_p`, :math:`b_p`.
+
+    :math:`a_p = (\nabla\times E\times\nabla\chi)\,w_p` and :math:`b_p =
+    (E\times\nabla\chi)\,w_p`, ``(n_tets * n_points, 3)``, tetrahedron-major;
+    with ``mu`` (one relative permeability per tetrahedron) the weights carry
+    :math:`1/\mu_r`.
+    """
+    jac = jacobians(corners)
+    det = jnp.linalg.det(jac)
+    inv_t = jnp.linalg.inv(jac).transpose(0, 2, 1)  # J^{-T}
+    e = jnp.einsum("tij,tpj->tpi", inv_t, e_ref)
+    curl = jnp.einsum("tij,tpj->tpi", jac, c_ref) / det[:, None, None]
+    d_chi = jnp.asarray(chi[:, :3] - chi[:, 3:])  # d chi / d barycentric
+    grad = jnp.einsum("tij,tj->ti", inv_t, d_chi)
+    points = corners[:, 3][:, None] + jnp.einsum("tij,pj->tpi", jac, bary[:, :3])
+    w = jnp.abs(det)[:, None] / 6 * weights[None]
+    if mu is not None:
+        w = w / mu[:, None]
+    g = grad[:, None, :]
+    a = (jnp.cross(curl, g) * w[..., None]).reshape(-1, 3)
+    b = (jnp.cross(e, g) * w[..., None]).reshape(-1, 3)
+    return points.reshape(-1, 3), a, b
+
+
 def amplitudes(
     corners: Any,
     e_ref: Any,
@@ -208,19 +278,7 @@ def amplitudes(
     the layer's corner coordinates ``(n_tets, 4, 3)`` (m) and the field's
     reference values (`reference_values`).
     """
-    jac = jacobians(corners)
-    det = jnp.linalg.det(jac)
-    inv_t = jnp.linalg.inv(jac).transpose(0, 2, 1)  # J^{-T}
-    e = jnp.einsum("tij,tpj->tpi", inv_t, e_ref)
-    curl = jnp.einsum("tij,tpj->tpi", jac, c_ref) / det[:, None, None]
-    d_chi = jnp.asarray(chi[:, :3] - chi[:, 3:])  # d chi / d barycentric
-    grad = jnp.einsum("tij,tj->ti", inv_t, d_chi)
-    points = corners[:, 3][:, None] + jnp.einsum("tij,pj->tpi", jac, bary[:, :3])
-    w = jnp.abs(det)[:, None] / 6 * weights[None]
-    g = grad[:, None, :]
-    a = (jnp.cross(curl, g) * w[..., None]).reshape(-1, 3)
-    b = (jnp.cross(e, g) * w[..., None]).reshape(-1, 3)
-    x = points.reshape(-1, 3)
+    x, a, b = _moments(corners, e_ref, c_ref, chi=chi, bary=bary, weights=weights)
     out = []
     for start in range(0, len(rhat), _CHUNK):
         r = rhat[start : start + _CHUNK]
@@ -230,6 +288,63 @@ def amplitudes(
             image = _sum(x, a, b, r @ mirror, k=k, shift=(ground.point, r))
             v = v + ground.sign * image @ mirror
         out.append(v)
+    return jnp.concatenate(out)
+
+
+def stack_amplitudes(
+    corners: Any,
+    e_ref: Any,
+    c_ref: Any,
+    *,
+    chi: np.ndarray,
+    bary: np.ndarray,
+    weights: np.ndarray,
+    waves: PartialWaves,
+    layer_of: np.ndarray,
+    mu: np.ndarray,
+) -> Any:
+    r"""The :math:`4\pi[F_\theta, F_\phi]` over a layered background, ``(n_dir, 2)``.
+
+    With :math:`a_p, b_p` weighted by :math:`1/\mu_{r,j(p)}`, the test
+    field's partial waves :math:`A_w e^{-i\mathbf K_w\cdot x + s_w}`
+    (`gfem._transfer_matrix.PartialWaves`) and :math:`\mu_s` of the half-space
+    each direction points into,
+
+    .. math::
+
+        4\pi F_{\theta,\phi} = \mu_s\sum_w A_w^T\sum_{p\in j(w)}
+        e^{-i\mathbf K_w\cdot x_p + s_w}\,(a_p - i\,b_p\times\mathbf K_w).
+
+    ``layer_of`` is the stack layer of each tetrahedron and ``mu`` the
+    relative permeability of each layer: static, only :math:`x_p`, :math:`a_p`
+    and :math:`b_p` are traced. Directions are given by ``waves``.
+    """
+    x, a, b = _moments(
+        corners,
+        e_ref,
+        c_ref,
+        chi=chi,
+        bary=bary,
+        weights=weights,
+        mu=jnp.asarray(mu[layer_of]),
+    )
+    per_tet = len(bary)
+    point_layer = np.repeat(layer_of, per_tet)
+    n_dir = len(waves.mu)
+    out = []
+    for start in range(0, n_dir, _CHUNK):
+        rows = slice(start, start + _CHUNK)
+        total = 0.0
+        for w, j in enumerate(waves.layer):
+            on = np.flatnonzero(point_layer == j)
+            if not len(on):
+                continue
+            kv = waves.k_vector[rows, w]  # (m, 3)
+            phase = -1j * (x[on] @ kv.T) + waves.phase_shift[rows, w][None, :]
+            ph = jnp.exp(phase)
+            v = ph.T @ a[on] - 1j * jnp.cross(ph.T @ b[on], kv)
+            total = total + jnp.einsum("mic,mi->mc", waves.amplitude[rows, w], v)
+        out.append(total * waves.mu[rows, None])
     return jnp.concatenate(out)
 
 
@@ -344,9 +459,16 @@ def exterior_layer(
             "surface at least one element inside the PML's inner face, or leave "
             "side=None for the layer touching the truncation."
         )
-    eps_r, mu_r = _medium(model, background, regions, varies)
+    stacked = len(background.layers) > 1
+    if stacked:
+        eps_r, mu_r, layer_of = _stack_medium(model, background, regions, varies)
+    else:
+        eps_r, mu_r = _medium(model, background, regions, varies)
+        layer_of = None
     check_enclosed(field, model, background, chi, varies, incident=incident)
     ground = _ground(model, chi, varies, pml, nodes)
+    if stacked:
+        ground = _stack_ground(ground, background, nodes)
     return Layer(
         chi=chi,
         tetrahedra=np.flatnonzero(varies),
@@ -354,6 +476,8 @@ def exterior_layer(
         eps_r=eps_r,
         mu_r=mu_r,
         ground=ground,
+        stack=background if stacked else None,
+        layer_of=layer_of,
     )
 
 
@@ -364,12 +488,6 @@ def _medium(
     varies: np.ndarray,
 ) -> tuple[float, float]:
     """The exterior medium's ``(eps_r, mu_r)``, after checking the layer is it."""
-    if len(background.layers) > 1:
-        raise NotImplementedError(
-            "far_field over a layered background (a dielectric or layered "
-            "half-space) is not computed in this gfem version: give a "
-            "homogeneous background, with a PEC or PMC ground plane if needed."
-        )
     medium = background.layers[0]
     if not lossless(medium):
         raise NotImplementedError(
@@ -397,6 +515,116 @@ def _medium(
         )
     eps_r = complex(np.asarray(medium.eps_r)).real
     return eps_r, complex(np.asarray(medium.mu_r)).real
+
+
+def _stack_medium(
+    model: Model,
+    background: Background,
+    regions: np.ndarray,
+    varies: np.ndarray,
+) -> tuple[float, float, np.ndarray]:
+    """The top layer's ``(eps_r, mu_r)`` and the layer of each layer element.
+
+    Checks that the background is lossless and fixed, matches the mesh
+    (`check_stack`) and that every element of the far-field layer is the
+    stack's layer at its height.
+    """
+    for index, medium in enumerate(background.layers):
+        if not lossless(medium):
+            raise NotImplementedError(
+                f"far_field in a lossy exterior medium (layer {index} of the "
+                f"background stack, {medium!r}) is not computed in this gfem "
+                "version: a lossy medium has no far field. Give a lossless "
+                "background."
+            )
+    if traced_planes(background):
+        raise NonDifferentiableError(
+            "far_field reads the background stack's planes (the interfaces and "
+            "the ground plane) as fixed numbers: they are traced here. Close "
+            "over their values, or differentiate by the node coordinates."
+        )
+    check_stack(model, background)
+    layers = stack_layers(model, background)
+    bad = varies & scatterer_elements(model, background)
+    if bad.any():
+        row = int(np.flatnonzero(bad)[0])
+        region = regions[row]
+        material = model.materials.get(region)
+        if isinstance(material, MaterialField):
+            raise ValueError(
+                f"The far-field layer just outside this side holds the design "
+                f"region {region!r} (a MaterialField): the layer must be the "
+                "exterior medium. Move the side's surface one element away from "
+                "the design region."
+            )
+        j = int(layers[row])
+        planes = np.asarray(background.interfaces, float).reshape(-1)
+        low = "-inf" if j == 0 else f"{planes[j - 1]:g}"
+        high = "inf" if j == len(planes) else f"{planes[j]:g}"
+        raise ValueError(
+            f"The far-field layer just outside this side holds region "
+            f"{region!r}, whose material {material!r} is not the background "
+            f"stack's layer {j} (z from {low} to {high} m) where it lies: the "
+            "layer must be the exterior stack, constant, isotropic and "
+            "lossless. Put the side's surface in the background, around every "
+            "scatterer."
+        )
+    top = background.layers[-1]
+    eps_r = complex(np.asarray(top.eps_r)).real
+    mu_r = complex(np.asarray(top.mu_r)).real
+    return eps_r, mu_r, layers[varies]
+
+
+def _stack_ground(
+    found: Ground | None, background: Background, nodes: np.ndarray
+) -> Ground | None:
+    """The wall of a layer over a stack: the declared PEC ground, no other.
+
+    The stack's own field meets the ground plane's condition, so the wall
+    adds no image: the returned `Ground` only refuses directions below it.
+
+    Raises:
+        ValueError: A horizontal PEC face under the stack that the
+            background does not declare as its ground plane.
+        NotImplementedError: Any other wall the layer meets over a stack.
+    """
+    z_g = background.ground
+    if found is None:
+        if z_g is None:
+            return None
+        return Ground(
+            point=np.array([0.0, 0.0, float(z_g)]),
+            normal=np.array([0.0, 0.0, 1.0]),
+            sign=-1,
+            kind="PEC",
+        )
+    up = np.array([0.0, 0.0, 1.0])
+    horizontal = abs(abs(found.normal @ up) - 1.0) <= _FLAT
+    if z_g is None:
+        if found.kind == "PEC" and horizontal and found.normal @ up > 0:
+            raise ValueError(
+                f"The far-field layer meets a horizontal PEC face (z = "
+                f"{found.point[2]:g} m) under the background stack, which does "
+                "not declare it: give the stack its ground plane, "
+                "Background(ground=z), so that its field meets the wall."
+            )
+        raise NotImplementedError(
+            f"far_field over a layered background does not support the "
+            f"{found.kind} wall the layer meets (normal "
+            f"{tuple(np.round(found.normal, 12))}): only the PEC ground plane "
+            "of the stack, Background(ground=z), is supported."
+        )
+    extent = float(np.ptp(np.asarray(nodes, float), axis=0).max())
+    on_ground = abs(found.point[2] - z_g) <= _FLAT * extent
+    if found.kind != "PEC" or not horizontal or found.normal @ up < 0 or not on_ground:
+        raise NotImplementedError(
+            f"far_field over a layered background does not support the "
+            f"{found.kind} wall the layer meets (normal "
+            f"{tuple(np.round(found.normal, 12))} at z = {found.point[2]:g} "
+            f"m): the stack's ground plane is a PEC wall at z = {z_g:g} m with "
+            "normal +z."
+        )
+    return found
 
 
 def check_enclosed(
