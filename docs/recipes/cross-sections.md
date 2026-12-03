@@ -226,8 +226,8 @@ total field ({doc}`incident-fields`): `-power_flow(result.e_field(f, "te"),
 ## Symmetry-reduced models
 
 A model cut by a wall the incident field satisfies (a {py:obj}`gfem.PEC`
-plane where its $E$ is normal, a magnetic one where its $H$ is) is a
-mirror-symmetric model's half, and {py:obj}`gfem.cross_sections` reports the
+plane where its $E$ is normal, a magnetic one where its $H$ is) is half a
+mirror-symmetric model, and {py:obj}`gfem.cross_sections` reports the
 meshed half: multiply by $2^n$ for $n$ planes. gfem cannot tell a symmetry
 plane from a physical wall, so it does not scale.
 
@@ -309,12 +309,11 @@ and every rank gets the same numbers ({doc}`distributed-solve`).
 
 - **Incident-field columns only**: a port column has no cross sections.
 - **Kept fields**: solve with `keep_fields=True`.
-- **A background truncation layer**: a scatterer reaching the truncation layer
-  is refused; leave one background element between them, or measure per
-  region with {py:obj}`gfem.power_flow`.
-- **Lossless backgrounds**: a lossy background, or a stack with a lossy layer,
-  is refused.
-- **Wave ports**: a side reaching a wave port's face is refused; keep the port
-  one element outside it.
+- **One intensity per source**: see above.
+- **A background truncation layer**: a scatterer reaching it is refused; leave
+  one background element between, or use {py:obj}`gfem.power_flow`.
+- **Lossless backgrounds**: a lossy background or stack layer is refused.
+- **Wave ports outside the side**: a side reaching a wave port's face is
+  refused; keep the port one element outside it.
 - **Power flow of an incident column**: {py:obj}`gfem.power_flow` refuses the
   incident part and a side holding layer elements.
