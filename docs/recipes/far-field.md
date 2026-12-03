@@ -105,7 +105,7 @@ print(f"|F_L| / |F_R| = {abs(up.e_left[0]) / abs(up.e_right[0]):.3f}")
 For a {py:obj}`gfem.PlaneWave` column the far field is the
 {term}`scattered field`'s, and `rcs` is its bistatic radar cross section
 $\sigma = 4\pi|\mathbf{F}|^2/|E_0|^2$ in m² (the power-based form over a
-stack, {ref}`below <far-field-over-a-substrate>`). The strip without its feed, lit
+stack, {ref}`below <far-field-over-a-background-stack>`). The strip without its feed, lit
 face-on along $+x$ with the field along it ($\hat{\boldsymbol{\theta}} = -\hat{\mathbf{z}}$):
 
 ```python
@@ -162,9 +162,9 @@ surface conductor may lie on the face inside the far-field side. The same dipole
 $0.21\lambda$ above a PEC ground gives, at order 3, the pattern of the dipole
 and its image to 0.2 %.
 
-(far-field-over-a-substrate)=
+(far-field-over-a-background-stack)=
 
-## Over a substrate
+## Over a background stack
 
 A model whose {py:obj}`gfem.Background` is a lossless stack (a glass
 half-space, a film on glass, a film over a PEC ground declared with
@@ -190,7 +190,7 @@ is guided or lateral power, not a space wave.
   over both half-spaces, the sum of the same quadrature as above over each
   hemisphere. Hence $\oint D\,d\Omega = 4\pi P_\text{sp}/P_\text{rad}$: $4\pi$
   over a ground plane or a lossless half-space (no bound wave), below $4\pi$
-  over a slab or a grounded substrate that guides one. The surface-wave
+  over a slab or a grounded stack that guides one. The surface-wave
   efficiency of a printed antenna is $P_\text{sp}/P_\text{rad}$.
 - `gain` and `realized_gain` follow from $U$, so guided power never appears in
   a pattern; `radiation_efficiency` counts it as radiated.
@@ -249,5 +249,6 @@ comes from one port-fed solve:
   wherever the layer meets it (a surface conductor may lie on it inside the
   side); directions below it raise a `ValueError`. Over a stack, only a PEC
   ground declared as `Background(ground=...)` is accepted: a PEC face without
-  it raises a `ValueError`, and a PMC or other wall raises a
-  `NotImplementedError`.
+  it, and a wall that is not flat, mixed PEC and PMC, or an absorbing face,
+  raise a `ValueError` (as without a stack), and a flat PMC wall or a flat PEC
+  wall other than the declared ground raises a `NotImplementedError`.

@@ -51,6 +51,7 @@ from gfem._background import Background
 from gfem._sources import PlaneWave, jones
 
 __all__ = [
+    "GRAZING",
     "PartialWaves",
     "StackWave",
     "incidence_layer",
@@ -58,6 +59,25 @@ __all__ = [
     "layer_index",
     "number",
 ]
+
+
+#: A direction this close to the stack's plane (:math:`|\cos\theta|`) is grazing.
+GRAZING = 1e-12
+
+
+def _absent_wave(n: int, from_top: bool, ground: Any) -> int | None:
+    """The wave nothing feeds, as its index among the ``2n`` (or ``None``).
+
+    The outer layer a wave leaves toward infinity holds no wave arriving
+    from there: the top layer's down wave for an incident wave from the
+    bottom, the bottom layer's up wave for one from the top (unless a
+    ground plane reflects it). Its amplitude is exactly zero, and it is
+    left out of every field sum: its phase grows away from the stack
+    where the layer is evanescent.
+    """
+    if not from_top:
+        return 2 * n - 1
+    return None if ground is not None else 0
 
 
 def number(value: Any) -> float:
@@ -105,7 +125,7 @@ def _partial_waves(
     ground = None if background.ground is None else float(background.ground)
     z_up, z_down = _reference_planes(np, n, planes, ground)
     m = len(theta)
-    if (np.abs(np.cos(theta)) < 1e-12).any():
+    if (np.abs(np.cos(theta)) < GRAZING).any():
         raise ValueError("partial_waves needs directions off the grazing plane.")
     down = np.cos(theta) > 0  # the wave comes from the top layer
     if ground is not None and not down.all():
@@ -139,6 +159,11 @@ def _partial_waves(
                     z_down=z_down,
                 )
         solved[pol] = out
+    absent = np.zeros((m, 2 * n), bool)
+    for side in (True, False):
+        gone = _absent_wave(n, side, ground)
+        if gone is not None:
+            absent[down == side, gone] = True
     z_hat = np.array([0.0, 0.0, 1.0])
     k_vector = np.zeros((m, 2 * n, 3), complex)
     amplitude = np.zeros((m, 2 * n, 3, 2), complex)
@@ -153,6 +178,10 @@ def _partial_waves(
         # Jones (0, -1): minus the unit TE solution, along the wave's phi-hat
         amplitude[:, w, :, 1] = -solved["TE"][:, w, None] * phi_hat
         shift[:, w] = 1j * kzs * (z_up if sign > 0 else z_down)[j]
+        # an absent wave: zero amplitude, and a bounded phase (no 0 * inf)
+        amplitude[absent[:, w], w] = 0.0
+        shift[absent[:, w], w] = 0.0
+        k_vector[absent[:, w], w, 2] = 0.0
     return PartialWaves(
         k_vector=k_vector,
         amplitude=amplitude,
@@ -212,7 +241,11 @@ def _solve_batch(
     else:
         matrix[:, row, 0], rhs[:, row] = 1.0, incident
         matrix[:, row + 1, 2 * n - 1] = 1.0
-    return np.linalg.solve(matrix, rhs[..., None])[..., 0]
+    x = np.linalg.solve(matrix, rhs[..., None])[..., 0]
+    gone = _absent_wave(n, down, ground)
+    if gone is not None:  # exactly zero, not the solve's round-off
+        x[:, gone] = 0.0
+    return x
 
 
 def _branch(q: np.ndarray) -> np.ndarray:
@@ -305,6 +338,7 @@ class StackWave:
         self.jones = jones(wave.polarization) * complex(wave.amplitude)
         self.planes = np.asarray(background.interfaces, float).reshape(-1)
         self.ground = None if background.ground is None else float(background.ground)
+        self.absent = _absent_wave(n, not self.up, self.ground)
         self.z_up, self.z_down, self.amplitudes = self._geometry(
             np, self.planes, self.ground
         )
@@ -414,6 +448,8 @@ class StackWave:
         x = xp.linalg.solve(
             _filled(xp, (size, size), entries), _filled(xp, (size,), rhs)
         )
+        if self.absent is not None:  # exactly zero, not the solve's round-off
+            x = x.at[self.absent].set(0.0) if xp is not np else _zeroed(x, self.absent)
         return x[:n], x[n:]
 
     def _waves(self, j: int, sign: int) -> tuple[np.ndarray, np.ndarray]:
@@ -445,6 +481,8 @@ class StackWave:
         for j in np.unique(layer):
             on = layer == j
             for sign, ref, which in ((1, z_up[j], 0), (-1, z_down[j], 1)):
+                if self.absent == which * len(self.k) + j:
+                    continue  # no amplitude, and a phase that grows outward
                 k_vec, theta_hat = self._waves(j, sign)
                 e = (
                     amplitudes["TM"][which][j] * theta_hat
@@ -535,6 +573,13 @@ def _filled(xp: ModuleType, shape: tuple, entries: dict) -> Any:
     out = jnp.zeros(shape, complex)
     for index, value in entries.items():
         out = out.at[index].set(value)
+    return out
+
+
+def _zeroed(x: np.ndarray, index: int) -> np.ndarray:
+    """A copy of ``x`` with entry ``index`` set to zero."""
+    out = x.copy()
+    out[index] = 0.0
     return out
 
 

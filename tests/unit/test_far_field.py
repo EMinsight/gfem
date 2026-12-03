@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
+import scipy.constants as const
 
 import gfem
 
@@ -570,6 +571,9 @@ def test_the_intensity_over_a_half_space_integrates_to_the_radiated_power(half_s
         assert total == pytest.approx(radiated, rel=POWER_GATE)
         # a lossless layer: the residual flux is the emitted power
         emitted = float(result.emitted_power[name][0])
+        # the residual flux and the emitted power are one bilinear form of the
+        # solved field, equal up to the direct solve's relative residual:
+        # condition number (<= 1e6 here) times 2.2e-16 = 2e-10; gate 1e-8
         assert radiated == pytest.approx(emitted, rel=1e-8)
 
 
@@ -577,11 +581,12 @@ def test_the_impedance_of_a_direction_is_its_half_spaces(half_space):
     model, result, lower = half_space
     theta = np.array([0.4, math.pi / 2, 2.5])
     ff = gfem.far_field(result, "v", theta, 0.3, model=model)
-    eta0 = 376.730313412
+    eta0 = const.mu_0 * const.c
     air = eta0
     low = eta0 * math.sqrt(lower.mu_r / lower.eps_r)
-    # the horizon reads the top layer
-    np.testing.assert_allclose(ff.impedance, [air, air, low], rtol=1e-6)
+    # the horizon reads the top layer; the same square root and product, so
+    # rounding only: 3 operations of 1.1e-16 each, gate 1e-14
+    np.testing.assert_allclose(ff.impedance, [air, air, low], rtol=1e-14)
     assert ff.impedance.shape == (3,)
     # exact grazing is assigned, not computed
     assert complex(ff.e_theta[0, 1]) == 0
@@ -617,8 +622,14 @@ def test_a_stack_of_one_material_equals_the_homogeneous_far_field(dipole):
     )
     difference = _peak_difference(plain, stack)
     assert difference < IDENTITY_GATE
-    np.testing.assert_allclose(stack.impedance, plain.impedance)
-    np.testing.assert_allclose(stack.radiated_power, plain.radiated_power)
+    # one medium on both paths: the same impedance operations, rounding only
+    # (3 operations of 1.1e-16), gate 1e-14
+    np.testing.assert_allclose(stack.impedance, plain.impedance, rtol=1e-14)
+    # the same side flux of the same solve, the stack only changes the sums of
+    # the far-field phases: the identity gate above
+    np.testing.assert_allclose(
+        stack.radiated_power, plain.radiated_power, rtol=IDENTITY_GATE
+    )
 
 
 @pytest.fixture(scope="module", params=["PEC", "PMC"])
@@ -726,7 +737,9 @@ def test_the_radar_cross_section_is_a_power_ratio_over_a_stack():
         incident_power=None,
         incident_amplitude=jnp.array([2.0]),
         impedance=eta[0],
-        incident_impedance=100.0,
+        _incident_impedance=100.0,
     )
     expected = 4 * math.pi * (1 / (2 * eta[0])) / (4 / (2 * 100.0))
+    # the same ratio by other operations: about 6 roundings of 1.1e-16 each
+    # (square, quotient, products), so under 1e-15; gate 1e-14
     np.testing.assert_allclose(ff.rcs[0], expected, rtol=1e-14)

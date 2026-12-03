@@ -14,11 +14,12 @@ import math
 
 import numpy as np
 import pytest
+import scipy.constants as const
 
 import gfem
 from gfem._transfer_matrix import StackWave
 
-C0 = 299792458.0
+C0 = const.c
 UM = 1e-6
 F = C0 / UM
 
@@ -106,3 +107,111 @@ def test_partial_waves_refuse_grazing_and_below_a_ground():
         StackWave.partial_waves(background, F, [math.pi / 2], [0.0])
     with pytest.raises(ValueError, match="ground"):
         StackWave.partial_waves(background, F, [2.5], [0.0])
+
+
+# --- a dense top layer over air: total internal reflection, evanescent below -----
+
+SILICON = gfem.Material(eps_r=12.25)
+#: The incidence is 30 degrees from the normal in the dense layer (index 3.5),
+#: past its critical angle asin(1/3.5) = 16.6 degrees.
+SIN_I = 0.5
+
+
+def _tir_decay_and_transmission():
+    r"""The decay rate a (1/m) and |t| of a TE wave from silicon into air at 30 degrees.
+
+    Fresnel: :math:`t = 2k_{z1}/(k_{z1} + k_{z2})` with :math:`k_{z2} = -ia`,
+    :math:`a = k_0\sqrt{n_1^2\sin^2\theta - 1}`, and
+    :math:`k_{z1}^2 + a^2 = k_0^2(n_1^2 - 1)`.
+    """
+    k0 = 2 * math.pi * F / C0
+    n1sq = 12.25
+    a = k0 * math.sqrt(n1sq * SIN_I**2 - 1)
+    kz1 = k0 * math.sqrt(n1sq * (1 - SIN_I**2))
+    return a, 2 * kz1 / math.hypot(kz1, a)
+
+
+# The field below is |t| e^{a z}. Round-off: the exponent a z reaches 541 at 60
+# lambda below the plane, and its rounding gives a relative error of 541 * 2.2e-16 =
+# 1.2e-13; the solve adds ~1e1 * 2.2e-16. Gate 1e-11, two orders of margin. The
+# pinned-to-zero wave that grows away from the stack (1e12 V/m at 3 um, NaN
+# at 34 lambda before) shows as O(1) or NaN here.
+TIR_RTOL = 1e-11
+# the air side: below a dense top layer, or above a dense bottom layer
+_DEPTHS = np.array([3 * UM, 60 * UM, 0.2 * UM])
+#: side: (background, far-field direction, point layer, height sign)
+TIR_SIDES = {
+    "below": (
+        gfem.Background([AIR, SILICON], interfaces=[0.0]),
+        math.asin(SIN_I),
+        0,
+        -1.0,
+    ),
+    "above": (
+        gfem.Background([SILICON, AIR], interfaces=[0.0]),
+        math.pi - math.asin(SIN_I),
+        1,
+        1.0,
+    ),
+}
+
+
+def _deep(side):
+    """The points in the air, their layer and the decay :math:`e^{-a|z|}`."""
+    _, _, layer, sign = TIR_SIDES[side]
+    points = np.c_[np.zeros((3, 2)), sign * _DEPTHS]
+    a, _ = _tir_decay_and_transmission()
+    return points, np.full(3, layer), np.exp(-a * _DEPTHS)
+
+
+@pytest.mark.parametrize("side", TIR_SIDES)
+def test_the_partial_waves_in_air_next_to_a_dense_layer_decay_as_the_fresnel_field(
+    side,
+):
+    background, theta, _, _ = TIR_SIDES[side]
+    _, t = _tir_decay_and_transmission()
+    points, layers, decay = _deep(side)
+    waves = StackWave.partial_waves(background, F, [theta], [0.4])
+    got = waves.electric(points, layers)  # (1, p, 3, 2)
+    assert np.isfinite(got).all()
+    # column 1 is the TE field; the unit field is divided by the decay first,
+    # its square underflows at 60 lambda
+    magnitude = np.linalg.norm(got[0, :, :, 1] / decay[:, None], axis=-1)
+    np.testing.assert_allclose(magnitude, t, rtol=TIR_RTOL)
+
+
+@pytest.mark.parametrize("pol", [(0.0, 1.0), (1.0, 0.0)])
+@pytest.mark.parametrize("side", TIR_SIDES)
+def test_the_stack_wave_in_air_next_to_a_dense_layer_is_finite_and_decays(side, pol):
+    background, theta, _, _ = TIR_SIDES[side]
+    _, t = _tir_decay_and_transmission()
+    points, _, decay = _deep(side)
+    wave = gfem.PlaneWave("w", theta=math.pi - theta, phi=0.4, polarization=pol)
+    stack = StackWave(background, wave, F)
+    field = stack.electric(points)
+    assert np.isfinite(field).all()
+    assert np.isfinite(stack.magnetic(points)).all()
+    assert np.isfinite(stack.jacobian(points)).all()
+    assert np.isfinite(stack.plane_derivative(points)).all()
+    magnitude = np.linalg.norm(field / decay[:, None], axis=-1)
+    if pol == (0.0, 1.0):  # TE: the closed form
+        np.testing.assert_allclose(magnitude, t, rtol=TIR_RTOL)
+    else:  # TM: the same decay, whatever the transmission amplitude
+        np.testing.assert_allclose(magnitude, magnitude[0], rtol=TIR_RTOL)
+
+
+@pytest.mark.parametrize("side", TIR_SIDES)
+def test_partial_waves_in_air_next_to_a_dense_layer_equal_the_stack_wave(side):
+    background, theta, _, _ = TIR_SIDES[side]
+    points, layers, decay = _deep(side)
+    phi = 0.4
+    waves = StackWave.partial_waves(background, F, [theta], [phi])
+    got = waves.electric(points, layers)
+    for col, jones in enumerate(((1.0, 0.0), (0.0, -1.0))):
+        wave = gfem.PlaneWave(
+            "w", theta=math.pi - theta, phi=phi + math.pi, polarization=jones
+        )
+        ref = StackWave(background, wave, F).electric(points) / decay[:, None]
+        difference = np.linalg.norm(got[0, :, :, col] / decay[:, None] - ref, axis=-1)
+        # both are |t| e^{-a|z|} times a unit vector; same gate as above
+        assert (difference / np.linalg.norm(ref, axis=-1) < TIR_RTOL).all()

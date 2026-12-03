@@ -48,7 +48,7 @@ from gfem._field_kernels import (
 from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
 from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
-from gfem._transfer_matrix import StackWave, number
+from gfem._transfer_matrix import GRAZING, StackWave, number
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -59,9 +59,6 @@ if TYPE_CHECKING:
     from gfem.results import DrivenResult
 
 __all__ = ["FarField", "far_field"]
-
-#: A direction this close to the stack's plane (:math:`|\hat r_z|`) is grazing.
-_GRAZING = 1e-12
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -110,7 +107,7 @@ class FarField:
     incident_power: jax.Array | None
     incident_amplitude: jax.Array | None
     impedance: np.ndarray
-    incident_impedance: float | None = None
+    _incident_impedance: float | None = dataclasses.field(default=None, repr=False)
 
     def _per_frequency(self, x: Any) -> Any:
         """``x`` of shape ``(n_freq,)`` broadcast against the direction grid."""
@@ -212,8 +209,8 @@ class FarField:
         # where they are one medium
         ratio = (
             1.0
-            if self.incident_impedance is None
-            else self.incident_impedance / self.impedance
+            if self._incident_impedance is None
+            else self._incident_impedance / self.impedance
         )
         return (
             4 * math.pi * f2 * ratio / self._per_frequency(self.incident_amplitude) ** 2
@@ -237,6 +234,9 @@ register_fields(
         "incident_amplitude",
         "impedance",
     ),
+    # a value of the model's layers, not of the excitation: it stays a host
+    # array under jit and vmap, so it never takes a batch axis
+    host_static=("impedance",),
 )
 
 
@@ -341,15 +341,17 @@ def far_field(
             material, a `gfem.MaterialField`, the perfectly matched layer); a dipole,
             port, sheet, wall or scatterer is in that layer or outside the
             side; the layer meets a boundary of the solve domain that is not
-            one flat PEC or PMC ground plane; a direction points below the
-            ground plane; over a layered background, an element of the layer
-            that is not the stack's layer at its height (the message names
+            one flat PEC or PMC ground plane (also over a layered
+            background: a mixed or non-flat wall, an absorbing face); a
+            direction points below the ground plane; over a layered
+            background, an element of the layer that is not the stack's layer at its height (the message names
             the region, the layer and its :math:`z` range), or a horizontal PEC
             face under the stack that ``Background(ground=...)`` does not
             declare.
         NotImplementedError: A lossy background or a lossy layer of a
-            layered one; a PMC or other wall the layer meets over a layered
-            background; ``name`` is a `gfem.PolarizationSource`.
+            layered one; over a layered background, a flat PMC wall or a flat PEC
+            wall that is not the stack's ground plane; ``name`` is a
+            `gfem.PolarizationSource`.
         NonDifferentiableError: ``theta`` or ``phi`` is traced; the planes of
             a layered background (the interfaces and the ground) are traced;
             and, while
@@ -454,7 +456,7 @@ def far_field(
         incident_power=offered,
         incident_amplitude=e0,
         impedance=eta,
-        incident_impedance=eta_in,
+        _incident_impedance=eta_in,
     )
 
 
@@ -679,7 +681,7 @@ class _FarFieldKernel(RoleKernel):
         assert stack is not None  # noqa: S101 - the caller's branch
         theta, phi = self.basis[3:]
         n_dir = len(theta)
-        keep = np.flatnonzero(np.abs(self.basis[0][:, 2]) > _GRAZING)
+        keep = np.flatnonzero(np.abs(self.basis[0][:, 2]) > GRAZING)
         bary, weights = ff.rule(self.order)
         waves = (
             StackWave.partial_waves(

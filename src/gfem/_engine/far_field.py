@@ -575,6 +575,21 @@ def _stack_medium(
     return eps_r, mu_r, layers[varies]
 
 
+def _unsupported_wall(found: Ground, z_g: float | None) -> NotImplementedError:
+    """The refusal of a wall over a stack that is not its declared PEC ground."""
+    allowed = (
+        "only the PEC ground plane of the stack, Background(ground=z), is supported"
+        if z_g is None
+        else f"the stack's ground plane is a PEC wall at z = {z_g:g} m with normal +z"
+    )
+    return NotImplementedError(
+        f"far_field over a layered background does not support the "
+        f"{found.kind} wall the layer meets (normal "
+        f"{tuple(np.round(found.normal, 12))} at z = {found.point[2]:g} m): "
+        f"{allowed}."
+    )
+
+
 def _stack_ground(
     found: Ground | None, background: Background, nodes: np.ndarray
 ) -> Ground | None:
@@ -608,22 +623,11 @@ def _stack_ground(
                 "not declare it: give the stack its ground plane, "
                 "Background(ground=z), so that its field meets the wall."
             )
-        raise NotImplementedError(
-            f"far_field over a layered background does not support the "
-            f"{found.kind} wall the layer meets (normal "
-            f"{tuple(np.round(found.normal, 12))}): only the PEC ground plane "
-            "of the stack, Background(ground=z), is supported."
-        )
+        raise _unsupported_wall(found, None)
     extent = float(np.ptp(np.asarray(nodes, float), axis=0).max())
     on_ground = abs(found.point[2] - z_g) <= _FLAT * extent
     if found.kind != "PEC" or not horizontal or found.normal @ up < 0 or not on_ground:
-        raise NotImplementedError(
-            f"far_field over a layered background does not support the "
-            f"{found.kind} wall the layer meets (normal "
-            f"{tuple(np.round(found.normal, 12))} at z = {found.point[2]:g} "
-            f"m): the stack's ground plane is a PEC wall at z = {z_g:g} m with "
-            "normal +z."
-        )
+        raise _unsupported_wall(found, z_g)
     return found
 
 
