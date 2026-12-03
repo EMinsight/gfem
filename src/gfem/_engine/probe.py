@@ -460,7 +460,7 @@ class Probe:
         return _mpi.reduce_bcast(self.comm, whole)
 
     def jet(self, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """One H(curl) field's value and gradient at the points this rank holds.
+        """One H(curl) or H(div) field's value and gradient at this rank's points.
 
         SI units: ``(n_points, 3)`` values and ``(n_points, 3, 3)``
         gradients, ``[p, i, j]`` the derivative along axis ``j`` of component

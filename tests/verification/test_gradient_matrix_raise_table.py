@@ -3851,10 +3851,16 @@ def _out_forward_mode(request):
     jax.jvp(objective, (eps,), (jnp.ones_like(eps),))
 
 
-def _out_probe_in_the_node_coordinates(request):
-    # measurements read fields on the mesh: no node gradients through them
+def _out_adaptive_sweep_field_in_the_node_coordinates(request):
+    # an adaptive sweep's field is formed from a frozen reduced basis, which holds
+    # no node adjoint: only the read's transport would flow, a silently wrong gradient
     model = request.getfixturevalue("driven_model")
-    problem = gfem.Driven(frequency=5e9, keep_fields=True)
+    problem = gfem.Driven(
+        frequency=(4e9, 5e9, 6e9),
+        sweep="adaptive",
+        samples=(4e9, 6e9),
+        keep_fields=5e9,
+    )
     points = np.array([[2.0, 1.0, 0.5]]) * 1e-3
 
     def objective(nodes):
@@ -5174,10 +5180,10 @@ OUT_OF_SCOPE = [
     ),
     ("forward mode", _out_forward_mode, TypeError, "jvp"),
     (
-        "probe x node coordinates",
-        _out_probe_in_the_node_coordinates,
+        "adaptive-sweep field x node coordinates",
+        _out_adaptive_sweep_field_in_the_node_coordinates,
         gfem.NonDifferentiableError,
-        r"mesh node coordinates.*stop_gradient",
+        r"adaptive sweep.*frozen reduced basis.*sweep=\"uniform\"",
     ),
     (
         "electric energy of an adaptive sweep's field",

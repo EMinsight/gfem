@@ -252,7 +252,8 @@ class Cell:
 
 
 def _cells() -> list[Cell]:
-    cells = []
+    # E and B probed at element centroids (`Field.at`), the interface moving
+    cells = [Cell("driven", "nodes", "direct", "uniform", "field_probe")]
     for solver in SOLVERS:
         cells += [
             Cell("electrostatic", "eps_r", solver),
@@ -3180,6 +3181,62 @@ def _driven_nodes_law(d: Designs, cell: Cell, options, seed: int) -> Case:
     return _driven_nodes(d, cell, options, seed, line=d.law_shape_line)
 
 
+#: The field probe cell's points: centroids of this many elements of the shape
+#: line, spread along its element list; E and B are read there.
+FIELD_PROBE_ELEMENTS = 6
+#: Its field scale, V/m: E and c B are read in units of it (|E| is of order 1e4).
+FIELD_PROBE_SCALE = 1e4
+#: Its weights of the six points, so that no two reads weigh the same.
+FIELD_PROBE_WEIGHTS = np.linspace(0.6, 1.4, FIELD_PROBE_ELEMENTS)[:, None]
+
+
+def _driven_field_probe_nodes(d: Designs, _cell: Cell, options, seed: int) -> Case:
+    """E and B of the shape line at element centroids; its interface moves.
+
+    The points are fixed in space while the elements move under them, so the
+    reading's derivative holds the transport of the Piola map and the
+    convective term. Centroids keep the points away from the faces: the
+    difference step is 1e-5 m (``STEPS["nodes"]`` is 2e-6 m), and the largest
+    displacement of a point over the five-point stencil is ``2 h max|d|`` below
+    a tenth of its distance to a face, so no point crosses one (an Eulerian
+    reading is not smooth there). The solve's round-off is about 6e-15
+    relative, so the fourth-order difference errs by 1.5 * 6e-15 / 1e-5 =
+    1e-9 relative to its value, against the gate 1e-6; truncation is below that
+    at this step.
+    """
+    line = d.shape_line
+    n, moved = interface_move(line)
+    problem = gfem.Driven(frequency=SHAPE_FREQUENCIES, excite="p1", keep_fields=True)
+    nodes = np.asarray(line.mesh.nodes)
+    tets = np.asarray(line.mesh.tetrahedra)
+    pick = np.linspace(0, len(tets) - 1, FIELD_PROBE_ELEMENTS + 2, dtype=int)[1:-1]
+    points = nodes[tets[pick]].mean(axis=1)
+    c = scipy.constants.c
+
+    def objective(t):
+        result = gfem.solve(line.replace(mesh=moved(t)), problem, options=options)
+        total = 0.0
+        for f in SHAPE_FREQUENCIES:
+            e = result.e_field(f, "p1")
+            e_read = e.at(points) / FIELD_PROBE_SCALE
+            b_read = c * e.b().at(points) / FIELD_PROBE_SCALE
+            for read in (e_read, b_read):
+                total += jnp.sum(FIELD_PROBE_WEIGHTS * jnp.abs(read) ** 2) + jnp.sum(
+                    jnp.real((0.3 - 0.7j) * read[:, 1])
+                )
+        return total
+
+    return Case(
+        objective,
+        jnp.zeros(n),
+        np.random.default_rng(seed),
+        step=1e-5,
+        taylor=1e-4,
+        taylor_ratio=2.0,
+        taylor_at=jnp.full(n, 1e-5),
+    )
+
+
 def _wave_law(d: Designs, cell: Cell, options, seed: int) -> Case:
     """S through wave ports in the law parameters of the core (``poles``)."""
     _, model, problem, functional = _wave(d, cell)
@@ -4870,6 +4927,7 @@ BUILDERS.update(PORT_MODE_BUILDERS)
 VARIANT_BUILDERS = {
     ("driven", "eps_r", "law"): _driven_host_law,
     ("driven", "nodes", "law"): _driven_nodes_law,
+    ("driven", "nodes", "field_probe"): _driven_field_probe_nodes,
     ("eigenmode", "eps_r", "lorentz"): _eigen_beside_law,
     ("eigenmode", "nodes", "lorentz"): _eigen_beside_law,
     **{
