@@ -207,7 +207,7 @@ def field_at_probe(eps):
 grad = jax.grad(field_at_probe)(eps)
 ```
 
-- Node coordinates and probe points are fixed: use `jax.lax.stop_gradient`.
+- Node coordinates and probe points are fixed; use `jax.lax.stop_gradient`.
   Mode fields differentiate with respect to materials and lumped values
   ({doc}`eigenmode-gradient`).
 
@@ -215,9 +215,9 @@ grad = jax.grad(field_at_probe)(eps)
 
 - On a lossless device driven at port 1, `gfem.power_flow` through a plane in
   an output lead equals the sum of `|S[out, "p1"]|²` over the ports at that end.
-- Between two lossless surfaces, the two values agree.
+- Between two lossless surfaces, both values agree.
 
-How gfem itself is checked: {doc}`../verification`.
+How gfem is checked: {doc}`../verification`.
 
 ## Limits
 
@@ -225,9 +225,8 @@ How gfem itself is checked: {doc}`../verification`.
   {term}`perfectly matched layer`, or a side in a region with a permittivity
   law raises `ValueError`; model such a metal as `gfem.Conductor`
   ({doc}`dispersive-materials`).
-- An adaptive sweep's field differentiates through one full solve per kept
-  frequency: exact at the solved frequencies, accurate to the sweep's field
-  error in between. Its `coordinates` are not differentiable.
+- An adaptive sweep's field differentiates through its full solves: exact
+  there, off by its error between.
 
 ## Next
 

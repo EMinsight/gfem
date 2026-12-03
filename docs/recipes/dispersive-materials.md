@@ -138,8 +138,8 @@ value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 2.0))
 ```
 
 - The adaptive sweep needs no setting for a law or a law blend
-  ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, of a
-  region's law or a blend's end, costs samples.
+  ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, such
+  as one of a library or fitted metal law, or of a blend's end, costs samples.
 - A grid frequency exactly on a lossless resonance raises `ValueError`.
 
 ## Metals in a topology optimization

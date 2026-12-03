@@ -56,12 +56,12 @@ te: extinction 0.6012, absorption 0.2214, scattering 0.3798 um^2
 tm: extinction 0.6019, absorption 0.2224, scattering 0.3795 um^2
 ```
 
-A sphere scatters both polarizations alike; the columns differ by the mesh only.
+A sphere scatters both polarizations alike; the columns differ by the mesh.
 
 ## Compare with Mie
 
 Compare with the Mie series at the radius of the sphere's meshed volume, not
-the nominal one (the faceted sphere is 2-3 % off it). The Bohren-Huffman
+the nominal one (2-3 % off). The Bohren-Huffman
 series takes the index $m = \sqrt{\varepsilon' + i\varepsilon''}$ for gfem's
 $\varepsilon = \varepsilon' - i\varepsilon''$:
 
@@ -124,18 +124,15 @@ error: [-0.67 -2.19  0.23] %
 ```{recipe-figure} cross-sections
 ```
 
-The absorption converges slowest: it lives inside the sphere, where the
-wavelength is half the vacuum one. Elements of about a sixth of that inner
-wavelength bring each of the three within 0.5 % of Mie.
+Absorption converges slowest: it lives inside the sphere, at half the vacuum
+wavelength. Elements of a sixth of that wavelength bring each of
+the three within 0.5 % of Mie.
 
 ## Sweep a spectrum adaptively
 
-A spectrum is one solve per frequency. Ask for `sweep="adaptive"` and the
-incident fields sweep like any other source: the sweep solves a few sample
-frequencies in full and reads the kept fields, and so the cross sections, at
-every other frequency of the grid from a {term}`reduced model`
-({doc}`frequency-sweep`). Here the sphere at order 1, 41 frequencies evenly
-spaced over the band of 0.9 to 1.1 µm wavelengths, against the uniform sweep on the same grid:
+With `sweep="adaptive"` the cross sections come at every grid frequency from a {term}`reduced model` built on a few full solves
+({doc}`frequency-sweep`). The sphere at order 1, 41 frequencies over 0.9 to
+1.1 µm wavelengths, against the uniform sweep:
 
 ```python
 wave = waves[0]
@@ -167,32 +164,17 @@ under a third of the grid solved in full: True
 cross sections within 100 tau of the uniform sweep: True
 ```
 
-The adaptive sweep gives the three cross sections at every grid frequency from
-about a quarter of the solves (`res.sweep.solved` marks them). Its error is not the tolerance itself: the
-sweep certifies $\tau$ (`adaptive_tolerance`) on the field at its last samples,
-and between samples the interpolation of the field is off by tens of $\tau$.
-Cross sections inherit it: scattering is quadratic in the scattered field, so
-its relative error is bounded by twice the field's times the ratio of the total
-field's norm to the scattered one; absorption is compared with extinction.
-Keep `tolerance` at a tenth of `adaptive_tolerance` or below, so the expansion
-of the incident load adds a hundredth of it.
-
-The cost is in the incident load. Between samples the load of each source is
-read from a short Chebyshev expansion in the frequency, built once. Its number
-of terms grows with the width of the band times the size of the domain: with
-$a = \pi n R (1/\lambda_\text{min} - 1/\lambda_\text{max})$, the change of
-the number of wavelengths along the domain's half-extent $R$ across the band
-(in a background of index $n$), the count is about $a$ plus a few terms per
-decade of `tolerance`. Each term holds one field-sized vector per source. A
-large domain or a wide band thus costs memory and set-up time on top of the
-samples.
-
-How much the sweep saves depends on the spectrum. A broad, low-$Q$ band, such
-as a Mie sphere's, needs a good share of the grid as samples, and the gain
-there is modest (here about a quarter of the grid is solved in full). It
-grows with the density of the grid and with sharp resonances, where the
-uniform sweep pays for every frequency and the adaptive one only for the
-samples. Below about 20 frequencies, keep the uniform sweep.
+About a quarter of the grid is solved in full (`res.sweep.solved`). The sweep
+certifies $\tau$ (`adaptive_tolerance`) at its last samples; between them the
+field is off by tens of $\tau$, and the cross sections inherit it (scattering
+doubles it, times the total-to-scattered field norm ratio). Keep `tolerance` at
+a tenth of $\tau$ or less. The incident load is read from a Chebyshev
+expansion of about $a$ terms plus a few per decade of `tolerance`, with
+$a = \pi n R (1/\lambda_\text{min} - 1/\lambda_\text{max})$ for background
+index $n$ and domain half-extent $R$; each term holds one field-sized vector
+per source, so a large domain or band costs memory. A broad, low-$Q$ band
+gains modestly, sharp resonances and dense grids more. Below about 20
+frequencies, keep the uniform sweep.
 
 ## How the power balance is read
 
@@ -208,10 +190,9 @@ P_\text{abs} = \frac{\operatorname{Im}(u_S^H b)}{2\omega\mu_0} - \operatorname{f
 \qquad P_\text{ext} = P_\text{abs} + P_\text{sca}.
 $$
 
-Any set of elements holding the scatterer gives the same three numbers, so
-there is no surface to choose, and extinction is absorption plus scattering
-exactly. A Poynting integral of point-sampled fields over a sphere has
-neither property.
+Any set of elements holding the scatterer gives the same three numbers, and
+extinction is absorption plus scattering exactly. A Poynting integral of
+point-sampled fields over a sphere has neither property.
 
 ## The intensity of each source
 
@@ -231,18 +212,16 @@ The powers are divided by:
 ## On a substrate
 
 On a layered {py:obj}`gfem.Background` the same balance holds and the incident
-field is the stack's own solution, with its reflected and transmitted waves.
+field is the stack's own solution, reflections included.
 Extinction is the power the scatterer removes from that stack field;
-scattering is what the scattered field carries to the truncation through every
-layer. Every layer must be lossless, or a layer's own loss would count as
-absorption.
+scattering is what the scattered field carries to the truncation. Every layer
+must be lossless, or its loss would count as absorption.
 
 ## Absorption per region
 
-Cross sections are totals over the scatterer. For one region's absorption,
-use {py:obj}`gfem.power_flow` on the source's total field
-({doc}`incident-fields`): `-power_flow(result.e_field(f, "te"), "sphere",
-model=model)` is the absorbed power in W.
+For one region's absorption, use {py:obj}`gfem.power_flow` on the source's
+total field ({doc}`incident-fields`): `-power_flow(result.e_field(f, "te"),
+"sphere", model=model)` is the absorbed power in W.
 
 ## Symmetry-reduced models
 
@@ -255,16 +234,15 @@ plane from a physical wall, so it does not scale.
 ## Gradients
 
 Under {py:obj}`jax.grad`, a {py:obj}`gfem.MaterialField` in the scatterer gets
-its gradient, so maximizing absorption is an objective, and so does a shape
-design ({py:func}`gfem.shape.boundary_morph`) through the node coordinates,
-also one that touches the truncation layer. The source, its intensity and the
-frequency are static. On an adaptive sweep ({doc}`frequency-sweep`) the
-material gradient holds; a gradient through the node coordinates or the planes
-of a background stack is refused there, so use the uniform sweep for a shape
-design.
+its gradient, so maximizing absorption is an objective, as is a shape design
+({py:func}`gfem.shape.boundary_morph`), also one that touches the truncation
+layer. The source, its intensity and the
+frequency are static. An adaptive sweep keeps the material gradient and
+refuses node coordinates and background-stack planes: use the uniform sweep for
+a shape design.
 
-To check the shape gradient against physics, grow the sphere by a normal
-displacement $t$ of its surface. The slope $d\sigma/dt$ is the Mie slope
+To check the shape gradient, grow the sphere by a normal displacement $t$ of
+its surface. The slope $d\sigma/dt$ is the Mie slope
 $d\sigma/da$ at the meshed radius times how fast that radius grows,
 $da_\text{vol}/dt$:
 
@@ -318,9 +296,8 @@ error: [ -2.81 -15.16   1.33] %
 ```
 
 The gradient is the exact derivative of the meshed problem; the gap to Mie is
-the mesh's. Absorption is furthest off for the reason given above: it lives
-inside the sphere, which `sphere.msh` resolves coarsely. A finer sphere brings
-the three slopes within 1.5 % of Mie.
+the mesh's, largest for absorption, inside the coarsely resolved sphere. A
+finer sphere brings the three slopes within 1.5 % of Mie.
 
 ## Across ranks
 
@@ -331,17 +308,13 @@ and every rank gets the same numbers ({doc}`distributed-solve`).
 ## Limits
 
 - **Incident-field columns only**: a port column has no cross sections.
-- **Kept fields**: solve with `keep_fields=True` (or the frequencies to
-  keep).
-- **One intensity per source**: an {py:obj}`gfem.IncidentField` needs
-  `intensity=`, a positive number or one per kept frequency; a plane wave
-  or a beam takes none.
+- **Kept fields**: solve with `keep_fields=True`.
 - **A background truncation layer**: a scatterer reaching the truncation layer
   is refused; leave one background element between them, or measure per
   region with {py:obj}`gfem.power_flow`.
 - **Lossless backgrounds**: a lossy background, or a stack with a lossy layer,
   is refused.
-- **Wave ports outside the side**: a side whose elements reach a wave port's
-  face is refused; keep the port one element outside it.
+- **Wave ports**: a side reaching a wave port's face is refused; keep the port
+  one element outside it.
 - **Power flow of an incident column**: {py:obj}`gfem.power_flow` refuses the
   incident part and a side holding layer elements.
