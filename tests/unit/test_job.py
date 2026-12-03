@@ -1536,3 +1536,23 @@ def test_a_model_without_semiconductor_input_is_written_as_before(model, tmp_pat
         "semiconductor",
     ):
         assert name not in text
+
+
+@pytest.mark.parametrize(
+    "cls", [gfem.DrivenResult, gfem.ElectrostaticResult, gfem.EigenmodeResult]
+)
+def test_a_result_whose_fields_can_be_rank_pieces_gathers_them_itself(cls):
+    # Job writes a bundle through the result's own gather: a result class
+    # without it would be written as rank 0's piece under MPI ranks.
+    assert callable(getattr(cls, "_gathered", None))
+
+
+def test_a_one_process_gather_keeps_the_potential_coefficients(model):
+    result = gfem.solve(model, PROBLEM, options=gfem.SolverOptions(order=1))
+    gathered = result._gathered()
+    assert list(gathered.potential) == list(result.potential)
+    for name, field in result.potential.items():
+        # no communicator: the gather copies the coefficients, same bits
+        np.testing.assert_array_equal(
+            gathered.potential[name].coefficients, field.coefficients
+        )
