@@ -2356,18 +2356,18 @@ def _probe(result) -> jax.Array:
 
 
 def _field(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """A measurement of mode 0's normalized field in one input (`_field_cells`).
+    r"""A measurement of mode 0's normalized field in one input (`_field_cells`).
 
     ``nodes``: fixture J's interface "sub__cover" moves, the ports held; the
     probe point sits in "sub", whose extension carries it, and the cells'
     coefficients are comparable across the moved meshes (same DOFs). The
     step 2e-6 m is the minimum of the fourth-order central difference's
-    error: truncation $(h/L)^4/30$ with $L \\approx 1$ mm (the layers' and
-    elements' size) is 5e-13 and round-off $1.5\\epsilon S / (|\\nabla G| h)$
-    with $\\epsilon \\approx 2\\times10^{-14}$ (one factorization per
-    sample) and $S / |\\nabla G| \\approx 8$ mm is 1.2e-10, both far under
+    error: truncation $(h/L)^4/30$ with $L \approx 1$ mm (the layers' and
+    elements' size) is 5e-13 and round-off $1.5\epsilon S / (|\nabla G| h)$
+    with $\epsilon \approx 2\times10^{-14}$ (one factorization per
+    sample) and $S / |\nabla G| \approx 8$ mm is 1.2e-10, both far under
     the 1e-6 gate unless a direction is nearly orthogonal to the gradient
-    (measured worst 8.5e-8 at $|G'\\cdot d| = 10^{-3} |G'|$).
+    (measured worst 8.5e-8 at $|G'\cdot d| = 10^{-3} |G'|$).
     """
     thickness, eps_layer = FIELD_LAYER
     if cell.input == "nodes":
@@ -3286,6 +3286,54 @@ def _driven_field_probe_nodes(d: Designs, _cell: Cell, options, seed: int) -> Ca
     pick = np.linspace(0, len(tets) - 1, FIELD_PROBE_ELEMENTS + 2, dtype=int)[1:-1]
     points = nodes[tets[pick]].mean(axis=1)
     c = scipy.constants.c
+
+    # The margin the docstring claims, checked. A centroid has every
+    # barycentric coordinate 1/4, its distance to a face H0 / 4 with H0 the
+    # element's height over that face. A node moved by at most 2 h = 2e-5 m
+    # (the stencil's reach along a unit direction) shifts the face plane by at
+    # most that, so the distance stays above H0 / 4 - reach, and the height
+    # below H0 + 2 reach (the opposite node moves too): the coordinate stays
+    # above (H0 / 4 - reach) / (H0 + 2 reach), 0.19 for the smallest height
+    # 4.5e-4 m, and the points are required above 0.15. The same is read off
+    # the moved elements: all nodes at +-2 h and four random sign patterns
+    # (measured minimum 0.219).
+    reach = 2e-5
+    margin = 0.15
+
+    def barycentric(x):
+        corners = x[tets[pick]]
+        edges = corners[:, 1:] - corners[:, :1]
+        local = np.linalg.solve(
+            edges.transpose(0, 2, 1), (points - corners[:, 0])[..., None]
+        )[..., 0]
+        return np.concatenate([1 - local.sum(axis=1, keepdims=True), local], axis=1)
+
+    def heights(x):
+        corners = x[tets[pick]]
+        volume = np.abs(np.linalg.det(corners[:, 1:] - corners[:, :1]) / 6)
+        faces = [
+            np.linalg.norm(
+                np.cross(
+                    corners[:, (i + 1) % 4] - corners[:, (i + 2) % 4],
+                    corners[:, (i + 1) % 4] - corners[:, (i + 3) % 4],
+                ),
+                axis=1,
+            )
+            / 2
+            for i in range(4)
+        ]
+        return 3 * volume[:, None] / np.stack(faces, axis=1)
+
+    h0 = heights(nodes).min()
+    assert (h0 / 4 - reach) / (h0 + 2 * reach) > margin
+    sign_rng = np.random.default_rng(seed + 1)
+    for pattern in (
+        np.ones(n),
+        -np.ones(n),
+        *(sign_rng.choice([-1.0, 1.0], n) for _ in range(4)),
+    ):
+        x_moved = np.asarray(moved(reach * pattern).nodes)
+        assert barycentric(x_moved).min() > margin
 
     def objective(t):
         result = gfem.solve(line.replace(mesh=moved(t)), problem, options=options)

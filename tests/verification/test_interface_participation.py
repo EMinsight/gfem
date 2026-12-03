@@ -462,10 +462,11 @@ def test_through_the_eigenmode_solve_the_permittivity_gradient_is_exact(tmp_path
 
     # The node gradient (one process, no port surface) along a random
     # direction d against a central difference at h = 1e-6 m. Truncation is
-    # O((h/L)^2) relative with the elements' size L ~ 1 mm: about 1e-7 at
-    # most; round-off is eps |p| / h with a polished mode's eps ~ 1e-13 and
-    # |p| ~ 1e-3 against a derivative of 2e-4: about 5e-7. The measured
-    # disagreement is 4e-8; the gate 1e-5 sits above both bounds.
+    # O((h/L)^2) relative with the elements' size L ~ 1 mm, h / L = 1e-3:
+    # about 1e-6 at most; round-off is eps |p| / h with a polished mode's
+    # eps ~ 1e-13 and |p| ~ 1e-3 against a derivative of 2e-4: about 5e-7.
+    # Together 1.5e-6; the measured disagreement is 4e-8; the gate 1e-5 sits
+    # above the sum with a factor 6.
     nodes = jnp.asarray(mesh.nodes)
     d = jnp.asarray(np.random.default_rng(3).standard_normal(nodes.shape))
     d = d / jnp.linalg.norm(d)
