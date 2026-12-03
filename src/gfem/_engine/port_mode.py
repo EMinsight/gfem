@@ -1250,33 +1250,6 @@ def _section_congruence(
     return q, w, None if s.bend is None else _bend_factor(s, bend_u)
 
 
-def _section_stretch(
-    s: PortSection, bend_u: ngs.Parameter | None = None
-) -> tuple[ngs.CoefficientFunction, ...]:
-    r"""The section's metric, port frame: :math:`\Lambda_{tt}`, :math:`\Lambda_{nn}`.
-
-    The PML tensor :math:`F \Lambda F^\mathsf{T}` with :math:`F` the frame's
-    rows, the 3D tensor evaluated at the global position of each plane
-    point (the identity without a layer), times the bend's metric
-    :math:`\mathrm{diag}(h, h, 1/h)`: :math:`\Lambda_{tt}\to h\Lambda_{tt}`,
-    :math:`\Lambda_{nn}\to\Lambda_{nn}/h` (:math:`h` from the stretched
-    coordinate inside the layer, `_bend_factor`). A port normal across every
-    stretch axis it meets (checked when the model is built) leaves no
-    tangential-normal block. ``bend_u`` is the parameter :math:`1/R` of
-    the bend, per local unit.
-    """
-    stretch, f = s.stretch, s.frame
-    if stretch is None or s.layer is None:
-        tt = ngs.CF((1, 0, 0, 1), dims=(2, 2))
-        nn = ngs.CF(1.0)
-    else:
-        tt, nn = _pml_metric(s, stretch, f)
-    if s.bend is None:
-        return tt, nn
-    h = _bend_factor(s, bend_u)
-    return h * tt, nn / h
-
-
 def _bend_factor(
     s: PortSection, bend_u: ngs.Parameter | None
 ) -> ngs.CoefficientFunction:
@@ -1304,23 +1277,3 @@ def _bend_factor(
             shift = ngs.IfPos(depth, smax * d / 3 * (depth / d) ** 3, 0.0)
             xi = xi - 1j * float(outward[side.axis]) * side.sign * shift
     return 1 + xi * u
-
-
-def _pml_metric(
-    s: PortSection, stretch: Any, f: np.ndarray
-) -> tuple[ngs.CoefficientFunction, ngs.CoefficientFunction]:
-    r"""The PML's :math:`\Lambda_{tt}` and :math:`\Lambda_{nn}` in the port frame."""
-    glob = tuple(s.origin[k] + ngs.x * f[0, k] + ngs.y * f[1, k] for k in range(3))
-    sx, sy, sz = stretch_factors(stretch, s.scale, coords=glob)
-    diag = (sy * sz / sx, sx * sz / sy, sx * sy / sz)
-
-    def entry(a: int, b: int) -> ngs.CoefficientFunction:
-        terms = [
-            float(f[a, i] * f[b, i]) * diag[i]
-            for i in range(3)
-            if abs(f[a, i] * f[b, i]) > 0
-        ]
-        return sum(terms[1:], terms[0]) if terms else ngs.CF(0.0)
-
-    tt = ngs.CF(tuple(entry(a, b) for a in (0, 1) for b in (0, 1)), dims=(2, 2))
-    return tt, entry(2, 2)

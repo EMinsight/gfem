@@ -62,6 +62,16 @@ $f_\text{ref}$, and $|R|$ the reflection at the frequency $f$ and the angle
 $\theta$ from the normal. A background of index $n$ multiplies the exponent
 by $n$.
 
+Any background fills the layer: a constant `Material`, a permittivity law, a
+`MaterialField`, or a tensor with tilted principal axes. The stretch
+$J = \operatorname{diag}(s_x, s_y, s_z)$ composes with each coefficient by
+the congruence
+$\varepsilon' = \det J\,J^{-1}\varepsilon J^{-1}$ and
+$\nu' = J\nu J/\det J$ ($\nu = \mu_r^{-1}$), which is the product with the
+PML tensor when the background is diagonal. A law keeps its frequency
+dependence: its stretch stays tuned to the vacuum wavenumber at the reference
+frequency, so a layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$.
+
 ```python
 import math
 
@@ -235,6 +245,19 @@ are fixed numbers (a traced one raises).
 - Thicken the layer or lower $R_0$: S or the eigenfrequency stays put.
 - A straight guide closed by the same layer gives
   $|S_{11}| = R_0^{\,f\cos\theta/f_\text{ref}}$; the gap is your mesh's.
+- In a tilted background the straight-guide formula becomes the separation
+  of the outgoing and incoming normal wavenumbers,
+  $|R| = R_0^{\,(k_\text{out}-k_\text{in})\,f/(2k_0 f_\text{ref})}$,
+  with $k_0$ the vacuum wavenumber at $f$ (it reduces to $2k\cos\theta$ in an
+  isotropic one).
+- A tilted background can make a propagating wave grow inside the layer, which
+  the fields there already do not report as physical. With $z$ the stretch
+  axis and $\eta$ the inverse of the $xz$ block of $\varepsilon$, a wave grows
+  only for $\varepsilon_o\varepsilon_e/\varepsilon_{xx} < k_x^2/k_0^2
+  < \varepsilon_{zz}$ ($\varepsilon_o\varepsilon_e = \varepsilon_{xx}
+  \varepsilon_{zz} - \varepsilon_{xz}^2$) with $k_x\eta_{xz} > 0$, by at most
+  a factor 2.2 at $R_0 = 10^{-2}$, and never from a vacuum cover. The round
+  trip still absorbs, so gfem raises no warning.
 - {py:obj}`gfem.LayerClearanceWarning` does not fire.
 
 How gfem itself is checked: {doc}`../verification`.
@@ -246,8 +269,6 @@ How gfem itself is checked: {doc}`../verification`.
 - **Box layers only**: faces on the coordinate planes, none inside the interior
   box, no curved layer.
 - **One thickness per side**: a side's regions end on one plane.
-- **Constant backgrounds**: a plain `Material`; no law, `MaterialField` or
-  tilted axes.
 - **No absorber or sheet on the layer**: no `Absorbing`, `Impedance` or `Conductor` in it.
 - **Ports clear of the layer**: no lumped port or Floquet surface touches it;
   a wave port may not lie along a stretch axis or obliquely.

@@ -1299,7 +1299,18 @@ def _law_integral(
     built: Any, term: Term, integrand: Callable[[Any, Any], Any], pair: FieldPair
 ) -> complex:
     """``int c_t sum_k a(left_k, right_k)``: one law term on one pair, this rank's."""
-    cf = term.coefficient * _pair_integrand(integrand, pair)
+    c = term.coefficient
+    if len(c.dims) == 2 and term.kind in ("value", "curl"):
+        # a layer's stretched law is a 3x3 coefficient: contract the full
+        # form (C u) . v, not a scalar times the bare integrand
+        cf = _pair_integrand(
+            (lambda u, v: (c * u) * v)
+            if term.kind == "value"
+            else (lambda u, v: (c * ngs.curl(u)) * ngs.curl(v)),
+            pair,
+        )
+    else:
+        cf = c * _pair_integrand(integrand, pair)
     if term.owner is None:
         p0 = ngs.L2(built.mesh, order=0, complex=True)
         form = ngs.LinearForm(p0)

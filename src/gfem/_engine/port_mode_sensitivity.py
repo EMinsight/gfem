@@ -48,7 +48,7 @@ from gfem._engine.anisotropy import CROSS_N
 from gfem._engine.dispersion import d_eps
 from gfem._engine.port_mode import (
     PortModeSpace,
-    _section_stretch,
+    _section_congruence,
 )
 from gfem._engine.port_mode_adjoint import scalar_cotangents
 from gfem._engine.sensitivity import Integrated
@@ -192,14 +192,16 @@ class SectionKernel:
             section.stretch is not None and section.layer is not None
         ) or section.bend is not None
         if stretched:
-            lam_tt, lam_nn = _section_stretch(section)
-            self._lam_tt = lam_tt
-            self._lam_nn = lam_nn
-            self._det = lam_tt[0, 0] * lam_tt[1, 1] - lam_tt[0, 1] * lam_tt[1, 0]
+            q, w, h = _section_congruence(section)
+            # the section's blocks are h w Q C Q (value tt), (w / h) C (value
+            # nn), (w / h) Q nu Q (nu tt) and (h / w) nu (nu nn)
+            self._q = q
+            self._wh = w if h is None else w / h
+            self._hw = w if h is None else h * w
         else:
-            self._lam_tt = ngs.CF((1, 0, 0, 1), dims=(2, 2))
-            self._lam_nn = ngs.CF(1.0)
-            self._det = ngs.CF(1.0)
+            self._q = ngs.CF((1, 0, 0, 1), dims=(2, 2))
+            self._wh = ngs.CF(1.0)
+            self._hw = ngs.CF(1.0)
         self._physical = space._coef["physical"]  # noqa: SLF001
         self._p0 = ngs.L2(space.mesh, order=0, complex=True)
         self._surface = ngs.SurfaceL2(space.mesh, order=0, complex=True)
@@ -262,13 +264,13 @@ class SectionKernel:
         """
         (lt, ln), (rt, rn) = left, right
         al, ar = lt + ngs.grad(ln), rt + ngs.grad(rn)
-        lam = self._lam_tt
-        scaled_x = lam * rt
-        scaled_q = (1.0 / self._det) * (lam * al)
-        cfs = [ngs.curl(lt) * ngs.curl(rt) / self._lam_nn]
-        cfs += [lt[i] * scaled_x[j] for i in (0, 1) for j in (0, 1)]
-        cfs += [self._lam_nn * ln * rn]
-        cfs += [scaled_q[i] * ar[j] for i in (0, 1) for j in (0, 1)]
+        q = self._q
+        ql, qr = q * lt, q * rt
+        qal, qar = q * al, q * ar
+        cfs = [ngs.curl(lt) * ngs.curl(rt) / self._wh]
+        cfs += [self._hw * ql[i] * qr[j] for i in (0, 1) for j in (0, 1)]
+        cfs += [self._wh * ln * rn]
+        cfs += [self._wh * qal[i] * qar[j] for i in (0, 1) for j in (0, 1)]
         v = self._per_triangle(cfs)
         return {
             "nu_nn": v[0],
@@ -377,13 +379,13 @@ class SectionKernel:
     def _explicit_integrands(
         self, form: str, left: Any, right: Any
     ) -> tuple[list[Any], bool, float]:
-        lam, det = self._lam_tt, self._det
+        q, wh = self._q, self._wh
         if form in ("gauge_n", "gauge_t"):
             direction = self.space._gauge_direction()  # noqa: SLF001
             quadrant = self.space._quadrant()  # noqa: SLF001
-            pt = (1.0 / det) * (lam * direction)
+            pt = wh * (q * direction)
             rt, rn = right
-            field = ngs.grad(rn) if form == "gauge_n" else rt
+            field = q * (ngs.grad(rn) if form == "gauge_n" else rt)
             return (
                 [quadrant * pt[i] * field[j] for i in (0, 1) for j in (0, 1)],
                 False,
@@ -391,7 +393,11 @@ class SectionKernel:
             )
         (lt, _), (rt, rn) = left, right
         field = ngs.grad(rn) if form.endswith("_g") else rt
-        pt = (1.0 / det) * (_conj(lam) * lt if form.startswith("power") else lam * lt)
+        # the power forms carry the conjugate of nu (a layer is outside their
+        # physical triangles, where Q = 1)
+        qq = _conj(q) if form.startswith("power") else q
+        pt = wh * (qq * lt)
+        field = qq * field
         phys = self._physical if form.startswith("power") else 1.0
         cfs = [phys * pt[i] * field[j] for i in (0, 1) for j in (0, 1)]
         return cfs, form.startswith("power"), 1.0

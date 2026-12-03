@@ -254,7 +254,7 @@ How gfem itself is checked: {doc}`../verification`.
   than a nearer one: ask for more modes.
 - **The skin depth** is tens of nanometres at optical frequencies: refine at
   the metal walls.
-- **No law in a perfectly matched layer** ({doc}`perfectly-matched-layer`).
+- **A law may fill a perfectly matched layer** ({doc}`perfectly-matched-layer`); its stretch stays tuned to the vacuum wavenumber at the reference frequency, so a layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$.
 
 ## Next
 

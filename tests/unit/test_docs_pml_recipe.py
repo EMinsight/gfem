@@ -53,9 +53,6 @@ LIMITS = {
         "test_two_layer_regions_ending_on_two_planes_of_one_side_are_refused",
         "test_one_layer_region_with_a_stepped_outer_face_is_refused",
     ),
-    "Constant backgrounds": (
-        "test_a_layer_background_must_be_constant_and_axis_aligned",
-    ),
     "No absorber or sheet on the layer": (
         "test_absorbing_on_a_face_of_the_layer_is_refused",
         "test_a_sheet_in_the_layer_is_refused",
