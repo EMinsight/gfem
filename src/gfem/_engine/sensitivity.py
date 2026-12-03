@@ -179,6 +179,7 @@ from gfem._engine.input_kinds import (
     is_thermal_value,
 )
 from gfem._engine.runtime import serial_spaces
+from gfem._engine.stretch import StretchMetric
 from gfem._materials import MaterialField
 from gfem.errors import NonDifferentiableError
 from gfem.model import Model
@@ -267,7 +268,7 @@ class Derivative:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Term:
-    """The kernel's view of one piece of an operator, or of the electrostatic form.
+    r"""The kernel's view of one piece of an operator, or of the electrostatic form.
 
     A driven or eigenmode piece, or the electrostatic ``grad u . grad v``
     form, as the passes read it: its bilinear form ``a_t(u, v)``, its
@@ -321,10 +322,14 @@ class Term:
             points of a layer grid's region (`gfem._engine.points`), that
             region: its derivatives are per point of the region, and the
             point pass reads them. ``None`` otherwise.
-        position: Whether a volume term's ``coefficient`` also varies in
-            position within an element (a perfectly matched layer's
-            stretch, a fixed function of space): the node pass then adds
-            the coefficient's change at the moved quadrature points.
+        stretch: For a volume term whose ``coefficient`` is a perfectly
+            matched layer's stretch composed into the background (a fixed
+            function of space), the layer's metric
+            (`gfem._engine.stretch.StretchMetric`): the material, moment,
+            point and blend passes integrate
+            :math:`w\,(Ta)\cdot(Tb)` instead of the bare integrand, and the
+            node pass adds the coefficient's change at the moved quadrature
+            points (the ``position`` property). ``None`` otherwise.
         elements: For the node pass, the NGSolve elements a volume or trace
             term's form is restricted to (a ``BitArray`` of volume or
             surface elements, a measurement's element layer); ``None``: all.
@@ -351,8 +356,13 @@ class Term:
     lumped: tuple[tuple, float] | None = None
     law: str | None = None
     points: str | None = None
-    position: bool = False
+    stretch: StretchMetric | None = None
     elements: Any = None
+
+    @property
+    def position(self) -> bool:
+        """Whether ``coefficient`` also varies in position within an element."""
+        return self.stretch is not None
 
 
 def _dot(u: ngs.CoefficientFunction, v: ngs.CoefficientFunction) -> ngs.CF:
@@ -384,6 +394,27 @@ MOMENTS: dict[str, Callable[[Any, Any], Any]] = {
     "value": ngs.OuterProduct,
     "trace": lambda u, v: ngs.OuterProduct(u.Trace(), v.Trace()),
 }
+
+
+def _stretched(term: Term, bare: Callable, *, moment: bool = False) -> Callable:
+    r"""``bare`` of the integrand (or moment) of ``term``, through its stretch.
+
+    A term in a perfectly matched layer has the coefficient :math:`w\,T C T`
+    (`StretchMetric`), so the form is :math:`\int w\,(Ta)\cdot(Tb)` of the
+    value or curl :math:`a, b` of the fields, and its moment
+    :math:`w\,\operatorname{sym}(Ta \otimes Tb)` (the symmetrization is the
+    pass's). The same quadrature rule as the forward's integrates it, so it
+    is the exact derivative of the discrete form. Without a metric the bare
+    integrand is returned.
+    """
+    metric = term.stretch
+    if metric is None:
+        return bare
+    read = ngs.curl if term.kind == "curl" else (lambda a: a)
+    product = ngs.OuterProduct if moment else _dot
+    return lambda u, v: metric.w * product(metric.T * read(u), metric.T * read(v))
+
+
 #: The 6 components of a symmetric 3 x 3 moment, in the pass's order.
 _SYMMETRIC = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 
@@ -891,7 +922,7 @@ def _element_pass(
     lie on another rank: the sum at the backward's end takes care of that.
     """
     built = discretization(model.mesh, model._periodic, comm).built  # noqa: SLF001
-    integrand = INTEGRANDS[term.kind]
+    integrand = _stretched(term, INTEGRANDS[term.kind])
     name = term.name
     pairs = _chunks([p for p in pairs if name in p.weights])
     given = [np.asarray(i.values[name]) for i in integrated if name in i.values]
@@ -953,7 +984,7 @@ def _point_pass(
     space = rule_space(model, order, is_complex=True)
     q = space.TestFunction()
     form = ngs.LinearForm(space)
-    integrand = INTEGRANDS[term.kind]
+    integrand = _stretched(term, INTEGRANDS[term.kind])
     dx = quadrature.dx(order, definedonelements=points.cells)
     for pair in pairs:
         form += pair.weights[name] * _pair_integrand(integrand, pair) * q * dx
@@ -1088,7 +1119,7 @@ def _moment_pass(
     The trace of each moment is `_element_pass`'s integral.
     """
     built = discretization(model.mesh, model._periodic, comm).built  # noqa: SLF001
-    moment = MOMENTS[term.kind]
+    moment = _stretched(term, MOMENTS[term.kind], moment=True)
     name = term.name
     pairs = [p for p in pairs if name in p.weights]
     is_complex = any(

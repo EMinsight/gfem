@@ -4142,7 +4142,7 @@ def operator_terms(
                 piece.kind,
                 coefficient=piece.coefficient,
                 region=piece.region,
-                position=piece.position,
+                stretch=piece.stretch,
                 **common,
             )
         out.append(term)
