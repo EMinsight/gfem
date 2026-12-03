@@ -15,6 +15,7 @@ gfem/problems/index
 gfem/solve/index
 gfem/bands/index
 gfem/results/index
+gfem/plot/index
 gfem/broadband/index
 gfem/circuit/index
 gfem/mode_cascade/index

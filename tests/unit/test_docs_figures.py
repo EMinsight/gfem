@@ -1,8 +1,7 @@
 """The docs build's themed-figure hook (docs/_ext/gfem_figures.py).
 
-Needs matplotlib, which only the ``docs`` dependency group installs, so the
-module is skipped in the default environment. Run it with
-``uv run --python 3.13 --group docs pytest tests/unit/test_docs_figures.py``.
+Needs matplotlib (the ``plot`` extra, in the test group); the module is
+skipped where it is missing.
 """
 
 import base64

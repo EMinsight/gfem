@@ -11,8 +11,8 @@ dark render is the same figure recoloured by role: every colour is looked up
 in a light-to-dark table and replaced, the PNG is drawn, and the figure is
 restored. The notebooks themselves stay plain matplotlib.
 
-The recolour table pairs each colour of ``docs/_mpl/gfem.mplstyle`` with the
-same key of ``docs/_mpl/gfem-dark.mplstyle`` (the plot cycle pairs entry by
+The recolour table pairs each colour of the package style ``gfem.plot.light``
+with the same key of ``gfem.plot.dark`` (the plot cycle pairs entry by
 entry), plus the site's colour tokens (``gfem.css``) and plain colours the
 styles do not name.
 A colour or colormap outside the table is written to stderr, which lands in
@@ -28,6 +28,7 @@ import io
 import logging
 import struct
 import sys
+from importlib import resources
 from pathlib import Path
 
 import matplotlib as mpl
@@ -36,15 +37,18 @@ from matplotlib import font_manager
 from matplotlib import style as mstyle
 from matplotlib.artist import Artist
 from matplotlib.collections import Collection
-from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.text import Text
 
+from gfem.plot._colormaps import ramp, register  # noqa: F401  (ramp: read by the stills)
+from gfem.plot._rules import RAMPS  # noqa: F401  (read by the stills)
+
 MPL_DIR = Path(__file__).resolve().parents[1] / "_mpl"
-LIGHT_STYLE = MPL_DIR / "gfem.mplstyle"
-DARK_STYLE = MPL_DIR / "gfem-dark.mplstyle"
+LIGHT_STYLE = resources.files("gfem.plot") / "light.mplstyle"
+DARK_STYLE = resources.files("gfem.plot") / "dark.mplstyle"
+FONT_STYLE = MPL_DIR / "barlow.mplstyle"
 FONTS = MPL_DIR / "fonts"
 
 DPI = 192  # twice the CSS pixel density, so the PNGs stay sharp on HiDPI screens
@@ -65,48 +69,6 @@ PLAIN = {
     "#808080": "#9a9a96",  # "gray" -> muted-dark
 }
 
-# The ramps, stops from low to high, per theme. The sensitivity ramp is one hue
-# from the ground to the signal red; the three kind ramps are the ones the card
-# stills use (docs/_ext/gfem_stills.py): magnitude (grey to red), signed (cycle
-# blue, grey at zero, red) and temperature (grey, cycle orange, deep orange).
-# The dark grey ends are the dark mesh token, the zero of a field on a dark body.
-# The cyclic phase ramp is a list of (position, colour) pairs: the palette's six
-# hues, each moved to one lightness (L* 55 light, 65 dark) by mixing with black
-# or white, spaced by their CIELAB distance, red at phase 0 and the seam at the
-# teal between green and blue, where position 0 and 1 meet.
-RAMPS = {
-    "gfem_sensitivity": ("#f2f2f2", "#b5262f"),
-    "gfem_sensitivity_dark": ("#1b1b1b", "#d63038"),
-    "gfem_magnitude": ("#dcdcdc", "#b5262f"),
-    "gfem_magnitude_dark": ("#474747", "#f0555a"),
-    "gfem_signed": ("#2a78d6", "#dcdcdc", "#b5262f"),
-    "gfem_signed_dark": ("#3987e5", "#474747", "#f0555a"),
-    "gfem_temperature": ("#dcdcdc", "#eb6834", "#a64600"),
-    "gfem_temperature_dark": ("#474747", "#d95926", "#f0904a"),
-    "gfem_phase": (
-        (0.0, "#229188"),
-        (0.19, "#3f85da"),
-        (0.28, "#8375df"),
-        (0.44, "#c26789"),
-        (0.5, "#ca656b"),
-        (0.67, "#b17800"),
-        (0.93, "#179668"),
-        (1.0, "#229188"),
-    ),
-    "gfem_phase_dark": (
-        (0.0, "#49ad9c"),
-        (0.19, "#63a1eb"),
-        (0.27, "#9d93ec"),
-        (0.42, "#e080a3"),
-        (0.5, "#f3787c"),
-        (0.69, "#cf921c"),
-        (0.96, "#43b08a"),
-        (1.0, "#49ad9c"),
-    ),
-}
-# Where a cyclic ramp has no value: the masked pixels of a phase map, the signed
-# zero of each theme (as the ramps' own grey ends).
-BAD = {"gfem_phase": "#dcdcdc", "gfem_phase_dark": "#474747"}
 CMAP_SWAP = {
     name: f"{name}_dark"
     for name in (
@@ -163,23 +125,6 @@ def _recolour_table():
 RECOLOUR = _recolour_table()
 
 
-def _ramp(name, stops):
-    pairs = [stop if isinstance(stop, tuple) else (None, stop) for stop in stops]
-    rgb = [mcolors.to_rgb(colour) for _, colour in pairs]
-    if name.startswith("gfem_sensitivity"):
-        # The sensitivity ramp stops short of the full red: 0.92 * red + 0.08 * ground.
-        rgb[-1] = [0.92 * a + 0.08 * g for a, g in zip(rgb[-1], rgb[0], strict=True)]
-    if pairs[0][0] is not None:
-        rgb = list(zip((at for at, _ in pairs), rgb, strict=True))
-    cmap = LinearSegmentedColormap.from_list(name, rgb)
-    return cmap.with_extremes(bad=BAD[name]) if name in BAD else cmap
-
-
-def ramp(name):
-    """The colormap of one `RAMPS` entry, built the same way everywhere."""
-    return _ramp(name, RAMPS[name])
-
-
 def _not_a_weight_fallback(record):
     # Matplotlib looks up every font.family entry for glyph fallback and logs
     # each weight it lacks (DejaVu Sans has no 600). In a kernel that log line
@@ -192,10 +137,8 @@ def apply_style():
     logging.getLogger("matplotlib.font_manager").addFilter(_not_a_weight_fallback)
     for font in sorted(FONTS.glob("*.ttf")):
         font_manager.fontManager.addfont(font)
-    for name in RAMPS:
-        if name not in mpl.colormaps:
-            mpl.colormaps.register(ramp(name))
-    mstyle.use(LIGHT_STYLE)
+    register()
+    mstyle.use(["gfem.plot.light", FONT_STYLE])
 
 
 def _dark(colour, unknown, where):

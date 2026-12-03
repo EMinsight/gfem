@@ -60,7 +60,8 @@ nb_output_stderr = "warn"  # stray stderr is a warning, so -W fails on it
 
 # --- Figure pipeline -----------------------------------------------------------
 # `just notebooks` executes the tutorials in place with IPYTHONDIR=docs/_ipython,
-# whose startup file applies the gfem matplotlib style (docs/_mpl) and gives
+# whose startup file applies the gfem matplotlib style (gfem.plot's light style
+# with the site's Barlow) and gives
 # every figure a text/html light/dark pair next to its plain image/png
 # (docs/_ext/gfem_figures.py). MyST-NB's HTML priority puts text/html before
 # image/png, so the site shows the pair and Jupyter or GitHub the plain PNG.
@@ -248,6 +249,7 @@ intersphinx_mapping = {
     "jax": ("https://docs.jax.dev/en/latest", None),
     "xarray": ("https://docs.xarray.dev/en/stable", None),
     "skrf": ("https://scikit-rf.readthedocs.io/en/latest", None),
+    "matplotlib": ("https://matplotlib.org/stable", None),
 }
 # --- end API reference ----------------------------------------------------------
 
@@ -290,7 +292,18 @@ gfem_install = {
     "extra": 'pip install "gfem[{extra}]"',
 }
 # The extras get-started.md installs, in its table's order.
-gfem_extras = ("mkl", "cuda12", "xarray", "viz", "mpi", "log", "sax", "skrf", "gmsh")
+gfem_extras = (
+    "mkl",
+    "cuda12",
+    "xarray",
+    "viz",
+    "plot",
+    "mpi",
+    "log",
+    "sax",
+    "skrf",
+    "gmsh",
+)
 
 
 def _status(version: str) -> str:

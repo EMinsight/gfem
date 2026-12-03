@@ -1,13 +1,13 @@
 """Read the card stills' PNGs and check their palette, with the standard library.
 
 A still is a palette PNG whose saturated entries must lie on the hues of its
-colormap's ``gfem_figures.RAMPS`` stops, and whose first pixel is the ground.
+colormap's ``gfem.plot._rules.RAMPS`` stops, and whose first pixel is the ground.
 These helpers decode the header, the corner pixel and the PLTE entries and
 compare hues, so a test can check a committed PNG without rendering it. They use
-the standard library only (the test environment has no Pillow, and
-``gfem_figures`` imports matplotlib, so the ramps are read from its source with
-``ast.literal_eval``). The ramp samples, CIELAB and the off-curve check of a
-cyclic ramp use NumPy.
+the standard library only (the test environment has no Pillow); they read the
+committed sources without importing gfem or matplotlib, the ramps from
+``gfem/plot/_rules.py`` with ``ast.literal_eval``. The ramp samples, CIELAB and
+the off-curve check of a cyclic ramp use NumPy.
 """
 
 import ast
@@ -17,13 +17,13 @@ import zlib
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
+SRC = Path(__file__).resolve().parents[1] / "src" / "gfem" / "plot"
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def _ramps():
-    # gfem_figures imports matplotlib, which the test environment lacks: read
-    # the literal table from its source.
-    tree = ast.parse((DOCS / "_ext" / "gfem_figures.py").read_text(encoding="utf-8"))
+    # Read the literal table from the source, without importing gfem or matplotlib.
+    tree = ast.parse((SRC / "_rules.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if (
             isinstance(node, ast.Assign)
@@ -31,7 +31,7 @@ def _ramps():
             and node.targets[0].id == "RAMPS"
         ):
             return ast.literal_eval(node.value)
-    raise AssertionError("gfem_figures.RAMPS not found")
+    raise AssertionError("gfem.plot._rules.RAMPS not found")
 
 
 RAMPS = _ramps()
@@ -230,8 +230,7 @@ _HEX = re.compile(r"(?<![\w.#])#?([0-9a-fA-F]{6})(?![\w.])")
 
 
 def _literal(name):
-    # Read like `_ramps`: gfem_figures imports matplotlib, which the test
-    # environment lacks.
+    # Read like `_ramps`: from the source, without importing matplotlib.
     tree = ast.parse((DOCS / "_ext" / "gfem_figures.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if (
@@ -262,10 +261,9 @@ def site_colours():
     ``#rrggbb``.
     """
     pairs = {**_literal("TOKENS"), **_literal("PLAIN")}
-    mpl = DOCS / "_mpl"
     return {
-        "light": {*pairs, *_style_hex(mpl / "gfem.mplstyle")},
-        "dark": {*pairs.values(), *_style_hex(mpl / "gfem-dark.mplstyle")},
+        "light": {*pairs, *_style_hex(SRC / "light.mplstyle")},
+        "dark": {*pairs.values(), *_style_hex(SRC / "dark.mplstyle")},
     }
 
 
@@ -300,7 +298,7 @@ def render_problems(png, record, theme, *, size, bodies, ground, ink=None):
     side = record[theme]
     ramp = f"gfem_{record['kind']}" + ("_dark" if theme == "dark" else "")
     if ramp not in RAMPS:
-        return [f"{ramp} is not in gfem_figures.RAMPS"]
+        return [f"{ramp} is not in gfem.plot._rules.RAMPS"]
     if not side["colormaps"]:
         problems.append(f"the {theme} render draws no field")
     if not set(side["colormaps"]) <= {ramp}:

@@ -1,13 +1,11 @@
-# gfem matplotlib style (light), applied by `just notebooks` only (docs/_ext/gfem_figures.py).
-# Values are the site's colour tokens (docs/_static/gfem.css). Series take categorical hues
-# (blue, orange, aqua, yellow, magenta, violet; checked for colour-vision deficiency on the
-# light ground) and a line style each, so no plot relies on hue alone. No series is green
-# (the FD-verified status) or red (the signal red is reserved for the sensitivity colormap).
-# docs/_ext/gfem_figures.py pairs every colour here with the same key in gfem-dark.mplstyle.
-font.family: Barlow, DejaVu Sans
+# gfem light style: plt.style.use("gfem.plot.light"), for plots on a light ground.
+# Series take categorical hues (blue, orange, aqua, yellow, magenta, violet; checked for
+# colour-vision deficiency on the light ground) and a line style each, so no plot relies
+# on hue alone. No series is green (reserved for verified status) or red (the signal red
+# is reserved for the sensitivity colormap). Figure and axes grounds are transparent.
+# gfem.plot.dark has the same keys with dark-ground colours.
 font.size: 10.5
 axes.titlesize: 11
-axes.titleweight: semibold  # the site's titles are 500; the Barlow TTFs ship 400 and 600
 axes.titlelocation: left
 axes.labelsize: 10.5
 axes.labelcolor: 3d3d3d

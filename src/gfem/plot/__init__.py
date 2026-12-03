@@ -1,0 +1,43 @@
+"""Plots of gfem results: fields, arrows, spectra and the harmonic loop.
+
+Needs the ``plot`` extra (``pip install "gfem[plot]"``). The styles are
+``plt.style.use("gfem.plot.light")`` and ``plt.style.use("gfem.plot.dark")``,
+the stylesheets ``light.mplstyle`` and ``dark.mplstyle`` of this package;
+inside the dark one the dark colormaps are used. Importing this package
+registers the ``gfem_*`` colormaps by name and picks no backend.
+
+Example::
+
+    import numpy as np
+    import matplotlib.pyplot as plt
+    import gfem
+    import gfem.plot
+
+    e = result.e_field(193.4e12, excite="o1")
+    s = gfem.sample(
+        e,
+        x=np.linspace(-3e-6, 3e-6, 241),
+        y=np.linspace(-1e-6, 1e-6, 81),
+        z=0.0,
+        component="y",
+        phase="peak",
+    )
+    with plt.style.context("gfem.plot.dark"):
+        fig, (top, bottom) = plt.subplots(2, layout="constrained")
+        image = gfem.plot.field(s, ax=top)
+        gfem.plot.spectrum(result.s, ax=bottom, wavelength=True)
+    gfem.plot.loop(image).save("ey.mp4")
+"""
+
+try:
+    import matplotlib as mpl  # noqa: F401
+except ImportError as err:
+    raise ImportError('gfem.plot needs matplotlib: pip install "gfem[plot]".') from err
+
+from gfem.plot._colormaps import register
+from gfem.plot._draw import arrows, field, spectrum
+from gfem.plot._loop import loop
+
+register()
+
+__all__ = ["arrows", "field", "loop", "spectrum"]

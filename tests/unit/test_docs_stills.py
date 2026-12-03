@@ -5,7 +5,7 @@ written by ``just stills`` (docs/_ext/gfem_stills.py). This reads files only:
 it renders nothing and needs neither PyVista nor Pillow, so the PNG header and
 the corner pixel are decoded with the standard library. It checks that the
 files come in complete sets, that each sidecar draws from the site's palette
-(the ramps of ``gfem_figures.RAMPS``, the bodies' grey and the ground of the
+(the ramps of ``gfem.plot._rules.RAMPS``, the bodies' grey and the ground of the
 theme), that the PNG is the size and the ground the sidecar says, that every
 tutorial has exactly one ``card`` cell and a script, and the pure helpers that
 frame a still.

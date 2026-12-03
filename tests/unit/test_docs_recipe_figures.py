@@ -4,7 +4,8 @@ A recipe figure is the light/dark pair of one plot or 3D view, written by
 ``just recipe-figures`` (tools/recipe_figures.py) from a script in
 ``docs/_figures`` and placed on its page by a one-line ``{recipe-figure}``
 directive right after the output block it illustrates. This reads files only
-(the standard library and numpy; no matplotlib, no Pillow, no gfem): it checks
+(the standard library, numpy and gfem.plot's colour rules, so matplotlib is
+imported with them; no Pillow): it checks
 that every recipe with an output block has a directive unless an allow-list
 says why not, that the directives, scripts, sidecars and image files agree,
 that every axis of a plot carries a label with a unit, that the drawn colours

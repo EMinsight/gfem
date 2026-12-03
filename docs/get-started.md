@@ -111,6 +111,7 @@ An extra goes in brackets after `gfem` in the same install line:
 | `cuda12` | The direct solver on an NVIDIA GPU (cuDSS); see {doc}`recipes/gpu-direct-solver`. Use `cuda13` instead for CUDA 13; install one of the two, not both. | Linux x86_64, Windows x86_64 |
 | `xarray` | Results as xarray datasets (`.to_xarray()`). | all |
 | `viz` | Fields as PyVista grids (`.to_pyvista()`). | all |
+| `plot` | matplotlib, for {py:obj}`gfem.plot` plots and its light and dark styles. | all |
 | `mpi` | One driven, electrostatic or eigenmode solve across the ranks of an MPI job; Open MPI comes from your machine. See {doc}`recipes/distributed-solve`. | Linux x86_64 |
 | `log` | Coloured log lines and progress rows while a solve runs; see {doc}`recipes/watch-a-solve`. | all |
 | `sax` | SAX, to place solves in SAX circuits ({py:obj}`gfem.SaxComponent`); gfem builds the S dictionary without it. | all |

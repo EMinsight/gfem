@@ -74,6 +74,8 @@ mkl = [
 mpi = [
   "mpi4py>=4.1.2,<5; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+# matplotlib, for gfem.plot and its light and dark styles; gfem imports it only there.
+plot = ["matplotlib>=3.9"]
 # SAX, to place solves in SAX circuits. gfem never imports it: a component
 # returns a plain dictionary. Floored at the last SAX that does not cap JAX
 # below 0.10, so the lock keeps the newest JAX.
@@ -89,9 +91,8 @@ dev = [{ include-group = "lint" }, { include-group = "test" }]
 # Running the tutorial notebooks (docs/tutorials): an external optimizer, plots,
 # 3D views and a headless notebook runner.
 docs = [
-  "gfem[gmsh]",
+  "gfem[gmsh,plot]",
   "ipykernel>=6.29",
-  "matplotlib>=3.9",
   "nbconvert>=7.16",
   "optax>=0.2.4",
   "pyvista>=0.44",
@@ -119,7 +120,7 @@ site = [
   "trame-pyvista",
   "trame-vtk",
 ]
-test = ["gdstk>=0.9.61", "gfem[gmsh,sax,skrf]", "pytest>=8.3", "pytest-cov>=6.0", "rich>=14.2", "xarray>=2024.10"]
+test = ["gdstk>=0.9.61", "gfem[gmsh,plot,sax,skrf]", "pytest>=8.3", "pytest-cov>=6.0", "rich>=14.2", "xarray>=2024.10"]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]

@@ -63,6 +63,15 @@ def test_importing_gfem_never_imports_sax():
     assert out == "[]"
 
 
+def test_importing_gfem_never_imports_matplotlib():
+    # plotting is an optional extra: sampling a field must not need it either
+    out = _run_fresh(
+        "import gfem, sys; print([m for m in sys.modules "
+        "if m == 'matplotlib' or m.startswith('matplotlib.')])"
+    )
+    assert out == "[]"
+
+
 def test_a_one_process_mesh_never_imports_mpi4py():
     path = Path(__file__).parent / "data" / "two_box_msh22.msh"
     out = _run_fresh(

@@ -1,0 +1,2 @@
+font.family: Barlow, DejaVu Sans
+axes.titleweight: semibold  # the site's titles are 500; the Barlow TTFs ship 400 and 600
