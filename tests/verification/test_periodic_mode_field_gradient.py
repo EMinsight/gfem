@@ -1,40 +1,44 @@
-"""Mode-field gradients on periodic (Γ) and Bloch eigenmode solves.
+r"""Mode-field gradients on periodic ($\Gamma$) and Bloch eigenmode solves.
 
-A participation ratio and the normalized field (a projection ``Re(c^T e)``,
-and ``Field.at`` readings) of a damped, periodic cell differentiate against
-central finite differences, by the permittivity, the conductivity, the
-sheet fill and the node coordinates, plain at Γ and at a generic Bloch wave
-vector (not the zone edge, whose ``P`` is real and would not exercise the
-transposed adjoint), lossless and lossy.
+A participation ratio and the normalized field (a projection
+$\operatorname{Re}(c^T e)$, and `Field.at` readings) of a damped, periodic
+cell differentiate against central finite differences, by the permittivity,
+the conductivity, the sheet fill and the node coordinates, plain at $\Gamma$
+and at a generic Bloch wave vector (not the zone edge, whose $P$ is real and
+would not exercise the transposed adjoint), lossless and lossy. Further
+cells: the principal and sheet participations, a lumped port's $Q$ and
+participation, and a slab with wave ports and no wave vector.
 
-Step and tolerance of a central difference of ``f``: the error is
-``E(h) = h^2 |f'''| / 6 + eps_f / h`` (truncation plus the solve's noise
-``eps_f``, the solution's change between ``eigen_tolerance`` 1e-10 and
-1e-12, floored at 1e-15 |f|), minimal at ``h* = (3 eps_f / |f'''|)^(1/3)``.
-``|f'''|`` comes from two central differences below any gauge switch,
-``D(h) = f' + h^2 f'''/ 6``. Each cell's ``h`` is ``h*`` rounded, and its
-tolerance is ``3 E(h*) / |f'|`` (a factor 3 over the model, which reproduces
-the measured errors from h = 1e-1 to 1e-3 to three digits); the numbers are
-in the cells below.
+Step and tolerance of a central difference of $f$: the error is
+$E(h) = h^2 |f'''| / 6 + \epsilon_f / h$ (truncation plus the solve's noise
+$\epsilon_f$, the solution's change between `eigen_tolerance` 1e-10 and
+1e-12, floored at $10^{-15} |f|$), minimal at
+$h^* = (3 \epsilon_f / |f'''|)^{1/3}$. $|f'''|$ comes from two central
+differences below any gauge switch, $D(h) = f' + h^2 f'''/ 6$. Each cell's
+$h$ is $h^*$ rounded, and its tolerance is $3 E(h^*) / |f'|$ (a factor 3 over
+the model, which reproduces the measured errors from $h = 10^{-1}$ to
+$10^{-3}$ to three digits); the numbers are in the cells below.
 
 The Bloch phase convention makes the largest solve-space coefficient real and
 positive. Its index is locally constant but switches, with a relative margin
-of about 2e-5, along some directions within ``|h| <= 1e-3``; a phase-sensitive
-reading differenced across a switch is off by O(1) while the derivative
-between switches is exact. So every phase-sensitive Bloch cell asserts the
-index of the largest field coefficient is the same at ``p0`` and
-``p0 +- h d``; phase-invariant readings (the ratios, ``|E|^2``) are smooth
-through switches.
+of about $2\times10^{-5}$, along some directions within
+$|h| \le 10^{-3}$; a phase-sensitive reading differenced across a switch is
+off by $O(1)$ while the derivative between switches is exact. So every
+phase-sensitive Bloch cell asserts the index of the largest field coefficient
+is the same at $p_0$ and $p_0 \pm h d$; phase-invariant readings (the ratios,
+$|E|^2$) are smooth through switches.
 """
 
 import math
 
+import bloch_port_cases as bp
 import jax
 import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
 import structured_meshes as sm
+from anisotropy import TILTED
 
 import gfem
 from gfem._sign import largest_entry
@@ -105,21 +109,21 @@ class Split:
 
 
 def _projection(coefficients, seed_rng, scale_to):
-    """A random complex cotangent ``c`` with ``Re(c^T e)`` of order 10."""
+    r"""A random complex cotangent $c$ with $\operatorname{Re}(c^T e)$ of order 10."""
     n = coefficients.shape[0]
     c = seed_rng.normal(size=n) + 1j * seed_rng.normal(size=n)
     return jnp.asarray(c / np.linalg.norm(scale_to) / math.sqrt(n) * 10)
 
 
 def _check(f, p0, d, h, tol, *, guard=None, richardson=False):
-    """``jacrev(f) d`` equals a central difference at ``h`` to relative ``tol``.
+    r"""$\mathrm{jacrev}(f)\, d$ equals a central difference at $h$ to relative `tol`.
 
-    ``guard(p)``: a value that must be the same at ``p0`` and ``p0 +- h d``
+    `guard(p)`: a value that must be the same at $p_0$ and $p_0 \pm h d$
     (the Bloch gauge's index): a difference across a switch is not a check.
-    ``richardson``: the extrapolation ``(4 D(h/2) - D(h)) / 3`` of the central
-    differences ``D`` at ``h`` and ``h/2`` instead, whose truncation is
-    ``O(h^4)`` and noise at most ``3 eps_f / h`` (the guard then also holds
-    at ``p0 +- h d / 2``).
+    `richardson`: the extrapolation $(4 D(h/2) - D(h)) / 3$ of the central
+    differences $D$ at $h$ and $h/2$ instead, whose truncation is
+    $O(h^4)$ and noise at most $3 \epsilon_f / h$ (the guard then also holds
+    at $p_0 \pm h d / 2$).
     """
     p0, d = jnp.asarray(p0), jnp.asarray(d)
     ad = np.asarray(jax.jacrev(f)(p0) @ d)
@@ -307,4 +311,240 @@ def test_field_readings_by_sheet_fill(sheet_cell, case):
         3e-6 if bloch else 5e-7,
         guard=(lambda f: _index(solve(f))) if bloch else None,
         richardson=bloch,
+    )
+
+
+@pytest.mark.parametrize("case", ["gamma", "gamma_lossy", "bloch", "bloch_lossy"])
+def test_field_readings_by_node_coordinates(split, case):
+    # Field.at at POINT, by the mid-plane tie classes along z (as the share
+    # above). The point sits 0.13 mm from the mid-plane and 0.2 mm from the
+    # nearest cell face, far over the 1e-7 m steps, so no element changes.
+    # Γ: Re E_y and |E|^2, remainder h^2 * 1.3e5 m^-2 (relative; 1.3e-7 at
+    # h = 1e-6), noise eps_f <= 4e-16 (the h = 1e-8 error 4e-8): h* = 1.2e-7,
+    # rounded to 1e-7 m, budget 3 E(h*) = 1.5e-8 (measured 7.9e-10 and
+    # 4.9e-10 lossless, 3.0e-9 and 8.2e-10 lossy, for Re E_y and |E|^2).
+    # Bloch: |E|^2 only (phase-invariant). Remainder 3.5e5 m^-2, noise 1e-14
+    # (the h = 1e-7 error 9e-8), h* = 2.6e-7 rounded to 3e-7 m, budget
+    # 3 E(h*) = 2e-7 (measured 3.2e-8 lossless, 1.6e-8 lossy). Re E_y is not
+    # read: its gauge index switches within 3e-8 m along this direction.
+    mode, lossy = CASES[case]
+    cell = Split(split, mode, lossy=lossy)
+    bloch = mode["wave_vector"] is not None
+    nodes = np.asarray(split.imported_nodes)
+    mid = np.isclose(nodes[:, 2], 0.5 * pc.EG_H * MM)
+    labels = pc.coordinate_classes(split, (pc.EG_A * MM, pc.EG_B * MM, None))
+    classes = np.unique(labels[mid])
+    tied = jnp.asarray((labels[:, None] == classes[None, :]) & mid[:, None], float)
+    x0 = jnp.asarray(nodes)
+    tree = jax.tree_util.tree_structure(split)
+    p = jnp.asarray(POINT)
+
+    def solve(t):
+        moved = jax.tree_util.tree_unflatten(tree, [x0.at[:, 2].add(tied @ t)])
+        return cell.solve(mesh=moved)
+
+    def objective(t):
+        v = solve(t).e_fields[0].at(p)
+        both = jnp.stack([jnp.real(v[1]) / 1e3, jnp.sum(jnp.abs(v) ** 2) / 1e6])
+        return both[1:] if bloch else both
+
+    d = _direction(np.random.default_rng(5), len(classes))
+    _check(
+        objective,
+        np.zeros(len(classes)),
+        d,
+        3e-7 if bloch else 1e-7,
+        2e-7 if bloch else 1.5e-8,
+    )
+
+
+def _biaxial_split(mesh, eps, clad, axes):
+    """The split cell, "core" biaxial on ``axes`` (principal values 1, 0.7, 1.4)."""
+    return gfem.Model(
+        mesh,
+        materials={
+            "core": gfem.MaterialField(
+                axes=axes, eps_r=eps[:, None] * np.array([1.0, 0.7, 1.4])
+            ),
+            "clad": gfem.MaterialField(eps_r=clad),
+        },
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+            gfem.PEC("z_min"),
+            gfem.PEC("z_max"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("case", ["gamma", "bloch"])
+def test_principal_participation_by_permittivity(split, case):
+    # "core" biaxial on tilted axes: a weighted sum of its three principal
+    # shares and its bulk share, by the eps ramp at h = 1e-4. Remainder
+    # h^2 * 1.6e-2 (1.4e-7 at h = 3e-3), noise 7e-15 (the h = 1e-5 error
+    # 7e-10): h* = 6e-5 at Γ, 1.5e-4 under Bloch (remainder 8.9e-3, noise
+    # 6e-14); both rounded to 1e-4, budget 3 E(1e-4) = 7e-10 at Γ and 2e-9
+    # under Bloch (measured 1.7e-10 and 1.6e-10 at Γ, 3.8e-10 and 1.1e-10
+    # under Bloch, for the principal and bulk shares).
+    mode = CASES[case][0]
+    mesh = split
+    nc, nl = len(mesh.elements("core")), len(mesh.elements("clad"))
+    clad = jnp.asarray(np.linspace(2.0, 2.5, nl))
+    weights = jnp.array([1.0, -0.6, 0.8])
+
+    def objective(eps):
+        model = _biaxial_split(mesh, eps, clad, TILTED)
+        r = gfem.solve(model, gfem.Eigenmode(n_modes=2, **mode), options=DIRECT)
+        return jnp.stack(
+            [
+                jnp.dot(weights, r.principal_participation["core"][0]),
+                r.bulk_participation["core"][0],
+            ]
+        )
+
+    d = _direction(np.random.default_rng(5), nc)
+    _check(
+        objective,
+        np.linspace(3.5, 4.5, nc),
+        d,
+        1e-4,
+        7e-10 if case == "gamma" else 2e-9,
+    )
+
+
+@pytest.mark.parametrize("case", ["gamma", "bloch"])
+def test_sheet_participation_by_fill(sheet_cell, case):
+    # an inductive sheet (1 nH per square) on the damped cell's sheet plane:
+    # its participation (mode 1 at Γ, mode 0 under Bloch) by the per-face
+    # fill. The truncation dominates: remainder h^2 * 4.5 at Γ (4.5e-4 at
+    # h = 1e-2) and h^2 * 0.25 under Bloch, noise eps_f <= 3e-14; a step of
+    # h* = 1.5e-5 m would balance them, rounded to 3e-5, budget
+    # 3 (C h^2 + eps_f / h) = 1.5e-8 at Γ and 4e-9 under Bloch (measured
+    # 4.0e-9 and 2.7e-11).
+    mode = CASES[case][0]
+    index = 1 if case == "gamma" else 0
+    n = len(sheet_cell.elements("cell"))
+    faces = len(sheet_cell.elements("sheet"))
+
+    def objective(fill):
+        model = gfem.Model(
+            sheet_cell,
+            materials={"cell": gfem.MaterialField(eps_r=np.linspace(3.5, 4.5, n))},
+            boundaries=[
+                gfem.Periodic(("x_min", "x_max")),
+                gfem.Periodic(("y_min", "y_max")),
+                gfem.PEC("z_min"),
+                gfem.PEC("z_max"),
+                gfem.Impedance(
+                    "sheet", inductance=1e-9, fill=gfem.SheetField(fill=fill)
+                ),
+            ],
+        )
+        r = gfem.solve(model, gfem.Eigenmode(n_modes=2, **mode), options=DIRECT)
+        return r.sheet_participation["sheet"][index : index + 1]
+
+    rng = np.random.default_rng(7)
+    _check(
+        objective,
+        rng.uniform(0.5, 1.0, faces),
+        _direction(rng, faces),
+        3e-5,
+        1.5e-8 if case == "gamma" else 4e-9,
+    )
+
+
+@pytest.fixture(scope="module")
+def port_cell(tmp_path_factory):
+    """The (10, 3, 1) mm cell with a lumped-port sheet at x = 5 mm."""
+    edges = tuple(
+        np.linspace(0.0, s, n + 1)
+        for s, n in zip((pc.EG_A, pc.EG_B, pc.EG_H), (8, 2, 2), strict=True)
+    )
+    cell = sm.periodic_cell(edges, sheets=(("port", 5.0),))
+    path = sm.write_msh22(tmp_path_factory.mktemp("port") / "cell.msh", cell)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+@pytest.mark.parametrize("case", ["gamma", "bloch"])
+def test_lumped_port_q_and_participation_by_permittivity(port_cell, case):
+    # A lumped port (2 kohm, 1 nH, 10 fF) across the cell at x = 5 mm: its Q
+    # and its participation (mode 1 at Γ, where mode 0 is the port's own
+    # near-static mode with Q 3e30; mode 0 under Bloch) by the eps ramp. Q is
+    # scaled by 1e-2. Γ: remainder h^2 * 6.4e-3, noise 6e-14 (the h = 1e-5
+    # error 6e-9): h* = 1.7e-4, rounded to 1e-4, budget 3 E(1e-4) = 2e-9
+    # (measured 7.0e-10 and 7.5e-10). Bloch: the participation is small
+    # (1e-4 against a value of 0.13), so noise is large, 2e-12 relative to
+    # |f'|, and the remainder h^2 * 5.5e-2: h* = 2.6e-4, rounded to 3e-4,
+    # budget 3.5e-8 (measured 1.1e-9 and 2.0e-10).
+    mode = CASES[case][0]
+    index = 1 if case == "gamma" else 0
+    n = len(port_cell.elements("cell"))
+
+    def objective(eps):
+        model = gfem.Model(
+            port_cell,
+            materials={"cell": gfem.MaterialField(eps_r=eps)},
+            boundaries=[
+                gfem.Periodic(("x_min", "x_max")),
+                gfem.Periodic(("y_min", "y_max")),
+                gfem.PEC("z_min"),
+                gfem.PEC("z_max"),
+            ],
+            ports=[
+                gfem.LumpedPort(
+                    "p1",
+                    "port",
+                    "+z",
+                    resistance=2000.0,
+                    inductance=1e-9,
+                    capacitance=1e-14,
+                )
+            ],
+        )
+        r = gfem.solve(model, gfem.Eigenmode(n_modes=2, **mode), options=DIRECT)
+        return jnp.stack([r.q_port["p1"][index] / 1e2, r.participation["p1"][index]])
+
+    d = _direction(np.random.default_rng(5), n)
+    _check(
+        objective,
+        np.linspace(3.5, 4.5, n),
+        d,
+        1e-4 if case == "gamma" else 3e-4,
+        2e-9 if case == "gamma" else 3.5e-8,
+    )
+
+
+@pytest.mark.filterwarnings("ignore::gfem.errors.UnrequestedPortModeWarning")
+def test_wave_port_slab_share_and_field_projection_by_permittivity(tmp_path):
+    # The slab with two wave ports and no wave vector (a Γ eigenmode, target
+    # 13 GHz, lossy): mode 0's share of the "inner" layer (which touches no
+    # port face) and the projection Re(c^T e), by that layer's real eps ramp
+    # (the loss factor 1 - 0.02i held), at h = 1e-3. Remainders h^2 * 2.6e-3
+    # and 6e-3 (2.4e-8 and 5.5e-8 at h = 3e-3), noise 3.3e-14 and 2.4e-12
+    # (the h = 1e-5 errors 3.3e-9 and 2.4e-7): h* = 1.8e-4 and 5.8e-4, so
+    # h = 1e-3 for both, budget 3 E(1e-3) = 2.5e-8 (measured 2.6e-9 and
+    # 5.0e-9). The phase is the energy-and-B normalization (no gauge index).
+    mesh = bp.slab_mesh(tmp_path)
+    base = bp.slab_model(mesh, path=bp.P1_PATH)
+    problem = gfem.Eigenmode(target=bp.F0, n_modes=2, wave_vector=None)
+    n = len(mesh.elements("inner"))
+    e0 = np.asarray(gfem.solve(base, problem, options=DIRECT).e_fields[0].coefficients)
+    c = _projection(e0, np.random.default_rng(3), e0)
+
+    def objective(eps):
+        model = base.with_material("inner", gfem.MaterialField(eps_r=eps * (1 - 0.02j)))
+        r = gfem.solve(model, problem, options=DIRECT)
+        return jnp.stack(
+            [
+                r.bulk_participation["inner"][0],
+                jnp.real(c @ r.e_fields[0].coefficients),
+            ]
+        )
+
+    _check(
+        objective,
+        np.random.default_rng(1).uniform(3.5, 4.5, n),
+        _direction(np.random.default_rng(5), n),
+        1e-3,
+        2.5e-8,
     )

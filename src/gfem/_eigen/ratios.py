@@ -538,21 +538,23 @@ def _normalized(
     field: np.ndarray,
     gauge: Literal["energy", "largest"] = "energy",
 ) -> Load:
-    """``load`` plus a cotangent ``field`` on the normalized mode ``u``.
+    r"""``load`` plus a cotangent ``field`` on the normalized mode :math:`u`.
 
-    ``w = field / 2`` (``dG = Re(field^T du)``), and the normalization
-    multipliers of the module docstring: ``mu1`` on ``dG`` by the energy
-    (``conj(W u)`` in ``w``, ``mu1 unit`` on each region's and capacitive
-    sheet's ``(conj(u), u)`` pair), ``mu2`` on the phase rule (``-i mu2 B
-    u`` in ``w``, ``-i mu2`` on each region's ``(u, u)`` pair). ``s = u^T
-    w`` is taken over the whole ``w``, whose ratio part has ``u^T w = 0`` up
-    to round-off.
+    :math:`w = \text{field} / 2` (:math:`\mathrm{d}G =
+    \operatorname{Re}(\text{field}^T \mathrm{d}u)`), and the normalization
+    multipliers of the module docstring: :math:`\mu_1` on
+    :math:`\mathrm{d}G` by the energy (:math:`\overline{W u}` in :math:`w`,
+    :math:`\mu_1` times the unit pair on each region's and capacitive
+    sheet's :math:`(\bar u, u)` pair), :math:`\mu_2` on the phase rule
+    (:math:`-i \mu_2 B u` in :math:`w`, :math:`-i \mu_2` on each region's
+    :math:`(u, u)` pair). :math:`s = u^T w` is taken over the whole
+    :math:`w`, whose ratio part has :math:`u^T w = 0` up to round-off.
 
     With the ``"largest"`` gauge (a Bloch mode: the largest solve-space
-    coefficient ``u_i`` real and positive, ``i`` locally constant),
-    ``mu2 = Im(s) / u_i`` and the multiplier is ``-i mu2 e_i``, a unit
-    vector independent of the design: no ``B`` term and no phase pair. The
-    energy's multiplier is the same.
+    coefficient :math:`u_i` real and positive, :math:`i` locally constant),
+    :math:`\mu_2 = \operatorname{Im}(s) / u_i` and the multiplier is
+    :math:`-i \mu_2 e_i`, a unit vector independent of the design: no
+    :math:`B` term and no phase pair. The energy's multiplier is the same.
     """
     u = mode.u
     w = load.w + 0.5 * field

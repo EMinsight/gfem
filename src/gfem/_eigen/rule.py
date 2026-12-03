@@ -1453,24 +1453,28 @@ class EigenmodeRule:
         *,
         wanted: frozenset | None = None,
     ) -> list[FieldPair]:
-        """Fold the cotangents into field pairs: per cluster, and per mode.
+        r"""Fold the cotangents into field pairs: per cluster, and per mode.
 
-        **Eigenvalues.** With ``ω = k c / scale``, cluster c's modes ``X``,
-        their left eigenvectors ``Y`` (``X`` unless Bloch) and ``G = Y^T
-        T'(k_c) X``: ``ct_c d(Σ ω)/dp = -(c / scale) ct_c tr(G^-1 Y^T
-        (dT/dp) X)``, the pair ``(-(c / scale) ct_c Y, X G^-1)`` weighted with
-        the pieces' θ at ``k_c``. A simple mode is a cluster of one (``G =
-        y^T T' x``). No solve. On a periodic model the pair is expanded to
-        the unpaired space, ``(conj(P) Y, P X G^-1)``: ``y^T P^H a P x =
-        (conj(P) y)^T a (P x)`` for the unpaired forms ``a``
-        (`DrivenOperator.pair`). Under ranks ``gram`` is agreed and the
-        pairs hold each rank's state columns, whose element passes the
+        **Eigenvalues.** With :math:`\omega = k c / \mathrm{scale}`, cluster
+        :math:`c`'s modes :math:`X`, their left eigenvectors :math:`Y`
+        (:math:`X` unless Bloch) and :math:`G = Y^T T'(k_c) X`:
+        :math:`\mathrm{ct}_c\, \mathrm{d}(\sum \omega)/\mathrm{d}p =
+        -(c / \mathrm{scale})\, \mathrm{ct}_c \operatorname{tr}(G^{-1} Y^T
+        (\mathrm{d}T/\mathrm{d}p) X)`, the pair
+        :math:`(-(c / \mathrm{scale})\, \mathrm{ct}_c Y,\; X G^{-1})`
+        weighted with the pieces' :math:`\theta` at :math:`k_c`. A simple
+        mode is a cluster of one (:math:`G = y^T T' x`). No solve. On a
+        periodic model the pair is expanded to the unpaired space,
+        :math:`(\bar P Y,\; P X G^{-1})`:
+        :math:`y^T P^H a P x = (\bar P y)^T a (P x)` for the unpaired forms
+        :math:`a` (`DrivenOperator.pair`). Under ranks ``gram`` is agreed and
+        the pairs hold each rank's state columns, whose element passes the
         caller sums over ranks.
 
         **Mode-field outputs** (`_field_pairs`): per mode with a cotangent
         on its ratios, one adjoint solve on the kept eigen operator and two
-        pairs, ``(2 lam, x)`` on the pieces and the explicit energy pair;
-        the explicit terms of the lumped ports' values are kept for
+        pairs, :math:`(2\lambda, x)` on the pieces and the explicit energy
+        pair; the explicit terms of the lumped ports' values are kept for
         `explicit_inputs`.
 
         Raises:
@@ -1700,14 +1704,14 @@ class EigenmodeRule:
         *,
         bloch: bool,
     ) -> tuple[dict[int, np.ndarray], dict[int, complex]]:
-        """Each mode's left eigenvector and ``y^T T'(k) x``, guarded.
+        r"""Each mode's left eigenvector and :math:`y^T T'(k) x`, guarded.
 
-        The left vector is ``x`` when ``T`` is complex symmetric, the entry's
-        ``y`` under a Bloch wave vector.
+        The left vector is :math:`x` when :math:`T` is complex symmetric, the
+        entry's ``y`` under a Bloch wave vector.
 
         Raises:
-            DegenerateModeError: ``|y^T T'(k) x|`` is at round-off of
-                ``|y| |T'(k) x|``: a defective eigenvalue.
+            DegenerateModeError: :math:`|y^T T'(k) x|` is at round-off of
+                :math:`|y|\, |T'(k) x|`: a defective eigenvalue.
         """
         x, k = fields["x"], fields["k"]
         left, gram = {}, {}
@@ -2109,14 +2113,19 @@ def _mode_adjoint(
     *,
     bloch: bool,
 ) -> np.ndarray:
-    """``lam`` of one mode's load: ``dG = 2 Re(lam^T (dT/dp) x) + explicit``.
+    r"""The adjoint vector :math:`\lambda` of one mode's load.
 
-    ``T^T lam0 = -w`` deflated at the mode (symmetric ``T``: ``y = u`` and
-    ``T lam0 = -w``; Bloch: the transposed solve on the kept factors, the
-    null vectors swapping roles). ``dk = -y^T (dT/dp) x / y^T t`` takes the
-    ``kappa`` term and ``lam0^T t`` the gauge's remainder (zero when ``T`` is
-    symmetric), ``t = T'(k) x``, ``yt = y^T t``. ``vectors`` is ``(x, y,
-    yt)``, ``where`` the mode's ``(k, gap, index)``.
+    It gives :math:`\mathrm{d}G = 2 \operatorname{Re}(\lambda^T
+    (\mathrm{d}T/\mathrm{d}p)\, x) + \text{explicit}`.
+
+    :math:`T^T \lambda_0 = -w` deflated at the mode (symmetric :math:`T`:
+    :math:`y = u` and :math:`T \lambda_0 = -w`; Bloch: the transposed solve
+    on the kept factors, the null vectors swapping roles).
+    :math:`\mathrm{d}k = -y^T (\mathrm{d}T/\mathrm{d}p)\, x / y^T t` takes
+    the :math:`\kappa` term and :math:`\lambda_0^T t` the gauge's remainder
+    (zero when :math:`T` is symmetric), :math:`t = T'(k) x`,
+    :math:`y^T t` is ``yt``. ``vectors`` is ``(x, y, yt)``, ``where`` the
+    mode's ``(k, gap, index)``.
     """
     u, y, yt = vectors
     k, gap, mode = where
