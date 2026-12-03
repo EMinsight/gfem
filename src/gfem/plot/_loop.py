@@ -5,19 +5,22 @@ from __future__ import annotations
 import importlib
 import math
 import operator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import matplotlib as mpl
+import numpy as np
 from matplotlib.animation import FuncAnimation, writers
 
-from gfem.plot._draw import REGISTRY
+from gfem.plot._draw import REGISTRY, _turn
+from gfem.plot._scene import SCENES, glyphs_at
 
 if TYPE_CHECKING:
     from matplotlib.image import AxesImage
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
 
-__all__ = ["loop"]
+__all__ = ["SceneLoop", "loop"]
 
 NO_FFMPEG = (
     "saving an MP4 needs ffmpeg, which was not found: put ffmpeg on the PATH or "
@@ -58,8 +61,10 @@ class _Loop(FuncAnimation):
 
 
 def loop(
-    *artists: AxesImage | Line2D | Quiver, frames: int = 32, interval: float = 62.5
-) -> FuncAnimation:
+    *artists: AxesImage | Line2D | Quiver | Any,
+    frames: int = 32,
+    interval: float = 62.5,
+) -> FuncAnimation | SceneLoop:
     r"""Animate drawn fields over one period of the time-harmonic oscillation.
 
     Frame :math:`k` sets each artist to
@@ -75,20 +80,27 @@ def loop(
     without ffmpeg it raises a `RuntimeError` that says so. Keep a reference to
     the animation while it is shown or saved.
 
+    The actors of `gfem.plot.field3d` and `gfem.plot.arrows3d` on one pyvista
+    plotter are animated the same way and give a `SceneLoop`, which writes a GIF
+    or a movie with ``save``. Colour limits and arrow scale stay fixed.
+
     Args:
         *artists: Artists returned by `gfem.plot.field` (a signed complex map or
-            curve) or `gfem.plot.arrows` (a complex sample).
+            curve) or `gfem.plot.arrows` (a complex sample); or actors returned
+            by `gfem.plot.field3d` (a complex signed field) or
+            `gfem.plot.arrows3d` (a complex field), never both kinds.
         frames: Frames per period, at least 2.
         interval: Milliseconds between frames; the default 62.5 is 16 frames
             per second, a 2 s period with 32 frames.
 
     Returns:
-        The `matplotlib.animation.FuncAnimation`.
+        The `matplotlib.animation.FuncAnimation`, or a `SceneLoop` for 3D actors.
 
     Raises:
-        TypeError: No artist, or an artist not drawn by gfem.
+        TypeError: No artist, an artist not drawn by gfem, or 2D artists mixed
+            with 3D actors.
         ValueError: A real sample or a map that does not depend on the phase,
-            artists on two figures, ``frames`` below 2.
+            artists on two figures or two plotters, ``frames`` below 2.
     """
     if not artists:
         msg = (
@@ -96,6 +108,16 @@ def loop(
             "gfem.plot.field or gfem.plot.arrows"
         )
         raise TypeError(msg)
+    scenes = [_is_scene(artist) for artist in artists]
+    if any(scenes):
+        if not all(scenes):
+            msg = (
+                "gfem.plot.loop animates either artists of gfem.plot.field and "
+                "gfem.plot.arrows or actors of gfem.plot.field3d and "
+                "gfem.plot.arrows3d, not both"
+            )
+            raise TypeError(msg)
+        return _scene_loop(artists, frames, interval)
     entries = []
     for artist in artists:
         try:
@@ -122,15 +144,7 @@ def loop(
     if len(figures) != 1:
         msg = "the artists of one loop must be on one figure"
         raise ValueError(msg)
-    try:
-        count = -1 if isinstance(frames, bool) else operator.index(frames)
-    except TypeError:
-        count = -1  # not an integer
-    if count < 2:
-        msg = "frames must be an integer of at least 2"
-        raise ValueError(msg)
-
-    frames = count  # any integer type, numpy included, as a Python int
+    frames = _count(frames)
 
     def draw(k: int) -> list[Any]:
         for artist, update, start in updates:
@@ -141,6 +155,158 @@ def loop(
     return _Loop(
         figure, draw, frames=frames, interval=interval, blit=False, repeat=True
     )
+
+
+def _count(frames: Any) -> int:
+    """``frames`` as a Python int of at least 2, any integer type accepted."""
+    try:
+        count = -1 if isinstance(frames, bool) else operator.index(frames)
+    except TypeError:
+        count = -1  # not an integer
+    if count < 2:
+        msg = "frames must be an integer of at least 2"
+        raise ValueError(msg)
+    return count
+
+
+def _is_scene(artist: Any) -> bool:
+    try:
+        return artist in SCENES
+    except TypeError:  # not hashable, so not an actor
+        return False
+
+
+NO_IMAGEIO = (
+    'saving a 3D loop needs imageio{extra}: pip install "gfem[plot]" '
+    "(or pip install imageio{extra})"
+)
+CLOSED = (
+    "the plotter is closed, so the loop cannot be rendered: save before show() "
+    "closes it, or give show(auto_close=False)"
+)
+
+
+def _scene_loop(actors: tuple[Any, ...], frames: Any, interval: float) -> SceneLoop:
+    for actor in actors:
+        if not SCENES[actor].animates:
+            msg = (
+                f"{SCENES[actor].what} does not oscillate; "
+                "loop a complex signed field3d or a complex arrows3d"
+            )
+            raise ValueError(msg)
+    plotters = {id(p): p for p in (SCENES[a].plotter() for a in actors)}
+    if len(plotters) != 1:
+        msg = "the actors of one loop must be on one plotter"
+        raise ValueError(msg)
+    return SceneLoop(actors, _count(frames), interval)
+
+
+def _closed(plotter: Any) -> bool:
+    return plotter.render_window is None or bool(getattr(plotter, "_closed", False))
+
+
+class SceneLoop:
+    r"""A 3D scene over one period of the time-harmonic oscillation.
+
+    Frame $k$ of $n$ shows each actor at $\mathrm{Re}(F e^{i(\phi_0 + 2\pi k/n)})$,
+    $\phi_0$ being the ``phase`` it was drawn at, so frame 0 is the still scene.
+    The convention is $e^{+i\omega t}$. Colour limits and arrow scale are fixed.
+    Build one with `gfem.plot.loop`.
+
+    Attributes:
+        frames: Frames per period.
+        interval: Milliseconds between frames.
+    """
+
+    def __init__(self, actors: tuple[Any, ...], frames: int, interval: float) -> None:
+        self.actors = actors
+        self.frames = frames
+        self.interval = interval
+
+    def save(self, path: str | Path) -> None:
+        """Render the frames of one period to a file.
+
+        A ``.gif`` goes through ``plotter.open_gif``, any other suffix (``.mp4``,
+        ``.webm``...) through ``plotter.open_movie`` at ``1000 / interval``
+        frames per second, the suffix choosing the container. The plotter's
+        window and camera are what is rendered. Afterwards the writer is closed
+        and the actors are back on frame 0, so ``plotter.show()`` still shows the
+        still scene.
+
+        Args:
+            path: The output file.
+
+        Raises:
+            RuntimeError: imageio (or imageio-ffmpeg, for a movie) is not
+                installed, or the plotter is closed.
+        """
+        path = Path(path)
+        plotter = SCENES[self.actors[0]].plotter()
+        if plotter is None or _closed(plotter):
+            raise RuntimeError(CLOSED)
+        gif = path.suffix.lower() == ".gif"
+        for name, needed in (("imageio", True), ("imageio_ffmpeg", not gif)):
+            if not needed:
+                continue
+            try:
+                importlib.import_module(name)
+            except ImportError:
+                extra = "" if name == "imageio" else "-ffmpeg"
+                raise RuntimeError(NO_IMAGEIO.format(extra=extra)) from None
+        stills = [_Still.of(actor) for actor in self.actors]
+        fps = 1000.0 / self.interval
+        if gif:
+            plotter.open_gif(str(path), fps=fps)
+        else:
+            plotter.open_movie(str(path), framerate=fps)
+        try:
+            for k in range(self.frames):
+                for actor in self.actors:
+                    _set_frame(actor, 2.0 * math.pi * k / self.frames)
+                plotter.write_frame()
+        finally:
+            if plotter.mwriter is not None:
+                plotter.mwriter.close()
+                plotter.mwriter = None
+            for still in stills:
+                still.restore()
+
+
+class _Still:
+    """An actor's frame 0, kept to put it back exactly."""
+
+    def __init__(self, dataset: Any, saved: Any) -> None:
+        self.dataset = dataset
+        self.saved = saved
+
+    @classmethod
+    def of(cls, actor: Any) -> _Still:
+        dataset = SCENES[actor].dataset
+        if SCENES[actor].cloud is None:
+            return cls(dataset, np.array(dataset.point_data["shown"]))
+        return cls(dataset, dataset.copy())
+
+    def restore(self) -> None:
+        if isinstance(self.saved, np.ndarray):
+            self.dataset.point_data["shown"] = self.saved
+        else:
+            self.dataset.copy_from(self.saved)
+
+
+def _set_frame(actor: Any, shift: float) -> None:
+    """Put ``actor`` at the phase it was drawn at plus ``shift``."""
+    scene = SCENES[actor]
+    dataset = scene.dataset
+    angle = scene.phase + shift
+    if scene.cloud is not None:
+        dataset.copy_from(
+            glyphs_at(scene.cloud, scene.vectors, angle, scene.factor, scene.geom)
+        )
+        return
+    values = np.asarray(dataset.point_data["values_real"]) + 1j * np.asarray(
+        dataset.point_data["values_imag"]
+    )
+    dataset.point_data["shown"] = _turn(values, angle)
 
 
 def _root(artist: Any) -> Any:

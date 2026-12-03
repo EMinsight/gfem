@@ -706,3 +706,284 @@ def test_the_scene_exports_to_offline_html_in_a_fresh_process(offscreen, tmp_pat
     data = Path(out).read_bytes()
     assert len(data) > 100_000
     assert b"vtk.js" in data
+
+
+# --- the 3D loop ---------------------------------------------------------------
+
+SCENES = gfem.plot._scene.SCENES
+
+
+class _Writer:
+    """A stand-in for an imageio writer: it counts what it is given."""
+
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def counting(monkeypatch):
+    """Patch a plotter's writers and `write_frame`; return the log of the frames.
+
+    Each log entry holds a copy of every actor's scalars (or glyph points) when
+    `write_frame` is called, no render happens.
+    """
+
+    def install(plotter, actors):
+        log = {"opened": [], "frames": [], "writer": None}
+
+        def open_gif(path, fps=10, **kw):
+            log["opened"].append(("gif", str(path), fps))
+            log["writer"] = plotter.mwriter = _Writer()
+
+        def open_movie(path, framerate=24, **kw):
+            log["opened"].append(("movie", str(path), framerate))
+            log["writer"] = plotter.mwriter = _Writer()
+
+        def write_frame():
+            log["frames"].append(
+                [
+                    np.array(SCENES[a].dataset.point_data["shown"])
+                    if "shown" in SCENES[a].dataset.point_data
+                    else np.array(SCENES[a].dataset.points)
+                    for a in actors
+                ]
+            )
+
+        monkeypatch.setattr(plotter, "open_gif", open_gif)
+        monkeypatch.setattr(plotter, "open_movie", open_movie)
+        monkeypatch.setattr(plotter, "write_frame", write_frame)
+        return log
+
+    return install
+
+
+def test_loop_returns_a_scene_loop_and_exports_it(e_complex, plotter):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    animation = gfem.plot.loop(actor, frames=np.int64(8), interval=50.0)
+    assert isinstance(animation, gfem.plot.SceneLoop)
+    assert (animation.frames, animation.interval) == (8, 50.0)
+    assert "SceneLoop" in gfem.plot.__all__
+    assert gfem.plot.loop(actor).frames == 32
+
+
+@pytest.mark.parametrize("phase", [0.0, 0.7])
+def test_each_frame_is_the_real_part_at_its_phase(e_complex, plotter, counting, phase):
+    actor = gfem.plot.field3d(
+        e_complex, plotter=plotter, z=0.3 * UM, component="y", phase=phase
+    )
+    ds = SCENES[actor].dataset
+    values = np.asarray(ds.point_data["values_real"]) + 1j * np.asarray(
+        ds.point_data["values_imag"]
+    )
+    clim = actor.mapper.scalar_range
+    still = np.array(ds.point_data["shown"])
+    log = counting(plotter, [actor])
+    n = 6
+    gfem.plot.loop(actor, frames=n).save("x.gif")
+    assert len(log["frames"]) == n
+    # A frame is Re(F e^{i(phi0 + 2 pi k / n)}) computed by the same formula in
+    # another order of operations: the two differ by a few ulp of |F| <= 4.5e6 V/m
+    # (4 products and sums of doubles, 2.2e-16 each), so 1e-12 of that is a wide
+    # margin that still fails on any wrong phase (a step of 1 rad moves it by ~1e6).
+    tol = 1e-12 * np.abs(values).max()
+    for k, (frame,) in enumerate(log["frames"]):
+        expected = np.real(values * np.exp(1j * (phase + 2 * np.pi * k / n)))
+        assert np.abs(frame - expected).max() <= tol
+    assert actor.mapper.scalar_range == clim
+    assert log["writer"].closed
+    assert plotter.mwriter is None
+    # frame 0 is put back by copy, not recomputed: exactly the still's scalars
+    assert np.array_equal(ds.point_data["shown"], still)
+    assert log["opened"] == [("gif", "x.gif", 16.0)]
+
+
+def test_a_movie_suffix_opens_a_movie_at_the_frame_rate(e_complex, plotter, counting):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    gfem.plot.loop(actor, frames=3, interval=40.0).save("x.webm")
+    # 1000 / 40 = 25 frames per second exactly in binary floating point
+    assert log["opened"] == [("movie", "x.webm", 25.0)]
+    assert len(log["frames"]) == 3
+    assert log["writer"].closed
+
+
+def test_arrow_glyphs_turn_at_a_fixed_scale_and_come_back(e_complex, plotter, counting):
+    arrows = gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM)
+    ds = SCENES[arrows].dataset
+    first = np.array(ds.points)
+    log = counting(plotter, [arrows])
+    n = 4
+    gfem.plot.loop(arrows, frames=n).save("x.gif")
+    assert len(log["frames"]) == n
+    # frame 0 rebuilds the still's glyphs with the same operations on the same
+    # data: same points to round-off only (tol 1e-12 of the plate width)
+    assert np.abs(log["frames"][0][0] - first).max() <= 1e-12 * WIDTH
+    # a quarter turn really moves them
+    assert np.abs(log["frames"][1][0] - first).max() > 1e-3 * WIDTH
+    # no frame overshoots the 1.6 pitch the scale was fixed for (1.5 allowance as
+    # for a still)
+    pitch = WIDTH / 24
+    for (points,) in log["frames"]:
+        boxes = points.reshape(-1, gfem.plot._scene._pyvista().Arrow().n_points, 3)
+        extent = np.linalg.norm(boxes.max(axis=1) - boxes.min(axis=1), axis=1)
+        assert extent.max() <= 1.5 * 1.6 * pitch
+    assert np.array_equal(ds.points, first)
+    assert log["writer"].closed
+
+
+def test_a_field_and_its_arrows_loop_together(e_complex, plotter, counting):
+    ey = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    arrows = gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM)
+    log = counting(plotter, [ey, arrows])
+    gfem.plot.loop(ey, arrows, frames=2).save("x.gif")
+    assert [len(f) for f in log["frames"]] == [2, 2]
+
+
+def test_the_writer_is_closed_and_the_scene_restored_when_a_frame_fails(
+    e_complex, plotter, counting, monkeypatch
+):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    still = np.array(SCENES[actor].dataset.point_data["shown"])
+    log = counting(plotter, [actor])
+
+    def broken():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(plotter, "write_frame", broken)
+    with pytest.raises(OSError, match="disk full"):
+        gfem.plot.loop(actor, frames=3).save("x.gif")
+    assert log["writer"].closed
+    assert np.array_equal(SCENES[actor].dataset.point_data["shown"], still)
+
+
+def test_loop_input_errors(e_complex, e_real, make_plotter, pv):
+    one, two = make_plotter(), make_plotter()
+    ey = gfem.plot.field3d(e_complex, plotter=one, z=0.3 * UM, component="y")
+    other = gfem.plot.field3d(e_complex, plotter=two, z=0.3 * UM, component="y")
+    with pytest.raises(ValueError, match="one plotter"):
+        gfem.plot.loop(ey, other)
+    with pytest.raises(ValueError, match="frames must be an integer of at least 2"):
+        gfem.plot.loop(ey, frames=1)
+    # a real field and a non-signed kind do not oscillate
+    real = gfem.plot.field3d(e_real, plotter=one, z=0.3 * UM, component="y")
+    with pytest.raises(ValueError, match="does not oscillate"):
+        gfem.plot.loop(real)
+    magnitude = gfem.plot.field3d(
+        e_complex, plotter=one, z=0.3 * UM, component="y", kind="magnitude"
+    )
+    with pytest.raises(ValueError, match="does not oscillate"):
+        gfem.plot.loop(magnitude)
+    arrows = gfem.plot.arrows3d(e_real, plotter=one, z=0.3 * UM)
+    with pytest.raises(ValueError, match="does not oscillate"):
+        gfem.plot.loop(arrows)
+    # 2D artists and 3D actors do not mix
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        image = ax.imshow(np.zeros((2, 2)))
+        with pytest.raises(TypeError, match="not both"):
+            gfem.plot.loop(image, ey)
+        with pytest.raises(TypeError, match="not both"):
+            gfem.plot.loop(ey, image)
+        with pytest.raises(TypeError, match="animates artists drawn by"):
+            gfem.plot.loop(image)
+    finally:
+        plt.close(fig)
+    with pytest.raises(TypeError, match="animates artists drawn by"):
+        gfem.plot.loop(pv.Actor())
+
+
+def test_a_closed_plotter_cannot_be_saved(e_complex, make_plotter, counting):
+    plotter = make_plotter()
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    animation = gfem.plot.loop(actor, frames=2)
+    plotter.close()
+    with pytest.raises(RuntimeError, match="plotter is closed"):
+        animation.save("x.gif")
+
+
+@pytest.mark.parametrize(
+    ("missing", "suffix", "extra"),
+    [
+        ("imageio", ".gif", ""),
+        ("imageio", ".mp4", ""),
+        ("imageio_ffmpeg", ".mp4", "-ffmpeg"),
+    ],
+)
+def test_a_missing_writer_names_the_remedy(
+    e_complex, plotter, counting, monkeypatch, missing, suffix, extra
+):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    # a None entry makes `import name` raise ImportError, as if not installed
+    monkeypatch.setitem(sys.modules, missing, None)
+    with pytest.raises(RuntimeError, match=f"needs imageio{extra}: pip install"):
+        gfem.plot.loop(actor, frames=2).save("x" + suffix)
+    assert log["opened"] == []
+    assert log["frames"] == []
+
+
+def test_a_gif_needs_no_ffmpeg(e_complex, plotter, counting, monkeypatch):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", None)
+    gfem.plot.loop(actor, frames=2).save("x.gif")
+    assert len(log["frames"]) == 2
+
+
+def test_any_suffix_but_gif_goes_to_the_movie_writer(e_complex, plotter, counting):
+    # the container is imageio-ffmpeg's to choose or refuse: gfem does not list them
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    gfem.plot.loop(actor, frames=2).save("x.GIF")
+    gfem.plot.loop(actor, frames=2).save("x.unknown")
+    assert [o[0] for o in log["opened"]] == ["gif", "movie"]
+
+
+# --- tier C: the loop rendered -----------------------------------------------
+
+
+def _loop_scene(e_complex, offscreen):
+    plotter = offscreen.Plotter(off_screen=True, window_size=(64, 64))
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    return plotter, actor
+
+
+def test_a_scene_drawn_after_another_leaves_its_arrays(e_complex, plotter):
+    ey = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM)
+    assert "shown" in SCENES[ey].dataset.point_data
+
+
+def test_a_gif_of_four_frames_is_written(e_complex, offscreen, tmp_path):
+    iio = pytest.importorskip("imageio.v3")
+    plotter, actor = _loop_scene(e_complex, offscreen)
+    path = tmp_path / "e.gif"
+    try:
+        gfem.plot.loop(actor, frames=4).save(path)
+    finally:
+        plotter.close()
+    assert path.read_bytes()[:4] == b"GIF8"
+    frames = iio.imread(path, index=None)
+    assert frames.shape[0] == 4
+    assert frames.shape[1:3] == (64, 64)
+    # the frames differ: the scene really turned
+    assert not np.array_equal(frames[0], frames[1])
+
+
+def test_an_mp4_is_written(e_complex, offscreen, tmp_path):
+    pytest.importorskip("imageio_ffmpeg")
+    plotter, actor = _loop_scene(e_complex, offscreen)
+    gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM)
+    path = tmp_path / "e.mp4"
+    try:
+        gfem.plot.loop(actor, frames=4).save(path)
+    finally:
+        plotter.close()
+    data = path.read_bytes()
+    assert len(data) > 0
+    assert data[4:8] == b"ftyp"

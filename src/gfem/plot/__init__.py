@@ -47,9 +47,18 @@ except ImportError as err:
 
 from gfem.plot._colormaps import register
 from gfem.plot._draw import arrows, field, spectrum
-from gfem.plot._loop import loop
+from gfem.plot._loop import SceneLoop, loop
 from gfem.plot._scene import arrows3d, field3d, theme
 
 register()
 
-__all__ = ["arrows", "arrows3d", "field", "field3d", "loop", "spectrum", "theme"]
+__all__ = [
+    "SceneLoop",
+    "arrows",
+    "arrows3d",
+    "field",
+    "field3d",
+    "loop",
+    "spectrum",
+    "theme",
+]

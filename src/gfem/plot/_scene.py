@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import math
+import weakref
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -34,6 +35,30 @@ if TYPE_CHECKING:
     import pyvista
 
 __all__ = ["arrows3d", "field3d", "theme"]
+
+
+@dataclasses.dataclass
+class Scene:
+    """What `gfem.plot.loop` needs of an actor of `field3d` or `arrows3d`."""
+
+    plotter: weakref.ref[Any]
+    # The mesh the actor shows, kept alive: pyvista's mapper does not hold it, and
+    # a later ``add_mesh`` on the plotter empties the arrays of a mesh nothing
+    # references.
+    dataset: Any
+    phase: float
+    # False for a scene that does not oscillate (a real field, a magnitude...).
+    animates: bool
+    what: str  # of the refusal message when it does not animate
+    # Only an arrows3d actor: the glyphs are rebuilt at each phase from these.
+    cloud: Any = None
+    vectors: Any = None
+    factor: float = 0.0
+    geom: Any = None
+
+
+# Actor -> Scene. Kept here, not as an attribute of the pyvista objects.
+SCENES: weakref.WeakKeyDictionary[Any, Scene] = weakref.WeakKeyDictionary()
 
 AXES = "xyz"
 COMPONENTS = ("x", "y", "z", "magnitude")
@@ -411,7 +436,15 @@ def field3d(
         options["nan_color"] = BAD[ramp]
     bar = {"title": label, **kwargs.pop("scalar_bar_args", {})}
     merged: dict[str, Any] = {**options, "scalar_bar_args": bar, **kwargs}
-    return plotter.add_mesh(drawn, **merged)
+    actor = plotter.add_mesh(drawn, **merged)
+    SCENES[actor] = Scene(
+        weakref.ref(plotter),
+        drawn,
+        phase,
+        plan.is_complex and plan.kind == "signed",
+        f"a {plan.kind} scene" if plan.is_complex else "a real field",
+    )
+    return actor
 
 
 def arrows3d(
@@ -509,13 +542,37 @@ def arrows3d(
         msg = "nothing to draw: every arrow is zero"
         raise ValueError(msg)
     cloud = pv.PolyData(points)
-    cloud.point_data["vectors"] = _turn(vectors, phase)
-    glyphs = cloud.glyph(
-        orient="vectors",
-        scale="vectors",
-        factor=ARROW_LENGTH * pitch / reach,
-        geom=pv.Arrow(start=(-0.5, 0.0, 0.0), direction=(1.0, 0.0, 0.0), scale=1.0),
-    )
+    factor = ARROW_LENGTH * pitch / reach
+    geom = pv.Arrow(start=(-0.5, 0.0, 0.0), direction=(1.0, 0.0, 0.0), scale=1.0)
+    glyphs = glyphs_at(cloud, vectors, phase, factor, geom)
     options: dict[str, Any] = {"color": plotter.theme.font.color.hex_rgb}
     merged: dict[str, Any] = {**options, **kwargs}
-    return plotter.add_mesh(glyphs, **merged)
+    actor = plotter.add_mesh(glyphs, **merged)
+    SCENES[actor] = Scene(
+        weakref.ref(plotter),
+        glyphs,
+        phase,
+        field.is_complex,
+        "a real field",
+        cloud,
+        vectors,
+        factor,
+        geom,
+    )
+    return actor
+
+
+def glyphs_at(
+    cloud: pyvista.PolyData,
+    vectors: np.ndarray,
+    phase: float,
+    factor: float,
+    geom: pyvista.PolyData,
+) -> pyvista.PolyData:
+    r"""The arrows of $\mathrm{Re}(\mathbf{F} e^{i\phi})$ at the points of ``cloud``.
+
+    ``factor`` is the fixed length scale, so that every phase of a loop shares
+    one scale.
+    """
+    cloud.point_data["vectors"] = _turn(vectors, phase)
+    return cloud.glyph(orient="vectors", scale="vectors", factor=factor, geom=geom)
