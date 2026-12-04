@@ -119,8 +119,38 @@ dn_g/ds: adjoint -0.762421, closed form -0.762419
 dbeta_2/ds: adjoint 1.6580e-19 s^2/m
 ```
 
-```{recipe-figure} mode-shape-gradients
+:::{recipe-figure} mode-shape-gradients
+```python
+scale = np.linspace(-0.06, 0.06, 9)
+stenciled = [float(stencil(nodes + s * move)[0]) for s in scale]
+width = np.ptp(np.asarray(nodes)[:, 0])  # m, the mesh holds SI nodes
+fine = np.linspace(scale[0], scale[-1], 61)
+n_eff_fine = np.sqrt(N**2 - (c / f0 / (2 * width * (1 + fine))) ** 2)
+closed_n_g = N**2 / n_eff_fine
+adjoint_slope = float(jnp.sum(grad_n_g * move))
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(fine, closed_n_g, "--", color="#262626", label="closed form")
+ax.plot(scale, stenciled, "o", color="C1", markersize=4, label="stencil")
+short = scale[[2, 6]]
+ax.plot(
+    short,
+    float(n_g) + adjoint_slope * short,
+    "-",
+    color="C2",
+    lw=2.2,
+    label="adjoint slope at $s=0$",
+)
+ax.set(xlabel="face scale $s$ (dimensionless)", ylabel="group index $n_g$")
+ax.legend(loc="upper right")
+plt.show()
+```
+:::
 
 The gradient is the exact derivative of the stencil. It differs from the
 derivative of the true $n_g$ by the stencil's own $O(\delta^2)$ truncation,

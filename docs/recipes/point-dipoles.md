@@ -170,8 +170,47 @@ print(f"phase slope {slope / k0:.4f} k0")
 phase slope -1.0000 k0
 ```
 
-```{recipe-figure} point-dipoles
+:::{recipe-figure} point-dipoles
+```python
+own_row = [
+    gfem.ElectricDipole(f"z{i}", position=(r0[0], r0[1], zi), moment=(0, 1e-30, 0))
+    for i, zi in enumerate(z)
+]
+own = gfem.solve(
+    model,
+    gfem.Driven(f0, excite=(), sources=own_row, keep_fields=True),
+    options=gfem.SolverOptions(order=3),
+)
+emitted = np.array([float(own.emitted_power[d.name][0]) for d in own_row])
+purcell_row = np.array(
+    [float(gfem.purcell_factor(own, d.name, model=model)[0]) for d in own_row]
+)
+beta_solved = (
+    np.array([abs(own.port_wave("p1", d.name)[0]) ** 2 for d in own_row]) / emitted
+)
+beta_reciprocity = np.abs(np.asarray(b)) ** 2 / emitted
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+top.plot(z * 1e6, purcell_row, "o-", markersize=4)
+top.set(ylabel="$F$ (dimensionless)", ylim=(0.0, 1.25 * purcell_row.max()))
+bottom.plot(z * 1e6, beta_solved, "o-", markersize=4, label="dipole solved")
+bottom.plot(
+    z * 1e6, beta_reciprocity, "x", markersize=6, color="#262626", label="reciprocity"
+)
+bottom.set(
+    xlabel="dipole position $z$ (µm)",
+    ylabel=r"$\beta$ (dimensionless)",
+    ylim=(0.0, 1.0),
+)
+bottom.legend(loc="lower right")
+plt.show()
+```
+:::
 
 - The cost is one solve per port plus one point overlap per dipole; the values
   match the solved source fields to about $10^{-9}$ relative here.

@@ -42,5 +42,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "2dc08e5f4c514656b4baef940963fe5b9dc375312d5e3c6b816a780e7d0b11d1",
+  "draw": "f7dafec76d000720846cdee3ec82256d989b7c1eba8f46b37613691795d202e0",
+  "script": "5fee9e0fcc6c5fb35f229b42e6a7327ed1d6ad04726a5668f39fa2ac16dc47ec",
+  "files": {
+   "docs/tutorials/data/wr90_guide.msh": "bba724c3dd7c724546f6b5d24ce12c5c0a93dbd9f6996936fe9342a633c46d9e"
+  }
+ }
 }
