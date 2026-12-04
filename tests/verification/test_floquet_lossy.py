@@ -83,7 +83,7 @@ def _solve(model, k, *, frequency=F, options=OPTIONS, keep=True, **kwargs):
     return gfem.solve(model, problem, options=options)
 
 
-def _closed(eps, kt, pol, thickness_si=D_SI, h_air=H_AIR, frequency=F):
+def _closed(eps, kt, pol, *, thickness_si=D_SI, h_air=H_AIR, frequency=F):
     """``(S11, S21, T0)`` of air over ``eps`` at the port planes, from the Fresnel form.
 
     S11 = r e^{-2 gamma_1 h}; S21 = t sqrt(Re Y_2 / Y_1) e^{-gamma_1 h - gamma_2 d}
