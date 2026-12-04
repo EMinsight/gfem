@@ -218,6 +218,93 @@ def test_the_face_layer_reaching_the_film_is_the_limit_of_a_short_layer(mesh):
         assert abs(complex(out[0][entry]) - complex(out[1][entry])) <= 2e-5
 
 
+# --- offsets behind a stack ----------------------------------------------------
+
+#: Two offsets of the bottom ports, um: the de-embedding counts from the plane
+#: where the half-space medium begins, with that medium's exponent.
+OFFSETS = (0.1, 0.25)
+#: The offset scales a row and a column of S after the solve, so the two solves
+#: give one field: their ratio departs from the factor by its round-off,
+#: |gamma Delta l| eps = 1.3 x 2.2e-16, and by the repeatability of two solves
+#: of one system (measured 4e-16). 1e-9 bounds both with room for a threaded
+#: solver's summation order, and is 1e9 below |e^{gamma Delta l} - 1| = 1.2,
+#: the change a wrong medium or a wrong origin of the offset would show.
+OFFSET_TOL = 1e-9
+
+
+def _offset_entries(mesh, half_space, offset, excite_bottom):
+    face_eps, films, _, t0, theta = CASES["film"]
+    stack = _stack(face_eps, films, 2.25, t0)
+    stack = gfem.Background(
+        [half_space, *stack.layers[1:]], interfaces=stack.interfaces
+    )
+    model = _model(mesh, face_eps, stack)
+    k = model.bloch_wave_vector("z_max", F, theta=math.radians(theta))
+    ports = [
+        port
+        for surface, distance in (("z_max", 0.0), ("z_min", offset * UM))
+        for port in gfem.diffraction.floquet_ports(
+            model, surface, F, wave_vector=k, options=OPTIONS, offset=distance
+        )
+    ]
+    top, bottom = "z_max (0, 0) TE", "z_min (0, 0) TE"
+    excite = [top, bottom] if excite_bottom else [top]
+    problem = gfem.Driven(frequency=F, wave_vector=k, excite=excite)
+    s = gfem.solve(model.replace(ports=ports), problem, options=OPTIONS).s
+    entries = {"s21": complex(s[bottom, top][0])}
+    if excite_bottom:
+        entries |= {
+            "s22": complex(s[bottom, bottom][0]),
+            "s12": complex(s[top, bottom][0]),
+        }
+    return entries, float(np.linalg.norm(k))
+
+
+@pytest.mark.parametrize(
+    ("half_space", "excite_bottom"),
+    [
+        (gfem.Material(eps_r=2.25), True),
+        # an absorbing half-space medium cannot be excited: its row alone reads
+        (gfem.Material(eps_r=2.25, tan_delta=0.05), False),
+    ],
+    ids=["lossless", "absorbing"],
+)
+def test_an_offset_behind_a_stack_scales_by_the_half_space_exponent(
+    mesh, half_space, excite_bottom
+):
+    near, kt = _offset_entries(mesh, half_space, OFFSETS[0], excite_bottom)
+    far, _ = _offset_entries(mesh, half_space, OFFSETS[1], excite_bottom)
+    k0 = 2 * math.pi * F / pc.C0
+    eps = half_space.eps_r * complex(1, -half_space.tan_delta)
+    # gamma^2 = kt^2 - k0^2 eps, the decaying root (Re gamma >= 0; gamma = i beta
+    # where the order propagates in a lossless medium)
+    gamma = np.sqrt(complex(kt**2 - k0**2 * eps))
+    step = (OFFSETS[1] - OFFSETS[0]) * UM
+    for entry, value in near.items():
+        crossings = 2 if entry == "s22" else 1  # s22 de-embeds its row and column
+        factor = np.exp(crossings * gamma * step)
+        assert abs(far[entry] - value * factor) <= OFFSET_TOL, entry
+
+
+def test_an_offset_behind_a_stack_refers_s_to_the_half_space_plane(mesh):
+    """Offset 0 is the half-space plane: the Airy form there, times e^{gamma l}."""
+    entries, kt = _offset_entries(mesh, gfem.Material(eps_r=2.25), OFFSETS[1], True)
+    _, s21, s22, s12 = _closed(CASES["film"], kt, "TE")
+    k0 = 2 * math.pi * F / pc.C0
+    gamma = np.sqrt(complex(kt**2 - k0**2 * 2.25))
+    shift = np.exp(gamma * OFFSETS[1] * UM)
+    expected = {
+        "s21": s21 * shift,
+        "s22": s22 * shift**2,
+        "s12": s12 * shift,
+    }
+    # |shift| = 1: the discretization tolerance of the film case holds as it is
+    face_eps, *_, theta = CASES["film"]
+    tol = _tolerance(face_eps, theta)
+    for entry, value in expected.items():
+        assert abs(entries[entry] - value) <= tol, entry
+
+
 # --- the exterior values cache, workers ------------------------------------------
 
 
