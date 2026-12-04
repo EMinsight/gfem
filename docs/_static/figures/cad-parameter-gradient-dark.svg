@@ -1281,13 +1281,13 @@ z
     </defs>
     <g clip-path="url(#p3f4edbbb0e)">
      <use xlink:href="#mc45ca3ec34" x="117.517941" y="143.30415" style="fill: #ececea; stroke: #ececea"/>
-     <use xlink:href="#mc45ca3ec34" x="326.553299" y="53.840468" style="fill: #ececea; stroke: #ececea"/>
-     <use xlink:href="#mc45ca3ec34" x="328.262027" y="53.117362" style="fill: #ececea; stroke: #ececea"/>
+     <use xlink:href="#mc45ca3ec34" x="326.553299" y="53.82243" style="fill: #ececea; stroke: #ececea"/>
+     <use xlink:href="#mc45ca3ec34" x="328.218854" y="53.117358" style="fill: #ececea; stroke: #ececea"/>
     </g>
    </g>
    <g id="line2d_28">
-    <path d="M 235.012456 92.577377 
-L 421.511599 13.657346 
+    <path d="M 234.969283 92.590719 
+L 421.468425 13.643996 
 " clip-path="url(#p3f4edbbb0e)" style="fill: none; stroke-dasharray: 1.2,1.98; stroke-dashoffset: 0; stroke: #ececea; stroke-width: 1.2"/>
    </g>
    <g id="patch_3">
