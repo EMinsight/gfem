@@ -80,38 +80,35 @@ class FloquetPortCoupling:
         port: The Floquet port.
         column: Its (order, polarization) column in its surface's vectors.
         omegas: ``(n_freq,)`` the output grid, rad/s.
-        lam: ``(n_freq,)`` λ of its order, per mesh file unit; 0 where it is
-            infinite (TM at grazing, never excited).
+        load: ``(n_freq,)`` the load's factor on its column, ``2 λ sqrt(2 Z / A)``
+            (1 W incident) in mesh file units; 0 where the row does not read.
+        row: ``(n_freq,)`` the row's factor on its conjugated column,
+            ``sqrt(A / (2 Z)) / A``, in mesh file units; 0 where it does not read.
         impedance: ``(n_freq,)`` Z_o, ohm; NaN where not propagating.
         gamma: ``(n_freq,)`` gamma of its order, 1/m.
         propagating: ``(n_freq,)`` whether its order propagates.
-        area: The face area, file units².
     """
 
     index: int
     port: FloquetPort
     column: int
     omegas: np.ndarray
-    lam: np.ndarray
+    load: np.ndarray
+    row: np.ndarray
     impedance: np.ndarray
     gamma: np.ndarray
     propagating: np.ndarray
-    area: float
 
     def excitation(self, omega: float) -> complex:
         """The load's factor on its column: ``2 λ sqrt(2 Z / A)`` (1 W incident)."""
-        k = _at(self.omegas, omega)
-        return complex(2 * self.lam[k] * math.sqrt(2 * self.impedance[k] / self.area))
+        return complex(self.load[_at(self.omegas, omega)])
 
     def functional(self, omega: float) -> float:
         """The row's factor on its conjugated column: ``sqrt(A / (2 Z)) / A``.
 
         0 where the order does not propagate.
         """
-        k = _at(self.omegas, omega)
-        if not self.propagating[k]:
-            return 0.0
-        return math.sqrt(self.area / (2 * self.impedance[k])) / self.area
+        return float(self.row[_at(self.omegas, omega)])
 
     @property
     def z_ref(self) -> np.ndarray:
@@ -193,7 +190,7 @@ def floquet_piece(
     """The Robin term of a Floquet surface: ``i k0 ∫ (n / mu) E_t · v_t``."""
     face = surface_orders.face
     region = boundary_region(built, (face.surface,))
-    weight = math.sqrt(face.eps_r / face.mu_r)
+    weight = float(surface_orders.exterior.robin[0])  # the face's, at every frequency
     scale = built.scale
 
     def integrand(u: Any, v: Any) -> Any:
@@ -299,14 +296,18 @@ def floquet_couplings(
         v = projections(built, op.expansion.space, op.order, surface_orders, at[0])
         vectors = (expansion.conj().T @ v) * free[:, None]
         n_o = len(surface_orders.orders)
-        infinite = surface_orders.infinite[at].reshape(len(omegas), 2 * n_o)
+        exterior = surface_orders.exterior
+        infinite = exterior.infinite[at].reshape(len(omegas), 2 * n_o)
         # an infinite λ stays a flag (scaling inf+0j would make it inf+nanj)
-        lam = np.where(
-            infinite, 0, surface_orders.lam[at].reshape(len(omegas), 2 * n_o)
-        )
+        lam = np.where(infinite, 0, exterior.lam_in[at].reshape(len(omegas), 2 * n_o))
         lam = lam * scale
         modelled = np.repeat(surface_orders.modelled, 2)[None, :] & ~infinite
-        robin = 1j * k0 * math.sqrt(face.eps_r / face.mu_r)
+        robin = 1j * k0 * exterior.robin[at]
+        # the table is in m and m²; the load 2 λ sqrt(2 Z / A) is in 1/m times
+        # 1/sqrt(m²) = scale² per file unit² of area, and the row
+        # sqrt(A / 2 Z) / A scale per file unit of area
+        load = scale**2 * exterior.load[at].reshape(len(omegas), 2 * n_o)
+        row = scale * exterior.row[at].reshape(len(omegas), 2 * n_o)
         safe = np.where(modelled, lam, 0.0)
         shift = np.where(modelled, (safe - robin[:, None]) / area, 0.0)
         infinite = infinite & np.repeat(surface_orders.modelled, 2)[None, :]
@@ -322,11 +323,11 @@ def floquet_couplings(
                     port=hosted[port.name],
                     column=column,
                     omegas=omegas,
-                    lam=lam[:, column],
+                    load=load[:, column],
+                    row=row[:, column],
                     impedance=z[:, column],
-                    gamma=surface_orders.rows.gamma[at, o],
-                    propagating=surface_orders.rows.propagating[at, o],
-                    area=area,
+                    gamma=exterior.gamma_s[at, o, p],
+                    propagating=exterior.propagating[at, o, p],
                 )
             )
         out.append(

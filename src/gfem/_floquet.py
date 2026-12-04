@@ -45,6 +45,12 @@ import scipy.constants as const
 from gfem._boundaries import Absorbing, FloquetPort, Periodic, surfaces_of
 from gfem._checks import is_traced
 from gfem._domain import physics_of
+from gfem._floquet_exterior import (
+    ExteriorScalars,
+    dtn_lambda,
+    exterior_scalars,
+    reference_impedance,
+)
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._periodic import Pairing, side_edges
 from gfem._text import hertz, hertz_band
@@ -91,7 +97,6 @@ __all__ = [
 ]
 
 C0 = const.c
-ETA0 = const.mu_0 * const.c
 #: The two polarizations, in the order of the table's last axis.
 POLARIZATIONS = ("TE", "TM")
 #: |κ| at or below this fraction of the reciprocal lattice's scale is κ = 0.
@@ -270,6 +275,9 @@ def dtn(
 ) -> tuple[np.ndarray, np.ndarray]:
     """λ with n x (μ_r⁻¹ curl E) = λ E_t for an outgoing order, 1/m.
 
+    The values of `gfem._floquet_exterior.dtn_lambda`, from gamma and the
+    medium's wavenumber instead of the order's wave number.
+
     Args:
         gamma: gamma, 1/m (broadcast with ``k``).
         k: The medium's wavenumber, rad/m.
@@ -280,18 +288,9 @@ def dtn(
         ``(lam, infinite)``: λ_TE = gamma/μ_r or λ_TM = -k²/(gamma μ_r), and where
         λ is infinite (TM at gamma = 0); there ``lam`` holds ``inf + 0j``.
     """
-    gamma = np.asarray(gamma, complex)
-    k = np.asarray(k, float)
-    if polarization == "TE":
-        lam = np.broadcast_to(gamma / mu_r, np.broadcast(gamma, k).shape)
-        return lam.copy(), np.zeros(lam.shape, bool)
-    if polarization != "TM":
-        raise ValueError(f"polarization must be 'TE' or 'TM', got {polarization!r}.")
-    gamma, k = np.broadcast_arrays(gamma, k)
-    infinite = gamma == 0
-    safe = np.where(infinite, 1.0, gamma)
-    lam = np.where(infinite, complex(np.inf, 0.0), -(k**2) / (safe * mu_r))
-    return lam, infinite
+    gamma, k = np.broadcast_arrays(np.asarray(gamma, complex), np.asarray(k, float))
+    lam, infinite = dtn_lambda(np, gamma, k**2 / mu_r, mu_r, polarization)
+    return np.array(lam), np.array(infinite)
 
 
 def wave_impedance(
@@ -299,19 +298,14 @@ def wave_impedance(
 ) -> np.ndarray:
     """Z_o, ohm: TE η/cos θ, TM η cos θ, η = η0 sqrt(μ_r/eps_r); NaN off propagation.
 
-    cos θ = β/k with gamma = iβ; NaN where gamma² >= 0.
+    cos θ = β/k with gamma = iβ; NaN where gamma² >= 0. Computed as
+    :math:`1/Y` from λ (`gfem._floquet_exterior.reference_impedance`), the
+    way the exterior scalars are.
     """
     gamma, k = np.broadcast_arrays(np.asarray(gamma, complex), np.asarray(k, float))
-    propagating = (gamma.real == 0) & (gamma.imag > 0)
-    cos = np.where(propagating, gamma.imag, 1.0) / k
-    eta = ETA0 * math.sqrt(mu_r / eps_r)
-    if polarization == "TE":
-        z = eta / cos
-    elif polarization == "TM":
-        z = eta * cos
-    else:
-        raise ValueError(f"polarization must be 'TE' or 'TM', got {polarization!r}.")
-    return np.where(propagating, z, np.nan)
+    lam, infinite = dtn_lambda(np, gamma, k**2 / mu_r, mu_r, polarization)
+    y, reads = reference_impedance(np, lam, infinite, k / math.sqrt(eps_r * mu_r))
+    return np.where(reads, (1 / np.where(reads, y, 1.0)).real, np.nan)
 
 
 # --- truncation -----------------------------------------------------------------
@@ -953,6 +947,12 @@ class SurfaceOrders:
         lam: ``(n_f, n_o, 2)`` λ per polarization (`POLARIZATIONS`), 1/m.
         infinite: ``(n_f, n_o, 2)`` where λ is infinite (TM at gamma = 0).
         impedance: ``(n_f, n_o, 2)`` Z_o, ohm; NaN where not propagating.
+        exterior: Every scalar of the face's medium per (frequency, order,
+            polarization): `gfem._floquet_exterior.ExteriorScalars`, in m.
+            `lam`, `infinite` and `impedance` are views of it.
+        exterior_inputs: ``(kappa, k0, eps_t, eps_n, mu_t, mu_n, area)``, the
+            real inputs `exterior` was computed from (`exterior_scalars`), which
+            a derivative differentiates along.
     """
 
     face: FloquetFace
@@ -963,6 +963,8 @@ class SurfaceOrders:
     lam: np.ndarray
     infinite: np.ndarray
     impedance: np.ndarray
+    exterior: ExteriorScalars
+    exterior_inputs: tuple[Any, ...]
 
     @property
     def orders(self) -> tuple[Order, ...]:
@@ -997,16 +999,11 @@ def order_table(
         )
         orders = sort_orders([*truncation.orders, *(p.order for p in ports)])
         rows = face.rows(orders, f, wave_vector)
-        lam, infinite, z = [], [], []
-        for pol in POLARIZATIONS:
-            value, flag = dtn(rows.gamma, rows.wavenumber[:, None], face.mu_r, pol)
-            lam.append(value)
-            infinite.append(flag)
-            z.append(
-                wave_impedance(
-                    rows.gamma, rows.wavenumber[:, None], face.eps_r, face.mu_r, pol
-                )
-            )
+        frame = face.frame
+        kappa = np.hypot(rows.wave_vector @ frame[0], rows.wave_vector @ frame[1])
+        eps, mu = float(face.eps_r), float(face.mu_r)
+        inputs = (kappa, 2 * np.pi * f / C0, eps, eps, mu, mu, face.area)
+        exterior = exterior_scalars(np, *inputs[:-1], area=face.area)
         kept = set(truncation.orders)
         out[surface] = SurfaceOrders(
             face=face,
@@ -1014,9 +1011,11 @@ def order_table(
             truncation=truncation,
             rows=rows,
             modelled=np.array([o in kept for o in orders]),
-            lam=np.stack(lam, axis=-1),
-            infinite=np.stack(infinite, axis=-1),
-            impedance=np.stack(z, axis=-1),
+            lam=exterior.lam_in,
+            infinite=exterior.infinite,
+            impedance=exterior.z_ref.real,
+            exterior=exterior,
+            exterior_inputs=inputs,
         )
     return out
 

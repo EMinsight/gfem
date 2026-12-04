@@ -3192,7 +3192,6 @@ class DrivenRule:
                 derivative = state.floquet.derivative(
                     n,
                     row,
-                    omega,
                     d,
                     dK=value,
                     n_ports=len(self.port_names),

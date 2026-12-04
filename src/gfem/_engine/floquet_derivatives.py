@@ -13,14 +13,16 @@ holds :math:`A=P^\mathsf{H}KP+UCU^\mathsf{H}`, with
   column per order and polarization, :math:`\Phi` the free-DOF mask);
 - :math:`C=\operatorname{diag}\big((\lambda_o-i k_0 n/\mu)/A\big)`.
 
-A port reads :math:`S_{pq}=d_pd_q(w_{pq}-\delta_{pq})` with
+A port reads :math:`S_{pq}=d_pd_q(w_{pq}-\delta_{pq}D_q)` with
 :math:`w_{pq}=r_p\,U_{c_p}^\mathsf{H}x_q`, and is fed by
 :math:`b_q=e_q\,U_{c_q}`, with :math:`e_q=2\lambda_q\sqrt{2Z_q/A}`,
 :math:`r_p=\sqrt{A/(2Z_p)}/A` and :math:`d_p=e^{\gamma_p\ell_p}`.
 
 What moves along :math:`u` is the contents of `OrderDerivative`: the
-derivatives of :math:`\gamma_o`, :math:`\lambda_o` and :math:`Z_o`
-(`order_derivatives`), of the projections :math:`v`
+derivatives of the scalars of `gfem._floquet_exterior.exterior_scalars`
+(:math:`\gamma_o`, :math:`\lambda_o`, the load, the row, :math:`Z_o` and the
+direct term; `order_derivatives`, one ``jax.jvp`` of that function), of the
+projections :math:`v`
 (`projections_derivative`) and from them of :math:`U`, :math:`C`,
 :math:`e`, :math:`r` and :math:`d`. `order_term` contracts them with the
 adjoint, the solution and the cotangents.
@@ -35,7 +37,6 @@ over both polarizations) have a gradient.
 from __future__ import annotations
 
 import dataclasses
-import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -51,7 +52,8 @@ from gfem._engine.floquet_ports import (
     projections,
 )
 from gfem._engine.mesh import EngineMesh
-from gfem._floquet import ETA0, POLARIZATIONS, ZERO_KAPPA_RTOL, SurfaceOrders
+from gfem._floquet import POLARIZATIONS, ZERO_KAPPA_RTOL, SurfaceOrders
+from gfem._floquet_exterior import ExteriorTangent, exterior_jvp
 from gfem._linalg.base import free_mask
 from gfem.errors import NonDifferentiableError
 
@@ -89,7 +91,10 @@ class OrderDerivative:
             :math:`\partial d_p=\ell_p\,\partial\gamma_p\,d_p` at the solve's
             offsets :math:`\ell_p` (a kept coupling serves every offset).
         dz: ``(n_ports,)`` :math:`\partial Z_p`, the reference impedance.
-            The four per-port arrays are 0 at a port that is not a Floquet
+        ddirect: ``(n_ports,)`` :math:`\partial D_p`, the direct term the
+            excited port subtracts from its own reading (1 over a homogeneous
+            exterior, so 0 there).
+            The per-port arrays are 0 at a port that is not a Floquet
             port, and at a Floquet port whose order does not propagate.
     """
 
@@ -100,6 +105,7 @@ class OrderDerivative:
     dr: np.ndarray
     dgamma: np.ndarray
     dz: np.ndarray
+    ddirect: np.ndarray
 
 
 @dataclasses.dataclass(eq=False)
@@ -147,84 +153,93 @@ def _lattice_directions(frame: np.ndarray, u: np.ndarray) -> np.ndarray:
     return (u @ frame[0]) * frame[0] + (u @ frame[1]) * frame[1]
 
 
+def _zero_tangent(surface_orders: SurfaceOrders) -> ExteriorTangent:
+    """The derivative of a surface that the direction does not move."""
+    return ExteriorTangent(
+        *(
+            np.zeros_like(getattr(surface_orders.exterior, f))
+            for f in ExteriorTangent._fields
+        )
+    )
+
+
+def _unit_tangents(primals: Sequence[Any], moved: int, value: Any) -> tuple[Any, ...]:
+    """The tangents of ``primals``: ``value`` on the input ``moved``, 0 elsewhere."""
+    return tuple(
+        value if i == moved else np.zeros_like(np.asarray(x, float))
+        for i, x in enumerate(primals)
+    )
+
+
+def _guard_grazing(surface_orders: SurfaceOrders, what: str, remedy: str) -> None:
+    """Raise `NonDifferentiableError` for a modelled order exactly at grazing.
+
+    The scalars are infinite there (TM) or have an infinite derivative, and the
+    forward carries the order as a constraint row. This runs before JAX, which
+    would return inf or NaN. An unmodelled order may graze: the solve does not
+    hold it.
+    """
+    rows, face = surface_orders.rows, surface_orders.face
+    modelled = surface_orders.modelled[None, :]
+    bad = (rows.gamma == 0) | surface_orders.infinite.any(-1)
+    bad &= modelled
+    if bad.any():
+        f, o = np.argwhere(bad)[0]
+        raise NonDifferentiableError(
+            f"{what} cannot be differentiated here: the diffraction order "
+            f"{rows.orders[o]} of surface {face.surface!r} is exactly grazing "
+            f"(gamma = 0) at {rows.frequency[f]:g} Hz, where its derivative is "
+            f"infinite and the solve holds it as a constraint; {remedy}"
+        )
+
+
 def order_derivatives(
     surface_orders: SurfaceOrders, directions: Sequence[np.ndarray]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    r"""The order derivatives along ``directions``.
+) -> list[ExteriorTangent]:
+    r"""The derivatives of the exterior scalars along in-plane wave vector directions.
 
-    The derivatives of :math:`\gamma_o`, :math:`\lambda_o` and :math:`Z_o`.
-
-    With :math:`\kappa_{o,t}` the in-plane part of the order's wave vector,
-    along a unit direction :math:`u` (the wave vector in rad/m)
-
-    .. math::
-
-        \partial\gamma_o = \frac{\kappa_{o,t}\cdot u}{\gamma_o},\quad
-        \partial\lambda^\mathrm{TE} = \frac{\partial\gamma_o}{\mu_r},\quad
-        \partial\lambda^\mathrm{TM} = \frac{k^2\,\partial\gamma_o}{\gamma_o^2\,\mu_r},
-
-    .. math::
-
-        \partial Z^\mathrm{TE} = -i\,\eta\,k\,\frac{\partial\gamma_o}{\gamma_o^2},\quad
-        \partial Z^\mathrm{TM} = -\frac{i\,\eta}{k}\,\partial\gamma_o,
-
-    with :math:`\eta=\eta_0\sqrt{\mu_r/\varepsilon_r}` and :math:`k` the
-    medium's wavenumber. :math:`\partial\gamma_o` is exactly 0 at
-    :math:`\gamma_o=0` of an order that is not modelled, and :math:`\partial Z`
-    is 0 where the order does not propagate (its impedance is a constant NaN).
+    The scalars of a surface (`gfem._floquet_exterior.exterior_scalars`) depend
+    on the wave vector through :math:`\kappa_t=|\boldsymbol\kappa_{o,t}|` of
+    each order only. Along a unit direction :math:`u` of the lattice plane
+    (the wave vector in rad/m), :math:`\partial\kappa_t=
+    \boldsymbol\kappa_{o,t}\cdot u/\kappa_t` (0 at :math:`\kappa_t=0`, where
+    the scalars depend on :math:`\kappa_t^2`), and one ``jax.jvp`` of the
+    function gives the rest.
 
     Args:
         surface_orders: The surface's order table (all its frequency rows).
         directions: Unit vectors in the lattice plane, ``(3,)`` each.
 
     Returns:
-        ``(dgamma, dlam, dz)``: ``(n_dir, n_f, n_o)``, ``(n_dir, n_f, n_o,
-        2)`` (per polarization, 1/m: not scaled to file units) and
-        ``(n_dir, n_f, n_o, 2)`` (ohm).
+        One `ExteriorTangent` per direction: the derivatives of
+        :math:`\gamma`, :math:`\gamma_s`, :math:`\lambda`, the load, the row,
+        :math:`Z` and :math:`D` per (frequency, order, polarization), and of the
+        Robin weight (0). In 1/m, not scaled to file units.
 
     Raises:
         NonDifferentiableError: A modelled order has :math:`\gamma_o=0`
             exactly at a frequency: the derivative is infinite there, and the
             forward carries the order as a constraint row.
     """
-    rows, face = surface_orders.rows, surface_orders.face
-    frame = face.frame
-    kappa = rows.wave_vector
+    _guard_grazing(
+        surface_orders,
+        "the Bloch wave vector (problem.wave_vector)",
+        "move the wave vector or the frequency off the anomaly, or wrap "
+        "problem.wave_vector in jax.lax.stop_gradient",
+    )
+    frame = surface_orders.face.frame
+    kappa = surface_orders.rows.wave_vector
     in_plane = (kappa @ frame[0])[..., None] * frame[0] + (kappa @ frame[1])[
         ..., None
     ] * frame[1]
-    gamma = np.asarray(rows.gamma)
-    grazing = gamma == 0
-    modelled = surface_orders.modelled[None, :]
-    # an unmodelled order may be grazing or infinite: the solve does not hold it
-    bad = (grazing | surface_orders.infinite.any(-1)) & modelled
-    if bad.any():
-        f, o = np.argwhere(bad)[0]
-        raise NonDifferentiableError(
-            f"the Bloch wave vector (problem.wave_vector) cannot be "
-            f"differentiated here: the diffraction order {rows.orders[o]} of "
-            f"surface {face.surface!r} is exactly grazing (gamma = 0) at "
-            f"{rows.frequency[f]:g} Hz, where its derivative is infinite and "
-            "the solve holds it as a constraint; move the wave vector or the "
-            "frequency off the anomaly, or wrap problem.wave_vector in "
-            "jax.lax.stop_gradient"
-        )
-    safe = np.where(grazing, 1.0, gamma)
-    k = rows.wavenumber[:, None]
-    eta = ETA0 * math.sqrt(face.mu_r / face.eps_r)
-    propagating = rows.propagating
-    dgamma, dlam, dz = [], [], []
+    primals = surface_orders.exterior_inputs
+    norm = np.asarray(primals[0])
+    out = []
     for u in directions:
         along = in_plane @ np.asarray(u, float)
-        dg = np.where(grazing, 0.0, along / safe)
-        dgamma.append(dg)
-        te = dg / face.mu_r
-        tm = np.where(grazing, 0.0, k**2 * dg / (safe**2 * face.mu_r))
-        dlam.append(np.stack([te, tm], axis=-1))
-        z_te = np.where(propagating, -1j * eta * k * dg / safe**2, 0.0)
-        z_tm = np.where(propagating, -1j * eta / k * dg, 0.0)
-        dz.append(np.stack([z_te, z_tm], axis=-1))
-    return np.stack(dgamma), np.stack(dlam), np.stack(dz)
+        d_norm = np.where(norm > 0, along / np.where(norm > 0, norm, 1.0), 0.0)
+        out.append(exterior_jvp(primals, _unit_tangents(primals, 0, d_norm)))
+    return out
 
 
 def _reference_derivatives(
@@ -357,59 +372,56 @@ class UnpairedForms:
 def _surface_derivatives(
     columns: FloquetColumns,
     tables: Sequence[SurfaceOrders],
-    scalars: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]],
+    scalars: Sequence[ExteriorTangent],
     *,
     scale: float,
     n: int,
     row: int,
-    omega: float,
     n_ports: int,
     shift: Sequence[complex] | None = None,
 ) -> tuple[np.ndarray, ...]:
-    r"""``(dC, de, dr, dgamma, dz)`` of one frequency along one direction.
+    r"""``(dC, de, dr, dgamma, dz, ddirect)`` of one frequency along one direction.
 
     The eigenvalue :math:`\lambda` of the forward is multiplied by the mesh's
     ``scale`` (per file unit) and the face area is in file units squared, so
     :math:`\partial C=\mathrm{scale}\,\partial\lambda/A`, plus ``shift`` (per
     surface) on its modelled columns where the direction moves the Robin
-    weight.
+    weight. The load and the row carry the file units of the couplings
+    (`gfem._engine.floquet_ports.floquet_couplings`): ``scale**2`` and
+    ``scale`` times the table's.
 
     Args:
         columns: The Floquet columns.
         tables: The surfaces' order tables, in the order of ``columns``.
-        scalars: Per surface, ``(dgamma, dlam, dz)`` along the direction:
-            ``(n_f, n_o)``, ``(n_f, n_o, 2)`` and ``(n_f, n_o, 2)``.
+        scalars: Per surface, the derivative of its exterior scalars along the
+            direction (`ExteriorTangent`, ``(n_f, n_o, 2)`` each).
         scale: The mesh file unit, m.
         n: The frequency's index in the problem's grid (the ports' arrays).
         row: The frequency's row of the order tables.
-        omega: The angular frequency.
         n_ports: The model's number of ports.
         shift: Per surface, :math:`\partial C` added to its modelled
             columns (0 by default).
     """
     dC = np.zeros(columns.vectors.shape[1], complex)
-    de, dr, dg, dz = (np.zeros(n_ports, complex) for _ in range(4))
-    for k, (c, off, so, (dgamma, dlam, dzs)) in enumerate(
+    de, dr, dg, dz, dd = (np.zeros(n_ports, complex) for _ in range(5))
+    for k, (c, off, so, t) in enumerate(
         zip(columns.surfaces, columns.offsets, tables, scalars, strict=True)
     ):
         area = so.face.area / scale**2
         extra = 0.0 if shift is None else shift[k]
         for o in np.flatnonzero(so.modelled):
             for p in range(len(POLARIZATIONS)):
-                dC[off + 2 * o + p] = scale * dlam[row, o, p] / area + extra
+                dC[off + 2 * o + p] = scale * t.lam_in[row, o, p] / area + extra
         for port in c.ports:
             o, p = divmod(port.column, 2)
             if not port.propagating[n]:
                 continue  # r = 0, d = 1: the row reads exactly 0
-            lam, z, a = port.lam[n], port.impedance[n], port.area
-            d_lam = scale * dlam[row, o, p]
-            d_z = dzs[row, o, p]
-            s = math.sqrt(2 * z / a)
-            de[port.index] = 2 * d_lam * s + 2 * lam * d_z / (a * s)
-            dr[port.index] = -port.functional(omega) * d_z / (2 * z)
-            dg[port.index] = dgamma[row, o]
-            dz[port.index] = d_z
-    return dC, de, dr, dg, dz
+            de[port.index] = scale**2 * t.load[row, o, p]
+            dr[port.index] = scale * t.row[row, o, p]
+            dg[port.index] = t.gamma_s[row, o, p]
+            dz[port.index] = t.z_ref[row, o, p]
+            dd[port.index] = t.direct[row, o, p]
+    return dC, de, dr, dg, dz, dd
 
 
 @dataclasses.dataclass(eq=False)
@@ -422,11 +434,8 @@ class MediumDerivatives:
     Attributes:
         coupling: The surface's coupling.
         orders: The surface's order table.
-        dgamma: ``(n_f, n_o)`` :math:`\partial\gamma_o`, 1/m.
-        dlam: ``(n_f, n_o, 2)`` :math:`\partial\lambda_o` per polarization,
-            1/m (not scaled to file units).
-        dz: ``(n_f, n_o, 2)`` :math:`\partial Z_o`, ohm; 0 where the order does
-            not propagate.
+        tangent: The derivative of the exterior scalars
+            (`ExteriorTangent`, 1/m, not scaled to file units).
         dw: :math:`\partial w` of the Robin weight :math:`w=\sqrt{\varepsilon_r/
             \mu_r}`.
         w: :math:`w`.
@@ -434,9 +443,7 @@ class MediumDerivatives:
 
     coupling: FloquetSurfaceCoupling
     orders: SurfaceOrders
-    dgamma: np.ndarray
-    dlam: np.ndarray
-    dz: np.ndarray
+    tangent: ExteriorTangent
     dw: float
     w: float
 
@@ -446,39 +453,10 @@ def medium_derivatives(
 ) -> MediumDerivatives:
     r"""The order scalars' derivatives with respect to the medium behind a surface.
 
-    With :math:`\delta=\partial/\partial p`, :math:`p` one of
-    :math:`\varepsilon_r,\mu_r` (:math:`\delta\varepsilon=1,\delta\mu=0` or the
-    reverse), :math:`k=k_0\sqrt{\varepsilon\mu}` and :math:`k_0` the vacuum
-    wavenumber, the orders' in-plane wave vectors, polarization references and
-    projections do not move, so
-
-    .. math::
-
-        \delta k=\frac{k}{2}\Big(\frac{\delta\varepsilon}{\varepsilon}
-        +\frac{\delta\mu}{\mu}\Big),\quad
-        \delta\gamma_o=-\frac{k\,\delta k}{\gamma_o},\quad
-        \delta w=\frac{w}{2}\Big(\frac{\delta\varepsilon}{\varepsilon}
-        -\frac{\delta\mu}{\mu}\Big),
-
-    .. math::
-
-        \delta\lambda^\mathrm{TE}=\frac{\delta\gamma_o}{\mu}
-        -\frac{\gamma_o\,\delta\mu}{\mu^2},\quad
-        \delta\lambda^\mathrm{TM}=-k_0^2\Big(\frac{\delta\varepsilon}{\gamma_o}
-        -\frac{\varepsilon\,\delta\gamma_o}{\gamma_o^2}\Big),
-
-    .. math::
-
-        \delta Z^\mathrm{TE}=i\eta_0k_0\Big(\frac{\delta\mu}{\gamma_o}
-        -\frac{\mu\,\delta\gamma_o}{\gamma_o^2}\Big),\quad
-        \delta Z^\mathrm{TM}=-\frac{i\eta_0}{k_0}\Big(\frac{\delta\gamma_o}{\varepsilon}
-        -\frac{\gamma_o\,\delta\varepsilon}{\varepsilon^2}\Big),
-
-    with :math:`\lambda^\mathrm{TM}=-k^2/(\gamma_o\mu)=-k_0^2\varepsilon/\gamma_o`
-    (it reads :math:`\varepsilon` directly, not only through :math:`k`) and
-    :math:`\delta Z` 0 where the order does not propagate (its impedance is a
-    constant NaN there). An order that is not modelled and exactly grazing has
-    all of them 0: it enters no term.
+    One ``jax.jvp`` of `gfem._floquet_exterior.exterior_scalars` along
+    :math:`p\in\{\varepsilon_r,\mu_r\}` of the isotropic half-space: both
+    its tangential and its normal value move by 1. The orders' in-plane wave
+    vectors, polarization references and projections do not move.
 
     Args:
         surface_orders: The surface's order table (all its frequency rows).
@@ -490,44 +468,29 @@ def medium_derivatives(
             at a frequency: the derivative is infinite there, and the forward
             carries the order as a constraint row.
     """
-    rows, face = surface_orders.rows, surface_orders.face
-    eps, mu = face.eps_r, face.mu_r
-    d_eps, d_mu = (1.0, 0.0) if prop == "eps_r" else (0.0, 1.0)
-    gamma = np.asarray(rows.gamma)
-    grazing = gamma == 0
-    modelled = surface_orders.modelled[None, :]
-    if (grazing & modelled).any():
-        f, o = np.argwhere(grazing & modelled)[0]
-        raise NonDifferentiableError(
-            f"the medium behind Floquet surface {face.surface!r} (its {prop}) "
-            f"cannot be differentiated here: the diffraction order "
-            f"{rows.orders[o]} is exactly grazing (gamma = 0) at "
-            f"{rows.frequency[f]:g} Hz, where its derivative is infinite and the "
-            "solve holds it as a constraint; move the medium or the frequency "
-            f"off the anomaly, or wrap the region's {prop} in jax.lax.stop_gradient"
-        )
-    safe = np.where(grazing, 1.0, gamma)
-    k = rows.wavenumber[:, None]
-    k0 = k / math.sqrt(eps * mu)
-    d_k = 0.5 * k * (d_eps / eps + d_mu / mu)
-    d_gamma = np.where(grazing, 0.0, -k * d_k / safe)
-    lam_te = d_gamma / mu - np.where(grazing, 0.0, gamma) * d_mu / mu**2
-    lam_tm = np.where(grazing, 0.0, -(k0**2) * (d_eps / safe - eps * d_gamma / safe**2))
-    propagating = rows.propagating
-    z_te = 1j * ETA0 * k0 * (d_mu / safe - mu * d_gamma / safe**2)
-    z_tm = -1j * ETA0 / k0 * (d_gamma / eps - gamma * d_eps / eps**2)
-    dz = np.stack(
-        [np.where(propagating, z_te, 0.0), np.where(propagating, z_tm, 0.0)], axis=-1
+    face = surface_orders.face
+    _guard_grazing(
+        surface_orders,
+        f"the medium behind Floquet surface {face.surface!r} (its {prop})",
+        f"move the medium or the frequency off the anomaly, or wrap the "
+        f"region's {prop} in jax.lax.stop_gradient",
     )
-    w = math.sqrt(eps / mu)
+    primals = surface_orders.exterior_inputs
+    # eps_t and eps_n, or mu_t and mu_n: the half-space is isotropic
+    moved = (2, 3) if prop == "eps_r" else (4, 5)
+    tangents = tuple(
+        np.ones_like(np.asarray(x, float))
+        if i in moved
+        else np.zeros_like(np.asarray(x, float))
+        for i, x in enumerate(primals)
+    )
+    tangent = exterior_jvp(primals, tangents)
     return MediumDerivatives(
         coupling,
         surface_orders,
-        d_gamma,
-        np.stack([lam_te, lam_tm], axis=-1),
-        dz,
-        0.5 * w * (d_eps / eps - d_mu / mu),
-        w,
+        tangent,
+        float(tangent.robin[0]),
+        float(surface_orders.exterior.robin[0]),
     )
 
 
@@ -570,29 +533,25 @@ def medium_derivative(
     for c in columns.surfaces:
         so = tables[c.surface]
         ordered.append(so)
-        n_f, n_o = so.rows.gamma.shape
         if c.surface in terms:
             t = terms[c.surface]
-            scalars.append((t.dgamma, t.dlam, t.dz))
+            scalars.append(t.tangent)
             area = so.face.area / scale**2
             shift.append(-1j * k0_file * t.dw / area)
         else:
-            scalars.append(
-                (np.zeros((n_f, n_o)), np.zeros((n_f, n_o, 2)), np.zeros((n_f, n_o, 2)))
-            )
+            scalars.append(_zero_tangent(so))
             shift.append(0.0)
-    dC, de, dr, dg, dz = _surface_derivatives(
+    dC, de, dr, dg, dz, dd = _surface_derivatives(
         columns,
         ordered,
         scalars,
         scale=scale,
         n=n,
         row=row,
-        omega=omega,
         n_ports=n_ports,
         shift=shift,
     )
-    return OrderDerivative(dK, None, dC, de, dr, dg, dz)
+    return OrderDerivative(dK, None, dC, de, dr, dg, dz, dd)
 
 
 @dataclasses.dataclass(eq=False)
@@ -606,14 +565,15 @@ class FloquetDirections:
     Attributes:
         columns: The Floquet columns.
         d_u: Per direction, ``(ndof, n_cols)`` :math:`\partial U`.
-        scalars: Per surface, `order_derivatives` of the table.
+        scalars: Per surface, `order_derivatives` of the table: one
+            `ExteriorTangent` per direction.
         tables: The surfaces' order tables.
         scale: The mesh file unit, m.
     """
 
     columns: FloquetColumns
     d_u: list[np.ndarray]
-    scalars: list[tuple[np.ndarray, np.ndarray, np.ndarray]]
+    scalars: list[list[ExteriorTangent]]
     tables: list[SurfaceOrders]
     scale: float
 
@@ -668,7 +628,6 @@ class FloquetDirections:
         self,
         n: int,
         row: int,
-        omega: float,
         direction: int,
         *,
         dK: complex,
@@ -683,26 +642,21 @@ class FloquetDirections:
         Args:
             n: The frequency's index in the problem's grid (the ports' arrays).
             row: The frequency's row of the order tables.
-            omega: The angular frequency.
             direction: The direction's index.
             dK: The operator's volume term (`OrderDerivative.dK`).
             n_ports: The model's number of ports.
         """
-        scalars = [
-            (dgamma[direction], dlam[direction], dzs[direction])
-            for dgamma, dlam, dzs in self.scalars
-        ]
-        dC, de, dr, dg, dz = _surface_derivatives(
+        scalars = [per_direction[direction] for per_direction in self.scalars]
+        dC, de, dr, dg, dz, dd = _surface_derivatives(
             self.columns,
             self.tables,
             scalars,
             scale=self.scale,
             n=n,
             row=row,
-            omega=omega,
             n_ports=n_ports,
         )
-        return OrderDerivative(dK, self.d_u[direction], dC, de, dr, dg, dz)
+        return OrderDerivative(dK, self.d_u[direction], dC, de, dr, dg, dz, dd)
 
 
 def order_term(
@@ -729,7 +683,8 @@ def order_term(
         + \sum_q\Lambda_q^\mathsf{T}\,\partial b_q
         + \sum_{pq}W_{pq}\big[d_pd_q(\partial r_p\,U_{c_p}^\mathsf{H}x_q
         + r_p\,\partial U_{c_p}^\mathsf{H}x_q)
-        + (\partial d_p\,d_q + d_p\,\partial d_q)(w_{pq}-\delta_{pq})\big]
+        + (\partial d_p\,d_q + d_p\,\partial d_q)(w_{pq}-\delta_{pq}D_q)
+        - \delta_{pq}\,d_pd_q\,\partial D_q\big]
         + \sum_p \mathrm{ct}_{z,p}\,\partial Z_p,
 
     with :math:`\partial b_q=\partial e_q\,U_{c_q}+e_q\,\partial U_{c_q}`.
@@ -796,6 +751,8 @@ def order_term(
                 w_s
                 * (d[i] * d_q * reading[:width] + (dd[i] * d_q + d[i] * dd_q) * base)
             )
+            if i in cols_q:  # the direct term of the port's own column
+                total -= w_s[cols_q.index(i)] * d[i] * d[i] * derivative.ddirect[i]
         # source columns beside Floquet ports come from a polarization source,
         # which refuses a Bloch wave vector but not a half-space medium input
         if ct_w is not None and x.shape[1] > width:
