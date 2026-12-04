@@ -5298,8 +5298,10 @@ OUT_OF_SCOPE = [
         "driven x real eps_r of an absorbing Floquet port's half-space",
         _out_real_eps_of_an_absorbing_floquet_half_space,
         gfem.NonDifferentiableError,
-        r"eps_r of the absorbing region 'sub', the half-space behind Floquet "
-        r"surface 'z_min', has no derivative in this version",
+        (
+            r"eps_r of the absorbing region 'sub', the half-space behind Floquet "
+            r"surface 'z_min', has no derivative in this version"
+        ),
     ),
     (
         "Bloch driven x absorbing Floquet port's half-space",

@@ -1005,7 +1005,9 @@ def flat_cell_mesh(
     layers: list[tuple[str, float, int]],
     lateral_cells: int = 2,
 ) -> gfem.Mesh:
-    """A laterally uniform stack, um: ``layers`` = (region, thickness, cells) from z = 0.
+    """A laterally uniform stack, um: ``layers`` = (region, thickness, cells).
+
+    The layers stack from z = 0 up.
 
     ``FLAT_A`` square, ``lateral_cells`` per side, periodic along x and y; the
     open faces are "z_min" (under the first layer) and "z_max".
