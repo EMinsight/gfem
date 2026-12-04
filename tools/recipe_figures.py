@@ -1,26 +1,47 @@
-"""Write the recipe figures: docs/_static/figures/*.
+r"""Write the recipe figures: docs/_static/figures/*.
 
 Usage: python tools/recipe_figures.py [--compute] [--heavy] [--cache DIR]
-                                      [--preview DIR] [compute|draw|sizes] [name ...]
+                                      [--preview DIR]
+                                      [compute|update|draw|check|sizes] [name ...]
 (``just recipe-figures ...``)
 
 A name is a recipe stem with a script in ``docs/_figures``; none means every
-script. The script runs the recipe's own Python blocks (tests/docs_pages.py,
-meshes swapped for the repository's copies), cut after the script's
-``SECTION``, then ``compute(ns)`` turns the page's variables into plain arrays,
-cached in ``<cache>/<stem>.npz`` beside ``<stem>.json`` (the hashes of the page,
-of the script and, for a stand-in script, of its mesh builders; the commit, the
-host and the seconds taken). ``draw(data, save)`` draws from the cache only, so
-restyling never solves again.
+script. There are two kinds of script.
+
+A *converted* script holds metadata only (``FIGURES``, optional ``HEAVY``,
+``STAND_IN`` with ``build_stand_in``, ``TOLERANCE``, ``SKIP``): the figure's code
+is on the page, in the folded "Plot it" block of its ``:::{recipe-figure}`` fence
+(an optional sample block, then the draw block). ``compute`` runs the page's
+python blocks in reading order up to the last fold (the draw blocks of the folds
+are left out), the fold's sample block included, and pickles the names each draw
+block reads into ``<cache>/<stem>.pkl``, beside ``<stem>.json`` (the hashes of
+what ran, the gfem version, the commit, the host and the seconds taken). ``draw``
+unpickles them and runs each draw block with every ``gfem.plot.light`` or
+``gfem.plot.dark`` style mapped to the docs' light stack at the figure column's
+size, ``plt.show()`` and ``Plotter.show()`` collected in order, so restyling never
+solves again. A fold with no content is the figure that the page's own preceding
+block draws: nothing is cached and ``draw`` runs the page.
+
+An *old-path* script has ``compute(ns)`` (the page's blocks cut after its
+``SECTION``, turned into plain arrays, cached in ``<cache>/<stem>.npz``) and
+``draw(data, save)``.
+
+Either way the sidecar of each figure carries ``sources``, the sha256 of what
+drew it: ``code`` (the executed page and sample blocks), ``draw`` (the draw
+blocks, none on the old path), ``script`` and ``files`` (the helpers under
+``tools/`` and ``tests/`` it imports and every data file ``gfem.data.fetch``
+returned), line endings read as ``\\n``. ``stale`` compares them with the files
+now; gfem itself is not hashed.
 
 - no subcommand: compute the names whose cache is missing or stale, then draw;
 - ``compute``: solve and cache only (``--compute`` forces a re-solve with no
   subcommand); a script with ``HEAVY = True`` needs ``--heavy``, so that it is
   solved where the memory is, with ``--cache`` pointing at the results to draw;
 - ``update``: ``compute`` for the names whose cache is missing or stale only;
-- ``draw``: draw from the cache; a cache missing, or stale (the page or the
-  script changed since its compute), is reported as such, asks to recompute and
-  is not drawn;
+- ``draw``: draw from the cache; a cache missing, or stale (the code that made it
+  changed since), is reported as such, asks to recompute and is not drawn;
+- ``check [name ...]``: print each figure whose ``sources`` no longer match, as the
+  unit test does, and exit 1 if there is one (no solve, no matplotlib);
 - ``sizes [--against REV]``: the bytes of the figures, scenes and videos now,
   at REV and their difference.
 
@@ -34,21 +55,28 @@ not stop the others: they are listed at the end and the exit status is 1.
 
 import argparse
 import ast
+import builtins
 import contextlib
 import hashlib
+import importlib
 import importlib.util
 import json
 import os
+import pickle
+import re
 import socket
 import subprocess
+import symtable
 import sys
 import tempfile
 import time
 import traceback
+import types
 from pathlib import Path
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 os.environ.setdefault("VTK_DEFAULT_OPENGL_WINDOW", "vtkOSOpenGLRenderWindow")
+os.environ.setdefault("MPLBACKEND", "Agg")  # a draw block ends with plt.show()
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -56,25 +84,45 @@ SCRIPTS = DOCS / "_figures"
 RECIPES = DOCS / "recipes"
 FIGURES = DOCS / "_static" / "figures"
 DEFAULT_CACHE = DOCS / "_build" / "recipe-figures"
-# tools: the stand-in mesh builders (structured_meshes, recipe_stand_ins).
-#: The files a stand-in script's arrays also depend on: the builders it calls.
-TOOL_FILES = tuple(
-    ROOT / "tools" / f
-    for f in ("recipe_stand_ins.py", "structured_meshes.py", "bend3d_mesh.py")
-)
+#: The helper modules a figure depends on are looked for in these folders.
+HELPER_FOLDERS = ("tools", "tests")
+#: The runner's own page reader: a change to it restyles nothing.
+RUNNER_MODULES = frozenset({"docs_pages"})
+CACHE_WARN = 20_000_000  # B: a pickle over this is worth a look
 sys.path[:0] = [str(DOCS / "_ext"), str(ROOT / "tests"), str(ROOT / "tools")]
 
-COMMANDS = ("compute", "update", "draw", "sizes")
+COMMANDS = ("compute", "update", "draw", "check", "sizes")
 KINDS = {
     "figures": (".svg", ".png", ".json"),
     "scenes": (".vtksz",),
     "videos": (".mp4",),
 }
+WIDTH_IN = 6.25  # in: the figure column (gfem_recipe_figures.WIDTH_IN)
+DOCS_STYLES = ("gfem.plot.light", "gfem.plot.dark")
+_DIRECTIVE = re.compile(r"^(?:```|:::)\{recipe-figure\}[ \t]+(\S+)", re.MULTILINE)
+
+
+# --- what a stem is: its script read as data, its page -------------------------------
 
 
 def stems():
     """The recipes that have a figure script."""
     return sorted(p.stem for p in SCRIPTS.glob("*.py"))
+
+
+def read_text(path):
+    r"""A file's text with line endings read as ``\\n`` (a Windows checkout agrees)."""
+    return Path(path).read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def file_hash(path):
+    r"""The sha256 of a file's bytes, line endings read as ``\\n``."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def blocks_hash(blocks):
+    """The sha256 of a list of code blocks (the JSON of the list)."""
+    return hashlib.sha256(json.dumps(list(blocks)).encode("utf-8")).hexdigest()
 
 
 def load_script(stem):
@@ -87,64 +135,237 @@ def load_script(stem):
     return module
 
 
-def page_hash(stem):
-    """The sha256 of a recipe page."""
-    return hashlib.sha256((RECIPES / f"{stem}.md").read_bytes()).hexdigest()
+def metadata(stem):
+    """The script of ``stem`` read, not run: its literals and function names.
+
+    The top-level constants that ``ast.literal_eval`` reads (``SECTION``,
+    ``SKIP``, ``FIGURES``, ``HEAVY``, ``TOLERANCE``, ``STAND_IN``...) and, under
+    ``"functions"``, the names of the functions defined.
+    """
+    tree = ast.parse(read_text(SCRIPTS / f"{stem}.py"))
+    found = {"functions": {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name):
+                with contextlib.suppress(ValueError):
+                    found[target.id] = ast.literal_eval(node.value)
+    return found
 
 
-def script_hash(stem):
-    """The sha256 of a recipe's figure script (``compute`` is part of it)."""
-    return hashlib.sha256((SCRIPTS / f"{stem}.py").read_bytes()).hexdigest()
+def converted(meta):
+    """Whether the figure's code is on the page: the script has no ``compute``."""
+    return "compute" not in meta["functions"]
 
 
-def has_stand_in(stem):
-    """Whether the script of ``stem`` defines ``build_stand_in`` (read, not run)."""
-    tree = ast.parse((SCRIPTS / f"{stem}.py").read_text(encoding="utf-8"))
-    return any(
-        isinstance(n, ast.FunctionDef) and n.name == "build_stand_in" for n in tree.body
-    )
+def figure_names(page):
+    """The names of the ``{recipe-figure}`` directives of a page, both forms."""
+    return _DIRECTIVE.findall(page)
 
 
-def tools_hash():
-    """The sha256 of the stand-in builders (``TOOL_FILES``), in order."""
-    digest = hashlib.sha256()
-    for path in TOOL_FILES:
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+def empty_fold(page):
+    """Whether a fold of ``page`` has no code: the page's own block draws it."""
+    import docs_pages as dp
+
+    return any(not f.blocks for f in dp.folds(page))
+
+
+# --- what a run executes, and what it depends on -------------------------------------
+
+
+def plan(meta, page):
+    """The blocks a run of the stem executes, ``[(example, role)]`` in page order.
+
+    A converted stem runs the python blocks of the page in reading order up to the
+    end of its last fold, fold blocks included; ``role`` is ``"page"``,
+    ``"sample"`` or ``"draw"`` (the last block of a fold, read by `draw`, not run
+    with the page). An old-path stem runs the blocks of the sections through
+    ``SECTION``, all ``"page"``. The sections of ``SKIP`` are left out of both.
+
+    Raises ``ValueError`` for a ``SECTION`` with no python block, a converted stem
+    whose page has no fold, or a fold of more than two python blocks.
+    """
+    import docs_pages as dp
+
+    skip = tuple(meta.get("SKIP", ()))
+    if not converted(meta):
+        found = dp.examples(page)
+        order = []
+        for example in found:
+            if example.section not in order:
+                order.append(example.section)
+        section = meta.get("SECTION")
+        if section not in order:
+            msg = f"SECTION {section!r} has no Python block on the page"
+            raise ValueError(msg)
+        keep = {*order[: order.index(section) + 1]} - set(skip)
+        return [(e, "page") for e in found if e.section in keep]
+    folds = dp.folds(page)
+    if not folds:
+        msg = "the page has no :::{recipe-figure} fence"
+        raise ValueError(msg)
+    if any(len(f.blocks) > 2 for f in folds):
+        msg = "a recipe-figure fence holds at most two python blocks"
+        raise ValueError(msg)
+    last = max(f.end for f in folds)
+    by_name = {f.name: f for f in folds}
+    seen = {}
+    items = []
+    for example in dp.examples(page, folds=True):
+        if example.start >= last or example.section in skip:
+            continue
+        if example.figure is None:
+            items.append((example, "page"))
+            continue
+        fold = by_name[example.figure]
+        seen[fold.name] = seen.get(fold.name, 0) + 1
+        items.append(
+            (example, "draw" if seen[fold.name] == len(fold.blocks) else "sample")
+        )
+    return items
+
+
+def helper_files(texts):
+    """The helper modules (``tools/``, ``tests/``) that ``texts`` import, transitively.
+
+    Read from the imports of each source, nested ones too; the repository-relative
+    POSIX paths, sorted.
+    """
+    found = {}
+    todo = list(texts)
+    while todo:
+        try:
+            tree = ast.parse(todo.pop())
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module.split(".")[0]]
+            else:
+                continue
+            for name in names:
+                if name in found or name in RUNNER_MODULES:
+                    continue
+                for folder in HELPER_FOLDERS:
+                    path = ROOT / folder / f"{name}.py"
+                    if path.is_file():
+                        found[name] = path
+                        todo.append(read_text(path))
+                        break
+    return sorted(p.relative_to(ROOT).as_posix() for p in found.values())
+
+
+def sources_now(stem, files=None, *, extra=()):
+    """The ``sources`` of ``stem`` from the files as they are.
+
+    ``files`` are the repository-relative paths to hash (those a sidecar recorded);
+    by default the helpers the script and the executed code import, with the
+    ``extra`` paths (the data files fetched). ``draw`` is the hash of the draw
+    blocks, ``None`` when there are none.
+    """
+    meta = metadata(stem)
+    page = read_text(RECIPES / f"{stem}.md")
+    items = plan(meta, page)
+    code = [e.code for e, role in items if role != "draw"]
+    draw = [e.code for e, role in items if role == "draw"]
+    if files is None:
+        script = read_text(SCRIPTS / f"{stem}.py")
+        files = {*helper_files([script, *code]), *extra}
+    return {
+        "code": blocks_hash(code),
+        "draw": blocks_hash(draw) if draw else None,
+        "script": file_hash(SCRIPTS / f"{stem}.py"),
+        "files": {path: file_hash(ROOT / path) for path in sorted(files)},
+    }
+
+
+def compare(recorded, now):
+    """What differs between two ``sources``, as words: ``code``, ``files: x``..."""
+    changed = [k for k in ("code", "draw", "script") if recorded.get(k) != now.get(k)]
+    before = recorded.get("files", {})
+    paths = [p for p in sorted(before) if now["files"].get(p) != before[p]]
+    if paths:
+        changed.append(f"files: {', '.join(paths)}")
+    return changed
+
+
+def stale(stem):
+    """The reasons the figures of ``stem`` no longer match their sources, as messages.
+
+    Pure: the script and the page are read, never run, and the files are hashed; no
+    matplotlib, no solve, no network. Empty when every sidecar of the page's
+    ``{recipe-figure}`` directives records the sources of the files now.
+    """
+    redraw = f"redraw: just recipe-figures {stem}"
+    if metadata(stem).get("HEAVY"):
+        redraw += " (heavy: compute with --heavy on MN5, then draw --cache DIR)"
+    page = read_text(RECIPES / f"{stem}.md")
+    records, problems = {}, []
+    for name in figure_names(page):
+        sidecar = FIGURES / f"{name}.json"
+        record = json.loads(read_text(sidecar)) if sidecar.is_file() else {}
+        if not record:
+            problems.append(f"{name}: no sidecar; {redraw}")
+        elif not record.get("sources"):
+            problems.append(f"{name}: no sources recorded; {redraw}")
+        else:
+            records[name] = record["sources"]
+    if problems:
+        return problems
+    if not records:
+        return [f"{stem}: the page has no recipe figure; {redraw}"]
+    (first_name, first), *others = records.items()
+    for name, sources in others:
+        if sources != first:
+            return [
+                (
+                    f"{stem}: {name} records other sources than {first_name}; "
+                    f"redraw the figures together: {redraw}"
+                )
+            ]
+    try:
+        now = sources_now(stem, files=first.get("files", {}))
+    except ValueError as error:
+        return [f"{stem}: {error}; fix docs/_figures/{stem}.py or the page"]
+    changed = compare(first, now)
+    if changed:
+        return [f"{stem}: figure stale ({', '.join(changed)} changed); {redraw}"]
+    return []
+
+
+# --- the cache -----------------------------------------------------------------------
+
+
+def cache_files(meta, stem, cache):
+    """The two files of a stem's cache: the data and the record."""
+    suffix = ".pkl" if converted(meta) else ".npz"
+    return cache / f"{stem}{suffix}", cache / f"{stem}.json"
 
 
 def cache_state(stem, cache):
     """Why the cache of ``stem`` cannot be drawn from, or ``None`` if it can.
 
-    A cache is the arrays and the record of the page and script they came from:
-    missing when either file is absent, stale when the page or the script changed
-    since (or the record predates the script's hash). A script with a stand-in also
-    depends on the builders it calls (``TOOL_FILES``): stale when they changed, or
-    when the record has no ``tools_sha256``.
+    A cache is the data and the record of the ``sources`` they came from: missing
+    when either file is absent, stale when the code, the script or a file it
+    depends on changed since (or the record predates ``sources``). A page whose
+    figure its own block draws has no cache to be stale. The draw blocks are not
+    part of the cache: restyling does not stale it.
     """
-    if not (cache / f"{stem}.npz").is_file() or not (cache / f"{stem}.json").is_file():
+    meta = metadata(stem)
+    page = read_text(RECIPES / f"{stem}.md")
+    if converted(meta) and empty_fold(page):
+        return None
+    data, record = cache_files(meta, stem, cache)
+    if not data.is_file() or not record.is_file():
         return "missing"
-    meta = json.loads((cache / f"{stem}.json").read_text(encoding="utf-8"))
-    hashes = [("page", page_hash(stem)), ("script", script_hash(stem))]
-    if has_stand_in(stem):
-        hashes.append(("tools", tools_hash()))
-    changed = [what for what, now in hashes if meta.get(f"{what}_sha256") != now]
-    return f"stale ({' and '.join(changed)} changed since compute)" if changed else None
-
-
-def skipped_sections(page, script):
-    """The sections a page run leaves out: ``SKIP`` and those after ``SECTION``."""
-    import docs_pages as dp
-
-    order = []
-    for example in dp.examples(page):
-        if example.section not in order:
-            order.append(example.section)
-    if script.SECTION not in order:
-        msg = f"SECTION {script.SECTION!r} has no Python block on the page"
-        raise ValueError(msg)
-    after = order[order.index(script.SECTION) + 1 :]
-    return (*getattr(script, "SKIP", ()), *after)
+    recorded = json.loads(record.read_text(encoding="utf-8")).get("sources")
+    if not recorded:
+        return "stale (record predates sources)"
+    now = sources_now(stem, files=recorded["files"])
+    changed = [c for c in compare(recorded, now) if c != "draw"]
+    return f"stale ({', '.join(changed)} changed since compute)" if changed else None
 
 
 def git(*args):
@@ -162,89 +383,397 @@ def git(*args):
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def check_output(stem, script, ran):
+def check_output(stem, meta, ran):
     """Raise when the page's output blocks differ from what its code printed.
 
-    ``script.TOLERANCE`` (optional) is the loosest relative tolerance of the page's
-    own test, for a page whose printed numbers move more than the default between
+    ``TOLERANCE`` (optional) is the loosest relative tolerance of the page's own
+    test, for a page whose printed numbers move more than the default between
     runs; the page test stays the precise gate.
     """
     import docs_pages as dp
 
-    options = {"tolerance": script.TOLERANCE} if hasattr(script, "TOLERANCE") else {}
+    options = {"tolerance": meta["TOLERANCE"]} if "TOLERANCE" in meta else {}
     problems = dp.output_problems(ran, **options)
     if problems:
         msg = f"{stem}: the page's output differs from what its code printed:\n"
         raise RuntimeError(msg + "\n".join(problems))
 
 
-def compute(stem, cache):
-    """Run the page, call the script's ``compute`` and cache the arrays."""
-    import docs_pages as dp
-    import numpy as np
+# --- running the page ----------------------------------------------------------------
 
-    script = load_script(stem)
-    path = RECIPES / f"{stem}.md"
-    page = path.read_text(encoding="utf-8")
-    started = time.perf_counter()
+
+def free_names(code):
+    """The names a block reads that it neither binds nor imports, builtins aside."""
+    top = symtable.symtable(code, "draw", "exec")
+    bound = {
+        s.get_name()
+        for s in top.get_symbols()
+        if s.is_assigned() or s.is_imported() or s.is_namespace()
+    }
+    used = set()
+
+    def walk(table):
+        for s in table.get_symbols():
+            if s.is_referenced() and (s.is_global() or table is top):
+                used.add(s.get_name())
+        for child in table.get_children():
+            walk(child)
+
+    walk(top)
+    return sorted(used - bound - set(dir(builtins)))
+
+
+def freeze(name, code, namespace):
+    """The names the draw block ``code`` reads, from ``namespace``, ready to pickle.
+
+    Modules are kept by import name. A name the page never binds, or one that does
+    not pickle, raises with what to do about it.
+    """
+    wanted = free_names(code)
+    missing = [n for n in wanted if n not in namespace]
+    if missing:
+        msg = f"{name}: the draw block reads {missing}, which the page never binds"
+        raise NameError(msg)
+    modules = {
+        n: namespace[n].__name__
+        for n in wanted
+        if isinstance(namespace[n], types.ModuleType)
+    }
+    values = {n: namespace[n] for n in wanted if n not in modules}
+    for n, value in values.items():
+        try:
+            pickle.dumps(value)
+        except Exception as error:  # any pickling failure
+            msg = (
+                f"{name}: the draw block reads {n!r} ({type(value).__name__}), "
+                f"which cannot be pickled ({error}); sample it in the sample block"
+            )
+            raise TypeError(msg) from error
+    return {"modules": modules, "values": values}
+
+
+@contextlib.contextmanager
+def fetched_files():
+    """Route ``gfem.data.fetch`` to the repository's copies; yield the paths it used.
+
+    The run needs no installed checkout and no network, and the yielded list fills
+    with the data files the figure depends on (repository-relative POSIX paths).
+    """
+    import docs_pages as dp
+
+    from gfem import data
+
+    used = []
+    original = data._checkout  # noqa: SLF001
+
+    def checkout(repo_path):
+        path = dp.repo_checkout(repo_path)
+        if path is not None and repo_path not in used:
+            used.append(repo_path)
+        return path
+
+    data._checkout = checkout  # noqa: SLF001
+    try:
+        yield used
+    finally:
+        data._checkout = original  # noqa: SLF001
+
+
+def run_page(stem, meta, page, *, on_draw=None, on_page=None):
+    """Execute the blocks of `plan` in one namespace, as a reader runs the page.
+
+    ``on_draw(fold, namespace)`` is called where a fold's draw block stands (the
+    block is not run); ``on_page(example, namespace)`` after each other block.
+    Returns ``(ran, namespace, files, seconds)``: the blocks with what they
+    printed, the namespace, the data files fetched, the seconds taken.
+    """
+    import dataclasses
+    import io
+
+    import docs_pages as dp
+
+    hook = getattr(load_script(stem), "build_stand_in", None)
+    folds = {f.name: f for f in dp.folds(page)}
     namespace = {"__name__": stem}
+    ran = []
+    started = time.perf_counter()
     with tempfile.TemporaryDirectory() as workdir:
         sys.path.insert(0, workdir)  # a recipe imports the files it downloads
         try:
-            stand_in = getattr(script, "build_stand_in", None)
-            if stand_in is not None:  # writes the files the page reads, seeds names
-                namespace.update(stand_in(Path(workdir)) or {})
-            ran = dp.run_page(
-                path,
-                Path(workdir),
-                skip=skipped_sections(page, script),
-                namespace=namespace,
-            )
-            if stand_in is None:  # a stand-in page shows no output to compare
-                check_output(stem, script, ran)
-            data = script.compute(namespace)
+            if hook is not None:  # writes the files the page reads, seeds names
+                namespace.update(hook(Path(workdir)) or {})
+            with dp.no_network(), contextlib.chdir(workdir), fetched_files() as files:
+                for example, role in plan(meta, page):
+                    if role == "draw":
+                        if on_draw is not None:
+                            on_draw(folds[example.figure], namespace)
+                        continue
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        exec(compile(example.code, f"{stem}.md", "exec"), namespace)  # noqa: S102
+                    ran.append(dataclasses.replace(example, printed=out.getvalue()))
+                    if on_page is not None:
+                        on_page(example, namespace)
         finally:
             sys.path.remove(workdir)
+    return ran, namespace, files, time.perf_counter() - started
+
+
+def compute(stem, cache):
+    """Run the page, cache what the figures are drawn from, write the record."""
+    import gfem
+
+    meta = metadata(stem)
+    page = read_text(RECIPES / f"{stem}.md")
+    new = converted(meta)
+    if new and empty_fold(page):
+        print(f"{stem}: the page's own block draws the figure; nothing to cache")
+        return
+    script = load_script(stem)
+    snapshots = {}
+
+    def on_draw(fold, namespace):
+        snapshots[fold.name] = freeze(fold.name, fold.draw, namespace)
+
+    ran, namespace, files, seconds = run_page(
+        stem, meta, page, on_draw=on_draw if new else None
+    )
+    if getattr(script, "build_stand_in", None) is None:  # a stand-in shows no output
+        check_output(stem, meta, ran)
     cache.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(cache / f"{stem}.npz", **data)
-    seconds = time.perf_counter() - started
+    data_file, record_file = cache_files(meta, stem, cache)
+    if new:
+        blob = pickle.dumps(snapshots)
+        data_file.write_bytes(blob)
+        if len(blob) > CACHE_WARN:
+            print(f"{stem}: warning: the cache is {len(blob) / 1e6:.0f} MB")
+    else:
+        import numpy as np
+
+        np.savez_compressed(data_file, **script.compute(namespace))
+    sources = sources_now(stem, extra=files)
+    del sources["draw"]  # a restyle must not stale the cache
     record = {
-        "page_sha256": page_hash(stem),
-        "script_sha256": script_hash(stem),
+        "sources": sources,
+        "gfem_version": gfem.__version__,
         "commit": git("rev-parse", "HEAD"),
         "host": socket.gethostname(),
         "seconds": round(seconds, 1),
     }
-    if stand_in is not None:
-        record["tools_sha256"] = tools_hash()
-    (cache / f"{stem}.json").write_text(
-        json.dumps(record, indent=1) + "\n", encoding="utf-8"
-    )
+    record_file.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     print(f"{stem}: computed in {seconds:.0f} s on {record['host']}")
 
 
+# --- drawing -------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def docs_matplotlib(height):
+    """The ``gfem.plot`` styles mapped to the docs' light stack at the figure column.
+
+    Inside the block ``plt.style.use`` and ``plt.style.context`` of
+    ``gfem.plot.light`` or ``gfem.plot.dark`` apply ``gfem.plot.light``, the Barlow
+    style and a figure `WIDTH_IN` by ``height`` inches in constrained layout; any
+    other style raises. The dark figure of the docs is this one recoloured.
+    """
+    import gfem_figures
+    import matplotlib as mpl
+    from matplotlib import style as mstyle
+
+    import gfem.plot  # noqa: F401  (registers the styles)
+
+    gfem_figures.apply_style()
+    size = {"figure.figsize": (WIDTH_IN, height), "figure.constrained_layout.use": True}
+    stack = ["gfem.plot.light", gfem_figures.FONT_STYLE, size]
+    real_use, real_context = mstyle.use, mstyle.context
+
+    def mapped(style):
+        if style is stack:  # matplotlib's own context() calls use() with it
+            return stack
+        names = [style] if isinstance(style, str) else list(style)
+        if not all(n in DOCS_STYLES for n in names):
+            msg = f"a recipe figure draws in a gfem.plot style, not {style!r}"
+            raise ValueError(msg)
+        return stack
+
+    mstyle.use = lambda style: real_use(mapped(style))
+    mstyle.context = lambda style, after_reset=False: real_context(
+        mapped(style), after_reset
+    )
+    try:
+        with mpl.rc_context():
+            real_use(stack)
+            yield
+    finally:
+        mstyle.use, mstyle.context = real_use, real_context
+
+
+@contextlib.contextmanager
+def captured_shows():
+    """Collect what ``plt.show()`` and ``Plotter.show()`` show, in call order.
+
+    ``plt.show()`` becomes a no-op that appends each figure not shown yet; with
+    PyVista loaded it goes off-screen and ``Plotter.show()`` appends the plotter and
+    returns. Yields the list, which fills as the draw block runs.
+    """
+    import matplotlib.pyplot as plt
+
+    shown = []
+    real_show = plt.show
+
+    def show(*_args, **_kwargs):
+        for number in plt.get_fignums():
+            fig = plt.figure(number)
+            if not any(fig is s for s in shown):
+                shown.append(fig)
+
+    plt.show = show
+    pv = sys.modules.get("pyvista")
+    if pv is not None:
+        real_plotter_show, real_off_screen = pv.Plotter.show, pv.OFF_SCREEN
+        pv.OFF_SCREEN = True
+        pv.Plotter.show = lambda self, *_a, **_k: shown.append(self)
+    try:
+        yield shown
+    finally:
+        plt.show = real_show
+        if pv is not None:
+            pv.Plotter.show, pv.OFF_SCREEN = real_plotter_show, real_off_screen
+
+
+def suffix_of(stem, name):
+    """The ``Saver`` suffix of figure ``name``: ``""`` for the stem, else the word."""
+    return "" if name == stem else name.removeprefix(f"{stem}-")
+
+
+def figures_from_cache(stem, meta, page, cache):
+    """The figures the draw blocks show, ``[(name, figure)]`` in capture order.
+
+    Each fold's draw block runs in a fresh namespace of its pickled names; the
+    height of the fold's first figure sets the figure size of the block.
+    """
+    import docs_pages as dp
+
+    names = list(meta["FIGURES"])
+    blob = pickle.loads(cache_files(meta, stem, cache)[0].read_bytes())  # noqa: S301
+    figures = []
+    for fold in dp.folds(page):
+        saved = blob[fold.name]
+        namespace = {"__name__": "__main__", **saved["values"]}
+        for name, module in saved["modules"].items():
+            namespace[name] = importlib.import_module(module)
+        height = meta["FIGURES"][names[len(figures)]]["height"]
+        with docs_matplotlib(height), captured_shows() as shown:
+            exec(compile(fold.draw, f"{fold.name}:draw", "exec"), namespace)  # noqa: S102
+        if not shown:
+            msg = f"{fold.name}: the draw block never calls plt.show()"
+            raise ValueError(msg)
+        if any(not hasattr(s, "savefig") for s in shown):
+            msg = f"{fold.name}: 3D renders are not drawn by this tool yet"
+            raise NotImplementedError(msg)
+        figures += shown
+    return figures
+
+
+def figures_from_page(stem, meta, page):
+    """Run the page and take, for each empty fold, the figure its previous block opened.
+
+    Returns ``(figures, files)``.
+    """
+    import docs_pages as dp
+    import matplotlib.pyplot as plt
+
+    items = plan(meta, page)
+    after = {}  # the page block right before each fold -> the fold
+    for fold in dp.folds(page):
+        previous = [e for e, _ in items if e.start < fold.start][-1]
+        after[previous.start] = fold.name
+    figures = {}
+    known = set(plt.get_fignums())
+
+    def on_page(example, _namespace):
+        nonlocal known
+        if example.start in after:
+            fresh = [n for n in plt.get_fignums() if n not in known]
+            if len(fresh) != 1:
+                msg = f"{after[example.start]}: the block opened {len(fresh)} figures"
+                raise ValueError(msg)
+            figures[after[example.start]] = plt.figure(fresh[0])
+        known = set(plt.get_fignums())
+
+    height = next(iter(meta["FIGURES"].values()))["height"]
+    with docs_matplotlib(height):
+        files = run_page(stem, meta, page, on_page=on_page)[2]
+    return list(figures.values()), files
+
+
 def draw(stem, cache, preview):
-    """Draw the script's figures from the cache."""
+    """Draw the script's figures from the cache (or from the page: empty fold)."""
     import gfem_figures
     import gfem_recipe_figures
-    import numpy as np
+    import matplotlib.pyplot as plt
 
-    script = load_script(stem)
     state = cache_state(stem, cache)
     if state:
         msg = f"{stem}: cache {state}, recompute: just recipe-figures compute {stem}"
         raise RuntimeError(msg)
-    with np.load(cache / f"{stem}.npz", allow_pickle=False) as npz:
-        data = {key: npz[key] for key in npz.files}
+    meta = metadata(stem)
+    page = read_text(RECIPES / f"{stem}.md")
+    new = converted(meta)
     gfem_figures.apply_style()
+    if new and empty_fold(page):
+        figures, files = figures_from_page(stem, meta, page)
+        sources = sources_now(stem, extra=files)
+    else:
+        record = json.loads(cache_files(meta, stem, cache)[1].read_text("utf-8"))
+        files = record["sources"]["files"]
+        sources = sources_now(stem, files=files)
+        figures = figures_from_cache(stem, meta, page, cache) if new else []
+    names = list(meta["FIGURES"]) if new else []
+    if len(figures) != len(names):
+        msg = f"{stem}: {len(figures)} figures drawn, FIGURES names {names}"
+        raise ValueError(msg)
+    script = load_script(stem)
     save = gfem_recipe_figures.Saver(
-        stem, FIGURES, preview, stand_in=getattr(script, "STAND_IN", None)
+        stem,
+        FIGURES,
+        preview,
+        stand_in=getattr(script, "STAND_IN", None),
+        sources=sources,
     )
-    script.draw(data, save)
+    if new:
+        for name, fig in zip(names, figures, strict=True):
+            entry = meta["FIGURES"][name]
+            save(
+                fig,
+                suffix_of(stem, name),
+                alt=entry["alt"],
+                dimensionless=tuple(entry.get("dimensionless", ())),
+            )
+            plt.close(fig)
+    else:
+        import numpy as np
+
+        with np.load(cache_files(meta, stem, cache)[0], allow_pickle=False) as npz:
+            data = {key: npz[key] for key in npz.files}
+        script.draw(data, save)
     if not save.records:
         msg = f"{stem}: draw saved no figure"
         raise RuntimeError(msg)
     print(f"{stem}: drew {', '.join(save.records)}")
+
+
+def check(names):
+    """Print the stale figures of ``names`` (every stem when empty); the status."""
+    known = stems()
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        print(f"no figure script for {', '.join(unknown)}; known: {', '.join(known)}")
+        return 1
+    problems = [p for stem in names or known for p in stale(stem)]
+    if problems:
+        print("\n".join(problems))
+    return 1 if problems else 0
 
 
 def total(directory, suffixes):
@@ -289,13 +818,17 @@ def main(argv=None):
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--preview", type=Path, default=None)
     parser.add_argument("--against", default="HEAD", help="sizes: the revision")
-    parser.add_argument("words", nargs="*", help="[compute|draw|sizes] [name ...]")
+    parser.add_argument(
+        "words", nargs="*", help="[compute|update|draw|check|sizes] [name ...]"
+    )
     args = parser.parse_args(argv)
     command = args.words[0] if args.words and args.words[0] in COMMANDS else None
     names = args.words[1:] if command else args.words
     if command == "sizes":
         sizes(args.against)
         return 0
+    if command == "check":
+        return check(names)
     known = stems()
     unknown = [n for n in names if n not in known]
     if unknown:
@@ -329,7 +862,7 @@ def main(argv=None):
 
 def _blocked(stem, args):
     """Whether ``stem`` is heavy and ``--heavy`` is not given: say so."""
-    if getattr(load_script(stem), "HEAVY", False) and not args.heavy:
+    if metadata(stem).get("HEAVY") and not args.heavy:
         print(
             f"{stem}: heavy: compute with --heavy --cache DIR elsewhere, "
             "then draw --cache DIR"
