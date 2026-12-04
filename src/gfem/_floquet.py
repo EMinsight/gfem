@@ -469,8 +469,13 @@ def propagating_orders(
 
     Strictly: a grazing order is not listed. ``wave_vector`` is one
     3-vector, rad/m, or ``None`` (normal incidence). Sorted (`sort_orders`).
+
+    Raises:
+        NotImplementedError: The medium behind the face is not one a Floquet
+            port can sit behind (gain, or a real negative wave number squared).
     """
     f = np.atleast_1d(np.asarray(frequency, float)).ravel()
+    check_passive(face, f, f"surface {face.surface!r}")
     a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
     kt = np.zeros(3) if wave_vector is None else np.asarray(wave_vector, float)
     found: set[Order] = set()
