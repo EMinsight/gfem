@@ -275,8 +275,8 @@ def test_equal_principal_values_give_the_isotropic_cell(mesh):
     # both cells solve one linear system whose entries differ by round-off
     # (the tensor path multiplies by exactly 1.0 ratios and assembles a diagonal
     # tensor): S differs by at most cond(A) * eps_mach, and cond(A) of this
-    # 4-cell-wide order-3 cell is below 1e4, so 1e-12 bounds it with a factor 5
-    # (1.1e-15 measured, the entries being O(1)).
+    # 4-cell-wide order-3 cell is below 1e4, so cond * eps_mach <= 1.1e-12 and
+    # 1e-12 is the bound's scale (1.1e-15 measured, the entries being O(1)).
     np.testing.assert_allclose(out[1], out[0], rtol=0, atol=1e-12)
 
 
