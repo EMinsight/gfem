@@ -1977,7 +1977,8 @@ def test_a_figure_script_belongs_to_a_page_with_a_directive_and_defines_its_api(
         )
         assert list(figures) == [name for name, _, _ in directives(TEXT[doc])]
         for name, entry in figures.items():
-            assert 1.0 <= entry["height"] <= 8.0, f"{name}: height in inches"
+            if "height" in entry:  # a 3D render has none: the still has its own size
+                assert 1.0 <= entry["height"] <= 8.0, f"{name}: height in inches"
             assert entry["alt"].strip(), f"{name}: alt text"
             assert set(entry) <= {"height", "alt", "dimensionless", "vectors"}
         assert all(m.group(0).startswith(":::") for _, _, m in directives(TEXT[doc]))
@@ -2256,3 +2257,121 @@ def test_git_gives_an_empty_string_without_a_git_executable(monkeypatch):
 
     monkeypatch.setattr(runner.subprocess, "run", missing)
     assert runner.git("rev-parse", "HEAD") == ""
+
+
+# --- a 3D draw block: the plotter it shows, read off its actors ----------------------
+
+
+def _plane(pv, values, cmap, title="rise (K)"):
+    """A plotter with one flat grid coloured by ``values`` and a grey body.
+
+    The grids are returned too: a mapper holds its dataset weakly.
+    """
+    plotter = pv.Plotter(off_screen=True)
+    x, y = np.meshgrid(np.linspace(0.0, 4.0, 5), np.linspace(0.0, 2.0, 3))
+    plane = pv.StructuredGrid(x, y, np.zeros_like(x))
+    plane["v"] = np.asarray(values, float).ravel(order="F")  # x fastest in pyvista
+    plotter.add_mesh(plane, scalars="v", cmap=cmap, scalar_bar_args={"title": title})
+    cube = pv.Cube()
+    plotter.add_mesh(cube, color="lightgrey", opacity=0.25)
+    return plotter, (plane, cube)
+
+
+def test_a_plotters_fields_are_read_off_its_actors_and_its_vectors_are_declared():
+    pv = pytest.importorskip("pyvista")
+    import gfem.plot  # noqa: F401  (registers the gfem_<kind> colormaps)
+
+    runner = _runner()
+    values = np.linspace(0.5, 2.5, 15).reshape(3, 5)
+    plotter, _alive = _plane(pv, values, "gfem_temperature")
+    vectors = [{"style": "tubes", "quantity": "power flow", "phase": None}]
+    assert runner.note_plotter(plotter, vectors) == "temperature"
+    import gfem_recipe_figures as rf  # the module the tool noted into
+
+    drawn = rf._DRAWN[plotter]
+    (field,) = drawn["fields"]  # the grey body is no field
+    assert field["kind"] == "temperature"
+    assert (field["vmin"], field["vmax"]) == (0.5, 2.5)  # the mapper's drawn range
+    assert field["data_max"] == 2.5
+    assert field["label"] == "rise (K)"
+    assert drawn["vectors"] == vectors
+    plotter.close()
+
+
+def test_a_colormap_that_is_not_gfems_or_two_kinds_in_one_render_are_refused():
+    pv = pytest.importorskip("pyvista")
+    import gfem.plot  # noqa: F401
+
+    runner = _runner()
+    plotter, _alive = _plane(pv, np.ones((3, 5)), "viridis")
+    with pytest.raises(ValueError, match="one gfem colormap kind"):
+        runner.note_plotter(plotter)
+    other = pv.Sphere()
+    other["w"] = other.points[:, 2]
+    plotter, _alive = _plane(pv, np.ones((3, 5)), "gfem_signed")
+    plotter.add_mesh(other, scalars="w", cmap="gfem_magnitude")
+    with pytest.raises(ValueError, match="one gfem colormap kind"):
+        runner.note_plotter(plotter)
+
+
+PLOTTER_PAGE = (
+    "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n\n```text\n2\n```\n\n"
+    ":::{recipe-figure} t\n"
+    "```python\nimport numpy as np\n\n"
+    "rise = value * np.arange(15.0).reshape(3, 5)\n```\n\n"
+    "```python\nimport numpy as np\nimport pyvista as pv\n\nimport gfem.plot\n\n"
+    'plotter = pv.Plotter(theme=gfem.plot.theme("light"))\n'
+    "x, y = np.meshgrid(np.linspace(0, 4, 5), np.linspace(0, 2, 3))\n"
+    "plane = pv.StructuredGrid(x, y, np.zeros_like(x))\n"
+    'plane["rise (K)"] = rise.ravel(order="F")\n'
+    'plotter.add_mesh(plane, cmap="gfem_temperature", clim=(rise.min(), rise.max()))\n'
+    'plotter.add_mesh(pv.Cube(), color="lightgrey", opacity=0.25)\n'
+    "plotter.show()\n```\n"
+    ":::\n"
+)
+PLOTTER_SCRIPT = (
+    "FIGURES = {\n"
+    '    "t": {\n'
+    '        "alt": "A ramp",\n'
+    '        "vectors": [\n'
+    '            {"style": "tubes", "quantity": "power flow", "phase": None,\n'
+    '             "colour": "ink", "grid": [3]},\n'
+    "        ],\n"
+    "    }\n"
+    "}\n"
+)
+
+
+def test_a_3d_draw_block_is_cached_drawn_once_and_saved_as_stills_and_a_scene(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("matplotlib").use("Agg")
+    pytest.importorskip("pyvista")
+    pytest.importorskip("trame_vtk")
+    runner = _runner()
+    cache = _synthetic(
+        runner, monkeypatch, tmp_path, None, PLOTTER_SCRIPT, page=PLOTTER_PAGE
+    )
+    runner.compute("t", cache)
+    runner.draw("t", cache, None)
+    figures = tmp_path / "figures"
+    assert {p.name for p in figures.iterdir()} == {
+        f"t-{theme}.{ext}" for theme in ("light", "dark") for ext in ("png", "vtksz")
+    } | {"t.json"}
+    sidecar = json.loads((figures / "t.json").read_text(encoding="utf-8"))
+    assert sidecar["format"] == "render"
+    assert sidecar["kind"] == "temperature"
+    assert sidecar["media"] == ["scene"]
+    assert sidecar["alt"] == "A ramp"
+    (field,) = sidecar["fields"]
+    assert (field["kind"], field["vmin"], field["vmax"]) == ("temperature", 0.0, 28.0)
+    assert field["label"] == "rise (K)"
+    assert sidecar["vectors"] == [
+        {"style": "tubes", "quantity": "power flow", "phase": None, "colour": "ink",
+         "grid": [3]},
+    ]  # fmt: skip
+    assert sidecar["light"]["colormaps"] == ["gfem_temperature"]
+    assert sidecar["dark"]["colormaps"] == ["gfem_temperature_dark"]
+    assert sidecar["sources"] == runner.sources_now("t")
+    assert (figures / "t-light.vtksz").stat().st_size <= MAX_SCENE
+    assert runner.stale("t") == []

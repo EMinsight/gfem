@@ -97,6 +97,9 @@ KINDS = {
     "scenes": (".vtksz",),
     "videos": (".mp4",),
 }
+#: The namespaces of the draw blocks that showed a plotter. A mapper holds its
+#: dataset weakly, so a render is only drawable while the names that built it live.
+KEPT = []
 WIDTH_IN = 6.25  # in: the figure column (gfem_recipe_figures.WIDTH_IN)
 DOCS_STYLES = ("gfem.plot.light", "gfem.plot.dark")
 _DIRECTIVE = re.compile(r"^(?:```|:::)\{recipe-figure\}[ \t]+(\S+)", re.MULTILINE)
@@ -609,12 +612,14 @@ def docs_matplotlib(height):
 
 
 @contextlib.contextmanager
-def captured_shows():
+def captured_shows(code=""):
     """Collect what ``plt.show()`` and ``Plotter.show()`` show, in call order.
 
     ``plt.show()`` becomes a no-op that appends each figure not shown yet; with
     PyVista loaded it goes off-screen and ``Plotter.show()`` appends the plotter and
-    returns. Yields the list, which fills as the draw block runs.
+    returns (PyVista is loaded here when ``code``, the block about to run, names it,
+    so that the block's own import finds ``show`` already replaced). Yields the
+    list, which fills as the draw block runs.
     """
     import matplotlib.pyplot as plt
 
@@ -629,6 +634,8 @@ def captured_shows():
 
     plt.show = show
     pv = sys.modules.get("pyvista")
+    if pv is None and "pyvista" in code and importlib.util.find_spec("pyvista"):
+        pv = importlib.import_module("pyvista")  # the block imports it itself
     if pv is not None:
         real_plotter_show, real_off_screen = pv.Plotter.show, pv.OFF_SCREEN
         pv.OFF_SCREEN = True
@@ -662,18 +669,75 @@ def figures_from_cache(stem, meta, page, cache):
         namespace = {"__name__": "__main__", **saved["values"]}
         for name, module in saved["modules"].items():
             namespace[name] = importlib.import_module(module)
-        height = meta["FIGURES"][names[len(figures)]]["height"]
-        with docs_matplotlib(height), captured_shows() as shown:
+        height = meta["FIGURES"][names[len(figures)]].get("height", 3.0)  # 3D: none
+        with docs_matplotlib(height), captured_shows(fold.draw) as shown:
             exec(compile(fold.draw, f"{fold.name}:draw", "exec"), namespace)  # noqa: S102
         shown = [s for s in shown if not any(s is f for f in figures)]  # earlier folds
+        KEPT.append(namespace)
         if not shown:
             msg = f"{fold.name}: the draw block never calls plt.show()"
             raise ValueError(msg)
-        if any(not hasattr(s, "savefig") for s in shown):
-            msg = f"{fold.name}: 3D renders are not drawn by this tool yet"
-            raise NotImplementedError(msg)
         figures += shown
     return figures
+
+
+def note_plotter(plotter, vectors=()):
+    """The ``fields`` and ``vectors`` of a plotter's render, read off its actors.
+
+    Each coloured actor is a field: its kind is the one in the name of its lookup
+    table's colormap (``gfem_<kind>`` or ``gfem_<kind>_dark``), its limits are the
+    range the mapper draws, so that a wrong ``clim`` is seen by the guard, its
+    ``data_max`` comes from the values it maps (``values_real`` and ``values_imag``
+    of a `gfem.plot.field3d` actor, the active scalars of a plain mesh) and its label
+    from the scalar bar's title. A colormap that is not gfem's is a field of
+    ``kind: null``, which the guard fails. ``vectors`` are the records the figure
+    declares for what pyvista datasets cannot say (the warp and the tubes): the
+    glyph's quantity and phase are the author's, not read from a mesh. Returns the
+    kind of the render (one: the still takes one).
+    """
+    import gfem_recipe_figures as rf
+    import numpy as np
+    import pyvista as pv
+
+    from gfem.plot._rules import limits
+
+    titles = {
+        bar.GetLookupTable().GetAddressAsString(""): title
+        for title, bar in plotter.scalar_bars.items()
+    }
+    kinds = set()
+    for actor in plotter.renderer.actors.values():
+        if not isinstance(actor, pv.Actor) or not rf._coloured(actor):  # noqa: SLF001
+            continue
+        table = actor.mapper.lookup_table
+        name = getattr(getattr(table, "cmap", None), "name", None) or ""
+        kind = (
+            name.removeprefix("gfem_").removesuffix("_dark")
+            if name.startswith("gfem_")
+            else None
+        )
+        data = actor.mapper.dataset
+        if "values_real" in data.point_data:
+            values = np.asarray(data.point_data["values_real"])
+            if "values_imag" in data.point_data:
+                values = values + 1j * np.asarray(data.point_data["values_imag"])
+        else:
+            values = np.asarray(data.active_scalars)
+        if kind is None:
+            entry = {"kind": None}
+        else:
+            entry = limits(values, kind, log=bool(table.log_scale))
+            low, high = actor.mapper.scalar_range
+            entry = {**entry, "vmin": float(low), "vmax": float(high)}
+            entry["label"] = titles.get(table.GetAddressAsString(""))
+        rf._note(plotter, "fields", entry, actor)  # noqa: SLF001
+        kinds.add(kind)
+    for record in vectors:
+        rf._note(plotter, "vectors", dict(record))  # noqa: SLF001
+    if len(kinds) != 1 or None in kinds:
+        msg = f"a render has one gfem colormap kind, found {sorted(map(str, kinds))}"
+        raise ValueError(msg)
+    return kinds.pop()
 
 
 def figures_from_page(stem, meta, page):
@@ -745,13 +809,21 @@ def draw(stem, cache, preview):
     if new:
         for name, fig in zip(names, figures, strict=True):
             entry = meta["FIGURES"][name]
-            save(
-                fig,
-                suffix_of(stem, name),
-                alt=entry["alt"],
-                dimensionless=tuple(entry.get("dimensionless", ())),
-            )
-            plt.close(fig)
+            if hasattr(fig, "savefig"):
+                if "height" not in entry:
+                    msg = f"{name}: a plot needs its figure height in FIGURES"
+                    raise ValueError(msg)
+                save(
+                    fig,
+                    suffix_of(stem, name),
+                    alt=entry["alt"],
+                    dimensionless=tuple(entry.get("dimensionless", ())),
+                )
+                plt.close(fig)
+            else:  # a pyvista plotter: the render and its scene
+                kind = note_plotter(fig, entry.get("vectors", ()))
+                save(fig, suffix_of(stem, name), kind=kind, alt=entry["alt"])
+                fig.close()
     else:
         import numpy as np
 
@@ -761,6 +833,7 @@ def draw(stem, cache, preview):
     if not save.records:
         msg = f"{stem}: draw saved no figure"
         raise RuntimeError(msg)
+    KEPT.clear()
     print(f"{stem}: drew {', '.join(save.records)}")
 
 
