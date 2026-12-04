@@ -976,6 +976,57 @@ def f1_airy(
     )
 
 
+def fresnel_admittance(
+    frequency: float, kt: float, eps: complex, polarization: str, mu: complex = 1.0
+) -> tuple[complex, complex]:
+    r"""``(Y, gamma)`` of a plane wave of tangential wave number ``kt`` in a medium.
+
+    :math:`\gamma=\sqrt{k_t^2-k^2}` (principal root, :math:`k^2=k_0^2\varepsilon\mu`),
+    :math:`Y=\gamma/(i\omega\mu_0\mu)` for TE and
+    :math:`Y=i\omega\varepsilon_0\varepsilon/\gamma` for TM, siemens,
+    :math:`e^{+i\omega t}`: the wave leaves as :math:`e^{-\gamma s}`. Written
+    from the textbook forms, not from the solver's.
+    """
+    omega = 2 * math.pi * frequency
+    k0 = omega / C0
+    gamma = np.sqrt(complex(kt**2 - k0**2 * eps * mu))
+    if polarization == "TE":
+        return complex(gamma / (1j * omega * const.mu_0 * mu)), complex(gamma)
+    return complex(1j * omega * const.epsilon_0 * eps / gamma), complex(gamma)
+
+
+#: The lateral period of `flat_cell_mesh`, um: short enough that only the
+#: specular order propagates in air.
+FLAT_A = 0.2
+
+
+def flat_cell_mesh(
+    directory: Path,
+    layers: list[tuple[str, float, int]],
+    lateral_cells: int = 2,
+) -> gfem.Mesh:
+    """A laterally uniform stack, um: ``layers`` = (region, thickness, cells) from z = 0.
+
+    ``FLAT_A`` square, ``lateral_cells`` per side, periodic along x and y; the
+    open faces are "z_min" (under the first layer) and "z_max".
+    """
+    lateral = np.linspace(0.0, FLAT_A, lateral_cells + 1)
+    edges = np.concatenate([[0.0], np.cumsum([t for _, t, _ in layers])])
+    z = np.concatenate(
+        [
+            np.linspace(edges[i], edges[i + 1], n + 1)[int(i > 0) :]
+            for i, (_, _, n) in enumerate(layers)
+        ]
+    )
+
+    def volume(c):
+        return layers[int(np.searchsorted(edges, c[2]) - 1)][0]
+
+    cell = sm.periodic_cell((lateral, lateral, z), volume, paired="xy")
+    path = sm.write_msh22(Path(directory) / "flat.msh", cell)
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
 #: The lossy slab of the emissivity cells: eps 4 with loss tangent 0.1.
 F1_TAN_DELTA = 0.1
 

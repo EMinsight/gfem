@@ -611,7 +611,9 @@ def test_an_anisotropic_half_space_is_not_implemented(mesh):
         r"negative imaginary part\. Put a layer of such a material between the "
         r"face and that medium\.",
     ):
-        _model(mesh, materials={**MATERIALS, "air": gfem.Material(eps_r=(1.0, 1.0, 2.0))})
+        _model(
+            mesh, materials={**MATERIALS, "air": gfem.Material(eps_r=(1.0, 1.0, 2.0))}
+        )
 
 
 def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):
