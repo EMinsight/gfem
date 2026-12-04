@@ -29,14 +29,14 @@ PETSc stack every rank runs, and the rule follows it:
 
 On a ParMETIS or capped stack the coarse ranks are the even coarse layout nearest
 `COARSE_RANKS_PER_NODE` per node, at least `COARSE_DOFS_PER_RANK` DOFs each
-(`even_factor`): every node holding a coarse rank holds as many, 7 per node whatever
-the ranks per node. Only such a
-layout keeps the cap: an uneven one orders on every coarse rank. Where the nearest
-even layout has fewer coarse ranks than a stock stack's PT-Scotch would take, the
-largest even layout up to that count is taken instead. Every set-up takes the same
-ordering, and the pool keeps its analysis across set-ups. Sequential METIS is never
-taken there: against a kept capped PT-Scotch analysis, its serial one pays back only
-after about 14 designs, and ParMETIS has its fill without it.
+(`even_factor`): every node holding a coarse rank holds as many, the even layout
+nearest 7 per node whatever the ranks per node. Only such a layout keeps the cap: an
+uneven one orders on every coarse rank. Where the nearest even layout has fewer
+coarse ranks than a stock stack's PT-Scotch would take, the largest even layout up
+to that count is taken instead. Every set-up takes the same ordering, and the pool
+keeps its analysis across set-ups. Sequential METIS is never taken there: against a
+kept capped PT-Scotch analysis, its serial one pays back only after about 14
+designs, and ParMETIS has its fill without it.
 
 On a stock stack:
 
@@ -129,11 +129,12 @@ PT_SCOTCH: Final = "pt-scotch"
 METIS: Final = "metis"
 PARMETIS: Final = "parmetis"
 type Ordering = Literal["pt-scotch", "metis", "parmetis"]
-#: Coarse ranks per node, or the even layout nearest it, under METIS, ParMETIS and
-#: capped PT-Scotch alike. 7 per node is every fourth rank at 28 ranks per node, the
-#: only per-node count measured in whole solves from 8 to 32 nodes, and 14 ranks per
-#: node at 7 coarse ranks per node solved as fast as 28. A share of the ranks would
-#: shrink the coarse problem's nodes' bandwidth as the ranks per node drop.
+#: Coarse ranks per node, or the even layout nearest it (about seven), under METIS,
+#: ParMETIS and capped PT-Scotch alike. 7 per node is every fourth rank at 28 ranks
+#: per node, the only per-node count measured in whole solves from 8 to 32 nodes,
+#: and 14 ranks per node at 7 coarse ranks per node solved as fast as 28. A share
+#: of the ranks would shrink the coarse problem's nodes' bandwidth as the ranks per
+#: node drop.
 COARSE_RANKS_PER_NODE = 7
 #: Wirebasket DOFs per coarse rank at least, but under stock PT-Scotch
 #: (`DOFS_PER_RANK`): r0.5 on 224 ranks, 31.5 k each, still applied faster than on

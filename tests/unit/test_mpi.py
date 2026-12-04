@@ -283,7 +283,7 @@ B2, R05 = 30_399_588, 7_050_000
         (90_000, 64, 30, True, ("metis", 22)),
     ],
 )
-def test_the_coarse_rule_picks_metis_on_every_fourth_rank_only_when_it_repays(
+def test_the_coarse_rule_picks_metis_on_seven_ranks_per_node_only_when_it_repays(
     dofs, size, columns, seen, expected
 ):
     # 28 ranks to a node, the last one possibly part full
