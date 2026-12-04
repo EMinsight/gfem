@@ -383,23 +383,79 @@ def test_the_order_table_holds_the_modelled_and_declared_orders(mesh):
     assert again.orders == top.orders
 
 
-def test_the_cap_warning_names_the_surface_and_the_distance_to_move_it_to(mesh):
+def _cap_warning(table, order):
+    with pytest.warns(gfem.FloquetOrderCapWarning) as record:
+        fl.warn_order_cap(table, 1e-4, order)
+    assert len(record) == 1
+    return str(record[0].message)
+
+
+def test_the_cap_warning_names_the_face_mesh_that_resolves_the_cut_orders(mesh):
     model = _model(mesh)
     table = fl.order_table(model, [F0], None, gfem.SolverOptions(order=1))
     cut = [s for s, t in table.items() if t.truncation.cut]
     assert cut == ["z_min"]  # 0.3 um from the slab, h = 0.28 um, order 1
-    t = table["z_min"].truncation
-    reach = math.log(1e4) / (2 * t.alpha_cap)
-    with pytest.warns(gfem.FloquetOrderCapWarning) as record:
-        fl.warn_order_cap(table, 1e-4)
-    assert len(record) == 1
-    text = str(record[0].message)
+    t, face = table["z_min"].truncation, table["z_min"].face
+    text = _cap_warning(table, 1)
     assert text.startswith("Floquet surface 'z_min': its face mesh resolves")
-    assert f"Move 'z_min' out to {reach:.3g} m" in text
-    assert "or refine the mesh of 'z_min'" in text
+    found = re.search(
+        r"[Rr]efine the mesh of 'z_min' to triangles no longer than (\S+) m", text
+    )
+    assert found is not None, text
+    h = float(found[1])
+    # the edge it names gives a cap that reaches every order the rule keeps ...
+    b1, b2 = face.reciprocal
+    cap = fl.order_cap(b1, b2, h, 1)
+    assert all(abs(m) <= cap[0] and abs(n) <= cap[1] for m, n in t.cut)
+    # ... and is the longest that does, rounded down to the three digits it
+    # prints: below the bound by less than one unit of the third digit, which
+    # is at most 1e-2 of it (a leading digit 1)
+    needed = [max(abs(o[i]) for o in (*t.orders, *t.cut)) for i in (0, 1)]
+    bound = min(
+        math.pi / (float(np.linalg.norm(b)) * m)
+        for b, m in zip((b1, b2), needed, strict=True)
+        if m
+    )
+    assert bound * (1 - 1e-2) <= h <= bound < face.h_face
+
+
+def test_the_cap_warning_moves_the_face_to_a_tenth_of_the_tolerance(mesh):
+    model = _model(mesh)
+    table = fl.order_table(model, [F0], None, gfem.SolverOptions(order=1))
+    t, face = table["z_min"].truncation, table["z_min"].face
+    text = _cap_warning(table, 1)
+    found = re.search(
+        r"or move 'z_min' out to (\S+) m from the nearest structure", text
+    )
+    assert found is not None, text
+    # where the round trip of the orders past the cap, weight e^{-2 alpha d},
+    # is a tenth of the tolerance; three printed digits round to half a unit
+    # of the third, at most 5e-3 of the value
+    reach = math.log(10 * t.weight / 1e-4) / (2 * t.alpha_cap)
+    assert float(found[1]) == pytest.approx(reach, rel=5e-3, abs=0)
+    # a move of at least ln(10) / (2 alpha) past the tolerance's own reach
+    assert reach - face.distance >= math.log(10) / (2 * t.alpha_cap)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        fl.warn_order_cap(fl.order_table(model, [F0], None, gfem.SolverOptions()), 1e-4)
+        fl.warn_order_cap(
+            fl.order_table(model, [F0], None, gfem.SolverOptions()), 1e-4, 2
+        )
+
+
+def test_a_face_at_the_structure_is_told_to_move_only(mesh):
+    # at d = 0 the rule keeps every order, so no face mesh resolves them all
+    model = _model(mesh)
+    table = fl.order_table(model, [F0], None, gfem.SolverOptions(order=1))
+    entry = table["z_min"]
+    touching = dataclasses.replace(
+        entry, face=dataclasses.replace(entry.face, distance=0.0)
+    )
+    text = _cap_warning({"z_min": touching}, 1)
+    assert "efine the mesh" not in text
+    reach = math.log(10 * entry.truncation.weight / 1e-4) / (
+        2 * entry.truncation.alpha_cap
+    )
+    assert f"Move 'z_min' out to {reach:.3g} m from the nearest structure" in text
 
 
 # --- Model helpers ----------------------------------------------------------------
