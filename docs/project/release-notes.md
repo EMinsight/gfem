@@ -1,11 +1,5 @@
 # Release notes
 
-## Unreleased
-
-Free-space scattering:
-
-- **Far fields over a layered background.** `gfem.far_field` reads a lossless layered `gfem.Background`, a glass half-space or a film stack, with or without a PEC ground, per half-space; `FarField.impedance` is an array and `rcs` a power ratio ({doc}`../recipes/far-field-over-a-stack`).
-
 ## 0.3.0 (2026-12-04)
 
 Get started:
@@ -179,6 +173,7 @@ Free-space scattering:
   MPI ranks ({doc}`../recipes/incident-fields`).
 - **Optical force and torque.** `gfem.optical_force` gives the force and torque of
   a solved 3D field on a body, differentiable ({doc}`../recipes/optical-force`).
+- **Far fields over a layered background.** `gfem.far_field` reads a lossless layered `gfem.Background`, a glass half-space or a film stack, with or without a PEC ground, per half-space; `FarField.impedance` is an array and `rcs` a power ratio ({doc}`../recipes/far-field-over-a-stack`).
 
 Periodic surfaces:
 
