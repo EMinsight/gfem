@@ -8,11 +8,11 @@
  "alt": "Electric field magnitude of the TE0 and TM0 modes of a 500 nm by 220 nm silicon strip on the port face, with arrows of the transverse field at the instant of its peak: TE0 points along the wafer, TM0 normal to it",
  "axes": [
   {
-   "x": "$y$ (\u00b5m)",
-   "y": "$z$ (\u00b5m)"
+   "x": "y (\u00b5m)",
+   "y": "z (nm)"
   },
   {
-   "x": "$y$ (\u00b5m)",
+   "x": "y (\u00b5m)",
    "y": null
   },
   {
@@ -57,42 +57,48 @@
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "$|\\mathbf{E}|$ (MV/m)"
+   "label": "$|\\mathbf{E}|$ (MV/m)",
+   "drawn_vmin": 0.0,
+   "drawn_vmax": 66.76859171813655
   },
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 75.03172909824156,
+   "vmax": 75.03172909824157,
    "norm": "linear",
-   "data_max": 75.03172909824156,
+   "data_max": 75.03172909824157,
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "$|\\mathbf{E}|$ (MV/m)"
+   "label": "$|\\mathbf{E}|$ (MV/m)",
+   "drawn_vmin": 0.0,
+   "drawn_vmax": 75.03172909824157
   }
  ],
  "vectors": [
   {
    "style": "quiver",
-   "quantity": "field",
+   "complex": true,
    "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    21,
-    13
-   ]
+   "colour": "ink"
   },
   {
    "style": "quiver",
-   "quantity": "field",
+   "complex": true,
    "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    21,
-    13
-   ]
+   "colour": "ink"
   }
  ],
  "media": [],
- "stand_in": "a 500 by 220 nm silicon strip in oxide, cut by a 3 \u00b5m oxide-filled design gap, in a 5 by 5 by 2.2 \u00b5m box"
+ "stand_in": "a 500 by 220 nm silicon strip in oxide, cut by a 3 \u00b5m oxide-filled design gap, in a 5 by 5 by 2.2 \u00b5m box",
+ "sources": {
+  "code": "2998386ad5609a8221ccbffccb40e558d45dc37bdb5ac45d542e9b6c45969134",
+  "draw": "720b612de77fe81f661066efce9eded7ea2ce74406067ef08ed56641b052d811",
+  "script": "2ef1a98e121f12c74b61528a086016b94c284578cb97ce43fb5d5bd29daf1bde",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }
