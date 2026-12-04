@@ -19,7 +19,8 @@ see {doc}`benchmarks`.
 
 The `bddc_gmres` rows are the fastest solve of the largest mesh in each version
 ([earlier](https://github.com/benvial/gfem/blob/main/docs/project/_scaling/strong-108m.md), [later](https://github.com/benvial/gfem/blob/main/docs/project/_scaling/coarse-strong-108m.md)). `direct` at
-108,570,046 DOF on 32 nodes ran out of memory ([details](https://github.com/benvial/gfem/blob/main/docs/project/_scaling/direct-108m.md)).
+108,570,046 DOF on 32 nodes ran out of memory at 28 ranks per node ([details](https://github.com/benvial/gfem/blob/main/docs/project/_scaling/direct-108m.md));
+for a layout with fewer ranks per node, see {ref}`distributed-layout`.
 
 - **Which solver.** Up to 14,217,194 DOF on 1 to 4 nodes, `direct` was faster: 21 s
   against 36 s at 3,061,188 DOF on one node ([table](https://github.com/benvial/gfem/blob/main/docs/project/_scaling/weak.md)). From
@@ -81,6 +82,8 @@ whole run. A later measurement on one node, with the benchmark suite and gfem
 `bddc_gmres`: 60.5 s against 154 s for one process of 112 threads
 ({doc}`benchmarks`). Layouts were compared up to 4 nodes and 10,248,856 DOF; past
 that the advice is an extrapolation.
+For `direct` on many nodes, the advice adds fewer ranks per node when the
+factorization runs out of memory or time.
 
 ## How to reproduce
 

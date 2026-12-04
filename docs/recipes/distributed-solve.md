@@ -124,6 +124,11 @@ Give every rank the same number of cores, and size the layout by the solver:
 - **Without PETSc**: one BDDC step runs on the first rank, so use fewer ranks
   with more threads, for example 8 ranks × 14 threads.
 - Use fewer ranks when a rank would hold under about 90 k DOF. No `--cpu-bind`.
+- **`direct` on many nodes**: MUMPS needs more memory, summed over the nodes,
+  the more ranks it runs on. If its factorization runs out of memory or time at
+  28 ranks per node, use fewer ranks with more threads, for example 8 ranks × 14
+  threads (`srun --ntasks-per-node=8 --cpus-per-task=14`). On a model that fits
+  either way, 28 × 4 was faster ({doc}`../project/scaling`).
 - `bddc_gmres` on a large model ran faster on 16 and 32 nodes than on 8
   ({doc}`../project/scaling`; stack from the current `petsc_wheelhouse.sh`,
   {doc}`petsc-slepc`). Keep a loop's designs in one script on the same ranks.
