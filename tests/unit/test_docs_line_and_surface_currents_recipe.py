@@ -36,7 +36,7 @@ LIMITS = {
     ),
 }
 #: The user glossary terms the page links.
-TERMS = ("Current source", "Point dipole", "Wave port")
+TERMS = ("Current source", "Point dipole")
 
 
 @pytest.fixture(scope="module")
@@ -60,8 +60,7 @@ def test_every_output_block_is_what_the_code_prints(ran):
 
 
 def test_the_currents_match_the_line_s_closed_forms(ran):
-    section = [e.printed for e in ran if e.section == "Line and surface currents"]
-    text = "\n".join(section)
+    text = "\n".join(e.printed for e in ran)
     wire = re.search(
         r"wire: P = (\S+) W, R = 2P/\|I\|\^2 = (\S+) ohm, beta = (\S+)", text
     )

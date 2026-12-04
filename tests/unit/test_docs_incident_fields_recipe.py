@@ -63,6 +63,14 @@ LIMITS = {
         "test_the_stack_planes_are_refused_beside_an_adaptive_incident_field",
     ),
 }
+#: Refusals of test_incident_solve.py that the custom-incident-fields page holds
+#: under its own Limits (a function, its table and the port waves alone).
+ON_CUSTOM_PAGE = {
+    "test_a_result_of_an_incident_function_cannot_be_written",
+    "test_an_adaptive_incident_field_is_refused_by_source_fields_false",
+    "test_reciprocal_incident_gradients_under_ranks_are_refused",
+    "test_reciprocal_incident_plane_heights_are_refused",
+}
 #: What makes a test name a refusal.
 REFUSING = re.compile(r"refused|not_differentiable|cannot_be_written|do_not_take")
 TERMS = (
@@ -172,5 +180,5 @@ def test_each_refusal_test_has_its_limit_on_the_page():
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and REFUSING.search(node.name)
         }
-    mapped = {name for names in LIMITS.values() for name in names}
+    mapped = {name for names in LIMITS.values() for name in names} | ON_CUSTOM_PAGE
     assert sorted(refusals - mapped) == []

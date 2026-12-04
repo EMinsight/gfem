@@ -21,6 +21,7 @@ from gfem._engine import incident
 PAGE = dp.DOCS / "recipes" / "custom-incident-fields.md"
 REFUSALS = (
     dp.ROOT / "tests" / "unit" / "test_driven_result_sources.py",
+    dp.ROOT / "tests" / "unit" / "test_incident_solve.py",
     dp.ROOT / "tests" / "unit" / "test_incident_field_parameters.py",
     dp.ROOT / "tests" / "unit" / "test_incident_tabulated.py",
 )
