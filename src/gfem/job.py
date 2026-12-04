@@ -1204,7 +1204,7 @@ _codec.register(
     IncidentField,
     to_args=_incident_field_args,
     from_args=_incident_field_from_args,
-    names=("name", "function"),
+    names=("name", "function", "parameters"),
 )
 # a cross-section's slab thickness only when set, so a 3D result is written as
 # before

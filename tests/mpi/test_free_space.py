@@ -44,6 +44,7 @@ import math
 import warnings
 
 import free_space_cases as fs
+import incident_parameter_cases as ipc
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -348,6 +349,43 @@ def test_the_purcell_gradient_across_ranks_is_one_process_s(box):
     error = _relative(grad, grad_one)
     print(f"ranks={RANKS} Purcell gradient error={error:.3g}")  # noqa: T201
     assert error < GRADIENT_GATE, f"the gradient off by {error:.3g} relative"
+
+
+def _parameter_gradient(path):
+    """The port wave's gradient by a plane wave's angle and by the permittivity."""
+    model = fs.scatterer_model(path, field=True)
+    n = np.size(model.materials["scat"].eps_r)
+
+    def power(theta, eps):
+        wave = gfem.IncidentField(
+            "w", ipc.plane_wave, parameters={"theta": theta, "amplitude": 1.0}
+        )
+        moved = model.with_material("scat", gfem.MaterialField(eps_r=eps))
+        problem = gfem.Driven(F, excite=(), sources=wave)
+        result = gfem.solve(moved, problem, options=_options())
+        return jnp.abs(result.port_wave("p1", "w")[0]) ** 2
+
+    eps = jnp.full(n, fs.SCATTERER_EPS - 0.3j)
+    value = power(0.4, eps)
+    d_theta, d_eps = jax.grad(power, argnums=(0, 1))(0.4, eps)
+    return np.asarray(value), np.asarray(d_theta), np.asarray(d_eps)
+
+
+@needs_stack
+def test_the_incident_field_parameter_gradient_across_ranks_is_one_process_s(box):
+    (value, d_theta, d_eps), *_ = on_ranks(
+        _parameter_gradient, box, ranks=RANKS, limit=900
+    )
+    value_one, d_theta_one, d_eps_one = _parameter_gradient(box)
+    assert abs(d_theta_one) > 0
+    assert _relative(value, value_one) < GATE
+    for name, got, want in (
+        ("angle", d_theta, d_theta_one),
+        ("permittivity", d_eps, d_eps_one),
+    ):
+        error = _relative(got, want)
+        print(f"ranks={RANKS} {name} gradient error={error:.3g}")  # noqa: T201
+        assert error < GRADIENT_GATE, f"the {name} gradient off by {error:.3g}"
 
 
 # --- the gradient by the node coordinates ---------------------------------------------

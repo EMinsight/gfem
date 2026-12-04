@@ -246,6 +246,58 @@ wave = gfem.IncidentField("te_function", te_wave)
 gfem does not check that it solves Maxwell's equations. Define it in a module,
 not in `__main__`, so frequency workers can load it.
 
+## Differentiate by a parameter of the field
+
+A design parameter can ride in the field. Give
+{py:obj}`gfem.IncidentField` a `parameters=` pytree of numbers or arrays, and
+write the function with `jax.numpy` taking them as a third argument,
+`function(points, frequency, parameters)`. Under `jax.grad` the parameters are
+traced and the gradient flows through the solve to the port waves, the kept
+fields and `result.e_field(f, source, part=...)`. The energy of the scattered
+field of the wave above, by its polar angle, against a central difference:
+
+```python
+import jax
+import jax.numpy as jnp
+import scipy.constants as sc
+
+
+def te_angle(points, frequency, parameters):
+    k = 2 * jnp.pi * frequency / sc.c
+    theta = parameters["theta"]
+    k_hat = jnp.stack([jnp.sin(theta), 0.0 * theta, jnp.cos(theta)])
+    phase = jnp.exp(-1j * k * jnp.asarray(points) @ k_hat)
+    return phase[:, None] * jnp.array([0.0, 1.0, 0.0])
+
+
+def energy(theta):
+    wave = gfem.IncidentField("te_theta", te_angle, parameters={"theta": theta})
+    problem = gfem.Driven(f, sources=wave, keep_fields=True)
+    solved = gfem.solve(model, problem, options=gfem.SolverOptions(order=2))
+    scattered = solved.e_field(f, "te_theta", part="scattered")
+    return jnp.sum(jnp.abs(scattered.coefficients) ** 2)
+
+
+theta0 = np.pi - np.radians(30)
+gradient = jax.grad(energy)(theta0)
+step = 1e-4
+difference = (energy(theta0 + step) - energy(theta0 - step)) / (2 * step)
+print(
+    "the gradient is the difference:",
+    np.isclose(gradient, difference, rtol=1e-6, atol=0),
+)
+```
+
+```text
+the gradient is the difference: True
+```
+
+The function must trace: a NumPy call on the parameters is refused before the
+solve. Settings that stay fixed (a waist, an integer) are bound with
+`functools.partial` of a module-level function, not put in `parameters`. The
+parameters are not read by the measurements that evaluate the field on the
+host (cross sections, power flow, far fields).
+
 ## Put the scatterer on a substrate
 
 A {py:obj}`gfem.Background` of several layers is a planar stack along $z$,
@@ -311,6 +363,11 @@ Each rule is checked before factorization and names the face and the remedy.
   {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
   multipoles still need background elements between a design and the
   truncation. Stack plane heights need a uniform sweep.
+- **Traced field parameters**: the parameters of an
+  {py:obj}`gfem.IncidentField` are differentiated on a uniform sweep, through
+  port waves, kept fields and `e_field(part=...)`, with a function written in
+  `jax.numpy`; an adaptive sweep, a NumPy function and the host readers
+  (cross sections, power flow, far fields) are refused.
 - **Port waves alone under `source_fields=False`**: an incident field needs a
   uniform sweep; its gradients by the stack's plane heights and across MPI
   ranks are refused, and its field is not kept.

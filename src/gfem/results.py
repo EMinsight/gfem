@@ -3430,7 +3430,11 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
             "part is interpolated on the host. Read it outside jax.jit, or from "
             "a field whose omega is not traced."
         )
-    if is_traced(field.mesh.nodes) or traced_planes(reference.background):
+    if (
+        is_traced(field.mesh.nodes)
+        or traced_planes(reference.background)
+        or is_traced(reference.source)
+    ):
         incident = traced_incident(field)
     else:
         incident = jnp.asarray(incident_coefficients(field, reference))

@@ -23,6 +23,7 @@ REFUSALS = (
     dp.ROOT / "tests" / "unit" / "test_incident_solve.py",
     dp.ROOT / "tests" / "unit" / "test_driven_result_sources.py",
     dp.ROOT / "tests" / "unit" / "test_layered_solve.py",
+    dp.ROOT / "tests" / "unit" / "test_incident_field_parameters.py",
 )
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
@@ -61,6 +62,11 @@ LIMITS = {
     "Gradients": (
         "test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable",
         "test_the_stack_planes_are_refused_beside_an_adaptive_incident_field",
+    ),
+    "Traced field parameters": (
+        "test_a_numpy_function_is_refused_before_anything_is_factored",
+        "test_the_parameters_are_refused_on_an_adaptive_sweep",
+        "test_a_reader_of_the_field_refuses_traced_parameters",
     ),
     "Port waves alone under `source_fields=False`": (
         "test_an_adaptive_incident_field_is_refused_by_source_fields_false",
@@ -129,6 +135,26 @@ def test_the_page_s_function_is_its_plane_wave(page):
         namespace["te_wave"](points, f),
         incident._incident.values(wave, background, points, f),
         rtol=1e-12,
+    )
+
+
+def test_the_page_s_traced_function_is_its_plane_wave(page):
+    (block,) = [b for b in dp.blocks(page, "python") if "def te_angle" in b]
+    namespace = {"np": np, "gfem": gfem}
+    # only the function: the block's solve is run by the page's examples
+    exec(compile(block.split("def energy")[0], str(PAGE), "exec"), namespace)  # noqa: S102
+    theta = np.pi - np.radians(30)
+    wave = gfem.PlaneWave("te", theta=theta, phi=0.0, polarization="TE")
+    points = np.random.default_rng(1).uniform(-1e-6, 1e-6, (7, 3))
+    background = gfem.Background([gfem.Material()])
+    f = 3e14
+    got = namespace["te_angle"](points, f, {"theta": theta})
+    # one phase of order 1e1 rad evaluated two ways: a few hundred ulps
+    np.testing.assert_allclose(
+        np.asarray(got),
+        incident._incident.values(wave, background, points, f),
+        rtol=1e-12,
+        atol=1e-12,
     )
 
 

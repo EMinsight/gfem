@@ -188,6 +188,7 @@ from gfem._engine.sensitivity import (
     is_background_kind,
     is_current_leaf,
     is_lumped,
+    is_parameter_leaf,
     is_sheet,
     is_source_leaf,
     law_key,
@@ -1589,6 +1590,42 @@ class DrivenRule:
         if getattr(self, "planes_deferred", False) and background is not None:
             check_stack(model, background)
         self._check_adjoint_ports(keep=keep, loads=request.adjoint_loads)
+        self._check_parameters_traceable(request.wanted)
+
+    def _check_parameters_traceable(self, wanted: Collection | None) -> None:
+        """Raise before any factorization if a wanted parameter's function is not JAX's.
+
+        Each `gfem.IncidentField` with a wanted parameter leaf has its
+        function traced on one point with abstract parameters
+        (`jax.eval_shape`): a function written with NumPy fails there.
+
+        Raises:
+            NonDifferentiableError: The function does not trace.
+        """
+        if not wanted or not any(is_parameter_leaf(k) for k in wanted):
+            return
+        import jax.errors
+
+        point = np.zeros((1, 3))
+        frequency = self.problem.frequency[0]
+        for source in self._host_incident():
+            parameters = getattr(source, "parameters", None)
+            if parameters is None:
+                continue
+            try:
+                jax.eval_shape(
+                    lambda p, f=source.function: f(point, frequency, p), parameters
+                )
+            except (
+                jax.errors.TracerArrayConversionError,
+                jax.errors.ConcretizationTypeError,
+            ):
+                raise NonDifferentiableError(
+                    f"The IncidentField {source.name!r} cannot be differentiated "
+                    "in its parameters: write its function with jax.numpy (no "
+                    "NumPy calls on the parameters, no float() or item()) so "
+                    "that jax.vjp traces it."
+                ) from None
 
     def forward(  # noqa: PLR0912, PLR0915 - one frequency loop with its adjoint columns
         self, model: Model, *, keep: bool, request: SolveRequest | None = None
@@ -1650,7 +1687,7 @@ class DrivenRule:
         with task_manager(self.options.threads, self.comm):
             # the contact and wall checks of the incident fields read the model and the
             # sources only: they run before the ports are built
-            check_contact(model, self.incident, frequencies)
+            check_contact(model, self._host_incident(), frequencies)
             system, ports = self.system(model, handed=request.port_modes)
             sources = self._source_columns(model, system)
             s = np.zeros((len(frequencies), n_ports, width), complex)
@@ -1795,6 +1832,15 @@ class DrivenRule:
             space="hcurl",
             order=self.options.order,
         )
+
+    def _host_incident(self) -> tuple[Any, ...]:
+        """The incident sources with the problem's own values.
+
+        On a host copy of a traced solve they hold the values (an
+        `gfem.IncidentField`'s parameters among them), where ``self.incident``
+        still holds the tracers.
+        """
+        return tuple(s for s in self.problem.sources if isinstance(s, INCIDENT))
 
     def _source_columns(
         self, model: Model, system: SystemOperator
@@ -1955,7 +2001,9 @@ class DrivenRule:
         if self.adaptive:
             return self._forward_adaptive(model, keep=keep)
         if self.split is not None:
-            return self.split.forward(model, keep=keep, request=request)
+            return self.split.holding(self.problem).forward(
+                model, keep=keep, request=request
+            )
         return None
 
     def partial_result(
@@ -2020,7 +2068,7 @@ class DrivenRule:
         with task_manager(options.threads):
             # the contact and wall checks of the incident fields read the model and the
             # sources only: they run before the ports are built
-            check_contact(model, self.incident, frequencies)
+            check_contact(model, self._host_incident(), frequencies)
             system, ports = self.system(model)
             sources = self._source_columns(model, system)
             size = int(system.operator.space.ndof)
@@ -2415,6 +2463,10 @@ class DrivenRule:
             )
             why = "its load follows the planes at every frequency"
             remedy = "wrap the heights"
+        elif is_parameter_leaf(kind):
+            what = "gradients with respect to the parameters of an IncidentField"
+            why = "its load follows the parameters at every frequency of the expansion"
+            remedy = "wrap the parameters"
         elif ports := self.port_design.reading(kind):
             what = f"gradients with respect to a design at wave port {ports[0]!r}"
             why = (
@@ -2754,6 +2806,9 @@ class DrivenRule:
         currents = bool(self.dipoles) and (
             wanted is None or any(is_current_leaf(k) for k in wanted)
         )
+        parametric = any(
+            getattr(s, "parameters", None) is not None for s in self.incident
+        ) and (wanted is None or any(is_parameter_leaf(k) for k in wanted))
         wave_vector = (
             wanted is None or WAVE_VECTOR_KIND in wanted
         ) and self.wave_vector is not None
@@ -2799,6 +2854,7 @@ class DrivenRule:
                 or planes
                 or polarized
                 or currents
+                or parametric
                 or (self.reciprocal and ct_w is not None)
                 or (self.incident and port_pass.active)
                 or (frequency and self.dipoles)
@@ -2916,6 +2972,14 @@ class DrivenRule:
                         )
                     if planes and sources is not None and not self.reciprocal:
                         self._add_plane_terms(model, sources, omega, adjoint[:, width:])
+                    if parametric and sources is not None:
+                        self._add_parameter_terms(
+                            sources,
+                            omega,
+                            *self._parameter_columns(
+                                sources, ports, (n, omega), (x, adjoint), reading, ct_w
+                            ),
+                        )
                     if nodes and sources is not None and reading is not None:
                         self._add_reciprocal_nodes(
                             model, sources, omega, x, ports, n, reading, ct_w
@@ -2988,6 +3052,10 @@ class DrivenRule:
         - Under `FREQUENCY_KIND`, ``(n_freq,)``: the derivative by each
           frequency in Hz, :math:`2\pi` times the one by :math:`\omega`
           (`_add_frequency_term`).
+        - Under ``("problem", ".sources[k].parameters" + path)``, the leaves of
+          an `gfem.IncidentField`'s parameters: the vector-Jacobian product of
+          its function at the moment points with the cotangent of its values
+          (`IncidentColumns.parameter_term`).
         """
         return getattr(self, "_explicit_problem", {})
 
@@ -3978,6 +4046,74 @@ class DrivenRule:
         for key, value in parts.items():
             held = self._explicit_problem.get(key)
             self._explicit_problem[key] = value if held is None else held + value
+
+    def _parameter_columns(  # noqa: PLR0917 - one frequency's columns
+        self,
+        sources: SourceColumns,
+        ports: PortNetwork,
+        at: tuple[int, float],
+        columns: tuple[np.ndarray, np.ndarray],
+        reading: PortSolutions | None,
+        ct_w: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""Frequency ``at = (n, omega)``'s ``(adjoint, direct)`` of the parameter term.
+
+        ``columns`` holds the frequency's solutions :math:`x` and adjoint
+        columns. With :math:`\bar a = \bar W d` the port waves' cotangent de-embedded,
+        ``direct`` is :math:`F\bar a` on the incident columns, and the adjoint
+        is that of their load: :math:`\lambda` of the column path, or, with port
+        waves read by reciprocity, :math:`Z\bar a` from the ports' own
+        solutions :math:`Z` (`IncidentColumns.parameter_term`).
+        """
+        found = sources.incident
+        assert found is not None  # noqa: S101 - a parametric source is an incident one
+        positions, loads = found
+        n, omega = at
+        x, adjoint = columns
+        shape = (loads.free.shape[0], len(self.sources))
+        direct = np.zeros(shape, complex)
+        own = adjoint[:, len(self.excite) :]
+        if reading is not None:
+            own = np.zeros(shape, complex)
+        if ct_w is not None and self.port_names:
+            ct = np.asarray(ct_w[n]) * ports.deembedding[n][:, None]
+            direct = ports.functional(omega) @ ct
+            if reading is not None:
+                rows = np.flatnonzero(np.any(ct != 0, axis=1))
+                z = reading.solutions(ports.columns, x)
+                own = z[:, rows] @ ct[rows]
+        return own[:, positions], direct[:, positions]
+
+    def _add_parameter_terms(
+        self,
+        sources: SourceColumns,
+        omega: float,
+        adjoint: np.ndarray,
+        direct: np.ndarray,
+    ) -> None:
+        r"""Add the incident columns' parameter term at ω to `explicit_problem`.
+
+        ``adjoint`` and ``direct`` are the incident columns' ``(N, n_incident)``
+        (`IncidentColumns.parameter_term`). Each parameter leaf's cotangent is
+        summed over the frequencies under
+        ``("problem", ".sources[k].parameters" + path)``.
+        """
+        found = sources.incident
+        if found is None:
+            return
+        positions, loads = found
+        terms = loads.parameter_term(omega, adjoint, direct)
+        for k, term in zip(positions, terms, strict=True):
+            if term is None:
+                continue
+            for path, leaf in jax.tree_util.tree_flatten_with_path(term)[0]:
+                key = (
+                    "problem",
+                    f".sources[{k}].parameters{jax.tree_util.keystr(path)}",
+                )
+                value = np.asarray(leaf)
+                held = self._explicit_problem.get(key)
+                self._explicit_problem[key] = value if held is None else held + value
 
     def _add_incident_nodes(
         self,

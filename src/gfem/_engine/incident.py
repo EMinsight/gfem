@@ -889,6 +889,55 @@ class IncidentColumns:
             out += np.real(np.einsum("na,nai->i", z, d))
         return out
 
+    def parameter_term(
+        self, omega: float, adjoint: np.ndarray, direct: np.ndarray
+    ) -> list[Any]:
+        r"""The parameter cotangent of each source's load and port reading at ω.
+
+        With :math:`\lambda_j` the adjoint of incident column :math:`j`
+        (``adjoint``, ``(N, n_sources)``) and :math:`F D\bar a_j` the port
+        waves' cotangent loaded on the ports' functionals (``direct``, the same
+        shape), the cotangent of the field's values at the moment points is
+        :math:`z_j = P^\mathsf{T} y_j` with
+
+        .. math::
+
+            y_j = A_\mathrm{bg}^\mathsf{T}\lambda_j - F D\bar a_j
+
+        on the free DOFs (`transposed`; zero elsewhere): the first term is the
+        load, reached through the total field :math:`u`, the second the ports'
+        direct reading of the scattered field :math:`u - \chi\Pi w`. The
+        parameter cotangent is the vector-Jacobian product of the source's
+        function at :math:`z_j` (`gfem._incident.parameter_cotangent`).
+
+        Args:
+            omega: Angular frequency, rad/s.
+            adjoint: :math:`\lambda_j`: the incident columns' adjoint, or, with
+                port waves read by reciprocity, :math:`Z\bar a_j` from the
+                ports' own solutions :math:`Z`.
+            direct: :math:`F D\bar a_j` on the same rows.
+
+        Returns:
+            Per source, the cotangent of its ``parameters`` (a pytree of
+            their structure), or ``None`` for a source without parameters.
+        """
+        frequency = omega / (2 * math.pi)
+        points = self.interpolant.points
+        y = self.transposed(omega, np.where(self.free[:, None], adjoint, 0))
+        y -= np.where(self.free[:, None], direct, 0)
+        out: list[Any] = []
+        for j, source in enumerate(self.sources):
+            if getattr(source, "parameters", None) is None:
+                out.append(None)
+                continue
+            z = self.interpolant.transposed(y[:, j])
+            out.append(
+                _incident.kind_of(source).parameter_cotangent(
+                    source, points, frequency, z
+                )
+            )
+        return out
+
     def node_term(
         self,
         omega: float,
@@ -1165,3 +1214,40 @@ def incident_plane_pullback(
     rows = interpolant.matrix.shape[0]
     z = interpolant.transposed(np.asarray(cotangent)[:rows])
     return np.real(np.einsum("na,nai->i", z, d))
+
+
+def incident_parameter_pullback(
+    field: Field, part: IncidentPart, cotangent: np.ndarray
+) -> Any:
+    r"""The parameter cotangent of :math:`\operatorname{Re}(y^\mathsf{T}\chi\Pi w)`.
+
+    With :math:`z = P^\mathsf{T}y` at the moment points, the vector-Jacobian
+    product of the source's function in its parameters at :math:`z`
+    (`gfem._incident.parameter_cotangent`): the same contraction as the
+    load's (`IncidentColumns.parameter_term`).
+
+    Args:
+        field: The field whose space the coefficients live on.
+        part: Its incident part, with concrete parameters.
+        cotangent: :math:`y`, on the field's rows.
+
+    Returns:
+        A pytree of the structure of ``part.source.parameters``.
+    """
+    from gfem._engine.moments import field_interpolant
+
+    mesh = field.mesh
+    interpolant = field_interpolant(
+        mesh,
+        field.support,
+        field._excluded,  # noqa: SLF001
+        field.order,
+        elements=~_elements_of(mesh, part.layers),
+        comm=field._communicator,  # noqa: SLF001
+    )
+    f = float(np.real(np.asarray(field.omega))) / (2 * math.pi)
+    rows = interpolant.matrix.shape[0]
+    z = interpolant.transposed(np.asarray(cotangent)[:rows])
+    return _incident.kind_of(part.source).parameter_cotangent(
+        part.source, interpolant.points, f, z
+    )

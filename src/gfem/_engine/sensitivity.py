@@ -773,6 +773,18 @@ def is_source_leaf(kind: tuple) -> bool:
     )
 
 
+_PARAMETER_LEAF = re.compile(r"\.sources\[\d+\]\.parameters.*")
+
+
+def is_parameter_leaf(kind: tuple) -> bool:
+    """Whether input ``kind`` is a leaf of an `gfem.IncidentField`'s ``parameters``."""
+    return (
+        kind[0] == "problem"
+        and len(kind) == 2
+        and _PARAMETER_LEAF.fullmatch(str(kind[1])) is not None
+    )
+
+
 #: Input kinds that a rule differentiates itself (its `explicit_problem` or
 #: `explicit_inputs` terms), with the operator families that do. Each entry is
 #: ``(kind or predicate of a kind, forms)``. A listed pair passes `unsupported`
@@ -780,6 +792,7 @@ def is_source_leaf(kind: tuple) -> bool:
 #: of its wanted kinds' terms is a bug (`gfem._adjoint.solve_vjp` raises).
 RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = [
     (is_source_leaf, SOURCE_FORMS),
+    (is_parameter_leaf, frozenset({"driven"})),
     (BEND_RADIUS_KIND, frozenset({"port mode"})),
     (is_background_kind, frozenset({"driven"})),
     (FREQUENCY_KIND, frozenset({"driven"})),

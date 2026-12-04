@@ -2,9 +2,10 @@ r"""The sources of a driven problem: incident fields, point dipoles and polariza
 
 A source is one right-hand-side column of a `gfem.Driven` problem beside its
 excited ports, named like a port. Its parameters are fixed values: gfem does
-not differentiate with respect to an angle, a waist, a position or a moment,
-except the amplitudes and the positions of a `gfem.LineCurrent` and a
-`gfem.SurfaceCurrent` on a uniform sweep.
+not differentiate with respect to an angle, a waist, a position or a moment.
+The exceptions are the amplitudes and the positions of a `gfem.LineCurrent`
+and a `gfem.SurfaceCurrent` on a uniform sweep, and the ``parameters`` of a
+`gfem.IncidentField`, a pytree of numbers that `jax.grad` traces.
 """
 
 from __future__ import annotations
@@ -734,27 +735,47 @@ def qualified(function: Callable) -> str:
     return f"{module}.{name}" if module else name
 
 
-@dataclasses.dataclass(frozen=True, init=False)
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
 class IncidentField:
     r"""An incident field given by a function of position and frequency.
 
-    ``function(points, frequency)`` takes ``points``, an ``(n, 3)`` real
-    array of positions in m (model coordinates), and ``frequency`` in Hz,
-    and returns the ``(n, 3)`` complex incident electric field there, peak
-    V/m under :math:`e^{+i\omega t}`. It must be a solution of Maxwell's
-    equations in the background stack (``Model(background=...)``) at that
-    frequency: gfem does not check it. It must be a pure function of its
-    arguments, NumPy in and out; gfem does not differentiate through it. Its
-    node-coordinate gradient (``jax.grad`` by ``mesh.nodes``) differences the
-    function: a fourth-order central difference of step
-    :math:`10^{-3}/k_{\max}` along each axis (12 calls on the moment points),
-    :math:`k_{\max}` the largest wavenumber of the background stack, so the
-    function must be smooth at that scale.
+    Without ``parameters``, ``function(points, frequency)`` takes ``points``,
+    an ``(n, 3)`` real array of positions in m (model coordinates), and
+    ``frequency`` in Hz, and returns the ``(n, 3)`` complex incident electric
+    field there, peak V/m under :math:`e^{+i\omega t}`. It must be a pure
+    function of its arguments, NumPy in and out; gfem does not differentiate
+    through it.
+
+    With ``parameters``, a pytree of numbers (an angle, an amplitude, a
+    waist), ``function(points, frequency, parameters)`` returns the same
+    field and must be written with `jax.numpy`, so that `jax.grad` of a
+    solve reaches the parameters: gfem differentiates it by `jax.vjp` at the
+    moment points. The function receives the parameters as NumPy arrays in a
+    forward solve and as JAX tracers in that `jax.vjp`; gfem does not `jit`
+    it. Each leaf is a float or complex number or array, and a leaf that
+    `jax.grad` traces is differentiated. The parameters are differentiated
+    through the port waves, the kept fields and ``e_field(part=...)`` of a
+    uniform-sweep `gfem.Driven` solve; a reader of the field as fixed numbers
+    (cross sections, corrected power flow, far field, multipoles, beam
+    coupling, optical force) refuses traced parameters. Bind fixed settings,
+    integers or strings with `functools.partial` of a module-level function:
+    it still pickles for frequency workers, which need ``jax.numpy`` imported
+    at module level of that module.
+
+    The field must be a solution of Maxwell's equations in the background
+    stack (``Model(background=...)``) at that frequency: gfem does not check
+    it. Its node-coordinate gradient (``jax.grad`` by ``mesh.nodes``)
+    differences the function at the concrete parameters: a fourth-order
+    central difference of step :math:`10^{-3}/k_{\max}` along each axis (12
+    calls on the moment points), :math:`k_{\max}` the largest wavenumber of
+    the background stack, so the function must be smooth at that scale.
 
     On an adaptive sweep (``Driven(sweep="adaptive")``) the function is also
     called at frequencies between those of ``frequency``, within their band
     (the nodes of its Chebyshev expansion): a function defined only at the
-    grid's frequencies, a table lookup, must interpolate there.
+    grid's frequencies, a table lookup, must interpolate there. Traced
+    ``parameters`` are refused there (``sweep="uniform"``, or
+    `jax.lax.stop_gradient`).
 
     A result holding one cannot be written to a file (`gfem.Job.to_json`,
     result bundles), and a solve cache passes it by with a
@@ -768,18 +789,26 @@ class IncidentField:
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
-        function: ``(points, frequency) -> E``.
+        function: ``(points, frequency) -> E``, or
+            ``(points, frequency, parameters) -> E`` with ``parameters``.
+        parameters: A pytree of float or complex numbers and arrays, or
+            ``None`` (the two-argument function).
 
     Raises:
-        TypeError: ``name`` is not a non-empty string, or ``function`` is not
-            callable.
+        TypeError: ``name`` is not a non-empty string, ``function`` is not
+            callable, or a leaf of ``parameters`` is not a float or complex
+            number or array (the message names its path).
     """
 
     name: str
-    function: Callable[[np.ndarray, float], np.ndarray]
+    function: Callable[..., np.ndarray]
+    parameters: Any = None
 
     def __init__(
-        self, name: str, function: Callable[[np.ndarray, float], np.ndarray]
+        self,
+        name: str,
+        function: Callable[..., np.ndarray],
+        parameters: Any = None,
     ) -> None:
         """Validate (see the class docstring)."""
         if not callable(function):
@@ -787,10 +816,69 @@ class IncidentField:
                 "IncidentField.function must be callable as function(points, "
                 f"frequency) -> E, got {type(function).__name__}."
             )
-        _set(self, name=_name(name, "IncidentField"), function=function)
+        _set(
+            self,
+            name=_name(name, "IncidentField"),
+            function=function,
+            parameters=_field_parameters(parameters),
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IncidentField):
+            return NotImplemented
+        if self.name != other.name or self.function != other.function:
+            return False
+        mine, theirs = self.parameters, other.parameters
+        la, ta = jax.tree.flatten(mine)
+        lb, tb = jax.tree.flatten(theirs)
+        if ta != tb:
+            return False
+        return all(
+            a is b
+            if is_traced(a) or is_traced(b)
+            else bool(np.array_equal(np.asarray(a), np.asarray(b)))
+            for a, b in zip(la, lb, strict=True)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.name, self.function))
 
     def __repr__(self) -> str:
-        return f"IncidentField({self.name!r}, function={qualified(self.function)})"
+        shown = (
+            ""
+            if self.parameters is None
+            else f", parameters={jax.tree.structure(self.parameters)}"
+        )
+        function = qualified(self.function)
+        return f"IncidentField({self.name!r}, function={function}{shown})"
+
+
+def _field_parameters(parameters: Any) -> Any:
+    """The parameters with concrete leaves as arrays, each leaf checked inexact."""
+    if parameters is None:
+        return None
+    paths, treedef = jax.tree_util.tree_flatten_with_path(parameters)
+    leaves = []
+    for path, leaf in paths:
+        where = jax.tree_util.keystr(path) or "(the whole value)"
+        if is_traced(leaf):
+            dtype = leaf.dtype
+            value = leaf
+        else:
+            try:
+                value = np.asarray(leaf)
+            except (TypeError, ValueError):
+                value = np.asarray(0)  # reported below, as an integer leaf
+            dtype = value.dtype
+        if not np.issubdtype(dtype, np.inexact):
+            raise TypeError(
+                f"IncidentField.parameters{where} must be a float or complex "
+                f"number or array, got {type(leaf).__name__} of dtype {dtype}. "
+                "Bind fixed settings (integers, strings) with functools.partial "
+                "of a module-level function."
+            )
+        leaves.append(value)
+    return jax.tree.unflatten(treedef, leaves)
 
 
 # --- point dipoles -----------------------------------------------------------------
@@ -1335,8 +1423,9 @@ for _cls in (
     GaussianBeam,
     LaguerreGaussianBeam,
     BesselBeam,
-    IncidentField,
     ElectricDipole,
     MagneticDipole,
 ):
     jax.tree_util.register_static(_cls)
+
+register_fields(IncidentField, ("parameters",))
