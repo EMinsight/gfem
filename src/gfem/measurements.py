@@ -1919,6 +1919,9 @@ def cross_sections(
             "gfem.LaguerreGaussianBeam, gfem.BesselBeam, gfem.IncidentField)."
         )
     wave = result.sources[source]
+    result._refuse_unsolved_source(  # noqa: SLF001
+        source, "so no cross section of it exists", why="its field was not solved"
+    )
     frequencies = [f for f, label in result.kept if label == source]
     if not frequencies:
         raise ValueError(
