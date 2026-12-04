@@ -622,13 +622,12 @@ def captured_shows():
     real_show = plt.show
 
     def show(*_args, **_kwargs):
-        for number in sorted(set(plt.get_fignums()) - shown_before):
+        for number in plt.get_fignums():
             fig = plt.figure(number)
             if not any(fig is s for s in shown):
                 shown.append(fig)
 
     plt.show = show
-    shown_before = set(plt.get_fignums())  # figures of an earlier fold stay open
     pv = sys.modules.get("pyvista")
     if pv is not None:
         real_plotter_show, real_off_screen = pv.Plotter.show, pv.OFF_SCREEN
@@ -666,6 +665,7 @@ def figures_from_cache(stem, meta, page, cache):
         height = meta["FIGURES"][names[len(figures)]]["height"]
         with docs_matplotlib(height), captured_shows() as shown:
             exec(compile(fold.draw, f"{fold.name}:draw", "exec"), namespace)  # noqa: S102
+        shown = [s for s in shown if not any(s is f for f in figures)]  # earlier folds
         if not shown:
             msg = f"{fold.name}: the draw block never calls plt.show()"
             raise ValueError(msg)
