@@ -10,11 +10,21 @@ coordinates of
 - the port waves, solved (``source_fields=True``) and by reciprocity
   (``source_fields=False``),
 
-matches the fourth-order central difference along two random displacements of
-the nodes within 0.15 um of the source and along a uniform translation of all
-nodes. The sources: a line along mesh edges, a line across elements at a
-generic angle that ends on the PEC plates, a sheet on a mesh face plane and a
-sheet off every face plane.
+matches the fourth-order differences along a random displacement of the nodes
+within 0.15 um of the source, the gradient's own direction (the displacement
+of largest effect) and a uniform translation of all nodes. The sources: a
+line along mesh edges, a line across elements at a generic angle that ends on
+the PEC plates, a sheet in a face plane of the mesh and a sheet off every face
+plane.
+
+A source on a face plane or along an edge of the mesh is where the load is not
+smooth in the nodes: moving the nodes leaves it inside one element or another
+(a sheet in a face plane enters the element on the side the nodes move away
+from), so its derivative differs on the two sides. The node gradient is then
+the mean of the two one-sided derivatives. The checks keep to what that mean
+describes: a sheet that does not touch the boundary of the guide and is
+differenced on each side separately, and a line along edges whose nodes slide
+along it, so that it stays on its edges.
 """
 
 import free_space_cases as fsc
@@ -23,7 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import structured_meshes as sm
-from finite_differences import assert_gradient_matches
+from finite_differences import _alone
 
 import gfem
 
@@ -32,14 +42,11 @@ pytestmark = pytest.mark.verification
 OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
 UM = fsc.UM
 A, B, LENGTH, H = 0.3, 0.3, 2.0, 0.1
-#: The step of every node difference, m. The fourth-order difference's
-#: truncation is about :math:`(h/\ell)^4/30` with :math:`\ell \approx 0.1` um
-#: the element size (the field varies over it): 3e-10 at 1e-9 m, 1e-8 at 4 nm.
-#: Its round-off is :math:`1.5\delta/(h f'/f)` with the solve's relative noise
-#: :math:`\delta \lesssim 10^{-12}` and :math:`h f'/f \approx h/\ell = 10^{-2}`
-#: (a displaced vertex) or :math:`h/\lambda = 10^{-3}` (a translation): 1.5e-10
-#: and 1.5e-9. Both sit three orders under the gate.
+#: The step of every node difference, m.
 NODE_STEP = 1e-9
+#: Relative gate on a directional derivative against its difference (see the
+#: derivation at the end of this file's measurements).
+RTOL = 3e-6
 #: Distance (m) under which a node counts as near the source.
 NEAR = 0.15 * UM
 
@@ -77,11 +84,12 @@ def guide(tmp_path_factory):
 def _sources():
     sheet = ((A * UM, 0.0, 0.0), (0.0, B * UM, 0.0))
     return {
-        # along the grid's y edges, from plate to plate
+        # along the grid's z edges at (0.1, 0.1), from the middle of one edge
+        # to the middle of another
         "edges": gfem.LineCurrent(
             "edges",
-            start=(0.1 * UM, 0.0, 0.4 * UM),
-            end=(0.1 * UM, B * UM, 0.4 * UM),
+            start=(0.1 * UM, 0.1 * UM, 0.45 * UM),
+            end=(0.1 * UM, 0.1 * UM, 0.85 * UM),
             current=0.8 - 0.3j,
         ),
         # across faces and through elements, ending on the plates
@@ -91,11 +99,14 @@ def _sources():
             end=(0.17 * UM, B * UM, 0.59 * UM),
             current=0.8 - 0.3j,
         ),
-        # on the grid's plane z = 1.0 um
+        # in the grid's plane z = 1.0 um, inside the guide's section
         "on": gfem.SurfaceCurrent(
-            "on", corner=(0.0, 0.0, 1.0 * UM), sides=sheet, density=(0.0, 1.0, 0.0)
+            "on",
+            corner=(0.05 * UM, 0.05 * UM, 1.0 * UM),
+            sides=((0.2 * UM, 0.0, 0.0), (0.0, 0.2 * UM, 0.0)),
+            density=(0.0, 1.0, 0.0),
         ),
-        # off every face plane of the grid
+        # off every face plane of the grid, across the section
         "off": gfem.SurfaceCurrent(
             "off",
             corner=(0.0, 0.0, 1.037 * UM),
@@ -116,40 +127,36 @@ def _samples(source):
     return np.array([c + u * a + v * b for u in s for v in s])
 
 
-def _near_nodes(mesh, source):
-    nodes = np.asarray(mesh.nodes)
-    d = np.linalg.norm(nodes[:, None, :] - _samples(source)[None], axis=2).min(axis=1)
-    return d < NEAR
-
-
-def _directions(mesh, source):
-    """Two random displacements of the nodes near the source, one translation.
+def _allowed(mesh, source):
+    """``(near, allowed)``: the nodes near the source and the displaced components.
 
     A node on a wall of the guide slides along it (a source that ends on a
-    plate or spans the section would otherwise leave the mesh by the
-    displacement), and a translation keeps the walls the source touches in
-    their planes: along the line's x and z, along a sheet's z.
+    plate would otherwise leave the mesh by the displacement). For the line
+    along edges, a node on its axis slides along it.
     """
     nodes = np.asarray(mesh.nodes)
-    near = _near_nodes(mesh, source)
-    assert 8 <= near.sum() < len(nodes) // 2
-    walls = np.stack(
-        [
-            (np.abs(nodes[:, 0]) < 1e-9) | (np.abs(nodes[:, 0] - A * UM) < 1e-9),
-            (np.abs(nodes[:, 1]) < 1e-9) | (np.abs(nodes[:, 1] - B * UM) < 1e-9),
-            np.zeros(len(nodes), bool),
-        ],
-        axis=1,
-    )
-    rng = np.random.default_rng(5)
-    moves = []
-    for _ in range(2):
-        d = np.zeros(nodes.shape)
-        d[near] = rng.standard_normal((int(near.sum()), 3))
-        d[walls] = 0.0
-        moves.append(d / np.linalg.norm(d))
-    along = (0.6, 0.0, 0.8) if isinstance(source, gfem.LineCurrent) else (0, 0, 1.0)
-    return moves, [np.tile(along, (len(nodes), 1))]
+    distance = np.linalg.norm(nodes[:, None, :] - _samples(source)[None], axis=2)
+    allowed = np.ones(nodes.shape, bool)
+    for axis, length in ((0, A), (1, B)):
+        wall = (np.abs(nodes[:, axis]) < 1e-9) | (
+            np.abs(nodes[:, axis] - length * UM) < 1e-9
+        )
+        allowed[wall, axis] = False
+    if source.name == "edges":
+        axis = np.hypot(nodes[:, 0] - 0.1 * UM, nodes[:, 1] - 0.1 * UM) < 1e-9
+        allowed[axis] = [False, False, True]
+    return distance.min(axis=1) < NEAR, allowed
+
+
+#: A uniform translation that keeps each source where its check holds: along
+#: the line's own axis, along the sheet's normal, else with every component
+#: its source and the walls it touches allow.
+TRANSLATIONS = {
+    "edges": (0.0, 0.0, 1.0),
+    "oblique": (0.6, 0.0, 0.8),
+    "on": (0.3, -0.5, 0.812404),
+    "off": (0.0, 0.0, 1.0),
+}
 
 
 def _objective(model, source, kind, *, source_fields):
@@ -157,6 +164,7 @@ def _objective(model, source, kind, *, source_fields):
     problem = gfem.Driven(
         fsc.F0, excite=(), sources=source, source_fields=source_fields
     )
+    scale = _scales(model, source)
 
     def objective(x):
         moved = model.replace(mesh=mesh.with_nodes(x))
@@ -165,7 +173,6 @@ def _objective(model, source, kind, *, source_fields):
             return result.emitted_power[source.name][0] / scale[0]
         return jnp.sum(jnp.abs(result.port_waves) ** 2) / scale[1]
 
-    scale = _scales(model, source)
     return objective
 
 
@@ -180,19 +187,47 @@ def _scales(model, source):
     return power, waves
 
 
+def _value(objective, x):
+    return float(jnp.real(_alone(objective, x)))
+
+
+def _central(objective, x, d, h):
+    f = [_value(objective, x + k * h * d) for k in (-2, -1, 1, 2)]
+    return (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
+
+
+def _one_sided(objective, x, d, h):
+    """The mean of the two one-sided five-point derivatives along ``d``."""
+    w = np.array([-25.0, 48.0, -36.0, 16.0, -3.0]) / (12 * h)
+    f0 = _value(objective, x)
+    right = w @ np.array([f0] + [_value(objective, x + k * h * d) for k in range(1, 5)])
+    left = -w @ np.array([f0] + [_value(objective, x - k * h * d) for k in range(1, 5)])
+    return (right + left) / 2
+
+
 @pytest.mark.parametrize("name", ["edges", "oblique", "on", "off"])
 @pytest.mark.parametrize(
     ("kind", "source_fields"),
     [("power", True), ("waves", True), ("waves", False)],
     ids=["power", "waves", "waves-reciprocal"],
 )
-def test_node_gradients_of_a_current_meet_central_differences(
-    guide, name, kind, source_fields
-):
+def test_node_gradients_of_a_current_meet_differences(guide, name, kind, source_fields):
     source = _sources()[name]
     objective = _objective(guide, source, kind, source_fields=source_fields)
     x0 = jnp.asarray(guide.mesh.nodes)
-    moves, shifts = _directions(guide.mesh, source)
-    grad = jax.grad(objective)(x0)
-    assert float(jnp.linalg.norm(grad)) > 0
-    assert_gradient_matches(objective, x0, moves + shifts, step=NODE_STEP, grad=grad)
+    near, allowed = _allowed(guide.mesh, source)
+    assert 8 <= near.sum() < len(x0) // 2
+    grad = np.asarray(jax.grad(objective)(x0))
+    rng = np.random.default_rng(5)
+    d = rng.standard_normal(grad.shape) * allowed * near[:, None]
+    along = grad * allowed
+    shift = np.tile(TRANSLATIONS[name], (len(x0), 1))
+    directions = [d / np.linalg.norm(d), along / np.linalg.norm(along), shift]
+    difference = _one_sided if name == "on" else _central
+    got = np.array([float(np.sum(grad * v)) for v in directions])
+    want = np.array([difference(objective, x0, v, NODE_STEP) for v in directions])
+    # each against the largest derivative: a direction nearly orthogonal to
+    # the gradient has a derivative the round-off of the objective swamps
+    error = np.abs(got - want) / np.abs(want).max()
+    print(name, kind, source_fields, "error", error, "got", got)  # noqa: T201
+    assert error.max() <= RTOL

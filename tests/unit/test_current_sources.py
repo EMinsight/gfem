@@ -359,3 +359,146 @@ def test_a_current_has_no_purcell_factor(box):
     assert result.emitted_power["l"].shape == (1,)
     with pytest.raises(ValueError, match="no Purcell factor"):
         gfem.purcell_factor(result, "l", model=model)
+
+
+# --- node-coordinate derivative of the load -----------------------------------
+
+#: Sources of the node-term checks, none with a corner or edge on a face plane
+#: of the grid or a piercing point at a vertex (the load is piecewise smooth in
+#: the nodes, with a kink when such a coincidence is crossed): at a generic
+#: angle, along a grid edge from the middle of one edge to the middle of
+#: another (z edges at (0.25, 0.5)), and a patch in the face plane x = 0.5
+#: that touches no grid line along its sides.
+NODE_LINES = {
+    "generic angle": ((0.13, 0.21, 0.17), (0.83, 0.77, 0.71)),
+    "along edges": ((0.25, 0.5, 0.375), (0.25, 0.5, 0.875)),
+}
+NODE_PATCHES = {
+    "generic": ((0.21, 0.13, 0.31), (0.47, 0.11, 0.17), (0.11, 0.58, 0.29)),
+    "face plane": ((0.5, 0.11, 0.13), (0.0, 0.59, 0.07), (0.0, 0.07, 0.71)),
+}
+#: Step (m) of the node differences, chosen by convergence on the hardest case,
+#: the patch on a face plane (one-sided differences, whose truncation is the
+#: largest): its error scales as h^4 above the optimum (3.2e-7 at 5e-10 m, 8e-9
+#: at 2e-10 m, the ratio 2.5^4 = 39 of the fourth power) and as 1/h below it
+#: (round-off 1.5 eps k / (h f'/f), k <= 1e2 the condition of the sum of a few
+#: hundred terms and of the 3 x 3 barycentric solves, h f'/f ~ 1e-4 at a vertex
+#: displacement 0.14 h: 3e-8 at 5e-11 m). 2e-10 m sits at the crossing.
+NODE_STEP = 2e-10
+#: Gate on a derivative against the differences, relative to the largest of
+#: the directions' derivatives: 12 times the largest measured error (8.3e-9, the
+#: patch on a face plane; 1.2e-9 at a generic angle; 3e-13 along edges, where
+#: the load is linear in the sliding nodes).
+NODE_RTOL = 1e-7
+
+
+def _node_source(name):
+    if name in NODE_LINES:
+        return _line("s", *NODE_LINES[name], current=0.7 - 0.2j)
+    corner, a, b = NODE_PATCHES[name]
+    return _patch("s", corner, a, b, _tangent(a, b, 0.8 + 0.1j, -0.3j))
+
+
+def _near(nodes, source):
+    s = np.linspace(0.0, 1.0, 21)
+    if isinstance(source, gfem.LineCurrent):
+        r0, r1 = np.asarray(source.start), np.asarray(source.end)
+        points = r0 + s[:, None] * (r1 - r0)
+    else:
+        a, b = (np.asarray(v) for v in source.sides)
+        points = np.array(
+            [np.asarray(source.corner) + u * a + v * b for u in s for v in s]
+        )
+    distance = np.linalg.norm(nodes[:, None] - points[None], axis=2).min(axis=1)
+    if isinstance(source, gfem.LineCurrent):
+        # the nodes on the line's axis, the whole edges that hold its ends
+        t = r1 - r0
+        off = nodes - r0 - np.outer((nodes - r0) @ t / (t @ t), t)
+        return distance < 0.3 * UM, np.linalg.norm(off, axis=1) < 1e-9
+    return distance < 0.3 * UM, distance < 1e-9
+
+
+def _one_sided(f, nodes, d, h):
+    """The mean of the two one-sided fourth-order derivatives along ``d``.
+
+    A source on a face plane has a load with a kink (a first derivative that
+    differs on the two sides) where the nodes move it across the face; the
+    node gradient is the mean of the two one-sided derivatives, which each are
+    of fourth order on the side's smooth load.
+    """
+    f0 = f(nodes)
+    weights = np.array([-25.0, 48.0, -36.0, 16.0, -3.0]) / (12 * h)
+    right = weights @ np.array([f0] + [f(nodes + k * h * d) for k in (1, 2, 3, 4)])
+    left = -weights @ np.array([f0] + [f(nodes - k * h * d) for k in (1, 2, 3, 4)])
+    return (right + left) / 2
+
+
+def _central(f, nodes, d, h):
+    samples = [f(nodes + k * h * d) for k in (-2, -1, 1, 2)]
+    return (8 * (samples[2] - samples[1]) - (samples[3] - samples[0])) / (12 * h)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [f"line {n}" for n in NODE_LINES] + [f"patch {n}" for n in NODE_PATCHES],
+)
+def test_the_node_term_of_a_load_is_its_derivative_by_the_nodes(cube, case):
+    source = _node_source(case.split(" ", 1)[1])
+    omega = 2 * np.pi * fsc.F0
+    nodes = np.asarray(cube.nodes)
+    rng = np.random.default_rng(3)
+    layout, _, fes, model = _setup(cube)
+    ndof = fes.ndof
+    lam = rng.standard_normal(ndof) + 1j * rng.standard_normal(ndof)
+    x = rng.standard_normal(ndof) + 1j * rng.standard_normal(ndof)
+    zeros = np.zeros((ndof, 1), complex)
+
+    def pair(index):
+        def f(moved):
+            mesh = cube.with_nodes(moved)
+            layout_now, _, fes_now, model_now = _setup(mesh)
+            loads = _loads(model_now, layout_now, fes_now, [source])
+            if index == 0:
+                return float(np.real(lam @ loads.rhs(omega)[:, 0]))
+            return float(loads.emitted_power(omega, x[:, None])[0])
+
+        return f
+
+    base = _loads(model, layout, fes, [source])
+    grads = [
+        base.nodes(
+            cube, layout, omega, adjoint=lam[:, None], solution=zeros, power=np.zeros(1)
+        ),
+        base.nodes(
+            cube, layout, omega, adjoint=zeros, solution=x[:, None], power=np.ones(1)
+        ),
+    ]
+    near, on_source = _near(nodes, source)
+    # a node on a wall of the cube slides along it, so that a source on the
+    # wall does not leave the mesh
+    on_wall = (np.abs(nodes) < 1e-9) | (np.abs(nodes - UM) < 1e-9)
+    allowed = np.ones(nodes.shape, bool)
+    allowed[on_wall] = False
+    if case == "line along edges":
+        # a node of the line slides along it: the line stays on the grid edge
+        allowed[on_source] = [False, False, True]
+    difference = _one_sided if case == "patch face plane" else _central
+    errors = []
+    for index, grad in enumerate(grads):
+        f = pair(index)
+        got, want = [], []
+        directions = []
+        for _ in range(2):
+            d = rng.standard_normal(nodes.shape) * allowed * near[:, None]
+            directions.append(d / np.linalg.norm(d))
+        masked = grad * allowed
+        directions.append(masked / np.linalg.norm(masked))
+        directions.append(np.tile([0.0, 0.0, 1.0], (len(nodes), 1)))
+        if case != "line along edges":
+            directions.append(np.tile([0.6, -0.5, 0.62], (len(nodes), 1)))
+        for d in directions:
+            got.append(float(np.sum(grad * d)))
+            want.append(difference(f, nodes, d, NODE_STEP))
+        got, want = np.array(got), np.array(want)
+        errors.append(np.abs(got - want).max() / np.abs(want).max())
+    assert max(errors) <= NODE_RTOL
