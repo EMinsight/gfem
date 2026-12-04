@@ -429,11 +429,17 @@ def test_principal_participation_by_permittivity(split, case):
 def test_sheet_participation_by_fill(sheet_cell, case):
     # an inductive sheet (1 nH per square) on the damped cell's sheet plane:
     # its participation (mode 1 at Γ, mode 0 under Bloch) by the per-face
-    # fill. The truncation dominates: remainder h^2 * 4.5 at Γ (4.5e-4 at
-    # h = 1e-2) and h^2 * 0.25 under Bloch, noise eps_f <= 3e-14; a step of
-    # h* = 1.5e-5 m would balance them, rounded to 3e-5, budget
-    # 3 (C h^2 + eps_f / h) = 1.5e-8 at Γ and 4e-9 under Bloch (measured
-    # 4.0e-9 and 2.7e-11).
+    # fill, relative to |f'|. Remainder C h^2 with C = 0.70 at Γ and 1.68
+    # under Bloch (7.0e-5 and 1.7e-4 at h = 1e-2). The solve's round-off
+    # eps_f = 2e-16 (1.5e-15 |f| under Bloch; the value differs by 1.8e-16
+    # between 1 and 4 threads, the repeats at one thread by <= 2.8e-16 at Γ)
+    # weighs eps_f / (h |f'|), |f'| = 1.6e-2 at Γ and 2.1e-3 under Bloch:
+    # 3e-9 at h = 3e-5 under Bloch, measured 3.2e-9 on 4 threads (CI saw
+    # 4.6e-9 against the old 4e-9). Γ: h* = (eps_f / (2 C |f'|))^(1/3) =
+    # 2.4e-5, rounded to 3e-5, E = 1.3e-9, tolerance 3 E = 4e-9 (measured
+    # 3e-10 to 1.6e-9). Bloch: h* = 3e-5 would leave E = 4.6e-9 with the
+    # noise at its worst, so h = 1e-4 (E = 1.7e-8 + 1e-9 noise, measured
+    # 1.7e-8), tolerance 3 E = 5e-8.
     mode = CASES[case][0]
     index = 1 if case == "gamma" else 0
     n = len(sheet_cell.elements("cell"))
@@ -461,8 +467,8 @@ def test_sheet_participation_by_fill(sheet_cell, case):
         objective,
         rng.uniform(0.5, 1.0, faces),
         _direction(rng, faces),
-        3e-5,
-        1.5e-8 if case == "gamma" else 4e-9,
+        3e-5 if case == "gamma" else 1e-4,
+        4e-9 if case == "gamma" else 5e-8,
     )
 
 
