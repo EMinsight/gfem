@@ -51,6 +51,9 @@ class Drawn:
     # Sets an artist to the real data at a phase (rad); None when it is static.
     # It takes the artist, so the registry value holds no reference to its key.
     update: Callable[[Any, float], None] | None
+    # The colour-limit rule of a drawn field (`gfem.plot._rules.limits`), which the
+    # docs' figure tool records beside what the artist drew; None for arrows.
+    limits: dict[str, Any] | None = None
 
 
 # Artist -> Drawn. Kept here, not as an attribute of the matplotlib objects.
@@ -279,7 +282,7 @@ def field(
     shown = _shown(values, drawn_kind, phase)
     if found["norm"] == "log":
         shown = np.maximum(shown, found["vmin"])  # below the span: the floor colour
-    drawn = Drawn(drawn_kind, bool(np.iscomplexobj(values)), phase, None)
+    drawn = Drawn(drawn_kind, bool(np.iscomplexobj(values)), phase, None, found)
     if len(sample.dims) == 2:
         artist = _image(
             ax,

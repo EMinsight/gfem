@@ -127,6 +127,18 @@ def test_kind_inference(sample, kind, vmin, vmax):
     np.testing.assert_allclose(image.get_clim(), (vmin, vmax), rtol=1e-12)
 
 
+def test_a_drawn_field_keeps_its_limit_rule_and_arrows_have_none():
+    sample = _plane(np.full((5, 13), 3 + 4j))
+    ax = plt.figure().subplots()
+    image = gfem.plot.field(sample, ax=ax)
+    rule = gfem.plot._draw.REGISTRY[image].limits
+    # the rule is the one of gfem.plot._rules, and the image is drawn with its limits
+    assert rule == gfem.plot._rules.limits(sample.values, "signed")
+    assert image.get_clim() == (rule["vmin"], rule["vmax"])
+    quiver = gfem.plot.arrows(_vector_plane(), ax=ax)
+    assert gfem.plot._draw.REGISTRY[quiver].limits is None
+
+
 def test_explicit_kind_overrides_and_phase_and_sensitivity():
     ax = plt.figure().subplots()
     image = gfem.plot.field(_complex_plane(), ax=ax, kind="magnitude")
