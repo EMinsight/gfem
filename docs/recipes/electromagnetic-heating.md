@@ -97,8 +97,31 @@ mean rise, design: 0.0159 K
 mean rise, feed: 0.1838 K
 ```
 
-```{recipe-figure} electromagnetic-heating
+:::{recipe-figure} electromagnetic-heating
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+# The rise on the plane midway between the plates.
+gfem.plot.field3d(
+    steady.rise,
+    plotter=plotter,
+    z=0.5e-3,
+    scalar_bar_args={"title": "rise (K)"},
+)
+# The ceramic, a translucent body over the plane.
+tets = np.asarray(mesh.tetrahedra)[mesh.elements("design")]
+ceramic = pv.UnstructuredGrid({pv.CellType.TETRA: tets}, np.asarray(mesh.nodes))
+plotter.add_mesh(
+    ceramic.extract_surface(algorithm=None), color="lightgrey", opacity=0.25
+)
+plotter.set_scale(zscale=4.0)  # the line is 1 mm high: stretch it
+plotter.show()
 ```
+:::
 
 - `incident_power` maps port name to W, at a frequency the result kept. A
   port the solve did not excite raises `KeyError`, naming `Driven(excite=)`.
@@ -162,8 +185,39 @@ p2 at 3.1416 rad: HeatSource(electromagnetic, regions=['feed', 'design'], total 
 separate tones: 0.171263 W
 ```
 
-```{recipe-figure} electromagnetic-heating-phase
+:::{recipe-figure} electromagnetic-heating-phase
+```python
+phase_rad = np.linspace(
+    0.0, 2.0 * np.pi, 13
+)  # incident phase of port 2: steps of pi / 6
+coherent_w = []
+for angle in phase_rad:
+    mixed = gfem.electromagnetic_heating(
+        result,
+        model=model,
+        frequency=f,
+        incident_power={"p1": 0.5, "p2": 0.5},
+        incident_phase={"p2": float(angle)},
+    )
+    coherent_w.append(float(gfem.solve(model, gfem.SteadyThermal(mixed)).power))
+separate_w = float(apart.power)
 ```
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(phase_rad, coherent_w, "o-", markersize=4, label="coherent")
+ax.axhline(separate_w, ls="--", color="#262626", lw=0.9, label="separate tones")
+ax.set_xlabel("phase of port 2, $\\phi_2$ (rad)")
+ax.set_ylabel("heat (W)")
+ax.set_xticks([0.0, np.pi, 2.0 * np.pi], ["0", r"$\pi$", r"$2\pi$"])
+ax.legend()
+plt.show()
+```
+:::
 
 - In phase the waves add in the ceramic, in opposition they cancel.
 - Incoherent drives are separate heat sources: pass a sequence.
