@@ -213,7 +213,7 @@ def sheet_result(guide):
 #: Gates of the sheet in the guide, each the measured error times 3 (order 3,
 #: h = 0.1 um, 20 cells per wavelength along the guide). Measured, on the grid
 #: plane / off it: the power -> 2.6e-10 / -5.0e-5; a port wave's |a|^2 against
-#: P/2 -> 7.8e-10 / 2.4e-9; E_y against the TEM wave 2.4e-4 / 5.7e-4, the
+#: the solved P/2 -> 7.8e-10 / 2.4e-9; E_y against the TEM wave 2.4e-4 / 5.7e-4, the
 #: other components over the wave 1.2e-3 / 6.4e-4.
 REL_SHEET_POWER = 1.5e-4
 #: The waves of the ports carry the accuracy of the wave ports' modes,
@@ -242,7 +242,7 @@ def test_t_sheet_a_sheet_across_a_guide_launches_the_tem_wave_both_ways(
     exact = ETA0 * abs(density) ** 2 * (A * UM) * (B * UM) / 4
     assert power == pytest.approx(exact, rel=REL_SHEET_POWER, abs=0)
     for w in waves:
-        assert abs(w) ** 2 == pytest.approx(exact / 2, rel=REL_SHEET_WAVE, abs=0)
+        assert abs(w) ** 2 == pytest.approx(power / 2, rel=REL_SHEET_WAVE, abs=0)
     np.testing.assert_allclose(field[:, 1], expected, rtol=REL_SHEET_FIELD, atol=0)
     stray = np.abs(field[:, [0, 2]]).max() / np.abs(wave).max()
     assert stray <= REL_SHEET_STRAY
