@@ -287,12 +287,10 @@ class Model:
     a region is a surface or excluded from electromagnetic solves, a layer
     tetrahedron lies inside the interior box, a side does not end on one
     plane, the layer stretches along no axis, or an `Absorbing` sits on a
-    face of a layer tetrahedron; with a `NotImplementedError` for a
-    background that is a `MaterialField`, a permittivity law or rotated off
-    the coordinate axes, a layer that is not a box shell, a sheet in the
-    layer, a lumped port or a Floquet face touching it, a wave port whose
-    normal is not across the stretch axes it meets, or a stretch along a
-    periodic axis.
+    face of a layer tetrahedron; with a `NotImplementedError` for a layer
+    that is not a box shell, a sheet in the layer, a lumped port or a
+    Floquet face touching it, a wave port whose normal is not across the
+    stretch axes it meets, or a stretch along a periodic axis.
 
     Example:
         A two-port microstrip on a substrate::
@@ -478,7 +476,7 @@ class Model:
         set_(self, "pml", pml)
         set_(self, "background", background_of(background))
         if pml is not None:
-            check_regions(mesh, pml, self._fully_excluded("em"), dict(self.materials))
+            check_regions(mesh, pml, self._fully_excluded("em"))
             if layers is None:
                 layers = derive_layers(mesh, pml, self._domain.active)
         set_(self, "_layers", layers if pml is not None else None)

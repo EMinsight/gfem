@@ -8,6 +8,7 @@ Design workflow:
 - **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
 - **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
 - **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
+- **Any background in a perfectly matched layer.** A permittivity law, a `MaterialField` or tilted axes may fill a layer, and design gradients inside it are exact ({doc}`../recipes/perfectly-matched-layer`).
 
 Results and files:
 

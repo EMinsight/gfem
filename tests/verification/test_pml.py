@@ -14,10 +14,28 @@ is exact for the guide's mode, so :math:`|S_{11}| = |R|`:
   a filling of index :math:`n = 1.5`, where the vacuum angle refracts to
   :math:`\theta_n` and :math:`|R| = R_0^{n\cos\theta_n}`.
 
+Any background fills a layer: a dispersive law, and a tilted uniaxial
+medium composed by the stretch congruence. A stretched layer is the
+unstretched medium over its complex depth
+:math:`\tilde d = d - i\Sigma`, :math:`\Sigma = \int_0^d\sigma\,\mathrm d\xi
+= -\ln R_0 / (2 k_\text{ref})`, so a PEC-backed stack has a closed form
+with :math:`\tilde d` for :math:`d` (`pml_cases.uniaxial_pec_stack`):
+
+- the TEM line filled by a lossy Lorentz law, at three frequencies;
+- a tilted uniaxial substrate running into the layer under oblique
+  incidence, which separates the congruence from the rules
+  :math:`\Lambda\varepsilon` and :math:`\varepsilon\Lambda` (they miss
+  the closed form by 0.9 to 1.5 % of the incident amplitude);
+- the same under a dense cover, at the incidence where the outgoing wave
+  grows inside the layer (the backward sector);
+- a leaky guide whose tail and layer follow a law;
+- a strip guide's port sections through side layers of a tilted medium.
+
 Order 3 on z-layered structured meshes, :math:`h = \lambda/10`
 (:math:`\lambda/14` for TE10), where the reflection floor is about
 :math:`10^{-6}`; each closed form sits at least 100 times above its floor
-and is asserted to 1 % (`pml_cases`).
+and is asserted to 1 % (`pml_cases`); the tilted cells are gated on the
+complex S, absolutely.
 """
 
 import math
@@ -110,7 +128,7 @@ def test_a_reference_frequency_at_beta_restores_the_target(guide):
     assert s11 <= pc.GUIDE_FLOOR
 
 
-# --- a layer under a periodic cell ------------------------------------------------
+# --- a layer under a periodic cell --------------------------------------------------
 
 #: Incidence angles (degrees, in vacuum) and azimuths, as the Fresnel slab's
 #: conical case holds them at 40 degrees.
@@ -217,7 +235,7 @@ def test_a_leaky_guide_resonance_matches_its_root(leaky):
         assert np.min(np.abs(others - z)) <= pc.GUIDE_MOVE * abs(z), z
 
 
-# --- a strip guide through side layers -----------------------------------------------
+# --- a strip guide through side layers ----------------------------------------------
 
 #: The strip's clearance (um) and the bound on its effective index against a
 #: wide closed section, 1e-2 exp(-2 gamma_t c) with the fundamental's
@@ -307,3 +325,251 @@ def test_a_strip_guide_close_to_its_side_layers(tmp_path, strip_n_eff):
     gamma = complex(np.asarray(result.port_modes["p1"].gamma)[0])
     assert abs(s[0, 0]) <= 5e-4
     assert abs(_strip_n_eff(gamma) - strip_n_eff) <= NEAR_NEFF_TOL
+
+
+# --- a law fills the line and the layer ---------------------------------------------
+
+#: The sweep's frequencies, in units of ``F0``; the lowest is the layer's
+#: reference.
+LAW_FREQUENCIES = (0.8, 0.9, 1.0)
+LAW_R0 = 0.1
+
+
+def _law_s11(path, r0=LAW_R0):
+    law = pc.lorentz_law()
+    frequencies = [f * pc.F0 for f in LAW_FREQUENCIES]
+    s11 = _s11(path, frequencies, gfem.PML("pml", target_reflection=r0), eps_r=law)
+    return law, frequencies, s11
+
+
+@pytest.fixture(scope="module")
+def law_line(tmp_path_factory):
+    return pc.tem_line(tmp_path_factory.mktemp("pml") / "line.msh", cells=pc.LAW_CELLS)
+
+
+def test_a_law_fills_the_line_and_the_layer(law_line):
+    # |S11| = exp(-2 k0 kappa (L + d)) R0^(n' f / f_ref) with n = n' - i kappa
+    # (the layer's stretch stays tuned to the vacuum wavenumber at f_ref).
+    # The floor `LAW_FLOOR` against closed forms of 1e-2 to 3e-2; measured
+    # relative errors 3.2e-6, 7.3e-7 and 3.6e-5, against the gate of 1 %.
+    law, frequencies, s11 = _law_s11(law_line)
+    for f, measured in zip(frequencies, s11, strict=True):
+        expected = pc.law_line_s11(law, f, frequencies[0], LAW_R0)
+        assert expected >= 100 * pc.LAW_FLOOR, f
+        _close(measured, expected)
+
+
+# --- a tilted uniaxial medium in the layer ------------------------------------------
+
+#: The tilted cells' uniaxial medium (ordinary, extraordinary), tilts and
+#: incidence angles (degrees), substrate and the layer's target reflection.
+EPS_O, EPS_E = 2.25, 4.0
+TILTS = (45.0, -45.0)
+TILT_ANGLES = (40.0, 60.0)
+SUBSTRATE = 0.2
+TILT_R0 = 1e-2
+TILT_CELLS = 20
+
+
+def _tilted_material(eps_o, eps_e, tilt):
+    return gfem.Material(
+        eps_r=(eps_o, eps_o, eps_e), axes=pc.tilt_axes(math.radians(tilt))
+    )
+
+
+def tilted_cell_s(
+    directory,
+    *,
+    eps_o,
+    eps_e,
+    tilt,
+    kx,
+    r0,
+    cells,
+    period=pc.CELL_PERIOD,
+    cover=None,
+):
+    """S of the Bloch cell: tilted "sub" and "pml", over a vacuum or dense cover.
+
+    ``kx`` is the in-plane wave number, rad/um; the cover's index (``eps_r``
+    ``cover``) sets the angle that gives it. Returns the S matrix of the TE
+    and TM ports at ``F0``.
+    """
+    path = pc.bloch_cell(
+        directory / "cell.msh",
+        cells=cells,
+        period=period,
+        substrate=SUBSTRATE,
+        cover=cover is not None,
+    )
+    tilted = _tilted_material(eps_o, eps_e, tilt)
+    top = {"cover": gfem.Material(eps_r=cover)} if cover else {"air": gfem.Material()}
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="um"),
+        materials={"sub": tilted, "pml": tilted, **top},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+            gfem.PEC("z_min"),
+        ],
+        ports=[
+            gfem.FloquetPort(f"R_{pol}", "z_max", polarization=pol)
+            for pol in ("TE", "TM")
+        ],
+        pml=gfem.PML("pml", target_reflection=r0),
+    )
+    n = math.sqrt(cover or 1.0)
+    theta = math.asin(kx / (pc.K0 * n))
+    k = model.bloch_wave_vector("z_max", pc.F0, theta=theta)
+    problem = gfem.Driven([pc.F0], excite=["R_TE", "R_TM"], wave_vector=k)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.ObliqueAbsorberWarning)
+        return gfem.solve(model, problem, options=OPTIONS).s
+
+
+def tilted_closed(pol, *, eps_o, eps_e, tilt, kx, r0, cover=None):
+    """The closed form of `tilted_cell_s`: the stack over its complex depth."""
+    eps = pc.uniaxial_tensor(eps_o, eps_e, math.radians(tilt))
+    depth = SUBSTRATE + pc.THICKNESS - 1j * pc.layer_sigma(r0)
+    return pc.uniaxial_pec_stack(kx, [(eps, depth)], pol, cover or 1.0)
+
+
+def _check_tilted(s, **case):
+    for pol in ("TE", "TM"):
+        other = "TM" if pol == "TE" else "TE"
+        measured = complex(s[f"R_{pol}", f"R_{pol}"][0])
+        expected = tilted_closed(pol, **case)
+        assert abs(measured - expected) <= pc.TILT_TOL, (pol, measured, expected)
+        assert abs(complex(s[f"R_{other}", f"R_{pol}"][0])) <= CROSS_TOL, pol
+
+
+@pytest.mark.parametrize("theta", TILT_ANGLES)
+@pytest.mark.parametrize("tilt", TILTS)
+def test_a_tilted_uniaxial_medium_runs_into_the_layer(tmp_path, tilt, theta):
+    # The congruence leaves the layer the substrate's own medium over the
+    # complex depth: the closed form is exact. The rules Lambda eps and
+    # eps Lambda miss it by 8.6e-3 (40 degrees) and 1.46e-2 (60 degrees) in a
+    # generic transfer-matrix check, 28 and 49 times the gate. Normal
+    # incidence would not tell them apart (4.6e-11).
+    case = dict(
+        eps_o=EPS_O,
+        eps_e=EPS_E,
+        tilt=tilt,
+        kx=pc.K0 * math.sin(math.radians(theta)),
+        r0=TILT_R0,
+    )
+    _check_tilted(tilted_cell_s(tmp_path, cells=TILT_CELLS, **case), **case)
+
+
+#: The backward sector's cell: a dense cover (eps_r 6.25, index 2.5), and a
+#: uniaxial 2 / 4.5 tilted by 61 degrees, at the middle of the window
+#: eps_o eps_e / eps_xx < (kx / k0)^2 < eps_zz = (1.5167, 1.6086)^2 where
+#: the outgoing wave grows inside the layer (1.58 times over its depth). The
+#: period 0.2 um leaves only the order 0 propagating in the cover.
+BACK_EPS = (2.0, 4.5)
+BACK_COVER = 6.25
+BACK_KX = 1.5627
+BACK_PERIOD = 0.2
+BACK_CELLS = 40
+
+
+@pytest.mark.parametrize("tilt", [61.0, -61.0], ids=["+61", "-61"])
+def test_a_wave_growing_in_the_layer_still_matches(tmp_path, tilt):
+    # Which sign of the tilt is the backward one depends on the sign
+    # convention of kx: the closed form is even in the tilt, so both are
+    # asserted, and `pc.backward_sector` tells which one sits in the sector.
+    eps_o, eps_e = BACK_EPS
+    case = dict(
+        eps_o=eps_o,
+        eps_e=eps_e,
+        tilt=tilt,
+        kx=pc.K0 * BACK_KX,
+        r0=TILT_R0,
+        cover=BACK_COVER,
+    )
+    eps = pc.uniaxial_tensor(eps_o, eps_e, math.radians(tilt))
+    assert pc.backward_sector(eps, case["kx"]) == (tilt < 0)
+    s = tilted_cell_s(tmp_path, cells=BACK_CELLS, period=BACK_PERIOD, **case)
+    _check_tilted(s, **case)
+
+
+# --- a leaky guide in a dispersive tail ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def dispersive_leaky(tmp_path_factory):
+    law = gfem.PermittivityLaw(
+        eps_inf=1.0,
+        terms=[gfem.Lorentz(delta_eps=0.3, resonance_frequency=60e9, damping=0.0)],
+    )
+    root = pc.leaky_root(law)
+    model, _ = pc.leaky_guide_model(
+        tmp_path_factory.mktemp("pml") / "guide.msh", tail=gfem.Material(eps_r=law)
+    )
+    problem = gfem.Eigenmode(target=root.real * pc.C0 * 1e3 / (2 * math.pi), n_modes=4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.LayerClearanceWarning)
+        result = gfem.solve(
+            model, problem, options=gfem.SolverOptions(order=2, linear_solver="direct")
+        )
+    return root, result
+
+
+def test_a_leaky_guide_with_a_law_in_its_tail_matches_its_root(dispersive_leaky):
+    # Measured at order 2: k 4.95e-4 off the root (4.30e-4 in a vacuum tail),
+    # Q 0.50 % high (0.52 %), against `GUIDE_K_REL` and `GUIDE_Q_REL`. The law
+    # moves Im k by 22 % and Re k by 1.5 % against the vacuum tail's root
+    # (Q 9.45 against 7.42), so a frozen or unstretched law fails.
+    root, result = dispersive_leaky
+    ks = _ks(result)
+    nearest = int(np.argmin(np.abs(ks - root)))
+    assert abs(ks[nearest] - root) <= pc.GUIDE_K_REL * abs(root)
+    q_root = abs(root) / (2 * root.imag)
+    assert float(result.q[nearest]) == pytest.approx(q_root, rel=pc.GUIDE_Q_REL)
+
+
+# --- a strip guide's port sections through tilted side layers -----------------------
+
+
+def _tilted_cladding():
+    # the optic axis in the section plane (30 degrees from x, about z): a
+    # principal axis stays along the port normal
+    a = math.radians(30.0)
+    axes = (
+        (-math.sin(a), math.cos(a), 0.0),
+        (0.0, 0.0, 1.0),
+        (math.cos(a), math.sin(a), 0.0),
+    )
+    return gfem.Material(
+        eps_r=(pc.STRIP_CLADDING**2, pc.STRIP_CLADDING**2, 1.5**2), axes=axes
+    )
+
+
+def _port_n_eff(path):
+    result = gfem.solve(
+        pc.strip_model(path, cladding=_tilted_cladding()),
+        gfem.PortMode("p1", (pc.STRIP_F,)),
+        options=gfem.SolverOptions(order=2),
+    )
+    return _strip_n_eff(np.asarray(result.gamma)[0])
+
+
+def test_a_tilted_cladding_port_section_through_side_layers(tmp_path):
+    # The layer's section must stay the cladding's own mode problem, to
+    # 1e-2 exp(-2 gamma_t c) in n_eff (the isotropic bound, with the largest
+    # cladding index 1.5 in gamma_t = k0 sqrt(n_eff^2 - 1.5^2)): measured
+    # n_eff 1.6568316 on the closed section (1.6429 with an isotropic
+    # cladding), 3.5e-6 off it through the layers, against a bound of 3.3e-5.
+    closed = pc.strip_guide(
+        tmp_path / "closed.msh", 2.0, thickness=0.0, length=0.15, clad_h=STRIP_H
+    )
+    layered = pc.strip_guide(
+        tmp_path / "layered.msh", STRIP_CLEARANCE, length=0.15, clad_h=STRIP_H
+    )
+    reference = _port_n_eff(closed)
+    k0 = 2 * math.pi * pc.STRIP_F / pc.C0
+    gamma_t = k0 * 1e-6 * math.sqrt(reference**2 - 1.5**2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.LayerClearanceWarning)
+        measured = _port_n_eff(layered)
+    assert abs(measured - reference) <= 1e-2 * math.exp(-2 * gamma_t * STRIP_CLEARANCE)

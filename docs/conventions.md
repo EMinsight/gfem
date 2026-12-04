@@ -231,6 +231,31 @@ coefficient real and positive. With `pml=`, $Q$ is the total quality factor,
 the radiation into the layer plus $Q_m$.
 Derivation and a check on a solve: {ref}`Mechanical eigenmodes <theory-multiphysics-couplings-mechanical-eigenmodes>`.
 
+## Perfectly matched layers
+
+Any background fills a layer: a constant `Material`, a permittivity law, a
+`MaterialField` or a tensor with tilted principal axes. The stretch
+$J = \operatorname{diag}(s_x, s_y, s_z)$ composes with each coefficient by the
+congruence $\varepsilon' = \det J\,J^{-1}\varepsilon J^{-1}$ and
+$\nu' = J\nu J/\det J$ ($\nu = \mu_r^{-1}$), the product with the layer tensor
+when the background is diagonal. A law keeps its frequency dependence, and its
+stretch stays tuned to the vacuum wavenumber at the reference frequency, so a
+layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$. In a tilted background
+the straight-guide reflection becomes
+$|R| = R_0^{\,(k_\text{out}-k_\text{in})\,f/(2k_0 f_\text{ref})}$, with
+$k_\text{out}$ and $k_\text{in}$ the outgoing and incoming normal wavenumbers
+and $k_0$ the vacuum wavenumber at $f$.
+
+A tilted background can make a propagating wave grow inside the layer, where
+the fields are already not physical. With $z$ the stretch axis and $\eta$ the
+inverse of the $xz$ block of $\varepsilon$, a wave grows only for
+$\varepsilon_o\varepsilon_e/\varepsilon_{xx} < k_x^2/k_0^2 < \varepsilon_{zz}$
+($\varepsilon_o\varepsilon_e = \varepsilon_{xx}\varepsilon_{zz} -
+\varepsilon_{xz}^2$) with $k_x\eta_{xz} > 0$, by at most a factor 2.2 at
+$R_0 = 10^{-2}$, and never from a vacuum cover. The round trip still absorbs,
+so gfem raises no warning. Setting up a layer:
+{doc}`recipes/perfectly-matched-layer`.
+
 ## Group index and dispersion
 
 A port mode's group index and dispersion are frequency derivatives of

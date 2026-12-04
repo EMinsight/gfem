@@ -62,6 +62,8 @@ $f_\text{ref}$, and $|R|$ the reflection at the frequency $f$ and the angle
 $\theta$ from the normal. A background of index $n$ multiplies the exponent
 by $n$.
 
+Any background fills the layer, tilted axes included: {doc}`../conventions`.
+
 ```python
 import math
 
@@ -246,8 +248,6 @@ How gfem itself is checked: {doc}`../verification`.
 - **Box layers only**: faces on the coordinate planes, none inside the interior
   box, no curved layer.
 - **One thickness per side**: a side's regions end on one plane.
-- **Constant backgrounds**: a plain `Material`; no law, `MaterialField` or
-  tilted axes.
 - **No absorber or sheet on the layer**: no `Absorbing`, `Impedance` or `Conductor` in it.
 - **Ports clear of the layer**: no lumped port or Floquet surface touches it;
   a wave port may not lie along a stretch axis or obliquely.

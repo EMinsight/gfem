@@ -251,9 +251,10 @@ class ShapeForm:
             if weight == 0:
                 continue
             if item.region == "dx":
-                # a bent law's susceptibility carries the metric as eps does
+                # a bent or layered law's susceptibility carries the metric as
+                # eps does
                 stretched = item.input[0] in ("eps", "sigma", "nu") or (
-                    item.input[0] == "law" and self.space.section.bend is not None
+                    item.input[0] == "law" and "law_tt" in self.space._coef  # noqa: SLF001
                 )
                 self.add_value(
                     item.coefficient,

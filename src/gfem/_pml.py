@@ -39,7 +39,6 @@ from gfem._boundaries import (
 )
 from gfem._checks import optional_positive, static_float
 from gfem._floquet import C0
-from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._periodic import REL_TOL, Pairing
 from gfem._pytree import readonly
 from gfem.errors import (
@@ -59,7 +58,7 @@ _FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
 #: The edges of a triangle, each opposite node ``k``.
 _EDGES = np.array([[1, 2], [0, 2], [0, 1]])
 #: Largest component of a unit vector counted as zero (a face normal across
-#: a stretch axis, a port normal across it, an axis-aligned principal axis).
+#: a stretch axis, a port normal across it).
 _ALIGN_TOL = 1e-6
 _FIXED = (
     "The stretch of a perfectly matched layer is fixed: give a plain number, "
@@ -93,11 +92,16 @@ class PML:
     wavenumber at the reference frequency and :math:`d` the side's
     thickness. The background permittivity and permeability take the PML
     tensor
-    :math:`\Lambda = \operatorname{diag}(s_y s_z/s_x,\ s_x s_z/s_y,\ s_x s_y/s_z)`;
-    edges and corners stretch along two or three axes. A PEC-backed layer
-    reflects :math:`|R| = R_0^{f \cos\theta / f_\text{ref}}` at the
-    frequency :math:`f` and the angle :math:`\theta` from its normal, in
-    vacuum.
+    :math:`\Lambda = \operatorname{diag}(s_y s_z/s_x,\ s_x s_z/s_y,\ s_x s_y/s_z)`
+    (:math:`\Lambda\varepsilon`, :math:`\Lambda^{-1}\nu`); a general
+    background, a permittivity law, a `gfem.MaterialField` or a tensor with
+    tilted principal axes, takes the congruence
+    :math:`\varepsilon' = \det J\,J^{-1}\varepsilon J^{-1}`,
+    :math:`\nu' = J\nu J/\det J` with :math:`J = \operatorname{diag}(s)`,
+    the same value for a diagonal background. Edges and corners stretch
+    along two or three axes. A PEC-backed layer reflects
+    :math:`|R| = R_0^{f \cos\theta / f_\text{ref}}` at the frequency
+    :math:`f` and the angle :math:`\theta` from its normal, in vacuum.
 
     The geometry is read from the mesh: the interior box is the bounding
     box of the active tetrahedra outside every layer region, a layer
@@ -500,17 +504,16 @@ def missing_background(regions: Iterable[str], pml: PML | None) -> str:
     )
 
 
-def check_regions(
-    mesh: Mesh, pml: PML, em_excluded: set[str], materials: dict[str, Any]
-) -> None:
-    """The layer's regions and backgrounds, before its geometry.
+def check_regions(mesh: Mesh, pml: PML, em_excluded: set[str]) -> None:
+    """The layer's regions, before its geometry.
+
+    Any background is accepted: the stretch composes with it
+    (`gfem._engine.stretch`).
 
     Raises:
         RegionNotFoundError: A region is not in the mesh.
         ValueError: A region is a surface, or is excluded from
             electromagnetic solves.
-        NotImplementedError: A background is a `MaterialField`, has a
-            permittivity law, or principal axes off the coordinate axes.
     """
     for name in pml.regions:
         if name in mesh.surfaces and name not in mesh.volumes:
@@ -524,32 +527,6 @@ def check_regions(
                 f"perfectly matched layer {name!r}: the region is excluded from "
                 "electromagnetic solves, so the layer would stretch nothing. "
                 "Remove it from excluded= or from the layer."
-            )
-        _check_background(name, materials[name])
-
-
-def _check_background(name: str, material: Any) -> None:
-    head = (
-        f"perfectly matched layer {name!r}: its background must be a Material "
-        "with constant, isotropic or axis-aligned properties"
-    )
-    if isinstance(material, MaterialField):
-        raise NotImplementedError(
-            f"{head}, got a MaterialField. Give the layer region a Material."
-        )
-    if not isinstance(material, Material):
-        return
-    if isinstance(material.eps_r, PermittivityLaw):
-        raise NotImplementedError(
-            f"{head}, got a permittivity law. Give it the constant permittivity "
-            "of the band."
-        )
-    if material.axes is not None:
-        axes = np.abs(np.asarray(material.axes, dtype=float))
-        if ((axes > _ALIGN_TOL) & (axes < 1 - _ALIGN_TOL)).any():
-            raise NotImplementedError(
-                f"{head}, got principal axes off the coordinate axes. Rotate the "
-                "model so that the layer's principal axes are x, y and z."
             )
 
 

@@ -135,27 +135,6 @@ def test_a_layer_region_without_a_material_names_its_background(tmp_path):
         _model(_box(tmp_path), materials={"air": AIR})
 
 
-@pytest.mark.parametrize(
-    "background",
-    [
-        gfem.Material(
-            eps_r=gfem.PermittivityLaw(
-                eps_inf=1.0, terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
-            )
-        ),
-        gfem.MaterialField.uniform("pml", AIR),
-        gfem.Material(
-            eps_r=(2.0, 3.0, 4.0),
-            axes=((0.6, 0.8, 0.0), (-0.8, 0.6, 0.0), (0.0, 0.0, 1.0)),
-        ),
-    ],
-    ids=["law", "material-field", "rotated"],
-)
-def test_a_layer_background_must_be_constant_and_axis_aligned(tmp_path, background):
-    with pytest.raises(NotImplementedError, match=r"perfectly matched layer 'pml'"):
-        _model(_box(tmp_path), materials={"air": AIR, "pml": background})
-
-
 def test_an_axis_aligned_anisotropic_background_is_accepted(tmp_path):
     background = gfem.Material(
         eps_r=(2.0, 3.0, 4.0), axes=((0, 1, 0), (1, 0, 0), (0, 0, -1))
@@ -402,12 +381,6 @@ def test_replace_adds_and_removes_the_layer(tmp_path):
     back = plain.replace(pml=gfem.PML("pml", target_reflection=1e-4))
     assert back.pml == gfem.PML("pml", target_reflection=1e-4)
     assert model.with_material("pml", gfem.Material(eps_r=2.0)).pml == model.pml
-
-
-def test_with_material_checks_the_new_background(tmp_path):
-    model = _model(_box(tmp_path))
-    with pytest.raises(NotImplementedError, match=r"perfectly matched layer 'pml'"):
-        model.with_material("pml", gfem.MaterialField.uniform("pml", AIR))
 
 
 def test_the_layer_is_static_pytree_data(tmp_path):

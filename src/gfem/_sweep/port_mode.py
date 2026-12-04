@@ -744,7 +744,7 @@ class PortModeRule:
                 region=p.region,
                 derivatives=p.derivatives,
                 owner=p.owner,
-                position=p.position,
+                stretch=p.stretch,
             )
             for p in (*pieces, *latent)
             if p.name in keep

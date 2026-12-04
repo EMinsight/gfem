@@ -1086,11 +1086,14 @@ def check_energy(
     The mode energy reads the energy permittivity `energy_eps`; with
     ``brillouin``, `gfem.electric_energy` reads `brillouin_eps`.
     ``what`` names the frequency in the message (a mode, or a field);
-    ``regions`` limits the check to those regions.
+    ``regions`` limits the check to those regions. A perfectly matched
+    layer's regions are skipped: the energy counts physical regions only, so
+    the law there (a lossy ground running into the layer) has no weight to
+    read.
 
     Raises:
         ValueError: The weight is not positive (or not finite) in a law
-            region.
+            region outside the layer.
     """
     omega = _TWO_PI * frequency
     weight, name = (
@@ -1099,8 +1102,9 @@ def check_energy(
         else (energy_eps, "the energy permittivity Re[eps + (omega/2) eps']")
     )
     keep = None if regions is None else set(regions)
+    layer = set() if model.pml is None else set(model.pml.regions)
     for lr in law_regions(model):
-        if keep is not None and lr.region not in keep:
+        if (keep is not None and lr.region not in keep) or lr.region in layer:
             continue
         value = weight(lr.law, omega)
         if not value > 0:
