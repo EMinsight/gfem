@@ -16,6 +16,7 @@ import re
 import warnings
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants as const
@@ -603,6 +604,10 @@ def test_a_lossy_or_dispersive_half_space_is_admitted(mesh, material):
     assert face.may_absorb
 
 
+#: The principal axes of a field: the coordinate axes.
+AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+
 def _tilted(angle=0.3):
     c, s = math.cos(angle), math.sin(angle)
     return [[1, 0, 0], [0, c, s], [0, -s, c]]
@@ -648,7 +653,7 @@ def test_a_half_space_that_is_not_transverse_isotropic_about_the_normal_is_refus
 
 def test_a_per_element_anisotropic_field_on_the_half_space_is_refused(mesh):
     n = len(mesh.elements("air"))
-    field = gfem.MaterialField(eps_r=np.full((n, 3), 2.0), axes=np.eye(3))
+    field = gfem.MaterialField(eps_r=jnp.full((n, 3), 2.0), axes=AXES)
     with pytest.raises(NotImplementedError, match="one value per element"):
         _model(mesh, materials={**MATERIALS, "air": field})
 
@@ -662,7 +667,7 @@ def _uniaxial_face(mesh, *, as_field=False, **kw):
     mu = (values["mu_t"], values["mu_t"], values["mu_n"])
     # a Material with equal values is isotropic; a field with axes keeps its structure
     material = (
-        gfem.MaterialField(eps_r=np.array(eps), mu_r=np.array(mu), axes=np.eye(3))
+        gfem.MaterialField(eps_r=jnp.asarray(eps), mu_r=jnp.asarray(mu), axes=AXES)
         if as_field
         else gfem.Material(eps_r=eps, mu_r=mu)
     )

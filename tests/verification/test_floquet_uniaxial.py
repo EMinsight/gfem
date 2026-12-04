@@ -20,6 +20,8 @@ closed form.
 import cmath
 import math
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
@@ -36,6 +38,8 @@ D_LOW, H_UP = 0.3, 0.3
 CELLS = (6, 3)
 LATERAL_CELLS = 4
 POLARIZATIONS = ("TE", "TM")
+#: The principal axes of a field: the coordinate axes.
+AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 def _medium(p):
@@ -261,9 +265,9 @@ def test_the_face_at_two_depths_differs_by_the_propagation_in_between(
 
 def test_equal_principal_values_give_the_isotropic_cell(mesh):
     field = gfem.MaterialField(
-        eps_r=np.array([2.25, 2.25, 2.25]),
-        mu_r=np.array([1.3, 1.3, 1.3]),
-        axes=np.eye(3),
+        eps_r=jnp.full(3, 2.25),
+        mu_r=jnp.full(3, 1.3),
+        axes=AXES,
     )
     scalar = gfem.Material(eps_r=2.25, mu_r=1.3)
     out = []
@@ -325,8 +329,6 @@ def test_bloch_wave_vector_is_the_wave_of_that_polarization_at_that_angle(mesh, 
 
 
 def test_bloch_wave_vector_refuses_traced_angles_behind_the_medium(mesh):
-    import jax
-
     model = _model(mesh, _medium(CUT))
 
     def k(theta):
@@ -361,9 +363,6 @@ def test_a_fixed_angle_sweep_refuses_an_excited_face_of_the_medium(mesh):
 
 
 def test_a_traced_wave_vector_behind_the_medium_is_refused_by_name(mesh):
-    import jax
-    import jax.numpy as jnp
-
     k = jnp.asarray(
         _model(mesh, _medium(CUT)).bloch_wave_vector(
             "z_min", F, theta=0.3, polarization="TE"
@@ -382,13 +381,10 @@ def test_a_traced_wave_vector_behind_the_medium_is_refused_by_name(mesh):
 
 
 def test_a_traced_principal_value_is_refused_by_name(mesh):
-    import jax
-    import jax.numpy as jnp
-
     def build(eps_n):
         medium = gfem.MaterialField(
             eps_r=jnp.stack([jnp.asarray(2.25), jnp.asarray(2.25), eps_n]),
-            axes=np.eye(3),
+            axes=AXES,
         )
         return _declare(_model(mesh, medium), None)
 
