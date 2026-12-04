@@ -550,3 +550,26 @@ def test_the_nodes_cover_every_call_of_the_expansion(n_grid, converges):
     # exact: `expand` calls with the very floats `nodes` computes
     assert all(w in known for w in called)
     assert len(nodes(omegas)) <= n_grid
+
+
+def test_a_table_of_a_lambda_goes_to_frequency_workers(meshes):
+    model = _fed_model(meshes["fed"])
+    frequencies = (F, 1.1 * F)
+    # a lambda does not pickle: tabulated, its values do
+    function = gfem.IncidentField("f", _same_wave)
+    table = gfem.IncidentField(
+        "t", lambda points, f: 1.0 * _same_wave(points, f)
+    ).tabulate(model, frequencies)
+    waves = []
+    for source, workers in ((function, 1), (table, 2)):
+        problem = gfem.Driven(frequencies, excite="p1", sources=source)
+        options = gfem.SolverOptions(
+            order=2, linear_solver="direct", frequency_workers=workers
+        )
+        waves.append(np.asarray(gfem.solve(model, problem, options=options).port_waves))
+    a, b = waves
+    # separate solves on separate factorizations of the same matrix: the
+    # backward error of the direct solve, below 3.1e-13 relative to the
+    # largest term (see the reciprocal gate in test_incident_solve.py), twice
+    assert np.abs(b - a).max() <= RECIPROCAL_GATE * np.abs(a).max()
+    assert np.abs(a).max() > 0
