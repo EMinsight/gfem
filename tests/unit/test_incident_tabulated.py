@@ -32,6 +32,7 @@ import jax.numpy as jnp
 import numpy as np
 import pml_cases as pc
 import pytest
+import scipy.constants as const
 
 import gfem
 from gfem._engine import incident_expansion
@@ -119,7 +120,7 @@ def _walled(mesh, **kw):
 
 def _same_wave(points, frequency):
     """A TM plane wave of polar angle 0.4 and azimuth 0.3 as a function."""
-    k = 2 * np.pi * frequency / 299792458.0
+    k = 2 * np.pi * frequency / const.c
     k_hat = np.array(
         [np.sin(0.4) * np.cos(0.3), np.sin(0.4) * np.sin(0.3), np.cos(0.4)]
     )
@@ -152,7 +153,7 @@ EPS4 = gfem.Material(eps_r=4.0)
 
 def _normal_tm(points, frequency):
     """``NORMAL_TM`` as a function: along +z, E along x."""
-    k = 2 * np.pi * frequency / 299792458.0
+    k = 2 * np.pi * frequency / const.c
     e = np.exp(-1j * k * points[:, 2])
     return np.stack([e, 0 * e, 0 * e], axis=1)
 

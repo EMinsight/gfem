@@ -17,6 +17,7 @@ import re
 import docs_pages as dp
 import numpy as np
 import pytest
+import scipy.constants as const
 
 import gfem
 from gfem import _purcell
@@ -129,7 +130,7 @@ def test_the_best_orientation_is_along_the_line_field(ran):
 def test_the_page_formulas_are_gfem_s_bulk_power(page):
     # the page's P0 for each kind, written out, against gfem's
     omega, size = 2 * math.pi * 3e14, 1e-30
-    mu0, c = 4e-7 * math.pi, 299_792_458.0
+    mu0, c = const.mu_0, const.c
     eps_r, mu_r = 2.25, 1.0
     n = math.sqrt(eps_r * mu_r)
     electric = gfem.ElectricDipole("p", position=(0, 0, 0), moment=(0, 0, size))
@@ -190,11 +191,17 @@ def test_the_currents_match_the_line_s_closed_forms(ran):
     )
     sheet = re.search(r"sheet: P = (\S+) W, .* = (\S+) W", text)
     power, resistance, beta = (float(v) for v in wire.groups())
-    # R is the page's 2P/|I|^2 with I = 1 mA, printed to 4 digits
-    assert resistance == pytest.approx(2 * power / 1e-3**2, rel=1e-3)
-    assert beta == pytest.approx(0.5, abs=1e-3)
+    # The page prints four significant digits, so each printed value is good to a
+    # relative 5e-5 (half a unit of the fourth digit, at worst for a leading 1);
+    # the gates are 1e-3, set by the page's own precision and the order-3 mesh,
+    # not by round-off. The sheet's power is about 4e-18 W, so every absolute
+    # tolerance is stated as zero: a default one would pass anything.
+    # R is the page's 2P/|I|^2 with I = 1 mA
+    assert resistance == pytest.approx(2 * power / 1e-3**2, rel=1e-3, abs=0)
+    # beta is a ratio near 1/2: an absolute gate of 1e-3 is a relative 2e-3
+    assert beta == pytest.approx(0.5, rel=0, abs=1e-3)
     # the sheet emits eta |K|^2 A / 4; the order-3 line is good to 1e-4 here
-    assert float(sheet[1]) == pytest.approx(float(sheet[2]), rel=1e-3)
+    assert float(sheet[1]) == pytest.approx(float(sheet[2]), rel=1e-3, abs=0)
     # the reciprocal port waves are the solved columns' to the direct solve
     assert float(re.findall(r"difference (\S+) relative", text)[0]) < 1e-9
 
@@ -220,7 +227,7 @@ def test_the_reciprocity_formula_is_on_the_page_and_holds(page):
         ports=[gfem.WavePort("p1", "port")],
         pml=gfem.PML("pml"),
     )
-    f0 = 299_792_458.0 / 1e-6
+    f0 = const.c / 1e-6
     options = gfem.SolverOptions(order=3, linear_solver="direct")
     positions = [(0.07e-6, 0.13e-6, 0.5e-6), (0.07e-6, 0.13e-6, 1.1e-6)]
     moment = (0, 1e-30, 0)

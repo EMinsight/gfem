@@ -16,6 +16,7 @@ dipole along $y$ in its air, solved at 1 µm:
 
 ```python
 import numpy as np
+import scipy.constants as sc
 
 import gfem
 
@@ -30,7 +31,7 @@ model = gfem.Model(
     ports=[gfem.WavePort("p1", "port")],
     pml=gfem.PML("pml"),
 )
-f0 = 299_792_458.0 / 1e-6  # Hz, a wavelength of 1 um
+f0 = sc.c / 1e-6  # Hz, a wavelength of 1 um
 r0 = np.array([0.07, 0.13, 0.74]) * 1e-6  # m
 dipole = gfem.ElectricDipole("d", position=r0, moment=(0, 1e-30, 0))  # C m
 problem = gfem.Driven(f0, excite=(), sources=dipole, keep_fields=True)
@@ -159,7 +160,7 @@ coupling = gfem.solve(
     options=gfem.SolverOptions(order=3),
 )
 b = coupling.port_waves[0, 0]  # sqrt(W): port p1, one value per position
-k0 = 2 * np.pi * f0 / 299_792_458.0
+k0 = 2 * np.pi * f0 / sc.c
 slope = np.polyfit(z, np.unwrap(np.angle(b)), 1)[0]
 print(f"|b|^2 from {min(abs(b) ** 2):.4e} to {max(abs(b) ** 2):.4e} W")
 print(f"phase slope {slope / k0:.4f} k0")
@@ -266,7 +267,7 @@ beta = abs(currents.port_wave("p1", "wire")[0]) ** 2 / P
 print(
     f"wire: P = {P:.4e} W, R = 2P/|I|^2 = {2 * P / 1e-3**2:.2f} ohm, beta = {beta:.4f}"
 )
-eta = 4e-7 * np.pi * 299_792_458.0  # ohm, the wave impedance of vacuum
+eta = sc.mu_0 * sc.c  # ohm, the wave impedance of vacuum
 P = currents.emitted_power["sheet"][0]
 print(
     f"sheet: P = {P:.4e} W, eta |K|^2 A / 4 = {eta * 1e-3**2 * (0.2 * um) ** 2 / 4:.4e} W"
@@ -344,8 +345,8 @@ wavelength thick. Refining around the dipole alone does not help.
   conductor face, a port face or the boundary of the solve domain raises.
 - **A power side clear of the dipole**: `power_flow` refuses a side whose
   outside element layer holds a dipole.
-- **Port waves alone under `source_fields=False`**: it takes point dipoles and
-  incident fields (an incident field on an adaptive sweep raises
+- **Port waves alone under `source_fields=False`**: it takes point dipoles, line
+  and surface currents and incident fields (an incident field on an adaptive sweep raises
   `NotImplementedError`), and the model needs a port with a defined wave;
   `excite=()` takes no `keep_fields`.
 - **Uniform currents on straight pieces**: a `LineCurrent` is one straight
