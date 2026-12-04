@@ -1188,8 +1188,10 @@ _VERIFIED_CLAIMS = {name: ({"gradient"},) for name in OFF_GRID} | {
     # lumped-port cells differentiate; the Floquet-port cells of the same row
     # raise until their terms are verified
     "wave_vector": ({"gradient"}, {"gradient", "raises"}),
-    # eps_r and mu_r differentiate, the loss raises, the rest is read by nothing
-    "half_space": ({"gradient", "zero", "raises"},),
+    # eps_r, mu_r and the loss (refused on the host at zero loss, read as a
+    # gradient like a stack plane on the mesh's faces) differentiate, the rest
+    # is read by nothing
+    "half_space": ({"gradient", "zero"},),
 }
 
 

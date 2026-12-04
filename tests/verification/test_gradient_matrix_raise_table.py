@@ -717,7 +717,11 @@ FLOQUET_PORT_REGION = {"R": "air", "T": "sub"}
 def _half_space_outcome(problem, out, region, prop):
     """The outcome of ``out`` against ``prop`` of a half-space behind a Floquet face."""
     if prop in ("tan_delta", "conductivity"):
-        return HOST_RAISES
+        # the base media lose nothing: the result a permittivity moves is
+        # refused on the host (zero loss is the edge of the lossy set), the
+        # others never read the loss
+        reads = _half_space_outcome(problem, out, region, "eps_r") == GRADIENT
+        return HOST_RAISES if reads else ZERO
     if prop not in ("eps_r", "mu_r"):
         return ZERO
     if out in ("s.values", "s.z_ref"):
