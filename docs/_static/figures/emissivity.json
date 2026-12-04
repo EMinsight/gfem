@@ -44,5 +44,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a flat 1.4 \u00b5m film (\u03b5 = 4, tan \u03b4 = 0.1) on a perfect conductor in a 2 \u00b5m cell"
+ "stand_in": "a flat 1.4 \u00b5m film (\u03b5 = 4, tan \u03b4 = 0.1) on a perfect conductor in a 2 \u00b5m cell",
+ "sources": {
+  "code": "ea066aff95fa6cb9e7d75fe10fddc44844809de4e7246716387a503bb9ca978f",
+  "draw": "b968e4e88a08dc38892174329264334bdc9ebbd912cdfb84210c260385d50ec8",
+  "script": "4abb5f7de24f93455b7dc4f5df42a44181683f6e61203e2eed3dd5eb08d9e89c",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

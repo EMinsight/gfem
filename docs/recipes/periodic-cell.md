@@ -36,8 +36,56 @@ bands = gfem.band_diagram(cell, path, target=2e9, n_bands=2, options=options)
 bands.frequency  # (11, 2) Hz: band 0, the lowest, then band 1, at each wave vector
 ```
 
-```{recipe-figure} periodic-cell
+:::{recipe-figure} periodic-cell
+```python
+from scipy.constants import c, pi
+from scipy.optimize import fsolve
+
+# exact bands: the roots of the layers' transfer-matrix (Rytov) dispersion relation
+# cos(n1 k0 d1) cos(n2 k0 d2) - (n1/n2 + n2/n1)/2 sin(n1 k0 d1) sin(n2 k0 d2) = cos(k a)
+period, d1, d2 = 10e-3, 4e-3, 6e-3  # m: the cell, the eps = 2 and eps = 9 layers
+n1, n2 = np.sqrt(2.0), 3.0
+
+
+def rytov(frequency):
+    k0 = 2 * pi * frequency / c
+    s1, s2 = np.sin(n1 * k0 * d1), np.sin(n2 * k0 * d2)
+    return (
+        np.cos(n1 * k0 * d1) * np.cos(n2 * k0 * d2) - (n1 / n2 + n2 / n1) / 2 * s1 * s2
+    )
+
+
+solved = np.asarray(bands.frequency).real  # (11, 2) Hz
+ka_solved = np.linspace(0.0, 1.0, len(solved))  # k a / pi along Gamma to X
+ka_exact = np.linspace(0.0, 1.0, 81)
+exact = np.zeros((len(ka_exact), solved.shape[1]))
+for band in range(solved.shape[1]):
+    guess = np.interp(ka_exact, ka_solved, solved[:, band])
+    for i, ka in enumerate(ka_exact):
+        if band == 0 and i == 0:
+            continue  # the static band: 0 Hz at Gamma
+        # xtol is relative: 10 Hz at 10 GHz, far below what a plot resolves
+        exact[i, band] = fsolve(
+            lambda f, ka=ka: rytov(f[0]) - np.cos(ka * pi), guess[i], xtol=1e-9
+        )[0]
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for band in range(solved.shape[1]):
+    (line,) = ax.plot(ka_exact, exact[:, band] / 1e9, "--", color="#262626", lw=1.0)
+    (points,) = ax.plot(ka_solved, solved[:, band] / 1e9, "o", markersize=4)
+    if band == 0:  # the legend's markers are the first band's, in its colour
+        line.set_label("transfer matrix")
+        points.set_label("gfem")
+ax.set(xlabel=r"$ka/\pi$", ylabel="frequency (GHz)")
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
 
 - `bands.frequency` is $\operatorname{Re} \omega / 2\pi$ in Hz, one row per wave
   vector and one column per {term}`band`; `bands.q` is the Q.

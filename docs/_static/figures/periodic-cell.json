@@ -42,5 +42,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a 10 mm period of \u03b5 = 2 (4 mm) and \u03b5 = 9 (6 mm) layers between PEC plates 1 mm apart"
+ "stand_in": "a 10 mm period of \u03b5 = 2 (4 mm) and \u03b5 = 9 (6 mm) layers between PEC plates 1 mm apart",
+ "sources": {
+  "code": "47c7bebc95ae3a11d3717037340e1ecf4f1ae800da1b1276bcebe8d1208e7347",
+  "draw": "b7b012fb45fe737b43dcd864da2a4de956581dc5992fa4ec46ce3d455346c335",
+  "script": "1e20b5bb5ec09b688efa3607caecd7b265c67d92f26f2c6af1c75de3f240a55c",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

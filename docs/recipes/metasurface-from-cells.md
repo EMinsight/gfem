@@ -97,8 +97,44 @@ response = dif.cell_response(
 )
 ```
 
-```{recipe-figure} metasurface-from-cells
+:::{recipe-figure} metasurface-from-cells
+```python
+row = response.ports.index("top (0, 0) TE")
+column = response.excited.index("bottom (0, 0) TE")
+width_nm = np.asarray(response.parameter, dtype=float) * 1e3
+fine = np.linspace(response.parameter[0], response.parameter[-1], 161)
+fine_nm = fine * 1e3
+interpolated = np.array([np.asarray(response(w).values)[:, row, column] for w in fine])
+tabulated = np.asarray(response.values)[:, :, row, column]  # (widths, wavelengths)
+wavelength_nm = c / np.asarray(response.frequency, dtype=float) * 1e9
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+for k, wavelength in enumerate(wavelength_nm):
+    # the interpolant unwraps along the width; the samples take its branch at the
+    # first width, and both start at 0 deg at the narrowest ridge (the absolute
+    # branch is arbitrary, a metasurface uses the phase delay across the library)
+    phase = np.degrees(np.unwrap(np.angle(interpolated[:, k])))
+    samples = np.degrees(np.unwrap(np.angle(tabulated[:, k])))
+    samples += 360.0 * np.round((phase[0] - samples[0]) / 360.0)
+    samples -= phase[0]
+    phase -= phase[0]
+    (line,) = top.plot(fine_nm, phase, lw=1.2, label=f"{wavelength:.0f} nm")
+    top.plot(width_nm, samples, "o", color=line.get_color(), markersize=4)
+    bottom.plot(fine_nm, abs(interpolated[:, k]) ** 2, lw=1.2, color=line.get_color())
+    bottom.plot(
+        width_nm, abs(tabulated[:, k]) ** 2, "o", color=line.get_color(), markersize=4
+    )
+top.set_ylabel(r"$\Delta \arg t$ (°)")
+bottom.set(xlabel="ridge width (nm)", ylabel=r"$|t|^2$ (dimensionless)")
+top.legend(loc="best")
+plt.show()
+```
+:::
 
 - `out=` writes the response after every sample, so rerunning resumes an
   interrupted build. `response.to_json(path)` and

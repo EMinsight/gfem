@@ -40,5 +40,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "the transmon tutorial's two-pad qubit in an 8 x 34 x 28 mm box cavity; L_J swept for the curve"
+ "stand_in": "the transmon tutorial's two-pad qubit in an 8 x 34 x 28 mm box cavity; L_J swept for the curve",
+ "sources": {
+  "code": "29c12993a8ffc58b08b2cdc2e7fb0ff1a13593aae39c11749e6736b4d84adcce",
+  "draw": "e1382bf21ba631326d1e425f8dab95cd6d9c8a633e2a20c98a8ca9e3342d0575",
+  "script": "6abfa9b1551b5701bc4bc050ee79f542494f6f5518f0e1cc67db56ade77624be",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

@@ -56,8 +56,35 @@ em.index, em.impedance  # (n_freq, 2): n and Z / Z_0 of each polarization column
 em.thickness, em.frequency  # the slab thickness in m, the frequencies in Hz
 ```
 
-```{recipe-figure} effective-medium
+:::{recipe-figure} effective-medium
+```python
+wavelength = c / np.asarray(em.frequency, dtype=float) * 1e6  # µm
+eps_rod, fill = 4.0, 0.5  # the rods' permittivity, their width over the pitch
+# zeroth-order effective medium of a lamellar mixture: E across the lines, along them
+across = 1 / (fill / eps_rod + 1 - fill)
+along = fill * eps_rod + 1 - fill
+retrieved = np.asarray(em.permittivity).real
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for column, limit, label in (
+    (0, across, r"$\mathbf{E}$ across the lines, $\varepsilon_{11}$"),
+    (1, along, r"$\mathbf{E}$ along the lines, $\varepsilon_{22}$"),
+):
+    ax.plot(wavelength, retrieved[:, column], "o-", markersize=4, label=label)
+    ax.axhline(limit, color="#262626", lw=1.0, ls="--")
+ax.plot([], [], "--", color="#262626", lw=1.0, label="zeroth-order limits")
+ax.set(
+    xlabel="wavelength (µm)", ylabel=r"$\operatorname{Re}\,\varepsilon$ (dimensionless)"
+)
+ax.legend(loc="center right")
+plt.show()
+```
+:::
 
 The slab is read as a diagonal tensor in the lattice frame
 $(\hat{\mathbf{e}}_1, \hat{\mathbf{e}}_2)$. The wave with $\mathbf{E}$ along

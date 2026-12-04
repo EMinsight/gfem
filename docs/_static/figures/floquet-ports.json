@@ -43,5 +43,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a grating of \u03b5 = 4 ridges 0.6 \u00b5m wide and 0.3 \u00b5m tall on \u03b5 = 2.25, in a 1.2 by 0.4 \u00b5m cell"
+ "stand_in": "a grating of \u03b5 = 4 ridges 0.6 \u00b5m wide and 0.3 \u00b5m tall on \u03b5 = 2.25, in a 1.2 by 0.4 \u00b5m cell",
+ "sources": {
+  "code": "cf74c2d6de6cc56737ef1b1e05308e6487d2f616c422ad7402fe6a133c13a6a7",
+  "draw": "cd5c1d15c403327e896f5290ff490b3cf85cb3952ceabc1adc11f5bbe6fe233b",
+  "script": "ca157307819e627786317732fdda65c26b420cfa72955c128cb4f2d0e7c4e14c",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

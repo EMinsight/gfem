@@ -40,8 +40,80 @@ rho = jnp.full(grid.shape, 0.5)
 value, grad = jax.value_and_grad(objective)(rho, 4.0)
 ```
 
-```{recipe-figure} sheet-design
+:::{recipe-figure} sheet-design
+```python
+import numpy as np
+from scipy.constants import physical_constants
+
+beta, start = 4.0, 0.5  # the page's projection sharpness and start
+
+
+def power(density):
+    """|S21|^2 at both frequencies for one uniform projected density."""
+    fill = gfem.SheetField.interpolate(grid.to_faces(jnp.full(grid.shape, density)))
+    metal = gfem.Conductor("M1_design", conductivity=5.8e7, thickness=2e-6, fill=fill)
+    s = gfem.solve(
+        model.replace(boundaries=[*fixed, metal]), problem, options=options
+    ).s
+    return np.abs(np.asarray(s["p2", "p1"])) ** 2
+
+
+density = np.linspace(0.0, 1.0, 21)
+curves = np.array([power(d) for d in density])  # (densities, 2)
+
+# the page's start at the projected density, and its tangent there: the sum of
+# grad is the derivative along a uniform change of rho, divided by the slope of
+# the filter and projection to put it against the projected density
+uniform = jnp.full(grid.shape, start)
+_, dtilde = jax.jvp(
+    lambda r: design.project(blur(r), beta=beta), (uniform,), (jnp.ones_like(uniform),)
+)
+x0 = float(np.mean(design.project(blur(uniform), beta=beta)))
+y0, slope = float(value), float(np.sum(grad)) / float(np.mean(dtilde))
+
+# the centre of the interpolation window: the sheet's admittance sigma t / 2 equals
+# the vacuum's, over ten decades of contrast
+eta0 = physical_constants["characteristic impedance of vacuum"][0]
+centre = 1.0 - np.log10(eta0 * 5.8e7 * 2e-6 / 2) / 10
+
+# check the adjoint against a central difference of the page's own objective at
+# uniform rho = 0.5 +- h. Its error is about h^2 |f'''| / 6 (truncation) plus
+# eps |f| / h (round-off, eps about 1e-12 of the direct solves); the transition of f
+# is about 0.03 wide in rho, so the truncation is about 2e2 h^2 of the slope
+# (2e-2 at h = 1e-2, 2e-4 at 1e-3), against round-off of about 4e-10 at 1e-3.
+exact = float(np.sum(grad))
+for h in (1e-2, 1e-3):
+    values = []
+    for sign in (1.0, -1.0):
+        gfem.release_memory()  # each evaluation afresh
+        values.append(float(objective(jnp.full(grid.shape, start + sign * h), beta)))
+    difference = (values[0] - values[1]) / (2 * h)
+    print(f"h={h:g}: adjoint {exact:.6e}, central {difference:.6e}")
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for k, f in enumerate(problem.frequency):
+    ax.plot(density, curves[:, k], "o-", markersize=3.5, label=f"{f / 1e9:g} GHz")
+ax.axvline(centre, color="#262626", lw=0.9, ls="--")
+ax.plot([x0], [y0], "o", color="#262626", markersize=5)
+ax.plot(
+    [x0 - 0.12, x0 + 0.12],
+    [y0 - 0.12 * slope, y0 + 0.12 * slope],
+    color="#262626",
+    lw=1.2,
+    label="start and tangent (8 GHz objective)",
+)
+ax.set(
+    xlabel=r"projected density $\tilde\rho$", ylabel=r"$|S_{21}|^2$", ylim=(-0.02, 1.02)
+)
+ax.legend(loc="center left")
+plt.show()
+```
+:::
 
 `LayerGrid` on a surface needs every face horizontal (normal along mesh z) and
 maps pixels to faces by bilinear interpolation at the face centroids

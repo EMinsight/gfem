@@ -87,8 +87,53 @@ dressed = quantum.dressed_modes(omega, participation, inductance=7.5e-9)
 shift_hz = dressed.dispersive_shift[0, 1] / (2 * np.pi)
 ```
 
-```{recipe-figure} quantum-metrics
+:::{recipe-figure} quantum-metrics
+```python
+# re-solve the page's model with the junction's inductance swept; the qubit is the
+# mode with the larger junction participation (above about 6.15 GHz the readout
+# is nearer the target and comes first), `dressed_modes` gets it first
+inductance_nh = (6.0, 7.0, 7.5, 8.0, 9.0, 10.0, 11.0, 12.0)  # includes the page's L_J
+qubit_ghz, chi_exact, chi_first = [], [], []
+for l_nh in inductance_nh:
+    port = gfem.LumpedPort("jj", "junction", "+x", inductance=l_nh * 1e-9)
+    swept = gfem.solve(model.replace(ports=[port]), problem)
+    share = np.asarray(swept.participation["jj"])
+    order = [int(np.argmax(np.abs(share))), int(np.argmin(np.abs(share)))]
+    kwargs = {"inductance": l_nh * 1e-9}
+    exact = quantum.dressed_modes(
+        np.asarray(swept.omega)[order], share[order], **kwargs
+    )
+    approx = quantum.dressed_modes(
+        np.asarray(swept.omega)[order], share[order], method="first_order", **kwargs
+    )
+    qubit_ghz.append(float(np.real(exact.omega[0])) / (2 * np.pi) / 1e9)
+    chi_exact.append(float(exact.dispersive_shift[0, 1]) / (2 * np.pi) / 1e6)
+    chi_first.append(float(approx.dispersive_shift[0, 1]) / (2 * np.pi) / 1e6)
+page_chi_mhz = float(chi) / (2 * np.pi) / 1e6  # the page's own, at 7.5 nH
+page_ghz = qubit_ghz[inductance_nh.index(7.5)]
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(qubit_ghz, chi_exact, "o-", markersize=4, label="diagonalized")
+ax.plot(qubit_ghz, chi_first, "s--", markersize=3.5, label="first order")
+ax.plot(
+    [page_ghz],
+    [page_chi_mhz],
+    "o",
+    color="#262626",
+    markersize=7,
+    markerfacecolor="none",
+    label="page, 7.5 nH",
+)
+ax.set(xlabel="dressed qubit frequency (GHz)", ylabel=r"$\chi/2\pi$ (MHz)")
+ax.legend(loc="best")
+plt.show()
+```
+:::
 
 `inductance` is the junction's `L_J`, the value its `LumpedPort` was given;
 the Josephson energy is `E_J = (ħ/2e)² / L_J`.
