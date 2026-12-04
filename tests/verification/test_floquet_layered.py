@@ -13,6 +13,7 @@ baseline: the same cell and order with no stack, against its own closed form.
 
 import math
 from pathlib import Path
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -279,7 +280,7 @@ def test_a_material_field_face_over_a_stack_is_refused(mesh):
     stack = _stack(1.0, [(4.0, 0.0, 0.15)], 2.25, 0.2)
     model = _model(mesh, 1.0, stack)
     with pytest.raises(NotImplementedError, match="MaterialField"):
-        _face(model, gfem.MaterialField(eps_r=1.0))
+        _face(model, gfem.MaterialField(eps_r=jnp.ones(1)))
 
 
 def test_a_ground_plane_beyond_the_face_is_refused(mesh):
@@ -428,7 +429,8 @@ def _f2_mesh(directory, below, t0):
         )
     )
     y = np.linspace(0.0, pc.F2_A[1], 3)
-    z, regions = [0.0], []
+    z: list[Any] = [0.0]
+    regions = []
     for name, thickness, cells in [*below, ("sub", pc.F2_D + t0, 2)]:
         top = z[-1] + thickness
         z += list(np.linspace(z[-1], top, cells + 1)[1:])
@@ -552,7 +554,7 @@ def test_a_traced_layer_value_is_refused_naming_the_leaf():
         layer = types.SimpleNamespace(
             eps_r=eps, mu_r=1.0, tan_delta=0.0, conductivity=0.0
         )
-        _check_leaves("lead", "z_min", [layer], [2])
+        _check_leaves("lead", "z_min", [cast("gfem.Material", layer)], [2])
         return eps
 
     with pytest.raises(
