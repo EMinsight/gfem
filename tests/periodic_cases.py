@@ -1499,11 +1499,18 @@ RIDGE_W0 = 0.25  # the nominal width, 1092 tetrahedra
 RIDGE_FREQUENCY = C0 / 1.0e-6
 
 
-def ridge_mesh(directory: Path, w: float = RIDGE_W0) -> gfem.Mesh:
+def ridge_mesh(
+    directory: Path,
+    w: float = RIDGE_W0,
+    below: tuple[tuple[str, float], ...] = (),
+) -> gfem.Mesh:
     """The ridge cell of width ``w`` (um), cells ``(3 + 2 x 2, 2, ...)``.
 
     Regions "substrate", "atom", "air"; faces "x_min", ..., "z_max" plus the
-    interfaces "base", "atom_top" and "sidewall".
+    interfaces "base", "atom_top" and "sidewall". ``below`` lists ``(region,
+    thickness um)`` layers meshed under the substrate (from the substrate
+    down, 0.1 um cells at most), whose bottom is then "z_min"; the substrate's
+    own bottom is at z = 0 either way.
     """
     lo, hi = RIDGE_PITCH / 2 - w / 2, RIDGE_PITCH / 2 + w / 2
     ex = np.concatenate(
@@ -1514,13 +1521,16 @@ def ridge_mesh(directory: Path, w: float = RIDGE_W0) -> gfem.Mesh:
         ]
     )
     ey = np.array([0.0, 0.08, 0.16])
+    depth = [0.0]
+    for _, t in below:
+        depth.append(depth[-1] - t)
     zs = [
-        0.0,
+        *depth[::-1],
         RIDGE_SUB,
         RIDGE_SUB + RIDGE_HEIGHT,
         RIDGE_SUB + RIDGE_HEIGHT + RIDGE_AIR,
     ]
-    ez = [0.0]
+    ez = [zs[0]]
     for z0, z1 in itertools.pairwise(zs):
         ez += list(np.linspace(z0, z1, max(1, round((z1 - z0) / 0.1)) + 1)[1:])
     ez = np.array(ez)
@@ -1528,12 +1538,14 @@ def ridge_mesh(directory: Path, w: float = RIDGE_W0) -> gfem.Mesh:
     top = RIDGE_SUB + RIDGE_HEIGHT
 
     def volume(c):
+        if c[2] < 0.0:
+            return below[int(np.searchsorted(-np.array(depth), -c[2]) - 1)][0]
         if c[2] < RIDGE_SUB:
             return "substrate"
         return "atom" if lo < c[0] < hi and c[2] < top else "air"
 
     def surface(c):
-        for axis, (a, b) in enumerate(((0, RIDGE_PITCH), (0, ey[-1]), (0, ez[-1]))):
+        for axis, (a, b) in enumerate(((0, RIDGE_PITCH), (0, ey[-1]), (zs[0], ez[-1]))):
             if abs(c[axis] - a) < eps:
                 return "xyz"[axis] + "_min"
             if abs(c[axis] - b) < eps:
@@ -1542,10 +1554,14 @@ def ridge_mesh(directory: Path, w: float = RIDGE_W0) -> gfem.Mesh:
             return "base"
         if abs(c[2] - top) < eps:
             return "atom_top"
+        for k, z in enumerate(depth[:-1]):
+            if abs(c[2] - z) < eps:
+                return f"below_{k}"
         return "sidewall"
 
     cell = sm.structured((ex, ey, ez), volume, surface)
-    path = sm.write_msh22(directory / f"ridge_{w:.6f}.msh", cell)
+    tag = "".join(f"_{name}" for name, _ in below)
+    path = sm.write_msh22(directory / f"ridge_{w:.6f}{tag}.msh", cell)
     return gfem.Mesh.from_gmsh(path, length_unit="um")
 
 

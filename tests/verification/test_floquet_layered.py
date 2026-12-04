@@ -506,6 +506,102 @@ def test_a_layered_exterior_equals_the_same_layers_meshed(tmp_path):
             assert abs(lay - value) <= F1_AIRY_TOL, (pol, entry)
 
 
+# --- T4: a cell response over a layered exterior, against the layers meshed -------
+
+#: The ridge cell over a film (eps 3, `F1_FILM` thick) on its glass substrate
+#: (`F1_T0` of it below the face), over a half-space medium of eps 1: as a
+#: background beyond the face, and as meshed layers under it with a gap of
+#: eps 1 of `F1_GAP` between the film and the face.
+#: |layered - meshed| of S, the largest entry over the four ports, and of dS/dp
+#: (per um of width): 2.1e-5 and 2.1e-4 at order 3 (1.7e-5 of the largest
+#: derivative, 12.0: the two share the ridge and differ by the meshed
+#: exterior's discretization), times 10 rounded up. At order 2 they are 1.8e-3
+#: and 1.7e-2: the exterior's cells, not the gradient, set them. The same cell
+#: with no layers differs by 1.7 and 24, so neither tolerance admits it.
+RIDGE_S_TOL = 3e-4
+RIDGE_DS_TOL = 3e-3
+RIDGE_OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct", threads=2)
+
+
+def _ridge_cell(mesh, materials, offset, background=None):
+    ports = [
+        gfem.FloquetPort(f"{side} {pol}", face, polarization=pol, offset=off * UM)
+        for side, face, off in (
+            ("sub", "z_min", offset),
+            ("air", "z_max", pc.RIDGE_AIR),
+        )
+        for pol in POLARIZATIONS
+    ]
+    base = gfem.Model(
+        mesh,
+        materials=materials,
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+        ports=ports,
+        background=background,
+    )
+    morph = gfem.shape.boundary_morph(base, "sidewall", grows="atom")
+    width = jnp.asarray(pc.ridge_width_map(morph))
+
+    def make_cell(p, dp):
+        return base.replace(mesh=morph((p - pc.RIDGE_W0 + dp) * UM * width))
+
+    return make_cell
+
+
+def test_a_cell_response_over_a_layered_exterior_equals_the_layers_meshed(tmp_path):
+    (tmp_path / "meshed").mkdir()
+    layered = pc.ridge_mesh(tmp_path)
+    meshed = pc.ridge_mesh(
+        tmp_path / "meshed",
+        below=(("substrate", F1_T0), ("film", F1_FILM), ("hs", F1_GAP)),
+    )
+    materials = _f1_materials()
+    cell = {
+        "substrate": gfem.Material(eps_r=pc.RIDGE_EPS_SUB),
+        "atom": gfem.Material(eps_r=pc.RIDGE_EPS),
+        "air": gfem.Material(),
+    }
+    stack = gfem.Background(
+        [materials["hs"], materials["film"], cell["substrate"]],
+        interfaces=-np.array([F1_T0 + F1_FILM, F1_T0]) * UM,
+    )
+
+    def response(make_cell):
+        return gfem.diffraction.cell_response(
+            make_cell,
+            [pc.RIDGE_W0],
+            frequency=[pc.RIDGE_FREQUENCY],
+            excite=["sub TE", "sub TM"],
+            options=RIDGE_OPTIONS,
+        )
+
+    # the layered ports sit on the half-space medium's interface and the meshed
+    # ones F1_GAP below it: the gap's offset refers them back
+    one = response(_ridge_cell(layered, cell, 0.0, stack))
+    other = response(
+        _ridge_cell(
+            meshed, cell | {"film": materials["film"], "hs": materials["hs"]}, F1_GAP
+        )
+    )
+    plain = response(_ridge_cell(layered, cell, 0.0))
+    s_gap = np.abs(np.asarray(one.values) - np.asarray(other.values)).max()
+    d_gap = np.abs(np.asarray(one.derivative) - np.asarray(other.derivative)).max()
+    assert s_gap <= RIDGE_S_TOL
+    assert d_gap <= RIDGE_DS_TOL
+    # the layers matter: without them S and dS/dp are far from the meshed ones
+    assert (
+        np.abs(np.asarray(plain.values) - np.asarray(other.values)).max()
+        > 100 * RIDGE_S_TOL
+    )
+    assert (
+        np.abs(np.asarray(plain.derivative) - np.asarray(other.derivative)).max()
+        > 100 * RIDGE_DS_TOL
+    )
+
+
 # --- T4: guided orders over a waveguide layer ----------------------------------------
 
 #: F2 over an eps 5.76 waveguide layer of 0.1 um, 0.1 um beyond the face and

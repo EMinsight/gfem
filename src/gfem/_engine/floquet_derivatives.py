@@ -250,7 +250,9 @@ def order_derivatives(
     Raises:
         NonDifferentiableError: A modelled order has :math:`\gamma_o=0`
             exactly at a frequency: the derivative is infinite there, and the
-            forward carries the order as a constraint row.
+            forward carries the order as a constraint row. Also in a layer
+            between the face and the half-space medium, where the forward takes
+            the layer's limit.
     """
     _guard_grazing(
         surface_orders,
@@ -258,6 +260,7 @@ def order_derivatives(
         "move the wave vector or the frequency off the anomaly, or wrap "
         "problem.wave_vector in jax.lax.stop_gradient",
     )
+    _guard_interior_grazing(surface_orders)
     frame = surface_orders.face.frame
     kappa = surface_orders.rows.wave_vector
     in_plane = (kappa @ frame[0])[..., None] * frame[0] + (kappa @ frame[1])[

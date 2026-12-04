@@ -4339,22 +4339,44 @@ def _out_excited_port_behind_an_absorbing_half_space(request):
     gfem.solve(model, gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["T_TE"]))
 
 
-def _out_traced_wave_vector_over_a_layered_floquet_exterior(request):
-    # layers beyond a Floquet face enter the orders and the port reference: a
-    # traced Bloch wave vector has no derivative of them
+def _out_plane_on_a_floquet_face_with_held_nodes(request):
+    # a plane at the face's height leaves the face layer's rest no length to
+    # move: the nodes must move with the plane
     model = request.getfixturevalue("floquet_cell")
-    layered = model.replace(
-        background=gfem.Background(
-            [gfem.Material(), model.materials["sub"]], interfaces=[-1e-7]
-        )
-    )
-    k = layered.bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.3)
+    k = model.bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.3)
 
-    def objective(v):
-        problem = gfem.Driven(frequency=pc.F1_FREQUENCY, wave_vector=v, excite=["R_TE"])
+    def objective(planes):
+        layered = model.replace(
+            background=gfem.Background(
+                [gfem.Material(), model.materials["sub"]], interfaces=planes
+            )
+        )
+        problem = gfem.Driven(frequency=pc.F1_FREQUENCY, wave_vector=k, excite=["R_TE"])
         return jnp.sum(jnp.abs(gfem.solve(layered, problem).s.values))
 
-    jax.grad(objective)(jnp.asarray(k))
+    jax.grad(objective)(jnp.asarray([0.0]))
+
+
+def _out_layer_of_a_floquet_exterior_at_grazing(request):
+    # kappa = k0 / 2 and a film of eps 1/4: gamma^2 = kappa^2 - k0^2 eps is
+    # exactly 0 (every operation is a scaling by a power of 2)
+    model = request.getfixturevalue("floquet_cell")
+    k0 = 2 * math.pi * pc.F1_FREQUENCY / pc.C0
+    k = jnp.asarray([0.5 * k0, 0.0, 0.0])
+    materials = [
+        gfem.Material(),
+        gfem.Material(eps_r=0.25),
+        model.materials["sub"],
+    ]
+
+    def objective(planes):
+        layered = model.replace(
+            background=gfem.Background(materials, interfaces=planes)
+        )
+        problem = gfem.Driven(frequency=pc.F1_FREQUENCY, wave_vector=k, excite=["R_TE"])
+        return jnp.sum(jnp.abs(gfem.solve(layered, problem).s.values))
+
+    jax.grad(objective)(jnp.asarray([-2e-7, -1e-7]))
 
 
 def _anisotropic_field(_model):
@@ -5345,10 +5367,24 @@ OUT_OF_SCOPE = [
         ),
     ),
     (
-        "driven x wave vector over a layered Floquet exterior",
-        _out_traced_wave_vector_over_a_layered_floquet_exterior,
-        gfem.NonDifferentiableError,
-        r"layers lie beyond the face.*traced by JAX",
+        "driven x plane on a Floquet face with held nodes",
+        _out_plane_on_a_floquet_face_with_held_nodes,
+        HOST,
+        (
+            r"NonDifferentiableError: gfem cannot differentiate a Driven solve "
+            r"with respect to the background stack's planes with the mesh nodes "
+            r"held: a plane lies on the face of Floquet surface 'z_min'"
+        ),
+    ),
+    (
+        "driven x layer of a Floquet exterior at grazing",
+        _out_layer_of_a_floquet_exterior_at_grazing,
+        HOST,
+        (
+            r"NonDifferentiableError: the derivative of the layered exterior of "
+            r"surface 'z_min' cannot be taken here: the diffraction order \(0, 0\) "
+            r"is exactly grazing \(gamma = 0\) in layer 0"
+        ),
     ),
     (
         "Floquet port x excited port behind an absorbing half-space",

@@ -976,3 +976,37 @@ def test_the_loss_derivative_a_silent_zero_would_hide_is_not_zero():
     real = np.abs(np.asarray(_stack_jvp(p, "eps1", 1.0).lam_in)).max()
     loss = np.abs(np.asarray(_stack_jvp(p, "eps1", 1j).lam_in)).max()
     assert loss > 0.1 * real
+
+
+def _grazing_table(eps_film):
+    """A stub order table: one frequency, one modelled order, a film then the end."""
+    import types
+
+    kappa = np.array([[1.0]])
+    k0 = np.array([1.0])
+    layers = ((np.array([[eps_film, 1.0]]), np.ones((1, 2))), np.array([0.1, 0.2]))
+    rows = types.SimpleNamespace(
+        gamma=np.array([[1.0]]), orders=[(1, 0)], frequency=np.array([1.0e14])
+    )
+    face = types.SimpleNamespace(surface="z_min")
+    return types.SimpleNamespace(
+        layers=layers,
+        exterior_inputs=(kappa, k0),
+        modelled=np.array([True]),
+        rows=rows,
+        face=face,
+        infinite=np.zeros((1, 1, 2), bool),
+    )
+
+
+def test_a_layer_between_the_face_and_the_end_at_exact_grazing_is_refused():
+    # gamma^2 = kappa^2 - k0^2 eps mu is exactly 0 in the film: the forward takes
+    # the layer's limit there, which is not the limit of the derivative
+    from gfem._engine.floquet_derivatives import _guard_interior_grazing
+
+    _guard_interior_grazing(_grazing_table(1.25))
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"diffraction order \(1, 0\) is exactly grazing \(gamma = 0\) in layer 0",
+    ):
+        _guard_interior_grazing(_grazing_table(1.0))

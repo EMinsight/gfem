@@ -454,7 +454,8 @@ HALF_SPACE_RAISES = {
     "driven x permittivity law of a Floquet port's half-space": (
         "NonDifferentiableError"
     ),
-    "driven x wave vector over a layered Floquet exterior": "NonDifferentiableError",
+    "driven x plane on a Floquet face with held nodes": "NonDifferentiableError",
+    "driven x layer of a Floquet exterior at grazing": "NonDifferentiableError",
     "Floquet port x excited port behind an absorbing half-space": "ValueError",
     "Floquet port x anisotropic half-space": "NotImplementedError",
     "Floquet port x blended half-space": "NotImplementedError",

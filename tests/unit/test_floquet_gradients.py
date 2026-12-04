@@ -1539,10 +1539,10 @@ class _F3Cell:
     first) and a rigid motion of the substrate face's nodes along z (m).
     """
 
-    def __init__(self, mesh):
+    def __init__(self, mesh, t0=F3_T0):
         layers = _f3_layers()
         self.layers = layers
-        self.planes0 = np.array([-(F3_T0 + F3_FILM), -F3_T0])
+        self.planes0 = np.array([-(t0 + F3_FILM), -t0])
         base = pc.f2(mesh, ports=[])
         first = base.replace(
             background=gfem.Background(layers, interfaces=self.planes0)
@@ -1556,6 +1556,7 @@ class _F3Cell:
             )
         ]
         self.model = base.replace(ports=ports)
+        self.mesh = mesh
         self.face = np.flatnonzero(np.asarray(mesh.imported_nodes)[:, 2] == 0.0)
         rng = np.random.default_rng(11)
         shape = (len(ports), len(F3_EXCITE))
@@ -1696,3 +1697,64 @@ def test_a_translation_of_the_face_matches_differences_and_needs_both_terms(
     slide = _f3_along(f3_cell, planes=(1.0, 1.0), dz=1.0)
     together = _f3_fd(f3_cell, slide, h)
     assert abs(node - together) < GATE * max(abs(node), abs(together))
+
+
+@pytest.fixture(scope="module")
+def f3_flush(f3_cell):
+    """The film cell with the film's interface on the face (the face layer's rest 0)."""
+    return _F3Cell(f3_cell.mesh, t0=0.0)
+
+
+def test_a_plane_on_the_face_with_held_nodes_is_refused_by_name(f3_flush):
+    x0 = f3_flush.x0()
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=r"NonDifferentiableError: gfem cannot differentiate a Driven solve "
+        r"with respect to the background stack's planes with the mesh nodes held: "
+        r"a plane lies on the face of Floquet surface 'z_min'",
+    ):
+        jax.grad(f3_flush.solve, argnums=1)(*x0)
+
+
+def test_a_plane_moved_with_the_face_keeps_its_place_and_differentiates(f3_flush):
+    # the plane and the face's nodes move together: the face layer's rest stays
+    # 0, and the gradient is that of the joint motion, whose derivative has no
+    # one-sided part
+    x0 = f3_flush.x0()
+    _, g_planes, g_dz = jax.grad(f3_flush.solve, argnums=(0, 1, 2))(*x0)
+    table = f3_flush.table()
+    h = STEP * f3_flush.length_height(table)
+    joint = _f3_along(f3_flush, planes=(0.0, 1.0), dz=1.0)
+    fd = _f3_fd(f3_flush, joint, h)
+    got = float(g_planes[1] + g_dz)
+    assert abs(got - fd) < GATE * abs(fd)
+
+
+def test_the_face_medium_over_a_film_matches_differences(f3_cell):
+    # the substrate's eps_r moves the face layer's rest as well as the orders,
+    # the Robin weight and the port reference: the film and the half-space
+    # medium beyond stay what they are
+    background = gfem.Background(f3_cell.layers, interfaces=f3_cell.planes0)
+    problem = gfem.Driven(F0, wave_vector=f3_cell.k, excite=list(F3_EXCITE))
+    memo = {}
+
+    def objective(eps):
+        key = None if isinstance(eps, jax.core.Tracer) else float(eps)
+        if key in memo:
+            return memo[key]
+        model = _uniform(f3_cell.model.replace(background=background), "sub", eps_r=eps)
+        s = gfem.solve(model, problem, options=SERIAL).s.values[0]
+        out = jnp.sum(jnp.real(f3_cell.w * s)) + jnp.sum(f3_cell.w2 * jnp.abs(s) ** 2)
+        if key is not None:
+            memo[key] = out
+        return out
+
+    eps0 = jnp.asarray(pc.F1_EPS_SUB)
+    table = f3_cell.table()
+    kappa, k0, _ = f3_cell.media(table)
+    # L in eps: the distance to an order's light line in the face's medium, the
+    # nearest being (1, 0) at (1.256)^2 = 1.58, 0.67 below 2.25
+    length = float(np.abs(float(eps0) - (kappa / k0) ** 2).min())
+    fd = derivative(objective, eps0, jnp.asarray(1.0), STEP * length)
+    grad = float(jax.grad(objective)(eps0))
+    assert abs(grad - fd) < GATE * abs(fd)
