@@ -41,5 +41,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "ae6d0151435eac4311f986830af6ffebcdcf7ff0393be3a0b79a22fedcd1fa5f",
+  "draw": "7a4bfd5157a152dac38c4bc8f7ef39b5d12a64aaa5839641a9de93fdcf501387",
+  "script": "a532497b8bd60a2df8494568567bea7426d12cf86029c9d3b4268a4a515cf4ce",
+  "files": {
+   "docs/tutorials/data/sphere.msh": "4ab8a9b56db88c7572aa6a0a5afe4f0944dce76cd91a4d67961f60a7c8f59b6b"
+  }
+ }
 }

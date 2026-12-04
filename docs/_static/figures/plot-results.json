@@ -1,0 +1,86 @@
+{
+ "figure": "plot-results",
+ "format": "png",
+ "size_px": [
+  600,
+  614
+ ],
+ "alt": "Three panels drawn by gfem.plot from one solved line: the field on a plane as an image, the in-plane vectors of the same field as arrows, and the field along a cut as a curve",
+ "axes": [
+  {
+   "x": "x (mm)",
+   "y": "y (mm)"
+  },
+  {
+   "x": "x (mm)",
+   "y": "y (mm)"
+  },
+  {
+   "x": "x (mm)",
+   "y": "Re Ez (V/m)"
+  },
+  {
+   "x": null,
+   "y": "Re Ez (V/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -10103.094066417887,
+   "vmax": 10103.094066417887,
+   "norm": "linear",
+   "data_max": 10103.094066417887,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "Re Ez (V/m)",
+   "drawn_vmin": -10103.094066417887,
+   "drawn_vmax": 10103.094066417887
+  }
+ ],
+ "vectors": [
+  {
+   "style": "quiver",
+   "complex": true,
+   "phase": 0.0,
+   "colour": "ink"
+  }
+ ],
+ "media": [],
+ "sources": {
+  "code": "04250e3b3e9e5575ad5e1cdc9b388d00cc0a2d6702dc420b82243775fc7a23fc",
+  "draw": null,
+  "script": "57e92660ebca7ef3153df41dbe82b964b727464594af2601c55824d169463f15",
+  "files": {
+   "docs/tutorials/data/line.msh": "a08f23ededbdecfa1ef42d913a13ed5bddb4f0e96e7c87a7052b99b3294cef97"
+  }
+ }
+}

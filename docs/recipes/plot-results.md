@@ -116,6 +116,9 @@ curve = gfem.plot.field(cut, ax=bottom)
 fig.savefig("ez.png")
 ```
 
+:::{recipe-figure} plot-results
+:::
+
 - A complex sample is drawn as its real part at the instant $\phi = \omega t$,
   $\mathrm{Re}(F e^{i\phi})$, with `phase=` in radians (zero by default, the
   peak instant after `phase="peak"`). The colour limits are $\pm\max|F|$ so

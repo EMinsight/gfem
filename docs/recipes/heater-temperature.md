@@ -110,8 +110,44 @@ mean rise: core 12.074 K, heater 31.508 K
 core temperature: 312.074 K
 ```
 
-```{recipe-figure} heater-temperature
+:::{recipe-figure} heater-temperature
+```python
+x = np.linspace(-8e-6, 8e-6, 161)  # m
+y = np.linspace(-10e-6, 2.8e-6, 129)
+temperature = gfem.sample(steady.temperature, x=x, y=y, z=mesh.section_thickness / 2)
+# The heat flux -k grad T, with k (W/m/K) painted layer by layer: (x0, x1, y0, y1, k) in um.
+k = np.zeros(temperature.values.shape)
+for x0, x1, y0, y1, value in (
+    (-20, 20, -15.14, -2, 148.0),  # substrate
+    (-20, 20, -2, 2.86, 1.38),  # box and cladding
+    (-0.25, 0.25, 0.0, 0.22, 90.0),  # core
+    (-1.0, 1.0, 2.22, 2.36, 28.0),  # heater
+):
+    k[np.ix_((y >= y0 * 1e-6) & (y <= y1 * 1e-6), (x >= x0 * 1e-6) & (x <= x1 * 1e-6))] = value
+dt_dy, dt_dx = np.gradient(temperature.values, y, x)
+flux = gfem.FieldSample(
+    np.stack([-k * dt_dx, -k * dt_dy, 0 * k], axis=-1),
+    x=x, y=y, z=temperature.z, dims=temperature.dims, quantity="q", unit="W/m^2",
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(temperature, ax=ax)
+image.colorbar.set_label("temperature (K)")
+gfem.plot.arrows(flux, ax=ax)
+for x0, y0, width, height in ((-0.25e-6, 0, 0.5e-6, 0.22e-6), (-1e-6, 2.22e-6, 2e-6, 0.14e-6)):
+    ax.add_patch(Rectangle((x0, y0), width, height, fill=False, lw=0.8))
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 
 - `steady.temperature` is absolute, in K. `steady.rise` is the {term}`temperature rise` above the {term}`source-free temperature`, the temperature with every source off.
