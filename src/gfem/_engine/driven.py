@@ -4401,7 +4401,8 @@ class DrivenRule:
             diffraction_orders=self._diffraction_orders(out.rows),
             modelled_orders=(
                 ()
-                if self._faces  # traced: the host orders are not read here
+                if self._faces or not _floquet.floquet_surfaces(model.ports)
+                # traced, or no Floquet face: the host orders are not read here
                 else tuple(
                     (surface, tuple(table.orders))
                     for surface, table in self.orders.items()
