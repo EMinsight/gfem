@@ -457,8 +457,21 @@ HALF_SPACE_RAISES = {
     "driven x plane on a Floquet face with held nodes": "NonDifferentiableError",
     "driven x layer of a Floquet exterior at grazing": "NonDifferentiableError",
     "Floquet port x excited port behind an absorbing half-space": "ValueError",
-    "Floquet port x anisotropic half-space": "NotImplementedError",
+    "Floquet port x biaxial half-space": "NotImplementedError",
+    "Floquet port x tilted half-space": "NotImplementedError",
+    "driven x fixed-angle sweep x transverse-isotropic half-space": "ValueError",
+    "driven x wave vector of a transverse-isotropic half-space": (
+        "NonDifferentiableError"
+    ),
+    "driven x principal values of a transverse-isotropic half-space": (
+        "NonDifferentiableError"
+    ),
+    "Model.bloch_wave_vector x transverse-isotropic half-space": "ValueError",
     "Floquet port x blended half-space": "NotImplementedError",
+    **{
+        f"{who} x transverse-isotropic half-space": "NotImplementedError"
+        for who in ("angle_sweep", "effective_medium", "cell_response")
+    },
     **{
         f"{who} x traced medium behind a Floquet face": "NonDifferentiableError"
         for who in (

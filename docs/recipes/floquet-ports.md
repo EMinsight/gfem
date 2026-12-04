@@ -308,7 +308,7 @@ active_reflection = scan["feed", "feed"][0]
 ## Check your results
 
 - **Power balance.** For a lossless cell the efficiencies of every propagating
-  order on both faces add up to 1 in each excited column;
+  order on both faces add up to 1 per excited column;
   `gfem.diffraction.power_balance` refuses an undeclared order.
 - **Reciprocity.** A reversed wave takes order $(m, n)$ to $(-m, -n)$. With
   $\sigma = -1$ for an order with $\boldsymbol{\kappa} \neq 0$ and $+1$ otherwise,
@@ -319,13 +319,12 @@ active_reflection = scan["feed", "feed"][0]
 - **Moving a face.** Moving an open face with `offset` grown by the same
   distance leaves S unchanged.
 
-How gfem itself is checked: {doc}`../verification`.
-
 ## Limits
 
-- **The half-space.** A Floquet face's medium is homogeneous, isotropic,
-  passive, or layers of one (`Background`), else `NotImplementedError`;
-  absorbing: read, never excited.
+- **The half-space.** A face's medium is homogeneous, passive and
+  isotropic or transverse-isotropic about the face normal, or layers of
+  isotropic ones (`Background`), else `NotImplementedError`; absorbing: read,
+  never excited.
 - **Two pairs.** Model a 1D grating as a thin cell paired along the lines too.
 - **Which problems.** Only the uniform driven sweep, on `direct` or
   `bddc_gmres`; the adaptive sweep, PETSc, GPU, MPI, refinement and eigenmode

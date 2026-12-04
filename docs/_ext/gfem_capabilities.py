@@ -584,8 +584,13 @@ RAISES_LABELS = {
         "A Floquet port behind an absorbing half-space as the excited port "
         "(light enters from another face)"
     ),
-    "Floquet port x anisotropic half-space": (
-        "A Floquet port with an anisotropic medium behind its face"
+    "Floquet port x biaxial half-space": (
+        "A Floquet port with a medium behind its face whose values differ "
+        "across the face normal (biaxial)"
+    ),
+    "Floquet port x tilted half-space": (
+        "A Floquet port with a medium behind its face whose principal axis is "
+        "off the face normal (tilted)"
     ),
     "Floquet port x blended half-space": (
         "A Floquet port with a blended `MaterialField` behind its face"
@@ -605,6 +610,36 @@ RAISES_LABELS = {
     ),
     "cell_response x traced medium behind a Floquet face": (
         "`gfem.diffraction.cell_response`, with the medium behind a face traced"
+    ),
+    "angle_sweep x transverse-isotropic half-space": (
+        "`gfem.diffraction.angle_sweep` (so `emissivity`) over a "
+        "transverse-isotropic half-space (one index per polarization)"
+    ),
+    "effective_medium x transverse-isotropic half-space": (
+        "`gfem.diffraction.effective_medium` over a transverse-isotropic half-space"
+    ),
+    "cell_response x transverse-isotropic half-space": (
+        "`gfem.diffraction.cell_response` over a transverse-isotropic half-space"
+    ),
+    "driven x fixed-angle sweep x transverse-isotropic half-space": (
+        "A fixed-angle sweep (`wave_vector_frequency`) that excites a Floquet "
+        "port behind a transverse-isotropic half-space"
+    ),
+    "driven x wave vector of a transverse-isotropic half-space": (
+        "Driven S-parameters, with respect to the wave vector, with a "
+        "transverse-isotropic half-space behind a Floquet port"
+    ),
+    "driven x principal values of a transverse-isotropic half-space": (
+        "Driven S-parameters, with respect to the principal values of a "
+        "transverse-isotropic half-space behind a Floquet port"
+    ),
+    "Model.bloch_wave_vector x transverse-isotropic half-space": (
+        "`gfem.Model.bloch_wave_vector` behind a transverse-isotropic "
+        "half-space, without `polarization`"
+    ),
+    "Model.bloch_wave_vector x traced angle behind a transverse-isotropic half-space": (
+        "`gfem.Model.bloch_wave_vector` behind a transverse-isotropic "
+        "half-space, with the angles traced"
     ),
     "driven x non-planar move of a Floquet port surface": (
         "Driven S-parameters, with respect to node coordinates that bend a "

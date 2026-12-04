@@ -885,7 +885,14 @@ class Model:
             )
         if face.anisotropic:
             return self._anisotropic_wave_vector(
-                face, surface, f, theta, phi, polarization, traced, owner
+                face,
+                surface,
+                f,
+                theta=theta,
+                phi=phi,
+                polarization=polarization,
+                traced=traced,
+                owner=owner,
             )
         # the medium behind the face is a uniform MaterialField's value, which
         # JAX may trace too: one expression of it and the angles
@@ -914,6 +921,7 @@ class Model:
         face: FloquetFace,
         surface: str,
         f: float,
+        *,
         theta: Any,
         phi: Any,
         polarization: str | None,

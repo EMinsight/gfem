@@ -95,18 +95,19 @@ def _solve(model, k, pol):
     return gfem.solve(model, problem, options=OPTIONS)
 
 
-def _entries(mesh, p, theta, phi, pol, incident=1.0):
+def _entries(mesh, p, theta, phi, pol, *, incident=1.0):
     bare = _model(mesh, _medium(p), incident)
     k = bare.bloch_wave_vector(
         "z_max", F, theta=math.radians(theta), phi=math.radians(phi)
     )
     model = _declare(bare, k)
     s = _solve(model, k, pol).s
-    column = f"z_max (0, 0) {pol}"
+    column, low = f"z_max (0, 0) {pol}", f"z_min (0, 0) {pol}"
     kt = float(np.linalg.norm(k))
     return (
         complex(s[column, column][0]),
-        complex(s[f"z_min (0, 0) {pol}", column][0]),
+        # no port at the far face where the order propagates in neither polarization
+        complex(s[low, column][0]) if low in s.ports else complex("nan"),
         kt,
     )
 
@@ -158,13 +159,13 @@ def dense_mesh(tmp_path_factory):
 def test_one_polarization_past_its_cone_is_totally_reflected(dense_mesh, case):
     p, ratio, passing, blocked = PAST_CONE[case]
     theta = math.degrees(math.asin(ratio / math.sqrt(DENSE)))
-    s11, s21, kt = _entries(dense_mesh, p, theta, 0.0, passing, DENSE)
+    s11, s21, kt = _entries(dense_mesh, p, theta, 0.0, passing, incident=DENSE)
     c11, c21 = _closed(p, kt, passing, incident=DENSE)
     assert abs(s11 - c11) <= S_TOL
     assert abs(s21 - c21) <= S_TOL
     # the blocked polarization: |r| = 1 (the lower medium's admittance is
     # imaginary), with the phase of the closed form
-    s11, _, kt = _entries(dense_mesh, p, theta, 0.0, blocked, DENSE)
+    s11, _, kt = _entries(dense_mesh, p, theta, 0.0, blocked, incident=DENSE)
     c11, _ = _closed(p, kt, blocked, incident=DENSE)
     assert abs(c11) == pytest.approx(1.0, rel=1e-12, abs=0)
     assert abs(s11 - c11) <= S_TOL
@@ -279,7 +280,7 @@ def test_bloch_wave_vector_refuses_traced_angles_behind_the_medium(mesh):
         jax.jacfwd(k)(0.3)
 
 
-def test_angle_sweep_refuses_the_medium(mesh, uniaxial):
+def test_angle_sweep_refuses_the_medium(uniaxial):
     with pytest.raises(
         NotImplementedError, match=r"angle_sweep: .*transverse-isotropic"
     ):
@@ -288,7 +289,7 @@ def test_angle_sweep_refuses_the_medium(mesh, uniaxial):
         )
 
 
-def test_a_fixed_angle_sweep_refuses_an_excited_face_of_the_medium(mesh, uniaxial):
+def test_a_fixed_angle_sweep_refuses_an_excited_face_of_the_medium(mesh):
     k = _model(mesh, _medium(CUT)).bloch_wave_vector(
         "z_min", F, theta=0.3, polarization="TE"
     )
@@ -339,7 +340,7 @@ def test_a_traced_principal_value_is_refused_by_name(mesh):
         jax.grad(lambda e: build(e).materials["low"].eps_r.sum())(5.0)
 
 
-def test_the_retrieval_refuses_the_medium(mesh, uniaxial):
+def test_the_retrieval_refuses_the_medium(uniaxial):
     result = gfem.solve(
         uniaxial,
         gfem.Driven(frequency=F, excite=["z_max (0, 0) TE"], keep_fields=False),
@@ -348,15 +349,13 @@ def test_the_retrieval_refuses_the_medium(mesh, uniaxial):
     with pytest.raises(
         NotImplementedError, match=r"effective_medium: .*transverse-iso"
     ):
-        gfem.diffraction.effective_medium(
-            result, "z_max (0, 0) TE", "z_min (0, 0) TE", model=uniaxial
-        )
+        gfem.diffraction.effective_medium(result, "z_max", "z_min", model=uniaxial)
 
 
 def test_the_cell_response_refuses_the_medium(uniaxial):
     with pytest.raises(NotImplementedError, match=r"cell_response: .*transverse-iso"):
         gfem.diffraction.cell_response(
-            lambda p, dp: uniaxial,
+            lambda _p, _dp: uniaxial,
             [0.0, 0.1],
             frequency=[F],
             excite=["z_max (0, 0) TE"],

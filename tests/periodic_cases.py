@@ -1001,6 +1001,7 @@ def uniaxial_fresnel(
     eps_t: complex,
     eps_n: complex,
     polarization: str,
+    *,
     mu_t: complex = 1.0,
     mu_n: complex = 1.0,
 ) -> tuple[complex, complex]:

@@ -4379,8 +4379,15 @@ def _out_layer_of_a_floquet_exterior_at_grazing(request):
     jax.grad(objective)(jnp.asarray([-2e-7, -1e-7]))
 
 
-def _anisotropic_field(_model):
-    return gfem.MaterialField(eps_r=np.array([1.0, 1.0, 2.0]), axes=np.eye(3))
+def _biaxial_field(_model):
+    return gfem.MaterialField(eps_r=np.array([1.0, 2.0, 3.0]), axes=np.eye(3))
+
+
+def _tilted_field(_model):
+    # the optic axis 0.3 rad off the face normal: it couples the polarizations
+    c, s = np.cos(0.3), np.sin(0.3)
+    axes = np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
+    return gfem.MaterialField(eps_r=np.array([1.0, 1.0, 2.0]), axes=axes)
 
 
 def _blended_field(model):
@@ -4399,6 +4406,64 @@ def _law_material(_model):
             terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
         )
     )
+
+
+def _uniaxial_cell(request):
+    """F1 with a transverse-isotropic medium (optic axis the normal) behind z_max."""
+    model = request.getfixturevalue("floquet_cell")
+    medium = gfem.Material(eps_r=(1.0, 1.0, 2.0))
+    return model.with_material("air", medium)
+
+
+def _out_transverse_isotropic_helper(request, call):
+    call(_uniaxial_cell(request))
+
+
+def _out_fixed_angle_sweep_of_a_transverse_isotropic_half_space(request):
+    model = _uniaxial_cell(request)
+    k = model.bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.2, polarization="TE")
+    problem = gfem.Driven(
+        frequency=[pc.F1_FREQUENCY, 1.05 * pc.F1_FREQUENCY],
+        wave_vector=k,
+        wave_vector_frequency=pc.F1_FREQUENCY,
+        excite=["R_TE"],
+    )
+    gfem.solve(model, problem)
+
+
+def _out_wave_vector_of_a_transverse_isotropic_half_space(request):
+    model = _uniaxial_cell(request)
+    problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE"])
+
+    def objective(k):
+        problem_k = dataclasses.replace(problem, wave_vector=k)
+        return jnp.sum(jnp.abs(gfem.solve(model, problem_k).s.values) ** 2)
+
+    jax.grad(objective)(jnp.asarray([1e6, 0.0, 0.0]))
+
+
+def _out_principal_values_of_a_transverse_isotropic_half_space(request):
+    model = request.getfixturevalue("floquet_cell")
+
+    def objective(e):
+        field = gfem.MaterialField(eps_r=jnp.stack([e, e, 2 * e]), axes=np.eye(3))
+        model.with_material("air", field)
+        return e
+
+    jax.grad(objective)(1.0)
+
+
+def _out_bloch_wave_vector_without_polarization(request):
+    _uniaxial_cell(request).bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.2)
+
+
+def _out_bloch_wave_vector_of_a_traced_angle(request):
+    model = _uniaxial_cell(request)
+    jax.grad(
+        lambda t: model.bloch_wave_vector(
+            "z_max", pc.F1_FREQUENCY, theta=t, polarization="TE"
+        )[0]
+    )(0.2)
 
 
 def _out_traced_floquet_half_space_helper(request, call):
@@ -5403,10 +5468,22 @@ OUT_OF_SCOPE = [
         )
         for what, make, error, match in (
             (
-                "anisotropic",
-                _anisotropic_field,
+                "biaxial",
+                _biaxial_field,
                 NotImplementedError,
-                r"region 'air' behind it has anisotropic eps_r or mu_r\.",
+                (
+                    r"region 'air' behind it has eps_r with different values across "
+                    r"the face normal\."
+                ),
+            ),
+            (
+                "tilted",
+                _tilted_field,
+                NotImplementedError,
+                (
+                    r"region 'air' behind it has a principal axis of eps_r that is not "
+                    r"along the face normal\."
+                ),
             ),
             (
                 "blended",
@@ -5453,6 +5530,69 @@ OUT_OF_SCOPE = [
         ),
         gfem.NonDifferentiableError,
         r"cell_response: the cell's design is traced by JAX",
+    ),
+    *(
+        (
+            f"{who} x transverse-isotropic half-space",
+            lambda request, call=call: _out_transverse_isotropic_helper(request, call),
+            NotImplementedError,
+            (
+                rf"{who}: the half-space medium behind surface 'z_max' \(region 'air'\) "
+                r"is transverse-isotropic"
+            ),
+        )
+        for who, call in (
+            (
+                "angle_sweep",
+                lambda m: gfem.diffraction.angle_sweep(
+                    m, [pc.F1_FREQUENCY], surface="z_max", theta=[0.1]
+                ),
+            ),
+            ("effective_medium", _solved_effective_medium),
+            ("cell_response", _traced_cell_response),
+        )
+    ),
+    (
+        "driven x fixed-angle sweep x transverse-isotropic half-space",
+        _out_fixed_angle_sweep_of_a_transverse_isotropic_half_space,
+        ValueError,
+        r"fixed-angle sweep \(wave_vector_frequency\).*transverse-isotropic",
+    ),
+    (
+        "driven x wave vector of a transverse-isotropic half-space",
+        _out_wave_vector_of_a_transverse_isotropic_half_space,
+        gfem.NonDifferentiableError,
+        (
+            r"the wave vector is traced, but the half-space medium behind surface "
+            r"'z_max' is transverse-isotropic"
+        ),
+    ),
+    (
+        "driven x principal values of a transverse-isotropic half-space",
+        _out_principal_values_of_a_transverse_isotropic_half_space,
+        gfem.NonDifferentiableError,
+        (
+            r"the eps_r of the half-space medium behind a Floquet face is given as "
+            r"principal values and traced by JAX"
+        ),
+    ),
+    (
+        "Model.bloch_wave_vector x transverse-isotropic half-space",
+        _out_bloch_wave_vector_without_polarization,
+        ValueError,
+        r"pass polarization='TE' or polarization='TM'",
+    ),
+    (
+        (
+            "Model.bloch_wave_vector x traced angle behind a transverse-isotropic "
+            "half-space"
+        ),
+        _out_bloch_wave_vector_of_a_traced_angle,
+        gfem.NonDifferentiableError,
+        (
+            r"Model\.bloch_wave_vector: the half-space medium behind 'z_max' is "
+            r"transverse-isotropic"
+        ),
     ),
     (
         "driven x non-planar move of a Floquet port surface",
