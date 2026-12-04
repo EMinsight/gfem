@@ -783,7 +783,8 @@ Power flow
 Incident field
   The field a {term}`source` would have in the {term}`background stack` alone,
   with no {term}`scatterer`: a plane wave, a Gaussian beam or a field given by a
-  function (`gfem.PlaneWave`, `gfem.GaussianBeam`, `gfem.IncidentField`). See {doc}`recipes/incident-fields`.
+  function (`gfem.PlaneWave`, `gfem.GaussianBeam`, `gfem.IncidentField`), which
+  `gfem.IncidentField.tabulate` saves as values on the mesh. See {doc}`recipes/incident-fields`.
 
 Incidence layer
   The layer of the {term}`background stack` a plane wave comes from: the

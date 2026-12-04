@@ -1019,6 +1019,8 @@ class TabulatedIncidentField:
     values: np.ndarray
     h_points: np.ndarray
     h_values: np.ndarray
+    # the lookups built on use (KD-trees, per-frequency slices), never written
+    _state: dict[str, Any] = dataclasses.field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate and freeze (see the class docstring)."""
@@ -1139,7 +1141,7 @@ class TabulatedIncidentField:
     def _tree(self, kind: str) -> tuple[Any, float]:
         """The KD-tree of the points of ``kind`` ("e" or "h") and its tolerance."""
         if kind not in self._state:
-            from scipy.spatial import cKDTree
+            from scipy.spatial import KDTree
 
             points = self.points if kind == "e" else self.h_points
             tol = (
@@ -1147,7 +1149,7 @@ class TabulatedIncidentField:
                 if len(points)
                 else 0.0
             )
-            tree = cKDTree(points) if len(points) else None
+            tree = KDTree(points) if len(points) else None
             self._state[kind] = (tree, tol)
         return self._state[kind]
 

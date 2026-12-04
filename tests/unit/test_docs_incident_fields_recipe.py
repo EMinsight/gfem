@@ -24,6 +24,7 @@ REFUSALS = (
     dp.ROOT / "tests" / "unit" / "test_driven_result_sources.py",
     dp.ROOT / "tests" / "unit" / "test_layered_solve.py",
     dp.ROOT / "tests" / "unit" / "test_incident_field_parameters.py",
+    dp.ROOT / "tests" / "unit" / "test_incident_tabulated.py",
 )
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
@@ -73,7 +74,13 @@ LIMITS = {
         "test_reciprocal_incident_gradients_under_ranks_are_refused",
         "test_reciprocal_incident_plane_heights_are_refused",
     ),
-    "Functions are not written": (
+    "A table fits one solve": (
+        "test_another_order_is_refused",
+        "test_moved_nodes_are_refused",
+        "test_a_frequency_that_was_not_tabulated_is_refused",
+        "test_walls_of_another_model_are_refused",
+        "test_the_node_gradient_is_refused",
+        "test_a_traced_frequency_is_refused",
         "test_a_result_of_an_incident_function_cannot_be_written",
         "test_an_incident_field_cannot_be_written",
         "test_a_job_with_an_incident_field_cannot_be_written",

@@ -246,6 +246,47 @@ wave = gfem.IncidentField("te_function", te_wave)
 gfem does not check that it solves Maxwell's equations. Define it in a module,
 not in `__main__`, so frequency workers can load it.
 
+## Save a function as a table
+
+A function is code, so a job file, a result bundle and the solve cache cannot
+hold it. {py:obj}`gfem.IncidentField.tabulate` samples it on the model's mesh
+into a {py:obj}`gfem.TabulatedIncidentField`, which is data: the field at the
+points a solve of that order reads it at, for each frequency of the sweep.
+It runs the checks of a solve first, so it refuses what the solve would.
+
+```python
+table = wave.tabulate(model, f, order=2)
+problem = gfem.Driven(f, sources=table, keep_fields=True)
+job = gfem.Job(model, problem, gfem.SolverOptions(order=2))
+job.to_json("tabulated/job.json")
+print(table)
+```
+
+```text
+TabulatedIncidentField('te_function', order=2, frequencies=1, points=16188, h_points=0)
+```
+
+Solve with the table instead of the function: the port waves and fields are
+the function's to solver round-off, and the job, its result bundle and
+`cache=` accept it. Tabulate again to save a result solved with the function:
+the second solve costs one more factorization. A parametric field is sampled at
+its concrete parameters, so the table is frozen at them; a traced parameter
+raises {py:obj}`gfem.NonDifferentiableError`.
+
+The table is bound to what it was sampled on:
+
+- the mesh and the model's walls and ports: the solve looks the field up by
+  coordinates, and raises before factorizing if a point is missing;
+- the element `order`;
+- the frequencies. For an adaptive sweep tabulate with `sweep="adaptive"` and
+  the same grid: the table then also holds the frequencies in between at which
+  the sweep evaluates the field, about twice as many.
+
+A table costs 6 to 8 times a kept field's coefficients per frequency, and every
+kept field of a result carries its own frequency's slice, about 9 to 11 times
+a field. Tabulate on the whole mesh, serially: under MPI every rank reads the
+whole table.
+
 ## Differentiate by a parameter of the field
 
 A design parameter can ride in the field. Give
@@ -371,5 +412,8 @@ Each rule is checked before factorization and names the face and the remedy.
 - **Port waves alone under `source_fields=False`**: an incident field needs a
   uniform sweep; its gradients by the stack's plane heights and across MPI
   ranks are refused, and its field is not kept.
-- **Functions are not written**: a result or job with an
-  {py:obj}`gfem.IncidentField` cannot be saved.
+- **A table fits one solve**: a {py:obj}`gfem.TabulatedIncidentField` holds
+  the field at the points, order and frequencies it was tabulated on, and a
+  solve on another mesh or walls, order or frequency is refused; its gradient
+  by the node coordinates and a traced frequency are refused too. A function
+  itself cannot be saved: tabulate it.
