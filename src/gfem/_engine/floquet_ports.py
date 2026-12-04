@@ -54,7 +54,6 @@ from gfem._engine.wave_ports import deembedding
 from gfem._floquet import POLARIZATIONS, SurfaceOrders, floquet_ports_in
 from gfem._linalg.base import free_mask
 from gfem._text import hertz
-from gfem.errors import NonDifferentiableError
 from gfem.model import Model
 
 __all__ = [
@@ -460,15 +459,6 @@ class FloquetNodePass:
         self.orders, self.row = orders, row
         self.built, self.order = built, order
         self.space, self.model = real_space, model
-        for s in self.surfaces:
-            if orders[s.surface].face.stack is not None:
-                raise NonDifferentiableError(
-                    f"the node coordinates cannot be differentiated here: layers "
-                    f"lie beyond Floquet surface {s.surface!r}, and a node motion "
-                    "of the face moves the distance to the first interface, which "
-                    "the layered exterior's derivative does not carry in this "
-                    "version. Hold the nodes with jax.lax.stop_gradient."
-                )
         for s in self.surfaces:
             if s.infinite.any():
                 k, c = np.argwhere(s.infinite)[0]

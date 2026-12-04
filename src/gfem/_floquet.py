@@ -1167,7 +1167,7 @@ def _check_leaves(
             )
 
 
-def _exterior_stack(  # noqa: PLR0912, PLR0917
+def _exterior_stack(  # noqa: PLR0911, PLR0912, PLR0917
     model: Model,
     surface: str,
     lead: str,
@@ -1208,6 +1208,8 @@ def _exterior_stack(  # noqa: PLR0912, PLR0917
             "exterior is read beyond a face normal to z only. Rotate the cell so "
             "that the face is normal to z, or give the background one layer."
         )
+    mesh = model.mesh
+    traced_nodes = is_traced(mesh.nodes)
     if traced_planes(background):
         # whether, and how far, a layer lies beyond the face is read from the
         # planes' heights, which only the host model holds as numbers: here the
@@ -1218,9 +1220,14 @@ def _exterior_stack(  # noqa: PLR0912, PLR0917
         outward = outward[-2::-1] if float(normal[2]) > 0 else outward[1:]
         return ExteriorStack.unplaced(outward)
     planes = np.asarray(background.interfaces, float).reshape(-1)
-    z_face = float(origin[2])
-    z = np.asarray(model.mesh.imported_nodes, float)[:, 2]
+    z = np.asarray(mesh.imported_nodes, float)[:, 2]
     tol = PLANE_ON_FACE * float(np.ptp(z))
+    # the face's height is that of its nodes where they stand: a moved face is
+    # nearer to or farther from the planes
+    used = np.unique(mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag])
+    z_face = float(origin[2])
+    if not traced_nodes:
+        z_face = float(np.asarray(mesh.nodes, float)[used, 2].mean())
     below = float(normal[2]) > 0  # the domain is above: the exterior is below
     ground = background.ground
     if below and ground is not None and float(ground) < z_face - tol:
@@ -1260,8 +1267,12 @@ def _exterior_stack(  # noqa: PLR0912, PLR0917
                 f"{lead}: region {region!r} behind {surface!r} is {material!r}, but "
                 f"the background layer the face lies in is {layer!r}. A layer "
                 "beyond the face continues the medium behind it, so the two must "
-                "have the same values."
+                "be the same gfem.Material (or a uniform MaterialField with "
+                "its values)."
             )
+    if traced_nodes:
+        # the face's height is the host model's, where the nodes are numbers
+        return ExteriorStack.unplaced([background.layers[k] for k in indices[1:]])
     beyond = planes[:i_face][::-1] if below else planes[i_face:]
     edges = [z_face, *map(float, beyond)]
     lengths = [abs(b - a) for a, b in itertools.pairwise(edges)]
