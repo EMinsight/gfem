@@ -752,7 +752,7 @@ class IncidentField:
     field and must be written with `jax.numpy`, so that `jax.grad` of a
     solve reaches the parameters: gfem differentiates it by `jax.vjp` at the
     moment points. The function receives the parameters as NumPy arrays in a
-    forward solve and as JAX tracers in that `jax.vjp`; gfem does not `jit`
+    forward solve and as JAX tracers in that `jax.vjp`; gfem does not ``jax.jit``
     it. Each leaf is a float or complex number or array, and a leaf that
     `jax.grad` traces is differentiated. The parameters are differentiated
     through the port waves, the kept fields and ``e_field(part=...)`` of a
