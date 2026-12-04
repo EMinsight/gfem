@@ -86,7 +86,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem import _incident
+from gfem import _incident, _mpi
 from gfem._background import Background, lossless, traced_planes
 from gfem._boundaries import (
     PEC,
@@ -104,6 +104,7 @@ from gfem._incident import Incident, IncidentPart, layered
 from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS
 from gfem._materials import Material, MaterialField, _is_law
+from gfem._sources import _SAME_FREQUENCY, IncidentField, TabulatedIncidentField
 from gfem._transfer_matrix import layer_index, number
 from gfem.mesh import _TET_FACES, Mesh
 from gfem.model import Model
@@ -121,6 +122,7 @@ __all__ = [
     "background_model",
     "check_incident_model",
     "check_stack",
+    "check_tabulated",
     "constant_isotropic",
     "incident_coefficients",
     "layer_regions",
@@ -131,6 +133,7 @@ __all__ = [
     "scatterer_elements",
     "scatterer_regions",
     "stack_layers",
+    "tabulate",
 ]
 
 #: The largest incident field, relative to its peak in the physical region,
@@ -722,10 +725,7 @@ def check_contact(
     checks = _checks(model, background)
     if not checks:
         return
-    mesh = model.mesh
-    layer = _elements_of(mesh, layer_regions(model))
-    physical = model._domain.active & ~layer  # noqa: SLF001
-    peak_points = np.asarray(mesh.nodes, float)[np.unique(mesh.tetrahedra[physical])]
+    peak_points = _vertices(model)
     for source in sources:
         for f in frequencies:
             peak = np.abs(_incident.values(source, background, peak_points, f)).max()
@@ -741,6 +741,12 @@ def check_contact(
                     )
 
 
+def _vertices(model: Model) -> np.ndarray:
+    """The vertices of the physical region (outside the layer), ``(n, 3)`` m."""
+    mesh = model.mesh
+    return np.asarray(mesh.nodes, float)[np.unique(mesh.tetrahedra[_physical(model)])]
+
+
 def _ratio(check: _Check, source: Incident, background: Background, f: float) -> float:
     pts = check.points.reshape(-1, 3)
     if check.magnetic:
@@ -752,6 +758,173 @@ def _ratio(check: _Check, source: Incident, background: Background, f: float) ->
     if check.normals is not None:
         field = np.cross(check.normals[:, None, :], field)
     return float(np.abs(field).max()) if field.size else 0.0
+
+
+# --- a field saved as values --------------------------------------------------------
+
+
+def check_tabulated(
+    model: Model,
+    sources: Sequence[Incident],
+    frequencies: Sequence[float],
+    *,
+    order: int,
+    adaptive: bool,
+    comm: Any = None,
+) -> None:
+    """Raise if a table of values does not fit the solve about to run.
+
+    Checks, before any factorization, the order, that every frequency the
+    solve evaluates the field at is held (the grid, and on an adaptive sweep
+    the nodes of the load's expansion), and that every moment point of the
+    physical region is held. The points of the contact and wall checks are
+    found by `check_contact`'s own lookups.
+
+    Raises:
+        ValueError: Naming what is missing and how to tabulate it. Under
+            ``comm`` every rank raises when one rank misses a point.
+    """
+    tables = [s for s in sources if isinstance(s, TabulatedIncidentField)]
+    if not tables:
+        return
+    wanted = [float(f) for f in frequencies]
+    if adaptive:
+        from gfem._sweep.chebyshev import nodes
+
+        omegas = 2 * np.pi * np.asarray(wanted)
+        wanted += [float(w) / (2 * math.pi) for w in nodes(omegas)]
+    interpolant = moment_interpolant(model, order, elements=_physical(model), comm=comm)
+    for table in tables:
+        if table.order != order:
+            raise ValueError(
+                f"The TabulatedIncidentField {table.name!r} was tabulated for "
+                f"order={table.order} and the solve is of order={order}: its points "
+                "are those of its order. Tabulate it again with "
+                f"IncidentField.tabulate(model, frequency, order={order})."
+            )
+        for f in wanted:
+            if not table.has_frequency(f):
+                raise ValueError(table._no_frequency(f))  # noqa: SLF001
+        lost = table.missing(interpolant.points)
+        if _mpi.agree_any(comm, flag=len(lost) > 0):
+            where = (
+                ""
+                if len(lost) == 0
+                else f" ({len(lost)} on this rank, the first at "
+                f"({lost[0, 0]:.6g}, {lost[0, 1]:.6g}, {lost[0, 2]:.6g}) m)"
+            )
+            raise ValueError(
+                f"The TabulatedIncidentField {table.name!r} does not hold every "
+                f"point the solve reads the field at{where}: it was tabulated on "
+                "another mesh, on moved nodes, or on a model whose layer is "
+                "larger. Tabulate the field on this model, "
+                "IncidentField.tabulate(model, frequency, order=...)."
+            )
+
+
+def _table_points(
+    model: Model, background: Background, order: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """The points of :math:`E` and of :math:`H` a solve of ``order`` reads.
+
+    The moment points of the physical region (the load and the kept fields), and
+    with checks to make, its vertices (their peak) and the faces' points of the
+    checks; :math:`H` at the faces of the perfect magnetic walls only.
+    """
+    checks = _checks(model, background)
+    moment = moment_interpolant(model, order, elements=_physical(model), comm=None)
+    e_points = [moment.points]
+    h_points: list[np.ndarray] = []
+    if checks:
+        e_points.append(_vertices(model))
+    for check in checks:
+        (h_points if check.magnetic else e_points).append(check.points.reshape(-1, 3))
+    h_all = np.concatenate(h_points) if h_points else np.empty((0, 3))
+    return np.unique(np.concatenate(e_points), axis=0), np.unique(h_all, axis=0)
+
+
+def tabulate(
+    source: IncidentField,
+    model: Any,
+    frequency: float | Sequence[float],
+    *,
+    order: int,
+    sweep: str,
+) -> TabulatedIncidentField:
+    """`IncidentField.tabulate`: ``source``'s values at the points of a solve."""
+    from gfem._checks import is_traced
+    from gfem._sweep.chebyshev import nodes
+    from gfem.errors import NonDifferentiableError
+
+    if not isinstance(model, Model):
+        raise TypeError(
+            "IncidentField.tabulate takes model= a gfem.Model, got "
+            f"{type(model).__name__}."
+        )
+    if sweep not in ("uniform", "adaptive"):
+        raise ValueError(f"sweep must be 'uniform' or 'adaptive', got {sweep!r}.")
+    if isinstance(order, bool) or int(order) != order or order < 1:
+        raise ValueError(f"order must be an integer of 1 or more, got {order!r}.")
+    background = model.background
+    if background is None:
+        raise ValueError(
+            f"The IncidentField {source.name!r} travels in the model's background: "
+            "give it one, Model(background=...)."
+        )
+    traced = {
+        "parameters": source.parameters,
+        "frequency": frequency,
+        "mesh nodes": model.mesh.nodes,
+        "background planes": (background.interfaces, background.ground),
+    }
+    for what, value in traced.items():
+        if is_traced(value):
+            raise NonDifferentiableError(
+                f"IncidentField.tabulate samples the field at concrete values, and "
+                f"the {what} are computed inside jax.grad, jax.jit or jax.vmap "
+                "here. Tabulate outside the transformed function, from "
+                "concrete values."
+            )
+    grid = np.atleast_1d(np.asarray(frequency, float))
+    if (
+        grid.ndim != 1
+        or len(grid) == 0
+        or not np.isfinite(grid).all()
+        or (grid <= 0).any()
+    ):
+        raise ValueError(
+            f"frequency must be one or more positive finite frequencies in Hz, got "
+            f"{frequency!r}."
+        )
+    if len(np.unique(grid)) != len(grid):
+        raise ValueError(f"frequency must be distinct, got {frequency!r}.")
+    # what the solve refuses of the function, refused here with the same words
+    check_incident_model(model, [source])
+    check_contact(model, [source], tuple(float(f) for f in grid))
+    # the table is keyed by the frequencies given and the expansion's nodes; the
+    # function is called where the solve calls it: f -> omega -> omega / 2 pi
+    held = [float(f) for f in grid]
+    if sweep == "adaptive":
+        for w in nodes(2 * np.pi * grid):
+            f = float(w) / (2 * math.pi)
+            if all(abs(f - g) > _SAME_FREQUENCY * g for g in held):
+                held.append(f)
+    calls = [2 * math.pi * f / (2 * math.pi) for f in held]
+    points, h_all = _table_points(model, background, order)
+    e_values = np.stack(
+        [_incident.values(source, background, points, f) for f in calls]
+    )
+    h_values = np.stack(
+        [
+            _incident.magnetic(source, background, h_all, f)
+            if len(h_all)
+            else np.empty((0, 3), complex)
+            for f in calls
+        ]
+    )
+    return TabulatedIncidentField(
+        source.name, int(order), tuple(held), points, e_values, h_all, h_values
+    )
 
 
 # --- the load -------------------------------------------------------------------

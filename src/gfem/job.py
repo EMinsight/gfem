@@ -86,6 +86,7 @@ from gfem._sources import (
     PlaneWave,
     PolarizationSource,
     SurfaceCurrent,
+    TabulatedIncidentField,
     qualified,
 )
 from gfem.errors import LinearSolverConvergenceError
@@ -1131,6 +1132,7 @@ for _cls in (
     ElectricDipole,
     MagneticDipole,
     PolarizationSource,
+    TabulatedIncidentField,
 ):
     _codec.register(_cls)
 
@@ -1189,7 +1191,8 @@ def _incident_field_args(field: IncidentField, _: _codec.Context) -> dict[str, A
     raise _codec.UnencodableError(
         f"the IncidentField {field.name!r} (function {qualified(field.function)}) "
         "cannot be written: its function is code, not data, and a file without "
-        "it would solve another problem"
+        "it would solve another problem. Sample it on the model's mesh with "
+        "IncidentField.tabulate(model, frequency), which is data, and use that"
     )
 
 

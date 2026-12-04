@@ -195,6 +195,7 @@ from gfem.problems import (  # noqa: E402
     PlaneWave,
     PortMode,
     SteadyThermal,
+    TabulatedIncidentField,
     TransientThermal,
 )
 from gfem.raman import RamanGain, raman_gain  # noqa: E402
@@ -391,6 +392,7 @@ __all__ = [
     "SweepInfo",
     "SweepNotConvergedWarning",
     "SweepRankDeficientWarning",
+    "TabulatedIncidentField",
     "ThermoOpticShift",
     "ThinLayerWarning",
     "ThreeWaveCoupling",

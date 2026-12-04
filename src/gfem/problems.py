@@ -43,6 +43,7 @@ from gfem._sources import (
     PlaneWave,
     Source,
     SurfaceCurrent,
+    TabulatedIncidentField,
 )
 from gfem._text import hertz_band
 from gfem.semiconductor import Doping
@@ -73,6 +74,7 @@ __all__ = [
     "Source",
     "SteadyThermal",
     "SurfaceCurrent",
+    "TabulatedIncidentField",
     "TransientThermal",
 ]
 
@@ -1377,8 +1379,9 @@ def _sources(value: Any) -> tuple[Source, ...]:
             raise TypeError(
                 "Driven.sources takes a source or a sequence of them (gfem."
                 "PlaneWave, GaussianBeam, LaguerreGaussianBeam, BesselBeam, "
-                "IncidentField, ElectricDipole, MagneticDipole, LineCurrent, "
-                "SurfaceCurrent, PolarizationSource), got "
+                "IncidentField, TabulatedIncidentField, ElectricDipole, "
+                "MagneticDipole, LineCurrent, SurfaceCurrent, PolarizationSource), "
+                "got "
                 f"{type(item).__name__}."
             )
     seen: set[str] = set()

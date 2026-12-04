@@ -1,10 +1,11 @@
 r"""Incident fields as host values: a source in its background stack.
 
 An incident-field column (`gfem.PlaneWave`, `gfem.GaussianBeam`,
-`gfem.LaguerreGaussianBeam`, `gfem.BesselBeam`, `gfem.IncidentField`) enters a
-driven solve through its electric field at points (`values`), evaluated on
-the host as NumPy values; the magnetic field a wall check reads comes from
-the same values by central differences (`magnetic`). A kept field of such a
+`gfem.LaguerreGaussianBeam`, `gfem.BesselBeam`, `gfem.IncidentField`,
+`gfem.TabulatedIncidentField`) enters a driven solve through its electric
+field at points (`values`), evaluated on the host as NumPy values; the
+magnetic field a wall check reads comes from the same values by central
+differences (`magnetic`). A kept field of such a
 column carries an `IncidentPart`, from which its incident and scattered
 parts are rebuilt on demand rather than stored.
 
@@ -43,6 +44,7 @@ from gfem._sources import (
     IncidentField,
     LaguerreGaussianBeam,
     PlaneWave,
+    TabulatedIncidentField,
     polarization_vector,
     propagation_basis,
 )
@@ -83,7 +85,14 @@ _STEP = 1e-4
 #: round-off :math:`10^{-16}/(k\delta) = 10^{-13}`.
 _STEP_FUNCTION = 1e-3
 
-Incident = PlaneWave | GaussianBeam | LaguerreGaussianBeam | BesselBeam | IncidentField
+Incident = (
+    PlaneWave
+    | GaussianBeam
+    | LaguerreGaussianBeam
+    | BesselBeam
+    | IncidentField
+    | TabulatedIncidentField
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -831,6 +840,44 @@ class _FunctionKind(IncidentKind):
         return _function_values(source, points, frequency)
 
 
+class _TableKind(IncidentKind):
+    """A table of values: every read is a lookup at the points it holds."""
+
+    def electric(
+        self,
+        source: TabulatedIncidentField,
+        background: Background,  # noqa: ARG002 - the table holds its medium
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        return source._electric(points, frequency)  # noqa: SLF001
+
+    def magnetic(
+        self,
+        source: TabulatedIncidentField,
+        background: Background,  # noqa: ARG002 - the table holds its medium
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        return source._magnetic(points, frequency)  # noqa: SLF001
+
+    def jacobian(
+        self,
+        source: TabulatedIncidentField,
+        background: Background,  # noqa: ARG002
+        points: np.ndarray,  # noqa: ARG002
+        frequency: float,  # noqa: ARG002
+    ) -> np.ndarray:
+        from gfem.errors import NonDifferentiableError
+
+        raise NonDifferentiableError(
+            f"The TabulatedIncidentField {source.name!r} holds the field's values "
+            "at fixed points and not its gradient, so it has no derivative by the "
+            "node coordinates. Differentiate with the gfem.IncidentField function "
+            "it was tabulated from."
+        )
+
+
 #: Per kind of incident field (its class), what gfem reads of it.
 INCIDENT_KINDS: tuple[tuple[type, IncidentKind], ...] = (
     (PlaneWave, _PlaneWaveKind()),
@@ -838,6 +885,7 @@ INCIDENT_KINDS: tuple[tuple[type, IncidentKind], ...] = (
     (LaguerreGaussianBeam, _VortexKind()),
     (BesselBeam, _BesselKind()),
     (IncidentField, _FunctionKind()),
+    (TabulatedIncidentField, _TableKind()),
 )
 
 

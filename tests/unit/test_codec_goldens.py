@@ -1147,6 +1147,19 @@ spec(
     new=True,
 )
 spec(
+    _registered("TabulatedIncidentField"),
+    {
+        "name": "tab",
+        "order": 2,
+        "frequencies": (1e14, 2e14),
+        "points": _arr(2, 3),
+        "values": _arr(2, 2, 3, dtype=complex),
+        "h_points": _arr(1, 3),
+        "h_values": _arr(2, 1, 3, dtype=complex),
+    },
+    new=True,
+)
+spec(
     _Sampling,
     lambda w: {"mesh": w.mesh, "tetrahedra": _arr(1, dtype=int), "port": "w"},
 )
@@ -1432,7 +1445,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 92
+    assert len(registered) == 93
 
 
 # Per class, the arguments left out of its encoding at their default.

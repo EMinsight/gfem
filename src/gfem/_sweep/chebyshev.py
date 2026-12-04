@@ -43,7 +43,7 @@ from collections.abc import Callable
 import numpy as np
 import scipy.fft
 
-__all__ = ["Expansion", "Weights", "expand"]
+__all__ = ["Expansion", "Weights", "expand", "nodes"]
 
 #: Smallest nested level: five nodes.
 _MIN_LEVEL = 2
@@ -158,6 +158,33 @@ def expand(
         level += 1
     table = np.stack([f(float(w)) for w in omegas])
     return Expansion(table, Weights(omegas, n_grid, True), evaluated + n_grid)
+
+
+def nodes(omegas: np.ndarray) -> np.ndarray:
+    r"""Every frequency `expand` may call its function at over the grid ``omegas``.
+
+    The nested Clenshaw-Curtis nodes of the deepest level the grid allows
+    (:math:`2^L + 1 \le n_\mathrm{grid}`), which hold those of the levels
+    above them: ``expand`` stops at the first level that converges, so this
+    is a superset, bitwise the same values. Empty when the grid is too short
+    for any level (``expand`` then tabulates, at the grid's own frequencies).
+
+    Args:
+        omegas: The grid, rad/s, distinct, any order.
+
+    Returns:
+        ``(n_nodes,)`` rad/s, from the highest down, at most
+        :math:`n_\mathrm{grid}` of them.
+    """
+    omegas = np.asarray(omegas, float)
+    lo, hi = float(omegas.min()), float(omegas.max())
+    level = _MIN_LEVEL
+    if 2**level + 1 > len(omegas):
+        return np.empty(0)
+    while 2 ** (level + 1) + 1 <= len(omegas):
+        level += 1
+    m = 2**level
+    return np.array([_node(lo, hi, j, m) for j in range(m + 1)])
 
 
 def _node(lo: float, hi: float, j: int, m: int) -> float:

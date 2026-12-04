@@ -24,6 +24,7 @@ import numpy as np
 from gfem._adjoint.measure import measure
 from gfem._background import GROUND_INPUT, INTERFACES_INPUT, plane_inputs, planes_from
 from gfem._field_kernels import Role, RoleKernel, engine
+from gfem._sources import TabulatedIncidentField
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import _at_imported_nodes
 
@@ -146,6 +147,13 @@ def traced_incident(field: Field) -> jax.Array:
             incident part is a rank's piece, whose cotangent differs from rank
             to rank.
     """
+    if isinstance(_part_of(field).source, TabulatedIncidentField):
+        raise NonDifferentiableError(
+            "The incident part of a TabulatedIncidentField has no gradient by "
+            "the node coordinates: the table holds the field's values at fixed "
+            "points and not its gradient. Differentiate with the "
+            "gfem.IncidentField function it was tabulated from."
+        )
     if field._communicator is not None:  # noqa: SLF001
         raise NonDifferentiableError(
             "The scattered and incident parts of a field of a distributed solve "

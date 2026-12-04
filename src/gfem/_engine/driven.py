@@ -162,6 +162,7 @@ from gfem._engine.incident import (
     check_contact,
     check_incident_model,
     check_stack,
+    check_tabulated,
     layer_regions,
     planes_on_faces,
 )
@@ -230,6 +231,7 @@ from gfem._sources import (
     INCIDENT,
     POLARIZATION,
     PlaneWave,
+    TabulatedIncidentField,
     load_moment,
 )
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
@@ -1007,6 +1009,16 @@ _UNREAD_NO_INCIDENT = frozenset({"background", "port offset", "thermal value"})
 _UNREAD = _UNREAD_NO_INCIDENT - {"background"}
 
 
+def _sliced(part: IncidentPart | None, frequency: float) -> IncidentPart | None:
+    """``part`` of a table of values, holding its slice at ``frequency`` alone.
+
+    Without it every kept field of a sweep would carry (and write) the whole table.
+    """
+    if part is None or not isinstance(part.source, TabulatedIncidentField):
+        return part
+    return dataclasses.replace(part, source=part.source.at(frequency))
+
+
 class DrivenRule:
     """Host-side forward of a `Driven` problem on a `Model`.
 
@@ -1687,6 +1699,14 @@ class DrivenRule:
         with task_manager(self.options.threads, self.comm):
             # the contact and wall checks of the incident fields read the model and the
             # sources only: they run before the ports are built
+            check_tabulated(
+                model,
+                self._host_incident(),
+                frequencies,
+                order=self.options.order,
+                adaptive=False,
+                comm=self.comm,
+            )
             check_contact(model, self._host_incident(), frequencies)
             system, ports = self.system(model, handed=request.port_modes)
             sources = self._source_columns(model, system)
@@ -2068,6 +2088,14 @@ class DrivenRule:
         with task_manager(options.threads):
             # the contact and wall checks of the incident fields read the model and the
             # sources only: they run before the ports are built
+            check_tabulated(
+                model,
+                self._host_incident(),
+                frequencies,
+                order=self.options.order,
+                adaptive=True,
+                comm=self.comm,
+            )
             check_contact(model, self._host_incident(), frequencies)
             system, ports = self.system(model)
             sources = self._source_columns(model, system)
@@ -2644,6 +2672,14 @@ class DrivenRule:
                 "material design (a gfem.MaterialField) or wrap the node "
                 "coordinates in jax.lax.stop_gradient"
             )
+        for source in self._host_incident():
+            if isinstance(source, TabulatedIncidentField):
+                return (
+                    f"the TabulatedIncidentField {source.name!r} holds the field's "
+                    "values at fixed points and not its gradient. Differentiate "
+                    "with the gfem.IncidentField function it was tabulated from, "
+                    "or wrap the node coordinates in jax.lax.stop_gradient"
+                )
         return terms.absorbing_shape_unsupported(model)
 
     def _scattered(
@@ -4479,7 +4515,7 @@ class DrivenRule:
         parts = self._incident_by_name(model)
         if not parts:
             return ()
-        return tuple(parts.get(label) for _, label in kept)
+        return tuple(_sliced(parts.get(label), f) for f, label in kept)
 
     def _adaptive_result(
         self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
