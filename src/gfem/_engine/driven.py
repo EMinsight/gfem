@@ -1766,11 +1766,16 @@ class DrivenRule:
     def _check_dipoles(self, model: Model) -> None:
         """The dipoles' position refusals, before any assembly.
 
-        A traced model's, or at a traced frequency, are checked by its
-        forward, on concrete values.
+        A traced model's, at a traced frequency or of a current computed under
+        a transformation, are checked by its forward, on concrete values.
         """
         if self.dipoles and not is_traced(
-            (model.mesh.nodes, list(model.materials.values()), self.problem.frequency)
+            (
+                model.mesh.nodes,
+                list(model.materials.values()),
+                self.problem.frequency,
+                self.dipoles,
+            )
         ):
             check_positions(
                 model,
