@@ -415,11 +415,14 @@ def test_a_saved_dipole_field_keeps_its_dipole(line, tmp_path):
 # --- port waves alone: Driven(source_fields=False) ----------------------------------
 
 
-def test_source_fields_false_refuses_an_incident_field():
+def test_source_fields_false_refuses_an_adaptive_incident_field():
     wave = gfem.PlaneWave("w", theta=0.2, phi=0.1, polarization="TM")
     dipole = gfem.ElectricDipole("d", position=INSIDE, moment=(0, 0, 1e-30))
-    with pytest.raises(NotImplementedError, match=r"point dipoles only.*'w'"):
-        gfem.Driven(fsc.F0, sources=[dipole, wave], source_fields=False)
+    grid = (fsc.F0, 1.1 * fsc.F0, 1.2 * fsc.F0)
+    with pytest.raises(NotImplementedError, match=r"sweep='uniform'.*'w'|'w'.*uniform"):
+        gfem.Driven(grid, sources=[dipole, wave], sweep="adaptive", source_fields=False)
+    # a uniform sweep takes both
+    gfem.Driven(grid, sources=[dipole, wave], source_fields=False)
 
 
 def _capacitive_line(tmp_path):

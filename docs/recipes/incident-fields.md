@@ -195,6 +195,20 @@ plt.show()
 ```
 :::
 
+## Many beams, few ports
+
+`Driven(source_fields=False)` solves no column for an incident field: it reads
+each source's port wave from the ports' own solutions, one solve per port
+whatever the number of sources, and keeps no field of them. An angle or
+position scan of beams coupling into a port, `gfem.Driven(f, excite=(),
+sources=beams, source_fields=False)` with a model that has a port, is then one
+solve per port.
+
+The waves are the ones `source_fields=True` gives, to round-off, and so are
+their gradients by a material field, a permittivity law, a lumped value or the
+node coordinates. The reading needs a uniform sweep; the stack's plane heights
+and any gradient across MPI ranks are refused.
+
 ## Measure the absorption of one region
 
 {py:obj}`gfem.power_flow` on a source's total field is the net power leaving a
@@ -297,5 +311,8 @@ Each rule is checked before factorization and names the face and the remedy.
   {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
   multipoles still need background elements between a design and the
   truncation. Stack plane heights need a uniform sweep.
+- **Port waves alone under `source_fields=False`**: an incident field needs a
+  uniform sweep; its gradients by the stack's plane heights and across MPI
+  ranks are refused, and its field is not kept.
 - **Functions are not written**: a result or job with an
   {py:obj}`gfem.IncidentField` cannot be saved.

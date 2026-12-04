@@ -747,6 +747,13 @@ def test_reciprocal_incident_fields_read_no_field(meshes):
     assert result.e_field(F, "p1") is not None
 
 
+def test_an_adaptive_incident_field_is_refused_by_source_fields_false():
+    with pytest.raises(NotImplementedError, match=r"sweep='uniform'"):
+        gfem.Driven(
+            (F, 1.1 * F, 1.2 * F), sources=WAVE, sweep="adaptive", source_fields=False
+        )
+
+
 def test_reciprocal_incident_gradients_under_ranks_are_refused(meshes):
     model = _fed_model(meshes["fed"])
     problem = gfem.Driven(F, sources=WAVE, source_fields=False)

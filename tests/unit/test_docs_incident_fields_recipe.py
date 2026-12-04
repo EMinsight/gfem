@@ -62,6 +62,11 @@ LIMITS = {
         "test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable",
         "test_the_stack_planes_are_refused_beside_an_adaptive_incident_field",
     ),
+    "Port waves alone under `source_fields=False`": (
+        "test_an_adaptive_incident_field_is_refused_by_source_fields_false",
+        "test_reciprocal_incident_gradients_under_ranks_are_refused",
+        "test_reciprocal_incident_plane_heights_are_refused",
+    ),
     "Functions are not written": (
         "test_a_result_of_an_incident_function_cannot_be_written",
         "test_an_incident_field_cannot_be_written",

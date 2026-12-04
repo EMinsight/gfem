@@ -257,7 +257,8 @@ wavelength thick. Refining around the dipole alone does not help.
   conductor face, a port face or the boundary of the solve domain raises.
 - **A power side clear of the dipole**: `power_flow` refuses a side whose
   outside element layer holds a dipole.
-- **Port waves alone under `source_fields=False`**: it takes point dipoles only
-  (an incident field raises `NotImplementedError`), and the model needs a port
-  with a defined wave; `excite=()` takes no `keep_fields`.
+- **Port waves alone under `source_fields=False`**: it takes point dipoles and
+  incident fields (an incident field on an adaptive sweep raises
+  `NotImplementedError`), and the model needs a port with a defined wave;
+  `excite=()` takes no `keep_fields`.
 - **Point dipoles only**: there are no line or area currents.
