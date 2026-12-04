@@ -995,6 +995,34 @@ def fresnel_admittance(
     return complex(1j * omega * const.epsilon_0 * eps / gamma), complex(gamma)
 
 
+def uniaxial_fresnel(
+    frequency: float,
+    kt: float,
+    eps_t: complex,
+    eps_n: complex,
+    polarization: str,
+    mu_t: complex = 1.0,
+    mu_n: complex = 1.0,
+) -> tuple[complex, complex]:
+    r"""``(Y, gamma)`` of a plane wave in a medium of optic axis along the normal.
+
+    :math:`\gamma_{TE}^2=(\mu_t/\mu_n)k_t^2-k_0^2\varepsilon_t\mu_t` (the ordinary
+    wave) and :math:`\gamma_{TM}^2=(\varepsilon_t/\varepsilon_n)k_t^2-
+    k_0^2\varepsilon_t\mu_t` (the extraordinary one), principal root;
+    :math:`Y_{TE}=\gamma/(i\omega\mu_0\mu_t)` and
+    :math:`Y_{TM}=i\omega\varepsilon_0\varepsilon_t/\gamma`, siemens,
+    :math:`e^{+i\omega t}`. Written from the textbook dispersion relations of a
+    uniaxial medium, not from the solver's.
+    """
+    omega = 2 * math.pi * frequency
+    k0 = omega / C0
+    if polarization == "TE":
+        gamma = np.sqrt(complex(mu_t / mu_n * kt**2 - k0**2 * eps_t * mu_t))
+        return complex(gamma / (1j * omega * const.mu_0 * mu_t)), complex(gamma)
+    gamma = np.sqrt(complex(eps_t / eps_n * kt**2 - k0**2 * eps_t * mu_t))
+    return complex(1j * omega * const.epsilon_0 * eps_t / gamma), complex(gamma)
+
+
 #: The lateral period of `flat_cell_mesh`, um: short enough that only the
 #: specular order propagates in air.
 FLAT_A = 0.2
