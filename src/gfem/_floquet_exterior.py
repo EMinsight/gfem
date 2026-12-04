@@ -80,7 +80,11 @@ class ExteriorScalars(NamedTuple):
         direct: The direct term :math:`D`.
         reads: Whether the row reads the order (:math:`\mathrm{Re}\,Y>0`).
         propagating: Whether the order propagates (:math:`\mathrm{Re}\,\gamma^2<0`).
-        infinite: Where λ is infinite (TM at gamma = 0).
+        infinite: Where λ seen from the face is infinite: TM at gamma = 0 of
+            a half-space, or the pole of a layered exterior.
+        lam_face: λ of the face medium itself (a half-space of it), 1/length.
+        propagating_any: Whether the order propagates in any layer of the
+            exterior (the face medium, a layer or the half-space medium).
     """
 
     gamma: Any
@@ -94,6 +98,8 @@ class ExteriorScalars(NamedTuple):
     reads: Any
     propagating: Any
     infinite: Any
+    lam_face: Any
+    propagating_any: Any
 
 
 class ExteriorTangent(NamedTuple):
@@ -176,6 +182,119 @@ def _robin(  # noqa: PLR0917
     return xp.sqrt(g2) / (1j * k0 * mu_t)
 
 
+def _refl(xp: Any, a: Any, b: Any) -> Any:
+    r"""The reflection :math:`(a-b)/(a+b)` where either value may be infinite.
+
+    An infinite :math:`b` gives :math:`-1`, an infinite :math:`a` gives
+    :math:`+1` (both infinite: 0, a value no caller reads).
+    """
+    a_inf, b_inf = xp.isinf(xp.real(a)), xp.isinf(xp.real(b))
+    a_s, b_s = xp.where(a_inf, 1.0, a), xp.where(b_inf, 1.0, b)
+    den = a_s + b_s
+    r = (a_s - b_s) / xp.where(den == 0, 1.0, den)
+    return xp.where(a_inf, xp.where(b_inf, 0.0, 1.0), xp.where(b_inf, -1.0, r))
+
+
+def _layer(  # noqa: PLR0917
+    xp: Any, lam: Any, gamma: Any, slab: Any, thickness: Any, far: Any
+) -> tuple[Any, Any]:
+    r"""λ seen through one layer, and the field's transfer across it.
+
+    A layer of thickness :math:`t`, value :math:`\lambda` and exponent
+    :math:`\gamma` in front of a medium that presents :math:`L` at its far
+    plane has
+
+    .. math::
+
+        \Gamma=\frac{\lambda-L}{\lambda+L},\quad
+        \lambda_\mathrm{in}=\lambda\,\frac{1-\Gamma e^{-2\gamma t}}
+        {1+\Gamma e^{-2\gamma t}},\quad
+        \frac{E_t}{E_0}=e^{-\gamma t}\,\frac{\lambda+\lambda_\mathrm{in}}
+        {\lambda+L},
+
+    with only :math:`e^{-\gamma t}`, :math:`\mathrm{Re}\,\gamma\ge0`: no
+    growing exponential, so a thick evanescent layer cannot overflow. At
+    :math:`\gamma=0` exactly the layer is a slab of the limit: TM has
+    :math:`\lambda_\mathrm{in}=L-k_0^2\varepsilon t` and a transfer of 1, TE
+    has :math:`\lambda_\mathrm{in}=L/(1+\mu tL)` and a transfer of
+    :math:`\lambda_\mathrm{in}/L`. ``slab`` is :math:`\mu` for TE and
+    :math:`k_0^2\varepsilon` for TM (the last axis; entries 0 and 1).
+
+    Returns:
+        ``(lam_in, transfer)``; ``lam_in`` is ``inf+0j`` at a pole.
+    """
+    inf = complex(np.inf, 0.0)
+    graze = gamma == 0
+    far_inf = xp.isinf(xp.real(far))
+    lam_s = xp.where(graze, 1.0, lam)
+    far_s = xp.where(far_inf, 1.0, far)
+    gam = xp.where(graze, 1.0 + 0j, gamma)
+    ge = _refl(xp, lam_s, far) * xp.exp(-2 * gam * thickness)
+    den = 1 + ge
+    pole = den == 0
+    lam_in = lam_s * (1 - ge) / xp.where(pole, 1.0, den)
+    transfer = (
+        xp.exp(-gam * thickness)
+        * (lam_s + lam_in)
+        / xp.where(far_inf | (lam_s + far_s == 0), 1.0, lam_s + far_s)
+    )
+    transfer = xp.where(far_inf | pole, 0.0, transfer)
+    lam_in = xp.where(pole, inf, lam_in)
+    # the grazing slab: TE has L / (1 + mu t L), TM has L - k0^2 eps t
+    is_te = xp.asarray([True, False])
+    pinch = 1 + slab * thickness * far_s
+    te = far_s / xp.where(pinch == 0, 1.0, pinch)
+    open_te = xp.where(
+        thickness > 0, 1 / (slab * xp.where(thickness > 0, thickness, 1.0)), inf
+    )
+    te = xp.where(far_inf, open_te, te)
+    tm = xp.where(far_inf, inf, far_s - slab * thickness)
+    slab_in = xp.where(is_te, te, tm)
+    slab_tf = xp.where(
+        is_te & ~far_inf & (far_s != 0), te / xp.where(far_s == 0, 1.0, far_s), 1.0
+    )
+    return xp.where(graze, slab_in, lam_in), xp.where(graze, slab_tf, transfer)
+
+
+def _medium(  # noqa: PLR0917
+    xp: Any,
+    kappa2: Any,
+    k0c: Any,
+    eps_t: Any,
+    eps_n: Any,
+    mu_t: Any,
+    mu_n: Any,
+    absorbing: bool,
+) -> tuple[Any, ...]:
+    r"""One medium's :math:`\gamma^2`, :math:`\gamma`, :math:`\lambda`, infinite flag.
+
+    The arguments are ``(n_f, 1)`` or ``(n_f, n_o)`` arrays; the results
+    ``(n_f, n_o, 2)``, polarization last, and ``slab`` (:math:`\mu_t` and
+    :math:`k_0^2\varepsilon_t` on the last axis).
+    """
+    k2 = k0c**2 * eps_t * mu_t
+    g2 = xp.stack([(mu_t / mu_n) * kappa2 - k2, (eps_t / eps_n) * kappa2 - k2], -1)
+    if absorbing:
+        g2 = _upper_cut(xp, g2)
+    zero = g2 == 0
+    # the square root of 0 has an infinite derivative: take it off 0
+    gamma = xp.where(zero, 0.0 + 0j, xp.sqrt(xp.where(zero, 1.0, g2) + 0j))
+    numerator = k0c**2 * eps_t
+    lam_te, no = dtn_lambda(xp, gamma[..., 0], numerator, mu_t, "TE")
+    lam_tm, inf_tm = dtn_lambda(xp, gamma[..., 1], numerator, mu_t, "TM")
+    slab = xp.stack(
+        [xp.broadcast_to(mu_t, lam_te.shape), xp.broadcast_to(numerator, lam_te.shape)],
+        -1,
+    )
+    return (
+        g2,
+        gamma,
+        xp.stack([lam_te, lam_tm], -1),
+        xp.stack([no, inf_tm], -1),
+        slab,
+    )
+
+
 def exterior_scalars(  # noqa: PLR0917
     xp: Any,
     kappa: Any,
@@ -201,14 +320,19 @@ def exterior_scalars(  # noqa: PLR0917
         mu_t: Its tangential relative permeability.
         mu_n: Its normal one.
         area: The cell area, length squared, in the same unit.
-        layers: Reserved for exterior layers; refused for now.
-        thickness: Reserved for their thicknesses; refused for now.
+        layers: ``(eps, mu)``, each ``(n_f, N)``, the isotropic layers beyond
+            the face, outward, the last the half-space medium (complex values
+            when absorbing). ``None`` is a half-space of the face medium.
+        thickness: ``(N,)`` the lengths, in the unit of ``kappa``, of the rest
+            of the face layer and of the layers :math:`1..N-1`; the
+            half-space medium has none. Required with ``layers``.
 
     Raises:
-        NotImplementedError: ``layers`` or ``thickness`` is given.
+        ValueError: ``layers`` and ``thickness`` do not come together, or
+            their lengths differ.
     """
-    if layers is not None or thickness is not None:
-        raise NotImplementedError("a layered exterior is not implemented")
+    if (layers is None) != (thickness is None):
+        raise ValueError("layers and thickness come together")
     kappa = xp.asarray(kappa)
     n_f = kappa.shape[0]
 
@@ -224,39 +348,118 @@ def exterior_scalars(  # noqa: PLR0917
     absorbing = any(xp.iscomplexobj(v) for v in (eps_t, eps_n, mu_t, mu_n))
     k2 = k0c**2 * eps_t * mu_t
     kappa2 = kappa**2
-    g2 = xp.stack([(mu_t / mu_n) * kappa2 - k2, (eps_t / eps_n) * kappa2 - k2], -1)
-    if absorbing:
-        g2 = _upper_cut(xp, g2)
-    zero = g2 == 0
-    # the square root of 0 has an infinite derivative: take it off 0
-    gamma = xp.where(zero, 0.0 + 0j, xp.sqrt(xp.where(zero, 1.0, g2) + 0j))
-    numerator = k0c**2 * eps_t
-    lam_te, no = dtn_lambda(xp, gamma[..., 0], numerator, mu_t, "TE")
-    lam_tm, inf_tm = dtn_lambda(xp, gamma[..., 1], numerator, mu_t, "TM")
-    lam = xp.stack([lam_te, lam_tm], -1)
-    infinite = xp.stack([no, inf_tm], -1)
-    y, reads = reference_impedance(xp, lam, infinite, k0c[..., None])
-    # square roots and quotients on arguments that are never 0 or negative
+    g2, gamma, lam, infinite, slab = _medium(
+        xp, kappa2, k0c, eps_t, eps_n, mu_t, mu_n, absorbing
+    )
+    area = xp.asarray(area, float)
+    robin = _robin(xp, k0c[:, 0], k2[:, 0], eps_t[:, 0], mu_t[:, 0], absorbing)
+    if layers is None:
+        y, reads = reference_impedance(xp, lam, infinite, k0c[..., None])
+        # square roots and quotients on arguments that are never 0 or negative
+        y_safe = xp.where(reads, y, 1.0)
+        z = 1 / y_safe
+        re_y = xp.where(reads, xp.real(y), 1.0)
+        row = xp.where(reads, xp.sqrt(area * re_y / 2) / area, 0.0)
+        load = xp.where(
+            reads, 2 * xp.where(infinite, 0.0, lam) * xp.sqrt(2 * z / area + 0j), 0.0
+        )
+        return ExteriorScalars(
+            gamma=gamma,
+            gamma_s=gamma,
+            lam_in=lam,
+            robin=robin,
+            load=load,
+            row=row,
+            z_ref=xp.where(reads, z, xp.nan),
+            direct=xp.ones(g2.shape) + 0j,
+            reads=reads,
+            propagating=xp.real(g2) < 0,
+            infinite=infinite,
+            lam_face=lam,
+            propagating_any=xp.real(g2) < 0,
+        )
+    return _through_stack(
+        xp,
+        (kappa2, k0c, area),
+        (g2, gamma, lam, slab, robin),
+        layers,
+        thickness,
+    )
+
+
+def _through_stack(
+    xp: Any, grid: Any, face: Any, layers: Any, thickness: Any
+) -> ExteriorScalars:
+    r"""The scalars of a face in front of layers (see `exterior_scalars`)."""
+    kappa2, k0c, area = grid
+    g2, gamma, lam, slab, robin = face
+    eps, mu = (xp.asarray(v, complex) for v in layers)
+    t = xp.asarray(thickness, float)
+    n = eps.shape[1]
+    if t.shape != (n,):
+        raise ValueError(f"thickness has shape {t.shape}, expected {(n,)}")
+    gammas, lams, slabs, props = [gamma], [lam], [slab], [xp.real(g2) < 0]
+    for j in range(n):
+        gj2, gj, lj, _, sj = _medium(
+            xp,
+            kappa2,
+            k0c,
+            eps[:, j, None],
+            eps[:, j, None],
+            mu[:, j, None],
+            mu[:, j, None],
+            True,
+        )
+        gammas.append(gj)
+        lams.append(lj)
+        slabs.append(sj)
+        props.append(xp.real(gj2) < 0)
+    # the face's lambda through the stack, and the field's transfer to the last layer
+    far, transfer = lams[n], xp.ones(lam.shape, complex)
+    for j in range(n - 1, -1, -1):
+        far, step = _layer(xp, lams[j], gammas[j], slabs[j], t[j], far)
+        transfer = transfer * step
+    # the half-space medium looking toward the face: the face layer's rest dropped
+    near = lams[0]
+    for j in range(1, n):
+        near, _ = _layer(xp, lams[j], gammas[j], slabs[j], t[j], near)
+    lam_s, gamma_s = lams[n], gammas[n]
+    inf_s = xp.isinf(xp.real(lam_s))
+    rho = _refl(xp, lam_s, near)
+    y, reads = reference_impedance(xp, lam_s, inf_s, k0c[..., None])
     y_safe = xp.where(reads, y, 1.0)
     z = 1 / y_safe
     re_y = xp.where(reads, xp.real(y), 1.0)
-    area = xp.asarray(area, float)
-    row = xp.where(reads, xp.sqrt(area * re_y / 2) / area, 0.0)
+    row = xp.where(reads, transfer * xp.sqrt(area * re_y / 2) / area, 0.0)
     load = xp.where(
-        reads, 2 * xp.where(infinite, 0.0, lam) * xp.sqrt(2 * z / area + 0j), 0.0
+        reads,
+        2 * xp.where(inf_s, 0.0, lam_s) * transfer * xp.sqrt(2 * z / area + 0j),
+        0.0,
     )
+    # D = T^2 2 lambda_N / (lambda_0 + lambda_in) - rho_s; the first term is 0
+    # where lambda_0 is infinite, and no row reads it where lambda_N is
+    inf_f = xp.isinf(xp.real(lam))
+    inf_in = xp.isinf(xp.real(far))
+    den = xp.where(inf_f | inf_in, 1.0, lam + far)
+    first = transfer**2 * 2 * xp.where(inf_s, 0.0, lam_s) / xp.where(den == 0, 1.0, den)
+    direct = xp.where(inf_f | inf_in | inf_s, 0.0, first) - xp.where(inf_s, 0.0, rho)
+    any_prop = props[0]
+    for p in props[1:]:
+        any_prop = any_prop | p
     return ExteriorScalars(
         gamma=gamma,
-        gamma_s=gamma,
-        lam_in=lam,
-        robin=_robin(xp, k0c[:, 0], k2[:, 0], eps_t[:, 0], mu_t[:, 0], absorbing),
+        gamma_s=gamma_s,
+        lam_in=far,
+        robin=robin,
         load=load,
         row=row,
         z_ref=xp.where(reads, z, xp.nan),
-        direct=xp.ones(g2.shape) + 0j,
+        direct=direct,
         reads=reads,
-        propagating=xp.real(g2) < 0,
-        infinite=infinite,
+        propagating=props[n],
+        infinite=inf_in,
+        lam_face=lam,
+        propagating_any=any_prop,
     )
 
 

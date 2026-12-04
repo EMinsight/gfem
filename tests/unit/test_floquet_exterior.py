@@ -11,6 +11,7 @@ input.
 import math
 
 import numpy as np
+import periodic_cases as pc
 import pytest
 
 import gfem  # noqa: F401  (importing gfem turns on JAX double precision)
@@ -133,11 +134,171 @@ def test_uniaxial_values_follow_the_principal_axis_formulas():
     np.testing.assert_array_equal(iso.gamma[..., 0], iso.gamma[..., 1])
 
 
-def test_layers_are_refused_until_the_recursion_exists():
-    with pytest.raises(NotImplementedError, match="layered exterior"):
+def test_layers_and_thickness_come_together():
+    with pytest.raises(ValueError, match="come together"):
         exterior_scalars(
             np, np.zeros((1, 1)), np.array([K0]), 1, 1, 1, 1, area=AREA, layers=[1.0]
         )
+
+
+# --- a layered exterior against the Airy form -------------------------------------
+
+#: The frequency whose vacuum wave number is `K0`, Hz.
+FREQ = K0 * pc.C0 / (2 * math.pi)
+
+
+def _airy_side(kt, face, layers, thick, pol):
+    """``(S11, S21, S21', rho_s)`` of a stack from `pc.airy`, in its textbook form.
+
+    ``face`` is the face medium's eps, ``layers`` the eps of the layers
+    1..N (the last the half-space medium), ``thick`` the lengths t_0..t_{N-1}
+    in m. S11 and S21 are those of the stack from the face plane to the
+    half-space medium's plane (face layer's rest included); S21' the reverse
+    transmission and rho_s the reverse reflection without the face layer's
+    rest. The square roots of the power normalization cancel in S21 S21'.
+    """
+    eps = [face, *layers]
+    fwd = [(face, 0.0), *zip(eps[:-1], thick, strict=True), (eps[-1], 0.0)]
+    s11, s21 = pc.airy(FREQ, kt, fwd, pol)
+    inner = list(zip(eps[1:-1][::-1], thick[1:][::-1], strict=True))
+    rho = pc.airy(FREQ, kt, [(eps[-1], 0.0), *inner, (face, 0.0)], pol)[0]
+    back = [(eps[-1], 0.0), *inner, (face, thick[0]), (face, 0.0)]
+    return s11, s21, pc.airy(FREQ, kt, back, pol)[1], rho
+
+
+def _layered(kt, face, layers, thick):
+    eps = np.array([layers], complex)
+    return exterior_scalars(
+        np,
+        np.array([[kt]]),
+        np.array([K0]),
+        face,
+        face,
+        1.0,
+        1.0,
+        area=AREA,
+        layers=(eps, np.ones_like(eps)),
+        thickness=np.array(thick),
+    )
+
+
+@pytest.mark.parametrize("pol", ["TE", "TM"])
+@pytest.mark.parametrize(
+    ("face", "layers", "thick", "ratio"),
+    [
+        (1.0, [2.25], [0.3 * UM], 0.4),  # a film of the face medium, then a half-space
+        (1.0, [2.25, 11.7], [0.0, 0.2 * UM], 0.4),  # t0 = 0, two layers
+        (1.0, [4.0, 2.25, 1.0], [0.1 * UM, 0.17 * UM, 0.23 * UM], 0.3),
+        (2.25, [1.0, 11.7], [0.2 * UM, 0.05 * UM], 0.6),
+        (1.0, [1.0], [0.4 * UM], 0.5),  # the face medium repeated: D = e^{-2 gamma t0}
+    ],
+)
+def test_layered_scalars_equal_the_airy_form(face, layers, thick, ratio, pol):
+    """lambda_in, T, D, row and load against the Airy form of the same stack.
+
+    Round-off model: each Airy step multiplies a 2x2 matrix of norm at most
+    cosh(alpha d) < 3 for the gaps here, at most 5 steps, in double
+    precision: a few 10 eps = 1e-14 relative per value, so 1e-13 relative
+    holds with a margin of 10. D is a difference of terms of magnitude below
+    3, so its absolute error is under 1e-14 and atol = 1e-13 holds with the
+    same margin.
+    """
+    kt = ratio * K0 * math.sqrt(face)
+    s11, s21, s21_rev, rho = _airy_side(kt, face, layers, thick, pol)
+    out = _layered(kt, face, layers, thick)
+    i = 0 if pol == "TE" else 1
+    lam0 = out.lam_face[0, 0, i]
+    np.testing.assert_allclose(
+        out.lam_in[0, 0, i], lam0 * (1 - s11) / (1 + s11), rtol=1e-13, atol=0
+    )
+    np.testing.assert_allclose(
+        out.direct[0, 0, i], s21 * s21_rev / (1 + s11) - rho, rtol=1e-13, atol=1e-13
+    )
+
+    # T^2 = S21^2 y_0 / (y_N (1 + S11)^2): the square has no branch to pick
+    def y(eps):
+        kz = np.sqrt(complex(K0**2 * eps - kt**2))
+        return kz if pol == "TE" else K0**2 * eps / kz
+
+    t_sq = s21**2 * y(face) / y(layers[-1]) / (1 + s11) ** 2
+    assert out.reads[0, 0, i]  # the half-space medium propagates in every case here
+    y_n = 1 / out.z_ref[0, 0, i]
+    t_out = out.row[0, 0, i] * AREA / math.sqrt(AREA * y_n.real / 2)
+    np.testing.assert_allclose(t_out**2, t_sq, rtol=1e-13, atol=0)
+    lam_n = (
+        out.gamma_s[0, 0, i] if i == 0 else -(K0**2) * layers[-1] / out.gamma_s[0, 0, i]
+    )
+    np.testing.assert_allclose(
+        out.load[0, 0, i],
+        2 * lam_n * t_out * np.sqrt(2 * out.z_ref[0, 0, i] / AREA),
+        rtol=1e-13,
+        atol=0,
+    )
+
+
+def test_a_repeated_face_medium_has_the_direct_term_of_its_distance():
+    """One layer of the face medium: D = e^{-2 gamma t_0}, its own gamma."""
+    kt, t0 = 0.4 * K0, 0.3 * UM
+    out = _layered(kt, 1.0, [1.0], [t0])
+    gamma = out.gamma[0, 0]
+    # exp of a pure phase: 1 ulp of the argument (about 10 for t0 k = 1.9)
+    np.testing.assert_allclose(
+        out.direct[0, 0], np.exp(-2 * gamma * t0), rtol=1e-14, atol=0
+    )
+    np.testing.assert_allclose(out.gamma_s[0, 0], gamma, rtol=1e-15, atol=0)
+
+
+def test_a_layered_exterior_with_a_negligible_stack_is_the_half_space_medium():
+    """Thickness 0 and one layer of the face medium: the half-space alone.
+
+    The recursion at t = 0 has Gamma e^0 and returns lambda_N through
+    lambda_in = lambda (1 - Gamma)/(1 + Gamma) = L: a few ulps of 1, so 1e-14.
+    """
+    kappa = np.array([[0.0, 0.4 * K0, 0.8 * K0, 1.3 * K0]])
+    plain = exterior_scalars(np, kappa, np.array([K0]), 1, 1, 1, 1, area=AREA)
+    behind = exterior_scalars(
+        np,
+        kappa,
+        np.array([K0]),
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        area=AREA,
+        layers=(np.array([[1.0]], complex), np.array([[1.0]], complex)),
+        thickness=np.array([0.0]),
+    )
+    for name in ("lam_in", "load", "row", "gamma_s"):
+        np.testing.assert_allclose(
+            getattr(behind, name),
+            getattr(plain, name),
+            rtol=1e-14,
+            atol=0,
+            err_msg=name,
+        )
+    np.testing.assert_allclose(behind.direct, plain.direct, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("pol", [0, 1])
+def test_a_grazing_interior_layer_is_continuous_with_its_neighbours(pol):
+    """An interior layer exactly at grazing is the centre of its neighbours' values.
+
+    lambda_in is even in gamma, so analytic in kappa: the mean of the values
+    at kg -+ h differs from the value at kg by h^2 f''/2f (truncation). The
+    measured relative gaps are 2e-13 (TE) and 1.3e-11 (TM) at h = 1e-6 k0 and
+    grow 100x for 10x h, which is that scaling and rules out an order-h slab
+    error. Round-off adds 1e-16 k0^2 / (2 kg h) relative on gamma, below
+    1e-10. The tolerance is 10x the larger gap, rounded up: 2e-10.
+    """
+    eps_mid, t = 4.0, 0.15 * UM
+    kg = K0 * math.sqrt(eps_mid)
+    h = 1e-6 * K0
+    vals = []
+    for kt in (kg - h, kg, kg + h):
+        out = _layered(kt, 1.0, [eps_mid, 11.7], [0.0, t])
+        vals.append(out.lam_in[0, 0, pol])
+    mean = 0.5 * (vals[0] + vals[2])
+    np.testing.assert_allclose(vals[1], mean, rtol=2e-10, atol=0)
 
 
 # --- the jvp against fourth-order differences ------------------------------------
