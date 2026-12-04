@@ -4,8 +4,8 @@
 
 Free-space scattering:
 
-- **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, gradients), and incident fields take `source_fields=False` for their port waves by reciprocity ({doc}`../recipes/point-dipoles`).
-- **Save an incident field.** `gfem.IncidentField.tabulate(model, frequency)` samples a function on the model's mesh into a `gfem.TabulatedIncidentField`, which jobs, result bundles and the solve cache accept; it is bound to that mesh, order and frequencies and its node gradient raises ({doc}`../recipes/incident-fields`).
+- **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, `source_fields=False`) and gradients by their current, position and the mesh nodes ({doc}`../recipes/point-dipoles`).
+- **Incident fields: reciprocity, parameters, files.** An incident field's port waves come by reciprocity under `source_fields=False`; `gfem.IncidentField(..., parameters=...)` carries numbers `jax.grad` traces; `IncidentField.tabulate` saves it as a `gfem.TabulatedIncidentField` that jobs, result bundles and the solve cache accept ({doc}`../recipes/incident-fields`).
 
 Results and files:
 
