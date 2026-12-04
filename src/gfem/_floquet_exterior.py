@@ -160,11 +160,18 @@ def reference_impedance(xp: Any, lam: Any, infinite: Any, k0: Any) -> tuple[Any,
 
 
 def _upper_cut(xp: Any, g2: Any) -> Any:
-    """``g2`` with a zero imaginary part taken as +0, so the root has Re >= 0, Im >= 0.
+    r"""``g2`` with a zero imaginary part taken as +0, so the root has Re >= 0, Im >= 0.
 
     A lossless medium held in a complex array has :math:`-k^2` with imaginary
     part :math:`-0`, which the principal square root would send to the
     decaying side of the cut.
+
+    The selected branch drops the tangent of :math:`\mathrm{Im}\,\gamma^2`. Where
+    the values are real it is zero (the wave vector and the angle move
+    :math:`\mathrm{Im}\,\gamma^2` only through a complex ratio
+    :math:`\mu_t/\mu_n` or :math:`\varepsilon_t/\varepsilon_n`); a loss direction
+    at zero loss, where it would not be, is refused on the host before the
+    function is differentiated; any other exact zero is isolated.
     """
     return xp.where(xp.imag(g2) == 0, xp.real(g2) + 0j, g2)
 

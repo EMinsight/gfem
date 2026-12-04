@@ -1285,14 +1285,6 @@ class DrivenRule:
             for surface, ports in _floquet.floquet_surfaces(model.ports).items():
                 lead = _floquet.surface_lead(surface, ports)
                 face = _floquet.floquet_face(model, surface, lead)
-                if face.anisotropic and self._k_traced:
-                    raise NonDifferentiableError(
-                        f"Driven: the wave vector is traced, but the half-space "
-                        f"medium behind surface {surface!r} is transverse-isotropic: "
-                        "the ordinary and extraordinary waves have different "
-                        "wave numbers, and their gradients are not carried. Hold "
-                        "the wave vector fixed, or use an isotropic medium."
-                    )
                 self._faces[surface] = (face, ports)
         if nodes_read and any(f.stack is not None for f, _ in self._faces.values()):
             self._planes_traced = True
@@ -4736,7 +4728,16 @@ class DrivenRule:
             # the values of the medium as JAX holds them: a loss traced by JAX
             # is a function of its value, so the orders carry it
             k0 = 2 * jnp.pi * jnp.asarray(frequency) / _floquet.C0
-            if face.stack is None:
+            eps_n = mu_n = ratio = None
+            if face.stack is None and face.anisotropic:
+                # the principal values are numbers (a traced one is refused),
+                # and each polarization has its own gamma
+                eps, mu = (jnp.asarray(v) for v in face.values(frequency))
+                eps_n, mu_n = (jnp.asarray(v) for v in face.normal_values(frequency))
+                k = jnp.asarray(face.wavenumber(frequency))
+                ratio = jnp.asarray(face.ratios(frequency))
+                index = face.index_at(frequency)
+            elif face.stack is None:
                 eps, mu = face.traced_values(frequency)
                 k = k0 * jnp.sqrt(eps * mu)
                 index = face.traced_index(frequency)
@@ -4749,13 +4750,22 @@ class DrivenRule:
                 k = jnp.asarray(face.reference_wavenumber(frequency))
                 index = face.reference_index_at(frequency)
             r = _floquet._rows(  # noqa: SLF001
-                orders, frequency, k, kt, a1=face.a1, a2=face.a2, xp=jnp
+                orders, frequency, k, kt, a1=face.a1, a2=face.a2, xp=jnp, ratio=ratio
             )
             frame = face.frame
             kappa = _floquet.in_plane_norm(
                 r.wave_vector @ frame[0], r.wave_vector @ frame[1], jnp
             )
-            scalars = exterior_scalars(jnp, kappa, k0, eps, eps, mu, mu, area=face.area)
+            scalars = exterior_scalars(
+                jnp,
+                kappa,
+                k0,
+                eps,
+                eps if eps_n is None else eps_n,
+                mu,
+                mu if mu_n is None else mu_n,
+                area=face.area,
+            )
             for port in ports:
                 o = orders.index(port.order)
                 p = _floquet.POLARIZATIONS.index(port.polarization)

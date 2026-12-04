@@ -849,12 +849,12 @@ class Model:
             ``(kx, ky, kz)`` in rad/m, in model coordinates; a float64
             ``(3,)`` array when ``theta``, ``phi`` or the medium behind the
             face is traced by JAX (it differentiates with respect to them: a
-            fixed angle held while the medium moves).
+            fixed angle held while the medium moves; behind a
+            transverse-isotropic medium only the angles, per polarization).
 
         Raises:
-            NonDifferentiableError: ``frequency`` is traced by JAX.
-            NonDifferentiableError: Also ``theta`` or ``phi`` traced by JAX
-                behind a transverse-isotropic medium.
+            NonDifferentiableError: ``frequency`` is traced by JAX, or the
+                principal values of a transverse-isotropic medium are.
             ValueError: A non-positive frequency, an angle out of range (a
                 concrete angle only), ``surface`` is not an open face of
                 the cell, the medium behind it absorbs at ``frequency``, or
@@ -927,14 +927,13 @@ class Model:
         polarization: str | None,
         traced: bool,
         owner: str,
-    ) -> tuple[float, float, float]:
+    ) -> tuple[float, float, float] | jax.Array:
         """`bloch_wave_vector` behind a transverse-isotropic half-space medium."""
-        if traced or is_traced((face.eps_r, face.mu_r, face.eps_n, face.mu_n)):
+        if is_traced((face.eps_r, face.mu_r, face.eps_n, face.mu_n)):
             raise NonDifferentiableError(
                 f"{owner}: the half-space medium behind {surface!r} is "
-                "transverse-isotropic, and the gradient of its wave vector with "
-                "respect to the angles or the medium is not carried; give "
-                "concrete values."
+                "transverse-isotropic and its principal values are traced by "
+                "JAX, and their gradient is not carried; give concrete values."
             )
         if polarization is None:
             raise ValueError(
@@ -954,15 +953,23 @@ class Model:
         freq = np.array([f])
         (eps_t,), (mu_t,) = (np.real(v) for v in face.values(freq))
         (eps_n,), (mu_n,) = (np.real(v) for v in face.normal_values(freq))
-        th, ph = float(theta), float(phi)
         den = eps_t * mu_n if polarization == "TE" else eps_n * mu_t
         k0 = 2 * math.pi * f / C0
+        e1, e2, _ = face.frame
+        if traced:  # one expression of the angles: JAX differentiates it
+            th, ph = jnp.asarray(theta, jnp.float64), jnp.asarray(phi, jnp.float64)
+            kappa = (
+                k0
+                * jnp.sin(th)
+                / jnp.sqrt(jnp.sin(th) ** 2 / den + jnp.cos(th) ** 2 / (eps_t * mu_t))
+            )
+            return kappa * (jnp.cos(ph) * e1 + jnp.sin(ph) * e2)
+        th, ph = float(theta), float(phi)
         kappa = (
             k0
             * math.sin(th)
             / math.sqrt(math.sin(th) ** 2 / den + math.cos(th) ** 2 / (eps_t * mu_t))
         )
-        e1, e2, _ = face.frame
         v = kappa * (math.cos(ph) * e1 + math.sin(ph) * e2)
         return (float(v[0]), float(v[1]), float(v[2]))
 
