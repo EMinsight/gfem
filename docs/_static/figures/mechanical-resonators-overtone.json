@@ -62,8 +62,8 @@
   "scene"
  ],
  "sources": {
-  "code": "6cdc559a8720a1105578d20f847dbf2b723342908dab05a30c0f495a1f986a01",
-  "draw": "6d11f956bda90df2ca0d93d661dc607d605a1f7d58afd0464b2777d160f9017f",
+  "code": "9afb6a673a155f64226bfd07d0a1a65ff300153c3fefb70f3b3b1c5ffca4935f",
+  "draw": "da75d04e3b1cc8c90baf95a54c1b2bb90e777a5dfcb51a1fbf4e93d6022ff672",
   "script": "f396c078de54d8354d5929da9f18b63eb594e73a12def770c7f1280cbaae6c18",
   "files": {
    "docs/recipes/resonator_meshes.py": "7906aefe45a4fb3c8069a9dc75af41a7cd93c03adc379eb02e1b70e5a7bd4d9b"
