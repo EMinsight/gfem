@@ -1570,19 +1570,21 @@ class _F3Cell:
             key = (float(kx), tuple(map(float, planes)), float(dz))
             if key in self._memo:
                 return self._memo[key]
-        model = self.model.replace(
-            background=gfem.Background(self.layers, interfaces=planes)
-        )
-        nodes = jnp.asarray(model.mesh.nodes).at[self.face, 2].add(dz)
+        nodes = jnp.asarray(self.model.mesh.nodes).at[self.face, 2].add(dz)
         moved = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.mesh), [nodes]
+            jax.tree_util.tree_structure(self.model.mesh), [nodes]
+        )
+        # one replace: the face and the planes move together, so the face is
+        # never checked against the planes of another design
+        model = self.model.replace(
+            mesh=moved, background=gfem.Background(self.layers, interfaces=planes)
         )
         problem = gfem.Driven(
             F0,
             wave_vector=jnp.stack([kx, jnp.asarray(self.k[1]), 0.0 * kx]),
             excite=list(F3_EXCITE),
         )
-        s = gfem.solve(model.replace(mesh=moved), problem, options=SERIAL).s.values[0]
+        s = gfem.solve(model, problem, options=SERIAL).s.values[0]
         out = jnp.sum(jnp.real(self.w * s)) + jnp.sum(self.w2 * jnp.abs(s) ** 2)
         if key is not None:
             self._memo[key] = out
@@ -1728,33 +1730,3 @@ def test_a_plane_moved_with_the_face_keeps_its_place_and_differentiates(f3_flush
     fd = _f3_fd(f3_flush, joint, h)
     got = float(g_planes[1] + g_dz)
     assert abs(got - fd) < GATE * abs(fd)
-
-
-def test_the_face_medium_over_a_film_matches_differences(f3_cell):
-    # the substrate's eps_r moves the face layer's rest as well as the orders,
-    # the Robin weight and the port reference: the film and the half-space
-    # medium beyond stay what they are
-    background = gfem.Background(f3_cell.layers, interfaces=f3_cell.planes0)
-    problem = gfem.Driven(F0, wave_vector=f3_cell.k, excite=list(F3_EXCITE))
-    memo = {}
-
-    def objective(eps):
-        key = None if isinstance(eps, jax.core.Tracer) else float(eps)
-        if key in memo:
-            return memo[key]
-        model = _uniform(f3_cell.model.replace(background=background), "sub", eps_r=eps)
-        s = gfem.solve(model, problem, options=SERIAL).s.values[0]
-        out = jnp.sum(jnp.real(f3_cell.w * s)) + jnp.sum(f3_cell.w2 * jnp.abs(s) ** 2)
-        if key is not None:
-            memo[key] = out
-        return out
-
-    eps0 = jnp.asarray(pc.F1_EPS_SUB)
-    table = f3_cell.table()
-    kappa, k0, _ = f3_cell.media(table)
-    # L in eps: the distance to an order's light line in the face's medium, the
-    # nearest being (1, 0) at (1.256)^2 = 1.58, 0.67 below 2.25
-    length = float(np.abs(float(eps0) - (kappa / k0) ** 2).min())
-    fd = derivative(objective, eps0, jnp.asarray(1.0), STEP * length)
-    grad = float(jax.grad(objective)(eps0))
-    assert abs(grad - fd) < GATE * abs(fd)

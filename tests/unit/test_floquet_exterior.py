@@ -9,6 +9,7 @@ input.
 """
 
 import math
+from typing import Any
 
 import numpy as np
 import periodic_cases as pc
@@ -751,7 +752,7 @@ def _stack_jvp(p, name, direction=1.0):
         tangents,
         layers=(p["eps"], p["mu"]),
         thickness=p["thick"],
-        layer_tangents=tuple(d_layers),
+        layer_tangents=(d_layers[0], d_layers[1]),
         thickness_tangent=d_thick,
     )
 
@@ -916,7 +917,9 @@ def test_the_jvp_along_a_lossy_layer_equals_fourth_order_differences(name, direc
     grid = np.linspace(value.real - length, value.real + length, 2001)
     values = []
     for x in grid:
-        q = {k: np.copy(v) for k, v in lossless.items() if isinstance(v, np.ndarray)}
+        q: dict[str, Any] = {
+            k: np.copy(v) for k, v in lossless.items() if isinstance(v, np.ndarray)
+        }
         q["eps_t"] = 1.0
         q[key] = q[key].astype(complex)
         q[key][0, 0] = x
