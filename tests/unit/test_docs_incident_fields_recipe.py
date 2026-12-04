@@ -142,7 +142,7 @@ def test_the_page_states_the_angle_convention(page):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"PlaneWave", "IncidentField", "power_flow", "Background"} <= names
-    assert names <= set(gfem.__all__)
+    assert names - {"plot"} <= set(gfem.__all__)  # "gfem.plot.light" names a style
     assert not dp.static_problems(page), dp.static_problems(page)
 
 
