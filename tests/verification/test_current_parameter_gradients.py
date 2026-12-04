@@ -30,12 +30,36 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import structured_meshes as sm
 from finite_differences import _alone
-from test_current_gradients import OPTIONS, UM, A, B, _guide
 
 import gfem
 
 pytestmark = pytest.mark.verification
+
+OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
+UM = fsc.UM
+A, B, LENGTH, H = 0.3, 0.3, 2.0, 0.1
+
+
+def _guide(path):
+    edges = (
+        np.linspace(0.0, A, round(A / H) + 1),
+        np.linspace(0.0, B, round(B / H) + 1),
+        np.linspace(0.0, LENGTH, round(LENGTH / H) + 1),
+    )
+    eps = 1e-9
+
+    def surface(c):
+        if abs(c[2]) < eps:
+            return "end1"
+        if abs(c[2] - LENGTH) < eps:
+            return "end2"
+        return "plate" if min(abs(c[1]), abs(c[1] - B)) < eps else ""
+
+    mesh = sm.structured(edges, lambda _: "air", surface)
+    return sm.write_msh22(path, mesh)
+
 
 #: The step of a position difference, m. The objectives are normalised to 1 at
 #: the design and their solves carry a relative error delta ~ 2e-13 (a direct
