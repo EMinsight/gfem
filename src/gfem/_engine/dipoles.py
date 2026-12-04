@@ -957,7 +957,11 @@ def _line_pieces(
     with np.errstate(divide="ignore", invalid="ignore"):
         cross = -b0 / slope
     for i in range(4):
-        parallel = np.abs(slope[:, i]) <= 1e-13
+        # a segment in the face plane has both endpoint values at zero; its slope is
+        # their difference, whose round-off grows with the segment's length over the
+        # element's size, so the endpoints decide, the slope only offsets
+        in_plane = np.maximum(np.abs(b0[:, i]), np.abs(b1[:, i])) <= _COPLANAR
+        parallel = in_plane | (np.abs(slope[:, i]) <= 1e-13)
         lo = np.where(~parallel & (slope[:, i] > 0), np.maximum(lo, cross[:, i]), lo)
         hi = np.where(~parallel & (slope[:, i] < 0), np.minimum(hi, cross[:, i]), hi)
         out = parallel & (b0[:, i] < -_COPLANAR)
@@ -1015,11 +1019,9 @@ def _patch_pieces(
     for e in np.flatnonzero(near):
         polygon = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
         for i in range(4):
-            coplanar = (
-                abs(beta[e, i]) <= 1e-13
-                and abs(gamma[e, i]) <= 1e-13
-                and abs(alpha[e, i]) <= _COPLANAR
-            )
+            # every corner of the patch on the face plane (the values are affine, so
+            # the slopes' round-off over a long patch does not decide)
+            coplanar = bool(np.abs(vertex[:, e, i]).max() <= _COPLANAR)
             if coplanar:
                 # the opposite vertex (lambda_i = 1) decides the side
                 apex = nodes[corners[e, i]]

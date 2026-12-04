@@ -529,3 +529,51 @@ def test_the_node_term_of_a_load_is_its_derivative_by_the_nodes(cube, case):
         got, want = np.array(got), np.array(want)
         errors.append(np.abs(got - want).max() / np.abs(want).max())
     assert max(errors) <= NODE_RTOL
+
+
+@pytest.fixture(scope="module")
+def sliver(tmp_path_factory):
+    """A box of 1500 x 2 x 2 cells, 1 x 1 x 1 um: elements 1/1500 um long in x.
+
+    A source across x spans 1500 elements, so the round-off of the difference
+    of two endpoint barycentric values (the slope along the source) is of order
+    $1500\\,\\epsilon \\approx 3\\times10^{-13}$, above the $10^{-13}$ an
+    absolute slope test takes for parallel.
+    """
+    edges = (
+        np.linspace(0.0, 1.0, 1501),
+        np.linspace(0.0, 1.0, 3),
+        np.linspace(0.0, 1.0, 3),
+    )
+    mesh = sm.structured(edges, lambda _: "air", lambda _: "")
+    path = sm.write_msh22(tmp_path_factory.mktemp("sliver") / "sliver.msh", mesh)
+    return gfem.Mesh.from_gmsh(path)
+
+
+#: The shares of a source sum to one. Each piece's cut parameters are good to
+#: about $1500\,\epsilon$ (the barycentric values scale with the cell count), and a
+#: few thousand pieces add up: below $10^{-11}$ in total. The gate is the
+#: coverage the code itself requires, $10^{-9}$, two decades above that.
+SHARE_ATOL = 1e-9
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # the plane z = 0.5 is a face plane of the grid; the line crosses 1500 cells of it
+        _line("l", (0.0011, 0.13, 0.5), (0.9989, 0.87, 0.5)),
+        _patch(
+            "s",
+            (0.0011, 0.13, 0.5),
+            (0.9978, 0.0, 0.0),
+            (0.0, 0.74, 0.0),
+            (1.0, 0.0, 0.0),
+        ),
+    ],
+    ids=["line", "patch"],
+)
+def test_a_long_source_in_a_face_plane_is_covered_once(sliver, source):
+    layout = Layout(("air",), (), "hcurl", ORDER)
+    _, share = dipoles.current_points(sliver, layout, source)
+    assert share.sum() == pytest.approx(1.0, rel=0, abs=SHARE_ATOL)
+    assert share.min() > 0
