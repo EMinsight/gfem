@@ -1005,29 +1005,78 @@ def encode(frames, destination, ground):
     subprocess.run(command, check=True)  # noqa: S603
 
 
+def _png_frames():
+    """A matplotlib movie writer that leaves ``0000.png ...`` where it is pointed.
+
+    ``setup`` takes the directory as its ``outfile``; `encode` then makes the clip.
+    """
+    from matplotlib.animation import AbstractMovieWriter
+
+    class PngFrames(AbstractMovieWriter):
+        """One PNG per frame of ``Animation.save``, numbered as `encode` reads."""
+
+        def __init__(self, fps=FPS):
+            super().__init__(fps=fps)
+            self.count = 0
+
+        def setup(self, fig, outfile, dpi=None):
+            super().setup(fig, outfile, dpi=dpi)
+            Path(outfile).mkdir(parents=True, exist_ok=True)
+            self.count = 0
+
+        def grab_frame(self, **savefig_kwargs):
+            savefig_kwargs.pop("bbox_inches", None)  # one size for every frame
+            self.fig.savefig(
+                Path(self.outfile) / f"{self.count:04d}.png",
+                dpi=self.dpi,
+                **savefig_kwargs,
+            )
+            self.count += 1
+
+        def finish(self):
+            """Nothing to flush: each frame is a file already."""
+
+    return PngFrames()
+
+
 def _loop(fig, name, directory, update):
-    """The loop of a plot: both themes, 32 frames each; returns the sidecar's video."""
+    """The loop of a plot: both themes, one clip each; returns the sidecar's video.
+
+    ``update`` is an ``update(phase)`` callback, stepped through `FRAMES` phases, or
+    a matplotlib animation (`gfem.plot.loop`), saved with its own frames.
+    """
     from PIL import Image
 
     figures = _figures()
     fig.set_layout_engine("none")  # the layout of frame 0 holds for every frame
     size = None
+    count = FRAMES
     for theme in THEMES:
         ground = GROUND_COLOURS[theme]
         with _theme(fig, theme, name), tempfile.TemporaryDirectory() as tmp:
-            for k, phase in enumerate(phases()):
-                update(float(phase))
-                fig.savefig(
-                    Path(tmp) / f"{k:04d}.png",
+            if callable(update):
+                for k, phase in enumerate(phases()):
+                    update(float(phase))
+                    fig.savefig(
+                        Path(tmp) / f"{k:04d}.png",
+                        dpi=figures.DPI,
+                        facecolor=ground,
+                        transparent=False,
+                    )
+                update(0.0)
+            else:
+                writer = _png_frames()
+                update.save(
+                    tmp,
+                    writer=writer,
                     dpi=figures.DPI,
-                    facecolor=ground,
-                    transparent=False,
+                    savefig_kwargs={"facecolor": ground, "transparent": False},
                 )
-            update(0.0)
+                count = writer.count
             with Image.open(Path(tmp) / "0000.png") as first:
                 size = [first.width, first.height + first.height % 2]
             encode(tmp, directory / f"{name}-{theme}.mp4", ground)
-    return {"frames": FRAMES, "fps": FPS, "size_px": size}
+    return {"frames": count, "fps": FPS, "size_px": size}
 
 
 def _plot(fig, name, directory, *, dimensionless, alt, update):
@@ -1038,8 +1087,8 @@ def _plot(fig, name, directory, *, dimensionless, alt, update):
     for ax in fig.axes:
         if ax.images:
             ax.grid(False)  # the style's grid hides an image
-    if update is not None:
-        update(0.0)  # the poster is frame 0
+    if callable(update):
+        update(0.0)  # the poster is frame 0 (an animation has not stepped yet)
     fig.canvas.draw()
     colormapped = _is_colormapped(fig)
     if update is not None and not colormapped:
@@ -1274,7 +1323,9 @@ class Saver:
     matplotlib figure, ``save(plotter, suffix, kind=..., alt=..., frames=None,
     scene=True)`` a PyVista render. The figure is named after the recipe, with
     ``-suffix`` when there is one. ``frames`` is an ``update(phase)`` callback
-    (`harmonic`): the figure is then a loop, its image the poster. A render with
+    (`harmonic`) or, for a plot, the ``FuncAnimation`` of ``gfem.plot.loop`` (saved
+    through a matplotlib writer, its own frame count): the figure is then a loop,
+    its image the poster. A render with
     no loop also gets a scene unless ``scene=False``. The sidecar of each figure is
     kept in ``records``. ``stand_in``, the script's ``STAND_IN`` text, is recorded in
     every sidecar and captions the figure on the page; so are ``sources``, the hashes

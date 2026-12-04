@@ -1683,6 +1683,87 @@ def test_encode_writes_a_faststart_h264_clip_of_even_size_and_is_repeatable(
     assert first.read_bytes() == again.read_bytes()
 
 
+def _loop_figure(mpl, frames):
+    """A figure of a complex map and its `gfem.plot.loop`, ``frames`` frames."""
+    import matplotlib.pyplot as plt
+
+    import gfem
+    import gfem.plot
+
+    x, field = _blob(21)
+    sample = gfem.FieldSample(
+        values=field,
+        x=x * 1e-6,
+        y=x * 1e-6,
+        z=np.asarray(0.0),
+        dims=("y", "x"),
+        quantity="Ez",
+        unit="V/m",
+    )
+    fig = plt.figure(figsize=(mpl.WIDTH_IN, 2.5), layout="constrained")
+    image = gfem.plot.field(sample, ax=fig.subplots())
+    return fig, gfem.plot.loop(image, frames=frames)
+
+
+def test_the_saver_encodes_the_animation_of_gfem_plot_loop_in_both_themes(
+    mpl, tmp_path
+):
+    pytest.importorskip("imageio_ffmpeg")
+    pytest.importorskip("PIL.Image")
+    from PIL import Image
+
+    fig, animation = _loop_figure(mpl, 8)
+    save = mpl.Saver("t", tmp_path)
+    record = save(fig, alt="A map.", frames=animation)
+    # The clip has the animation's own 8 frames.
+    assert record["video"]["frames"] == 8
+    assert record["media"] == ["video"]
+    assert record["video"]["fps"] == mpl.FPS
+    for theme in ("light", "dark"):
+        info = mp4_info((tmp_path / f"t-{theme}.mp4").read_bytes())
+        assert info["samples"] == 8
+        assert info["order"][:2] == ["ftyp", "moov"]  # faststart
+        assert (tmp_path / f"t-{theme}.png").is_file()
+    # the clips are checked as the committed ones are (8 frames, not 24 to 32)
+    for theme in ("light", "dark"):
+        with Image.open(tmp_path / f"t-{theme}.png") as poster:
+            data = (tmp_path / f"t-{theme}.mp4").read_bytes()
+            assert video_problems(data, poster.size, 8) == []
+
+
+def test_the_poster_of_a_loop_is_the_still_a_figure_without_a_loop_gets(mpl, tmp_path):
+    pytest.importorskip("imageio_ffmpeg")
+    fig, animation = _loop_figure(mpl, 4)
+    mpl.Saver("loop", tmp_path)(fig, alt="A map.", frames=animation)
+    still, _ = _loop_figure(mpl, 4)
+    mpl.Saver("still", tmp_path)(still, alt="A map.")
+    # the same drawing at frame 0 through the same renderer: the same bytes
+    for theme in ("light", "dark"):
+        assert (tmp_path / f"loop-{theme}.png").read_bytes() == (
+            tmp_path / f"still-{theme}.png"
+        ).read_bytes()
+
+
+@pytest.mark.filterwarnings("ignore:Animation was deleted")
+def test_the_tool_hangs_the_animation_of_a_draw_block_on_its_figure():
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+    from matplotlib.animation import FuncAnimation
+
+    runner = _runner()
+    fig, other = plt.figure(), plt.figure()
+    animation = FuncAnimation(fig, lambda _k: [], frames=2)
+    namespace = {"anim": animation, "n": 3}
+    runner._keep_loop(fig, namespace)
+    runner._keep_loop(other, namespace)
+    assert fig._recipe_loop is animation  # kept alive past the block's namespace
+    assert other._recipe_loop is None
+    namespace["second"] = FuncAnimation(fig, lambda _k: [], frames=2)
+    with pytest.raises(ValueError, match="at most one loop"):
+        runner._keep_loop(fig, namespace)
+    plt.close("all")
+
+
 def _field(kind, **over):
     base = {
         "kind": kind,

@@ -677,6 +677,9 @@ def figures_from_cache(stem, meta, page, cache):
         if not shown:
             msg = f"{fold.name}: the draw block never calls plt.show()"
             raise ValueError(msg)
+        for fig in shown:
+            if hasattr(fig, "savefig"):
+                _keep_loop(fig, namespace)
         figures += shown
     return figures
 
@@ -738,6 +741,25 @@ def note_plotter(plotter, vectors=()):
         msg = f"a render has one gfem colormap kind, found {sorted(map(str, kinds))}"
         raise ValueError(msg)
     return kinds.pop()
+
+
+def _keep_loop(fig, namespace):
+    """Hang the draw block's animation of ``fig`` on it, for the Saver to encode.
+
+    A `gfem.plot.loop` animation stops working when it is garbage collected, which
+    the end of the block's namespace would do; a figure with none keeps no loop.
+    """
+    from matplotlib.animation import FuncAnimation
+
+    loops = [
+        v
+        for v in namespace.values()
+        if isinstance(v, FuncAnimation) and v._fig is fig  # noqa: SLF001
+    ]
+    if len(loops) > 1:
+        msg = f"{len(loops)} animations on one figure, at most one loop"
+        raise ValueError(msg)
+    fig._recipe_loop = loops[0] if loops else None  # noqa: SLF001
 
 
 def figures_from_page(stem, meta, page):
@@ -818,6 +840,7 @@ def draw(stem, cache, preview):
                     suffix_of(stem, name),
                     alt=entry["alt"],
                     dimensionless=tuple(entry.get("dimensionless", ())),
+                    frames=getattr(fig, "_recipe_loop", None),
                 )
                 plt.close(fig)
             else:  # a pyvista plotter: the render and its scene
