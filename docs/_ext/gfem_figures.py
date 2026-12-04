@@ -43,7 +43,7 @@ from matplotlib.patches import Patch
 from matplotlib.text import Text
 
 from gfem.plot._colormaps import ramp, register  # noqa: F401  (ramp: read by the stills)
-from gfem.plot._rules import RAMPS  # noqa: F401  (read by the stills)
+from gfem.plot._rules import RAMPS
 
 MPL_DIR = Path(__file__).resolve().parents[1] / "_mpl"
 LIGHT_STYLE = resources.files("gfem.plot") / "light.mplstyle"
@@ -69,16 +69,9 @@ PLAIN = {
     "#808080": "#9a9a96",  # "gray" -> muted-dark
 }
 
-CMAP_SWAP = {
-    name: f"{name}_dark"
-    for name in (
-        "gfem_sensitivity",
-        "gfem_magnitude",
-        "gfem_signed",
-        "gfem_temperature",
-        "gfem_phase",
-    )
-}
+# Every ramp of gfem.plot: a light one becomes its dark sibling, a dark one (a block
+# drawn under ``gfem.plot.dark``) is already dark and stays.
+CMAP_SWAP = {name: name if name.endswith("_dark") else f"{name}_dark" for name in RAMPS}
 # Greyscale density maps are data: the same in both themes.
 DATA_CMAPS = {"gray", "gray_r", "Greys", "Greys_r"}
 
@@ -153,6 +146,23 @@ def _dark(colour, unknown, where):
     return (*mcolors.to_rgb(dark), rgba[3])
 
 
+def colour_mapped(artist):
+    """Whether ``artist`` is coloured by a colormap applied to an array.
+
+    A contour set drawn with fixed ``colors=`` carries a one-colour-per-level
+    "monochrome" map and an array of levels, yet the colours it draws are the ones
+    it was given: it maps no field.
+    """
+    get_cmap = getattr(artist, "get_cmap", None)
+    array = getattr(artist, "get_array", lambda: None)()
+    return bool(
+        get_cmap is not None
+        and array is not None
+        and array.ndim != 3  # an RGB(A) image has its own colours, no map
+        and not getattr(get_cmap(), "monochrome", False)
+    )
+
+
 def _recolour(artist, undo, unknown):
     # Read every colour before setting any: a marker colour left on "auto"
     # follows the line colour, so it must be read while still light.
@@ -164,7 +174,7 @@ def _recolour(artist, undo, unknown):
         if not (
             prop == "facecolor"
             and isinstance(artist, Collection)
-            and artist.get_array() is not None  # colormapped: swapped below
+            and colour_mapped(artist)  # colormapped: swapped below
         )
     ]
     for prop, value in current:
@@ -183,11 +193,9 @@ def _recolour(artist, undo, unknown):
         setter = getattr(artist, f"set_{prop}")
         undo.append((setter, value))
         setter(new)
-    get_cmap = getattr(artist, "get_cmap", None)
-    if get_cmap is None or artist.get_array() is None:
+    if not colour_mapped(artist):
         return
-    if artist.get_array().ndim == 3:  # an RGB(A) image: its own colours, no map
-        return
+    get_cmap = artist.get_cmap
     name = get_cmap().name
     if name in CMAP_SWAP:
         undo.append((artist.set_cmap, get_cmap()))

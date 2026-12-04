@@ -33,7 +33,7 @@ def _doc_name(path):
 WITH_CODE = [
     path
     for path in sorted((dp.DOCS / "recipes").glob("*.md"))
-    if dp.examples(path.read_text(encoding="utf-8"))
+    if dp.examples(path.read_text(encoding="utf-8"), folds=True)
 ]
 #: Recipes with code that have no export: their code depends on a Python file
 #: the page includes with ``literalinclude``, which a downloaded copy lacks.
@@ -86,7 +86,7 @@ def _id(path):
 
 def _code(path):
     """The Python blocks of a page, joined (a notebook's code cells too)."""
-    return "\n".join(e.code for e in dp.examples(dp.page_text(path)))
+    return "\n".join(e.code for e in dp.examples(dp.page_text(path), folds=True))
 
 
 def _cells(script):
@@ -104,7 +104,8 @@ def test_the_script_is_the_pages_code(path):
     text = path.read_text(encoding="utf-8")
     script = gd.script(text, title=dp.title(text), stem=path.stem)
     compile(script, f"{path.stem}.py", "exec")
-    codes = [e.code for e in dp.examples(text)]
+    # the code of a figure's fold is the reader's too: it is exported in its place
+    codes = [e.code for e in dp.examples(text, folds=True)]
     assert gd.code_cells(text) == codes
     # Same cells, same order as the notebook; the code is the page's verbatim.
     assert [b for k, b in _cells(script) if k == "code"] == [
@@ -302,8 +303,10 @@ def test_an_exported_script_runs_in_an_empty_directory_offline(tmp_path):
     # relative (the child's working directory is tmp_path).
     gfem_root = str(Path(gfem.__file__).resolve().parents[1])
     inherited = os.environ.get("PYTHONPATH")
+    # Agg: an exported figure block ends with plt.show(), which must not open a window
     env = {
         **os.environ,
+        "MPLBACKEND": "Agg",
         "PYTHONPATH": os.pathsep.join([gfem_root, *([inherited] if inherited else [])]),
     }
     run = subprocess.run(

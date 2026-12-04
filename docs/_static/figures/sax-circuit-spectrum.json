@@ -39,5 +39,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "7b0005b81a2f392c00a3f524043be64fdf3e903c0746a36d7cd5fdf73bc7cb5b",
+  "draw": "518f8ff6f461d790558e0e5b477a71b22fdceeaba96def1c2f1c6ca9afdc2792",
+  "script": "b642a9437528db956ba37d3184d07f30b8c3a0823816ce5dd895f8f395d7fdf0",
+  "files": {
+   "docs/tutorials/data/bend2d.msh": "ecd5e22643b61ec7a7ec5a689e917ddc14ee3a6985f1c55fa7546b5da86fd157"
+  }
+ }
 }

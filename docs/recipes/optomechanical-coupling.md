@@ -109,8 +109,74 @@ mode 1: 12.670 GHz, motion along z 1.00
 mode 2: 13.140 GHz, motion along z 0.00
 ```
 
-```{recipe-figure} optomechanical-coupling
+:::{recipe-figure} optomechanical-coupling
+```python
+# Each mode on a grid over the wire and along its four edges, divided by its largest
+# |u| and turned so that the peak of its main component is real and positive.
+lo, hi = mechanical.mesh.nodes.min(axis=0)[:2], mechanical.mesh.nodes.max(axis=0)[:2]
+gx, gy = np.linspace(lo[0], hi[0], 81), np.linspace(lo[1], hi[1], 73)
+s = np.linspace(0.0, 1.0, 80)
+edges = (
+    {"x": lo[0] + s * (hi[0] - lo[0]), "y": lo[1]},  # bottom
+    {"x": lo[0] + s * (hi[0] - lo[0]), "y": hi[1]},  # top
+    {"x": lo[0], "y": lo[1] + s * (hi[1] - lo[1])},  # left
+    {"x": hi[0], "y": lo[1] + s * (hi[1] - lo[1])},  # right
+)
+maps, outlines, mains = [], [], []
+for k in range(3):
+    u = modes.displacement(k)
+    grid = np.nan_to_num(
+        np.stack([gfem.sample(u[c], x=gx, y=gy).values for c in "xyz"], axis=-1)
+    )  # (ny, nx, 3)
+    peaks = np.abs(grid).reshape(-1, 3).max(axis=0)
+    main = int(np.argmax(peaks))
+    flat = grid[..., main].ravel()
+    turn = np.exp(-1j * np.angle(flat[np.argmax(np.abs(flat))])) / peaks.max()
+    maps.append(
+        gfem.FieldSample(
+            grid[..., main] * turn,
+            x=gx,
+            y=gy,
+            z=None,
+            dims=("y", "x"),
+            quantity=f"u{'xyz'[main]}",
+            unit="",
+        )
+    )
+    mains.append("xyz"[main])
+    outlines.append([])
+    for edge in edges:
+        lines = [gfem.sample(u[c], **edge) for c in "xy"]
+        position = np.column_stack(np.broadcast_arrays(lines[0].x, lines[0].y))
+        motion = np.nan_to_num(np.stack([ln.values for ln in lines], axis=-1)) * turn
+        outlines[-1].append((position, motion))
+swing = 0.15 * (hi[0] - lo[0])  # the largest in-plane displacement, m
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, axes = plt.subplots(1, 3, layout="constrained")
+for k, ax in enumerate(axes):
+    # one scale for the three: only the last panel keeps its colour bar
+    image = gfem.plot.field(maps[k], ax=ax, colorbar=k == 2)
+    for position, motion in outlines[k]:
+        moved = position + swing * np.real(motion)
+        ax.plot(*position.T, ":", color="#262626", lw=0.5)
+        ax.plot(*moved.T, "-", color="#262626", lw=0.9)
+    ax.set_title(f"{modes.frequency[k] / 1e9:.2f} GHz, $u_{mains[k]}$", fontsize=8)
+    ax.set(xlim=(-0.75 * (hi[0] - lo[0]), 0.75 * (hi[0] - lo[0])))  # one window
+    ax.set(ylim=ax.get_xlim(), xlabel="x (nm)", ylabel="y (nm)" if k == 0 else "")
+    ax.set_aspect("equal")
+    if k > 0:
+        ax.tick_params(labelleft=False)
+image.colorbar.set_label(r"$\mathrm{Re}\,u_i\,/\,\max|u|$")
+plt.show()
+```
+:::
 
 
 ## The coupling of every mode
@@ -135,8 +201,50 @@ mode 1: |g0 sqrt(L)| = 2.281e-11 rad/s m^1/2
 mode 2: |g0 sqrt(L)| = 157.3 rad/s m^1/2
 ```
 
-```{recipe-figure} optomechanical-coupling-coupling
+:::{recipe-figure} optomechanical-coupling-coupling
+```python
+# Each part turned so that the total is real and positive, in units of 1e4.
+total = np.asarray(coupling.total)[:3]
+turn = np.conj(total) / np.maximum(np.abs(total), 1e-300)
+unit = 1e4
+bars = {
+    "moving boundary": np.real(np.asarray(coupling.moving_boundary)[:3] * turn) / unit,
+    "photoelastic": np.real(np.asarray(coupling.photoelastic)[:3] * turn) / unit,
+    "total": np.abs(total) / unit,
+}
+# A coupling forbidden by symmetry is left at the overlap integrals' round-off
+# (6e-14 of the largest here); the weakest allowed one is 1.4e-2 of it. 1e-6
+# sits between, many decades from either.
+forbidden = np.abs(total) < 1e-6 * np.abs(total).max()
+frequency_ghz = np.asarray(modes.frequency)[:3] / 1e9
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+bar = 0.26
+for j, (label, values) in enumerate(bars.items()):
+    ax.bar(
+        np.arange(3) + (j - 1) * bar,
+        np.where(forbidden, np.nan, values),
+        bar,
+        label=label,
+    )
+ax.set_axisbelow(True)  # the grid runs under the bars
+for k in np.flatnonzero(forbidden):
+    ax.text(
+        k, 0.0, "≈ 0 (forbidden\nby symmetry)", ha="center", va="bottom", fontsize=7
+    )
+ax.axhline(0.0, color="#262626", lw=0.6)
+ax.set_xticks(range(3), [f"{f:.2f}" for f in frequency_ghz])
+ax.set_xlabel("mechanical mode frequency (GHz)")
+ax.set_ylabel(r"$g_0\sqrt{L}$ ($10^4$ rad s$^{-1}$ m$^{1/2}$)")
+ax.legend(loc="upper right")
+plt.show()
+```
+:::
 
 
 The first mode, in-plane and even under both mirrors, couples; the shear mode

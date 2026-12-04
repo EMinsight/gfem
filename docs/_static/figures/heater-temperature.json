@@ -8,8 +8,8 @@
  "alt": "Temperature of the heated silicon waveguide section for a current of 6.74 mA, with arrows of the heat flux: the heater at the top is at about 332 K, the core at 312 K, and the heat spreads down through the oxide into the substrate held at 300 K",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -43,26 +43,32 @@
   {
    "kind": "temperature",
    "vmin": 300.0671083731234,
-   "vmax": 332.05622659531537,
+   "vmax": 332.0562265953193,
    "norm": "linear",
-   "data_max": 332.05622659531537,
+   "data_max": 332.0562265953193,
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "temperature (K)"
+   "label": "temperature (K)",
+   "drawn_vmin": 300.0671083731234,
+   "drawn_vmax": 332.0562265953193
   }
  ],
  "vectors": [
   {
    "style": "quiver",
-   "quantity": "heat flux",
+   "complex": false,
    "phase": null,
-   "colour": "ink",
-   "grid": [
-    23,
-    19
-   ]
+   "colour": "ink"
   }
  ],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "3feec432d767a7fd05d0086b4432a65b0bac439638520b096655ce661100f084",
+  "draw": "9fb018cd65d8dff6200d789264fe00c05333283ec30614486d9c35d753701ca7",
+  "script": "34e81613f25bd05be40dba7a5fc27125a150be90d30e0478013224fb54000d5b",
+  "files": {
+   "docs/tutorials/data/heater_w2.msh": "40c7d51666f53aee74e54f1c1af2fdf8ea9a0b84c0312bf335708ead2d79dc59"
+  }
+ }
 }

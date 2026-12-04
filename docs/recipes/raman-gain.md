@@ -155,8 +155,41 @@ Stokes gain 1749.27, pump loss -1890.36 /(W m)
 -(w_b/w_a) g_ab = -1890.36
 ```
 
-```{recipe-figure} raman-gain
+:::{recipe-figure} raman-gain
+```python
+pumps = f_si + np.linspace(-0.4e12, 0.4e12, 41)  # Hz
+sweep_waves = np.concatenate([[f_s], pumps])
+shift_thz = (pumps - f_s) * 1e-12
+sweep_gain = {}
+for label, number in (("TE0", 1), ("TM0", 2)):
+    sweep_mode = gfem.solve(
+        model, gfem.PortMode("wg", sweep_waves, mode=number), options=options
+    )
+    sweep_gain[label] = np.asarray(gfem.raman_gain(silicon_only, sweep_mode).gain)[
+        0, 1:
+    ]
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for label, values in sweep_gain.items():
+    ax.plot(shift_thz, values, label=label)
+ax.plot(
+    (f_si - f_s) * 1e-12,
+    float(gain[0, 1]),
+    "o",
+    color="#262626",
+    markersize=4,
+    label="page's TE0 row",
+)
+ax.set(xlabel="pump shift from the Stokes wave (THz)", ylabel="Stokes gain (1/(W m))")
+ax.legend(loc="upper right")
+plt.show()
+```
+:::
 
 Entry $[a, b]$ is the gain of wave $a$ per watt of wave $b$: positive when
 $a$ lies below $b$, negative above. A pump result and a Stokes result on a

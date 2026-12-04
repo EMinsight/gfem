@@ -177,11 +177,80 @@ PiezoelectricResult(terminals=['signal'], 3 frequencies 840-880 MHz, clamped cap
 (3, 1, 1) True
 ```
 
-```{recipe-figure} piezoelectric-admittance
+:::{recipe-figure} piezoelectric-admittance
+```python
+# A dense sweep of the page's band, against the three frequencies it solved.
+band = np.linspace(0.84e9, 0.88e9, 33)
+sweep = gfem.solve(
+    model,
+    gfem.Piezoelectric(
+        band,
+        terminals={"signal": "signal"},
+        ground="ground",
+        clamped="bottom",
+        damping_frame=frame,
+    ),
+)
+dense = np.asarray(sweep.admittance_per_length)[:, 0, 0]
+printed = y[:, 0, 0]
+printed_band = np.asarray(res.frequency)
 ```
 
-```{recipe-figure} piezoelectric-admittance-wave
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+(conductance,) = ax.plot(band / 1e9, dense.real, label=r"$\mathrm{Re}\,Y'$")
+(susceptance,) = ax.plot(band / 1e9, dense.imag, label=r"$\mathrm{Im}\,Y'$")
+for part, line in ((printed.real, conductance), (printed.imag, susceptance)):
+    ax.plot(printed_band / 1e9, part, "o", color=line.get_color(), markersize=4)
+ax.set_xlabel("frequency (GHz)")
+ax.set_ylabel("admittance $Y'$ (S/m)")
+ax.legend()
+plt.show()
 ```
+:::
+
+:::{recipe-figure} piezoelectric-admittance-wave
+```python
+# u_z in the crystal at the second frequency, turned so that its largest value
+# is real and positive (phase 0 is the instant of the peak), in units of that peak.
+xs = np.linspace(0.5e-6, 55.5e-6, 221)
+ys = np.linspace(-12e-6, -0.05e-6, 95)
+raw = gfem.sample(
+    res.displacement(float(res.frequency[1]))["z"], x=xs, y=ys, phase="peak"
+)
+wave = gfem.FieldSample(
+    raw.values / np.nanmax(np.abs(raw.values)),
+    x=xs,
+    y=ys,
+    z=raw.z,
+    dims=raw.dims,
+    quantity="u_z",
+    unit="",
+)
+arms = section.arms[:, 0]  # the fingers' x, m
+interior = section.interior  # the edges of the damping frames' inner side, m
+```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(wave, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,u_z\,/\,\max|u_z|$")
+for edge in interior:
+    ax.axvline(edge, ls="--", color="#262626", lw=0.7)
+ax.plot(arms, [0.35e-6] * len(arms), "v", color="#262626", markersize=4, clip_on=False)
+ax.set_aspect("equal")
+anim = gfem.plot.loop(image)
+plt.show()
+```
+:::
 
 
 The real part of the diagonal, the {term}`radiation conductance` when the waves

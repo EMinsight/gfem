@@ -42,8 +42,48 @@ s["out_TE0", "in_TE0"]  # TE0 transmitted as TE0
 s["out_TM0", "in_TE0"]  # TE0 converted to TM0
 ```
 
-```{recipe-figure} shared-port-surface
+:::{recipe-figure} shared-port-surface
+```python
+import dataclasses
+
+import numpy as np
+
+face = {
+    "x": -2.5e-6,
+    "y": np.linspace(-1e-6, 1e-6, 81),
+    "z": np.linspace(-0.6e-6, 0.6e-6, 49),
+}
+modes = [result.port_modes[name] for name in ("in_TE0", "in_TM0")]
+peaks = [gfem.sample(mode, **face, phase="peak") for mode in modes]  # V/m
+magnitudes = [
+    dataclasses.replace(m, values=m.values / 1e6, unit="MV/m")  # a scaled unit
+    for m in (gfem.sample(mode, **face, component="magnitude") for mode in modes)
+]
+titles = [
+    f"{name}, $n_\\mathrm{{eff}}={float(mode.n_eff[0].real):.3f}$"
+    for name, mode in zip(("TE0", "TM0"), modes, strict=True)
+]
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, axes = plt.subplots(1, 2, sharey=True, layout="constrained")
+for ax, magnitude, peak, title in zip(axes, magnitudes, peaks, titles, strict=True):
+    image = gfem.plot.field(magnitude, ax=ax)
+    image.colorbar.set_label(r"$|\mathbf{E}|$ (MV/m)")
+    gfem.plot.arrows(peak, ax=ax)
+    ax.add_patch(Rectangle((-0.25e-6, -0.11e-6), 0.5e-6, 0.22e-6, fill=False, lw=0.8))
+    ax.set_title(title)
+    ax.set_aspect("equal")
+    ax.label_outer()
+plt.show()
+```
+:::
 
 Every API keyed by port name works per mode: `Driven(excite=...)`,
 `result.port_modes["in_TM0"]`, `s.z_ref`, Touchstone and xarray export, and

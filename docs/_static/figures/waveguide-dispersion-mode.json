@@ -8,8 +8,8 @@
  "alt": "Horizontal electric field of the fundamental mode of a 500 nm by 220 nm silicon strip at 1550 nm, with arrows of the transverse field at the instant of its peak",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (nm)",
+   "y": "y (nm)"
   },
   {
    "x": null,
@@ -49,20 +49,26 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_x$ (MV/m)"
+   "label": "$\\mathrm{Re}\\,E_x$ (MV/m)",
+   "drawn_vmin": -63.18469675930029,
+   "drawn_vmax": 63.18469675930029
   }
  ],
  "vectors": [
   {
    "style": "quiver",
-   "quantity": "field",
+   "complex": true,
    "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    23,
-    15
-   ]
+   "colour": "ink"
   }
  ],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "0396ccc32848de2bd1e9702514c6a31a24285c45dbeb82070600707b69b00997",
+  "draw": "6f51735a3dee7365856ebeb91182aa5765e8763aa65bbaee94010ad03d14aef3",
+  "script": "33d355d06a0e1ca10b3690f3e54c6b60c45df5a486eaea87fb49103e1f0874f0",
+  "files": {
+   "docs/recipes/strip_section.py": "da35713e1a5571e8b253a00f50c377607e657f8efb5b278d67eb5d609709bc26"
+  }
+ }
 }

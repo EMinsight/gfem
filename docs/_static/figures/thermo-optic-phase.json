@@ -8,8 +8,8 @@
  "alt": "Temperature rise of the section for 1 W per metre in the heater, with the heater, the core under it and the neighbouring waveguide 10 um away outlined: the core is warmed, the neighbour hardly",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -42,16 +42,27 @@
  "fields": [
   {
    "kind": "temperature",
-   "vmin": 0.0012248680869945898,
-   "vmax": 0.4545005667605373,
+   "vmin": 0.0012248680869948706,
+   "vmax": 0.4545005667605786,
    "norm": "linear",
-   "data_max": 0.4545005667605373,
+   "data_max": 0.4545005667605786,
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "rise (K m/W)"
+   "label": "rise (K m/W)",
+   "drawn_vmin": 0.0012248680869948706,
+   "drawn_vmax": 0.4545005667605786
   }
  ],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "dac0e195fb4584b3ab2aa3f6c512c411dcc787371d3ce43df7c244bdd9e4e60b",
+  "draw": "70549c2411cab44447b3e5735a1df3f36989c5f6a2c417f6151aa695c5b6a543",
+  "script": "38a9741b81a2b4467595da437ad474253be994ddbfa81dc2a3cd2cd2afa4577a",
+  "files": {
+   "docs/tutorials/data/heater_straight.msh": "20efa9f8a319489e9d96737db84c5209939804e50a7eb6d505690abb97ee2474",
+   "docs/tutorials/data/heater_w2.msh": "40c7d51666f53aee74e54f1c1af2fdf8ea9a0b84c0312bf335708ead2d79dc59"
+  }
+ }
 }

@@ -8,8 +8,8 @@
  "alt": "Out-of-plane electric field at 1550 nm of the 2D bend that makes the arms of the interferometer, over one period: the wave enters from the left, follows the arc and leaves downward, while part of it radiates outward; the core is outlined",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -42,14 +42,16 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -32.36339761116428,
-   "vmax": 32.36339761116428,
+   "vmin": -32.36339761116429,
+   "vmax": 32.36339761116429,
    "norm": "linear",
-   "data_max": 32.36339761116428,
+   "data_max": 32.36339761116429,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_z$ (kV/m)"
+   "label": "$\\mathrm{Re}\\,E_z$ (kV/m)",
+   "drawn_vmin": -32.36339761116429,
+   "drawn_vmax": 32.36339761116429
   }
  ],
  "vectors": [],
@@ -63,5 +65,13 @@
    1200,
    748
   ]
+ },
+ "sources": {
+  "code": "7b0005b81a2f392c00a3f524043be64fdf3e903c0746a36d7cd5fdf73bc7cb5b",
+  "draw": "518f8ff6f461d790558e0e5b477a71b22fdceeaba96def1c2f1c6ca9afdc2792",
+  "script": "b642a9437528db956ba37d3184d07f30b8c3a0823816ce5dd895f8f395d7fdf0",
+  "files": {
+   "docs/tutorials/data/bend2d.msh": "ecd5e22643b61ec7a7ec5a689e917ddc14ee3a6985f1c55fa7546b5da86fd157"
+  }
  }
 }

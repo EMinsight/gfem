@@ -30,8 +30,40 @@ inverse_q = 1 / modes.q + ma.inverse_q + ms.inverse_q + sa.inverse_q + substrate
 t1 = 1 / (jnp.real(modes.omega) * inverse_q)  # s, per mode
 ```
 
-```{recipe-figure} loss-budget
+:::{recipe-figure} loss-budget
+```python
+import numpy as np
+
+channels = ("MA", "MS", "SA", "substrate", "total")
+shares = np.array(
+    [
+        float(part[0])
+        for part in (ma.inverse_q, ms.inverse_q, sa.inverse_q, substrate, inverse_q)
+    ]
+)  # 1/Q_i of mode 0
+omega = float(np.real(modes.omega[0]))
+t1_us = 1e6 / (omega * shares)  # the T1 each channel alone would set
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+y = np.arange(len(channels))[::-1]
+bars = ax.barh(y, shares, height=0.6)
+bars[-1].set_color("#262626")  # the total, in ink
+ax.set_xscale("log")
+ax.set_axisbelow(True)  # the grid behind the bars
+ax.set_yticks(y, channels)
+ax.set_xlim(10 ** (np.floor(np.log10(shares.min())) - 1), shares.max() * 30)
+for yi, share, t in zip(y, shares, t1_us, strict=True):
+    ax.text(share * 1.3, yi, f"$T_1$ = {t:,.0f} µs", va="center", fontsize=8)
+ax.set(xlabel=r"$1/Q_i$", ylabel="loss channel")
+ax.grid(axis="y", visible=False)
+plt.show()
+```
+:::
 
 - `1 / modes.q` is the loss in the model: materials with a loss, `Conductor`
   walls, resistive sheets and ports, `Absorbing` boundaries, and the

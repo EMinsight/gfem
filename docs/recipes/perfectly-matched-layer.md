@@ -39,8 +39,44 @@ f = 1.0 f0: |S11| = 1.000e-02, R0^(f/f0) = 1.000e-02
 f = 1.5 f0: |S11| = 1.005e-03, R0^(f/f0) = 1.000e-03
 ```
 
-```{recipe-figure} perfectly-matched-layer
+:::{recipe-figure} perfectly-matched-layer
+```python
+import numpy as np
+
+ratio = np.linspace(1.0, 2.0, 11)  # f / f0
+swept = gfem.solve(model, gfem.Driven(frequency=ratio * f0), options=options)
+s11_swept = np.abs(np.asarray(swept.s["p1", "p1"]))
+s11_printed = np.abs(np.asarray(result.s["p1", "p1"]))
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.semilogy(ratio * f0 * 1e-12, s11_swept, label="solve")
+ax.semilogy(
+    np.asarray(result.frequency) * 1e-12,
+    s11_printed,
+    "o",
+    color="#262626",
+    markersize=4,
+    label="printed",
+)
+ends = ratio[[0, -1]]
+ax.semilogy(
+    ends * f0 * 1e-12,
+    1e-2**ends,
+    "--",
+    color="#262626",
+    lw=0.8,
+    label=r"$R_0^{\,f/f_0}$",
+)
+ax.set(xlabel="frequency (THz)", ylabel="$|S_{11}|$ (dimensionless)")
+ax.legend(loc="lower left")
+plt.show()
+```
+:::
 
 - The reflection is the layer's own, $R_0$ at the lowest solve frequency (the
   reference frequency when none is given), and less above it.

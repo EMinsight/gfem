@@ -41,5 +41,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a 7 mm half-wave microstrip on a lossless silicon-like substrate in a PEC box; film edges at 100 \u00b5m cells"
+ "stand_in": "a 7 mm half-wave microstrip on a lossless silicon-like substrate in a PEC box; film edges at 100 \u00b5m cells",
+ "sources": {
+  "code": "b37529f7bdd2149bbb9cd450fb0238f0e62f89f2cf61e44d474e56a96b14e0bc",
+  "draw": "b137fbbdc2f8fa7f038bbf4aec91ba66579ebfeceb1c901e7fcce2b9f488aa6b",
+  "script": "2fa4eaf025d69396af994865f8fd7d31498592884e8c7e7f450a53ec780d107d",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

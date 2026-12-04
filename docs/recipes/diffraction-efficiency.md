@@ -151,8 +151,36 @@ bal.absorptance  # (n_incidence, n_freq)
 sweep.theta, sweep.frequency  # the labels
 ```
 
-```{recipe-figure} diffraction-efficiency
+:::{recipe-figure} diffraction-efficiency
+```python
+centre = len(bal.frequency) // 2  # the page's f, a wavelength of 1 um
+angle = np.degrees(np.asarray(sweep.theta, dtype=float))
+power = {
+    name: np.asarray(getattr(bal, name), dtype=float)[:, centre]
+    for name in ("reflectance", "transmittance", "absorptance")
+}
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for name, label in (
+    ("reflectance", "$R$"),
+    ("transmittance", "$T$"),
+    ("absorptance", "$A$"),
+):
+    ax.plot(angle, power[name], "o-", markersize=4, label=label)
+ax.set_xticks(angle)  # the solved angles
+ax.set(
+    xlabel=r"angle of incidence $\theta$ (°)",
+    ylabel="power fraction (dimensionless)",
+)
+ax.legend(loc="center right")
+plt.show()
+```
+:::
 
 `theta` is the angle from the face's inward normal and `phi` the azimuth from
 $\hat{\mathbf{e}}_1$, in radians; they broadcast to one flat list, so ravel a

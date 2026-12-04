@@ -41,5 +41,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a 1 \u00b5m strip electrode on the oxide-nitride interface under a full top electrode, oxide 0.5 \u00b5m, nitride 0.25 \u00b5m"
+ "stand_in": "a 1 \u00b5m strip electrode on the oxide-nitride interface under a full top electrode, oxide 0.5 \u00b5m, nitride 0.25 \u00b5m",
+ "sources": {
+  "code": "c6be5344e530a013ba6f2e859c53128b4b1c371b8a1fa575ba36945acbcec66d",
+  "draw": "3884e6605c790b645ae314d380bb1a799b31cfa70cab38012f268506c85ca64c",
+  "script": "86287b248401efbc224fb2187f8abcd190003677d95be84b09739f948b915acb",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

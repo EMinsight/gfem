@@ -8,8 +8,8 @@
  "alt": "Top face of the meshed line, 40 mm by 6 mm, as triangles with their edges: the middle 20 mm is the design region and the two 10 mm ends the feed region",
  "axes": [
   {
-   "x": "$x$ (mm)",
-   "y": "$y$ (mm)"
+   "x": "x (mm)",
+   "y": "y (mm)"
   }
  ],
  "dimensionless": [],
@@ -37,5 +37,11 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "e4efff3b35be3358d49ccbd8514191231f63cfc1feca9e1d3e270ae8a2556fe3",
+  "draw": "80b8d61a19e939320b819c1dae2f4463ff4a84ddbb536f055577f470997c4301",
+  "script": "bd0c134dbe3637a7b045e3ff844c5362456492b5a3e58b6b732679584a34ec1c",
+  "files": {}
+ }
 }

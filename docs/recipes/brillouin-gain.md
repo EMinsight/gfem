@@ -114,8 +114,32 @@ backward
 18.233 GHz: moving boundary 468, photoelastic 35, total 248 1/(W m)
 ```
 
-```{recipe-figure} brillouin-gain
+:::{recipe-figure} brillouin-gain
+```python
+frequency_ghz = np.asarray(modes.frequency) / 1e9
+total = np.asarray(gain.total)  # 1/(W m)
+moving_boundary = np.asarray(gain.moving_boundary)
+photoelastic = np.asarray(gain.photoelastic)
+published = np.array(
+    [(13.99, 890.0), (15.54, 860.0)]
+)  # GHz, 1/(W m): two reference modes
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+(dot,) = ax.plot(frequency_ghz, total, "o", markersize=4, label="total")
+ax.vlines(frequency_ghz, 0, total, lw=1.0, color=dot.get_color())
+ax.plot(frequency_ghz, moving_boundary, "s", markersize=3.5, label="moving boundary")
+ax.plot(frequency_ghz, photoelastic, "^", markersize=3.5, label="photoelastic")
+ax.plot(*published.T, "x", markersize=7, color="#262626", label="published")
+ax.set(xlabel="mechanical frequency (GHz)", ylabel="gain $G$ (1/(W m))")
+ax.legend(loc="upper right")
+plt.show()
+```
+:::
 
 Four of these are Qiu's modes, E4, E2, E1 and E3, even under both mirrors of
 the section. The 27.13 GHz mode is a higher mode of the same class. The two

@@ -51,7 +51,7 @@ def test_the_page_names_no_test_file(page):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert names
-    assert names - {"conventions", "shape"} <= set(gfem.__all__)
+    assert names - {"plot", "conventions", "shape"} <= set(gfem.__all__)
 
 
 def test_the_page_states_the_bloch_phase_convention(page):

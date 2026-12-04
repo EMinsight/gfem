@@ -44,5 +44,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "58d699116549e103d6b312882650c1c630041bb8f691834e0e8910825a5a8530",
+  "draw": "a259c63e3960d3d7a53fbb85ec2228a4afc7a0707caed7bec34966da019d9a68",
+  "script": "8bec42d4b4a7e6ee26fddd87b113865fa7db17bd1a9966d66be13ceff5406f59",
+  "files": {
+   "docs/tutorials/data/gold_mcpeak2015.csv": "2ffd452cf083ae7196d92784475f6f5879f862aa0a425df73492afe6187f9854"
+  }
+ }
 }

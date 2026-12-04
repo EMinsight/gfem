@@ -99,6 +99,7 @@ def user_pages() -> list[Path]:
 
 
 _DISPLAY = re.compile(r"^\$\$.*?\$\$[ \t]*$", re.MULTILINE | re.DOTALL)
+_FOLD_LINE = re.compile(r"^[ \t]*:::\{recipe-figure\}.*$", re.MULTILINE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
@@ -107,10 +108,11 @@ def prose_words(text: str) -> int:
 
     Fenced blocks, display math, comments, headings, labels and front matter
     are left out; a role counts as its text and inline math as one word;
-    tables and admonitions count.
+    tables and admonitions count. The ``:::{recipe-figure} name`` line of a figure
+    (its folded code is a fenced block) is a directive, not prose.
     """
     text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.DOTALL)
-    text = _COMMENT.sub("", _DISPLAY.sub("", _prose(text)))
+    text = _FOLD_LINE.sub("", _COMMENT.sub("", _DISPLAY.sub("", _prose(text))))
     text = re.sub(r"\{[\w:-]+\}`([^`<]*)(<[^>]*>)?`", r"\1", text)
     text = re.sub(r"\$[^$\n]+\$", "X", text)
     lines = [
@@ -193,20 +195,78 @@ class Example:
     shown: str | None
     printed: str = ""
     start: int = 0  # where the block starts on the page
+    figure: str | None = None  # the figure whose folded "Plot it" code this is
 
 
-def examples(page: str) -> list[Example]:
+# A figure with its code folded: a colon fence holding at most two python fences.
+_FOLD = re.compile(
+    r"^:::\{recipe-figure\}[ \t]+(?P<name>\S+)[ \t]*\n(?P<body>.*?)^:::[ \t]*$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class Fold:
+    """A ``:::{recipe-figure} name`` fence: the figure and the code that draws it.
+
+    ``blocks`` are its python fences in order, dedented: ``sample`` (what runs
+    with the page, no plotting) then ``draw`` (the plot, last). Both are empty
+    for a figure that the page's own preceding block draws.
+    """
+
+    name: str
+    start: int  # of the opening line
+    end: int  # after the closing ``:::``
+    body: str
+    blocks: tuple[str, ...]
+
+    @property
+    def sample(self) -> tuple[str, ...]:
+        """The blocks that run with the page: all but the last."""
+        return self.blocks[:-1]
+
+    @property
+    def draw(self) -> str | None:
+        """The block that draws the figure, or None for an empty fold."""
+        return self.blocks[-1] if self.blocks else None
+
+
+def folds(page: str) -> list[Fold]:
+    """The ``:::{recipe-figure}`` folds of ``page`` in order."""
+    return [
+        Fold(
+            m["name"],
+            m.start(),
+            m.end(),
+            m["body"],
+            tuple(
+                textwrap.dedent(f["body"])
+                for f in _FENCE.finditer(m["body"])
+                if f["lang"].strip() == "python"
+            ),
+        )
+        for m in _FOLD.finditer(page)
+    ]
+
+
+def examples(page: str, *, folds: bool = False) -> list[Example]:
     """The Python blocks of ``page`` in order, each with its output block.
 
     The output block of a Python block is the ``text`` block that follows it
-    with nothing but blank lines in between.
+    with nothing but blank lines in between. The blocks inside a figure's fold
+    (``Example.figure`` names it) are left out unless ``folds``: the page tests
+    run the page as it reads without them, by position.
     """
     titles = re.finditer(r"^## (.+)$", page, re.MULTILINE)
     headings = [(m.start(), m[1]) for m in titles]
+    spans = [(m.start(), m.end(), m["name"]) for m in _FOLD.finditer(page)]
     fences = list(_FENCE.finditer(page))
     found = []
     for fence, after in zip(fences, [*fences[1:], None], strict=False):
         if fence["lang"].strip() != "python":
+            continue
+        inside = next((name for a, b, name in spans if a <= fence.start() < b), None)
+        if inside is not None and not folds:
             continue
         section = next((h for at, h in reversed(headings) if at < fence.start()), "")
         shown = None
@@ -217,7 +277,13 @@ def examples(page: str) -> list[Example]:
         ):
             shown = textwrap.dedent(after["body"])
         found.append(
-            Example(section, textwrap.dedent(fence["body"]), shown, start=fence.start())
+            Example(
+                section,
+                textwrap.dedent(fence["body"]),
+                shown,
+                start=fence.start(),
+                figure=inside,
+            )
         )
     return found
 

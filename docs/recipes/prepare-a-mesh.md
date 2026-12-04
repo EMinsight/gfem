@@ -93,8 +93,54 @@ print(mesh.imported_nodes.max(axis=0))  # m: the far corner of the line
 [0.04  0.006 0.001]
 ```
 
-```{recipe-figure} prepare-a-mesh
+:::{recipe-figure} prepare-a-mesh
+```python
+import numpy as np
+
+nodes = np.asarray(mesh.nodes)
+tets = np.asarray(mesh.tetrahedra)
+top = nodes[:, 2].max()
+corner = {}
+for name in mesh.volumes:
+    cells = tets[np.asarray(mesh.elements(name))]
+    # The faces of the cells (face i lacks vertex i) that lie in the top plane. The
+    # nodes there are at z = 1e-3 to float64 round-off (1e-19 m); the next layer of
+    # nodes is a good part of the plate's 1 mm below. 1 nm is a millionth of the
+    # plate: far above the one, far below the other.
+    faces = cells[:, [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]]].reshape(-1, 3)
+    flat = np.all(np.abs(nodes[faces][:, :, 2] - top) < 1e-9, axis=1)
+    corner[name] = nodes[faces[flat]][:, :, :2] * 1e3  # mm
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.collections import PolyCollection
+from matplotlib.patches import Patch
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+patches = []
+for number, (name, triangles) in enumerate(corner.items()):
+    colour = f"C{number}"
+    ax.add_collection(
+        PolyCollection(
+            triangles, facecolors=colour, edgecolors="#262626", linewidths=0.3
+        )
+    )
+    patches.append(Patch(facecolor=colour, edgecolor="#262626", label=name))
+ax.set(xlim=(0, 40), ylim=(0, 6), xlabel="x (mm)", ylabel="y (mm)")
+ax.set_aspect("equal")
+ax.grid(visible=False)
+ax.legend(
+    handles=patches,
+    loc="lower center",
+    bbox_to_anchor=(0.5, 1.0),
+    ncol=2,
+    frameon=False,
+)
+plt.show()
+```
+:::
 
 - `length_unit` is the unit of the file's coordinates, one of `gfem.mesh.LENGTH_UNITS`
   (default `"um"`, what gsim writes). A wrong unit shifts every length by a

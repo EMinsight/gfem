@@ -107,8 +107,45 @@ incident = "R+0,+0 TE"
 efficiency = {name: abs(result.s[name, incident][0]) ** 2 for name in result.s.ports}
 ```
 
-```{recipe-figure} floquet-ports
+:::{recipe-figure} floquet-ports
+```python
+orders = np.array([-1, 0, 1])
+# efficiency of each order summed over the output polarization, and a frozen
+# lamellar-grating RCWA of the same geometry (TE, normal incidence, from the air)
+reflected = np.array(
+    [efficiency[f"R{m:+d},+0 TE"] + efficiency[f"R{m:+d},+0 TM"] for m in orders]
+)
+transmitted = np.array(
+    [efficiency[f"T{m:+d},+0 TE"] + efficiency[f"T{m:+d},+0 TM"] for m in orders]
+)
+reflected_rcwa = np.array([0.00347658, 0.04656300, 0.00347658])
+transmitted_rcwa = np.array([0.25787622, 0.43073139, 0.25787622])
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+x = np.arange(len(orders))
+width = 0.36
+for shift, values, rcwa, label in (
+    (-width / 2, reflected, reflected_rcwa, "reflected (into the air)"),
+    (width / 2, transmitted, transmitted_rcwa, "transmitted (into the substrate)"),
+):
+    ax.bar(x + shift, values, width, label=label)
+    ax.plot(x + shift, rcwa, "o", color="#262626", markersize=4, linestyle="none")
+ax.plot([], [], "o", color="#262626", markersize=4, label="RCWA")
+ax.set_xticks(x, [f"{m:+d}" if m else "0" for m in orders])
+ax.set(
+    xlabel="diffraction order $m$ (dimensionless)",
+    ylabel="efficiency (dimensionless)",
+    ylim=(0.0, 0.75),
+)
+ax.legend(loc="upper right")
+plt.show()
+```
+:::
 
 - `gfem.diffraction.floquet_ports(model, face, f)` declares a TE and a TM port
   of every propagating order, named `"top (0, 0) TE"`.

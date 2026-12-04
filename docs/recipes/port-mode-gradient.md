@@ -177,11 +177,79 @@ mean |S11|^2 at 50 ohm: 0.625562
 gradient -0.332319, central difference -0.332319
 ```
 
-```{recipe-figure} port-mode-gradient
+:::{recipe-figure} port-mode-gradient
+```python
+fillings = np.array(
+    [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+)  # feed eps_r, from the page's 1
+curve = []
+for eps in fillings:
+    if eps != 1.0:
+        gfem.release_memory()
+    curve.append(float(value if eps == 1.0 else reflection(eps)))
+tangent = (float(value), float(grad))  # the adjoint at a filling of 1
 ```
 
-```{recipe-figure} port-mode-gradient-gap
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(fillings, curve, "-o", markersize=3, label="solves")
+# the tangent spans the first interval of the solves only: further on the curve
+# bends away from it, and a longer line would hide the tangency at 1
+reach = [1.0, 2.0]
+ax.plot(
+    reach,
+    [tangent[0] + tangent[1] * (eps - 1.0) for eps in reach],
+    "--",
+    color="#262626",
+    lw=0.9,
+    label="adjoint gradient at 1",
+)
+ax.set(
+    xlabel=r"feed permittivity $\varepsilon_r$ (dimensionless)",
+    ylabel=r"mean $|S_{11}|^2$ (dimensionless)",
+)
+ax.legend(loc="upper right")
+plt.show()
 ```
+:::
+
+:::{recipe-figure} port-mode-gradient-gap
+```python
+steps = 10.0 ** -np.arange(1, 7)  # central-difference steps in eps_r
+gap = []
+for step in steps:
+    gfem.release_memory()
+    plus = float(reflection(1.0 + step))
+    gfem.release_memory()
+    minus = float(reflection(1.0 - step))
+    gap.append(abs((plus - minus) / (2 * step) - float(grad)))
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.loglog(steps, gap, "-o", markersize=3, label="central difference")
+ax.loglog(
+    steps,
+    gap[0] / steps[0] ** 2 * steps**2,
+    "--",
+    color="#262626",
+    lw=0.8,
+    label=r"$\propto h^2$",
+)
+ax.set(
+    xlabel=r"step $h$ in $\varepsilon_r$ (dimensionless)",
+    ylabel="gap to the adjoint (dimensionless)",
+)
+ax.legend(loc="upper left")
+plt.show()
+```
+:::
 
 - S is normalized to each port's own mode, which follows the design:
   `s.z_ref` and `result.port_modes` move with the filling. S in the line's

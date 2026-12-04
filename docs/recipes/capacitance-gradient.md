@@ -38,11 +38,79 @@ n = len(mesh.elements("oxide"))
 value, grad = jax.value_and_grad(coupling)(jnp.full(n, 3.9))  # grad: (n,), fF
 ```
 
-```{recipe-figure} capacitance-gradient
+:::{recipe-figure} capacitance-gradient
+```python
+import numpy as np
+
+# The gradient summed over each column of oxide elements (one across the depth, so
+# one value per cell of the section), per unit volume of the cell.
+nodes = np.asarray(mesh.imported_nodes)  # m
+corners = nodes[mesh.volume_elements[mesh.elements("oxide")]]
+centre = corners.mean(axis=1)
+edge = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+volume = np.abs(np.einsum("ij,ij->i", edge, corners[:, 3] - corners[:, 0])) / 6
+x_edges, z_edges = (np.unique(np.round(nodes[:, i], 15)) for i in (0, 2))
+z_edges = z_edges[z_edges <= corners[..., 2].max() + 1e-15]
+column = np.searchsorted(x_edges, centre[:, 0]) - 1
+layer = np.searchsorted(z_edges, centre[:, 2]) - 1
+total = np.zeros((len(z_edges) - 1, len(x_edges) - 1))
+cell = np.zeros_like(total)
+np.add.at(total, (layer, column), np.asarray(grad))
+np.add.at(cell, (layer, column), volume)
+section = gfem.FieldSample(
+    total / cell * 1e-18,  # fF/m^3 to fF/um^3
+    x=0.5 * (x_edges[1:] + x_edges[:-1]),
+    y=0.0,
+    z=0.5 * (z_edges[1:] + z_edges[:-1]),
+    dims=("z", "x"),
+    quantity="dC/deps",
+    unit="fF/um^3",
+)
 ```
 
-```{recipe-figure} capacitance-gradient-check
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(section, ax=ax)
+image.colorbar.set_label(r"$\partial C/\partial\varepsilon_r$ (fF/µm$^3$)")
+ax.set_aspect("equal")
+plt.show()
 ```
+:::
+
+:::{recipe-figure} capacitance-gradient-check
+```python
+# Central difference along a random direction v with entries in [-1, 1]:
+# (f(p + h v) - f(p - h v)) / 2h. Its error is about h^2 |f'''| / 6 (truncation, a
+# slope of 2 on the log-log axes) plus eps |f| / h (round-off of two direct solves,
+# a slope of -1). A decade grid from 1e-7 to 1 shows both sides of the minimum,
+# which sits near h = 1e-3.
+steps = 10.0 ** np.arange(-7, 1)
+v = np.random.default_rng(0).uniform(-1.0, 1.0, n)
+exact = float(grad @ v)
+gaps = []
+for h in steps:
+    values = []
+    for sign in (1.0, -1.0):
+        gfem.release_memory()
+        values.append(float(coupling(jnp.full(n, 3.9) + sign * h * v)))
+    gaps.append(abs((values[0] - values[1]) / (2 * h) - exact) / abs(exact))
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.loglog(steps, gaps, "o-", markersize=4)
+ax.set(xlabel="step $h$", ylabel="relative gap to the adjoint")
+plt.show()
+```
+:::
 
 - `grad[i]` is the change of the mutual capacitance, in fF, per unit change of
   the relative permittivity of oxide element `i`.

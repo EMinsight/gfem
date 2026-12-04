@@ -169,8 +169,48 @@ harmonic mode 2: n_eff 2.1228, eta_norm 20.8 %/(W cm^2)
 harmonic mode 3: n_eff 2.1010, eta_norm 1.1e+04 %/(W cm^2)
 ```
 
-```{recipe-figure} second-harmonic-generation-modes
+:::{recipe-figure} second-harmonic-generation-modes
+```python
+import dataclasses
+
+plane = {
+    "x": np.linspace(-1.6e-6, 1.6e-6, 161),
+    "y": np.linspace(-0.5e-6, 1.2e-6, 86),
+    "z": 0.0,
+    "phase": "peak",  # turned so the largest component is real: phase 0 is the peak
+}
+peaks = [gfem.sample(found, **plane) for found in (pump, harmonics[3])]  # V/m
+ex_maps = [  # MV/m: a scaled unit, no offset text
+    dataclasses.replace(p, values=p.values[..., 0] / 1e6, quantity="Ex", unit="MV/m")
+    for p in peaks
+]
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Polygon
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, axes = plt.subplots(2, 1, sharex=True, layout="constrained")
+# The film: the slab (0.3 um) and the ridge (0.6 um, 1.4 um wide) on it.
+outline = [(-3, 0), (-3, 0.3), (-0.7, 0.3), (-0.7, 0.6)]
+outline += [(0.7, 0.6), (0.7, 0.3), (3, 0.3), (3, 0)]
+for ax, ex, peak, name in zip(axes, ex_maps, peaks, ("1550 nm", "775 nm"), strict=True):
+    image = gfem.plot.field(ex, ax=ax)
+    image.colorbar.set_label(rf"$\mathrm{{Re}}\,E_x$ at {name} (MV/m)")
+    gfem.plot.arrows(peak, ax=ax)
+    ax.add_patch(
+        Polygon(
+            [(x * 1e-6, y * 1e-6) for x, y in outline], closed=False, fill=False, lw=0.8
+        )
+    )
+    ax.set(xlim=(-1.5e-6, 1.5e-6), ylim=(-0.4e-6, 1.1e-6), aspect="equal")
+    ax.label_outer()
+plt.show()
+```
+:::
 
 - A mode nearly orthogonal to the pump's square gives an efficiency a million
   times lower, as the first one here. The coupled mode is the quasi-TE
@@ -276,8 +316,31 @@ for lam, db, r in zip(wavelength, delta_beta, ratio, strict=True):
 1552.0 nm: Delta beta 1.578e+06 1/m, efficiency 0.541 %
 ```
 
-```{recipe-figure} second-harmonic-generation
+:::{recipe-figure} second-harmonic-generation
+```python
+fine = np.linspace(1.546e-6, 1.554e-6, 17)  # a finer band than the rows above
+fine_pct = []
+for lam in fine:
+    f = c / lam
+    pump_f = gfem.solve(guide(f), gfem.PortMode("wg", np.array([f])), options=options)
+    harmonic_f = gfem.solve(
+        guide(2 * f), gfem.PortMode("wg", np.array([2 * f]), mode=3), options=options
+    )
+    found = gfem.second_harmonic(guide(f), pump_f, harmonic_f)
+    fine_pct.append(100 * float(found.efficiency(length, power, period=period)[0]))
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+(line,) = ax.plot(fine * 1e9, fine_pct)
+ax.plot(wavelength * 1e9, 100 * ratio, "o", color=line.get_color(), markersize=4)
+ax.set(xlabel="pump wavelength (nm)", ylabel="SHG efficiency (%)")
+plt.show()
+```
+:::
 
 - The group-velocity mismatch, $\mathrm{d}\Delta\beta/\mathrm{d}\omega =
   (n_{g,2\omega} - n_{g,\omega})/c$, sets the bandwidth: a longer guide is

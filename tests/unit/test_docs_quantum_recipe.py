@@ -63,7 +63,7 @@ def test_the_page_names_no_test_file(path):
 def test_every_gfem_name_on_the_page_is_public(path):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", path.read_text(encoding="utf-8")))
     assert names
-    assert names - {"conventions", "shape", "quantum"} <= set(gfem.__all__)
+    assert names - {"plot", "conventions", "shape", "quantum"} <= set(gfem.__all__)
 
 
 @pytest.mark.parametrize("path", [QUANTUM, BUDGET], ids=lambda p: p.name)

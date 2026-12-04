@@ -37,5 +37,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "27e5b0d6a5ef02ad020f96aa9cb314b036d63c9aa2c9e11b64ae68396e3c91f7",
+  "draw": "b9dbb0d2198dcb08efdc10cbc64c238f19dbbc52c065423e91ad584ff90cb6cb",
+  "script": "c7bc324baaa01cba50b5bf64ce8d3a11ad13461ec17b82e80bcfb79fbd8fcad9",
+  "files": {
+   "docs/tutorials/data/line.msh": "a08f23ededbdecfa1ef42d913a13ed5bddb4f0e96e7c87a7052b99b3294cef97"
+  }
+ }
 }

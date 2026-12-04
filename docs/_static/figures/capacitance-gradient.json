@@ -8,8 +8,8 @@
  "alt": "Gradient of the mutual capacitance with respect to the permittivity of each oxide element, on a section 4 \u00b5m wide and 0.5 \u00b5m high: it is confined to the edges of the strip electrode on the oxide's top face and nearly zero elsewhere",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$z$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "z (\u00b5m)"
   },
   {
    "x": null,
@@ -42,17 +42,29 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -0.1612356077005193,
-   "vmax": 0.1612356077005193,
+   "vmin": -0.1612356077005191,
+   "vmax": 0.1612356077005191,
    "norm": "linear",
-   "data_max": 0.1612356077005193,
+   "data_max": 0.1612356077005191,
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "$\\partial C/\\partial\\varepsilon_r$ (fF/\u00b5m$^3$)"
+   "label": "$\\partial C/\\partial\\varepsilon_r$ (fF/\u00b5m$^3$)",
+   "drawn_vmin": -0.1612356077005191,
+   "drawn_vmax": 0.1612356077005191
   }
  ],
  "vectors": [],
  "media": [],
- "stand_in": "a 1 \u00b5m strip electrode on the oxide-nitride interface under a full top electrode, oxide 0.5 \u00b5m, nitride 0.25 \u00b5m"
+ "stand_in": "a 1 \u00b5m strip electrode on the oxide-nitride interface under a full top electrode, oxide 0.5 \u00b5m, nitride 0.25 \u00b5m",
+ "sources": {
+  "code": "c6be5344e530a013ba6f2e859c53128b4b1c371b8a1fa575ba36945acbcec66d",
+  "draw": "3884e6605c790b645ae314d380bb1a799b31cfa70cab38012f268506c85ca64c",
+  "script": "86287b248401efbc224fb2187f8abcd190003677d95be84b09739f948b915acb",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

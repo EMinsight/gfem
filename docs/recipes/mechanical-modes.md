@@ -41,8 +41,70 @@ print(res)
 MechanicalEigenmodeResult([974.596 MHz (Q 1000), 1.08455 GHz (Q 1000), 1.11127 GHz (Q 1000)], wavenumber=2e+06 rad/m)
 ```
 
-```{recipe-figure} mechanical-modes
+:::{recipe-figure} mechanical-modes
+```python
+# The first mode on the section, turned so that its largest |u_y| is real and
+# positive (phase 0 is the instant of the peak), in units of that peak.
+lo, hi = mesh.nodes.min(axis=0)[:2], mesh.nodes.max(axis=0)[:2]
+x = np.linspace(lo[0], hi[0], 361)
+y = np.linspace(lo[1], hi[1], 41)
+u = res.displacement(0)
+raw = gfem.sample(u["y"], x=x, y=y)
+peak = np.nanargmax(np.abs(raw.values))
+turn = np.exp(-1j * np.angle(raw.values.flat[peak])) / np.abs(raw.values.flat[peak])
+uy = gfem.FieldSample(
+    raw.values * turn, x=x, y=y, z=raw.z, dims=raw.dims, quantity="u_y", unit=""
+)
+# The outline of the plate: displacement (u_x, u_y) along its four edges.
+s = np.linspace(0.0, 1.0, 200)
+edges = []
+for ex, ey in (
+    (lo[0] + s * (hi[0] - lo[0]), lo[1]),
+    (lo[0] + s * (hi[0] - lo[0]), hi[1]),
+    (lo[0], lo[1] + s * (hi[1] - lo[1])),
+    (hi[0], lo[1] + s * (hi[1] - lo[1])),
+):
+    xy = np.column_stack([np.broadcast_to(ex, s.shape), np.broadcast_to(ey, s.shape)])
+    along = [gfem.sample(u[c], x=ex, y=ey).values * turn for c in "xy"]
+    edges.append((xy, np.column_stack(along)))
 ```
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.animation import FuncAnimation
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(uy, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,u_y\,/\,\max|u|$")
+# The plate's outline moves with the mode, enlarged to 2 % of its span at the peak.
+scale = 0.02 * (uy.x[-1] - uy.x[0])
+moving = []
+for xy, motion in edges:
+    ax.plot(xy[:, 0], xy[:, 1], ":", color="0.15", lw=0.6)
+    (line,) = ax.plot([], [], "-", color="0.15", lw=1.1)
+    moving.append((line, xy, motion))
+ax.set_xlim(uy.x[0] - 0.2e-6, uy.x[-1] + 0.2e-6)
+ax.set_ylim(-0.5e-6, 1.0e-6)
+ax.set_aspect("equal")
+
+
+def frame(k):
+    phase = 2 * np.pi * k / 32  # Re(F exp(i phase)), a full turn in 32 frames
+    turn = np.exp(1j * phase)
+    image.set_data(np.real(uy.values * turn))
+    for line, xy, motion in moving:
+        line.set_data(*(xy + scale * np.real(motion * turn)).T)
+    return [image, *[m[0] for m in moving]]
+
+
+anim = FuncAnimation(fig, frame, frames=32, interval=62.5)
+plt.show()
+```
+:::
 
 The device is a silica-like plate held at both ends by a frame;
 {download}`plate_section.py <plate_section.py>` meshes it. The frames' outer

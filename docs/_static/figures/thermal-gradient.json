@@ -40,5 +40,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "905fe0e1de2df0e091003c9d30b5dad3b337a73bf11e22cb9d01a2a8d36d545e",
+  "draw": "a523c476ca2f81183cb04d0a3818e06edfd4228b443140db4cca8a3c49591b63",
+  "script": "0dcc42e9acc31901a19eb7b50107c0bbf557c3417135b771e78cfbfc0a0b0783",
+  "files": {
+   "docs/tutorials/data/heater_w2.msh": "40c7d51666f53aee74e54f1c1af2fdf8ea9a0b84c0312bf335708ead2d79dc59"
+  }
+ }
 }

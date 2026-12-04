@@ -113,8 +113,64 @@ arm b / arm a: -1.00262
 V_pi L of arm a: 3.211 V cm
 ```
 
-```{recipe-figure} electro-optic-phase
+:::{recipe-figure} electro-optic-phase
+```python
+potential_x = np.linspace(-8e-6, 8e-6, 321)  # m
+potential_y = np.linspace(-1.4e-6, 2.2e-6, 145)
+phi = gfem.sample(potential, x=potential_x, y=potential_y, z=0.0)
+# The field -grad(phi), left out within 0.5 um of the metal, where the read is not made.
+dphi_dy, dphi_dx = np.gradient(phi.values, potential_y, potential_x)
+metal = [(-2 * um, 2 * um)] + [
+    tuple(sorted((s * (2 * um + section.gap), s * (6 * um + section.gap))))
+    for s in (1, -1)
+]
+near = np.zeros(phi.values.shape, dtype=bool)
+for left, right in metal:
+    near |= (
+        (phi.x > left - 0.5 * um)
+        & (phi.x < right + 0.5 * um)
+        & (phi.y[:, None] > -0.2 * um)
+        & (phi.y[:, None] < 1.0 * um)
+    )
+static_field = gfem.FieldSample(
+    np.where(near[..., None], np.nan, np.stack([-dphi_dx, -dphi_dy, 0 * dphi_dx], -1)),
+    x=phi.x,
+    y=phi.y,
+    z=phi.z,
+    dims=phi.dims,
+    quantity="E",
+    unit="V/m",
+)
+metal_m = [(left, right - left) for left, right in metal]  # electrodes' (x0, width), m
+ridge = (section.ridge_centre, section.width)  # one arm's centre and width, m
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Polygon, Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(phi, ax=ax, vmin=-1.0, vmax=1.0)
+image.colorbar.set_label(r"potential $\varphi$ (V)")
+gfem.plot.arrows(static_field, ax=ax)
+for x0, electrode in metal_m:  # the electrodes, out of the solve
+    ax.add_patch(
+        Rectangle((x0, 0.3e-6), electrode, 0.2e-6, fc="#c4c4c4", ec="#262626", lw=0.7)
+    )
+left, right = phi.x[0], phi.x[-1]
+ax.add_patch(Rectangle((left, 0), right - left, 0.3e-6, fill=False, lw=0.7))
+for sign in (1, -1):  # the ridge of each arm on the slab
+    centre, width = sign * ridge[0], ridge[1]
+    outline = [(centre - width / 2, 0.3e-6), (centre - width / 2, 0.7e-6)]
+    outline += [(centre + width / 2, 0.7e-6), (centre + width / 2, 0.3e-6)]
+    ax.add_patch(Polygon(outline, closed=False, fill=False, lw=0.7))
+ax.set(xlim=(left, right), ylim=(phi.y[0], phi.y[-1]), aspect="equal")
+plt.show()
+```
+:::
 
 - `delta_n_eff_per_volt` is $\partial n_\mathrm{eff}/\partial V$ for 1 V on the
   terminal whose potential was given: the shift is linear in the drive, and one
@@ -194,8 +250,46 @@ mode 1: n_eff 1.9250, TE fraction 0.011
 mode 2: n_eff 1.9076, TE fraction 0.994
 ```
 
-```{recipe-figure} electro-optic-phase-mode
+:::{recipe-figure} electro-optic-phase-mode
+```python
+window_x = np.linspace(
+    section.ridge_centre - 1.75e-6, section.ridge_centre + 1.75e-6, 141
+)
+window_y = np.linspace(-1.2e-6, 1.7e-6, 117)
+peak = gfem.sample(mode, x=window_x, y=window_y, z=0.0, phase="peak")  # V/m
+ex = gfem.FieldSample(
+    peak.values[..., 0] / 1e6,  # MV/m: a scaled unit, no offset text
+    x=peak.x,
+    y=peak.y,
+    z=peak.z,
+    dims=peak.dims,
+    quantity="Ex",
+    unit="MV/m",
+)
+ridge = (section.ridge_centre, section.width)  # the ridge's centre and width, m
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Polygon
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(ex, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_x$ (MV/m)")
+gfem.plot.arrows(peak, ax=ax)
+centre, width = ridge
+outline = [(peak.x[0], 0.0), (peak.x[0], 0.3e-6), (centre - width / 2, 0.3e-6)]
+outline += [(centre - width / 2, 0.7e-6), (centre + width / 2, 0.7e-6)]
+outline += [(centre + width / 2, 0.3e-6)]
+outline += [(peak.x[-1], 0.3e-6), (peak.x[-1], 0.0)]
+ax.add_patch(Polygon(outline, closed=True, fill=False, lw=0.8))
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 - **Closed-form checks want electric side walls.** A window's sides are
   magnetic walls by default; against a slab's closed form, name them and list

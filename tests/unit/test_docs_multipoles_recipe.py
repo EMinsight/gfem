@@ -145,7 +145,7 @@ def test_the_origin_moves_the_shares_and_not_their_sum(ran):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"multipoles", "current_moments", "cross_sections", "PlaneWave"} <= names
-    assert names <= set(gfem.__all__) | {"conventions"}
+    assert names <= set(gfem.__all__) | {"conventions", "plot"}
     assert not dp.static_problems(page), dp.static_problems(page)
 
 

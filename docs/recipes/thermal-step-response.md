@@ -100,9 +100,6 @@ heater centre at switch-off: 331.80 K
 phase at switch-off: 3.1203 rad
 ```
 
-```{recipe-figure} thermal-step-response
-```
-
 - `run.time` has `steps + 1` times from 0 to `duration`. A switch time must be
   on the grid; one off it raises, naming the nearest grid times.
 - The {term}`waveform` scales every heat source: off before its first start
@@ -130,8 +127,35 @@ print(f"mean core rise at 40 us: {float(gfem.region_mean(halfway, 'core')):.3f} 
 mean core rise at 40 us: 11.818 K
 ```
 
-```{recipe-figure} thermal-step-response-field
+:::{recipe-figure} thermal-step-response-field
+```python
+temperature = gfem.sample(
+    run.temperature(40e-6),
+    x=np.linspace(-8e-6, 8e-6, 161),  # the heater, the core and the oxide below
+    y=np.linspace(-10e-6, 2.8e-6, 129),  # down into the substrate
+    z=section.section_thickness / 2,
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(temperature, ax=ax)
+image.colorbar.set_label("temperature at 40 µs (K)")
+for x0, y0, width, height in (
+    (-0.25e-6, 0, 0.5e-6, 0.22e-6),  # the core
+    (-1e-6, 2.22e-6, 2e-6, 0.14e-6),  # the heater
+):
+    ax.add_patch(Rectangle((x0, y0), width, height, fill=False, lw=0.8))
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 `run.temperature(time)` gives the absolute temperature. A time that was not
 kept raises, naming the kept ones; on a large mesh keep only the times you need.
@@ -156,6 +180,43 @@ print(f"10-90 % rise time: {rise * 1e6:.2f} us, ratio {rise / tau:.2f}")
 time constant: 8.56 us on, 8.56 us off
 10-90 % rise time: 18.56 us, ratio 2.17
 ```
+
+:::{recipe-figure} thermal-step-response
+```python
+# The core's single-time-constant response: the steady rise times 1 - exp(-t/tau) on,
+# and the same decaying from its value at switch-off.
+steady_rise = float(
+    gfem.region_mean(gfem.solve(model, gfem.SteadyThermal(step.heat)).rise, "core")
+)
+one_pole = np.where(
+    on,
+    1.0 - np.exp(-t / tau),
+    np.exp(-(t - t_off) / tau) * (1.0 - np.exp(-t_off / tau)),
+)
+reference = 300.0 + steady_rise * one_pole
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(t * 1e6, heater, label="heater centre")
+ax.plot(t * 1e6, core, label="core mean")
+ax.plot(
+    t * 1e6,
+    reference,
+    "--",
+    color="#262626",
+    lw=0.9,
+    label=r"core, one time constant $\tau$",
+)
+ax.axvline(t_off * 1e6, color="#262626", lw=0.6, ls=":")
+ax.set(xlabel="time (µs)", ylabel="temperature (K)")
+ax.legend(loc="center right")
+plt.show()
+```
+:::
 
 - The model is linear, so the fall mirrors the rise.
 - A single exponential has rise time / time constant = $\ln 9 = 2.20$; a ratio

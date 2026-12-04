@@ -1,9 +1,11 @@
 """Every recipe that prints a result shows a figure drawn in the site's colours.
 
 A recipe figure is the light/dark pair of one plot or 3D view, written by
-``just recipe-figures`` (tools/recipe_figures.py) from a script in
-``docs/_figures`` and placed on its page by a one-line ``{recipe-figure}``
-directive right after the output block it illustrates. This reads files only
+``just recipe-figures`` (tools/recipe_figures.py) from the folded "Plot it" code of
+its page (an optional sample block, then the draw block, in a
+``:::{recipe-figure}`` fence right after the output block it illustrates) and the
+metadata script of the same stem in ``docs/_figures`` (names, heights, alt texts).
+This reads files only
 (the standard library, numpy and gfem.plot's colour rules, so matplotlib is
 imported with them; no Pillow): it checks
 that every recipe with an output block has a directive unless an allow-list
@@ -16,6 +18,7 @@ import ast
 import importlib.util
 import json
 import os
+import pickle
 import re
 import struct
 import zipfile
@@ -199,13 +202,31 @@ def svg_colours(svg):
 
 
 def directives(page):
-    """The ``{recipe-figure}`` fences of a page: [(name, body, match)]."""
+    """The ``{recipe-figure}`` fences of a page, in page order: [(name, body, match)].
+
+    Both forms: the backtick fence with no content, and the colon fence that holds
+    the figure's python fences (``match.group(0)`` tells them apart).
+    """
     found = []
     for match in dp._FENCE.finditer(page):
         lang = DIRECTIVE.fullmatch(match["lang"].strip())
         if lang:
             found.append((lang[1], match["body"], match))
-    return found
+    found += [(m["name"], m["body"], m) for m in dp._FOLD.finditer(page)]
+    return sorted(found, key=lambda d: d[2].start())
+
+
+def fold_problems(name, body):
+    """What is wrong inside a colon fence: prose, a non-python fence, >2 blocks."""
+    problems = []
+    langs = [f["lang"].strip() for f in dp._FENCE.finditer(body)]
+    if any(lang != "python" for lang in langs):
+        problems.append(f"{name}: a fold holds python fences only")
+    if len(langs) > 2:
+        problems.append(f"{name}: a fold holds at most two python blocks")
+    if dp._FENCE.sub("", body).strip():
+        problems.append(f"{name}: a fold holds no prose, only its code")
+    return problems
 
 
 def page_problems(page, stem):
@@ -214,29 +235,36 @@ def page_problems(page, stem):
     found = directives(page)
     if page.count("{recipe-figure}") != len(found):
         problems.append(
-            "a {recipe-figure} outside a backtick fence of the form "
-            "```{recipe-figure} name"
+            "a {recipe-figure} outside a fence of the form ```{recipe-figure} name "
+            "or :::{recipe-figure} name"
         )
     if len(found) > 2:
         problems.append(f"{len(found)} directives; at most two figures a page")
     fences = list(dp._FENCE.finditer(page))
     for name, body, match in found:
-        if body.strip():
-            problems.append(f"{name}: the directive takes no content")
+        colon = match.group(0).startswith(":::")
+        if colon:
+            problems += fold_problems(name, body)
+        elif body.strip():
+            problems.append(f"{name}: the backtick directive takes no content")
         if name != stem and not re.fullmatch(
             re.escape(stem) + r"-[a-z0-9]+(-[a-z0-9]+)*", name
         ):
             problems.append(f"{name}: not the page stem or stem-word")
-        before = [f for f in fences if f.start() < match.start()]
+        before = [f for f in fences if f.end() <= match.start()]
+        gap = page[before[-1].end() : match.start()].strip() if before else None
+        # The fold of the figure before ends with its closing colons.
         if not (
             before
             and (
                 before[-1]["lang"].strip() in {"text", "python"}
                 or DIRECTIVE.fullmatch(before[-1]["lang"].strip())
             )
-            and not page[before[-1].end() : match.start()].strip()
+            and gap in {"", ":::"}
         ):
             problems.append(f"{name}: not right after an output or a python block")
+        elif colon and not dp._FENCE.search(body) and before[-1]["lang"] != "python":
+            problems.append(f"{name}: an empty fold follows the python block it shows")
     return problems
 
 
@@ -385,13 +413,45 @@ def test_a_second_figure_is_named_after_the_stem_with_a_word():
     assert any("not the page stem" in p for p in page_problems(bad, "a"))
 
 
-def test_a_directive_with_content_a_colon_fence_or_three_figures_fails():
+def test_a_directive_with_content_or_three_figures_fails():
     body = PAGE.replace("a\n```\n", "a\ncaption\n```\n")
     assert any("no content" in p for p in page_problems(body, "a"))
-    colon = PAGE.replace("```{recipe-figure} a\n```", ":::{recipe-figure} a\n:::")
-    assert any("outside a backtick fence" in p for p in page_problems(colon, "a"))
     many = PAGE + (SECOND + "\n```{recipe-figure} a-b\n```\n") * 2
     assert any("at most two" in p for p in page_problems(many, "a"))
+
+
+FOLDED = (
+    "# A\n\n```python\nx = 1\n```\n\n```text\n1\n```\n\n"
+    ":::{recipe-figure} a\n```python\ny = x\n```\n\n```python\nplt.show()\n```\n:::\n"
+)
+
+
+def test_a_folded_directive_holds_one_or_two_python_blocks_and_no_prose():
+    assert page_problems(FOLDED, "a") == []
+    assert [name for name, _, _ in directives(FOLDED)] == ["a"]
+    three = FOLDED.replace("\n:::\n", "\n```python\nz = 1\n```\n:::\n")
+    assert any("at most two python" in p for p in page_problems(three, "a"))
+    prose = FOLDED.replace("\n\n```python\nplt", "\nSome prose.\n```python\nplt")
+    assert any("no prose" in p for p in page_problems(prose, "a"))
+    text = FOLDED.replace("```python\ny = x", "```text\ny = x")
+    assert any("python fences only" in p for p in page_problems(text, "a"))
+    stray = FOLDED.replace(":::{recipe-figure} a", "::: {recipe-figure} a")
+    assert any("outside a fence" in p for p in page_problems(stray, "a"))
+
+
+def test_an_empty_fold_follows_a_python_block_and_a_fold_may_follow_a_fold():
+    after_python = "# A\n\n```python\nplt.show()\n```\n\n:::{recipe-figure} a\n:::\n"
+    assert page_problems(after_python, "a") == []
+    after_output = after_python.replace("```\n\n:::", "```\n\n```text\n1\n```\n\n:::")
+    assert any("empty fold" in p for p in page_problems(after_output, "a"))
+    second = FOLDED + "\n:::{recipe-figure} a-more\n```python\nplt.show()\n```\n:::\n"
+    assert page_problems(second, "a") == []
+
+
+def test_a_static_check_reads_the_code_inside_a_fold():
+    bad = FOLDED.replace("y = x", "y = gfem.no_such_name")
+    assert any("no_such_name" in p for p in dp.static_problems(bad))
+    assert dp.static_problems(FOLDED) == []
 
 
 def test_a_directive_may_follow_another_directive_with_nothing_between():
@@ -528,6 +588,25 @@ def test_the_ramps_of_every_kind_are_swapped_for_the_dark_theme():
     figures = _module("gfem_figures")
     for kind in KIND_RULES:
         assert figures.CMAP_SWAP[f"gfem_{kind}"] == f"gfem_{kind}_dark"
+    # derived from the ramps: every ramp is swapped, a dark one maps to itself
+    ramps = importlib.import_module("gfem.plot._rules").RAMPS
+    assert set(figures.CMAP_SWAP) == set(ramps)
+    for name, swapped in figures.CMAP_SWAP.items():
+        assert swapped in ramps
+        assert swapped == (name if name.endswith("_dark") else f"{name}_dark")
+
+
+def test_the_scene_colours_of_the_docs_are_those_of_gfem_plot():
+    pytest.importorskip("matplotlib")
+    pytest.importorskip("pyvista")
+    rules = importlib.import_module("gfem.plot._rules")
+    scenes = _module("gfem_scenes")
+    for theme, colours in rules.SCENE_THEMES.items():
+        assert scenes.THEMES[theme] == {
+            "ground": colours["background"],
+            "ink": colours["ink"],
+        }
+        assert GROUNDS[theme] == colours["background"]
 
 
 # --- the helpers of a figure script, on synthetic input ------------------------------
@@ -590,48 +669,6 @@ def test_the_phase_is_masked_where_the_field_is_under_a_hundredth_of_its_maximum
     assert shown.mask.tolist() == [False, False, True, False, False]
     assert shown.data[1] == pytest.approx(np.pi / 2)
     assert shown.data[3] == pytest.approx(np.pi)  # the seam, not a masked value
-
-
-def test_a_plane_grid_lists_points_with_rows_along_the_second_axis():
-    rf = _rf()
-    points, shape = rf.grid(x=np.array([0.0, 1.0, 2.0]), y=np.array([5.0, 6.0]), z=0.5)
-    assert shape == (2, 3)  # rows y, columns x: imshow-ready
-    assert points.shape == (6, 3)
-    assert points[:, 2].tolist() == [0.5] * 6
-    assert points[:3, 0].tolist() == [0.0, 1.0, 2.0]
-    assert points[3:, 1].tolist() == [6.0] * 3
-    with pytest.raises(ValueError, match="two"):
-        rf.grid(x=np.array([0.0, 1.0]), y=1.0, z=2.0)
-
-
-def _cube():
-    corners = np.array(
-        [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], float
-    )
-    # Five tetrahedra fill the cube: four corner pieces and the middle one.
-    tets = np.array(
-        [[0, 1, 2, 4], [1, 2, 3, 7], [1, 4, 5, 7], [2, 4, 6, 7], [1, 2, 4, 7]]
-    )
-    return corners, tets
-
-
-def test_the_boundary_of_kept_cells_is_their_outer_closed_surface():
-    rf = _rf()
-    corners, tets = _cube()
-    points, triangles = rf.boundary(corners, tets, np.ones(len(tets), bool))
-    assert points.dtype == np.float32
-    assert triangles.dtype == np.int32
-    assert len(triangles) == 12  # two per face of the cube; the inner faces are gone
-    # Outward orientation: the signed volume of a closed surface is the volume.
-    a, b, c = (points[triangles[:, i]].astype(float) for i in range(3))
-    volume = np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0
-    assert volume == pytest.approx(1.0, abs=1e-12)  # float64 sums of 0/1 corners
-    # One kept cell is its own four faces, on the points it uses.
-    one = np.zeros(len(tets), bool)
-    one[0] = True
-    points, triangles = rf.boundary(corners, tets, one)
-    assert len(triangles) == 4
-    assert len(points) == 4
 
 
 def _nested_record():
@@ -738,45 +775,6 @@ def _blob(n=41):
     return x, np.exp(-(xx**2 + yy**2) * 3.0) * np.exp(1j * np.arctan2(yy, xx))
 
 
-def test_a_field_map_draws_the_ramp_and_norm_of_its_kind_and_records_them(mpl):
-    _x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    image = mpl.field_map(ax, (-1, 1, -1, 1), field, "signed", label="Re $E$ (V/m)")
-    assert image.get_cmap().name == "gfem_signed"
-    assert image.get_clim() == (-1.0, 1.0)  # max |F| = 1 at the centre, not max Re
-    (entry,) = mpl._DRAWN[fig]["fields"]
-    assert (entry["kind"], entry["norm"]) == ("signed", "linear")
-    assert entry["vmin"] == -entry["vmax"] == -entry["data_max"]
-    assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [
-        entry
-    ]  # the colour bar is no artist
-
-
-def test_a_log_map_says_so_in_its_label_and_a_phase_map_is_cyclic_and_masked(mpl):
-    _, field = _blob()
-    fig = mpl.new_figure(3.0)
-    top, bottom = fig.subplots(2, 1)
-    mpl.field_map(
-        top,
-        (-1, 1, -1, 1),
-        np.abs(field) ** 2,
-        "magnitude",
-        label="$|E|^2$ (V$^2$/m$^2$)",
-        log=True,
-    )
-    phase = mpl.field_map(bottom, (-1, 1, -1, 1), field, "phase", label="arg $E$ (rad)")
-    labels = [e["label"] for e in mpl._DRAWN[fig]["fields"]]
-    assert labels[0] == "$|E|^2$ (V$^2$/m$^2$, log scale)"
-    assert has_unit(labels[0])
-    assert phase.get_cmap().name == "gfem_phase"
-    assert phase.get_clim() == (-np.pi, np.pi)
-    assert phase.get_interpolation() == "nearest"
-    assert np.ma.getmaskarray(phase.get_array()).any()  # the weak rim is masked
-    log = mpl._DRAWN[fig]["fields"][0]
-    assert (log["norm"], log["decades_span"]) == ("log", 3)
-
-
 @pytest.mark.usefixtures("mpl")
 def test_the_phase_colormap_carries_its_masked_grey_in_both_themes():
     figures = importlib.import_module("gfem_figures")
@@ -787,77 +785,78 @@ def test_the_phase_colormap_carries_its_masked_grey_in_both_themes():
 
 
 def test_a_colour_mapped_artist_drawn_without_a_helper_is_a_field_of_no_kind(mpl):
-    fig = mpl.new_figure(3.0)
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(3.0, 3.0))
     ax = fig.subplots()
     ax.imshow(np.eye(4), cmap="gfem_magnitude")
     assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]
 
 
-def test_a_quiver_needs_a_phase_for_a_field_and_a_flux_is_real(mpl):
-    x, field = _blob()
-    fig = mpl.new_figure(3.0)
+def test_a_contour_with_fixed_colours_is_no_colour_mapped_field(mpl):
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(3.0, 3.0))
     ax = fig.subplots()
-    with pytest.raises(ValueError, match="phase"):
-        mpl.quiver(ax, x, x, field, field, quantity="field")
-    with pytest.raises(ValueError, match="real"):
-        mpl.quiver(ax, x, x, field, field, quantity="power flow")
-    arrows = mpl.quiver(ax, x, x, field, 0.5 * field, quantity="field", phase=0.3)
-    # 41 samples subsample to a stride of ceil(41/24) = 2: 21 arrows a side.
-    assert arrows.U.size == 21 * 21
-    (entry,) = mpl._DRAWN[fig]["vectors"]
-    assert entry == {
-        "style": "quiver",
-        "quantity": "field",
-        "phase": 0.3,
-        "colour": "ink",
-        "grid": [21, 21],
-    }
+    grid = np.linspace(-1.0, 1.0, 9)
+    radius = np.hypot(*np.meshgrid(grid, grid))
+    ax.contour(grid, grid, radius, [0.5], colors="#262626", linewidths=0.7)
+    assert mpl._mapped_artists(fig) == []
+    colours, cmaps = mpl._drawn(fig)
+    assert cmaps == []
+    assert "#262626" in colours  # the fixed colour is a drawn colour, checked as such
+    # and the dark recolouring takes its line colour, not a map it does not have
+    figures = importlib.import_module("gfem_figures")
+    with figures.recoloured(fig) as unknown:
+        assert unknown == set()
+    # the same contour on a colormap is a field of no kind
+    ax.contour(grid, grid, radius, [0.5, 0.7], cmap="gfem_magnitude")
+    assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]
 
 
-def test_streamlines_are_for_real_fluxes_only(mpl):
-    x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    with pytest.raises(ValueError, match="quiver"):
-        mpl.streamlines(ax, x, x, field.real, field.imag, quantity="field")
-    with pytest.raises(ValueError, match="real"):
-        mpl.streamlines(ax, x, x, field, field, quantity="power flow")
-    mpl.streamlines(
-        ax,
-        x,
-        x,
-        -x[None, :] + 0 * x[:, None],
-        x[:, None] + 0 * x[None, :],
-        quantity="power flow",
+def test_a_directive_whose_figure_is_missing_still_shows_its_folded_code(caplog):
+    pytest.importorskip("sphinx")
+    from docutils import nodes
+
+    rf = _rf()
+    directives = {}
+
+    class App:
+        def add_directive(self, name, cls):
+            directives[name] = cls
+
+    rf.setup(App())
+
+    class State:
+        document = type(
+            "D",
+            (),
+            {
+                "settings": type(
+                    "S", (), {"env": type("E", (), {"docname": "recipes/p"})}
+                )
+            },
+        )
+
+        def nested_parse(self, _content, _offset, node):
+            node += nodes.paragraph(text="the code")
+
+    class Machine:
+        reporter = None
+
+        def get_source_and_line(self, _line):
+            return ("p.md", 1)
+
+    State.document.settings.env.note_dependency = lambda _path: None
+    cls = directives["recipe-figure"]
+    directive = cls(
+        "recipe-figure", ["no-such-figure"], {}, ["code"], 1, 0, "", State(), Machine()
     )
-    (entry,) = mpl._DRAWN[fig]["vectors"]
-    assert (entry["style"], entry["quantity"], entry["phase"]) == (
-        "streamlines",
-        "power flow",
-        None,
-    )
-    assert [f["kind"] for f in mpl._DRAWN[fig]["fields"]] == ["magnitude"]
-
-
-def test_a_harmonic_update_sets_the_real_part_at_the_phase(mpl):
-    x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    image = mpl.field_map(ax, (-1, 1, -1, 1), field, "signed", label="Re $E$ (V/m)")
-    arrows = mpl.quiver(ax, x, x, field, field, quantity="field", phase=0.0)
-    update_image = mpl.harmonic(image, field)
-    update_arrows = mpl.harmonic(arrows, (field, field))
-    update_image(np.pi / 2)
-    # Re(F e^{i pi/2}) = -Im F to the rounding of one complex product: cos(pi/2)
-    # is 6.1e-17 and sin(pi) is 1.2e-16 in float64, times |F| <= 1, so 1e-15 holds.
-    assert np.allclose(image.get_array(), -field.imag, atol=1e-15)
-    update_arrows(np.pi)
-    assert np.allclose(arrows.U.reshape(21, 21), -field.real[::2, ::2], atol=1e-15)
-    update_image(0.0)
-    assert np.allclose(image.get_array(), field.real, atol=1e-15)
-
-
-# --- the cache of the runner ---------------------------------------------------------
+    out = directive.run()
+    assert "is missing" in caplog.text
+    text = "".join(n.astext() for n in out)
+    assert "Plot it" in text
+    assert "the code" in text
 
 
 def _runner():
@@ -886,71 +885,157 @@ def test_loading_the_runner_leaves_the_environment_as_it_was(monkeypatch):
     assert dict(os.environ) == before
 
 
-def _cache(runner, cache, stem, **changes):
-    """Write a cache of ``stem`` as ``compute`` does, with fields replaced."""
-    np.savez_compressed(cache / f"{stem}.npz", x=np.zeros(1))
-    record = {
-        "page_sha256": runner.page_hash(stem),
-        "script_sha256": runner.script_hash(stem),
-        "commit": "0" * 40,
-    }
-    record.update(changes)
-    (cache / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
+# A page of one section whose code prints 2 (``shown`` follows it as an output block).
+PAGE_HEAD = "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n"
 
 
-def test_a_cache_is_fresh_only_for_the_page_and_the_script_it_was_computed_from(
-    tmp_path,
-):
-    runner = _runner()
-    stem = "waveguide-dispersion"
-    assert runner.cache_state(stem, tmp_path) == "missing"
-    _cache(runner, tmp_path, stem)
-    assert runner.cache_state(stem, tmp_path) is None
-    _cache(runner, tmp_path, stem, page_sha256="0")
-    assert "page changed" in runner.cache_state(stem, tmp_path)
-    _cache(runner, tmp_path, stem, script_sha256="0")
-    assert "script changed" in runner.cache_state(stem, tmp_path)
-    _cache(runner, tmp_path, stem, script_sha256="0", page_sha256="0")
-    assert "page and script changed" in runner.cache_state(stem, tmp_path)
-    # A record from before the script's hash was kept is stale, not an error.
-    _cache(runner, tmp_path, stem)
-    record = json.loads((tmp_path / f"{stem}.json").read_text(encoding="utf-8"))
-    del record["script_sha256"]
-    (tmp_path / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
-    assert "script changed" in runner.cache_state(stem, tmp_path)
-    (tmp_path / f"{stem}.npz").unlink()
-    assert runner.cache_state(stem, tmp_path) == "missing"
+def _fold(name="t", sample="xs = [value, 3]"):
+    """A ``:::{recipe-figure}`` fence: a sample block, then a draw block."""
+    return (
+        f":::{{recipe-figure}} {name}\n"
+        f"```python\n{sample}\n```\n\n"
+        "```python\nimport matplotlib.pyplot as plt\n\n"
+        'plt.style.use("gfem.plot.dark")\n'
+        "fig, ax = plt.subplots()\nax.plot(xs)\n"
+        'ax.set_xlabel("x (m)")\nax.set_ylabel("y (m)")\nplt.show()\n```\n'
+        ":::\n"
+    )
 
 
-def test_draw_refuses_a_stale_cache_and_asks_to_recompute(tmp_path):
-    runner = _runner()
-    stem = "waveguide-dispersion"
-    _cache(runner, tmp_path, stem, script_sha256="0")
-    with pytest.raises(RuntimeError, match=r"stale .*recompute"):
-        runner.draw(stem, tmp_path, None)
-    with pytest.raises(RuntimeError, match=r"missing.*recompute"):
-        runner.draw(stem, tmp_path / "elsewhere", None)
-
-
-# A page of one section whose code prints 2 and whose output block says ``shown``.
-SYNTHETIC_PAGE = "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n"
-SYNTHETIC_SCRIPT = (
-    'SECTION = "S"\n\n\ndef compute(ns):\n'
-    '    import numpy as np\n\n    return {"x": np.array(float(ns["value"]))}\n'
+# The page with its figure, its output block and prose after the fence.
+FOLDED_PAGE = (
+    PAGE_HEAD + "\n```text\n2\n```\n\n" + _fold() + "\nProse after the figure.\n"
 )
+FOLDED_SCRIPT = 'FIGURES = {"t": {"height": 2.0, "alt": "A line"}}\n'
+SYNTHETIC_SCRIPT = FOLDED_SCRIPT
 
 
-def _synthetic(runner, monkeypatch, tmp_path, shown, script=SYNTHETIC_SCRIPT):
-    """A recipe ``t`` in ``tmp_path``, its page showing ``shown``; the cache path."""
+def _synthetic(
+    runner, monkeypatch, tmp_path, shown, script=SYNTHETIC_SCRIPT, *, page=None
+):
+    """A recipe ``t`` in ``tmp_path``, its page showing ``shown``; the cache path.
+
+    The runner's repository is ``tmp_path``: its pages, scripts, helper folders and
+    figure files are looked for there.
+    """
     recipes, scripts = tmp_path / "recipes", tmp_path / "scripts"
     recipes.mkdir(parents=True)
     scripts.mkdir(parents=True)
     out = "" if shown is None else f"\n```text\n{shown}\n```\n"
-    (recipes / "t.md").write_text(SYNTHETIC_PAGE + out, encoding="utf-8")
+    text = page or PAGE_HEAD + out + "\n" + _fold()
+    (recipes / "t.md").write_text(text, encoding="utf-8")
     (scripts / "t.py").write_text(script, encoding="utf-8")
     monkeypatch.setattr(runner, "RECIPES", recipes)
     monkeypatch.setattr(runner, "SCRIPTS", scripts)
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "FIGURES", tmp_path / "figures")
     return tmp_path / "cache"
+
+
+def _edit(path, old, new):
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def test_a_cache_is_fresh_only_for_the_code_and_script_it_was_computed_from(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
+    assert runner.cache_state("t", cache) == "missing"
+    runner.compute("t", cache)
+    assert runner.cache_state("t", cache) is None
+    page, script = tmp_path / "recipes" / "t.md", tmp_path / "scripts" / "t.py"
+    # prose is not code: a reworded page keeps the cache
+    _edit(page, "# T", "# A new title")
+    assert runner.cache_state("t", cache) is None
+    _edit(page, "value = 2", "value = 2  # a comment")
+    assert runner.cache_state("t", cache) == "stale (code changed since compute)"
+    _edit(page, "value = 2  # a comment", "value = 2")
+    assert runner.cache_state("t", cache) is None
+    _edit(script, '"A line"}}', '"A line"}}\n# a comment')
+    assert runner.cache_state("t", cache) == "stale (script changed since compute)"
+    _edit(page, "value = 2", "value = 2  # a comment")
+    assert "code, script changed" in runner.cache_state("t", cache)
+    # A record from before ``sources`` was kept is stale, not an error.
+    record = cache / "t.json"
+    record.write_text(json.dumps({"commit": "0" * 40}), encoding="utf-8")
+    assert "predates sources" in runner.cache_state("t", cache)
+    (cache / "t.pkl").unlink()
+    assert runner.cache_state("t", cache) == "missing"
+
+
+def test_a_draw_block_that_reads_a_new_page_name_stales_the_cache(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
+    runner.compute("t", cache)
+    assert runner.cache_state("t", cache) is None
+    # the draw block is not in the cache's hash, yet it can no longer run from it
+    _edit(tmp_path / "recipes" / "t.md", "ax.plot(xs)", "ax.plot(xs * value)")
+    reason = runner.cache_state("t", cache)
+    assert reason.startswith("stale")
+    assert "reads new names ['value']" in reason
+    with pytest.raises(RuntimeError, match=r"reads new names .*recompute"):
+        runner.draw("t", cache, None)
+    # a builtin it starts to read needs no page name
+    _edit(
+        tmp_path / "recipes" / "t.md", "ax.plot(xs * value)", "ax.plot(xs, lw=len(xs))"
+    )
+    assert runner.cache_state("t", cache) is None
+
+
+def test_a_page_that_mixes_an_empty_fold_and_a_coded_one_is_refused(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    empty = ":::{recipe-figure} t-other\n:::\n"
+    page = PAGE_HEAD + "\n```text\n2\n```\n\n" + _fold() + "\n" + empty
+    _synthetic(runner, monkeypatch, tmp_path, None, FOLDED_SCRIPT, page=page)
+    with pytest.raises(ValueError, match=r"mixes empty folds \(t-other\).*\(t\)"):
+        runner.empty_fold(page)
+    with pytest.raises(ValueError, match="mixes empty folds"):
+        runner.plan({}, page)  # so `check` and every command report it
+
+
+def test_a_draw_that_fails_closes_its_figures_and_drops_what_it_kept(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    runner = _runner()
+    # two figures shown, one name in FIGURES: the count is checked before indexing
+    two = _fold().replace("plt.show()", "plt.show()\nplt.figure()\nplt.show()")
+    page = PAGE_HEAD + "\n```text\n2\n```\n\n" + two
+    cache = _synthetic(runner, monkeypatch, tmp_path, None, FOLDED_SCRIPT, page=page)
+    runner.compute("t", cache)
+    with pytest.raises(ValueError, match=r"2 figures drawn, FIGURES names \['t'\]"):
+        runner.draw("t", cache, None)
+    assert plt.get_fignums() == []
+    assert runner.KEPT == []
+    # a second fold than names: the clear message, not an IndexError
+    page = PAGE_HEAD + "\n```text\n2\n```\n\n" + _fold() + "\n" + _fold("t-more")
+    cache = _synthetic(
+        runner, monkeypatch, tmp_path / "b", None, FOLDED_SCRIPT, page=page
+    )
+    runner.compute("t", cache)
+    with pytest.raises(ValueError, match=r"more figures than FIGURES names"):
+        runner.draw("t", cache, None)
+    assert runner.KEPT == []
+
+
+def test_draw_refuses_a_stale_cache_and_asks_to_recompute(tmp_path, monkeypatch):
+    runner = _runner()
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
+    runner.compute("t", cache)
+    _edit(tmp_path / "recipes" / "t.md", "value = 2", "value = 2  # a comment")
+    with pytest.raises(RuntimeError, match=r"stale .*recompute"):
+        runner.draw("t", cache, None)
+    with pytest.raises(RuntimeError, match=r"missing.*recompute"):
+        runner.draw("t", tmp_path / "elsewhere", None)
 
 
 def test_compute_refuses_a_page_whose_output_differs_from_what_its_code_printed(
@@ -960,10 +1045,10 @@ def test_compute_refuses_a_page_whose_output_differs_from_what_its_code_printed(
     cache = _synthetic(runner, monkeypatch, tmp_path, "3")
     with pytest.raises(RuntimeError, match=r"t: .*output differs"):
         runner.compute("t", cache)
-    assert not (cache / "t.npz").exists()  # nothing is cached
+    assert not (cache / "t.pkl").exists()  # nothing is cached
     cache = _synthetic(runner, monkeypatch, tmp_path / "ok", "2")
     runner.compute("t", cache)
-    assert (cache / "t.npz").is_file()
+    assert (cache / "t.pkl").is_file()
 
 
 def test_a_script_tolerance_loosens_the_output_check(tmp_path, monkeypatch):
@@ -975,7 +1060,7 @@ def test_a_script_tolerance_loosens_the_output_check(tmp_path, monkeypatch):
     loose = SYNTHETIC_SCRIPT + "\nTOLERANCE = 1e-3\n"
     cache = _synthetic(runner, monkeypatch, tmp_path / "loose", "2.001", loose)
     runner.compute("t", cache)
-    assert (cache / "t.npz").is_file()
+    assert (cache / "t.pkl").is_file()
 
 
 def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
@@ -985,7 +1070,7 @@ def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
     page_reads_a_file = (
         "# T\n\n## S\n\n```python\n"
         'value = int(open("n.txt", encoding="utf-8").read()) + seed\n'
-        "print(value)\n```\n"
+        "print(value)\n```\n\n" + _fold()
     )
     hook = (
         "\n\ndef build_stand_in(workdir):\n"
@@ -995,65 +1080,447 @@ def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
     cache = _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT + hook)
     (tmp_path / "recipes" / "t.md").write_text(page_reads_a_file, encoding="utf-8")
     runner.compute("t", cache)  # prints 42 with no output block: no complaint
-    with np.load(cache / "t.npz") as npz:
-        assert float(npz["x"]) == 42.0
+    blob = pickle.loads((cache / "t.pkl").read_bytes())  # noqa: S301
+    assert blob["t"]["values"]["xs"] == [42, 3]
     record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
-    assert record["page_sha256"] == runner.page_hash("t")
+    ran = dp.examples(page_reads_a_file, folds=True)[:-1]  # all but the draw block
+    assert record["sources"]["code"] == runner.blocks_hash([e.code for e in ran])
 
 
 def test_the_runner_finds_the_stand_in_builders_in_tools():
     runner = _runner()
     tools = runner.ROOT / "tools"
     assert str(tools) in runner.sys.path
-    # the module the figure scripts import is the file under tools/, and it is one
-    # of the files whose change makes a stand-in cache stale
     import recipe_stand_ins
 
     assert Path(recipe_stand_ins.__file__).resolve().parent == tools.resolve()
-    assert {p.name for p in runner.TOOL_FILES} == {
-        "recipe_stand_ins.py",
-        "structured_meshes.py",
-        "bend3d_mesh.py",
-    }
-    assert all(p.is_file() and p.parent == tools for p in runner.TOOL_FILES)
+    # the helpers a stand-in script imports, and theirs, are what its figure hashes
+    files = runner.helper_files([(SCRIPTS / "periodic-cell.py").read_text("utf-8")])
+    assert {"tools/recipe_stand_ins.py", "tools/structured_meshes.py"} <= set(files)
 
 
-def test_a_stand_in_cache_is_stale_when_a_mesh_builder_changed(tmp_path, monkeypatch):
+def test_a_cache_is_stale_when_a_helper_it_imports_changed(tmp_path, monkeypatch):
     runner = _runner()
-    builder = tmp_path / "builder.py"
-    builder.write_text("EDGES = 10\n", encoding="utf-8")
-    monkeypatch.setattr(runner, "TOOL_FILES", (builder,))
-    hook = '\n\ndef build_stand_in(workdir):\n    return {"seed": 2}\n'
-    cache = _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT + hook)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "helper_t.py").write_text("EDGES = 10\n", encoding="utf-8")
+    (tools / "deeper_t.py").write_text("N = 1\n", encoding="utf-8")
+    (tools / "helper_t.py").write_text(
+        "import deeper_t\n\nEDGES = 10\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tools))
+    hook = (
+        "import helper_t\n\n\ndef build_stand_in(workdir):\n"
+        '    return {"seed": helper_t.EDGES}\n'
+    )
+    cache = _synthetic(runner, monkeypatch, tmp_path, None, hook + SYNTHETIC_SCRIPT)
     (tmp_path / "recipes" / "t.md").write_text(
-        "# T\n\n## S\n\n```python\nvalue = seed\n```\n", encoding="utf-8"
+        "# T\n\n## S\n\n```python\nvalue = seed\n```\n\n" + _fold(),
+        encoding="utf-8",
     )
     runner.compute("t", cache)
-    assert runner.cache_state("t", cache) is None
-    # one byte of a builder: the arrays came from another mesh
-    builder.write_text("EDGES = 11\n", encoding="utf-8")
-    assert runner.cache_state("t", cache) == "stale (tools changed since compute)"
-    builder.write_text("EDGES = 10\n", encoding="utf-8")
-    assert runner.cache_state("t", cache) is None
-    # a cache made before the field existed is stale for a stand-in script
     record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
-    del record["tools_sha256"]
-    (cache / "t.json").write_text(json.dumps(record), encoding="utf-8")
-    assert "tools changed" in runner.cache_state("t", cache)
-
-
-def test_a_cache_without_a_stand_in_ignores_the_mesh_builders(tmp_path, monkeypatch):
-    runner = _runner()
-    builder = tmp_path / "builder.py"
-    builder.write_text("EDGES = 10\n", encoding="utf-8")
-    monkeypatch.setattr(runner, "TOOL_FILES", (builder,))
-    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
-    runner.compute("t", cache)
-    assert "tools_sha256" not in json.loads(
-        (cache / "t.json").read_text(encoding="utf-8")
-    )
-    builder.write_text("EDGES = 11\n", encoding="utf-8")
+    assert set(record["sources"]["files"]) == {"tools/helper_t.py", "tools/deeper_t.py"}
     assert runner.cache_state("t", cache) is None
+    # one byte of the helper of a helper: the arrays came from another mesh
+    (tools / "deeper_t.py").write_text("N = 2\n", encoding="utf-8")
+    state = runner.cache_state("t", cache)
+    assert state == "stale (files: tools/deeper_t.py changed since compute)"
+    (tools / "deeper_t.py").write_text("N = 1\n", encoding="utf-8")
+    assert runner.cache_state("t", cache) is None
+
+
+def test_the_files_a_page_fetches_are_hashed_with_its_sources(tmp_path, monkeypatch):
+    runner = _runner()
+    cache = _synthetic(
+        runner,
+        monkeypatch,
+        tmp_path,
+        None,
+        SYNTHETIC_SCRIPT,
+        page='# T\n\n## S\n\n```python\nimport gfem\n\ngfem.data.fetch("line.msh")\n'
+        "value = 2\n```\n\n" + _fold(),
+    )
+    data = tmp_path / "docs" / "tutorials" / "data"
+    data.mkdir(parents=True)
+    (data / "line.msh").write_bytes(b"mesh")  # hashed from the runner's root
+    runner.compute("t", cache)
+    sources = json.loads((cache / "t.json").read_text(encoding="utf-8"))["sources"]
+    assert list(sources["files"]) == ["docs/tutorials/data/line.msh"]
+
+
+def test_line_endings_do_not_change_a_hash(tmp_path):
+    runner = _runner()
+    lf, crlf = tmp_path / "lf.py", tmp_path / "crlf.py"
+    lf.write_bytes(b"a = 1\nb = 2\n")
+    crlf.write_bytes(b"a = 1\r\nb = 2\r\n")
+    assert runner.file_hash(lf) == runner.file_hash(crlf)
+    assert runner.read_text(crlf) == "a = 1\nb = 2\n"
+
+
+def test_the_plan_runs_the_page_to_the_last_fold_without_the_draw_blocks():
+    runner = _runner()
+    import docs_pages
+
+    page = FOLDED_PAGE + "\n```python\nlater = 1\n```\n"
+    items = runner.plan({"FIGURES": {}}, page)
+    assert [(e.code.splitlines()[0], role) for e, role in items] == [
+        ("value = 2", "page"),
+        ("xs = [value, 3]", "sample"),
+        ("import matplotlib.pyplot as plt", "draw"),
+    ]
+    # a page with no fold, or a fold of three blocks, has no plan
+    with pytest.raises(ValueError, match="no :::"):
+        runner.plan({}, PAGE_HEAD)
+    three = FOLDED_PAGE.replace("\n:::\n", "\n```python\nz = 1\n```\n:::\n")
+    with pytest.raises(ValueError, match="at most two"):
+        runner.plan({}, three)
+    assert docs_pages.folds(page)[0].draw.startswith("import matplotlib")
+
+
+def test_the_plan_leaves_out_the_sections_of_skip():
+    runner = _runner()
+    page = (
+        "# T\n\n## A\n\n```python\na = 1\n```\n\n## B\n\n```python\nb = 1\n```\n\n"
+        "## C\n\n" + _fold("t", "xs = [a]")
+    )
+    items = runner.plan({"SKIP": ("B",)}, page)
+    assert [e.code.splitlines()[0] for e, _ in items] == [
+        "a = 1",
+        "xs = [a]",
+        "import matplotlib.pyplot as plt",
+    ]
+
+
+def test_free_names_are_what_a_block_reads_and_does_not_bind():
+    runner = _runner()
+    code = (
+        "import numpy as np\nimport matplotlib.pyplot as plt\n\n"
+        "def curve(t):\n    return np.sin(t) * gain\n\n"
+        "fig, ax = plt.subplots()\nax.plot(xs, curve(xs), label=len(xs))\n"
+    )
+    assert runner.free_names(code) == ["gain", "xs"]
+
+
+def test_a_name_read_before_the_block_binds_it_is_the_pages():
+    runner = _runner()
+    # x is read, then rebound: the page's x is needed; y is the block's own
+    assert runner.free_names("x = x * 1e6\ny = 2\nprint(y)\n") == ["x"]
+    assert runner.free_names("n += 1\n") == ["n"]
+    assert runner.free_names("for i in range(3):\n    k = i\nprint(k)\n") == []
+    assert runner.free_names("y = 2\nz = y + w\n") == ["w"]
+    # a function that reads a name the block binds at module level reads its own
+    assert runner.free_names("def f():\n    return a\n\na = 1\nf()\n") == []
+    assert runner.free_names("def f():\n    return a\n\nf()\n") == ["a"]
+    # the first iterable of a comprehension runs in the block's scope, in order
+    assert runner.free_names("ys = [v for v in vs]\nvs = []\n") == ["vs"]
+    assert runner.free_names("vs = []\nys = [v for v in vs]\n") == []
+    # what a comprehension or lambda reads outside is read; its own targets are not
+    assert runner.free_names("ys = [a * e for e in es]\n") == ["a", "es"]
+    assert runner.free_names("f = lambda t, k=s: t * k * g\n") == ["g", "s"]
+    assert runner.free_names("d = {k: v for k, v in zip(ks, w)}\n") == ["ks", "w"]
+    assert runner.free_names("with open(path) as handle:\n    pass\n") == ["path"]
+
+
+def test_a_page_name_that_shadows_a_builtin_is_the_pages():
+    runner = _runner()
+    code = "print(max(xs))\n"
+    assert runner.free_names(code) == ["xs"]
+    assert runner.free_names(code, {"max": 3.0, "xs": [1]}) == ["max", "xs"]
+    frozen = runner.freeze("t", code, {"max": 3.0, "xs": [1]})
+    assert set(frozen["values"]) == {"max", "xs"}
+
+
+def clobbered_names(page):
+    """``[(figure, name, start)]``: names a fold assigns that later page code reads.
+
+    A reader runs every block of the page in reading order, the folded ones too, so
+    a name a fold block assigns is the page's name from there on: later page code
+    that reads it before assigning it again gets the fold's value, not its own.
+    """
+    runner = _runner()
+    examples = dp.examples(page, folds=True)
+    found = []
+    for at, example in enumerate(examples):
+        if example.figure is None:
+            continue
+        live = set(runner.scan(example.code)[1])
+        for later in examples[at + 1 :]:
+            if later.figure is not None:
+                continue
+            reads, assigned = runner.scan(later.code)
+            found += [(example.figure, n, later.start) for n in sorted(live & reads)]
+            live -= assigned
+    return found
+
+
+def test_a_name_a_fold_block_assigns_is_not_read_by_later_page_code():
+    page = (
+        "# T\n\n## S\n\n```python\nbody = 1\n```\n\n"
+        ":::{recipe-figure} t\n```python\nbody = make(body)\nline = 2\n```\n:::\n\n"
+        "```python\nprint(body)\nline = 3\nprint(line)\n```\n"
+    )
+    # body is read after the fold rebinds it; line is rebound by the page first
+    assert [(f, n) for f, n, _ in clobbered_names(page)] == [("t", "body")]
+    fixed = page.replace("body = make(body)", "shown = make(body)")
+    assert clobbered_names(fixed) == []
+
+
+@pytest.mark.parametrize("stem", sorted(p.stem for p in SCRIPTS.glob("*.py")))
+def test_a_recipe_page_reads_no_name_that_a_fold_block_assigned(stem):
+    page = (DOCS / "recipes" / f"{stem}.md").read_text(encoding="utf-8")
+    assert clobbered_names(page) == []
+
+
+def test_a_draw_blocks_names_are_frozen_with_modules_by_name():
+    runner = _runner()
+    code = "plt.plot(xs, np.sin(xs))\n"
+    import matplotlib.pyplot as plt
+
+    namespace = {"plt": plt, "np": np, "xs": np.arange(3.0), "other": 1}
+    frozen = runner.freeze("t", code, namespace)
+    assert frozen["modules"] == {"plt": "matplotlib.pyplot", "np": "numpy"}
+    assert list(frozen["values"]) == ["xs"]
+    with pytest.raises(NameError, match=r"reads \['ys'\]"):
+        runner.freeze("t", "plt.plot(ys)\n", namespace)
+    with pytest.raises(TypeError, match="sample it in the sample block"):
+        runner.freeze("t", "print(handle)\n", {"handle": lambda: 1})
+
+
+def _folded(runner, monkeypatch, tmp_path):
+    cache = _synthetic(
+        runner, monkeypatch, tmp_path, None, FOLDED_SCRIPT, page=FOLDED_PAGE
+    )
+    return cache
+
+
+def test_a_folded_page_is_computed_then_drawn_with_sources_in_every_sidecar(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("matplotlib").use("Agg")
+    runner = _runner()
+    cache = _folded(runner, monkeypatch, tmp_path)
+    runner.compute("t", cache)
+    record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
+    assert set(record["sources"]) == {"code", "script", "files"}  # no draw: restyle
+    assert (cache / "t.pkl").is_file()
+    runner.draw("t", cache, None)
+    figures = tmp_path / "figures"
+    assert {p.name for p in figures.iterdir()} == {
+        "t-light.svg",
+        "t-dark.svg",
+        "t.json",
+    }
+    sidecar = json.loads((figures / "t.json").read_text(encoding="utf-8"))
+    assert sidecar["alt"] == "A line"
+    assert sidecar["sources"] == {
+        **record["sources"],
+        "draw": sidecar["sources"]["draw"],
+    }
+    assert sidecar["sources"]["draw"] == runner.sources_now("t")["draw"] is not None
+    assert runner.stale("t") == []
+    # restyling the draw block stales the figure, not the cache
+    _edit(tmp_path / "recipes" / "t.md", "ax.plot(xs)", "ax.plot(xs, lw=3)")
+    assert runner.cache_state("t", cache) is None
+    (message,) = runner.stale("t")
+    assert "draw changed" in message
+    assert "just recipe-figures t" in message
+
+
+def test_a_draw_block_in_another_style_is_refused_and_the_mapped_styles_set_the_size():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib as mpl
+    import matplotlib.pyplot as plt
+
+    runner = _runner()
+    real = (plt.style.use, plt.style.context)
+    with runner.docs_matplotlib(3.0):
+        plt.style.use("gfem.plot.dark")
+        assert tuple(mpl.rcParams["figure.figsize"]) == (runner.WIDTH_IN, 3.0)
+        assert mpl.rcParams["figure.constrained_layout.use"]
+        with plt.style.context("gfem.plot.light"):
+            assert tuple(mpl.rcParams["figure.figsize"]) == (runner.WIDTH_IN, 3.0)
+        with pytest.raises(ValueError, match=r"gfem\.plot style"):
+            plt.style.use("ggplot")
+    assert (plt.style.use, plt.style.context) == real
+
+
+def test_show_is_captured_for_matplotlib_figures_and_pyvista_plotters_in_order(
+    monkeypatch,
+):
+    pytest.importorskip("matplotlib").use("Agg")
+    import sys
+    import types
+
+    import matplotlib.pyplot as plt
+
+    class Plotter:
+        def show(self, *_args, **_kwargs):
+            raise AssertionError("a real show")
+
+    fake = types.SimpleNamespace(Plotter=Plotter, OFF_SCREEN=False)
+    monkeypatch.setitem(sys.modules, "pyvista", fake)
+    runner = _runner()
+    plotter = Plotter()
+    show = Plotter.show
+    try:
+        with runner.captured_shows() as shown:
+            assert fake.OFF_SCREEN
+            fig = plt.figure()
+            plt.show()
+            plt.show()  # a figure already shown is not shown twice
+            plotter.show()
+            other = plt.figure()
+            plt.show()
+        assert shown == [fig, plotter, other]
+        assert not fake.OFF_SCREEN
+        assert Plotter.show is show
+    finally:
+        plt.close("all")
+
+
+def test_a_scene_keeps_float32_to_within_the_bits_it_drops():
+    rf = _rf()
+    values = np.array([1.0, -3.14159265358979, 2.5e-6, 7.0e5, np.nan, np.inf])
+    coarse = rf._coarse(values)
+    assert coarse.dtype == np.float32
+    assert np.isnan(coarse[4])
+    assert coarse[5] == np.inf
+    finite = np.isfinite(values)
+    # Clearing the last 5 of 23 mantissa bits truncates by under 2^(5-23) of the
+    # value; the float32 rounding of the input adds under 2^-24 (both relative).
+    bound = 2.0 ** (rf.SCENE_DROP_BITS - 23) + 2.0**-24
+    relative = np.abs(coarse[finite] - values[finite]) / np.abs(values[finite])
+    assert relative.max() < bound
+
+
+def test_a_scene_is_written_from_float32_and_the_plotter_gets_its_data_back():
+    pytest.importorskip("matplotlib").use("Agg")
+    pv = pytest.importorskip("pyvista")
+    rf = _rf()
+    mesh = pv.Sphere()
+    mesh.points = mesh.points.astype(np.float64)
+    mesh["shown"] = np.linspace(0.0, 1.0, mesh.n_points)
+    plotter = pv.Plotter(off_screen=True)
+    actor = plotter.add_mesh(mesh, scalars="shown")
+    try:
+        with rf._single_precision(plotter):
+            actor.mapper.update()
+            inside = actor.mapper.GetInput()
+            assert inside.GetPoints().GetData().GetDataTypeAsString() == "float"
+            assert (
+                inside.GetPointData().GetArray("shown").GetDataTypeAsString() == "float"
+            )
+        after = actor.mapper.GetInput()
+        assert after.GetPoints().GetData().GetDataTypeAsString() == "double"
+        assert after.GetPointData().GetArray("shown").GetDataTypeAsString() == "double"
+        assert mesh.points.dtype == np.float64  # the page's own mesh is untouched
+        # the mapper reads the very object the page gave it, not a copy of it
+        selection = getattr(actor.mapper, "_active_scalars_algo", None)
+        if selection is not None:
+            assert selection.GetInputDataObject(0, 0) is mesh
+        else:
+            assert actor.mapper.GetInput() is mesh
+    finally:
+        plotter.close()
+
+
+def test_a_figure_left_open_before_the_block_is_not_captured():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    runner = _runner()
+    plt.figure()  # the page left it open
+    try:
+        with runner.captured_shows() as shown:
+            plt.show()
+            assert shown == []
+            drawn = plt.figure()
+            plt.show()
+        assert shown == [drawn]
+    finally:
+        plt.close("all")
+
+
+def test_stale_is_pure_and_names_what_changed_and_how_to_redraw(tmp_path, monkeypatch):
+    runner = _runner()
+    page = (
+        "# T\n\n## S\n\n```python\nvalue = 2\n```\n\n"
+        + _fold()
+        + "\n"
+        + _fold("t-more")
+    )
+    script = (
+        'FIGURES = {"t": {"height": 2.0, "alt": "A"}, '
+        '"t-more": {"height": 2.0, "alt": "B"}}\n'
+    )
+    _synthetic(runner, monkeypatch, tmp_path, None, script, page=page)
+    figures = tmp_path / "figures"
+    figures.mkdir()
+    assert "t: no sidecar" in runner.stale("t")[0]
+
+    def write(name, sources):
+        record = {"figure": name} if sources is None else {"sources": sources}
+        (figures / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    write("t", None)
+    write("t-more", None)
+    assert all("no sources recorded" in m for m in runner.stale("t"))
+    good = runner.sources_now("t")
+    assert good["draw"] is not None  # the draw blocks of the folds
+    write("t", good)
+    write("t-more", {**good, "code": "0" * 64})
+    (message,) = runner.stale("t")
+    assert "t-more records other sources than t" in message
+    write("t-more", good)
+    assert runner.stale("t") == []
+    # a page edit that is not code, and line endings, stale nothing
+    _edit(tmp_path / "recipes" / "t.md", "# T", "# Another title")
+    page_file = tmp_path / "recipes" / "t.md"
+    page_file.write_bytes(page_file.read_bytes().replace(b"\n", b"\r\n"))
+    assert runner.stale("t") == []
+    _edit(tmp_path / "recipes" / "t.md", "value = 2", "value = 3")
+    (message,) = runner.stale("t")
+    assert "code changed" in message
+    assert "just recipe-figures t" in message
+    _edit(tmp_path / "recipes" / "t.md", "value = 3", "value = 2")
+    _edit(tmp_path / "scripts" / "t.py", '"A"', '"A."')
+    assert "script changed" in runner.stale("t")[0]
+    heavy = tmp_path / "scripts" / "t.py"
+    heavy.write_text(script + "\nHEAVY = True\n", encoding="utf-8")
+    write("t", runner.sources_now("t"))
+    write("t-more", runner.sources_now("t"))
+    assert runner.stale("t") == []
+    _edit(tmp_path / "recipes" / "t.md", "value = 2", "value = 3")
+    assert "--heavy" in runner.stale("t")[0]
+
+
+def test_a_stale_check_runs_without_matplotlib_or_a_solve():
+    import subprocess
+    import sys
+
+    code = (
+        "import importlib.util, sys\n"
+        "path = 'tools/recipe_figures.py'\n"
+        "spec = importlib.util.spec_from_file_location('r', path)\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "m.stale('cross-sections')\n"
+        "assert 'matplotlib' not in sys.modules, 'matplotlib was imported'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=DOCS.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("stem", sorted(p.stem for p in SCRIPTS.glob("*.py")))
+def test_a_figure_matches_the_sources_it_was_drawn_from(stem):
+    runner = _runner()
+    assert runner.stale(stem) == []
 
 
 # --- fields, vectors, scenes and videos -----------------------------------------------
@@ -1091,7 +1558,8 @@ def field_problems(record):
             if norm != "linear" or vmin != -vmax:
                 problems.append(f"{where}: a signed map is linear and symmetric")
             # A plot's limit is the data's maximum; a render's mapper range is
-            # all that is checked (its scalars are float32).
+            # all that is checked (its scalars are float32). This compares the
+            # record with the rule: that the figure drew them is the drawn_* check.
             if record["format"] != "render" and abs(vmax - peak) > 1e-6 * peak:
                 problems.append(f"{where}: signed limit {vmax} is not max|F| = {peak}")
         elif KIND_RULES[kind] == "zero":
@@ -1106,6 +1574,11 @@ def field_problems(record):
                 problems.append(f"{where}: a phase map is cyclic over +-pi, floor 0.01")
         elif norm != "linear":
             problems.append(f"{where}: a temperature map is linear")
+        # The limits a plot drew with are the limits it records (the sidecar writes
+        # the same floats it read back from the norm); the span is the scale.
+        for key, recorded in (("drawn_vmin", vmin), ("drawn_vmax", vmax)):
+            if key in field and abs(field[key] - recorded) > 1e-12 * (vmax - vmin):
+                problems.append(f"{where}: {key} {field[key]} is not {recorded}")
     return problems
 
 
@@ -1135,6 +1608,13 @@ def vector_problems(record):
             problems.append(f"{where}: style {vec['style']!r}")
         if vec["colour"] not in {"ink", "magnitude"}:
             problems.append(f"{where}: colour {vec['colour']!r}")
+        if "quantity" not in vec:
+            # Drawn by gfem.plot.arrows: the registry knows the sample's
+            # complexity, not its quantity: a complex field is drawn at a stated
+            # phase, a real one (a flux) has none.
+            if vec.get("complex") != isinstance(vec["phase"], (int, float)):
+                problems.append(f"{where}: a complex field has a phase, a real none")
+            continue
         quantity = vec["quantity"]
         if quantity in FLUX_QUANTITIES:
             if vec["phase"] is not None:
@@ -1315,6 +1795,109 @@ def test_encode_writes_a_faststart_h264_clip_of_even_size_and_is_repeatable(
     assert first.read_bytes() == again.read_bytes()
 
 
+def _loop_figure(mpl, frames):
+    """A complex map and its `gfem.plot.loop` of ``frames`` frames (none for None)."""
+    import matplotlib.pyplot as plt
+
+    import gfem
+    import gfem.plot
+
+    x, field = _blob(21)
+    sample = gfem.FieldSample(
+        values=field,
+        x=x * 1e-6,
+        y=x * 1e-6,
+        z=np.asarray(0.0),
+        dims=("y", "x"),
+        quantity="Ez",
+        unit="V/m",
+    )
+    fig = plt.figure(figsize=(mpl.WIDTH_IN, 2.5), layout="constrained")
+    image = gfem.plot.field(sample, ax=fig.subplots())
+    return fig, None if frames is None else gfem.plot.loop(image, frames=frames)
+
+
+def test_the_saver_encodes_the_animation_of_gfem_plot_loop_in_both_themes(
+    mpl, tmp_path
+):
+    pytest.importorskip("imageio_ffmpeg")
+    pytest.importorskip("PIL.Image")
+    from PIL import Image
+
+    fig, animation = _loop_figure(mpl, 8)
+    save = mpl.Saver("t", tmp_path)
+    record = save(fig, alt="A map.", frames=animation)
+    # The clip has the animation's own 8 frames.
+    assert record["video"]["frames"] == 8
+    assert record["media"] == ["video"]
+    assert record["video"]["fps"] == mpl.FPS
+    for theme in ("light", "dark"):
+        info = mp4_info((tmp_path / f"t-{theme}.mp4").read_bytes())
+        assert info["samples"] == 8
+        assert info["order"][:2] == ["ftyp", "moov"]  # faststart
+        assert (tmp_path / f"t-{theme}.png").is_file()
+    # the clips are checked as the committed ones are (8 frames, not 24 to 32)
+    for theme in ("light", "dark"):
+        with Image.open(tmp_path / f"t-{theme}.png") as poster:
+            data = (tmp_path / f"t-{theme}.mp4").read_bytes()
+            assert video_problems(data, poster.size, 8) == []
+
+
+def test_the_poster_of_a_loop_is_the_still_a_figure_without_a_loop_gets(mpl, tmp_path):
+    pytest.importorskip("imageio_ffmpeg")
+    fig, animation = _loop_figure(mpl, 4)
+    mpl.Saver("loop", tmp_path)(fig, alt="A map.", frames=animation)
+    still, _ = _loop_figure(mpl, None)
+    mpl.Saver("still", tmp_path)(still, alt="A map.")
+    # the same drawing at frame 0 through the same renderer: the same bytes
+    for theme in ("light", "dark"):
+        assert (tmp_path / f"loop-{theme}.png").read_bytes() == (
+            tmp_path / f"still-{theme}.png"
+        ).read_bytes()
+
+
+@pytest.mark.filterwarnings("ignore:Animation was deleted")
+def test_the_tool_hangs_the_animation_of_a_draw_block_on_its_figure():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.animation import FuncAnimation
+
+    runner = _runner()
+    fig, other = plt.figure(), plt.figure()
+    animation = FuncAnimation(fig, lambda _k: [], frames=2)
+    runner._keep_loop(fig, [animation])
+    runner._keep_loop(other, [animation])
+    assert fig._recipe_loop is animation  # kept alive past the block's namespace
+    assert other._recipe_loop is None
+    with pytest.raises(ValueError, match="at most one loop"):
+        runner._keep_loop(fig, [animation, FuncAnimation(fig, lambda _k: [], frames=2)])
+    plt.close("all")
+
+
+@pytest.mark.filterwarnings("ignore:Animation was deleted")
+def test_an_animation_the_draw_block_never_binds_is_still_collected_and_kept():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.animation import FuncAnimation
+
+    runner = _runner()
+    real_init = FuncAnimation.__init__
+    try:
+        with runner.captured_shows() as shown:
+            fig = plt.figure()
+            # in a list, bound to no name of its own
+            [FuncAnimation(fig, lambda _k: [], frames=2)]
+            FuncAnimation(plt.figure(), lambda _k: [], frames=2)  # not even a list
+            plt.show()
+        assert len(shown.animations) == 2
+        for figure in shown:
+            runner._keep_loop(figure, shown.animations)
+            assert figure._recipe_loop is not None
+        assert FuncAnimation.__init__ is real_init  # the patch is undone
+    finally:
+        plt.close("all")
+
+
 def _field(kind, **over):
     base = {
         "kind": kind,
@@ -1414,6 +1997,28 @@ def test_streamlines_are_of_fluxes_and_glyphs_of_a_field_have_a_phase():
         ({"style": "quiver", "quantity": "spin", "phase": 0.0, **base}, "quantity"),
     ):
         assert any(text in p for p in vector_problems({"vectors": [bad]})), text
+
+
+def test_a_plots_drawn_limits_are_its_recorded_limits():
+    record = {"format": "png", "fields": [_field("signed", vmin=-2.0)]}
+    record["fields"][0].update(drawn_vmin=-2.0, drawn_vmax=2.0)
+    assert field_problems(record) == []
+    record["fields"][0]["drawn_vmax"] = 1.5
+    assert any("drawn_vmax" in p for p in field_problems(record))
+
+
+def test_arrows_drawn_by_gfem_plot_are_checked_by_their_complexity():
+    base = {"style": "quiver", "colour": "ink"}
+    ok = [
+        {**base, "complex": True, "phase": 0.0},
+        {**base, "complex": False, "phase": None},
+    ]
+    assert vector_problems({"vectors": ok}) == []
+    for bad in (
+        {**base, "complex": True, "phase": None},
+        {**base, "complex": False, "phase": 0.5},
+    ):
+        assert any("phase" in p for p in vector_problems({"vectors": [bad]}))
 
 
 def test_media_are_at_most_one_a_scene_of_a_render_a_loop_of_24_to_32_frames():
@@ -1576,6 +2181,23 @@ def test_a_figure_script_belongs_to_a_page_with_a_directive_and_defines_its_api(
     assert doc in WITH_FIGURE, f"{path.name}: the page has no {{recipe-figure}}"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if "compute" not in functions:  # converted: metadata only, the code is on the page
+        assert "draw" not in functions, "a converted script has no draw"
+        assert _literal(tree, "SECTION") == [], "a converted script has no SECTION"
+        figures = next(
+            ast.literal_eval(n.value)
+            for n in tree.body
+            if isinstance(n, ast.Assign)
+            and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["FIGURES"]
+        )
+        assert list(figures) == [name for name, _, _ in directives(TEXT[doc])]
+        for name, entry in figures.items():
+            if "height" in entry:  # a 3D render has none: the still has its own size
+                assert 1.0 <= entry["height"] <= 8.0, f"{name}: height in inches"
+            assert entry["alt"].strip(), f"{name}: alt text"
+            assert set(entry) <= {"height", "alt", "dimensionless", "vectors"}
+        assert all(m.group(0).startswith(":::") for _, _, m in directives(TEXT[doc]))
+        return
     assert [a.arg for a in functions["compute"].args.args] == ["ns"]
     assert [a.arg for a in functions["draw"].args.args] == ["data", "save"]
     sections = [
@@ -1850,3 +2472,121 @@ def test_git_gives_an_empty_string_without_a_git_executable(monkeypatch):
 
     monkeypatch.setattr(runner.subprocess, "run", missing)
     assert runner.git("rev-parse", "HEAD") == ""
+
+
+# --- a 3D draw block: the plotter it shows, read off its actors ----------------------
+
+
+def _plane(pv, values, cmap, title="rise (K)"):
+    """A plotter with one flat grid coloured by ``values`` and a grey body.
+
+    The grids are returned too: a mapper holds its dataset weakly.
+    """
+    plotter = pv.Plotter(off_screen=True)
+    x, y = np.meshgrid(np.linspace(0.0, 4.0, 5), np.linspace(0.0, 2.0, 3))
+    plane = pv.StructuredGrid(x, y, np.zeros_like(x))
+    plane["v"] = np.asarray(values, float).ravel(order="F")  # x fastest in pyvista
+    plotter.add_mesh(plane, scalars="v", cmap=cmap, scalar_bar_args={"title": title})
+    cube = pv.Cube()
+    plotter.add_mesh(cube, color="lightgrey", opacity=0.25)
+    return plotter, (plane, cube)
+
+
+def test_a_plotters_fields_are_read_off_its_actors_and_its_vectors_are_declared():
+    pv = pytest.importorskip("pyvista")
+    import gfem.plot  # noqa: F401  (registers the gfem_<kind> colormaps)
+
+    runner = _runner()
+    values = np.linspace(0.5, 2.5, 15).reshape(3, 5)
+    plotter, _alive = _plane(pv, values, "gfem_temperature")
+    vectors = [{"style": "tubes", "quantity": "power flow", "phase": None}]
+    assert runner.note_plotter(plotter, vectors) == "temperature"
+    import gfem_recipe_figures as rf  # the module the tool noted into
+
+    drawn = rf._DRAWN[plotter]
+    (field,) = drawn["fields"]  # the grey body is no field
+    assert field["kind"] == "temperature"
+    assert (field["vmin"], field["vmax"]) == (0.5, 2.5)  # the mapper's drawn range
+    assert field["data_max"] == 2.5
+    assert field["label"] == "rise (K)"
+    assert drawn["vectors"] == vectors
+    plotter.close()
+
+
+def test_a_colormap_that_is_not_gfems_or_two_kinds_in_one_render_are_refused():
+    pv = pytest.importorskip("pyvista")
+    import gfem.plot  # noqa: F401
+
+    runner = _runner()
+    plotter, _alive = _plane(pv, np.ones((3, 5)), "viridis")
+    with pytest.raises(ValueError, match="one gfem colormap kind"):
+        runner.note_plotter(plotter)
+    other = pv.Sphere()
+    other["w"] = other.points[:, 2]
+    plotter, _alive = _plane(pv, np.ones((3, 5)), "gfem_signed")
+    plotter.add_mesh(other, scalars="w", cmap="gfem_magnitude")
+    with pytest.raises(ValueError, match="one gfem colormap kind"):
+        runner.note_plotter(plotter)
+
+
+PLOTTER_PAGE = (
+    "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n\n```text\n2\n```\n\n"
+    ":::{recipe-figure} t\n"
+    "```python\nimport numpy as np\n\n"
+    "rise = value * np.arange(15.0).reshape(3, 5)\n```\n\n"
+    "```python\nimport numpy as np\nimport pyvista as pv\n\nimport gfem.plot\n\n"
+    'plotter = pv.Plotter(theme=gfem.plot.theme("light"))\n'
+    "x, y = np.meshgrid(np.linspace(0, 4, 5), np.linspace(0, 2, 3))\n"
+    "plane = pv.StructuredGrid(x, y, np.zeros_like(x))\n"
+    'plane["rise (K)"] = rise.ravel(order="F")\n'
+    'plotter.add_mesh(plane, cmap="gfem_temperature", clim=(rise.min(), rise.max()))\n'
+    'plotter.add_mesh(pv.Cube(), color="lightgrey", opacity=0.25)\n'
+    "plotter.show()\n```\n"
+    ":::\n"
+)
+PLOTTER_SCRIPT = (
+    "FIGURES = {\n"
+    '    "t": {\n'
+    '        "alt": "A ramp",\n'
+    '        "vectors": [\n'
+    '            {"style": "tubes", "quantity": "power flow", "phase": None,\n'
+    '             "colour": "ink", "grid": [3]},\n'
+    "        ],\n"
+    "    }\n"
+    "}\n"
+)
+
+
+def test_a_3d_draw_block_is_cached_drawn_once_and_saved_as_stills_and_a_scene(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("matplotlib").use("Agg")
+    pytest.importorskip("pyvista")
+    pytest.importorskip("trame_vtk")
+    runner = _runner()
+    cache = _synthetic(
+        runner, monkeypatch, tmp_path, None, PLOTTER_SCRIPT, page=PLOTTER_PAGE
+    )
+    runner.compute("t", cache)
+    runner.draw("t", cache, None)
+    figures = tmp_path / "figures"
+    assert {p.name for p in figures.iterdir()} == {
+        f"t-{theme}.{ext}" for theme in ("light", "dark") for ext in ("png", "vtksz")
+    } | {"t.json"}
+    sidecar = json.loads((figures / "t.json").read_text(encoding="utf-8"))
+    assert sidecar["format"] == "render"
+    assert sidecar["kind"] == "temperature"
+    assert sidecar["media"] == ["scene"]
+    assert sidecar["alt"] == "A ramp"
+    (field,) = sidecar["fields"]
+    assert (field["kind"], field["vmin"], field["vmax"]) == ("temperature", 0.0, 28.0)
+    assert field["label"] == "rise (K)"
+    assert sidecar["vectors"] == [
+        {"style": "tubes", "quantity": "power flow", "phase": None, "colour": "ink",
+         "grid": [3]},
+    ]  # fmt: skip
+    assert sidecar["light"]["colormaps"] == ["gfem_temperature"]
+    assert sidecar["dark"]["colormaps"] == ["gfem_temperature_dark"]
+    assert sidecar["sources"] == runner.sources_now("t")
+    assert (figures / "t-light.vtksz").stat().st_size <= MAX_SCENE
+    assert runner.stale("t") == []

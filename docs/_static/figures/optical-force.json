@@ -37,5 +37,14 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "11c3c829447ef6a6d8362b27cd8a902a858977a1c6687a350faa21d27897d383",
+  "draw": "84637d337c375cd6a9aa3ed33d7c36f046785673be50ec571fa9d4b3388b7c23",
+  "script": "9e843e338ec64d426ba88623b883102833def69573644a470afb3973ac4c462a",
+  "files": {
+   "docs/recipes/slab_pair_section.py": "68c4e0fa82482dcfb2423eb7fe26d96d0b8c9723a3209782de3d9852fa6bc3f3",
+   "docs/tutorials/data/sphere.msh": "4ab8a9b56db88c7572aa6a0a5afe4f0944dce76cd91a4d67961f60a7c8f59b6b"
+  }
+ }
 }

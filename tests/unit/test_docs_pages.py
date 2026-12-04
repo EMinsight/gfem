@@ -421,3 +421,40 @@ def test_the_permittivity_law_names_sit_beside_material_in_the_api():
 
     laws = {"PermittivityLaw", "Drude", "Lorentz", "Debye", "DjordjevicSarkar"}
     assert laws <= set(gfem.model.__all__)
+
+
+# -- Figure folds: the code of a figure on its page ---------------------------
+
+FOLDED = (
+    "# A\n\nSome prose here.\n\n```python\nx = 1\n```\n\n```text\n1\n```\n\n"
+    ":::{recipe-figure} a\n```python\ny = x\n```\n\n```python\nplt.show()\n```\n:::\n"
+    "\nMore prose.\n\n```python\nz = 2\n```\n"
+)
+
+
+def test_the_page_tests_do_not_see_the_blocks_of_a_fold_unless_asked():
+    assert [e.code for e in dp.examples(FOLDED)] == ["x = 1\n", "z = 2\n"]
+    found = dp.examples(FOLDED, folds=True)
+    assert [(e.code, e.figure) for e in found] == [
+        ("x = 1\n", None),
+        ("y = x\n", "a"),
+        ("plt.show()\n", "a"),
+        ("z = 2\n", None),
+    ]
+    assert found[0].shown == "1\n"  # the output block of the block before the fold
+
+
+def test_a_fold_is_its_sample_block_then_its_draw_block():
+    (fold,) = dp.folds(FOLDED)
+    assert fold.name == "a"
+    assert fold.sample == ("y = x\n",)
+    assert fold.draw == "plt.show()\n"
+    (empty,) = dp.folds("```python\nx = 1\n```\n\n:::{recipe-figure} b\n:::\n")
+    assert empty.blocks == ()
+    assert empty.draw is None
+
+
+def test_the_fence_line_of_a_figure_is_not_prose_and_its_code_never_was():
+    words = dp.prose_words(FOLDED)
+    assert words == dp.prose_words(FOLDED.replace(":::{recipe-figure} a\n", ""))
+    assert words == dp.prose_words("# A\n\nSome prose here.\n\nMore prose.\n")

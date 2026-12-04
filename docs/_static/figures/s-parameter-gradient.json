@@ -40,5 +40,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a gap-coupled half-wave line, 12.4 mm long, in \u03b5 = 4.4 above a ground plane, between 50 \u03a9 lumped ports"
+ "stand_in": "a gap-coupled half-wave line, 12.4 mm long, in \u03b5 = 4.4 above a ground plane, between 50 \u03a9 lumped ports",
+ "sources": {
+  "code": "8c1792dd1dc472a0aec178a88fe1df196889a7d275ff49024eb91aba974e3fd8",
+  "draw": "00525793d1f16b3dfd85142bfa78ef1cbcb8ed6a1e44f7148460395cd66950f6",
+  "script": "b700ea91c42a91cd532b9309db3cc4968e492b09b77b4c485a0f04a8ef517f99",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

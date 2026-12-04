@@ -31,8 +31,8 @@ z
   <g id="axes_1">
    <g id="patch_2">
     <path d="M 65.427271 163.67976 
-L 438.31376 163.67976 
-L 438.31376 27.13024 
+L 438.313795 163.67976 
+L 438.313795 27.13024 
 L 65.427271 27.13024 
 L 65.427271 163.67976 
 z
@@ -41,9 +41,9 @@ z
    <g id="matplotlib.axis_1">
     <g id="xtick_1">
      <g id="line2d_1">
-      <path d="M 82.501926 163.67976 
-L 82.501926 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
+      <path d="M 82.501927 163.67976 
+L 82.501927 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_2">
       <defs>
@@ -52,12 +52,12 @@ L 0 3
 " style="stroke: #6b6b6b; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m548a179678" x="82.501926" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
+       <use xlink:href="#m548a179678" x="82.501927" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_1">
       <!-- −0.06 -->
-      <g style="fill: #6b6b6b" transform="translate(71.154621 179.67976) scale(0.095 -0.095)">
+      <g style="fill: #6b6b6b" transform="translate(71.154623 179.67976) scale(0.095 -0.095)">
        <defs>
         <path id="Barlow-Regular-24f" d="M 314 1805 
 Q 250 1805 250 1869 
@@ -161,18 +161,18 @@ z
     </g>
     <g id="xtick_2">
      <g id="line2d_3">
-      <path d="M 153.572884 163.67976 
-L 153.572884 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
+      <path d="M 153.572892 163.67976 
+L 153.572892 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_4">
       <g>
-       <use xlink:href="#m548a179678" x="153.572884" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
+       <use xlink:href="#m548a179678" x="153.572892" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_2">
       <!-- −0.04 -->
-      <g style="fill: #6b6b6b" transform="translate(142.054876 179.67976) scale(0.095 -0.095)">
+      <g style="fill: #6b6b6b" transform="translate(142.054884 179.67976) scale(0.095 -0.095)">
        <defs>
         <path id="Barlow-Regular-1e3" d="M 3072 1645 
 Q 3136 1645 3136 1581 
@@ -220,18 +220,18 @@ z
     </g>
     <g id="xtick_3">
      <g id="line2d_5">
-      <path d="M 224.643842 163.67976 
-L 224.643842 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
+      <path d="M 224.643857 163.67976 
+L 224.643857 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_6">
       <g>
-       <use xlink:href="#m548a179678" x="224.643842" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
+       <use xlink:href="#m548a179678" x="224.643857" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_3">
       <!-- −0.02 -->
-      <g style="fill: #6b6b6b" transform="translate(213.197084 179.67976) scale(0.095 -0.095)">
+      <g style="fill: #6b6b6b" transform="translate(213.197099 179.67976) scale(0.095 -0.095)">
        <defs>
         <path id="Barlow-Regular-1e1" d="M 973 429 
 Q 954 397 986 397 
@@ -276,18 +276,18 @@ z
     </g>
     <g id="xtick_4">
      <g id="line2d_7">
-      <path d="M 295.7148 163.67976 
-L 295.7148 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
+      <path d="M 295.714821 163.67976 
+L 295.714821 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_8">
       <g>
-       <use xlink:href="#m548a179678" x="295.7148" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
+       <use xlink:href="#m548a179678" x="295.714821" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_4">
       <!-- 0.00 -->
-      <g style="fill: #6b6b6b" transform="translate(286.504995 179.67976) scale(0.095 -0.095)">
+      <g style="fill: #6b6b6b" transform="translate(286.505017 179.67976) scale(0.095 -0.095)">
        <use xlink:href="#Barlow-Regular-1df"/>
        <use xlink:href="#Barlow-Regular-218" transform="translate(56.5 0)"/>
        <use xlink:href="#Barlow-Regular-1df" transform="translate(80.890625 0)"/>
@@ -297,18 +297,18 @@ L 295.7148 27.13024
     </g>
     <g id="xtick_5">
      <g id="line2d_9">
-      <path d="M 366.785758 163.67976 
-L 366.785758 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
+      <path d="M 366.785786 163.67976 
+L 366.785786 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_10">
       <g>
-       <use xlink:href="#m548a179678" x="366.785758" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
+       <use xlink:href="#m548a179678" x="366.785786" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_5">
       <!-- 0.02 -->
-      <g style="fill: #6b6b6b" transform="translate(357.714 179.67976) scale(0.095 -0.095)">
+      <g style="fill: #6b6b6b" transform="translate(357.714028 179.67976) scale(0.095 -0.095)">
        <use xlink:href="#Barlow-Regular-1df"/>
        <use xlink:href="#Barlow-Regular-218" transform="translate(56.5 0)"/>
        <use xlink:href="#Barlow-Regular-1df" transform="translate(80.890625 0)"/>
@@ -318,18 +318,18 @@ L 366.785758 27.13024
     </g>
     <g id="xtick_6">
      <g id="line2d_11">
-      <path d="M 437.856716 163.67976 
-L 437.856716 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
+      <path d="M 437.856751 163.67976 
+L 437.856751 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #dcdcdc; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_12">
       <g>
-       <use xlink:href="#m548a179678" x="437.856716" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
+       <use xlink:href="#m548a179678" x="437.856751" y="163.67976" style="fill: #6b6b6b; stroke: #6b6b6b; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_6">
       <!-- 0.04 -->
-      <g style="fill: #6b6b6b" transform="translate(428.713708 179.67976) scale(0.095 -0.095)">
+      <g style="fill: #6b6b6b" transform="translate(428.713743 179.67976) scale(0.095 -0.095)">
        <use xlink:href="#Barlow-Regular-1df"/>
        <use xlink:href="#Barlow-Regular-218" transform="translate(56.5 0)"/>
        <use xlink:href="#Barlow-Regular-1df" transform="translate(80.890625 0)"/>
@@ -339,7 +339,7 @@ L 437.856716 27.13024
     </g>
     <g id="text_7">
      <!-- change of $|S_{21}|^2$ at $+$tolerance (dimensionless) -->
-     <g style="fill: #3d3d3d" transform="translate(144.718016 196.07976) scale(0.105 -0.105)">
+     <g style="fill: #3d3d3d" transform="translate(144.718033 196.07976) scale(0.105 -0.105)">
       <defs>
        <path id="Barlow-Regular-c6" d="M 1734 -51 
 Q 1274 -51 944 189 
@@ -1310,41 +1310,41 @@ z
     </g>
    </g>
    <g id="patch_3">
-    <path d="M 295.7148 33.337036 
-L 421.364374 33.337036 
-L 421.364374 58.728476 
-L 295.7148 58.728476 
+    <path d="M 295.714821 33.337036 
+L 421.364407 33.337036 
+L 421.364407 58.728476 
+L 295.714821 58.728476 
 z
-" clip-path="url(#p40013cf0bf)" style="fill: #2a78d6"/>
+" clip-path="url(#pdf7e3cac44)" style="fill: #2a78d6"/>
    </g>
    <g id="patch_4">
-    <path d="M 295.7148 103.868813 
-L 82.376657 103.868813 
-L 82.376657 129.260253 
-L 295.7148 129.260253 
+    <path d="M 295.714821 103.868813 
+L 82.376659 103.868813 
+L 82.376659 129.260253 
+L 295.714821 129.260253 
 z
-" clip-path="url(#p40013cf0bf)" style="fill: #2a78d6"/>
+" clip-path="url(#pdf7e3cac44)" style="fill: #2a78d6"/>
    </g>
    <g id="patch_5">
-    <path d="M 295.7148 61.549747 
-L 88.828538 61.549747 
-L 88.828538 86.941187 
-L 295.7148 86.941187 
+    <path d="M 295.714821 61.549747 
+L 88.828541 61.549747 
+L 88.828541 86.941187 
+L 295.714821 86.941187 
 z
-" clip-path="url(#p40013cf0bf)" style="fill: #eb6834"/>
+" clip-path="url(#pdf7e3cac44)" style="fill: #eb6834"/>
    </g>
    <g id="patch_6">
-    <path d="M 295.7148 132.081524 
-L 203.379149 132.081524 
-L 203.379149 157.472964 
-L 295.7148 157.472964 
+    <path d="M 295.714821 132.081524 
+L 203.379161 132.081524 
+L 203.379161 157.472964 
+L 295.714821 157.472964 
 z
-" clip-path="url(#p40013cf0bf)" style="fill: #eb6834"/>
+" clip-path="url(#pdf7e3cac44)" style="fill: #eb6834"/>
    </g>
    <g id="line2d_15">
-    <path d="M 295.7148 163.67976 
-L 295.7148 27.13024 
-" clip-path="url(#p40013cf0bf)" style="fill: none; stroke: #262626; stroke-width: 0.8; stroke-linecap: square"/>
+    <path d="M 295.714821 163.67976 
+L 295.714821 27.13024 
+" clip-path="url(#pdf7e3cac44)" style="fill: none; stroke: #262626; stroke-width: 0.8; stroke-linecap: square"/>
    </g>
    <g id="patch_7">
     <path d="M 65.427271 163.67976 
@@ -1353,21 +1353,21 @@ L 65.427271 27.13024
    </g>
    <g id="patch_8">
     <path d="M 65.427271 163.67976 
-L 438.31376 163.67976 
+L 438.313795 163.67976 
 " style="fill: none; stroke: #9a9a96; stroke-width: 0.7; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="legend_1">
     <g id="patch_9">
-     <path d="M 154.828016 16.30024 
-L 173.828016 16.30024 
-L 173.828016 9.65024 
-L 154.828016 9.65024 
+     <path d="M 154.828033 16.30024 
+L 173.828033 16.30024 
+L 173.828033 9.65024 
+L 154.828033 9.65024 
 z
 " style="fill: #2a78d6"/>
     </g>
     <g id="text_11">
      <!-- $|S_{21}|^2$ at 5 GHz -->
-     <g style="fill: #262626" transform="translate(181.428016 16.30024) scale(0.095 -0.095)">
+     <g style="fill: #262626" transform="translate(181.428033 16.30024) scale(0.095 -0.095)">
       <defs>
        <path id="Barlow-Regular-1e4" d="M 2912 1958 
 Q 2970 1677 2970 1382 
@@ -1521,16 +1521,16 @@ z
      </g>
     </g>
     <g id="patch_10">
-     <path d="M 261.323016 16.30024 
-L 280.323016 16.30024 
-L 280.323016 9.65024 
-L 261.323016 9.65024 
+     <path d="M 261.323033 16.30024 
+L 280.323033 16.30024 
+L 280.323033 9.65024 
+L 261.323033 9.65024 
 z
 " style="fill: #eb6834"/>
     </g>
     <g id="text_12">
      <!-- $|S_{21}|^2$ at 8 GHz -->
-     <g style="fill: #262626" transform="translate(287.923016 16.30024) scale(0.095 -0.095)">
+     <g style="fill: #262626" transform="translate(287.923033 16.30024) scale(0.095 -0.095)">
       <defs>
        <path id="Barlow-Regular-1e7" d="M 2822 1882 
 Q 2944 1619 2944 1254 
@@ -1603,8 +1603,8 @@ z
   </g>
  </g>
  <defs>
-  <clipPath id="p40013cf0bf">
-   <rect x="65.427271" y="27.13024" width="372.886489" height="136.54952"/>
+  <clipPath id="pdf7e3cac44">
+   <rect x="65.427271" y="27.13024" width="372.886524" height="136.54952"/>
   </clipPath>
  </defs>
 </svg>

@@ -48,9 +48,9 @@
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 110.26882081767526,
+   "vmax": 110.26882081767565,
    "norm": "linear",
-   "data_max": 110.26882081767526,
+   "data_max": 110.26882081767565,
    "complex": false,
    "decades_span": null,
    "floor": null,
@@ -70,5 +70,13 @@
  ],
  "media": [
   "scene"
- ]
+ ],
+ "sources": {
+  "code": "b2e0eec0f8d756e5a932f167a85b8c1b18fc0ee513c3ea9ca72ba6c6f7eef273",
+  "draw": "014f37041068c1d5ca7a5287ff3e766a22e879458093a8df3dcea375910a0aa3",
+  "script": "6e923b4a66e89e7d669388db2fa63901e32bd2971456a592a7b5944b5fcfed02",
+  "files": {
+   "docs/tutorials/data/antenna_box.msh": "9ba4aba2def69c905ea2a8f9189ffb45b53d1573dbe2f674b708cfcb361d2c7a"
+  }
+ }
 }

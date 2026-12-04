@@ -12,7 +12,6 @@ law and circulating power, the grid, fit and tolerance checks, and the
 equality of the pair density to the classical conversion efficiency.
 """
 
-import importlib.util
 import math
 
 import docs_pages as dp
@@ -21,17 +20,13 @@ import pytest
 PAGE = dp.DOCS / "recipes" / "photon-pair-sources.md"
 C = 299792458.0  # m/s
 
-#: the plot needs matplotlib, which only the ``docs`` dependency group installs
-_PLOT = ("Plot the joint spectrum",)
-
 
 @pytest.fixture(scope="module")
 def ran(tmp_path_factory):
     workdir = tmp_path_factory.mktemp("photon_pairs")
-    skip = () if importlib.util.find_spec("matplotlib") else _PLOT
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(workdir))  # a script imports from its folder
-        return dp.run_page(PAGE, workdir, skip=skip)
+        return dp.run_page(PAGE, workdir)
 
 
 def _lines(ran, section: str, index: int = 0) -> list[str]:

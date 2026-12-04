@@ -106,8 +106,46 @@ w = 1.1725 um: C = 41.9728 aF, dC/dw = 5.0377 aF/um
 w = 1.1779 um: C = 42.0000 aF, dC/dw = 5.0372 aF/um
 ```
 
-```{recipe-figure} cad-parameter-gradient
+:::{recipe-figure} cad-parameter-gradient
+```python
+import numpy as np
+
+widths = np.array([0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5])  # um
+solves = np.array(
+    [float(capacitance((m := morph.remesh({"width": w})).p0, m)) for w in widths]
+)
+# the start, the first step on the mesh remeshed where it landed, the second step
+iterate_um = np.array([0.5, morph.p0["width"], p["width"]])
+iterate_af = np.array(
+    [solves[list(widths).index(0.5)], float(capacitance(morph.p0, morph)), float(c)]
+)
+final_um, final_af, slope = float(p["width"]), float(c), float(grad["width"])
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(widths, solves, "-s", markersize=3, label="remeshed solves")
+ax.axhline(target, ls="--", color="#262626", lw=0.8, label="target")
+ax.plot(
+    iterate_um, iterate_af, "o", color="#262626", markersize=4, label="Newton iterates"
+)
+reach = np.array([final_um - 0.3, final_um + 0.3])
+ax.plot(
+    reach,
+    final_af + slope * (reach - final_um),
+    ":",
+    color="#262626",
+    lw=1.2,
+    label=r"$\mathrm{d}C/\mathrm{d}w$ at the solution",
+)
+ax.set(xlabel="strip width $w$ (µm)", ylabel="capacitance $C$ (aF)")
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
 
 - The morph is linear and fixed at its starting width. The first step left its
   reach, so the same build function remeshed where the step landed.

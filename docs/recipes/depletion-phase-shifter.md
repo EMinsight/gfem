@@ -122,9 +122,6 @@ n_eff of the carrier-free section: 2.56758
 0 to -4 V: V_pi L 1.74 V cm
 ```
 
-```{recipe-figure} depletion-phase-shifter
-```
-
 - $V_\pi L = \lambda|\Delta V|/(2|\Delta n_\mathrm{eff}|)$, in the shift
   between the two biases. The loss is $20\log_{10}e$ times `attenuation`, the
   amplitude rate, in dB/m.
@@ -169,6 +166,39 @@ print(f"{v:.0f} V exact:       dn_eff {dn_exact:+.4e}, {loss_exact:.3f} dB/cm")
 -4 V exact:       dn_eff -4.2938e-04, 8.292 dB/cm
 ```
 
+:::{recipe-figure} depletion-phase-shifter
+```python
+reverse_v = -np.asarray(volts)  # V
+delta_n = dn - dn[0]  # shift against 0 V
+exact_dn = dn_exact - dn[0]  # the exact solve, at the last bias
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+for ax, shift_curve, exact_point in (
+    (top, delta_n * 1e4, exact_dn * 1e4),
+    (bottom, loss, loss_exact),
+):
+    ax.plot(reverse_v, shift_curve, "o-", markersize=4)
+    ax.plot(
+        reverse_v[point],
+        exact_point,
+        "x",
+        markersize=7,
+        color="#262626",
+        label="exact solve",
+    )
+top.set_ylabel(r"$\Delta n_\mathrm{eff}$ ($10^{-4}$)")
+bottom.set(xlabel="reverse bias $-V$ (V)", ylabel="loss (dB/cm)")
+top.legend(loc="lower right")
+top.label_outer()
+plt.show()
+```
+:::
+
 The two agree to $10^{-3}$: the first order drops terms of order
 $|\Delta\tilde n|/n_\mathrm{eff}$, a few $10^{-4}$.
 
@@ -205,8 +235,20 @@ print(f"1/C'^2 against V, -1 to -4 V: {100 * deviation:.1f} % from a line")
 1/C'^2 against V, -1 to -4 V: 1.5 % from a line
 ```
 
-```{recipe-figure} depletion-phase-shifter-junction
+:::{recipe-figure} depletion-phase-shifter-junction
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+top.plot(reverse_v, c_per_length * 1e9, "o-", markersize=4)
+bottom.plot(reverse_v, f_rc * 1e-9, "o-", markersize=4)
+top.set_ylabel("capacitance $C'$ (nF/m)")
+bottom.set(xlabel="reverse bias $-V$ (V)", ylabel="bandwidth $f_{RC}$ (GHz)")
+top.label_outer()
+plt.show()
 ```
+:::
 
 - $C'$ falls with the reverse bias as the depletion layer widens. From
   $-1$ V on, $C'^{-2}$ is linear in the bias, as for an abrupt junction; at

@@ -160,7 +160,7 @@ def test_the_page_states_the_default_target_reflection(page):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"PML", "LayerClearanceWarning", "ObliqueAbsorberWarning"} <= names
-    assert names - {"shape", "refine_mesh"} <= set(gfem.__all__)
+    assert names - {"shape", "refine_mesh", "plot"} <= set(gfem.__all__)
 
 
 def test_the_page_quotes_no_test(page):

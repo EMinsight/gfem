@@ -161,8 +161,28 @@ bottom: (-1, 0) 6.22, (0, 0) 1.49, (1, 0) 7.06 nW
 upward 313 nW of 0.9 W, eta/I = 3.48e-07 cm^2/GW
 ```
 
-```{recipe-figure} metasurface-second-harmonic
+:::{recipe-figure} metasurface-second-harmonic
+```python
+labels = [f"$({o})$" for o in orders]
+top_nw = np.array([float(powers["top"][o]) * 1e9 for o in orders])
+bottom_nw = np.array([float(powers["bottom"][o]) * 1e9 for o in orders])
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+at = np.arange(len(labels))
+ax.bar(at - 0.2, top_nw, 0.4, label="into the air")
+ax.bar(at + 0.2, bottom_nw, 0.4, label="into the silica")
+ax.set_axisbelow(True)  # the grid runs under the bars
+ax.set_xticks(at, labels)
+ax.set(xlabel="diffraction order $(m, n)$", ylabel="SH power per cell (nW)")
+ax.legend(loc="upper left")
+plt.show()
+```
+:::
 
 - The harmonic power grows as $I^2$, so $\eta/I$, the upward power over the
   pump's power per cell, in cm²/GW for a pump of 1 GW/cm², is the figure to

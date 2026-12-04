@@ -111,8 +111,34 @@ KerrNonlinearity(port 'wg', mode 1, 21 frequencies, gamma_nl Re 153.6-202.5, Im 
 1650 nm: gamma 153.6 /(W m), A_eff 0.0992 um^2
 ```
 
-```{recipe-figure} waveguide-nonlinearity
+:::{recipe-figure} waveguide-nonlinearity
+```python
+wavelength_nm = wavelength * 1e9
+printed = np.array([0, 5, 10, 15, 20])  # the rows printed above
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+for ax, part in ((top, gamma.real), (bottom, gamma.imag)):
+    (line,) = ax.plot(wavelength_nm, part)
+    ax.plot(
+        wavelength_nm[printed],
+        part[printed],
+        "o",
+        color=line.get_color(),
+        markersize=4,
+    )
+top.set_ylabel(r"$\mathrm{Re}\,\gamma_\mathrm{NL}$ (1/(W m))")
+bottom.set(
+    xlabel="wavelength (nm)", ylabel=r"$\mathrm{Im}\,\gamma_\mathrm{NL}$ (1/(W m))"
+)
+top.label_outer()
+plt.show()
+```
+:::
 
 - `gamma_nl` is the complex coefficient of
   $\mathrm{d}A/\mathrm{d}z = i\,\gamma_\mathrm{NL}|A|^2 A$, $|A|^2$ in W: a

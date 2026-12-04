@@ -43,5 +43,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "af47426b92d1ce966586cd0a8ed0f4fb8a29ceaa8d4f737d91ce3b605efb4d68",
+  "draw": "4941f4ebe63199d1bff032d277146149595497f8220c28353dd791e980e53889",
+  "script": "02fa3b6a3876bf9b1b8ad5abd71b0e3fd34c309e4534c816ce4c77c263d7efdf",
+  "files": {
+   "docs/recipes/pn_rib_section.py": "22362e7f89ac300a6d65f9b2715c493579e97bfb63f985b64078af4dd0571dd0"
+  }
+ }
 }

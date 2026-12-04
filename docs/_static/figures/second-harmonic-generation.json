@@ -37,5 +37,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "91f7bb07791ecd144d3766edc0e8c876bb57986cba0564275b9e59b9247ff5ed",
+  "draw": "8b8fa57890457e3bf52bbf6572fcb9866b6eb0f1e6512829dfd0720abcd3f53d",
+  "script": "4dadfb282d94726d4b6aa5a899c78a3d685d6dc6b3ee9c574fad4248742b9c90",
+  "files": {
+   "docs/recipes/ridge_section.py": "1a742661eff907c53928f23008c2c1050590e28c3a1bf4c3741cbfb402324ee8"
+  }
+ }
 }

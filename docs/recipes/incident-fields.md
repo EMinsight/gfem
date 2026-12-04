@@ -104,11 +104,96 @@ print("the parts add up:", np.allclose(parts, total.coefficients, rtol=1e-14, at
 the parts add up: True
 ```
 
-```{recipe-figure} incident-fields
+:::{recipe-figure} incident-fields
+```python
+from scipy.constants import c
+from scipy.ndimage import gaussian_filter
+
+# The field's normal component jumps across element faces (the mesh is about half
+# a wavelength coarse), which would draw the elements on a fine grid: the total
+# field is averaged over five planes 0.02 um apart in y, then each component is
+# smoothed over 0.02 um (a twentieth of the wavelength). The wave and the sphere's
+# pattern are untouched, the jumps are not drawn.
+side = np.linspace(-0.55, 0.55, 221) * 1e-6  # clear of the layer, whose edge is at 0.8
+planes = [
+    gfem.sample(total, x=side, y=dy * 1e-6, z=side).values
+    for dy in (-0.04, -0.02, 0.0, 0.02, 0.04)
+]
+mean = np.mean(planes, axis=0)
+sigma = 0.02e-6 / (side[1] - side[0])  # in samples
+
+
+def smooth(values):
+    return gaussian_filter(values.real, sigma) + 1j * gaussian_filter(
+        values.imag, sigma
+    )
+
+
+# The scattered field is the total minus the wave itself, written out: the solver's
+# incident part is its projection on the mesh, rough near the layer.
+x, z = np.meshgrid(side, side)
+wave_y = np.exp(-2j * np.pi * f / c * (x * np.sin(theta) + z * np.cos(theta)))
+scattered_parts = [mean[..., 0], mean[..., 1] - wave_y, mean[..., 2]]
+scattered_v_per_m = np.sqrt(sum(abs(smooth(part)) ** 2 for part in scattered_parts))
 ```
 
-```{recipe-figure} incident-fields-wave
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+# |E_s| in the plane of incidence, y = 0.
+x, z = np.meshgrid(side, side)
+plane = pv.StructuredGrid(x, np.zeros_like(x), z)
+plane["|E_s| (V/m)"] = scattered_v_per_m.ravel(order="F")  # x fastest in pyvista
+plotter.add_mesh(
+    plane,
+    cmap="gfem_magnitude",
+    clim=(0.0, scattered_v_per_m.max()),
+    scalar_bar_args={"title": "|E_s| (V/m)"},
+)
+tets = np.asarray(mesh.tetrahedra)[mesh.elements("sphere")]
+sphere = pv.UnstructuredGrid({pv.CellType.TETRA: tets}, np.asarray(mesh.nodes))
+plotter.add_mesh(
+    sphere.extract_surface(algorithm=None), color="lightgrey", opacity=0.35
+)
+plotter.show()
 ```
+:::
+
+:::{recipe-figure} incident-fields-wave
+```python
+# E_y of the total field on the same plane, smoothed in the same way.
+e_y = gfem.FieldSample(
+    smooth(mean[..., 1]),
+    x=side,
+    y=np.asarray(0.0),
+    z=side,
+    dims=("z", "x"),
+    quantity="Ey",
+    unit="V/m",
+)
+```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(e_y, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_y$ (V/m)")
+angle = np.linspace(0.0, 2 * np.pi, 200)
+radius = 0.25e-6  # the page's sphere
+ax.plot(radius * np.cos(angle), radius * np.sin(angle), color="#262626", lw=0.8)
+ax.set_aspect("equal")
+anim = gfem.plot.loop(image)
+plt.show()
+```
+:::
 
 ## Measure the absorption of one region
 

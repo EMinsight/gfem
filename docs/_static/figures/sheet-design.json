@@ -43,5 +43,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a 60 \u00b5m parallel-plate line whose mid-plane sheet bridges the plates; uniform densities sweep the curves"
+ "stand_in": "a 60 \u00b5m parallel-plate line whose mid-plane sheet bridges the plates; uniform densities sweep the curves",
+ "sources": {
+  "code": "406973cf22bfc49477d97e56a352d5fb0499ffbe056be19b48926ab720872188",
+  "draw": "f19bbc4b8895a54840094b80d164c01adce68703233d71dbee65513b5b64dd9e",
+  "script": "50d327bee856fd4f59c578e05c67e0fc94f8edbeef37f57ae425e4d01803a138",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

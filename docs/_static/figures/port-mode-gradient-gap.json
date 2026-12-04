@@ -40,5 +40,14 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "cdf596dfa084d8dabf3e6490a1630855eba336046e9c30ce139a62eb7eec7356",
+  "draw": "69328c67a0883e4f4fdf54d74fd6f8e44b2ba01ccad998ff3d22436363456154",
+  "script": "08ade961a9be02c164ef620d119e07cabdd1c42420f4be44e0eda019bcb83e27",
+  "files": {
+   "docs/tutorials/data/heater_w2.msh": "40c7d51666f53aee74e54f1c1af2fdf8ea9a0b84c0312bf335708ead2d79dc59",
+   "docs/tutorials/data/line.msh": "a08f23ededbdecfa1ef42d913a13ed5bddb4f0e96e7c87a7052b99b3294cef97"
+  }
+ }
 }

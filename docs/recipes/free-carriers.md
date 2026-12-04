@@ -152,8 +152,34 @@ for i, wl in enumerate(wavelength):
 1650 nm: N 3.05e+22 /m^3, free-carrier loss 2.286 dB/cm
 ```
 
-```{recipe-figure} free-carriers
+:::{recipe-figure} free-carriers
+```python
+dense = np.linspace(1.45e-6, 1.65e-6, 11)  # m
+dense_mode = gfem.solve(
+    model, gfem.PortMode("wg", c / dense), options=gfem.SolverOptions(order=3)
+)
+dense_fc = gfem.free_carriers(model, dense_mode, regions="core")
+dense_sigma = 1.45e-21 * (dense / 1.55e-6) ** 2  # m^2, scaled as lambda^2
+dense_loss = (
+    np.asarray(dense_fc.overlap)
+    * dense_sigma
+    * np.asarray(dense_fc.generation)
+    * tau
+    * power**2
+)  # 1/m, power
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+(line,) = ax.plot(dense * 1e9, 4.343e-2 * dense_loss)
+ax.plot(wavelength * 1e9, 4.343e-2 * loss, "o", color=line.get_color(), markersize=4)
+ax.set(xlabel="wavelength (nm)", ylabel="free-carrier loss (dB/cm)")
+plt.show()
+```
+:::
 
 ## Limits
 

@@ -91,9 +91,3 @@ def test_three_states_at_one_power_are_ordered_and_bounded(ran):
     # The printed watts are 4.5e6 W/m times the 0.22 um film; two digits shown
     # (half a unit is 0.5 % of 0.99).
     assert lines[5][-2] == pytest.approx(4.5e6 * 0.22e-6, rel=1e-2)
-
-
-def test_the_figure_is_written(ran):
-    _, workdir = ran
-    figure = workdir / "kerr_ring_bistability.png"
-    assert figure.stat().st_size > 1000

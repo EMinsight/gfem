@@ -84,8 +84,48 @@ Linearity, checked on edge bias (forward solves at ±0.0003): linear error at mo
 Mean shift: |S21|² at 5 GHz -0.00028, |S21|² at 8 GHz +3.8e-06.
 ```
 
-```{recipe-figure} tolerance-report
+:::{recipe-figure} tolerance-report
+```python
+import numpy as np
+
+names = list(report.parameters)
+outputs = list(report.quantities)
+effect = np.asarray(report.effect)  # change of each quantity at +tolerance
+ticks = {
+    "edge bias": f"edge bias\n±{1e3 * report.tolerance['edge bias']:g} mm",
+    "eps_r": f"$\\varepsilon_r$\n±{report.tolerance['eps_r']:g}",
+}
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+rows = np.arange(len(names))
+height = 0.8 / len(outputs)
+for k, output in enumerate(outputs):
+    shift = (k - 0.5 * (len(outputs) - 1)) * height
+    ax.barh(
+        rows + shift,
+        effect[k],
+        height=0.9 * height,
+        color=f"C{k}",
+        label=output.replace("|S21|²", "$|S_{21}|^2$"),
+    )
+ax.set_axisbelow(True)  # the grid runs under the bars
+ax.axvline(0, color="#262626", lw=0.8)
+ax.set_yticks(rows, [ticks.get(name, name) for name in names])
+ax.invert_yaxis()
+ax.set(
+    xlabel=r"change of $|S_{21}|^2$ at $+$tolerance (dimensionless)",
+    ylabel="parameter",  # a category axis, not a quantity
+)
+ax.grid(visible=False, axis="y")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, frameon=False)
+plt.show()
+```
+:::
 
 - `quantities` is any JAX function of a dict of named real scalars returning a
   dict of named real scalars. A complex or array value is refused: take

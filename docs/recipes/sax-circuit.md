@@ -188,11 +188,68 @@ print(spectrum.shape, f"{spectrum.min():.2f} to {spectrum.max():.2f}")
 (1001,) 0.00 to 0.70
 ```
 
-```{recipe-figure} sax-circuit-spectrum
+:::{recipe-figure} sax-circuit-spectrum
+```python
+wavelength = np.linspace(1.50, 1.60, 1001)  # the wavelengths of the spectrum, um
 ```
 
-```{recipe-figure} sax-circuit-bend
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(wavelength * 1e3, spectrum)
+(dot,) = ax.plot([guide["wl0"] * 1e3], [float(power)], "o", markersize=4)
+dot.set_color("#262626")
+ax.set_xlabel("wavelength (nm)")
+ax.set_ylabel("power at the bar output")
+plt.show()
 ```
+:::
+
+:::{recipe-figure} sax-circuit-bend
+```python
+# E_z of the bend at 1.55 um for the first port, turned so that its largest value
+# is real and positive (phase 0 is the instant of the peak), in kV/m.
+frequency = c / (guide["wl0"] * um)
+solved = gfem.solve(
+    bend_at(),
+    gfem.Driven(frequency=frequency, polarization="Ez", excite="p1", keep_fields=True),
+)
+xs = np.linspace(-2.5 * um, 2.5 * um, 251)  # the bend's square section
+raw = gfem.sample(solved.e_field(frequency, excite="p1"), x=xs, y=xs, phase="peak")
+ez = gfem.FieldSample(
+    raw.values / 1e3, x=xs, y=xs, z=raw.z, dims=raw.dims, quantity="E_z", unit="kV/m"
+)
+# The core on that grid: the two access guides, 0.55 um wide, and the design pixels
+# above one half.
+X, Y = np.meshgrid(xs, xs)
+column = np.clip(np.floor((X - grid.x[0]) / (0.05 * um) + 0.5), 0, grid.x.size - 1)
+row = np.clip(np.floor((Y - grid.y[0]) / (0.05 * um) + 0.5), 0, grid.y.size - 1)
+pixel = arc[row.astype(int), column.astype(int)] > 0.5
+design = (abs(X) <= 1.5 * um) & (abs(Y) <= 1.5 * um)
+guides = ((X <= -1.5 * um) & (abs(Y) <= 0.275 * um)) | (
+    (Y <= -1.5 * um) & (abs(X) <= 0.275 * um)
+)
+core = (guides | (design & pixel)).astype(float)
+```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(ez, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_z$ (kV/m)")
+# The outline is the 0.5 level of the core indicator, drawn as plain lines.
+ax.contour(ez.x, ez.y, core, [0.5], colors="#262626", linewidths=0.7)
+ax.set_aspect("equal")
+anim = gfem.plot.loop(image)
+plt.show()
+```
+:::
 
 - A wavelength outside the band raises `ValueError`; under `jax.jit` or
   `jax.grad` the value and the gradient are NaN. The derivative with respect

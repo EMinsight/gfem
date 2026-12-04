@@ -54,8 +54,54 @@ e.values  # (n_incidence, n_freq)
 e.theta, e.phi  # the emission directions: phi is the sweep's phi + pi
 ```
 
-```{recipe-figure} emissivity
+:::{recipe-figure} emissivity
+```python
+film, eps_film = 1.4e-6, 4.0 * (1 - 0.1j)  # m, the film's thickness and permittivity
+
+
+def absorptance(frequency, theta, polarization):
+    """1 - |r|^2 of the film on a perfect conductor, from the air at angle theta."""
+    k0 = 2 * np.pi * frequency / c
+    kt = k0 * np.sin(theta)
+
+    def admittance(eps):
+        kz = np.sqrt(complex(k0**2 * eps - kt**2))
+        return kz, (kz if polarization == "TE" else k0**2 * eps / kz)
+
+    kz, y = admittance(eps_film)
+    e, h = 1j * np.sin(kz * film) / y, np.cos(kz * film)  # carried from the conductor
+    y0 = admittance(1.0)[1]
+    return 1.0 - abs((y0 * e - h) / (y0 * e + h)) ** 2
+
+
+picks = [8, 4, 0]  # the shortest, the central and the longest wavelength
+fine = np.radians(np.linspace(0.0, 88.0, 89))
+closed = np.array([[absorptance(band[i], t, "TM") for t in fine] for i in picks])
+measured = np.asarray(e.values, dtype=float)[:, picks].T  # (3, n_theta)
+wavelengths = c / band[picks] * 1e6  # µm
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for curve, points, wavelength in zip(closed, measured, wavelengths):
+    (line,) = ax.plot(np.degrees(fine), curve, "--", lw=1.0)
+    ax.plot(
+        np.degrees(e.theta),
+        points,
+        "o",
+        color=line.get_color(),
+        markersize=4,
+        label=f"{wavelength:.1f} µm",
+    )
+ax.plot([], [], "--", color="#262626", lw=1.0, label="closed form")
+ax.set(xlabel=r"emission angle $\theta$ (°)", ylabel="TM emissivity (dimensionless)")
+ax.legend(loc="lower left")
+plt.show()
+```
+:::
 
 - `polarization` is `"TE"`, `"TM"`, `"RCP"`, `"LCP"` or `"unpolarized"` (the
   default, as thermal emission is). RCP is right-handed about the emission
@@ -102,8 +148,42 @@ sweep = dif.angle_sweep(
 e_h = dif.hemispherical_emissivity(sweep, rule, model=cell)  # (n_freq,)
 ```
 
-```{recipe-figure} emissivity-hemispherical
+:::{recipe-figure} emissivity-hemispherical
+```python
+# the cosine-weighted mean of the unpolarized emissivity over the hemisphere, by
+# Gauss-Legendre in cos(theta): e_h = 2 int_0^1 e(mu) mu dmu
+mu, weight = np.polynomial.legendre.leggauss(64)
+mu, weight = (mu + 1) / 2, weight / 2
+angles = np.arccos(mu)
+closed_h = np.array(
+    [
+        2
+        * np.sum(
+            weight
+            * mu
+            * 0.5
+            * np.array(
+                [absorptance(f, a, "TE") + absorptance(f, a, "TM") for a in angles]
+            )
+        )
+        for f in band
+    ]
+)
+band_um = c / band * 1e6
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(band_um, closed_h, "--", color="#262626", lw=1.0, label="closed form")
+ax.plot(band_um, np.asarray(e_h, dtype=float), "o", markersize=4, label="gfem")
+ax.set(xlabel="wavelength (µm)", ylabel="$e_h$ (dimensionless)")
+ax.legend(loc="best")
+plt.show()
+```
+:::
 
 **Symmetry folding.** `rotation=r` asserts invariance under a rotation by
 $2\pi/r$ about the normal, and `mirror=True` a mirror plane that contains

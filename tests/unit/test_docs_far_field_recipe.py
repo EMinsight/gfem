@@ -108,7 +108,7 @@ def test_the_quadrature_pair_is_nearly_circular(ran):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"far_field", "FarField", "PlaneWave"} <= names
-    assert names - {"shape", "conventions"} <= set(gfem.__all__)
+    assert names - {"shape", "conventions", "plot"} <= set(gfem.__all__)
 
 
 def test_the_page_names_each_far_field_attribute(page):

@@ -8,8 +8,8 @@
  "alt": "Electrostatic potential of the push-pull lithium niobate modulator section with 1 V on the signal electrode and the grounds at 0 V, with arrows of the static field crossing both ridges in opposite directions",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -44,27 +44,33 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -1.0,
-   "vmax": 1.0,
+   "vmin": -1.0000000000000004,
+   "vmax": 1.0000000000000004,
    "norm": "linear",
-   "data_max": 1.0,
+   "data_max": 1.0000000000000004,
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "potential $\\varphi$ (V)"
+   "label": "potential $\\varphi$ (V)",
+   "drawn_vmin": -1.0,
+   "drawn_vmax": 1.0
   }
  ],
  "vectors": [
   {
    "style": "quiver",
-   "quantity": "field",
-   "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    18,
-    9
-   ]
+   "complex": false,
+   "phase": null,
+   "colour": "ink"
   }
  ],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "64a1e5df55d6fe637abf38b34945f2fb85d10db0abfda97d3953dca0118c3280",
+  "draw": "1752dfe34e79c9ddaebc79f5d3f3118b9b74fcf911de69b0d1beb3b16ecc9e95",
+  "script": "3bb36f99e4fb9edbc419880fd2dcf2c982a53b0733f7783c4eebae6b5159d560",
+  "files": {
+   "docs/tutorials/tfln_section.py": "b469a55a438a306b0b0cedc2440367acf6e40274efd1213ab42e16ff367022fa"
+  }
+ }
 }

@@ -34,16 +34,18 @@ import sys
 import traceback
 from pathlib import Path
 
+from gfem.plot._rules import SCENE_THEMES
+
 DOCS = Path(__file__).resolve().parents[1]
 SCENES = DOCS / "_static" / "scenes"
 VIEWER = "static_viewer.html"  # trame_vtk.tools.vtksz2html.HTML_VIEWER_PATH
 HEIGHT = 400  # px, as PyVista's offlineviewer directive
 
 # The site's colour tokens (docs/_static/gfem.css): the ground behind a scene
-# and the ink its black lines and text take.
+# and the ink its black lines and text take, those of gfem.plot's scene themes.
 THEMES = {
-    "light": {"ground": "#f2f2f2", "ink": "#262626"},
-    "dark": {"ground": "#1b1b1b", "ink": "#ececea"},
+    theme: {"ground": colours["background"], "ink": colours["ink"]}
+    for theme, colours in SCENE_THEMES.items()
 }
 INKS = {"#000000", *(theme["ink"] for theme in THEMES.values())}
 

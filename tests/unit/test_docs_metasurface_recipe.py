@@ -157,4 +157,4 @@ def test_the_page_has_its_closing_sections(page, heading):
 
 def test_the_names_the_page_calls_exist_in_gfem(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
-    assert names - {"conventions", "diffraction"} <= set(gfem.__all__)
+    assert names - {"plot", "conventions", "diffraction"} <= set(gfem.__all__)

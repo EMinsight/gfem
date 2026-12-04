@@ -166,8 +166,34 @@ peak density 0.01075 pairs/(s Hz)
 brightness 1.075e+07 pairs/s/GHz/mW = 1.307e+09 pairs/s/nm/mW
 ```
 
-```{recipe-figure} photon-pair-sources
+:::{recipe-figure} photon-pair-sources
+```python
+import warnings
+
+lengths = (3.5, 5.0, 7.0, 14.0)  # mm
+signal_thz = np.asarray(source.signal_frequency) * 1e-12
+with warnings.catch_warnings():
+    # the longest guide is near the high-gain limit on purpose
+    warnings.simplefilter("ignore", gfem.HighGainWarning)
+    curves = [
+        np.asarray(source.spectral_brightness(mm * 1e-3, power, period=period))
+        for mm in lengths
+    ]  # pairs/(s Hz)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for mm, curve in zip(lengths, curves, strict=True):
+    ax.plot(signal_thz, curve * 1e6, label=f"{mm:g} mm")  # per Hz to per MHz
+ax.set_xlabel("signal frequency (THz)")
+ax.set_ylabel("spectral brightness (pairs/(s MHz))")
+ax.legend(loc="upper right")
+plt.show()
+```
+:::
 
 The density is also the mean number of pairs per mode: above 0.1
 `gfem.HighGainWarning` says the result is off by more than 3 %. A longer guide
@@ -221,8 +247,40 @@ pairs per pulse 0.0324
 pairs per second at 100 MHz: 3.24e+06
 ```
 
-```{recipe-figure} photon-pair-sources-jsa
+:::{recipe-figure} photon-pair-sources-jsa
+```python
+idler_thz = np.asarray(spectrum.idler_frequency) * 1e-12
+jsa_signal_thz = np.asarray(spectrum.signal_frequency) * 1e-12
+jsa = density / density.max()  # |f|^2 relative to its peak
+# The axes are frequencies in THz, handed to the sample as its coordinates (its
+# ticks then read the numbers as they are).
+joint = gfem.FieldSample(
+    jsa, x=idler_thz, y=jsa_signal_thz, z=None, dims=("y", "x"), quantity="f", unit=""
+)
+# Zoom on where the intensity exceeds 1e-2 of its peak, plus a margin of 1 THz (the
+# 1e-3 level fills the whole grid).
+rows, cols = np.nonzero(jsa > 1e-2)
+low = min(idler_thz[cols].min(), jsa_signal_thz[rows].min()) - 1.0
+high = max(idler_thz[cols].max(), jsa_signal_thz[rows].max()) + 1.0
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(joint, kind="magnitude", ax=ax)
+image.colorbar.set_label("$|f|^2$ relative to its peak (dimensionless)")
+ax.set(xlabel="idler frequency (THz)", ylabel="signal frequency (THz)")
+ax.set_aspect("equal")
+ax.set(xlim=(low, high), ylim=(low, high))
+plt.show()
+```
+:::
+
+The figure puts the signal frequency down and the idler across.
 
 - The photons are as wide as the matching allows, strongly correlated and far
   from pure; a narrower band is a filter that trades pairs for purity.
@@ -253,29 +311,6 @@ T (ps)   pairs/pulse   purity   Schmidt number
 
 - The purity is low ($K$ of 30 to 45) with a maximum near 1 ps, where the
   pump's bandwidth matches the matching's width in the sum.
-
-## Plot the joint spectrum
-
-The signal frequency runs down, the idler across, in `gfem.JointSpectrum`:
-
-```python
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-fig, ax = plt.subplots()
-image = ax.pcolormesh(
-    spectrum.idler_frequency * 1e-12,
-    spectrum.signal_frequency * 1e-12,
-    np.abs(np.asarray(spectrum.jsa)) ** 2,
-    shading="auto",
-)
-ax.set_xlabel("idler frequency (THz)")
-ax.set_ylabel("signal frequency (THz)")
-fig.colorbar(image, label="$|f|^2$ (1/Hz$^2$)")
-fig.savefig("joint_spectrum.png", dpi=150)
-```
 
 ## The gradient of the purity
 

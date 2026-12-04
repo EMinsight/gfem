@@ -38,11 +38,85 @@ print(res)
 MechanicalEigenmodeResult([171.608 kHz (Q 1000), 849.567 kHz (Q 1000)])
 ```
 
-```{recipe-figure} mechanical-resonators
+:::{recipe-figure} mechanical-resonators
+```python
+import numpy as np
+import pyvista as pv
+
+body = model.mesh
+points = np.asarray(body.nodes)
+# The displacement of each mode at the nodes, (n, 3): the peak of its largest
+# component real and positive, scaled to a peak of 1.
+mode_u = []
+for k in range(2):
+    u = res.displacement(k)
+    field = np.column_stack([np.nan_to_num(np.asarray(u[c].at(points))) for c in "xyz"])
+    main = np.argmax(np.abs(field).max(axis=0))  # the component that moves most
+    field = field * np.exp(
+        -1j * np.angle(field[np.argmax(np.abs(field[:, main])), main])
+    )
+    mode_u.append(field / np.abs(field).max())
+beam = pv.UnstructuredGrid(
+    {pv.CellType.TETRA: np.asarray(body.tetrahedra)}, np.asarray(body.nodes)
+)
+surface = beam.extract_surface(algorithm=None)
+
+
+def warped(mode, component, swing):
+    """The surface warped by the mode's displacement, coloured by one component."""
+    skin = surface.copy()
+    u = mode_u[mode][skin["vtkOriginalPointIds"]]  # the displacement of the nodes
+    # A display choice: the largest displacement is ``swing`` times the length, so
+    # that the thin beam's bend shows; the colours carry the amplitude.
+    skin.points = skin.points + swing * np.ptp(skin.points, axis=0).max() * u.real
+    skin[f"{'xyz'[component]} displacement"] = u[:, component].real
+    return skin
+
+
+skins = [
+    warped(0, 2, 0.1),
+    warped(1, 1, 0.2),
+]  # the sideways bend needs twice the swing
 ```
 
-```{recipe-figure} mechanical-resonators-overtone
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+peak = np.abs(skins[0]["z displacement"]).max()
+plotter.add_mesh(
+    skins[0],
+    scalars="z displacement",
+    cmap="gfem_signed",
+    clim=(-peak, peak),
+    show_scalar_bar=False,
+)
+plotter.show()
 ```
+:::
+
+:::{recipe-figure} mechanical-resonators-overtone
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+peak = np.abs(skins[1]["y displacement"]).max()
+plotter.add_mesh(
+    skins[1],
+    scalars="y displacement",
+    cmap="gfem_signed",
+    clim=(-peak, peak),
+    show_scalar_bar=False,
+)
+plotter.show()
+```
+:::
 
 The beam bends along $z$ at the first mode. A thin beam of length $L$,
 thickness $t$, modulus $E$ and density $\rho$ has the Euler-Bernoulli

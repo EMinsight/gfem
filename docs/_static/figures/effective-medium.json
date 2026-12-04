@@ -42,5 +42,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "a layer of \u03b5 = 4 lines 0.1 \u00b5m wide and 0.2 \u00b5m tall at a 0.2 \u00b5m pitch, running along e2"
+ "stand_in": "a layer of \u03b5 = 4 lines 0.1 \u00b5m wide and 0.2 \u00b5m tall at a 0.2 \u00b5m pitch, running along e2",
+ "sources": {
+  "code": "55484f72193eebd7faabfd7b5d37c010e04850f877cebe4e98b9accc297a6f78",
+  "draw": "2eb834f29aba4e31e1b9146a11fbea92773d1237cf1f0616646a64985ddc69a6",
+  "script": "46de2488238d8a441dfe6b2c8256c0ff7b748c172b031d913a1c91ee202ed3af",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

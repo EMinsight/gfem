@@ -54,6 +54,7 @@ def test_every_gfem_name_on_the_page_is_public():
         name
         for name in dp._DOTTED.findall(text)
         if name.rsplit(".", 1)[-1] not in dp._FILE_SUFFIXES
+        and name.split(".")[1] != "plot"  # the draw block's gfem.plot and its style
     }
     assert "gfem.cascade" in names
     for name in sorted(names):

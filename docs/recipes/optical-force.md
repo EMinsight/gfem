@@ -200,8 +200,26 @@ gap 100 nm: -4.760 pN/um per mW
 gap 300 nm: -0.591 pN/um per mW
 ```
 
-```{recipe-figure} optical-force
+:::{recipe-figure} optical-force
+```python
+gaps = np.array([100, 150, 200, 250, 300, 350, 400]) * 1e-9  # m
+pn_um_per_mw = 1e-3 * 1e6  # N/m per W -> pN/um per mW
+force = np.array([force_per_power(g) * pn_um_per_mw for g in gaps])
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.semilogy(gaps * 1e9, -force, "o-", markersize=4)
+ticks = [0.2, 0.5, 1.0, 2.0, 5.0]
+ax.set_yticks(ticks, [f"{t:g}" for t in ticks])
+ax.minorticks_off()
+ax.set(xlabel="gap (nm)", ylabel="attraction (pN/µm per mW)")
+plt.show()
+```
+:::
 
 The sign is that of $q$, the displacement away from the other slab: the force is
 negative, an attraction, and falls by a factor 8 as the gap triples. A

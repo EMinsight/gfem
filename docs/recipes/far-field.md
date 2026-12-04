@@ -55,11 +55,124 @@ peak directivity 2.302
 peak realized gain 1.386
 ```
 
-```{recipe-figure} far-field
+:::{recipe-figure} far-field
+```python
+# The E plane is the great circle through z and x (the angle from +z, towards +x
+# for positive values), the H plane the circle theta = 90 degrees round the strip.
+alpha = np.linspace(-np.pi, np.pi, 181)
+in_e_plane = gfem.far_field(
+    result, "p1", np.abs(alpha), np.where(alpha < 0.0, np.pi, 0.0), model=model
+)
+in_h_plane = gfem.far_field(result, "p1", np.pi / 2, alpha, model=model)
+directivity = {
+    "plane of the strip": in_e_plane.directivity[0],
+    "plane across the strip": in_h_plane.directivity[0],
+}
 ```
 
-```{recipe-figure} far-field-field
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for label, values in directivity.items():
+    ax.plot(np.degrees(alpha), values, label=label)
+ax.set_xlabel("angle in the plane (°)")
+ax.set_ylabel("directivity $D$ (dimensionless)")
+ax.set_xlim(-180, 180)
+ax.set_xticks(range(-180, 181, 60))
+ax.set_ylim(bottom=0.0)
+ax.legend(loc="lower center")
+plt.show()
 ```
+:::
+
+:::{recipe-figure} far-field-field
+```python
+from scipy.constants import mu_0
+from scipy.ndimage import gaussian_filter
+
+e_field = result.e_field(f0, "p1")
+feed = np.array([0.5, 0.5833, 0.5833]) * 1e-6  # the middle of the port's face
+# |E| in the plane across the feed. The normal component of E jumps across element
+# faces, which would draw the mesh: five planes 0.015 um apart are averaged and each
+# component is smoothed with a Gaussian of 0.012 um (a lambda/83 of the 1 um
+# wavelength), which leaves the pattern as it is.
+side = np.linspace(0.0, 1.0, 201) * 1e-6
+planes = [
+    gfem.sample(e_field, x=side, y=feed[1] + dy * 1e-6, z=side).values
+    for dy in (-0.03, -0.015, 0.0, 0.015, 0.03)
+]
+mean = np.nan_to_num(np.mean(planes, axis=0))
+sigma = 0.012e-6 / (side[1] - side[0])  # in samples
+cut_mv_per_m = (
+    np.sqrt(
+        sum(
+            gaussian_filter(mean[..., i].real, sigma) ** 2
+            + gaussian_filter(mean[..., i].imag, sigma) ** 2
+            for i in range(3)
+        )
+    )
+    / 1e6
+)
+# The power flow (1/2) Re(E x H*) on a coarse cube of air, with H = B / mu_0 from
+# the solver's own curl of E: exact on each element, nothing is differenced.
+cube = np.linspace(0.0, 1.0, 33) * 1e-6
+xs, ys, zs = np.meshgrid(cube, cube, cube, indexing="ij")
+points = np.column_stack([xs.ravel(), ys.ravel(), zs.ravel()])
+e = np.nan_to_num(np.asarray(e_field.at(points)))
+h = np.nan_to_num(np.asarray(e_field.b().at(points))) / mu_0
+flow = (0.5 * np.real(np.cross(e, np.conj(h)))).reshape(33, 33, 33, 3)
+# A tube stops where the flow vanishes: none of them runs back into the reactive
+# near field, left out within 0.2 um of the feed.
+flow[np.linalg.norm(points - feed, axis=1).reshape(33, 33, 33) < 0.2e-6] = 0.0
+# The strip, its triangles on the nodes they use.
+wire = np.asarray(model.mesh.triangles)[model.mesh.elements("wire")]
+used, flat = np.unique(wire, return_inverse=True)
+strip_nodes = np.asarray(model.mesh.nodes)[used]
+strip_triangles = flat.reshape(-1, 3)
+```
+
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+# |E| across the feed, MV/m.
+x, z = np.meshgrid(side, side)
+plane = pv.StructuredGrid(x, np.full_like(x, feed[1]), z)
+plane["|E| (MV/m)"] = cut_mv_per_m.ravel(
+    order="F"
+)  # pyvista orders the points x fastest
+plotter.add_mesh(
+    plane,
+    cmap="gfem_magnitude",
+    clim=(0.0, cut_mv_per_m.max()),
+    scalar_bar_args={"title": "|E| (MV/m)"},
+)
+plotter.add_mesh(
+    pv.PolyData.from_regular_faces(strip_nodes, strip_triangles), color="lightgrey"
+)
+# Streamlines of the power flow, in tubes. Seeds on both sides of the strip, within
+# 45 degrees of the x axis: where the power leaves, not along the strip, where the
+# near field winds.
+cloud = pv.ImageData(
+    dimensions=(33, 33, 33), spacing=(cube[1] - cube[0],) * 3, origin=(cube[0],) * 3
+)
+cloud["S"] = np.transpose(flow, (2, 1, 0, 3)).reshape(-1, 3)  # x fastest
+side_angles = np.radians([-45.0, -22.5, 0.0, 22.5, 45.0])
+turn = np.concatenate([side_angles, np.pi + side_angles])
+ring = 0.28e-6 * np.column_stack([np.cos(turn), np.zeros(len(turn)), np.sin(turn)])
+lines = cloud.streamlines_from_source(
+    pv.PolyData(feed + ring), vectors="S", max_length=0.9e-6
+)
+plotter.add_mesh(lines.tube(radius=4e-9, n_sides=6), color=plotter.theme.font.color)
+plotter.show()
+```
+:::
 
 - `theta` and `phi` are broadcast arrays in rad, like an incident field's
   angles.

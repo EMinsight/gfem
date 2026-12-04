@@ -39,5 +39,14 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "9e6697f99594d9e908a8a8ec3903eaae9374eb2a71044de26ffbc8ad9a828f94",
+  "draw": "066b64f69fda1e6ab3f8cf44e581f98bcf621f8ce01e7afb29dd174e075a054d",
+  "script": "5bdbb932cccfc137c6667ff3bd4cebd57e189e43079794daceb0bf55ebed61ee",
+  "files": {
+   "docs/recipes/mmi_blocks.py": "95ab80c03fe266f30fd0a08941e315d746fea930a38dcfaf9d01c8fa8b1f1c07",
+   "docs/recipes/taper_blocks.py": "40313ce64b697cde8ad0f5663af2eda8a2923c8d11a0bffdce2a8cefbb40c2a9"
+  }
+ }
 }

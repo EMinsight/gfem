@@ -67,7 +67,7 @@ def test_the_page_names_no_test_file_and_no_other_solver(page):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert names
-    assert names - {"conventions", "design"} <= set(gfem.__all__)
+    assert names - {"plot", "conventions", "design"} <= set(gfem.__all__)
 
 
 def test_the_page_states_the_option_default_it_quotes(page):

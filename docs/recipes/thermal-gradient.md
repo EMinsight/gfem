@@ -136,8 +136,35 @@ dphi/dc / phi:           1.000000
   substrate: -0.0226
 ```
 
-```{recipe-figure} thermal-gradient
+:::{recipe-figure} thermal-gradient
+```python
+regions = [
+    "box",
+    "cladding",
+    "window",
+    "substrate",
+    "heater",
+    "core",
+    "neighbour",
+    "neighbour_window",
+]
+elasticity = [weighted[r] / float(value) for r in regions]  # k dphi/dk / phi
+labels = [r.replace("_", " ") for r in regions]
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.barh(labels, elasticity)
+ax.set_axisbelow(True)  # the grid runs under the bars
+ax.invert_yaxis()
+ax.axvline(0, color="#262626", lw=0.8)
+ax.set(xlabel=r"$k\,\partial\phi/\partial k\,/\,\phi$", ylabel="region")
+plt.show()
+```
+:::
 
 The sum misses −1 by 2 × 10⁻⁵, of the order of the heat that leaves through
 the top, whose convection coefficient was not scaled. The oxide between the

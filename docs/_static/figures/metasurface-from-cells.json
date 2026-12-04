@@ -46,5 +46,15 @@
  "fields": [],
  "vectors": [],
  "media": [],
- "stand_in": "silicon nitride ridges 0.6 \u00b5m tall at a 0.3 \u00b5m pitch on glass, infinite along e2"
+ "stand_in": "silicon nitride ridges 0.6 \u00b5m tall at a 0.3 \u00b5m pitch on glass, infinite along e2",
+ "sources": {
+  "code": "888be4b347fa27167e83591b7e1c3d871eda1ba5f6425d18e93c6bf9ee5c4a33",
+  "draw": "faac78d10ec44713fe6c77b296c1ab49da17b039e0ff95e9eba1a2f9bbeaa70d",
+  "script": "72357ef86ccd8fe385bb85aa618080a3b47d73ab20f2eab0c238d3dabd1359ae",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

@@ -8,8 +8,8 @@
  "alt": "Real part of the transverse field of a TE plane wave at 30 degrees from the vertical, past a sphere of radius 0.25 um: the phase fronts travel up and to the right and the sphere scatters them",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$z$ (\u00b5m)"
+   "x": "x (nm)",
+   "y": "z (nm)"
   },
   {
    "x": null,
@@ -42,14 +42,16 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -1.225209270471494,
-   "vmax": 1.225209270471494,
+   "vmin": -1.2252092704714903,
+   "vmax": 1.2252092704714903,
    "norm": "linear",
-   "data_max": 1.225209270471494,
+   "data_max": 1.2252092704714903,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_y$ (V/m)"
+   "label": "$\\mathrm{Re}\\,E_y$ (V/m)",
+   "drawn_vmin": -1.2252092704714903,
+   "drawn_vmax": 1.2252092704714903
   }
  ],
  "vectors": [],
@@ -63,5 +65,13 @@
    1200,
    634
   ]
+ },
+ "sources": {
+  "code": "5d4e710034afc86bfb0ab056e3acaab17d4c3165725b3e661bc3c577b82032fc",
+  "draw": "dfa5dfe2a1a251c31fc025abb27c901bf91896519c74954d6faa2a925b865285",
+  "script": "53175a1ddd322327889203f563a0c52cd407beee669797b83ed0474e3e835295",
+  "files": {
+   "docs/tutorials/data/sphere.msh": "4ab8a9b56db88c7572aa6a0a5afe4f0944dce76cd91a4d67961f60a7c8f59b6b"
+  }
  }
 }
