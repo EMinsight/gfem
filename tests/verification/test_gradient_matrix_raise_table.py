@@ -5537,8 +5537,8 @@ OUT_OF_SCOPE = [
             lambda request, call=call: _out_transverse_isotropic_helper(request, call),
             NotImplementedError,
             (
-                rf"{who}: the half-space medium behind surface 'z_max' \(region 'air'\) "
-                r"is transverse-isotropic"
+                rf"{who}: the half-space medium behind surface 'z_max' "
+                r"\(region 'air'\) is transverse-isotropic"
             ),
         )
         for who, call in (
