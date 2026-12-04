@@ -69,8 +69,36 @@ phase per watt: 139.3 rad/W
 P_pi = 22.55 mW
 ```
 
-```{recipe-figure} thermo-optic-phase
+:::{recipe-figure} thermo-optic-phase
+```python
+section_rise = gfem.sample(
+    unit.rise,  # K for 1 W/m in the heater
+    x=np.linspace(-4e-6, 14e-6, 361),  # the heater and core, the neighbour at 10 um
+    y=np.linspace(-3e-6, 2.8e-6, 117),  # under the core to just under the oxide's top
+    z=section.section_thickness / 2,
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(section_rise, ax=ax)
+image.colorbar.set_label("rise (K m/W)")
+for x0, y0, width, height in (
+    (-0.25e-6, 0, 0.5e-6, 0.22e-6),  # core
+    (9.75e-6, 0, 0.5e-6, 0.22e-6),  # neighbour
+    (-1e-6, 2.22e-6, 2e-6, 0.14e-6),  # heater
+):
+    ax.add_patch(Rectangle((x0, y0), width, height, fill=False, lw=0.8))
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 - The {term}`thermo-optic phase` is a delay ({doc}`../conventions`,
   "Temperature and thermo-optic phase").
@@ -155,8 +183,37 @@ section phase x L:   0.13934 rad
 P_pi = 22.55 mW
 ```
 
-```{recipe-figure} thermo-optic-phase-route
+:::{recipe-figure} thermo-optic-phase-route
+```python
+# The route runs along the core's bottom centre: read the 3D rise there, and the
+# section's rise at the same point for the same power per length (1 mW / L).
+along = gfem.sample(heated.rise, x=0.0, y=0.0, z=np.linspace(0.0, length, 81))
+centre = np.array([[0.0, 0.0, section.section_thickness / 2]])
+section_k = float(np.asarray(unit.rise.at(centre))[0]) * 1e-3 / length
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(along.z * 1e6, along.values, label="3D heater")
+ax.axhline(
+    section_k,
+    ls="--",
+    color="#262626",
+    lw=0.9,
+    label="section at the same point, same power per length",
+)
+ax.set(
+    xlabel="position along the route $z$ (µm)",
+    ylabel="temperature rise (K)",
+    ylim=(0.0, 1.25 * section_k),  # from 0: the two agree
+)
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
 
 The two agree to 2 × 10⁻⁴, the difference between the 3D mesh, coarser
 across the section, and the section's own.
