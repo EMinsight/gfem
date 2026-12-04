@@ -625,10 +625,6 @@ RAISES_LABELS = {
         "A fixed-angle sweep (`wave_vector_frequency`) that excites a Floquet "
         "port behind a transverse-isotropic half-space"
     ),
-    "driven x wave vector of a transverse-isotropic half-space": (
-        "Driven S-parameters, with respect to the wave vector, with a "
-        "transverse-isotropic half-space behind a Floquet port"
-    ),
     "driven x principal values of a transverse-isotropic half-space": (
         "Driven S-parameters, with respect to the principal values of a "
         "transverse-isotropic half-space behind a Floquet port"
@@ -636,10 +632,6 @@ RAISES_LABELS = {
     "Model.bloch_wave_vector x transverse-isotropic half-space": (
         "`gfem.Model.bloch_wave_vector` behind a transverse-isotropic "
         "half-space, without `polarization`"
-    ),
-    "Model.bloch_wave_vector x traced angle behind a transverse-isotropic half-space": (
-        "`gfem.Model.bloch_wave_vector` behind a transverse-isotropic "
-        "half-space, with the angles traced"
     ),
     "driven x non-planar move of a Floquet port surface": (
         "Driven S-parameters, with respect to node coordinates that bend a "

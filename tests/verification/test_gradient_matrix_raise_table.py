@@ -4431,17 +4431,6 @@ def _out_fixed_angle_sweep_of_a_transverse_isotropic_half_space(request):
     gfem.solve(model, problem)
 
 
-def _out_wave_vector_of_a_transverse_isotropic_half_space(request):
-    model = _uniaxial_cell(request)
-    problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE"])
-
-    def objective(k):
-        problem_k = dataclasses.replace(problem, wave_vector=k)
-        return jnp.sum(jnp.abs(gfem.solve(model, problem_k).s.values) ** 2)
-
-    jax.grad(objective)(jnp.asarray([1e6, 0.0, 0.0]))
-
-
 def _out_principal_values_of_a_transverse_isotropic_half_space(request):
     model = request.getfixturevalue("floquet_cell")
 
@@ -4455,15 +4444,6 @@ def _out_principal_values_of_a_transverse_isotropic_half_space(request):
 
 def _out_bloch_wave_vector_without_polarization(request):
     _uniaxial_cell(request).bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.2)
-
-
-def _out_bloch_wave_vector_of_a_traced_angle(request):
-    model = _uniaxial_cell(request)
-    jax.grad(
-        lambda t: model.bloch_wave_vector(
-            "z_max", pc.F1_FREQUENCY, theta=t, polarization="TE"
-        )[0]
-    )(0.2)
 
 
 def _out_traced_floquet_half_space_helper(request, call):
@@ -5559,15 +5539,6 @@ OUT_OF_SCOPE = [
         r"fixed-angle sweep \(wave_vector_frequency\).*transverse-isotropic",
     ),
     (
-        "driven x wave vector of a transverse-isotropic half-space",
-        _out_wave_vector_of_a_transverse_isotropic_half_space,
-        gfem.NonDifferentiableError,
-        (
-            r"the wave vector is traced, but the half-space medium behind surface "
-            r"'z_max' is transverse-isotropic"
-        ),
-    ),
-    (
         "driven x principal values of a transverse-isotropic half-space",
         _out_principal_values_of_a_transverse_isotropic_half_space,
         gfem.NonDifferentiableError,
@@ -5581,18 +5552,6 @@ OUT_OF_SCOPE = [
         _out_bloch_wave_vector_without_polarization,
         ValueError,
         r"pass polarization='TE' or polarization='TM'",
-    ),
-    (
-        (
-            "Model.bloch_wave_vector x traced angle behind a transverse-isotropic "
-            "half-space"
-        ),
-        _out_bloch_wave_vector_of_a_traced_angle,
-        gfem.NonDifferentiableError,
-        (
-            r"Model\.bloch_wave_vector: the half-space medium behind 'z_max' is "
-            r"transverse-isotropic"
-        ),
     ),
     (
         "driven x non-planar move of a Floquet port surface",

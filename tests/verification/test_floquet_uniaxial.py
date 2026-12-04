@@ -328,14 +328,46 @@ def test_bloch_wave_vector_is_the_wave_of_that_polarization_at_that_angle(mesh, 
     assert math.atan2(k[1], k[0]) == pytest.approx(phi, rel=1e-13, abs=0)
 
 
-def test_bloch_wave_vector_refuses_traced_angles_behind_the_medium(mesh):
-    model = _model(mesh, _medium(CUT))
+@pytest.mark.parametrize("pol", POLARIZATIONS)
+@pytest.mark.parametrize("p", [CUT, MAGNETIC], ids=["c-cut", "magnetic"])
+def test_a_traced_angle_differentiates_the_wave_vector_of_its_polarization(
+    mesh, p, pol
+):
+    model = _model(mesh, _medium(p))
+    theta, phi = 0.61, 0.35
+    k0 = 2 * math.pi * F / pc.C0
+    den = p["eps_t"] * p["mu_n"] if pol == "TE" else p["eps_n"] * p["mu_t"]
+    ref = p["eps_t"] * p["mu_t"]
 
-    def k(theta):
-        return model.bloch_wave_vector("z_min", F, theta=theta, polarization="TE")
+    def k(t, ph):
+        return model.bloch_wave_vector("z_min", F, theta=t, phi=ph, polarization=pol)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="transverse-isotropic"):
-        jax.jacfwd(k)(0.3)
+    jac_t, jac_p = jax.jacfwd(k, argnums=(0, 1))(theta, phi)
+    # kappa = k0 s q^(-1/2), q = s^2 / D + c^2 / (eps_t mu_t), s = sin theta,
+    # c = cos theta: d kappa / d theta = k0 (c q^(-1/2) - s q^(-3/2) s c (1 / D
+    # - 1 / (eps_t mu_t)))
+    s, c = math.sin(theta), math.cos(theta)
+    q = s**2 / den + c**2 / ref
+    kappa = k0 * s / math.sqrt(q)
+    dkappa = k0 * (c / math.sqrt(q) - s * q**-1.5 * s * c * (1 / den - 1 / ref))
+    unit = np.array([math.cos(phi), math.sin(phi), 0.0])
+    dunit = np.array([-math.sin(phi), math.cos(phi), 0.0])
+    # a handful of operations on O(k0) numbers: a few ulp (1e-15) relative, so
+    # 1e-13 relative to k0 leaves 100x
+    scale = k0
+    np.testing.assert_allclose(
+        np.asarray(jac_t), dkappa * unit, rtol=0, atol=1e-13 * scale
+    )
+    np.testing.assert_allclose(
+        np.asarray(jac_p), kappa * dunit, rtol=0, atol=1e-13 * scale
+    )
+    # the traced value is the concrete one
+    np.testing.assert_allclose(
+        np.asarray(k(jnp.asarray(theta), jnp.asarray(phi))),
+        np.asarray(k(theta, phi)),
+        rtol=0,
+        atol=1e-13 * scale,
+    )
 
 
 def test_angle_sweep_refuses_the_medium(uniaxial):
@@ -360,24 +392,6 @@ def test_a_fixed_angle_sweep_refuses_an_excited_face_of_the_medium(mesh):
     )
     with pytest.raises(ValueError, match=r"fixed-angle sweep.*transverse-isotropic"):
         gfem.solve(_declare(_model(mesh, _medium(CUT)), k), problem, options=OPTIONS)
-
-
-def test_a_traced_wave_vector_behind_the_medium_is_refused_by_name(mesh):
-    k = jnp.asarray(
-        _model(mesh, _medium(CUT)).bloch_wave_vector(
-            "z_min", F, theta=0.3, polarization="TE"
-        )
-    )
-    model = _declare(_model(mesh, _medium(CUT)), np.asarray(k))
-
-    def power(v):
-        problem = gfem.Driven(
-            frequency=F, wave_vector=v, excite=["z_min (0, 0) TE"], keep_fields=False
-        )
-        return jnp.abs(gfem.solve(model, problem, options=OPTIONS).s.values).sum()
-
-    with pytest.raises(gfem.NonDifferentiableError, match="transverse-isotropic"):
-        jax.grad(power)(k)
 
 
 def test_a_traced_principal_value_is_refused_by_name(mesh):
