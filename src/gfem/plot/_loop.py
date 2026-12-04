@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import math
 import operator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
 
 import matplotlib as mpl
 import numpy as np
 from matplotlib.animation import FuncAnimation, writers
+from matplotlib.artist import Artist
 
 from gfem.plot._draw import REGISTRY, _turn
 from gfem.plot._scene import SCENES, glyphs_at
 
 if TYPE_CHECKING:
+    import pyvista
     from matplotlib.image import AxesImage
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
@@ -60,8 +63,16 @@ class _Loop(FuncAnimation):
             super().save(filename, writer, *args, **kwargs)
 
 
+@overload
 def loop(
-    *artists: AxesImage | Line2D | Quiver | Any,
+    *artists: AxesImage | Line2D | Quiver, frames: int = 32, interval: float = 62.5
+) -> FuncAnimation: ...
+@overload
+def loop(
+    *artists: pyvista.Actor, frames: int = 32, interval: float = 62.5
+) -> SceneLoop: ...
+def loop(
+    *artists: Any,
     frames: int = 32,
     interval: float = 62.5,
 ) -> FuncAnimation | SceneLoop:
@@ -112,9 +123,8 @@ def loop(
     if any(scenes):
         if not all(scenes):
             msg = (
-                "gfem.plot.loop animates either artists of gfem.plot.field and "
-                "gfem.plot.arrows or actors of gfem.plot.field3d and "
-                "gfem.plot.arrows3d, not both"
+                "one loop animates either matplotlib artists or pyvista actors, "
+                "not both"
             )
             raise TypeError(msg)
         return _scene_loop(artists, frames, interval)
@@ -127,6 +137,12 @@ def loop(
                 "gfem.plot.loop animates artists drawn by gfem.plot.field or "
                 f"gfem.plot.arrows, not {type(artist).__name__}"
             )
+            if not isinstance(artist, Artist):
+                msg = (
+                    "gfem.plot.loop animates artists drawn by gfem.plot.field or "
+                    "gfem.plot.arrows, or actors drawn by gfem.plot.field3d or "
+                    f"gfem.plot.arrows3d, not {type(artist).__name__}"
+                )
             raise TypeError(msg) from None
     updates = []
     for artist, entry in zip(artists, entries, strict=True):
@@ -176,24 +192,27 @@ def _is_scene(artist: Any) -> bool:
         return False
 
 
-NO_IMAGEIO = (
-    'saving a 3D loop needs imageio{extra}: pip install "gfem[plot]" '
-    "(or pip install imageio{extra})"
+NO_IMAGEIO = 'saving a scene loop needs imageio: pip install "gfem[plot]"'
+NO_MOVIE_WRITER = (
+    "saving a scene loop as a movie needs imageio and imageio-ffmpeg: "
+    'pip install "gfem[plot]"; or save a .gif'
 )
 CLOSED = (
-    "the plotter is closed, so the loop cannot be rendered: save before show() "
-    "closes it, or give show(auto_close=False)"
+    "the scene's plotter is closed (show() closes it by default); save the loop "
+    "before show(), or show(auto_close=False)"
+)
+NO_SUFFIX = "give the loop file a suffix: .gif, .mp4, ..."
+GIF_SUFFIX = "pyvista writes a GIF only to a file whose suffix is exactly .gif"
+WRITER_OPEN = (
+    "a movie or GIF writer is already open on the plotter; close it "
+    "(plotter.close()) or finish it before saving the loop"
 )
 
 
 def _scene_loop(actors: tuple[Any, ...], frames: Any, interval: float) -> SceneLoop:
     for actor in actors:
         if not SCENES[actor].animates:
-            msg = (
-                f"{SCENES[actor].what} does not oscillate; "
-                "loop a complex signed field3d or a complex arrows3d"
-            )
-            raise ValueError(msg)
+            raise ValueError(SCENES[actor].refusal)
     plotters = {id(p): p for p in (SCENES[a].plotter() for a in actors)}
     if len(plotters) != 1:
         msg = "the actors of one loop must be on one plotter"
@@ -238,22 +257,14 @@ class SceneLoop:
             path: The output file.
 
         Raises:
+            ValueError: ``path`` has no suffix, or a ``.gif`` in capitals (pyvista
+                writes a GIF to ``.gif`` only).
             RuntimeError: imageio (or imageio-ffmpeg, for a movie) is not
-                installed, or the plotter is closed.
+                installed, the plotter is closed, or a writer is already open
+                on it.
         """
         path = Path(path)
-        plotter = SCENES[self.actors[0]].plotter()
-        if plotter is None or _closed(plotter):
-            raise RuntimeError(CLOSED)
-        gif = path.suffix.lower() == ".gif"
-        for name, needed in (("imageio", True), ("imageio_ffmpeg", not gif)):
-            if not needed:
-                continue
-            try:
-                importlib.import_module(name)
-            except ImportError:
-                extra = "" if name == "imageio" else "-ffmpeg"
-                raise RuntimeError(NO_IMAGEIO.format(extra=extra)) from None
+        plotter, gif = _check_save(path, self.actors)
         stills = [_Still.of(actor) for actor in self.actors]
         fps = 1000.0 / self.interval
         if gif:
@@ -271,6 +282,27 @@ class SceneLoop:
                 plotter.mwriter = None
             for still in stills:
                 still.restore()
+
+
+def _check_save(path: Path, actors: tuple[Any, ...]) -> tuple[Any, bool]:
+    """The plotter and whether a GIF, after refusing a save that cannot work."""
+    plotter = SCENES[actors[0]].plotter()
+    suffix = path.suffix
+    if not suffix:
+        raise ValueError(NO_SUFFIX)
+    if suffix.lower() == ".gif" and suffix != ".gif":
+        raise ValueError(GIF_SUFFIX)
+    if plotter is None or _closed(plotter):
+        raise RuntimeError(CLOSED)
+    if plotter.mwriter is not None:
+        raise RuntimeError(WRITER_OPEN)
+    gif = suffix == ".gif"
+    # Looked for, not imported: the writers load when pyvista opens them.
+    if importlib.util.find_spec("imageio") is None:
+        raise RuntimeError(NO_IMAGEIO if gif else NO_MOVIE_WRITER)
+    if not gif and importlib.util.find_spec("imageio_ffmpeg") is None:
+        raise RuntimeError(NO_MOVIE_WRITER)
+    return plotter, gif
 
 
 class _Still:

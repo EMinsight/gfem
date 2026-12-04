@@ -9,6 +9,7 @@ every field is an analytic function interpolated into its space.
 # ruff: noqa: E501, ARG001, ARG005, PLR0917
 
 import dataclasses
+import re
 import subprocess
 import sys
 import textwrap
@@ -427,9 +428,13 @@ def test_the_signed_values_are_the_real_part_at_the_phase(e_complex, plotter):
     x = ds.points[:, 0]
     expected = np.real(x / 1e-12 * PHASOR * np.exp(1j * phase))
     shown = ds.point_data["shown"]
-    # VTK stores the points in float32 (relative error 6e-8 on x) and the field
-    # fit is exact to ~1e-14, so the data compare to 1e-6 of the peak.
-    np.testing.assert_allclose(shown, expected, rtol=0, atol=1e-6 * WIDTH / 1e-12)
+    # The skin's points are float64 copies of the samples, and the field is the
+    # linear function x / 1e-12 * PHASOR: shown and expected differ by the round-off
+    # of the nodal fit and of the phasor product, a few 1e-16 of the peak
+    # (WIDTH / 1e-12 * |PHASOR| = 4.5e6) times the small constants of a P1
+    # evaluation. 1e-12 of the peak leaves three orders of margin and still fails
+    # on a phase error of 1e-9 rad.
+    np.testing.assert_allclose(shown, expected, rtol=0, atol=1e-12 * WIDTH / 1e-12)
     # the scale stays +-max|F| whatever the phase
     np.testing.assert_allclose(
         actor.mapper.scalar_range[1], WIDTH / 1e-12 * abs(PHASOR), rtol=1e-10
@@ -441,8 +446,10 @@ def test_a_cut_plane_holds_only_points_on_the_plane(e_complex, plotter):
     actor = gfem.plot.field3d(e_complex, plotter=plotter, z=z, component="y")
     points = _drawn(actor).points
     assert len(points) > 0
-    # float32 points: rounding of at most 6e-8 relative to the coordinate range
-    np.testing.assert_allclose(points[:, 2], z, rtol=0, atol=1e-7 * WIDTH)
+    # The slice's points are float64: a point on the plane is an edge interpolation
+    # whose error is a few ulp of the coordinate range (1e-16 * 4e-6 m), so 1e-12 of
+    # the plate width leaves four orders of margin.
+    np.testing.assert_allclose(points[:, 2], z, rtol=0, atol=1e-12 * WIDTH)
     # the cut reads the field inside, so x reaches 4 um on it too
     np.testing.assert_allclose(
         actor.mapper.scalar_range[1], WIDTH / 1e-12 * abs(PHASOR), rtol=1e-10
@@ -453,7 +460,7 @@ def test_a_cut_plane_holds_only_points_on_the_plane(e_complex, plotter):
         )
         pts = _drawn(other).points
         np.testing.assert_allclose(
-            pts[:, "xyz".index(axis)], value, rtol=0, atol=1e-7 * WIDTH
+            pts[:, "xyz".index(axis)], value, rtol=0, atol=1e-12 * WIDTH
         )
 
 
@@ -462,7 +469,9 @@ def test_the_surface_is_the_outer_skin_of_the_chosen_regions(e_complex, plotter)
     oxide = _drawn(
         gfem.plot.field3d(e_complex, plotter=plotter, component="y", regions="oxide")
     )
-    tol = 1e-7 * WIDTH  # float32 points
+    # float64 points on mesh vertices that sit on the plate's faces: round-off of
+    # the mesh coordinates only (1e-16 * 4e-6 m), 1e-12 of the width is a wide margin
+    tol = 1e-12 * WIDTH
     # the plate's skin: every point lies on one of the six faces
     skin = (
         (np.abs(both.points[:, 0]) < tol)
@@ -591,8 +600,9 @@ def test_arrows_are_a_grid_of_24_along_the_longer_side(e_real, plotter, pv):
     pitch = WIDTH / 24
     # the field is uniform and along x, so every arrow is the longest one, 1.6
     # pitches, centred on its point: the glyphs span 23 pitches between the
-    # outer centres plus 1.6 pitches. The points are float32 (6e-8 relative);
-    # 1e-6 covers that and the arrow tip geometry.
+    # outer centres plus 1.6 pitches. The glyph points are float32, from pyvista's
+    # arrow geometry (relative error 6e-8 per coordinate, a few of them add up to
+    # 2e-7 at most); 1e-6 leaves a factor of 5.
     span = ds.bounds[1] - ds.bounds[0]
     np.testing.assert_allclose(span, 23 * pitch + 1.6 * pitch, rtol=1e-6)
     # centred on the grid: the glyph box is symmetric about the plate's x range
@@ -708,6 +718,133 @@ def test_the_scene_exports_to_offline_html_in_a_fresh_process(offscreen, tmp_pat
     assert b"vtk.js" in data
 
 
+# --- the skin merge ------------------------------------------------------------
+
+
+def _reference_outer_faces(points, tets, diagonal):
+    """The faces on the outside by an all-pairs KDTree merge of every sample point."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import KDTree
+
+    scene = gfem.plot._scene
+    pairs = KDTree(points).query_pairs(scene.MERGE * diagonal, output_type="ndarray")
+    n = len(points)
+    graph = coo_matrix(
+        (np.ones(len(pairs), bool), (pairs[:, 0], pairs[:, 1])), shape=(n, n)
+    )
+    labels = connected_components(graph, directed=False)[1]
+    every = tets[:, scene.TET_FACES].reshape(-1, 3)
+    key = np.sort(labels[every], axis=1)
+    _, inverse, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    outer = counts[inverse.reshape(-1)] == 1
+    return every[outer], np.repeat(np.arange(len(tets)), 4)[outer]
+
+
+def _canonical(points, faces, owner):
+    """Each face as its sorted vertex coordinates plus its cell, in a fixed order."""
+    rows = [
+        (*sorted(map(tuple, points[f])), int(o))
+        for f, o in zip(faces, owner, strict=True)
+    ]
+    return sorted(rows)
+
+
+@pytest.mark.parametrize("which", ["plate", "oxide"])
+def test_the_skin_merge_gives_the_faces_of_an_all_pairs_merge(e_complex, pv, which):
+    # The same faces as the quadratic reference on the real samples (every face
+    # compared by its vertex coordinates, exactly: both pick the same input points).
+    grid = e_complex.to_pyvista()
+    if which == "oxide":
+        tag = e_complex.mesh.region("oxide").tag
+        grid = grid.extract_cells(
+            np.flatnonzero(np.asarray(grid.cell_data["region"]) == tag)
+        )
+    points = np.asarray(grid.points)
+    tets = np.asarray(grid.cells_dict[pv.CellType.TETRA])
+    diagonal = float(np.linalg.norm(np.ptp(points, axis=0)))
+    got = gfem.plot._scene._outer_faces(points, tets, diagonal)
+    want = _reference_outer_faces(points, tets, diagonal)
+    assert len(got[0]) == len(want[0]) > 0
+    assert _canonical(points, *got) == _canonical(points, *want)
+
+
+def test_vertices_that_differ_by_round_off_merge_across_a_grid_boundary():
+    scene = gfem.plot._scene
+    tol = 1e-3
+    boundary = 5 * tol  # a grid line of the merge
+    # Two copies of one vertex, one each side of the line, 1e-3 of a cell apart: far
+    # more than round-off, far less than the merge distance. A third vertex, 4 cells
+    # away, stays itself.
+    near = 1e-3 * tol
+    points = np.array(
+        [
+            [boundary - near, 0.0, 0.0],
+            [boundary + near, 0.0, 0.0],
+            [boundary + 4 * tol, 0.0, 0.0],
+        ]
+    )
+    cells = np.floor(points / tol)
+    assert cells[0, 0] != cells[1, 0]  # the pair really straddles the line
+    labels = scene._merge_labels(points, tol)
+    assert labels[0] == labels[1]
+    assert labels[2] != labels[0]
+    # also along the other axes, and for a pair on a corner of the grid
+    corner = np.array([2 * tol, 3 * tol, 4 * tol])
+    points = np.array([corner - near, corner + near, corner + 3 * tol])
+    assert len({tuple(c) for c in np.floor(points[:2] / tol)}) == 2
+    labels = scene._merge_labels(points, tol)
+    assert labels[0] == labels[1] != labels[2]
+
+
+def test_a_shared_face_shifted_across_a_grid_line_is_still_interior(pv):
+    scene = gfem.plot._scene
+    # Two tetrahedra on one face, whose sample points for the shared face differ
+    # by round-off, one copy each side of a merge grid line.
+    top = np.array([[0.0, 0.0, 1.0]])
+    face = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]])
+    bottom = np.array([[0.0, 0.0, -1.0]])
+    tol = scene.MERGE * float(np.linalg.norm([1.0, 1.0, 2.0]))
+    # move the vertex (1, 0, 0) of the two copies to either side of a grid line,
+    # 2e-2 tol apart (far below the merge distance). The moved vertex (0.5, 1, 0)
+    # is inside the bounding box, so the box, hence tol, is unchanged; the assert
+    # below checks the straddle anyway, with the tol the merge uses.
+    line = np.round(0.5 / tol) * tol
+    copy_a, copy_b = face.copy(), face.copy()
+    copy_a[2, 0], copy_b[2, 0] = line - 1e-2 * tol, line + 1e-2 * tol
+    points = np.vstack([copy_a, top, copy_b, bottom])
+    tets = np.array([[0, 1, 2, 3], [4, 5, 6, 7]])
+    diagonal = float(np.linalg.norm(np.ptp(points, axis=0)))
+    used = scene.MERGE * diagonal
+    assert np.floor(copy_a[2, 0] / used) != np.floor(copy_b[2, 0] / used)
+    faces, owner = scene._outer_faces(points, tets, diagonal)
+    # each tetrahedron keeps its three outer faces; the shared one is dropped
+    assert len(faces) == 6
+    assert sorted(np.bincount(owner)) == [3, 3]
+
+
+def test_the_skin_merge_scales_to_many_samples(pv):
+    # 40 x 40 x 40 grid of tetrahedra with duplicated (jumping) samples: a merge by
+    # a quadratic or all-pairs step would not finish in the budget; the unique
+    # step leaves one representative per vertex.
+    import time
+
+    scene = gfem.plot._scene
+    n = 40
+    grid = pv.ImageData(dimensions=(n + 1,) * 3).cast_to_unstructured_grid()
+    grid = grid.triangulate()
+    vertices = np.asarray(grid.points)
+    tets = np.asarray(grid.cells_dict[pv.CellType.TETRA])
+    points = vertices[tets].reshape(-1, 3)  # every tetrahedron has its own points
+    start = time.perf_counter()
+    labels = scene._merge_labels(points, 1e-9 * n * np.sqrt(3))
+    elapsed = time.perf_counter() - start
+    assert len(np.unique(labels)) == len(vertices)
+    # the samples number 4 per tetrahedron; the unique-and-merge step takes a few
+    # seconds at most, the budget is generous for a slow runner
+    assert elapsed < 60
+
+
 # --- the 3D loop ---------------------------------------------------------------
 
 SCENES = gfem.plot._scene.SCENES
@@ -735,6 +872,9 @@ def counting(monkeypatch):
         log = {"opened": [], "frames": [], "writer": None}
 
         def open_gif(path, fps=10, **kw):
+            # pyvista's open_gif accepts the lowercase suffix only
+            if Path(path).suffix != ".gif":
+                raise ValueError("Unsupported extension. Use .gif")
             log["opened"].append(("gif", str(path), fps))
             log["writer"] = plotter.mwriter = _Writer()
 
@@ -879,21 +1019,41 @@ def test_loop_input_errors(e_complex, e_real, make_plotter, pv):
     arrows = gfem.plot.arrows3d(e_real, plotter=one, z=0.3 * UM)
     with pytest.raises(ValueError, match="does not oscillate"):
         gfem.plot.loop(arrows)
+    # the refusal says what the scene is: a complex field drawn as a magnitude is
+    # not "a real field"
+    with pytest.raises(ValueError, match="real field"):
+        gfem.plot.loop(real)
+    with pytest.raises(ValueError, match="magnitude") as caught:
+        gfem.plot.loop(magnitude)
+    assert "real field" not in str(caught.value)
+    assert "kind='signed'" in str(caught.value)
+    modulus = gfem.plot.field3d(
+        e_complex, plotter=one, z=0.3 * UM, component="magnitude"
+    )
+    with pytest.raises(ValueError, match="magnitude") as caught:
+        gfem.plot.loop(modulus)
+    assert "real field" not in str(caught.value)
     # 2D artists and 3D actors do not mix
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots()
     try:
         image = ax.imshow(np.zeros((2, 2)))
-        with pytest.raises(TypeError, match="not both"):
+        mixed = (
+            "one loop animates either matplotlib artists or pyvista actors, not both"
+        )
+        with pytest.raises(TypeError, match=mixed):
             gfem.plot.loop(image, ey)
-        with pytest.raises(TypeError, match="not both"):
+        with pytest.raises(TypeError, match=mixed):
             gfem.plot.loop(ey, image)
         with pytest.raises(TypeError, match="animates artists drawn by"):
             gfem.plot.loop(image)
     finally:
         plt.close(fig)
     with pytest.raises(TypeError, match="animates artists drawn by"):
+        gfem.plot.loop(pv.Actor())
+    # a plain pyvista actor is told about the 3D drawing functions too
+    with pytest.raises(TypeError, match=r"field3d or gfem\.plot\.arrows3d, not Actor"):
         gfem.plot.loop(pv.Actor())
 
 
@@ -902,29 +1062,55 @@ def test_a_closed_plotter_cannot_be_saved(e_complex, make_plotter, counting):
     actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
     animation = gfem.plot.loop(actor, frames=2)
     plotter.close()
-    with pytest.raises(RuntimeError, match="plotter is closed"):
+    closed = (
+        "the scene's plotter is closed (show() closes it by default); save the loop "
+        "before show(), or show(auto_close=False)"
+    )
+    with pytest.raises(RuntimeError, match=re.escape(closed)):
         animation.save("x.gif")
 
 
+GIF_NEEDS = 'saving a scene loop needs imageio: pip install "gfem[plot]"'
+MOVIE_NEEDS = (
+    "saving a scene loop as a movie needs imageio and imageio-ffmpeg: "
+    'pip install "gfem[plot]"; or save a .gif'
+)
+
+
 @pytest.mark.parametrize(
-    ("missing", "suffix", "extra"),
+    ("missing", "suffix", "message"),
     [
-        ("imageio", ".gif", ""),
-        ("imageio", ".mp4", ""),
-        ("imageio_ffmpeg", ".mp4", "-ffmpeg"),
+        ("imageio", ".gif", GIF_NEEDS),
+        ("imageio", ".mp4", MOVIE_NEEDS),
+        ("imageio_ffmpeg", ".mp4", MOVIE_NEEDS),
     ],
 )
 def test_a_missing_writer_names_the_remedy(
-    e_complex, plotter, counting, monkeypatch, missing, suffix, extra
+    e_complex, plotter, counting, monkeypatch, missing, suffix, message
 ):
     actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
     log = counting(plotter, [actor])
-    # a None entry makes `import name` raise ImportError, as if not installed
+    # a None entry makes `find_spec(name)` return None, as if not installed
     monkeypatch.setitem(sys.modules, missing, None)
-    with pytest.raises(RuntimeError, match=f"needs imageio{extra}: pip install"):
+    with pytest.raises(RuntimeError, match=re.escape(message)):
         gfem.plot.loop(actor, frames=2).save("x" + suffix)
     assert log["opened"] == []
     assert log["frames"] == []
+
+
+def test_the_writers_are_looked_for_not_imported(
+    e_complex, plotter, counting, monkeypatch
+):
+    # The check must not pay for (or be broken by) importing the writers: with
+    # them absent from sys.modules a save still finds them and imports neither.
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    for name in ("imageio", "imageio_ffmpeg"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    gfem.plot.loop(actor, frames=2).save("x.mp4")
+    assert len(log["frames"]) == 2
+    assert "imageio" not in sys.modules
+    assert "imageio_ffmpeg" not in sys.modules
 
 
 def test_a_gif_needs_no_ffmpeg(e_complex, plotter, counting, monkeypatch):
@@ -939,9 +1125,86 @@ def test_any_suffix_but_gif_goes_to_the_movie_writer(e_complex, plotter, countin
     # the container is imageio-ffmpeg's to choose or refuse: gfem does not list them
     actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
     log = counting(plotter, [actor])
-    gfem.plot.loop(actor, frames=2).save("x.GIF")
+    gfem.plot.loop(actor, frames=2).save("x.gif")
     gfem.plot.loop(actor, frames=2).save("x.unknown")
     assert [o[0] for o in log["opened"]] == ["gif", "movie"]
+
+
+@pytest.mark.parametrize("name", ["x.GIF", "x.Gif", "dir.gif/x.gIf"])
+def test_a_gif_suffix_in_another_case_is_refused(e_complex, plotter, counting, name):
+    # pyvista's open_gif takes ".gif" only, and a movie writer would not make a GIF
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    with pytest.raises(ValueError, match=r"\.gif"):
+        gfem.plot.loop(actor, frames=2).save(name)
+    assert log["opened"] == []
+    assert log["frames"] == []
+
+
+@pytest.mark.parametrize("name", ["noext", "dir.d/noext"])
+def test_a_file_without_a_suffix_is_refused_before_a_writer_opens(
+    e_complex, plotter, counting, name
+):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    with pytest.raises(ValueError, match=r"give the loop file a suffix: \.gif, \.mp4"):
+        gfem.plot.loop(actor, frames=2).save(name)
+    assert log["opened"] == []
+
+
+def test_a_writer_the_user_opened_is_not_replaced(e_complex, plotter, counting):
+    actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
+    log = counting(plotter, [actor])
+    mine = plotter.mwriter = _Writer()
+    with pytest.raises(RuntimeError, match="writer is already open"):
+        gfem.plot.loop(actor, frames=2).save("x.gif")
+    assert log["opened"] == []
+    assert log["frames"] == []
+    assert plotter.mwriter is mine
+    assert not mine.closed
+
+
+def test_the_loop_writes_into_the_dataset_the_mapper_reads(e_complex, plotter):
+    # pyvista's mapper holds its input weakly, so the dataset the loop turns must
+    # be the one the mapper reads: also after later actors replace plotter.mesh,
+    # and when add_mesh copied the mesh (copy_mesh=True).
+    for copy in (False, True):
+        ey = gfem.plot.field3d(
+            e_complex,
+            plotter=plotter,
+            z=0.3 * UM,
+            component="y",
+            copy_mesh=copy,
+        )
+        gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM, copy_mesh=copy)
+        assert SCENES[ey].dataset is ey.mapper.dataset
+        assert "shown" in ey.mapper.dataset.point_data
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_every_frame_reaches_the_mapper_even_after_a_copy_or_a_later_actor(
+    e_complex, plotter, monkeypatch, copy
+):
+    ey = gfem.plot.field3d(
+        e_complex, plotter=plotter, z=0.3 * UM, component="y", copy_mesh=copy
+    )
+    arrows = gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM, copy_mesh=copy)
+    seen = []
+    monkeypatch.setattr(plotter, "open_gif", lambda *a, **k: None)
+    monkeypatch.setattr(
+        plotter,
+        "write_frame",
+        lambda: seen.append(
+            (
+                np.array(ey.mapper.dataset.point_data["shown"]),
+                np.array(arrows.mapper.dataset.points),
+            )
+        ),
+    )
+    gfem.plot.loop(ey, arrows, frames=4).save("x.gif")
+    # the mapper's data move between frames: a quarter turn changes both
+    assert not np.array_equal(seen[0][0], seen[1][0])
+    assert not np.array_equal(seen[0][1], seen[1][1])
 
 
 # --- tier C: the loop rendered -----------------------------------------------
@@ -951,12 +1214,6 @@ def _loop_scene(e_complex, offscreen):
     plotter = offscreen.Plotter(off_screen=True, window_size=(64, 64))
     actor = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
     return plotter, actor
-
-
-def test_a_scene_drawn_after_another_leaves_its_arrays(e_complex, plotter):
-    ey = gfem.plot.field3d(e_complex, plotter=plotter, z=0.3 * UM, component="y")
-    gfem.plot.arrows3d(e_complex, plotter=plotter, z=0.3 * UM)
-    assert "shown" in SCENES[ey].dataset.point_data
 
 
 def test_a_gif_of_four_frames_is_written(e_complex, offscreen, tmp_path):

@@ -42,14 +42,15 @@ class Scene:
     """What `gfem.plot.loop` needs of an actor of `field3d` or `arrows3d`."""
 
     plotter: weakref.ref[Any]
-    # The mesh the actor shows, kept alive: pyvista's mapper does not hold it, and
-    # a later ``add_mesh`` on the plotter empties the arrays of a mesh nothing
-    # references.
+    # The dataset the actor's mapper reads (``actor.mapper.dataset``, which is not
+    # the mesh given to ``add_mesh`` when ``copy_mesh=True``). The mapper holds its
+    # input weakly, and the plotter only keeps the last mesh it was given, so this
+    # reference keeps it alive, and the loop writes the frames into it.
     dataset: Any
     phase: float
     # False for a scene that does not oscillate (a real field, a magnitude...).
     animates: bool
-    what: str  # of the refusal message when it does not animate
+    refusal: str  # the loop's message when it does not animate
     # Only an arrows3d actor: the glyphs are rebuilt at each phase from these.
     cloud: Any = None
     vectors: Any = None
@@ -102,8 +103,8 @@ def theme(name: Literal["light", "dark"]) -> pyvista.plotting.themes.DocumentThe
     if name not in SCENE_THEMES:
         msg = f"theme is 'light' or 'dark', got {name!r}"
         raise ValueError(msg)
-    pyvista = _pyvista()
-    scene = pyvista.plotting.themes.DocumentTheme()
+    pv = _pyvista()
+    scene = pv.plotting.themes.DocumentTheme()
     scene.background = SCENE_THEMES[name]["background"]
     scene.font.color = SCENE_THEMES[name]["ink"]
     return scene
@@ -270,6 +271,44 @@ def _selection(grid: Any, field: Field, plan: _Plan, values: np.ndarray) -> Any:
     return grid if keep.all() else grid.extract_cells(np.flatnonzero(keep))
 
 
+def _merge_labels(points: np.ndarray, tol: float) -> np.ndarray:
+    """One label per point: points closer than ``tol`` share a label.
+
+    The points are snapped to a grid of cell ``tol``, and the points of one cell
+    are one vertex (`numpy.unique`). Two copies of a vertex that differ by
+    round-off can fall in neighbouring cells; the cells' first points are then
+    within ``tol`` of one another, and a KD-tree over those few representatives
+    joins them (connected components). The cost grows as the samples times a
+    logarithm, the pair search running over the distinct vertices only.
+    """
+    cells = np.floor(points / tol).astype(np.int64)
+    _, first, inverse = np.unique(cells, axis=0, return_index=True, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    reps = points[first]
+    pairs = KDTree(reps).query_pairs(tol, output_type="ndarray")
+    n = len(reps)
+    graph = coo_matrix(
+        (np.ones(len(pairs), bool), (pairs[:, 0], pairs[:, 1])), shape=(n, n)
+    )
+    return connected_components(graph, directed=False)[1][inverse]
+
+
+def _outer_faces(
+    points: np.ndarray, tets: np.ndarray, diagonal: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """The faces of ``tets`` that no other tetrahedron has, and their tetrahedra.
+
+    Faces are compared through the merged vertices of `_merge_labels` at the
+    distance ``MERGE * diagonal``.
+    """
+    labels = _merge_labels(points, MERGE * diagonal)
+    every = tets[:, TET_FACES].reshape(-1, 3)
+    key = np.sort(labels[every], axis=1)
+    _, inverse, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    outer = counts[inverse.reshape(-1)] == 1
+    return every[outer], np.repeat(np.arange(len(tets)), 4)[outer]
+
+
 def _skin(pv: Any, sub: Any) -> Any:
     """The outer surface of the sample cells, each face keeping its own cell's values.
 
@@ -284,20 +323,7 @@ def _skin(pv: Any, sub: Any) -> Any:
     else:
         tets = np.asarray(sub.cells_dict[pv.CellType.TETRA])
         diagonal = float(np.linalg.norm(np.ptp(points, axis=0)))
-        pairs = KDTree(points).query_pairs(MERGE * diagonal, output_type="ndarray")
-        n = len(points)
-        graph = coo_matrix(
-            (np.ones(len(pairs), bool), (pairs[:, 0], pairs[:, 1])), shape=(n, n)
-        )
-        labels = connected_components(graph, directed=False)[1]
-        every = tets[:, TET_FACES].reshape(-1, 3)
-        key = np.sort(labels[every], axis=1)
-        _, inverse, counts = np.unique(
-            key, axis=0, return_inverse=True, return_counts=True
-        )
-        outer = counts[inverse.reshape(-1)] == 1
-        faces = every[outer]
-        owner = np.repeat(np.arange(len(tets)), 4)[outer]
+        faces, owner = _outer_faces(points, tets, diagonal)
     used = np.unique(faces)
     skin = pv.PolyData.from_regular_faces(points[used], np.searchsorted(used, faces))
     for name in sub.point_data:
@@ -350,7 +376,9 @@ def field3d(
     (the modulus, so that a still and a loop share one scale); a quantity
     starting with ``"|"`` is a ``"magnitude"``, from 0 to :math:`\max|F|`; a real
     quantity in kelvin is a ``"temperature"``, over its range; any other real
-    value is ``"signed"``. The limits are taken over the drawn points only. Colours
+    value is ``"signed"``. The limits are taken over the drawn points only (of
+    this actor: actors that share a scalar-bar title share one bar, and pyvista
+    widens the colour range of that bar to cover them all). Colours
     come from the ``gfem_<kind>`` ramps, their ``_dark`` siblings when the ink of
     the plotter's theme is light (see `gfem.plot.theme`). Where a phase is
     masked, the points take the ramp's bad colour.
@@ -439,12 +467,16 @@ def field3d(
     bar = {"title": label, **kwargs.pop("scalar_bar_args", {})}
     merged: dict[str, Any] = {**options, "scalar_bar_args": bar, **kwargs}
     actor = plotter.add_mesh(drawn, **merged)
+    animates = bool(field.is_complex) and plan.kind == "signed"
+    if not field.is_complex:
+        refusal = "a real field does not oscillate; loop a complex field"
+    else:
+        refusal = (
+            f"a {plan.kind} scene does not oscillate; draw a component of the "
+            "complex field with kind='signed' to loop it"
+        )
     SCENES[actor] = Scene(
-        weakref.ref(plotter),
-        drawn,
-        phase,
-        plan.is_complex and plan.kind == "signed",
-        f"a {plan.kind} scene" if plan.is_complex else "a real field",
+        weakref.ref(plotter), actor.mapper.dataset, phase, animates, refusal
     )
     return actor
 
@@ -552,10 +584,10 @@ def arrows3d(
     actor = plotter.add_mesh(glyphs, **merged)
     SCENES[actor] = Scene(
         weakref.ref(plotter),
-        glyphs,
+        actor.mapper.dataset,
         phase,
         field.is_complex,
-        "a real field",
+        "a real field does not oscillate; loop a complex field",
         cloud,
         vectors,
         factor,
