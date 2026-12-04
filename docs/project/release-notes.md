@@ -10,14 +10,17 @@ Results and files:
 - **Faster mesh import.** `gfem.Mesh.from_gmsh` matches surface triangles to
   their tetrahedra about three times faster with half the memory, and 2D meshes
   their lines five times faster; the mesh it builds is unchanged
-  ({doc}`../recipes/distributed-solve`).
+  ({doc}`../recipes/prepare-a-mesh`).
 
 Distributed solves:
 
 - **BDDC's coarse problem follows the nodes.** With `bddc_gmres` on the MPI PETSc
-  stack, gfem factors BDDC's coarse problem on seven ranks per node whatever the
-  ranks per node; at 28 ranks per node nothing changes, and fewer ranks per node
-  no longer shrink the coarse share ({doc}`../recipes/distributed-solve`).
+  stack, gfem factors BDDC's coarse problem on the even layout nearest seven ranks
+  per node whatever the ranks per node; at 28 ranks per node nothing changes, and
+  fewer ranks per node no longer leave the coarse problem fewer ranks. On one node,
+  below 28 ranks, the coarse problem may take more ranks than before; on a stock
+  stack, switch to sequential METIS for large coarse problems
+  ({doc}`../recipes/distributed-solve`).
 - **`direct` on many nodes.** The layout advice adds fewer ranks per node with
   more threads when MUMPS runs out of memory or time, and a MUMPS workspace retry
   across ranks now logs a warning that says so ({ref}`distributed-layout`).

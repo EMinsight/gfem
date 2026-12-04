@@ -179,6 +179,9 @@ def _take_route(route):
         bddc._coarse_on_mumps = lambda *_, **__: False
         return
     kind = coarse.CAPPED if route == CAPPED else coarse.STOCK
+    patched = THRESHOLDS.get(route, {"reduction": None, "stack_kind": None})
+    for name in patched:  # a rename must fail here, not patch a name nothing reads
+        assert hasattr(coarse, name), name
     coarse.stack_kind = lambda _comm: kind
     if route in THRESHOLDS:
         for name, value in THRESHOLDS[route].items():
