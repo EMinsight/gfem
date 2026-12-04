@@ -241,9 +241,6 @@ nitpick_ignore = [
     # meshio publishes no objects.inv.
     ("py:class", "meshio.Mesh"),
     ("py:obj", "meshio.Mesh"),
-    # autoapi resolves the return annotation of gfem.plot.theme against the
-    # function's own scope, where the local ``pyvista`` import shadows the module.
-    ("py:class", "theme.pyvista"),
 ]
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
