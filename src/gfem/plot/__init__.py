@@ -27,6 +27,17 @@ Example::
         image = gfem.plot.field(s, ax=top)
         gfem.plot.spectrum(result.s, ax=bottom, wavelength=True)
     gfem.plot.loop(image).save("ey.mp4")
+
+A field is also drawn in 3D on a pyvista plotter, its outer surface or a cut plane
+with `field3d`, arrows on a plane with `arrows3d`, in the light or dark scene
+theme of `theme`; `loop` saves a scene over one period as a GIF or movie::
+
+    import pyvista as pv
+
+    plotter = pv.Plotter(theme=gfem.plot.theme("dark"))
+    ey = gfem.plot.field3d(e, plotter=plotter, z=0.11e-6, component="y")
+    gfem.plot.arrows3d(e, plotter=plotter, z=0.11e-6)
+    gfem.plot.loop(ey).save("scene.gif")
 """
 
 try:
@@ -36,8 +47,18 @@ except ImportError as err:
 
 from gfem.plot._colormaps import register
 from gfem.plot._draw import arrows, field, spectrum
-from gfem.plot._loop import loop
+from gfem.plot._loop import SceneLoop, loop
+from gfem.plot._scene import arrows3d, field3d, theme
 
 register()
 
-__all__ = ["arrows", "field", "loop", "spectrum"]
+__all__ = [
+    "SceneLoop",
+    "arrows",
+    "arrows3d",
+    "field",
+    "field3d",
+    "loop",
+    "spectrum",
+    "theme",
+]

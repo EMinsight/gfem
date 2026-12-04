@@ -336,7 +336,7 @@ class Field:
     def to_pyvista(self) -> Any:
         """The field as a ``pyvista.UnstructuredGrid`` (see `to_meshio`).
 
-        Needs the optional ``viz`` extra: ``pip install "gfem[viz]"``.
+        Needs the optional ``plot`` extra: ``pip install "gfem[plot]"``.
 
         Raises:
             gfem.DistributedUnsupportedError: The field is a piece across ranks.
@@ -346,7 +346,7 @@ class Field:
             pyvista = importlib.import_module("pyvista")
         except ImportError:
             raise ImportError(
-                'to_pyvista needs pyvista: pip install "gfem[viz]".'
+                'to_pyvista needs pyvista: pip install "gfem[plot]".'
             ) from None
         return pyvista.from_meshio(self.to_meshio())
 

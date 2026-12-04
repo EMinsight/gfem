@@ -250,6 +250,7 @@ intersphinx_mapping = {
     "xarray": ("https://docs.xarray.dev/en/stable", None),
     "skrf": ("https://scikit-rf.readthedocs.io/en/latest", None),
     "matplotlib": ("https://matplotlib.org/stable", None),
+    "pyvista": ("https://docs.pyvista.org", None),
 }
 # --- end API reference ----------------------------------------------------------
 
@@ -296,7 +297,6 @@ gfem_extras = (
     "mkl",
     "cuda12",
     "xarray",
-    "viz",
     "plot",
     "mpi",
     "log",

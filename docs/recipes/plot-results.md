@@ -1,8 +1,8 @@
 # Plot fields and spectra
 
 Read a solved field on a line or a plane as arrays, draw it with matplotlib in
-gfem's colours, plot S against frequency, and save the field oscillating over
-one period as a GIF. The device is the line of {doc}`solve-a-device`.
+gfem's colours, plot S against frequency, draw it in 3D, and save the field
+oscillating over one period as a GIF. The device is the line of {doc}`solve-a-device`.
 
 ```bash
 pip install "gfem[plot]"
@@ -15,6 +15,8 @@ pip install "gfem[plot]"
 | in-plane vectors | `gfem.plot.arrows(sample, ax=ax)` |
 | S against frequency | `gfem.plot.spectrum(s, ax=ax)` |
 | the field over a period | `gfem.plot.loop(image).save("ez.gif")` |
+| a field in 3D | `gfem.plot.field3d(e, plotter=p, z=...)` |
+| 3D arrows, a scene theme | `gfem.plot.arrows3d(e, plotter=p, z=...)`, `gfem.plot.theme("dark")` |
 
 ## A result to plot
 
@@ -179,11 +181,49 @@ either, `save` raises `RuntimeError` and says so.
 animation.save("ez.mp4")
 ```
 
+## 3D scenes
+
+`gfem.plot.field3d` draws a {py:obj}`gfem.Field` on a PyVista plotter you own:
+the outer surface of the regions, or, with one of `x`, `y`, `z`, the cut plane
+through them. `gfem.plot.arrows3d` draws the vector
+$\mathrm{Re}(\mathbf{F} e^{i\phi})$ on a cut plane, one arrow per grid point,
+with a scale fixed so no instant of a period overshoots. Both follow the
+plotter's ink for their colour ramp, so `gfem.plot.theme("light")` or
+`gfem.plot.theme("dark")` on the plotter is the whole style; nothing global
+changes. `loop` takes the scene actors and `save` writes one period, a GIF or,
+with another suffix, a movie.
+
+```python
+import pyvista as pv
+
+plotter = pv.Plotter(
+    off_screen=True, window_size=(480, 320), theme=gfem.plot.theme("dark")
+)
+ez = gfem.plot.field3d(e, plotter=plotter, z=0.5e-3, component="z")
+arrows3d = gfem.plot.arrows3d(e, plotter=plotter, z=0.5e-3)
+scene = gfem.plot.loop(ez, arrows3d, frames=8)
+scene.save("scene.gif")
+```
+
+Frame 0 is the still scene and the loop leaves the plotter on it. A movie needs
+ffmpeg, as for the MP4 above; a closed plotter raises `RuntimeError`.
+
+## Export a scene
+
+One HTML file, with the viewer inside, opens offline in a browser:
+
+```python
+plotter.trame.export_html("scene.html")
+```
+
+A light and a dark version are two plotters, one per theme.
+
 ## Limits
 
 - Planes and lines parallel to the axes only. For an oblique cut build the
   points and call `Field.at`.
-- 2D drawing with matplotlib; there is no 3D view here yet.
+- 3D scenes draw on a PyVista plotter and show a cut plane or the outer
+  surface, not a volume.
 - A traced value (under `jax.jit` or `jax.grad`) cannot be sampled: a figure
   needs numbers.
 

@@ -110,8 +110,7 @@ An extra goes in brackets after `gfem` in the same install line:
 | `mkl` | A faster CPU direct solver (Intel MKL PARDISO) for `linear_solver="direct"`, with the same results. Intel's licence forbids hosted (SaaS) use: read {doc}`project/licence` before you install it. | Linux x86_64, Windows x86_64 |
 | `cuda12` | The direct solver on an NVIDIA GPU (cuDSS); see {doc}`recipes/gpu-direct-solver`. Use `cuda13` instead for CUDA 13; install one of the two, not both. | Linux x86_64, Windows x86_64 |
 | `xarray` | Results as xarray datasets (`.to_xarray()`). | all |
-| `viz` | Fields as PyVista grids (`.to_pyvista()`). | all |
-| `plot` | matplotlib, for {py:obj}`gfem.plot` plots and its light and dark styles. | all |
+| `plot` | matplotlib, PyVista and trame: {py:obj}`gfem.plot` plots and 3D scenes, their light and dark styles, loops as GIF or movie, offline scene export and `.to_pyvista()`. | all |
 | `mpi` | One driven, electrostatic or eigenmode solve across the ranks of an MPI job; Open MPI comes from your machine. See {doc}`recipes/distributed-solve`. | Linux x86_64 |
 | `log` | Coloured log lines and progress rows while a solve runs; see {doc}`recipes/watch-a-solve`. | all |
 | `sax` | SAX, to place solves in SAX circuits ({py:obj}`gfem.SaxComponent`); gfem builds the S dictionary without it. | all |
@@ -119,7 +118,7 @@ An extra goes in brackets after `gfem` in the same install line:
 | `gmsh` | gmsh, to mesh and differentiate a parametric model you draw ({doc}`recipes/cad-parameter-gradient`). On Linux the gmsh wheel needs system OpenGL and X11 libraries. | all |
 
 On a platform outside its list, an extra installs nothing and gfem solves with
-the plain install's CPU solvers.
+the plain install's CPU solvers. `viz` is an older name for `plot` and installs the same.
 
 PETSc and SLEPc solvers are not an extra: they need a source build, which
 {doc}`one script <recipes/petsc-slepc>` does.
