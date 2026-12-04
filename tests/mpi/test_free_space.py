@@ -388,6 +388,41 @@ def test_the_incident_field_parameter_gradient_across_ranks_is_one_process_s(box
         assert error < GRADIENT_GATE, f"the {name} gradient off by {error:.3g}"
 
 
+def _tabulated_waves(path):
+    """A plane wave's port waves from its function and from its table, one solve."""
+    model = fs.scatterer_model(path, field=True)
+    parameters = {"theta": 0.4, "amplitude": 1.0}
+    function = gfem.IncidentField("f", ipc.plane_wave, parameters=parameters)
+    # each rank tabulates serially on the whole mesh and looks up its own points
+    table = gfem.IncidentField("t", ipc.plane_wave, parameters=parameters).tabulate(
+        model, F
+    )
+    result = gfem.solve(
+        model,
+        gfem.Driven(F, excite=(), sources=(function, table)),
+        options=_options(),
+    )
+    return np.asarray(result.port_waves)
+
+
+@needs_stack
+def test_a_tabulated_field_across_ranks_is_its_function_s(box):
+    waves = on_ranks(_tabulated_waves, box, ranks=RANKS, limit=600)[0]
+    one = _tabulated_waves(box)
+    function, table = waves[..., 0], waves[..., 1]
+    assert np.abs(one[..., 0]).max() > 0
+    # the two columns carry loads equal bit for bit (the table holds the
+    # function's values at the same points); they differ by the per-column
+    # round-off of the rank-split direct solve, the measurements' GATE
+    for name, got, want in (
+        ("its function on ranks", table, function),
+        ("one process's function", table, one[..., 0]),
+    ):
+        error = _relative(got, want)
+        print(f"ranks={RANKS} tabulated waves vs {name} error={error:.3g}")  # noqa: T201
+        assert error < GATE, f"off {name} by {error:.3g} relative"
+
+
 # --- the gradient by the node coordinates ---------------------------------------------
 
 
