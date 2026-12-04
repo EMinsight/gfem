@@ -754,7 +754,7 @@ def floquet_face(
         pairs=(p1, p2),
         area=area,
         h_face=float(np.linalg.norm(nodes[e[:, 0]] - nodes[e[:, 1]], axis=1).max()),
-        distance=_distance(model, region, origin, normal),
+        distance=_distance(model, region, origin, normal, surface),
     )
 
 
@@ -1183,9 +1183,13 @@ def half_space_leaves(material: Material | MaterialField) -> tuple[Any, ...]:
 
 
 def _distance(
-    model: Model, region: str, origin: np.ndarray, normal: np.ndarray
+    model: Model, region: str, origin: np.ndarray, normal: np.ndarray, surface: str
 ) -> float:
-    """d, m: see `FloquetFace.distance`."""
+    """d, m: see `FloquetFace.distance`; ``surface`` is the face itself.
+
+    The face is not a scatterer even before it has a port: a model that only
+    declares its pairs (`floquet_ports`) leaves it as an unnamed face.
+    """
     mesh = model.mesh
     x = mesh.imported_nodes
     active = model._domain.active  # noqa: SLF001
@@ -1193,7 +1197,7 @@ def _distance(
     other = active & (mesh.tetrahedron_tags != tag)
     nodes = [mesh.tetrahedra[other].ravel()]
     skip = {s for b in model.boundaries if isinstance(b, Periodic) for s in b.surfaces}
-    skip |= {p.surface for p in floquet_ports_in(model.ports)}
+    skip |= {p.surface for p in floquet_ports_in(model.ports)} | {surface}
     named = [
         s
         for item in (*model.boundaries, *model.ports)
