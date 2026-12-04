@@ -2341,13 +2341,17 @@ class DrivenRule:
             ndof=ndof,
             n_fields=len(self.kept) * len(self.columns),
             reduced=self._padded_size() if self.adaptive else None,
-            complex_z_ref=complex_reference(model.ports, self._floquet_may_absorb()),
+            complex_z_ref=complex_reference(
+                model.ports, self._floquet_may_absorb(model)
+            ),
             n_sources=len(self.sources),
             n_dipoles=len(self.emitting),
         )
 
-    def _floquet_may_absorb(self) -> bool:
+    def _floquet_may_absorb(self, model: Model) -> bool:
         """Whether a Floquet surface's medium may absorb (its structure)."""
+        if not _floquet.floquet_surfaces(model.ports):
+            return False  # no Floquet face: nothing to read, traced or not
         faces = (
             [face for face, _ in self._faces.values()]
             if self._faces
@@ -4523,6 +4527,7 @@ class DrivenRule:
                     propagating=r.propagating[:, o],
                     theta=r.theta[:, o],
                     phi=r.phi[:, o],
+                    reads=r.propagating[:, o],  # a lossless medium: where it propagates
                 )
         return out
 
