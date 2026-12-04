@@ -3454,7 +3454,11 @@ class DrivenRule:
                 omega,
                 adjoint=adjoint[:, columns],
                 solution=x[:, columns],
-                power=None if ct_p is None else np.asarray(ct_p[n]),
+                power=(
+                    None
+                    if ct_p is None
+                    else sources.dipole_cotangent(np.asarray(ct_p[n]))
+                ),
             )
         self._explicit_problem[FREQUENCY_KIND][n] += 2 * math.pi * term
 
@@ -3509,7 +3513,11 @@ class DrivenRule:
                 omega,
                 adjoint=adjoint[:, positions],
                 solution=x[:, positions],
-                power=np.zeros(len(positions)) if ct_p is None else ct_p,
+                power=(
+                    np.zeros(len(positions))
+                    if ct_p is None
+                    else sources.dipole_cotangent(ct_p)
+                ),
                 comm=self.comm,
             )
         else:
@@ -4015,7 +4023,9 @@ class DrivenRule:
             omega,
             adjoint=adjoint[:, positions],
             solution=x[:, positions],
-            power=np.zeros(len(positions)) if ct is None else np.asarray(ct),
+            power=(
+                np.zeros(len(positions)) if ct is None else sources.dipole_cotangent(ct)
+            ),
             comm=self.comm,
         )
         held = getattr(self, "_explicit_nodes", None)

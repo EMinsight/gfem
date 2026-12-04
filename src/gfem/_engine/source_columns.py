@@ -304,16 +304,40 @@ class SourceColumns:
                 found.extend(zip(positions, power, strict=True))
         return np.array([p for _, p in sorted(found)], float)
 
+    def dipole_cotangent(self, cotangent: np.ndarray) -> np.ndarray:
+        """The dipole and current entries of a cotangent on `emitted_power`.
+
+        `emitted_power` has one entry per emitter (dipoles, currents and
+        polarization sources, in source order); the point loads' columns are
+        the dipoles' and currents' only. Each is mapped to the rank of its
+        position among the emitters' positions, so a polarization source
+        placed before a dipole does not shift the dipole's entry.
+        """
+        found = self.dipoles
+        if found is None:
+            return np.zeros(0)
+        emitters = sorted(
+            p
+            for positions, loads in self.kinds
+            if getattr(loads, "emitted_power", None) is not None
+            for p in positions
+        )
+        ranks = [emitters.index(p) for p in found[0]]
+        return np.asarray(cotangent)[..., ranks]
+
     def power_loads(self, omega: float, cotangent: np.ndarray) -> np.ndarray:
         """``(N, n_sources)``: the cotangent on ``x`` of one on the emitted power.
 
-        Zero in the other sources' columns (`PointLoads.power_loads`).
+        ``cotangent`` has `emitted_power`'s entries. Zero in the other
+        sources' columns (`PointLoads.power_loads`).
         """
         out = np.zeros((self.ndof, len(self.names)), complex)
         found = self.dipoles
         if found is not None:
             positions, loads = found
-            out[:, positions] = loads.power_loads(omega, cotangent)
+            out[:, positions] = loads.power_loads(
+                omega, self.dipole_cotangent(cotangent)
+            )
         return out
 
     def adjoint_loads(self, omega: float) -> np.ndarray:
@@ -354,7 +378,9 @@ class SourceColumns:
         found = self.dipoles
         if found is not None:
             positions, loads = found
-            scale = np.asarray(cotangent, float) * loads.power_scale(omega)
+            scale = np.asarray(
+                self.dipole_cotangent(cotangent), float
+            ) * loads.power_scale(omega)
             c = np.conj(loads.coefficients(omega)) * scale
             out[:, positions] = 1j * np.conj(projected) * c[None, :]
         return out
