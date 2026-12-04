@@ -2530,7 +2530,6 @@ class DrivenRule:
             self._adaptive_incident_unsupported,
             self._mpi_bloch_unsupported,
             self._port_face_unsupported,
-            self._half_space_unsupported,
         ):
             reason = check(kind)
             if reason is not None:
@@ -2581,28 +2580,6 @@ class DrivenRule:
             f"{what} are not available on an adaptive sweep with the incident "
             f"field {self.incident[0].name!r} in this version: {why}. Solve "
             f'sweep="uniform", or {remedy} in jax.lax.stop_gradient'
-        )
-
-    def _half_space_unsupported(self, kind: tuple) -> str | None:
-        """Why a Floquet half-space's medium cannot be differentiated, or ``None``.
-
-        The eps_r, mu_r and loss (``tan_delta``, ``conductivity``) of a region
-        behind a Floquet surface differentiate (`_add_medium_terms`; the loss
-        leaves and a complex leaf only where the medium loses at every
-        frequency, which the backward checks on the values). The parameters
-        of a permittivity law do not: the orders' derivative moves the values
-        the medium holds, and a law's value at each frequency is a function of
-        parameters it does not differentiate.
-        """
-        if kind[0] != "law" or kind[1] not in self.half_spaces:
-            return None
-        surface = self.half_spaces[kind[1]][0]
-        return (
-            f"the permittivity law's parameters of region {kind[1]!r}, the "
-            f"half-space medium behind Floquet surface {surface!r}, have no "
-            "derivative in this version: the diffraction orders follow the law's "
-            "value at each frequency, which the derivative of the orders does "
-            "not differentiate; wrap the input in jax.lax.stop_gradient"
         )
 
     def _wave_vector_unsupported(self) -> str | None:
