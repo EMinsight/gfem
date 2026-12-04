@@ -23,6 +23,7 @@ domain, not of the load):
 Measured values are in the comments of each case.
 """
 
+import itertools
 import math
 
 import free_space_cases as fsc
@@ -128,7 +129,6 @@ def test_t_line_a_line_current_emits_the_power_of_its_array_factor(tmp_path, eps
     for line in lines:
         got = float(result.emitted_power[line.name][0])
         exact = line_power(kls[line.name], k, eps_r)
-        print("T-line", eps_r, line.name, got / exact - 1)
         assert got == pytest.approx(exact, rel=REL_LINE, abs=0), line.name
 
 
@@ -210,6 +210,20 @@ def sheet_result(guide):
     return gfem.solve(guide, problem, options=OPTIONS)
 
 
+#: Gates of the sheet in the guide, each the measured error times 3 (order 3,
+#: h = 0.1 um, 20 cells per wavelength along the guide). Measured, on the grid
+#: plane / off it: the power -> 2.6e-10 / -5.0e-5; a port wave's |a|^2 against
+#: P/2 -> 7.8e-10 / 2.4e-9; E_y against the TEM wave 2.4e-4 / 5.7e-4, the
+#: other components over the wave 1.2e-3 / 6.4e-4.
+REL_SHEET_POWER = 1.5e-4
+#: The waves of the ports carry the accuracy of the wave ports' modes,
+#: ``SolverOptions.port_mode_tolerance`` = 1e-6, not the mesh's: the measured
+#: 2.4e-9 is the eigensolver's converged value, which differs by platform.
+REL_SHEET_WAVE = 1e-6
+REL_SHEET_FIELD = 1.7e-3
+REL_SHEET_STRAY = 3.6e-3
+
+
 @pytest.mark.parametrize("name", list(PLANES))
 def test_t_sheet_a_sheet_across_a_guide_launches_the_tem_wave_both_ways(
     sheet_result, name
@@ -222,23 +236,32 @@ def test_t_sheet_a_sheet_across_a_guide_launches_the_tem_wave_both_ways(
     waves = [complex(result.port_wave(p, name)[0]) for p in ("end1", "end2")]
     z = (np.array([-0.7, -0.4, 0.45, 0.8]) + PLANES[name]) * UM
     points = np.array([(x, y, zz) for zz in z for x, y in xy])
-    expected = np.repeat(
-        -ETA0 * density / 2 * np.exp(-1j * k * np.abs(z - z0)), len(xy)
-    )
+    wave = -ETA0 * density / 2 * np.exp(-1j * k * np.abs(z - z0))
+    expected = np.repeat(wave, len(xy))
     field = np.asarray(result.e_field(fsc.F0, name).at(points))
     exact = ETA0 * abs(density) ** 2 * (A * UM) * (B * UM) / 4
-    print("T-sheet", name, power / exact - 1)
-    print("T-sheet waves", name, [abs(w) ** 2 / (power / 2) - 1 for w in waves])
-    print("T-sheet field", name, np.abs(field[:, 1] / expected - 1).max())
-    print(
-        "T-sheet offaxis", name, np.abs(field[:, [0, 2]]).max() / np.abs(expected).max()
-    )
+    assert power == pytest.approx(exact, rel=REL_SHEET_POWER, abs=0)
+    for w in waves:
+        assert abs(w) ** 2 == pytest.approx(exact / 2, rel=REL_SHEET_WAVE, abs=0)
+    np.testing.assert_allclose(field[:, 1], expected, rtol=REL_SHEET_FIELD, atol=0)
+    stray = np.abs(field[:, [0, 2]]).max() / np.abs(wave).max()
+    assert stray <= REL_SHEET_STRAY
 
 
 # --- T-recip ------------------------------------------------------------------------
 
 
 def test_t_recip_a_line_along_mesh_edges_and_a_dipole_are_reciprocal(tmp_path):
+    """:math:`i\\omega\\,p\\cdot E_L(r_0) = I\\int_C \\hat t\\cdot E_p\\,dl`.
+
+    The discrete operator is complex symmetric, so the two sides are one
+    number in exact arithmetic: they differ by the direct solver's round-off,
+    :math:`\\kappa\\varepsilon` with :math:`\\kappa \\lesssim 10^5` at
+    :math:`h = \\lambda/5`, order 3 (2e-11), and the field reads add a few
+    :math:`\\varepsilon`. Gate 1e-8; measured 1.4e-14. The line integral is
+    by 3 Gauss points on each of the line's grid edges, exact for the
+    degree-3 tangential field along an edge.
+    """
     mesh = gfem.Mesh.from_gmsh(_box(tmp_path / "box.msh"))
     model = _model(mesh)
     current = 0.8 - 0.3j
@@ -259,20 +282,23 @@ def test_t_recip_a_line_along_mesh_edges_and_a_dipole_are_reciprocal(tmp_path):
     left = 1j * omega * (moment @ e_line)
     xi, w = np.polynomial.legendre.leggauss(3)
     total = 0.0
-    for a, b in zip(z_edges[:-1], z_edges[1:], strict=True):
+    for a, b in itertools.pairwise(z_edges):
         z = (a + b) / 2 + (b - a) / 2 * xi
         points = np.stack([np.full(3, 0.4 * UM), np.full(3, 0.6 * UM), z], axis=1)
         e_probe = np.asarray(result.e_field(fsc.F0, "probe").at(points))
         total += (b - a) / 2 * np.sum(w * e_probe[:, 2])
-    right = current * total
-    print("T-recip", abs(left / right - 1))
-    assert left == pytest.approx(right, rel=1e-8, abs=0)
+    assert left == pytest.approx(current * total, rel=1e-8, abs=0)
 
 
 # --- port waves by reciprocity, adaptive sweep -------------------------------------
 
 
-def test_port_waves_by_reciprocity_equal_the_solved_columns(guide, sheet_result):
+def test_port_waves_by_reciprocity_equal_the_solved_columns(guide):
+    """A reciprocal port wave is :math:`g_i^T A^{-1} b` with the port's own
+    solve :math:`A^{-1} g_i`, the solved one :math:`g_i^T (A^{-1} b)`: the same
+    number to direct-solver round-off (:math:`\\kappa\\varepsilon \\lesssim
+    2\\times10^{-11}`). Gate 1e-8; measured 1e-13.
+    """
     sources = [*_sheets(), _feed()]
     solved = gfem.solve(
         guide, gfem.Driven(fsc.F0, excite=(), sources=sources), options=OPTIONS
@@ -286,21 +312,23 @@ def test_port_waves_by_reciprocity_equal_the_solved_columns(guide, sheet_result)
         for port in ("end1", "end2"):
             a = complex(solved.port_wave(port, source.name)[0])
             b = complex(reciprocal.port_wave(port, source.name)[0])
-            print("T-recip-ports", source.name, port, abs(a), abs(b / a - 1))
+            assert b == pytest.approx(a, rel=1e-8, abs=0), (source.name, port)
 
 
 def test_adaptive_sweep_emitted_power_equals_the_uniform_sweeps(guide):
+    """Gate: ``SolverOptions.adaptive_tolerance`` (1e-3), the sweep's target."""
     sources = [*_sheets(), _feed()]
-    band = tuple(np.linspace(0.95, 1.05, 9) * fsc.F0)
+    band = tuple(np.linspace(0.8, 1.2, 17) * fsc.F0)
+    options = OPTIONS
     uniform = gfem.solve(
-        guide, gfem.Driven(band, excite=(), sources=sources), options=OPTIONS
+        guide, gfem.Driven(band, excite=(), sources=sources), options=options
     )
     adaptive = gfem.solve(
         guide,
         gfem.Driven(band, excite=(), sources=sources, sweep="adaptive"),
-        options=OPTIONS,
+        options=options,
     )
     for source in sources:
         a = np.asarray(uniform.emitted_power[source.name])
         b = np.asarray(adaptive.emitted_power[source.name])
-        print("T-adaptive", source.name, np.abs(b / a - 1).max())
+        np.testing.assert_allclose(b, a, rtol=OPTIONS.adaptive_tolerance, atol=0)
