@@ -428,47 +428,86 @@ def _surface_derivatives(
 class MediumDerivatives:
     r"""The derivatives of one surface's order scalars along its medium.
 
-    Along :math:`p\in\{\varepsilon_r,\mu_r\}` of the half-space behind the
-    surface (`medium_derivatives`).
+    Along one leaf of the half-space behind the surface, in one direction of
+    the complex plane (`medium_derivatives`).
 
     Attributes:
         coupling: The surface's coupling.
         orders: The surface's order table.
         tangent: The derivative of the exterior scalars
             (`ExteriorTangent`, 1/m, not scaled to file units).
-        dw: :math:`\partial w` of the Robin weight :math:`w=\sqrt{\varepsilon_r/
-            \mu_r}`.
-        w: :math:`w`.
+        dw: :math:`\partial w` of the Robin weight per frequency of the order
+            table, ``(n_f,)``: real in a lossless medium, complex in an
+            absorbing one.
+        w: The Robin weight :math:`w` itself, ``(n_f,)`` (:math:`\sqrt{\varepsilon_r/
+            \mu_r}` in a lossless medium).
     """
 
     coupling: FloquetSurfaceCoupling
     orders: SurfaceOrders
     tangent: ExteriorTangent
-    dw: float
-    w: float
+    dw: np.ndarray
+    w: np.ndarray
+
+
+#: The leaves whose derivative needs a medium that loses at every frequency.
+LOSS_PROPS = ("tan_delta", "conductivity")
 
 
 def medium_derivatives(
-    surface_orders: SurfaceOrders, coupling: FloquetSurfaceCoupling, prop: str
+    surface_orders: SurfaceOrders,
+    coupling: FloquetSurfaceCoupling,
+    prop: str,
+    direction: complex = 1.0,
+    *,
+    strict: bool = False,
 ) -> MediumDerivatives:
     r"""The order scalars' derivatives with respect to the medium behind a surface.
 
-    One ``jax.jvp`` of `gfem._floquet_exterior.exterior_scalars` along
-    :math:`p\in\{\varepsilon_r,\mu_r\}` of the isotropic half-space: both
-    its tangential and its normal value move by 1. The orders' in-plane wave
-    vectors, polarization references and projections do not move.
+    One ``jax.jvp`` of `gfem._floquet_exterior.exterior_scalars` along a leaf
+    of the isotropic half-space (`gfem._floquet.FloquetFace.value_tangent`):
+    :math:`\varepsilon_r` or :math:`\mu_r` (both its tangential and its normal
+    value move together), :math:`\tan\delta` or :math:`\sigma`. The orders'
+    in-plane wave vectors, polarization references and projections do not
+    move. A complex leaf is moved along :math:`1` (its real part) and along
+    :math:`i` (its imaginary part), one call each.
+
+    A loss leaf (``tan_delta``, ``conductivity``) and a complex leaf
+    (``strict``) are differentiated only where the medium loses strictly,
+    :math:`\mathrm{Im}(\varepsilon\mu)<0` at every frequency: at zero loss the
+    medium sits on the edge of the passive set, where the rows that read grow
+    as :math:`\sqrt{\text{loss}}` and the derivative is infinite.
 
     Args:
         surface_orders: The surface's order table (all its frequency rows).
         coupling: The surface's coupling (its ports and columns).
-        prop: ``"eps_r"`` or ``"mu_r"``.
+        prop: ``"eps_r"``, ``"mu_r"``, ``"tan_delta"`` or ``"conductivity"``.
+        direction: ``1`` or ``1j``: the direction in the leaf's complex plane.
+        strict: Whether the strictly lossy set is required (set for a complex
+            leaf; a loss leaf always requires it).
 
     Raises:
         NonDifferentiableError: A modelled order has :math:`\gamma_o=0` exactly
-            at a frequency: the derivative is infinite there, and the forward
-            carries the order as a constraint row.
+            at a frequency (the derivative is infinite there, and the forward
+            carries the order as a constraint row), or the leaf is a loss or
+            a complex one and the medium does not lose at every frequency.
     """
     face = surface_orders.face
+    if strict or prop in LOSS_PROPS:
+        eps, mu = (
+            np.asarray(surface_orders.exterior_inputs[2]),
+            np.asarray(surface_orders.exterior_inputs[4]),
+        )
+        if not np.all((eps * mu).imag < 0):
+            raise NonDifferentiableError(
+                f"the {prop} of region {face.region!r}, the half-space behind "
+                f"Floquet surface {face.surface!r}, has no derivative where the "
+                "medium does not lose at every frequency: at zero loss the "
+                "orders' rows grow as the square root of the loss, so the "
+                "derivative is infinite. Give the medium a loss (tan_delta or "
+                "conductivity above 0) at every frequency, or wrap the input "
+                "in jax.lax.stop_gradient"
+            )
     _guard_grazing(
         surface_orders,
         f"the medium behind Floquet surface {face.surface!r} (its {prop})",
@@ -476,10 +515,11 @@ def medium_derivatives(
         f"region's {prop} in jax.lax.stop_gradient",
     )
     primals = surface_orders.exterior_inputs
-    # eps_t and eps_n, or mu_t and mu_n: the half-space is isotropic
-    moved = (2, 3) if prop == "eps_r" else (4, 5)
+    d_eps, d_mu = face.value_tangent(prop, surface_orders.rows.frequency, direction)
+    # the half-space is isotropic: the tangential and the normal value move together
+    moved = {2: d_eps, 3: d_eps, 4: d_mu, 5: d_mu}
     tangents = tuple(
-        np.ones_like(np.asarray(x, float))
+        np.asarray(moved[i], complex)
         if i in moved
         else np.zeros_like(np.asarray(x, float))
         for i, x in enumerate(primals)
@@ -489,8 +529,8 @@ def medium_derivatives(
         coupling,
         surface_orders,
         tangent,
-        float(tangent.robin[0]),
-        float(surface_orders.exterior.robin[0]),
+        np.asarray(tangent.robin),
+        np.asarray(surface_orders.exterior.robin),
     )
 
 
@@ -537,7 +577,7 @@ def medium_derivative(
             t = terms[c.surface]
             scalars.append(t.tangent)
             area = so.face.area / scale**2
-            shift.append(-1j * k0_file * t.dw / area)
+            shift.append(-1j * k0_file * t.dw[row] / area)
         else:
             scalars.append(_zero_tangent(so))
             shift.append(0.0)

@@ -232,6 +232,18 @@ def order_rows(
     return _rows(tuple(orders), f, k, _wave_vectors(wave_vector, len(f)), a1=a1, a2=a2)
 
 
+def in_plane_norm(k1: Any, k2: Any, xp: Any = np) -> Any:
+    r"""The length :math:`\sqrt{k_1^2+k_2^2}` of in-plane components.
+
+    On ``jax.numpy`` the square root is taken off 0, where its derivative is
+    infinite: the length is 0 there, with a zero derivative.
+    """
+    if xp is np:
+        return np.hypot(k1, k2)
+    n2 = k1**2 + k2**2
+    return xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
+
+
 def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
     """`order_rows` from the medium's wavenumber ``k`` and the wave vectors ``kt``.
 
@@ -246,8 +258,8 @@ def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
     kappa = kt[:, None, :] + (mn @ b)[None, :, :]
     k1 = kappa @ frame[0]
     k2 = kappa @ frame[1]
-    if xp is np and np.iscomplexobj(k):
-        return _lossy_rows(orders, f, k, kappa, k1, k2, frame, b)
+    if xp.iscomplexobj(k):
+        return _lossy_rows(orders, f, k, kappa, k1, k2, frame, b, xp)
     if xp is np:
         norm = np.hypot(k1, k2)
         g2 = norm**2 - k[:, None] ** 2
@@ -282,7 +294,7 @@ def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
 
 
 def _lossy_rows(  # noqa: PLR0917
-    orders, f, k, kappa, k1, k2, frame, b
+    orders, f, k, kappa, k1, k2, frame, b, xp=np
 ) -> OrderRows:
     r"""`_rows` in an absorbing medium, where :math:`k` is complex.
 
@@ -290,22 +302,34 @@ def _lossy_rows(  # noqa: PLR0917
     :math:`\mathrm{Re}\,\gamma\ge0` and :math:`\mathrm{Im}\,\gamma\ge0`. An order
     propagates when :math:`\mathrm{Re}\,\gamma^2<0` (it oscillates faster
     than it decays) and only then has :math:`\theta=\arctan2(|\kappa|,
-    \mathrm{Im}\,\gamma)` and :math:`\phi`.
+    \mathrm{Im}\,\gamma)` and :math:`\phi`. With ``xp=jax.numpy`` the values are
+    exact functions of a traced wave vector and medium: the square roots and
+    arctangents are taken off their singular arguments.
     """
-    norm = np.hypot(k1, k2)
-    g2 = norm**2 - k[:, None] ** 2
+    if xp is np:
+        norm = np.hypot(k1, k2)
+        g2 = norm**2 - k[:, None] ** 2
+    else:
+        n2 = k1**2 + k2**2
+        norm = xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
+        g2 = n2 - k[:, None] ** 2
     # a zero imaginary part is +0: the root takes the upper side of its cut
-    g2 = np.where(g2.imag == 0, g2.real + 0j, g2)
-    gamma = np.sqrt(g2)
-    propagating = g2.real < 0
-    beta = np.where(propagating, gamma.imag, 0.0)
-    theta = np.where(propagating, np.arctan2(norm, beta), np.nan)
+    g2 = xp.where(xp.imag(g2) == 0, xp.real(g2) + 0j, g2)
+    vanishing = g2 == 0
+    gamma = xp.where(vanishing, 0j, xp.sqrt(xp.where(vanishing, 1.0, g2) + 0j))
+    propagating = xp.real(g2) < 0
+    beta = xp.where(propagating, xp.imag(gamma), 0.0)
+    theta = xp.where(
+        propagating,
+        xp.arctan2(xp.where(propagating, norm, 1.0), xp.where(propagating, beta, 1.0)),
+        xp.nan,
+    )
     zero = norm <= ZERO_KAPPA_RTOL * float(np.linalg.norm(b, axis=1).max())
-    c = np.where(zero, 1.0, k1 / np.where(zero, 1.0, norm))
-    s = np.where(zero, 0.0, k2 / np.where(zero, 1.0, norm))
-    phi = np.where(propagating, np.arctan2(s, c), np.nan)
+    c = xp.where(zero, 1.0, k1 / xp.where(zero, 1.0, norm))
+    s = xp.where(zero, 0.0, k2 / xp.where(zero, 1.0, norm))
+    phi = xp.where(propagating, xp.arctan2(s, c), xp.nan)
     tm = c[..., None] * frame[0] + s[..., None] * frame[1]
-    te = np.cross(frame[2], tm)
+    te = xp.cross(frame[2], tm)
     return OrderRows(
         orders=tuple((int(m), int(n)) for m, n in orders),
         frequency=f,
@@ -610,6 +634,79 @@ class FloquetFace:
         if not self.may_absorb:
             return wavenumber(frequency, self.eps_r, self.mu_r)
         return wavenumber(frequency, *self.values(frequency))
+
+    def value_tangent(
+        self, prop: str, frequency: Any, direction: complex = 1.0
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""``(d eps, d mu)`` per frequency along a leaf of the medium, ``(n_f,)`` each.
+
+        The derivative of `values` with respect to ``prop`` moved by
+        ``direction`` (1: the real part of the leaf, :math:`i`: its imaginary
+        part, for a complex leaf), with
+        :math:`\varepsilon=\varepsilon_r(1-i\tan\delta)-i\sigma/
+        (\varepsilon_0\omega)`: :math:`1-i\tan\delta` along
+        :math:`\varepsilon_r`, :math:`-i\varepsilon_r` along :math:`\tan\delta`,
+        :math:`-i/(\varepsilon_0\omega)` along :math:`\sigma`, and 1 along
+        :math:`\mu_r` (in :math:`\mu`). :math:`\varepsilon_r` is a law's value
+        where the medium follows one.
+
+        Args:
+            prop: ``"eps_r"``, ``"mu_r"``, ``"tan_delta"`` or ``"conductivity"``.
+            frequency: Hz.
+            direction: The direction of the leaf in the complex plane.
+        """
+        f = np.atleast_1d(np.asarray(frequency, float))
+        one = np.full(f.shape, complex(direction))
+        zero = np.zeros(f.shape, complex)
+        base = np.asarray(self.law(f)) if self.law is not None else self.eps_r
+        match prop:
+            case "eps_r":
+                return one * (1 - 1j * float(self.tan_delta)), zero
+            case "mu_r":
+                return zero, one
+            case "tan_delta":
+                return -1j * base * one, zero
+            case "conductivity":
+                return -1j * one / (const.epsilon_0 * 2 * np.pi * f), zero
+        raise ValueError(f"No medium leaf {prop!r}.")
+
+    def traced_values(self, frequency: Any) -> tuple[Any, Any]:
+        r"""``(eps, mu)`` per frequency as JAX arrays, with a traced loss kept.
+
+        The values of `values` on ``jax.numpy``: a loss tangent, a conductivity
+        or a complex :math:`\varepsilon_r` or :math:`\mu_r` traced by JAX stays a
+        function of it, which `values` (a host function of concrete numbers)
+        cannot hold. Real, scalar-like arrays where the medium cannot absorb
+        (`may_absorb`), complex ``(n_f,)`` ones otherwise.
+
+        Args:
+            frequency: Hz, concrete.
+        """
+        f = np.atleast_1d(np.asarray(frequency, float))
+        if not self.may_absorb:
+            return jnp.asarray(self.eps_r), jnp.asarray(self.mu_r)
+        eps = np.asarray(self.law(f)) if self.law is not None else self.eps_r
+        eps = jnp.asarray(eps, complex)
+        eps = eps * (1 - 1j * jnp.asarray(self.tan_delta))
+        eps = eps - 1j * jnp.asarray(self.conductivity) / (
+            const.epsilon_0 * 2 * np.pi * jnp.asarray(f)
+        )
+        mu = jnp.asarray(self.mu_r, complex)
+        return jnp.broadcast_to(eps, f.shape), jnp.broadcast_to(mu, f.shape)
+
+    def traced_index(self, frequency: Any) -> Any:
+        r"""`index_at` on JAX arrays: a traced loss stays a function of its value.
+
+        A scalar for a constant medium (a loss tangent alone), ``(n_f,)`` where
+        a law or a conductivity makes it depend on the frequency.
+        """
+        if not self.may_absorb:
+            return self.index
+        eps, mu = self.traced_values(frequency)
+        n = jnp.sqrt(eps * mu)
+        if self.law is None and not is_traced(self.conductivity):
+            return n[0] if not float(self.conductivity) else n
+        return n
 
     def lossy_at(self, frequency: Any) -> bool:
         r"""Whether :math:`\mathrm{Im}\,k^2<0` at some of ``frequency``."""

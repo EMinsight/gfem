@@ -204,6 +204,7 @@ from gfem._engine.sweep_outputs import SweepOutputs
 from gfem._engine.system_operator import FixedPieces, SystemOperator, SystemSweep
 from gfem._engine.terms import Piece
 from gfem._engine.wave_ports import PortSurfaceCoupling
+from gfem._floquet_exterior import exterior_scalars
 from gfem._incident import IncidentPart
 from gfem._linalg import (
     PMG_BYTES_PER_UNKNOWN,
@@ -2526,34 +2527,23 @@ class DrivenRule:
     def _half_space_unsupported(self, kind: tuple) -> str | None:
         """Why a Floquet half-space's medium cannot be differentiated, or ``None``.
 
-        The real eps_r and mu_r of a lossless region behind a Floquet surface
-        differentiate (`_add_medium_terms`). The loss of the region
-        (``tan_delta``, ``conductivity``), its eps_r and mu_r once it absorbs,
-        and the parameters of a permittivity law do not: the backward pass
-        differentiates the orders of a lossless medium, and a complex medium
-        or one that follows a law is not that function.
+        The eps_r, mu_r and loss (``tan_delta``, ``conductivity``) of a region
+        behind a Floquet surface differentiate (`_add_medium_terms`; the loss
+        leaves and a complex leaf only where the medium loses at every
+        frequency, which the backward checks on the values). The parameters
+        of a permittivity law do not: the orders' derivative moves the values
+        the medium holds, and a law's value at each frequency is a function of
+        parameters it does not differentiate.
         """
-        if kind[0] not in ("material", "law") or kind[1] not in self.half_spaces:
+        if kind[0] != "law" or kind[1] not in self.half_spaces:
             return None
         surface = self.half_spaces[kind[1]][0]
-        face = self._faces[surface][0] if surface in self._faces else None
-        lossy = face is not None and face.may_absorb
-        if kind[0] == "material" and kind[2] in ("tan_delta", "conductivity"):
-            what = f"the loss ({kind[2]}) of region {kind[1]!r}"
-        elif lossy:
-            what = (
-                f"the permittivity law's parameters of region {kind[1]!r}"
-                if kind[0] == "law"
-                else f"{kind[2]} of the absorbing region {kind[1]!r}"
-            )
-        else:
-            return None
         return (
-            f"{what}, the half-space behind Floquet surface {surface!r}, has no "
-            "derivative in this version: the diffraction orders of an absorbing "
-            "medium are plane waves of a complex index, which the derivative of "
-            "the orders does not cover; build its MaterialField from real eps_r "
-            "and mu_r, or wrap the input in jax.lax.stop_gradient"
+            f"the permittivity law's parameters of region {kind[1]!r}, the "
+            f"half-space medium behind Floquet surface {surface!r}, have no "
+            "derivative in this version: the diffraction orders follow the law's "
+            "value at each frequency, which the derivative of the orders does "
+            "not differentiate; wrap the input in jax.lax.stop_gradient"
         )
 
     def _wave_vector_unsupported(self) -> str | None:
@@ -2564,12 +2554,6 @@ class DrivenRule:
         """
         what = "gradients with respect to the Bloch wave vector are not verified "
         remedy = "; wrap problem.wave_vector in jax.lax.stop_gradient"
-        if any(face.absorbs_as_held for face, _ in self._faces.values()):
-            return (
-                f"{what}with a Floquet surface behind an absorbing half-space "
-                "medium in this version: the derivative of the diffraction orders "
-                f"covers a lossless medium only{remedy}"
-            )
         if self.comm is not None:
             return (
                 f"{what}under MPI ranks in this version: the entry-wise derivative "
@@ -2883,7 +2867,7 @@ class DrivenRule:
         medium = [
             (region, prop)
             for region in self.half_spaces
-            for prop in ("eps_r", "mu_r")
+            for prop in ("eps_r", "mu_r", "tan_delta", "conductivity")
             if wanted is None or ("material", region, prop) in wanted
         ]
         frequency = (
@@ -3308,33 +3292,45 @@ class DrivenRule:
             surface: np.sum(p_left * form.apply(omega, xi))
             for surface, form in state.forms.items()
         }
-        for (region, prop), behind in state.terms.items():
-            d_k = sum(t.dw / t.w * robin[surface] for surface, t in behind.items())
-            derivative = medium_derivative(
-                state.columns,
-                self.orders,
-                behind,
-                n=n,
-                row=row,
-                omega=omega,
-                scale=op.built.scale,
-                n_ports=len(self.port_names),
-                dK=d_k,
-            )
-            value = order_term(
-                state.columns,
-                ports,
-                adjoint,
-                x,
-                cotangents,
-                n=n,
-                omega=omega,
-                derivative=derivative,
-            )
+        for (region, prop), directions in state.terms.items():
+            # a complex leaf's cotangent is dJ/dx - i dJ/dy: the derivative
+            # along 1 and along i of the same function
+            value = 0.0
+            for direction, behind in directions.items():
+                d_k = sum(
+                    t.dw[row] / t.w[row] * robin[surface]
+                    for surface, t in behind.items()
+                )
+                derivative = medium_derivative(
+                    state.columns,
+                    self.orders,
+                    behind,
+                    n=n,
+                    row=row,
+                    omega=omega,
+                    scale=op.built.scale,
+                    n_ports=len(self.port_names),
+                    dK=d_k,
+                )
+                along = float(
+                    np.real(
+                        order_term(
+                            state.columns,
+                            ports,
+                            adjoint,
+                            x,
+                            cotangents,
+                            n=n,
+                            omega=omega,
+                            derivative=derivative,
+                        )
+                    )
+                )
+                value += along if direction == 1 else -1j * along
             # the kernel's pass holds one value per element of the region (a
             # uniform field's leaf sums them): spread the one value evenly
             n_elements = len(self._bound_model().mesh.elements(region))
-            term = np.full(n_elements, float(np.real(value)) / n_elements)
+            term = np.full(n_elements, value / n_elements)
             key = ("material", region, prop)
             held = self._explicit_inputs.get(key)
             self._explicit_inputs[key] = term if held is None else held + term
@@ -3357,19 +3353,30 @@ class DrivenRule:
                 "system has no Floquet surface"
             )
         couplings = {c.surface: c for c in columns.surfaces}
-        terms: dict[tuple[str, str], dict[str, MediumDerivatives]] = {}
+        terms: dict[tuple[str, str], dict[complex, dict[str, MediumDerivatives]]] = {}
         forms: dict[str, UnpairedForms] = {}
         for region, prop in wanted:
+            # a complex eps_r or mu_r is a leaf of two real parts
+            complex_leaf = prop in ("eps_r", "mu_r") and any(
+                np.iscomplexobj(getattr(self.orders[s].face, prop))
+                for s in self.half_spaces[region]
+            )
             terms[region, prop] = {}
-            for surface in self.half_spaces[region]:
-                terms[region, prop][surface] = medium_derivatives(
-                    self.orders[surface], couplings[surface], prop
-                )
-                if surface not in forms:
-                    forms[surface] = UnpairedForms(
-                        op.expansion.space,  # ty: ignore[unresolved-attribute]
-                        [couplings[surface].piece],
+            for direction in (1.0, 1j) if complex_leaf else (1.0,):
+                behind = terms[region, prop][direction] = {}
+                for surface in self.half_spaces[region]:
+                    behind[surface] = medium_derivatives(
+                        self.orders[surface],
+                        couplings[surface],
+                        prop,
+                        direction,
+                        strict=complex_leaf,
                     )
+                    if surface not in forms:
+                        forms[surface] = UnpairedForms(
+                            op.expansion.space,  # ty: ignore[unresolved-attribute]
+                            [couplings[surface].piece],
+                        )
         return _MediumState(columns, forms, terms)
 
     def _wave_vector_setup(
@@ -4499,36 +4506,37 @@ class DrivenRule:
         )
         out = {}
         for surface, (face, ports) in self._faces.items():
-            if face.absorbs_as_held:
-                raise NonDifferentiableError(
-                    f"the Bloch wave vector or the medium behind Floquet surface "
-                    f"{surface!r} is traced by JAX, but that medium may absorb "
-                    "(a loss tangent, a conductivity, a permittivity law or a "
-                    "complex value): the gradients of its orders are not "
-                    "available in this version. Hold the wave vector and the "
-                    "medium's values with jax.lax.stop_gradient, or differentiate "
-                    "the design alone."
-                )
             orders = _floquet.sort_orders(p.order for p in ports)
-            k = _floquet.wavenumber(frequency, face.eps_r, face.mu_r)
+            # the values of the medium as JAX holds them: a loss traced by JAX
+            # is a function of its value, so the orders carry it
+            eps, mu = face.traced_values(frequency)
+            k0 = 2 * jnp.pi * jnp.asarray(frequency) / _floquet.C0
+            k = k0 * jnp.sqrt(eps * mu)
             r = _floquet._rows(  # noqa: SLF001
                 orders, frequency, k, kt, a1=face.a1, a2=face.a2, xp=jnp
             )
+            frame = face.frame
+            kappa = _floquet.in_plane_norm(
+                r.wave_vector @ frame[0], r.wave_vector @ frame[1], jnp
+            )
+            scalars = exterior_scalars(jnp, kappa, k0, eps, eps, mu, mu, area=face.area)
+            index = face.traced_index(frequency)
             for port in ports:
                 o = orders.index(port.order)
+                p = _floquet.POLARIZATIONS.index(port.polarization)
                 out[port.name] = DiffractionOrderResult(
                     port=port.name,
                     frequency=frequency,
                     order=port.order,
                     polarization=port.polarization,
                     surface=surface,
-                    index=face.index,
+                    index=index,
                     wave_vector=r.wave_vector[:, o],
                     gamma=r.gamma[:, o],
                     propagating=r.propagating[:, o],
                     theta=r.theta[:, o],
                     phi=r.phi[:, o],
-                    reads=r.propagating[:, o],  # a lossless medium: where it propagates
+                    reads=scalars.reads[:, o, p],
                 )
         return out
 
@@ -5602,7 +5610,7 @@ class _MediumState:
 
     columns: FloquetColumns
     forms: dict[str, UnpairedForms]
-    terms: dict[tuple[str, str], dict[str, MediumDerivatives]]
+    terms: dict[tuple[str, str], dict[complex, dict[str, MediumDerivatives]]]
 
 
 def _traces_material(model: Model) -> bool:

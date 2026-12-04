@@ -9,8 +9,9 @@ vectors, impedances, projections and de-embedding) is in it, so a wrong or
 missing one shows at 1e-8. The half-space's eps_r and mu_r (a uniform
 `gfem.MaterialField` of the region behind a Floquet surface) are checked the
 same way: they fix the orders, the absorbing weight, the excitation, the
-reading and the reference impedance. Its loss stays a constant of the solve
-(`gfem.NonDifferentiableError` while tracing), a moved node of a Floquet
+reading and the reference impedance, and so do its loss and its complex
+values wherever the medium loses at every frequency (at zero loss the
+derivative is refused on the host, by name). A moved node of a Floquet
 surface raises `gfem.PortGeometryError` on the host in the backward pass, and
 the ports' offset is a traced value whose gradient joins the wave vector's
 (checked together against differences). A traced angle of
@@ -18,6 +19,7 @@ the ports' offset is a traced value whose gradient joins the wave vector's
 """
 
 import dataclasses
+import math
 import re
 
 import jax
@@ -47,26 +49,25 @@ def _uniform(model, region, **values):
 
 @pytest.mark.parametrize(("region", "surface"), [("air", "z_max"), ("sub", "z_min")])
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
-def test_a_traced_loss_of_the_half_space_raises_while_tracing(
+def test_a_loss_at_zero_loss_is_refused_by_name_on_the_host(
     f1_model, region, surface, name
 ):
+    # a zero loss is the edge of the passive set: the rows that read grow as
+    # the square root of the loss, so the derivative is refused (the
+    # host-side check raises inside JAX's runtime error)
     def objective(x):
         model = _uniform(f1_model, region, **{name: x})
         return jnp.sum(jnp.abs(gfem.solve(model, PROBLEM, options=P2).s.values) ** 2)
 
     with pytest.raises(
-        gfem.NonDifferentiableError,
+        jax.errors.JaxRuntimeError,
         match=(
-            rf"model\.materials\['{region}'\]\.{name}: the loss \({name}\) of "
-            rf"region '{region}', the half-space behind Floquet surface "
-            rf"'{surface}', has no derivative in this version: the diffraction "
-            r"orders of an absorbing medium are plane waves of a complex index, "
-            r"which the derivative of the orders does not cover; build its "
-            r"MaterialField from real eps_r and mu_r, or wrap the input in "
-            r"jax\.lax\.stop_gradient\."
+            rf"NonDifferentiableError: the {name} of region '{region}', the "
+            rf"half-space behind Floquet surface '{surface}', has no derivative "
+            r"where the medium does not lose at every frequency"
         ),
     ):
-        jax.make_jaxpr(jax.grad(objective))(0.01)
+        jax.grad(objective)(0.0)
 
 
 def test_a_uniform_field_on_the_half_space_is_admitted(f1_model):
@@ -1023,3 +1024,121 @@ def test_differentiating_the_slope_again_raises(tmp_path_factory):
     assert np.isfinite(float(jax.grad(objective)(1.0)))
     with pytest.raises(Exception):  # noqa: B017 - the exception type is not part of the contract
         jax.grad(jax.grad(objective))(1.0)
+
+
+# --- the orders of a traced loss carry the loss --------------------------------------
+
+#: Silicon behind the "z_min" face of a flat cell: eps 11.7, 30 degrees from the air.
+SI_EPS = 11.7
+SI_THETA = math.radians(30.0)
+
+
+@pytest.fixture(scope="module")
+def si_mesh(tmp_path_factory):
+    layers = [("si", 0.3, 6), ("air", 0.3, 3)]
+    return pc.flat_cell_mesh(tmp_path_factory.mktemp("si_cell"), layers, 4)
+
+
+def _si_cell(mesh, **loss):
+    """``(model, problem)``: air over silicon with every modelled order declared."""
+    bare = gfem.Model(
+        mesh,
+        materials={"si": gfem.Material(eps_r=SI_EPS, **loss), "air": gfem.Material()},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+        ports=[],
+    )
+    k = bare.bloch_wave_vector("z_max", F0, theta=SI_THETA, phi=0.0)
+    ports = [
+        port
+        for surface in ("z_max", "z_min")
+        for port in gfem.diffraction.floquet_ports(
+            bare, surface, F0, wave_vector=k, options=P2
+        )
+    ]
+    problem = gfem.Driven([F0], wave_vector=k, excite=["z_max (0, 0) TE"])
+    return bare.replace(ports=ports), problem
+
+
+#: The loss leaves of a uniform field and a value of each that makes the silicon
+#: absorb: eps'' = tan_delta eps_r = 0.585, and sigma / (eps_0 omega) = 0.06.
+LOSS_LEAVES = {"tan_delta": 0.05, "conductivity": 1e3}
+
+
+@pytest.mark.parametrize("name", list(LOSS_LEAVES))
+def test_the_orders_of_a_traced_loss_carry_the_loss(si_mesh, name):
+    value = LOSS_LEAVES[name]
+    model, problem = _si_cell(si_mesh, **{name: value})
+    held = gfem.solve(model, problem, options=P2).diffraction_orders
+
+    def traced(x):
+        m = _uniform(model, "si", **{name: x})
+        return gfem.solve(m, problem, options=P2).diffraction_orders
+
+    jitted = jax.jit(traced)(value)
+    assert held.keys() == jitted.keys()
+    seen = set()
+    for port, want in held.items():
+        got = jitted[port]
+        # the same square roots of the same operands on NumPy and on XLA: a few
+        # ulps (2.2e-16) of |gamma^2| / (|kappa|^2 + |k|^2) at worst a factor
+        # 10 of conditioning, so 1e-12 leaves 400x
+        for field in ("index", "gamma", "wave_vector", "theta", "phi"):
+            np.testing.assert_allclose(
+                np.asarray(getattr(got, field)),
+                np.asarray(getattr(want, field)),
+                rtol=1e-12,
+                atol=0,
+                err_msg=f"{port}.{field}",
+            )
+        np.testing.assert_array_equal(got.propagating, want.propagating)
+        np.testing.assert_array_equal(got.reads, want.reads)
+        seen.add(bool(np.asarray(want.reads)[0]) and port.startswith("z_min"))
+    # the silicon's index is complex: the leaves are not the lossless ones
+    index = jitted["z_min (0, 0) TE"].index
+    assert np.asarray(index).ravel()[0].imag < -1e-3
+    assert True in seen
+
+
+@pytest.mark.parametrize("name", list(LOSS_LEAVES))
+def test_the_orders_of_a_traced_loss_differentiate_with_the_loss(si_mesh, name):
+    # eps = eps_r (1 - i tan_delta) - i sigma / (eps_0 omega), so with
+    # gamma = sqrt(kappa^2 - k0^2 eps) and n = sqrt(eps)
+    # d gamma / d eps = -k0^2 / (2 gamma) and d n / d eps = 1 / (2 n), times
+    # d eps / d tan_delta = -i eps_r or d eps / d sigma = -i / (eps_0 omega).
+    value = LOSS_LEAVES[name]
+    model, problem = _si_cell(si_mesh, **{name: value})
+    k0 = 2 * np.pi * F0 / const.c
+    kappa = float(np.linalg.norm(np.asarray(problem.wave_vector)))
+    deps = (
+        -1j * SI_EPS
+        if name == "tan_delta"
+        else -1j / (const.epsilon_0 * 2 * np.pi * F0)
+    )
+    eps = (
+        SI_EPS * (1 - 1j * LOSS_LEAVES["tan_delta"])
+        if name == "tan_delta"
+        else (SI_EPS - 1j * value / (const.epsilon_0 * 2 * np.pi * F0))
+    )
+    gamma = np.sqrt(kappa**2 - k0**2 * eps + 0j)
+    want = {
+        "gamma": -(k0**2) / (2 * gamma) * deps,
+        "index": 1 / (2 * np.sqrt(eps)) * deps,
+    }
+
+    def leaf(x, field):
+        m = _uniform(model, "si", **{name: x})
+        order = gfem.solve(m, problem, options=P2).diffraction_orders["z_min (0, 0) TE"]
+        return jnp.ravel(getattr(order, field))[0]
+
+    for field, expected in want.items():
+        # JAX's gradient of a real function of a complex output is
+        # Re(ct dy/dx) with ct = 1 or -i: the real and imaginary parts
+        re = jax.grad(lambda x, f=field: jnp.real(leaf(x, f)))(value)
+        im = jax.grad(lambda x, f=field: jnp.imag(leaf(x, f)))(value)
+        # a few multiplications and one division on O(1)-conditioned operands
+        # (|gamma|^2 / |kappa^2 - k^2| = 1): 1e-12 leaves a few hundred ulps
+        assert float(re) == pytest.approx(expected.real, rel=1e-12, abs=0)
+        assert float(im) == pytest.approx(expected.imag, rel=1e-12, abs=0)
