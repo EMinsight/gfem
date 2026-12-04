@@ -205,8 +205,10 @@ class GaugedPieces:
         # Each piece on its own entries: the product below drops exact zeros and
         # adds the terms of an output entry in the order of A's stored row
         # entries, and an explicit zero adds a signed zero to a partial sum,
-        # which changes no nonzero one. Dropping zero entries therefore changes
-        # neither the values nor the pattern of the gauged piece.
+        # which changes no nonzero one. A product kind's gauged piece therefore
+        # keeps the same values and pattern. A curl kind has no product: its hat
+        # loses only explicit zeros, which add nothing to the sum, so the final
+        # summed values are unchanged.
         own = getattr(self._inner, "piece", None)
         seen: list[tuple[sp.csr_matrix, np.ndarray]] = []
         for k, kind in enumerate(self._kinds):

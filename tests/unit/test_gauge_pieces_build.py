@@ -258,7 +258,7 @@ def test_pieces_without_a_piece_method_fall_back_to_matrices(cpw):
         free = staticmethod(inner.free)
 
     bare = GaugedPieces(Bare(), basis, kinds)
-    weights = [1.0, 0.3 - 0.2j, 0.1j, 2.0, 1.0][: len(kinds)]
+    weights = [1.0 + 0.3j * (i + 1) * (-1) ** i for i in range(len(kinds))]
     a, b = plain.matrix(weights), bare.matrix(weights)
     assert np.array_equal(
         a.AsVector().FV().NumPy(), b.AsVector().FV().NumPy()

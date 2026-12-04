@@ -29,9 +29,8 @@ Distributed solves:
 RF and microwave:
 
 - **Faster gauged setup.** A driven direct solve under the tree-cotree gauge
-  forms its gauged matrices about three times faster: on a 720k-unknown
-  coplanar line the gauge's setup fell from about 20 s to about 7 s, with the
-  same S to the last bit.
+  sets up about three times faster: 20 s to 7 s on a 720k-unknown coplanar
+  line, with the same S to the last bit.
 
 ## 0.3.0 (2026-12-04)
 

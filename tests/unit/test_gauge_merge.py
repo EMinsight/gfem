@@ -252,3 +252,10 @@ def test_the_template_pattern_equals_the_submatrix_formula(request, name, order)
     assert np.array_equal(basis.pattern.indices, old.indices)
     assert basis.ungauged_nnz == element.nnz
     assert basis.template.nze == old.nnz
+
+
+def test_the_template_cases_include_floating_conductors(cpw):
+    # the cpw model has several floating potentials, whose dense number rows
+    # the template's product leaves out: the pattern test above covers them
+    basis = gauge.gauge_basis(driven.driven_operator(cpw, 1))
+    assert basis.floating >= 2
