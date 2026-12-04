@@ -150,15 +150,15 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
     assert [(e["key"], e["inputs"], e["cells"]) for e in derived["also"]] == [
         ("driven", ["permeability", "loss tangent"], 6),
         ("driven", ["lumped values"], 5),
-        ("driven", ["permittivity-law parameters"], 9),
-        ("driven", ["density of a metal-dielectric blend"], 2),
+        ("driven", ["permittivity-law parameters"], 10),
+        ("driven", ["density of a metal-dielectric blend"], 3),
         ("eigenmode", ["permeability", "loss tangent"], 2),
         ("eigenmode", ["lumped values"], 3),
-        ("eigenmode", ["permittivity-law parameters"], 4),
+        ("eigenmode", ["permittivity-law parameters"], 5),
         ("electrostatic", ["permittivity-law parameters"], 1),
         ("port_mode", ["permeability", "loss tangent"], 2),
         ("port_mode", ["lumped values"], 1),
-        ("port_mode", ["permittivity-law parameters"], 1),
+        ("port_mode", ["permittivity-law parameters"], 2),
         ("driven_periodic_plain", ["permittivity-law parameters"], 1),
         # eps_r and mu_r of the half-spaces behind the faces of the Floquet cell
         (
