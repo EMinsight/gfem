@@ -19,7 +19,7 @@ import numpy as np
 
 from gfem._checks import check_fixed, host_zero, is_traced
 from gfem._diffraction._polarization import JONES_ORDER, POLARIZATIONS
-from gfem._floquet import check_medium_fixed
+from gfem._floquet import check_medium_fixed, propagating_orders
 from gfem._pytree import register_fields
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
@@ -740,69 +740,123 @@ def _listing(
     return entries
 
 
+#: The fields of a `gfem._floquet.FloquetFace` that hold the medium's values,
+#: which JAX may trace.
+_MEDIUM_FIELDS = (
+    "eps_r",
+    "mu_r",
+    "tan_delta",
+    "conductivity",
+    "eps_n",
+    "mu_n",
+    "tan_delta_n",
+    "conductivity_n",
+)
+
+
 def check_complete(cell: Cell) -> jax.Array | None:
     r"""Raise unless every propagating (order, polarization) has a port.
 
     Per frequency, at the Bloch wave vector recovered from the declared
     orders: :math:`k_t = \kappa_{(m,n)} - m b_1 - n b_2`. Behind an absorbing
-    half-space medium every order the solve modelled needs a port too (the
-    result's ``modelled_orders``), because an evanescent order carries power
-    across the face there.
+    half-space medium, or behind layers, every order the solve modelled needs
+    a port too (each result's own ``modelled_orders``), because an evanescent
+    order carries power across the face there.
 
-    With the declared orders traced by JAX (a traced wave vector, or a result
-    that entered `jax.jit` as an argument) the orders that propagate are
-    checked when the compiled function runs, on the host, and the error
-    arrives as a ``JaxRuntimeError`` with the same message.
+    With the declared orders or the half-space medium traced by JAX (a traced
+    wave vector or medium, or a result that entered `jax.jit` as an argument)
+    the orders that propagate are checked when the compiled function runs, on
+    the host with the values JAX gives it, and the error arrives as a
+    ``JaxRuntimeError`` with the same message.
 
     Returns:
-        ``None`` for concrete orders; else a float64 zero without a
-        derivative, to add to the returned values so that the check is not
+        ``None`` for concrete orders and media; else a float64 zero without
+        a derivative, to add to the returned values so that the check is not
         removed from the compiled function.
 
     Raises:
         ValueError: A propagating (order, polarization) has no port.
+        NonDifferentiableError: A face needs the modelled orders, but the
+            result does not hold them: they depend on values traced by JAX.
     """
     places = [
         (r, surface, [d for d in r.diffraction_orders.values() if d.surface == surface])
         for r in cell.results
         for surface in cell.surfaces
     ]
+    for r, surface, _ in places:
+        face = cell.face(surface)
+        needs = face.exterior_may_absorb or face.stack is not None
+        if needs and surface not in dict(r.modelled_orders):
+            raise NonDifferentiableError(
+                f"{cell.who}: the diffraction orders the solve modelled behind "
+                f"{surface!r} are traced by JAX (they follow a traced wave vector, "
+                "frequency, half-space medium or exterior plane), so the result "
+                "does not hold them, and behind an absorbing medium or layers "
+                "each needs a port for the balance to be complete. Keep those "
+                "values fixed in the transformed function, or read the declared "
+                "orders with gfem.diffraction.efficiencies."
+            )
     kappas = [p[2][0].wave_vector for p in places]
-    if not any(is_traced(k) for k in kappas):
+    media = [
+        (surface, name)
+        for surface in cell.surfaces
+        for name in _MEDIUM_FIELDS
+        if is_traced(getattr(cell.face(surface), name))
+    ]
+    if not media and not any(is_traced(k) for k in kappas):
         _check_complete(cell, places, kappas)
         return None
+    n = len(kappas)
+    # read here, not on the host: a face built there would trace its medium
+    # again, outside the transformation
+    traced = {surface: cell.face(surface) for surface, _ in media}
 
     def host(values: Any) -> np.ndarray:
-        _check_complete(cell, places, values)
+        held: dict[str, dict[str, Any]] = {}
+        for (surface, name), value in zip(media, values[n:], strict=True):
+            held.setdefault(surface, {})[name] = np.asarray(value)[()]
+        faces = {
+            surface: dataclasses.replace(traced[surface], **fields)
+            for surface, fields in held.items()
+        }
+        _check_complete(cell, places, values[:n], faces)
         return np.zeros((), np.float64)
 
-    return host_zero(host, [jnp.asarray(k) for k in kappas])
+    leaves = [jnp.asarray(getattr(traced[s], name)) for s, name in media]
+    return host_zero(host, [*(jnp.asarray(k) for k in kappas), *leaves])
 
 
-def _check_complete(cell: Cell, places: Sequence[Any], kappas: Sequence[Any]) -> None:
-    """The check of `check_complete` on concrete ``kappas``, one per place."""
-    who = cell.who
+def _check_complete(
+    cell: Cell,
+    places: Sequence[Any],
+    kappas: Sequence[Any],
+    faces: dict[str, Any] | None = None,
+) -> None:
+    """The check of `check_complete` on concrete ``kappas``, one per place.
+
+    ``faces`` holds the faces whose medium JAX traced, with its values
+    concrete; the others are the cell's.
+    """
+    faces = faces or {}
     freqs = cell.frequency
     missing: dict[tuple[str, tuple[int, int], str], set[int]] = {}
-    for (_, surface, ports), kappa in zip(places, kappas, strict=True):
+    for (r, surface, ports), kappa in zip(places, kappas, strict=True):
         d0 = ports[0]
-        b1, b2 = cell.face(surface).reciprocal
+        face = faces.get(surface) or cell.face(surface)
+        b1, b2 = face.reciprocal
         kt = np.asarray(kappa, float) - d0.order[0] * b1 - d0.order[1] * b2
         declared = {(d.order, d.polarization) for d in ports}
         # behind an absorbing medium an evanescent order also carries power
         # across the face, and behind layers one guided in a layer does: the
-        # solve's modelled orders all need a port
-        face = cell.face(surface)
+        # orders this result's solve modelled all need a port
         modelled = (
-            set(dict(cell.results[0].modelled_orders).get(surface, ()))
+            set(dict(r.modelled_orders)[surface])
             if face.exterior_may_absorb or face.stack is not None
             else set()
         )
         for i, f in enumerate(freqs):
-            needed = {
-                *cell.model.propagating_orders(surface, f, wave_vector=kt[i]),
-                *modelled,
-            }
+            needed = {*propagating_orders(face, [f], kt[i]), *modelled}
             for o in sorted(needed):
                 for pol in ("TE", "TM"):
                     if (o, pol) not in declared:
@@ -812,7 +866,7 @@ def _check_complete(cell: Cell, places: Sequence[Any], kappas: Sequence[Any]) ->
     entries = _listing(cell.surfaces, missing, freqs)
     one = len(missing) == 1
     raise ValueError(
-        f"{who}: Diffraction {'; '.join(entries)} "
+        f"{cell.who}: Diffraction {'; '.join(entries)} "
         f"{'propagates' if one else 'propagate'} without a Floquet port: the "
         f"surface absorbs {'it' if one else 'them'}, so "
         f"{'its' if one else 'their'} power is missing from S and 1 - R - T would "
@@ -981,13 +1035,16 @@ def power_balance(
             polarization) without a Floquet port (behind an absorbing medium,
             a modelled one), and a nonzero or traced port offset on a surface
             behind an absorbing medium.
-        NonDifferentiableError: ``polarization`` is traced.
+        NonDifferentiableError: ``polarization`` is traced; behind an
+            absorbing medium or layers, the modelled orders follow a value
+            traced by JAX (the wave vector, the frequency, the half-space
+            medium or an exterior plane), so the result does not hold them.
 
     Under `jax.jit` with traced diffraction orders (a traced wave vector, or a
-    result passed in as an argument) the completeness check runs when the
-    compiled function does, and an incomplete port set raises
-    ``jaxlib.xla_extension.XlaRuntimeError`` (``JaxRuntimeError``) with the same
-    message.
+    result passed in as an argument) or a traced half-space medium, the
+    completeness check runs when the compiled function does, and an
+    incomplete port set raises ``jaxlib.xla_extension.XlaRuntimeError``
+    (``JaxRuntimeError``) with the same message.
     """
     return balance_of(
         "power_balance",

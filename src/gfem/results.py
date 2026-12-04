@@ -2893,7 +2893,10 @@ class DrivenResult:
             half-space medium an evanescent order also carries power across
             the face, so the modelled set is wider than the propagating one
             and `gfem.diffraction.power_balance` needs a port for each.
-            Static; empty without Floquet ports.
+            Static; empty without Floquet ports, and where the orders follow
+            a value traced by JAX (the frequency, the wave vector, the
+            half-space medium or an exterior plane; a design inside the cell
+            leaves them fixed).
 
     On a 2D model (a mesh of dimension 2, `gfem.conventions`) every port is
     fed 1 W/m time-averaged incident power per metre along :math:`z`, and S is

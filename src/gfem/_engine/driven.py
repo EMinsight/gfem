@@ -4620,18 +4620,32 @@ class DrivenRule:
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
             diffraction_orders=self._diffraction_orders(out.rows),
-            modelled_orders=(
-                ()
-                if self._faces or not _floquet.floquet_surfaces(model.ports)
-                # traced, or no Floquet face: the host orders are not read here
-                else tuple(
-                    (surface, tuple(table.orders))
-                    for surface, table in self.orders.items()
-                )
-            ),
+            modelled_orders=self._modelled_orders(model),
             **self._source_leaves(out),
         )
         return result._build_offsets()  # noqa: SLF001
+
+    def _modelled_orders(
+        self, model: Model
+    ) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
+        """``(surface, orders)`` of each Floquet surface the solve modelled.
+
+        Read from the host's order table wherever the orders do not depend on
+        a traced value (a design inside the cell leaves them fixed); empty
+        where they do (a traced frequency, wave vector, half-space medium or
+        exterior plane), or without a Floquet face.
+        """
+        traced = (
+            self._f_traced
+            or self._k_traced
+            or self._medium_traced
+            or self._planes_traced
+        )
+        if traced or not _floquet.floquet_surfaces(model.ports):
+            return ()
+        return tuple(
+            (surface, tuple(table.orders)) for surface, table in self.orders.items()
+        )
 
     def _source_leaves(self, out: SweepOutputs) -> dict[str, Any]:
         """The result's leaves of the sources: names, port waves, emitted power."""
