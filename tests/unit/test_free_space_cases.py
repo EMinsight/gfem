@@ -24,9 +24,11 @@ def test_a_small_lossy_sphere_absorbs_as_a_rayleigh_dipole():
     eps, x = 4.0 - 1.0j, 1e-3
     alpha = (eps - 1) / (eps + 2)
     _, absorption, sca = fsc.mie(eps, x)
-    # under e^{+i w t} a lossy sphere has Im(alpha) < 0
-    assert absorption == pytest.approx(-4 * x * alpha.imag, rel=1e-4)
-    assert sca == pytest.approx(8 / 3 * x**4 * abs(alpha) ** 2, rel=1e-4)
+    # under e^{+i w t} a lossy sphere has Im(alpha) < 0; the Rayleigh terms
+    # are exact to O(x^2) = 1e-6, gate 1e-4; abs=0 because Q_sca is ~1e-12,
+    # which pytest.approx's default abs=1e-12 would swallow
+    assert absorption == pytest.approx(-4 * x * alpha.imag, rel=1e-4, abs=0)
+    assert sca == pytest.approx(8 / 3 * x**4 * abs(alpha) ** 2, rel=1e-4, abs=0)
 
 
 def test_a_small_conducting_sphere_scatters_ten_thirds_x_to_the_fourth():
@@ -38,7 +40,10 @@ def test_a_small_conducting_sphere_scatters_ten_thirds_x_to_the_fourth():
 def test_cross_sections_scale_the_efficiencies_by_the_area():
     values = fsc.mie_cross_sections(4.0, fsc.RADIUS)
     q = fsc.mie(4.0, 2 * math.pi * fsc.RADIUS)
-    assert values[0] == pytest.approx(q[0] * math.pi * (fsc.RADIUS * 1e-6) ** 2)
+    # the same efficiency times the same area, a few roundings apart: rel 1e-12;
+    # abs=0 because the cross section is ~1e-13 m^2
+    area = math.pi * (fsc.RADIUS * 1e-6) ** 2
+    assert values[0] == pytest.approx(q[0] * area, rel=1e-12, abs=0)
 
 
 @pytest.mark.parametrize("normal", [True, False])
