@@ -46,9 +46,9 @@
   {
    "kind": "magnitude",
    "vmin": 0.0,
-   "vmax": 1.385135633603784,
+   "vmax": 1.3851356336037253,
    "norm": "linear",
-   "data_max": 1.385135633603784,
+   "data_max": 1.3851356336037253,
    "complex": false,
    "decades_span": null,
    "floor": null,
@@ -58,5 +58,13 @@
  "vectors": [],
  "media": [
   "scene"
- ]
+ ],
+ "sources": {
+  "code": "00bef2d877bb28d3ab10b3f8167fa80759639c3978ff4bd6128d5ed439bd23ea",
+  "draw": null,
+  "script": "ea288a2e2fdca6f26200fb48a300b0cc2c178ab411ee81e985865bdd8c624783",
+  "files": {
+   "docs/tutorials/data/sphere.msh": "4ab8a9b56db88c7572aa6a0a5afe4f0944dce76cd91a4d67961f60a7c8f59b6b"
+  }
+ }
 }
