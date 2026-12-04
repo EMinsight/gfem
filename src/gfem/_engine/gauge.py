@@ -129,6 +129,36 @@ class GaugeBasis:
     floating: int
     regions: int
     timings: Mapping[str, float]
+    # T and its transpose on the whole driven space's rows, by its DOF count
+    _spread: dict[int, tuple[sp.csr_matrix, sp.csr_matrix]] = dataclasses.field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def _on_space(self, ndof: int) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        r"""``T_full`` and its transpose, row :math:`i` of :math:`T` at ``v_dofs[i]``.
+
+        Shape ``(ndof, n)`` and ``(n, ndof)``, built once per ``ndof``. The
+        free DOFs ``v_dofs`` increase, so each product of :math:`A` with them
+        meets the same entries in the same order as with the free block of
+        :math:`A`; the other rows are empty.
+        """
+        held = self._spread.get(ndof)
+        if held is None:
+            t, tt, v = self.T, self.TT, self.v_dofs
+            # increasing, which the equal order of the products rests on
+            assert np.all(v[1:] > v[:-1])  # noqa: S101
+            counts = np.zeros(ndof + 1, t.indptr.dtype)
+            counts[v + 1] = np.diff(t.indptr)
+            full = sp.csr_matrix(
+                (t.data, t.indices, np.cumsum(counts, dtype=t.indptr.dtype)),
+                shape=(ndof, t.shape[1]),
+            )
+            full_t = sp.csr_matrix(
+                (tt.data, v[tt.indices].astype(tt.indices.dtype), tt.indptr),
+                shape=(t.shape[1], ndof),
+            )
+            held = self._spread.setdefault(ndof, (full, full_t))
+        return held
 
     def transform(self, piece: Any, kind: str) -> sp.csr_matrix:
         r"""The gauged piece :math:`\hat A_k = T^\mathsf{T} A_k T`, Y-free numbering.
@@ -148,12 +178,21 @@ class GaugeBasis:
         a = _to_scipy(piece)
         if kind in CURL_KINDS:
             dofs = self.v_dofs[self.cotree_rows]
-            hat = sp.csr_matrix(a[dofs][:, dofs])
+            # the rows, then the columns by one pass: new index of each cotree DOF
+            rows = a[dofs]
+            new = np.full(a.shape[1], -1, np.int64)
+            new[dofs] = np.arange(len(dofs))
+            cols = new[rows.indices]
+            keep = cols >= 0
+            kept = np.zeros(len(keep) + 1, np.int64)
+            np.cumsum(keep, out=kept[1:])
             n = self.T.shape[1]
-            hat.resize((n, n))
+            m = len(dofs)
+            indptr = np.concatenate([kept[rows.indptr], np.full(n - m, kept[-1])])
+            hat = sp.csr_matrix((rows.data[keep], cols[keep], indptr), shape=(n, n))
         else:
-            a = a[self.v_dofs][:, self.v_dofs]
-            hat = sp.csr_matrix(self.TT @ (a @ self.T))
+            full, full_t = self._on_space(a.shape[0])
+            hat = sp.csr_matrix(full_t @ (a @ full))
         hat.sum_duplicates()
         hat.sort_indices()
         return hat

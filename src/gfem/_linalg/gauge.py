@@ -202,20 +202,37 @@ class GaugedPieces:
         basis, n = self._basis, len(self._kinds)
         parts: list[tuple[np.ndarray, np.ndarray]] = []
         diagonals = np.zeros((n, basis.T.shape[1]), complex)
+        # Each piece on its own entries: the product below drops exact zeros and
+        # adds the terms of an output entry in the order of A's stored row
+        # entries, and an explicit zero adds a signed zero to a partial sum,
+        # which changes no nonzero one. Dropping zero entries therefore changes
+        # neither the values nor the pattern of the gauged piece.
+        own = getattr(self._inner, "piece", None)
+        seen: list[tuple[sp.csr_matrix, np.ndarray]] = []
         for k, kind in enumerate(self._kinds):
-            unit = np.zeros(n, complex)
-            unit[k] = 1.0
-            piece = self._inner.matrix(tuple(unit))
+            if own is not None:
+                piece = own(k)
+            else:
+                unit = np.zeros(n, complex)
+                unit[k] = 1.0
+                piece = self._inner.matrix(tuple(unit))
             if piece is None:  # pragma: no cover - one space, one full pattern
                 raise RuntimeError("The driven pieces have no common pattern.")
             hat = basis.transform(piece, kind)
             del piece
-            at = basis.positions(hat)
-            # the volume pieces share their pattern: one positions array
-            for _, other in parts:
-                if np.array_equal(other, at):
+            # the pieces on one pattern (the volume pieces) share one positions array
+            at = None
+            for earlier, other in seen:
+                if (
+                    earlier.nnz == hat.nnz
+                    and np.array_equal(earlier.indptr, hat.indptr)
+                    and np.array_equal(earlier.indices, hat.indices)
+                ):
                     at = other
                     break
+            if at is None:
+                at = basis.positions(hat)
+                seen.append((hat, at))
             parts.append((np.asarray(hat.data, complex), at))
             diagonals[k] = hat.diagonal()
         # the gauged values hold the pieces now

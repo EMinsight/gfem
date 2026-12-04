@@ -39,6 +39,7 @@ from typing import Any, Protocol
 
 import ngsolve as ngs
 import numpy as np
+import scipy.sparse as sp
 from numpy.typing import ArrayLike
 
 from gfem import _mpi
@@ -232,6 +233,8 @@ class AssembledPieces:
         #: (values, positions or None, piece index, shared): shared values are
         #: a kept fixed part's or the template's own, counted in `shared`
         self._parts: list[tuple[Any, np.ndarray | None, int, bool]] = []
+        # the template's CSR index arrays as SciPy takes them, read on first `piece`
+        self._index: tuple[np.ndarray, np.ndarray, tuple[int, int]] | None = None
         # new at each assembly: freed pieces assemble anew
         self._generation: object | None = None
         #: Serializes the first use (assembled once) and `free`.
@@ -265,6 +268,47 @@ class AssembledPieces:
         matrix = template.CreateMatrix()
         self.sum_into(weights, matrix)
         return matrix
+
+    def piece(self, k: int) -> sp.csr_matrix | None:
+        r"""Piece :math:`A_k` alone, on its own entries, as SciPy CSR.
+
+        Its values are those `matrix` holds at the nonzeros of the unit
+        weights :math:`\theta = e_k`, stored without the explicit zeros that
+        the full pattern adds: a full-pattern piece on the pattern, a surface
+        piece on its own entries (increasing position), a split piece on the
+        pattern with its varying values added at their positions. Explicit
+        zeros may remain. Full-pattern pieces share their index arrays, which
+        are never written into. ``None`` without a pattern.
+        """
+        template, parts = self._assembled()
+        if template is None:
+            return None
+        with self._lock:
+            if self._index is None:
+                local = local_matrix(template, self._comm)
+                _, cols, rowptr = local.CSR()
+                self._index = (*_scipy_index(rowptr, cols), (local.height, local.width))
+            indptr, indices, shape = self._index
+        mine = [(v, at) for v, at, j, _ in parts if j == k]
+        if not mine:
+            raise IndexError(f"No piece {k} among {len(self._integrands)}.")
+        # the order `sum_into` adds in: the full part first, then the scattered
+        full = [values for values, at in mine if at is None]
+        if full:
+            data = np.array(full[0].FV().NumPy())
+            for values, at in mine:
+                if at is not None:
+                    data[at] += values
+            return sp.csr_matrix((data, indices, indptr), shape=shape)
+        ((values, at),) = mine
+        order = None if _increasing(at) else np.argsort(at, kind="stable")
+        if order is not None:
+            at, values = at[order], values[order]
+        rows = np.searchsorted(indptr, at, side="right") - 1
+        counts = np.bincount(rows, minlength=shape[0])
+        compact = np.zeros(shape[0] + 1, indptr.dtype)
+        np.cumsum(counts, out=compact[1:])
+        return sp.csr_matrix((np.array(values), indices[at], compact), shape=shape)
 
     def sum_into(self, weights: Sequence[complex], matrix: ngs.BaseMatrix) -> None:
         r"""Overwrite the values of ``matrix`` (of `pattern`).
@@ -335,6 +379,7 @@ class AssembledPieces:
             self._template = None
             self._template_values = None
             self._parts = []
+            self._index = None
             self._split = frozenset()
 
     def _assembled(self) -> tuple[ngs.BaseMatrix | None, list]:
@@ -425,6 +470,19 @@ class AssembledPieces:
             self._template, self._parts = matrix, parts
             self._template_values = template_values
             self._split = frozenset(k for k, *_ in split)
+
+
+def _scipy_index(rowptr: ArrayLike, cols: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+    """CSR index arrays (NGSolve's are unsigned) in the integer type SciPy picks."""
+    rowptr, cols = np.asarray(rowptr), np.asarray(cols)
+    wide = len(cols) >= np.iinfo(np.int32).max
+    kind = np.int64 if wide else np.int32
+    return rowptr.astype(kind), cols.astype(kind)
+
+
+def _increasing(at: np.ndarray) -> bool:
+    """Whether ``at`` is strictly increasing."""
+    return bool(np.all(at[1:] > at[:-1]))
 
 
 #: Scattered parts of a piece sum: (weight, compact values, their positions).
