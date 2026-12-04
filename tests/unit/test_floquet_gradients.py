@@ -57,11 +57,13 @@ def test_a_traced_loss_of_the_half_space_raises_while_tracing(
     with pytest.raises(
         gfem.NonDifferentiableError,
         match=(
-            rf"model\.materials\['{region}'\]\.{name}: region '{region}' is the "
-            rf"half-space behind Floquet surface '{surface}', which stays lossless "
-            r"in this version: its diffraction orders are plane waves of a lossless "
-            r"medium, so its loss has no derivative; build its MaterialField from "
-            r"eps_r and mu_r alone\."
+            rf"model\.materials\['{region}'\]\.{name}: the loss \({name}\) of "
+            rf"region '{region}', the half-space behind Floquet surface "
+            rf"'{surface}', has no derivative in this version: the diffraction "
+            r"orders of an absorbing medium are plane waves of a complex index, "
+            r"which the derivative of the orders does not cover; build its "
+            r"MaterialField from real eps_r and mu_r, or wrap the input in "
+            r"jax\.lax\.stop_gradient\."
         ),
     ):
         jax.make_jaxpr(jax.grad(objective))(0.01)
@@ -78,7 +80,7 @@ def test_a_per_element_field_on_the_half_space_names_the_uniform_field(f1_model)
         NotImplementedError,
         match=r"FloquetPort 'R_TE' on surface 'z_max': region 'air' behind it has a "
         r"MaterialField with one value per element\. In this version of gfem a "
-        r"Floquet port needs one homogeneous lossless isotropic medium behind its "
+        r"Floquet port needs one homogeneous isotropic medium behind its "
         r"face; to differentiate with respect to that medium, assign "
         r"gfem\.MaterialField\.uniform\(region, material\), or a MaterialField "
         r"with one value of eps_r and mu_r\.",

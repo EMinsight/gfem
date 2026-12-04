@@ -564,6 +564,23 @@ class FloquetFace:
             or any(is_traced(v) or v != 0 for v in (self.tan_delta, self.conductivity))
         )
 
+    @property
+    def absorbs_as_held(self) -> bool:
+        """Whether the medium absorbs by the values held concretely.
+
+        A permittivity law, a complex value, or a concrete nonzero loss. A loss
+        traced by JAX is not counted: under ``jax.jit`` a zero that a
+        field built (`MaterialField.uniform`) is a tracer too, so a traced loss
+        says nothing about whether the medium absorbs (`may_absorb` counts it).
+        """
+        return (
+            self.law is not None
+            or any(np.iscomplexobj(v) for v in (self.eps_r, self.mu_r))
+            or any(
+                not is_traced(v) and v != 0 for v in (self.tan_delta, self.conductivity)
+            )
+        )
+
     def values(self, frequency: Any) -> tuple[np.ndarray, np.ndarray]:
         r"""``(eps, mu)`` per frequency, ``(n_f,)`` each: the medium's values.
 

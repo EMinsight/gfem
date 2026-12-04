@@ -2560,7 +2560,7 @@ class DrivenRule:
         """
         what = "gradients with respect to the Bloch wave vector are not verified "
         remedy = "; wrap problem.wave_vector in jax.lax.stop_gradient"
-        if any(face.may_absorb for face, _ in self._faces.values()):
+        if any(face.absorbs_as_held for face, _ in self._faces.values()):
             return (
                 f"{what}with a Floquet surface behind an absorbing half-space "
                 "medium in this version: the derivative of the diffraction orders "
@@ -4395,8 +4395,13 @@ class DrivenRule:
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
             diffraction_orders=self._diffraction_orders(out.rows),
-            modelled_orders=tuple(
-                (surface, tuple(table.orders)) for surface, table in self.orders.items()
+            modelled_orders=(
+                ()
+                if self._faces  # traced: the host orders are not read here
+                else tuple(
+                    (surface, tuple(table.orders))
+                    for surface, table in self.orders.items()
+                )
             ),
             **self._source_leaves(out),
         )
@@ -4489,7 +4494,7 @@ class DrivenRule:
         )
         out = {}
         for surface, (face, ports) in self._faces.items():
-            if face.may_absorb:
+            if face.absorbs_as_held:
                 raise NonDifferentiableError(
                     f"the Bloch wave vector or the medium behind Floquet surface "
                     f"{surface!r} is traced by JAX, but that medium may absorb "
