@@ -1019,7 +1019,7 @@ Floquet surface
   An open face of a periodic cell, closed by
   {term}`Floquet ports <Floquet port>`: a planar exterior face whose rim lies on the seams of two
   {term}`periodic pairs <Periodic pair>` spanning it, with one homogeneous,
-  passive, isotropic medium behind it. Its ports together absorb every
+  passive, isotropic medium (or layers) behind it. Its ports absorb every
   diffraction order at any angle. See {doc}`recipes/floquet-ports`.
 
 Diffraction order

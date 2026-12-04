@@ -4339,6 +4339,24 @@ def _out_excited_port_behind_an_absorbing_half_space(request):
     gfem.solve(model, gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["T_TE"]))
 
 
+def _out_traced_wave_vector_over_a_layered_floquet_exterior(request):
+    # layers beyond a Floquet face enter the orders and the port reference: a
+    # traced Bloch wave vector has no derivative of them
+    model = request.getfixturevalue("floquet_cell")
+    layered = model.replace(
+        background=gfem.Background(
+            [gfem.Material(), model.materials["sub"]], interfaces=[-1e-7]
+        )
+    )
+    k = layered.bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.3)
+
+    def objective(v):
+        problem = gfem.Driven(frequency=pc.F1_FREQUENCY, wave_vector=v, excite=["R_TE"])
+        return jnp.sum(jnp.abs(gfem.solve(layered, problem).s.values))
+
+    jax.grad(objective)(jnp.asarray(k))
+
+
 def _anisotropic_field(_model):
     return gfem.MaterialField(eps_r=np.array([1.0, 1.0, 2.0]), axes=np.eye(3))
 
@@ -5325,6 +5343,12 @@ OUT_OF_SCOPE = [
             r"parameters traced by JAX: their gradients are not available in "
             r"this version"
         ),
+    ),
+    (
+        "driven x wave vector over a layered Floquet exterior",
+        _out_traced_wave_vector_over_a_layered_floquet_exterior,
+        gfem.NonDifferentiableError,
+        r"layers lie beyond the face.*traced by JAX",
     ),
     (
         "Floquet port x excited port behind an absorbing half-space",

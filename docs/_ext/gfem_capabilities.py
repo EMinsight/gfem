@@ -570,6 +570,10 @@ RAISES_LABELS = {
         "Driven S-parameters, with respect to the parameters of the "
         "permittivity law of the half-space medium behind a Floquet port"
     ),
+    "driven x wave vector over a layered Floquet exterior": (
+        "Driven S-parameters, with respect to the Bloch wave vector, with "
+        "background layers beyond a Floquet face"
+    ),
     "Floquet port x excited port behind an absorbing half-space": (
         "A Floquet port behind an absorbing half-space as the excited port "
         "(light enters from another face)"
