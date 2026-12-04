@@ -12,6 +12,7 @@ baseline: the same cell and order with no stack, against its own closed form.
 """
 
 import math
+from pathlib import Path
 
 import numpy as np
 import periodic_cases as pc
@@ -81,8 +82,9 @@ def _solve(model, k, pol):
     return gfem.solve(model, problem, options=OPTIONS).s
 
 
-def _closed(face_eps, films, half_space, t0, kt, pol):
+def _closed(case, kt, pol):
     """``(S11, S21, S22, S12)`` of the cell, from the top and from the bottom."""
+    face_eps, films, half_space, t0, _ = case
     stack = [(face_eps, (D_LO + H_HI + t0) * UM)]
     stack += [(complex(e, -e * td) if td else e, t * UM) for e, td, t in films]
     # `airy` takes the principal root, e^{-i kz z} growing into an evanescent
@@ -154,7 +156,7 @@ def solved(mesh):
             model = _model(mesh, face_eps, _stack(face_eps, films, half_space, t0))
             model, k = _declare(model, theta)
             kt = float(np.linalg.norm(k))
-            closed = _closed(face_eps, films, half_space, t0, kt, pol)
+            closed = _closed(CASES[name], kt, pol)
             if name == "tir":
                 excite = [f"z_max (0, 0) {pol}"]
                 problem = gfem.Driven(frequency=F, wave_vector=k, excite=excite)
@@ -164,7 +166,7 @@ def solved(mesh):
             else:
                 entries = _entries(_solve(model, k, pol), pol)
             tol = _tolerance(face_eps, theta)
-            cache[key] = (model, entries, dict(zip(entries, closed)), tol)
+            cache[key] = (model, entries, dict(zip(entries, closed, strict=False)), tol)
         return cache[key]
 
     return get
@@ -186,7 +188,7 @@ def test_brewster_incidence_through_a_film_of_the_half_space_medium_does_not_ref
     assert abs(complex(entries["s21"])) == pytest.approx(1.0, abs=tol)
 
 
-def test_total_internal_reflection_reflects_everything_and_the_order_below_is_evanescent(
+def test_total_internal_reflection_reflects_all_with_an_evanescent_order_below(
     solved,
 ):
     model, entries, _, tol = solved("tir", "TE")
@@ -214,7 +216,7 @@ def test_the_face_layer_reaching_the_film_is_the_limit_of_a_short_layer(mesh):
 
 
 def test_a_thickness_of_one_layer_changes_the_scattering(mesh):
-    face_eps, films, half_space, t0, theta = CASES["film"]
+    face_eps, _, half_space, t0, theta = CASES["film"]
     s = []
     for thickness in (0.15, 0.17):
         stack = _stack(face_eps, [(4.0, 0.0, thickness)], half_space, t0)
@@ -267,7 +269,7 @@ def _face(model, material=None):
 def test_a_face_region_that_is_not_the_layer_it_lies_in_is_refused(mesh):
     stack = _stack(1.0, [(4.0, 0.0, 0.15)], 2.25, 0.2)
     model = _model(mesh, 1.5, stack)  # the layer the face lies in is eps 1
-    with pytest.raises(ValueError, match="same gfem.Material"):
+    with pytest.raises(ValueError, match=r"same gfem\.Material"):
         _face(model)
 
 
@@ -301,3 +303,236 @@ def test_a_background_with_no_layer_beyond_the_face_is_the_plain_face(mesh):
     # the interface lies above the face: the face looks into the layer it lies in
     stack = gfem.Background(layers, interfaces=[(D_LO + H_HI + 0.1) * UM])
     assert _face(_model(mesh, 1.0, stack)) is None
+
+
+# --- T4: a meshed exterior against the stack read as the exterior -------------------
+
+#: F1's cell on a film over a half-space medium: eps 1 half-space medium, an
+#: eps 3 film of 0.12 um, the face layer reaching 0.1 um beyond the face.
+F1_EPS = {"hs": 1.0, "film": 3.0, "sub": pc.F1_EPS_SUB, "slab": pc.F1_EPS_SLAB}
+F1_T0, F1_FILM, F1_GAP = 0.1, 0.12, 0.25
+F1_THETA = 40.0
+#: |layered - meshed| of the four S entries, TE and TM, at 40 degrees: 2.8e-6
+#: at most (the two share the cell's discretization and differ by that of the
+#: meshed film and half-space medium), times 10 rounded up.
+F1_MESH_TOL = 3e-5
+#: |meshed - closed form| of the same entries on the cell with every layer
+#: meshed: 5.8e-5 at most (the baseline), times 10 rounded up; the layered cell
+#: measures 5.5e-5.
+F1_AIRY_TOL = 6e-4
+
+
+def _f1_materials():
+    return {name: gfem.Material(eps_r=eps) for name, eps in F1_EPS.items()} | {
+        "air": gfem.Material()
+    }
+
+
+def _f1_model(mesh, names, background=None):
+    materials = _f1_materials()
+    return gfem.Model(
+        mesh,
+        materials={name: materials[name] for name in names},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+        ports=[],
+        background=background,
+    )
+
+
+def _f1_solve(model, offset):
+    """``{pol: entries}`` of the cell, the bottom ports at ``offset`` (um), and kt."""
+    k = model.bloch_wave_vector("z_max", F, theta=math.radians(F1_THETA))
+    ports = [
+        port
+        for surface, distance in (("z_max", 0.0), ("z_min", offset * UM))
+        for port in gfem.diffraction.floquet_ports(
+            model, surface, F, wave_vector=k, options=OPTIONS, offset=distance
+        )
+    ]
+    model = model.replace(ports=ports)
+    out = {pol: _entries(_solve(model, k, pol), pol) for pol in POLARIZATIONS}
+    return out, float(np.linalg.norm(k))
+
+
+def test_a_layered_exterior_equals_the_same_layers_meshed(tmp_path):
+    layered = pc.flat_cell_mesh(
+        tmp_path, [("sub", 0.25, 3), ("slab", pc.F1_H, 3), ("air", 0.25, 3)], 2
+    )
+    (tmp_path / "meshed").mkdir()
+    meshed = pc.flat_cell_mesh(
+        tmp_path / "meshed",
+        [
+            ("hs", F1_GAP, 3),
+            ("film", F1_FILM, 3),
+            ("sub", F1_T0 + 0.25, 4),
+            ("slab", pc.F1_H, 3),
+            ("air", 0.25, 3),
+        ],
+        2,
+    )
+    materials = _f1_materials()
+    stack = gfem.Background(
+        [materials["hs"], materials["film"], materials["sub"]],
+        interfaces=-np.array([F1_T0 + F1_FILM, F1_T0]) * UM,
+    )
+    s_layered, kt = _f1_solve(_f1_model(layered, ["sub", "slab", "air"], stack), 0.0)
+    # the meshed model's bottom ports lie F1_GAP um below the interface the
+    # layered ports sit on: an offset of that distance refers them back
+    s_meshed, _ = _f1_solve(
+        _f1_model(meshed, ["hs", "film", "sub", "slab", "air"]), F1_GAP
+    )
+    for pol in POLARIZATIONS:
+        stack = [
+            (1.0, 0.25 * UM),
+            (F1_EPS["slab"], pc.F1_H * UM),
+            (F1_EPS["sub"], (0.25 + F1_T0) * UM),
+            (F1_EPS["film"], F1_FILM * UM),
+            (F1_EPS["hs"], 0.0),
+        ]
+        s11, s21 = pc.airy(F, kt, stack, pol)
+        s22, s12 = pc.airy(F, kt, stack[::-1], pol)
+        closed = {"s11": s11, "s21": s21, "s22": s22, "s12": s12}
+        for entry, value in closed.items():
+            lay, mes = complex(s_layered[pol][entry]), complex(s_meshed[pol][entry])
+            assert abs(lay - mes) <= F1_MESH_TOL, (pol, entry)
+            assert abs(mes - value) <= F1_AIRY_TOL, (pol, entry)
+            assert abs(lay - value) <= F1_AIRY_TOL, (pol, entry)
+
+
+# --- T4: guided orders over a waveguide layer ----------------------------------------
+
+#: F2 over an eps 5.76 waveguide layer of 0.1 um, 0.1 um beyond the face and
+#: over air: its TE mode has an effective index 1.667 at 1 um, the wave
+#: number of the grating's (+-2, 0) orders (period 1.2 um), which propagate in
+#: no layer of the exterior but guide in the waveguide layer.
+WG_EPS, WG_THICKNESS, WG_T0, WG_GAP = 5.76, 0.1, 0.1, 0.2
+#: The resonance near 0.994 of the frequency of 1 um, in steps of 0.001.
+WG_WINDOW = F * np.linspace(0.990, 0.998, 9)
+
+
+def _f2_mesh(directory, below, t0):
+    """F2's cell: ``below`` = (region, um, cells) under the substrate plus ``t0``."""
+    x0, x1 = pc.F2_RIDGE
+    x = np.unique(
+        np.concatenate(
+            [
+                np.linspace(0.0, x0, 3),
+                np.linspace(x0, x1, 5),
+                np.linspace(x1, pc.F2_A[0], 3),
+            ]
+        )
+    )
+    y = np.linspace(0.0, pc.F2_A[1], 3)
+    z, regions = [0.0], []
+    for name, thickness, cells in [*below, ("sub", pc.F2_D + t0, 2)]:
+        top = z[-1] + thickness
+        z += list(np.linspace(z[-1], top, cells + 1)[1:])
+        regions.append((name, top))
+    z0 = z[-1]
+    z += list(np.linspace(z0, z0 + pc.F2_H, 3)[1:])
+    z += list(np.linspace(z0 + pc.F2_H, z0 + 2 * pc.F2_D + pc.F2_H, 3)[1:])
+
+    def volume(c):
+        for name, top in regions:
+            if c[2] < top:
+                return name
+        if c[2] < z0 + pc.F2_H:
+            return "ridge" if x0 < c[0] < x1 else "groove"
+        return "air"
+
+    cell = pc.sm.periodic_cell((x, y, np.array(z)), volume, paired="xy")
+    path = pc.sm.write_msh22(Path(directory) / "f2.msh", cell)
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def _f2_materials():
+    return {
+        "hs": gfem.Material(),
+        "wg": gfem.Material(eps_r=WG_EPS),
+        "sub": gfem.Material(eps_r=pc.F1_EPS_SUB),
+        "ridge": gfem.Material(eps_r=pc.F2_EPS_RIDGE),
+        "groove": gfem.Material(),
+        "air": gfem.Material(),
+    }
+
+
+def _f2_solve(mesh, names, order, offset, background=None):
+    materials = _f2_materials()
+    model = gfem.Model(
+        mesh,
+        materials={name: materials[name] for name in names},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+        ports=[],
+        background=background,
+    )
+    options = gfem.SolverOptions(order=order)
+    ports = [
+        port
+        for surface, distance in (("z_max", 0.0), ("z_min", offset * UM))
+        for port in gfem.diffraction.floquet_ports(
+            model, surface, WG_WINDOW, options=options, offset=distance
+        )
+    ]
+    model = model.replace(ports=ports)
+    problem = gfem.Driven(frequency=WG_WINDOW, excite=["z_max (0, 0) TE"])
+    result = gfem.solve(model, problem, options=options)
+    return model, result
+
+
+@pytest.fixture(scope="module")
+def waveguide(tmp_path_factory):
+    """``waveguide(order)``: (layered model, layered result, meshed result)."""
+    directory = tmp_path_factory.mktemp("waveguide")
+    (directory / "layered").mkdir()
+    (directory / "meshed").mkdir()
+    layered = _f2_mesh(directory / "layered", [], 0.0)
+    meshed = _f2_mesh(
+        directory / "meshed", [("hs", WG_GAP, 2), ("wg", WG_THICKNESS, 2)], WG_T0
+    )
+    materials = _f2_materials()
+    stack = gfem.Background(
+        [materials["hs"], materials["wg"], materials["sub"]],
+        interfaces=-np.array([WG_T0 + WG_THICKNESS, WG_T0]) * UM,
+    )
+    cache = {}
+
+    def get(order):
+        if order not in cache:
+            names = ["sub", "ridge", "groove", "air"]
+            model, lay = _f2_solve(layered, names, order, 0.0, stack)
+            _, mes = _f2_solve(meshed, ["hs", "wg", *names], order, WG_GAP)
+            cache[order] = (model, lay, mes)
+        return cache[order]
+
+    return get
+
+
+def _gap(lay, mes):
+    entry = ("z_max (0, 0) TE", "z_max (0, 0) TE")
+    a, b = lay.s[entry], mes.s[entry]
+    return float(np.max(np.abs(np.asarray(a) - np.asarray(b))))
+
+
+def test_the_guided_orders_are_in_the_order_table_without_propagating_below(waveguide):
+    model, result, _ = waveguide(2)
+    below = dict(result.modelled_orders)["z_min"]
+    assert {(2, 0), (-2, 0), (3, 0), (-3, 0)} <= set(below)
+    assert not {(2, 0), (-2, 0)} & set(model.propagating_orders("z_min", WG_WINDOW))
+    assert {"z_min (2, 0) TE", "z_min (-2, 0) TM"} <= {p.name for p in model.ports}
+
+
+def test_the_resonance_agrees_with_the_meshed_waveguide_better_at_a_higher_order(
+    waveguide,
+):
+    low = _gap(*waveguide(2)[1:])
+    high = _gap(*waveguide(3)[1:])
+    # a factor of 4 from p = 2 to p = 3 is the criterion; measured 0.135 and
+    # 0.0086 (a factor of 16): the meshed waveguide's own error falls with p
+    # while the layered exterior has none, so the gap falls with it
+    assert high * 4 <= low, (low, high)
