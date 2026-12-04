@@ -6,9 +6,7 @@ Usage: python tools/recipe_figures.py [--compute] [--heavy] [--cache DIR]
 (``just recipe-figures ...``)
 
 A name is a recipe stem with a script in ``docs/_figures``; none means every
-script. There are two kinds of script.
-
-A *converted* script holds metadata only (``FIGURES``, optional ``HEAVY``,
+script. A script holds metadata only (``FIGURES``, optional ``HEAVY``,
 ``STAND_IN`` with ``build_stand_in``, ``TOLERANCE``, ``SKIP``): the figure's code
 is on the page, in the folded "Plot it" block of its ``:::{recipe-figure}`` fence
 (an optional sample block, then the draw block). ``compute`` runs the page's
@@ -22,13 +20,9 @@ size, ``plt.show()`` and ``Plotter.show()`` collected in order, so restyling nev
 solves again. A fold with no content is the figure that the page's own preceding
 block draws: nothing is cached and ``draw`` runs the page.
 
-An *old-path* script has ``compute(ns)`` (the page's blocks cut after its
-``SECTION``, turned into plain arrays, cached in ``<cache>/<stem>.npz``) and
-``draw(data, save)``.
-
 Either way the sidecar of each figure carries ``sources``, the sha256 of what
 drew it: ``code`` (the executed page and sample blocks), ``draw`` (the draw
-blocks, none on the old path), ``script`` and ``files`` (the helpers under
+blocks), ``script`` and ``files`` (the helpers under
 ``tools/`` and ``tests/`` it imports and every data file ``gfem.data.fetch``
 returned), line endings read as ``\\n``. ``stale`` compares them with the files
 now; gfem itself is not hashed.
@@ -139,14 +133,13 @@ def load_script(stem):
 
 
 def metadata(stem):
-    """The script of ``stem`` read, not run: its literals and function names.
+    """The script of ``stem`` read, not run: its literals.
 
-    The top-level constants that ``ast.literal_eval`` reads (``SECTION``,
-    ``SKIP``, ``FIGURES``, ``HEAVY``, ``TOLERANCE``, ``STAND_IN``...) and, under
-    ``"functions"``, the names of the functions defined.
+    The top-level constants that ``ast.literal_eval`` reads (``SKIP``,
+    ``FIGURES``, ``HEAVY``, ``TOLERANCE``, ``STAND_IN``...).
     """
     tree = ast.parse(read_text(SCRIPTS / f"{stem}.py"))
-    found = {"functions": {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}}
+    found = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
@@ -154,11 +147,6 @@ def metadata(stem):
                 with contextlib.suppress(ValueError):
                     found[target.id] = ast.literal_eval(node.value)
     return found
-
-
-def converted(meta):
-    """Whether the figure's code is on the page: the script has no ``compute``."""
-    return "compute" not in meta["functions"]
 
 
 def figure_names(page):
@@ -179,30 +167,17 @@ def empty_fold(page):
 def plan(meta, page):
     """The blocks a run of the stem executes, ``[(example, role)]`` in page order.
 
-    A converted stem runs the python blocks of the page in reading order up to the
-    end of its last fold, fold blocks included; ``role`` is ``"page"``,
-    ``"sample"`` or ``"draw"`` (the last block of a fold, read by `draw`, not run
-    with the page). An old-path stem runs the blocks of the sections through
-    ``SECTION``, all ``"page"``. The sections of ``SKIP`` are left out of both.
+    A stem runs the python blocks of the page in reading order up to the end of its
+    last fold, fold blocks included; ``role`` is ``"page"``, ``"sample"`` or
+    ``"draw"`` (the last block of a fold, read by `draw`, not run with the page).
+    The sections of ``SKIP`` are left out.
 
-    Raises ``ValueError`` for a ``SECTION`` with no python block, a converted stem
-    whose page has no fold, or a fold of more than two python blocks.
+    Raises ``ValueError`` for a page with no fold or a fold of more than two
+    python blocks.
     """
     import docs_pages as dp
 
     skip = tuple(meta.get("SKIP", ()))
-    if not converted(meta):
-        found = dp.examples(page)
-        order = []
-        for example in found:
-            if example.section not in order:
-                order.append(example.section)
-        section = meta.get("SECTION")
-        if section not in order:
-            msg = f"SECTION {section!r} has no Python block on the page"
-            raise ValueError(msg)
-        keep = {*order[: order.index(section) + 1]} - set(skip)
-        return [(e, "page") for e in found if e.section in keep]
     folds = dp.folds(page)
     if not folds:
         msg = "the page has no :::{recipe-figure} fence"
@@ -341,10 +316,9 @@ def stale(stem):
 # --- the cache -----------------------------------------------------------------------
 
 
-def cache_files(meta, stem, cache):
+def cache_files(stem, cache):
     """The two files of a stem's cache: the data and the record."""
-    suffix = ".pkl" if converted(meta) else ".npz"
-    return cache / f"{stem}{suffix}", cache / f"{stem}.json"
+    return cache / f"{stem}.pkl", cache / f"{stem}.json"
 
 
 def cache_state(stem, cache):
@@ -356,11 +330,10 @@ def cache_state(stem, cache):
     figure its own block draws has no cache to be stale. The draw blocks are not
     part of the cache: restyling does not stale it.
     """
-    meta = metadata(stem)
     page = read_text(RECIPES / f"{stem}.md")
-    if converted(meta) and empty_fold(page):
+    if empty_fold(page):
         return None
-    data, record = cache_files(meta, stem, cache)
+    data, record = cache_files(stem, cache)
     if not data.is_file() or not record.is_file():
         return "missing"
     recorded = json.loads(record.read_text(encoding="utf-8")).get("sources")
@@ -528,8 +501,7 @@ def compute(stem, cache):
 
     meta = metadata(stem)
     page = read_text(RECIPES / f"{stem}.md")
-    new = converted(meta)
-    if new and empty_fold(page):
+    if empty_fold(page):
         print(f"{stem}: the page's own block draws the figure; nothing to cache")
         return
     script = load_script(stem)
@@ -538,22 +510,15 @@ def compute(stem, cache):
     def on_draw(fold, namespace):
         snapshots[fold.name] = freeze(fold.name, fold.draw, namespace)
 
-    ran, namespace, files, seconds = run_page(
-        stem, meta, page, on_draw=on_draw if new else None
-    )
+    ran, _namespace, files, seconds = run_page(stem, meta, page, on_draw=on_draw)
     if getattr(script, "build_stand_in", None) is None:  # a stand-in shows no output
         check_output(stem, meta, ran)
     cache.mkdir(parents=True, exist_ok=True)
-    data_file, record_file = cache_files(meta, stem, cache)
-    if new:
-        blob = pickle.dumps(snapshots)
-        data_file.write_bytes(blob)
-        if len(blob) > CACHE_WARN:
-            print(f"{stem}: warning: the cache is {len(blob) / 1e6:.0f} MB")
-    else:
-        import numpy as np
-
-        np.savez_compressed(data_file, **script.compute(namespace))
+    data_file, record_file = cache_files(stem, cache)
+    blob = pickle.dumps(snapshots)
+    data_file.write_bytes(blob)
+    if len(blob) > CACHE_WARN:
+        print(f"{stem}: warning: the cache is {len(blob) / 1e6:.0f} MB")
     sources = sources_now(stem, extra=files)
     del sources["draw"]  # a restyle must not stale the cache
     record = {
@@ -666,7 +631,7 @@ def figures_from_cache(stem, meta, page, cache):
     import docs_pages as dp
 
     names = list(meta["FIGURES"])
-    blob = pickle.loads(cache_files(meta, stem, cache)[0].read_bytes())  # noqa: S301
+    blob = pickle.loads(cache_files(stem, cache)[0].read_bytes())  # noqa: S301
     figures = []
     for fold in dp.folds(page):
         saved = blob[fold.name]
@@ -810,17 +775,16 @@ def draw(stem, cache, preview):
         raise RuntimeError(msg)
     meta = metadata(stem)
     page = read_text(RECIPES / f"{stem}.md")
-    new = converted(meta)
     gfem_figures.apply_style()
-    if new and empty_fold(page):
+    if empty_fold(page):
         figures, files = figures_from_page(stem, meta, page)
         sources = sources_now(stem, extra=files)
     else:
-        record = json.loads(cache_files(meta, stem, cache)[1].read_text("utf-8"))
+        record = json.loads(cache_files(stem, cache)[1].read_text("utf-8"))
         files = record["sources"]["files"]
         sources = sources_now(stem, files=files)
-        figures = figures_from_cache(stem, meta, page, cache) if new else []
-    names = list(meta["FIGURES"]) if new else []
+        figures = figures_from_cache(stem, meta, page, cache)
+    names = list(meta["FIGURES"])
     if len(figures) != len(names):
         msg = f"{stem}: {len(figures)} figures drawn, FIGURES names {names}"
         raise ValueError(msg)
@@ -832,31 +796,24 @@ def draw(stem, cache, preview):
         stand_in=getattr(script, "STAND_IN", None),
         sources=sources,
     )
-    if new:
-        for name, fig in zip(names, figures, strict=True):
-            entry = meta["FIGURES"][name]
-            if hasattr(fig, "savefig"):
-                if "height" not in entry:
-                    msg = f"{name}: a plot needs its figure height in FIGURES"
-                    raise ValueError(msg)
-                save(
-                    fig,
-                    suffix_of(stem, name),
-                    alt=entry["alt"],
-                    dimensionless=tuple(entry.get("dimensionless", ())),
-                    frames=getattr(fig, "_recipe_loop", None),
-                )
-                plt.close(fig)
-            else:  # a pyvista plotter: the render and its scene
-                kind = note_plotter(fig, entry.get("vectors", ()))
-                save(fig, suffix_of(stem, name), kind=kind, alt=entry["alt"])
-                fig.close()
-    else:
-        import numpy as np
-
-        with np.load(cache_files(meta, stem, cache)[0], allow_pickle=False) as npz:
-            data = {key: npz[key] for key in npz.files}
-        script.draw(data, save)
+    for name, fig in zip(names, figures, strict=True):
+        entry = meta["FIGURES"][name]
+        if hasattr(fig, "savefig"):
+            if "height" not in entry:
+                msg = f"{name}: a plot needs its figure height in FIGURES"
+                raise ValueError(msg)
+            save(
+                fig,
+                suffix_of(stem, name),
+                alt=entry["alt"],
+                dimensionless=tuple(entry.get("dimensionless", ())),
+                frames=getattr(fig, "_recipe_loop", None),
+            )
+            plt.close(fig)
+        else:  # a pyvista plotter: the render and its scene
+            kind = note_plotter(fig, entry.get("vectors", ()))
+            save(fig, suffix_of(stem, name), kind=kind, alt=entry["alt"])
+            fig.close()
     if not save.records:
         msg = f"{stem}: draw saved no figure"
         raise RuntimeError(msg)

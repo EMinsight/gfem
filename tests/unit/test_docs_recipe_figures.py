@@ -16,6 +16,7 @@ import ast
 import importlib.util
 import json
 import os
+import pickle
 import re
 import struct
 import zipfile
@@ -962,24 +963,29 @@ def test_loading_the_runner_leaves_the_environment_as_it_was(monkeypatch):
     assert dict(os.environ) == before
 
 
-# A page of one section whose code prints 2 and whose output block says ``shown``.
-SYNTHETIC_PAGE = "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n"
-SYNTHETIC_SCRIPT = (
-    'SECTION = "S"\n\n\ndef compute(ns):\n'
-    '    import numpy as np\n\n    return {"x": np.array(float(ns["value"]))}\n'
-)
-# The same page with a figure: a sample block, then the draw block, in a fold.
+# A page of one section whose code prints 2 (``shown`` follows it as an output block).
+PAGE_HEAD = "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n"
+
+
+def _fold(name="t", sample="xs = [value, 3]"):
+    """A ``:::{recipe-figure}`` fence: a sample block, then a draw block."""
+    return (
+        f":::{{recipe-figure}} {name}\n"
+        f"```python\n{sample}\n```\n\n"
+        "```python\nimport matplotlib.pyplot as plt\n\n"
+        'plt.style.use("gfem.plot.dark")\n'
+        "fig, ax = plt.subplots()\nax.plot(xs)\n"
+        'ax.set_xlabel("x (m)")\nax.set_ylabel("y (m)")\nplt.show()\n```\n'
+        ":::\n"
+    )
+
+
+# The page with its figure, its output block and prose after the fence.
 FOLDED_PAGE = (
-    "# T\n\n## S\n\n```python\nvalue = 2\nprint(value)\n```\n\n```text\n2\n```\n\n"
-    ":::{recipe-figure} t\n"
-    "```python\nxs = [value, 3]\n```\n\n"
-    "```python\nimport matplotlib.pyplot as plt\n\n"
-    'plt.style.use("gfem.plot.dark")\n'
-    "fig, ax = plt.subplots()\nax.plot(xs)\n"
-    'ax.set_xlabel("x (m)")\nax.set_ylabel("y (m)")\nplt.show()\n```\n'
-    ":::\n\nProse after the figure.\n"
+    PAGE_HEAD + "\n```text\n2\n```\n\n" + _fold() + "\nProse after the figure.\n"
 )
 FOLDED_SCRIPT = 'FIGURES = {"t": {"height": 2.0, "alt": "A line"}}\n'
+SYNTHETIC_SCRIPT = FOLDED_SCRIPT
 
 
 def _synthetic(
@@ -994,7 +1000,8 @@ def _synthetic(
     recipes.mkdir(parents=True)
     scripts.mkdir(parents=True)
     out = "" if shown is None else f"\n```text\n{shown}\n```\n"
-    (recipes / "t.md").write_text(page or SYNTHETIC_PAGE + out, encoding="utf-8")
+    text = page or PAGE_HEAD + out + "\n" + _fold()
+    (recipes / "t.md").write_text(text, encoding="utf-8")
     (scripts / "t.py").write_text(script, encoding="utf-8")
     monkeypatch.setattr(runner, "RECIPES", recipes)
     monkeypatch.setattr(runner, "SCRIPTS", scripts)
@@ -1025,7 +1032,7 @@ def test_a_cache_is_fresh_only_for_the_code_and_script_it_was_computed_from(
     assert runner.cache_state("t", cache) == "stale (code changed since compute)"
     _edit(page, "value = 2  # a comment", "value = 2")
     assert runner.cache_state("t", cache) is None
-    _edit(script, "def compute", "# a comment\ndef compute")
+    _edit(script, '"A line"}}', '"A line"}}\n# a comment')
     assert runner.cache_state("t", cache) == "stale (script changed since compute)"
     _edit(page, "value = 2", "value = 2  # a comment")
     assert "code, script changed" in runner.cache_state("t", cache)
@@ -1033,7 +1040,7 @@ def test_a_cache_is_fresh_only_for_the_code_and_script_it_was_computed_from(
     record = cache / "t.json"
     record.write_text(json.dumps({"commit": "0" * 40}), encoding="utf-8")
     assert "predates sources" in runner.cache_state("t", cache)
-    (cache / "t.npz").unlink()
+    (cache / "t.pkl").unlink()
     assert runner.cache_state("t", cache) == "missing"
 
 
@@ -1055,10 +1062,10 @@ def test_compute_refuses_a_page_whose_output_differs_from_what_its_code_printed(
     cache = _synthetic(runner, monkeypatch, tmp_path, "3")
     with pytest.raises(RuntimeError, match=r"t: .*output differs"):
         runner.compute("t", cache)
-    assert not (cache / "t.npz").exists()  # nothing is cached
+    assert not (cache / "t.pkl").exists()  # nothing is cached
     cache = _synthetic(runner, monkeypatch, tmp_path / "ok", "2")
     runner.compute("t", cache)
-    assert (cache / "t.npz").is_file()
+    assert (cache / "t.pkl").is_file()
 
 
 def test_a_script_tolerance_loosens_the_output_check(tmp_path, monkeypatch):
@@ -1070,7 +1077,7 @@ def test_a_script_tolerance_loosens_the_output_check(tmp_path, monkeypatch):
     loose = SYNTHETIC_SCRIPT + "\nTOLERANCE = 1e-3\n"
     cache = _synthetic(runner, monkeypatch, tmp_path / "loose", "2.001", loose)
     runner.compute("t", cache)
-    assert (cache / "t.npz").is_file()
+    assert (cache / "t.pkl").is_file()
 
 
 def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
@@ -1080,7 +1087,7 @@ def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
     page_reads_a_file = (
         "# T\n\n## S\n\n```python\n"
         'value = int(open("n.txt", encoding="utf-8").read()) + seed\n'
-        "print(value)\n```\n"
+        "print(value)\n```\n\n" + _fold()
     )
     hook = (
         "\n\ndef build_stand_in(workdir):\n"
@@ -1090,12 +1097,11 @@ def test_a_stand_in_page_is_not_output_checked_and_its_hook_seeds_the_page(
     cache = _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT + hook)
     (tmp_path / "recipes" / "t.md").write_text(page_reads_a_file, encoding="utf-8")
     runner.compute("t", cache)  # prints 42 with no output block: no complaint
-    with np.load(cache / "t.npz") as npz:
-        assert float(npz["x"]) == 42.0
+    blob = pickle.loads((cache / "t.pkl").read_bytes())  # noqa: S301
+    assert blob["t"]["values"]["xs"] == [42, 3]
     record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
-    assert record["sources"]["code"] == runner.blocks_hash(
-        [e.code for e in dp.examples(page_reads_a_file)]
-    )
+    ran = dp.examples(page_reads_a_file, folds=True)[:-1]  # all but the draw block
+    assert record["sources"]["code"] == runner.blocks_hash([e.code for e in ran])
 
 
 def test_the_runner_finds_the_stand_in_builders_in_tools():
@@ -1126,7 +1132,8 @@ def test_a_cache_is_stale_when_a_helper_it_imports_changed(tmp_path, monkeypatch
     )
     cache = _synthetic(runner, monkeypatch, tmp_path, None, hook + SYNTHETIC_SCRIPT)
     (tmp_path / "recipes" / "t.md").write_text(
-        "# T\n\n## S\n\n```python\nvalue = seed\n```\n", encoding="utf-8"
+        "# T\n\n## S\n\n```python\nvalue = seed\n```\n\n" + _fold(),
+        encoding="utf-8",
     )
     runner.compute("t", cache)
     record = json.loads((cache / "t.json").read_text(encoding="utf-8"))
@@ -1149,7 +1156,7 @@ def test_the_files_a_page_fetches_are_hashed_with_its_sources(tmp_path, monkeypa
         None,
         SYNTHETIC_SCRIPT,
         page='# T\n\n## S\n\n```python\nimport gfem\n\ngfem.data.fetch("line.msh")\n'
-        "value = 2\n```\n",
+        "value = 2\n```\n\n" + _fold(),
     )
     data = tmp_path / "docs" / "tutorials" / "data"
     data.mkdir(parents=True)
@@ -1173,31 +1180,33 @@ def test_the_plan_runs_the_page_to_the_last_fold_without_the_draw_blocks():
     import docs_pages
 
     page = FOLDED_PAGE + "\n```python\nlater = 1\n```\n"
-    items = runner.plan({"functions": set(), "FIGURES": {}}, page)
+    items = runner.plan({"FIGURES": {}}, page)
     assert [(e.code.splitlines()[0], role) for e, role in items] == [
         ("value = 2", "page"),
         ("xs = [value, 3]", "sample"),
         ("import matplotlib.pyplot as plt", "draw"),
     ]
-    # a page with no fold, or a fold of three blocks, is no converted page
+    # a page with no fold, or a fold of three blocks, has no plan
     with pytest.raises(ValueError, match="no :::"):
-        runner.plan({"functions": set()}, SYNTHETIC_PAGE)
+        runner.plan({}, PAGE_HEAD)
     three = FOLDED_PAGE.replace("\n:::\n", "\n```python\nz = 1\n```\n:::\n")
     with pytest.raises(ValueError, match="at most two"):
-        runner.plan({"functions": set()}, three)
+        runner.plan({}, three)
     assert docs_pages.folds(page)[0].draw.startswith("import matplotlib")
 
 
-def test_the_plan_of_an_old_script_is_the_sections_through_its_section_minus_skip():
+def test_the_plan_leaves_out_the_sections_of_skip():
     runner = _runner()
     page = (
         "# T\n\n## A\n\n```python\na = 1\n```\n\n## B\n\n```python\nb = 1\n```\n\n"
-        "## C\n\n```python\nc = 1\n```\n\n## D\n\n```python\nd = 1\n```\n"
+        "## C\n\n" + _fold("t", "xs = [a]")
     )
-    meta = {"functions": {"compute"}, "SECTION": "C", "SKIP": ("B",)}
-    assert [e.code for e, _ in runner.plan(meta, page)] == ["a = 1\n", "c = 1\n"]
-    with pytest.raises(ValueError, match="SECTION 'Z'"):
-        runner.plan({"functions": {"compute"}, "SECTION": "Z"}, page)
+    items = runner.plan({"SKIP": ("B",)}, page)
+    assert [e.code.splitlines()[0] for e, _ in items] == [
+        "a = 1",
+        "xs = [a]",
+        "import matplotlib.pyplot as plt",
+    ]
 
 
 def test_free_names_are_what_a_block_reads_and_does_not_bind():
@@ -1378,9 +1387,15 @@ def test_stale_is_pure_and_names_what_changed_and_how_to_redraw(tmp_path, monkey
     runner = _runner()
     page = (
         "# T\n\n## S\n\n```python\nvalue = 2\n```\n\n"
-        "```{recipe-figure} t\n```\n\n```{recipe-figure} t-more\n```\n"
+        + _fold()
+        + "\n"
+        + _fold("t-more")
     )
-    _synthetic(runner, monkeypatch, tmp_path, None, SYNTHETIC_SCRIPT, page=page)
+    script = (
+        'FIGURES = {"t": {"height": 2.0, "alt": "A"}, '
+        '"t-more": {"height": 2.0, "alt": "B"}}\n'
+    )
+    _synthetic(runner, monkeypatch, tmp_path, None, script, page=page)
     figures = tmp_path / "figures"
     figures.mkdir()
     assert "t: no sidecar" in runner.stale("t")[0]
@@ -1393,7 +1408,7 @@ def test_stale_is_pure_and_names_what_changed_and_how_to_redraw(tmp_path, monkey
     write("t-more", None)
     assert all("no sources recorded" in m for m in runner.stale("t"))
     good = runner.sources_now("t")
-    assert good["draw"] is None  # an old script has no draw block
+    assert good["draw"] is not None  # the draw blocks of the folds
     write("t", good)
     write("t-more", {**good, "code": "0" * 64})
     (message,) = runner.stale("t")
@@ -1410,10 +1425,10 @@ def test_stale_is_pure_and_names_what_changed_and_how_to_redraw(tmp_path, monkey
     assert "code changed" in message
     assert "just recipe-figures t" in message
     _edit(tmp_path / "recipes" / "t.md", "value = 3", "value = 2")
-    _edit(tmp_path / "scripts" / "t.py", "def compute", "# new\ndef compute")
+    _edit(tmp_path / "scripts" / "t.py", '"A"', '"A."')
     assert "script changed" in runner.stale("t")[0]
     heavy = tmp_path / "scripts" / "t.py"
-    heavy.write_text(SYNTHETIC_SCRIPT + "\nHEAVY = True\n", encoding="utf-8")
+    heavy.write_text(script + "\nHEAVY = True\n", encoding="utf-8")
     write("t", runner.sources_now("t"))
     write("t-more", runner.sources_now("t"))
     assert runner.stale("t") == []
