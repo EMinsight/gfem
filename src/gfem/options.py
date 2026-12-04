@@ -502,11 +502,14 @@ class SolverOptions:
             `gfem.LowFrequencyWarning` does not fire. The wave ports' mode
             problem is not gauged and keeps its own floor: a gauged solve
             with a `gfem.WavePort` still warns there. Above the floor, S
-            moves by :math:`10^{-13}` to :math:`10^{-10}` towards the exact
-            answer; ``"none"`` restores the ungauged S bit for bit. Measured
-            costs: a setup of about one factorization per new mesh topology
-            (reused across shape steps) and about 10 % more per
-            refactorization. Eigenmode,
+            moves by :math:`10^{-13}` to :math:`10^{-10}`: towards the exact
+            answer on most models, but away from it, by up to
+            :math:`2 \times 10^{-10}`, on models with highly conducting
+            `gfem.Conductor` sheets above about 1 GHz, where the ungauged S
+            is the accurate one. ``"none"`` restores the ungauged S bit for
+            bit. Measured costs: a setup of about one factorization per new
+            mesh topology (reused across shape steps) and 10 % to 20 % more
+            per refactorization. Eigenmode,
             electrostatic, DC conduction, thermal and `gfem.PortMode` solves
             ignore it, even ``"tree_cotree"``.
 
