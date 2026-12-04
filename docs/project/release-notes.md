@@ -7,6 +7,20 @@ Results and files:
 - **Behaviour change: one length unit per plane.** `gfem.plot.field` and
   `gfem.plot.arrows` label both axes of a plane with one SI prefix, the one the
   larger extent asks for, where each axis had chosen its own ({doc}`../recipes/plot-results`).
+- **Faster mesh import.** `gfem.Mesh.from_gmsh` matches surface triangles to
+  their tetrahedra about three times faster with half the memory, and 2D meshes
+  their lines five times faster; the mesh it builds is unchanged
+  ({doc}`../recipes/distributed-solve`).
+
+Distributed solves:
+
+- **BDDC's coarse problem follows the nodes.** With `bddc_gmres` on the MPI PETSc
+  stack, gfem factors BDDC's coarse problem on seven ranks per node whatever the
+  ranks per node; at 28 ranks per node nothing changes, and fewer ranks per node
+  no longer shrink the coarse share ({doc}`../recipes/distributed-solve`).
+- **`direct` on many nodes.** The layout advice adds fewer ranks per node with
+  more threads when MUMPS runs out of memory or time, and a MUMPS workspace retry
+  across ranks now logs a warning that says so ({ref}`distributed-layout`).
 
 ## 0.3.0 (2026-12-04)
 
