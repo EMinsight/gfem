@@ -2839,7 +2839,12 @@ class DrivenRule:
                                 -adjoint, x_s, weights={}, domain=domain
                             ).right,
                         )
-                    elif nodes and self.incident and sources is not None:
+                    elif (
+                        nodes
+                        and self.incident
+                        and sources is not None
+                        and reading is not None
+                    ):
                         # no incident column: the pair's left side is shifted by
                         # the incident field instead (`_reciprocal_shift`)
                         shift = self._reciprocal_shift(
