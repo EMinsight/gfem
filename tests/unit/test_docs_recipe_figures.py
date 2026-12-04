@@ -1317,6 +1317,63 @@ def test_show_is_captured_for_matplotlib_figures_and_pyvista_plotters_in_order(
         plt.close("all")
 
 
+def test_a_scene_keeps_float32_to_within_the_bits_it_drops():
+    rf = _rf()
+    values = np.array([1.0, -3.14159265358979, 2.5e-6, 7.0e5, np.nan, np.inf])
+    coarse = rf._coarse(values)
+    assert coarse.dtype == np.float32
+    assert np.isnan(coarse[4])
+    assert coarse[5] == np.inf
+    finite = np.isfinite(values)
+    # Clearing the last 5 of 23 mantissa bits truncates by under 2^(5-23) of the
+    # value; the float32 rounding of the input adds under 2^-24 (both relative).
+    bound = 2.0 ** (rf.SCENE_DROP_BITS - 23) + 2.0**-24
+    relative = np.abs(coarse[finite] - values[finite]) / np.abs(values[finite])
+    assert relative.max() < bound
+
+
+def test_a_scene_is_written_from_float32_and_the_plotter_gets_its_data_back():
+    pytest.importorskip("matplotlib").use("Agg")
+    pv = pytest.importorskip("pyvista")
+    rf = _rf()
+    mesh = pv.Sphere()
+    mesh.points = mesh.points.astype(np.float64)
+    mesh["shown"] = np.linspace(0.0, 1.0, mesh.n_points)
+    plotter = pv.Plotter(off_screen=True)
+    actor = plotter.add_mesh(mesh, scalars="shown")
+    try:
+        with rf._single_precision(plotter):
+            actor.mapper.update()
+            inside = actor.mapper.GetInput()
+            assert inside.GetPoints().GetData().GetDataTypeAsString() == "float"
+            assert (
+                inside.GetPointData().GetArray("shown").GetDataTypeAsString() == "float"
+            )
+        after = actor.mapper.GetInput()
+        assert after.GetPoints().GetData().GetDataTypeAsString() == "double"
+        assert after.GetPointData().GetArray("shown").GetDataTypeAsString() == "double"
+        assert mesh.points.dtype == np.float64  # the page's own mesh is untouched
+    finally:
+        plotter.close()
+
+
+def test_a_figure_left_open_before_the_block_is_not_captured():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    runner = _runner()
+    plt.figure()  # the page left it open
+    try:
+        with runner.captured_shows() as shown:
+            plt.show()
+            assert shown == []
+            drawn = plt.figure()
+            plt.show()
+        assert shown == [drawn]
+    finally:
+        plt.close("all")
+
+
 def test_stale_is_pure_and_names_what_changed_and_how_to_redraw(tmp_path, monkeypatch):
     runner = _runner()
     page = (
@@ -1386,27 +1443,7 @@ def test_a_stale_check_runs_without_matplotlib_or_a_solve():
     assert done.returncode == 0, done.stderr
 
 
-def _stale_stems():
-    """The stems to check: those whose sidecar already records ``sources``.
-
-    A stem still on the old path has no ``sources`` until it is redrawn, so it is
-    expected to fail the check until then.
-    """
-    marks = {}
-    for path in sorted(SCRIPTS.glob("*.py")):
-        sidecar = FIGURES / f"{path.stem}.json"
-        has = sidecar.is_file() and "sources" in json.loads(
-            sidecar.read_text(encoding="utf-8")
-        )
-        marks[path.stem] = (
-            []
-            if has
-            else [pytest.mark.xfail(reason="not redrawn yet: no sources", strict=False)]
-        )
-    return [pytest.param(stem, marks=m, id=stem) for stem, m in marks.items()]
-
-
-@pytest.mark.parametrize("stem", _stale_stems())
+@pytest.mark.parametrize("stem", sorted(p.stem for p in SCRIPTS.glob("*.py")))
 def test_a_figure_matches_the_sources_it_was_drawn_from(stem):
     runner = _runner()
     assert runner.stale(stem) == []

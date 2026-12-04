@@ -111,6 +111,7 @@ CRF = 23  # H.264 constant rate factor
 ARROWS = 24  # arrows along the longer side of a quiver
 PLANE_MAX = 250  # samples per side of a scene's cut plane
 SCENE_MAX = 1_500_000  # B per .vtksz
+SCENE_DROP_BITS = 5  # mantissa bits a scene's floats do not keep, of 23
 VIDEO_MAX = 500_000  # B per .mp4
 WARP_SPAN = 0.04  # the largest displacement of a warped mesh, of the span
 FLUXES = ("power flow", "heat flux")  # real, time-averaged or steady
@@ -1130,6 +1131,71 @@ def _coloured(actor):
     )
 
 
+def _coarse(values, drop=SCENE_DROP_BITS):
+    r"""``values`` in float32 with the last ``drop`` of the 23 mantissa bits cleared.
+
+    Clearing truncates by less than $2^{\mathrm{drop}-23}$ of the value (for
+    ``drop = 5``, $3.8\times10^{-6}$): far under a pixel of a render and under the
+    $1/256$ step of a colour ramp, and the runs of equal low bits that it leaves
+    compress. Non-finite values are kept as they are.
+    """
+    single = np.asarray(values, np.float32)
+    cleared = (single.view(np.uint32) & ~np.uint32((1 << drop) - 1)).view(np.float32)
+    return np.where(np.isfinite(single), cleared, single)
+
+
+@contextlib.contextmanager
+def _single_precision(plotter):
+    """Hold the mapped data in float32 while the scene is written.
+
+    A page draws from raw gfem.plot or pyvista data, which are float64; the viewer
+    renders float32 anyway, so the scene keeps half the bytes. Each mapper reads a
+    float32 copy of the dataset it was given (held here: a mapper holds its dataset
+    weakly) and is given the original back afterwards. The connectivity and the
+    integer arrays are not touched.
+    """
+    import pyvista as pv
+
+    swapped = []  # (mapper, the dataset it was given, float32 copy, what it held)
+    for actor in plotter.renderer.actors.values():
+        mapper = getattr(actor, "mapper", None)
+        # A mapper of scalars reads its dataset through pyvista's selection filter.
+        selection = getattr(mapper, "_active_scalars_algo", None)
+        if selection is not None:
+            given = selection.GetInputDataObject(0, 0)
+        else:
+            given = mapper.GetInput() if mapper is not None else None
+        if given is None:
+            continue
+        single = pv.wrap(given).copy(deep=True)
+        single.points = _coarse(single.points)
+        for arrays in (single.point_data, single.cell_data):
+            active = arrays.active_scalars_name
+            for key in [k for k in arrays.keys() if arrays[k].dtype == np.float64]:  # noqa: SIM118
+                values = _coarse(arrays[key])
+                del arrays[key]  # pyvista keeps the dtype of an array it overwrites
+                arrays[key] = values
+            if active is not None:
+                arrays.active_scalars_name = active
+        swapped.append((mapper, given, single, mapper._input_dataset))  # noqa: SLF001
+        table, span = mapper.lookup_table, mapper.scalar_range
+        mapper.dataset = single  # which resets the range to the data's
+        mapper.lookup_table, mapper.scalar_range = table, span
+    try:
+        yield
+    finally:
+        for mapper, given, _single, held in swapped:
+            table, span = mapper.lookup_table, mapper.scalar_range
+            mapper.dataset = given
+            if getattr(mapper, "_active_scalars_algo", None) is not None:
+                # A new object: the render keeps the buffers it built from the float32
+                # copy unless its input is newer, and Modified() does not say so.
+                mapper.dataset = pv.wrap(given).copy(deep=True)
+            mapper._input_dataset = held  # noqa: SLF001
+            mapper.lookup_table, mapper.scalar_range = table, span
+            mapper.update()
+
+
 def _export_scenes(plotter, name, directory, kind):
     """Write ``<name>-{light,dark}.vtksz``: the plotter as the script built it.
 
@@ -1156,34 +1222,37 @@ def _export_scenes(plotter, name, directory, kind):
         if isinstance(actor, pv.Actor) and _coloured(actor)
     ]
     sizes = {}
-    for theme in THEMES:
-        for actor, span in mapped:
-            actor.mapper.lookup_table = pv.LookupTable(
-                cmap=figures.ramp(stills.ramp_name(kind, theme)),
-                scalar_range=span,  # the scalar bar and viewer read the table's range
-            )
-            actor.mapper.scalar_range = span
-        for actor in plotter.renderer.actors.values():
-            prop = getattr(actor, "prop", None)
-            if (
-                isinstance(actor, pv.Actor)
-                and isinstance(prop, pv.Property)
-                and not _coloured(actor)
-                and prop.color.hex_rgb not in scenes.INKS
-            ):
-                prop.color = stills.BODIES[theme]
-        for bar in plotter.scalar_bars.values() if mapped else ():
-            bar.SetLookupTable(mapped[0][0].mapper.lookup_table)  # the bar's own table
-        scenes._paint(plotter, theme)  # noqa: SLF001
-        path = directory / f"{name}-{theme}.vtksz"
-        plotter.trame.export_vtksz(path)
-        sizes[theme] = path.stat().st_size
-        if sizes[theme] > SCENE_MAX:
-            msg = (
-                f"{path.name} is {sizes[theme]:,d} B, over {SCENE_MAX:,d}: "
-                "clip to the region of interest, decimate, or pass scene=False"
-            )
-            raise ValueError(msg)
+    with _single_precision(plotter):
+        for theme in THEMES:
+            for actor, span in mapped:
+                actor.mapper.lookup_table = pv.LookupTable(
+                    cmap=figures.ramp(stills.ramp_name(kind, theme)),
+                    scalar_range=span,  # the bar and the viewer read the table's range
+                )
+                actor.mapper.scalar_range = span
+            for actor in plotter.renderer.actors.values():
+                prop = getattr(actor, "prop", None)
+                if (
+                    isinstance(actor, pv.Actor)
+                    and isinstance(prop, pv.Property)
+                    and not _coloured(actor)
+                    and prop.color.hex_rgb not in scenes.INKS
+                ):
+                    prop.color = stills.BODIES[theme]
+            for bar in plotter.scalar_bars.values() if mapped else ():
+                bar.SetLookupTable(
+                    mapped[0][0].mapper.lookup_table
+                )  # the bar's own table
+            scenes._paint(plotter, theme)  # noqa: SLF001
+            path = directory / f"{name}-{theme}.vtksz"
+            plotter.trame.export_vtksz(path)
+            sizes[theme] = path.stat().st_size
+            if sizes[theme] > SCENE_MAX:
+                msg = (
+                    f"{path.name} is {sizes[theme]:,d} B, over {SCENE_MAX:,d}: "
+                    "clip to the region of interest, decimate, or pass scene=False"
+                )
+                raise ValueError(msg)
     return sizes
 
 
