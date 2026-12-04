@@ -1431,13 +1431,6 @@ def _check_sources(problem: Driven) -> None:
             "one element thick, for a 2D-like geometry."
         )
     incident = [s for s in sources if isinstance(s, INCIDENT)]
-    if problem.sweep == "adaptive" and incident:
-        raise NotImplementedError(
-            f"The adaptive sweep cannot take the incident field {incident[0].name!r} "
-            f"({type(incident[0]).__name__}): its load is not a fixed vector times "
-            "a function of frequency. Use sweep='uniform'; dipoles are accepted "
-            "by the adaptive sweep."
-        )
     if not problem.source_fields:
         _check_reciprocal_sources(problem, incident)
 
@@ -1588,9 +1581,15 @@ class Driven:
             model's sample set fixed while the model changes, e.g. across
             optimizer iterations, so the objective is smooth in the design.
             Under `jax.grad`, `jax.jit` or `jax.vmap` an adaptive sweep
-            needs frozen samples. Its gradients hold the reduced basis
-            fixed: equal to the full solve's at the sample frequencies,
-            accurate to the sweep's field error between them.
+            needs frozen samples. Its gradients, including those of
+            measurements of the kept fields, equal the full solve's at the
+            sample frequencies and are accurate to the sweep's field error
+            between them.
+            With an incident field the gradients with respect to a material
+            design in the scatterer (a `gfem.MaterialField`, a law's
+            parameters, a sheet or lumped value) are these; the node
+            coordinates, the heights of a background stack's planes and a
+            design at a `gfem.WavePort`'s face are refused (see Raises).
         keep_fields: Which electric fields the result keeps, one per kept
             frequency and column (each excited port and, unless
             ``source_fields=False``, each source): ``False`` (the default) none,
@@ -1628,7 +1627,24 @@ class Driven:
             names. An
             incident field needs ``Model(background=...)``, the medium it is
             a solution of. A polarization source drives one frequency, its
-            own, and is solved on a model of its pumps' mesh.
+            own, and is solved on a model of its pumps' mesh. On an adaptive
+            sweep an incident field's load is the field expanded in Chebyshev
+            polynomials of the frequency over the band of ``frequency``,
+            :math:`m` terms per field to a relative tail of a tenth of
+            ``SolverOptions.tolerance`` (or, when the next doubling of the
+            expansion would evaluate the field more often than the grid has
+            frequencies, the field tabulated at every frequency: one term per
+            frequency). Each term holds a few vectors of the solve's size (the
+            term and each operator piece applied to it, the wave ports'
+            pieces included). :math:`m` grows with the field's phase spread
+            over the band, about :math:`a + O(a^{1/3})` for
+            :math:`a = \pi n R (1/\lambda_\mathrm{min} -
+            1/\lambda_\mathrm{max})`, :math:`R = \max_x |\hat k\cdot x|` the
+            largest distance of the model's points along the propagation
+            direction from the source's phase origin and :math:`n` the
+            background's index.
+            The kept fields' incident parts are rebuilt exactly at each
+            frequency, as on a uniform sweep.
         source_fields: Whether each source's own field is solved. ``True``
             (the default): each source is a column (see ``sources``).
             ``False``: no source is solved, and nothing that needs a source's
@@ -1694,9 +1710,9 @@ class Driven:
             worker cannot load (a lambda, a closure, or a function of a
             notebook or REPL).
         NotImplementedError: incident fields or dipoles with a ``wave_vector``,
-            or ``sources`` with a 2D ``polarization``, an incident field or a
-            polarization source with ``sweep="adaptive"`` (dipoles are
-            accepted) or with ``source_fields=False``. `gfem.solve` raises
+            or ``sources`` with a 2D ``polarization``, a polarization source
+            with ``sweep="adaptive"``, an incident field or a polarization
+            source with ``source_fields=False``. `gfem.solve` raises
             it for ``wave_vector`` with ``sweep="adaptive"`` or a GPU
             ``device``; solve a uniform sweep on the CPU; for
             incident fields and dipoles on a model with a `gfem.Periodic`
@@ -1714,6 +1730,12 @@ class Driven:
             `gfem.FloquetPort`, incident fields, a `gfem.PML` without a
             ``reference_frequency``, several ``frequency_workers``, a 2D
             model or several MPI ranks.
+            With ``sweep="adaptive"`` and an incident field, `jax.grad` of
+            the node coordinates, of the heights of a background stack's
+            planes or of a design at a wave port's face raises it too, before
+            any factorization: the reduced basis holds the total field, not
+            the scattered one these terms read. Solve ``sweep="uniform"``, or
+            wrap the input in `jax.lax.stop_gradient`.
         LinearSolverConvergenceError: `gfem.solve` raises it when an
             iterative linear solve (``linear_solver="bddc_gmres"`` or
             ``"pmg_gmres"``, or ``"petsc"`` with a Krylov ``ksp_type``) does

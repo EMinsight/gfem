@@ -6,8 +6,8 @@ that side: a linear function of the field coefficients and a closed-form
 function of the layer's node coordinates. It runs behind gfem's gradient
 wrapper (`gfem._adjoint.measure`):
 
-- the field coefficients: differentiable, unless the field is formed from
-  an adaptive sweep's frozen basis;
+- the field coefficients: differentiable (through the cotangent
+  carrier for a field of an adaptive sweep);
 - the node coordinates: differentiable (a `gfem.GaussianBeam` or
   `gfem.LaguerreGaussianBeam` is read at the moved quadrature points; an
   `gfem.IncidentField` is frozen on the imported mesh and refused once its layer moves);
@@ -40,7 +40,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._power_flow import concrete_field, side_names
 from gfem._sources import (
@@ -332,7 +331,6 @@ def _kernel(
         lambda name: field_role(
             name,
             field,
-            reduced=reduced_reason("far field"),
             nodes=None,
         ),
     )

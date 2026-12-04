@@ -11,8 +11,8 @@ kernel the solve's JAX semantics, as for `gfem.power_flow`.
 The inputs are the fields' coefficients, node coordinates and ``omega``,
 and the model's leaves:
 
-- the coefficients: differentiable (the field term), unless a field is
-  formed from an adaptive sweep's frozen basis;
+- the coefficients: differentiable (the field term; through the cotangent
+  carrier for a field of an adaptive sweep);
 - the node coordinates and ``omega``: read, not differentiable;
 - the permittivity, loss tangent and conductivity of a region with heated
   elements, its permittivity law's parameters, the fill of a `Conductor`
@@ -44,7 +44,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._probe import NODES_REASON
 
@@ -52,15 +51,13 @@ if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
 
-__all__ = ["FREQUENCY_REASON", "REDUCED_REASON", "heated_regions", "loss_matrices"]
+__all__ = ["FREQUENCY_REASON", "heated_regions", "loss_matrices"]
 
 #: Why a field's frequency has no derivative here.
 FREQUENCY_REASON = (
     "the frequency is a fixed input of the driven solve, so the heat it "
     "dissipates has no derivative with respect to it"
 )
-#: Why a field of an adaptive sweep has no gradient here.
-REDUCED_REASON = reduced_reason("dissipated power")
 #: The outputs: real and imaginary parts of the tetrahedra's and the
 #: triangles' matrices.
 OUTPUTS = ("tetrahedra_re", "tetrahedra_im", "triangles_re", "triangles_im")
@@ -87,9 +84,7 @@ def loss_matrices(fields: Sequence[Field], model: Model) -> dict[str, jax.Array]
             field,
             inputs,
             roles,
-            lambda name, field=field: field_role(
-                name, field, omega=FREQUENCY_REASON, reduced=REDUCED_REASON
-            ),
+            lambda name, field=field: field_role(name, field, omega=FREQUENCY_REASON),
             suffix=f"[{i}]",
         )
         for i, field in enumerate(fields)

@@ -746,6 +746,11 @@ class IncidentField:
     :math:`k_{\max}` the largest wavenumber of the background stack, so the
     function must be smooth at that scale.
 
+    On an adaptive sweep (``Driven(sweep="adaptive")``) the function is also
+    called at frequencies between those of ``frequency``, within their band
+    (the nodes of its Chebyshev expansion): a function defined only at the
+    grid's frequencies, a table lookup, must interpolate there.
+
     A result holding one cannot be written to a file (`gfem.Job.to_json`,
     result bundles), and a solve cache passes it by with a
     `gfem.SolveCacheWarning`: the function is code, not data. Across MPI

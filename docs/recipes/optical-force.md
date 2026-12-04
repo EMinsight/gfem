@@ -251,8 +251,8 @@ coordinates and the materials of the stress shell do not.
 - **One process, no refinement**: a field across MPI ranks and an objective
   classified for {py:obj}`gfem.refine_mesh` are refused.
 - **No gradient through the geometry or the shell**: node coordinates, a
-  {py:obj}`gfem.MaterialField` in the shell and the coefficients of an adaptive
-  sweep raise {py:obj}`gfem.NonDifferentiableError`; design the body with a
+  {py:obj}`gfem.MaterialField` in the shell and the coordinates of an adaptive
+  sweep's field raise {py:obj}`gfem.NonDifferentiableError`; design the body with a
   {py:obj}`gfem.MaterialField`, not a `gfem.Material`.
 - **Typed arguments**: an unknown region raises
   {py:obj}`gfem.RegionNotFoundError`.

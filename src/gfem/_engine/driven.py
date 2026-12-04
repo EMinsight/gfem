@@ -70,7 +70,11 @@ them into at most n field pairs ``(V a, V b)`` per material term. Each
 sample also solves the S functionals whose adjoint the solutions miss
 (`PortNetwork.adjoint_loads`: wave ports, and lumped ports that are not
 excited) into V, so the frozen-basis gradient equals the full solve's at
-the samples. Under a JAX
+the samples. A cotangent on a kept field reaches the solve whole through
+the field's cotangent carrier (`gfem.ReducedFields`): at each kept frequency
+with a cotangent, one full-size adjoint solve, paired with the field's
+reduced solution ``V c`` and, beside wave ports, folded into the port pass.
+Under a JAX
 transformation the sample set must be frozen (``Driven.samples``), so
 every output shape is known before the solve.
 """
@@ -1631,7 +1635,8 @@ class DrivenRule:
         # one factorization at a time under ranks: the last design's goes first
         ENTRIES.free_bases(self.comm)
         with task_manager(self.options.threads, self.comm):
-            # the incident fields' rules read the source alone: before the ports
+            # the contact and wall checks of the incident fields read the model and the
+            # sources only: they run before the ports are built
             check_contact(model, self.incident, frequencies)
             system, ports = self.system(model, handed=request.port_modes)
             sources = self._source_columns(model, system)
@@ -1993,7 +1998,11 @@ class DrivenRule:
         # Dimensionless frequency: omega times the largest extent / c
         extent = np.ptp(np.asarray(model.mesh.nodes), axis=0).max()
         z_scale = float(extent) / scipy.constants.c
+        omegas = 2 * np.pi * np.asarray(frequencies)
         with task_manager(options.threads):
+            # the contact and wall checks of the incident fields read the model and the
+            # sources only: they run before the ports are built
+            check_contact(model, self.incident, frequencies)
             system, ports = self.system(model)
             sources = self._source_columns(model, system)
             size = int(system.operator.space.ndof)
@@ -2020,7 +2029,15 @@ class DrivenRule:
                     apply=system.operator.apply,
                     excitation=ports.excitation
                     if sources is None or self.reciprocal
-                    else sources.excitation(ports.excitation, len(self.excite)),
+                    else sources.excitation(
+                        ports.excitation,
+                        len(self.excite),
+                        omegas,
+                        # the load's truncation sits a tenth below what the
+                        # sample solves resolve, so a sample is exact to
+                        # 1.1 tolerance
+                        0.1 * options.tolerance,
+                    ),
                     outputs=ports.outputs,
                     solve=solve,
                     corrections=[
@@ -2036,7 +2053,7 @@ class DrivenRule:
                 )
                 sweep = adaptive_sweep(
                     affine,
-                    2 * np.pi * np.asarray(frequencies),
+                    omegas,
                     tolerance=options.adaptive_tolerance,
                     max_samples=options.adaptive_max_samples,
                     memory=options.adaptive_memory,
@@ -2119,7 +2136,19 @@ class DrivenRule:
         if self.reciprocal:
             return self._reciprocal_waves(ports, sources, sweep), None
         # (n_freq, 0, n_sources) without ports: the traced outputs' width
-        port_waves = waves[:, :, n_exc:] * ports.deembedding[:, :, None]
+        port_waves = np.array(waves[:, :, n_exc:], complex)
+        incident = sources.incident
+        if incident is not None and sources.expansion is not None and ports.outputs:
+            # an incident column's reduced waves read the total field: the
+            # ports' condition holds for u - chi Pi w, so each grid frequency
+            # takes the ports' reading of the expansion out, as the uniform
+            # sweep reads them
+            positions = incident[0]
+            omegas = [2 * math.pi * f for f in self.problem.frequency]
+            readings = sources.expansion.outgoing(ports, omegas)
+            for n, reading in enumerate(readings):
+                port_waves[n][:, positions] -= reading
+        port_waves *= ports.deembedding[:, :, None]
         if sources.dipoles is None:
             return port_waves, None
         projected = (sources.dipoles[1].vectors.T @ sweep.basis).T
@@ -2313,10 +2342,13 @@ class DrivenRule:
         if kind == WAVE_VECTOR_KIND:
             return self._wave_vector_unsupported()
         if is_background_kind(kind):
-            return self._planes_unsupported()
+            return (
+                self._adaptive_incident_unsupported(kind) or self._planes_unsupported()
+            )
         if tuple(kind) == FREQUENCY_KIND:
             return self._frequency_unsupported()
         for check in (
+            self._adaptive_incident_unsupported,
             self._mpi_bloch_unsupported,
             self._port_face_unsupported,
             self._half_space_unsupported,
@@ -2327,6 +2359,46 @@ class DrivenRule:
         if kind == ("nodes",):
             return self.nodes_unsupported
         return None
+
+    def _adaptive_incident_unsupported(self, kind: tuple) -> str | None:
+        r"""Why ``kind`` is refused on an adaptive sweep with an incident field.
+
+        The uniform backward reads the scattered field :math:`u - \chi\Pi w`
+        (and the load's own derivative) at every frequency for the node
+        coordinates, the stack's planes and a wave port's mode. The reduced
+        basis holds :math:`u` only, :math:`\chi\Pi w` is not in its span, so
+        the frozen-basis pairs cannot carry these terms, and the port pass
+        would read :math:`u` where it must read the scattered field. A
+        material design in the scatterer needs none of them: the load reads
+        no design, so :math:`-\lambda^\mathsf{T}\,\delta A\,u` is its whole
+        derivative.
+        """
+        if not (self.adaptive and self.incident):
+            return None
+        if kind == ("nodes",):
+            what = "gradients with respect to the node coordinates"
+            why = "its load moves with the mesh at every frequency"
+            remedy = "wrap the coordinates"
+        elif is_background_kind(kind):
+            what = (
+                "gradients with respect to the heights of the background stack's planes"
+            )
+            why = "its load follows the planes at every frequency"
+            remedy = "wrap the heights"
+        elif ports := self.port_design.reading(kind):
+            what = f"gradients with respect to a design at wave port {ports[0]!r}"
+            why = (
+                "the port's mode would read the scattered field, which the "
+                "reduced model does not hold"
+            )
+            remedy = "wrap the input"
+        else:
+            return None
+        return (
+            f"{what} are not available on an adaptive sweep with the incident "
+            f"field {self.incident[0].name!r} in this version: {why}. Solve "
+            f'sweep="uniform", or {remedy} in jax.lax.stop_gradient'
+        )
 
     def _half_space_unsupported(self, kind: tuple) -> str | None:
         """Why the loss of a Floquet half-space cannot be differentiated, or ``None``.
@@ -2526,6 +2598,14 @@ class DrivenRule:
                 "and a polarization source in the problem disables it for every "
                 "source beside it (a dipole's too): read the port waves, or wrap "
                 "the power in jax.lax.stop_gradient."
+            )
+        if name == "e_coordinates":
+            return (
+                "gfem cannot differentiate the coordinates of an adaptive "
+                "sweep's fields (ReducedFields.coordinates): their derivative on a "
+                "frozen basis is not the solve's. Differentiate the fields "
+                "(ReducedFields[k], DrivenResult.e_field) or a measurement of "
+                "them instead, or wrap the coordinates in jax.lax.stop_gradient."
             )
         if name in self.differentiable_outputs:
             return None
@@ -3357,14 +3437,17 @@ class DrivenRule:
         at ω solves ``A_r(ω) y = b_r(ω)``, ``A_r = Vᵀ A(ω) V`` complex
         symmetric (wave-port Robin terms and modal corrections included).
         A cotangent ``g`` on ``y`` (from S through the reduced S
-        functionals, the biorthogonal modal projection for wave ports, and from
-        kept fields' coordinates) gives the reduced adjoint ``λ = A_r^-T g``
+        functionals and the biorthogonal modal projection for wave ports)
+        gives the reduced adjoint ``λ = A_r^-T g``
         (n x n) and ``sum ct dy/dp = -Σ_t Σ_ab G_t,ab a_t'(V_a, V_b)`` with
         ``G_t = Σ_ω θ_t(ω) Λ(ω) Y(ω)ᵀ``. Each ``G_t`` (n x n) factors by
         SVD into at most n pairs ``(V a, V b)``, so the element passes do
         not grow with the number of frequencies (on the unpaired space on a
         periodic model, `DrivenOperator.pair`: plain periodicity only, P is
-        real). A cotangent on the basis itself is refused by the wrapper.
+        real). A cotangent on the basis itself is refused by the wrapper. A
+        cotangent on kept fields arrives whole on the cotangent carrier
+        (`_carrier_adjoint`): one full-size adjoint per kept frequency, paired
+        with ``V c`` and, for wave ports, added to the port pass as ``extra``.
         A source column's port waves load like S's columns; a dipole's
         emitted power loads :math:`V^\mathsf{T}` of its power's load
         (`SourceColumns.reduced_power_loads`), and with the node coordinates
@@ -3384,7 +3467,7 @@ class DrivenRule:
         deembedding = kept.deembedding
         columns = [self.port_names.index(p) for p in self.excite]
         n, n_exc, width = basis.shape[1], len(self.excite), len(self.columns)
-        ct_c = cotangents.get("e_coordinates")
+        ct_carrier = cotangents.get("e_carrier")
         ct_p = cotangents.get("emitted_power")
         ct_w = cotangents.get("port_waves") if self.reciprocal else None
         nodes = bool(self.dipoles) and (wanted is None or ("nodes",) in wanted)
@@ -3396,16 +3479,17 @@ class DrivenRule:
         with task_manager(self.options.threads), contextlib.ExitStack() as stack:
             op = self.operator(model)
             sources, projected, sweep = None, None, None
+            loads = ct_p is not None or nodes or ct_w is not None
             system, port_pass = self._adaptive_ports(
-                model, wanted, sources=ct_p is not None or nodes or ct_w is not None
+                model, wanted, sources=loads or ct_carrier is not None
             )
             self._refuse_reciprocal_port_pass(port_pass)
-            if system is not None and (ct_p is not None or nodes or ct_w is not None):
-                sources, sweep = self._adaptive_sources(
-                    model, system, stack, full_size=ct_w is not None
-                )
+            if system is not None and loads:
+                sources = self._source_columns(model, system)
                 if sources is not None and sources.dipoles is not None:
                     projected = (sources.dipoles[1].vectors.T @ basis).T
+            if system is not None and (ct_w is not None or ct_carrier is not None):
+                sweep = self._adaptive_sweep(system, stack)
             domain = em_region(model, op.built)
             for i, f in enumerate(self.problem.frequency):
                 omega = 2 * math.pi * f
@@ -3436,9 +3520,34 @@ class DrivenRule:
                     g[:, n_exc:] += sources.reduced_power_loads(
                         omega, projected, ct_p[i]
                     )
-                if ct_c is not None and i in self.kept:
+                carrier = None
+                if ct_carrier is not None and sweep is not None and i in self.kept:
                     k = self.kept.index(i)
-                    g += np.asarray(ct_c)[k * width : (k + 1) * width, :n].T
+                    carrier = self._carrier_adjoint(
+                        op,
+                        sweep,
+                        i,
+                        np.asarray(ct_carrier)[:, k * width : (k + 1) * width],
+                    )
+                if carrier is not None:
+                    z = basis @ coordinates[i]
+                    full.append(
+                        op.pair(
+                            -carrier,
+                            z,
+                            weights=op.weights(omega, laws=laws),
+                            domain=domain,
+                        )
+                    )
+                    if nodes and sources is not None and not self.reciprocal:
+                        self._add_explicit_nodes(
+                            model,
+                            sources,
+                            omega,
+                            adjoint=carrier[:, n_exc:],
+                            x=z[:, n_exc:],
+                            ct=None,
+                        )
                 # a row whose only cotangents are on gamma or Z_PV loads no
                 # reduced solve, and still runs the port pass
                 adjoint = np.linalg.solve(matrices[i].T, g) if g.any() else None
@@ -3450,6 +3559,7 @@ class DrivenRule:
                         coordinates=coordinates[i],
                         functional=functionals[i],
                         cotangents=cotangents,
+                        extra=carrier,
                     )
                 if adjoint is None:
                     continue
@@ -3537,33 +3647,45 @@ class DrivenRule:
         port_pass = PortPass(self, model, system, ports, wanted) if reads else None
         return system, (port_pass if port_pass and port_pass.active else None)
 
-    def _adaptive_sources(
-        self,
-        model: Model,
-        system: SystemOperator,
-        stack: contextlib.ExitStack,
-        *,
-        full_size: bool,
-    ) -> tuple[SourceColumns | None, SystemSweep | None]:
-        """The adaptive backward's source columns, and its full-size sweep.
+    def _adaptive_sweep(
+        self, system: SystemOperator, stack: contextlib.ExitStack
+    ) -> SystemSweep:
+        """The adaptive backward's full-size sweep, held by ``stack``.
 
-        ``system`` is the one `_adaptive_ports` built. With ``full_size``
-        (port waves read by reciprocity carry a cotangent) a sweep at the
-        adjoint tolerance, one base refactorized at each frequency with a
-        cotangent, held by ``stack`` with the system.
+        A sweep at the adjoint tolerance, one base refactorized at each
+        frequency with a full-size adjoint (port waves read by reciprocity,
+        a kept field's cotangent), with the system it was built on.
         """
-        sources = self._source_columns(model, system)
-        if not full_size:
-            return sources, None
         stack.callback(system.free)
-        sweep = stack.enter_context(
+        return stack.enter_context(
             system.sweep(
                 reuse_preconditioner=False,
                 tolerance=adjoint_tolerance(self.options),
                 pool_budget=retain_budget(self.options.retain_memory),
             )
         )
-        return sources, sweep
+
+    def _carrier_adjoint(
+        self, op: DrivenOperator, sweep: SystemSweep, i: int, ct: np.ndarray
+    ) -> np.ndarray | None:
+        r"""Frequency ``i``'s full-size adjoint of its kept fields' cotangent.
+
+        ``ct`` ``(ndof, width)`` is the cotangent of the kept field's
+        coefficients (the cotangent carrier's), one column per solution.
+        The field is :math:`P V c` (:math:`P` the periodic expansion), so
+        :math:`y = A^{-1} P^\mathsf{T} \bar g` is solved at full size
+        (:math:`A` is complex symmetric); the caller pairs :math:`(-y, V c)`.
+        ``None`` for a zero cotangent.
+        """
+        if not ct.any():
+            return None
+        f = self.problem.frequency[i]
+        load = ct if op.expansion is None else op.expansion.field.T @ ct
+        try:
+            y, _ = sweep.solve(2 * math.pi * f, load)
+        except LinearSolverConvergenceError as err:
+            raise _adjoint_error(f, err) from err
+        return np.asarray(y)
 
     def _reduced_cotangent(
         self, i: int, cotangents: Mapping[str, np.ndarray]
@@ -3836,14 +3958,7 @@ class DrivenRule:
         kept_rows = KeptRows.of(
             [(at[n], label) for n in self.kept if n in at for label in self.columns]
         )
-        # the stack of the model passed here: its planes are the leaves of this
-        # trace (or concrete), never those of the trace that built the rule
-        background = model.background
-        incident = {
-            s.name: IncidentPart(s, background, self.layers)
-            for s in self.incident
-            if background is not None
-        }
+        incident = self._incident_by_name(model)
         # NumPy rows, which Field takes as they are
         coefficients: Any = out.e_field
         e_fields = []
@@ -4012,6 +4127,28 @@ class DrivenRule:
             )
         return modes
 
+    def _incident_by_name(self, model: Model) -> dict[str, IncidentPart]:
+        """The incident part of each incident source's fields, by source name.
+
+        The stack of the model passed here: its planes are the leaves of this
+        trace (or concrete), never those of the trace that built the rule.
+        """
+        background = model.background
+        return {
+            s.name: IncidentPart(s, background, self.layers)
+            for s in self.incident
+            if background is not None
+        }
+
+    def _incident_parts(
+        self, kept: Sequence[tuple[float, str]], model: Model
+    ) -> tuple[IncidentPart | None, ...]:
+        """Per kept field its incident part, ``()`` when no kept field has one."""
+        parts = self._incident_by_name(model)
+        if not parts:
+            return ()
+        return tuple(parts.get(label) for _, label in kept)
+
     def _adaptive_result(
         self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
     ) -> DrivenResult:
@@ -4044,6 +4181,8 @@ class DrivenRule:
             # NumPy arrays, which ReducedFields takes as they are
             reduced: Any = out.reduced
             basis, coordinates = reduced
+            # the carrier is read from a traced solve only
+            carrier = out.carrier if is_traced(out.carrier) else ()
             e_fields = ReducedFields(
                 basis=basis,
                 coordinates=coordinates,
@@ -4060,6 +4199,8 @@ class DrivenRule:
                 _point_sources=tuple(self._point_sources(label) for _, label in kept)
                 if self.dipoles
                 else (),
+                _incident=self._incident_parts(kept, model),
+                _carrier=carrier,
             )
         result = DrivenResult(
             s=NetworkParameters(

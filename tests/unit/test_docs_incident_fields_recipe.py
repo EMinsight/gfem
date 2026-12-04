@@ -60,6 +60,7 @@ LIMITS = {
     ),
     "Gradients": (
         "test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable",
+        "test_the_stack_planes_are_refused_beside_an_adaptive_incident_field",
     ),
     "Functions are not written": (
         "test_a_result_of_an_incident_function_cannot_be_written",

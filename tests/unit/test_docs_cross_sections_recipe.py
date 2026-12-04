@@ -65,6 +65,9 @@ def test_the_page_downloads_the_sphere_mesh(page):
     assert dp.repo_file("sphere.msh").is_file()
 
 
+# the page's runs include the uniform and the adaptive spectrum of 41 frequencies
+# (measured 115 s on one thread)
+@pytest.mark.slow
 def test_every_output_block_is_what_the_code_prints(ran):
     assert not dp.output_problems(ran), "\n".join(dp.output_problems(ran))
 

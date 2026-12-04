@@ -851,6 +851,19 @@ def _field_args(field: Any, _: _codec.Context) -> dict[str, Any]:
     return out
 
 
+def _reduced_field_args(field: Any, context: _codec.Context) -> dict[str, Any]:
+    """`_field_args`, less a cotangent carrier that holds no tracer.
+
+    A result returned out of a JAX transformation keeps its carrier as an
+    array of zeros, which carries nothing once the transformation is over:
+    it is not written.
+    """
+    out = _field_args(field, context)
+    if not is_traced(out.get("_carrier", ())):
+        out["_carrier"] = ()
+    return out
+
+
 def _port_mode_field_args(field: PortModeField, _: _codec.Context) -> dict[str, Any]:
     space = field._space  # noqa: SLF001
     return {
@@ -1045,13 +1058,16 @@ _codec.register(
 )
 _codec.register(
     ReducedFields,
-    to_args=_field_args,
+    to_args=_reduced_field_args,
     names=[f.name for f in dataclasses.fields(ReducedFields)],
     omitted={
         "_reference_frequency": None,
+        "_incident": (),
         "_wave_vector": None,
         "_lattice": (),
         "_point_sources": (),
+        # present under a JAX transformation only
+        "_carrier": (),
     },
 )
 # a blend's fixed ends (MaterialField.blend_ends); a layer density's grid and

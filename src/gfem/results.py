@@ -2799,8 +2799,10 @@ class DrivenResult:
             the result holds the reduced basis and one short coordinate
             vector per field, and a field's coefficients are formed when it
             is read. Their accuracy is the sweep's field error, about
-            ``SolverOptions.adaptive_tolerance`` or better. Gradients of an
-            adaptive sweep hold its basis fixed (see ``Driven.samples``).
+            ``SolverOptions.adaptive_tolerance`` or better. Gradients of a
+            measurement of these fields are exact at the sample frequencies
+            and accurate to the sweep's field error between them; the
+            coordinates are not differentiable (see ``Driven.samples``).
             On a 2D model, the kept Ez fields of an Ez solve (below).
         kept: ``(frequency in Hz, excited port)`` of each of `e_fields`, or of
             `h_fields`, frequency-major. The ports are static labels; the

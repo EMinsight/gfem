@@ -6,6 +6,7 @@ near the band: the greedy needs several samples, far fewer than the grid.
 The uniform sweep of the same discrete problem is the reference.
 """
 
+import json
 import math
 import warnings
 
@@ -16,6 +17,7 @@ import structured_meshes as sm
 from solver_misses import cannot_converge_at
 
 import gfem
+from gfem import _codec
 
 L, W, H = 10.0, 2.0, 1.0  # mm
 EPS = 4.0
@@ -299,6 +301,108 @@ def test_the_frozen_basis_itself_is_not_differentiable(line):
 
     with pytest.raises(gfem.NonDifferentiableError, match="e_basis"):
         jax.grad(basis_sum)(jax.numpy.full(n, EPS))
+
+
+def _product_bound(basis, coordinate):
+    r"""Round-off of ``basis @ coordinate`` formed twice, whatever the order.
+
+    One product of :math:`n` terms is off by at most :math:`\gamma_n` times
+    the sum of the moduli of its terms (:math:`\gamma_n \le n\epsilon` to
+    first order), so two of them differ by at most twice that, in the norm.
+    """
+    n = basis.shape[1]
+    size = np.linalg.norm(np.abs(basis) @ np.abs(coordinate))
+    return 2 * n * np.finfo(float).eps * size
+
+
+def test_an_untraced_solve_carries_no_cotangent_carrier(line):
+    result = gfem.solve(line, FROZEN, options=OPTIONS)
+    assert result.e_fields._carrier == ()
+    fields = result.e_fields
+    # the fields are the basis times the coordinates, as given
+    basis, c = np.asarray(fields.basis), np.asarray(fields.coordinates[0])
+    assert np.linalg.norm(
+        np.asarray(fields[0].coefficients) - basis @ c
+    ) <= _product_bound(basis, c)
+
+
+def test_a_traced_fields_coefficients_are_the_basis_times_the_coordinates(line):
+    n = len(line.mesh.tetrahedra)
+    seen = {}
+
+    def residual(eps):
+        result = gfem.solve(_eps_model(line, eps), FROZEN, options=OPTIONS)
+        fields = result.e_fields
+        seen["carrier"] = fields._carrier
+        # adding the carrier's zeros is exact: the field is the product of
+        # the same arrays, formed twice
+        return (
+            fields[1].coefficients,
+            jax.lax.stop_gradient(fields.basis @ fields.coordinates[1]),
+            fields.basis,
+            fields.coordinates[1],
+        )
+
+    field, product, basis, c = jax.jit(residual)(jax.numpy.full(n, EPS))
+    # two kept frequencies, two excited ports: the carrier is a full-size
+    # output of the traced solve, one column per kept field and port
+    assert seen["carrier"].shape == (field.shape[0], 4)
+    assert np.linalg.norm(np.asarray(field) - np.asarray(product)) <= _product_bound(
+        np.asarray(basis), np.asarray(c)
+    )
+
+
+def test_a_result_out_of_jit_keeps_no_carrier_in_its_reads_or_its_file(line, tmp_path):
+    n = len(line.mesh.tetrahedra)
+
+    def solve(eps):
+        return gfem.solve(_eps_model(line, eps), FROZEN, options=OPTIONS)
+
+    result = jax.jit(solve)(jax.numpy.full(n, EPS))
+    # the zeros came out of the jit; they carry nothing and are not written
+    assert not isinstance(result.e_fields._carrier, tuple)
+    basis, c = (
+        np.asarray(result.e_fields.basis),
+        np.asarray(result.e_fields.coordinates[1]),
+    )
+    assert np.linalg.norm(
+        np.asarray(result.e_fields[1].coefficients) - basis @ c
+    ) <= _product_bound(basis, c)
+    encoder = _codec.Encoder(_codec.Context(tmp_path))
+    body = encoder.encode(result.e_fields)
+    assert "_carrier" not in json.dumps(body)
+    assert not any("_carrier" in name for name in encoder.arrays)
+
+
+def test_a_field_measurement_differentiates_under_vmap(line):
+    n = len(line.mesh.tetrahedra)
+
+    def objective(eps):
+        result = gfem.solve(_eps_model(line, eps), FROZEN, options=OPTIONS)
+        return jax.numpy.sum(
+            jax.numpy.abs(result.e_field(GRID[30], "p1").coefficients) ** 2
+        )
+
+    batch = jax.numpy.stack([jax.numpy.full(n, EPS), jax.numpy.full(n, 1.1 * EPS)])
+    together = np.asarray(jax.vmap(jax.grad(objective))(batch))
+    for member, got in zip(batch, together, strict=True):
+        alone = np.asarray(jax.grad(objective)(member))
+        assert np.abs(alone).max() > 0
+        # the same solves, one per member (a sequential host call): the
+        # threads' summation order of a direct solve is the only difference,
+        # a few thousand ulp of a system conditioned to 1e4 at worst, so 1e-9
+        assert np.linalg.norm(got - alone) <= 1e-9 * np.linalg.norm(alone)
+
+
+def test_the_coordinates_have_no_design_derivative(line):
+    n = len(line.mesh.tetrahedra)
+
+    def coordinate_sum(eps):
+        result = gfem.solve(_eps_model(line, eps), FROZEN, options=OPTIONS)
+        return jax.numpy.sum(jax.numpy.abs(result.e_fields.coordinates))
+
+    with pytest.raises(gfem.NonDifferentiableError, match="coordinates"):
+        jax.grad(coordinate_sum)(jax.numpy.full(n, EPS))
 
 
 def test_adaptive_job_and_result_round_trip(line, tmp_path):

@@ -11,8 +11,8 @@ The inputs are the field's coefficients, node coordinates and ``omega``,
 and the model's leaves. The surface is fixed at trace time from the mesh
 topology, so the inputs the measurement reads are known then:
 
-- the coefficients: differentiable, unless the field is formed from an
-  adaptive sweep's frozen basis;
+- the coefficients: differentiable (through the cotangent carrier for a
+  field of an adaptive sweep);
 - the node coordinates: differentiable, through the sensitivity kernel's
   node pass on the layer's pieces (`gfem._engine.power_flow.node_pullback`);
   for the corrected power and the cross sections of an incident column also
@@ -57,7 +57,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._probe import NODES_REASON
 from gfem.mesh import _at_imported_nodes
@@ -200,13 +199,7 @@ def balance(
         inputs,
         roles,
         lambda name: (
-            _nodes_role("field", model)
-            if name == "nodes"
-            else field_role(
-                name,
-                field,
-                reduced=reduced_reason("power"),
-            )
+            _nodes_role("field", model) if name == "nodes" else field_role(name, field)
         ),
     )
     model_def, _ = model_inputs(

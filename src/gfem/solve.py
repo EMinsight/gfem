@@ -456,14 +456,14 @@ def _check_domain(model: Model, problem: Any) -> None:
 
 
 def _check_blends(model: Model, problem: Any) -> None:
-    """Raise for a density blend with a law end off the driven uniform sweep.
+    """Raise for a density blend with a law end off the driven problem.
 
-    Such a blend is solved by `gfem.Driven` on the uniform sweep
-    only (`gfem._engine.dispersion.refuse_blends`).
+    Such a blend is solved by `gfem.Driven`, on the uniform and the
+    adaptive sweep (`gfem._engine.dispersion.refuse_blends`).
 
     Raises:
         ValueError: An electrostatic problem and a blend with a `Drude` end.
-        NotImplementedError: Any other problem than a uniform driven sweep.
+        NotImplementedError: Any other problem than a driven one.
     """
     if not any(
         isinstance(m, MaterialField) and m.blend_ends is not None
@@ -471,17 +471,12 @@ def _check_blends(model: Model, problem: Any) -> None:
     ):
         return
     kind = type(problem).__name__
-    if kind == "Driven" and problem.sweep == "uniform":
+    if kind == "Driven":
         return
     # imported here: importing gfem does not import the engine
     from gfem._engine.dispersion import refuse_blends
 
-    where = (
-        'the adaptive sweep (solve sweep="uniform")'
-        if kind == "Driven"
-        else f"the {kind} problem"
-    )
-    refuse_blends(model, where, static=kind == "Electrostatic")
+    refuse_blends(model, f"the {kind} problem", static=kind == "Electrostatic")
 
 
 def _rule_class(problem: Any, dim: int = 3) -> type:

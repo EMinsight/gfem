@@ -406,7 +406,7 @@ def _driven_energy_field(model):
     return gfem.solve(model, problem, options=options).e_field(F0)
 
 
-def test_the_energy_of_an_adaptive_sweeps_field_has_no_gradient(lumped_mesh):
+def test_the_energy_of_an_adaptive_sweeps_field_has_a_gradient(lumped_mesh):
     model = _lumped_line(lumped_mesh, gfem.MaterialField(eps_r=9.0, region="core"))
     problem = gfem.Driven(
         frequency=(1.8e12, 2.0e12, 2.2e12),
@@ -424,8 +424,11 @@ def test_the_energy_of_an_adaptive_sweeps_field_has_no_gradient(lumped_mesh):
         scaled = dataclasses.replace(field, coefficients=scale * field.coefficients)
         return gfem.electric_energy(scaled, model=model)["core"]
 
-    with pytest.raises(gfem.NonDifferentiableError, match='sweep="uniform"'):
-        jax.grad(objective)(1.0)
+    # the energy is quadratic in the field: d(a^2 W)/da = 2 W at a = 1 (the
+    # same operations as the forward, scaled by 2, so a few ulp)
+    assert float(jax.grad(objective)(1.0)) == pytest.approx(
+        2 * float(forward["core"]), rel=1e-12
+    )
 
 
 def test_the_recorder_says_the_energy_error_is_not_estimated(line, monkeypatch):

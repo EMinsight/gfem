@@ -14,6 +14,7 @@ $ka = \pi/2$) under the same two plane waves, solved at order 3:
 
 ```python
 import numpy as np
+import scipy.constants
 
 import gfem
 
@@ -36,7 +37,7 @@ waves = (
     gfem.PlaneWave("te", theta=theta, phi=0.0, polarization="TE"),
     gfem.PlaneWave("tm", theta=theta, phi=0.0, polarization="TM"),
 )
-f = 299792458.0 / 1e-6
+f = scipy.constants.c / 1e-6
 problem = gfem.Driven(f, sources=waves, keep_fields=True)
 result = gfem.solve(model, problem, options=gfem.SolverOptions(order=3))
 
@@ -55,12 +56,12 @@ te: extinction 0.6012, absorption 0.2214, scattering 0.3798 um^2
 tm: extinction 0.6019, absorption 0.2224, scattering 0.3795 um^2
 ```
 
-A sphere scatters both polarizations alike; the columns differ by the mesh only.
+A sphere scatters both polarizations alike; the columns differ by the mesh.
 
 ## Compare with Mie
 
 Compare with the Mie series at the radius of the sphere's meshed volume, not
-the nominal one (the faceted sphere is 2-3 % off it). The Bohren-Huffman
+the nominal one (2-3 % off). The Bohren-Huffman
 series takes the index $m = \sqrt{\varepsilon' + i\varepsilon''}$ for gfem's
 $\varepsilon = \varepsilon' - i\varepsilon''$:
 
@@ -123,9 +124,57 @@ error: [-0.67 -2.19  0.23] %
 ```{recipe-figure} cross-sections
 ```
 
-The absorption converges slowest: it lives inside the sphere, where the
-wavelength is half the vacuum one. Elements of about a sixth of that inner
-wavelength bring each of the three within 0.5 % of Mie.
+Absorption converges slowest: it lives inside the sphere, at half the vacuum
+wavelength. Elements of a sixth of that wavelength bring each of
+the three within 0.5 % of Mie.
+
+## Sweep a spectrum adaptively
+
+With `sweep="adaptive"` the cross sections come at every grid frequency from a {term}`reduced model` built on a few full solves
+({doc}`frequency-sweep`). The sphere at order 1, 41 frequencies over 0.9 to
+1.1 µm wavelengths, against the uniform sweep:
+
+```python
+wave = waves[0]
+tau = 1e-4
+c0 = scipy.constants.c
+grid = np.linspace(c0 / 1.1e-6, c0 / 0.9e-6, 41)
+# tolerance, the expansion of the incident load, is a tenth of tau or less.
+options = gfem.SolverOptions(
+    order=1, linear_solver="direct", adaptive_tolerance=tau, tolerance=1e-5
+)
+spectra = {}
+for sweep in ("uniform", "adaptive"):
+    problem = gfem.Driven(grid, sources=(wave,), keep_fields=True, sweep=sweep)
+    res = gfem.solve(model, problem, options=options)
+    xs = gfem.cross_sections(res, "te", model=model)
+    spectra[sweep] = np.array(
+        [np.asarray(x) * 1e12 for x in (xs.extinction, xs.absorption, xs.scattering)]
+    )
+    if sweep == "adaptive":
+        solved = int(np.sum(res.sweep.solved))
+
+error = np.max(np.abs(spectra["adaptive"] / spectra["uniform"] - 1))
+print(f"under a third of the grid solved in full: {solved < grid.size / 3}")
+print(f"cross sections within 100 tau of the uniform sweep: {error < 100 * tau}")
+```
+
+```text
+under a third of the grid solved in full: True
+cross sections within 100 tau of the uniform sweep: True
+```
+
+About a quarter of the grid is solved in full (`res.sweep.solved`). The sweep
+certifies $\tau$ (`adaptive_tolerance`) at its last samples; between them the
+field is off by tens of $\tau$, and the cross sections inherit it (scattering
+doubles it, times the total-to-scattered field norm ratio). Keep `tolerance` at
+a tenth of $\tau$ or less. The incident load is read from a Chebyshev
+expansion of about $a$ terms plus a few per decade of `tolerance`, with
+$a = \pi n R (1/\lambda_\text{min} - 1/\lambda_\text{max})$ for background
+index $n$ and domain half-extent $R$; each term holds one field-sized vector
+per source, so a large domain or band costs memory. A broad, low-$Q$ band
+gains modestly, sharp resonances and dense grids more. Below about 20
+frequencies, keep the uniform sweep.
 
 ## How the power balance is read
 
@@ -141,10 +190,9 @@ P_\text{abs} = \frac{\operatorname{Im}(u_S^H b)}{2\omega\mu_0} - \operatorname{f
 \qquad P_\text{ext} = P_\text{abs} + P_\text{sca}.
 $$
 
-Any set of elements holding the scatterer gives the same three numbers, so
-there is no surface to choose, and extinction is absorption plus scattering
-exactly. A Poynting integral of point-sampled fields over a sphere has
-neither property.
+Any set of elements holding the scatterer gives the same three numbers, and
+extinction is absorption plus scattering exactly. A Poynting integral of
+point-sampled fields over a sphere has neither property.
 
 ## The intensity of each source
 
@@ -164,37 +212,37 @@ The powers are divided by:
 ## On a substrate
 
 On a layered {py:obj}`gfem.Background` the same balance holds and the incident
-field is the stack's own solution, with its reflected and transmitted waves.
+field is the stack's own solution, reflections included.
 Extinction is the power the scatterer removes from that stack field;
-scattering is what the scattered field carries to the truncation through every
-layer. Every layer must be lossless, or a layer's own loss would count as
-absorption.
+scattering is what the scattered field carries to the truncation. Every layer
+must be lossless, or its loss would count as absorption.
 
 ## Absorption per region
 
-Cross sections are totals over the scatterer. For one region's absorption,
-use {py:obj}`gfem.power_flow` on the source's total field
-({doc}`incident-fields`): `-power_flow(result.e_field(f, "te"), "sphere",
-model=model)` is the absorbed power in W.
+For one region's absorption, use {py:obj}`gfem.power_flow` on the source's
+total field ({doc}`incident-fields`): `-power_flow(result.e_field(f, "te"),
+"sphere", model=model)` is the absorbed power in W.
 
 ## Symmetry-reduced models
 
 A model cut by a wall the incident field satisfies (a {py:obj}`gfem.PEC`
-plane where its $E$ is normal, a magnetic one where its $H$ is) is a
-mirror-symmetric model's half, and {py:obj}`gfem.cross_sections` reports the
+plane where its $E$ is normal, a magnetic one where its $H$ is) is half a
+mirror-symmetric model, and {py:obj}`gfem.cross_sections` reports the
 meshed half: multiply by $2^n$ for $n$ planes. gfem cannot tell a symmetry
 plane from a physical wall, so it does not scale.
 
 ## Gradients
 
 Under {py:obj}`jax.grad`, a {py:obj}`gfem.MaterialField` in the scatterer gets
-its gradient, so maximizing absorption is an objective, and so does a shape
-design ({py:func}`gfem.shape.boundary_morph`) through the node coordinates,
-also one that touches the truncation layer. The source, its intensity and the
-frequency are static.
+its gradient, so maximizing absorption is an objective, as is a shape design
+({py:func}`gfem.shape.boundary_morph`), also one that touches the truncation
+layer. The source, its intensity and the
+frequency are static. An adaptive sweep keeps the material gradient and
+refuses node coordinates and background-stack planes: use the uniform sweep for
+a shape design.
 
-To check the shape gradient against physics, grow the sphere by a normal
-displacement $t$ of its surface. The slope $d\sigma/dt$ is the Mie slope
+To check the shape gradient, grow the sphere by a normal displacement $t$ of
+its surface. The slope $d\sigma/dt$ is the Mie slope
 $d\sigma/da$ at the meshed radius times how fast that radius grows,
 $da_\text{vol}/dt$:
 
@@ -248,9 +296,8 @@ error: [ -2.81 -15.16   1.33] %
 ```
 
 The gradient is the exact derivative of the meshed problem; the gap to Mie is
-the mesh's. Absorption is furthest off for the reason given above: it lives
-inside the sphere, which `sphere.msh` resolves coarsely. A finer sphere brings
-the three slopes within 1.5 % of Mie.
+the mesh's, largest for absorption, inside the coarsely resolved sphere. A
+finer sphere brings the three slopes within 1.5 % of Mie.
 
 ## Across ranks
 
@@ -261,17 +308,12 @@ and every rank gets the same numbers ({doc}`distributed-solve`).
 ## Limits
 
 - **Incident-field columns only**: a port column has no cross sections.
-- **Kept fields**: solve with `keep_fields=True` (or the frequencies to
-  keep).
-- **One intensity per source**: an {py:obj}`gfem.IncidentField` needs
-  `intensity=`, a positive number or one per kept frequency; a plane wave
-  or a beam takes none.
-- **A background truncation layer**: a scatterer reaching the truncation layer
-  is refused; leave one background element between them, or measure per
-  region with {py:obj}`gfem.power_flow`.
-- **Lossless backgrounds**: a lossy background, or a stack with a lossy layer,
-  is refused.
-- **Wave ports outside the side**: a side whose elements reach a wave port's
-  face is refused; keep the port one element outside it.
+- **Kept fields**: solve with `keep_fields=True`.
+- **One intensity per source**: see above.
+- **A background truncation layer**: a scatterer reaching it is refused; leave
+  one background element between, or use {py:obj}`gfem.power_flow`.
+- **Lossless backgrounds**: a lossy background or stack layer is refused.
+- **Wave ports outside the side**: a side reaching a wave port's face is
+  refused; keep the port one element outside it.
 - **Power flow of an incident column**: {py:obj}`gfem.power_flow` refuses the
   incident part and a side holding layer elements.

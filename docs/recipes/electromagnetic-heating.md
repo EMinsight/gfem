@@ -252,8 +252,9 @@ The full table is on {doc}`../capabilities`.
   `mu_r` raises `NotImplementedError`, naming it.
 - **A port mode** is a line, not a device: its result raises. For a line's loss
   per length use {py:meth}`gfem.HeatSource.uniform` with `power_per_length=`.
-- **An adaptive sweep's** fields heat, but their gradients raise: use
-  `sweep="uniform"`.
+- **An adaptive sweep's** fields heat and differentiate: exact at the solved
+  frequencies, accurate to the sweep's field error in between, at one full
+  solve per kept frequency.
 - **The wrong result type** raises `TypeError`: an eigenmode result has no
   drive, and {py:obj}`gfem.joule_heating` of a driven result names
   `electromagnetic_heating`.

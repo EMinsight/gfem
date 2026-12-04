@@ -8,8 +8,8 @@ coefficients, node coordinates and :math:`\omega`, and the model's leaves. The
 body and its shell are fixed at trace time from the mesh topology, so the
 inputs the measurement reads are known then:
 
-- the coefficients: differentiable, unless the field is formed from an
-  adaptive sweep's frozen basis (the cotangent is one linear form of the
+- the coefficients: differentiable (through the cotangent carrier for a
+  field of an adaptive sweep; the cotangent is one linear form of the
   shell, `gfem._engine.sensitivity._field_shape`);
 - :math:`\omega`: differentiable (the real part), as an eigenmode's frequency
   depends on the design;
@@ -40,7 +40,6 @@ from gfem._field_kernels import (
     field_role,
     model_inputs,
     rebuild,
-    reduced_reason,
 )
 from gfem._power_flow import concrete_field
 from gfem.mesh import _at_imported_nodes
@@ -115,7 +114,7 @@ def _field_role(name: str, field: Field) -> Role:
         )
     if name == "omega":
         return Role("read", None, "the field's omega")
-    return field_role(name, field, reduced=reduced_reason("force and torque"))
+    return field_role(name, field)
 
 
 def _model_role(kind: tuple[Any, ...], shell_regions: set[str]) -> Role:

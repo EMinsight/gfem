@@ -283,3 +283,81 @@ def test_cross_sections_refuse_a_lossy_stack(meshes):
     result = _solve(model, gfem.PlaneWave("w", theta=TOP, polarization="TM"))
     with pytest.raises(NotImplementedError, match=r"lossy background \(layer 1 "):
         gfem.cross_sections(result, "w", model=model)
+
+
+# --- the adaptive sweep ----------------------------------------------------------
+
+
+def test_a_particle_on_the_film_sweeps_adaptively(meshes):
+    # nine frequencies over 5 %: the stack's phase spread over the band is a
+    # few tenths of a radian, so the expansion of the incident field converges
+    # within the grid's nodes, and the sweep samples fewer than nine
+    tau = 1e-5
+    options = gfem.SolverOptions(
+        order=1, linear_solver="direct", tolerance=1e-8, adaptive_tolerance=tau
+    )
+    grid = tuple(np.linspace(F, 1.05 * F, 9))
+    model = _model(meshes["particle"], materials={"particle": gfem.Material(eps_r=6)})
+    wave = gfem.PlaneWave("w", theta=TOP, polarization="TM")
+    results = {
+        sweep: gfem.solve(
+            model,
+            gfem.Driven(grid, sources=wave, keep_fields=True, sweep=sweep),
+            options=options,
+        )
+        for sweep in ("uniform", "adaptive")
+    }
+    assert not all(results["adaptive"].sweep.solved)
+    for f in grid:
+        for part in ("total", "scattered"):
+            want = np.asarray(
+                results["uniform"].e_field(f, "w", part=part).coefficients
+            )
+            got = np.asarray(
+                results["adaptive"].e_field(f, "w", part=part).coefficients
+            )
+            total = np.asarray(results["uniform"].e_field(f, "w").coefficients)
+            # 1e2 tau on the total field between samples; the scattered field
+            # carries it times |u| / |e_s|
+            rho = (
+                np.linalg.norm(total) / np.linalg.norm(want)
+                if part == "scattered"
+                else 1.0
+            )
+            error = np.linalg.norm(got - want) / np.linalg.norm(want)
+            assert error <= 1e2 * tau * rho, (f, part)
+
+
+def test_the_stack_planes_are_refused_beside_an_adaptive_incident_field(
+    meshes, monkeypatch
+):
+    import jax
+    import jax.numpy as jnp
+
+    from gfem._engine import driven
+
+    def started(*_args, **_kwargs):
+        pytest.fail("the forward ran before the refusal")
+
+    monkeypatch.setattr(driven.DrivenRule, "forward", started)
+    model = _model(meshes["particle"], materials={"particle": gfem.Material(eps_r=6)})
+    grid = tuple(np.linspace(F, 1.05 * F, 5))
+    problem = gfem.Driven(
+        grid,
+        sources=gfem.PlaneWave("w", theta=TOP, polarization="TM"),
+        sweep="adaptive",
+        samples=(grid[0], grid[-1]),
+    )
+
+    def objective(height):
+        stack = gfem.Background([SUB, FILM, AIR], interfaces=[height, 0.5 * UM])
+        result = gfem.solve(model.replace(background=stack), problem, options=OPTIONS)
+        return jnp.abs(result.s.values).sum() + jnp.abs(result.port_waves).sum()
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"heights of the background stack's planes are not available on "
+        r"an adaptive sweep with the incident field 'w' in this version.*"
+        r"sweep=\"uniform\".*jax\.lax\.stop_gradient",
+    ):
+        jax.grad(objective)(0.25 * UM)
