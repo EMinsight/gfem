@@ -8,8 +8,8 @@
  "alt": "Sensitivity of the first eigenfrequency to the substrate permittivity on the plan of an 8 by 3 millimetre box, with the strip outlined: strongest under the strip's two open ends and weak elsewhere",
  "axes": [
   {
-   "x": "$x$ (mm)",
-   "y": "$y$ (mm)"
+   "x": "x (mm)",
+   "y": "y (mm)"
   },
   {
    "x": null,
@@ -43,16 +43,28 @@
   {
    "kind": "sensitivity",
    "vmin": 0.0,
-   "vmax": 0.1584574456667522,
+   "vmax": 0.1584574456667571,
    "norm": "linear",
-   "data_max": 0.1584574456667522,
+   "data_max": 0.1584574456667571,
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "$-\\partial f_0/\\partial\\varepsilon_r$ (GHz/mm$^2$)"
+   "label": "$-\\partial f_0/\\partial\\varepsilon_r$ (GHz/mm$^2$)",
+   "drawn_vmin": 0.0,
+   "drawn_vmax": 0.1584574456667571
   }
  ],
  "vectors": [],
  "media": [],
- "stand_in": "a 5.5 mm half-wave stripline resonator in a silicon-filled copper box; frequency gradient only"
+ "stand_in": "a 5.5 mm half-wave stripline resonator in a silicon-filled copper box; frequency gradient only",
+ "sources": {
+  "code": "577e31ac7cc1a2ff848b4e5b8b096db069c5ab4273c0b338bc410692b6b3981e",
+  "draw": "c9e1fe2efd81fe9cf38ca9cfea1c020a8999df3225fe193960f7aecdcd3629e6",
+  "script": "75fdbb917dd9cdc91aad992473f41bdddd41abe634884bd9b6c02fea2a06b075",
+  "files": {
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb",
+   "tools/recipe_stand_ins.py": "bb8b41321cf9a589bba7a9212747b1e227b847cf5258a02705e3dfcfa29b5750",
+   "tools/structured_meshes.py": "3b6a982598893047b26b68f498f6ca9c24f119ef4e192e0dcb9968ae510d7834"
+  }
+ }
 }

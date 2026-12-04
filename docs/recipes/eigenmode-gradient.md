@@ -41,8 +41,59 @@ n = len(mesh.elements("substrate"))
 value, grad = jax.value_and_grad(objective)(jnp.full(n, 11.45))
 ```
 
-```{recipe-figure} eigenmode-gradient
+:::{recipe-figure} eigenmode-gradient
+```python
+import numpy as np
+
+
+def first_frequency(eps):
+    """The first eigenfrequency (Hz) alone: the objective above mixes in 1 / Q."""
+    m = model.with_material("substrate", gfem.MaterialField(eps_r=eps, tan_delta=1e-6))
+    return jnp.real(gfem.solve(m, problem, options=options).frequency[0])
+
+
+slope = np.asarray(jax.grad(first_frequency)(jnp.full(n, 11.45)))  # Hz per unit eps_r
+# Summed over each column of cells (the same x and y) and divided by its footprint:
+# GHz per unit eps_r and per mm^2 of plan, then read on a pixel grid by nearest cell,
+# a fifth of the coarsest cell (250 um).
+nodes = np.asarray(mesh.imported_nodes) * 1e6  # um
+centre = nodes[mesh.volume_elements[mesh.elements("substrate")]].mean(axis=1)
+x_edges, y_edges = (np.unique(np.round(nodes[:, i], 6)) for i in (0, 1))
+column = np.searchsorted(x_edges, centre[:, 0]) - 1
+row = np.searchsorted(y_edges, centre[:, 1]) - 1
+total = np.zeros((len(y_edges) - 1, len(x_edges) - 1))
+np.add.at(total, (row, column), slope)
+area = np.outer(np.diff(y_edges), np.diff(x_edges)) * 1e-6  # mm^2
+pixel = 50.0  # um
+px = np.arange(x_edges[0] + pixel / 2, x_edges[-1], pixel)
+py = np.arange(y_edges[0] + pixel / 2, y_edges[-1], pixel)
+per_area = -total / area / 1e9
+sensitivity = gfem.FieldSample(
+    per_area[np.searchsorted(y_edges, py) - 1, :][:, np.searchsorted(x_edges, px) - 1],
+    x=px * 1e-6,
+    y=py * 1e-6,
+    z=None,
+    dims=("y", "x"),
+    quantity="df0/deps",
+    unit="GHz/mm^2",
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(sensitivity, kind="sensitivity", ax=ax)
+image.colorbar.set_label(r"$-\partial f_0/\partial\varepsilon_r$ (GHz/mm$^2$)")
+ax.add_patch(Rectangle((1.25e-3, 1.3e-3), 5.5e-3, 0.4e-3, fill=False, lw=0.8))
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 - Prefer `1 / q` to `q` in objectives: `q` is infinite for a lossless mode,
   and `|Im omega|` has a kink at zero loss.
