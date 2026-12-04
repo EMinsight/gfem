@@ -1252,7 +1252,10 @@ class DrivenRule:
             for surface, ports in _floquet.floquet_surfaces(model.ports).items():
                 lead = _floquet.surface_lead(surface, ports)
                 face = _floquet.floquet_face(model, surface, lead)
-                if face.stack is not None:
+                medium = is_traced(
+                    _floquet.half_space_leaves(model.materials[face.region])
+                )
+                if face.stack is not None and (self._k_traced or medium):
                     raise NonDifferentiableError(
                         f"{lead}: layers lie beyond the face, and the Bloch wave "
                         "vector or the medium behind it is traced by JAX, but the "

@@ -14,6 +14,8 @@ baseline: the same cell and order with no stack, against its own closed form.
 import math
 from pathlib import Path
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
@@ -536,3 +538,81 @@ def test_the_resonance_agrees_with_the_meshed_waveguide_better_at_a_higher_order
     # 0.0086 (a factor of 16): the meshed waveguide's own error falls with p
     # while the layered exterior has none, so the gap falls with it
     assert high * 4 <= low, (low, high)
+
+
+# --- guards and the scatterer's gradient --------------------------------------------
+
+
+def test_a_traced_layer_value_is_refused_naming_the_leaf():
+    import types
+
+    from gfem._floquet import _check_leaves
+
+    def call(eps):
+        layer = types.SimpleNamespace(
+            eps_r=eps, mu_r=1.0, tan_delta=0.0, conductivity=0.0
+        )
+        _check_leaves("lead", "z_min", [layer], [2])
+        return eps
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"eps_r of background layer 2"
+    ):
+        jax.grad(call)(2.0)
+
+
+def test_a_traced_angle_over_a_layered_exterior_is_refused(mesh):
+    model = _model(mesh, 1.0, _stack(1.0, [(4.0, 0.0, 0.15)], 2.25, 0.2))
+    with pytest.raises(gfem.NonDifferentiableError, match="layered"):
+        jax.grad(lambda theta: model.bloch_wave_vector("z_min", F, theta=theta)[0])(0.3)
+
+
+def test_the_gradient_by_a_scatterer_permittivity_matches_finite_differences(tmp_path):
+    """dR/d eps of a slab above a layered exterior, against central differences."""
+    mesh = pc.flat_cell_mesh(
+        tmp_path, [("sub", 0.25, 3), ("slab", pc.F1_H, 3), ("air", 0.25, 3)], 2
+    )
+    materials = _f1_materials()
+    stack = gfem.Background(
+        [materials["hs"], materials["film"], materials["sub"]],
+        interfaces=-np.array([0.22, 0.1]) * UM,
+    )
+
+    def build(eps):
+        return gfem.Model(
+            mesh,
+            materials={
+                "sub": materials["sub"],
+                "slab": gfem.MaterialField(eps_r=eps),
+                "air": materials["air"],
+            },
+            boundaries=[
+                gfem.Periodic(("x_min", "x_max")),
+                gfem.Periodic(("y_min", "y_max")),
+            ],
+            ports=[],
+            background=stack,
+        )
+
+    bare = build(4.0)
+    k = bare.bloch_wave_vector("z_max", F, theta=math.radians(40.0))
+    ports = [
+        port
+        for surface in ("z_max", "z_min")
+        for port in gfem.diffraction.floquet_ports(
+            bare, surface, F, wave_vector=k, options=OPTIONS
+        )
+    ]
+    name = "z_max (0, 0) TE"
+
+    def reflectance(eps):
+        problem = gfem.Driven(frequency=F, wave_vector=k, excite=[name])
+        s = gfem.solve(build(eps).replace(ports=ports), problem, options=OPTIONS).s
+        return jnp.abs(s[name, name][0]) ** 2
+
+    h = 1e-4
+    fd = (reflectance(4.0 + h) - reflectance(4.0 - h)) / (2 * h)
+    # The central difference has truncation h^2 f'''/6 = 2e-9 f''' (f''' of order
+    # 1 per unit eps^3) and the solves' relative error 1e-9 over 2h = 5e-6 of
+    # R = 0.1: a relative 1e-4 of the derivative 0.0857 covers both.
+    assert float(jax.grad(reflectance)(4.0)) == pytest.approx(float(fd), rel=1e-4)
