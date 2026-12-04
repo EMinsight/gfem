@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import structured_meshes as sm
-from finite_differences import assert_gradient_matches, unit_directions
+from finite_differences import assert_gradient_matches
 
 import gfem
 
@@ -123,18 +123,33 @@ def _near_nodes(mesh, source):
 
 
 def _directions(mesh, source):
-    """Two random displacements of the nodes near the source, one translation."""
+    """Two random displacements of the nodes near the source, one translation.
+
+    A node on a wall of the guide slides along it (a source that ends on a
+    plate or spans the section would otherwise leave the mesh by the
+    displacement), and a translation keeps the walls the source touches in
+    their planes: along the line's x and z, along a sheet's z.
+    """
     nodes = np.asarray(mesh.nodes)
     near = _near_nodes(mesh, source)
     assert 8 <= near.sum() < len(nodes) // 2
+    walls = np.stack(
+        [
+            (np.abs(nodes[:, 0]) < 1e-9) | (np.abs(nodes[:, 0] - A * UM) < 1e-9),
+            (np.abs(nodes[:, 1]) < 1e-9) | (np.abs(nodes[:, 1] - B * UM) < 1e-9),
+            np.zeros(len(nodes), bool),
+        ],
+        axis=1,
+    )
     rng = np.random.default_rng(5)
     moves = []
-    for d in unit_directions(rng, (int(near.sum()), 3), 2):
-        full = np.zeros(nodes.shape)
-        full[near] = d
-        moves.append(full)
-    shift = np.tile(np.array([0.3, -0.5, 0.8]) / np.sqrt(0.98), (len(nodes), 1))
-    return moves, [shift]
+    for _ in range(2):
+        d = np.zeros(nodes.shape)
+        d[near] = rng.standard_normal((int(near.sum()), 3))
+        d[walls] = 0.0
+        moves.append(d / np.linalg.norm(d))
+    along = (0.6, 0.0, 0.8) if isinstance(source, gfem.LineCurrent) else (0, 0, 1.0)
+    return moves, [np.tile(along, (len(nodes), 1))]
 
 
 def _objective(model, source, kind, *, source_fields):
