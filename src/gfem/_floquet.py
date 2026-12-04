@@ -467,6 +467,7 @@ def modelled_orders(
     a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
     distance = face.distance
     if face.stack is not None:
+        face.stack.require_lengths()
         return _modelled_through_stack(face, f, kt, a, tolerance=tolerance, cap=cap)
     # keep Re gamma < alpha_max; with gamma^2 = |κ|² - k², Re gamma^2 = Re gamma²
     # - Im gamma², and 2 Re gamma Im gamma = -Im k², the orders below it have
@@ -644,22 +645,45 @@ class ExteriorStack:
             isotropic, possibly lossy: a background stack's).
         thickness: :math:`t_0..t_{N-1}`, m.
         stack: The layers as a `Background`, for their complex values.
+        deferred: Whether the lengths are unknown: the planes are traced by
+            JAX, so only the layers (outward, every layer the face could see)
+            are held, for the half-space medium's structure and values. The
+            host model, whose planes are numbers, builds the stack that the
+            orders and the scalars read.
+        planes: The index in ``Background.interfaces`` of each plane beyond
+            the face, outward: the planes whose heights :math:`e_1..e_N` bound
+            the lengths, :math:`t_j=\sigma(e_{j+1}-e_j)` with :math:`e_0` the
+            face's height and :math:`\sigma` the `sign`.
+        sign: :math:`\sigma`: +1 for an exterior toward :math:`+z`, -1 toward
+            :math:`-z`.
     """
 
     layers: tuple[Material, ...]
     thickness: tuple[float, ...]
     stack: Background
+    deferred: bool = False
+    planes: tuple[int, ...] = ()
+    sign: int = 1
 
     @classmethod
     def of(
-        cls, layers: Sequence[Material], thickness: Sequence[float]
+        cls,
+        layers: Sequence[Material],
+        thickness: Sequence[float],
+        planes: Sequence[int] = (),
+        sign: int = 1,
     ) -> ExteriorStack:
-        """The stack of ``layers`` with the lengths ``thickness`` (one per layer)."""
+        """The stack of ``layers`` with the lengths ``thickness`` (one per layer).
+
+        ``planes`` and ``sign`` are the plane map (`planes`).
+        """
         layers = tuple(layers)
         return cls(
             layers,
             tuple(float(t) for t in thickness),
             Background(layers, interfaces=np.arange(len(layers) - 1.0)),
+            planes=tuple(int(i) for i in planes),
+            sign=sign,
         )
 
     def values(self, frequency: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -678,8 +702,27 @@ class ExteriorStack:
         """Whether any layer may absorb."""
         return any(not lossless(m) for m in self.layers)
 
+    @classmethod
+    def unplaced(cls, layers: Sequence[Material]) -> ExteriorStack:
+        """The stack of ``layers`` whose planes are traced: no lengths yet."""
+        built = cls.of(layers, np.zeros(len(layers)))
+        return dataclasses.replace(built, deferred=True)
+
+    def require_lengths(self) -> None:
+        """Raise `RuntimeError` for a stack whose planes were traced.
+
+        The orders and the scalars read the lengths: they are computed from
+        the host model only, where the planes are numbers.
+        """
+        if self.deferred:
+            raise RuntimeError(
+                "internal error: the lengths of a layered exterior were read from "
+                "a model whose planes are traced by JAX."
+            )
+
     def key(self) -> bytes:
         """The lengths as bytes, a part of the cache key."""
+        self.require_lengths()
         return np.asarray(self.thickness, float).tobytes()
 
 
@@ -1124,7 +1167,7 @@ def _check_leaves(
             )
 
 
-def _exterior_stack(  # noqa: PLR0917
+def _exterior_stack(  # noqa: PLR0912, PLR0917
     model: Model,
     surface: str,
     lead: str,
@@ -1147,9 +1190,10 @@ def _exterior_stack(  # noqa: PLR0917
             region that is a `MaterialField`.
         ValueError: The face's region is not the material of the layer the face
             lies in.
-        NonDifferentiableError: A plane of the stack, or a leaf of the face's
-            or of a layer's material, is traced by JAX: whether (and what)
-            lies beyond the face is read as a number.
+        NonDifferentiableError: A leaf of a layer's material is traced by JAX:
+            the layers' values enter the orders and the port reference as
+            numbers. The planes and the face's own medium may be traced (the
+            former give a stack with no lengths, `ExteriorStack.unplaced`).
     """
     background = model.background
     if background is None:
@@ -1157,13 +1201,6 @@ def _exterior_stack(  # noqa: PLR0917
     interfaces_present = len(background.interfaces) > 0
     if not interfaces_present and background.ground is None:
         return None
-    if traced_planes(background):
-        raise NonDifferentiableError(
-            f"{lead}: a plane of the background stack (an interface or the ground "
-            "plane) is traced by JAX, but whether a layer lies beyond the face of "
-            f"{surface!r} is read from its height. Give the planes as fixed "
-            "numbers for a model with a Floquet port."
-        )
     if math.hypot(float(normal[0]), float(normal[1])) > IN_PLANE_SINE:
         raise NotImplementedError(
             f"{lead}: the face of {surface!r} is not normal to z, and the model's "
@@ -1171,6 +1208,15 @@ def _exterior_stack(  # noqa: PLR0917
             "exterior is read beyond a face normal to z only. Rotate the cell so "
             "that the face is normal to z, or give the background one layer."
         )
+    if traced_planes(background):
+        # whether, and how far, a layer lies beyond the face is read from the
+        # planes' heights, which only the host model holds as numbers: here the
+        # layers the face could see, outward, for the half-space medium
+        if not interfaces_present:
+            return None
+        outward = list(background.layers)
+        outward = outward[-2::-1] if float(normal[2]) > 0 else outward[1:]
+        return ExteriorStack.unplaced(outward)
     planes = np.asarray(background.interfaces, float).reshape(-1)
     z_face = float(origin[2])
     z = np.asarray(model.mesh.imported_nodes, float)[:, 2]
@@ -1195,34 +1241,40 @@ def _exterior_stack(  # noqa: PLR0917
     step = -1 if below else 1
     indices = [i_face + step * j for j in range(count + 1)]
     _check_leaves(lead, surface, [background.layers[k] for k in indices], indices)
-    if isinstance(material, MaterialField):
-        raise NotImplementedError(
-            f"{lead}: region {region!r} behind {surface!r} is a MaterialField, "
-            "but the background has layers beyond the face, and the face's medium "
-            "must be the plain Material of its layer to continue the stack. Give "
-            "the region the layer's gfem.Material."
-        )
-    leaf = _traced_leaf(material)
-    if leaf:
-        raise NonDifferentiableError(
-            f"{lead}: {leaf} of region {region!r} behind {surface!r} is traced by "
-            "JAX, but a background layer lies beyond the face, and the face's "
-            "medium is compared with the layer's. Give the region a fixed material."
-        )
     from gfem._engine.incident import same_material
 
-    if not same_material(material, background.layers[i_face]):
-        raise ValueError(
-            f"{lead}: region {region!r} behind {surface!r} is {material!r}, but "
-            f"the background layer the face lies in is {background.layers[i_face]!r}. "
-            "A layer beyond the face continues the medium behind it, so the two "
-            "must be the same gfem.Material."
-        )
+    layer = background.layers[i_face]
+    # a face medium traced by JAX is the layer's value at the point of the
+    # solve: the host model, whose values are numbers, makes the comparison
+    if not _traced_leaf(material):
+        if isinstance(material, MaterialField):
+            names = ("eps_r", "mu_r", *_LOSS)
+            same = all(
+                _medium_value(material, n, _DEFAULTS[n]) == getattr(layer, n)
+                for n in names
+            )
+        else:
+            same = same_material(material, layer)
+        if not same:
+            raise ValueError(
+                f"{lead}: region {region!r} behind {surface!r} is {material!r}, but "
+                f"the background layer the face lies in is {layer!r}. A layer "
+                "beyond the face continues the medium behind it, so the two must "
+                "have the same values."
+            )
     beyond = planes[:i_face][::-1] if below else planes[i_face:]
     edges = [z_face, *map(float, beyond)]
     lengths = [abs(b - a) for a, b in itertools.pairwise(edges)]
     lengths = [0.0 if t <= tol else t for t in lengths]
-    return ExteriorStack.of([background.layers[k] for k in indices[1:]], lengths)
+    # the plane of each layer's far side: index i_face - j below the face,
+    # i_face + j - 1 above it
+    where = [i_face - j if below else i_face + j - 1 for j in range(1, count + 1)]
+    return ExteriorStack.of(
+        [background.layers[k] for k in indices[1:]],
+        lengths,
+        planes=where,
+        sign=-1 if below else 1,
+    )
 
 
 def _flat(x: np.ndarray, used: np.ndarray, lead: str) -> tuple[np.ndarray, np.ndarray]:
@@ -1896,6 +1948,7 @@ def order_table(
         inputs = (kappa, 2 * np.pi * f / C0, eps, eps, mu, mu, face.area)
         layers = None
         if face.stack is not None:
+            face.stack.require_lengths()
             layers = (face.stack.values(f), np.asarray(face.stack.thickness))
         exterior = exterior_scalars(
             np,

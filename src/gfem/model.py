@@ -77,7 +77,7 @@ from gfem._pml import (
     missing_background,
 )
 from gfem._sheet import SheetField
-from gfem.errors import NonDifferentiableError, RegionNotFoundError
+from gfem.errors import RegionNotFoundError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -834,8 +834,7 @@ class Model:
             fixed angle held while the medium moves).
 
         Raises:
-            NonDifferentiableError: ``frequency`` is traced by JAX, or the angle
-                is traced and layers lie beyond the face.
+            NonDifferentiableError: ``frequency`` is traced by JAX.
             ValueError: A non-positive frequency, an angle out of range (a
                 concrete angle only), ``surface`` is not an open face of
                 the cell, or the medium behind it absorbs at ``frequency``.
@@ -859,14 +858,8 @@ class Model:
         e1, e2, _ = face.frame
         # the medium behind the face is a uniform MaterialField's value, which
         # JAX may trace too: one expression of it and the angles
-        traced = traced or is_traced((face.eps_r, face.mu_r))
-        if face.stack is not None and traced:
-            raise NonDifferentiableError(
-                f"{owner}: layers lie beyond {surface!r}, and the angle (or a value "
-                "of the medium) is traced by JAX, but the wave vector's derivative "
-                "through the layered half-space medium is not implemented. Pass the "
-                "angle as a fixed number."
-            )
+        # (behind layers, the half-space medium is their last one, a number)
+        traced = traced or (face.stack is None and is_traced((face.eps_r, face.mu_r)))
         if face.reference_may_absorb and (
             is_traced((face.tan_delta, face.conductivity)) or face.reference_lossy_at(f)
         ):

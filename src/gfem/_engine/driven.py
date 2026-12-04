@@ -1174,7 +1174,10 @@ class DrivenRule:
         # built on the host copy like a traced wave vector's
         orders = (
             None
-            if self._f_traced or self._k_traced or self._medium_traced
+            if self._f_traced
+            or self._k_traced
+            or self._medium_traced
+            or self._planes_traced
             else self._host_prepass(model, stacklevel=5)
         )
         #: The Floquet surfaces behind each region: the regions whose eps_r and
@@ -1248,21 +1251,18 @@ class DrivenRule:
         #: not read the wave vector, and the medium as JAX holds it, for the
         #: declared orders' traced rows (`_diffraction_orders`).
         self._faces = {}
-        if self._k_traced or _traces_material(model):
+        #: Whether the heights of the background's planes are traced by JAX
+        #: while a Floquet face reads them: what lies beyond the face, and how
+        #: far, is read from numbers, so the order table, the port network
+        #: and their key bind on the host copy (`_host_state`), like a traced
+        #: wave vector's.
+        self._planes_traced = bool(
+            _floquet.floquet_surfaces(model.ports)
+        ) and traced_planes(model.background)
+        if self._k_traced or self._planes_traced or _traces_material(model):
             for surface, ports in _floquet.floquet_surfaces(model.ports).items():
                 lead = _floquet.surface_lead(surface, ports)
                 face = _floquet.floquet_face(model, surface, lead)
-                medium = is_traced(
-                    _floquet.half_space_leaves(model.materials[face.region])
-                )
-                if face.stack is not None and (self._k_traced or medium):
-                    raise NonDifferentiableError(
-                        f"{lead}: layers lie beyond the face, and the Bloch wave "
-                        "vector or the medium behind it is traced by JAX, but the "
-                        "layered half-space medium's orders and port reference "
-                        "have no derivative in them in this version. Give them as "
-                        "fixed numbers (jax.lax.stop_gradient)."
-                    )
                 self._faces[surface] = (face, ports)
         #: Whether a Floquet half-space's medium (a uniform field's eps_r,
         #: mu_r or loss) is traced by JAX: like the wave vector, its values
@@ -1280,6 +1280,7 @@ class DrivenRule:
         self._f_traced = is_traced(self.problem.frequency)
         self._k_traced = is_traced(getattr(self.problem, "wave_vector", None))
         self._medium_traced = False
+        self._planes_traced = False
         #: The Floquet surfaces behind each region (none by default).
         self.half_spaces: dict[str, tuple[str, ...]] = {}
         #: The host state of this rule and of its shallow copies, by the
@@ -1351,8 +1352,8 @@ class DrivenRule:
         """The problem's concrete leaves, as a hashable key; ``None`` if traced.
 
         The frequencies and the wave vector, and a traced half-space medium's
-        values read from the host model (a concrete one is fixed for the
-        rule's life).
+        values and traced planes' heights read from the host model (a concrete
+        one is fixed for the rule's life).
         """
         f = self.problem.frequency
         k = getattr(self.problem, "_wave_vector", None)
@@ -1362,11 +1363,18 @@ class DrivenRule:
             np.asarray(f, float).tobytes(),
             None if k is None else np.asarray(k, float).tobytes(),
         )
-        if not self._medium_traced:
+        if not (self._medium_traced or self._planes_traced):
             return key
         model = self._host_model
         if model is None:
             return None
+        if self._planes_traced:
+            # a moved plane has other layers' lengths, so other orders
+            background = model.background
+            planes = [] if background is None else background.interfaces
+            if is_traced(planes):
+                return None
+            key += (np.asarray(planes, float).tobytes(),)
         # the half-spaces' values: a changed medium has other orders
         for region in sorted(self.half_spaces):
             leaves = _floquet.half_space_leaves(model.materials[region])
@@ -1431,6 +1439,17 @@ class DrivenRule:
         orders = _floquet_prepass(
             model, problem, self.options, self._order_grid(), self.excite
         )
+        if self._planes_traced:
+            for surface, table in orders.items():
+                if table.face.stack is None:
+                    raise NonDifferentiableError(
+                        f"the heights of the background's planes are traced by JAX, "
+                        f"but no layer lies beyond the face of {surface!r} at their "
+                        "values: the planes enter the solve through the layers "
+                        "beyond a Floquet face, and the face's medium is the "
+                        "half-space medium here. Give the planes as fixed numbers "
+                        "(jax.lax.stop_gradient) or keep a plane beyond the face."
+                    )
         # the parent's warning, from the same grid
         _floquet.warn_oblique_absorbers(
             model,
@@ -2358,15 +2377,6 @@ class DrivenRule:
             n_dipoles=len(self.emitting),
         )
 
-    def _layered_surfaces(self) -> list[str]:
-        """The Floquet surfaces with layers beyond their face (the background's)."""
-        faces = (
-            {s: f for s, (f, _) in self._faces.items()}
-            if self._faces
-            else {s: o.face for s, o in getattr(self, "orders", {}).items()}
-        )
-        return [s for s, face in faces.items() if face.stack is not None]
-
     def _floquet_may_absorb(self, model: Model) -> bool:
         """Whether a Floquet surface's medium may absorb (its structure)."""
         if not _floquet.floquet_surfaces(model.ports):
@@ -2553,17 +2563,6 @@ class DrivenRule:
         the medium holds, and a law's value at each frequency is a function of
         parameters it does not differentiate.
         """
-        if kind[0] == "material" and kind[1] in self.half_spaces:
-            layered = [
-                s for s in self.half_spaces[kind[1]] if s in self._layered_surfaces()
-            ]
-            if layered:
-                return (
-                    f"the medium of region {kind[1]!r} is the face medium of "
-                    f"Floquet surface {layered[0]!r}, which has layers beyond it: "
-                    "the layered half-space medium's orders have no derivative in "
-                    "it in this version; wrap the input in jax.lax.stop_gradient"
-                )
         if kind[0] != "law" or kind[1] not in self.half_spaces:
             return None
         surface = self.half_spaces[kind[1]][0]
@@ -2583,12 +2582,6 @@ class DrivenRule:
         """
         what = "gradients with respect to the Bloch wave vector are not verified "
         remedy = "; wrap problem.wave_vector in jax.lax.stop_gradient"
-        if layered := self._layered_surfaces():
-            return (
-                f"{what}with layers beyond the Floquet face of {layered[0]!r} in "
-                "this version: the layered half-space medium's orders and port "
-                f"reference have no derivative in the wave vector{remedy}"
-            )
         if self.comm is not None:
             return (
                 f"{what}under MPI ranks in this version: the entry-wise derivative "
@@ -4495,7 +4488,7 @@ class DrivenRule:
         grid = [self.problem.frequency[i] for i in rows]
         frequency = np.asarray(grid)
         # traced values bind on the host copy only: read the faces instead
-        if self._k_traced or self._medium_traced:
+        if self._k_traced or self._medium_traced or self._planes_traced:
             return self._traced_diffraction_orders(grid)
         rows = [self.order_frequency.index(f) for f in grid]  # the table's rows
         out = {}
@@ -4544,9 +4537,19 @@ class DrivenRule:
             orders = _floquet.sort_orders(p.order for p in ports)
             # the values of the medium as JAX holds them: a loss traced by JAX
             # is a function of its value, so the orders carry it
-            eps, mu = face.traced_values(frequency)
             k0 = 2 * jnp.pi * jnp.asarray(frequency) / _floquet.C0
-            k = k0 * jnp.sqrt(eps * mu)
+            if face.stack is None:
+                eps, mu = face.traced_values(frequency)
+                k = k0 * jnp.sqrt(eps * mu)
+                index = face.traced_index(frequency)
+            else:
+                # the orders are read in the layer the stack ends in: its values
+                # are numbers (a layer's leaves are never traced)
+                eps, mu = (jnp.asarray(v) for v in face.half_space_values(frequency))
+                if not face.stack.half_space_may_absorb:
+                    eps, mu = jnp.real(eps), jnp.real(mu)
+                k = jnp.asarray(face.reference_wavenumber(frequency))
+                index = face.reference_index_at(frequency)
             r = _floquet._rows(  # noqa: SLF001
                 orders, frequency, k, kt, a1=face.a1, a2=face.a2, xp=jnp
             )
@@ -4555,7 +4558,6 @@ class DrivenRule:
                 r.wave_vector @ frame[0], r.wave_vector @ frame[1], jnp
             )
             scalars = exterior_scalars(jnp, kappa, k0, eps, eps, mu, mu, area=face.area)
-            index = face.traced_index(frequency)
             for port in ports:
                 o = orders.index(port.order)
                 p = _floquet.POLARIZATIONS.index(port.polarization)

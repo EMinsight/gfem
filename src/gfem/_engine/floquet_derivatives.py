@@ -175,6 +175,33 @@ def _unit_tangents(primals: Sequence[Any], moved: int, value: Any) -> tuple[Any,
     )
 
 
+def _jvp(
+    surface_orders: SurfaceOrders,
+    tangents: tuple[Any, ...],
+    *,
+    layer_tangents: tuple[Any, Any] | None = None,
+    thickness_tangent: Any = None,
+) -> ExteriorTangent:
+    """`exterior_jvp` of the surface's exterior along a direction of its inputs.
+
+    ``tangents`` are those of ``surface_orders.exterior_inputs``; the layers
+    beyond the face, with their lengths, are passed along when there are any
+    (a direction in them is ``layer_tangents`` and ``thickness_tangent``).
+    """
+    primals = surface_orders.exterior_inputs
+    if surface_orders.layers is None:
+        return exterior_jvp(primals, tangents)
+    layers, thickness = surface_orders.layers
+    return exterior_jvp(
+        primals,
+        tangents,
+        layers=layers,
+        thickness=thickness,
+        layer_tangents=layer_tangents,
+        thickness_tangent=thickness_tangent,
+    )
+
+
 def _guard_grazing(surface_orders: SurfaceOrders, what: str, remedy: str) -> None:
     """Raise `NonDifferentiableError` for a modelled order exactly at grazing.
 
@@ -242,7 +269,7 @@ def order_derivatives(
     for u in directions:
         along = in_plane @ np.asarray(u, float)
         d_norm = np.where(norm > 0, along / np.where(norm > 0, norm, 1.0), 0.0)
-        out.append(exterior_jvp(primals, _unit_tangents(primals, 0, d_norm)))
+        out.append(_jvp(surface_orders, _unit_tangents(primals, 0, d_norm)))
     return out
 
 
@@ -522,7 +549,7 @@ def medium_derivatives(
         else np.zeros_like(np.asarray(x, float))
         for i, x in enumerate(primals)
     )
-    tangent = exterior_jvp(primals, tangents)
+    tangent = _jvp(surface_orders, tangents)
     return MediumDerivatives(
         coupling,
         surface_orders,
@@ -590,6 +617,109 @@ def medium_derivative(
         shift=shift,
     )
     return OrderDerivative(dK, None, dC, de, dr, dg, dz, dd)
+
+
+def thickness_derivatives(surface_orders: SurfaceOrders) -> list[ExteriorTangent]:
+    r"""The derivatives of the exterior scalars along each length of the layers.
+
+    One `ExteriorTangent` per length :math:`t_0..t_{N-1}` of the stack beyond
+    the face (the rest of the face's layer, then the layers up to the one
+    before the half-space medium), per m: a jvp of `exterior_scalars` along
+    that length with the face and the layers fixed.
+
+    Args:
+        surface_orders: The surface's order table, with layers beyond its face.
+
+    Raises:
+        NonDifferentiableError: A modelled order is exactly grazing in the face
+            medium, in the half-space medium (its derivative is infinite and the
+            forward carries the order as a constraint row), or in a layer
+            between them (the forward takes the slab limit there, which is not
+            the limit of the derivative).
+    """
+    _guard_grazing(
+        surface_orders,
+        "the heights of the background stack's planes",
+        "move the planes or the frequency off the anomaly, or wrap the heights "
+        "in jax.lax.stop_gradient",
+    )
+    _guard_interior_grazing(surface_orders)
+    thickness = () if surface_orders.layers is None else surface_orders.layers[1]
+    primals = surface_orders.exterior_inputs
+    zero = tuple(np.zeros(np.shape(x)) for x in primals)
+    n = len(thickness)
+    return [
+        _jvp(surface_orders, zero, thickness_tangent=np.eye(n)[j]) for j in range(n)
+    ]
+
+
+def _guard_interior_grazing(surface_orders: SurfaceOrders) -> None:
+    r"""Raise for a modelled order grazing in a layer between the face and the end.
+
+    :math:`\gamma_j^2=\kappa^2-k_0^2\varepsilon_j\mu_j=0` exactly in a layer
+    :math:`j<N`: the forward takes the layer's slab limit there, which is
+    continuous in the values but not in the derivative's formula (the safe
+    branch has a zero tangent where the true one is finite).
+    """
+    if surface_orders.layers is None:
+        return
+    (eps, mu), _ = surface_orders.layers
+    kappa, k0 = surface_orders.exterior_inputs[:2]
+    eps, mu = np.asarray(eps)[:, :-1], np.asarray(mu)[:, :-1]
+    k0 = np.asarray(k0)
+    g2 = (
+        np.asarray(kappa)[:, :, None] ** 2
+        - k0[:, None, None] ** 2 * eps[:, None, :] * mu[:, None, :]
+    )
+    bad = (g2 == 0) & surface_orders.modelled[None, :, None]
+    if bad.any():
+        f, o, j = np.argwhere(bad)[0]
+        raise NonDifferentiableError(
+            f"the derivative of the layered exterior of surface "
+            f"{surface_orders.face.surface!r} cannot be taken here: the diffraction "
+            f"order {surface_orders.rows.orders[o]} is exactly grazing "
+            f"(gamma = 0) in layer {j} at "
+            f"{surface_orders.rows.frequency[f]:g} Hz, where the forward takes the "
+            "layer's limit and the derivative is not its limit. Move the layer's "
+            "values or the frequency off the anomaly, or wrap the input in "
+            "jax.lax.stop_gradient"
+        )
+
+
+def stack_derivative(
+    columns: FloquetColumns,
+    tables: Mapping[str, SurfaceOrders],
+    tangents: Mapping[str, ExteriorTangent],
+    *,
+    n: int,
+    row: int,
+    scale: float,
+    n_ports: int,
+) -> OrderDerivative:
+    r"""One frequency's `OrderDerivative` along a length of some surfaces' layers.
+
+    The operator and the projections do not move (:math:`\partial K=0`,
+    :math:`\partial U=0`): only the orders' scalars do. The surfaces that are
+    not in ``tangents`` do not move.
+
+    Args:
+        columns: The Floquet columns.
+        tables: Every Floquet surface's order table, by surface.
+        tangents: The `thickness_derivatives` entry of each moved surface.
+        n: The frequency's index in the problem's grid (the ports' arrays).
+        row: The frequency's row of the order tables.
+        scale: The mesh file unit, m.
+        n_ports: The model's number of ports.
+    """
+    ordered = [tables[c.surface] for c in columns.surfaces]
+    scalars = [
+        tangents[so.face.surface] if so.face.surface in tangents else _zero_tangent(so)
+        for so in ordered
+    ]
+    dC, de, dr, dg, dz, dd = _surface_derivatives(
+        columns, ordered, scalars, scale=scale, n=n, row=row, n_ports=n_ports
+    )
+    return OrderDerivative(0.0, None, dC, de, dr, dg, dz, dd)
 
 
 @dataclasses.dataclass(eq=False)
@@ -775,6 +905,11 @@ def order_term(
     cols_q = list(ports.columns)
     ct_s, ct_w = ct.get("s"), ct.get("port_waves")
     ct_z = ct.get("z_ref")
+    # the direct term of each excited column (1 over a half-space), subtracted
+    # from the port's own entry of that column
+    direct = np.broadcast_to(
+        1.0 if ports.direct is None else np.asarray(ports.direct)[n], (width,)
+    )
     for i, port in columns.ports.items():
         col = columns.column[i]
         r, dr = port.functional(omega), derivative.dr[i]
@@ -783,7 +918,7 @@ def order_term(
         if ct_s is not None and width:
             w_s = np.asarray(ct_s)[n][i]
             delta = np.array([1.0 if j == i else 0.0 for j in cols_q])
-            base = w[:width] - delta
+            base = w[:width] - delta * direct
             d_q, dd_q = d[cols_q], dd[cols_q]
             total += np.sum(
                 w_s
@@ -805,5 +940,5 @@ def order_term(
         for i in others:
             w_s = np.asarray(ct_s)[n][i]
             delta = np.array([1.0 if j == i else 0.0 for j in cols_q])
-            total += np.sum(w_s * d[i] * dd[cols_q] * (waves[i] - delta))
+            total += np.sum(w_s * d[i] * dd[cols_q] * (waves[i] - delta * direct))
     return total
