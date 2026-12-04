@@ -114,9 +114,6 @@ L* = 3.195 um, T(L*) = 0.95248
  10.0 um  0.8853
 ```
 
-```{recipe-figure} mode-cascade-sweep
-```
-
 To plot the sweep:
 
 ```python
@@ -130,6 +127,7 @@ ax.plot(lengths, power)
 ax.set_xlabel("coupler length (µm)")
 ax.set_ylabel("$T$ at the first output")
 fig.savefig("mmi_sweep.png", dpi=150)
+plt.close(fig)
 ```
 
 ## Kept modes
@@ -279,8 +277,96 @@ print(f"T cascade {t_cascade:.5f}, T full solve {t_full:.5f}")
 T cascade 0.95248, T full solve 0.95248
 ```
 
-```{recipe-figure} mode-cascade-field
+:::{recipe-figure} mode-cascade-sweep
+```python
+printed = jax.vmap(transmission)(table)  # the rows above
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(lengths, power, label="cascade")
+(rows,) = ax.plot(table, printed, "o", markersize=4, label="printed")
+rows.set_color("#262626")
+(check,) = ax.plot(
+    [float(best)], [t_full], "x", markersize=7, label="full solve at $L^*$"
+)
+check.set_color("#262626")
+ax.set_xlabel("coupler length $L$ (µm)")
+ax.set_ylabel("$T$ at the first output")
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
+
+:::{recipe-figure} mode-cascade-field
+```python
+# E_z of the whole coupler at L* for the first guide's mode at 1 W, turned so
+# that its largest value is real and positive (phase 0 is the instant of the peak).
+import mmi_blocks
+
+solved = gfem.solve(
+    gfem.Model(
+        full_device(float(best)),
+        materials=materials,
+        boundaries=[gfem.PEC("side")],
+        ports=[
+            gfem.WavePort("in1", "left"),
+            gfem.WavePort("out1", "right", mode=1),
+            gfem.WavePort("out2", "right", mode=2),
+        ],
+    ),
+    gfem.Driven(FREQUENCY, polarization="Ez", excite="in1", keep_fields=True),
+    options=options,
+)
+x = np.linspace(-mmi_blocks.LEAD, float(best) + mmi_blocks.LEAD, 321) * 1e-6
+y = np.linspace(0.0, mmi_blocks.WIDTH, 101) * 1e-6
+raw = gfem.sample(solved.e_field(FREQUENCY, excite="in1"), x=x, y=y, phase="peak")
+ez = gfem.FieldSample(
+    raw.values / 1e3, x=x, y=y, z=raw.z, dims=raw.dims, quantity="E_z", unit="kV/m"
+)
+# The cores' outlines (x0, x1, y0, y1), m: the input guide, the section, the outputs.
+lead, guide, core = mmi_blocks.LEAD, mmi_blocks.GUIDE, mmi_blocks.CORE
+mid = mmi_blocks.WIDTH / 2
+cores = 1e-6 * np.array(
+    [
+        (-lead, 0.0, mid - guide / 2, mid + guide / 2),
+        (0.0, float(best), mid - core / 2, mid + core / 2),
+        (
+            float(best),
+            float(best) + lead,
+            mid + core / 4 - guide / 2,
+            mid + core / 4 + guide / 2,
+        ),
+        (
+            float(best),
+            float(best) + lead,
+            mid - core / 4 - guide / 2,
+            mid - core / 4 + guide / 2,
+        ),
+    ]
+)
+```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(ez, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_z$ (kV/m)")
+for x0, x1, y0, y1 in cores:
+    ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, lw=0.8))
+ax.set_aspect("equal")
+anim = gfem.plot.loop(image)
+plt.show()
+```
+:::
 
 ## Limits
 

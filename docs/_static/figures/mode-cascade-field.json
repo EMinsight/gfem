@@ -8,8 +8,8 @@
  "alt": "Out-of-plane electric field of the multimode coupler at its best length over one period: the input mode spreads into the multimode section and refocuses into the pair of output guides",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -42,14 +42,16 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -30.966673509669,
-   "vmax": 30.966673509669,
+   "vmin": -30.96667350966898,
+   "vmax": 30.96667350966898,
    "norm": "linear",
-   "data_max": 30.966673509669,
+   "data_max": 30.96667350966898,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_z$ (kV/m)"
+   "label": "$\\mathrm{Re}\\,E_z$ (kV/m)",
+   "drawn_vmin": -30.96667350966898,
+   "drawn_vmax": 30.96667350966898
   }
  ],
  "vectors": [],
@@ -63,5 +65,14 @@
    1200,
    538
   ]
+ },
+ "sources": {
+  "code": "90f10f7c01b6015038c910f29ba9c3898a36e445d5eb98176fa5787c2e6146f7",
+  "draw": "066b64f69fda1e6ab3f8cf44e581f98bcf621f8ce01e7afb29dd174e075a054d",
+  "script": "5bdbb932cccfc137c6667ff3bd4cebd57e189e43079794daceb0bf55ebed61ee",
+  "files": {
+   "docs/recipes/mmi_blocks.py": "95ab80c03fe266f30fd0a08941e315d746fea930a38dcfaf9d01c8fa8b1f1c07",
+   "docs/recipes/taper_blocks.py": "40313ce64b697cde8ad0f5663af2eda8a2923c8d11a0bffdce2a8cefbb40c2a9"
+  }
  }
 }
