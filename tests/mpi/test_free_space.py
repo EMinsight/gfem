@@ -17,6 +17,8 @@ process:
 - a dipole's port waves read by reciprocity (`Driven(source_fields=False)`)
   are one process's, and its own column's, to `GATE`, and so is their
   gradient by the cube's permittivity (one adjoint column per port);
+- a plane wave's port waves read by reciprocity are one process's and its own
+  column's to `GATE` (its gradients are refused across ranks);
 - the Purcell factor's gradient by the cube's permittivity is one process's;
 - the gradient by the node coordinates, under a smooth bump of the nodes that
   vanishes on the truncation layer and on the port's surface, of the emitted
@@ -228,6 +230,35 @@ def test_reciprocal_port_waves_across_ranks_are_one_process_s(box):
     ):
         error = _relative(got, want)
         print(f"ranks={RANKS} reciprocal waves vs {name} error={error:.3g}")  # noqa: T201
+        assert error < GATE, f"off {name} by {error:.3g} relative"
+
+
+def _reciprocal_incident_waves(path):
+    """A plane wave's port waves read by reciprocity, and its own column's."""
+    model = fs.scatterer_model(path, field=True)
+    waves = [
+        gfem.solve(
+            model,
+            gfem.Driven(GRID, excite=(), sources=WAVE, source_fields=flag),
+            options=_options(),
+        ).port_waves
+        for flag in (False, True)
+    ]
+    return tuple(np.asarray(w) for w in waves)
+
+
+@needs_stack
+def test_reciprocal_incident_port_waves_across_ranks_are_one_process_s(box):
+    read, column = on_ranks(_reciprocal_incident_waves, box, ranks=RANKS, limit=600)[0]
+    one, one_column = _reciprocal_incident_waves(box)
+    assert np.abs(one).max() > 0
+    for name, got, want in (
+        ("one process", read, one),
+        ("its own column", read, one_column),
+        ("ranks column", column, one_column),
+    ):
+        error = _relative(got, want)
+        print(f"ranks={RANKS} reciprocal incident waves vs {name} error={error:.3g}")  # noqa: T201
         assert error < GATE, f"off {name} by {error:.3g} relative"
 
 
