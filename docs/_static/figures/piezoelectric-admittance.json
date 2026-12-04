@@ -39,5 +39,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "d9754cdd42058becf5d0bba488d209d0fd15b79c62dbdfb50ce27371ddfd9eb8",
+  "draw": "f20e88d870d092ee1f610e11f3a72aa81af37a765653b1c73a0d0fef475428ef",
+  "script": "ffa0bfa0ec4b3de48154d1d48477adc6869eb7d2af374d66c126e10525312b04",
+  "files": {
+   "docs/tutorials/transducer_section.py": "5cafe2758d91c9c1b23d0bc446c447cf699472f1abd1eb59557dd68ad2f5aa43"
+  }
+ }
 }
