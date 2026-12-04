@@ -72,6 +72,32 @@ wire: P = 3.3904e-05 W, R = 2P/|I|^2 = 67.81 ohm, beta = 0.5000
 sheet: P = 3.7671e-18 W, eta |K|^2 A / 4 = 3.7673e-18 W
 ```
 
+:::{recipe-figure} line-and-surface-currents
+```python
+z = np.linspace(0.3, 1.2, 45) * um  # m, across the sheet's plane
+line = np.column_stack([np.full_like(z, 0.1 * um), np.full_like(z, 0.1 * um), z])
+sheet_field = currents.e_field(f0, "sheet").at(line)[:, 1]  # V/m, E_y
+k0 = 2 * np.pi * f0 / sc.c
+plane_wave = -eta * 1e-3 / 2 * np.exp(-1j * k0 * abs(z - 0.74 * um))
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(z * 1e6, plane_wave.real, "-", label=r"$-\eta K/2\,e^{-ik|z-z_0|}$")
+ax.plot(z * 1e6, sheet_field.real, "o", markersize=4, color="#262626", label="solved")
+ax.axvline(0.74, linewidth=0.8, linestyle=":")
+ax.set(
+    xlabel="position $z$ (µm)",
+    ylabel=r"$\mathrm{Re}\,E_y$ (V/m)",
+)
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
+
 - The emitted power is $P = -\tfrac12 \operatorname{Re}\int
   \mathbf{J}^* \cdot \mathbf{E}\,\mathrm{d}V$, and the radiation
   resistance of a feed carrying $I$ is $R = 2P/|I|^2$, here the resistance of

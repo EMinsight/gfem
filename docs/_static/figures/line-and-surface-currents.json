@@ -1,0 +1,49 @@
+{
+ "figure": "line-and-surface-currents",
+ "format": "svg",
+ "size_px": [
+  600,
+  307
+ ],
+ "alt": "Real part of the transverse field of a 1 mA/m sheet current at 0.74 um across a TEM line, from 0.3 to 1.2 um: the solved values lie on the plane wave minus eta K over 2 times exp(-ik|z - z0|), with a constant amplitude and a phase that falls away from the sheet on both sides",
+ "axes": [
+  {
+   "x": "position $z$ (\u00b5m)",
+   "y": "$\\mathrm{Re}\\,E_y$ (V/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "sources": {
+  "code": "c601225ba25b091ee003f350bd4a1d88b66104c53ced79a6a9887c5cd7b7cbf6",
+  "draw": "a5952da478744fe8ebd942719ecff261afaa7aba3d8a4d41785dc8b3c1da9dbe",
+  "script": "c3c4625335159d96c58287f51e439cbf03e4bfb611debd17b174e4d5a9fe6f9c",
+  "files": {
+   "docs/tutorials/data/pml_line.msh": "2db0019a284e34f461446a4eb0eaaddfcd56a723c3c44c4d70367fb983815ff7"
+  }
+ }
+}

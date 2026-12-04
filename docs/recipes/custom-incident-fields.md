@@ -135,6 +135,31 @@ print(
 the gradient is the difference: True
 ```
 
+:::{recipe-figure} custom-incident-fields
+```python
+angles = theta0 + np.radians(np.linspace(-20, 20, 9))  # rad
+scan = np.array([float(energy(a)) for a in angles])  # energy of the scattered field
+e0 = float(energy(theta0))
+relative = scan / e0
+tangent = 1 + float(gradient) / e0 * (angles - theta0)
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(np.degrees(angles), relative, "o-", markersize=4, label="solved")
+ax.plot(np.degrees(angles), tangent, "--", color="#262626", label="gradient")
+ax.set(
+    xlabel=r"polar angle $\theta$ (°)",
+    ylabel=r"scattered-field energy $W/W_0$ (dimensionless)",
+)
+ax.legend(loc="best")
+plt.show()
+```
+:::
+
 The function must trace: a NumPy call on the parameters is refused before the
 solve. Settings that stay fixed (a waist, an integer) are bound with
 `functools.partial` of a module-level function, not put in `parameters`. The

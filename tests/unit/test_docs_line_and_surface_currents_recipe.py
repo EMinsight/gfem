@@ -84,7 +84,7 @@ def test_the_currents_match_the_line_s_closed_forms(ran):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"LineCurrent", "SurfaceCurrent", "purcell_factor"} <= names
-    assert names - {"conventions"} <= set(gfem.__all__)
+    assert names - {"conventions", "plot"} <= set(gfem.__all__)
 
 
 def test_the_page_passes_the_static_check(page):
