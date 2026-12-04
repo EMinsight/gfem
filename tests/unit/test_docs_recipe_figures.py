@@ -2557,11 +2557,13 @@ PLOTTER_SCRIPT = (
 )
 
 
+@pytest.mark.usefixtures("offscreen")
 def test_a_3d_draw_block_is_cached_drawn_once_and_saved_as_stills_and_a_scene(
     tmp_path, monkeypatch
 ):
+    # The draw block renders stills and exports a scene: with no OpenGL backend
+    # VTK aborts the whole process there, so the fixture probes in a child first.
     pytest.importorskip("matplotlib").use("Agg")
-    pytest.importorskip("pyvista")
     pytest.importorskip("trame_vtk")
     runner = _runner()
     cache = _synthetic(
