@@ -76,6 +76,7 @@ __all__ = [
     "Truncation",
     "check_medium_fixed",
     "check_passive",
+    "check_plain",
     "check_planar",
     "dtn",
     "exterior_values",
@@ -1069,6 +1070,32 @@ def check_passive(face: FloquetFace, frequency: Any, lead: str) -> None:
     what = _passivity(*face.values(frequency))
     if what:
         raise NotImplementedError(_unfit(lead, face.region, what))
+
+
+def check_plain(face: FloquetFace, who: str, needs: str, remedy: str) -> None:
+    """Refuse a medium that may absorb or follow a law, for a caller that needs none.
+
+    For a caller that compares or prints the medium as one real constant
+    pair, or that holds it fixed across a parameter: it reads the structure of
+    the face only (`FloquetFace.may_absorb`), never a value, so that it
+    refuses before a traced value could fail it.
+
+    Args:
+        face: The face.
+        who: The caller's name, which opens the message.
+        needs: What the caller needs of the medium, completing "but ...".
+        remedy: What the user does instead.
+
+    Raises:
+        NotImplementedError: The medium behind the face may absorb or follows a
+            permittivity law.
+    """
+    if face.may_absorb:
+        raise NotImplementedError(
+            f"{who}: the half-space medium behind surface {face.surface!r} (region "
+            f"{face.region!r}) may absorb or follows a permittivity law, but "
+            f"{needs}. {remedy}"
+        )
 
 
 def _unfit(lead: str, region: str, what: str) -> str:

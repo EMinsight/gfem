@@ -459,7 +459,7 @@ class _Signature:
 
 
 def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signature:
-    from gfem._floquet import floquet_ports_in
+    from gfem._floquet import check_plain, floquet_ports_in
 
     fports = floquet_ports_in(model.ports)
     surfaces = tuple(dict.fromkeys(p.surface for p in fports))
@@ -467,6 +467,13 @@ def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signat
     for s in surfaces:
         face = model._face(s, "cell_response")  # noqa: SLF001
         lattice[s] = np.stack([face.a1, face.a2])
+        check_plain(
+            face,
+            "cell_response",
+            "its signature holds the medium of each face as one real constant pair "
+            "across the parameter",
+            "Put a lossless layer between the face and the absorbing medium.",
+        )
         media[s] = (float(face.eps_r), float(face.mu_r))
         direction[s] = int(np.sign(-face.normal @ face.frame[2]))
         propagating[s] = tuple(

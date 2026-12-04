@@ -24,7 +24,7 @@ from gfem._diffraction.outputs import (
     check_surface,
     jones_block,
 )
-from gfem._floquet import C0, IN_PLANE_SINE, check_medium_fixed
+from gfem._floquet import C0, IN_PLANE_SINE, check_medium_fixed, check_plain
 from gfem._pytree import register_fields
 from gfem.errors import NonDifferentiableError
 
@@ -220,8 +220,16 @@ def _check_normal(who: str, cell: Any, names: dict[str, list[str]]) -> None:
 
 
 def _check_media_fixed(who: str, *faces: Any) -> None:
-    """Refuse a traced medium behind either face: the retrieval reads its values."""
+    """Refuse an absorbing or traced medium behind either face."""
     for face in faces:
+        check_plain(
+            face,
+            who,
+            "the retrieval compares the media of the two faces and divides by "
+            "one real constant index",
+            "Put a lossless layer between the face and the absorbing medium, or "
+            "read the S-parameters of the ports.",
+        )
         check_medium_fixed(
             face, who, "the retrieval compares and prints the media of the two faces"
         )

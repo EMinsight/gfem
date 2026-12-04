@@ -582,32 +582,36 @@ def test_several_regions_behind_the_face_are_not_implemented(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("material", "what"),
+    "material",
     [
-        (gfem.Material(conductivity=1.0), "a conductivity"),
-        (gfem.Material(tan_delta=1e-3), "a loss tangent"),
-        (gfem.Material(eps_r=(1.0, 1.0, 2.0)), "anisotropic eps_r or mu_r"),
-        (
-            gfem.Material(
-                eps_r=gfem.PermittivityLaw(
-                    terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
-                )
-            ),
-            "a permittivity law",
+        gfem.Material(conductivity=1.0),
+        gfem.Material(tan_delta=1e-3),
+        gfem.Material(
+            eps_r=gfem.PermittivityLaw(
+                terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
+            )
         ),
     ],
+    ids=["a conductivity", "a loss tangent", "a permittivity law"],
 )
-def test_a_lossy_anisotropic_dispersive_or_field_half_space_is_not_implemented(
-    mesh, material, what
-):
+def test_a_lossy_or_dispersive_half_space_is_admitted(mesh, material):
+    # the face takes the medium behind it, absorbing or following a law
+    model = _model(mesh, materials={**MATERIALS, "air": material})
+    face = fl.floquet_face(model, "z_max", "FloquetPort 'R' on surface 'z_max'")
+    assert face.may_absorb
+
+
+def test_an_anisotropic_half_space_is_not_implemented(mesh):
     with pytest.raises(
         NotImplementedError,
-        match=rf"FloquetPort 'R' on surface 'z_max': region 'air' behind it has "
-        rf"{what}\. In this version of gfem a Floquet port needs a lossless isotropic "
-        r"material with constant real eps_r and mu_r behind its face\. Put a "
-        r"lossless layer between the face and that material\.",
+        match=r"FloquetPort 'R' on surface 'z_max': region 'air' behind it has "
+        r"anisotropic eps_r or mu_r\. In this version of gfem a Floquet port needs "
+        r"an isotropic, passive material behind its face: lossless or absorbing, "
+        r"constant or dispersive, its wave number squared positive or with a "
+        r"negative imaginary part\. Put a layer of such a material between the "
+        r"face and that medium\.",
     ):
-        _model(mesh, materials={**MATERIALS, "air": material})
+        _model(mesh, materials={**MATERIALS, "air": gfem.Material(eps_r=(1.0, 1.0, 2.0))})
 
 
 def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):
@@ -618,7 +622,7 @@ def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):
         NotImplementedError,
         match=r"FloquetPort 'R' on surface 'z_max': region 'air' behind it has a "
         r"MaterialField with one value per element\. In this version of gfem a "
-        r"Floquet port needs one homogeneous lossless isotropic medium behind its "
+        r"Floquet port needs one homogeneous isotropic medium behind its "
         r"face; to differentiate with respect to that medium, assign "
         r"gfem\.MaterialField\.uniform\(region, material\), or a MaterialField "
         r"with one value of eps_r and mu_r\.",

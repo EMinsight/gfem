@@ -5052,6 +5052,19 @@ def _floquet_prepass(
     Floquet ports.
     """
     orders = _floquet.order_table(model, grid, wave_vectors(problem, grid), options)
+    if problem.wave_vector_frequency is not None:
+        for port in _floquet.floquet_ports_in(model.ports):
+            face = orders[port.surface].face if port.surface in orders else None
+            if port.name in excite and face is not None and face.law is not None:
+                raise ValueError(
+                    f"Driven: a fixed-angle sweep (wave_vector_frequency) scales the "
+                    f"wave vector with the frequency, which holds the angle fixed "
+                    f"only in a medium of constant index; the half-space medium "
+                    f"behind {port.surface!r} (excited port {port.name!r}) follows a "
+                    "permittivity law, so its index changes along the sweep. Solve "
+                    "each frequency with its own wave_vector (a sweep per angle), or "
+                    "give the medium a constant eps_r."
+                )
     if orders:
         _floquet.warn_order_cap(orders, options.floquet_order_tolerance)
         _floquet.warn_unrequested(orders)

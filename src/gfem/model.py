@@ -47,7 +47,6 @@ from gfem._floquet import (
     floquet_surfaces,
     propagating_orders,
     surface_lead,
-    wavenumber,
 )
 from gfem._materials import (
     Debye,
@@ -836,8 +835,8 @@ class Model:
         Raises:
             NonDifferentiableError: ``frequency`` is traced by JAX.
             ValueError: A non-positive frequency, an angle out of range (a
-                concrete angle only), or ``surface`` is not an open face of
-                the cell.
+                concrete angle only), ``surface`` is not an open face of
+                the cell, or the medium behind it absorbs at ``frequency``.
             PortGeometryError, NotImplementedError: As for a `FloquetPort`
                 on ``surface``.
         """
@@ -859,23 +858,34 @@ class Model:
         # the medium behind the face is a uniform MaterialField's value, which
         # JAX may trace too: one expression of it and the angles
         traced = traced or is_traced((face.eps_r, face.mu_r))
-        k = wavenumber(f, face.eps_r, face.mu_r)
+        if face.may_absorb and (
+            is_traced((face.tan_delta, face.conductivity)) or face.lossy_at(f)
+        ):
+            raise ValueError(
+                f"{owner}: the half-space medium behind {surface!r} absorbs at "
+                f"{f:g} Hz, so no real angle in it sets a Bloch wave vector (the "
+                "wave in an absorbing medium is not a plane wave of real angle). "
+                "Pass the wave_vector of the incident wave directly, from the "
+                "angle in the medium the light comes from."
+            )
+        k = face.wavenumber(f)
+        k = k if traced else float(np.real(k[0] if np.ndim(k) else k))
         if traced:  # one expression of the angles and the medium: JAX differentiates it
             th, ph = jnp.asarray(theta, jnp.float64), jnp.asarray(phi, jnp.float64)
             return (k * jnp.sin(th)) * (jnp.cos(ph) * e1 + jnp.sin(ph) * e2)
-        k = float(k)
         v = (k * math.sin(th)) * (math.cos(ph) * e1 + math.sin(ph) * e2)
         return (float(v[0]), float(v[1]), float(v[2]))
 
     def propagating_orders(
         self, surface: str, frequency: Any, *, wave_vector: Any = None
     ) -> tuple[tuple[int, int], ...]:
-        """The diffraction orders that propagate behind a face.
+        r"""The diffraction orders that propagate behind a face.
 
         Orders (m, n) on the reciprocal lattice of the face's two pairs
         (`gfem.FloquetPort`) whose in-plane wave vector is shorter than the
         medium's wavenumber at some of the frequencies (strictly: a grazing
-        order is not listed).
+        order is not listed). In an absorbing medium an order is listed when
+        :math:`\mathrm{Re}\,\gamma^2<0`, as for the ports' rows.
 
         Args:
             surface: An open face of the cell.
