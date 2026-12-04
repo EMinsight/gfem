@@ -1684,7 +1684,7 @@ def test_encode_writes_a_faststart_h264_clip_of_even_size_and_is_repeatable(
 
 
 def _loop_figure(mpl, frames):
-    """A figure of a complex map and its `gfem.plot.loop` of ``frames`` frames (or none)."""
+    """A complex map and its `gfem.plot.loop` of ``frames`` frames (none for None)."""
     import matplotlib.pyplot as plt
 
     import gfem
