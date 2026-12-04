@@ -20,7 +20,6 @@ import math
 import numpy as np
 import periodic_cases as pc
 import pytest
-import scipy.constants as const
 
 import gfem
 
@@ -161,9 +160,11 @@ def test_the_silicon_dissipates_the_power_that_crosses_the_interface(
 
 # --- T5: R + T + A = 1 -----------------------------------------------------------
 
-#: 1 - sum |S|^2 of a column of the lossless baseline (measured below the
-#: tolerance of `pc.F1_POWER_TOL`), 10 x it.
-T5_POWER_TOL = 1e-4
+#: 1 - sum |S|^2 of a column of the lossless baseline: 9.7e-7 at most over the
+#: angles and polarizations (2.3e-7 on one machine, 9.7e-7 on another: the
+#: iterative solve's tolerance), times 10. The laterally uniform cell couples
+#: to no order beyond the modelled ones, so nothing is added for them.
+T5_POWER_TOL = 1e-5
 
 
 @pytest.mark.parametrize("pol", POLARIZATIONS)
@@ -321,3 +322,242 @@ def test_a_drude_law_is_the_constant_medium_at_each_frequency(metal_mesh):
             np.abs(np.asarray(swept.values)[i] - np.asarray(one.values)[0]).max()
             <= 1e-11
         )
+
+
+# --- T5 on the grating F2 over an absorbing half-space ------------------------------
+
+#: F2's cells at p = 3 (`pc.F2_FINE_CELLS`) with a ridge of loss tangent 0.05
+#: over a half-space of eps 4 - 0.4 i, 20 degrees from the air. The lossless
+#: baseline (the same mesh and order, eps 4 and a lossless ridge) measures
+#: 1 - sum |S|^2 = 2.8e-6 (TE) and 1.6e-6 (TM), so 3e-5 is 10 x it rounded up;
+#: the modelled orders stop where their round trip falls under
+#: `floquet_order_tolerance`, 1e-4, and the Robin weight absorbs the rest: that
+#: much more.
+F2_POWER_TOL = 3e-5 + gfem.SolverOptions().floquet_order_tolerance
+
+
+@pytest.fixture(scope="module")
+def grating_power(tmp_path_factory):
+    mesh = pc.f2_mesh(tmp_path_factory.mktemp("f2fine"), pc.F2_FINE_CELLS)
+    bare = pc.f2(mesh, [], tan_delta=0.05).with_material(
+        "sub", gfem.MaterialField(eps_r=F2_EPS - 0.4j)
+    )
+    k = bare.bloch_wave_vector("z_max", F, theta=math.radians(20), phi=0.0)
+    model = _declare(bare, k)
+    return model, _solve(model, k)
+
+
+@pytest.mark.parametrize("pol", POLARIZATIONS)
+def test_the_grating_over_an_absorbing_half_space_balances_its_power(
+    grating_power, pol
+):
+    model, result = grating_power
+    s = result.s
+    column = f"z_max (0, 0) {pol}"
+    out = np.abs(np.asarray(s.values)[0, :, s.excited.index(column)]) ** 2
+    power = gfem.dissipated_power(result.e_field(F, column), model=model)
+    assert float(power["sub"]) > 0.1  # the half-space absorbs: not a vacuous check
+    assert abs(out.sum() + sum(float(v) for v in power.values()) - 1) <= F2_POWER_TOL
+    balance = gfem.diffraction.power_balance(
+        result, "z_max", polarization=pol, model=model
+    )
+    absorbed = float(power["sub"]) + float(power["ridge"])
+    assert abs(float(balance.absorptance[0]) - absorbed) <= F2_POWER_TOL
+
+
+# --- the cache key, the workers and the result -----------------------------------
+
+
+def test_two_loss_tangents_on_one_mesh_give_two_scattering_matrices(si_mesh):
+    # the couplings are cached on the medium's values: a model that differs only
+    # in tan_delta must not read the other's
+    out = {}
+    for tan_delta in (0.02, 0.05):
+        material = gfem.Material(eps_r=EPS_SI.real, tan_delta=tan_delta)
+        bare = _stack(si_mesh, {"si": material, "air": gfem.Material()})
+        model = _declare(bare, None)
+        out[tan_delta] = _solve(model, None, keep=False).s
+    for tan_delta, s in out.items():
+        eps = EPS_SI.real * (1 - 1j * tan_delta)
+        _, s21, _, _ = _closed(eps, 0.0, "TE")
+        got = complex(s["z_min (0, 0) TE", "z_max (0, 0) TE"][0])
+        assert abs(got - s21) <= T1_S_TOL
+    # the transmission differs by 0.1 between them; 10 x the tolerance is far under
+    a = complex(out[0.02]["z_min (0, 0) TE", "z_max (0, 0) TE"][0])
+    b = complex(out[0.05]["z_min (0, 0) TE", "z_max (0, 0) TE"][0])
+    assert abs(a - b) >= 10 * T1_S_TOL
+
+
+def test_two_frequency_workers_give_the_sequential_sweep(si_mesh):
+    grid = (F, 1.1 * F)
+    bare = _stack(si_mesh, {"si": _silicon(EPS_SI), "air": gfem.Material()})
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    model = _declare(bare, None, options, frequency=grid)
+    one = _solve(model, None, frequency=grid, options=options, keep=False)
+    two = _solve(
+        model,
+        None,
+        frequency=grid,
+        options=dataclasses.replace(options, frequency_workers=2),
+        keep=False,
+    )
+    assert two.modelled_orders == one.modelled_orders
+    # the same factorizations of the same operators in two processes: rounding
+    # only, 1e-16 times a conditioning of a few thousand
+    np.testing.assert_allclose(two.s.values, one.s.values, rtol=0, atol=1e-11)
+    np.testing.assert_allclose(two.s.z_ref, one.s.z_ref, rtol=1e-12)
+
+
+def test_the_orders_of_an_absorbing_half_space_carry_its_index(solved):
+    _, result, _ = solved(EPS_SI, 0, 0)
+    order = result.diffraction_orders["z_min (0, 0) TE"]
+    # sqrt(eps_r mu_r) with mu_r = 1: the same square root, to the last digit or two
+    assert order.index == pytest.approx(np.sqrt(EPS_SI), rel=1e-13, abs=0)
+    assert order.index.imag < 0
+    assert bool(np.asarray(order.propagating)[0])
+    assert bool(np.asarray(order.reads)[0])
+    assert order.gamma[0].real > 0  # the principal root, also for a propagating order
+    # the surfaces' modelled orders are recorded
+    modelled = dict(result.modelled_orders)
+    assert (0, 0) in modelled["z_min"]
+    air = result.diffraction_orders["z_max (0, 0) TE"]
+    assert air.index == 1.0
+
+
+def test_the_modelled_orders_survive_the_codec(si_mesh, tmp_path):
+    bare = _stack(si_mesh, {"si": _silicon(EPS_SI), "air": gfem.Material()})
+    options = gfem.SolverOptions(order=1)
+    model = _declare(bare, None, options)
+    problem = gfem.Driven(frequency=F, excite=["z_max (0, 0) TE"])
+    result = gfem.Job(model, problem, options).run(tmp_path / "out")
+    again = gfem.load_result(tmp_path / "out")
+    assert again.modelled_orders == result.modelled_orders
+    order = again.diffraction_orders["z_min (0, 0) TE"]
+    expected = result.diffraction_orders["z_min (0, 0) TE"]
+    assert order.index == expected.index
+    np.testing.assert_array_equal(order.reads, expected.reads)
+
+
+# --- refusals ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def coarse(si_mesh):
+    """The T1 cell at p = 1, solved: for the refusals that read a result."""
+    options = gfem.SolverOptions(order=1)
+    bare = _stack(si_mesh, {"si": _silicon(EPS_SI), "air": gfem.Material()})
+    model = _declare(bare, None, options)
+    return model, _solve(model, None, options=options, keep=False), options
+
+
+def test_a_port_behind_an_absorbing_medium_is_not_excited(coarse):
+    model, _, options = coarse
+    with pytest.raises(ValueError, match=r"cannot be excited.*absorbs"):
+        gfem.solve(
+            model, gfem.Driven(frequency=F, excite=["z_min (0, 0) TE"]), options=options
+        )
+
+
+def test_exciting_every_port_includes_the_absorbing_one(coarse):
+    model, _, options = coarse
+    with pytest.raises(ValueError, match=r"excite=None excites every port"):
+        gfem.solve(model, gfem.Driven(frequency=F, excite=None), options=options)
+
+
+@pytest.mark.parametrize(
+    "eps",
+    [4.0 + 0.1j, -4.0],
+    ids=["gain", "real negative wave number squared"],
+)
+def test_gain_and_a_real_negative_permittivity_are_not_implemented(si_mesh, eps):
+    declared = _declare(
+        _stack(si_mesh, {"si": gfem.Material(eps_r=4.0), "air": gfem.Material()}), None
+    )
+    with pytest.raises(NotImplementedError, match="isotropic, passive material"):
+        gfem.Model(
+            si_mesh,
+            materials={"si": gfem.MaterialField(eps_r=eps), "air": gfem.Material()},
+            boundaries=declared.boundaries,
+            ports=declared.ports,
+        )
+
+
+def test_no_bloch_wave_vector_enters_from_an_absorbing_half_space(si_mesh):
+    bare = _stack(si_mesh, {"si": _silicon(EPS_SI), "air": gfem.Material()})
+    with pytest.raises(ValueError, match=r"absorbs at .* Hz"):
+        bare.bloch_wave_vector("z_min", F, theta=0.3)
+    # the air face still takes an angle
+    assert bare.bloch_wave_vector("z_max", F, theta=0.3)[0] != 0.0
+
+
+def test_the_retrieval_refuses_an_absorbing_half_space(solved):
+    model, result, _ = solved(EPS_SI, 0, 0)
+    with pytest.raises(
+        NotImplementedError, match=r"may absorb or follows a permittivity law"
+    ):
+        gfem.diffraction.effective_medium(result, "z_max", "z_min", model=model)
+
+
+def test_the_cell_response_refuses_an_absorbing_half_space(coarse):
+    model, _, options = coarse
+    with pytest.raises(
+        NotImplementedError, match=r"may absorb or follows a permittivity law"
+    ):
+        gfem.diffraction.cell_response(
+            lambda _p, _dp: model,
+            [0.0],
+            frequency=[F],
+            excite=["z_max (0, 0) TE"],
+            options=options,
+        )
+
+
+def test_a_fixed_angle_sweep_refuses_an_excited_face_that_follows_a_law(si_mesh):
+    law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=1e14, damping=1e12)])
+    bare = _stack(si_mesh, {"si": gfem.Material(), "air": gfem.Material(eps_r=law)})
+    model = _declare(bare, None, gfem.SolverOptions(order=1), frequency=(F, 1.1 * F))
+    problem = gfem.Driven(
+        frequency=(F, 1.1 * F),
+        wave_vector=(1e6, 0.0, 0.0),
+        wave_vector_frequency=F,
+        excite=["z_max (0, 0) TE"],
+    )
+    with pytest.raises(ValueError, match=r"follows a permittivity law"):
+        gfem.solve(model, problem, options=gfem.SolverOptions(order=1))
+
+
+def test_the_power_balance_refuses_an_offset_behind_an_absorbing_half_space(
+    coarse,
+):
+    model, _, options = coarse
+    moved = [
+        dataclasses.replace(p, offset=1e-8) if p.surface == "z_min" else p
+        for p in model.ports
+    ]
+    model = model.replace(ports=moved)
+    result = _solve(model, None, options=options, keep=False)
+    with pytest.raises(ValueError, match=r"R \+ T \+ A would not add to 1"):
+        gfem.diffraction.power_balance(result, "z_max", polarization="TE", model=model)
+
+
+def test_the_power_balance_needs_every_modelled_order_behind_an_absorbing_one(
+    si_mesh,
+):
+    # only the specular order is declared: an evanescent order that the solve
+    # models carries power across the face, which S would not hold
+    options = gfem.SolverOptions(order=1)
+    bare = _stack(si_mesh, {"si": _silicon(EPS_SI), "air": gfem.Material()})
+    model = bare.replace(
+        ports=[
+            gfem.FloquetPort(f"{surface} (0, 0) {pol}", surface, polarization=pol)
+            for surface in ("z_max", "z_min")
+            for pol in POLARIZATIONS
+        ]
+    )
+    problem = gfem.Driven(frequency=F, excite=["z_max (0, 0) TE"])
+    result = gfem.solve(model, problem, options=options)
+    modelled = dict(result.modelled_orders)["z_min"]
+    if modelled == ((0, 0),):  # nothing else is modelled: the balance is complete
+        pytest.skip("the half-space models only its specular order")
+    with pytest.raises(ValueError, match=r"without a Floquet port"):
+        gfem.diffraction.power_balance(result, "z_max", polarization="TE", model=model)
