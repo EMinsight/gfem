@@ -263,17 +263,22 @@ def exterior_scalars(  # noqa: PLR0917
 def exterior_jvp(
     primals: tuple[Any, ...], tangents: tuple[Any, ...]
 ) -> ExteriorTangent:
-    r"""The derivative of `exterior_scalars` along one direction of its real inputs.
+    r"""The derivative of `exterior_scalars` along one direction of its inputs.
 
     ``jax.jvp`` on ``jax.numpy`` in double precision: the exact derivative of
     the function the forward evaluates, along a direction in all of its inputs
-    at once.
+    at once. The wave numbers and the area are real. The medium's values are
+    real in a lossless medium and complex in an absorbing one; their direction
+    is then complex too (:math:`1` along the real part, :math:`i` along the
+    imaginary part), the function being real-differentiable but not
+    holomorphic in them (:math:`\sqrt{\mathrm{Re}\,Y}`).
 
     Args:
         primals: ``(kappa, k0, eps_t, eps_n, mu_t, mu_n, area)`` as the
             arguments of `exterior_scalars`; ``eps_t`` to ``mu_n`` may be
             scalars.
-        tangents: The direction, with the shape of each primal.
+        tangents: The direction, with the shape and the dtype of each primal
+            (a real dtype drops an imaginary part).
     """
 
     def differentiable(*x: Any) -> ExteriorTangent:
@@ -281,7 +286,12 @@ def exterior_jvp(
         out = exterior_scalars(jnp, kappa, k0, eps_t, eps_n, mu_t, mu_n, area=area)
         return ExteriorTangent(*(getattr(out, f) for f in ExteriorTangent._fields))
 
-    primals = tuple(jnp.asarray(p, float) for p in primals)
-    tangents = tuple(jnp.asarray(t, float) for t in tangents)
+    primals = tuple(
+        jnp.asarray(p, complex if np.iscomplexobj(p) else float) for p in primals
+    )
+    tangents = tuple(
+        jnp.asarray(np.real(t) if not jnp.iscomplexobj(p) else t, p.dtype)
+        for t, p in zip(tangents, primals, strict=True)
+    )
     _, out = jax.jvp(differentiable, primals, tangents)
     return ExteriorTangent(*(np.asarray(v) for v in out))

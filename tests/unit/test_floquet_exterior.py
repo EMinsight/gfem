@@ -287,3 +287,174 @@ def test_jvp_is_finite_at_an_order_exactly_at_grazing():
             if field == "z_ref":
                 value = np.where(np.isnan(value), 0.0, value)
             assert np.isfinite(value).all(), (field, i)
+
+
+# --- the jvp over an absorbing medium (complex values) ---------------------------
+
+#: Absorbing faces: a silicon-like dielectric (loss in eps), a metal (negative
+#: Re eps, no order propagates) and a magnetic loss (complex mu with a real
+#: eps); eps_t = eps_n and mu_t = mu_n (isotropic), each with Im k^2 < 0.
+LOSSY_FACES = {
+    "silicon": (11.7 - 0.5j, 1.0),
+    "metal": (-9.8 - 0.3j, 1.0),
+    "magnetic": (4.0 + 0.0j, 1.2 - 0.15j),
+}
+#: |kappa| / k0 of the orders: normal incidence, two inside the silicon's cone
+#: (n = 3.42), and two beyond it.
+LOSSY_KAPPA = np.array([0.0, 0.7, 2.9, 4.0, 8.5])
+
+
+def _lossy_point(face):
+    eps, mu = LOSSY_FACES[face]
+    return {
+        "kappa": (LOSSY_KAPPA * K0)[None, :],
+        "k0": np.array([K0]),
+        "eps": eps,
+        "mu": mu,
+        "area": AREA,
+    }
+
+
+def _lossy_call(p):
+    return exterior_scalars(
+        np, p["kappa"], p["k0"], p["eps"], p["eps"], p["mu"], p["mu"], area=p["area"]
+    )
+
+
+def _lossy_scale(name, p, direction=1):
+    """L: the distance of the input, in its own plane, to the nearest singularity.
+
+    gamma^2 = kappa^2 - k0^2 eps mu vanishes on the light line of each order,
+    which for a complex eps or mu is off the real axis by the loss. In the
+    complex plane of each input the roots are
+
+    - kappa: k0 sqrt(eps mu), with the curvature scale |gamma|^2 / |k| of the
+      isotropic medium (twice the distance to the root near it), capped by k0;
+    - k0: kappa / sqrt(eps mu);
+    - eps: kappa^2 / (k0^2 mu); mu: kappa^2 / (k0^2 eps).
+
+    The input moves along the real axis or along i, so the distance to a root
+    is the complex modulus. Each is capped by the input's own modulus
+    (the quotients are singular at 0); area is not singular.
+
+    The row factor sqrt(Re Y) has an infinite slope where Re Y = 0 (zero loss,
+    for an evanescent order), and Re Y of each polarization vanishes at its own
+    place along a line of eps or mu. L is capped by the nearest zero of Re Y of
+    any (order, polarization) along the line, found on a grid of 40001 points
+    over 99% of the cap above, by the sign change of Re Y (the grid step
+    5e-5 L is 40x under the 2e-3 L step of the difference).
+    """
+    k0, kap = p["k0"][0], p["kappa"][0]
+    eps, mu = p["eps"], p["mu"]
+    kap = kap[kap > 0]
+    if name == "kappa":
+        k = k0 * np.sqrt(eps * mu)
+        g = np.abs(p["kappa"] ** 2 - k**2)
+        return min(k0, float((g / abs(k)).min()))
+    if name == "area":
+        return p["area"]
+    roots = {
+        "k0": kap / np.sqrt(eps * mu),
+        "eps": kap**2 / (k0**2 * mu),
+        "mu": kap**2 / (k0**2 * eps),
+    }[name]
+    value = k0 if name == "k0" else p[name]
+    length = min(abs(value), float(np.abs(roots - value).min()))
+    if name in ("eps", "mu"):
+        s = np.linspace(-0.99 * length, 0.99 * length, 40001)
+        q = dict(p)
+        q[name] = value + s * direction
+        n = len(s)
+        out = exterior_scalars(
+            np,
+            np.repeat(p["kappa"], n, axis=0),
+            np.repeat(p["k0"], n),
+            q["eps"],
+            q["eps"],
+            q["mu"],
+            q["mu"],
+            area=p["area"],
+        )
+        re_y = (out.lam_in / (1j * ETA0 * K0)).real.reshape(n, -1)
+        at = np.flatnonzero((np.diff(np.sign(re_y), axis=0) != 0).any(axis=1))
+        if at.size:
+            length = min(length, float(np.abs(s[at]).min()))
+    return length
+
+
+def _lossy_fourth_order(p, name, direction, h):
+    """The fourth-order central difference of every output along one input."""
+
+    def at(s):
+        q = dict(p)
+        q[name] = p[name] + s * h * direction
+        return _lossy_call(q)
+
+    f = [at(s) for s in (-2, -1, 1, 2)]
+    return {
+        field: (8 * (f[2][i] - f[1][i]) - (f[3][i] - f[0][i])) / (12 * h)
+        for i, field in enumerate(f[0]._fields)
+        if field
+        in ("gamma", "gamma_s", "lam_in", "robin", "load", "row", "z_ref", "direct")
+    }
+
+
+@pytest.mark.parametrize("face", list(LOSSY_FACES))
+@pytest.mark.parametrize(
+    ("name", "direction"),
+    [
+        ("kappa", 1),
+        ("k0", 1),
+        ("eps", 1),
+        ("eps", 1j),
+        ("mu", 1),
+        ("mu", 1j),
+        ("area", 1),
+    ],
+)
+def test_jvp_equals_fourth_order_differences_over_an_absorbing_medium(
+    face, name, direction
+):
+    p = _lossy_point(face)
+    out = _lossy_call(p)
+    assert not out.infinite.any()
+    assert out.reads.all()  # an absorbing medium reads every order
+    # the positions in `primals`: eps_t and eps_n move together (isotropic)
+    medium = {"kappa": (0,), "k0": (1,), "eps": (2, 3), "mu": (4, 5), "area": (6,)}
+    primals = (
+        p["kappa"],
+        p["k0"],
+        p["eps"] + 0j,
+        p["eps"] + 0j,
+        p["mu"] + 0j,
+        p["mu"] + 0j,
+        p["area"],
+    )
+    moved = medium[name]
+    tangents = tuple(
+        np.full(np.shape(x), direction, dtype=np.asarray(x).dtype)
+        if i in moved
+        else np.zeros(np.shape(x), dtype=np.asarray(x).dtype)
+        for i, x in enumerate(primals)
+    )
+    jvp = exterior_jvp(primals, tangents)
+    length = _lossy_scale(name, p, direction)
+    # The model of the real-input test: a fourth-order difference has relative
+    # error a t^4 + 1.5 delta / t with t = h / L, a <= about 4 and delta =
+    # 2e-15, so 7e-11 at h = 2e-3 L and 9e-12 at h / 2, both under the 1e-9
+    # gate; the error must fall by about 16x with h (truncation, not round-off).
+    gate = 1e-9
+    worst = {}
+    for h in (2e-3 * length, 1e-3 * length):
+        fd = _lossy_fourth_order(p, name, direction, h)
+        for field, value in fd.items():
+            got, ref = np.asarray(getattr(jvp, field)), np.asarray(value)
+            # a derivative is measured against the scale V / L of a function of
+            # size V that varies over L (the Robin weight does not depend on k0:
+            # its derivative is round-off, and its error is relative to V / L)
+            size = max(
+                np.max(np.abs(got)), np.max(np.abs(getattr(out, field))) / length
+            )
+            err = np.max(np.abs(got - ref))
+            worst[field, h] = err / size
+    assert max(worst.values()) < gate, worst
