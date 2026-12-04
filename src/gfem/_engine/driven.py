@@ -5356,7 +5356,7 @@ def _floquet_prepass(
                     "wave_vector (a sweep per angle)."
                 )
     if orders:
-        _floquet.warn_order_cap(orders, options.floquet_order_tolerance)
+        _floquet.warn_order_cap(orders, options.floquet_order_tolerance, options.order)
         _floquet.warn_unrequested(orders)
         check_excitable(orders, excite, grid)
     return orders

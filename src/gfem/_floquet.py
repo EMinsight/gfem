@@ -2281,27 +2281,70 @@ def order_table(
     return out
 
 
-def warn_order_cap(table: dict[str, SurfaceOrders], tolerance: float) -> None:
-    """Warn `FloquetOrderCapWarning` for each surface whose cap cut the rule.
+def _resolving_edge(face: FloquetFace, truncation: Truncation, order: int) -> float:
+    r"""The longest face edge whose order cap reaches every order the rule keeps.
+
+    The cap :math:`\lfloor p\pi/(|b_i|h)\rfloor` reaches :math:`M_i`, the largest
+    :math:`|m_i|` the rule keeps, where :math:`h\le p\pi/(|b_i|M_i)`: the
+    smallest bound over the two directions, rounded down to three digits so the
+    printed value still reaches.
+    """
+    kept = (*truncation.orders, *truncation.cut)
+    bound = min(
+        order * math.pi / (float(np.linalg.norm(b)) * m)
+        for b, m in zip(
+            face.reciprocal, (max(abs(o[i]) for o in kept) for i in (0, 1)), strict=True
+        )
+        if m
+    )
+    unit = 10.0 ** (math.floor(math.log10(bound)) - 2)
+    return math.floor(bound * (1 - 1e-12) / unit) * unit
+
+
+def warn_order_cap(
+    table: dict[str, SurfaceOrders], tolerance: float, order: int
+) -> None:
+    r"""Warn `FloquetOrderCapWarning` for each surface whose cap cut the rule.
+
+    The remedy names the face edge that resolves the cut orders
+    (`_resolving_edge`) and the distance where the round trip
+    :math:`w\,e^{-2\alpha d}` of the orders past the cap is a tenth of
+    ``tolerance``: the distance where it equals ``tolerance`` silences the
+    warning but leaves the dropped orders at the tolerance, and is a move of
+    a fraction of a percent when the cut is marginal. A face at the structure
+    (:math:`d=0`) keeps every order, which no mesh resolves, so it is told to
+    move only. ``order`` is the element order the cap was computed at.
 
     Called by the parent only (a worker's warnings never reach the user).
     """
     for surface, surface_orders in table.items():
-        t, distance = surface_orders.truncation, surface_orders.face.distance
+        t, face = surface_orders.truncation, surface_orders.face
+        distance = face.distance
         if not t.cut:
             continue
         shown = ", ".join(str(o) for o in t.cut[:4]) + (
             ", ..." if len(t.cut) > 4 else ""
         )
+        move = None
         if t.alpha_cap > 0:
-            reach = math.log(t.weight / tolerance) / (2 * t.alpha_cap)
-            remedy = (
-                f"Move {surface!r} out to {reach:.3g} m from the nearest structure, "
-                f"or refine the mesh of {surface!r}."
+            reach = math.log(10 * t.weight / tolerance) / (2 * t.alpha_cap)
+            move = (
+                f"{surface!r} out to {reach:.3g} m from the nearest structure, "
+                "where the round trip of the orders past the cap is a tenth of "
+                "the tolerance."
             )
+        if move is not None and distance <= 0:
+            remedy = f"Move {move} At the structure every order matters."
         else:
+            edge = _resolving_edge(face, t, order)
+            refine = (
+                f"refine the mesh of {surface!r} to triangles no longer than "
+                f"{edge:.3g} m"
+            )
             remedy = (
-                f"An order past the cap propagates: refine the mesh of {surface!r}."
+                f"R{refine[1:]}, or move {move}"
+                if move is not None
+                else f"An order past the cap propagates: {refine}."
             )
         warnings.warn(
             FloquetOrderCapWarning(

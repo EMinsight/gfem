@@ -406,10 +406,11 @@ class FloquetOrderCapWarning(UserWarning):
     A Floquet surface models every propagating order and the evanescent
     orders whose round trip to the nearest structure decays by less than
     ``SolverOptions.floquet_order_tolerance``, but never an order beyond what
-    its face mesh resolves (the order cap). The warning names the surface and
-    the distance from the structure at which the cap stops binding: move the
-    face out, or refine the face mesh. Filter it with Python's `warnings`
-    module.
+    its face mesh resolves (the order cap). The warning names the surface,
+    the longest face edge whose cap reaches every order the rule keeps, and
+    the distance from the structure at which the orders past the cap fall to
+    a tenth of the tolerance: refine the face mesh, or move the face out.
+    Filter it with Python's `warnings` module.
     """
 
 
