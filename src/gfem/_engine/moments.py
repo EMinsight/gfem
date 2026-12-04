@@ -307,14 +307,16 @@ def field_interpolant(
 
 
 def incident_values(
-    function: Callable[[np.ndarray, float], Any],
+    function: Callable[..., Any],
     points: np.ndarray,
     frequency: float,
     name: str,
+    parameters: Any = None,
 ) -> np.ndarray:
     """The values of an incident-field function at ``points``, checked.
 
-    ``function(points, frequency)`` must return an ``(n, 3)`` array of finite
+    ``function(points, frequency)``, or ``function(points, frequency,
+    parameters)`` with ``parameters``, must return an ``(n, 3)`` array of finite
     numbers (the field in V/m at the ``(n, 3)`` points in metres).
 
     Args:
@@ -322,6 +324,8 @@ def incident_values(
         points: The points, ``(n, 3)`` in metres.
         frequency: Hz.
         name: The source, as error messages name it.
+        parameters: The function's third argument, or ``None`` for the
+            two-argument function.
 
     Returns:
         The values, complex, ``(n, 3)``.
@@ -330,7 +334,12 @@ def incident_values(
         ValueError: The function returned the wrong shape, a non-numeric
             array or a non-finite value.
     """
-    raw = np.asarray(function(points, frequency))
+    called = (
+        function(points, frequency)
+        if parameters is None
+        else function(points, frequency, parameters)
+    )
+    raw = np.asarray(called)
     expected = (len(points), 3)
     if raw.shape != expected:
         msg = (

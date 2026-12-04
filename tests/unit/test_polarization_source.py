@@ -646,7 +646,15 @@ class TestRefusals:
 
     def test_an_absolute_column_takes_no_power(self, pump):
         wave = gfem.PlaneWave("x", theta=0.0, polarization="TM")
-        absolute = dataclasses.replace(pump, sources={"x": wave})
+        # a solved source's column is among the kept fields' labels, as in a
+        # real solve with sources; without it the result reads as a
+        # source_fields=False solve that never solved "x"
+        absolute = dataclasses.replace(
+            pump,
+            sources={"x": wave},
+            kept=(*pump.kept, *((f, "x") for f, _ in pump.kept)),
+            e_fields=(*pump.e_fields, *pump.e_fields),
+        )
         with pytest.raises(ValueError, match=r"PlaneWave column 'x'.*amplitude"):
             gfem.Pump(absolute, FREQUENCY, excite="x", incident_power=1.0)
 

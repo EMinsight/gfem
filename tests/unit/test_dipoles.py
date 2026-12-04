@@ -5,6 +5,8 @@ emitted power is within a few percent of the bulk power there; the
 closed-form gates at 3 % live in tests/verification/test_dipoles.py.
 """
 
+from types import SimpleNamespace
+
 import eigen_cases as ec
 import free_space_cases as fsc
 import numpy as np
@@ -12,6 +14,8 @@ import pml_cases
 import pytest
 
 import gfem
+from gfem._engine.dipoles import PointLoads
+from gfem._engine.source_columns import SourceColumns
 
 ORDER2 = gfem.SolverOptions(order=2, linear_solver="direct")
 
@@ -415,11 +419,14 @@ def test_a_saved_dipole_field_keeps_its_dipole(line, tmp_path):
 # --- port waves alone: Driven(source_fields=False) ----------------------------------
 
 
-def test_source_fields_false_refuses_an_incident_field():
+def test_source_fields_false_refuses_an_adaptive_incident_field():
     wave = gfem.PlaneWave("w", theta=0.2, phi=0.1, polarization="TM")
     dipole = gfem.ElectricDipole("d", position=INSIDE, moment=(0, 0, 1e-30))
-    with pytest.raises(NotImplementedError, match=r"point dipoles only.*'w'"):
-        gfem.Driven(fsc.F0, sources=[dipole, wave], source_fields=False)
+    grid = (fsc.F0, 1.1 * fsc.F0, 1.2 * fsc.F0)
+    with pytest.raises(NotImplementedError, match=r"sweep='uniform'.*'w'|'w'.*uniform"):
+        gfem.Driven(grid, sources=[dipole, wave], sweep="adaptive", source_fields=False)
+    # a uniform sweep takes both
+    gfem.Driven(grid, sources=[dipole, wave], source_fields=False)
 
 
 def _capacitive_line(tmp_path):
@@ -471,3 +478,49 @@ def test_a_dipole_without_its_field_refuses_purcell_e_field_and_far_field(line):
         result.e_field(fsc.F0, "d")
     with pytest.raises(ValueError, match=r"source_fields=False"):
         gfem.far_field(result, "d", model=line, theta=0.0, phi=0.0)
+
+
+class _Loads(PointLoads):
+    """Point loads of two fixed columns."""
+
+    def rhs(self, _omega):
+        return np.array([[1.0, 2.0], [3.0, 4.0j], [5.0, 6.0]])
+
+    def coefficients(self, _omega):
+        return np.array([2.0, 3.0j])
+
+    def power_scale(self, _omega):
+        return 0.5
+
+
+def test_a_polarization_source_before_dipoles_does_not_shift_their_cotangent():
+    # emitters in source order: a polarization source (0), dipole (1), current (2),
+    # a polarization source (3); the point loads own columns 1 and 2 only, so the
+    # cotangent on `emitted_power` (four entries) is sliced to entries 1 and 2
+    loads = object.__new__(_Loads)
+    polarized = SimpleNamespace(emitted_power=lambda _omega, x: x)
+    columns = SourceColumns(
+        ("p", "d", "c", "q"), 3, [([0, 3], polarized), ([1, 2], loads)]
+    )
+    cotangent = np.array([10.0, 1.0, 2.0, 30.0])
+    np.testing.assert_array_equal(columns.dipole_cotangent(cotangent), [1.0, 2.0])
+    # the load is i conj(b) times the scaled cotangent; the products are reordered, so
+    # they agree to a few roundings of 1.1e-16 each: 1e-14 relative
+    b, scale = loads.rhs(1.0), loads.power_scale(1.0)
+    got = columns.power_loads(1.0, cotangent)
+    np.testing.assert_allclose(
+        got[:, [1, 2]],
+        1j * np.conj(b) * np.array([1.0, 2.0]) * scale,
+        rtol=1e-14,
+        atol=0,
+    )
+    assert not got[:, [0, 3]].any()
+    projected = np.array([[1.0, 2.0], [0.5, -1.0]])
+    reduced = columns.reduced_power_loads(1.0, projected, cotangent)
+    expected = (
+        1j
+        * np.conj(projected)
+        * (np.conj(loads.coefficients(1.0)) * np.array([1.0, 2.0]) * scale)
+    )
+    np.testing.assert_allclose(reduced[:, [1, 2]], expected, rtol=1e-14, atol=0)
+    assert not reduced[:, [0, 3]].any()

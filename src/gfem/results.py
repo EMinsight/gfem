@@ -22,7 +22,7 @@ from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
 from gfem._field import Field, FieldMap, ReducedFields
 from gfem._pytree import NamedValues, float_view, readonly, register_fields
-from gfem._sources import DIPOLES, INCIDENT, Source
+from gfem._sources import CURRENTS, DIPOLES, INCIDENT, Source
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
 
@@ -3050,16 +3050,30 @@ class DrivenResult:
         ),
         remedy: str = "it",
     ) -> None:
-        """Raise for a dipole of a ``source_fields=False`` solve.
+        """Raise for an unsolved source of a ``source_fields=False`` solve.
 
-        Such a dipole is among the sources but has no emitted power: gfem
-        reads its port waves by reciprocity and never solves its field.
+        Such a source is among the sources but has no field: gfem reads its
+        port waves by reciprocity and never solves it. A dipole or current has
+        no emitted power; an incident field is missing from the kept fields'
+        labels, where some field was kept.
 
         Raises:
-            ValueError: ``name`` is a point dipole without an emitted power.
+            ValueError: ``name`` is a point dipole or a current without an
+                emitted power, or an incident field a ``source_fields=False``
+                solve did not solve.
         """
         source = self.sources.get(name)
-        if isinstance(source, DIPOLES) and name not in self.emitted_power:
+        # a dipole or current has an emitted power iff solved; an incident
+        # field has a kept field iff some field was kept and its column was
+        # solved
+        unsolved = (
+            isinstance(source, (*DIPOLES, *CURRENTS)) and name not in self.emitted_power
+        ) or (
+            isinstance(source, INCIDENT)
+            and bool(self.kept)
+            and all(label != name for _, label in self.kept)
+        )
+        if unsolved:
             raise ValueError(
                 f"{name!r} was solved with Driven(source_fields=False): {why}, "
                 f"{consequence}. Solve with source_fields=True (the default) "
@@ -3416,7 +3430,11 @@ def _incident_part(field: Field, name: str, part: str) -> Field:
             "part is interpolated on the host. Read it outside jax.jit, or from "
             "a field whose omega is not traced."
         )
-    if is_traced(field.mesh.nodes) or traced_planes(reference.background):
+    if (
+        is_traced(field.mesh.nodes)
+        or traced_planes(reference.background)
+        or is_traced(reference.source)
+    ):
         incident = traced_incident(field)
     else:
         incident = jnp.asarray(incident_coefficients(field, reference))

@@ -1,0 +1,51 @@
+{
+ "figure": "custom-incident-fields",
+ "format": "svg",
+ "size_px": [
+  600,
+  307
+ ],
+ "alt": "Energy of the field a sphere of radius 0.25 um scatters from a TE plane wave, solved at nine polar angles within 20 degrees of 150 degrees, with the tangent given by jax.grad at 150 degrees: the tangent touches the solved curve there",
+ "axes": [
+  {
+   "x": "polar angle $\\theta$ (\u00b0)",
+   "y": "scattered-field energy $W/W_0$ (dimensionless)"
+  }
+ ],
+ "dimensionless": [
+  "scattered-field energy $W/W_0$ (dimensionless)"
+ ],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "sources": {
+  "code": "b8b3b7d8456b4b743056984c5de5cd3fb848c8e3c185fed01f9381cc8e65a498",
+  "draw": "eed7deb131ce5c6686858a673209805d44a2bb2b3e8a05ef1443f9d049b7d339",
+  "script": "d5a6f8c5f758a8b2de8c9c4d6e5075ab97ba9b6fa102bad6a3573b67aa54351c",
+  "files": {
+   "docs/tutorials/data/sphere.msh": "4ab8a9b56db88c7572aa6a0a5afe4f0944dce76cd91a4d67961f60a7c8f59b6b"
+  }
+ }
+}

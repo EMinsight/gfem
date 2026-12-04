@@ -7,13 +7,15 @@ gfem's gradient wrapper (`gfem._adjoint.measure`): its only input is the
 nodes, and its pullback is the transport adjoint of the interpolant
 (`gfem._engine.incident.incident_node_pullback`). The scattered part is the
 kept field minus it, so it carries the kept field's own dependence on the
-nodes (the solve's) besides.
+nodes (the solve's) besides. An `gfem.IncidentField`'s traced parameters are
+inputs too, read through the vector-Jacobian product of its function
+(`gfem._engine.incident.incident_parameter_pullback`).
 """
 
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
@@ -22,6 +24,7 @@ import numpy as np
 from gfem._adjoint.measure import measure
 from gfem._background import GROUND_INPUT, INTERFACES_INPUT, plane_inputs, planes_from
 from gfem._field_kernels import Role, RoleKernel, engine
+from gfem._sources import TabulatedIncidentField
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import _at_imported_nodes
 
@@ -30,6 +33,22 @@ if TYPE_CHECKING:
     from gfem._incident import IncidentPart
 
 __all__ = ["traced_incident"]
+
+
+#: The input name of the ``i``-th leaf of an incident field's parameters.
+def _leaf_name(i: int) -> str:
+    return f"incident.parameters[{i}]"
+
+
+def _parameter_leaves(part: IncidentPart) -> dict[str, Any]:
+    """The leaves of ``part``'s source parameters by input name; empty without."""
+    parameters = _parameters_of(part)
+    return {_leaf_name(i): v for i, v in enumerate(jax.tree.leaves(parameters))}
+
+
+def _parameters_of(part: IncidentPart) -> Any:
+    """The parameters pytree of ``part``'s source (``None`` for a plane wave, ...)."""
+    return getattr(part.source, "parameters", None)
 
 
 def _part_of(field: Field) -> IncidentPart:
@@ -53,6 +72,10 @@ class _IncidentKernel(RoleKernel):
             self.roles[name] = Role(
                 "read", None, "the heights of the background stack's planes"
             )
+        for name in _parameter_leaves(_part_of(field)):
+            self.roles[name] = Role(
+                "read", None, "the parameters of the incident field"
+            )
         self.output_specs = {
             "coefficients": jax.ShapeDtypeStruct(
                 np.shape(field.coefficients), jnp.complex128
@@ -65,6 +88,14 @@ class _IncidentKernel(RoleKernel):
         part = dataclasses.replace(
             part, background=planes_from(part.background, values)
         )
+        if leaves := _parameter_leaves(part):
+            parameters = jax.tree.unflatten(
+                jax.tree.structure(_parameters_of(part)),
+                [np.asarray(values[name]) for name in leaves],
+            )
+            part = dataclasses.replace(
+                part, source=dataclasses.replace(part.source, parameters=parameters)
+            )
         return dataclasses.replace(self.field, mesh=mesh, _incident=part)
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -94,6 +125,12 @@ class _IncidentKernel(RoleKernel):
             out[INTERFACES_INPUT] = planes[:count]
             if part.background.ground is not None:
                 out[GROUND_INPUT] = planes[count]
+        names = [n for n in values if n in _parameter_leaves(part)]
+        if any(n in wanted for n in names):
+            grad = engine("incident").incident_parameter_pullback(
+                field, part, cotangents["coefficients"]
+            )
+            out.update(zip(names, jax.tree.leaves(grad), strict=True))
         return out
 
 
@@ -101,14 +138,22 @@ def traced_incident(field: Field) -> jax.Array:
     r""":math:`\chi\Pi w` on ``field``'s space, differentiable by its node coordinates.
 
     Args:
-        field: A field with traced node coordinates or traced stack planes
-            and a concrete ``omega``, carrying its incident part.
+        field: A field with traced node coordinates, traced stack planes or
+            traced incident-field parameters and a concrete ``omega``, carrying
+            its incident part.
 
     Raises:
         NonDifferentiableError: The field is distributed over ranks: its
             incident part is a rank's piece, whose cotangent differs from rank
             to rank.
     """
+    if isinstance(_part_of(field).source, TabulatedIncidentField):
+        raise NonDifferentiableError(
+            "The incident part of a TabulatedIncidentField has no gradient by "
+            "the node coordinates: the table holds the field's values at fixed "
+            "points and not its gradient. Differentiate with the "
+            "gfem.IncidentField function it was tabulated from."
+        )
     if field._communicator is not None:  # noqa: SLF001
         raise NonDifferentiableError(
             "The scattered and incident parts of a field of a distributed solve "
@@ -125,5 +170,10 @@ def traced_incident(field: Field) -> jax.Array:
         coefficients=np.zeros(np.shape(field.coefficients), complex),
         omega=float(np.real(np.asarray(field.omega))),
     )
-    inputs = {"nodes": field.mesh.nodes} | plane_inputs(_part_of(field).background)
+    part = _part_of(field)
+    inputs = (
+        {"nodes": field.mesh.nodes}
+        | plane_inputs(part.background)
+        | _parameter_leaves(part)
+    )
     return measure(_IncidentKernel(concrete), inputs)["coefficients"]

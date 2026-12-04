@@ -17,13 +17,14 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, Source
+from gfem._sources import CURRENTS, DIPOLES, INCIDENT, POLARIZATION, Source
 from gfem._sweep.adaptive import AffineTerm
 
 if TYPE_CHECKING:
     from gfem._engine.dipoles import PointLoads
     from gfem._engine.incident import IncidentColumns
     from gfem._engine.incident_expansion import IncidentExpansion
+    from gfem._engine.port_network import PortNetwork
     from gfem._engine.system_operator import SystemOperator
     from gfem._engine.volume_loads import VolumeLoads
     from gfem._pml import Stretch
@@ -106,7 +107,7 @@ def _polarization(context: ColumnContext, sources: Sequence[Any]) -> VolumeLoads
 #: Per kind of source (its classes), the builder of its columns.
 COLUMN_KINDS: tuple[tuple[tuple[type, ...], ColumnBuilder], ...] = (
     (INCIDENT, _incident),
-    (DIPOLES, _dipoles),
+    ((*DIPOLES, *CURRENTS), _dipoles),
     (POLARIZATION, _polarization),
 )
 
@@ -215,18 +216,28 @@ class SourceColumns:
                 return positions, loads
         return None
 
-    def port_waves(self, omega: float, z: np.ndarray) -> np.ndarray:
-        """``(n_ports, n_sources)``: the sources' port waves from the ports' solutions.
+    def port_waves(self, omega: float, z: np.ndarray, ports: PortNetwork) -> np.ndarray:
+        r"""``(n_ports, n_sources)``: the sources' port waves from the ports' solutions.
 
-        ``z`` is ``(N, n_ports)`` (`PortSolutions.solutions`); a dipole's
-        wave is one point overlap with it (`PointLoads.port_waves`). Only
-        point dipoles are read this way.
+        ``z`` is ``(N, n_ports)`` (`PortSolutions.solutions`). A dipole's
+        wave is one point overlap with it (`PointLoads.port_waves`). An
+        incident field's is :math:`z_i^\mathsf{T} b_c - g_i^\mathsf{T}\chi\Pi
+        w_c` (`IncidentColumns.port_waves`): what the ports read of the
+        scattered field :math:`u - \chi\Pi w` the column path reads, the
+        incident field's own reading taken out with the same
+        `PortNetwork.outgoing` call.
         """
         out = np.zeros((z.shape[1], len(self.names)), complex)
         found = self.dipoles
         if found is not None:
             positions, loads = found
             out[:, positions] = loads.port_waves(omega, z)
+        found = self.incident
+        if found is not None:
+            positions, loads = found
+            out[:, positions] = loads.port_waves(omega, z) - ports.outgoing(
+                omega, loads.coefficients(omega)
+            )
         return out
 
     def reduced_port_waves(
@@ -251,11 +262,33 @@ class SourceColumns:
         de-embedded: the adjoint loads of their backward
         (`PointLoads.weighted`).
         """
+        weights = np.asarray(weights)
+        out = np.zeros((self.ndof, len(weights)), complex)
         found = self.dipoles
-        if found is None:
-            return np.zeros((self.ndof, len(weights)), complex)
-        positions, loads = found
-        return loads.port_wave_loads(omega, np.asarray(weights)[:, positions])
+        if found is not None:
+            positions, loads = found
+            out += loads.port_wave_loads(omega, weights[:, positions])
+        found = self.incident
+        if found is not None:
+            positions, loads = found
+            out += loads(omega) @ weights[:, positions].T
+        return out
+
+    def port_wave_shift(self, omega: float, weights: np.ndarray) -> np.ndarray:
+        r"""``(N, r)``: the incident fields' :math:`\chi\Pi w` summed with ``weights``.
+
+        The node pass of port waves read by reciprocity pairs the adjoint
+        :math:`y_i` shifted by :math:`s_i = \sum_c C_{ic}\chi\Pi w_c`, the
+        counterpart of the column path's scattered field (`scattered`).
+        ``weights`` is ``(r, n_sources)`` as in `port_wave_loads`.
+        """
+        weights = np.asarray(weights)
+        out = np.zeros((self.ndof, len(weights)), complex)
+        found = self.incident
+        if found is not None:
+            positions, loads = found
+            out += loads.coefficients(omega) @ weights[:, positions].T
+        return out
 
     def emitted_power(self, omega: float, x: np.ndarray) -> np.ndarray:
         """``(n_emitters,)`` W from the source columns' solutions ``(N, n_sources)``.
@@ -271,16 +304,40 @@ class SourceColumns:
                 found.extend(zip(positions, power, strict=True))
         return np.array([p for _, p in sorted(found)], float)
 
+    def dipole_cotangent(self, cotangent: np.ndarray) -> np.ndarray:
+        """The dipole and current entries of a cotangent on `emitted_power`.
+
+        `emitted_power` has one entry per emitter (dipoles, currents and
+        polarization sources, in source order); the point loads' columns are
+        the dipoles' and currents' only. Each is mapped to the rank of its
+        position among the emitters' positions, so a polarization source
+        placed before a dipole does not shift the dipole's entry.
+        """
+        found = self.dipoles
+        if found is None:
+            return np.zeros(0)
+        emitters = sorted(
+            p
+            for positions, loads in self.kinds
+            if getattr(loads, "emitted_power", None) is not None
+            for p in positions
+        )
+        ranks = [emitters.index(p) for p in found[0]]
+        return np.asarray(cotangent)[..., ranks]
+
     def power_loads(self, omega: float, cotangent: np.ndarray) -> np.ndarray:
         """``(N, n_sources)``: the cotangent on ``x`` of one on the emitted power.
 
-        Zero in the other sources' columns (`PointLoads.power_loads`).
+        ``cotangent`` has `emitted_power`'s entries. Zero in the other
+        sources' columns (`PointLoads.power_loads`).
         """
         out = np.zeros((self.ndof, len(self.names)), complex)
         found = self.dipoles
         if found is not None:
             positions, loads = found
-            out[:, positions] = loads.power_loads(omega, cotangent)
+            out[:, positions] = loads.power_loads(
+                omega, self.dipole_cotangent(cotangent)
+            )
         return out
 
     def adjoint_loads(self, omega: float) -> np.ndarray:
@@ -321,7 +378,9 @@ class SourceColumns:
         found = self.dipoles
         if found is not None:
             positions, loads = found
-            scale = np.asarray(cotangent, float) * loads.power_scale(omega)
+            scale = np.asarray(
+                self.dipole_cotangent(cotangent), float
+            ) * loads.power_scale(omega)
             c = np.conj(loads.coefficients(omega)) * scale
             out[:, positions] = 1j * np.conj(projected) * c[None, :]
         return out
@@ -364,7 +423,8 @@ class SourceColumns:
         affine = sum(len(f[0]) for f in (found, incident) if f is not None)
         if affine != len(self.names):  # pragma: no cover - refused at Driven
             raise NotImplementedError(
-                "only point dipoles and incident fields are affine in frequency"
+                "only point dipoles, currents and incident fields are affine in "
+                "frequency"
             )
         if found is not None:
             positions, loads = found

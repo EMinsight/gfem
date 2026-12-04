@@ -653,7 +653,9 @@ def test_source_fields_false_without_a_source_is_refused():
 
 
 def test_an_adaptive_incident_field_is_refused_by_source_fields_false():
-    with pytest.raises(NotImplementedError, match="reads port waves by reciprocity"):
+    with pytest.raises(
+        NotImplementedError, match=r"reads port waves by reciprocity.*sweep='uniform'"
+    ):
         gfem.Driven(
             (5e9, 6e9, 7e9), sources=WAVE, sweep="adaptive", source_fields=False
         )

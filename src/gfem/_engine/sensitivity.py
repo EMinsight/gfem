@@ -512,6 +512,10 @@ class FieldPair:
             pairs the scattered field, whose background-operator part
             replaces that of the load, where every other input pairs the
             total field.
+        node_left: The columns the node pass reads in place of ``left``
+            (``None``: ``left``). Port waves of an incident field read by
+            reciprocity have no incident column: the adjoint shifts by the
+            incident field instead, where every other input pairs it as it is.
     """
 
     space: ngs.FESpace
@@ -521,12 +525,19 @@ class FieldPair:
     order: int
     domain: ngs.Region
     node_right: np.ndarray | None = None
+    node_left: np.ndarray | None = None
 
     def for_nodes(self) -> FieldPair:
         """The pair the node pass reads."""
-        if self.node_right is None:
+        if self.node_right is None and self.node_left is None:
             return self
-        return dataclasses.replace(self, right=self.node_right, node_right=None)
+        return dataclasses.replace(
+            self,
+            left=self.left if self.node_left is None else self.node_left,
+            right=self.right if self.node_right is None else self.node_right,
+            node_right=None,
+            node_left=None,
+        )
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -729,18 +740,48 @@ def law_key(name: str, parameter: tuple) -> str:
 
 
 _POLARIZATION_LEAF = re.compile(r"\.sources\[\d+\]\.(re|im)")
+#: A line or surface current's differentiable leaves: its amplitude's real and
+#: imaginary parts and its position.
+_CURRENT_LEAF = re.compile(
+    r"\.sources\[\d+\]\.(start|end|corner|current_re|current_im|density_re|density_im)"
+)
+
+
+def is_current_leaf(kind: tuple) -> bool:
+    """Whether input ``kind`` is a line or surface current's amplitude or position."""
+    return (
+        kind[0] == "problem"
+        and len(kind) == 2
+        and _CURRENT_LEAF.fullmatch(str(kind[1])) is not None
+    )
 
 
 def is_source_leaf(kind: tuple) -> bool:
-    """Whether input ``kind`` is a polarization source's value (``.re`` or ``.im``).
+    """Whether input ``kind`` is a source's value the rule differentiates itself.
 
-    Any other leaf of a source (a dipole's position, ...) is not listed, so the
-    kernel gate refuses it by default.
+    A polarization source's ``.re`` or ``.im``, or a current's amplitude or
+    position. Any other leaf of a source (a dipole's position, ...) is not
+    listed, so the kernel gate refuses it by default.
     """
     return (
         kind[0] == "problem"
         and len(kind) == 2
-        and _POLARIZATION_LEAF.fullmatch(str(kind[1])) is not None
+        and (
+            _POLARIZATION_LEAF.fullmatch(str(kind[1])) is not None
+            or _CURRENT_LEAF.fullmatch(str(kind[1])) is not None
+        )
+    )
+
+
+_PARAMETER_LEAF = re.compile(r"\.sources\[\d+\]\.parameters.*")
+
+
+def is_parameter_leaf(kind: tuple) -> bool:
+    """Whether input ``kind`` is a leaf of an `gfem.IncidentField`'s ``parameters``."""
+    return (
+        kind[0] == "problem"
+        and len(kind) == 2
+        and _PARAMETER_LEAF.fullmatch(str(kind[1])) is not None
     )
 
 
@@ -751,6 +792,7 @@ def is_source_leaf(kind: tuple) -> bool:
 #: of its wanted kinds' terms is a bug (`gfem._adjoint.solve_vjp` raises).
 RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = [
     (is_source_leaf, SOURCE_FORMS),
+    (is_parameter_leaf, frozenset({"driven"})),
     (BEND_RADIUS_KIND, frozenset({"port mode"})),
     (is_background_kind, frozenset({"driven"})),
     (FREQUENCY_KIND, frozenset({"driven"})),

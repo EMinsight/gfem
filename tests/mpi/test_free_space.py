@@ -17,6 +17,8 @@ process:
 - a dipole's port waves read by reciprocity (`Driven(source_fields=False)`)
   are one process's, and its own column's, to `GATE`, and so is their
   gradient by the cube's permittivity (one adjoint column per port);
+- a plane wave's port waves read by reciprocity are one process's and its own
+  column's to `GATE` (its gradients are refused across ranks);
 - the Purcell factor's gradient by the cube's permittivity is one process's;
 - the gradient by the node coordinates, under a smooth bump of the nodes that
   vanishes on the truncation layer and on the port's surface, of the emitted
@@ -42,6 +44,7 @@ import math
 import warnings
 
 import free_space_cases as fs
+import incident_parameter_cases as ipc
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -231,6 +234,35 @@ def test_reciprocal_port_waves_across_ranks_are_one_process_s(box):
         assert error < GATE, f"off {name} by {error:.3g} relative"
 
 
+def _reciprocal_incident_waves(path):
+    """A plane wave's port waves read by reciprocity, and its own column's."""
+    model = fs.scatterer_model(path, field=True)
+    waves = [
+        gfem.solve(
+            model,
+            gfem.Driven(GRID, excite=(), sources=WAVE, source_fields=flag),
+            options=_options(),
+        ).port_waves
+        for flag in (False, True)
+    ]
+    return tuple(np.asarray(w) for w in waves)
+
+
+@needs_stack
+def test_reciprocal_incident_port_waves_across_ranks_are_one_process_s(box):
+    read, column = on_ranks(_reciprocal_incident_waves, box, ranks=RANKS, limit=600)[0]
+    one, one_column = _reciprocal_incident_waves(box)
+    assert np.abs(one).max() > 0
+    for name, got, want in (
+        ("one process", read, one),
+        ("its own column", read, one_column),
+        ("ranks column", column, one_column),
+    ):
+        error = _relative(got, want)
+        print(f"ranks={RANKS} reciprocal incident waves vs {name} error={error:.3g}")  # noqa: T201
+        assert error < GATE, f"off {name} by {error:.3g} relative"
+
+
 # --- the moment interpolant -----------------------------------------------------------
 
 
@@ -317,6 +349,78 @@ def test_the_purcell_gradient_across_ranks_is_one_process_s(box):
     error = _relative(grad, grad_one)
     print(f"ranks={RANKS} Purcell gradient error={error:.3g}")  # noqa: T201
     assert error < GRADIENT_GATE, f"the gradient off by {error:.3g} relative"
+
+
+def _parameter_gradient(path):
+    """The port wave's gradient by a plane wave's angle and by the permittivity."""
+    model = fs.scatterer_model(path, field=True)
+    n = np.size(model.materials["scat"].eps_r)
+
+    def power(theta, eps):
+        wave = gfem.IncidentField(
+            "w", ipc.plane_wave, parameters={"theta": theta, "amplitude": 1.0}
+        )
+        moved = model.with_material("scat", gfem.MaterialField(eps_r=eps))
+        problem = gfem.Driven(F, excite=(), sources=wave)
+        result = gfem.solve(moved, problem, options=_options())
+        return jnp.abs(result.port_wave("p1", "w")[0]) ** 2
+
+    eps = jnp.full(n, fs.SCATTERER_EPS - 0.3j)
+    value = power(0.4, eps)
+    d_theta, d_eps = jax.grad(power, argnums=(0, 1))(0.4, eps)
+    return np.asarray(value), np.asarray(d_theta), np.asarray(d_eps)
+
+
+@needs_stack
+def test_the_incident_field_parameter_gradient_across_ranks_is_one_process_s(box):
+    (value, d_theta, d_eps), *_ = on_ranks(
+        _parameter_gradient, box, ranks=RANKS, limit=900
+    )
+    value_one, d_theta_one, d_eps_one = _parameter_gradient(box)
+    assert abs(d_theta_one) > 0
+    assert _relative(value, value_one) < GATE
+    for name, got, want in (
+        ("angle", d_theta, d_theta_one),
+        ("permittivity", d_eps, d_eps_one),
+    ):
+        error = _relative(got, want)
+        print(f"ranks={RANKS} {name} gradient error={error:.3g}")  # noqa: T201
+        assert error < GRADIENT_GATE, f"the {name} gradient off by {error:.3g}"
+
+
+def _tabulated_waves(path):
+    """A plane wave's port waves from its function and from its table, one solve."""
+    model = fs.scatterer_model(path, field=True)
+    parameters = {"theta": 0.4, "amplitude": 1.0}
+    function = gfem.IncidentField("f", ipc.plane_wave, parameters=parameters)
+    # each rank tabulates serially on the whole mesh and looks up its own points
+    table = gfem.IncidentField("t", ipc.plane_wave, parameters=parameters).tabulate(
+        model, F
+    )
+    result = gfem.solve(
+        model,
+        gfem.Driven(F, excite=(), sources=(function, table)),
+        options=_options(),
+    )
+    return np.asarray(result.port_waves)
+
+
+@needs_stack
+def test_a_tabulated_field_across_ranks_is_its_function_s(box):
+    waves = on_ranks(_tabulated_waves, box, ranks=RANKS, limit=600)[0]
+    one = _tabulated_waves(box)
+    function, table = waves[..., 0], waves[..., 1]
+    assert np.abs(one[..., 0]).max() > 0
+    # the two columns carry loads equal bit for bit (the table holds the
+    # function's values at the same points); they differ by the per-column
+    # round-off of the rank-split direct solve, the measurements' GATE
+    for name, got, want in (
+        ("its function on ranks", table, function),
+        ("one process's function", table, one[..., 0]),
+    ):
+        error = _relative(got, want)
+        print(f"ranks={RANKS} tabulated waves vs {name} error={error:.3g}")  # noqa: T201
+        assert error < GATE, f"off {name} by {error:.3g} relative"
 
 
 # --- the gradient by the node coordinates ---------------------------------------------

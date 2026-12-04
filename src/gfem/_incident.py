@@ -1,10 +1,11 @@
 r"""Incident fields as host values: a source in its background stack.
 
 An incident-field column (`gfem.PlaneWave`, `gfem.GaussianBeam`,
-`gfem.LaguerreGaussianBeam`, `gfem.BesselBeam`, `gfem.IncidentField`) enters a
-driven solve through its electric field at points (`values`), evaluated on
-the host as NumPy values; the magnetic field a wall check reads comes from
-the same values by central differences (`magnetic`). A kept field of such a
+`gfem.LaguerreGaussianBeam`, `gfem.BesselBeam`, `gfem.IncidentField`,
+`gfem.TabulatedIncidentField`) enters a driven solve through its electric
+field at points (`values`), evaluated on the host as NumPy values; the
+magnetic field a wall check reads comes from the same values by central
+differences (`magnetic`). A kept field of such a
 column carries an `IncidentPart`, from which its incident and scattered
 parts are rebuilt on demand rather than stored.
 
@@ -43,6 +44,7 @@ from gfem._sources import (
     IncidentField,
     LaguerreGaussianBeam,
     PlaneWave,
+    TabulatedIncidentField,
     polarization_vector,
     propagation_basis,
 )
@@ -66,6 +68,7 @@ __all__ = [
     "kind_of",
     "layered",
     "magnetic",
+    "parameter_cotangent",
     "values",
     "wavenumber",
 ]
@@ -82,7 +85,14 @@ _STEP = 1e-4
 #: round-off :math:`10^{-16}/(k\delta) = 10^{-13}`.
 _STEP_FUNCTION = 1e-3
 
-Incident = PlaneWave | GaussianBeam | LaguerreGaussianBeam | BesselBeam | IncidentField
+Incident = (
+    PlaneWave
+    | GaussianBeam
+    | LaguerreGaussianBeam
+    | BesselBeam
+    | IncidentField
+    | TabulatedIncidentField
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,7 +124,9 @@ class IncidentPart:
     is_incident: bool = False
 
 
-register_fields(IncidentPart, ("background",))
+# the source is a child: an IncidentField's parameters are leaves that `jax.grad`
+# traces (every other kind is a static node without leaves)
+register_fields(IncidentPart, ("background", "source"))
 
 
 def layered(background: Background) -> bool:
@@ -301,18 +313,82 @@ def _function_values(
 ) -> np.ndarray:
     import jax.errors
 
+    from gfem._checks import is_traced
     from gfem._engine.moments import incident_values
     from gfem.errors import NonDifferentiableError
 
+    if is_traced(source.parameters):
+        raise NonDifferentiableError(
+            f"The IncidentField {source.name!r} has traced parameters, and this "
+            "reader reads the field as fixed numbers. gfem differentiates the "
+            "traced parameters of an IncidentField through a Driven solve's "
+            "port waves, kept fields and e_field(part=...) only; pass concrete "
+            "parameters (jax.lax.stop_gradient) to this one."
+        )
     try:
-        return incident_values(source.function, points, frequency, source.name)
+        return incident_values(
+            source.function, points, frequency, source.name, source.parameters
+        )
     except (jax.errors.TracerArrayConversionError, jax.errors.ConcretizationTypeError):
         raise NonDifferentiableError(
             f"The IncidentField {source.name!r} computes its field from a JAX "
             "tracer: its function is evaluated on the host with NumPy values, "
-            "and gfem does not differentiate through it. Close over concrete "
-            "values (jax.lax.stop_gradient) instead."
+            "and gfem does not differentiate through it. Pass the values it "
+            "differentiates as `parameters` (a function of "
+            "(points, frequency, parameters) written with jax.numpy), or close "
+            "over concrete values (jax.lax.stop_gradient)."
         ) from None
+
+
+def parameter_cotangent(
+    source: IncidentField, points: np.ndarray, frequency: float, z: np.ndarray
+) -> Any:
+    r"""The parameter cotangent of ``source``'s field at ``points``.
+
+    :math:`\operatorname{Re}\sum_p z_p\cdot\partial w_p/\partial\theta` for
+    the field :math:`w_p = f(x_p, \nu, \theta)`: the vector-Jacobian product of
+    the function in its parameters at their concrete values, with the
+    cotangent ``z`` of the ``(n, 3)`` complex field. It has the structure of
+    ``source.parameters`` and the dtype of each leaf (a real leaf gets the real
+    part).
+
+    Raises:
+        NonDifferentiableError: The function is not written with `jax.numpy`.
+    """
+    import jax
+    import jax.errors
+    import jax.numpy as jnp
+
+    from gfem.errors import NonDifferentiableError
+
+    points = np.asarray(points, float).reshape(-1, 3)
+    concrete = jax.tree.map(np.asarray, source.parameters)
+
+    def field(theta: Any) -> Any:
+        return source.function(points, frequency, theta)
+
+    try:
+        out, pullback = jax.vjp(field, concrete)
+        if np.shape(out) != (len(points), 3):
+            raise ValueError(
+                f"{source.name}: the incident-field function returned shape "
+                f"{np.shape(out)} for {len(points)} points; expected "
+                f"({len(points)}, 3) (E in V/m per point)."
+            )
+        # a real-input, complex-output map: the cotangent of a real leaf is the
+        # real part of the contraction, with no conjugate
+        (grad,) = pullback(jnp.asarray(z, dtype=out.dtype))
+    except (
+        jax.errors.TracerArrayConversionError,
+        jax.errors.ConcretizationTypeError,
+    ):
+        raise NonDifferentiableError(
+            f"The IncidentField {source.name!r} cannot be differentiated in "
+            "its parameters: write its function with jax.numpy (no NumPy "
+            "calls on the parameters, no float() or item()) so that "
+            "jax.vjp traces it."
+        ) from None
+    return grad
 
 
 def magnetic(
@@ -440,6 +516,16 @@ class IncidentKind:
 
     def amplitude(self, source: Any) -> float | None:
         """The peak field of a uniform wave, V/m, or ``None``."""
+
+    def parameter_cotangent(
+        self,
+        source: Any,
+        points: np.ndarray,  # noqa: ARG002 - the signature of the kinds that have some
+        frequency: float,  # noqa: ARG002
+        z: np.ndarray,  # noqa: ARG002
+    ) -> Any:
+        """The cotangent of ``source``'s parameters (only an IncidentField has some)."""
+        raise TypeError(f"{type(source).__name__} has no traced parameters.")
 
     def incident_amplitude(
         self,
@@ -739,6 +825,11 @@ def _refuse_traced(
 
 
 class _FunctionKind(IncidentKind):
+    def parameter_cotangent(
+        self, source: IncidentField, points: np.ndarray, frequency: float, z: np.ndarray
+    ) -> Any:
+        return parameter_cotangent(source, points, frequency, z)
+
     def electric(
         self,
         source: IncidentField,
@@ -749,6 +840,44 @@ class _FunctionKind(IncidentKind):
         return _function_values(source, points, frequency)
 
 
+class _TableKind(IncidentKind):
+    """A table of values: every read is a lookup at the points it holds."""
+
+    def electric(
+        self,
+        source: TabulatedIncidentField,
+        background: Background,  # noqa: ARG002 - the table holds its medium
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        return source._electric(points, frequency)  # noqa: SLF001
+
+    def magnetic(
+        self,
+        source: TabulatedIncidentField,
+        background: Background,  # noqa: ARG002 - the table holds its medium
+        points: np.ndarray,
+        frequency: float,
+    ) -> np.ndarray:
+        return source._magnetic(points, frequency)  # noqa: SLF001
+
+    def jacobian(
+        self,
+        source: TabulatedIncidentField,
+        background: Background,  # noqa: ARG002
+        points: np.ndarray,  # noqa: ARG002
+        frequency: float,  # noqa: ARG002
+    ) -> np.ndarray:
+        from gfem.errors import NonDifferentiableError
+
+        raise NonDifferentiableError(
+            f"The TabulatedIncidentField {source.name!r} holds the field's values "
+            "at fixed points and not its gradient, so it has no derivative by the "
+            "node coordinates. Differentiate with the gfem.IncidentField function "
+            "it was tabulated from."
+        )
+
+
 #: Per kind of incident field (its class), what gfem reads of it.
 INCIDENT_KINDS: tuple[tuple[type, IncidentKind], ...] = (
     (PlaneWave, _PlaneWaveKind()),
@@ -756,6 +885,7 @@ INCIDENT_KINDS: tuple[tuple[type, IncidentKind], ...] = (
     (LaguerreGaussianBeam, _VortexKind()),
     (BesselBeam, _BesselKind()),
     (IncidentField, _FunctionKind()),
+    (TabulatedIncidentField, _TableKind()),
 )
 
 

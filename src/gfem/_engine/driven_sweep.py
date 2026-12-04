@@ -544,6 +544,19 @@ class SweepSplit:
             n_dipoles=len(rule.emitting),
         )
 
+    def holding(self, problem: Driven) -> SweepSplit:
+        """This split with frequency workers sent ``problem``'s values.
+
+        The split is built with the rule, from a problem whose leaves may be
+        JAX tracers (an `gfem.IncidentField`'s parameters under `jax.grad`),
+        and a worker receives its problem by pickle: the host rule's problem
+        holds their values.
+        """
+        runner = self.runner
+        if isinstance(runner, FrequencyWorkers):
+            runner = dataclasses.replace(runner, problem=problem)
+        return dataclasses.replace(self, runner=runner)
+
     def forward(
         self, model: Model, *, keep: bool, request: SolveRequest
     ) -> tuple[dict[str, object], Entry | None]:

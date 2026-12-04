@@ -162,6 +162,7 @@ from gfem._engine.incident import (
     check_contact,
     check_incident_model,
     check_stack,
+    check_tabulated,
     layer_regions,
     planes_on_faces,
 )
@@ -186,7 +187,9 @@ from gfem._engine.sensitivity import (
     Integrated,
     Term,
     is_background_kind,
+    is_current_leaf,
     is_lumped,
+    is_parameter_leaf,
     is_sheet,
     is_source_leaf,
     law_key,
@@ -222,7 +225,15 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
+from gfem._sources import (
+    CURRENTS,
+    DIPOLES,
+    INCIDENT,
+    POLARIZATION,
+    PlaneWave,
+    TabulatedIncidentField,
+    load_moment,
+)
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
@@ -998,6 +1009,16 @@ _UNREAD_NO_INCIDENT = frozenset({"background", "port offset", "thermal value"})
 _UNREAD = _UNREAD_NO_INCIDENT - {"background"}
 
 
+def _sliced(part: IncidentPart | None, frequency: float) -> IncidentPart | None:
+    """``part`` of a table of values, holding its slice at ``frequency`` alone.
+
+    Without it every kept field of a sweep would carry (and write) the whole table.
+    """
+    if part is None or not isinstance(part.source, TabulatedIncidentField):
+        return part
+    return dataclasses.replace(part, source=part.source.at(frequency))
+
+
 class DrivenRule:
     """Host-side forward of a `Driven` problem on a `Model`.
 
@@ -1489,8 +1510,11 @@ class DrivenRule:
         self.sources = problem.sources
         #: The incident-field sources among them.
         self.incident = tuple(s for s in problem.sources if isinstance(s, INCIDENT))
-        #: The point dipoles among them, in source order.
-        self.dipoles = tuple(s for s in problem.sources if isinstance(s, DIPOLES))
+        #: The point dipoles and currents among them, in source order: the
+        #: sources whose column is a sum of point loads.
+        self.dipoles = tuple(
+            s for s in problem.sources if isinstance(s, (*DIPOLES, *CURRENTS))
+        )
         #: Whether the sources' port waves are read from the ports' own
         #: solutions (`gfem.Driven.source_fields` ``False``): no source column.
         self.reciprocal = not problem.source_fields
@@ -1500,7 +1524,9 @@ class DrivenRule:
             ()
             if self.reciprocal
             else tuple(
-                s for s in problem.sources if isinstance(s, (*DIPOLES, *POLARIZATION))
+                s
+                for s in problem.sources
+                if isinstance(s, (*DIPOLES, *CURRENTS, *POLARIZATION))
             )
         )
         #: The polarization sources among the sources.
@@ -1576,6 +1602,42 @@ class DrivenRule:
         if getattr(self, "planes_deferred", False) and background is not None:
             check_stack(model, background)
         self._check_adjoint_ports(keep=keep, loads=request.adjoint_loads)
+        self._check_parameters_traceable(request.wanted)
+
+    def _check_parameters_traceable(self, wanted: Collection | None) -> None:
+        """Raise before any factorization if a wanted parameter's function is not JAX's.
+
+        Each `gfem.IncidentField` with a wanted parameter leaf has its
+        function traced on one point with abstract parameters
+        (`jax.eval_shape`): a function written with NumPy fails there.
+
+        Raises:
+            NonDifferentiableError: The function does not trace.
+        """
+        if not wanted or not any(is_parameter_leaf(k) for k in wanted):
+            return
+        import jax.errors
+
+        point = np.zeros((1, 3))
+        frequency = self.problem.frequency[0]
+        for source in self._host_incident():
+            parameters = getattr(source, "parameters", None)
+            if parameters is None:
+                continue
+            try:
+                jax.eval_shape(
+                    lambda p, f=source.function: f(point, frequency, p), parameters
+                )
+            except (
+                jax.errors.TracerArrayConversionError,
+                jax.errors.ConcretizationTypeError,
+            ):
+                raise NonDifferentiableError(
+                    f"The IncidentField {source.name!r} cannot be differentiated "
+                    "in its parameters: write its function with jax.numpy (no "
+                    "NumPy calls on the parameters, no float() or item()) so "
+                    "that jax.vjp traces it."
+                ) from None
 
     def forward(  # noqa: PLR0912, PLR0915 - one frequency loop with its adjoint columns
         self, model: Model, *, keep: bool, request: SolveRequest | None = None
@@ -1637,7 +1699,15 @@ class DrivenRule:
         with task_manager(self.options.threads, self.comm):
             # the contact and wall checks of the incident fields read the model and the
             # sources only: they run before the ports are built
-            check_contact(model, self.incident, frequencies)
+            check_tabulated(
+                model,
+                self._host_incident(),
+                frequencies,
+                order=self.options.order,
+                adaptive=False,
+                comm=self.comm,
+            )
+            check_contact(model, self._host_incident(), frequencies)
             system, ports = self.system(model, handed=request.port_modes)
             sources = self._source_columns(model, system)
             s = np.zeros((len(frequencies), n_ports, width), complex)
@@ -1699,7 +1769,7 @@ class DrivenRule:
                             s[n] = ports.outgoing(omega, x[:, :width])
                             z = reading.solutions(ports.columns, x)
                             waves[n] = ports.deembedding[n][:, None] * (
-                                sources.port_waves(omega, z)
+                                sources.port_waves(omega, z, ports)
                             )
                     elif n_ports:
                         # an incident column's port waves are the scattered
@@ -1753,11 +1823,16 @@ class DrivenRule:
     def _check_dipoles(self, model: Model) -> None:
         """The dipoles' position refusals, before any assembly.
 
-        A traced model's, or at a traced frequency, are checked by its
-        forward, on concrete values.
+        A traced model's, at a traced frequency or of a current computed under
+        a transformation, are checked by its forward, on concrete values.
         """
         if self.dipoles and not is_traced(
-            (model.mesh.nodes, list(model.materials.values()), self.problem.frequency)
+            (
+                model.mesh.nodes,
+                list(model.materials.values()),
+                self.problem.frequency,
+                self.dipoles,
+            )
         ):
             check_positions(
                 model,
@@ -1777,6 +1852,15 @@ class DrivenRule:
             space="hcurl",
             order=self.options.order,
         )
+
+    def _host_incident(self) -> tuple[Any, ...]:
+        """The incident sources with the problem's own values.
+
+        On a host copy of a traced solve they hold the values (an
+        `gfem.IncidentField`'s parameters among them), where ``self.incident``
+        still holds the tracers.
+        """
+        return tuple(s for s in self.problem.sources if isinstance(s, INCIDENT))
 
     def _source_columns(
         self, model: Model, system: SystemOperator
@@ -1937,7 +2021,9 @@ class DrivenRule:
         if self.adaptive:
             return self._forward_adaptive(model, keep=keep)
         if self.split is not None:
-            return self.split.forward(model, keep=keep, request=request)
+            return self.split.holding(self.problem).forward(
+                model, keep=keep, request=request
+            )
         return None
 
     def partial_result(
@@ -2002,7 +2088,15 @@ class DrivenRule:
         with task_manager(options.threads):
             # the contact and wall checks of the incident fields read the model and the
             # sources only: they run before the ports are built
-            check_contact(model, self.incident, frequencies)
+            check_tabulated(
+                model,
+                self._host_incident(),
+                frequencies,
+                order=self.options.order,
+                adaptive=True,
+                comm=self.comm,
+            )
+            check_contact(model, self._host_incident(), frequencies)
             system, ports = self.system(model)
             sources = self._source_columns(model, system)
             size = int(system.operator.space.ndof)
@@ -2222,9 +2316,7 @@ class DrivenRule:
         samples = self.problem.samples or ()
         loads = len(self.wave_ports) + len(self.lumped_loads)
         if not self.reciprocal:
-            loads += sum(
-                not real_up_to_phase(np.asarray(d.moment)) for d in self.dipoles
-            )
+            loads += sum(not real_up_to_phase(load_moment(d)) for d in self.dipoles)
         return 2 * len(samples) * (len(self.columns) + loads)
 
     def output_specs(self, model: Model) -> dict[str, jax.ShapeDtypeStruct]:
@@ -2338,7 +2430,21 @@ class DrivenRule:
         differentiated through `PlaneWave` columns on one process
         (`_planes_unsupported`). The frequencies are refused under MPI ranks
         and with port waves read by reciprocity (`_frequency_unsupported`).
+        Port waves of an incident field read by reciprocity
+        (``source_fields=False``) refuse every input under MPI ranks: no case
+        verifies their adjoint there.
         """
+        if self.reciprocal and self.incident and self.comm is not None:
+            return (
+                "gfem does not differentiate a Driven(source_fields=False) solve "
+                "with an incident field under MPI ranks in this version: no case "
+                "verifies its adjoint across ranks. Run the gradient on one "
+                "process, or solve with source_fields=True (the default)."
+            )
+        return self._input_unsupported(kind)
+
+    def _input_unsupported(self, kind: tuple) -> str | None:
+        """`unsupported_input` of an input the ranks refusal lets through."""
         if kind == WAVE_VECTOR_KIND:
             return self._wave_vector_unsupported()
         if is_background_kind(kind):
@@ -2385,6 +2491,10 @@ class DrivenRule:
             )
             why = "its load follows the planes at every frequency"
             remedy = "wrap the heights"
+        elif is_parameter_leaf(kind):
+            what = "gradients with respect to the parameters of an IncidentField"
+            why = "its load follows the parameters at every frequency of the expansion"
+            remedy = "wrap the parameters"
         elif ports := self.port_design.reading(kind):
             what = f"gradients with respect to a design at wave port {ports[0]!r}"
             why = (
@@ -2496,6 +2606,16 @@ class DrivenRule:
 
     def _planes_unsupported(self) -> str | None:
         """Why the background stack's planes cannot be differentiated, or ``None``."""
+        if self.reciprocal and self.incident:
+            # the plane terms read the sources' adjoint columns, which here are
+            # the ports' own
+            return (
+                "gfem does not differentiate a Driven(source_fields=False) solve "
+                "with an incident field by the background stack's planes in this "
+                "version: the plane term needs the incident fields' own adjoint "
+                "columns, and none is solved. Solve with source_fields=True "
+                "(the default), or keep the planes fixed (jax.lax.stop_gradient)."
+            )
         # every incident kind but the plane wave: gfem computes no field of
         # theirs that follows a moved plane (a function's values are the
         # user's), so a new kind is refused until it gets its own stack term
@@ -2552,6 +2672,14 @@ class DrivenRule:
                 "material design (a gfem.MaterialField) or wrap the node "
                 "coordinates in jax.lax.stop_gradient"
             )
+        for source in self._host_incident():
+            if isinstance(source, TabulatedIncidentField):
+                return (
+                    f"the TabulatedIncidentField {source.name!r} holds the field's "
+                    "values at fixed points and not its gradient. Differentiate "
+                    "with the gfem.IncidentField function it was tabulated from, "
+                    "or wrap the node coordinates in jax.lax.stop_gradient"
+                )
         return terms.absorbing_shape_unsupported(model)
 
     def _scattered(
@@ -2561,9 +2689,11 @@ class DrivenRule:
 
         The source columns follow the ports' ``width`` ones; an incident
         column's port waves, port condition and node pass read
-        :math:`u - \chi\Pi w`. ``x`` itself without incident columns.
+        :math:`u - \chi\Pi w`. ``x`` itself without incident columns, and with
+        ``source_fields=False``, where ``x`` holds the ports' own columns and
+        the incident fields have none.
         """
-        if sources is None or not self.incident:
+        if sources is None or not self.incident or self.reciprocal:
             return x
         return np.concatenate(
             [x[:, :width], sources.scattered(omega, x[:, width:])], axis=1
@@ -2709,6 +2839,12 @@ class DrivenRule:
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
+        currents = bool(self.dipoles) and (
+            wanted is None or any(is_current_leaf(k) for k in wanted)
+        )
+        parametric = any(
+            getattr(s, "parameters", None) is not None for s in self.incident
+        ) and (wanted is None or any(is_parameter_leaf(k) for k in wanted))
         wave_vector = (
             wanted is None or WAVE_VECTOR_KIND in wanted
         ) and self.wave_vector is not None
@@ -2753,6 +2889,8 @@ class DrivenRule:
                 or nodes
                 or planes
                 or polarized
+                or currents
+                or parametric
                 or (self.reciprocal and ct_w is not None)
                 or (self.incident and port_pass.active)
                 or (frequency and self.dipoles)
@@ -2796,12 +2934,29 @@ class DrivenRule:
                     # the scattered field, as the forward does, and so does
                     # the node pass (`IncidentColumns.node_term`)
                     x_s = self._scattered(sources, omega, x, width)
-                    if nodes and self.incident:
+                    if nodes and self.incident and reading is None:
                         pair = dataclasses.replace(
                             pair,
                             node_right=op.pair(
                                 -adjoint, x_s, weights={}, domain=domain
                             ).right,
+                        )
+                    elif (
+                        nodes
+                        and self.incident
+                        and sources is not None
+                        and reading is not None
+                    ):
+                        # no incident column: the pair's left side is shifted by
+                        # the incident field instead (`_reciprocal_shift`)
+                        shift = self._reciprocal_shift(
+                            sources, ports, reading, omega, n, cotangents, x
+                        )
+                        pair = dataclasses.replace(
+                            pair,
+                            node_left=op.pair(
+                                -(adjoint - shift), x, weights={}, domain=domain
+                            ).left,
                         )
                     pairs[n] = pair
                     if wave_vector:
@@ -2833,8 +2988,34 @@ class DrivenRule:
                         floquet.collect(n, omega, pair, ports, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
-                    if planes and sources is not None:
+                    if currents and sources is not None:
+                        self._add_current_terms(
+                            model,
+                            sources,
+                            omega,
+                            adjoint=adjoint[:, width:],
+                            x=x[:, width:],
+                            ct_p=None if ct_p is None else np.asarray(ct_p[n]),
+                            reciprocal=(
+                                None
+                                if reading is None or ct_w is None
+                                else (
+                                    reading.solutions(ports.columns, x),
+                                    np.asarray(ct_w[n]) * ports.deembedding[n][:, None],
+                                )
+                            ),
+                            skip=reading is not None and ct_w is None,
+                        )
+                    if planes and sources is not None and not self.reciprocal:
                         self._add_plane_terms(model, sources, omega, adjoint[:, width:])
+                    if parametric and sources is not None:
+                        self._add_parameter_terms(
+                            sources,
+                            omega,
+                            *self._parameter_columns(
+                                sources, ports, (n, omega), (x, adjoint), reading, ct_w
+                            ),
+                        )
                     if nodes and sources is not None and reading is not None:
                         self._add_reciprocal_nodes(
                             model, sources, omega, x, ports, n, reading, ct_w
@@ -2907,6 +3088,10 @@ class DrivenRule:
         - Under `FREQUENCY_KIND`, ``(n_freq,)``: the derivative by each
           frequency in Hz, :math:`2\pi` times the one by :math:`\omega`
           (`_add_frequency_term`).
+        - Under ``("problem", ".sources[k].parameters" + path)``, the leaves of
+          an `gfem.IncidentField`'s parameters: the vector-Jacobian product of
+          its function at the moment points with the cotangent of its values
+          (`IncidentColumns.parameter_term`).
         """
         return getattr(self, "_explicit_problem", {})
 
@@ -3262,14 +3447,18 @@ class DrivenRule:
         if rhs is not None:
             term += float(np.real(np.sum(adjoint[:, :width] * rhs))) / omega
         found = None if sources is None else sources.dipoles
-        if found is not None:
+        if sources is not None and found is not None:
             positions, loads = found
             columns = [width + p for p in positions]
             term += loads.frequency_term(
                 omega,
                 adjoint=adjoint[:, columns],
                 solution=x[:, columns],
-                power=None if ct_p is None else np.asarray(ct_p[n]),
+                power=(
+                    None
+                    if ct_p is None
+                    else sources.dipole_cotangent(np.asarray(ct_p[n]))
+                ),
             )
         self._explicit_problem[FREQUENCY_KIND][n] += 2 * math.pi * term
 
@@ -3288,6 +3477,62 @@ class DrivenRule:
         for k, term in zip(positions, terms, strict=True):
             for part, value in (("re", np.real(term)), ("im", -np.imag(term))):
                 key = ("problem", f".sources[{k}].{part}")
+                held = self._explicit_problem.get(key)
+                self._explicit_problem[key] = value if held is None else held + value
+
+    def _add_current_terms(
+        self,
+        model: Model,
+        sources: SourceColumns,
+        omega: float,
+        *,
+        adjoint: np.ndarray,
+        x: np.ndarray,
+        ct_p: np.ndarray | None,
+        reciprocal: tuple[np.ndarray, np.ndarray] | None,
+        skip: bool,
+    ) -> None:
+        r"""Add the currents' parameter terms at :math:`\omega` to `explicit_problem`.
+
+        The load is linear in the amplitude and moves with the endpoints
+        (`PointLoads.current_leaves`). ``adjoint`` and ``x`` are the source
+        columns' ``(N, n_sources)``; ``reciprocal`` the ports' own solutions
+        and the de-embedded cotangent of port waves read by reciprocity
+        (`PointLoads.port_wave_current_leaves`), whose columns are not solved;
+        ``skip`` a reciprocal solve with no cotangent on the port waves.
+        """
+        found = sources.dipoles
+        if found is None or skip:
+            return
+        positions, loads = found
+        layout = self._field_layout()
+        if reciprocal is None:
+            terms = loads.current_leaves(
+                model.mesh,
+                layout,
+                omega,
+                adjoint=adjoint[:, positions],
+                solution=x[:, positions],
+                power=(
+                    np.zeros(len(positions))
+                    if ct_p is None
+                    else sources.dipole_cotangent(ct_p)
+                ),
+                comm=self.comm,
+            )
+        else:
+            solutions, weights = reciprocal
+            terms = loads.port_wave_current_leaves(
+                model.mesh,
+                layout,
+                omega,
+                solutions=solutions,
+                weights=np.asarray(weights)[:, positions],
+                comm=self.comm,
+            )
+        for j, leaves in terms.items():
+            for name, value in leaves.items():
+                key = ("problem", f".sources[{positions[j]}].{name}")
                 held = self._explicit_problem.get(key)
                 self._explicit_problem[key] = value if held is None else held + value
 
@@ -3461,6 +3706,13 @@ class DrivenRule:
         near field is in no basis of port solutions, so a reduced adjoint
         would miss it for a design near a dipole, at the samples too.
         """
+        if wanted is not None and any(is_current_leaf(k) for k in wanted):
+            raise NotImplementedError(
+                "The adaptive sweep does not differentiate a LineCurrent or a "
+                "SurfaceCurrent by its own parameters (amplitude, start, end, "
+                "corner, density). Use sweep='uniform', or give the current as "
+                "a fixed value."
+            )
         kept = ReducedKept.of(entry)
         basis, matrices = kept.basis, kept.matrices
         functionals, coordinates = kept.functionals, kept.coordinates
@@ -3771,7 +4023,9 @@ class DrivenRule:
             omega,
             adjoint=adjoint[:, positions],
             solution=x[:, positions],
-            power=np.zeros(len(positions)) if ct is None else np.asarray(ct),
+            power=(
+                np.zeros(len(positions)) if ct is None else sources.dipole_cotangent(ct)
+            ),
             comm=self.comm,
         )
         held = getattr(self, "_explicit_nodes", None)
@@ -3839,6 +4093,74 @@ class DrivenRule:
             held = self._explicit_problem.get(key)
             self._explicit_problem[key] = value if held is None else held + value
 
+    def _parameter_columns(  # noqa: PLR0917 - one frequency's columns
+        self,
+        sources: SourceColumns,
+        ports: PortNetwork,
+        at: tuple[int, float],
+        columns: tuple[np.ndarray, np.ndarray],
+        reading: PortSolutions | None,
+        ct_w: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""Frequency ``at = (n, omega)``'s ``(adjoint, direct)`` of the parameter term.
+
+        ``columns`` holds the frequency's solutions :math:`x` and adjoint
+        columns. With :math:`\bar a = \bar W d` the port waves' cotangent de-embedded,
+        ``direct`` is :math:`F\bar a` on the incident columns, and the adjoint
+        is that of their load: :math:`\lambda` of the column path, or, with port
+        waves read by reciprocity, :math:`Z\bar a` from the ports' own
+        solutions :math:`Z` (`IncidentColumns.parameter_term`).
+        """
+        found = sources.incident
+        assert found is not None  # noqa: S101 - a parametric source is an incident one
+        positions, loads = found
+        n, omega = at
+        x, adjoint = columns
+        shape = (loads.free.shape[0], len(self.sources))
+        direct = np.zeros(shape, complex)
+        own = adjoint[:, len(self.excite) :]
+        if reading is not None:
+            own = np.zeros(shape, complex)
+        if ct_w is not None and self.port_names:
+            ct = np.asarray(ct_w[n]) * ports.deembedding[n][:, None]
+            direct = ports.functional(omega) @ ct
+            if reading is not None:
+                rows = np.flatnonzero(np.any(ct != 0, axis=1))
+                z = reading.solutions(ports.columns, x)
+                own = z[:, rows] @ ct[rows]
+        return own[:, positions], direct[:, positions]
+
+    def _add_parameter_terms(
+        self,
+        sources: SourceColumns,
+        omega: float,
+        adjoint: np.ndarray,
+        direct: np.ndarray,
+    ) -> None:
+        r"""Add the incident columns' parameter term at ω to `explicit_problem`.
+
+        ``adjoint`` and ``direct`` are the incident columns' ``(N, n_incident)``
+        (`IncidentColumns.parameter_term`). Each parameter leaf's cotangent is
+        summed over the frequencies under
+        ``("problem", ".sources[k].parameters" + path)``.
+        """
+        found = sources.incident
+        if found is None:
+            return
+        positions, loads = found
+        terms = loads.parameter_term(omega, adjoint, direct)
+        for k, term in zip(positions, terms, strict=True):
+            if term is None:
+                continue
+            for path, leaf in jax.tree_util.tree_flatten_with_path(term)[0]:
+                key = (
+                    "problem",
+                    f".sources[{k}].parameters{jax.tree_util.keystr(path)}",
+                )
+                value = np.asarray(leaf)
+                held = self._explicit_problem.get(key)
+                self._explicit_problem[key] = value if held is None else held + value
+
     def _add_incident_nodes(
         self,
         sources: SourceColumns,
@@ -3865,6 +4187,32 @@ class DrivenRule:
         )
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
+
+    def _reciprocal_shift(  # noqa: PLR0917 - one frequency's columns
+        self,
+        sources: SourceColumns,
+        ports: PortNetwork,
+        reading: PortSolutions,
+        omega: float,
+        n: int,
+        cotangents: Mapping[str, np.ndarray],
+        x: np.ndarray,
+    ) -> np.ndarray:
+        r"""Frequency ``n``'s shift of the node pass's adjoint columns, like ``x``.
+
+        The incident fields' :math:`s_i = \sum_c C_{ic}\chi\Pi w_c`, placed in
+        the column that holds port :math:`i`'s adjoint exactly as its load is
+        (`_reciprocal_loads`): the column path's node pass reads the scattered
+        field, and here the pair's left side takes the difference instead.
+        """
+        shift = np.zeros_like(x)
+        ct_w = cotangents.get("port_waves")
+        if ct_w is not None:
+            ct = np.asarray(ct_w[n]) * ports.deembedding[n][:, None]
+            _reciprocal_loads(
+                reading, ports.columns, sources.port_wave_shift, omega, ct, shift
+            )
+        return shift
 
     def _add_reciprocal_nodes(  # noqa: PLR0917 - one frequency's columns
         self,
@@ -3908,18 +4256,37 @@ class DrivenRule:
         ``(n_ports, n_sources)`` the port waves' cotangent, de-embedded
         (`PointLoads.port_wave_nodes`).
         """
+        term = None
         found = sources.dipoles
-        if found is None:
+        if found is not None:
+            positions, loads = found
+            term = loads.port_wave_nodes(
+                model.mesh,
+                self._field_layout(),
+                omega,
+                solutions=solutions,
+                weights=np.asarray(weights)[:, positions],
+                comm=self.comm,
+            )
+        found = sources.incident
+        if found is not None:
+            # the incident load's own node term, on the adjoint columns
+            # \Lambda_c = sum_i C_ic z_i
+            positions, columns = found
+            w = np.asarray(weights)[:, positions]
+            rows = np.flatnonzero(np.any(w != 0, axis=1))
+            if rows.size:
+                incident = columns.node_term(
+                    omega,
+                    solutions[:, rows] @ w[rows],
+                    self.operator(model),
+                    form=self.form,
+                    waves=self.wave_faces_held,
+                    comm=self.comm,
+                )
+                term = incident if term is None else term + incident
+        if term is None:
             return
-        positions, loads = found
-        term = loads.port_wave_nodes(
-            model.mesh,
-            self._field_layout(),
-            omega,
-            solutions=solutions,
-            weights=np.asarray(weights)[:, positions],
-            comm=self.comm,
-        )
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
@@ -4024,7 +4391,18 @@ class DrivenRule:
         self, label: str
     ) -> tuple[tuple[str, tuple[float, float, float]], ...]:
         """The point dipole whose load solves column ``label``, if it is one."""
-        return tuple((d.name, d.position) for d in self.dipoles if d.name == label)
+        from gfem._engine.dipoles import source_positions
+
+        out: list[tuple[str, tuple[float, float, float]]] = []
+        for d in self.dipoles:
+            if d.name != label:
+                continue
+            if isinstance(d, CURRENTS):
+                points = source_positions(self._mesh, self._field_layout(), d)
+                out += [(d.name, p) for p in points]
+            else:
+                out.append((d.name, d.position))
+        return tuple(out)
 
     def _diffraction_orders(
         self, rows: Sequence[int]
@@ -4147,7 +4525,7 @@ class DrivenRule:
         parts = self._incident_by_name(model)
         if not parts:
             return ()
-        return tuple(parts.get(label) for _, label in kept)
+        return tuple(_sliced(parts.get(label), f) for f, label in kept)
 
     def _adaptive_result(
         self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model

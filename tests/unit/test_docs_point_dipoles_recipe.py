@@ -17,12 +17,13 @@ import re
 import docs_pages as dp
 import numpy as np
 import pytest
+import scipy.constants as const
 
 import gfem
 from gfem import _purcell
 
 PAGE = dp.DOCS / "recipes" / "point-dipoles.md"
-REFUSALS = dp.ROOT / "tests" / "unit" / "test_dipoles.py"
+REFUSALS = (dp.ROOT / "tests" / "unit" / "test_dipoles.py",)
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
     "A position inside one lossless, isotropic material": (
@@ -40,12 +41,11 @@ LIMITS = {
         "test_power_flow_refuses_a_side_whose_element_layer_holds_a_dipole",
     ),
     "Port waves alone under `source_fields=False`": (
-        "test_source_fields_false_refuses_an_incident_field",
+        "test_source_fields_false_refuses_an_adaptive_incident_field",
         "test_source_fields_false_needs_a_port_with_a_defined_wave",
         "test_source_fields_false_without_an_excited_port_refuses_keep_fields",
         "test_a_dipole_without_its_field_refuses_purcell_e_field_and_far_field",
     ),
-    "Point dipoles only": (),
 }
 #: Refusal tests of the measurement's input, not limits of the dipole.
 INPUT_CHECKS = (
@@ -111,7 +111,7 @@ def test_the_best_orientation_is_along_the_line_field(ran):
 def test_the_page_formulas_are_gfem_s_bulk_power(page):
     # the page's P0 for each kind, written out, against gfem's
     omega, size = 2 * math.pi * 3e14, 1e-30
-    mu0, c = 4e-7 * math.pi, 299_792_458.0
+    mu0, c = const.mu_0, const.c
     eps_r, mu_r = 2.25, 1.0
     n = math.sqrt(eps_r * mu_r)
     electric = gfem.ElectricDipole("p", position=(0, 0, 0), moment=(0, 0, size))
@@ -156,8 +156,9 @@ def test_the_limits_are_the_ones_listed_here(page):
 
 
 def test_every_refusal_test_has_a_limit_and_every_limit_its_tests():
-    text = REFUSALS.read_text(encoding="utf-8")
-    tests = set(re.findall(r"^def (test_\w*(?:refuse|needs)\w*)", text, re.MULTILINE))
+    text = "\n".join(p.read_text(encoding="utf-8") for p in REFUSALS)
+    found = r"^def (test_\w*(?:refuse|needs|no_purcell)\w*)"
+    tests = set(re.findall(found, text, re.MULTILINE))
     tied = {t for names in LIMITS.values() for t in names}
     assert tied <= tests | set(INPUT_CHECKS), tied - tests
     assert tests - tied == set(INPUT_CHECKS), tests - tied
@@ -184,7 +185,7 @@ def test_the_reciprocity_formula_is_on_the_page_and_holds(page):
         ports=[gfem.WavePort("p1", "port")],
         pml=gfem.PML("pml"),
     )
-    f0 = 299_792_458.0 / 1e-6
+    f0 = const.c / 1e-6
     options = gfem.SolverOptions(order=3, linear_solver="direct")
     positions = [(0.07e-6, 0.13e-6, 0.5e-6), (0.07e-6, 0.13e-6, 1.1e-6)]
     moment = (0, 1e-30, 0)

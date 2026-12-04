@@ -19,7 +19,7 @@ import scipy.constants as const
 
 from gfem._checks import require_fixed_frequency
 from gfem._materials import PermittivityLaw
-from gfem._sources import DIPOLES, MagneticDipole
+from gfem._sources import CURRENTS, DIPOLES, MagneticDipole
 
 if TYPE_CHECKING:
     from gfem.model import Model
@@ -100,6 +100,14 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
         listed = ", ".join(map(repr, dipoles)) or "none"
         raise KeyError(
             f"{name!r} is not a point dipole of the result; its dipoles are {listed}."
+        )
+    if isinstance(source, CURRENTS):
+        # a value error: the source exists, but an extended source has no bulk power
+        raise ValueError(  # noqa: TRY004
+            f"{name!r} is a {type(source).__name__} column: an extended source has "
+            "no bulk power to divide its emitted power by, so it has no Purcell "
+            "factor (a point dipole's: gfem.ElectricDipole or gfem.MagneticDipole). "
+            "Read its emitted power from DrivenResult.emitted_power."
         )
     if not isinstance(source, DIPOLES):
         # a value error: the source exists, its kind has no emitted power

@@ -3,6 +3,9 @@ r"""The sources of a driven problem: incident fields, point dipoles and polariza
 A source is one right-hand-side column of a `gfem.Driven` problem beside its
 excited ports, named like a port. Its parameters are fixed values: gfem does
 not differentiate with respect to an angle, a waist, a position or a moment.
+The exceptions are the amplitudes and the positions of a `gfem.LineCurrent`
+and a `gfem.SurfaceCurrent` on a uniform sweep, and the ``parameters`` of a
+`gfem.IncidentField`, a pytree of numbers that `jax.grad` traces.
 """
 
 from __future__ import annotations
@@ -13,10 +16,11 @@ from collections.abc import Callable, Sequence
 from typing import Any, Literal, get_args
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from gfem._checks import is_traced, static_float
-from gfem._pytree import register_fields
+from gfem._pytree import readonly, register_fields
 from gfem.errors import NonDifferentiableError
 
 __all__ = [
@@ -25,10 +29,13 @@ __all__ = [
     "GaussianBeam",
     "IncidentField",
     "LaguerreGaussianBeam",
+    "LineCurrent",
     "MagneticDipole",
     "PlaneWave",
     "PolarizationSource",
     "Source",
+    "SurfaceCurrent",
+    "TabulatedIncidentField",
 ]
 
 #: A named polarization: the Jones pair :math:`(a_\mathrm{TM}, a_\mathrm{TE})`
@@ -729,31 +736,58 @@ def qualified(function: Callable) -> str:
     return f"{module}.{name}" if module else name
 
 
-@dataclasses.dataclass(frozen=True, init=False)
+@dataclasses.dataclass(frozen=True, init=False, eq=False)
 class IncidentField:
     r"""An incident field given by a function of position and frequency.
 
-    ``function(points, frequency)`` takes ``points``, an ``(n, 3)`` real
-    array of positions in m (model coordinates), and ``frequency`` in Hz,
-    and returns the ``(n, 3)`` complex incident electric field there, peak
-    V/m under :math:`e^{+i\omega t}`. It must be a solution of Maxwell's
-    equations in the background stack (``Model(background=...)``) at that
-    frequency: gfem does not check it. It must be a pure function of its
-    arguments, NumPy in and out; gfem does not differentiate through it. Its
-    node-coordinate gradient (``jax.grad`` by ``mesh.nodes``) differences the
-    function: a fourth-order central difference of step
-    :math:`10^{-3}/k_{\max}` along each axis (12 calls on the moment points),
-    :math:`k_{\max}` the largest wavenumber of the background stack, so the
-    function must be smooth at that scale.
+    Without ``parameters``, ``function(points, frequency)`` takes ``points``,
+    an ``(n, 3)`` real array of positions in m (model coordinates), and
+    ``frequency`` in Hz, and returns the ``(n, 3)`` complex incident electric
+    field there, peak V/m under :math:`e^{+i\omega t}`. It must be a pure
+    function of its arguments, NumPy in and out; gfem does not differentiate
+    through it.
+
+    With ``parameters``, a pytree of numbers (an angle, an amplitude, a
+    waist), ``function(points, frequency, parameters)`` returns the same
+    field and must be written with `jax.numpy`, so that `jax.grad` of a
+    solve reaches the parameters: gfem differentiates it by `jax.vjp` at the
+    moment points. The function receives the parameters as NumPy arrays in a
+    forward solve and as JAX tracers in that `jax.vjp`; gfem does not ``jax.jit``
+    it. Each leaf is a float or complex number or array, and a leaf that
+    `jax.grad` traces is differentiated. The parameters are differentiated
+    through the port waves, the kept fields and ``e_field(part=...)`` of a
+    uniform-sweep `gfem.Driven` solve; a reader of the field as fixed numbers
+    (cross sections, corrected power flow, far field, multipoles, beam
+    coupling, optical force) refuses traced parameters. Bind fixed settings,
+    integers or strings with `functools.partial` of a module-level function:
+    it still pickles for frequency workers, which need ``jax.numpy`` imported
+    at module level of that module.
+
+    Two incident fields are equal when their name, parameters and ``function``
+    are: ``function`` is compared by identity, so pass a module-level function
+    (a lambda, or a `functools.partial` rebuilt at each call, is a new function
+    each time and misses the solve cache).
+
+    The field must be a solution of Maxwell's equations in the background
+    stack (``Model(background=...)``) at that frequency: gfem does not check
+    it. Its node-coordinate gradient (``jax.grad`` by ``mesh.nodes``)
+    differences the function at the concrete parameters: a fourth-order
+    central difference of step :math:`10^{-3}/k_{\max}` along each axis (12
+    calls on the moment points), :math:`k_{\max}` the largest wavenumber of
+    the background stack, so the function must be smooth at that scale.
 
     On an adaptive sweep (``Driven(sweep="adaptive")``) the function is also
     called at frequencies between those of ``frequency``, within their band
     (the nodes of its Chebyshev expansion): a function defined only at the
-    grid's frequencies, a table lookup, must interpolate there.
+    grid's frequencies, a table lookup, must interpolate there. Traced
+    ``parameters`` are refused there (``sweep="uniform"``, or
+    `jax.lax.stop_gradient`).
 
     A result holding one cannot be written to a file (`gfem.Job.to_json`,
     result bundles), and a solve cache passes it by with a
-    `gfem.SolveCacheWarning`: the function is code, not data. Across MPI
+    `gfem.SolveCacheWarning`: the function is code, not data. `tabulate` samples
+    it on a model's mesh into a `gfem.TabulatedIncidentField`, which is data:
+    solve with that one to save or cache the problem. Across MPI
     ranks each rank calls it on its own points, so it must be the same
     function on every rank. Over frequency workers it must load in a
     spawned process: a function at module level of a script or an
@@ -763,18 +797,26 @@ class IncidentField:
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
-        function: ``(points, frequency) -> E``.
+        function: ``(points, frequency) -> E``, or
+            ``(points, frequency, parameters) -> E`` with ``parameters``.
+        parameters: A pytree of float or complex numbers and arrays, or
+            ``None`` (the two-argument function).
 
     Raises:
-        TypeError: ``name`` is not a non-empty string, or ``function`` is not
-            callable.
+        TypeError: ``name`` is not a non-empty string, ``function`` is not
+            callable, or a leaf of ``parameters`` is not a float or complex
+            number or array (the message names its path).
     """
 
     name: str
-    function: Callable[[np.ndarray, float], np.ndarray]
+    function: Callable[..., np.ndarray]
+    parameters: Any = None
 
     def __init__(
-        self, name: str, function: Callable[[np.ndarray, float], np.ndarray]
+        self,
+        name: str,
+        function: Callable[..., np.ndarray],
+        parameters: Any = None,
     ) -> None:
         """Validate (see the class docstring)."""
         if not callable(function):
@@ -782,10 +824,385 @@ class IncidentField:
                 "IncidentField.function must be callable as function(points, "
                 f"frequency) -> E, got {type(function).__name__}."
             )
-        _set(self, name=_name(name, "IncidentField"), function=function)
+        _set(
+            self,
+            name=_name(name, "IncidentField"),
+            function=function,
+            parameters=_field_parameters(parameters),
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IncidentField):
+            return NotImplemented
+        if self.name != other.name or self.function != other.function:
+            return False
+        mine, theirs = self.parameters, other.parameters
+        la, ta = jax.tree.flatten(mine)
+        lb, tb = jax.tree.flatten(theirs)
+        if ta != tb:
+            return False
+        return all(
+            a is b
+            if is_traced(a) or is_traced(b)
+            else bool(np.array_equal(np.asarray(a), np.asarray(b)))
+            for a, b in zip(la, lb, strict=True)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.name, self.function))
+
+    def tabulate(
+        self,
+        model: Any,
+        frequency: float | Sequence[float],
+        *,
+        order: int = 2,
+        sweep: Literal["uniform", "adaptive"] = "uniform",
+    ) -> TabulatedIncidentField:
+        r"""This field's values on ``model``'s mesh, as data that can be saved.
+
+        Runs the checks of a solve first (the model's topology, and that the
+        field is negligible where it must be), then evaluates the function at
+        every point a ``gfem.Driven(frequency, order=order, sweep=sweep,
+        sources=...)`` solve on ``model`` reads it at: the moment points of
+        the physical region (the interpolation points of its load and of its
+        kept fields), its mesh vertices, and the faces where the field must
+        vanish. A solve with the result gives the port waves and fields of a
+        solve with the function, to solver round-off, and the result can be
+        written to a file or cached. A parametric field is sampled at its
+        concrete parameters.
+
+        Each frequency stores the field at 2.0, 2.4 and 2.7 moment points per
+        unknown of the solve space at Nédélec order :math:`p = 1`, 2 and 3
+        (48 bytes each, 6 to 8 times the coefficients of a kept field), plus
+        24 bytes per point once. Tabulate serially, on the global mesh: every
+        MPI rank then reads the whole table.
+
+        Args:
+            model: The `gfem.Model` to solve; its ``background`` is the
+                medium the function describes.
+            frequency: Frequency or frequencies of the sweep, Hz.
+            order: The Nédélec order of the solve, 1 or more.
+            sweep: ``"uniform"`` for a table valid at ``frequency`` only;
+                ``"adaptive"`` also tabulates the frequencies between them
+                that an adaptive sweep over the same grid evaluates (the nodes
+                of its Chebyshev expansion), at most about twice the grid.
+
+        Returns:
+            The table, bound to this mesh, order and set of frequencies.
+
+        Raises:
+            TypeError: ``model`` is not a `gfem.Model`.
+            ValueError: A frequency is not positive and finite or is repeated,
+                ``order`` is below 1, ``sweep`` is unknown, the model has no
+                background, or the solve would refuse the field on this model
+                (no radiating truncation, the field not negligible at the
+                layer, a port or a wall).
+            NonDifferentiableError: The parameters, the frequencies, the
+                nodes or the background planes are computed inside `jax.grad`,
+                `jax.jit` or `jax.vmap`: a table is sampled at concrete
+                values.
+        """
+        from gfem._engine.incident import tabulate
+
+        return tabulate(self, model, frequency, order=order, sweep=sweep)
 
     def __repr__(self) -> str:
-        return f"IncidentField({self.name!r}, function={qualified(self.function)})"
+        shown = (
+            ""
+            if self.parameters is None
+            else f", parameters={jax.tree.structure(self.parameters)}"
+        )
+        function = qualified(self.function)
+        return f"IncidentField({self.name!r}, function={function}{shown})"
+
+
+def _field_parameters(parameters: Any) -> Any:
+    """The parameters with concrete leaves as arrays, each leaf checked inexact."""
+    if parameters is None:
+        return None
+    paths, treedef = jax.tree_util.tree_flatten_with_path(parameters)
+    leaves = []
+    for path, leaf in paths:
+        where = jax.tree_util.keystr(path) or "(the whole value)"
+        if is_traced(leaf):
+            dtype = leaf.dtype
+            value = leaf
+        else:
+            try:
+                value = np.asarray(leaf)
+            except (TypeError, ValueError):
+                value = np.asarray(0)  # reported below, as an integer leaf
+            dtype = value.dtype
+        if not np.issubdtype(dtype, np.inexact):
+            raise TypeError(
+                f"IncidentField.parameters{where} must be a float or complex "
+                f"number or array, got {type(leaf).__name__} of dtype {dtype}. "
+                "Bind fixed settings (integers, strings) with functools.partial "
+                "of a module-level function."
+            )
+        leaves.append(value)
+    return jax.tree.unflatten(treedef, leaves)
+
+
+#: The relative gap under which two frequencies of a table are one frequency.
+#: A solve takes :math:`f \to \omega = 2\pi f \to \omega/2\pi`, which moves a
+#: frequency by a few units of :math:`2\times10^{-16}` relative; a frequency of
+#: a sweep is never this close to another one it means.
+_SAME_FREQUENCY = 1e-12
+#: The distance, as a fraction of a table's extent, under which a point asked
+#: for is a point of the table: far above the round-off of coordinates
+#: computed twice (:math:`10^{-16}` of the extent), far below any mesh
+#: spacing a solve resolves (the finest mesh is about :math:`10^{-4}` of its
+#: extent). The precedent of the polarization sources' own points.
+_SAME_POINT = 1e-8
+
+
+def _frozen(value: Any, dtype: type, shape: str, what: str, owner: str) -> np.ndarray:
+    """``value`` as a read-only array of ``dtype`` that is finite."""
+    if is_traced(value):
+        raise NonDifferentiableError(
+            f"{owner}.{what} is computed inside jax.grad, jax.jit or jax.vmap: a "
+            "table holds concrete values. Tabulate outside the transformed function."
+        )
+    out = np.asarray(value, dtype)
+    if not np.isfinite(out).all():
+        raise ValueError(f"{owner}.{what} must be finite ({shape}).")
+    return readonly(out) if out.flags.writeable else out
+
+
+@dataclasses.dataclass(frozen=True, eq=False, repr=False)
+class TabulatedIncidentField:
+    r"""An incident field saved as its values at the points a solve reads it at.
+
+    Built by `gfem.IncidentField.tabulate`, not by hand: it holds the electric
+    field :math:`E` of a function at the interpolation points of a model's
+    mesh and Nédélec order, per frequency, and the magnetic field :math:`H`
+    at the faces where a perfect magnetic wall asks for it. A solve looks the
+    values up by coordinates: its load, its kept fields and its checks read
+    exactly the numbers the function gave, so the solve is the function's, to
+    solver round-off. It is data (arrays, a name, an order), so a job or a
+    result holding one can be written to a file and a solve cache keys on it.
+    As for `gfem.IncidentField`, the field must solve Maxwell's equations in
+    the model's background stack, which gfem does not check, and a
+    `gfem.Driven` solve of it takes ``intensity=`` where a measurement needs
+    one.
+
+    Its arrays are compared by identity, not by value: a table rebuilt by
+    another `gfem.IncidentField.tabulate` call is a new table and a solve of
+    it traces again.
+
+    It is bound to the mesh, the order and the frequencies it was tabulated
+    on: the solve refuses (``ValueError``, before any factorization) another
+    order, a mesh whose points it does not hold (other or moved nodes, a
+    layer that shrank), a frequency it does not hold, and an adaptive sweep
+    over a table tabulated with ``sweep="uniform"``. A table that holds more
+    points than the solve reads works. Its gradient by the node coordinates
+    is refused, since only the values at the points are stored; material and
+    design gradients are unchanged.
+
+    Attributes:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        order: The Nédélec order of the solve it was tabulated for.
+        frequencies: The frequencies it holds, Hz.
+        points: ``(n, 3)`` the points of :math:`E`, m, distinct.
+        values: ``(n_freq, n, 3)`` complex peak :math:`E` there, V/m, under
+            :math:`e^{+i\omega t}`.
+        h_points: ``(m, 3)`` the points of :math:`H`, m.
+        h_values: ``(n_freq, m, 3)`` complex peak :math:`H` there, A/m.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string.
+        ValueError: ``order`` is below 1, a frequency is not positive and
+            finite or is repeated, or an array has the wrong shape or a
+            non-finite value.
+        NonDifferentiableError: A value is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`.
+    """
+
+    name: str
+    order: int
+    frequencies: tuple[float, ...]
+    points: np.ndarray
+    values: np.ndarray
+    h_points: np.ndarray
+    h_values: np.ndarray
+    # the lookups built on use (KD-trees, per-frequency slices), never written
+    _state: dict[str, Any] = dataclasses.field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Validate and freeze (see the class docstring)."""
+        owner = "TabulatedIncidentField"
+        _name(self.name, owner)
+        if (
+            isinstance(self.order, bool)
+            or int(self.order) != self.order
+            or self.order < 1
+        ):
+            raise ValueError(f"{owner}.order must be an integer of 1 or more.")
+        freq = _frozen(self.frequencies, float, "(n_freq,)", "frequencies", owner)
+        if freq.ndim != 1 or len(freq) == 0 or (freq <= 0).any():
+            raise ValueError(
+                f"{owner}.frequencies must be one or more positive frequencies in Hz, "
+                f"got {freq!r}."
+            )
+        ordered = np.sort(freq)
+        if (np.diff(ordered) <= _SAME_FREQUENCY * ordered[1:]).any():
+            raise ValueError(f"{owner}.frequencies must be distinct, got {freq!r}.")
+        n = len(freq)
+        arrays = {}
+        for kind, points, values in (
+            ("", self.points, self.values),
+            ("h_", self.h_points, self.h_values),
+        ):
+            p = _frozen(points, float, "(n, 3)", f"{kind}points", owner)
+            v = _frozen(values, complex, "(n_freq, n, 3)", f"{kind}values", owner)
+            if p.ndim != 2 or p.shape[1] != 3:
+                raise ValueError(
+                    f"{owner}.{kind}points must be (n, 3), got shape {p.shape}."
+                )
+            if v.shape != (n, len(p), 3):
+                raise ValueError(
+                    f"{owner}.{kind}values must be (n_freq, n, 3) = "
+                    f"{(n, len(p), 3)}, got shape {v.shape}."
+                )
+            arrays[f"{kind}points"], arrays[f"{kind}values"] = p, v
+        _set(
+            self,
+            order=int(self.order),
+            frequencies=tuple(float(f) for f in freq),
+            _state={},
+            **arrays,
+        )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # a table pickles as its data (workers): the lookups are rebuilt on use
+        return (
+            type(self),
+            (
+                self.name,
+                self.order,
+                self.frequencies,
+                self.points,
+                self.values,
+                self.h_points,
+                self.h_values,
+            ),
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"TabulatedIncidentField({self.name!r}, order={self.order}, "
+            f"frequencies={len(self.frequencies)}, points={len(self.points)}, "
+            f"h_points={len(self.h_points)})"
+        )
+
+    # the lookups
+
+    def has_frequency(self, frequency: float) -> bool:
+        """Whether the table holds ``frequency``, Hz, to a relative :math:`10^{-12}`."""
+        return self._row(frequency) is not None
+
+    def _row(self, frequency: float) -> int | None:
+        gap = np.abs(np.asarray(self.frequencies) - float(frequency))
+        near = gap <= _SAME_FREQUENCY * abs(float(frequency))
+        return int(np.argmax(near)) if near.any() else None
+
+    def at(self, frequency: float) -> TabulatedIncidentField:
+        """The table at one frequency: its kept fields' incident part.
+
+        The slice is made once per frequency, so that the static pytree of
+        a kept field stays the same object between readers. It shares the
+        arrays.
+
+        Raises:
+            ValueError: The table does not hold ``frequency``.
+        """
+        row = self._row(frequency)
+        if row is None:
+            raise ValueError(self._no_frequency(frequency))
+        if len(self.frequencies) == 1:
+            return self
+        slices = self._state.setdefault("slices", {})
+        if row not in slices:
+            slices[row] = TabulatedIncidentField(
+                self.name,
+                self.order,
+                self.frequencies[row : row + 1],
+                self.points,
+                self.values[row : row + 1],
+                self.h_points,
+                self.h_values[row : row + 1],
+            )
+        return slices[row]
+
+    def _no_frequency(self, frequency: float) -> str:
+        held = self.frequencies
+        return (
+            f"The TabulatedIncidentField {self.name!r} holds no values at "
+            f"{float(frequency):.12g} Hz (it holds {len(held)} frequencies from "
+            f"{min(held):.12g} to {max(held):.12g} Hz). Tabulate the field at the "
+            "frequencies of the solve; for an adaptive sweep, tabulate with "
+            "sweep='adaptive' and the same grid."
+        )
+
+    def _tree(self, kind: str) -> tuple[Any, float]:
+        """The KD-tree of the points of ``kind`` ("e" or "h") and its tolerance."""
+        if kind not in self._state:
+            from scipy.spatial import KDTree
+
+            points = self.points if kind == "e" else self.h_points
+            tol = (
+                _SAME_POINT * float(np.ptp(points, axis=0).max())
+                if len(points)
+                else 0.0
+            )
+            tree = KDTree(points) if len(points) else None
+            self._state[kind] = (tree, tol)
+        return self._state[kind]
+
+    def _nearest(self, kind: str, query: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The index of the table point of each query point, and whether it is one."""
+        tree, tol = self._tree(kind)
+        query = np.asarray(query, float).reshape(-1, 3)
+        if tree is None:
+            return np.zeros(len(query), int), np.zeros(len(query), bool)
+        distance, index = tree.query(query)
+        return index, distance <= tol
+
+    def missing(self, query: np.ndarray) -> np.ndarray:
+        """The ``(k, 3)`` points of ``query`` that are not points of :math:`E`."""
+        query = np.asarray(query, float).reshape(-1, 3)
+        _, found = self._nearest("e", query)
+        return query[~found]
+
+    def _lookup(self, kind: str, query: np.ndarray, frequency: float) -> np.ndarray:
+        row = self._row(frequency)
+        if row is None:
+            raise ValueError(self._no_frequency(frequency))
+        query = np.asarray(query, float).reshape(-1, 3)
+        index, found = self._nearest(kind, query)
+        if not found.all():
+            first = query[~found][0]
+            field = "E" if kind == "e" else "H"
+            raise ValueError(
+                f"The TabulatedIncidentField {self.name!r} holds no {field} at the "
+                f"point ({first[0]:.6g}, {first[1]:.6g}, {first[2]:.6g}) m, one of "
+                f"{int((~found).sum())} the solve reads: it holds the points of the "
+                "mesh, the order and the walls it was tabulated on. Tabulate the "
+                "field on this model, IncidentField.tabulate(model, ...)."
+            )
+        table = self.values if kind == "e" else self.h_values
+        return table[row][index]
+
+    def _electric(self, points: np.ndarray, frequency: float) -> np.ndarray:
+        """:math:`E` at ``points``, ``(n, 3)`` V/m."""
+        return self._lookup("e", points, frequency)
+
+    def _magnetic(self, points: np.ndarray, frequency: float) -> np.ndarray:
+        """:math:`H` at ``points``, ``(n, 3)`` A/m."""
+        return self._lookup("h", points, frequency)
 
 
 # --- point dipoles -----------------------------------------------------------------
@@ -864,6 +1281,329 @@ class MagneticDipole(_PointDipole):
         NonDifferentiableError: A parameter is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; source parameters are fixed values.
     """
+
+
+# --- line and surface currents -----------------------------------------------------
+
+#: Relative size of a density's component along a sheet's normal that still
+#: counts as tangent: round-off of a cross product of unit-size sides is
+#: about 1e-16, so 1e-9 accepts a density built from rounded angles only.
+_TANGENT = 1e-9
+
+
+def _vector_leaf(value: Any, what: str, *, unit: str) -> Any:
+    """A real 3-vector as a leaf: a read-only float array, or the traced array."""
+    if is_traced(value):
+        out = jnp.asarray(value)
+        if out.shape != (3,):
+            raise ValueError(f"{what} must be 3 {unit}, got shape {out.shape}.")
+        return out
+    return readonly(np.asarray(_point(value, what), float))
+
+
+def _amplitude_leaves(value: Any, what: str, shape: tuple[int, ...]) -> tuple[Any, Any]:
+    """The real and imaginary parts of a complex amplitude, as leaves.
+
+    A traced value stays traced (its parts are `jnp.real` and `jnp.imag`, which
+    carry the cotangents of both directions); a concrete one is checked for its
+    shape and for finiteness.
+    """
+    if is_traced(value):
+        z = jnp.asarray(value)
+        if z.shape != shape:
+            raise ValueError(f"{what} must have shape {shape}, got {z.shape}.")
+        return jnp.real(z), jnp.imag(z)
+    if shape:
+        z = np.asarray(_moment(value, what), complex)
+    else:
+        z = np.asarray(_complex(value, what), complex)
+    return readonly(np.real(z).astype(float)), readonly(np.imag(z).astype(float))
+
+
+def _read_vector(leaf: Any) -> Any:
+    """A leaf vector as a tuple of floats when concrete, else as it is."""
+    if is_traced(leaf):
+        return leaf
+    return tuple(float(x) for x in np.asarray(leaf, float))
+
+
+def _join(re: Any, im: Any, *, shape: tuple[int, ...]) -> Any:
+    """The complex amplitude of its real and imaginary leaves."""
+    if is_traced(re) or is_traced(im):
+        return re + 1j * im
+    if shape:
+        return tuple(
+            complex(a, b)
+            for a, b in zip(np.asarray(re, float), np.asarray(im, float), strict=True)
+        )
+    return complex(float(re), float(im))
+
+
+def _frozen_key(source: Any) -> tuple | None:
+    """The concrete values of a current as a hashable key, ``None`` if traced."""
+    leaves = jax.tree.leaves(source)
+    if any(is_traced(leaf) for leaf in leaves):
+        return None
+    return (
+        type(source).__name__,
+        source.name,
+        # + 0.0 turns -0.0 into 0.0: equal sources must have equal bytes
+        *((np.asarray(leaf, float) + 0.0).tobytes() for leaf in leaves),
+        getattr(source, "sides", None),
+    )
+
+
+def check_current_values(source: LineCurrent | SurfaceCurrent) -> None:
+    """Refuse a current whose values are not finite, a degenerate line or a patch.
+
+    The constructor checks concrete values; a source built from traced ones is
+    checked here, at the solve, where the values are concrete.
+
+    Raises:
+        ValueError: A value is not finite, a line has zero length or a density
+            has a component along the patch's normal.
+    """
+    if isinstance(source, LineCurrent):
+        r0, r1 = (np.asarray(v, float) for v in (source.start, source.end))
+        _finite(r0, "LineCurrent.start")
+        _finite(r1, "LineCurrent.end")
+        _finite(np.asarray(source.current), "LineCurrent.current")
+        if np.array_equal(r0, r1):
+            raise ValueError(
+                f"LineCurrent.end must differ from start, got {tuple(r0)!r} twice: a "
+                "line of zero length carries no current moment."
+            )
+        return
+    _finite(np.asarray(source.corner, float), "SurfaceCurrent.corner")
+    k = np.asarray(source.density, complex)
+    _finite(k, "SurfaceCurrent.density")
+    a, b = (np.asarray(v, float) for v in source.sides)
+    cross = np.cross(a, b)
+    normal = cross / float(np.linalg.norm(cross))
+    for part, what in ((np.real, "real"), (np.imag, "imaginary")):
+        v = part(k)
+        if abs(float(v @ normal)) > _TANGENT * float(np.linalg.norm(v)):
+            raise ValueError(
+                f"SurfaceCurrent.density must be tangent to the patch: its "
+                f"{what} part has a component {float(v @ normal):.3g} A/m along "
+                f"the normal a x b (|K| = {float(np.linalg.norm(v)):.3g} A/m)."
+            )
+
+
+def _finite(value: np.ndarray, what: str) -> None:
+    if not np.isfinite(value).all():
+        raise ValueError(f"{what} must be finite, got {value}.")
+
+
+@dataclasses.dataclass(frozen=True, init=False, eq=False, repr=False)
+class LineCurrent:
+    r"""A straight filament carrying a uniform current :math:`I` (A).
+
+    The current flows from ``start`` to ``end`` (:math:`C`, of unit tangent
+    :math:`\hat t`): :math:`J = I\,\hat t\,\delta_C`, a peak phasor under
+    :math:`e^{+i\omega t}`, the same at every frequency. Its current moment
+    is :math:`I(r_1 - r_0)` (A·m): a short one equals
+    `gfem.ElectricDipole` of moment :math:`p = Il/(i\omega)`
+    (`gfem.conventions`, Line and surface currents). It may cross interior
+    faces and material interfaces, and touch or end on boundary faces (a
+    monopole feed ending on a ground plane), but stays in lossless,
+    isotropic, constant `gfem.Material` regions, out of a perfectly matched
+    layer and inside the solve domain (checked at the solve). Its column
+    gives emitted power, port waves and kept fields as a dipole's, except
+    the Purcell factor.
+
+    ``start``, ``end`` and the current may be computed inside `jax.grad` on a
+    uniform sweep: the current enters as its real and imaginary parts, whose
+    gradients are those of the emitted power and the port waves.
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        start: :math:`r_0`, m, model coordinates.
+        end: :math:`r_1`, m, model coordinates; not equal to ``start``.
+        current: :math:`I`, one complex number, A.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string.
+        ValueError: ``start``, ``end`` or ``current`` is not finite, or the
+            line has zero length (concrete values; traced ones are checked at
+            the solve).
+    """
+
+    name: str
+    start: Any
+    end: Any
+    current_re: Any
+    current_im: Any
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        start: Sequence[float],
+        end: Sequence[float],
+        current: complex,
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        r0 = _vector_leaf(start, "LineCurrent.start", unit="coordinates")
+        r1 = _vector_leaf(end, "LineCurrent.end", unit="coordinates")
+        re, im = _amplitude_leaves(current, "LineCurrent.current", ())
+        _set(
+            self,
+            name=_name(name, "LineCurrent"),
+            start=r0,
+            end=r1,
+            current_re=re,
+            current_im=im,
+        )
+        if not any(is_traced(v) for v in (r0, r1, re, im)):
+            check_current_values(self)
+
+    @property
+    def current(self) -> Any:
+        """:math:`I`, a complex number (the traced value when computed)."""
+        return _join(self.current_re, self.current_im, shape=())
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, LineCurrent):
+            return NotImplemented
+        mine, theirs = _frozen_key(self), _frozen_key(other)
+        if mine is None or theirs is None:
+            return self is other
+        return mine == theirs
+
+    def __hash__(self) -> int:
+        key = _frozen_key(self)
+        return hash(key) if key is not None else id(self)
+
+    def __repr__(self) -> str:
+        return (
+            f"LineCurrent({self.name!r}, start={_read_vector(self.start)!r}, "
+            f"end={_read_vector(self.end)!r}, current={self.current!r})"
+        )
+
+
+register_fields(LineCurrent, ("start", "end", "current_re", "current_im"))
+
+
+@dataclasses.dataclass(frozen=True, init=False, eq=False, repr=False)
+class SurfaceCurrent:
+    r"""A parallelogram carrying a uniform tangent surface current :math:`K` (A/m).
+
+    The patch is :math:`\{r_c + s\,a + t\,b,\ s, t\in[0, 1]\}` and
+    :math:`J = K\,\delta_S`, a peak phasor under :math:`e^{+i\omega t}`,
+    the same at every frequency. :math:`K` must be tangent: its component
+    along :math:`\hat n = a\times b/|a\times b|` is at most
+    :math:`10^{-9}|K|`, for the real and the imaginary part. It may lie in a
+    mesh face plane, cross faces and interfaces and touch boundary faces; the
+    placement rules are those of `gfem.LineCurrent`.
+
+    ``corner`` and ``density`` may be computed inside `jax.grad` on a uniform
+    sweep; ``sides`` are fixed values (rotating the patch would turn it out of
+    the tangent plane of a fixed :math:`K`).
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        corner: :math:`r_c`, m, model coordinates.
+        sides: :math:`(a, b)`, two 3-vectors in m, not parallel.
+        density: :math:`K`, 3 complex components, A/m.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string.
+        ValueError: A value is not finite, ``sides`` is not two 3-vectors with
+            :math:`|a\times b| > 0`, or ``density`` is not tangent (concrete
+            values; a traced ``density`` is checked at the solve).
+        NonDifferentiableError: ``sides`` is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`.
+    """
+
+    name: str
+    corner: Any
+    sides: tuple[tuple[float, float, float], tuple[float, float, float]]
+    density_re: Any
+    density_im: Any
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        corner: Sequence[float],
+        sides: Sequence[Sequence[float]],
+        density: Sequence[complex],
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        _check_traced(sides, "SurfaceCurrent.sides")
+        try:
+            pair = np.asarray(sides, float)
+        except (TypeError, ValueError):
+            pair = np.empty(0)
+        if pair.shape != (2, 3):
+            raise ValueError(
+                f"SurfaceCurrent.sides must be two 3-vectors (a, b) in m, got "
+                f"{sides!r}."
+            )
+        a = _point(pair[0], "SurfaceCurrent.sides[0]")
+        b = _point(pair[1], "SurfaceCurrent.sides[1]")
+        area = float(np.linalg.norm(np.cross(a, b)))
+        if not area > 0.0:
+            raise ValueError(
+                "SurfaceCurrent.sides must span a parallelogram (a x b != 0), "
+                f"got a={a!r}, b={b!r}."
+            )
+        c = _vector_leaf(corner, "SurfaceCurrent.corner", unit="coordinates")
+        re, im = _amplitude_leaves(density, "SurfaceCurrent.density", (3,))
+        _set(
+            self,
+            name=_name(name, "SurfaceCurrent"),
+            corner=c,
+            sides=(a, b),
+            density_re=re,
+            density_im=im,
+        )
+        if not any(is_traced(v) for v in (c, re, im)):
+            check_current_values(self)
+
+    @property
+    def density(self) -> Any:
+        """:math:`K`, 3 complex components (the traced array when computed)."""
+        return _join(self.density_re, self.density_im, shape=(3,))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SurfaceCurrent):
+            return NotImplemented
+        mine, theirs = _frozen_key(self), _frozen_key(other)
+        if mine is None or theirs is None:
+            return self is other
+        return mine == theirs
+
+    def __hash__(self) -> int:
+        key = _frozen_key(self)
+        return hash(key) if key is not None else id(self)
+
+    def __repr__(self) -> str:
+        return (
+            f"SurfaceCurrent({self.name!r}, corner={_read_vector(self.corner)!r}, "
+            f"sides={self.sides!r}, density={self.density!r})"
+        )
+
+
+register_fields(SurfaceCurrent, ("corner", "density_re", "density_im"))
+
+
+def load_moment(source: Any) -> np.ndarray:
+    r"""The vector :math:`M` of a point or current source's load, complex ``(3,)``.
+
+    The load column is :math:`M\cdot` a fixed sum of shape-function
+    evaluations: a dipole's moment, :math:`I(r_1 - r_0)` for a line and
+    :math:`A K` (:math:`A` the area) for a sheet.
+    """
+    if isinstance(source, LineCurrent):
+        return source.current * (np.asarray(source.end) - np.asarray(source.start))
+    if isinstance(source, SurfaceCurrent):
+        a, b = (np.asarray(v) for v in source.sides)
+        return float(np.linalg.norm(np.cross(a, b))) * np.asarray(source.density)
+    return np.asarray(source.moment, complex)
 
 
 # --- polarization sources ----------------------------------------------------------
@@ -974,15 +1714,19 @@ class PolarizationSource:
 
 register_fields(PolarizationSource, ("re", "im"))
 
-#: A source of a driven problem: an incident field, a point dipole or a polarization.
+#: A source of a driven problem: an incident field, a dipole, a current or a
+#: polarization.
 Source = (
     PlaneWave
     | GaussianBeam
     | LaguerreGaussianBeam
     | BesselBeam
     | IncidentField
+    | TabulatedIncidentField
     | ElectricDipole
     | MagneticDipole
+    | LineCurrent
+    | SurfaceCurrent
     | PolarizationSource
 )
 #: The sources whose column is an incident field in the background stack.
@@ -992,9 +1736,12 @@ INCIDENT = (
     LaguerreGaussianBeam,
     BesselBeam,
     IncidentField,
+    TabulatedIncidentField,
 )
 #: The point sources.
 DIPOLES = (ElectricDipole, MagneticDipole)
+#: The extended current sources.
+CURRENTS = (LineCurrent, SurfaceCurrent)
 #: The sources whose column is a load spread over elements.
 POLARIZATION = (PolarizationSource,)
 
@@ -1003,8 +1750,10 @@ for _cls in (
     GaussianBeam,
     LaguerreGaussianBeam,
     BesselBeam,
-    IncidentField,
+    TabulatedIncidentField,
     ElectricDipole,
     MagneticDipole,
 ):
     jax.tree_util.register_static(_cls)
+
+register_fields(IncidentField, ("parameters",))

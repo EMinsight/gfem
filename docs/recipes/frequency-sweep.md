@@ -100,7 +100,9 @@ if __name__ == "__main__":
 - Sources work (`Driven(sources=...)`). The function of a
   {py:obj}`gfem.IncidentField` must load in a worker: define it at module
   level. A lambda or notebook function raises `ValueError` before any worker
-  starts; use `frequency_workers=1` there.
+  starts; use `frequency_workers=1` there, or give the workers a
+  {py:obj}`gfem.TabulatedIncidentField` of it, which is data and needs no
+  module-level function.
 - Wave ports work. The main process solves their port modes once over the
   grid first, so S matches a one-worker run and a {py:obj}`gfem.PortModeError`
   is raised before any worker starts.

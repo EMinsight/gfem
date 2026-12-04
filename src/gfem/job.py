@@ -81,9 +81,12 @@ from gfem._sources import (
     GaussianBeam,
     IncidentField,
     LaguerreGaussianBeam,
+    LineCurrent,
     MagneticDipole,
     PlaneWave,
     PolarizationSource,
+    SurfaceCurrent,
+    TabulatedIncidentField,
     qualified,
 )
 from gfem.errors import LinearSolverConvergenceError
@@ -1129,8 +1132,39 @@ for _cls in (
     ElectricDipole,
     MagneticDipole,
     PolarizationSource,
+    TabulatedIncidentField,
 ):
     _codec.register(_cls)
+
+
+def _line_current_args(source: LineCurrent, _: _codec.Context) -> dict[str, Any]:
+    # the values a user gave (a current is a complex number, a point a tuple),
+    # not the real and imaginary leaves it is stored as
+    return {
+        "name": source.name,
+        "start": tuple(float(x) for x in source.start),
+        "end": tuple(float(x) for x in source.end),
+        "current": source.current,
+    }
+
+
+def _surface_current_args(source: SurfaceCurrent, _: _codec.Context) -> dict[str, Any]:
+    return {
+        "name": source.name,
+        "corner": tuple(float(x) for x in source.corner),
+        "sides": source.sides,
+        "density": source.density,
+    }
+
+
+_codec.register(
+    LineCurrent, to_args=_line_current_args, names=("name", "start", "end", "current")
+)
+_codec.register(
+    SurfaceCurrent,
+    to_args=_surface_current_args,
+    names=("name", "corner", "sides", "density"),
+)
 
 
 def _background_args(stack: Background, _: _codec.Context) -> dict[str, Any]:
@@ -1157,7 +1191,8 @@ def _incident_field_args(field: IncidentField, _: _codec.Context) -> dict[str, A
     raise _codec.UnencodableError(
         f"the IncidentField {field.name!r} (function {qualified(field.function)}) "
         "cannot be written: its function is code, not data, and a file without "
-        "it would solve another problem"
+        "it would solve another problem. Sample it on the model's mesh with "
+        "IncidentField.tabulate(model, frequency), which is data, and use that"
     )
 
 
@@ -1172,7 +1207,7 @@ _codec.register(
     IncidentField,
     to_args=_incident_field_args,
     from_args=_incident_field_from_args,
-    names=("name", "function"),
+    names=("name", "function", "parameters"),
 )
 # a cross-section's slab thickness only when set, so a 3D result is written as
 # before

@@ -215,8 +215,7 @@ print(sorted(run))
 ## Solve once, read it back
 
 Name a directory with `cache=` and gfem keeps each finished result there; the
-same call again reads it back instead of solving. Nothing is kept unless a call
-names a directory.
+same call again reads it back instead of solving.
 
 ```python
 import logging
@@ -259,7 +258,8 @@ hit 4c0b6f1e9d27a8530f62c1d9b4e7a03f5c8d21e6b9f0a47c3d5e8b1f2a6c904e
   result read back has the same type and values, with its fields on your
   `model.mesh` ({py:obj}`gfem.Job.run`).
 - A solve under `jax.grad`, `jax.jit` or `jax.vmap`, one that raises, or one
-  with an input the cache cannot file (a {py:obj}`gfem.IncidentField`) stores
+  with an input the cache cannot file (a {py:obj}`gfem.IncidentField`; a
+  {py:obj}`gfem.TabulatedIncidentField` is data and is cached) stores
   nothing ({py:obj}`gfem.SolveCacheWarning`).
 - Past 10 GiB the least recently used entries go (`max_bytes` in
   `solves/solve-cache.json`); to solve again, drop `cache=`. On a cluster use a shared filesystem
@@ -290,9 +290,8 @@ where.
   or one is complex, pass `z0=`. With no port reference (wave ports without a
   `voltage_path`), `z0=` is a nominal label; a mix cannot be written.
 - A {py:obj}`gfem.IncidentField` is not saved (its function is code) and
-  raises `TypeError`; use a `PlaneWave` or `GaussianBeam`
-  ({doc}`incident-fields`).
-- A result holds only the fields `keep_fields` asked for.
+  raises `TypeError`; use a `PlaneWave` or `GaussianBeam`, or save its
+  `IncidentField.tabulate(model, frequency)` ({doc}`custom-incident-fields`).
 
 ## Next
 

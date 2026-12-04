@@ -87,6 +87,9 @@ focal intensity 7.014e+10 W/m²
 A {py:obj}`gfem.LaguerreGaussianBeam` adds a charge ({doc}`vortex-beam-torque`);
 a {py:obj}`gfem.BesselBeam` is a cone of plane waves that crosses a stack like one.
 
+A field from your own function, a saved table of it and a gradient by its
+parameters are in {doc}`custom-incident-fields`.
+
 ## Read the total, scattered and incident fields
 
 `result.e_field(f, source)` is the total field; `part="scattered"` and
@@ -212,26 +215,6 @@ sphere absorbs 2.6990e-16 W
 That is the {term}`cross sections` absorption ({doc}`cross-sections`) in
 watts, split per region. The side must stay outside the layer.
 
-## Give the field as a function
-
-{py:obj}`gfem.IncidentField` takes `function(points, frequency) -> E`: `points`
-is `(n, 3)` in metres, `frequency` in Hz, and it returns the `(n, 3)` complex
-peak field in V/m. It is evaluated on the host with NumPy arrays, so it must
-be pure. The same wave as `"te"` above:
-
-```python
-def te_wave(points, frequency):
-    k = 2 * np.pi * frequency / 299792458.0
-    k_hat = np.array([np.sin(theta), 0.0, np.cos(theta)])
-    return np.exp(-1j * k * points @ k_hat)[:, None] * np.array([0.0, 1.0, 0.0])
-
-
-wave = gfem.IncidentField("te_function", te_wave)
-```
-
-gfem does not check that it solves Maxwell's equations. Define it in a module,
-not in `__main__`, so frequency workers can load it.
-
 ## Put the scatterer on a substrate
 
 A {py:obj}`gfem.Background` of several layers is a planar stack along $z$,
@@ -297,5 +280,3 @@ Each rule is checked before factorization and names the face and the remedy.
   {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
   multipoles still need background elements between a design and the
   truncation. Stack plane heights need a uniform sweep.
-- **Functions are not written**: a result or job with an
-  {py:obj}`gfem.IncidentField` cannot be saved.

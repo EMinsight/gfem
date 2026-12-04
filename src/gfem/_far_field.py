@@ -47,7 +47,7 @@ from gfem._field_kernels import (
 )
 from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
+from gfem._sources import CURRENTS, DIPOLES, INCIDENT, POLARIZATION, PlaneWave
 from gfem._transfer_matrix import GRAZING, StackWave, number
 from gfem.mesh import Mesh
 
@@ -511,7 +511,7 @@ def _normalization(
         s = result.s[name, name]
         accepted = 1.0 - jnp.abs(jnp.asarray(s)[np.asarray(rows)]) ** 2
         return accepted, jnp.ones(len(rows)), None
-    if isinstance(source, DIPOLES):
+    if isinstance(source, (*DIPOLES, *CURRENTS)):
         emitted = jnp.asarray(result.emitted_power[name])[np.asarray(rows)]
         return emitted, emitted, None
     peak = _incident.amplitude(source)

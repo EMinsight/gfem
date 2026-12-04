@@ -783,7 +783,8 @@ Power flow
 Incident field
   The field a {term}`source` would have in the {term}`background stack` alone,
   with no {term}`scatterer`: a plane wave, a Gaussian beam or a field given by a
-  function (`gfem.PlaneWave`, `gfem.GaussianBeam`, `gfem.IncidentField`). See {doc}`recipes/incident-fields`.
+  function (`gfem.PlaneWave`, `gfem.GaussianBeam`, `gfem.IncidentField`), which
+  `gfem.IncidentField.tabulate` saves as values on the mesh. See {doc}`recipes/incident-fields`.
 
 Incidence layer
   The layer of the {term}`background stack` a plane wave comes from: the
@@ -797,8 +798,8 @@ Scatterer
 
 Source
   A {term}`driven problem`'s excitation that is not a {term}`port`: an
-  {term}`incident field` or a {term}`point dipole` (`Driven(sources=...)`). It
-  adds a column to the solve (a point dipole adds none under
+  {term}`incident field`, a {term}`point dipole` or a {term}`current source`
+  (`Driven(sources=...)`). It adds a column to the solve (none under
   `Driven(source_fields=False)`, which reads its {term}`port waves <Port wave>`
   by reciprocity) and is never part of the device. See {doc}`tutorials/nanosphere`.
 
@@ -817,9 +818,14 @@ Point dipole
   An electric or magnetic point current at one position
   (`gfem.ElectricDipole`, `gfem.MagneticDipole`). See {doc}`recipes/point-dipoles`.
 
+Current source
+  A uniform current on a straight segment or a parallelogram
+  (`gfem.LineCurrent`, `gfem.SurfaceCurrent`), one {term}`source` column like a
+  {term}`point dipole`. See {doc}`recipes/line-and-surface-currents`.
+
 Emitted power
-  The time-averaged power a {term}`point dipole` gives the field
-  (`DrivenResult.emitted_power`): what it radiates plus what nearby lossy
+  The time-averaged power a {term}`point dipole` or a {term}`current source`
+  gives the field (`DrivenResult.emitted_power`): what it radiates plus what nearby lossy
   materials absorb. See {doc}`tutorials/nanosphere`.
 
 Cross sections

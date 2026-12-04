@@ -62,11 +62,14 @@ LIMITS = {
         "test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable",
         "test_the_stack_planes_are_refused_beside_an_adaptive_incident_field",
     ),
-    "Functions are not written": (
-        "test_a_result_of_an_incident_function_cannot_be_written",
-        "test_an_incident_field_cannot_be_written",
-        "test_a_job_with_an_incident_field_cannot_be_written",
-    ),
+}
+#: Refusals of test_incident_solve.py that the custom-incident-fields page holds
+#: under its own Limits (a function, its table and the port waves alone).
+ON_CUSTOM_PAGE = {
+    "test_a_result_of_an_incident_function_cannot_be_written",
+    "test_an_adaptive_incident_field_is_refused_by_source_fields_false",
+    "test_reciprocal_incident_gradients_under_ranks_are_refused",
+    "test_reciprocal_incident_plane_heights_are_refused",
 }
 #: What makes a test name a refusal.
 REFUSING = re.compile(r"refused|not_differentiable|cannot_be_written|do_not_take")
@@ -110,21 +113,6 @@ def test_the_absorbed_power_is_the_cross_section_s(ran, tmp_path, monkeypatch):
     xs = gfem.cross_sections(namespace["result"], "te", model=namespace["model"])
     absorbed = float(xs.absorption[0] * xs.intensity[0])
     assert float(namespace["absorbed"]) == pytest.approx(absorbed, rel=1e-10, abs=0)
-
-
-def test_the_page_s_function_is_its_plane_wave(page):
-    (block,) = [b for b in dp.blocks(page, "python") if "def te_wave" in b]
-    namespace = {"np": np, "gfem": gfem, "theta": np.radians(30)}
-    exec(compile(block, str(PAGE), "exec"), namespace)  # noqa: S102
-    wave = gfem.PlaneWave("te", theta=np.radians(30), phi=0.0, polarization="TE")
-    points = np.random.default_rng(1).uniform(-1e-6, 1e-6, (7, 3))
-    background = gfem.Background([gfem.Material()])
-    f = 3e14
-    np.testing.assert_allclose(
-        namespace["te_wave"](points, f),
-        incident._incident.values(wave, background, points, f),
-        rtol=1e-12,
-    )
 
 
 def test_the_page_states_the_contact_limit(page):
@@ -192,5 +180,5 @@ def test_each_refusal_test_has_its_limit_on_the_page():
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and REFUSING.search(node.name)
         }
-    mapped = {name for names in LIMITS.values() for name in names}
+    mapped = {name for names in LIMITS.values() for name in names} | ON_CUSTOM_PAGE
     assert sorted(refusals - mapped) == []
