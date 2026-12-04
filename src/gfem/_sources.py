@@ -763,6 +763,11 @@ class IncidentField:
     it still pickles for frequency workers, which need ``jax.numpy`` imported
     at module level of that module.
 
+    Two incident fields are equal when their name, parameters and ``function``
+    are: ``function`` is compared by identity, so pass a module-level function
+    (a lambda, or a `functools.partial` rebuilt at each call, is a new function
+    each time and misses the solve cache).
+
     The field must be a solution of Maxwell's equations in the background
     stack (``Model(background=...)``) at that frequency: gfem does not check
     it. Its node-coordinate gradient (``jax.grad`` by ``mesh.nodes``)
@@ -982,6 +987,10 @@ class TabulatedIncidentField:
     the model's background stack, which gfem does not check, and a
     `gfem.Driven` solve of it takes ``intensity=`` where a measurement needs
     one.
+
+    Its arrays are compared by identity, not by value: a table rebuilt by
+    another `gfem.IncidentField.tabulate` call is a new table and a solve of
+    it traces again.
 
     It is bound to the mesh, the order and the frequencies it was tabulated
     on: the solve refuses (``ValueError``, before any factorization) another
@@ -1338,7 +1347,8 @@ def _frozen_key(source: Any) -> tuple | None:
     return (
         type(source).__name__,
         source.name,
-        *(np.asarray(leaf, float).tobytes() for leaf in leaves),
+        # + 0.0 turns -0.0 into 0.0: equal sources must have equal bytes
+        *((np.asarray(leaf, float) + 0.0).tobytes() for leaf in leaves),
         getattr(source, "sides", None),
     )
 
