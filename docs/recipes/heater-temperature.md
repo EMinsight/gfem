@@ -123,11 +123,18 @@ for x0, x1, y0, y1, value in (
     (-0.25, 0.25, 0.0, 0.22, 90.0),  # core
     (-1.0, 1.0, 2.22, 2.36, 28.0),  # heater
 ):
-    k[np.ix_((y >= y0 * 1e-6) & (y <= y1 * 1e-6), (x >= x0 * 1e-6) & (x <= x1 * 1e-6))] = value
+    k[
+        np.ix_((y >= y0 * 1e-6) & (y <= y1 * 1e-6), (x >= x0 * 1e-6) & (x <= x1 * 1e-6))
+    ] = value
 dt_dy, dt_dx = np.gradient(temperature.values, y, x)
 flux = gfem.FieldSample(
     np.stack([-k * dt_dx, -k * dt_dy, 0 * k], axis=-1),
-    x=x, y=y, z=temperature.z, dims=temperature.dims, quantity="q", unit="W/m^2",
+    x=x,
+    y=y,
+    z=temperature.z,
+    dims=temperature.dims,
+    quantity="q",
+    unit="W/m^2",
 )
 ```
 
@@ -142,7 +149,10 @@ fig, ax = plt.subplots(layout="constrained")
 image = gfem.plot.field(temperature, ax=ax)
 image.colorbar.set_label("temperature (K)")
 gfem.plot.arrows(flux, ax=ax)
-for x0, y0, width, height in ((-0.25e-6, 0, 0.5e-6, 0.22e-6), (-1e-6, 2.22e-6, 2e-6, 0.14e-6)):
+for x0, y0, width, height in (
+    (-0.25e-6, 0, 0.5e-6, 0.22e-6),
+    (-1e-6, 2.22e-6, 2e-6, 0.14e-6),
+):
     ax.add_patch(Rectangle((x0, y0), width, height, fill=False, lw=0.8))
 ax.set_aspect("equal")
 plt.show()

@@ -133,7 +133,9 @@ sweep = gfem.solve(
 )
 swept = gfem.cross_sections(sweep, "te", model=model)
 dense = np.linspace(0.7e-6, 1.5e-6, 81)
-mie_curves = np.pi * radius**2 * np.array([mie(4 - 1j, 2 * np.pi * radius / w) for w in dense]).T
+mie_curves = (
+    np.pi * radius**2 * np.array([mie(4 - 1j, 2 * np.pi * radius / w) for w in dense]).T
+)
 ```
 
 ```python
@@ -142,9 +144,22 @@ import matplotlib.pyplot as plt
 plt.style.use("gfem.plot.light")
 fig, ax = plt.subplots(layout="constrained")
 for name in ("extinction", "absorption", "scattering"):
-    ax.plot(wavelength * 1e6, np.asarray(getattr(swept, name)) * 1e12, "o-", markersize=4, label=name)
+    ax.plot(
+        wavelength * 1e6,
+        np.asarray(getattr(swept, name)) * 1e12,
+        "o-",
+        markersize=4,
+        label=name,
+    )
 for row, curve in enumerate(mie_curves):
-    ax.plot(dense * 1e6, curve * 1e12, "--", color="#262626", lw=0.9, label="Mie" if row == 0 else None)
+    ax.plot(
+        dense * 1e6,
+        curve * 1e12,
+        "--",
+        color="#262626",
+        lw=0.9,
+        label="Mie" if row == 0 else None,
+    )
 ax.set(xlabel="wavelength (µm)", ylabel="cross section (µm$^2$)", ylim=(0, None))
 ax.legend()
 plt.show()

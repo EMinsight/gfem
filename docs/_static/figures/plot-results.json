@@ -54,16 +54,16 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -10103.094066417887,
-   "vmax": 10103.094066417887,
+   "vmin": -10103.094066418254,
+   "vmax": 10103.094066418254,
    "norm": "linear",
-   "data_max": 10103.094066417887,
+   "data_max": 10103.094066418254,
    "complex": true,
    "decades_span": null,
    "floor": null,
    "label": "Re Ez (V/m)",
-   "drawn_vmin": -10103.094066417887,
-   "drawn_vmax": 10103.094066417887
+   "drawn_vmin": -10103.094066418254,
+   "drawn_vmax": 10103.094066418254
   }
  ],
  "vectors": [
