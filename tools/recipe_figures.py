@@ -615,21 +615,25 @@ def docs_matplotlib(height):
 def captured_shows(code=""):
     """Collect what ``plt.show()`` and ``Plotter.show()`` show, in call order.
 
-    ``plt.show()`` becomes a no-op that appends each figure not shown yet; with
+    ``plt.show()`` becomes a no-op that appends each figure not shown yet and not
+    open before the block started (a figure the page left open is not the draw
+    block's); with
     PyVista loaded it goes off-screen and ``Plotter.show()`` appends the plotter and
     returns (PyVista is loaded here when ``code``, the block about to run, names it,
     so that the block's own import finds ``show`` already replaced). Yields the
     list, which fills as the draw block runs.
     """
     import matplotlib.pyplot as plt
+    from matplotlib._pylab_helpers import Gcf
 
     shown = []
     real_show = plt.show
+    already_open = [m.canvas.figure for m in Gcf.get_all_fig_managers()]
 
     def show(*_args, **_kwargs):
         for number in plt.get_fignums():
             fig = plt.figure(number)
-            if not any(fig is s for s in shown):
+            if not any(fig is s for s in shown + already_open):
                 shown.append(fig)
 
     plt.show = show
