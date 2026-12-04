@@ -17,6 +17,7 @@ form (the closed forms are `periodic_cases.fresnel_admittance`).
 import dataclasses
 import math
 
+import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
@@ -192,7 +193,7 @@ EPS_METAL = -9.8 - 0.3j
 #: real part is not passive for `MaterialField`. A Drude term with plasma
 #: frequency 1e15 Hz and damping 1e13 Hz is -10.11 - 0.37 i at 1 um.
 METAL_LAW = gfem.PermittivityLaw(
-    terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
+    terms=(gfem.Drude(plasma_frequency=1e15, damping=1e13),)
 )
 #: The metal layer, um: 1 / Re gamma = 0.05 um is the skin depth, 10 cells
 #: of 0.01 um cover two of them.
@@ -270,7 +271,7 @@ def grating_limit(tmp_path_factory):
     out = []
     for im in (0.0, EPS_IM, 2 * EPS_IM):
         sub = (
-            gfem.MaterialField(eps_r=F2_EPS - 1j * im)
+            gfem.MaterialField(eps_r=jnp.asarray(F2_EPS - 1j * im))
             if im
             else gfem.Material(eps_r=F2_EPS)
         )
@@ -345,7 +346,7 @@ F2_POWER_TOL = 3e-5 + gfem.SolverOptions().floquet_order_tolerance
 def grating_power(tmp_path_factory):
     mesh = pc.f2_mesh(tmp_path_factory.mktemp("f2fine"), pc.F2_FINE_CELLS)
     bare = pc.f2(mesh, [], tan_delta=0.05).with_material(
-        "sub", gfem.MaterialField(eps_r=F2_EPS - 0.4j)
+        "sub", gfem.MaterialField(eps_r=jnp.asarray(F2_EPS - 0.4j))
     )
     k = bare.bloch_wave_vector("z_max", F, theta=math.radians(20), phi=0.0)
     model = _declare(bare, k)
@@ -471,7 +472,7 @@ def test_exciting_every_port_includes_the_absorbing_one(coarse):
 
 def test_a_real_negative_permittivity_is_not_implemented(si_mesh):
     # a lossless Drude term below its plasma frequency: k^2 real and negative
-    law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=1e15, damping=0.0)])
+    law = gfem.PermittivityLaw(terms=(gfem.Drude(plasma_frequency=1e15, damping=0.0),))
     bare = _stack(si_mesh, {"si": gfem.Material(eps_r=law), "air": gfem.Material()})
     with pytest.raises(NotImplementedError, match="passive material"):
         _declare(bare, None, gfem.SolverOptions(order=1))
@@ -508,7 +509,7 @@ def test_the_cell_response_refuses_an_absorbing_half_space(coarse):
 
 
 def test_a_fixed_angle_sweep_refuses_an_excited_face_that_follows_a_law(si_mesh):
-    law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=1e14, damping=1e12)])
+    law = gfem.PermittivityLaw(terms=(gfem.Drude(plasma_frequency=1e14, damping=1e12),))
     bare = _stack(si_mesh, {"si": gfem.Material(), "air": gfem.Material(eps_r=law)})
     model = _declare(bare, None, gfem.SolverOptions(order=1), frequency=(F, 1.1 * F))
     problem = gfem.Driven(
