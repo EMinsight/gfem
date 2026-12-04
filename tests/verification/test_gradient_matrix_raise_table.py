@@ -4261,9 +4261,9 @@ def _out_material_of_a_floquet_half_space(request):
     model.with_material("air", gfem.MaterialField(eps_r=jnp.ones(n)))
 
 
-def _out_traced_loss_of_a_floquet_half_space(request, name):
-    # the orders are plane waves of a lossless medium: its loss has no
-    # derivative, refused while tracing (gate 2)
+def _out_zero_loss_of_a_floquet_half_space(request, name):
+    # a zero loss is the edge of the passive set, where the rows that read grow
+    # as the square root of the loss: refused on the host, in the backward pass
     model = request.getfixturevalue("floquet_cell")
     problem = gfem.Driven(frequency=pc.F1_FREQUENCY)
 
@@ -4272,7 +4272,7 @@ def _out_traced_loss_of_a_floquet_half_space(request, name):
         m = model.with_material("air", dataclasses.replace(field, **{name: x}))
         return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
 
-    jax.make_jaxpr(jax.grad(objective))(0.01)
+    jax.grad(objective)(0.0)
 
 
 def _out_unsupported_floquet_half_space(request, material):
@@ -4286,32 +4286,25 @@ def _lossy_sub(model):
     return model.with_material("sub", gfem.Material(eps_r=2.25, tan_delta=0.1))
 
 
-def _out_real_eps_of_an_absorbing_floquet_half_space(request):
-    # an absorbing half-space: the orders are not those of the lossless medium
-    model = _lossy_sub(request.getfixturevalue("floquet_cell"))
+def _out_law_parameter_of_a_floquet_half_space(request):
+    # a dispersive half-space medium follows its law at every frequency: the
+    # law's parameters have no derivative of the orders, refused while tracing
+    model = request.getfixturevalue("floquet_cell")
     problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE"])
+    law = gfem.PermittivityLaw(
+        eps_inf=2.25,
+        terms=[
+            gfem.Lorentz(
+                delta_eps=0.5, resonance_frequency=10 * pc.F1_FREQUENCY, damping=1e12
+            )
+        ],
+    )
 
-    def objective(e):
-        field = gfem.MaterialField.uniform("sub", model.materials["sub"])
-        m = model.with_material("sub", dataclasses.replace(field, eps_r=e))
+    def objective(law):
+        m = model.with_material("sub", gfem.Material(eps_r=law))
         return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
 
-    jax.make_jaxpr(jax.grad(objective))(2.25)
-
-
-def _out_bloch_wave_vector_of_an_absorbing_floquet_half_space(request):
-    model = _lossy_sub(request.getfixturevalue("floquet_cell"))
-    k0 = 2 * np.pi * pc.F1_FREQUENCY / pc.C0
-
-    def objective(kx):
-        problem = gfem.Driven(
-            frequency=pc.F1_FREQUENCY,
-            excite=["R_TE"],
-            wave_vector=jnp.stack([kx, 0.0, 0.0]),
-        )
-        return jnp.sum(jnp.abs(gfem.solve(model, problem).s.values) ** 2)
-
-    jax.make_jaxpr(jax.grad(objective))(0.3 * k0)
+    jax.make_jaxpr(jax.grad(objective))(law)
 
 
 def _out_excited_port_behind_an_absorbing_half_space(request):
@@ -5288,29 +5281,24 @@ OUT_OF_SCOPE = [
         ),
     ),
     (
-        "driven x loss of a Floquet port's half-space",
-        lambda request: _out_traced_loss_of_a_floquet_half_space(request, "tan_delta"),
-        gfem.NonDifferentiableError,
+        "driven x loss of a Floquet port's half-space at zero loss",
+        lambda request: _out_zero_loss_of_a_floquet_half_space(request, "tan_delta"),
+        HOST,
         (
-            r"model\.materials\['air'\]\.tan_delta: the loss \(tan_delta\) of "
-            r"region 'air', the half-space behind "
-            r"Floquet surface 'z_max', has no derivative in this version"
+            r"NonDifferentiableError: the tan_delta of region 'air', the "
+            r"half-space behind Floquet surface 'z_max', has no derivative where "
+            r"the medium does not lose at every frequency"
         ),
     ),
     (
-        "driven x real eps_r of an absorbing Floquet port's half-space",
-        _out_real_eps_of_an_absorbing_floquet_half_space,
+        "driven x permittivity law of a Floquet port's half-space",
+        _out_law_parameter_of_a_floquet_half_space,
         gfem.NonDifferentiableError,
         (
-            r"eps_r of the absorbing region 'sub', the half-space behind Floquet "
-            r"surface 'z_min', has no derivative in this version"
+            r"the permittivity law's parameters of region 'sub', the half-space "
+            r"medium behind Floquet surface 'z_min', have no derivative in this "
+            r"version"
         ),
-    ),
-    (
-        "Bloch driven x absorbing Floquet port's half-space",
-        _out_bloch_wave_vector_of_an_absorbing_floquet_half_space,
-        gfem.NonDifferentiableError,
-        r"Bloch wave vector.*absorbing half-space medium",
     ),
     (
         "Floquet port x excited port behind an absorbing half-space",

@@ -560,18 +560,15 @@ RAISES_LABELS = {
         "value per element (assign `gfem.MaterialField.uniform` to differentiate "
         "its `eps_r` and `mu_r`)"
     ),
-    "driven x loss of a Floquet port's half-space": (
+    "driven x loss of a Floquet port's half-space at zero loss": (
         "Driven S-parameters, with respect to the loss tangent or the "
-        "conductivity of the half-space behind a Floquet port"
+        "conductivity of the half-space medium behind a Floquet port, or to a "
+        "complex `eps_r` or `mu_r` of it, where the medium does not lose at "
+        "every frequency (it differentiates once it absorbs)"
     ),
-    "driven x real eps_r of an absorbing Floquet port's half-space": (
-        "Driven S-parameters, with respect to the `eps_r` or `mu_r` of an "
-        "absorbing half-space behind a Floquet port, or the parameters of its "
-        "permittivity law"
-    ),
-    "Bloch driven x absorbing Floquet port's half-space": (
-        "Driven S-parameters, with respect to the Bloch wave vector, with an "
-        "absorbing half-space behind a Floquet port"
+    "driven x permittivity law of a Floquet port's half-space": (
+        "Driven S-parameters, with respect to the parameters of the "
+        "permittivity law of the half-space medium behind a Floquet port"
     ),
     "Floquet port x excited port behind an absorbing half-space": (
         "A Floquet port behind an absorbing half-space as the excited port "
