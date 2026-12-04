@@ -185,13 +185,15 @@ def _modelled_finder(face: Any, f: np.ndarray, options: Any) -> Any:
     """``wave_vector -> orders`` the solve models behind ``face``; none if lossless.
 
     Behind a lossless medium only the propagating orders carry power, and
-    `gfem.Model.propagating_orders` finds them; behind an absorbing one the
-    modelled orders do, as `gfem._floquet.modelled_orders` truncates them.
+    `gfem.Model.propagating_orders` finds them; behind an absorbing medium or
+    behind layers, where an order guided in a layer or frustrated across a gap
+    carries power the half-space medium cannot, the modelled orders do, as
+    `gfem._floquet.modelled_orders` truncates them.
     """
     from gfem._floquet import modelled_orders
     from gfem.options import SolverOptions
 
-    if not face.exterior_may_absorb:
+    if not (face.exterior_may_absorb or face.stack is not None):
         return lambda _w: set()
     options = SolverOptions() if options is None else options
 
@@ -778,10 +780,12 @@ def _check_complete(cell: Cell, places: Sequence[Any], kappas: Sequence[Any]) ->
         kt = np.asarray(kappa, float) - d0.order[0] * b1 - d0.order[1] * b2
         declared = {(d.order, d.polarization) for d in ports}
         # behind an absorbing medium an evanescent order also carries power
-        # across the face: the solve's modelled orders all need a port
+        # across the face, and behind layers one guided in a layer does: the
+        # solve's modelled orders all need a port
+        face = cell.face(surface)
         modelled = (
             set(dict(cell.results[0].modelled_orders).get(surface, ()))
-            if cell.face(surface).exterior_may_absorb
+            if face.exterior_may_absorb or face.stack is not None
             else set()
         )
         for i, f in enumerate(freqs):
