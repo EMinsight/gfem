@@ -18,9 +18,9 @@ Distributed solves:
   stack, gfem factors BDDC's coarse problem on the even layout nearest seven ranks
   per node whatever the ranks per node; at 28 ranks per node nothing changes, and
   fewer ranks per node no longer leave the coarse problem fewer ranks. On one node,
-  below 28 ranks, the coarse problem may take more ranks than before; on a stock
-  stack, switch to sequential METIS for large coarse problems
-  ({doc}`../recipes/distributed-solve`).
+  below 28 ranks, the coarse problem may take more ranks than before, and on a
+  stock stack a large coarse problem may be ordered by sequential METIS where it
+  was ordered by PT-Scotch ({doc}`../recipes/distributed-solve`).
 - **`direct` on many nodes.** The layout advice adds fewer ranks per node with
   more threads when MUMPS runs out of memory or time, and a MUMPS workspace retry
   across ranks now logs a warning that says so ({ref}`distributed-layout`).
