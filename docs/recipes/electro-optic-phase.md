@@ -156,16 +156,16 @@ fig, ax = plt.subplots(layout="constrained")
 image = gfem.plot.field(phi, ax=ax, vmin=-1.0, vmax=1.0)
 image.colorbar.set_label(r"potential $\varphi$ (V)")
 gfem.plot.arrows(static_field, ax=ax)
-for x0, width in metal_m:  # the electrodes, out of the solve
+for x0, electrode in metal_m:  # the electrodes, out of the solve
     ax.add_patch(
-        Rectangle((x0, 0.3e-6), width, 0.2e-6, fc="#c4c4c4", ec="#262626", lw=0.7)
+        Rectangle((x0, 0.3e-6), electrode, 0.2e-6, fc="#c4c4c4", ec="#262626", lw=0.7)
     )
 left, right = phi.x[0], phi.x[-1]
 ax.add_patch(Rectangle((left, 0), right - left, 0.3e-6, fill=False, lw=0.7))
 for sign in (1, -1):  # the ridge of each arm on the slab
-    c, w = sign * ridge[0], ridge[1]
-    outline = [(c - w / 2, 0.3e-6), (c - w / 2, 0.7e-6), (c + w / 2, 0.7e-6)]
-    outline += [(c + w / 2, 0.3e-6)]
+    centre, width = sign * ridge[0], ridge[1]
+    outline = [(centre - width / 2, 0.3e-6), (centre - width / 2, 0.7e-6)]
+    outline += [(centre + width / 2, 0.7e-6), (centre + width / 2, 0.3e-6)]
     ax.add_patch(Polygon(outline, closed=False, fill=False, lw=0.7))
 ax.set(xlim=(left, right), ylim=(phi.y[0], phi.y[-1]), aspect="equal")
 plt.show()
@@ -280,9 +280,10 @@ fig, ax = plt.subplots(layout="constrained")
 image = gfem.plot.field(ex, ax=ax)
 image.colorbar.set_label(r"$\mathrm{Re}\,E_x$ (MV/m)")
 gfem.plot.arrows(peak, ax=ax)
-c, w = ridge
-outline = [(peak.x[0], 0.0), (peak.x[0], 0.3e-6), (c - w / 2, 0.3e-6)]
-outline += [(c - w / 2, 0.7e-6), (c + w / 2, 0.7e-6), (c + w / 2, 0.3e-6)]
+centre, width = ridge
+outline = [(peak.x[0], 0.0), (peak.x[0], 0.3e-6), (centre - width / 2, 0.3e-6)]
+outline += [(centre - width / 2, 0.7e-6), (centre + width / 2, 0.7e-6)]
+outline += [(centre + width / 2, 0.3e-6)]
 outline += [(peak.x[-1], 0.3e-6), (peak.x[-1], 0.0)]
 ax.add_patch(Polygon(outline, closed=True, fill=False, lw=0.8))
 ax.set_aspect("equal")

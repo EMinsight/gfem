@@ -99,9 +99,9 @@ gfem.plot.field3d(
 )
 # The ceramic, a translucent body over the plane.
 tets = np.asarray(mesh.tetrahedra)[mesh.elements("design")]
-ceramic = pv.UnstructuredGrid({pv.CellType.TETRA: tets}, np.asarray(mesh.nodes))
+ceramic_body = pv.UnstructuredGrid({pv.CellType.TETRA: tets}, np.asarray(mesh.nodes))
 plotter.add_mesh(
-    ceramic.extract_surface(algorithm=None), color="lightgrey", opacity=0.25
+    ceramic_body.extract_surface(algorithm=None), color="lightgrey", opacity=0.25
 )
 plotter.set_scale(zscale=4.0)  # the line is 1 mm high: stretch it
 plotter.show()
