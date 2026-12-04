@@ -16,7 +16,9 @@ form (the closed forms are `periodic_cases.fresnel_admittance`).
 
 import dataclasses
 import math
+import re
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
@@ -557,3 +559,165 @@ def test_the_power_balance_needs_every_modelled_order_behind_an_absorbing_one(
         pytest.skip("the half-space models only its specular order")
     with pytest.raises(ValueError, match=r"without a Floquet port"):
         gfem.diffraction.power_balance(result, "z_max", polarization="TE", model=model)
+
+
+# --- the modelled orders the power balance reads ----------------------------------
+
+#: A thin absorbing half-space medium under a design layer and air (um): at
+#: p = 1 the solve models the specular order and the four first orders behind
+#: "z_min" at normal incidence, and one fewer at 30 degrees, where the (1, 0)
+#: order decays past the tolerance over the round trip to the design layer.
+THIN_LAYERS = (("low", 0.15, 2), ("mid", 0.1, 2), ("up", 0.2, 2))
+THIN_OPTIONS = gfem.SolverOptions(order=1)
+TE_COLUMN = "z_max (0, 0) TE"
+
+
+@pytest.fixture(scope="module")
+def thin_mesh(tmp_path_factory):
+    return pc.flat_cell_mesh(
+        tmp_path_factory.mktemp("thin"), list(THIN_LAYERS), LATERAL_CELLS
+    )
+
+
+def _thin_cell(mesh):
+    lossy = gfem.Material(eps_r=2.25, tan_delta=0.05)
+    return _stack(mesh, {"low": lossy, "mid": gfem.Material(), "up": gfem.Material()})
+
+
+def _modelled(model, k):
+    return {
+        p.order
+        for p in gfem.diffraction.floquet_ports(
+            model, "z_min", F, wave_vector=k, options=THIN_OPTIONS
+        )
+    }
+
+
+def _with_low_orders(model, k, orders):
+    """``model`` with the air's ports and a TE and TM port of ``orders`` on z_min."""
+    top = gfem.diffraction.floquet_ports(
+        model, "z_max", F, wave_vector=k, options=THIN_OPTIONS
+    )
+    low = [
+        gfem.FloquetPort(f"z_min {o} {pol}", "z_min", order=o, polarization=pol)
+        for o in sorted(orders)
+        for pol in POLARIZATIONS
+    ]
+    return model.replace(ports=[*top, *low])
+
+
+def _design(model, eps):
+    """``model`` with the design layer a uniform field of permittivity ``eps``."""
+    field = gfem.MaterialField.uniform("mid", model.materials["mid"])
+    return model.with_material("mid", dataclasses.replace(field, eps_r=eps))
+
+
+def _missing(orders):
+    """The message of `power_balance` for ``orders`` without ports on z_min."""
+    return "|".join(
+        re.escape(f"order {o} TE and TM on 'z_min'") for o in sorted(orders)
+    )
+
+
+def test_a_traced_interior_design_reads_the_modelled_orders(thin_mesh):
+    # the orders do not depend on a design inside the cell: under JAX the
+    # result keeps them, and the balance refuses the same incomplete port set
+    bare = _thin_cell(thin_mesh)
+    modelled = _modelled(bare, None)
+    assert len(modelled) == 5
+    problem = gfem.Driven(frequency=F, excite=[TE_COLUMN], keep_fields=False)
+    partial = _with_low_orders(bare, None, {(0, 0)})
+    eager = gfem.solve(partial, problem, options=THIN_OPTIONS)
+    assert set(dict(eager.modelled_orders)["z_min"]) == modelled
+    message = _missing(modelled - {(0, 0)})
+    with pytest.raises(ValueError, match=message):
+        gfem.diffraction.power_balance(eager, "z_max", polarization="TE", model=partial)
+    seen = []
+
+    def absorptance(eps, model):
+        designed = _design(model, eps)
+        result = gfem.solve(designed, problem, options=THIN_OPTIONS)
+        seen.append(result.modelled_orders)
+        balance = gfem.diffraction.power_balance(
+            result, "z_max", polarization="TE", model=designed
+        )
+        return jnp.sum(balance.absorptance)
+
+    with pytest.raises(ValueError, match=message):
+        jax.value_and_grad(absorptance)(1.0, partial)
+    assert seen == [eager.modelled_orders]
+    # the complete set: the traced balance is the eager one
+    full = _with_low_orders(bare, None, modelled)
+    expected = gfem.diffraction.power_balance(
+        gfem.solve(full, problem, options=THIN_OPTIONS),
+        "z_max",
+        polarization="TE",
+        model=full,
+    ).absorptance
+    value, grad = jax.value_and_grad(absorptance)(1.0, full)
+    # the traced and the eager forward assemble one matrix from values that
+    # may differ in the last bit and solve it with one factorization: S moves
+    # by cond(A) eps_mach, below 1e-12 on these cells (as the jitted forward of
+    # the unit gradient tests), and A = 1 - sum |S|^2 over 12 rows of modulus
+    # at most one moves by at most 2 x 12 x 1e-12
+    assert float(value) == pytest.approx(float(expected[0]), rel=0, abs=2.4e-11)
+    assert math.isfinite(float(grad))
+
+
+@pytest.mark.parametrize("leaf", ["wave vector", "medium"])
+def test_traced_modelled_orders_refuse_the_power_balance_by_name(thin_mesh, leaf):
+    # a traced wave vector or a traced absorbing medium makes the modelled set
+    # itself traced: the result cannot hold it, so the balance cannot check it
+    bare = _thin_cell(thin_mesh)
+    model = _with_low_orders(bare, None, _modelled(bare, None))
+
+    def absorptance(x):
+        cell, k = model, None
+        if leaf == "medium":
+            field = gfem.MaterialField.uniform("low", model.materials["low"])
+            cell = model.with_material("low", dataclasses.replace(field, tan_delta=x))
+        else:
+            k = jnp.stack([x, 0.0, 0.0])
+        problem = gfem.Driven(
+            frequency=F, wave_vector=k, excite=[TE_COLUMN], keep_fields=False
+        )
+        result = gfem.solve(cell, problem, options=THIN_OPTIONS)
+        assert dict(result.modelled_orders).get("z_min") is None
+        balance = gfem.diffraction.power_balance(
+            result, "z_max", polarization="TE", model=cell
+        )
+        return jnp.sum(balance.absorptance)
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"^power_balance: the diffraction orders the solve modelled behind "
+        r"'z_min' are traced by JAX",
+    ):
+        jax.value_and_grad(absorptance)(0.05 if leaf == "medium" else 1e5)
+
+
+def test_each_angle_of_a_sequence_needs_its_own_modelled_orders(thin_mesh):
+    # the sequence's first member models fewer orders than its second: the
+    # port set of the first is incomplete for the second
+    bare = _thin_cell(thin_mesh)
+    ks = [
+        bare.bloch_wave_vector("z_max", F, theta=math.radians(t)) for t in (30.0, 0.0)
+    ]
+    first, second = (_modelled(bare, k) for k in ks)
+    assert first < second
+    problem = [
+        gfem.Driven(frequency=F, wave_vector=k, excite=[TE_COLUMN], keep_fields=False)
+        for k in ks
+    ]
+
+    def balance(orders, members=(0, 1)):
+        model = _with_low_orders(bare, np.array(ks), orders)
+        results = [gfem.solve(model, problem[i], options=THIN_OPTIONS) for i in members]
+        return gfem.diffraction.power_balance(
+            results, "z_max", polarization="TE", model=model
+        )
+
+    balance(first, members=(0,))  # complete for the first alone
+    with pytest.raises(ValueError, match=_missing(second - first)):
+        balance(first)
+    balance(second)

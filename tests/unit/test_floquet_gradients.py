@@ -759,6 +759,38 @@ def test_effective_medium_refuses_a_traced_medium(f1_model):
     _refuses(f1_model, call, "effective_medium")
 
 
+def test_power_balance_reads_the_orders_of_a_traced_medium_on_the_host(f1_model):
+    # which orders propagate depends on the medium's value: the completeness
+    # check runs on the host, with the values JAX gives it
+    def absorptance(x):
+        model = _uniform(f1_model, "air", eps_r=x)
+        result = gfem.solve(model, PROBLEM, options=P2)
+        balance = dif.power_balance(result, "z_max", polarization="TE", model=model)
+        return jnp.sum(balance.absorptance)
+
+    value, grad = jax.value_and_grad(absorptance)(1.0)
+    eager = dif.power_balance(
+        gfem.solve(f1_model, PROBLEM, options=P2),
+        "z_max",
+        polarization="TE",
+        model=f1_model,
+    ).absorptance
+    # the traced forward is the Material forward to CROSS relative on S, and
+    # A = 1 - sum |S|^2 over four rows of modulus at most one moves by at most
+    # 2 x 4 x CROSS
+    assert float(value) == pytest.approx(float(eager[0]), rel=0, abs=8 * CROSS)
+    assert math.isfinite(float(grad))
+    # eps 7 in the air: lambda / sqrt(7) = 0.378 um is below the 0.4 um period,
+    # so the first orders propagate there, without ports
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=re.escape(
+            "power_balance: Diffraction order (-1, 0) TE and TM on 'z_max'"
+        ),
+    ):
+        jax.value_and_grad(absorptance)(7.0)
+
+
 PROBLEM_BOTH = gfem.Driven([F0], excite=list(EXCITE))
 
 
