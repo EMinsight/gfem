@@ -42,11 +42,21 @@ pytestmark = pytest.mark.verification
 OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
 UM = fsc.UM
 A, B, LENGTH, H = 0.3, 0.3, 2.0, 0.1
-#: The step of every node difference, m.
+#: The step of every node difference, m. The objectives are normalised to 1 at
+#: the design, their solves carry a relative error delta ~ 1e-13 (a direct
+#: solve of conditioning ~1e3 at order 3), so the five-point formula's
+#: round-off is about 1.5 delta / h = 1.5e-4 per unit objective at h = 1e-9 m,
+#: and its truncation h^4 f^(5) / 30 is below 1e-9 of the derivative for a
+#: scale of variation of the load of one element (1e-7 m). A smaller step
+#: raises the first, a larger one the second; this one balances them below the
+#: gate.
 NODE_STEP = 1e-9
-#: Relative gate on a directional derivative against its difference (see the
-#: derivation at the end of this file's measurements).
-RTOL = 3e-6
+#: Relative gate on a directional derivative against its difference, taken
+#: against the largest derivative of the three directions. The round-off above
+#: over the smallest of those (about 1e3 per unit objective) is 1.5e-7; the
+#: worst measured error of the twelve checks is 1.5e-7 (oblique line, waves by
+#: reciprocity) and the gate is three times that.
+RTOL = 5e-7
 #: Distance (m) under which a node counts as near the source.
 NEAR = 0.15 * UM
 
@@ -233,5 +243,4 @@ def test_node_gradients_of_a_current_meet_differences(guide, name, kind, source_
     # each against the largest derivative: a direction nearly orthogonal to
     # the gradient has a derivative the round-off of the objective swamps
     error = np.abs(got - want) / np.abs(want).max()
-    print(name, kind, source_fields, "error", error, "got", got)  # noqa: T201
     assert error.max() <= RTOL
