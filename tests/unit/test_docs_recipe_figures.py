@@ -15,6 +15,7 @@ are the site's, and that the files stay within their size caps.
 """
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -2592,3 +2593,18 @@ def test_a_3d_draw_block_is_cached_drawn_once_and_saved_as_stills_and_a_scene(
     assert sidecar["sources"] == runner.sources_now("t")
     assert (figures / "t-light.vtksz").stat().st_size <= MAX_SCENE
     assert runner.stale("t") == []
+
+
+def test_a_page_with_doubled_carriage_returns_reads_as_the_same_page(
+    tmp_path, monkeypatch
+):
+    # A page converted to CRLF twice (a Windows text-mode write of a CRLF page) ends
+    # its lines in CR CR LF; the fence patterns need LF, so it must read as the page.
+    runner = _runner()
+    _synthetic(runner, monkeypatch, tmp_path, "2")
+    page_file = tmp_path / "recipes" / "t.md"
+    lf = page_file.read_bytes()
+    page_file.write_bytes(lf.replace(b"\n", b"\r\r\n"))
+    assert runner.read_text(page_file) == lf.decode("utf-8")
+    assert runner.file_hash(page_file) == hashlib.sha256(lf).hexdigest()
+    assert runner.plan(runner.metadata("t"), runner.read_text(page_file))

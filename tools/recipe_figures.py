@@ -92,6 +92,10 @@ KEPT = []
 WIDTH_IN = 6.25  # in: the figure column (gfem_recipe_figures.WIDTH_IN)
 DOCS_STYLES = ("gfem.plot.light", "gfem.plot.dark")
 _DIRECTIVE = re.compile(r"^(?:```|:::)\{recipe-figure\}[ \t]+(\S+)", re.MULTILINE)
+# A line end is ``\n``, ``\r\n``, or ``\r\r\n`` (a ``\n`` file converted twice, as a
+# Windows text-mode write of an already converted file does); a stray ``\r`` left
+# before the newline would break every ``^...\n`` pattern of the page parsers.
+_LINE_END = re.compile(rb"\r+\n")
 
 
 # --- what a stem is: its script read as data, its page -------------------------------
@@ -104,12 +108,13 @@ def stems():
 
 def read_text(path):
     r"""A file's text with line endings read as ``\\n`` (a Windows checkout agrees)."""
-    return Path(path).read_bytes().decode("utf-8").replace("\r\n", "\n")
+    return _LINE_END.sub(b"\n", Path(path).read_bytes()).decode("utf-8")
 
 
 def file_hash(path):
     r"""The sha256 of a file's bytes, line endings read as ``\\n``."""
-    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    data = _LINE_END.sub(b"\n", Path(path).read_bytes())
+    return hashlib.sha256(data).hexdigest()
 
 
 def blocks_hash(blocks):
