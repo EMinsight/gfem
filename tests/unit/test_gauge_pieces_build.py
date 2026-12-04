@@ -6,17 +6,67 @@ piece equals, entry for entry, the one the full-pattern matrix of the piece
 gives through the submatrix formula.
 """
 
+from pathlib import Path
+
+import ngsolve as ngs
 import numpy as np
 import pytest
 import scipy.sparse as sp
 import structured_meshes as sm
-from test_fixed_pieces import _split_pieces
-from test_gauge_basis import CPW, _line, _line_mesh
+from netgen.csg import unit_cube
 
 import gfem
 from gfem._engine import driven, gauge
 from gfem._linalg import pieces as piece_sums
 from gfem._linalg.gauge import GaugedPieces
+
+L, W, H = 10.0, 2.0, 1.0  # mm
+CPW = Path(__file__).parents[2] / "docs/tutorials/data/cpw.msh"
+
+
+def _line_mesh(tmp):
+    path = tmp / "line.msh"
+    sm.write_msh22(path, sm.strip_line(L, W, H, (10, 1, 1)))
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def _line(mesh, boundaries=()):
+    return gfem.Model(
+        mesh,
+        materials={"dielectric": gfem.Material(eps_r=4.0)},
+        boundaries=[gfem.PEC("bottom"), gfem.PEC("top"), *boundaries],
+        ports=[
+            gfem.LumpedPort("p1", "port1", "+z"),
+            gfem.LumpedPort("p2", "port2", "+z"),
+        ],
+    )
+
+
+def _split_pieces():
+    """Two split volume pieces (one positions array) and a surface piece, kept."""
+    mesh = ngs.Mesh(unit_cube.GenerateMesh(maxh=0.5))
+    space = ngs.H1(mesh, order=2, complex=True)
+    region = ngs.IfPos(ngs.x - 0.5, 1 + 0.5j, 0)
+    store = piece_sums.KeptParts()
+
+    def build():
+        fixed = [
+            piece_sums.FixedPart(
+                store, "stiffness", "d", lambda u, v: ngs.grad(u) * ngs.grad(v) * ngs.dx
+            ),
+            piece_sums.FixedPart(store, "mass", "d", lambda u, v: u * v * ngs.dx),
+            None,
+        ]
+        varying = [
+            lambda u, v: region * ngs.grad(u) * ngs.grad(v) * ngs.dx,
+            lambda u, v: region * u * v * ngs.dx,
+            lambda u, v: u * v * ngs.ds(),
+        ]
+        assembled = piece_sums.AssembledPieces(space, varying, fixed=fixed)
+        return assembled, assembled.pattern
+
+    build()  # the digest's first sight: nothing kept
+    return build()
 
 
 @pytest.fixture(scope="module")
