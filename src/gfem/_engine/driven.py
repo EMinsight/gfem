@@ -2798,6 +2798,7 @@ class DrivenRule:
                 or nodes
                 or planes
                 or polarized
+                or currents
                 or (self.reciprocal and ct_w is not None)
                 or (self.incident and port_pass.active)
                 or (frequency and self.dipoles)

@@ -62,56 +62,69 @@ def _guide(path):
 
 
 #: The step of a position difference, m. The objectives are normalised to 1 at
-#: the design and their solves carry a relative error delta ~ 2e-13 (a direct
-#: solve of conditioning ~1e3 at order 3, times the double-precision epsilon),
-#: so the five-point formula's round-off is 1.5 delta / h = 3e-4 per unit
-#: objective at h = 1e-9 m, and its truncation h^4 f^(5) / 30 is below
-#: 1e-9 of the derivative for a scale of variation of the load of one element
-#: (1e-7 m).
-POSITION_STEP = 1e-9
+#: the design and their solves carry a relative error delta, measured at 3e-14
+#: (the largest error of a central difference below, 2.7e-4 at this step, is
+#: 1.5 delta / h) and taken as 1e-13 here (a direct solve of conditioning ~1e3
+#: at order 3 times the double-precision epsilon is 2e-13 at worst). The
+#: five-point formula's round-off is then 1.5 delta / h = 5e-4 per unit
+#: objective at h = 3e-10 m. Its truncation h^4 f^(5) / 30 is, for a scale of
+#: variation of the load of about 5e-8 m (a step of 1e-9 left a relative error
+#: of 6e-9 on the derivative along a line's axis, which (h/l)^4 / 30 gives for
+#: l = 5e-8), 4e-11 of the derivative here.
+POSITION_STEP = 3e-10
 #: The step of an amplitude difference (A or A/m): the objective is a
-#: polynomial of degree 2 in the amplitude (the power) and in the real and
-#: imaginary parts, which the five-point formula differentiates without
+#: polynomial of degree 2 in the amplitude (the power) or of degree 1 (the
+#: waves' projection), which the five-point formula differentiates without
 #: truncation, so the step only has to lift the difference above round-off:
-#: 1.5 delta / h = 3e-12 at h = 0.1.
+#: 1.5 delta / h = 1.5e-12 at h = 0.1.
 AMPLITUDE_STEP = 0.1
 #: The relative error of a solved objective, see `POSITION_STEP`.
-DELTA = 2e-13
+DELTA = 1e-13
 #: Absolute gate on a derivative of an objective normalised to 1: three times
-#: the five-point formula's round-off, 1.5 delta / h, of the step used.
-#: Truncation adds 1e-9 of the derivative (position) or nothing (amplitude),
-#: carried by the relative term.
+#: the round-off of the difference, ``L1 delta / h`` with ``L1`` the sum of the
+#: absolute weights of its formula times h: 1.5 for the five-point central
+#: formula and 128 / 12 for the one-sided one (a sheet in a face plane, the
+#: mean of two sides). The truncation (4e-11 of the derivative for a position,
+#: none for an amplitude) is in the relative term.
 ROUNDOFF = {
-    "position": 3 * 1.5 * DELTA / POSITION_STEP,
+    "central": 3 * 1.5 * DELTA / POSITION_STEP,
+    "one-sided": 3 * (128 / 12) * DELTA / POSITION_STEP,
     "amplitude": 3 * 1.5 * DELTA / AMPLITUDE_STEP,
 }
-#: Relative gate on a derivative: the truncation of the step above times a
-#: factor 10 for the variation of the load across an element face.
+#: Relative gate on a derivative: 250 times the truncation of the step above,
+#: for the unknown scale of variation across element faces.
 RTOL = 1e-8
-#: Relative gate of the translation identity: both sides are the same
-#: derivative from two code paths (the node gradient's operator terms cancel
-#: over a uniform translation, the position gradient has none), so they agree
-#: to the solver's error delta times the cancellation of the node sum, whose
-#: terms exceed the result by at most the conditioning (1e3): 2e-13 * 1e3 = 2e-10,
-#: and the gate is 50 times that.
+#: Relative gate of the translation identity, against the largest of the three
+#: components: both sides are the same derivative from two code paths. The
+#: node gradient's operator terms cancel over a uniform translation, so the
+#: two agree to the solver's error delta times the ratio of the node terms'
+#: size to the result: the node terms of this guide are up to ~1e4 per unit
+#: objective, the result of a sheet in a face plane is ~1 (and the largest
+#: measured difference is 2e-9 of it, 1e-12 to 1e-9 for the other sources),
+#: so delta * 1e4 = 1e-9; the gate is 10 times that.
 TRANSLATION_RTOL = 1e-8
 
-SIDES = ((A * UM, 0.0, 0.0), (0.0, B * UM, 0.0))
+SIDES = {
+    "on": ((0.2 * UM, 0.0, 0.0), (0.0, 0.2 * UM, 0.0)),
+    "off": ((A * UM, 0.0, 0.0), (0.0, B * UM, 0.0)),
+}
 #: Each source's parameters: ``(kind, p0)``, ``p`` = ``start, end, re, im`` of
 #: a line or ``corner, re(K), im(K)`` of a sheet.
 DESIGN = {
-    # along the grid's z edges at (0.1, 0.1), edge middle to edge middle
+    # along the grid's y edges at (x, z) = (0.1, 0.5) um, edge middle to edge
+    # middle: a z-directed line would not couple to the guide's TEM wave, and
+    # its port waves would be round-off
     "edges": (
         "line",
-        [0.1 * UM, 0.1 * UM, 0.45 * UM, 0.1 * UM, 0.1 * UM, 0.85 * UM, 0.8, -0.3],
+        [0.1 * UM, 0.05 * UM, 0.5 * UM, 0.1 * UM, 0.25 * UM, 0.5 * UM, 0.8, -0.3],
     ),
-    # across faces and through elements, ending on the plates
     "oblique": (
         "line",
         [0.11 * UM, 0.0, 0.43 * UM, 0.17 * UM, B * UM, 0.59 * UM, 0.8, -0.3],
     ),
-    # in the grid's plane z = 1.0 um, inside the guide's section
-    "on": ("sheet", [0.05 * UM, 0.05 * UM, 1.0 * UM, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+    # in the grid's plane z = 0.7 um (off the guide's centre, where the waves
+    # of the two ports would cancel), inside the guide's section
+    "on": ("sheet", [0.05 * UM, 0.05 * UM, 0.7 * UM, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
     # off every face plane of the grid, across the section
     "off": ("sheet", [0.0, 0.0, 1.037 * UM, 0.0, 0.6, 0.0, 0.0, -0.8, 0.0]),
 }
@@ -120,7 +133,7 @@ DESIGN = {
 #: the section stays across it), and the line along edges slides along them;
 #: the normal component of a density is not a tangent current.
 MOVED = {
-    "edges": {"start.z": 2, "end.z": 5, "current.re": 6, "current.im": 7},
+    "edges": {"start.y": 1, "end.y": 4, "current.re": 6, "current.im": 7},
     "oblique": {
         "start.x": 0,
         "start.z": 2,
@@ -166,7 +179,7 @@ def _source(name, p):
             name, start=p[0:3], end=p[3:6], current=p[6] + 1j * p[7]
         )
     return gfem.SurfaceCurrent(
-        name, corner=p[0:3], sides=SIDES, density=p[3:6] + 1j * p[6:9]
+        name, corner=p[0:3], sides=SIDES[name], density=p[3:6] + 1j * p[6:9]
     )
 
 
@@ -178,11 +191,24 @@ def _result(model, name, p, *, source_fields):
 
 
 def _scales(model, name):
+    """The power (W) and the port waves of the design: the objectives' references."""
     p0 = np.array(DESIGN[name][1])
     result = _result(model, name, p0, source_fields=True)
     return (
         float(result.emitted_power[name][0]),
-        float(np.sum(np.abs(np.asarray(result.port_waves)) ** 2)),
+        np.asarray(result.port_waves),
+    )
+
+
+def _waves(result, reference):
+    """The waves' projection on the design's, 1 at the design.
+
+    It follows the phase of the waves, which a sheet's magnitude does not (a
+    sheet across the guide emits the same power wherever it sits along it).
+    """
+    ref = jnp.asarray(reference)
+    return jnp.real(jnp.sum(jnp.conj(ref) * result.port_waves)) / jnp.sum(
+        jnp.abs(ref) ** 2
     )
 
 
@@ -193,7 +219,7 @@ def _objective(model, name, kind, *, source_fields):
         result = _result(model, name, p, source_fields=source_fields)
         if kind == "power":
             return result.emitted_power[name][0] / scale[0]
-        return jnp.sum(jnp.abs(result.port_waves) ** 2) / scale[1]
+        return _waves(result, scale[1])
 
     return objective
 
@@ -248,7 +274,10 @@ def test_current_parameter_gradients_meet_differences(guide, name, kind, source_
         difference = _one_sided if sheet_on_face else _central
         want = difference(objective, p0, i, h)
         error = abs(grad[i] - want)
-        gate = ROUNDOFF["amplitude" if amplitude else "position"] + RTOL * abs(want)
+        formula = (
+            "amplitude" if amplitude else ("one-sided" if sheet_on_face else "central")
+        )
+        gate = ROUNDOFF[formula] + RTOL * abs(want)
         worst[label] = (error, gate, grad[i], want)
         assert error <= gate, (label, worst[label])
     # the derivatives are not all trivially zero
@@ -274,7 +303,7 @@ def test_translating_every_node_is_minus_moving_the_source(
         result = _result(moved, name, p, source_fields=source_fields)
         if kind == "power":
             return result.emitted_power[name][0] / scale[0]
-        return jnp.sum(jnp.abs(result.port_waves) ** 2) / scale[1]
+        return _waves(result, scale[1])
 
     gx, gp = _alone(lambda xp: jax.grad(objective, argnums=(0, 1))(*xp), (x0, p0))
     by_nodes = np.asarray(gx).sum(axis=0)
