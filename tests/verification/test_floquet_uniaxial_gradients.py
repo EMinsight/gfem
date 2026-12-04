@@ -99,8 +99,8 @@ class _Cell:
         self.theta = theta
         self.pol = pol
         self.k = np.asarray(self._wave_vector(theta, pol), float)
-        # every modelled order of both faces, and the specular order in both
-        # polarizations even where neither propagates
+        # every modelled order of both faces (the specular pair where nothing
+        # propagates)
         ports = [
             port
             for surface in ("z_max", "z_min")
@@ -112,13 +112,6 @@ class _Cell:
                 options=SERIAL,
                 offset=offset,
             )
-        ]
-        named = {p.name for p in ports}
-        ports += [
-            gfem.FloquetPort(name, surface, order=(0, 0), polarization=p, offset=offset)
-            for surface in ("z_max", "z_min")
-            for p in POLARIZATIONS
-            if (name := f"{surface} (0, 0) {p}") not in named
         ]
         self.model = bare.replace(ports=ports)
         self._memo: dict = {}

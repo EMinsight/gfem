@@ -64,8 +64,8 @@ def _model(mesh, medium, incident=1.0):
 def _declare(model, k):
     """``model`` with every modelled order of both faces, in TE and TM.
 
-    The specular order is declared in both polarizations even where neither
-    propagates, so a total reflection keeps its evanescent order in the solve.
+    Where no order propagates behind a face, `floquet_ports` declares the
+    specular pair, so a total reflection keeps its evanescent order.
     """
     ports = [
         port
@@ -73,13 +73,6 @@ def _declare(model, k):
         for port in gfem.diffraction.floquet_ports(
             model, surface, F, wave_vector=k, options=OPTIONS
         )
-    ]
-    named = {port.name for port in ports}
-    ports += [
-        gfem.FloquetPort(name, surface, order=(0, 0), polarization=pol)
-        for surface in ("z_max", "z_min")
-        for pol in POLARIZATIONS
-        if (name := f"{surface} (0, 0) {pol}") not in named
     ]
     return model.replace(ports=ports)
 
@@ -121,8 +114,7 @@ def _entries(mesh, p, theta, phi, pol, *, incident=1.0):
     kt = float(np.linalg.norm(k))
     return (
         complex(s[column, column][0]),
-        # no port at the far face where the order propagates in neither polarization
-        complex(s[low, column][0]) if low in s.ports else complex("nan"),
+        complex(s[low, column][0]),
         kt,
     )
 
@@ -222,6 +214,10 @@ def test_a_plain_face_past_its_light_cone_totally_reflects(dense_mesh, pol):
     c11, _ = _closed(ISOTROPIC, kt, pol, incident=DENSE)
     assert abs(c11) == pytest.approx(1.0, rel=1e-12, abs=0)
     assert abs(complex(s[column, column][0]) - c11) <= DENSE_TOL
+    # a row reads exactly 0 where its order carries no power across a lossless
+    # face (Re Y = 0): the port's row factor is held at zero, not computed
+    for row in ("z_min (0, 0) TE", "z_min (0, 0) TM"):
+        assert complex(s[row, column][0]) == 0
 
 
 # --- a lossy transverse-isotropic medium ---------------------------------------------

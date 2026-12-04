@@ -10,6 +10,7 @@ Free-space scattering:
 Periodic surfaces:
 
 - **Behind a Floquet face.** The half-space medium may absorb, be uniaxial about the normal, or sit behind a `Background` stack. Behaviour change: a `background=` with an interface beyond a Floquet face is now read as its exterior, not ignored ({doc}`../recipes/floquet-ports`).
+- **Total reflection at a Floquet face.** Where no order propagates, `floquet_ports` now declares the specular TE and TM pair. It declared none, so the face became a magnetic wall and the reflection phase was wrong ({doc}`../recipes/floquet-ports`).
 
 Results and files:
 

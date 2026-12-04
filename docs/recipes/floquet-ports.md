@@ -145,14 +145,15 @@ plt.show()
 :::
 
 - `gfem.diffraction.floquet_ports(model, face, f)` declares a TE and a TM port
-  of every propagating order, named `"top (0, 0) TE"`.
+  of every propagating order (the specular one if none), named
+  `"top (0, 0) TE"`.
 - `result.diffraction_orders[name]` gives each port's `wave_vector`, `gamma`,
   `propagating` and angles ({py:obj}`gfem.DiffractionOrderResult`).
 - A propagating order with no port is absorbed but missing from S:
   {py:obj}`gfem.UnrequestedOrderWarning` names it.
 - Evanescent orders need no port: gfem keeps those reaching the face with over
   `SolverOptions.floquet_order_tolerance` (1e-4) of their amplitude;
-  {py:obj}`gfem.FloquetOrderCapWarning` says how far to move the face.
+  {py:obj}`gfem.FloquetOrderCapWarning` names the remedy.
 
 ## Oblique incidence and a fixed angle across a band
 

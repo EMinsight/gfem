@@ -84,6 +84,12 @@ def floquet_ports(
     ``floquet_order_tolerance`` of the solve): pass the options the problem
     is solved with.
 
+    Where no order propagates (a total reflection), the specular order is
+    declared all the same: a face without ports would be a perfect magnetic
+    conductor, while the evanescent specular order keeps the decaying field
+    behind the face. Its S entries read zero, as of any order that carries
+    no power.
+
     Args:
         model: A periodic cell (`gfem.Model`).
         surface: An open face of the cell.
@@ -168,6 +174,10 @@ def floquet_ports(
                         )
                     )
                 found |= modelled(w[None] * (f[:, None] / f0))
+    if not found:
+        # a face with no port is PMC: the specular pair keeps it a Floquet face
+        # carrying the evanescent field of a total reflection
+        found = {(0, 0)}
     return [
         FloquetPort(
             f"{surface} ({m}, {n}) {pol}",
