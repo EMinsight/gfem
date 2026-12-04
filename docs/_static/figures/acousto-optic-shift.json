@@ -41,5 +41,14 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "c975d5742b367242ca2b4abcc299d871053c6dd6d298762f62c662ac0c5b198e",
+  "draw": "2683c480804a07c8f8aeea860c43093e78c542a39869f3b80d4fb938208a63e5",
+  "script": "c1fc2727aed2be24b383a92e3b0bfae2356fb2a3fa573fdf9e1ee44051e4aac1",
+  "files": {
+   "docs/tutorials/aom_section.py": "d327739a3059368992c1abbe663dd1e02eabf0abd5e6bcc222037f5b878028b3",
+   "docs/tutorials/transducer_section.py": "5cafe2758d91c9c1b23d0bc446c447cf699472f1abd1eb59557dd68ad2f5aa43"
+  }
+ }
 }

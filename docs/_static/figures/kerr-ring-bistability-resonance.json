@@ -40,5 +40,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "2e4f6789eafb8c25a3ff475f636c20b66b0a6d59070460eaade05eb56e024df3",
+  "draw": "61feaf1f23e014d4b57780999b55dcbf4a3bf3608588174edea11b9d3f32eedf",
+  "script": "d6a29b07ea2922d05745876a4ba2c96fc99a2779bdf2555a92cabf7be310dda9",
+  "files": {
+   "docs/recipes/kerr_ring.py": "4b12c34c9d7b4feb8004f19afb7793ca67913bbaf8d8896fddedf4ae7885dcfc"
+  }
+ }
 }

@@ -70,8 +70,33 @@ resonance 1526.36 nm, T_min 0.776
 FWHM 26.3 GHz, loaded Q 7477
 ```
 
-```{recipe-figure} kerr-ring-bistability-resonance
+:::{recipe-figure} kerr-ring-bistability-resonance
+```python
+detuning_ghz = (frequencies - centre) * 1e-9
+fit_t = dip(frequencies, base, depth, centre, half_width)
+drive_ghz = -1.5 * fwhm * 1e-9  # the drive of the next section, below the dip
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(detuning_ghz, t, "o", markersize=3.5, label="solve")
+ax.plot(detuning_ghz, fit_t, "--", color="#262626", label="Lorentzian fit")
+ax.axvline(drive_ghz, color="#808080", lw=0.8)
+ax.annotate(
+    "drive",
+    (drive_ghz, t.min() + 0.02),
+    xytext=(3, 0),
+    textcoords="offset points",
+    ha="left",
+)
+ax.set(xlabel="detuning from the resonance (GHz)", ylabel="transmission")
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
 
 - The ring is under-coupled and its Q is limited by the radiation of the bend,
   so a wider gap lowers the dip's depth, not its width.
@@ -181,8 +206,37 @@ ax.legend()
 fig.savefig("kerr_ring_bistability.png", dpi=150)
 ```
 
-```{recipe-figure} kerr-ring-bistability
+:::{recipe-figure} kerr-ring-bistability
+```python
+curve_mw = np.asarray(result.curve_power) * 1e-6  # W/m -> MW/m
+curve_branch = np.asarray(result.curve_branch)
+power_mw = powers * 1e-6
+turning_mw = np.sort(np.asarray(result.turning_points)) * 1e-6
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for number in range(3):
+    mask = (curve_branch == number) & (curve_mw > 0)
+    ax.plot(
+        curve_mw[mask],
+        curve_t[mask],
+        "--" if number == 1 else "-",
+        color="#262626",
+        label="unstable branch" if number == 1 else None,
+    )
+for t_ramp, marker, name in ((t_up, "^", "up ramp"), (t_down, "v", "down ramp")):
+    ax.plot(power_mw, t_ramp, marker, markersize=4, label=name)
+for fold in turning_mw:
+    ax.axvline(fold, color="#808080", lw=0.8)
+ax.set(xlabel="incident power (MW/m)", ylabel="transmission")
+ax.legend(loc="lower left")
+plt.show()
+```
+:::
 
 ## What the powers mean
 

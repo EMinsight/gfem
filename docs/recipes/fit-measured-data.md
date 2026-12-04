@@ -106,8 +106,38 @@ at 0.70 µm: n 0.0986, law 0.1163
 at 0.70 µm: k 4.305, law 4.302
 ```
 
-```{recipe-figure} fit-measured-data
+:::{recipe-figure} fit-measured-data
+```python
+dense = np.linspace(wavelength[rows].min(), wavelength[rows].max(), 400)  # µm
+curve = np.sqrt(np.asarray(fit.law(c / (dense * 1e-6))))  # n - ik
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+for ax, table, law, name in (
+    (top, n[rows], curve.real, "$n$"),
+    (bottom, k[rows], -curve.imag, "$k$"),
+):
+    (dots,) = ax.plot(
+        wavelength[rows],
+        table,
+        "o",
+        markersize=3.0,
+        markerfacecolor="none",
+        label="table",
+    )
+    dots.set_color("#262626")  # the fit takes the next colour and line style
+    ax.plot(dense, law, lw=1.2, label="fit")
+    ax.set_ylabel(f"{name} (dimensionless)")
+top.set_yscale("log")  # n spans a decade: the gap at its minimum shows
+top.legend(loc="upper right")
+bottom.set_xlabel("wavelength (µm)")
+plt.show()
+```
+:::
 
 There the law's $\mathrm{Im}\,\varepsilon$ is about 18 % larger than the
 table's, so a device whose loss comes from the gold near 0.7 µm loses that much

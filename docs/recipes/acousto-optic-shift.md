@@ -234,8 +234,27 @@ for f, pp, k in zip(a.acoustic_frequency, v_pi_l, refer, strict=True):
 0.8750 GHz: 4.74 V cm per volt on the fingers, 2.52 V cm incident
 ```
 
-```{recipe-figure} acousto-optic-shift
+:::{recipe-figure} acousto-optic-shift
+```python
+frequency_ghz = np.asarray(a.acoustic_frequency) / 1e9
+one_arm = 100.0 * np.asarray(a.v_pi_l).real  # V cm
+push_pull = np.asarray(v_pi_l)
+incident = push_pull * refer
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(frequency_ghz, one_arm, "o-", markersize=4, label="one arm")
+ax.plot(frequency_ghz, push_pull, "o-", markersize=4, label="push-pull, on the fingers")
+ax.plot(frequency_ghz, incident, "o-", markersize=4, label="push-pull, incident")
+ax.set(xlabel="acoustic frequency (GHz)", ylabel=r"$V_\pi L$ (V cm)", ylim=(0, 13))
+ax.legend(loc="upper left")
+plt.show()
+```
+:::
 
 Arms of length $L$ (the aperture) driven with $V$ on the fingers differ in phase
 by $\pi V L / (V_\pi L)$, so $V_\pi = V_\pi L / L$.

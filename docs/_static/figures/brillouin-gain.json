@@ -41,5 +41,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "01a690851f755fd7ee816ec2ad521707be6934908f29e8dacedac725a373acd7",
+  "draw": "4bd263162f666d3f635f0bb8cdad9228080bd1051bba99eb98a35240e9ad57ef",
+  "script": "f172ae1ddf6a79b96a61570f25b170920de5ebe70edd1f0b23cce84cd414c24a",
+  "files": {
+   "docs/recipes/wire_section.py": "85ccc99e2d30998a32b9dcfe99b345242f28d6992c392e39997f10adf10aa6b9"
+  }
+ }
 }

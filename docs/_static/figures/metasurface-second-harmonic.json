@@ -41,5 +41,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "839a6529aca243771f23f5a401b887cfd3a99e1dd83343bf1bb4e8b82e1e92a2",
+  "draw": "5b05d20ce191a3688e9efc5e0a1deab371505f342f414ebd5f4dea106017bc8f",
+  "script": "08602238d59ac25f3f09eba642847493592456234b4fa47000eec372f99cae80",
+  "files": {
+   "docs/recipes/grating_cell.py": "60826f37bc5a7ad95b28c5ff3af6f981fdd3da0d416e55598a98d7edba58a619"
+  }
+ }
 }

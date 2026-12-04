@@ -75,8 +75,39 @@ difference [240.4 219.7 364.8 188.8 418.5 201.1] ps
 cascade    [240.4 219.7 364.8 188.8 418.5 201.1] ps
 ```
 
-```{recipe-figure} frequency-thickness-gradient
+:::{recipe-figure} frequency-thickness-gradient
+```python
+dense = jnp.linspace(3e9, 8e9, 400)  # about 190 points per fringe of the cascade
+tau_dense = -jax.vmap(jax.grad(cascade_phase))(dense) / (2 * jnp.pi)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(np.asarray(dense) / 1e9, np.asarray(tau_dense) * 1e12, label="cascade")
+(adjoint,) = ax.plot(
+    np.asarray(f) / 1e9,
+    np.asarray(tau) * 1e12,
+    "o",
+    markersize=5,
+    label="adjoint, one reverse pass",
+)
+(central,) = ax.plot(
+    np.asarray(f) / 1e9,
+    np.asarray(tau_fd) * 1e12,
+    "x",
+    markersize=7,
+    label="central difference",
+)
+adjoint.set_color("#262626")
+central.set_color("#262626")
+ax.set(xlabel="frequency (GHz)", ylabel=r"group delay $\tau$ (ps)")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3, frameon=False)
+plt.show()
+```
+:::
 
 - `phases` is any function of the frequencies; `jax.grad` of its sum gives one
   $\tau$ per row. gfem solves the frequencies once and runs one adjoint solve

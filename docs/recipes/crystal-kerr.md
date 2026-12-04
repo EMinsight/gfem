@@ -140,8 +140,43 @@ TE: gamma 1.3247 /(W m), scalar n_e route -0.0654
 TM: gamma 0.9891 /(W m), scalar n_e route -0.0034
 ```
 
-```{recipe-figure} crystal-kerr
+:::{recipe-figure} crystal-kerr
+```python
+angle_deg = np.linspace(0.0, 90.0, 19)  # the axes turned about the vertical
+gamma_turn = []
+for angle in np.radians(angle_deg):
+    sin_a, cos_a = np.sin(angle), np.cos(angle)
+    turned = ((cos_a, 0, -sin_a), (0, 1, 0), (sin_a, 0, cos_a))
+    gamma_turn.append(gfem.kerr_nonlinearity(oriented(turned), mode).gamma_nl[0].real)
+gamma_turn = np.array(gamma_turn)  # 1/(W m)
+printed = np.array([g_100.real, g_110.real])  # at 0 and 45 degrees
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+(line,) = ax.plot(angle_deg, gamma_turn, label="mode of the strip")
+ax.plot([0, 45], printed, "o", color=line.get_color(), markersize=4)
+turn = np.linspace(0, 90, 91)
+sum4 = np.cos(np.radians(turn)) ** 4 + np.sin(np.radians(turn)) ** 4
+ax.plot(
+    turn,
+    gamma_turn[0] * (rho + (1 - rho) * sum4),
+    "--",
+    color="#262626",
+    label="uniform $x$ field",
+)
+ax.set(
+    xlabel="crystal rotation about the vertical axis (°)",
+    ylabel=r"$\mathrm{Re}\,\gamma_\mathrm{NL}$ (1/(W m))",
+    xticks=[0, 15, 30, 45, 60, 75, 90],
+)
+ax.legend(loc="lower center")
+plt.show()
+```
+:::
 
 - The scalar index of the axis a mode mostly sees is close to the matrix for
   TM (0.3 % here, the small ordinary share of its field) and 6.5 % low for TE.

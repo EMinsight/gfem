@@ -54,8 +54,32 @@ by hand 19.86 ohm and 62.79 ohm
 11 full solves
 ```
 
-```{recipe-figure} time-responses
+:::{recipe-figure} time-responses
+```python
+window = (step.time >= 0) & (step.time <= 3e-9)  # the plots stop at 3 ns
+time_ns = np.asarray(step.time)[window] * 1e9
+z_ohm = np.asarray(z)[window].real
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(time_ns, z_ohm, label="from the step")
+ax.axhline(
+    z_line / np.sqrt(10),
+    ls="--",
+    color="#262626",
+    lw=0.9,
+    label="$Z_0/\\sqrt{10}$ and $Z_0$",
+)
+ax.axhline(z_line, ls="--", color="#262626", lw=0.9)
+ax.set(xlabel="time (ns)", ylabel="impedance $Z(t)$ (Ω)")
+ax.legend(loc="center right")
+plt.show()
+```
+:::
 
 - `step.values[m, i, j]` is the wave leaving port `ports[i]` at time
   `step.time[m]` for a unit step of incident wave at port `excited[j]`, every
@@ -114,8 +138,24 @@ the TDT settles at 1.0000
 rise 49.2 ps, 0.99 / f_max = 49.5 ps
 ```
 
-```{recipe-figure} time-responses-step
+:::{recipe-figure} time-responses-step
+```python
+tdr = np.asarray(step["p1", "p1"])[window].real  # reflected step
+tdt_window = tdt[window].real  # transmitted step
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(time_ns, tdr, label=r"reflected $\rho(t)$")
+ax.plot(time_ns, tdt_window, label="transmitted")
+ax.set(xlabel="time (ns)", ylabel="step response (wave ratio)")
+ax.legend(loc="center right")
+plt.show()
+```
+:::
 
 - The TDT is a ratio of power waves; with different reference impedances the
   voltage ratio is $S_{21}\sqrt{Z_{0,2}/Z_{0,1}}$.

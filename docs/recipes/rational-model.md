@@ -44,8 +44,33 @@ RationalModel(ports=['p1', 'p2'], n_poles=24, 0.05-20 GHz, error=0.000449, passi
 [62.78833333 62.78833333]
 ```
 
-```{recipe-figure} rational-model
+:::{recipe-figure} rational-model
+```python
+frequency_ghz = np.asarray(s.frequency) / 1e9
+solved = np.asarray(s.values)
+modelled = np.asarray(rational.network(np.asarray(s.frequency)).values)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for row, name in ((0, "$S_{11}$"), (1, "$S_{21}$")):
+    ax.plot(frequency_ghz, 20 * np.log10(np.abs(solved[:, row, 0])), "-", label=name)
+    ax.plot(
+        frequency_ghz,
+        20 * np.log10(np.abs(modelled[:, row, 0])),
+        "--",
+        color="#262626",
+        lw=0.8,
+    )
+ax.plot([], [], "--", color="#262626", lw=0.8, label="rational model")
+ax.set(xlabel="frequency (GHz)", ylabel="$|S|$ (dB)")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3, frameon=False)
+plt.show()
+```
+:::
 
 - The model is poles shared by every element of S plus a constant,
   $S(f) = D + \sum_n R_n / (2\pi i f - p_n)$, with $p_n$ in rad/s,
@@ -150,8 +175,28 @@ print(gap < rational.error)  # about 3.5e-4 here
 True
 ```
 
-```{recipe-figure} rational-model-step
+:::{recipe-figure} rational-model-step
+```python
+window = (step.time >= 0) & (step.time <= 6e-9)  # the plot stops at 6 ns
+time_ns = np.asarray(step.time)[window] * 1e9
+data_step = np.asarray(step.values)[window, 1, 0].real
+model_step = np.asarray(rational.step_response(np.asarray(step.time)[window]).values)[
+    :, 1, 0
+].real
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(time_ns, data_step, label="data, windowed")
+ax.plot(time_ns, model_step, "--", color="#262626", lw=0.9, label="model, exact")
+ax.set(xlabel="time (ns)", ylabel="transmitted step (wave ratio)")
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
 
 ## Long lines
 
