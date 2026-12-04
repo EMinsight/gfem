@@ -8,8 +8,8 @@
  "alt": "Horizontal electric field of the TE mode of the lithium niobate ridge of arm a at 1550 nm, with arrows of the transverse field at the instant of its peak",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -49,20 +49,26 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_x$ (MV/m)"
+   "label": "$\\mathrm{Re}\\,E_x$ (MV/m)",
+   "drawn_vmin": -31.462084334361354,
+   "drawn_vmax": 31.462084334361354
   }
  ],
  "vectors": [
   {
    "style": "quiver",
-   "quantity": "field",
+   "complex": true,
    "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    24,
-    20
-   ]
+   "colour": "ink"
   }
  ],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "64a1e5df55d6fe637abf38b34945f2fb85d10db0abfda97d3953dca0118c3280",
+  "draw": "50030c0ac0e544fae8855fb60c9c3efbdba821dcb8a9ccd029fabfea9859a764",
+  "script": "3bb36f99e4fb9edbc419880fd2dcf2c982a53b0733f7783c4eebae6b5159d560",
+  "files": {
+   "docs/tutorials/tfln_section.py": "b469a55a438a306b0b0cedc2440367acf6e40274efd1213ab42e16ff367022fa"
+  }
+ }
 }

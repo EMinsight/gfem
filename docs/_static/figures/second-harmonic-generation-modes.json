@@ -9,11 +9,11 @@
  "axes": [
   {
    "x": null,
-   "y": "$y$ (\u00b5m)"
+   "y": "y (\u00b5m)"
   },
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -50,48 +50,52 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -30.258084846749565,
-   "vmax": 30.258084846749565,
+   "vmin": -30.258084846749572,
+   "vmax": 30.258084846749572,
    "norm": "linear",
-   "data_max": 30.258084846749565,
+   "data_max": 30.258084846749572,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_x$ at 1550 nm (MV/m)"
+   "label": "$\\mathrm{Re}\\,E_x$ at 1550 nm (MV/m)",
+   "drawn_vmin": -30.258084846749572,
+   "drawn_vmax": 30.258084846749572
   },
   {
    "kind": "signed",
-   "vmin": -34.81439773045357,
-   "vmax": 34.81439773045357,
+   "vmin": -34.81439773045364,
+   "vmax": 34.81439773045364,
    "norm": "linear",
-   "data_max": 34.81439773045357,
+   "data_max": 34.81439773045364,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,E_x$ at 775 nm (MV/m)"
+   "label": "$\\mathrm{Re}\\,E_x$ at 775 nm (MV/m)",
+   "drawn_vmin": -34.81439773045364,
+   "drawn_vmax": 34.81439773045364
   }
  ],
  "vectors": [
   {
    "style": "quiver",
-   "quantity": "field",
+   "complex": true,
    "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    23,
-    13
-   ]
+   "colour": "ink"
   },
   {
    "style": "quiver",
-   "quantity": "field",
+   "complex": true,
    "phase": 0.0,
-   "colour": "ink",
-   "grid": [
-    23,
-    13
-   ]
+   "colour": "ink"
   }
  ],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "91f7bb07791ecd144d3766edc0e8c876bb57986cba0564275b9e59b9247ff5ed",
+  "draw": "8b8fa57890457e3bf52bbf6572fcb9866b6eb0f1e6512829dfd0720abcd3f53d",
+  "script": "4dadfb282d94726d4b6aa5a899c78a3d685d6dc6b3ee9c574fad4248742b9c90",
+  "files": {
+   "docs/recipes/ridge_section.py": "1a742661eff907c53928f23008c2c1050590e28c3a1bf4c3741cbfb402324ee8"
+  }
+ }
 }
