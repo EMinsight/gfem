@@ -1382,6 +1382,37 @@ def _check_duplicates(
     raise _overlap_error(path, {name.get(int(t), str(t)) for t in tags[hit]})
 
 
+def _match_sides(
+    cells: np.ndarray, local: np.ndarray, facets: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The element sides each facet coincides with, compared as vertex sets.
+
+    Side ``j`` of cell ``c`` is side ``len(local) * c + j``, with vertices
+    ``cells[c, local[j]]``; ``facets`` is not empty. Returns ``counts``, the
+    number of sides in each group of equal vertex sets; ``n_matched``, the
+    number of sides each facet coincides with; ``sides``, the side numbers
+    listed group by group, ascending within a group; and ``first``, where each
+    facet's group starts in ``sides``.
+    """
+    n_sides = len(cells) * len(local)
+    keys = np.concatenate([cells[:, local].reshape(-1, local.shape[1]), facets])
+    # sorted vertices give both orientations of a facet the same key
+    keys.sort(axis=1)
+    # a stable sort lists equal keys together, sides first and in input order
+    order = np.lexsort(keys.T[::-1])
+    keys = keys[order]
+    starts = np.any(keys[1:] != keys[:-1], axis=1)
+    groups = np.empty_like(order)
+    groups[order[0]] = 0
+    groups[order[1:]] = np.cumsum(starts)
+    counts = np.bincount(groups[:n_sides], minlength=int(groups[order[-1]]) + 1)
+    facet_groups = groups[n_sides:]
+    n_matched = counts[facet_groups]
+    # a group's sides end where the running count of sides reaches it
+    first = np.cumsum(counts)[facet_groups] - n_matched
+    return counts, n_matched, order[order < n_sides], first
+
+
 def _triangle_neighbours(
     points: np.ndarray, tets: np.ndarray, tris: np.ndarray, path: Path
 ) -> np.ndarray:
@@ -1389,29 +1420,20 @@ def _triangle_neighbours(
     neighbours = np.full((len(tris), 2), -1, dtype=np.int64)
     if len(tris) == 0:
         return neighbours
-    faces = np.sort(tets[:, _TET_FACES].reshape(-1, 3), axis=1)
-    _, ids = np.unique(
-        np.concatenate([faces, np.sort(tris, axis=1)]), axis=0, return_inverse=True
-    )
-    ids = ids.ravel()
-    face_ids, tri_ids = ids[: len(faces)], ids[len(faces) :]
-    counts = np.bincount(face_ids, minlength=ids.max() + 1)
+    counts, n_tets, faces, first = _match_sides(tets, _TET_FACES, tris)
     if (counts > 2).any():
         raise ValueError(f"{path.name}: a face is shared by more than two tetrahedra.")
-    n_tets = counts[tri_ids]
     if (n_tets == 0).any():
         bad = int(np.flatnonzero(n_tets == 0)[0])
         raise ValueError(
             f"{path.name}: surface triangle {bad} is not a face of any "
             "tetrahedron, so the surface and volume meshes do not conform."
         )
-    order = np.argsort(face_ids, kind="stable")
-    first = np.searchsorted(face_ids[order], tri_ids)
     a, b, c = (points[tris[:, k]] for k in range(3))
     normal = np.cross(b - a, c - a)
     for slot in (0, 1):
         has = n_tets > slot
-        face = order[first[has] + slot]
+        face = faces[first[has] + slot]
         tet, opposite = face // 4, tets.reshape(-1)[face]
         side = np.einsum("ij,ij->i", normal[has], points[opposite] - a[has])
         rows = np.flatnonzero(has)
@@ -1439,24 +1461,15 @@ def _segment_neighbours(
     neighbours = np.full((len(lines), 2), -1, dtype=np.int64)
     if len(lines) == 0:
         return neighbours
-    edges = np.sort(tris[:, _TRI_EDGES].reshape(-1, 2), axis=1)
-    _, ids = np.unique(
-        np.concatenate([edges, np.sort(lines, axis=1)]), axis=0, return_inverse=True
-    )
-    ids = ids.ravel()
-    edge_ids, line_ids = ids[: len(edges)], ids[len(edges) :]
-    counts = np.bincount(edge_ids, minlength=ids.max() + 1)
+    counts, n_tris, edges, first = _match_sides(tris, _TRI_EDGES, lines)
     if (counts > 2).any():
         raise ValueError(f"{path.name}: an edge is shared by more than two triangles.")
-    n_tris = counts[line_ids]
-    order = np.argsort(edge_ids, kind="stable")
-    first = np.searchsorted(edge_ids[order], line_ids)
     a, b = points[lines[:, 0]], points[lines[:, 1]]
     t = b - a
     normal = np.stack([t[:, 1], -t[:, 0]], axis=1)  # t x z
     for slot in (0, 1):
         has = n_tris > slot
-        edge = order[first[has] + slot]
+        edge = edges[first[has] + slot]
         tri, opposite = edge // 3, tris.reshape(-1)[edge]
         side = np.einsum("ij,ij->i", normal[has], points[opposite] - a[has])
         rows = np.flatnonzero(has)
