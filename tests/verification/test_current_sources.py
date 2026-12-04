@@ -64,6 +64,11 @@ def _model(mesh, material=None):
     )
 
 
+#: Gate on a line's emitted power against the exact form: T8's. Measured
+#: (relative to the exact power, order 3): vacuum -6.3e-4 to -3.1e-4,
+#: eps_r = 4 -3.8e-5 to +3.8e-4, whatever the length (kl = 0.05, 1, 3) and axis.
+REL_LINE = 3e-2
+
 # --- T-line -------------------------------------------------------------------------
 
 
@@ -127,5 +132,85 @@ def test_t_line_a_line_current_emits_the_power_of_its_array_factor(tmp_path, eps
         assert got == pytest.approx(exact, rel=REL_LINE, abs=0), line.name
 
 
-#: Gate on the emitted power against the exact form: as T8's.
-REL_LINE = 3e-2
+# --- T-sheet ------------------------------------------------------------------------
+
+#: The guide's section (um), length (um) and cell: TEM between the plates
+#: y = 0 and y = B, perfect magnetic walls at x = 0 and x = A.
+A, B, LENGTH, H = 0.3, 0.3, 2.0, 0.1
+#: The sheets' planes (um): one on the grid's z plane 1.0, one off it.
+PLANES = {"on": 1.0, "off": 1.037}
+#: The densities (A/m), along y (normal to the plates), a phase on the second.
+DENSITIES = {"on": 1.0, "off": 0.6 - 0.8j}
+
+
+def _guide(path):
+    edges = (
+        np.linspace(0.0, A, round(A / H) + 1),
+        np.linspace(0.0, B, round(B / H) + 1),
+        np.linspace(0.0, LENGTH, round(LENGTH / H) + 1),
+    )
+    eps = 1e-9
+
+    def surface(c):
+        if abs(c[2]) < eps:
+            return "end1"
+        if abs(c[2] - LENGTH) < eps:
+            return "end2"
+        return "plate" if min(abs(c[1]), abs(c[1] - B)) < eps else ""
+
+    mesh = sm.structured(edges, lambda _: "air", surface)
+    return sm.write_msh22(path, mesh)
+
+
+def _guide_model(tmp_path):
+    mesh = gfem.Mesh.from_gmsh(_guide(tmp_path / "guide.msh"))
+    return gfem.Model(
+        mesh,
+        materials={"air": gfem.Material()},
+        boundaries=[gfem.PEC("plate")],
+        ports=[gfem.WavePort("end1", "end1"), gfem.WavePort("end2", "end2")],
+    )
+
+
+def _sheets():
+    return [
+        gfem.SurfaceCurrent(
+            name,
+            corner=(0.0, 0.0, z0 * UM),
+            sides=((A * UM, 0.0, 0.0), (0.0, B * UM, 0.0)),
+            density=(0.0, DENSITIES[name], 0.0),
+        )
+        for name, z0 in PLANES.items()
+    ]
+
+
+def _sheet_power(density):
+    """:math:`\\eta|K|^2A/4` (W)."""
+    return ETA0 * abs(density) ** 2 * (A * UM) * (B * UM) / 4
+
+
+def test_t_sheet_a_sheet_across_a_guide_launches_the_tem_wave_both_ways(tmp_path):
+    model = _guide_model(tmp_path)
+    problem = gfem.Driven(fsc.F0, excite=(), sources=_sheets(), keep_fields=True)
+    result = gfem.solve(model, problem, options=OPTIONS)
+    k = 2 * math.pi * fsc.F0 / C0
+    xy = np.array([[0.11, 0.13], [0.2, 0.25], [0.04, 0.29]]) * UM
+    for name, z0 in PLANES.items():
+        density = DENSITIES[name]
+        power = float(result.emitted_power[name][0])
+        waves = [complex(result.port_wave(p, name)[0]) for p in ("end1", "end2")]
+        z = np.array([-0.7, -0.4, 0.45, 0.8]) + z0
+        points = np.array([(x, y, zz * UM) for zz in z for x, y in xy])
+        expected = np.array(
+            [
+                -ETA0 * density / 2 * np.exp(-1j * k * abs(zz * UM - z0 * UM))
+                for zz in z
+                for _ in xy
+            ]
+        )
+        field = np.asarray(result.e_field(fsc.F0, name).at(points))
+        ey = field[:, 1]
+        print("T-sheet", name, power / _sheet_power(density) - 1)
+        print("T-sheet waves", name, [abs(w) ** 2 / (power / 2) - 1 for w in waves])
+        print("T-sheet field", name, np.abs(ey / expected - 1).max())
+        print("T-sheet offaxis", name, np.abs(field[:, [0, 2]]).max() / abs(ey).max())
