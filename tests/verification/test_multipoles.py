@@ -19,6 +19,7 @@ The gates and the measured floors are in `multipole_cases`.
 import math
 
 import free_space_cases as fsc
+import memory
 import multipole_cases as mc
 import numpy as np
 import pml_cases as pc
@@ -70,6 +71,18 @@ SOURCES = (
     gfem.PlaneWave("zc", theta=0, phi=0, polarization="TM", amplitude=COMPLEX),
 )
 SHIFT = (30e-9, -20e-9, 50e-9)
+
+
+@pytest.fixture(autouse=True)
+def _release_memory_after_each_test():
+    """Give back what each test left kept or on the heap.
+
+    Each test solves its own sphere or box; the spaces of the last one would
+    otherwise stay resident under the next, whose order-3 box solve peaks at
+    about 7 GB.
+    """
+    yield
+    memory.release()
 
 
 def _solve(model, frequency, sources):

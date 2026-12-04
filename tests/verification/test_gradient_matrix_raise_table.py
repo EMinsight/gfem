@@ -31,6 +31,7 @@ import jax.numpy as jnp
 import kerr_driven_cases as kdc
 import line_port_cases as lpc
 import loaded_line as lv
+import memory
 import numpy as np
 import periodic_cases as pc
 import piezo_cases as pz
@@ -64,6 +65,19 @@ DATA = Path(__file__).parents[1] / "unit" / "data"
 GRADIENT, ZERO, RAISES = "gradient", "zero", "raises"
 #: Refused on the host, in the backward pass: the cause is in the values.
 HOST_RAISES = "raises on the host"
+
+
+@pytest.fixture(autouse=True)
+def _release_memory_after_each_test():
+    """Give back what each test left kept or on the heap.
+
+    No test here reuses another's solves; the differentiated driven Floquet
+    cells alone leave about 8 GB resident, which would sit under the rest of
+    the module and of its shard.
+    """
+    yield
+    memory.release()
+
 
 ALL_PROPERTIES = {
     "eps_r": 3.9 * (1 - 0.01j),

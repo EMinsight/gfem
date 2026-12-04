@@ -27,6 +27,10 @@ jobs share a tier. Tests are dealt longest first to the least-loaded shard, by t
 seconds recorded in tests/durations.json (see tests/shards.py); a test the file
 does not know costs the median of the positive recorded times.
 
+After each test module, gfem drops what it keeps between solves and the freed heap
+goes back to the system (tests/memory.py), so one module's factorizations do not
+stay resident under the next modules of a shard.
+
 A test whose recorded duration is `SLOW_SECONDS` or more, or that carries a hand
 ``@pytest.mark.slow``, is marked ``slow``, so ``-m "not slow"`` leaves it out.
 """
@@ -35,6 +39,7 @@ import os
 import sys
 from pathlib import Path
 
+import memory
 import pytest
 import shards
 
@@ -163,6 +168,19 @@ def _skip_without_mpi(items: list[pytest.Item]) -> None:
     if reason is not None:
         for item in marked:
             item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _release_memory_after_module():
+    """Give back what a module left kept or on the heap once it is done.
+
+    A shard runs many modules in one process, so what earlier modules left
+    resident (gfem's kept solves, freed heap glibc holds) adds to the peak of a
+    later heavy solve: on a 16 GB runner that sum ran out of memory. The
+    module's own module-scoped fixtures are torn down before this one.
+    """
+    yield
+    memory.release()
 
 
 @pytest.fixture(autouse=True)
