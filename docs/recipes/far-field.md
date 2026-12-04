@@ -5,7 +5,8 @@
 solve: an excited port (an antenna), a {term}`point dipole` or an
 {term}`incident field` (a scatterer). The {py:obj}`gfem.FarField` it returns
 holds the {term}`radiation intensity`, the {term}`directivity`, gain, the
-circular components and a plane wave's bistatic radar cross section.
+circular components and a plane wave's bistatic radar cross section. Over a
+stack, see {doc}`far-field-over-a-stack`.
 
 ## Read the pattern of an antenna
 
@@ -104,8 +105,7 @@ print(f"|F_L| / |F_R| = {abs(up.e_left[0]) / abs(up.e_right[0]):.3f}")
 
 For a {py:obj}`gfem.PlaneWave` column the far field is the
 {term}`scattered field`'s, and `rcs` is its bistatic radar cross section
-$\sigma = 4\pi|\mathbf{F}|^2/|E_0|^2$ in m² (the power-based form over a
-stack, {ref}`below <far-field-over-a-background-stack>`). The strip without its feed, lit
+$\sigma = 4\pi|\mathbf{F}|^2/|E_0|^2$ in m². The strip without its feed, lit
 face-on along $+x$ with the field along it ($\hat{\boldsymbol{\theta}} = -\hat{\mathbf{z}}$):
 
 ```python
@@ -124,11 +124,10 @@ print(f"backscatter {back.rcs[0] / 1e-12:.4f} um^2")
 backscatter 0.9333 um^2
 ```
 
-On a homogeneous background the forward amplitude gives the extinction by the
-optical theorem, $\sigma_\text{ext} = -\tfrac{4\pi}{k}\operatorname{Im}\big(
-\hat{\mathbf{e}}^*\cdot\mathbf{F}(\hat{\mathbf{k}})\big)/E_0$. Over a stack
-it does not hold as written: the extinction also involves the specular
-directions, so read it from {py:func}`gfem.cross_sections`.
+The forward amplitude gives the extinction by the optical theorem,
+$\sigma_\text{ext} = -\tfrac{4\pi}{k}\operatorname{Im}\big(
+\hat{\mathbf{e}}^*\cdot\mathbf{F}(\hat{\mathbf{k}})\big)/E_0$, on a
+homogeneous background only.
 
 ## Where the far field is read
 
@@ -151,49 +150,15 @@ orders 2 and 3.
 - `side=` takes volume region names or a predicate on centroids and must hold
   every source, port and scatterer, one element clear of its outside layer.
 - The layer must be the exterior medium: constant, isotropic and lossless.
-  Over a stack, each half-space's layer must be one of the stack's layers.
 
 ## Ground planes
 
 A flat exterior face that the layer meets, PEC or PMC wherever the layer
 touches it, is a {term}`ground plane`: the model ends on it instead of a
 layer, and the far field is that of the sources and their images above it. A
-surface conductor may lie on the face inside the far-field side. The same dipole
+surface conductor may lie on the face inside the side. The same dipole
 $0.21\lambda$ above a PEC ground gives, at order 3, the pattern of the dipole
 and its image to 0.2 %.
-
-(far-field-over-a-background-stack)=
-
-## Over a background stack
-
-A model whose {py:obj}`gfem.Background` is a lossless stack (a glass
-half-space, a film on glass, a film over a PEC ground declared with
-`Background(ground=...)`) radiates into two half-spaces. Each direction is
-read in the one it points into: the top layer for $\hat r_z \ge 0$, the
-bottom one below, each with its own $k$ and $\eta$. The phase stays referred
-to the model origin wherever it lies in the stack, and the pattern is that of
-the sources with the stack's reflected and transmitted waves, with no image
-added. Horizontal directions read zero, since what travels along the layers
-is guided or lateral power, not a space wave.
-
-- `impedance` is an array of the direction grid's shape: $\eta$ of the
-  half-space each direction points into, the same everywhere on a homogeneous
-  background. `intensity` is $|\mathbf{F}|^2/(2\eta)$ with it.
-- `rcs` is power-based: $\sigma = 4\pi U/I_\text{inc}$ with
-  $I_\text{inc} = |E_0|^2/(2\eta_\text{in})$ and $\eta_\text{in}$ of the layer
-  the plane wave comes from. $\sigma/4\pi$ is then the differential scattering
-  cross section in both half-spaces, and where the stack guides nothing its
-  integral over the sphere is the scattering cross section of
-  {py:func}`gfem.cross_sections`.
-- `radiated_power` counts every channel out of the side, guided waves
-  included. The power carried to space is $P_\text{sp} = \oint U\,d\Omega$
-  over both half-spaces, the sum of the same quadrature as above over each
-  hemisphere. Hence $\oint D\,d\Omega = 4\pi P_\text{sp}/P_\text{rad}$: $4\pi$
-  over a ground plane or a lossless half-space (no bound wave), below $4\pi$
-  over a slab or a grounded stack that guides one. The surface-wave
-  efficiency of a printed antenna is $P_\text{sp}/P_\text{rad}$.
-- `gain` and `realized_gain` follow from $U$, so guided power never appears in
-  a pattern; `radiation_efficiency` counts it as radiated.
 
 ## Couple into a beam
 
@@ -237,18 +202,11 @@ comes from one port-fed solve:
 
 - **A radiating truncation**: a model with no perfectly matched layer or
   absorbing face, or with periodic pairs, raises a `ValueError`.
-- **A lossless background, layered or not**: `far_field` needs
-  `Model(background=)` as its outside layer, or raises a `ValueError`; a lossy
-  background or layer raises a `NotImplementedError`. Over a stack, each layer
-  region must sit inside its stack layer (a `ValueError` names the region and
-  the layer), and the stack's planes must be concrete: differentiating by an
-  interface height or the ground raises `NonDifferentiableError`.
+- **A lossless background**: `far_field` needs `Model(background=)` as its
+  outside layer, or raises a `ValueError`; a lossy background or layer raises a
+  `NotImplementedError`.
 - **Every source inside the side**: a source in the layer or outside the side
   raises a `ValueError`.
 - **Ground planes flat, PEC or PMC**: one flat wall only, PEC or PMC
   wherever the layer meets it (a surface conductor may lie on it inside the
-  side); directions below it raise a `ValueError`. Over a stack, only a PEC
-  ground declared as `Background(ground=...)` is accepted: a PEC face without
-  it, and a wall that is not flat, mixed PEC and PMC, or an absorbing face,
-  raise a `ValueError` (as without a stack), and a flat PMC wall or a flat PEC
-  wall other than the declared ground raises a `NotImplementedError`.
+  side); directions below it raise a `ValueError`.

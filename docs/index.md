@@ -97,9 +97,16 @@ tutorials/nanosphere
 tutorials/meta-atom
 recipes/incident-fields
 recipes/cross-sections
-recipes/far-field
 recipes/multipoles
 recipes/point-dipoles
+```
+
+```{toctree}
+:hidden:
+:caption: Far fields and forces
+
+recipes/far-field
+recipes/far-field-over-a-stack
 recipes/optical-force
 recipes/vortex-beam-torque
 ```

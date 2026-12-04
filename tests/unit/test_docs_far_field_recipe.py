@@ -18,15 +18,14 @@ import pytest
 import gfem
 
 PAGE = dp.DOCS / "recipes" / "far-field.md"
+STACK_PAGE = dp.DOCS / "recipes" / "far-field-over-a-stack.md"
 REFUSALS = dp.ROOT / "tests" / "unit" / "test_far_field.py"
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
     "A radiating truncation": ("test_far_field_refuses_a_closed_model",),
-    "A lossless background, layered or not": (
+    "A lossless background": (
         "test_far_field_needs_the_background",
         "test_far_field_refuses_a_lossy_exterior_or_layer",
-        "test_far_field_refuses_a_layer_off_the_stack",
-        "test_far_field_refuses_traced_stack_planes",
         "test_far_field_refuses_a_layer_that_is_not_the_exterior_medium",
         "test_far_field_refuses_a_design_in_its_layer",
         "test_far_field_refuses_a_side_whose_layer_is_the_pml",
@@ -38,8 +37,19 @@ LIMITS = {
     ),
     "Ground planes flat, PEC or PMC": (
         "test_a_direction_below_the_ground_plane_is_refused",
+    ),
+}
+#: The same for the Limits of the page over a stack.
+STACK_LIMITS = {
+    "Each layer inside its stack layer": (
+        "test_far_field_refuses_a_layer_off_the_stack",
+    ),
+    "Concrete planes": ("test_far_field_refuses_traced_stack_planes",),
+    "A declared PEC ground only": (
         "test_far_field_refuses_a_pmc_wall_over_a_stack",
         "test_far_field_refuses_an_undeclared_ground_under_a_stack",
+    ),
+    "Directions above the ground": (
         "test_a_direction_below_a_stack_ground_plane_is_refused",
     ),
 }
@@ -144,11 +154,16 @@ def test_the_limits_are_the_ones_listed_here(page):
     assert _limits(page) == list(LIMITS)
 
 
+def test_the_stack_page_limits_are_the_ones_listed_here():
+    page = STACK_PAGE.read_text(encoding="utf-8")
+    assert _limits(page) == list(STACK_LIMITS)
+
+
 def test_every_refusal_test_has_a_limit_and_every_limit_its_tests():
     text = REFUSALS.read_text(encoding="utf-8")
     pattern = r"^def (test_\w*(?:refuse|needs)\w*)"
     tests = set(re.findall(pattern, text, re.MULTILINE))
-    tied = {t for names in LIMITS.values() for t in names}
+    tied = {t for names in (*LIMITS.values(), *STACK_LIMITS.values()) for t in names}
     assert tied <= tests | set(INPUT_CHECKS), tied - tests
     assert tests - tied == set(INPUT_CHECKS), tests - tied
 

@@ -205,7 +205,7 @@ def examples(page: str) -> list[Example]:
     headings = [(m.start(), m[1]) for m in titles]
     fences = list(_FENCE.finditer(page))
     found = []
-    for fence, after in zip(fences, [*fences[1:], None], strict=True):
+    for fence, after in zip(fences, [*fences[1:], None], strict=False):
         if fence["lang"].strip() != "python":
             continue
         section = next((h for at, h in reversed(headings) if at < fence.start()), "")
