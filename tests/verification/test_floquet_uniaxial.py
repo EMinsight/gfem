@@ -254,6 +254,9 @@ def test_the_lossy_medium_dissipates_the_power_that_crosses_the_interface(mesh, 
     expected = (1 - abs(r) ** 2) * (1 - math.exp(-2 * g2.real * D_LOW * pc.UM))
     power = gfem.dissipated_power(result.e_field(F, column), model=model)
     assert abs(float(power["low"]) - expected) <= 2 * S_TOL
+    # structurally exact, not a comparison of two computations: the air's
+    # -Im eps_eff is exactly 0, so each term of its loss integral is a product
+    # with an exact zero (dissipated_power documents a lossless region at 0.0)
     assert float(power["up"]) == 0.0
 
 

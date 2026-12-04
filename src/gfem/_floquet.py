@@ -1323,10 +1323,9 @@ def _exterior_stack(  # noqa: PLR0911, PLR0912, PLR0917
 
     Raises:
         NotImplementedError: A tilted face with an interface or a ground plane
-            in the background, a ground plane beyond the face, or a face
-            region that is a `MaterialField`.
+            in the background, or a ground plane beyond the face.
         ValueError: The face's region is not the material of the layer the face
-            lies in.
+            lies in (a `MaterialField` region must hold that layer's values).
         NonDifferentiableError: A leaf of a layer's material is traced by JAX:
             the layers' values enter the orders and the port reference as
             numbers. The planes and the face's own medium may be traced (the
@@ -2416,9 +2415,9 @@ def warn_oblique_absorbers(
                 f"{math.degrees(theta):.1f}° (order {order} at {hertz(fw)}), and "
                 f"its first-order condition reflects about {r:.1%} of the "
                 "amplitude of such a wave; a gfem.FloquetPort on "
-                f"{surface!r} absorbs every order at any angle, and so does a "
-                "perfectly matched layer (gfem.PML) meshed beyond it, which also "
-                "takes a lossy or layered substrate."
+                f"{surface!r} absorbs every order at any angle, also over a lossy "
+                "or layered half-space medium, and so does a perfectly matched "
+                "layer (gfem.PML) meshed beyond it."
             ),
             stacklevel=stacklevel + 1,
         )
