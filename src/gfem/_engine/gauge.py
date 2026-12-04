@@ -76,7 +76,7 @@ _MASK_CHUNK = 1 << 22
 #: Entries of a row block a threaded product keeps at least (`_product`).
 _PRODUCT_BLOCK = 1 << 20
 
-#: A hat with at least this fraction of the pattern's entries has its positions
+#: A hat with at least 1/`_MERGE_RATIO` of the pattern's entries has its positions
 #: merged against the whole pattern; a smaller one reads the rows it touches.
 _MERGE_RATIO = 8
 
@@ -138,34 +138,26 @@ class GaugeBasis:
     floating: int
     regions: int
     timings: Mapping[str, float]
-    # T and its transpose on the whole driven space's rows, by its DOF count
-    _spread: dict[int, tuple[sp.csr_matrix, sp.csr_matrix]] = dataclasses.field(
+    # T on the whole driven space's rows, by its DOF count
+    _spread: dict[int, sp.csr_matrix] = dataclasses.field(
         default_factory=dict, init=False, repr=False
     )
-    # `pattern`'s structure with the value position plus one as data, once built
-    _ids: list[sp.csr_matrix] = dataclasses.field(
-        default_factory=list, init=False, repr=False
-    )
 
-    def _on_space(self, ndof: int) -> tuple[sp.csr_matrix, sp.csr_matrix]:
-        r"""``T_full`` and its transpose, row :math:`i` of :math:`T` at ``v_dofs[i]``.
+    def _on_space(self, ndof: int) -> sp.csr_matrix:
+        r"""``T_full``, row :math:`i` of :math:`T` at ``v_dofs[i]``.
 
-        Shape ``(ndof, n)`` and ``(n, ndof)``, built once per ``ndof``. The
-        free DOFs ``v_dofs`` increase, so each product of :math:`A` with them
-        meets the same entries in the same order as with the free block of
-        :math:`A`; the other rows are empty.
+        Shape ``(ndof, n)``, built once per ``ndof``; the other rows are empty.
+        The free DOFs ``v_dofs`` increase, so a product of the free rows of
+        :math:`A` with it meets the same entries in the same order as with the
+        free block of :math:`A`.
         """
         held = self._spread.get(ndof)
         if held is None:
-            t, tt, v = self.T, self.TT, self.v_dofs
-            # increasing, which the equal order of the products rests on
-            assert np.all(v[1:] > v[:-1])  # noqa: S101
-            full = _spread_rows(t, v, ndof)
-            full_t = sp.csr_matrix(
-                (tt.data, v[tt.indices].astype(tt.indices.dtype), tt.indptr),
-                shape=(t.shape[1], ndof),
+            # `_spread_rows` checks that `v_dofs` increases, which the equal
+            # order of the products rests on
+            held = self._spread.setdefault(
+                ndof, _spread_rows(self.T, self.v_dofs, ndof)
             )
-            held = self._spread.setdefault(ndof, (full, full_t))
         return held
 
     def transform(self, piece: Any, kind: str) -> sp.csr_matrix:
@@ -199,20 +191,15 @@ class GaugeBasis:
             indptr = np.concatenate([kept[rows.indptr], np.full(n - m, kept[-1])])
             hat = sp.csr_matrix((rows.data[keep], cols[keep], indptr), shape=(n, n))
         else:
-            full, full_t = self._on_space(a.shape[0])
-            hat = sp.csr_matrix(_product(full_t, _product(a, full)))
+            # only the free rows of A are read: the fixed DOFs' rows meet empty
+            # rows of T^T, so they are never gathered
+            free_rows = a[self.v_dofs]
+            hat = sp.csr_matrix(
+                _product(self.TT, _product(free_rows, self._on_space(a.shape[0])))
+            )
         hat.sum_duplicates()
         hat.sort_indices()
         return hat
-
-    def _position_ids(self) -> sp.csr_matrix:
-        """`pattern`'s structure with the value position plus one as data (float64)."""
-        if not self._ids:
-            p = self.pattern
-            # exact: the positions stay below 2^53
-            ids = np.arange(1, p.nnz + 1, dtype=np.float64)
-            self._ids.append(sp.csr_matrix((ids, p.indices, p.indptr), shape=p.shape))
-        return self._ids[0]
 
     def positions(self, hat: sp.csr_matrix) -> np.ndarray:
         r"""The positions of ``hat``'s entries in `pattern`'s (and `template`'s) values.
@@ -234,10 +221,18 @@ class GaugeBasis:
             ValueError: ``hat`` has an entry outside `pattern`.
         """
         if hat.nnz * _MERGE_RATIO >= self.pattern.nnz and hat.has_canonical_format:
-            unit = sp.csr_matrix(
-                (np.ones(hat.nnz), hat.indices, hat.indptr), shape=hat.shape
+            p = self.pattern
+            # `pattern`'s structure with the value position plus one as data,
+            # built here so that nothing of pattern size stays on the basis
+            ids = sp.csr_matrix(
+                (np.arange(1, p.nnz + 1, dtype=np.int64), p.indices, p.indptr),
+                shape=p.shape,
             )
-            merged = self._position_ids().multiply(unit)
+            unit = sp.csr_matrix(
+                (np.ones(hat.nnz, np.int64), hat.indices, hat.indptr), shape=hat.shape
+            )
+            merged = ids.multiply(unit)
+            del ids
             # an entry outside the pattern has no counterpart in the product
             if merged.nnz == hat.nnz:
                 return np.asarray(merged.data - 1, dtype=np.int64)
@@ -614,10 +609,14 @@ def _template(
             np.repeat(free_v, np.diff(rowptr.astype(np.int64))) & free_v[cols]
         )
     )
-    # |T| on the whole space (its rows at v_base), so the graph needs no submatrix:
-    # its entries off v_base meet empty rows
-    a = _spread_rows(abs(t).astype(np.float32), v_base, n_y)
-    pattern = sp.csr_matrix(_product(sp.csr_matrix(a.T), _product(graph, a)))
+    # Only the rows of the graph at v_base are read (the H1 and number rows are
+    # dropped), against |T| on the whole space (its rows at v_base): the entries
+    # of those rows off v_base meet empty rows.
+    t_abs = abs(t).astype(np.float32)
+    a = _spread_rows(t_abs, v_base, n_y)
+    pattern = sp.csr_matrix(
+        _product(sp.csr_matrix(t_abs.T), _product(graph[v_base], a))
+    )
     del graph
     pattern.sum_duplicates()
     pattern.sort_indices()
@@ -681,6 +680,7 @@ def _mask(
 
 def _spread_rows(matrix: sp.csr_matrix, rows: np.ndarray, n: int) -> sp.csr_matrix:
     """``matrix`` with row ``i`` moved to ``rows[i]`` of ``n`` (``rows`` increasing)."""
+    assert np.all(rows[1:] > rows[:-1])  # noqa: S101
     counts = np.zeros(n + 1, matrix.indptr.dtype)
     counts[rows + 1] = np.diff(matrix.indptr)
     return sp.csr_matrix(
@@ -715,28 +715,35 @@ def _parallel_product(
     targets = (a.nnz * np.arange(1, workers)) // workers
     cuts = np.searchsorted(a.indptr, targets)
     bounds = np.unique(np.concatenate([[0], cuts, [a.shape[0]]]))
-    blocks = [a[lo:hi] for lo, hi in itertools.pairwise(bounds)]
-    with concurrent.futures.ThreadPoolExecutor(len(blocks)) as pool:
-        parts = [sp.csr_matrix(x) for x in pool.map(lambda x: x @ b, blocks)]
-    nnz = np.array([p.nnz for p in parts])
-    start = np.concatenate([[0], np.cumsum(nnz)])
-    indptr = np.concatenate(
-        [
-            [0],
-            *(
-                p.indptr[1:].astype(np.int64) + s
-                for p, s in zip(parts, start[:-1], strict=True)
-            ),
-        ]
-    )
-    return sp.csr_matrix(
-        (
-            np.concatenate([p.data for p in parts]),
-            np.concatenate([p.indices for p in parts]),
-            indptr,
-        ),
-        shape=(a.shape[0], b.shape[1]),
-    )
+
+    def block(lo: int, hi: int) -> sp.csr_matrix:
+        # a view of rows lo:hi: the data and indices are slices, not copies
+        s, e = int(a.indptr[lo]), int(a.indptr[hi])
+        view = sp.csr_matrix(
+            (a.data[s:e], a.indices[s:e], a.indptr[lo : hi + 1] - s),
+            shape=(hi - lo, a.shape[1]),
+        )
+        return sp.csr_matrix(view @ b)
+
+    with concurrent.futures.ThreadPoolExecutor(len(bounds) - 1) as pool:
+        parts: list[Any] = list(
+            pool.map(lambda r: block(*r), itertools.pairwise(bounds))
+        )
+    nnz = sum(p.nnz for p in parts)
+    indptr = np.zeros(a.shape[0] + 1, np.int64)
+    data = np.empty(nnz, np.result_type(*(p.data.dtype for p in parts)))
+    indices = np.empty(nnz, np.result_type(*(p.indices.dtype for p in parts)))
+    row = at = 0
+    # each part is dropped once copied, so the output is not held twice
+    for k in range(len(parts)):
+        part, parts[k] = parts[k], None
+        rows = part.shape[0]
+        indptr[row + 1 : row + rows + 1] = part.indptr[1:].astype(np.int64) + at
+        data[at : at + part.nnz] = part.data
+        indices[at : at + part.nnz] = part.indices
+        row += rows
+        at += part.nnz
+    return sp.csr_matrix((data, indices, indptr), shape=(a.shape[0], b.shape[1]))
 
 
 def _active_dofs(space: Any, base: Any) -> np.ndarray:
