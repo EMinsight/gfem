@@ -81,9 +81,11 @@ from gfem._sources import (
     GaussianBeam,
     IncidentField,
     LaguerreGaussianBeam,
+    LineCurrent,
     MagneticDipole,
     PlaneWave,
     PolarizationSource,
+    SurfaceCurrent,
     qualified,
 )
 from gfem.errors import LinearSolverConvergenceError
@@ -1128,6 +1130,8 @@ for _cls in (
     BesselBeam,
     ElectricDipole,
     MagneticDipole,
+    LineCurrent,
+    SurfaceCurrent,
     PolarizationSource,
 ):
     _codec.register(_cls)

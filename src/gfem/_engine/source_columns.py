@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, Source
+from gfem._sources import CURRENTS, DIPOLES, INCIDENT, POLARIZATION, Source
 from gfem._sweep.adaptive import AffineTerm
 
 if TYPE_CHECKING:
@@ -106,7 +106,7 @@ def _polarization(context: ColumnContext, sources: Sequence[Any]) -> VolumeLoads
 #: Per kind of source (its classes), the builder of its columns.
 COLUMN_KINDS: tuple[tuple[tuple[type, ...], ColumnBuilder], ...] = (
     (INCIDENT, _incident),
-    (DIPOLES, _dipoles),
+    ((*DIPOLES, *CURRENTS), _dipoles),
     (POLARIZATION, _polarization),
 )
 

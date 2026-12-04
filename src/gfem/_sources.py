@@ -25,10 +25,12 @@ __all__ = [
     "GaussianBeam",
     "IncidentField",
     "LaguerreGaussianBeam",
+    "LineCurrent",
     "MagneticDipole",
     "PlaneWave",
     "PolarizationSource",
     "Source",
+    "SurfaceCurrent",
 ]
 
 #: A named polarization: the Jones pair :math:`(a_\mathrm{TM}, a_\mathrm{TE})`
@@ -866,6 +868,182 @@ class MagneticDipole(_PointDipole):
     """
 
 
+# --- line and surface currents -----------------------------------------------------
+
+#: Relative size of a density's component along a sheet's normal that still
+#: counts as tangent: round-off of a cross product of unit-size sides is
+#: about 1e-16, so 1e-9 accepts a density built from rounded angles only.
+_TANGENT = 1e-9
+
+
+@dataclasses.dataclass(frozen=True, init=False, repr=False)
+class LineCurrent:
+    r"""A straight filament carrying a uniform current :math:`I` (A).
+
+    The current flows from ``start`` to ``end`` (:math:`C`, of unit tangent
+    :math:`\hat t`): :math:`J = I\,\hat t\,\delta_C`, a peak phasor under
+    :math:`e^{+i\omega t}`, the same at every frequency. Its current moment
+    is :math:`I(r_1 - r_0)` (A·m): a short one equals
+    `gfem.ElectricDipole` of moment :math:`p = Il/(i\omega)`
+    (`gfem.conventions`, Line and surface currents). It may cross interior
+    faces and material interfaces, and touch or end on boundary faces (a
+    monopole feed ending on a ground plane), but stays in lossless,
+    isotropic, constant `gfem.Material` regions, out of a perfectly matched
+    layer and inside the solve domain (checked at the solve). Its column
+    gives emitted power, port waves and kept fields as a dipole's, except
+    the Purcell factor.
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        start: :math:`r_0`, m, model coordinates.
+        end: :math:`r_1`, m, model coordinates; not equal to ``start``.
+        current: :math:`I`, one complex number, A.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string.
+        ValueError: ``start``, ``end`` or ``current`` is not finite, or the
+            line has zero length.
+        NonDifferentiableError: A parameter is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+    """
+
+    name: str
+    start: tuple[float, float, float]
+    end: tuple[float, float, float]
+    current: complex
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        start: Sequence[float],
+        end: Sequence[float],
+        current: complex,
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        r0 = _point(start, "LineCurrent.start")
+        r1 = _point(end, "LineCurrent.end")
+        if r0 == r1:
+            raise ValueError(
+                f"LineCurrent.end must differ from start, got {r0!r} twice: a "
+                "line of zero length carries no current moment."
+            )
+        _set(
+            self,
+            name=_name(name, "LineCurrent"),
+            start=r0,
+            end=r1,
+            current=_complex(current, "LineCurrent.current"),
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"LineCurrent({self.name!r}, start={self.start!r}, end={self.end!r}, "
+            f"current={self.current!r})"
+        )
+
+
+@dataclasses.dataclass(frozen=True, init=False, repr=False)
+class SurfaceCurrent:
+    r"""A parallelogram carrying a uniform tangent surface current :math:`K` (A/m).
+
+    The patch is :math:`\{r_c + s\,a + t\,b,\ s, t\in[0, 1]\}` and
+    :math:`J = K\,\delta_S`, a peak phasor under :math:`e^{+i\omega t}`,
+    the same at every frequency. :math:`K` must be tangent: its component
+    along :math:`\hat n = a\times b/|a\times b|` is at most
+    :math:`10^{-9}|K|`, for the real and the imaginary part. It may lie in a
+    mesh face plane, cross faces and interfaces and touch boundary faces; the
+    placement rules are those of `gfem.LineCurrent`.
+
+    Args:
+        name: The label of its column and of its kept fields; unique among
+            the problem's sources and the model's ports.
+        corner: :math:`r_c`, m, model coordinates.
+        sides: :math:`(a, b)`, two 3-vectors in m, not parallel.
+        density: :math:`K`, 3 complex components, A/m.
+
+    Raises:
+        TypeError: ``name`` is not a non-empty string.
+        ValueError: A value is not finite, ``sides`` is not two 3-vectors with
+            :math:`|a\times b| > 0`, or ``density`` is not tangent.
+        NonDifferentiableError: A parameter is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+    """
+
+    name: str
+    corner: tuple[float, float, float]
+    sides: tuple[tuple[float, float, float], tuple[float, float, float]]
+    density: tuple[complex, complex, complex]
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        corner: Sequence[float],
+        sides: Sequence[Sequence[float]],
+        density: Sequence[complex],
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        _check_traced(sides, "SurfaceCurrent.sides")
+        try:
+            pair = np.asarray(sides, float)
+        except (TypeError, ValueError):
+            pair = np.empty(0)
+        if pair.shape != (2, 3):
+            raise ValueError(
+                f"SurfaceCurrent.sides must be two 3-vectors (a, b) in m, got "
+                f"{sides!r}."
+            )
+        a = _point(pair[0], "SurfaceCurrent.sides[0]")
+        b = _point(pair[1], "SurfaceCurrent.sides[1]")
+        cross = np.cross(a, b)
+        area = float(np.linalg.norm(cross))
+        if not area > 0.0:
+            raise ValueError(
+                "SurfaceCurrent.sides must span a parallelogram (a x b != 0), "
+                f"got a={a!r}, b={b!r}."
+            )
+        k = _moment(density, "SurfaceCurrent.density")
+        normal = cross / area
+        for part, what in ((np.real, "real"), (np.imag, "imaginary")):
+            v = part(np.asarray(k))
+            if abs(float(v @ normal)) > _TANGENT * float(np.linalg.norm(v)):
+                raise ValueError(
+                    f"SurfaceCurrent.density must be tangent to the patch: its "
+                    f"{what} part has a component {float(v @ normal):.3g} A/m along "
+                    f"the normal a x b (|K| = {float(np.linalg.norm(v)):.3g} A/m)."
+                )
+        _set(
+            self,
+            name=_name(name, "SurfaceCurrent"),
+            corner=_point(corner, "SurfaceCurrent.corner"),
+            sides=(a, b),
+            density=k,
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"SurfaceCurrent({self.name!r}, corner={self.corner!r}, "
+            f"sides={self.sides!r}, density={self.density!r})"
+        )
+
+
+def load_moment(source: Any) -> np.ndarray:
+    r"""The vector :math:`M` of a point or current source's load, complex ``(3,)``.
+
+    The load column is :math:`M\cdot` a fixed sum of shape-function
+    evaluations: a dipole's moment, :math:`I(r_1 - r_0)` for a line and
+    :math:`A K` (:math:`A` the area) for a sheet.
+    """
+    if isinstance(source, LineCurrent):
+        return source.current * (np.asarray(source.end) - np.asarray(source.start))
+    if isinstance(source, SurfaceCurrent):
+        a, b = (np.asarray(v) for v in source.sides)
+        return float(np.linalg.norm(np.cross(a, b))) * np.asarray(source.density)
+    return np.asarray(source.moment, complex)
+
+
 # --- polarization sources ----------------------------------------------------------
 
 _PROCESSES = ("second-harmonic", "sum-frequency", "difference-frequency")
@@ -974,7 +1152,8 @@ class PolarizationSource:
 
 register_fields(PolarizationSource, ("re", "im"))
 
-#: A source of a driven problem: an incident field, a point dipole or a polarization.
+#: A source of a driven problem: an incident field, a dipole, a current or a
+#: polarization.
 Source = (
     PlaneWave
     | GaussianBeam
@@ -983,6 +1162,8 @@ Source = (
     | IncidentField
     | ElectricDipole
     | MagneticDipole
+    | LineCurrent
+    | SurfaceCurrent
     | PolarizationSource
 )
 #: The sources whose column is an incident field in the background stack.
@@ -995,6 +1176,8 @@ INCIDENT = (
 )
 #: The point sources.
 DIPOLES = (ElectricDipole, MagneticDipole)
+#: The extended current sources.
+CURRENTS = (LineCurrent, SurfaceCurrent)
 #: The sources whose column is a load spread over elements.
 POLARIZATION = (PolarizationSource,)
 
@@ -1006,5 +1189,7 @@ for _cls in (
     IncidentField,
     ElectricDipole,
     MagneticDipole,
+    LineCurrent,
+    SurfaceCurrent,
 ):
     jax.tree_util.register_static(_cls)

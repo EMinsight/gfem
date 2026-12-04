@@ -29,6 +29,7 @@ from gfem._checks import (
 )
 from gfem._pytree import float_view, readonly, register_fields
 from gfem._sources import (
+    CURRENTS,
     DIPOLES,
     INCIDENT,
     POLARIZATION,
@@ -37,9 +38,11 @@ from gfem._sources import (
     GaussianBeam,
     IncidentField,
     LaguerreGaussianBeam,
+    LineCurrent,
     MagneticDipole,
     PlaneWave,
     Source,
+    SurfaceCurrent,
 )
 from gfem._text import hertz_band
 from gfem.semiconductor import Doping
@@ -61,6 +64,7 @@ __all__ = [
     "IncidentField",
     "KerrDriven",
     "LaguerreGaussianBeam",
+    "LineCurrent",
     "MagneticDipole",
     "MechanicalEigenmode",
     "Piezoelectric",
@@ -68,6 +72,7 @@ __all__ = [
     "PortMode",
     "Source",
     "SteadyThermal",
+    "SurfaceCurrent",
     "TransientThermal",
 ]
 
@@ -1357,7 +1362,7 @@ def _port_names(value: Any) -> tuple[str, ...] | None:
     return names
 
 
-_SOURCE_TYPES = (*INCIDENT, *DIPOLES, *POLARIZATION)
+_SOURCE_TYPES = (*INCIDENT, *DIPOLES, *CURRENTS, *POLARIZATION)
 
 
 def _sources(value: Any) -> tuple[Source, ...]:
@@ -1372,8 +1377,8 @@ def _sources(value: Any) -> tuple[Source, ...]:
             raise TypeError(
                 "Driven.sources takes a source or a sequence of them (gfem."
                 "PlaneWave, GaussianBeam, LaguerreGaussianBeam, BesselBeam, "
-                "IncidentField, ElectricDipole, MagneticDipole, "
-                "PolarizationSource), got "
+                "IncidentField, ElectricDipole, MagneticDipole, LineCurrent, "
+                "SurfaceCurrent, PolarizationSource), got "
                 f"{type(item).__name__}."
             )
     seen: set[str] = set()
@@ -1504,11 +1509,12 @@ class Driven:
     Each source (an incident field, `gfem.PlaneWave`, `gfem.GaussianBeam`,
     `gfem.LaguerreGaussianBeam`, `gfem.BesselBeam` or
     `gfem.IncidentField`, a point dipole, `gfem.ElectricDipole` or
-    `gfem.MagneticDipole`, or the second-order polarization of pump fields,
+    `gfem.MagneticDipole`, a line or surface current, `gfem.LineCurrent` or
+    `gfem.SurfaceCurrent`, or the second-order polarization of pump fields,
     `gfem.PolarizationSource`) is one more
     column, solved after the excited ports with every port terminated: its
     result is the outgoing wave at each port (``DrivenResult.port_waves``), the
-    emitted power of a dipole or
+    emitted power of a dipole, a current or
     a polarization source (``DrivenResult.emitted_power``) and, on request,
     its total field. With
     ``source_fields=False`` a point dipole gets no column: its port waves

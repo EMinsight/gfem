@@ -912,6 +912,42 @@ phasors, the same at every frequency. An antenna current moment :math:`Il`
   local density of states along :math:`p` is :math:`\rho_p = \rho_0 F`, with
   :math:`\rho_0 = \omega^2 n / (\pi^2 c^3)`.
 
+Line and surface currents
+-------------------------
+A `gfem.LineCurrent` from :math:`r_0` to :math:`r_1` of current :math:`I` (A)
+is :math:`J = I\,\hat t\,\delta_C` along the segment :math:`C`, and a
+`gfem.SurfaceCurrent` of density :math:`K` (A/m, tangent) on a parallelogram
+:math:`S` is :math:`J = K\,\delta_S`, both peak phasors under
+:math:`e^{+i\omega t}`, the same at every frequency, in model coordinates.
+
+- Emitted power: the time-averaged power the current gives the field,
+
+  .. math::
+
+      P = -\tfrac12 \operatorname{Re}\int J^*\cdot E\,\mathrm dV,
+
+  paired with the discrete solution as a dipole's. The field components it
+  reads are tangential to the source, continuous across element faces and
+  material interfaces, so a current may cross them, lie in a face plane or
+  end on a boundary face; it must lie in lossless, isotropic, constant
+  `gfem.Material` regions, outside a perfectly matched layer.
+- Short-line equivalence: a line of length :math:`l`, short against the
+  wavelength, has the current moment :math:`Il` (A·m) and equals a
+  `gfem.ElectricDipole` of moment :math:`p = Il/(i\omega)`. In a lossless
+  medium of :math:`n = \sqrt{\varepsilon_r\mu_r}` its power is the dipole's
+  bulk power with that moment,
+
+  .. math::
+
+      P_0 = \frac{\mu_0 \mu_r n\, \omega^2 |Il|^2}{12 \pi c}.
+
+  A longer line has the array factor :math:`\operatorname{sinc}(kl\cos\theta/2)`
+  on its :math:`\sin^2\theta` pattern.
+- A uniform sheet current :math:`K` across a guide's whole cross-section
+  of area :math:`A` launches the plane wave :math:`-\eta K/2\,e^{-ik|z|}` to
+  both sides and emits :math:`\eta|K|^2A/4`.
+- No Purcell factor: an extended source has no bulk power.
+
 Far fields
 ----------
 `gfem.far_field` reads the field radiated into the exterior medium, the

@@ -1,4 +1,4 @@
-r"""Point dipoles as load columns of the driven solve.
+r"""Point dipoles and line and surface currents as load columns of the driven solve.
 
 A dipole's load is the transpose of the point probe (`gfem._engine.probe`)
 at its position: with :math:`\varphi_j` the H(curl) basis in SI units and
@@ -21,6 +21,21 @@ discrete field though the exact one is singular at :math:`r_0`.
 deterministically (in the support, then the largest index); the load sits
 on that element's DOFs. Positions where the bulk power is undefined raise
 (`check_positions`).
+
+A line current :math:`J = I\hat t\,\delta_C` or a surface current
+:math:`J = K\delta_S` loads :math:`b_j = -i\mu_0 L\omega\int J\cdot\varphi_j`
+(the magnetic dipole's coefficient, the vector :math:`\int J\cdot\varphi_j`
+fixed): a weighted sum of point evaluations of :math:`\varphi_j`, each point
+carrying the share :math:`\hat w_q` of the line's or patch's moment
+(:math:`I(r_1-r_0)`, :math:`AK`). The points are the Gauss points of the
+pieces of the source cut by the elements (`current_points`): a line is cut
+at every crossing of every element, a patch clipped by every element's four
+half-planes, and each piece carries a rule exact for the order-:math:`p`
+basis (degree :math:`p+1`, the degree the node gradients integrate).
+:math:`\hat t\cdot\varphi` and :math:`K\cdot\varphi` are continuous across
+the faces a tangent source lies on, so a piece on a face is counted once,
+whichever element holds it; a patch in a face plane takes the element on
+the :math:`+\hat n` side.
 
 Gradients: with :math:`\lambda = A^{-T} g` the adjoint of an output whose
 cotangent on :math:`x` is :math:`g`, the node coordinates move the
@@ -47,7 +62,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 import ngsolve as ngs
 import numpy as np
@@ -66,13 +81,34 @@ from gfem._boundaries import (
     WavePort,
     surfaces_of,
 )
-from gfem._engine.probe import ON_FACE, Layout, Located, locate, probe
+from gfem._engine.probe import (
+    ON_FACE,
+    Layout,
+    Located,
+    _barycentric,
+    in_support,
+    locate,
+    probe,
+)
 from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
-from gfem._sources import ElectricDipole, MagneticDipole
+from gfem._sources import (
+    CURRENTS,
+    ElectricDipole,
+    LineCurrent,
+    MagneticDipole,
+    SurfaceCurrent,
+    load_moment,
+)
 from gfem.mesh import Mesh
 
-__all__ = ["PointLoads", "check_positions", "point_loads"]
+__all__ = [
+    "PointLoads",
+    "check_positions",
+    "current_points",
+    "point_loads",
+    "source_positions",
+]
 
 #: The four faces of a tetrahedron, by the vertex each one leaves out.
 _FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
@@ -80,20 +116,33 @@ _FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
 _REAL = 1e-12
 
 _Dipole = ElectricDipole | MagneticDipole
+_Current = LineCurrent | SurfaceCurrent
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class PointLoads:
-    """The point dipoles' load columns on one operator's space.
+    """The dipoles' and currents' load columns on one operator's space.
+
+    A column is a weighted sum of point evaluations: one point for a dipole,
+    the quadrature points of the pieces of a line or a patch for a current.
 
     Attributes:
-        names: The dipoles' names, in column order.
-        moments: ``(n, 3)`` complex, :math:`p` (C m) or :math:`m` (A m²).
-        magnetic: ``(n,)``, whether each dipole is magnetic.
+        names: The sources' names, in column order.
+        moments: ``(n, 3)`` complex, :math:`p` (C m), :math:`m` (A m²),
+            :math:`I(r_1 - r_0)` (A m) or :math:`K` (A/m) of each column
+            (`gfem._sources.load_moment`): what decides whether the column
+            is real up to one phase.
+        magnetic: ``(n,)``, whether each column is a magnetic dipole (its
+            load reads the curl).
+        current: ``(n,)``, whether each column is a line or surface current.
         vectors: ``(N, n)`` complex ``scipy.sparse`` CSC matrix (a column holds
-            the DOFs of one element), the fixed parts: dipole k's load at ω is
-            ``coefficients(ω)[k] * vectors[:, k]``, zero on fixed DOFs.
-        located: Each dipole's element and barycentric coordinates.
+            the DOFs of the elements of its points), the fixed parts: column
+            k's load at ω is ``coefficients(ω)[k] * vectors[:, k]``, zero on
+            fixed DOFs.
+        located: Every column's points, element and barycentric coordinates,
+            column by column.
+        first_point: ``(n,)`` the index in ``located`` of each column's first
+            point (a dipole's only one).
         scale: The metres per file unit.
         layout: The DOF layout of the loads (``DISTRIBUTED`` columns).
     """
@@ -101,15 +150,32 @@ class PointLoads:
     names: tuple[str, ...]
     moments: np.ndarray
     magnetic: np.ndarray
+    current: np.ndarray
     vectors: scipy.sparse.csc_matrix
     located: Located
+    first_point: np.ndarray
     scale: float
     layout: DofLayout = ONE_PROCESS
 
+    def _refuse_currents(self, what: str) -> None:
+        if np.any(self.current):
+            raise NotImplementedError(
+                f"The node-coordinate gradient of {what} of a LineCurrent or "
+                "SurfaceCurrent is not available in this gfem version."
+            )
+
     def coefficients(self, omega: float) -> np.ndarray:
-        r"""``(n,)``: :math:`\mu_0 L\omega^2` (electric), :math:`-i\mu_0 L\omega`."""
+        r"""``(n,)``: :math:`\mu_0 L\omega^2` (electric dipole), else the curl's.
+
+        The rest (a magnetic dipole, a current) have :math:`-i\mu_0 L\omega`.
+        """
         unit = const.mu_0 * self.scale
-        return unit * np.where(self.magnetic, -1j * omega, omega**2)
+        return unit * np.where(self._affine, -1j * omega, omega**2)
+
+    @property
+    def _affine(self) -> np.ndarray:
+        r"""Columns of coefficient :math:`-i\mu_0 L\omega`: not an electric dipole."""
+        return np.asarray(self.magnetic) | np.asarray(self.current)
 
     def rhs(self, omega: float) -> np.ndarray:
         """The loads at ω, ``(N, n)`` dense."""
@@ -118,10 +184,10 @@ class PointLoads:
     def d_coefficients(self, omega: float) -> np.ndarray:
         r"""``(n,)``: the slopes of `coefficients`.
 
-        :math:`2\mu_0 L\omega` (electric) and :math:`-i\mu_0 L` (magnetic).
+        :math:`2\mu_0 L\omega` (electric dipole) and :math:`-i\mu_0 L` (the rest).
         """
         unit = const.mu_0 * self.scale
-        return unit * np.where(self.magnetic, -1j, 2.0 * omega)
+        return unit * np.where(self._affine, -1j, 2.0 * omega)
 
     def frequency_term(
         self,
@@ -210,6 +276,7 @@ class PointLoads:
         nonzero row of ``weights`` ``(n_ports, n)``, the cotangent
         de-embedded), and no power term: no dipole is solved.
         """
+        self._refuse_currents("a port wave read by reciprocity")
         out = np.zeros((len(mesh.nodes), 3))
         rows = np.flatnonzero(np.any(weights != 0, axis=1))
         if not rows.size:
@@ -226,13 +293,13 @@ class PointLoads:
             gradients = np.zeros((n, 3, 3), complex)
             for i in rows:
                 value, gradient = jet(solutions[:, i])
-                values += weights[i][:, None] * value
-                gradients += weights[i][:, None, None] * gradient
+                values += weights[i][:, None] * value[self.first_point]
+                gradients += weights[i][:, None, None] * gradient[self.first_point]
             for k in kind:
                 vertices, moved = transport(
                     mesh,
                     self.located,
-                    int(k),
+                    int(self.first_point[k]),
                     values=values[k][None],
                     gradients=gradients[k][None],
                     weight=(coefficients[k] * self.moments[k])[None],
@@ -275,6 +342,7 @@ class PointLoads:
         adds the dipoles it holds, so a sum over ranks counts each once.
         A magnetic dipole moves the curl (2-form) transport of its fields.
         """
+        self._refuse_currents("the loads' node term")
         out = np.zeros((len(mesh.nodes), 3))
         probed = probe(mesh, layout, self.located, comm)
         coefficients = self.coefficients(omega)
@@ -282,15 +350,16 @@ class PointLoads:
         for k in range(len(self.names)):
             magnetic = bool(self.magnetic[k])
             jet = probed.curl_jet if magnetic else probed.jet
+            point = int(self.first_point[k])
             lam_value, lam_grad = jet(adjoint[:, k])
             x_value, x_grad = jet(solution[:, k])
             c, p = coefficients[k], self.moments[k]
             vertices, moved = transport(
                 mesh,
                 self.located,
-                int(k),
-                values=np.stack([lam_value[k], x_value[k]]),
-                gradients=np.stack([lam_grad[k], x_grad[k]]),
+                point,
+                values=np.stack([lam_value[point], x_value[point]]),
+                gradients=np.stack([lam_grad[point], x_grad[point]]),
                 weight=np.stack([c * p, np.conj(c * p)]),
                 curl=magnetic,
             )
@@ -310,20 +379,69 @@ class PointLoads:
 
 def check_positions(
     model: Any,
-    sources: Sequence[_Dipole],
+    sources: Sequence[_Dipole | _Current],
     layout: Layout,
     frequency: Sequence[float],
     comm: Any = None,
 ) -> Located:
-    """Locate the dipoles and raise where their bulk power is undefined.
+    """Locate the sources' points and raise where their power is undefined.
+
+    Returns:
+        Every point of every source, column by column: a dipole's position,
+        a current's quadrature points (`current_points`).
 
     Raises:
         ValueError: A dipole lies outside the mesh or the solve domain (an
             excluded or conductor volume), on a material interface, in a
             perfectly matched layer, on a boundary or sheet face, or in a
             lossy, anisotropic or `MaterialField` material (a permittivity
-            law is accepted where its value is real and positive).
+            law is accepted where its value is real and positive). A current
+            leaves the solve domain (it is not covered to 1e-9 of its length
+            or area), reaches a perfectly matched layer, or lies in a lossy,
+            anisotropic or `MaterialField` material; it may cross faces and
+            interfaces and touch boundary faces.
     """
+    return _place(model, sources, layout, frequency, comm)[0]
+
+
+def _place(
+    model: Any,
+    sources: Sequence[_Dipole | _Current],
+    layout: Layout,
+    frequency: Sequence[float],
+    comm: Any = None,
+) -> tuple[Located, np.ndarray, np.ndarray]:
+    """`check_positions` with each point's column and share of the column's moment."""
+    dipoles = [k for k, s in enumerate(sources) if not isinstance(s, CURRENTS)]
+    points = [cast("_Dipole", sources[k]) for k in dipoles]
+    parts: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    if dipoles:
+        located = _check_dipoles(points, model, layout, frequency, comm)
+        for j, k in enumerate(dipoles):
+            parts[k] = (
+                located.tetrahedra[j : j + 1],
+                located.barycentric[j : j + 1],
+                np.ones(1),
+            )
+    for k, source in enumerate(sources):
+        if isinstance(source, CURRENTS):
+            parts[k] = _check_current(source, model, layout, frequency)
+    order = range(len(sources))
+    tets = np.concatenate([parts[k][0] for k in order])
+    bary = np.concatenate([parts[k][1] for k in order])
+    share = np.concatenate([parts[k][2] for k in order])
+    owner = np.concatenate([np.full(len(parts[k][0]), k) for k in order])
+    return Located(tets, bary), owner, share
+
+
+def _check_dipoles(
+    sources: Sequence[_Dipole],
+    model: Any,
+    layout: Layout,
+    frequency: Sequence[float],
+    comm: Any = None,
+) -> Located:
+    """`check_positions` of dipoles."""
     mesh = model.mesh
     points = np.array([s.position for s in sources], float)
     try:
@@ -373,7 +491,264 @@ def check_positions(
     return located
 
 
-def _label(source: _Dipole) -> str:
+#: Parameter lengths (shares of a line, of a patch) under which a piece is
+#: dropped and breakpoints merge: far above the round-off of an affine
+#: barycentric coordinate (1e-16 times the element's aspect ratio), far
+#: below the 1e-9 coverage the source must reach.
+_PIECE = 1e-12
+#: A barycentric coordinate that is constant along the source and at most
+#: this off zero puts the source in the element's face plane: round-off of
+#: a barycentric coordinate on a sliver element reaches 1e-11, and a source
+#: 1e-9 of an element away from the plane (the nearest the checks
+#: distinguish) must not count as in it.
+_COPLANAR = 1e-11
+#: The share of a source's length or area the pieces must cover.
+_COVERAGE = 1e-9
+
+
+def current_points(
+    mesh: Mesh,
+    layout: Layout,
+    source: _Current,
+) -> tuple[Located, np.ndarray]:
+    r"""The quadrature points of a current over the elements it crosses.
+
+    A line is cut at every entry and exit of every supporting element (its
+    barycentric coordinates are affine in the line's parameter :math:`s`),
+    the breakpoints sorted and merged to 1e-12, and each sub-interval, which
+    lies in one element, gets the Gauss-Legendre rule of degree
+    :math:`p + 1` (:math:`p` the field's order). A patch is clipped, in its
+    parameters :math:`(s, t)`, against the four half-planes of each element
+    (Sutherland-Hodgman); pieces of positive area are fanned into triangles
+    carrying NGSolve's rule of degree :math:`p + 1`. A sub-interval or a
+    piece is owned by one element, the largest index: where two elements
+    share it (a line along an edge, a patch in a face plane) the integrand
+    :math:`\hat t\cdot\varphi` or :math:`K\cdot\varphi` is the same in both, so
+    counting it once is exact. A patch in a face plane takes the element on
+    its :math:`+\hat n` side, :math:`\hat n = a\times b/|a\times b|`.
+
+    Returns:
+        The points and each one's share of the source's length (area), summing
+        to 1 over the source.
+
+    Raises:
+        ValueError: The pieces do not cover the source to 1e-9 of its length
+            (area): it leaves the mesh or crosses an element the solve does
+            not hold (an excluded or conductor volume, a layer region not in
+            the layout's support).
+    """
+    nodes = np.asarray(mesh.nodes, float)
+    elements = np.asarray(mesh._topology.volume_elements)  # noqa: SLF001
+    support = np.flatnonzero(in_support(mesh, layout))
+    corners = elements[support]
+    if isinstance(source, LineCurrent):
+        tets, bary, share = _line_pieces(nodes, corners, support, source, layout.order)
+    else:
+        tets, bary, share = _patch_pieces(nodes, corners, support, source, layout.order)
+    covered = float(share.sum())
+    if abs(covered - 1.0) > _COVERAGE:
+        what = "length" if isinstance(source, LineCurrent) else "area"
+        raise _mpi.agreed(
+            ValueError(
+                f"{_label(source)} is inside the solve domain over only "
+                f"{100 * covered:.6g} % of its {what}: it leaves the mesh or crosses "
+                "an excluded or conductor volume. Keep the whole source inside the "
+                "solve domain."
+            )
+        )
+    from gfem import _curved
+
+    if mesh.curved and len(tets):
+        bent = _curved.curved_tetrahedra(mesh, _curved.moved_nodes(mesh))[tets]
+        if bent.any():
+            _curved.refuse_tets(
+                mesh, "point_read", tets, f"A current's quadrature in {_label(source)}"
+            )
+    return Located(tets, bary), share
+
+
+def _affine_bary(
+    nodes: np.ndarray, corners: np.ndarray, points: Sequence[np.ndarray]
+) -> list[np.ndarray]:
+    """Barycentric coordinates of each of ``points`` in every element, ``(n, 4)`` each.
+
+    A flat element (``-inf`` rows) is made hold nothing: ``nan`` rows are zeroed
+    by the callers' masks.
+    """
+    return [
+        _barycentric(nodes, corners, np.repeat(p[None, :], len(corners), axis=0))
+        for p in points
+    ]
+
+
+def _line_pieces(
+    nodes: np.ndarray,
+    corners: np.ndarray,
+    support: np.ndarray,
+    source: LineCurrent,
+    order: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r0 = np.asarray(source.start, float)
+    r1 = np.asarray(source.end, float)
+    b0, b1 = _affine_bary(nodes, corners, [r0, r1])
+    ok = np.isfinite(b0).all(axis=1) & np.isfinite(b1).all(axis=1)
+    b0, b1, ids = b0[ok], b1[ok], support[ok]
+    slope = b1 - b0
+    lo = np.zeros(len(ids))
+    hi = np.ones(len(ids))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cross = -b0 / slope
+    for i in range(4):
+        parallel = np.abs(slope[:, i]) <= 1e-13
+        lo = np.where(~parallel & (slope[:, i] > 0), np.maximum(lo, cross[:, i]), lo)
+        hi = np.where(~parallel & (slope[:, i] < 0), np.minimum(hi, cross[:, i]), hi)
+        out = parallel & (b0[:, i] < -_COPLANAR)
+        hi = np.where(out, -1.0, hi)
+    keep = hi - lo > _PIECE
+    lo, hi, ids, b0, slope = lo[keep], hi[keep], ids[keep], b0[keep], slope[keep]
+    breaks = np.unique(np.concatenate([[0.0, 1.0], lo, hi]))
+    merged = [breaks[0]]
+    for value in breaks[1:]:
+        if value - merged[-1] > _PIECE:
+            merged.append(value)
+    cuts = np.asarray(merged)
+    owner = np.full(len(cuts) - 1, -1, np.int64)
+    first = np.searchsorted(cuts, lo - _PIECE, side="left")
+    last = np.searchsorted(cuts, hi + _PIECE, side="right") - 1
+    held = np.full(len(cuts) - 1, -1, np.int64)
+    for k in range(len(ids)):
+        span = slice(first[k], max(first[k], last[k]))
+        better = ids[k] > owner[span]
+        owner[span] = np.where(better, ids[k], owner[span])
+        held[span] = np.where(better, k, held[span])
+    n = (order + 3) // 2  # 2n - 1 >= order + 1
+    xi, wi = np.polynomial.legendre.leggauss(n)
+    covered = owner >= 0
+    left, right = cuts[:-1][covered], cuts[1:][covered]
+    s = ((left + right)[:, None] + (right - left)[:, None] * xi[None, :]) / 2
+    share = (right - left)[:, None] * wi[None, :] / 2
+    k = held[covered]
+    bary = b0[k][:, None, :] + s[:, :, None] * slope[k][:, None, :]
+    tets = np.repeat(owner[covered], n)
+    return tets, bary.reshape(-1, 4), share.ravel()
+
+
+def _patch_pieces(
+    nodes: np.ndarray,
+    corners: np.ndarray,
+    support: np.ndarray,
+    source: SurfaceCurrent,
+    order: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    from gfem._engine.probe import triangle_rule
+
+    c = np.asarray(source.corner, float)
+    a, b = (np.asarray(v, float) for v in source.sides)
+    normal = np.cross(a, b)
+    base, along_a, along_b = _affine_bary(nodes, corners, [c, c + a, c + b])
+    ok = np.isfinite(base).all(axis=1)
+    alpha = base
+    beta, gamma = along_a - base, along_b - base
+    # the extreme of an affine function over the parallelogram is at a corner
+    vertex = np.stack([alpha, alpha + beta, alpha + gamma, alpha + beta + gamma])
+    near = ok & (vertex.max(axis=0) >= -_COPLANAR).all(axis=1)
+    rule, weight = triangle_rule(order + 1)
+    tets, bary, share = [], [], []
+    for e in np.flatnonzero(near):
+        polygon = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        for i in range(4):
+            coplanar = (
+                abs(beta[e, i]) <= 1e-13
+                and abs(gamma[e, i]) <= 1e-13
+                and abs(alpha[e, i]) <= _COPLANAR
+            )
+            if coplanar:
+                # the opposite vertex (lambda_i = 1) decides the side
+                apex = nodes[corners[e, i]]
+                if float((apex - c) @ normal) <= 0.0:
+                    polygon = []
+                    break
+                continue
+            polygon = _clip(polygon, alpha[e, i], beta[e, i], gamma[e, i])
+            if not polygon:
+                break
+        if len(polygon) < 3:
+            continue
+        p = np.asarray(polygon)
+        for j in range(1, len(p) - 1):
+            tri = p[[0, j, j + 1]]
+            area = 0.5 * abs(
+                (tri[1, 0] - tri[0, 0]) * (tri[2, 1] - tri[0, 1])
+                - (tri[2, 0] - tri[0, 0]) * (tri[1, 1] - tri[0, 1])
+            )
+            if area <= _PIECE:
+                continue
+            uv = rule @ tri
+            tets.append(np.full(len(rule), support[e]))
+            bary.append(
+                alpha[e][None, :]
+                + uv[:, :1] * beta[e][None, :]
+                + uv[:, 1:] * gamma[e][None, :]
+            )
+            share.append(area * weight)
+    if not tets:
+        return np.zeros(0, np.int64), np.zeros((0, 4)), np.zeros(0)
+    return np.concatenate(tets), np.concatenate(bary), np.concatenate(share)
+
+
+def _clip(
+    polygon: list[tuple[float, float]], alpha: float, beta: float, gamma: float
+) -> list[tuple[float, float]]:
+    r"""``polygon`` cut to :math:`\alpha + \beta u + \gamma v \ge 0`, clipped."""
+    out: list[tuple[float, float]] = []
+    values = [alpha + beta * u + gamma * v for u, v in polygon]
+    for j, (p, f) in enumerate(zip(polygon, values, strict=True)):
+        q, g = polygon[j - 1], values[j - 1]
+        if (f >= 0) != (g >= 0):
+            t = g / (g - f)
+            out.append((q[0] + t * (p[0] - q[0]), q[1] + t * (p[1] - q[1])))
+        if f >= 0:
+            out.append(p)
+    return out
+
+
+def _check_current(
+    source: _Current, model: Any, layout: Layout, frequency: Sequence[float]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One current's points and shares, after the region refusals."""
+    mesh = model.mesh
+    located, share = current_points(mesh, layout, source)
+    names = mesh._region_names()  # noqa: SLF001
+    tags = mesh._topology.volume_tags  # noqa: SLF001
+    pml = set(model.pml.regions) if model.pml is not None else set()
+    regions = sorted({names[int(tags[t])] for t in np.unique(located.tetrahedra)})
+    layer = [r for r in regions if r in pml]
+    if layer:
+        raise ValueError(
+            f"{_label(source)} reaches the perfectly matched layer region "
+            f"{layer[0]!r}: the layer is not a physical medium, so the current has "
+            "no emitted power there. Keep it in the physical region."
+        )
+    for region in regions:
+        _check_material(
+            source, region, model.materials.get(region), frequency, "current"
+        )
+    return located.tetrahedra, located.barycentric, share
+
+
+def source_positions(
+    mesh: Mesh, layout: Layout, source: _Current
+) -> tuple[tuple[float, float, float], ...]:
+    """One point (m) in each element a current's pieces lie in, for the layer checks."""
+    located, _ = current_points(mesh, layout, source)
+    _, first = np.unique(located.tetrahedra, return_index=True)
+    corners = np.asarray(mesh._topology.volume_elements)[located.tetrahedra[first]]  # noqa: SLF001
+    nodes = np.asarray(mesh.nodes, float)[corners]
+    points = np.einsum("pi,pij->pj", located.barycentric[first], nodes)
+    return tuple((float(x), float(y), float(z)) for x, y, z in points)
+
+
+def _label(source: _Dipole | _Current) -> str:
     return f"{type(source).__name__} {source.name!r}"
 
 
@@ -478,7 +853,11 @@ def _on_face(
 
 
 def _check_material(
-    source: _Dipole, region: str, material: Any, frequency: Sequence[float]
+    source: _Dipole | _Current,
+    region: str,
+    material: Any,
+    frequency: Sequence[float],
+    noun: str = "dipole",
 ) -> None:
     from gfem._materials import Material, PermittivityLaw
 
@@ -488,12 +867,12 @@ def _check_material(
         raise ValueError(  # noqa: TRY004
             f"{where}, whose material is a {type(material).__name__}: the bulk power "
             "is defined in a constant gfem.Material only. Give the elements around "
-            "the dipole a region of their own with a constant material."
+            f"the {noun} a region of their own with a constant material."
         )
     if not material.isotropic:
         raise ValueError(
             f"{where}, whose material is anisotropic: this version has no bulk "
-            "power of a dipole in an anisotropic medium. Move the dipole into an "
+            f"power of a {noun} in an anisotropic medium. Move the {noun} into an "
             "isotropic region."
         )
     lossy = "a loss" if material.tan_delta or material.conductivity else None
@@ -507,15 +886,15 @@ def _check_material(
     if lossy is not None:
         raise ValueError(
             f"{where}, which has {lossy} at the solve frequencies: the power a "
-            "dipole emits into an absorbing medium grows without bound as the "
-            "mesh is refined. Move the dipole into a lossless region, or remove "
+            f"{noun} emits into an absorbing medium grows without bound as the "
+            f"mesh is refined. Move the {noun} into a lossless region, or remove "
             "the loss around it."
         )
 
 
 def point_loads(
     model: Any,
-    sources: Sequence[_Dipole],
+    sources: Sequence[_Dipole | _Current],
     layout: Layout,
     space: ngs.FESpace,
     frequency: Sequence[float],
@@ -523,17 +902,27 @@ def point_loads(
     dof_layout: DofLayout | None = None,
     comm: Any = None,
 ) -> PointLoads:
-    """The dipoles' `PointLoads` on ``space`` (the fields' space, ``layout``).
+    """The sources' `PointLoads` on ``space`` (the fields' space, ``layout``).
 
     Raises:
         ValueError: See `check_positions`.
     """
-    located = check_positions(model, sources, layout, frequency, comm)
+    located, owner, share = _place(model, sources, layout, frequency, comm)
     probed = probe(model.mesh, layout, located, comm)
-    moments = np.array([s.moment for s in sources], complex)
+    moments = np.array([load_moment(s) for s in sources], complex)
     magnetic = np.array([isinstance(s, MagneticDipole) for s in sources])
-    # one shape-function pass for all dipoles; a column holds only its element's DOFs
-    vectors = probed.columns(moments, magnetic).astype(complex).tocsr()
+    current = np.array([isinstance(s, CURRENTS) for s in sources])
+    # a point carries its share of its source's moment (1 for a dipole)
+    at_points = share[:, None] * moments[owner]
+    # one shape-function pass for all points; a point's column holds only its
+    # element's DOFs, and a source's column is the sum over its points
+    points = probed.columns(at_points, magnetic[owner]).astype(complex).tocsr()
+    n_points = len(owner)
+    assign = scipy.sparse.csr_matrix(
+        (np.ones(n_points), (np.arange(n_points), owner)),
+        shape=(n_points, len(sources)),
+    )
+    vectors = (points @ assign).tocsr()
     free = free_mask(space.FreeDofs(), space.ndof)
     vectors = (scipy.sparse.diags(free.astype(float)) @ vectors[: space.ndof]).tocsc()
     return PointLoads(
@@ -544,6 +933,8 @@ def point_loads(
         located=located,
         scale=float(probed._built.scale),  # noqa: SLF001
         layout=dof_layout or ONE_PROCESS,
+        current=current,
+        first_point=np.searchsorted(owner, np.arange(len(sources))),
     )
 
 

@@ -22,7 +22,7 @@ from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
 from gfem._field import Field, FieldMap, ReducedFields
 from gfem._pytree import NamedValues, float_view, readonly, register_fields
-from gfem._sources import DIPOLES, INCIDENT, Source
+from gfem._sources import CURRENTS, DIPOLES, INCIDENT, Source
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
 
@@ -3056,10 +3056,11 @@ class DrivenResult:
         reads its port waves by reciprocity and never solves its field.
 
         Raises:
-            ValueError: ``name`` is a point dipole without an emitted power.
+            ValueError: ``name`` is a point dipole or a current without an emitted
+                power.
         """
         source = self.sources.get(name)
-        if isinstance(source, DIPOLES) and name not in self.emitted_power:
+        if isinstance(source, (*DIPOLES, *CURRENTS)) and name not in self.emitted_power:
             raise ValueError(
                 f"{name!r} was solved with Driven(source_fields=False): {why}, "
                 f"{consequence}. Solve with source_fields=True (the default) "

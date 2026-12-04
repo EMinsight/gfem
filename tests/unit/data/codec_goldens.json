@@ -320,6 +320,26 @@
    },
    "value_key": "a68f9087f0a5481c19541e3c1acd1c2c6d863ebc0eff168fb87681f3675f1f45"
   },
+  "LineCurrent": {
+   "tag": "LineCurrent",
+   "file": "{\"$type\": \"LineCurrent\", \"name\": \"lc\", \"start\": [0.0, 0.0, 1.0], \"end\": [0.0, 0.5, 1.0], \"current\": {\"$complex\": [0.5, 0.0]}}",
+   "key": "{\"$type\":\"LineCurrent\",\"name\":\"lc\",\"start\":[0.0,0.0,1.0],\"end\":[0.0,0.5,1.0],\"current\":{\"$complex\":[0.5,0.0]}}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "abc03da5e3088614c8e8328cf6d913f78c5835bf606de43a1c967e6a331ef2e9"
+  },
+  "SurfaceCurrent": {
+   "tag": "SurfaceCurrent",
+   "file": "{\"$type\": \"SurfaceCurrent\", \"name\": \"sc\", \"corner\": [0.0, 0.0, 1.0], \"sides\": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], \"density\": [{\"$complex\": [1.0, 0.0]}, {\"$complex\": [0.0, 0.0]}, {\"$complex\": [0.0, 0.0]}]}",
+   "key": "{\"$type\":\"SurfaceCurrent\",\"name\":\"sc\",\"corner\":[0.0,0.0,1.0],\"sides\":[[1.0,0.0,0.0],[0.0,1.0,0.0]],\"density\":[{\"$complex\":[1.0,0.0]},{\"$complex\":[0.0,0.0]},{\"$complex\":[0.0,0.0]}]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "357cb46dda1b95852f92a48eb52cba46e7393c33bfb7db1289ee4f5e614a688a"
+  },
   "Material": {
    "tag": "Material",
    "file": "{\"$type\": \"Material\", \"eps_r\": 2.0, \"mu_r\": 1.0, \"tan_delta\": 0.0, \"conductivity\": 0.0, \"axes\": null, \"thermal_conductivity\": null, \"mass_density\": null, \"specific_heat\": null, \"thermo_optic_coefficient\": null, \"name\": null}",

@@ -294,6 +294,19 @@ spec(
     gfem.MagneticDipole,
     {"name": "md", "position": (0.0, 0.0, 1.0), "moment": (0.0, 1.0, 0.0)},
 )
+spec(
+    gfem.LineCurrent,
+    {"name": "lc", "start": (0.0, 0.0, 1.0), "end": (0.0, 0.5, 1.0), "current": 0.5},
+)
+spec(
+    gfem.SurfaceCurrent,
+    {
+        "name": "sc",
+        "corner": (0.0, 0.0, 1.0),
+        "sides": ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        "density": (1.0, 0.0, 0.0),
+    },
+)
 
 # materials: the optical, solid and semiconductor properties are left out unset;
 # groups that exclude each other (an optical and a solid material) are variants
@@ -1419,7 +1432,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 90
+    assert len(registered) == 92
 
 
 # Per class, the arguments left out of its encoding at their default.

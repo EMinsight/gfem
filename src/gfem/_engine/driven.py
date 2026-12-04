@@ -222,7 +222,14 @@ from gfem._periodic import (
     check_wave_vector,
 )
 from gfem._pml import Stretch
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, PlaneWave
+from gfem._sources import (
+    CURRENTS,
+    DIPOLES,
+    INCIDENT,
+    POLARIZATION,
+    PlaneWave,
+    load_moment,
+)
 from gfem._sweep.adaptive import AffineSystem, AffineTerm, Sweep, adaptive_sweep
 from gfem._text import hertz
 from gfem.errors import (
@@ -1489,8 +1496,11 @@ class DrivenRule:
         self.sources = problem.sources
         #: The incident-field sources among them.
         self.incident = tuple(s for s in problem.sources if isinstance(s, INCIDENT))
-        #: The point dipoles among them, in source order.
-        self.dipoles = tuple(s for s in problem.sources if isinstance(s, DIPOLES))
+        #: The point dipoles and currents among them, in source order: the
+        #: sources whose column is a sum of point loads.
+        self.dipoles = tuple(
+            s for s in problem.sources if isinstance(s, (*DIPOLES, *CURRENTS))
+        )
         #: Whether the sources' port waves are read from the ports' own
         #: solutions (`gfem.Driven.source_fields` ``False``): no source column.
         self.reciprocal = not problem.source_fields
@@ -1500,7 +1510,9 @@ class DrivenRule:
             ()
             if self.reciprocal
             else tuple(
-                s for s in problem.sources if isinstance(s, (*DIPOLES, *POLARIZATION))
+                s
+                for s in problem.sources
+                if isinstance(s, (*DIPOLES, *CURRENTS, *POLARIZATION))
             )
         )
         #: The polarization sources among the sources.
@@ -2222,9 +2234,7 @@ class DrivenRule:
         samples = self.problem.samples or ()
         loads = len(self.wave_ports) + len(self.lumped_loads)
         if not self.reciprocal:
-            loads += sum(
-                not real_up_to_phase(np.asarray(d.moment)) for d in self.dipoles
-            )
+            loads += sum(not real_up_to_phase(load_moment(d)) for d in self.dipoles)
         return 2 * len(samples) * (len(self.columns) + loads)
 
     def output_specs(self, model: Model) -> dict[str, jax.ShapeDtypeStruct]:
@@ -4024,7 +4034,18 @@ class DrivenRule:
         self, label: str
     ) -> tuple[tuple[str, tuple[float, float, float]], ...]:
         """The point dipole whose load solves column ``label``, if it is one."""
-        return tuple((d.name, d.position) for d in self.dipoles if d.name == label)
+        from gfem._engine.dipoles import source_positions
+
+        out: list[tuple[str, tuple[float, float, float]]] = []
+        for d in self.dipoles:
+            if d.name != label:
+                continue
+            if isinstance(d, CURRENTS):
+                points = source_positions(self._mesh, self._field_layout(), d)
+                out += [(d.name, p) for p in points]
+            else:
+                out.append((d.name, d.position))
+        return tuple(out)
 
     def _diffraction_orders(
         self, rows: Sequence[int]
