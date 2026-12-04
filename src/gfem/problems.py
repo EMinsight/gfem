@@ -1472,7 +1472,7 @@ def _check_polarization_sources(problem: Driven, polarized: Sequence[Source]) ->
     if not problem.source_fields:
         raise NotImplementedError(
             "Driven(source_fields=False) reads port waves by reciprocity for "
-            "point dipoles and incident fields only; the PolarizationSource "
+            "point dipoles, currents and incident fields only; the PolarizationSource "
             f"{polarized[0].name!r} needs its own field. Solve it with "
             "source_fields=True (the default)."
         )
@@ -1517,9 +1517,9 @@ class Driven:
     result is the outgoing wave at each port (``DrivenResult.port_waves``), the
     emitted power of a dipole, a current or
     a polarization source (``DrivenResult.emitted_power``) and, on request,
-    its total field. With
-    ``source_fields=False`` a point dipole or an incident field gets no column:
-    its port waves are read from the ports' own solutions by reciprocity. Port
+    its total field. With ``source_fields=False`` a point dipole, a current or
+    an incident field gets no column: its port waves are read from the ports'
+    own solutions by reciprocity. Port
     names and source names label the same columns, so they are distinct.
 
     A `WavePort` is fed by its own port mode, solved before the 3D solve to
@@ -1667,7 +1667,7 @@ class Driven:
             on the scattered field the ports read: many beams for few ports
             cost one solve per port. Unlike ``keep_fields``, which chooses
             which solved fields are stored, this chooses whether the sources'
-            fields are solved at all. Point dipoles and incident fields; an
+            fields are solved at all. Point dipoles, currents and incident fields; an
             incident field takes a uniform sweep only, and its gradients are
             refused by the background stack's plane heights and under MPI
             ranks. The gradients cost one

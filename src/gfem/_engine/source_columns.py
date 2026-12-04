@@ -397,7 +397,8 @@ class SourceColumns:
         affine = sum(len(f[0]) for f in (found, incident) if f is not None)
         if affine != len(self.names):  # pragma: no cover - refused at Driven
             raise NotImplementedError(
-                "only point dipoles and incident fields are affine in frequency"
+                "only point dipoles, currents and incident fields are affine in "
+                "frequency"
             )
         if found is not None:
             positions, loads = found
