@@ -163,6 +163,23 @@ def _hex(colour):
     return None if rgba[3] == 0 else mcolors.to_hex(rgba)
 
 
+def _mapped(artist):
+    """Whether ``artist`` is coloured by a colormap applied to an array.
+
+    A contour set drawn with fixed ``colors=`` carries a one-colour-per-level
+    "monochrome" map and an array of levels, yet the colours it draws are the ones
+    it was given: it maps no field.
+    """
+    array = getattr(artist, "get_array", lambda: None)()
+    get_cmap = getattr(artist, "get_cmap", None)
+    return bool(
+        get_cmap is not None
+        and array is not None
+        and array.ndim != 3
+        and not getattr(get_cmap(), "monochrome", False)
+    )
+
+
 def _drawn(fig):
     """The solid colors and the colormap names a figure draws, sorted."""
     from matplotlib.collections import Collection
@@ -177,16 +194,14 @@ def _drawn(fig):
                 if (
                     prop == "facecolor"
                     and isinstance(artist, Collection)
-                    and artist.get_array() is not None
+                    and _mapped(artist)
                 ):
                     continue  # colormapped: its colours are the map's
                 value = getattr(artist, f"get_{prop}")()
                 values = value if isinstance(artist, Collection) else [value]
                 colours |= {c for c in map(_hex, values) if c}
-        get_cmap = getattr(artist, "get_cmap", None)
-        array = getattr(artist, "get_array", lambda: None)()
-        if get_cmap is not None and array is not None and array.ndim != 3:
-            cmaps.add(get_cmap().name)
+        if _mapped(artist):
+            cmaps.add(artist.get_cmap().name)
     return sorted(colours), sorted(cmaps)
 
 
@@ -212,17 +227,11 @@ def _plain(text):
 
 def _mapped_artists(fig):
     """The colour-mapped artists of a figure, its colour bars aside."""
-    found = []
-    for artist in fig.findobj(lambda a: a.get_visible()):
-        array = getattr(artist, "get_array", lambda: None)()
-        if (
-            hasattr(artist, "get_cmap")
-            and array is not None
-            and array.ndim != 3
-            and getattr(artist.axes, "_colorbar", None) is None
-        ):
-            found.append(artist)
-    return found
+    return [
+        artist
+        for artist in fig.findobj(lambda a: a.get_visible())
+        if _mapped(artist) and getattr(artist.axes, "_colorbar", None) is None
+    ]
 
 
 def _is_colormapped(fig):
@@ -594,10 +603,7 @@ def _single_precision(plotter):
         for mapper, given, _single, held in swapped:
             table, span = mapper.lookup_table, mapper.scalar_range
             mapper.dataset = given
-            if getattr(mapper, "_active_scalars_algo", None) is not None:
-                # A new object: the render keeps the buffers it built from the float32
-                # copy unless its input is newer, and Modified() does not say so.
-                mapper.dataset = pv.wrap(given).copy(deep=True)
+            given.Modified()  # newer than the buffers built from the float32 copy
             mapper._input_dataset = held  # noqa: SLF001
             mapper.lookup_table, mapper.scalar_range = table, span
             mapper.update()
@@ -1000,6 +1006,22 @@ def setup(app):
         has_content = True
 
         def run(self):
+            found = self.figure()
+            if not self.content:
+                return found
+            # The code that draws the figure, folded under the figure (or in its
+            # place, with the warning, when the figure files are missing).
+            body = nodes.container()
+            self.state.nested_parse(self.content, self.content_offset, body)
+            return [
+                *found,
+                nodes.raw("", PLOT_IT_OPEN, format="html"),
+                *body.children,
+                nodes.raw("", PLOT_IT_CLOSE, format="html"),
+            ]
+
+        def figure(self):
+            """The figure's markup, or ``[]`` with a warning for a missing file."""
             name = self.arguments[0]
             env = self.state.document.settings.env
             sidecar = FIGURES / f"{name}.json"
@@ -1038,18 +1060,7 @@ def setup(app):
                 lambda t, e: Path(os.path.relpath(files[t, e], here)).as_posix(),
                 viewer=Path(os.path.relpath(static / VIEWER, here)).as_posix(),
             )
-            found = [nodes.raw("", markup, format="html")]
-            if not self.content:
-                return found
-            # The code that draws the figure, folded under the figure.
-            body = nodes.container()
-            self.state.nested_parse(self.content, self.content_offset, body)
-            return [
-                *found,
-                nodes.raw("", PLOT_IT_OPEN, format="html"),
-                *body.children,
-                nodes.raw("", PLOT_IT_CLOSE, format="html"),
-            ]
+            return [nodes.raw("", markup, format="html")]
 
     app.add_directive("recipe-figure", RecipeFigure)
     return {"parallel_read_safe": True, "parallel_write_safe": True}

@@ -1,9 +1,11 @@
 """Every recipe that prints a result shows a figure drawn in the site's colours.
 
 A recipe figure is the light/dark pair of one plot or 3D view, written by
-``just recipe-figures`` (tools/recipe_figures.py) from a script in
-``docs/_figures`` and placed on its page by a one-line ``{recipe-figure}``
-directive right after the output block it illustrates. This reads files only
+``just recipe-figures`` (tools/recipe_figures.py) from the folded "Plot it" code of
+its page (an optional sample block, then the draw block, in a
+``:::{recipe-figure}`` fence right after the output block it illustrates) and the
+metadata script of the same stem in ``docs/_figures`` (names, heights, alt texts).
+This reads files only
 (the standard library, numpy and gfem.plot's colour rules, so matplotlib is
 imported with them; no Pillow): it checks
 that every recipe with an output block has a directive unless an allow-list
@@ -791,6 +793,68 @@ def test_a_colour_mapped_artist_drawn_without_a_helper_is_a_field_of_no_kind(mpl
     assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]
 
 
+def test_a_contour_with_fixed_colours_is_no_colour_mapped_field(mpl):
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(3.0, 3.0))
+    ax = fig.subplots()
+    grid = np.linspace(-1.0, 1.0, 9)
+    radius = np.hypot(*np.meshgrid(grid, grid))
+    ax.contour(grid, grid, radius, [0.5], colors="#262626", linewidths=0.7)
+    assert mpl._mapped_artists(fig) == []
+    colours, cmaps = mpl._drawn(fig)
+    assert cmaps == []
+    assert "#262626" in colours  # the fixed colour is a drawn colour, checked as such
+    # the same contour on a colormap is a field of no kind
+    ax.contour(grid, grid, radius, [0.5, 0.7], cmap="gfem_magnitude")
+    assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]
+
+
+def test_a_directive_whose_figure_is_missing_still_shows_its_folded_code(caplog):
+    pytest.importorskip("sphinx")
+    from docutils import nodes
+
+    rf = _rf()
+    directives = {}
+
+    class App:
+        def add_directive(self, name, cls):
+            directives[name] = cls
+
+    rf.setup(App())
+
+    class State:
+        document = type(
+            "D",
+            (),
+            {
+                "settings": type(
+                    "S", (), {"env": type("E", (), {"docname": "recipes/p"})}
+                )
+            },
+        )
+
+        def nested_parse(self, _content, _offset, node):
+            node += nodes.paragraph(text="the code")
+
+    class Machine:
+        reporter = None
+
+        def get_source_and_line(self, _line):
+            return ("p.md", 1)
+
+    State.document.settings.env.note_dependency = lambda _path: None
+    cls = directives["recipe-figure"]
+    directive = cls(
+        "recipe-figure", ["no-such-figure"], {}, ["code"], 1, 0, "", State(), Machine()
+    )
+    out = directive.run()
+    assert "is missing" in caplog.text
+    text = "".join(n.astext() for n in out)
+    assert "Plot it" in text
+    assert "the code" in text
+
+
 def _runner():
     spec = importlib.util.spec_from_file_location(
         "gfem_recipe_figures_tool", DOCS.parent / "tools" / "recipe_figures.py"
@@ -896,6 +960,67 @@ def test_a_cache_is_fresh_only_for_the_code_and_script_it_was_computed_from(
     assert "predates sources" in runner.cache_state("t", cache)
     (cache / "t.pkl").unlink()
     assert runner.cache_state("t", cache) == "missing"
+
+
+def test_a_draw_block_that_reads_a_new_page_name_stales_the_cache(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    cache = _synthetic(runner, monkeypatch, tmp_path, "2")
+    runner.compute("t", cache)
+    assert runner.cache_state("t", cache) is None
+    # the draw block is not in the cache's hash, yet it can no longer run from it
+    _edit(tmp_path / "recipes" / "t.md", "ax.plot(xs)", "ax.plot(xs * value)")
+    reason = runner.cache_state("t", cache)
+    assert reason.startswith("stale")
+    assert "reads new names ['value']" in reason
+    with pytest.raises(RuntimeError, match=r"reads new names .*recompute"):
+        runner.draw("t", cache, None)
+    # a builtin it starts to read needs no page name
+    _edit(
+        tmp_path / "recipes" / "t.md", "ax.plot(xs * value)", "ax.plot(xs, lw=len(xs))"
+    )
+    assert runner.cache_state("t", cache) is None
+
+
+def test_a_page_that_mixes_an_empty_fold_and_a_coded_one_is_refused(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    empty = ":::{recipe-figure} t-other\n:::\n"
+    page = PAGE_HEAD + "\n```text\n2\n```\n\n" + _fold() + "\n" + empty
+    _synthetic(runner, monkeypatch, tmp_path, None, FOLDED_SCRIPT, page=page)
+    with pytest.raises(ValueError, match=r"mixes empty folds \(t-other\).*\(t\)"):
+        runner.empty_fold(page)
+    with pytest.raises(ValueError, match="mixes empty folds"):
+        runner.plan({}, page)  # so `check` and every command report it
+
+
+def test_a_draw_that_fails_closes_its_figures_and_drops_what_it_kept(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    runner = _runner()
+    # two figures shown, one name in FIGURES: the count is checked before indexing
+    two = _fold().replace("plt.show()", "plt.show()\nplt.figure()\nplt.show()")
+    page = PAGE_HEAD + "\n```text\n2\n```\n\n" + two
+    cache = _synthetic(runner, monkeypatch, tmp_path, None, FOLDED_SCRIPT, page=page)
+    runner.compute("t", cache)
+    with pytest.raises(ValueError, match=r"2 figures drawn, FIGURES names \['t'\]"):
+        runner.draw("t", cache, None)
+    assert plt.get_fignums() == []
+    assert runner.KEPT == []
+    # a second fold than names: the clear message, not an IndexError
+    page = PAGE_HEAD + "\n```text\n2\n```\n\n" + _fold() + "\n" + _fold("t-more")
+    cache = _synthetic(
+        runner, monkeypatch, tmp_path / "b", None, FOLDED_SCRIPT, page=page
+    )
+    runner.compute("t", cache)
+    with pytest.raises(ValueError, match=r"more figures than FIGURES names"):
+        runner.draw("t", cache, None)
+    assert runner.KEPT == []
 
 
 def test_draw_refuses_a_stale_cache_and_asks_to_recompute(tmp_path, monkeypatch):
@@ -1073,6 +1198,76 @@ def test_free_names_are_what_a_block_reads_and_does_not_bind():
     assert runner.free_names(code) == ["gain", "xs"]
 
 
+def test_a_name_read_before_the_block_binds_it_is_the_pages():
+    runner = _runner()
+    # x is read, then rebound: the page's x is needed; y is the block's own
+    assert runner.free_names("x = x * 1e6\ny = 2\nprint(y)\n") == ["x"]
+    assert runner.free_names("n += 1\n") == ["n"]
+    assert runner.free_names("for i in range(3):\n    k = i\nprint(k)\n") == []
+    assert runner.free_names("y = 2\nz = y + w\n") == ["w"]
+    # a function that reads a name the block binds at module level reads its own
+    assert runner.free_names("def f():\n    return a\n\na = 1\nf()\n") == []
+    assert runner.free_names("def f():\n    return a\n\nf()\n") == ["a"]
+    # the first iterable of a comprehension runs in the block's scope, in order
+    assert runner.free_names("ys = [v for v in vs]\nvs = []\n") == ["vs"]
+    assert runner.free_names("vs = []\nys = [v for v in vs]\n") == []
+    # what a comprehension or lambda reads outside is read; its own targets are not
+    assert runner.free_names("ys = [a * e for e in es]\n") == ["a", "es"]
+    assert runner.free_names("f = lambda t, k=s: t * k * g\n") == ["g", "s"]
+    assert runner.free_names("d = {k: v for k, v in zip(ks, w)}\n") == ["ks", "w"]
+    assert runner.free_names("with open(path) as handle:\n    pass\n") == ["path"]
+
+
+def test_a_page_name_that_shadows_a_builtin_is_the_pages():
+    runner = _runner()
+    code = "print(max(xs))\n"
+    assert runner.free_names(code) == ["xs"]
+    assert runner.free_names(code, {"max": 3.0, "xs": [1]}) == ["max", "xs"]
+    frozen = runner.freeze("t", code, {"max": 3.0, "xs": [1]})
+    assert set(frozen["values"]) == {"max", "xs"}
+
+
+def clobbered_names(page):
+    """``[(figure, name, start)]``: names a fold assigns that later page code reads.
+
+    A reader runs every block of the page in reading order, the folded ones too, so
+    a name a fold block assigns is the page's name from there on: later page code
+    that reads it before assigning it again gets the fold's value, not its own.
+    """
+    runner = _runner()
+    examples = dp.examples(page, folds=True)
+    found = []
+    for at, example in enumerate(examples):
+        if example.figure is None:
+            continue
+        live = set(runner.scan(example.code)[1])
+        for later in examples[at + 1 :]:
+            if later.figure is not None:
+                continue
+            reads, assigned = runner.scan(later.code)
+            found += [(example.figure, n, later.start) for n in sorted(live & reads)]
+            live -= assigned
+    return found
+
+
+def test_a_name_a_fold_block_assigns_is_not_read_by_later_page_code():
+    page = (
+        "# T\n\n## S\n\n```python\nbody = 1\n```\n\n"
+        ":::{recipe-figure} t\n```python\nbody = make(body)\nline = 2\n```\n:::\n\n"
+        "```python\nprint(body)\nline = 3\nprint(line)\n```\n"
+    )
+    # body is read after the fold rebinds it; line is rebound by the page first
+    assert [(f, n) for f, n, _ in clobbered_names(page)] == [("t", "body")]
+    fixed = page.replace("body = make(body)", "shown = make(body)")
+    assert clobbered_names(fixed) == []
+
+
+@pytest.mark.parametrize("stem", sorted(p.stem for p in SCRIPTS.glob("*.py")))
+def test_a_recipe_page_reads_no_name_that_a_fold_block_assigned(stem):
+    page = (DOCS / "recipes" / f"{stem}.md").read_text(encoding="utf-8")
+    assert clobbered_names(page) == []
+
+
 def test_a_draw_blocks_names_are_frozen_with_modules_by_name():
     runner = _runner()
     code = "plt.plot(xs, np.sin(xs))\n"
@@ -1216,6 +1411,12 @@ def test_a_scene_is_written_from_float32_and_the_plotter_gets_its_data_back():
         assert after.GetPoints().GetData().GetDataTypeAsString() == "double"
         assert after.GetPointData().GetArray("shown").GetDataTypeAsString() == "double"
         assert mesh.points.dtype == np.float64  # the page's own mesh is untouched
+        # the mapper reads the very object the page gave it, not a copy of it
+        selection = getattr(actor.mapper, "_active_scalars_algo", None)
+        if selection is not None:
+            assert selection.GetInputDataObject(0, 0) is mesh
+        else:
+            assert actor.mapper.GetInput() is mesh
     finally:
         plotter.close()
 
@@ -1353,7 +1554,8 @@ def field_problems(record):
             if norm != "linear" or vmin != -vmax:
                 problems.append(f"{where}: a signed map is linear and symmetric")
             # A plot's limit is the data's maximum; a render's mapper range is
-            # all that is checked (its scalars are float32).
+            # all that is checked (its scalars are float32). This compares the
+            # record with the rule: that the figure drew them is the drawn_* check.
             if record["format"] != "render" and abs(vmax - peak) > 1e-6 * peak:
                 problems.append(f"{where}: signed limit {vmax} is not max|F| = {peak}")
         elif KIND_RULES[kind] == "zero":
@@ -1652,22 +1854,44 @@ def test_the_poster_of_a_loop_is_the_still_a_figure_without_a_loop_gets(mpl, tmp
 
 @pytest.mark.filterwarnings("ignore:Animation was deleted")
 def test_the_tool_hangs_the_animation_of_a_draw_block_on_its_figure():
-    pytest.importorskip("matplotlib")
+    pytest.importorskip("matplotlib").use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
     runner = _runner()
     fig, other = plt.figure(), plt.figure()
     animation = FuncAnimation(fig, lambda _k: [], frames=2)
-    namespace = {"anim": animation, "n": 3}
-    runner._keep_loop(fig, namespace)
-    runner._keep_loop(other, namespace)
+    runner._keep_loop(fig, [animation])
+    runner._keep_loop(other, [animation])
     assert fig._recipe_loop is animation  # kept alive past the block's namespace
     assert other._recipe_loop is None
-    namespace["second"] = FuncAnimation(fig, lambda _k: [], frames=2)
     with pytest.raises(ValueError, match="at most one loop"):
-        runner._keep_loop(fig, namespace)
+        runner._keep_loop(fig, [animation, FuncAnimation(fig, lambda _k: [], frames=2)])
     plt.close("all")
+
+
+@pytest.mark.filterwarnings("ignore:Animation was deleted")
+def test_an_animation_the_draw_block_never_binds_is_still_collected_and_kept():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.animation import FuncAnimation
+
+    runner = _runner()
+    real_init = FuncAnimation.__init__
+    try:
+        with runner.captured_shows() as shown:
+            fig = plt.figure()
+            # in a list, bound to no name of its own
+            [FuncAnimation(fig, lambda _k: [], frames=2)]
+            FuncAnimation(plt.figure(), lambda _k: [], frames=2)  # not even a list
+            plt.show()
+        assert len(shown.animations) == 2
+        for figure in shown:
+            runner._keep_loop(figure, shown.animations)
+            assert figure._recipe_loop is not None
+        assert FuncAnimation.__init__ is real_init  # the patch is undone
+    finally:
+        plt.close("all")
 
 
 def _field(kind, **over):

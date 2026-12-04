@@ -60,7 +60,6 @@ import pickle
 import re
 import socket
 import subprocess
-import symtable
 import sys
 import tempfile
 import time
@@ -155,10 +154,22 @@ def figure_names(page):
 
 
 def empty_fold(page):
-    """Whether a fold of ``page`` has no code: the page's own block draws it."""
+    """Whether the folds of ``page`` have no code: the page's own blocks draw them.
+
+    Raises ``ValueError`` for a page that mixes empty folds and folds with code: a
+    page is drawn from its cache or by running itself, not both.
+    """
     import docs_pages as dp
 
-    return any(not f.blocks for f in dp.folds(page))
+    empty = [f.name for f in dp.folds(page) if not f.blocks]
+    if empty and len(empty) != len(dp.folds(page)):
+        coded = [f.name for f in dp.folds(page) if f.blocks]
+        msg = (
+            f"the page mixes empty folds ({', '.join(empty)}) and folds with code "
+            f"({', '.join(coded)}); give every figure its folded code or none"
+        )
+        raise ValueError(msg)
+    return bool(empty)
 
 
 # --- what a run executes, and what it depends on -------------------------------------
@@ -172,8 +183,8 @@ def plan(meta, page):
     ``"draw"`` (the last block of a fold, read by `draw`, not run with the page).
     The sections of ``SKIP`` are left out.
 
-    Raises ``ValueError`` for a page with no fold or a fold of more than two
-    python blocks.
+    Raises ``ValueError`` for a page with no fold, a fold of more than two
+    python blocks or a page mixing empty and coded folds.
     """
     import docs_pages as dp
 
@@ -182,6 +193,7 @@ def plan(meta, page):
     if not folds:
         msg = "the page has no :::{recipe-figure} fence"
         raise ValueError(msg)
+    empty_fold(page)  # refuses a page that mixes the two kinds of fold
     if any(len(f.blocks) > 2 for f in folds):
         msg = "a recipe-figure fence holds at most two python blocks"
         raise ValueError(msg)
@@ -341,7 +353,34 @@ def cache_state(stem, cache):
         return "stale (record predates sources)"
     now = sources_now(stem, files=recorded["files"])
     changed = [c for c in compare(recorded, now) if c != "draw"]
-    return f"stale ({', '.join(changed)} changed since compute)" if changed else None
+    if changed:
+        return f"stale ({', '.join(changed)} changed since compute)"
+    return _new_names(page, data)
+
+
+def _new_names(page, data):
+    """The draw blocks' names the pickle lacks, as a stale-cache reason (else None).
+
+    A draw block restyled to read a page name it did not read at compute time
+    leaves the sources fresh (the draw blocks are not in the cache's hash) yet
+    cannot run from the pickle.
+    """
+    import docs_pages as dp
+
+    blob = pickle.loads(data.read_bytes())  # noqa: S301
+    for fold in dp.folds(page):
+        saved = blob.get(fold.name)
+        if saved is None:
+            return f"stale (the cache holds no names of {fold.name})"
+        have = {*saved["values"], *saved["modules"]}
+        new = [
+            n for n in scan(fold.draw)[0] if n not in have and not hasattr(builtins, n)
+        ]
+        if new:
+            return (
+                f"stale (the draw block of {fold.name} reads new names {sorted(new)})"
+            )
+    return None
 
 
 def git(*args):
@@ -378,25 +417,185 @@ def check_output(stem, meta, ran):
 # --- running the page ----------------------------------------------------------------
 
 
-def free_names(code):
-    """The names a block reads that it neither binds nor imports, builtins aside."""
-    top = symtable.symtable(code, "draw", "exec")
-    bound = {
-        s.get_name()
-        for s in top.get_symbols()
-        if s.is_assigned() or s.is_imported() or s.is_namespace()
-    }
-    used = set()
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+_FUNCTIONS = (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)
 
-    def walk(table):
-        for s in table.get_symbols():
-            if s.is_referenced() and (s.is_global() or table is top):
-                used.add(s.get_name())
-        for child in table.get_children():
-            walk(child)
 
-    walk(top)
-    return sorted(used - bound - set(dir(builtins)))
+class _Scope(ast.NodeVisitor):
+    """The names a scope's own code stores and loads (nested scopes included).
+
+    Nested scopes add what they read and do not bind themselves, so ``loads`` less
+    ``stores`` are the names the scope reads from outside.
+    """
+
+    def __init__(self):
+        self.stores, self.loads = set(), set()
+
+    def visit_Name(self, node):
+        (self.loads if isinstance(node.ctx, ast.Load) else self.stores).add(node.id)
+
+    def visit_Import(self, node):
+        self.stores |= {a.asname or a.name.split(".")[0] for a in node.names}
+
+    def visit_ImportFrom(self, node):
+        self.stores |= {a.asname or a.name for a in node.names}
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.stores.add(node.name)
+        self.generic_visit(node)
+
+    def _nested(self, node):
+        if hasattr(node, "name"):
+            self.stores.add(node.name)
+        for outer in _evaluated_now(node):
+            self.visit(outer)
+        self.loads |= free_in(node)
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = _nested  # noqa: N815
+    visit_ClassDef = visit_ListComp = visit_SetComp = _nested  # noqa: N815
+    visit_GeneratorExp = visit_DictComp = _nested  # noqa: N815
+
+
+def _evaluated_now(node):
+    """What a nested scope's definition evaluates in the enclosing scope."""
+    yield from getattr(node, "decorator_list", ())
+    yield from getattr(node, "bases", ())
+    arguments = getattr(node, "args", None)
+    if arguments is not None:
+        for default in (*arguments.defaults, *arguments.kw_defaults):
+            if default is not None:
+                yield default
+
+
+def free_in(scope):
+    """The names that a function, lambda, class or comprehension reads from outside."""
+    inner = _Scope()
+    if isinstance(scope, _FUNCTIONS):
+        arguments = scope.args
+        every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+        every += [a for a in (arguments.vararg, arguments.kwarg) if a]
+        inner.stores |= {a.arg for a in every}
+        body = scope.body if isinstance(scope.body, list) else [scope.body]
+    elif isinstance(scope, ast.ClassDef):
+        body = scope.body
+    elif isinstance(scope, ast.DictComp):
+        body = [*scope.generators, scope.key, scope.value]
+    else:
+        body = [*scope.generators, scope.elt]
+    for node in body:
+        inner.visit(node)
+    return inner.loads - inner.stores
+
+
+class _Order(ast.NodeVisitor):
+    """The module-level names of a block in execution order: read before bound.
+
+    ``reads`` are the names the block reads before it binds them (a name read after
+    its own binding is the block's, not the page's); ``bound`` all the names it
+    binds; ``later`` the names read inside functions, lambdas, classes and
+    comprehensions, which run after the code around them.
+    """
+
+    def __init__(self):
+        self.reads, self.bound, self.later = set(), set(), set()
+        self.imported = set()
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load):
+            if node.id not in self.bound:
+                self.reads.add(node.id)
+        elif isinstance(node.ctx, ast.Store):
+            self.bound.add(node.id)
+
+    def visit_Assign(self, node):
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+
+    def visit_AnnAssign(self, node):
+        if node.value is not None:
+            self.visit(node.value)
+        self.visit(node.target)
+
+    def visit_AugAssign(self, node):
+        self.visit(node.value)
+        if isinstance(node.target, ast.Name):  # x += 1 reads x first
+            if node.target.id not in self.bound:
+                self.reads.add(node.target.id)
+            self.bound.add(node.target.id)
+        else:
+            self.visit(node.target)
+
+    def visit_NamedExpr(self, node):
+        self.visit(node.value)
+        self.visit(node.target)
+
+    def visit_For(self, node):
+        self.visit(node.iter)
+        self.visit(node.target)
+        for child in (*node.body, *node.orelse):
+            self.visit(child)
+
+    visit_AsyncFor = visit_For  # noqa: N815
+
+    def _scope(self, node):
+        """A nested scope: what it reads runs later, its decorators and defaults now."""
+        for outer in _evaluated_now(node):
+            self.visit(outer)
+        if isinstance(node, _COMPREHENSIONS):
+            self.visit(node.generators[0].iter)  # the one part run in this scope
+        if hasattr(node, "name"):
+            self.bound.add(node.name)
+        self.later |= free_in(node)
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = _scope  # noqa: N815
+    visit_ClassDef = visit_ListComp = visit_SetComp = _scope  # noqa: N815
+    visit_GeneratorExp = visit_DictComp = _scope  # noqa: N815
+
+    def visit_Import(self, node):
+        for alias in node.names:
+            self.imported.add(alias.asname or alias.name.split(".")[0])
+            self.bound.add(alias.asname or alias.name.split(".")[0])
+
+    def visit_ImportFrom(self, node):
+        for alias in node.names:
+            self.imported.add(alias.asname or alias.name)
+            self.bound.add(alias.asname or alias.name)
+
+    def visit_ExceptHandler(self, node):
+        if node.type is not None:
+            self.visit(node.type)
+        if node.name:
+            self.bound.add(node.name)
+        for child in node.body:
+            self.visit(child)
+
+
+def scan(code):
+    """``(reads, assigned)`` of a block: names read before binding, names it assigns.
+
+    ``assigned`` leaves out the names it only imports (importing a module again
+    binds the same object). Builtins are not set aside here (see `free_names`). A
+    name read inside a
+    function, lambda, class or comprehension counts when the block binds it
+    nowhere at module level (the function may run after the binding).
+    """
+    order = _Order()
+    order.visit(ast.parse(code))
+    return order.reads | (order.later - order.bound), order.bound - order.imported
+
+
+def free_names(code, namespace=None):
+    """The names a block reads that it neither binds first nor imports.
+
+    A name read before the block binds it (``x = x * 1e6``, ``n += 1``) comes from
+    the page. A builtin is set aside unless ``namespace`` (the page's names) binds
+    it: a page may shadow ``max`` or ``sum``.
+    """
+    reads = scan(code)[0]
+    keep = set(namespace or ())
+    return sorted(n for n in reads if n not in dir(builtins) or n in keep)
 
 
 def freeze(name, code, namespace):
@@ -405,7 +604,7 @@ def freeze(name, code, namespace):
     Modules are kept by import name. A name the page never binds, or one that does
     not pickle, raises with what to do about it.
     """
-    wanted = free_names(code)
+    wanted = free_names(code, namespace)
     missing = [n for n in wanted if n not in namespace]
     if missing:
         msg = f"{name}: the draw block reads {missing}, which the page never binds"
@@ -576,6 +775,15 @@ def docs_matplotlib(height):
         mstyle.use, mstyle.context = real_use, real_context
 
 
+class Shown(list):
+    """What a draw block showed, in call order, and ``animations``, those it made."""
+
+    def __init__(self):
+        """An empty list with no animations."""
+        super().__init__()
+        self.animations = []
+
+
 @contextlib.contextmanager
 def captured_shows(code=""):
     """Collect what ``plt.show()`` and ``Plotter.show()`` show, in call order.
@@ -585,13 +793,16 @@ def captured_shows(code=""):
     block's); with
     PyVista loaded it goes off-screen and ``Plotter.show()`` appends the plotter and
     returns (PyVista is loaded here when ``code``, the block about to run, names it,
-    so that the block's own import finds ``show`` already replaced). Yields the
-    list, which fills as the draw block runs.
+    so that the block's own import finds ``show`` already replaced). Every
+    ``FuncAnimation`` made while the block runs is collected too (an animation
+    stops working when garbage collected, bound to a name or not). Yields the
+    `Shown` list, which fills as the draw block runs.
     """
     import matplotlib.pyplot as plt
     from matplotlib._pylab_helpers import Gcf
+    from matplotlib.animation import FuncAnimation
 
-    shown = []
+    shown = Shown()
     real_show = plt.show
     already_open = [m.canvas.figure for m in Gcf.get_all_fig_managers()]
 
@@ -602,6 +813,13 @@ def captured_shows(code=""):
                 shown.append(fig)
 
     plt.show = show
+    real_init = FuncAnimation.__init__
+
+    def init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        shown.animations.append(self)
+
+    FuncAnimation.__init__ = init
     pv = sys.modules.get("pyvista")
     if pv is None and "pyvista" in code and importlib.util.find_spec("pyvista"):
         pv = importlib.import_module("pyvista")  # the block imports it itself
@@ -613,6 +831,7 @@ def captured_shows(code=""):
         yield shown
     finally:
         plt.show = real_show
+        FuncAnimation.__init__ = real_init
         if pv is not None:
             pv.Plotter.show, pv.OFF_SCREEN = real_plotter_show, real_off_screen
 
@@ -638,9 +857,15 @@ def figures_from_cache(stem, meta, page, cache):
         namespace = {"__name__": "__main__", **saved["values"]}
         for name, module in saved["modules"].items():
             namespace[name] = importlib.import_module(module)
+        if len(figures) >= len(names):
+            msg = (
+                f"{stem}: the draw blocks show more figures than FIGURES names {names}"
+            )
+            raise ValueError(msg)
         height = meta["FIGURES"][names[len(figures)]].get("height", 3.0)  # 3D: none
         with docs_matplotlib(height), captured_shows(fold.draw) as shown:
             exec(compile(fold.draw, f"{fold.name}:draw", "exec"), namespace)  # noqa: S102
+        animations = shown.animations
         shown = [s for s in shown if not any(s is f for f in figures)]  # earlier folds
         KEPT.append(namespace)
         if not shown:
@@ -648,7 +873,7 @@ def figures_from_cache(stem, meta, page, cache):
             raise ValueError(msg)
         for fig in shown:
             if hasattr(fig, "savefig"):
-                _keep_loop(fig, namespace)
+                _keep_loop(fig, animations)
         figures += shown
     return figures
 
@@ -712,19 +937,15 @@ def note_plotter(plotter, vectors=()):
     return kinds.pop()
 
 
-def _keep_loop(fig, namespace):
+def _keep_loop(fig, animations):
     """Hang the draw block's animation of ``fig`` on it, for the Saver to encode.
 
-    A `gfem.plot.loop` animation stops working when it is garbage collected, which
-    the end of the block's namespace would do; a figure with none keeps no loop.
+    ``animations`` are all the ``FuncAnimation`` the block made, bound to a name or
+    not. A `gfem.plot.loop` animation stops working when it is garbage collected,
+    which the end of the block's namespace would do; a figure with none keeps no
+    loop.
     """
-    from matplotlib.animation import FuncAnimation
-
-    loops = [
-        v
-        for v in namespace.values()
-        if isinstance(v, FuncAnimation) and v._fig is fig  # noqa: SLF001
-    ]
+    loops = [a for a in animations if a._fig is fig]  # noqa: SLF001
     if len(loops) > 1:
         msg = f"{len(loops)} animations on one figure, at most one loop"
         raise ValueError(msg)
@@ -764,7 +985,21 @@ def figures_from_page(stem, meta, page):
 
 
 def draw(stem, cache, preview):
-    """Draw the script's figures from the cache (or from the page: empty fold)."""
+    """Draw the script's figures from the cache (or from the page: empty fold).
+
+    Whatever happens, the figures it opened are closed and the namespaces it kept
+    are dropped.
+    """
+    import matplotlib.pyplot as plt
+
+    try:
+        _draw(stem, cache, preview)
+    finally:
+        KEPT.clear()
+        plt.close("all")
+
+
+def _draw(stem, cache, preview):
     import gfem_figures
     import gfem_recipe_figures
     import matplotlib.pyplot as plt
@@ -796,28 +1031,30 @@ def draw(stem, cache, preview):
         stand_in=getattr(script, "STAND_IN", None),
         sources=sources,
     )
-    for name, fig in zip(names, figures, strict=True):
-        entry = meta["FIGURES"][name]
-        if hasattr(fig, "savefig"):
-            if "height" not in entry:
-                msg = f"{name}: a plot needs its figure height in FIGURES"
-                raise ValueError(msg)
-            save(
-                fig,
-                suffix_of(stem, name),
-                alt=entry["alt"],
-                dimensionless=tuple(entry.get("dimensionless", ())),
-                frames=getattr(fig, "_recipe_loop", None),
-            )
-            plt.close(fig)
-        else:  # a pyvista plotter: the render and its scene
-            kind = note_plotter(fig, entry.get("vectors", ()))
-            save(fig, suffix_of(stem, name), kind=kind, alt=entry["alt"])
-            fig.close()
+    height = meta["FIGURES"][names[0]].get("height", 3.0)
+    # The figures are written with the style they were drawn in still applied.
+    with docs_matplotlib(height):
+        for name, fig in zip(names, figures, strict=True):
+            entry = meta["FIGURES"][name]
+            if hasattr(fig, "savefig"):
+                if "height" not in entry:
+                    msg = f"{name}: a plot needs its figure height in FIGURES"
+                    raise ValueError(msg)
+                save(
+                    fig,
+                    suffix_of(stem, name),
+                    alt=entry["alt"],
+                    dimensionless=tuple(entry.get("dimensionless", ())),
+                    frames=getattr(fig, "_recipe_loop", None),
+                )
+                plt.close(fig)
+            else:  # a pyvista plotter: the render and its scene
+                kind = note_plotter(fig, entry.get("vectors", ()))
+                save(fig, suffix_of(stem, name), kind=kind, alt=entry["alt"])
+                fig.close()
     if not save.records:
         msg = f"{stem}: draw saved no figure"
         raise RuntimeError(msg)
-    KEPT.clear()
     print(f"{stem}: drew {', '.join(save.records)}")
 
 
