@@ -697,3 +697,51 @@ def test_the_warning_classes_are_exported():
         assert issubclass(getattr(gfem, name), UserWarning)
         assert name in gfem.__all__
     assert "FloquetPort" in gfem.__all__
+
+
+# --- layers beyond a face --------------------------------------------------------
+
+
+def _layered(mesh, half_space, film):
+    """The cell with ``film`` over ``half_space`` beyond z_min, 0.1 um of face layer."""
+    stack = gfem.Background(
+        [half_space, film, MATERIALS["sub"]],
+        interfaces=-np.array([0.1 + 0.15, 0.1]) * UM,
+    )
+    return _model(mesh).replace(background=stack)
+
+
+def test_propagating_orders_are_those_of_the_half_space_medium(mesh):
+    dense = _layered(mesh, gfem.Material(eps_r=9.0), gfem.Material(eps_r=4.0))
+    # kappa = m / 1.2 k0 < 3 for |m| <= 3 in the eps 9 half-space medium, but
+    # < 1.5 (eps 2.25) only for |m| <= 1 in the face's own
+    assert {m for m, _ in dense.propagating_orders("z_min", F0)} == {
+        -3,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3,
+    }
+    assert {m for m, _ in _model(mesh).propagating_orders("z_min", F0)} == {-1, 0, 1}
+
+
+def test_an_order_guided_in_a_layer_is_modelled_but_does_not_propagate(mesh):
+    guide = _layered(mesh, gfem.Material(), gfem.Material(eps_r=5.76))
+    face = fl.floquet_face(guide, "z_min", "lead")
+    truncation = fl.modelled_orders(
+        face, np.array([F0]), None, tolerance=1e-4, cap=face.cap(2)
+    )
+    # kappa = 2 / 1.2 k0 = 1.67 k0 lies between the face's n = 1.5 and the
+    # guide's 2.4
+    assert {(-2, 0), (2, 0)} <= set(truncation.orders)
+    assert not {(-2, 0), (2, 0)} & set(guide.propagating_orders("z_min", F0))
+
+
+def test_a_face_without_layers_has_a_truncation_weight_of_one(mesh):
+    face = fl.floquet_face(_model(mesh), "z_min", "lead")
+    truncation = fl.modelled_orders(
+        face, np.array([F0]), None, tolerance=1e-4, cap=face.cap(2)
+    )
+    assert truncation.weight == 1.0
