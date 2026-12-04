@@ -235,8 +235,12 @@ def _coupling(grating, angle, *, source_fields=True):
 #: The fiber's angular spectrum has width $s = 2/(k n w_0) \approx 0.18$ rad,
 #: so a fourth-order difference at $h = 10^{-3}$ truncates at
 #: $(h/s)^4/30 \approx 3\times10^{-11}$ and rounds off at $1.5\,\delta\,s/h$,
-#: $\delta = 10^{-12}$: $3\times10^{-10}$. Gate $10^{-7}$ as the angle's above.
-COUPLING_GATE = 1e-7
+#: $\delta = 10^{-12}$: $3\times10^{-10}$ (measured $8\times10^{-10}$, a
+#: solver noise near $2\times10^{-12}$). The gate is $10^{-8}$, a dozen times the
+#: measured error, so that it sees the direct reading of the scattered field
+#: $F D\bar a$: its size is $4.5\times10^{-8}$ of the gradient here (the fiber
+#: is far from the port), and dropping it must fail.
+COUPLING_GATE = 1e-8
 #: The column and reciprocal paths solve different right-hand sides on the
 #: same factorization, so they differ by the solves' backward errors amplified
 #: by the condition number: $\kappa(A)\,\varepsilon \lesssim 10^{6}\times
