@@ -92,7 +92,7 @@ def _printed(ran, section):
 def test_the_line_takes_half_the_power_each_way(ran):
     power, _, guided, beta = _printed(ran, "Place a dipole")
     assert beta == pytest.approx(0.5, abs=1e-3)
-    assert guided == pytest.approx(power / 2, rel=1e-3)
+    assert guided == pytest.approx(power / 2, rel=1e-3, abs=0)
 
 
 def test_the_power_split_adds_up(ran):
@@ -105,7 +105,7 @@ def test_the_best_orientation_is_along_the_line_field(ran):
     numbers = _printed(ran, "The best orientation")
     np.testing.assert_allclose(numbers[:3], [0.0, 1.0, 0.0], atol=1e-3)
     power = _printed(ran, "Place a dipole")[0]
-    assert numbers[3] == pytest.approx(power, rel=1e-3)
+    assert numbers[3] == pytest.approx(power, rel=1e-3, abs=0)
 
 
 def test_the_page_formulas_are_gfem_s_bulk_power(page):
@@ -124,7 +124,7 @@ def test_the_page_formulas_are_gfem_s_bulk_power(page):
     assert r"\frac{\mu_0 \varepsilon_r n\, \omega^4 |m|^2}{12 \pi c^3}" in page
     for dipole, value in written.items():
         got = float(_purcell.bulk_power(dipole, omega, eps_r=eps_r, mu_r=mu_r))
-        assert got == pytest.approx(value, rel=1e-8)
+        assert got == pytest.approx(value, rel=1e-8, abs=0)
 
 
 def test_every_gfem_name_on_the_page_is_public(page):
@@ -166,8 +166,8 @@ def test_every_refusal_test_has_a_limit_and_every_limit_its_tests():
 def test_the_map_has_the_column_s_power_and_the_lines_phase(ran):
     guided = _printed(ran, "Place a dipole")[2]
     _, low, high, slope = _printed(ran, "Many positions: port waves by reciprocity")
-    assert low == pytest.approx(guided, rel=1e-3)
-    assert high == pytest.approx(guided, rel=1e-3)
+    assert low == pytest.approx(guided, rel=1e-3, abs=0)
+    assert high == pytest.approx(guided, rel=1e-3, abs=0)
     assert slope == pytest.approx(-1.0, abs=1e-4)
 
 
@@ -215,4 +215,4 @@ def test_the_reciprocity_formula_is_on_the_page_and_holds(page):
     for value, r in zip(b, positions, strict=True):
         field = fed.e_field(f0, "p1").at(np.array(r))
         written = -1j * omega / 4 * (np.asarray(moment) @ field)
-        assert value == pytest.approx(written, rel=1e-6)
+        assert value == pytest.approx(written, rel=1e-6, abs=0)

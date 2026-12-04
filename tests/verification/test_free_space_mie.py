@@ -77,8 +77,8 @@ def test_a_lossless_sphere_matches_mie_and_absorbs_nothing(mesh):
     reference = fsc.mie_cross_sections(4.0, mesh[1])
     area = np.pi * (fsc.RADIUS * 1e-6) ** 2
     for values in map(_values, xs.values()):
-        assert values[0] == pytest.approx(reference[0], rel=fsc.TOLERANCE)
-        assert values[2] == pytest.approx(reference[2], rel=fsc.TOLERANCE)
+        assert values[0] == pytest.approx(reference[0], rel=fsc.TOLERANCE, abs=0)
+        assert values[2] == pytest.approx(reference[2], rel=fsc.TOLERANCE, abs=0)
         assert abs(values[1]) < 1e-12 * area
 
 
@@ -87,7 +87,7 @@ def test_a_conducting_sphere_matches_mie(mesh):
     reference = fsc.mie_cross_sections(None, mesh[1])
     area = np.pi * (fsc.RADIUS * 1e-6) ** 2
     for values in map(_values, xs.values()):
-        assert values[0] == pytest.approx(reference[0], rel=fsc.PEC_TOLERANCE)
+        assert values[0] == pytest.approx(reference[0], rel=fsc.PEC_TOLERANCE, abs=0)
         assert abs(values[1]) < 1e-12 * area
 
 
@@ -111,7 +111,9 @@ def test_a_refined_sphere_matches_mie_within_one_percent(tmp_path, eps, material
     reference = fsc.mie_cross_sections(eps, radius)
     values = _values(xs["te"])
     for k in (0, 2) if eps == 4.0 else (0, 1, 2):
-        assert values[k] == pytest.approx(reference[k], rel=fsc.REFINED_TOLERANCE)
+        assert values[k] == pytest.approx(
+            reference[k], rel=fsc.REFINED_TOLERANCE, abs=0
+        )
 
 
 #: Gates on the radius slope, in relative error against Mie (a discretization

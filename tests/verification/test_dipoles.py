@@ -222,4 +222,4 @@ def test_t13_beta_factors_of_a_dipole_in_a_two_mode_guide(tmp_path):
         / power
     )
     np.testing.assert_allclose(beta, _guide_powers(), rtol=1e-2)
-    assert sum(guided.values()) == pytest.approx(power, rel=5e-3)
+    assert sum(guided.values()) == pytest.approx(power, rel=5e-3, abs=0)

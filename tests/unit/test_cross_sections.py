@@ -129,18 +129,24 @@ def test_corrected_power_flow_is_minus_the_absorbed_power(lossy):
         xs = gfem.cross_sections(result, name, model=model)
         total = result.e_field(F, name)
         absorbed = xs.absorption[0] * xs.intensity[0]
-        for side in ("scat", "box", ("scat", "box")):
+        for side in ("scat", ("scat", "box")):
             power = _value(gfem.power_flow(total, side, model=model))
-            assert power == pytest.approx(-absorbed, rel=1e-10), side
+            assert power == pytest.approx(-absorbed, rel=1e-10, abs=0), side
+        # the shell "box" around the scatterer is air: it absorbs nothing
+        shell = _value(gfem.power_flow(total, "box", model=model))
+        assert abs(shell) < 1e-10 * absorbed
 
 
 def test_scattering_is_the_scattered_flux_through_any_side(lossy):
     model, result = lossy
     xs = gfem.cross_sections(result, "te", model=model)
     scattered = result.e_field(F, "te", part="scattered")
-    for side in ("scat", "box"):
+    # every side holding the scatterer (the shell "box" alone does not)
+    for side in ("scat", ("scat", "box")):
         power = _value(gfem.power_flow(scattered, side, model=model))
-        assert power == pytest.approx(xs.scattering[0] * xs.intensity[0], rel=1e-10)
+        assert power == pytest.approx(
+            xs.scattering[0] * xs.intensity[0], rel=1e-10, abs=0
+        )
 
 
 def test_a_lossless_scatterer_absorbs_nothing(meshes):
@@ -195,7 +201,7 @@ def test_a_beam_is_normalized_by_its_focal_intensity_at_each_frequency(meshes):
         absorbed = -_value(
             gfem.power_flow(result.e_field(f, "beam"), "scat", model=model)
         )
-        assert xs.absorption[k] * i0[k] == pytest.approx(absorbed, rel=1e-10)
+        assert xs.absorption[k] * i0[k] == pytest.approx(absorbed, rel=1e-10, abs=0)
     with pytest.raises(ValueError, match=r"intensity= for an IncidentField only"):
         gfem.cross_sections(result, "beam", model=model, intensity=1.0)
 
@@ -289,7 +295,9 @@ def test_the_dissipated_power_of_an_incident_column_is_its_absorbed_power(lossy)
         xs = gfem.cross_sections(result, name, model=model)
         lost = gfem.dissipated_power(result.e_field(F, name), model=model)
         total = sum(_value(v) for v in lost.values())
-        assert total == pytest.approx(xs.absorption[0] * xs.intensity[0], rel=1e-8)
+        assert total == pytest.approx(
+            xs.absorption[0] * xs.intensity[0], rel=1e-8, abs=0
+        )
 
 
 def _port_walls(c):

@@ -101,7 +101,7 @@ def test_t18_a_particle_on_a_substrate_balances_its_power_on_any_side(tmp_path):
             _value(xs.absorption),
             _value(xs.scattering),
         )
-        assert ext == pytest.approx(absorption + sca, rel=REL), name
+        assert ext == pytest.approx(absorption + sca, rel=REL, abs=0), name
         assert absorption > 0, name
         assert sca > 0, name
         # a resonant-size lossy particle: extinction of order its area
@@ -111,6 +111,9 @@ def test_t18_a_particle_on_a_substrate_balances_its_power_on_any_side(tmp_path):
         scattered = result.e_field(F, name, part="scattered")
         for side in (("particle",), BOX):
             absorbed = _value(gfem.power_flow(total, side, model=model))
-            assert absorbed == pytest.approx(-absorption * i0, rel=REL), (name, side)
+            assert absorbed == pytest.approx(-absorption * i0, rel=REL, abs=0), (
+                name,
+                side,
+            )
             flow = _value(gfem.power_flow(scattered, side, model=model))
-            assert flow == pytest.approx(sca * i0, rel=REL), (name, side)
+            assert flow == pytest.approx(sca * i0, rel=REL, abs=0), (name, side)

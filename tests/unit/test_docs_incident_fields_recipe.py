@@ -109,7 +109,7 @@ def test_the_absorbed_power_is_the_cross_section_s(ran, tmp_path, monkeypatch):
         exec(compile(example.code, str(PAGE), "exec"), namespace)  # noqa: S102
     xs = gfem.cross_sections(namespace["result"], "te", model=namespace["model"])
     absorbed = float(xs.absorption[0] * xs.intensity[0])
-    assert float(namespace["absorbed"]) == pytest.approx(absorbed, rel=1e-10)
+    assert float(namespace["absorbed"]) == pytest.approx(absorbed, rel=1e-10, abs=0)
 
 
 def test_the_page_s_function_is_its_plane_wave(page):
