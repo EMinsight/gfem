@@ -140,8 +140,27 @@ finger modulus: +0.013
 finger Poisson ratio: -0.001
 ```
 
-```{recipe-figure} piezoelectric-gradient
+:::{recipe-figure} piezoelectric-gradient
+```python
+elasticities = {name: float(share) / float(value) for name, share in pairs.items()}
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.barh(list(elasticities), list(elasticities.values()))
+ax.set_axisbelow(True)  # the grid runs under the bars
+ax.invert_yaxis()
+ax.axvline(0.0, color="#262626", lw=0.8)
+ax.set(
+    xlabel=r"$x\,\partial(\mathrm{Re}\,Y')/\partial x\,/\,\mathrm{Re}\,Y'$",
+    ylabel="input",
+)
+plt.show()
+```
+:::
 
 `film_grad.piezoelectric_tensor` is a 3 × 6 array in the crystal's frame: an
 entry for every constant. Check one against a central difference (see the last
@@ -203,8 +222,32 @@ print(f"d Re Y'/d sigma: gradient {float(dg):.5f} S/m, difference {float(fd):.5f
 d Re Y'/d sigma: gradient 0.15039 S/m, difference 0.15039 S/m
 ```
 
-```{recipe-figure} piezoelectric-gradient-pitch
+:::{recipe-figure} piezoelectric-gradient-pitch
+```python
+sigmas = np.array([0.99, 0.995, 1.0, 1.005, 1.01])
+conductances = np.array([float(of_sigma(s)) for s in sigmas])
+slope_at_one, value_at_one = float(dg), float(g)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(sigmas, conductances, "o", markersize=4, label="solves")
+ax.plot(
+    sigmas,
+    value_at_one + slope_at_one * (sigmas - 1.0),
+    "--",
+    color="#262626",
+    lw=0.9,
+    label="adjoint gradient at 1",
+)
+ax.set(xlabel=r"pitch scale $\sigma$", ylabel=r"$\mathrm{Re}\,Y'$ (S/m)")
+ax.legend()
+plt.show()
+```
+:::
 
 {py:meth}`gfem.Mesh.with_nodes` takes coordinates in metres shaped like
 `mesh.nodes`. A frame that moves rigidly keeps its absorption; a map that
