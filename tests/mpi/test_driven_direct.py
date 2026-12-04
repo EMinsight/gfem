@@ -16,7 +16,7 @@ import gradient_cases as cases
 import numpy as np
 import pytest
 import structured_meshes as sm
-from ranks import on_ranks, on_ranks_argv
+from ranks import assert_same_bits, on_ranks, on_ranks_argv
 
 import gfem
 from gfem import _mpi, _petsc
@@ -232,7 +232,9 @@ def _forced_workspace_errors(directory, failures):
 @needs_stack
 def test_a_too_small_workspace_retries_on_a_new_ksp(tmp_path):
     s_one = _s(tmp_path, (FREQUENCY,), cases.tight("direct", threads=1))
-    results = on_ranks(_forced_workspace_errors, tmp_path, 1, ranks=4)
+    # only rank 0 logs, so the records differ across ranks by design
+    results = on_ranks(_forced_workspace_errors, tmp_path, 1, ranks=4, replicated=False)
+    assert_same_bits([result[:2] for result in results])
     s, workspace, _ = results[0]
     assert workspace == [60, 120]
     assert np.abs(s - s_one).max() < S_GATE * np.abs(s_one).max()
@@ -248,7 +250,10 @@ def test_a_too_small_workspace_retries_on_a_new_ksp(tmp_path):
 def test_a_workspace_too_small_for_every_retry_is_an_agreed_error(tmp_path):
     # no NaN comes back, and every rank goes on to a later collective
     limit = petsc_handle.MUMPS_RETRIES + 1
-    results = on_ranks(_forced_workspace_errors, tmp_path, limit, ranks=4)
+    results = on_ranks(
+        _forced_workspace_errors, tmp_path, limit, ranks=4, replicated=False
+    )
+    assert_same_bits([(r[0], r[1], r[3]) for r in results])
     text, workspace, messages, ranks = results[0]
     assert "factorization failed" in text
     assert "fewer ranks per node" in text
