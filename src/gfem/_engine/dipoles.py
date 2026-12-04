@@ -208,24 +208,28 @@ class PointLoads:
         """
         span = self._column_points(k)
         rim = np.flatnonzero(self.rim_owner == k)
-        tets = np.concatenate([self.located.tetrahedra[span], self.rim.tetrahedra[rim]])
-        bary = np.concatenate(
-            [self.located.barycentric[span], self.rim.barycentric[rim]]
-        )
         n = span.stop - span.start
+        tets, bary, origin, frac = _expand_holders(
+            mesh,
+            layout,
+            np.concatenate([self.located.tetrahedra[span], self.rim.tetrahedra[rim]]),
+            np.concatenate([self.located.barycentric[span], self.rim.barycentric[rim]]),
+        )
         probed = probe(mesh, layout, Located(tets, bary), comm)
         held = np.zeros(len(tets))
-        held[probed._own] = 1.0  # noqa: SLF001
-        curls = probed.values(fields, curl=True)[:, :n]
-        values = probed.values(fields)[:, n:]
+        held[probed._own] = frac[probed._own]  # noqa: SLF001
+        curls = probed.values(fields, curl=True)
+        values = probed.values(fields)
+        interior = origin < n
         out = np.zeros((len(fields), len(tets), 4, 3), complex)
         for a in range(len(fields)):
             flip = np.conj if conjugate[a] else np.asarray
             m = flip(self.moments[k])
             f = flip(self.rim_weight[rim])
-            interior = self.share[span][:, None] * np.cross(m[None, :], curls[a])
-            edge = f[:, None] * values[a]
-            lam = np.concatenate([interior, edge])
+            share = self.share[span][np.minimum(origin, n - 1)]
+            stokes = share[:, None] * np.cross(m[None, :], curls[a])
+            edge = f[np.maximum(origin - n, 0)][:, None] * values[a]
+            lam = np.where(interior[:, None], stokes, edge)
             out[a] = -weights[a] * bary[:, :, None] * (held[:, None] * lam)[:, None, :]
         return np.asarray(mesh.tetrahedra)[tets], out
 
@@ -920,6 +924,40 @@ def _holders(mesh: Mesh, tet: int, point: np.ndarray) -> np.ndarray:
         nodes, tets[around], np.repeat(point[None, :], len(around), axis=0)
     ).min(axis=1)
     return around[lowest >= -ON_FACE]
+
+
+def _expand_holders(
+    mesh: Mesh, layout: Layout, tets: np.ndarray, bary: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Every point of a face, edge or vertex in each element of the solve holding it.
+
+    Returns the elements, the barycentric coordinates in them, the index of the
+    point each row comes from, and its fraction (one over the number of
+    elements holding the point).
+    """
+    nodes = np.asarray(mesh.nodes, float)
+    corners = np.asarray(mesh._topology.volume_elements)  # noqa: SLF001
+    support = in_support(mesh, layout)
+    on_face = np.flatnonzero(bary.min(axis=1) < ON_FACE)
+    rows: list[tuple[np.ndarray, np.ndarray]] = []
+    for i in range(len(tets)):
+        if i not in on_face:
+            rows.append((tets[i : i + 1], bary[i : i + 1]))
+            continue
+        point = bary[i] @ nodes[corners[tets[i]]]
+        around = _holders(mesh, int(tets[i]), point)
+        around = around[support[around]]
+        found = _barycentric(
+            nodes, corners[around], np.repeat(point[None, :], len(around), axis=0)
+        )
+        rows.append((around, found))
+    count = np.array([len(r[0]) for r in rows])
+    return (
+        np.concatenate([r[0] for r in rows]),
+        np.concatenate([r[1] for r in rows]),
+        np.repeat(np.arange(len(tets)), count),
+        np.repeat(1.0 / count, count),
+    )
 
 
 def _boundary_faces(model: Any, layout: Layout) -> dict[tuple[int, ...], str]:
