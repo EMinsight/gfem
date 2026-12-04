@@ -8,15 +8,15 @@
  "alt": "The three lowest vibrations of a 315 nm by 283.5 nm silicon wire at 12.56, 12.67 and 13.14 GHz, coloured by their main displacement component with the outline warped by the in-plane motion: two in-plane modes and, in the middle, a mode moving along the wire",
  "axes": [
   {
-   "x": "$x$ (nm)",
-   "y": "$y$ (nm)"
+   "x": "x (nm)",
+   "y": "y (nm)"
   },
   {
-   "x": "$x$ (nm)",
+   "x": "x (nm)",
    "y": null
   },
   {
-   "x": "$x$ (nm)",
+   "x": "x (nm)",
    "y": null
   },
   {
@@ -59,7 +59,9 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
+   "label": null,
+   "drawn_vmin": -1.0,
+   "drawn_vmax": 1.0
   },
   {
    "kind": "signed",
@@ -70,7 +72,9 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
+   "label": null,
+   "drawn_vmin": -1.0,
+   "drawn_vmax": 1.0
   },
   {
    "kind": "signed",
@@ -81,9 +85,19 @@
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$"
+   "label": "$\\mathrm{Re}\\,u_i\\,/\\,\\max|u|$",
+   "drawn_vmin": -1.0,
+   "drawn_vmax": 1.0
   }
  ],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "6a4c31e78d59e898c371134a95f3e59ef87ecb6fd93ad487fcb58f6492bc7a19",
+  "draw": "876eb1ab9fed07e1c6fc5d3936e3c24595c02b0835140323d5bc966a2e66a633",
+  "script": "2af80a6396f0ec13568d72c5a1661160d191c390894e36bc92b3259beac64907",
+  "files": {
+   "docs/recipes/wire_section.py": "85ccc99e2d30998a32b9dcfe99b345242f28d6992c392e39997f10adf10aa6b9"
+  }
+ }
 }
