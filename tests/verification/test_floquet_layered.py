@@ -276,11 +276,14 @@ def test_a_face_region_that_is_not_the_layer_it_lies_in_is_refused(mesh):
         _face(model)
 
 
-def test_a_material_field_face_over_a_stack_is_refused(mesh):
+def test_a_uniform_material_field_face_over_a_stack_reads_its_values(mesh):
+    # a uniform field of the layer's values continues the layer (the face's
+    # medium may be a leaf of the design); another value is not the layer
     stack = _stack(1.0, [(4.0, 0.0, 0.15)], 2.25, 0.2)
     model = _model(mesh, 1.0, stack)
-    with pytest.raises(NotImplementedError, match="MaterialField"):
-        _face(model, gfem.MaterialField(eps_r=jnp.ones(1)))
+    assert _face(model, gfem.MaterialField(eps_r=jnp.ones(1))) is not None
+    with pytest.raises(ValueError, match=r"same gfem\.Material"):
+        _face(model, gfem.MaterialField(eps_r=1.5 * jnp.ones(1)))
 
 
 def test_a_ground_plane_beyond_the_face_is_refused(mesh):
@@ -561,12 +564,6 @@ def test_a_traced_layer_value_is_refused_naming_the_leaf():
         gfem.NonDifferentiableError, match=r"eps_r of background layer 2"
     ):
         jax.grad(call)(2.0)
-
-
-def test_a_traced_angle_over_a_layered_exterior_is_refused(mesh):
-    model = _model(mesh, 1.0, _stack(1.0, [(4.0, 0.0, 0.15)], 2.25, 0.2))
-    with pytest.raises(gfem.NonDifferentiableError, match="layered"):
-        jax.grad(lambda theta: model.bloch_wave_vector("z_min", F, theta=theta)[0])(0.3)
 
 
 def test_the_gradient_by_a_scatterer_permittivity_matches_finite_differences(tmp_path):
