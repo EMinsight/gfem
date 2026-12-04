@@ -19,6 +19,7 @@ closed form.
 
 import cmath
 import math
+import re
 
 import jax
 import jax.numpy as jnp
@@ -416,6 +417,31 @@ def test_a_fixed_angle_sweep_refuses_an_excited_face_of_the_medium(mesh):
     )
     with pytest.raises(ValueError, match=r"fixed-angle sweep.*transverse-isotropic"):
         gfem.solve(_declare(_model(mesh, _medium(CUT)), k), problem, options=OPTIONS)
+
+
+@pytest.mark.parametrize(
+    ("tan_delta", "pol"),
+    [((0.0, 0.0, LOSS_N), "TM"), ((LOSS_T, LOSS_T, 0.0), "TE")],
+    ids=["normal loss", "tangential loss"],
+)
+def test_a_port_behind_a_medium_that_loses_along_one_axis_is_not_excited(
+    mesh, tan_delta, pol
+):
+    # a loss along the normal alone makes eps_n mu_t complex: the TM wave of
+    # the medium decays, and an incident plane wave from inside it would be
+    # unbounded, as with a loss along the face
+    medium = gfem.Material(
+        eps_r=(CUT["eps_t"], CUT["eps_t"], CUT["eps_n"]), tan_delta=tan_delta
+    )
+    model = _declare(_model(mesh, medium), None)
+    column = f"z_min (0, 0) {pol}"
+    problem = gfem.Driven(frequency=F, excite=[column], keep_fields=False)
+    with pytest.raises(
+        ValueError,
+        match=rf"FloquetPort '{re.escape(column)}' .* cannot be excited: the "
+        r"medium behind 'z_min' absorbs",
+    ):
+        gfem.solve(model, problem, options=OPTIONS)
 
 
 def test_a_traced_principal_value_is_refused_by_name(mesh):
