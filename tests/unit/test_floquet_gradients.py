@@ -1058,7 +1058,11 @@ def _si_cell(mesh, eps=SI_EPS, phi=0.0, **loss):
             bare, surface, F0, wave_vector=k, options=P2
         )
     ]
-    problem = gfem.Driven([F0], wave_vector=k, excite=["z_max (0, 0) TE"])
+    problem = gfem.Driven(
+        [F0],
+        wave_vector=k,  # ty: ignore[invalid-argument-type]
+        excite=["z_max (0, 0) TE"],
+    )
     return bare.replace(ports=ports), problem
 
 
@@ -1151,7 +1155,7 @@ T1_EPS = 18.4246
 T1_TAN = 0.6242 / T1_EPS
 #: A silicon-like half-space medium under F2: eps_r 11.7 with a loss tangent
 #: and a conductivity (eps'' = 11.7 * 0.05 + sigma / (eps_0 omega) = 0.585 + 0.06).
-F2_SI = {"eps_r": 11.7, "tan_delta": 0.05, "conductivity": 1e3}
+F2_SI: dict[str, float] = {"eps_r": 11.7, "tan_delta": 0.05, "conductivity": 1e3}
 #: The same medium as one complex permittivity (a complex leaf).
 F2_SI_COMPLEX = 11.7 - 0.6j
 #: Oblique, conical incidence from the air (rad) on both cells.
@@ -1179,7 +1183,7 @@ class _LossyCell:
     def _solve(self, model, k):
         problem = gfem.Driven(
             self.frequency,
-            wave_vector=jnp.stack([k[0], k[1], 0.0 * k[0]]),
+            wave_vector=jnp.stack([k[0], k[1], 0.0 * k[0]]),  # ty: ignore[invalid-argument-type]
             wave_vector_frequency=F0 if self.fixed_angle else None,
             excite=self.excite,
         )
@@ -1187,7 +1191,7 @@ class _LossyCell:
 
     def s_at(self, build, x):
         key = None
-        if not isinstance(x, jax.core.Tracer):
+        if not isinstance(x, jax.core.Tracer):  # ty: ignore[possibly-missing-submodule]
             key = tuple(complex(c) for c in np.atleast_1d(np.asarray(x)))
             if key in self._memo:
                 return self._memo[key]
@@ -1345,7 +1349,8 @@ def test_the_real_eps_of_a_lossy_silicon_matches_differences(t1_cell, kind):
 @pytest.fixture(scope="module")
 def f2_lossy(f2_mesh):
     """F2 on a silicon-like half-space medium, oblique and conical from the air."""
-    model = pc.f2(f2_mesh).with_material("sub", gfem.Material(**F2_SI))
+    sub = gfem.Material(**F2_SI)  # ty: ignore[invalid-argument-type]
+    model = pc.f2(f2_mesh).with_material("sub", sub)
     k = np.asarray(
         model.bloch_wave_vector("z_max", F0, theta=LOSSY_THETA, phi=LOSSY_PHI)
     )
@@ -1382,6 +1387,14 @@ def test_a_real_leaf_of_a_lossy_f2_matches_differences(f2_lossy, region, prop):
     build = _leaf_build(c, region, prop)
     x0 = float(getattr(c.model.materials[region], prop))
     length = _leaf_length(c, build, x0, region, prop)
+    if region == "ridge":
+        # the ridge's permittivity meets the cell's own resonances, not only
+        # the orders' singularities. Measured at L = 4 (h = 8e-3): errors
+        # 1.7e-7 then 1.1e-8 at h / 2, a ratio 16 = 2^4, so the error is the
+        # truncation a h^4 with a = 1.7e-7 / (8e-3)^4 ~ 41. At L = 0.5
+        # (h = 1e-3) it is ~ 4e-11, far under the 1e-8 gate, while the
+        # round-off 1.5 delta / h stays near 1e-9 at the threaded delta
+        length = min(length, 0.5)
     for kind in ("s", "power"):
         errors = _check_lossy(c, build, x0, [1.0], STEP * length, kind=kind)
         _assert_converged(errors, f"{region}.{prop} {kind}")

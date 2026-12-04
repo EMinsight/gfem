@@ -717,7 +717,7 @@ FLOQUET_PORT_REGION = {"R": "air", "T": "sub"}
 def _half_space_outcome(problem, out, region, prop):
     """The outcome of ``out`` against ``prop`` of a half-space behind a Floquet face."""
     if prop in ("tan_delta", "conductivity"):
-        return RAISES
+        return HOST_RAISES
     if prop not in ("eps_r", "mu_r"):
         return ZERO
     if out in ("s.values", "s.z_ref"):
@@ -4293,11 +4293,11 @@ def _out_law_parameter_of_a_floquet_half_space(request):
     problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE"])
     law = gfem.PermittivityLaw(
         eps_inf=2.25,
-        terms=[
+        terms=(
             gfem.Lorentz(
                 delta_eps=0.5, resonance_frequency=10 * pc.F1_FREQUENCY, damping=1e12
-            )
-        ],
+            ),
+        ),
     )
 
     def objective(law):
@@ -5295,9 +5295,9 @@ OUT_OF_SCOPE = [
         _out_law_parameter_of_a_floquet_half_space,
         gfem.NonDifferentiableError,
         (
-            r"the permittivity law's parameters of region 'sub', the half-space "
-            r"medium behind Floquet surface 'z_min', have no derivative in this "
-            r"version"
+            r"the permittivity law of a medium behind a Floquet port has "
+            r"parameters traced by JAX: their gradients are not available in "
+            r"this version"
         ),
     ),
     (
