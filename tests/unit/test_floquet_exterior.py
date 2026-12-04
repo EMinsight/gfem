@@ -671,6 +671,192 @@ def test_a_medium_with_zero_loss_in_complex_arrays_has_the_lossless_derivatives(
         assert np.nanmax(np.abs(a - b)) <= 1e-12 * scale, field
 
 
+# --- the jvp over an absorbing transverse-isotropic medium -----------------------
+
+#: An absorbing uniaxial point: every principal value complex, each with
+#: Im(eps mu) < 0 along both axes (eps_t, eps_n, mu_t, mu_n).
+TI_FACE = {
+    "eps_t": 4.0 - 0.5j,
+    "eps_n": 9.0 - 0.8j,
+    "mu_t": 1.3 - 0.1j,
+    "mu_n": 0.8 - 0.05j,
+}
+#: |kappa| / k0 of the orders: normal incidence, inside the TE and TM cones
+#: (their lines are about 1.6 k0 and 3.4 k0), between them and beyond both.
+TI_KAPPA = np.array([0.0, 0.7, 2.4, 3.9, 8.0])
+TI_NAMES = ("kappa", "k0", "eps_t", "eps_n", "mu_t", "mu_n", "area")
+
+
+def _ti_point():
+    return {
+        "kappa": (TI_KAPPA * K0)[None, :],
+        "k0": np.array([K0]),
+        **TI_FACE,
+        "area": AREA,
+    }
+
+
+def _ti_call(p):
+    return exterior_scalars(
+        np,
+        p["kappa"],
+        p["k0"],
+        p["eps_t"],
+        p["eps_n"],
+        p["mu_t"],
+        p["mu_n"],
+        area=p["area"],
+    )
+
+
+def _ti_reads(p, name, grid):
+    """Re Y of every (order, polarization) with ``name`` moved by ``grid``."""
+    n = len(grid)
+    q = {x: np.full(n, p[x]) for x in ("eps_t", "eps_n", "mu_t", "mu_n")}
+    q["k0"] = np.full(n, p["k0"][0])
+    q["kappa"] = np.repeat(p["kappa"], n, axis=0)
+    q[name] = q[name] + grid
+    out = exterior_scalars(
+        np,
+        q["kappa"],
+        q["k0"],
+        q["eps_t"],
+        q["eps_n"],
+        q["mu_t"],
+        q["mu_n"],
+        area=p["area"],
+    )
+    return (out.lam_in / (1j * ETA0 * K0)).real.reshape(n, -1)
+
+
+def _ti_scale(name, p, direction):
+    r"""L: the distance of the input, in its complex line, to the nearest singularity.
+
+    :math:`\gamma_\mathrm{TE}^2=(\mu_t/\mu_n)\kappa^2-k_0^2\varepsilon_t\mu_t` and
+    :math:`\gamma_\mathrm{TM}^2=(\varepsilon_t/\varepsilon_n)\kappa^2-
+    k_0^2\varepsilon_t\mu_t` vanish, per order of :math:`\kappa>0`, at
+
+    - kappa: the complex light lines :math:`k_0\sqrt{\varepsilon_t\mu_n}` (TE)
+      and :math:`k_0\sqrt{\varepsilon_n\mu_t}` (TM), the curvature scale being
+      :math:`|\kappa^2-k^2|/|k|` as for an isotropic medium, capped by k0;
+    - k0: :math:`\kappa/\sqrt{\varepsilon_t\mu_n}`,
+      :math:`\kappa/\sqrt{\varepsilon_n\mu_t}`;
+    - eps_n: :math:`\kappa^2/(k_0^2\mu_t)`; mu_n: :math:`\kappa^2/(k_0^2\varepsilon_t)`;
+      eps_t: :math:`\kappa^2/(k_0^2\mu_n)`; mu_t: :math:`\kappa^2/(k_0^2\varepsilon_n)`
+      (the other polarization's :math:`\gamma^2` is proportional to the input,
+      singular at 0 only);
+    - area: nothing.
+
+    Each is capped by the input's own modulus. The row factor
+    :math:`\sqrt{\mathrm{Re}\,Y}` is singular where :math:`\mathrm{Re}\,Y` of an
+    (order, polarization) changes sign: L is capped by the nearest sign change
+    on a grid of 40001 points over 99% of the cap (a step of 5e-5 L, 40x under
+    the difference's 2e-3 L).
+    """
+    k0, kap = p["k0"][0], p["kappa"][0]
+    kap = kap[kap > 0]
+    et, en, mt, mn = (p[x] for x in ("eps_t", "eps_n", "mu_t", "mu_n"))
+    if name == "kappa":
+        lines = k0 * np.sqrt(np.array([et * mn, en * mt]))
+        g = np.abs(p["kappa"][..., None] ** 2 - lines**2) / np.abs(lines)
+        return min(k0, float(g.min()))
+    if name == "area":
+        return p["area"]
+    roots = {
+        "k0": np.concatenate([kap / np.sqrt(et * mn), kap / np.sqrt(en * mt)]),
+        "eps_t": kap**2 / (k0**2 * mn),
+        "eps_n": kap**2 / (k0**2 * mt),
+        "mu_t": kap**2 / (k0**2 * en),
+        "mu_n": kap**2 / (k0**2 * et),
+    }[name]
+    value = k0 if name == "k0" else p[name]
+    length = min(abs(value), float(np.abs(roots - value).min()))
+    if name != "k0":
+        s = np.linspace(-0.99 * length, 0.99 * length, 40001)
+        re_y = _ti_reads(p, name, s * direction)
+        at = np.flatnonzero((np.diff(np.sign(re_y), axis=0) != 0).any(axis=1))
+        if at.size:
+            length = min(length, float(np.abs(s[at]).min()))
+    return length
+
+
+def _ti_fourth_order(p, name, direction, h):
+    def at(s):
+        q = dict(p)
+        q[name] = p[name] + s * h * direction
+        return _ti_call(q)
+
+    f = [at(s) for s in (-2, -1, 1, 2)]
+    return {
+        field: (8 * (f[2][i] - f[1][i]) - (f[3][i] - f[0][i])) / (12 * h)
+        for i, field in enumerate(f[0]._fields)
+        if field
+        in ("gamma", "gamma_s", "lam_in", "robin", "load", "row", "z_ref", "direct")
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "direction"),
+    [
+        ("kappa", 1),
+        ("k0", 1),
+        ("eps_t", 1),
+        ("eps_t", 1j),
+        ("eps_n", 1),
+        ("eps_n", 1j),
+        ("mu_t", 1),
+        ("mu_t", 1j),
+        ("mu_n", 1),
+        ("mu_n", 1j),
+        ("area", 1),
+    ],
+)
+def test_jvp_equals_fourth_order_differences_over_an_absorbing_uniaxial_medium(
+    name, direction
+):
+    p = _ti_point()
+    out = _ti_call(p)
+    assert not out.infinite.any()
+    assert out.reads.all()  # an absorbing medium reads every order
+    primals = (
+        p["kappa"],
+        p["k0"],
+        p["eps_t"] + 0j,
+        p["eps_n"] + 0j,
+        p["mu_t"] + 0j,
+        p["mu_n"] + 0j,
+        p["area"],
+    )
+    moved = TI_NAMES.index(name)
+    tangents = tuple(
+        np.full(np.shape(x), direction, dtype=np.asarray(x).dtype)
+        if i == moved
+        else np.zeros(np.shape(x), dtype=np.asarray(x).dtype)
+        for i, x in enumerate(primals)
+    )
+    jvp = exterior_jvp(primals, tangents)
+    length = _ti_scale(name, p, direction)
+    # The model of the isotropic cases: relative error a t^4 + 1.5 delta / t,
+    # t = h / L, a <= about 4, delta = 2e-15: 7e-11 at h = 2e-3 L and 9e-12 at
+    # h / 2, both under the 1e-9 gate, falling about 16x with h. Measured at h
+    # and h / 2 over the 11 cases: 1.2e-10 and 7.5e-12 at most (kappa, whose
+    # curvature scale undershoots the nearest singularity), 1.6e-11 and 9e-13
+    # for the others.
+    gate = 1e-9
+    worst = {}
+    for h in (2e-3 * length, 1e-3 * length):
+        fd = _ti_fourth_order(p, name, direction, h)
+        for field, value in fd.items():
+            got, ref = np.asarray(getattr(jvp, field)), np.asarray(value)
+            # a derivative is measured against V / L, V the size of the
+            # function (as for the isotropic absorbing cases)
+            size = max(
+                np.max(np.abs(got)), np.max(np.abs(getattr(out, field))) / length
+            )
+            worst[field, h] = np.max(np.abs(got - ref)) / size
+    assert max(worst.values()) < gate, worst
+
+
 # --- the jvp through a layered exterior ------------------------------------------
 
 #: Air as the face medium, a film (eps 4) and glass (eps 2.25) behind it, in m.
