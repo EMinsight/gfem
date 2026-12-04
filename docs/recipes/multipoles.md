@@ -142,8 +142,30 @@ E, l = 1, 2: Mie 0.1869 1.98e-04 um^2, error [2.07 4.76] %
 M, l = 1, 2: Mie 0.1869 9.95e-06 um^2, error [ -2.27 -27.3 ] %
 ```
 
-```{recipe-figure} multipoles
+:::{recipe-figure} multipoles
+```python
+degrees = np.arange(1, 4)  # beyond degree 3 gfem reads the mesh's noise floor, not Mie
+a3, b3 = mie(12.25, k * radius, 3)
+mie_e3 = 2 * np.pi * (2 * degrees + 1) * abs(a3) ** 2 / k**2 * um2
+mie_m3 = 2 * np.pi * (2 * degrees + 1) * abs(b3) ** 2 / k**2 * um2
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.semilogy(degrees, sigma_e[:3], "o", markersize=5, label="electric")
+ax.semilogy(degrees, sigma_m[:3], "s", markersize=5, label="magnetic")
+ax.semilogy(degrees, mie_e3, "--", color="#262626", lw=0.9, label="Mie")
+ax.semilogy(degrees, mie_m3, "--", color="#262626", lw=0.9)
+ax.set_xlabel("multipole degree $l$ (dimensionless)")
+ax.set_ylabel(r"partial cross section (µm$^2$)")
+ax.set_xticks(degrees)
+ax.legend()
+plt.show()
+```
+:::
 
 The dipoles agree with the series to about 2 %; the quadrupoles' larger
 relative errors cost nothing in the sum. The errors belong to this mesh and
@@ -204,8 +226,76 @@ p_x = 1.4971e-30-5.2638e-31j C m, m_y / v = 1.4739e-30-4.8862e-31j C m
 backward / forward intensity = 2.34e-04
 ```
 
-```{recipe-figure} multipoles-field
+:::{recipe-figure} multipoles-field
+```python
+from scipy.constants import mu_0
+from scipy.ndimage import gaussian_filter
+
+e_field = result.e_field(f, "z")
+# |E| in the plane y = 0, the plane of the incident field. The normal component of
+# E jumps by the permittivity ratio across the sphere and across element faces,
+# which would draw the mesh: five planes 0.015 um apart are averaged and each
+# component is smoothed with a Gaussian of 0.015 um (a lambda/129).
+side = np.linspace(-0.6, 0.6, 201) * 1e-6
+planes = [
+    gfem.sample(e_field, x=side, y=dy * 1e-6, z=side).values
+    for dy in (-0.03, -0.015, 0.0, 0.015, 0.03)
+]
+mean = np.nan_to_num(np.mean(planes, axis=0))
+sigma = 0.015e-6 / (side[1] - side[0])  # in samples
+cut_v_per_m = np.sqrt(
+    sum(
+        gaussian_filter(mean[..., i].real, sigma) ** 2
+        + gaussian_filter(mean[..., i].imag, sigma) ** 2
+        for i in range(3)
+    )
+)
+# The power flow (1/2) Re(E x H*) on a coarse cube, with H = B / mu_0 from the
+# solver's own curl of E: exact on each element, so nothing is differenced across
+# the sphere's surface, where the normal component of E jumps.
+cube = np.linspace(-0.8, 0.8, 33) * 1e-6
+xs, ys, zs = np.meshgrid(cube, cube, cube, indexing="ij")
+points = np.column_stack([xs.ravel(), ys.ravel(), zs.ravel()])
+e = np.nan_to_num(np.asarray(e_field.at(points)))
+h = np.nan_to_num(np.asarray(e_field.b().at(points))) / mu_0
+flow = (0.5 * np.real(np.cross(e, np.conj(h)))).reshape(33, 33, 33, 3)
+# The sphere's outer surface is the boundary of its tetrahedra.
+tets = np.asarray(mesh.tetrahedra)[mesh.elements("sphere")]
 ```
+
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+# |E| in the plane of the incident field.
+x, z = np.meshgrid(side, side)
+plane = pv.StructuredGrid(x, np.zeros_like(x), z)
+plane["|E| (V/m)"] = cut_v_per_m.ravel(order="F")  # pyvista orders the points x fastest
+plotter.add_mesh(
+    plane,
+    cmap="gfem_magnitude",
+    clim=(0.0, cut_v_per_m.max()),
+    scalar_bar_args={"title": "|E| (V/m)"},
+)
+sphere = pv.UnstructuredGrid({pv.CellType.TETRA: tets}, np.asarray(mesh.nodes))
+plotter.add_mesh(sphere.extract_surface(algorithm=None), color="lightgrey", opacity=0.5)
+# Streamlines of the power flow, in tubes: a square grid of seeds upstream of the
+# sphere, where the wave arrives.
+cloud = pv.ImageData(
+    dimensions=(33, 33, 33), spacing=(cube[1] - cube[0],) * 3, origin=(cube[0],) * 3
+)
+cloud["S"] = np.transpose(flow, (2, 1, 0, 3)).reshape(-1, 3)  # x fastest
+grid = np.array([-0.3, -0.15, 0.0, 0.15, 0.3]) * 1e-6
+sx, sy = np.meshgrid(grid, grid)
+seeds = np.column_stack([sx.ravel(), sy.ravel(), np.full(sx.size, -0.72e-6)])
+lines = cloud.streamlines_from_source(pv.PolyData(seeds), vectors="S", max_length=3e-6)
+plotter.add_mesh(lines.tube(radius=6.4e-9, n_sides=6), color=plotter.theme.font.color)
+plotter.show()
+```
+:::
 
 The dipoles are equal to a few percent, and the backward intensity is four
 orders of magnitude under the forward one; what is left is the quadrupoles'.
