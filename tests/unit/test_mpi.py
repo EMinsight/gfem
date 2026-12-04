@@ -286,7 +286,9 @@ B2, R05 = 30_399_588, 7_050_000
 def test_the_coarse_rule_picks_metis_on_every_fourth_rank_only_when_it_repays(
     dofs, size, columns, seen, expected
 ):
-    ordering, factor = coarse.rule(dofs, size, columns, seen=seen)
+    # 28 ranks to a node, the last one possibly part full
+    nodes = tuple(r // 28 for r in range(size))
+    ordering, factor = coarse.rule(dofs, size, columns, seen=seen, nodes=nodes)
     assert (ordering, factor) == expected
     kept = math.ceil(size / factor)
     if ordering == coarse.PT_SCOTCH:
@@ -322,14 +324,25 @@ def _cyclic(nodes: int, per_node: int) -> tuple[int, ...]:
         (B2, _blocks(32, 28), 4),
         # r0.5 on 32 nodes: 224 ranks of 31.5 k DOFs each
         (R05, _blocks(32, 28), 4),
-        # 8x14: every fourth rank is 4 then 3 per node, and every seventh rank (2
-        # per node, 16 ranks) is the even count nearest 28; fewer than PT-Scotch's
-        # 56, so the most even ranks up to 56: every second rank, 7 per node
+        # 14 ranks per node on 8 nodes: the target is 56 directly, every second rank
         (B2, _blocks(8, 14), 2),
-        # 8x14 on 16 nodes: the even count nearest 56 is 32, and no even count
-        # lies between 32 and PT-Scotch's 56 (every fourth rank is 4 then 3 per
-        # node), so every seventh rank, 2 per node
-        (B2, _blocks(16, 14), 7),
+        # on 16 and 32 nodes: 7 per node, 112 and 224 coarse ranks
+        (B2, _blocks(16, 14), 2),
+        (B2, _blocks(32, 14), 2),
+        # 8 ranks per node: the even count nearest 7 per node is 8, every rank
+        (B2, _blocks(8, 8), 1),
+        (B2, _blocks(16, 8), 1),
+        (B2, _blocks(32, 8), 1),
+        # 112 ranks per node: every 16th rank, 7 per node
+        (B2, _blocks(8, 112), 16),
+        (B2, _blocks(32, 112), 16),
+        # one node: 28 ranks all coarse (PT-Scotch's c_P of 56 caps the fallback)
+        (B2, _blocks(1, 28), 1),
+        (B2, _blocks(1, 112), 2),  # the c_P fallback: 56 coarse ranks
+        # one node of few ranks: up to 7 coarse ranks, as the 30 k floor allows
+        (250_000, _blocks(1, 4), 1),
+        (250_000, _blocks(1, 8), 1),
+        (90_000, _blocks(1, 8), 3),
         # ranks dealt round 8 nodes: every fourth rank is 28 on each of 2 nodes
         (B2, _cyclic(8, 28), 4),
         # at 14 per node, 14 on each of 2 nodes: fewer than PT-Scotch's 56, so
@@ -348,7 +361,7 @@ def _cyclic(nodes: int, per_node: int) -> tuple[int, ...]:
         (60_000, _blocks(1, 16), 8),
     ],
 )
-def test_the_coarse_rule_takes_the_even_layout_nearest_every_fourth_rank(
+def test_the_coarse_rule_takes_the_even_layout_nearest_seven_coarse_ranks_per_node(
     kind, dofs, nodes, factor
 ):
     size = len(nodes)
@@ -358,6 +371,59 @@ def test_the_coarse_rule_takes_the_even_layout_nearest_every_fourth_rank(
         chosen = coarse.rule(dofs, size, columns, seen=seen, kind=kind, nodes=nodes)
         assert chosen == (ordering, factor)
     assert is_even_layout(factor, nodes)
+
+
+@pytest.mark.parametrize("kind", ["capped", "parmetis"])
+@pytest.mark.parametrize("nodes_count", [8, 16, 32])
+@pytest.mark.parametrize("per_node", [14, 28, 112])
+def test_the_coarse_ranks_follow_the_nodes_not_the_ranks_per_node(
+    kind, nodes_count, per_node
+):
+    nodes = _blocks(nodes_count, per_node)
+    _, factor = coarse.rule(B2, len(nodes), 1, seen=False, kind=kind, nodes=nodes)
+    assert math.ceil(len(nodes) / factor) == coarse.COARSE_RANKS_PER_NODE * nodes_count
+
+
+#: name: (dofs, factor per node count) at 28 ranks per node, as the rule gave them
+#: before the target followed the nodes: capped and ParMETIS agree; the stock
+#: stack's METIS (taken from 16 nodes, 30 columns) keeps its own count.
+_AT_28 = {
+    "B2": (B2, {1: 1, 8: 4, 16: 4, 32: 4, 64: 4}),
+    "R05": (R05, {1: 1, 8: 4, 16: 4, 32: 4, 64: 14}),
+    "600k": (600_000, {1: 4, 8: 14, 16: 28, 32: 45, 64: 90}),
+    "60k": (60_000, {1: 14, 8: 112, 16: 224, 32: 448, 64: 896}),
+}
+
+
+@pytest.mark.parametrize("kind", ["capped", "parmetis"])
+@pytest.mark.parametrize("name", list(_AT_28))
+@pytest.mark.parametrize("nodes_count", [1, 8, 16, 32, 64])
+def test_28_ranks_per_node_keep_every_fourth_rank(kind, name, nodes_count):
+    dofs, factors = _AT_28[name]
+    nodes = _blocks(nodes_count, 28)
+    _, factor = coarse.rule(dofs, len(nodes), 30, seen=True, kind=kind, nodes=nodes)
+    assert factor == factors[nodes_count]
+
+
+@pytest.mark.parametrize(
+    ("dofs", "nodes_count", "expected"),
+    [
+        (B2, 16, ("metis", 4)),
+        (B2, 64, ("metis", 4)),
+        (R05, 64, ("metis", 8)),
+        (600_000, 8, ("metis", 12)),
+        (600_000, 16, ("metis", 23)),
+        (600_000, 32, ("metis", 45)),
+        (B2, 8, ("pt-scotch", 4)),
+        (60_000, 8, ("metis", 112)),
+    ],
+)
+def test_28_ranks_per_node_keep_the_stock_stacks_metis_count(
+    dofs, nodes_count, expected
+):
+    nodes = _blocks(nodes_count, 28)
+    chosen = coarse.rule(dofs, len(nodes), 30, seen=True, kind="stock", nodes=nodes)
+    assert chosen == expected
 
 
 def test_the_even_coarse_layout_counts_only_the_nodes_holding_a_coarse_rank():
@@ -372,19 +438,26 @@ def test_the_even_coarse_layout_counts_only_the_nodes_holding_a_coarse_rank():
 
 
 @pytest.mark.parametrize(
-    ("dofs", "size", "columns", "seen", "expected"),
+    ("dofs", "layout", "columns", "seen", "expected"),
     [
-        (B2, 224, 30, True, ("pt-scotch", 4)),
-        (B2, 448, 6, False, ("metis", 4)),
-        (B2, 896, 2, False, ("pt-scotch", 16)),
-        (B2, 896, 2, True, ("metis", 4)),
+        # layout: (nodes, ranks per node)
+        (B2, (8, 28), 30, True, ("pt-scotch", 4)),
+        (B2, (16, 28), 6, False, ("metis", 4)),
+        (B2, (32, 28), 2, False, ("pt-scotch", 16)),
+        (B2, (32, 28), 2, True, ("metis", 4)),
+        (B2, (16, 14), 6, False, ("metis", 2)),
+        (B2, (32, 14), 2, True, ("metis", 2)),
+        (B2, (32, 14), 2, False, ("pt-scotch", 8)),
+        (B2, (8, 112), 6, False, ("pt-scotch", 16)),
     ],
 )
-def test_a_stock_stack_keeps_the_rule_that_reads_counts_only(
-    dofs, size, columns, seen, expected
+def test_a_stock_stack_keeps_the_rule_that_reads_counts_and_nodes_only(
+    dofs, layout, columns, seen, expected
 ):
-    nodes = _blocks(size // 28, 28)
-    chosen = coarse.rule(dofs, size, columns, seen=seen, kind="stock", nodes=nodes)
+    nodes = _blocks(*layout)
+    chosen = coarse.rule(
+        dofs, len(nodes), columns, seen=seen, kind="stock", nodes=nodes
+    )
     assert chosen == expected
 
 
@@ -394,7 +467,9 @@ def test_a_stock_stack_keeps_the_rule_that_reads_counts_only(
         (B2, _blocks(8, 28), 56),
         (B2, _blocks(32, 28), 224),
         (B2, _blocks(8, 14), 56),  # the most even ranks up to PT-Scotch's 56
-        (B2, _blocks(16, 14), 32),
+        (B2, _blocks(16, 14), 112),
+        (B2, _blocks(32, 14), 224),
+        (B2, _blocks(8, 8), 64),
         (1_000, _blocks(1, 8), 1),
     ],
 )
