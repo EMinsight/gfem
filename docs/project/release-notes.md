@@ -1,33 +1,6 @@
 # Release notes
 
-## Unreleased
-
-Design workflow:
-
-- **Point reads by nodes.** `Field.at` of a driven or eigen H(curl) or H(div) field differentiates with respect to the node coordinates and the points on straight 3D meshes ({doc}`../recipes/shape-gradient`).
-- **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
-- **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
-- **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
-- **Any background in a perfectly matched layer.** A permittivity law, a `MaterialField` or tilted axes may fill a layer, and design gradients inside it are exact ({doc}`../recipes/perfectly-matched-layer`).
-
-Solvers and scale-out:
-
-- **Adaptive sweeps of incident fields.** `sweep="adaptive"` takes `gfem.PlaneWave`,
-  `gfem.GaussianBeam` and `gfem.IncidentField` sources, so a cross-section spectrum
-  needs a fraction of the full solves ({doc}`../recipes/cross-sections`).
-- **Gradients of measurements on adaptive fields.** Power, heating, force and the
-  other field measurements of an adaptive sweep's fields are differentiable
-  ({doc}`../recipes/frequency-sweep`).
-- **Law blends on adaptive sweeps.** A density blend with a permittivity-law end
-  sweeps adaptively; the ends' in-band resonances seed the sampling
-  ({doc}`../recipes/dispersive-materials`).
-
-Results and files:
-
-- **Plot fields and spectra.** `gfem.sample` reads a field on a line or plane as arrays, and the `plot` extra draws it, S and its loop over a period ({doc}`../recipes/plot-results`).
-- **3D scenes.** `gfem.plot.field3d`, `arrows3d` and `theme` draw a field on a PyVista plotter, `gfem.plot.loop` saves its period as a GIF or movie, and the scene exports to offline HTML ({doc}`../recipes/plot-results`).
-
-## 0.3.0 (2026-12-03)
+## 0.3.0 (2026-12-04)
 
 Get started:
 
@@ -295,6 +268,11 @@ Design workflow:
   ({doc}`../recipes/fabricable-layout`).
 - **Pattern checks.** `LayerPattern.check` measures a pattern against a minimum
   width and spacing ({doc}`../recipes/fabricable-layout`).
+- **Point reads by nodes.** `Field.at` of a driven or eigen H(curl) or H(div) field differentiates with respect to the node coordinates and the points on straight 3D meshes ({doc}`../recipes/shape-gradient`).
+- **Mode field by nodes.** The normalized eigen mode field, its point reads and `gfem.interface_participation` differentiate with respect to the node coordinates, so a pad shape takes `jax.grad` ({doc}`../recipes/loss-budget`).
+- **Principal shares by lumped values.** `principal_participation` differentiates with respect to the lumped values ({doc}`../recipes/eigenmode-gradient`).
+- **Mode fields on periodic models.** Participations, `e_fields` and `Field.at` of periodic and Bloch eigenmodes differentiate, lumped values and wave-port `q_port` excepted ({doc}`../recipes/periodic-cell`).
+- **Any background in a perfectly matched layer.** A permittivity law, a `MaterialField` or tilted axes may fill a layer, and design gradients inside it are exact ({doc}`../recipes/perfectly-matched-layer`).
 
 Solvers and scale-out:
 
@@ -305,6 +283,15 @@ Solvers and scale-out:
   is set up again sooner as the frequency moves ({doc}`../recipes/large-driven-model`).
 - **A p-multigrid solver.** `linear_solver="pmg_gmres"` solves large driven models
   in a quarter of the direct solver's memory ({doc}`../recipes/large-driven-model`).
+- **Adaptive sweeps of incident fields.** `sweep="adaptive"` takes `gfem.PlaneWave`,
+  `gfem.GaussianBeam` and `gfem.IncidentField` sources, so a cross-section spectrum
+  needs a fraction of the full solves ({doc}`../recipes/cross-sections`).
+- **Gradients of measurements on adaptive fields.** Power, heating, force and the
+  other field measurements of an adaptive sweep's fields are differentiable
+  ({doc}`../recipes/frequency-sweep`).
+- **Law blends on adaptive sweeps.** A density blend with a permittivity-law end
+  sweeps adaptively; the ends' in-band resonances seed the sampling
+  ({doc}`../recipes/dispersive-materials`).
 
 Results and files:
 
@@ -313,6 +300,8 @@ Results and files:
 - **A refused value names both versions.** A job or result written by another
   gfem version now says which versions are involved.
 - **Eigenmode jobs across ranks write whole mode fields.** `Job.run(out)` of a `gfem.Eigenmode` under `mpiexec` or `srun` wrote rank 0's piece of each mode field; it now writes the one-process field ({doc}`../recipes/distributed-solve`).
+- **Plot fields and spectra.** `gfem.sample` reads a field on a line or plane as arrays, and the `plot` extra draws it, S and its loop over a period ({doc}`../recipes/plot-results`).
+- **3D scenes.** `gfem.plot.field3d`, `arrows3d` and `theme` draw a field on a PyVista plotter, `gfem.plot.loop` saves its period as a GIF or movie, and the scene exports to offline HTML ({doc}`../recipes/plot-results`).
 
 ## 0.2.0 (2026-11-23)
 
