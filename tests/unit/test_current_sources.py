@@ -560,7 +560,7 @@ SHARE_ATOL = 1e-9
 @pytest.mark.parametrize(
     "source",
     [
-        # the plane z = 0.5 is a face plane of the grid; the line crosses 1500 cells of it
+        # z = 0.5 is a face plane of the grid; the line crosses 1500 cells of it
         _line("l", (0.0011, 0.13, 0.5), (0.9989, 0.87, 0.5)),
         _patch(
             "s",

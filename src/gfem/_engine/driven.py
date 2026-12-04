@@ -3447,7 +3447,7 @@ class DrivenRule:
         if rhs is not None:
             term += float(np.real(np.sum(adjoint[:, :width] * rhs))) / omega
         found = None if sources is None else sources.dipoles
-        if found is not None:
+        if sources is not None and found is not None:
             positions, loads = found
             columns = [width + p for p in positions]
             term += loads.frequency_term(

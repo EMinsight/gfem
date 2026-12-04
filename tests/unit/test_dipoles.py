@@ -481,24 +481,24 @@ def test_a_dipole_without_its_field_refuses_purcell_e_field_and_far_field(line):
 
 
 class _Loads(PointLoads):
-    """Point loads of two fixed columns, 1 and 2 W per unit of power scale."""
+    """Point loads of two fixed columns."""
 
-    def rhs(self, omega):
+    def rhs(self, _omega):
         return np.array([[1.0, 2.0], [3.0, 4.0j], [5.0, 6.0]])
 
-    def coefficients(self, omega):
+    def coefficients(self, _omega):
         return np.array([2.0, 3.0j])
 
-    def power_scale(self, omega):
+    def power_scale(self, _omega):
         return 0.5
 
 
-def test_a_polarization_source_before_the_dipoles_does_not_shift_their_power_cotangent():
+def test_a_polarization_source_before_dipoles_does_not_shift_their_cotangent():
     # emitters in source order: a polarization source (0), dipole (1), current (2),
     # a polarization source (3); the point loads own columns 1 and 2 only, so the
     # cotangent on `emitted_power` (four entries) is sliced to entries 1 and 2
     loads = object.__new__(_Loads)
-    polarized = SimpleNamespace(emitted_power=lambda omega, x: x)
+    polarized = SimpleNamespace(emitted_power=lambda _omega, x: x)
     columns = SourceColumns(
         ("p", "d", "c", "q"), 3, [([0, 3], polarized), ([1, 2], loads)]
     )
