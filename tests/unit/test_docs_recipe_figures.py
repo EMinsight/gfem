@@ -805,6 +805,10 @@ def test_a_contour_with_fixed_colours_is_no_colour_mapped_field(mpl):
     colours, cmaps = mpl._drawn(fig)
     assert cmaps == []
     assert "#262626" in colours  # the fixed colour is a drawn colour, checked as such
+    # and the dark recolouring takes its line colour, not a map it does not have
+    figures = importlib.import_module("gfem_figures")
+    with figures.recoloured(fig) as unknown:
+        assert unknown == set()
     # the same contour on a colormap is a field of no kind
     ax.contour(grid, grid, radius, [0.5, 0.7], cmap="gfem_magnitude")
     assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]

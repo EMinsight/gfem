@@ -166,18 +166,9 @@ def _hex(colour):
 def _mapped(artist):
     """Whether ``artist`` is coloured by a colormap applied to an array.
 
-    A contour set drawn with fixed ``colors=`` carries a one-colour-per-level
-    "monochrome" map and an array of levels, yet the colours it draws are the ones
-    it was given: it maps no field.
+    Not a contour set drawn with fixed ``colors=`` (see `gfem_figures.colour_mapped`).
     """
-    array = getattr(artist, "get_array", lambda: None)()
-    get_cmap = getattr(artist, "get_cmap", None)
-    return bool(
-        get_cmap is not None
-        and array is not None
-        and array.ndim != 3
-        and not getattr(get_cmap(), "monochrome", False)
-    )
+    return _figures().colour_mapped(artist)
 
 
 def _drawn(fig):

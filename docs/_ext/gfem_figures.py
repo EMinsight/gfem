@@ -146,6 +146,23 @@ def _dark(colour, unknown, where):
     return (*mcolors.to_rgb(dark), rgba[3])
 
 
+def colour_mapped(artist):
+    """Whether ``artist`` is coloured by a colormap applied to an array.
+
+    A contour set drawn with fixed ``colors=`` carries a one-colour-per-level
+    "monochrome" map and an array of levels, yet the colours it draws are the ones
+    it was given: it maps no field.
+    """
+    get_cmap = getattr(artist, "get_cmap", None)
+    array = getattr(artist, "get_array", lambda: None)()
+    return bool(
+        get_cmap is not None
+        and array is not None
+        and array.ndim != 3  # an RGB(A) image has its own colours, no map
+        and not getattr(get_cmap(), "monochrome", False)
+    )
+
+
 def _recolour(artist, undo, unknown):
     # Read every colour before setting any: a marker colour left on "auto"
     # follows the line colour, so it must be read while still light.
@@ -157,7 +174,7 @@ def _recolour(artist, undo, unknown):
         if not (
             prop == "facecolor"
             and isinstance(artist, Collection)
-            and artist.get_array() is not None  # colormapped: swapped below
+            and colour_mapped(artist)  # colormapped: swapped below
         )
     ]
     for prop, value in current:
@@ -176,11 +193,9 @@ def _recolour(artist, undo, unknown):
         setter = getattr(artist, f"set_{prop}")
         undo.append((setter, value))
         setter(new)
-    get_cmap = getattr(artist, "get_cmap", None)
-    if get_cmap is None or artist.get_array() is None:
+    if not colour_mapped(artist):
         return
-    if artist.get_array().ndim == 3:  # an RGB(A) image: its own colours, no map
-        return
+    get_cmap = artist.get_cmap
     name = get_cmap().name
     if name in CMAP_SWAP:
         undo.append((artist.set_cmap, get_cmap()))
