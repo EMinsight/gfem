@@ -144,6 +144,12 @@ class PointLoads:
         first_point: ``(n,)`` the index in ``located`` of each column's first
             point (a dipole's only one).
         scale: The metres per file unit.
+        share: ``(n_points,)`` each point's share of its source's moment
+            (1 for a dipole).
+        rim: The points of the boundary terms of the currents' node gradients
+            (`current_rim`), over all columns (none for a dipole).
+        rim_weight: ``(n_rim,)`` complex, the rim points' weights.
+        rim_owner: ``(n_rim,)`` the column of each rim point.
         layout: The DOF layout of the loads (``DISTRIBUTED`` columns).
     """
 
@@ -155,14 +161,73 @@ class PointLoads:
     located: Located
     first_point: np.ndarray
     scale: float
+    share: np.ndarray
+    rim: Located
+    rim_weight: np.ndarray
+    rim_owner: np.ndarray
     layout: DofLayout = ONE_PROCESS
 
-    def _refuse_currents(self, what: str) -> None:
-        if np.any(self.current):
-            raise NotImplementedError(
-                f"The node-coordinate gradient of {what} of a LineCurrent or "
-                "SurfaceCurrent is not available in this gfem version."
-            )
+    def _column_points(self, k: int) -> slice:
+        """The slice of `located` holding column ``k``'s points."""
+        last = k + 1 == len(self.names)
+        end = len(self.located.tetrahedra) if last else int(self.first_point[k + 1])
+        return slice(int(self.first_point[k]), end)
+
+    def _current_terms(
+        self,
+        mesh: Mesh,
+        layout: Layout,
+        k: int,
+        *,
+        fields: np.ndarray,
+        weights: np.ndarray,
+        conjugate: Sequence[bool],
+        comm: Any = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""The Stokes-form node terms of current column ``k``'s load.
+
+        ``fields`` ``(m, N)`` are ``m`` coefficient vectors, ``weights`` ``(m,)``
+        the scalar in front of each (the load's coefficient) and ``conjugate``
+        whether the field is paired with the conjugate load (the emitted
+        power's own term). Returns ``(vertices, moved)``: the ``(n, 4)``
+        vertices of the elements holding the column's points and rim points,
+        and ``(m, n, 4, 3)`` complex, the derivative by a unit displacement of
+        each vertex along each axis (per metre) of
+
+        .. math::
+
+            -w\Big(\sum_q f_q\, W\cdot\lambda(r_q)
+            + \sum_q \hat w_q\, M\cdot\big((\nabla\times\lambda)\times W\big)(r_q)
+            \Big),
+
+        :math:`\lambda` the field, :math:`W` the P1 field of the displacement
+        (the barycentric coordinate of the displaced vertex) and :math:`M` the
+        column's moment, over its quadrature points, :math:`f_q` the rim
+        weights (`current_rim`). Under ranks a point counts on the rank
+        that holds it.
+        """
+        span = self._column_points(k)
+        rim = np.flatnonzero(self.rim_owner == k)
+        tets = np.concatenate([self.located.tetrahedra[span], self.rim.tetrahedra[rim]])
+        bary = np.concatenate(
+            [self.located.barycentric[span], self.rim.barycentric[rim]]
+        )
+        n = span.stop - span.start
+        probed = probe(mesh, layout, Located(tets, bary), comm)
+        held = np.zeros(len(tets))
+        held[probed._own] = 1.0  # noqa: SLF001
+        curls = probed.values(fields, curl=True)[:, :n]
+        values = probed.values(fields)[:, n:]
+        out = np.zeros((len(fields), len(tets), 4, 3), complex)
+        for a in range(len(fields)):
+            flip = np.conj if conjugate[a] else np.asarray
+            m = flip(self.moments[k])
+            f = flip(self.rim_weight[rim])
+            interior = self.share[span][:, None] * np.cross(m[None, :], curls[a])
+            edge = f[:, None] * values[a]
+            lam = np.concatenate([interior, edge])
+            out[a] = -weights[a] * bary[:, :, None] * (held[:, None] * lam)[:, None, :]
+        return np.asarray(mesh.tetrahedra)[tets], out
 
     def coefficients(self, omega: float) -> np.ndarray:
         r"""``(n,)``: :math:`\mu_0 L\omega^2` (electric dipole), else the curl's.
@@ -276,7 +341,6 @@ class PointLoads:
         nonzero row of ``weights`` ``(n_ports, n)``, the cotangent
         de-embedded), and no power term: no dipole is solved.
         """
-        self._refuse_currents("a port wave read by reciprocity")
         out = np.zeros((len(mesh.nodes), 3))
         rows = np.flatnonzero(np.any(weights != 0, axis=1))
         if not rows.size:
@@ -285,7 +349,7 @@ class PointLoads:
         coefficients = self.coefficients(omega)
         n = len(self.names)
         for magnetic in (False, True):
-            kind = np.flatnonzero(self.magnetic == magnetic)
+            kind = np.flatnonzero((self.magnetic == magnetic) & ~self.current)
             if not kind.size:
                 continue
             jet = probed.curl_jet if magnetic else probed.jet
@@ -306,6 +370,18 @@ class PointLoads:
                     curl=magnetic,
                 )
                 np.add.at(out, vertices, np.real(moved[0]))
+        for k in np.flatnonzero(self.current):
+            adjoint = solutions[:, rows] @ weights[rows, k]
+            vertices, moved = self._current_terms(
+                mesh,
+                layout,
+                int(k),
+                fields=adjoint[None],
+                weights=coefficients[k][None],
+                conjugate=[False],
+                comm=comm,
+            )
+            np.add.at(out, vertices, np.real(moved[0]))
         return out
 
     def power_scale(self, omega: float) -> float:
@@ -340,14 +416,27 @@ class PointLoads:
         L)` times its cotangent ``power[k]``. ``adjoint`` and ``solution``
         are ``(N, n)``, the dipoles' columns (this rank's piece); each rank
         adds the dipoles it holds, so a sum over ranks counts each once.
-        A magnetic dipole moves the curl (2-form) transport of its fields.
+        A magnetic dipole moves the curl (2-form) transport of its fields; a
+        current the Stokes-form terms of `_current_terms`.
         """
-        self._refuse_currents("the loads' node term")
         out = np.zeros((len(mesh.nodes), 3))
         probed = probe(mesh, layout, self.located, comm)
         coefficients = self.coefficients(omega)
         scale = self.power_scale(omega)
         for k in range(len(self.names)):
+            if self.current[k]:
+                vertices, moved = self._current_terms(
+                    mesh,
+                    layout,
+                    k,
+                    fields=np.stack([adjoint[:, k], solution[:, k]]),
+                    weights=np.array([coefficients[k], np.conj(coefficients[k])]),
+                    conjugate=[False, True],
+                    comm=comm,
+                )
+                term = np.real(moved[0]) - power[k] * scale * np.imag(moved[1])
+                np.add.at(out, vertices, term)
+                continue
             magnetic = bool(self.magnetic[k])
             jet = probed.curl_jet if magnetic else probed.jet
             point = int(self.first_point[k])
@@ -565,6 +654,54 @@ def current_points(
                 mesh, "point_read", tets, f"A current's quadrature in {_label(source)}"
             )
     return Located(tets, bary), share
+
+
+def current_rim(
+    mesh: Mesh, layout: Layout, source: _Current, comm: Any = None
+) -> tuple[Located, np.ndarray]:
+    r"""The points and weights of the boundary term of a current's node gradient.
+
+    The node derivative of the load pairs the field :math:`\lambda` with the
+    boundary of the source: :math:`I\,[W\cdot\lambda]_{r_0}^{r_1}` for a
+    line, :math:`\oint (K\cdot\hat\nu)\,W\cdot\lambda\,\mathrm dl` for a
+    patch, :math:`\hat\nu` the outward normal of the patch in its plane.
+    Returns the points (a line's two ends in the element `locate` settles on;
+    each edge of a patch cut at the elements it crosses, with Gauss points of
+    degree :math:`p+2`, the degree of :math:`W\cdot\lambda`) and the weight
+    :math:`f_q` of each, so that the term is :math:`\sum_q f_q\,
+    W\cdot\lambda(r_q)`.
+    """
+    if isinstance(source, LineCurrent):
+        ends = np.array([source.start, source.end], float)
+        located = locate(mesh, layout, ends, comm)
+        return located, np.array([-source.current, source.current], complex)
+    nodes = np.asarray(mesh.nodes, float)
+    elements = np.asarray(mesh._topology.volume_elements)  # noqa: SLF001
+    support = np.flatnonzero(in_support(mesh, layout))
+    corners = elements[support]
+    c = np.asarray(source.corner, float)
+    a, b = (np.asarray(v, float) for v in source.sides)
+    k = np.asarray(source.density, complex)
+    # the in-plane outward normal of each edge: the other side less its
+    # component along the edge, signed away from the patch
+    b_perp = b - a * (a @ b) / (a @ a)
+    a_perp = a - b * (a @ b) / (b @ b)
+    edges = [
+        (c, c + a, -b_perp),
+        (c + a, c + a + b, a_perp),
+        (c + b, c + a + b, b_perp),
+        (c, c + b, -a_perp),
+    ]
+    tets, bary, weight = [], [], []
+    for start, end, outward in edges:
+        nu = outward / np.linalg.norm(outward)
+        length = float(np.linalg.norm(end - start))
+        edge = LineCurrent("edge", start=start.tolist(), end=end.tolist(), current=1.0)
+        t, w, share = _line_pieces(nodes, corners, support, edge, layout.order + 1)
+        tets.append(t)
+        bary.append(w)
+        weight.append(length * share * (k @ nu))
+    return Located(np.concatenate(tets), np.concatenate(bary)), np.concatenate(weight)
 
 
 def _affine_bary(
@@ -925,6 +1062,15 @@ def point_loads(
     vectors = (points @ assign).tocsr()
     free = free_mask(space.FreeDofs(), space.ndof)
     vectors = (scipy.sparse.diags(free.astype(float)) @ vectors[: space.ndof]).tocsc()
+    rim = [
+        (k, *current_rim(model.mesh, layout, s, comm))
+        for k, s in enumerate(sources)
+        if isinstance(s, CURRENTS)
+    ]
+    rim_points = Located(
+        np.concatenate([r[1].tetrahedra for r in rim] or [np.zeros(0, np.int64)]),
+        np.concatenate([r[1].barycentric for r in rim] or [np.zeros((0, 4))]),
+    )
     return PointLoads(
         names=tuple(s.name for s in sources),
         moments=moments,
@@ -935,6 +1081,12 @@ def point_loads(
         layout=dof_layout or ONE_PROCESS,
         current=current,
         first_point=np.searchsorted(owner, np.arange(len(sources))),
+        share=share,
+        rim=rim_points,
+        rim_weight=np.concatenate([r[2] for r in rim] or [np.zeros(0, complex)]),
+        rim_owner=np.concatenate(
+            [np.full(len(r[2]), r[0], np.int64) for r in rim] or [np.zeros(0, np.int64)]
+        ),
     )
 
 

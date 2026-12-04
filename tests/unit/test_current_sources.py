@@ -359,18 +359,3 @@ def test_a_current_has_no_purcell_factor(box):
     assert result.emitted_power["l"].shape == (1,)
     with pytest.raises(ValueError, match="no Purcell factor"):
         gfem.purcell_factor(result, "l", model=model)
-
-
-def test_node_gradients_of_a_current_are_not_available_yet(cube):
-    layout, _, fes, model = _setup(cube)
-    loads = _loads(model, layout, fes, [_line("l", *LINES["generic angle"])])
-    n = fes.ndof
-    with pytest.raises(NotImplementedError, match="LineCurrent"):
-        loads.nodes(
-            cube,
-            layout,
-            2 * np.pi * fsc.F0,
-            adjoint=np.zeros((n, 1), complex),
-            solution=np.zeros((n, 1), complex),
-            power=np.zeros(1),
-        )
