@@ -179,8 +179,9 @@ def _scale(name, p):
     gamma^2 is affine in each input or a ratio, with its zero at the light line
     of an order. The roots, per order of |kappa| > 0:
 
-    - kappa: |gamma|^2 / k, the curvature scale of gamma(kappa) (twice the
-      distance to the light line near it), capped by k0;
+    - kappa: k0 sqrt(eps_t mu_n) (TE) and k0 sqrt(eps_n mu_t) (TM), capped by
+      k0 (the isotropic curvature scale |gamma|^2 / k is twice the distance to
+      the light line, but the light lines of a uniaxial medium differ from k);
     - k0: |kappa| / sqrt(eps_t mu_n) (TE) and |kappa| / sqrt(eps_n mu_t) (TM);
     - eps_t: kappa^2 / (k0^2 mu_n) (TE only: the TM gamma^2 is proportional to eps_t);
     - eps_n: kappa^2 / (k0^2 mu_t) (TM only);
@@ -194,10 +195,8 @@ def _scale(name, p):
     kap = kap[kap > 0]
     et, en, mt, mn = (p[x] for x in ("eps_t", "eps_n", "mu_t", "mu_n"))
     if name == "kappa":
-        k = k0 * math.sqrt(et * mt)
-        g2_te = np.abs((mt / mn) * p["kappa"] ** 2 - k**2)
-        g2_tm = np.abs((et / en) * p["kappa"] ** 2 - k**2)
-        return min(k0, float(min(g2_te.min(), g2_tm.min())) / k)
+        roots = k0 * np.array([math.sqrt(et * mn), math.sqrt(en * mt)])
+        return min(k0, float(np.abs(p["kappa"][..., None] - roots).min()))
     if name == "area":
         return p["area"]
     roots = {
@@ -242,7 +241,10 @@ def test_jvp_equals_fourth_order_differences_for_every_input(name):
     # f^(5) / f' = 118 / d^4 at a square-root singularity at distance d >= L),
     # and delta = 2e-15 (a few ulps of a function of conditioning <= 10). At
     # h = 2e-3 L the model gives 4 * 1.6e-11 + 1.5e-12 = 7e-11, and at h / 2
-    # 6e-12 + 3e-12: both far below the 1e-9 gate.
+    # 6e-12 + 3e-12: both far below the 1e-9 gate. Measured on this point at h
+    # and h / 2: kappa 3e-11 and 2e-12, k0 4e-11 and 3e-12, the four medium
+    # values 3e-11 to 4e-11 and 2e-12, the area 3e-11 and 2e-12: the error falls
+    # about 16x with h, so it is truncation, not round-off.
     gate = 1e-9
     worst = {}
     for h in (2e-3 * length, 1e-3 * length):
