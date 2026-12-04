@@ -67,10 +67,6 @@ import traceback
 import types
 from pathlib import Path
 
-os.environ.setdefault("JAX_PLATFORMS", "cpu")
-os.environ.setdefault("VTK_DEFAULT_OPENGL_WINDOW", "vtkOSOpenGLRenderWindow")
-os.environ.setdefault("MPLBACKEND", "Agg")  # a draw block ends with plt.show()
-
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 SCRIPTS = DOCS / "_figures"
@@ -1105,8 +1101,20 @@ def sizes(against):
         print(line)
 
 
+def _process_defaults():
+    """Set the run's defaults: CPU JAX, the off-screen VTK window, Agg.
+
+    Set by the command, not at import: a test that loads this module would
+    otherwise steer every later render of its process to OSMesa.
+    """
+    os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    os.environ.setdefault("VTK_DEFAULT_OPENGL_WINDOW", "vtkOSOpenGLRenderWindow")
+    os.environ.setdefault("MPLBACKEND", "Agg")  # a draw block ends with plt.show()
+
+
 def main(argv=None):
     """Run the command; return the exit status."""
+    _process_defaults()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--compute", action="store_true", help="force a re-solve")
     parser.add_argument("--heavy", action="store_true", help="compute HEAVY scripts")
