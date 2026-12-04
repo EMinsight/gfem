@@ -37,6 +37,7 @@ model origin; :math:`H = k\times E/(\omega\mu_0\mu_j)`.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from types import ModuleType
 from typing import Any
@@ -50,12 +51,33 @@ from gfem._background import Background
 from gfem._sources import PlaneWave, jones
 
 __all__ = [
+    "GRAZING",
+    "PartialWaves",
     "StackWave",
     "incidence_layer",
     "layer_constants",
     "layer_index",
     "number",
 ]
+
+
+#: A direction this close to the stack's plane (:math:`|\cos\theta|`) is grazing.
+GRAZING = 1e-12
+
+
+def _absent_wave(n: int, from_top: bool, ground: Any) -> int | None:
+    """The wave nothing feeds, as its index among the ``2n`` (or ``None``).
+
+    The outer layer a wave leaves toward infinity holds no wave arriving
+    from there: the top layer's down wave for an incident wave from the
+    bottom, the bottom layer's up wave for one from the top (unless a
+    ground plane reflects it). Its amplitude is exactly zero, and it is
+    left out of every field sum: its phase grows away from the stack
+    where the layer is evanescent.
+    """
+    if not from_top:
+        return 2 * n - 1
+    return None if ground is not None else 0
 
 
 def number(value: Any) -> float:
@@ -90,9 +112,196 @@ def incidence_layer(background: Background, theta: float) -> int:
     return 0 if math.cos(theta) > 0 else len(background.layers) - 1
 
 
+def _partial_waves(
+    background: Background, frequency: float, theta: Any, phi: Any
+) -> PartialWaves:
+    """`StackWave.partial_waves`."""
+    theta, phi = (np.asarray(a, float).reshape(-1) for a in (theta, phi))
+    eps, mu = layer_constants(background, frequency)
+    n = len(eps)
+    omega = 2 * math.pi * frequency
+    k = omega / const.c * np.sqrt(eps * mu)
+    planes = np.asarray(background.interfaces, float).reshape(-1)
+    ground = None if background.ground is None else float(background.ground)
+    z_up, z_down = _reference_planes(np, n, planes, ground)
+    m = len(theta)
+    if (np.abs(np.cos(theta)) < GRAZING).any():
+        raise ValueError("partial_waves needs directions off the grazing plane.")
+    down = np.cos(theta) > 0  # the wave comes from the top layer
+    if ground is not None and not down.all():
+        raise ValueError("partial_waves with a ground plane needs theta < pi / 2.")
+    j_in = np.where(down, n - 1, 0)
+    kt = k[j_in].real * np.sin(theta)
+    # the test wave travels along -rhat: its lateral direction is -(cos, sin)
+    kappa = -np.stack([np.cos(phi), np.sin(phi), np.zeros(m)], axis=-1)
+    phi_hat = -np.stack([-np.sin(phi), np.cos(phi), np.zeros(m)], axis=-1)
+    kz = _branch(k[None, :] ** 2 - kt[:, None] ** 2)
+    kz_in = kz[np.arange(m), j_in]
+    incident = np.where(
+        down, np.exp(1j * kz_in * z_down[-1]), np.exp(-1j * kz_in * z_up[0])
+    )
+    solved = {}
+    for pol in ("TM", "TE"):
+        out = np.zeros((m, 2 * n), complex)
+        for side in (True, False):
+            rows = np.flatnonzero(down == side)
+            if len(rows):
+                out[rows] = _solve_batch(
+                    pol,
+                    side,
+                    incident[rows],
+                    k=k,
+                    mu=mu,
+                    kz=kz[rows],
+                    planes=planes,
+                    ground=ground,
+                    z_up=z_up,
+                    z_down=z_down,
+                )
+        solved[pol] = out
+    absent = np.zeros((m, 2 * n), bool)
+    for side in (True, False):
+        gone = _absent_wave(n, side, ground)
+        if gone is not None:
+            absent[down == side, gone] = True
+    z_hat = np.array([0.0, 0.0, 1.0])
+    k_vector = np.zeros((m, 2 * n, 3), complex)
+    amplitude = np.zeros((m, 2 * n, 3, 2), complex)
+    shift = np.zeros((m, 2 * n), complex)
+    layer = np.tile(np.arange(n), 2)
+    for w in range(2 * n):
+        j, sign = w % n, 1 if w < n else -1
+        kzs = sign * kz[:, j]
+        k_vector[:, w] = kt[:, None] * kappa + kzs[:, None] * z_hat
+        theta_hat = (kzs[:, None] * kappa - kt[:, None] * z_hat) / k[j]
+        amplitude[:, w, :, 0] = solved["TM"][:, w, None] * theta_hat
+        # Jones (0, -1): minus the unit TE solution, along the wave's phi-hat
+        amplitude[:, w, :, 1] = -solved["TE"][:, w, None] * phi_hat
+        shift[:, w] = 1j * kzs * (z_up if sign > 0 else z_down)[j]
+        # an absent wave: zero amplitude, and a bounded phase (no 0 * inf)
+        amplitude[absent[:, w], w] = 0.0
+        shift[absent[:, w], w] = 0.0
+        k_vector[absent[:, w], w, 2] = 0.0
+    return PartialWaves(
+        k_vector=k_vector,
+        amplitude=amplitude,
+        phase_shift=shift,
+        layer=layer,
+        mu=np.where(down, mu[-1], mu[0]).real,
+    )
+
+
+def _solve_batch(
+    pol: str,
+    down: bool,
+    incident: np.ndarray,
+    *,
+    k: np.ndarray,
+    mu: np.ndarray,
+    kz: np.ndarray,
+    planes: np.ndarray,
+    ground: float | None,
+    z_up: np.ndarray,
+    z_down: np.ndarray,
+) -> np.ndarray:
+    """`StackWave._solve` for a stack of directions: the ``(m, 2n)`` amplitudes.
+
+    ``down``: the wave comes from the top layer, else from the bottom one.
+    The rows of the single solve, with each direction's ``kz``.
+    """
+    m, n = kz.shape
+    size = 2 * n
+
+    def tangential(j: int, sign: int) -> tuple[Any, Any]:
+        kzs = sign * kz[:, j]
+        if pol == "TM":
+            return kzs / k[j], k[j] / mu[j] + 0 * kzs
+        return 1.0 + 0 * kzs, -kzs / mu[j]
+
+    matrix = np.zeros((m, size, size), complex)
+    rhs = np.zeros((m, size), complex)
+    row = 0
+    for i in range(n - 1):  # layer i below, i + 1 above
+        z = planes[i]
+        for j, side in ((i, 1.0), (i + 1, -1.0)):
+            e_up = np.exp(-1j * kz[:, j] * (z - z_up[j]))
+            e_down = np.exp(1j * kz[:, j] * (z - z_down[j]))
+            for comp in (0, 1):
+                matrix[:, row + comp, j] += side * tangential(j, 1)[comp] * e_up
+                matrix[:, row + comp, n + j] += side * tangential(j, -1)[comp] * e_down
+        row += 2
+    if down:
+        matrix[:, row, 2 * n - 1], rhs[:, row] = 1.0, incident
+        if ground is None:
+            matrix[:, row + 1, 0] = 1.0
+        else:  # E_t = 0 on the ground plane
+            e_down = np.exp(1j * kz[:, 0] * (ground - z_down[0]))
+            matrix[:, row + 1, 0] = tangential(0, 1)[0]
+            matrix[:, row + 1, n] = tangential(0, -1)[0] * e_down
+    else:
+        matrix[:, row, 0], rhs[:, row] = 1.0, incident
+        matrix[:, row + 1, 2 * n - 1] = 1.0
+    x = np.linalg.solve(matrix, rhs[..., None])[..., 0]
+    gone = _absent_wave(n, down, ground)
+    if gone is not None:  # exactly zero, not the solve's round-off
+        x[:, gone] = 0.0
+    return x
+
+
 def _branch(q: np.ndarray) -> np.ndarray:
     kz = np.sqrt(q.astype(complex))
     return np.where(kz.imag > 0, -kz, kz)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class PartialWaves:
+    r"""The partial waves of the stack's field for a set of far-field directions.
+
+    For each direction :math:`\hat r` (polar angles :math:`\theta, \phi`) the
+    stack's total field of the plane wave arriving from :math:`\hat r`,
+    `gfem.PlaneWave` ``(theta=pi - theta, phi=phi + pi)``, of unit amplitude,
+    in the half-space :math:`\hat r` points into (the top layer for
+    :math:`\hat r_z \ge 0`, the bottom one below). It is linear in the
+    polarization :math:`\hat q`: column 0 is :math:`\hat q = \hat\theta`
+    (Jones :math:`(1, 0)`), column 1 is :math:`\hat q = \hat\phi` (Jones
+    :math:`(0, -1)`). Wave :math:`w` of the :math:`2n` waves (the :math:`n`
+    up waves, then the :math:`n` down waves, layer :math:`j = w \bmod n`) is
+
+    .. math::
+
+        A_w\,e^{-i\mathbf K_w\cdot\mathbf x + i\sigma_w k_{z,j} z_w},
+
+    :math:`z_w` the plane the wave is referenced at, which keeps every
+    exponent bounded inside its layer.
+
+    Attributes:
+        k_vector: :math:`\mathbf K_w`, 1/m, ``(n_dir, 2n, 3)``.
+        amplitude: :math:`A_w`, V/m, ``(n_dir, 2n, 3, 2)``: the wave's
+            electric field vector for each of the two polarizations.
+        phase_shift: :math:`i\sigma_w k_{z,j}z_w`, ``(n_dir, 2n)``: the
+            constant of the exponent that refers each wave to its plane.
+        layer: The layer :math:`j` of each wave, ``(2n,)``.
+        mu: The relative permeability of the half-space each direction
+            points into, ``(n_dir,)``.
+    """
+
+    k_vector: np.ndarray
+    amplitude: np.ndarray
+    phase_shift: np.ndarray
+    layer: np.ndarray
+    mu: np.ndarray
+
+    def electric(self, points: np.ndarray, layers: np.ndarray) -> np.ndarray:
+        """The field at ``points`` ``(p, 3)`` of ``layers``: ``(n_dir, p, 3, 2)``."""
+        out = np.zeros((len(self.k_vector), len(points), 3, 2), complex)
+        for w, j in enumerate(self.layer):
+            on = layers == j
+            phase = np.exp(
+                -1j * (self.k_vector[:, w, :] @ points[on].T)
+                + self.phase_shift[:, w, None]
+            )
+            out[:, on] += phase[:, :, None, None] * self.amplitude[:, w, None]
+        return out
 
 
 class StackWave:
@@ -129,22 +338,38 @@ class StackWave:
         self.jones = jones(wave.polarization) * complex(wave.amplitude)
         self.planes = np.asarray(background.interfaces, float).reshape(-1)
         self.ground = None if background.ground is None else float(background.ground)
+        self.absent = _absent_wave(n, not self.up, self.ground)
         self.z_up, self.z_down, self.amplitudes = self._geometry(
             np, self.planes, self.ground
         )
 
+    @classmethod
+    def partial_waves(
+        cls,
+        background: Background,
+        frequency: float,
+        theta: np.ndarray,
+        phi: np.ndarray,
+    ) -> PartialWaves:
+        r"""The test field of each far-field direction, batched (`PartialWaves`).
+
+        The amplitudes equal those `StackWave` solves for the plane wave
+        ``PlaneWave(theta=pi - theta, phi=phi + pi)`` with the Jones vectors
+        :math:`(1, 0)` and :math:`(0, -1)`, but for all directions at once:
+        one stack of :math:`2n \times 2n` systems per polarization and
+        incidence side. Directions off the grazing plane only (a grazing
+        direction has no solution); over a ground plane, directions above
+        it only.
+
+        Raises:
+            ValueError: A direction at grazing, or below a ground plane.
+        """
+        return _partial_waves(background, frequency, theta, phi)
+
     def _geometry(self, xp: ModuleType, planes: Any, ground: Any) -> tuple:
         """The waves' reference planes and amplitudes for these plane heights."""
         n = len(self.k)
-        # the plane each wave leaves: the up wave the layer's bottom, the
-        # down wave its top; the infinite layers use their one plane
-        bottom = planes[0] if n > 1 else 0.0
-        top = planes[-1] if n > 1 else 0.0
-        first = bottom if ground is None else ground
-        z_up = xp.concatenate([xp.reshape(xp.asarray(first, float), (1,)), planes])
-        z_down = xp.concatenate([planes, xp.reshape(xp.asarray(top, float), (1,))])
-        if n == 1 and ground is not None:
-            z_down = xp.reshape(xp.asarray(ground, float), (1,))
+        z_up, z_down = _reference_planes(xp, n, planes, ground)
         a_tm, a_te = self.jones
         # incident amplitude at its plane, its phase given at the origin
         kz_in = self.kz[self.j_in]
@@ -223,6 +448,8 @@ class StackWave:
         x = xp.linalg.solve(
             _filled(xp, (size, size), entries), _filled(xp, (size,), rhs)
         )
+        if self.absent is not None:  # exactly zero, not the solve's round-off
+            x = x.at[self.absent].set(0.0) if xp is not np else _zeroed(x, self.absent)
         return x[:n], x[n:]
 
     def _waves(self, j: int, sign: int) -> tuple[np.ndarray, np.ndarray]:
@@ -254,6 +481,8 @@ class StackWave:
         for j in np.unique(layer):
             on = layer == j
             for sign, ref, which in ((1, z_up[j], 0), (-1, z_down[j], 1)):
+                if self.absent == which * len(self.k) + j:
+                    continue  # no amplitude, and a phase that grows outward
                 k_vec, theta_hat = self._waves(j, sign)
                 e = (
                     amplitudes["TM"][which][j] * theta_hat
@@ -315,6 +544,25 @@ class StackWave:
         return np.asarray(jax.jacfwd(field)(jnp.asarray(heights, float)))
 
 
+def _reference_planes(
+    xp: ModuleType, n: int, planes: Any, ground: Any
+) -> tuple[Any, Any]:
+    """The plane each layer's up and down wave leaves (``z_up``, ``z_down``).
+
+    The up wave leaves the layer's bottom, the down wave its top; the
+    infinite layers use their one plane, and a ground plane is the bottom
+    layer's bottom.
+    """
+    bottom = planes[0] if n > 1 else 0.0
+    top = planes[-1] if n > 1 else 0.0
+    first = bottom if ground is None else ground
+    z_up = xp.concatenate([xp.reshape(xp.asarray(first, float), (1,)), planes])
+    z_down = xp.concatenate([planes, xp.reshape(xp.asarray(top, float), (1,))])
+    if n == 1 and ground is not None:
+        z_down = xp.reshape(xp.asarray(ground, float), (1,))
+    return z_up, z_down
+
+
 def _filled(xp: ModuleType, shape: tuple, entries: dict) -> Any:
     """An array of ``shape``, zero but at ``entries`` (index: value)."""
     if xp is np:
@@ -325,6 +573,13 @@ def _filled(xp: ModuleType, shape: tuple, entries: dict) -> Any:
     out = jnp.zeros(shape, complex)
     for index, value in entries.items():
         out = out.at[index].set(value)
+    return out
+
+
+def _zeroed(x: np.ndarray, index: int) -> np.ndarray:
+    """A copy of ``x`` with entry ``index`` set to zero."""
+    out = x.copy()
+    out[index] = 0.0
     return out
 
 

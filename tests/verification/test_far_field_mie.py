@@ -45,7 +45,9 @@ def test_t6_the_forward_amplitude_gives_the_extinction(tmp_path):
         forward = ff.e_phi[0] if source.polarization == "TE" else ff.e_theta[0]
         extinction = -4 * math.pi / fsc.K0 * float(np.imag(forward))
         xs = gfem.cross_sections(result, source.name, model=model)
-        assert extinction == pytest.approx(float(xs.extinction[0]), rel=2e-2)
+        # a ratio: pytest.approx's default abs=1e-12 would swallow areas of 1e-13
+        # m2. Measured 2026-12-03 on MN5, order 3: 1.7e-3 and 2.4e-3 (TE, TM)
+        assert extinction / float(xs.extinction[0]) == pytest.approx(1.0, rel=2e-2)
 
 
 def _amplitudes(eps: float, x: float, angle: np.ndarray) -> tuple[np.ndarray, ...]:

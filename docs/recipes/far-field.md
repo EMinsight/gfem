@@ -5,7 +5,8 @@
 solve: an excited port (an antenna), a {term}`point dipole` or an
 {term}`incident field` (a scatterer). The {py:obj}`gfem.FarField` it returns
 holds the {term}`radiation intensity`, the {term}`directivity`, gain, the
-circular components and a plane wave's bistatic radar cross section.
+circular components and a plane wave's bistatic radar cross section. Over a
+stack, see {doc}`far-field-over-a-stack`.
 
 ## Read the pattern of an antenna
 
@@ -124,8 +125,9 @@ backscatter 0.9333 um^2
 ```
 
 The forward amplitude gives the extinction by the optical theorem,
-$\sigma_\text{ext} = -\tfrac{4\pi}{k}\operatorname{Im}\big(\hat{\mathbf{e}}^*
-\cdot\mathbf{F}(\hat{\mathbf{k}})\big)/E_0$.
+$\sigma_\text{ext} = -\tfrac{4\pi}{k}\operatorname{Im}\big(
+\hat{\mathbf{e}}^*\cdot\mathbf{F}(\hat{\mathbf{k}})\big)/E_0$, on a
+homogeneous background only.
 
 ## Where the far field is read
 
@@ -154,7 +156,7 @@ orders 2 and 3.
 A flat exterior face that the layer meets, PEC or PMC wherever the layer
 touches it, is a {term}`ground plane`: the model ends on it instead of a
 layer, and the far field is that of the sources and their images above it. A
-surface conductor may lie on the face inside the far-field side. The same dipole
+surface conductor may lie on the face inside the side. The same dipole
 $0.21\lambda$ above a PEC ground gives, at order 3, the pattern of the dipole
 and its image to 0.2 %.
 
@@ -200,9 +202,9 @@ comes from one port-fed solve:
 
 - **A radiating truncation**: a model with no perfectly matched layer or
   absorbing face, or with periodic pairs, raises a `ValueError`.
-- **One lossless exterior medium**: `far_field` needs `Model(background=)`
-  as its outside layer, or raises a `ValueError`; a layered half-space or a
-  lossy background raises a `NotImplementedError`.
+- **A lossless background**: `far_field` needs `Model(background=)` as its
+  outside layer, or raises a `ValueError`; a lossy background or layer raises a
+  `NotImplementedError`.
 - **Every source inside the side**: a source in the layer or outside the side
   raises a `ValueError`.
 - **Ground planes flat, PEC or PMC**: one flat wall only, PEC or PMC

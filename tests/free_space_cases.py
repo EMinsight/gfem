@@ -45,6 +45,7 @@ from pathlib import Path
 
 import numpy as np
 import pml_cases as pc
+import scipy.constants as const
 import sphere_mesh
 from scipy.special import spherical_jn, spherical_yn
 
@@ -413,6 +414,155 @@ def half_space_power(height: float, eps: complex | None, *, normal: bool) -> flo
     return 1 + 1.5 * (propagating + evanescent)
 
 
+def _decaying(kz2: np.ndarray) -> np.ndarray:
+    """The root of a squared wavenumber with a non-positive imaginary part."""
+    kz = np.sqrt(kz2.astype(complex))
+    return np.where(kz.imag > 0, -kz, kz)
+
+
+def half_space_far_field(
+    rhat: np.ndarray,
+    r0: np.ndarray,
+    p: np.ndarray,
+    *,
+    interface: float,
+    eps: complex | None,
+    mu: complex = 1.0,
+    slab: tuple[float, float] | None = None,
+) -> np.ndarray:
+    r"""An electric dipole's far field over a half-space or a grounded slab.
+
+    The dipole :math:`p` sits at :math:`r_0` in vacuum above the plane
+    :math:`z = z_i` of a half-space of relative permittivity ``eps`` and
+    permeability ``mu`` (``eps=None``: a perfect conductor, with no field
+    below). With ``slab=(eps_s, d)`` the half-space is a slab of thickness
+    :math:`d` on a perfect conductor, and only the directions above are
+    radiated. Their :math:`e^{+i\omega t}` time dependence is that of the
+    solver, and the field is :math:`F e^{-ikr}/r` at distance :math:`r` along
+    :math:`\hat r`, with the phase referenced to the model origin.
+
+    Reciprocity gives the component along the polarization
+    :math:`\hat q \in \{\hat\theta, \hat\phi\}` of the direction :math:`\hat r`
+    from the total field :math:`w_{\hat q}(r_0)` of the unit plane wave that
+    arrives from :math:`\hat r`:
+
+    .. math::
+
+        \hat q\cdot F = \frac{\omega^2\mu_0\mu_s}{4\pi}\,p\cdot w_{\hat q}(r_0),
+
+    with :math:`\mu_s` the permeability of the medium that :math:`\hat r`
+    points into. Above, :math:`w` is the incident wave plus the reflected
+    one, :math:`r_s\hat\phi` and :math:`-r_p M\hat\theta` with
+    :math:`M = \mathrm{diag}(1, 1, -1)`, from the image point of
+    :math:`r_0` about the plane. Below, it is the transmitted wave:
+    :math:`t_s\hat\phi` for TE, and for TM the magnetic transmission
+    :math:`H_t = t_p^H H_i` with :math:`E_t = -K_t\times H_t/(\omega\varepsilon_0)`,
+    :math:`K_t = (k_\parallel, k_{z1})` and :math:`\operatorname{Im}k_{z1}\le 0`
+    past the critical angle. The Fresnel coefficients are those of Novotny and
+    Hecht, Principles of Nano-Optics, 2012, ch. 2 and 10. A slab on a
+    conductor reflects with the Airy coefficients
+    :math:`r = (r_{12} + r_{23}e^{-2ik_{z2}d})/(1 + r_{12}r_{23}e^{-2ik_{z2}d})`,
+    with :math:`r_{23}^s = -1` and :math:`r_{23}^p = +1`.
+
+    Args:
+        rhat: Unit directions, shape ``(..., 3)``.
+        r0: The dipole's position, m, shape ``(3,)``.
+        p: The dipole moment, C m, shape ``(3,)``.
+        interface: The height of the plane, m.
+        eps: The half-space's relative permittivity, or ``None``.
+        mu: The half-space's relative permeability.
+        slab: ``(eps_s, d)``, the slab's permittivity and thickness (m).
+
+    Returns:
+        The Cartesian far field amplitude, shape ``(..., 3)``.
+    """
+    rhat = np.asarray(rhat, dtype=float)
+    shape = rhat.shape[:-1]
+    rh = rhat.reshape(-1, 3)
+    r0 = np.asarray(r0, dtype=float)
+    p = np.asarray(p)
+    rx, ry, rz = rh.T
+    rho = np.hypot(rx, ry)
+    safe = np.where(rho > 0, rho, 1.0)
+    theta_hat = np.stack([rz * rx / safe, rz * ry / safe, -rho], axis=-1)
+    phi_hat = np.stack([-ry / safe, rx / safe, 0 * rz], axis=-1)
+    on_axis = rho == 0  # phi = 0 there
+    theta_hat[on_axis] = np.stack(
+        [rz[on_axis], 0 * rz[on_axis], 0 * rz[on_axis]], axis=-1
+    )
+    phi_hat[on_axis] = [0.0, 1.0, 0.0]
+    scale = OMEGA0**2 * const.mu_0 / (4 * math.pi)
+    up = rz >= 0
+    out = np.zeros((len(rh), 3), dtype=complex)
+    f_theta, f_phi = _reflected_far_field(
+        rh[up],
+        theta_hat[up],
+        phi_hat[up],
+        r0,
+        p,
+        interface=interface,
+        eps=eps,
+        mu=mu,
+        slab=slab,
+    )
+    out[up] = scale * (f_theta[:, None] * theta_hat[up] + f_phi[:, None] * phi_hat[up])
+    if eps is not None and slab is None:
+        lo = ~up
+        f_theta, f_phi = _transmitted_far_field(
+            rh[lo], phi_hat[lo], r0, p, interface=interface, eps=eps, mu=mu
+        )
+        out[lo] = (scale * mu) * (
+            f_theta[:, None] * theta_hat[lo] + f_phi[:, None] * phi_hat[lo]
+        )
+    return out.reshape(*shape, 3)
+
+
+def _reflected_far_field(rh, theta_hat, phi_hat, r0, p, *, interface, eps, mu, slab):
+    """The incident wave and the one reflected from the image point, over p."""
+    kz1 = K0 * rh[:, 2]
+    kt = K0 * np.hypot(rh[:, 0], rh[:, 1])
+    if slab is not None:
+        es, d = slab
+        kz2 = _decaying(K0**2 * es - kt**2)
+        ph2 = np.exp(-2j * kz2 * d)
+        r12s = (kz1 - kz2) / (kz1 + kz2)
+        r12p = (es * kz1 - kz2) / (es * kz1 + kz2)
+        rs = (r12s - ph2) / (1 - r12s * ph2)
+        rp = (r12p + ph2) / (1 + r12p * ph2)
+    elif eps is None:
+        rs, rp = -np.ones_like(kz1), np.ones_like(kz1)
+    else:
+        kz2 = _decaying(K0**2 * eps * mu - kt**2)
+        rs = (mu * kz1 - kz2) / (mu * kz1 + kz2)
+        rp = (eps * kz1 - kz2) / (eps * kz1 + kz2)
+    image = r0 * [1, 1, -1] + [0, 0, 2 * interface]
+    mirror = np.array([1.0, 1.0, -1.0])
+    direct = np.exp(1j * K0 * rh @ r0)[:, None]
+    reflected = np.exp(1j * K0 * rh @ image)[:, None]
+    f_theta = (theta_hat * direct - rp[:, None] * theta_hat * mirror * reflected) @ p
+    f_phi = (phi_hat * direct + rs[:, None] * phi_hat * reflected) @ p
+    return f_theta, f_phi
+
+
+def _transmitted_far_field(rh, phi_hat, r0, p, *, interface, eps, mu):
+    """The wave transmitted from the half-space to the dipole, over p."""
+    k2 = K0 * np.sqrt(complex(eps * mu))
+    kza = -k2 * rh[:, 2]
+    kpar = -k2 * np.stack([rh[:, 0], rh[:, 1], 0 * rh[:, 2]], axis=-1)
+    kzb = _decaying(K0**2 - np.sum(kpar**2, axis=-1).real)
+    k_t = kpar + kzb[:, None] * np.array([0.0, 0.0, 1.0])
+    phase = np.exp(1j * k2 * rh[:, 2] * interface) * np.exp(
+        -1j * (kpar @ r0 + kzb * (r0[2] - interface))
+    )
+    ts = 2 * kza / (kza + mu * kzb)
+    tp = 2 * kza / (kza + eps * kzb)
+    h_t = -tp[:, None] * k2 / (OMEGA0 * const.mu_0 * mu) * phi_hat
+    # 1 / (omega eps_0) with eps_0 = 1 / (mu_0 c^2): the measured eps_0 and
+    # mu_0 close c^2 only to ~1e-12, which would show in the TM amplitude
+    e_tm = -np.cross(k_t, h_t) * (const.mu_0 * const.c**2 / OMEGA0)
+    return (e_tm * phase[:, None]) @ p, ((ts * phase)[:, None] * phi_hat) @ p
+
+
 # --- a wide box for Gaussian beams ----------------------------------------------
 
 #: The beam box's extent, um, centred on the origin, inside its layer.
@@ -595,6 +745,125 @@ def lid_box(path: str | Path, *, field: bool = False) -> gfem.Model:
         mesh,
         materials={"below": air, "above": air, "pml": air, "block": block},
         pml=gfem.PML("pml"),
+    )
+
+
+# --- dipoles and blocks over a stack ------------------------------------------------
+
+#: The interface of the half-space cases, um (a grid plane of 6 cells per um).
+STACK_INTERFACE = 0.5 * UM
+#: Cells per um and PML thickness (um) of the stack cases.
+STACK_CELLS, STACK_PML = 6, 1 / 3
+GLASS = gfem.Material(eps_r=2.25)
+
+
+def _stack_mesh(path, layer_of, region_of, *, sides=pc.SIDES, surface=None):
+    """A unit cube in a PML, a region from ``region_of``, the PML split by layer."""
+
+    def volume(c):
+        if ((c > 0) & (c < 1)).all():
+            return region_of(c)
+        return f"pml_{layer_of(c)}"
+
+    path = pc.box(
+        path,
+        sides,
+        thickness=STACK_PML,
+        cells=STACK_CELLS,
+        volume=volume,
+        surface=surface,
+    )
+    return gfem.Mesh.from_gmsh(path)
+
+
+def half_space_model(path: str | Path, *, block: bool = False) -> gfem.Model:
+    r"""The unit cube over a glass half-space, in a PML split at the interface.
+
+    With ``block`` a lossless block (:math:`\varepsilon = 4`,
+    0.25-0.75 um wide, 0.5-0.75 um high) sits on the glass.
+    """
+    air = gfem.Material()
+
+    def layer(c):
+        return "lower" if c[2] < 0.5 else "air"
+
+    def region(c):
+        if block and ((c[:2] > 0.25) & (c[:2] < 0.75)).all() and 0.5 < c[2] < 0.75:
+            return "block"
+        return layer(c)
+
+    mesh = _stack_mesh(path, layer, region)
+    materials = {"lower": GLASS, "air": air, "pml_lower": GLASS, "pml_air": air}
+    if block:
+        materials["block"] = gfem.Material(eps_r=4.0)
+    return gfem.Model(
+        mesh,
+        materials=materials,
+        pml=gfem.PML(["pml_lower", "pml_air"]),
+        background=gfem.Background([GLASS, air], interfaces=[STACK_INTERFACE]),
+    )
+
+
+def split_sphere(
+    n: int, index: float = 1.5, azimuths: int | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""A quadrature of the sphere split where a stack's far field is not smooth.
+
+    The intensity radiated into a medium of refractive index ``index`` below
+    an interface has a cusp at the critical angle :math:`\pi - \theta_c`,
+    :math:`\sin\theta_c = 1/n`, and a jump of its impedance at
+    :math:`\pi/2`. Gauss-Legendre nodes in :math:`\theta`, ``n`` on each of
+    the three segments between those angles, with the weight
+    :math:`\sin\theta`, and ``azimuths`` (default ``2 n``) uniform azimuths.
+
+    Returns:
+        ``theta`` of shape ``(3 n, 1)``, ``phi`` of shape ``(1, azimuths)`` and
+        the weights, shape ``(3 n, azimuths)``, which sum to :math:`4\pi`.
+    """
+    critical = math.pi - math.asin(1 / index)
+    x, w = np.polynomial.legendre.leggauss(n)
+    theta, weights = [], []
+    for a, b in ((0.0, math.pi / 2), (math.pi / 2, critical), (critical, math.pi)):
+        t = (b - a) / 2 * x + (a + b) / 2
+        theta.append(t)
+        weights.append((b - a) / 2 * w * np.sin(t))
+    m = 2 * n if azimuths is None else azimuths
+    phi = np.arange(m) * 2 * math.pi / m
+    theta, weights = np.concatenate(theta), np.concatenate(weights)
+    return (
+        theta[:, None],
+        phi[None, :],
+        weights[:, None] * np.full(m, 2 * math.pi / m)[None, :],
+    )
+
+
+#: The grounded slab's thickness (um) and permittivity: only TM0 is guided.
+SLAB_THICKNESS = 1 / 6
+SLAB = gfem.Material(eps_r=2.25)
+
+
+def grounded_slab_model(path: str | Path) -> gfem.Model:
+    """A slab on a perfect conductor (the cube's bottom), air above, in a PML."""
+    air = gfem.Material()
+
+    def layer(c):
+        return "slab" if c[2] < SLAB_THICKNESS else "air"
+
+    mesh = _stack_mesh(
+        path,
+        layer,
+        layer,
+        sides=("-x", "+x", "-y", "+y", "+z"),
+        surface=lambda c: "ground" if abs(c[2]) < 1e-9 else "",
+    )
+    return gfem.Model(
+        mesh,
+        materials={"slab": SLAB, "air": air, "pml_slab": SLAB, "pml_air": air},
+        pml=gfem.PML(["pml_slab", "pml_air"]),
+        boundaries=[gfem.PEC("ground")],
+        background=gfem.Background(
+            [SLAB, air], interfaces=[SLAB_THICKNESS * UM], ground=0.0
+        ),
     )
 
 

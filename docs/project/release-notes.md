@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+Free-space scattering:
+
+- **Far fields over a layered background.** `gfem.far_field` reads a lossless layered `gfem.Background`, a glass half-space or a film stack, with or without a PEC ground, per half-space; `FarField.impedance` is an array and `rcs` a power ratio ({doc}`../recipes/far-field-over-a-stack`).
+
 ## 0.3.0 (2026-12-04)
 
 Get started:

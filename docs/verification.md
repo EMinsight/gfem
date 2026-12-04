@@ -452,9 +452,11 @@ Incident fields, dipoles and what is measured from them, at element order 3
 | Dipoles above a perfect conductor and a magnetic wall; dipole in a two-mode guide | Image theory; modal closed form; powers add to the emitted power | {gfem-test}`tests/verification/test_dipoles.py` | Every change |
 | Port waves of dipoles with `source_fields=False`, uniform and adaptive sweeps | Solved source fields; gradients | {gfem-test}`tests/verification/test_reciprocal_port_waves.py` | Every change |
 | Hertzian dipole far field; crossed dipoles in quadrature | Closed-form pattern, directivity 1.5; circular polarization | {gfem-test}`tests/verification/test_far_field.py` | Every change |
+| Dipole above a glass half-space and over a grounded slab: far field per half-space, its sphere integral; a block on glass lit from either side, past the critical angle | Fresnel and Airy closed forms; radiated power; cross sections | {gfem-test}`tests/verification/test_far_field.py` | Every change |
 | Fiber over a grating coupler; dipole into a Gaussian beam | Reciprocity | {gfem-test}`tests/verification/test_beam_coupling.py` | Every change |
 | Dipole above a glass half-space | Sommerfeld reflection integrals | {gfem-test}`tests/reference/test_layered_dipole.py` | Before release |
 | Purcell and beta factors, cross sections, port waves, radar cross section, directivity, beam coupling, node gradients of every source | Finite differences | {gfem-test}`tests/verification/test_free_space_gradient.py` | Every change |
+| Far-field intensity of a dipole over glass by node coordinates, in air and in the glass past the critical angle | Finite differences | {gfem-test}`tests/verification/test_far_field_gradient.py` | Every change |
 | Power through a surface, far field, beam coupling by node coordinates | Finite differences | {gfem-test}`tests/verification/test_far_field_gradient.py` | Every change |
 | Each refusal of a source or measurement | Raises its named error | {gfem-test}`tests/verification/test_free_space_gradient.py` | Every change |
 | Plane wave, dipoles and every measurement on three ranks, node gradients of dipoles and plane waves | One process | {gfem-test}`tests/mpi/test_free_space.py` | Twice a week |

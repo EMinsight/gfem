@@ -267,6 +267,12 @@ class _Reference:
                 m[row + 1, 0] = self._tangential(pol, 0, 1)[0]
                 m[row + 1, n] = self._tangential(pol, 0, -1)[0] * e_down
         x = np.linalg.solve(m, rhs)
+        # the wave nothing feeds is exactly zero (the solve's round-off is not
+        # amplitude): the field sums here add a finite phase times that zero
+        if up:
+            x[2 * n - 1] = 0.0
+        elif self.background.ground is None:
+            x[0] = 0.0
         return x[:n], x[n:]
 
     def _waves(self, j: int, sign: int) -> tuple[np.ndarray, np.ndarray]:

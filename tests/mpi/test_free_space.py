@@ -33,10 +33,12 @@ process:
 - a lossy particle on a film over a substrate, lit from the top and from
   the substrate past the critical angle: each rank evaluates the stack's
   field on its own piece, and the kept fields, their parts, the cross
-  sections and the corrected power flow are one process's to `GATE`;
+  sections, the corrected power flow and the far field (one direction above
+  the stack, two below) are one process's to `GATE`;
 - ranks given different backgrounds stop at the entry check, naming it.
 """
 
+import math
 import warnings
 
 import free_space_cases as fs
@@ -586,7 +588,7 @@ def _layered_model(path):
 
 
 def _layered(path):
-    """The kept fields at points, the cross sections and the absorbed power."""
+    """The kept fields, the cross sections, the absorbed power, the far field."""
     model = _layered_model(path)
     problem = gfem.Driven(F, sources=LAYERED_WAVES, keep_fields=True)
     result = gfem.solve(model, problem, options=_options())
@@ -605,6 +607,19 @@ def _layered(path):
         total = result.e_field(F, wave.name)
         absorbed = -gfem.power_flow(total, "particle", model=model)
         out[f"{wave.name} absorbed"] = np.asarray(absorbed)
+        # the far field over the stack: one direction above and two below
+        # it (past the critical angle at 1.0), each layer read on its own rank
+        for theta in (0.5, math.pi - 0.5, math.pi - 1.0):
+            ff = gfem.far_field(result, wave.name, theta, 0.3, model=model)
+            # both components in one entry: the round-off of the solve is set
+            # by the larger one, and a small component (the cross-polarized
+            # one) would read it as a large relative error of its own
+            out[f"{wave.name} far field {theta:.3f}"] = np.stack(
+                [np.asarray(ff.e_theta), np.asarray(ff.e_phi)]
+            )
+            out[f"{wave.name} far radiated power {theta:.3f}"] = np.asarray(
+                ff.radiated_power
+            )
     return out
 
 
