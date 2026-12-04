@@ -80,7 +80,7 @@ def _pyvista() -> Any:
         raise ImportError(msg) from None
 
 
-def theme(name: Literal["light", "dark"]) -> pyvista.plotting.themes.Theme:
+def theme(name: Literal["light", "dark"]) -> pyvista.plotting.themes.DocumentTheme:
     """A new pyvista theme with gfem's ground and ink, light or dark.
 
     The background is the site's ground and the font colour its ink. Pass it to
@@ -342,12 +342,13 @@ def field3d(
     the union of ``regions``, opaque (give ``opacity=`` for translucency). With
     exactly one, it is the cut plane through those regions, sliced from the
     field's sub-element samples so that jumps across elements stay visible. A 2D
-    mesh is drawn whole in its plane at $z = 0$ and takes no cut.
+    mesh is drawn whole in its plane at :math:`z = 0` and takes no cut.
 
     The quantity kind is inferred as for `gfem.plot.field`: complex values are
-    ``"signed"``, drawn as $\mathrm{Re}(F e^{i\phi})$ with limits $\pm\max|F|$
+    ``"signed"``, drawn as :math:`\mathrm{Re}(F e^{i\phi})` with limits
+    :math:`\pm\max|F|`
     (the modulus, so that a still and a loop share one scale); a quantity
-    starting with ``"|"`` is a ``"magnitude"``, from 0 to $\max|F|$; a real
+    starting with ``"|"`` is a ``"magnitude"``, from 0 to :math:`\max|F|`; a real
     quantity in kelvin is a ``"temperature"``, over its range; any other real
     value is ``"signed"``. The limits are taken over the drawn points only. Colours
     come from the ``gfem_<kind>`` ramps, their ``_dark`` siblings when the ink of
@@ -367,15 +368,16 @@ def field3d(
             current plotter).
         regions: A volume region name or a sequence of them; ``None`` is the
             field's support.
-        x: The cut plane $x = $ const, in m.
-        y: The cut plane $y = $ const, in m.
-        z: The cut plane $z = $ const, in m.
+        x: The cut plane :math:`x =` const, in m.
+        y: The cut plane :math:`y =` const, in m.
+        z: The cut plane :math:`z =` const, in m.
         component: ``"x"``, ``"y"``, ``"z"`` or ``"magnitude"`` of a vector
             field; required for one, refused for a scalar field.
         kind: The quantity kind, ``None`` to infer it.
         log: A logarithmic scale for a magnitude or sensitivity, from three
             decades below the maximum; refused when the data do not span them.
-        phase: The instant $\phi = \omega t$ (rad, under $e^{+i\omega t}$) of a
+        phase: The instant :math:`\phi = \omega t` (rad, under
+            :math:`e^{+i\omega t}`) of a
             signed complex field.
         colorbar: Add a scalar bar titled with the quantity and unit.
         **kwargs: Passed to the one ``plotter.add_mesh`` call, overriding gfem's
@@ -465,10 +467,10 @@ def arrows3d(
     chosen regions' extent on the plane, 24 along its longer side and the same
     pitch along the other, at the exact values `gfem.sample` reads; points
     outside the regions or where the field is undefined are dropped. Each arrow
-    is the full vector $\mathrm{Re}(\mathbf{F} e^{i\phi})$ (all three
+    is the full vector :math:`\mathrm{Re}(\mathbf{F} e^{i\phi})` (all three
     components, the real vector for a real field), centred on its point. The
     scale is fixed over a period: the longest possible arrow,
-    $\max\sqrt{|F_x|^2 + |F_y|^2 + |F_z|^2}$ over the grid, spans 1.6 pitches, so
+    :math:`\max\sqrt{|F_x|^2 + |F_y|^2 + |F_z|^2}` over the grid, spans 1.6 pitches, so
     no frame of a loop overshoots. Arrows are drawn in the plotter's ink.
 
     Args:
@@ -476,10 +478,10 @@ def arrows3d(
         plotter: The `pyvista.Plotter` to draw on.
         regions: A volume region name or a sequence of them; ``None`` is the
             field's support.
-        x: The plane $x = $ const, in m.
-        y: The plane $y = $ const, in m.
-        z: The plane $z = $ const, in m.
-        phase: The instant $\phi = \omega t$ (rad) of a complex field.
+        x: The plane :math:`x =` const, in m.
+        y: The plane :math:`y =` const, in m.
+        z: The plane :math:`z =` const, in m.
+        phase: The instant :math:`\phi = \omega t` (rad) of a complex field.
         **kwargs: Passed to ``plotter.add_mesh`` of the glyphs, overriding
             gfem's defaults (``color``...).
 

@@ -30,14 +30,14 @@ Example::
 
 A field is also drawn in 3D on a pyvista plotter, its outer surface or a cut plane
 with `field3d`, arrows on a plane with `arrows3d`, in the light or dark scene
-theme of `theme`::
+theme of `theme`; `loop` saves a scene over one period as a GIF or movie::
 
     import pyvista as pv
 
     plotter = pv.Plotter(theme=gfem.plot.theme("dark"))
-    gfem.plot.field3d(e, plotter=plotter, z=0.11e-6, component="y")
+    ey = gfem.plot.field3d(e, plotter=plotter, z=0.11e-6, component="y")
     gfem.plot.arrows3d(e, plotter=plotter, z=0.11e-6)
-    plotter.show()
+    gfem.plot.loop(ey).save("scene.gif")
 """
 
 try:

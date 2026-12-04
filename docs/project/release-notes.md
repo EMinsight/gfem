@@ -12,6 +12,7 @@ Design workflow:
 Results and files:
 
 - **Plot fields and spectra.** `gfem.sample` reads a field on a line or plane as arrays, and the `plot` extra draws it, S and its loop over a period ({doc}`../recipes/plot-results`).
+- **3D scenes.** `gfem.plot.field3d`, `arrows3d` and `theme` draw a field on a PyVista plotter, `gfem.plot.loop` saves its period as a GIF or movie, and the scene exports to offline HTML ({doc}`../recipes/plot-results`).
 
 ## 0.3.0 (2026-12-03)
 

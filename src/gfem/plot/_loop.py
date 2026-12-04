@@ -208,9 +208,10 @@ def _closed(plotter: Any) -> bool:
 class SceneLoop:
     r"""A 3D scene over one period of the time-harmonic oscillation.
 
-    Frame $k$ of $n$ shows each actor at $\mathrm{Re}(F e^{i(\phi_0 + 2\pi k/n)})$,
-    $\phi_0$ being the ``phase`` it was drawn at, so frame 0 is the still scene.
-    The convention is $e^{+i\omega t}$. Colour limits and arrow scale are fixed.
+    Frame :math:`k` of :math:`n` shows each actor at
+    :math:`\mathrm{Re}(F e^{i(\phi_0 + 2\pi k/n)})`,
+    :math:`\phi_0` being the ``phase`` it was drawn at, so frame 0 is the still scene.
+    The convention is :math:`e^{+i\omega t}`. Colour limits and arrow scale are fixed.
     Build one with `gfem.plot.loop`.
 
     Attributes:

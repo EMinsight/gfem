@@ -7,7 +7,10 @@ and checks what they make: the samples (shapes, coordinates, NaN where the
 field is not defined, the peak phase), the artists (image, curve, arrows,
 spectrum lines and their legend), the files, and the GIF's 32 frames. The MP4
 block is run last: with ffmpeg it writes the file, without it it raises the
-``RuntimeError`` the page announces.
+``RuntimeError`` the page announces. The 3D scene blocks render, so they run
+only where an off-screen render works (the ``offscreen`` fixture); the HTML
+export block runs on a stand-in plotter, because the real export starts a
+server thread in the process (its own test exports in a child process).
 """
 
 import contextlib
@@ -25,6 +28,8 @@ import gfem
 
 PAGE = dp.DOCS / "recipes" / "plot-results.md"
 MP4 = "Save an MP4"
+SCENES = "3D scenes"
+EXPORT = "Export a scene"
 MM = 1e-3
 PHASE_TOL = 1e-12  # the peak entry is |F| times a unit factor: round-off of a few flops
 
@@ -42,7 +47,9 @@ def page(tmp_path_factory):
     namespace = {"__name__": "plot_results"}
     saved = mpl.rcParams.copy()
     try:
-        ran = dp.run_page(PAGE, workdir, skip=(MP4,), namespace=namespace)
+        ran = dp.run_page(
+            PAGE, workdir, skip=(MP4, SCENES, EXPORT), namespace=namespace
+        )
         yield workdir, ran, namespace
     finally:
         # the page applies a style to the reader's session, not the tests'
@@ -176,8 +183,7 @@ def test_the_gif_holds_one_period_of_32_frames(workdir):
 
 
 def test_the_mp4_is_written_or_the_error_names_ffmpeg(ns, workdir):
-    last = dp.examples(PAGE.read_text(encoding="utf-8"))[-1]
-    assert last.section == MP4
+    (last,) = _section(MP4)
     if _ffmpeg():
         with contextlib.chdir(workdir):
             exec(compile(last.code, str(PAGE), "exec"), ns)  # noqa: S102
@@ -189,3 +195,52 @@ def test_the_mp4_is_written_or_the_error_names_ffmpeg(ns, workdir):
         ):
             exec(compile(last.code, str(PAGE), "exec"), ns)  # noqa: S102
         assert not (workdir / "ez.mp4").exists()
+
+
+def _section(name):
+    return [
+        e for e in dp.examples(PAGE.read_text(encoding="utf-8")) if e.section == name
+    ]
+
+
+def _run(example, workdir, ns):
+    with contextlib.chdir(workdir):
+        exec(compile(example.code, str(PAGE), "exec"), ns)  # noqa: S102
+
+
+@pytest.mark.usefixtures("offscreen")
+def test_the_scene_blocks_draw_the_field_and_save_a_period(ns, workdir):
+    (block,) = _section(SCENES)
+    _run(block, workdir, ns)
+    plotter = ns["plotter"]
+    try:
+        assert ns["ez"] in plotter.renderer.actors.values()
+        assert ns["arrows3d"] in plotter.renderer.actors.values()
+        assert isinstance(ns["scene"], gfem.plot.SceneLoop)
+        assert ns["scene"].frames == 8
+        # the dark theme of the page is the plotter's: its ground is the site's
+        assert plotter.background_color.hex_rgb.lower() == "#1b1b1b"
+        from PIL import Image
+
+        with Image.open(workdir / "scene.gif") as gif:
+            assert gif.n_frames == 8
+    finally:
+        plotter.close()
+
+
+def test_the_export_block_calls_the_trame_export_with_its_path(pv, ns, workdir):
+    (block,) = _section(EXPORT)
+    calls = []
+
+    class Trame:
+        def export_html(self, path):
+            calls.append(path)
+
+    stand_in = type("Plotter", (), {"trame": Trame()})()
+    probe = pv.Plotter(off_screen=True, window_size=(8, 8))
+    try:
+        assert hasattr(probe, "trame")  # the accessor the page uses
+    finally:
+        probe.close()
+    _run(block, workdir, {**ns, "plotter": stand_in})
+    assert calls == ["scene.html"]
