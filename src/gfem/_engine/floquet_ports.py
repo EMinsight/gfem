@@ -54,6 +54,7 @@ from gfem._engine.wave_ports import deembedding
 from gfem._floquet import POLARIZATIONS, SurfaceOrders, floquet_ports_in
 from gfem._linalg.base import free_mask
 from gfem._text import hertz
+from gfem.errors import NonDifferentiableError
 from gfem.model import Model
 
 __all__ = [
@@ -87,13 +88,17 @@ class FloquetPortCoupling:
         load: ``(n_freq,)`` the load's factor on its column, ``2 λ sqrt(2 Z / A)``
             (1 W incident) in mesh file units; 0 where the row does not read.
         row: ``(n_freq,)`` the row's factor on its conjugated column,
-            ``sqrt(A / (2 Z)) / A``, in mesh file units; 0 where it does not read.
+            ``T sqrt(A / (2 Z)) / A`` (:math:`T=1` without layers beyond the
+            face), in mesh file units; 0 where it does not read.
         impedance: ``(n_freq,)`` Z_o, ohm (complex: :math:`1/Y_o`); NaN where
             the row does not read.
         gamma: ``(n_freq,)`` gamma of its order, 1/m.
         propagating: ``(n_freq,)`` whether its order propagates.
         reads: ``(n_freq,)`` whether its row reads the order
             (:math:`\mathrm{Re}\,Y>0`).
+        direct: ``(n_freq,)`` the direct term :math:`D` its own column
+            subtracts from S (1 where the half-space medium is the face's):
+            the field the load leaves in its own row with no scatterer.
     """
 
     index: int
@@ -106,17 +111,25 @@ class FloquetPortCoupling:
     gamma: np.ndarray
     propagating: np.ndarray
     reads: np.ndarray
+    direct: np.ndarray | None = None
+
+    def direct_at(self, omega: float) -> complex:
+        """The direct term :math:`D` at ``omega``: 1 when there is no stack."""
+        if self.direct is None:
+            return 1.0 + 0j
+        return complex(self.direct[_at(self.omegas, omega)])
 
     def excitation(self, omega: float) -> complex:
         """The load's factor on its column: ``2 λ sqrt(2 Z / A)`` (1 W incident)."""
         return complex(self.load[_at(self.omegas, omega)])
 
-    def functional(self, omega: float) -> float:
-        """The row's factor on its conjugated column: ``sqrt(A / (2 Z)) / A``.
+    def functional(self, omega: float) -> float | complex:
+        """The row's factor on its conjugated column: ``T sqrt(A / (2 Z)) / A``.
 
-        0 where the row does not read.
+        0 where the row does not read; real unless layers lie beyond the face
+        (the field's transfer :math:`T` through them is complex).
         """
-        return float(self.row[_at(self.omegas, omega)])
+        return self.row[_at(self.omegas, omega)].item()
 
     @property
     def z_ref(self) -> np.ndarray:
@@ -357,6 +370,7 @@ def floquet_couplings(
                     gamma=exterior.gamma_s[at, o, p],
                     propagating=exterior.propagating[at, o, p],
                     reads=exterior.reads[at, o, p],
+                    direct=exterior.direct[at, o, p],
                 )
             )
         out.append(
@@ -369,7 +383,7 @@ def floquet_couplings(
                 omegas=omegas,
                 ports=tuple(ports),
                 projections=v,
-                may_absorb=face.may_absorb,
+                may_absorb=face.reference_may_absorb,
             )
         )
     return out
@@ -446,6 +460,15 @@ class FloquetNodePass:
         self.orders, self.row = orders, row
         self.built, self.order = built, order
         self.space, self.model = real_space, model
+        for s in self.surfaces:
+            if orders[s.surface].face.stack is not None:
+                raise NonDifferentiableError(
+                    f"the node coordinates cannot be differentiated here: layers "
+                    f"lie beyond Floquet surface {s.surface!r}, and a node motion "
+                    "of the face moves the distance to the first interface, which "
+                    "the layered exterior's derivative does not carry in this "
+                    "version. Hold the nodes with jax.lax.stop_gradient."
+                )
         for s in self.surfaces:
             if s.infinite.any():
                 k, c = np.argwhere(s.infinite)[0]

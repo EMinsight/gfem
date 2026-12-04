@@ -60,6 +60,7 @@ __all__ = [
     "exterior_jvp",
     "exterior_scalars",
     "reference_impedance",
+    "reflection",
 ]
 
 #: The vacuum impedance, ohm, as ``mu_0 c``.
@@ -182,7 +183,7 @@ def _robin(  # noqa: PLR0917
     return xp.sqrt(g2) / (1j * k0 * mu_t)
 
 
-def _refl(xp: Any, a: Any, b: Any) -> Any:
+def reflection(xp: Any, a: Any, b: Any) -> Any:
     r"""The reflection :math:`(a-b)/(a+b)` where either value may be infinite.
 
     An infinite :math:`b` gives :math:`-1`, an infinite :math:`a` gives
@@ -229,7 +230,7 @@ def _layer(  # noqa: PLR0917
     lam_s = xp.where(graze, 1.0, lam)
     far_s = xp.where(far_inf, 1.0, far)
     gam = xp.where(graze, 1.0 + 0j, gamma)
-    ge = _refl(xp, lam_s, far) * xp.exp(-2 * gam * thickness)
+    ge = reflection(xp, lam_s, far) * xp.exp(-2 * gam * thickness)
     den = 1 + ge
     pole = den == 0
     lam_in = lam_s * (1 - ge) / xp.where(pole, 1.0, den)
@@ -425,7 +426,7 @@ def _through_stack(
         near, _ = _layer(xp, lams[j], gammas[j], slabs[j], t[j], near)
     lam_s, gamma_s = lams[n], gammas[n]
     inf_s = xp.isinf(xp.real(lam_s))
-    rho = _refl(xp, lam_s, near)
+    rho = reflection(xp, lam_s, near)
     y, reads = reference_impedance(xp, lam_s, inf_s, k0c[..., None])
     y_safe = xp.where(reads, y, 1.0)
     z = 1 / y_safe

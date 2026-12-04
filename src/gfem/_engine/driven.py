@@ -1251,10 +1251,16 @@ class DrivenRule:
         if self._k_traced or _traces_material(model):
             for surface, ports in _floquet.floquet_surfaces(model.ports).items():
                 lead = _floquet.surface_lead(surface, ports)
-                self._faces[surface] = (
-                    _floquet.floquet_face(model, surface, lead),
-                    ports,
-                )
+                face = _floquet.floquet_face(model, surface, lead)
+                if face.stack is not None:
+                    raise NonDifferentiableError(
+                        f"{lead}: layers lie beyond the face, and the Bloch wave "
+                        "vector or the medium behind it is traced by JAX, but the "
+                        "layered half-space medium's orders and port reference "
+                        "have no derivative in them in this version. Give them as "
+                        "fixed numbers (jax.lax.stop_gradient)."
+                    )
+                self._faces[surface] = (face, ports)
         #: Whether a Floquet half-space's medium (a uniform field's eps_r,
         #: mu_r or loss) is traced by JAX: like the wave vector, its values
         #: bind on the host copy (`_host_state`).
@@ -2349,6 +2355,15 @@ class DrivenRule:
             n_dipoles=len(self.emitting),
         )
 
+    def _layered_surfaces(self) -> list[str]:
+        """The Floquet surfaces with layers beyond their face (the background's)."""
+        faces = (
+            {s: f for s, (f, _) in self._faces.items()}
+            if self._faces
+            else {s: o.face for s, o in getattr(self, "orders", {}).items()}
+        )
+        return [s for s, face in faces.items() if face.stack is not None]
+
     def _floquet_may_absorb(self, model: Model) -> bool:
         """Whether a Floquet surface's medium may absorb (its structure)."""
         if not _floquet.floquet_surfaces(model.ports):
@@ -2358,7 +2373,7 @@ class DrivenRule:
             if self._faces
             else [o.face for o in self.orders.values()]
         )
-        return any(face.may_absorb for face in faces)
+        return any(face.reference_may_absorb for face in faces)
 
     def role(self, kind: tuple) -> str:
         """``"read"`` if the driven solve depends on input ``kind``.
@@ -2535,6 +2550,17 @@ class DrivenRule:
         the medium holds, and a law's value at each frequency is a function of
         parameters it does not differentiate.
         """
+        if kind[0] == "material" and kind[1] in self.half_spaces:
+            layered = [
+                s for s in self.half_spaces[kind[1]] if s in self._layered_surfaces()
+            ]
+            if layered:
+                return (
+                    f"the medium of region {kind[1]!r} is the face medium of "
+                    f"Floquet surface {layered[0]!r}, which has layers beyond it: "
+                    "the layered half-space medium's orders have no derivative in "
+                    "it in this version; wrap the input in jax.lax.stop_gradient"
+                )
         if kind[0] != "law" or kind[1] not in self.half_spaces:
             return None
         surface = self.half_spaces[kind[1]][0]
@@ -2554,6 +2580,12 @@ class DrivenRule:
         """
         what = "gradients with respect to the Bloch wave vector are not verified "
         remedy = "; wrap problem.wave_vector in jax.lax.stop_gradient"
+        if layered := self._layered_surfaces():
+            return (
+                f"{what}with layers beyond the Floquet face of {layered[0]!r} in "
+                "this version: the layered half-space medium's orders and port "
+                f"reference have no derivative in the wave vector{remedy}"
+            )
         if self.comm is not None:
             return (
                 f"{what}under MPI ranks in this version: the entry-wise derivative "
@@ -4466,7 +4498,7 @@ class DrivenRule:
         out = {}
         for surface, table in self.orders.items():
             r = table.rows
-            index = table.face.index_at(frequency)
+            index = table.face.reference_index_at(frequency)
             for port in table.ports:
                 o = table.orders.index(port.order)
                 p = _floquet.POLARIZATIONS.index(port.polarization)

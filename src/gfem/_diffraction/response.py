@@ -456,6 +456,7 @@ class _Signature:
     offsets: tuple[tuple[str, float], ...]
     propagating: dict[str, tuple[tuple[tuple[int, int], ...], ...]]
     direction: dict[str, int]
+    layers: dict[str, np.ndarray]
 
 
 def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signature:
@@ -463,7 +464,7 @@ def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signat
 
     fports = floquet_ports_in(model.ports)
     surfaces = tuple(dict.fromkeys(p.surface for p in fports))
-    lattice, media, propagating, direction = {}, {}, {}, {}
+    lattice, media, propagating, direction, layers = {}, {}, {}, {}, {}
     for s in surfaces:
         face = model._face(s, "cell_response")  # noqa: SLF001
         lattice[s] = np.stack([face.a1, face.a2])
@@ -473,8 +474,14 @@ def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signat
             "its signature holds the medium of each face as one real constant pair "
             "across the parameter",
             "Put a lossless layer between the face and the absorbing medium.",
+            layered_ok=True,
         )
         media[s] = (float(face.eps_r), float(face.mu_r))
+        if face.stack is not None:
+            eps, mu = face.stack.values(frequency)
+            layers[s] = np.concatenate(
+                [eps.real.ravel(), mu.real.ravel(), face.stack.thickness]
+            )
         direction[s] = int(np.sign(-face.normal @ face.frame[2]))
         propagating[s] = tuple(
             model.propagating_orders(s, float(f), wave_vector=wave_vector)
@@ -489,6 +496,15 @@ def _signature(model: Model, frequency: np.ndarray, wave_vector: Any) -> _Signat
         offsets=tuple((p.name, float(p.offset)) for p in fports),
         propagating=propagating,
         direction=direction,
+        layers=layers,
+    )
+
+
+def _same_layers(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> bool:
+    """Whether two cells have the same layers beyond each face (values, lengths)."""
+    return a.keys() == b.keys() and all(
+        a[s].shape == b[s].shape and np.allclose(a[s], b[s], rtol=1e-12, atol=0.0)
+        for s in a
     )
 
 
@@ -501,8 +517,13 @@ def _differs(a: _Signature, b: _Signature) -> str | None:
         for s in a.lattice
     ):
         return "lattice"
-    if a.media.keys() != b.media.keys() or any(
-        not np.allclose(a.media[s], b.media[s], rtol=1e-12, atol=0.0) for s in a.media
+    if (
+        a.media.keys() != b.media.keys()
+        or any(
+            not np.allclose(a.media[s], b.media[s], rtol=1e-12, atol=0.0)
+            for s in a.media
+        )
+        or not _same_layers(a.layers, b.layers)
     ):
         return "half-space media"
     if a.offsets != b.offsets:

@@ -77,7 +77,7 @@ from gfem._pml import (
     missing_background,
 )
 from gfem._sheet import SheetField
-from gfem.errors import RegionNotFoundError
+from gfem.errors import NonDifferentiableError, RegionNotFoundError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -812,7 +812,8 @@ class Model:
 
         :math:`k_0 n \sin\theta\, (\cos\phi\, \hat e_1 + \sin\phi\, \hat e_2)`,
         with :math:`n = \sqrt{\varepsilon_r \mu_r}` of the medium behind
-        ``surface`` and :math:`(\hat e_1, \hat e_2)` its lattice
+        ``surface`` (the half-space medium, the last layer of the background
+        when layers lie beyond the face) and :math:`(\hat e_1, \hat e_2)` its lattice
         frame (`gfem.conventions`). Pass it as ``wave_vector`` of
         `gfem.Driven`: it is the specular order's in-plane wave vector, the
         same on every face of the cell.
@@ -833,7 +834,8 @@ class Model:
             fixed angle held while the medium moves).
 
         Raises:
-            NonDifferentiableError: ``frequency`` is traced by JAX.
+            NonDifferentiableError: ``frequency`` is traced by JAX, or the angle
+                is traced and layers lie beyond the face.
             ValueError: A non-positive frequency, an angle out of range (a
                 concrete angle only), ``surface`` is not an open face of
                 the cell, or the medium behind it absorbs at ``frequency``.
@@ -858,8 +860,15 @@ class Model:
         # the medium behind the face is a uniform MaterialField's value, which
         # JAX may trace too: one expression of it and the angles
         traced = traced or is_traced((face.eps_r, face.mu_r))
-        if face.may_absorb and (
-            is_traced((face.tan_delta, face.conductivity)) or face.lossy_at(f)
+        if face.stack is not None and traced:
+            raise NonDifferentiableError(
+                f"{owner}: layers lie beyond {surface!r}, and the angle (or a value "
+                "of the medium) is traced by JAX, but the wave vector's derivative "
+                "through the layered half-space medium is not implemented. Pass the "
+                "angle as a fixed number."
+            )
+        if face.reference_may_absorb and (
+            is_traced((face.tan_delta, face.conductivity)) or face.reference_lossy_at(f)
         ):
             raise ValueError(
                 f"{owner}: the half-space medium behind {surface!r} absorbs at "
@@ -868,7 +877,7 @@ class Model:
                 "Pass the wave_vector of the incident wave directly, from the "
                 "angle in the medium the light comes from."
             )
-        k = face.wavenumber(f)
+        k = face.reference_wavenumber(f)
         k = k if traced else float(np.real(k[0] if np.ndim(k) else k))
         if traced:  # one expression of the angles and the medium: JAX differentiates it
             th, ph = jnp.asarray(theta, jnp.float64), jnp.asarray(phi, jnp.float64)

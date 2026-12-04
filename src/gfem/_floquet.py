@@ -33,6 +33,7 @@ reads the concrete values.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 import warnings
 from collections.abc import Iterable, Sequence
@@ -44,6 +45,7 @@ import numpy as np
 import scipy.constants as const
 from jax.custom_derivatives import SymbolicZero
 
+from gfem._background import Background, lossless, traced_planes
 from gfem._boundaries import Absorbing, FloquetPort, Periodic, surfaces_of
 from gfem._checks import host_zero, is_traced
 from gfem._domain import physics_of
@@ -52,10 +54,12 @@ from gfem._floquet_exterior import (
     dtn_lambda,
     exterior_scalars,
     reference_impedance,
+    reflection,
 )
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._periodic import Pairing, side_edges
 from gfem._text import hertz, hertz_band
+from gfem._transfer_matrix import layer_constants
 from gfem.errors import (
     FloquetOrderCapWarning,
     NonDifferentiableError,
@@ -71,6 +75,7 @@ if TYPE_CHECKING:
 __all__ = [
     "OBLIQUE_REFLECTION",
     "POLARIZATIONS",
+    "ExteriorStack",
     "FloquetFace",
     "OrderRows",
     "SurfaceOrders",
@@ -401,7 +406,7 @@ def order_cap(
 
 @dataclasses.dataclass(frozen=True)
 class Truncation:
-    """The modelled orders of a face, and what the order cap cut.
+    r"""The modelled orders of a face, and what the order cap cut.
 
     Attributes:
         orders: The modelled orders, sorted (`sort_orders`).
@@ -410,12 +415,16 @@ class Truncation:
             first orders past the cap when the rule keeps every order).
         alpha_cap: The smallest alpha of the orders just past the cap over the
             grid, 1/m (0 if one propagates); ``nan`` when nothing is cut.
+        weight: The largest amplitude factor of a cut order beyond its
+            round-trip decay (:math:`\max(1,|\Gamma_R-\Gamma_0|)`, 1 for a
+            half-space of the face medium), at least 1.
     """
 
     orders: tuple[Order, ...]
     cap: tuple[int, int]
     cut: tuple[Order, ...]
     alpha_cap: float
+    weight: float = 1.0
 
 
 def _orders_within(a: np.ndarray, kt: np.ndarray, radius: float) -> list[Order]:
@@ -457,6 +466,8 @@ def modelled_orders(
     kt = _wave_vectors(wave_vector, len(f))
     a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
     distance = face.distance
+    if face.stack is not None:
+        return _modelled_through_stack(face, f, kt, a, tolerance=tolerance, cap=cap)
     # keep Re gamma < alpha_max; with gamma^2 = |κ|² - k², Re gamma^2 = Re gamma²
     # - Im gamma², and 2 Re gamma Im gamma = -Im k², the orders below it have
     # |κ|² < Re k² + alpha_max²
@@ -490,6 +501,95 @@ def modelled_orders(
     return Truncation(sort_orders(kept), cap, sort_orders(cut), alpha_cap)
 
 
+def _modelled_through_stack(
+    face: FloquetFace,
+    f: np.ndarray,
+    kt: np.ndarray,
+    a: np.ndarray,
+    *,
+    tolerance: float,
+    cap: tuple[int, int],
+) -> Truncation:
+    r"""`modelled_orders` of a face with layers beyond it.
+
+    An order is kept when it propagates in any layer (the face medium, a layer
+    or the half-space medium), or when
+
+    .. math::
+
+        e^{-2\mathrm{Re}\,\gamma_0 d}\max(1,|\Gamma_R-\Gamma_0|)>\mathrm{tol}
+
+    at some frequency and polarization, :math:`\gamma_0` its exponent in the face
+    medium, :math:`d` the face's distance to the nearest scatterer,
+    :math:`\Gamma_0=(\lambda_0-\lambda_\mathrm{in})/(\lambda_0+\lambda_\mathrm{in})`
+    the reflection the stack gives the order at the face and
+    :math:`\Gamma_R` that of the face's Robin condition: the round trip of a
+    scattered wave through the face and back to the scatterer is
+    :math:`e^{-2\gamma_0d}` times the stack's reflection, and the Robin condition
+    returns :math:`\Gamma_R`, so what the truncation drops is their difference
+    (the factor reads 1 for no stack, :math:`\Gamma_0=\Gamma_R`). A guided
+    order has a large :math:`\Gamma_0`, which keeps it past the evanescent
+    reach of its decay. The candidates are the orders of the cap box, the ring
+    just past it and every order whose :math:`|\kappa|` is below the largest
+    wave number of the layers at some frequency.
+    """
+    stack = face.stack
+    if stack is None:  # pragma: no cover - the caller tests it
+        raise ValueError("a face without layers")
+    eps, mu = face.values(f)
+    eps_l, mu_l = stack.values(f)
+    k0 = 2 * np.pi * f / C0
+    k_face = face.wavenumber(f)
+    radii = np.sqrt(
+        np.maximum(
+            np.max(np.real(k0[:, None] ** 2 * eps_l * mu_l), axis=1, initial=0.0),
+            np.real(k_face**2),
+        ).clip(min=0.0)
+    )
+    candidates: set[Order] = {
+        (m, n) for m in range(-cap[0], cap[0] + 1) for n in range(-cap[1], cap[1] + 1)
+    }
+    ring = _ring(cap)
+    candidates |= set(ring)
+    for r, ktf in zip(radii, kt, strict=True):
+        candidates |= set(_orders_within(a, ktf, float(r)))
+    orders = sort_orders(candidates)
+    rows = _rows(orders, f, k_face, kt, a1=a[0], a2=a[1])
+    frame = face.frame
+    kappa = np.hypot(rows.wave_vector @ frame[0], rows.wave_vector @ frame[1])
+    out = exterior_scalars(
+        np,
+        kappa,
+        k0,
+        eps,
+        eps,
+        mu,
+        mu,
+        area=face.area,
+        layers=(eps_l, mu_l),
+        thickness=np.asarray(stack.thickness),
+    )
+    robin = (1j * k0 * out.robin)[:, None, None]
+    gamma_r = reflection(np, out.lam_face, robin)
+    gamma_0 = reflection(np, out.lam_face, out.lam_in)
+    weight = np.maximum(1.0, np.abs(gamma_r - gamma_0))
+    alpha = out.gamma.real
+    d = face.distance
+    decay = np.where(alpha > 0, np.exp(-2 * alpha * d) if np.isfinite(d) else 0.0, 1.0)
+    factor = decay * weight
+    keep = (out.propagating_any | (factor > tolerance) | (alpha == 0)).any(axis=(0, 2))
+    inside = np.array([abs(o[0]) <= cap[0] and abs(o[1]) <= cap[1] for o in orders])
+    kept = tuple(o for o, k, i in zip(orders, keep, inside, strict=True) if k and i)
+    cut = tuple(o for o, k, i in zip(orders, keep, inside, strict=True) if k and not i)
+    alpha_cap, big = math.nan, 1.0
+    if cut:
+        at_ring = np.array([o in set(ring) for o in orders])
+        alpha_cap = float(alpha[:, at_ring].min())
+        past = np.array([o in set(cut) for o in orders])
+        big = float(weight[:, past].max())
+    return Truncation(sort_orders(kept), cap, sort_orders(cut), alpha_cap, big)
+
+
 def propagating_orders(
     face: FloquetFace, frequency: Any, wave_vector: Any = None
 ) -> tuple[Order, ...]:
@@ -507,7 +607,7 @@ def propagating_orders(
     a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
     kt = np.zeros(3) if wave_vector is None else np.asarray(wave_vector, float)
     found: set[Order] = set()
-    for fk, k in zip(f, np.atleast_1d(face.wavenumber(f)), strict=True):
+    for fk, k in zip(f, np.atleast_1d(face.reference_wavenumber(f)), strict=True):
         radius = (
             math.sqrt(max(float(np.real(k**2)), 0.0))
             if np.iscomplexobj(k)
@@ -528,6 +628,59 @@ def _ring(cap: tuple[int, int]) -> list[Order]:
         for n in range(-m2, m2 + 1)
         if abs(m) == m1 or abs(n) == m2
     ]
+
+
+@dataclasses.dataclass(frozen=True)
+class ExteriorStack:
+    r"""The planar layers between a Floquet face and its half-space medium.
+
+    The face's own layer continues for ``thickness[0]`` beyond the face (0
+    when the face lies on an interface); layers :math:`1..N` follow outward,
+    the last extending to infinity: the half-space medium. ``thickness[j]`` is
+    the length of layer :math:`j` (:math:`j=1..N-1`).
+
+    Attributes:
+        layers: The `Material` of layers :math:`1..N`, outward (constant,
+            isotropic, possibly lossy: a background stack's).
+        thickness: :math:`t_0..t_{N-1}`, m.
+        stack: The layers as a `Background`, for their complex values.
+    """
+
+    layers: tuple[Material, ...]
+    thickness: tuple[float, ...]
+    stack: Background
+
+    @classmethod
+    def of(
+        cls, layers: Sequence[Material], thickness: Sequence[float]
+    ) -> ExteriorStack:
+        """The stack of ``layers`` with the lengths ``thickness`` (one per layer)."""
+        layers = tuple(layers)
+        return cls(
+            layers,
+            tuple(float(t) for t in thickness),
+            Background(layers, interfaces=np.arange(len(layers) - 1.0)),
+        )
+
+    def values(self, frequency: Any) -> tuple[np.ndarray, np.ndarray]:
+        """``(eps, mu)`` of layers :math:`1..N`, ``(n_f, N)`` complex each."""
+        f = np.atleast_1d(np.asarray(frequency, float))
+        pairs = [layer_constants(self.stack, float(fk)) for fk in f]
+        return np.stack([p[0] for p in pairs]), np.stack([p[1] for p in pairs])
+
+    @property
+    def half_space_may_absorb(self) -> bool:
+        """Whether the half-space medium (the last layer) may absorb."""
+        return not lossless(self.layers[-1])
+
+    @property
+    def may_absorb(self) -> bool:
+        """Whether any layer may absorb."""
+        return any(not lossless(m) for m in self.layers)
+
+    def key(self) -> bytes:
+        """The lengths as bytes, a part of the cache key."""
+        return np.asarray(self.thickness, float).tobytes()
 
 
 # --- the face of a Floquet surface ------------------------------------------------
@@ -559,6 +712,8 @@ class FloquetFace:
         tan_delta: The region's loss tangent (a float, or a tracer).
         conductivity: Its conductivity, S/m (a float, or a tracer).
         law: Its `PermittivityLaw`, or ``None``.
+        stack: The layers beyond the face (`ExteriorStack`), or ``None`` for
+            a half-space of the face's medium.
     """
 
     surface: str
@@ -576,6 +731,7 @@ class FloquetFace:
     tan_delta: Any = 0.0
     conductivity: Any = 0.0
     law: PermittivityLaw | None = None
+    stack: ExteriorStack | None = None
 
     @property
     def may_absorb(self) -> bool:
@@ -591,6 +747,45 @@ class FloquetFace:
             or any(np.iscomplexobj(v) for v in (self.eps_r, self.mu_r))
             or any(is_traced(v) or v != 0 for v in (self.tan_delta, self.conductivity))
         )
+
+    @property
+    def reference_may_absorb(self) -> bool:
+        """`may_absorb` of the half-space medium (the last layer, or the face's)."""
+        if self.stack is None:
+            return self.may_absorb
+        return self.stack.half_space_may_absorb
+
+    @property
+    def exterior_may_absorb(self) -> bool:
+        """Whether the face's medium or any layer beyond it may absorb."""
+        return self.may_absorb or (self.stack is not None and self.stack.may_absorb)
+
+    def half_space_values(self, frequency: Any) -> tuple[np.ndarray, np.ndarray]:
+        """``(eps, mu)`` per frequency, ``(n_f,)`` each, of the half-space medium."""
+        if self.stack is None:
+            return self.values(frequency)
+        eps, mu = self.stack.values(frequency)
+        return eps[:, -1], mu[:, -1]
+
+    def reference_wavenumber(self, frequency: Any) -> Any:
+        """`wavenumber` of the half-space medium, rad/m (the face's without a stack)."""
+        if self.stack is None:
+            return self.wavenumber(frequency)
+        k = wavenumber(frequency, *self.half_space_values(frequency))
+        return k if self.stack.half_space_may_absorb else np.real(k)
+
+    def reference_lossy_at(self, frequency: Any) -> bool:
+        r"""`lossy_at` of the half-space medium."""
+        eps, mu = self.half_space_values(frequency)
+        return bool(np.any((eps * mu).imag < 0))
+
+    def reference_index_at(self, frequency: Any) -> Any:
+        """`index_at` of the half-space medium."""
+        if self.stack is None:
+            return self.index_at(frequency)
+        eps, mu = self.half_space_values(frequency)
+        n = np.sqrt(eps * mu)
+        return n if self.stack.half_space_may_absorb else np.real(n)[0].item()
 
     @property
     def absorbs_as_held(self) -> bool:
@@ -761,7 +956,21 @@ class FloquetFace:
     def rows(
         self, orders: Sequence[Order], frequency: Any, wave_vector: Any
     ) -> OrderRows:
-        """`order_rows` of ``orders`` in this face's lattice and medium."""
+        """`order_rows` of ``orders`` in this face's lattice and its half-space medium.
+
+        Without layers beyond the face that is the face's own medium; with
+        them, the last layer's (an order propagates where the port reads it).
+        """
+        if self.stack is not None:
+            f = np.atleast_1d(np.asarray(frequency, float))
+            return _rows(
+                tuple(orders),
+                f,
+                self.reference_wavenumber(f),
+                _wave_vectors(wave_vector, len(f)),
+                a1=self.a1,
+                a2=self.a2,
+            )
         if not self.may_absorb:
             return order_rows(
                 orders,
@@ -867,6 +1076,7 @@ def floquet_face(
     )
     e = _edges(tris)
     nodes = model.mesh.imported_nodes
+    stack = _exterior_stack(model, surface, lead, region, material, normal, origin)
     return FloquetFace(
         surface=surface,
         region=region,
@@ -883,7 +1093,136 @@ def floquet_face(
         area=area,
         h_face=float(np.linalg.norm(nodes[e[:, 0]] - nodes[e[:, 1]], axis=1).max()),
         distance=_distance(model, region, origin, normal, surface),
+        stack=stack,
     )
+
+
+#: The relative tolerance on the mesh's z extent for a plane lying on the face.
+PLANE_ON_FACE = 1e-9
+
+
+def _traced_leaf(material: Material) -> str:
+    """The name of the first leaf of ``material`` traced by JAX, or ``""``."""
+    for name in ("eps_r", "mu_r", "tan_delta", "conductivity"):
+        if is_traced(getattr(material, name)):
+            return name
+    return ""
+
+
+def _check_leaves(
+    lead: str, surface: str, layers: Sequence[Material], indices: Sequence[int]
+) -> None:
+    """Raise `NonDifferentiableError` naming the first layer leaf traced by JAX."""
+    for layer, k in zip(layers, indices, strict=True):
+        leaf = _traced_leaf(layer)
+        if leaf:
+            raise NonDifferentiableError(
+                f"{lead}: {leaf} of background layer {k} is traced by JAX, but a "
+                f"layer beyond the face of {surface!r} is read as a number: its "
+                "values enter the orders and the port reference. Give the layer "
+                "as a fixed material."
+            )
+
+
+def _exterior_stack(  # noqa: PLR0917
+    model: Model,
+    surface: str,
+    lead: str,
+    region: str,
+    material: Material | MaterialField,
+    normal: np.ndarray,
+    origin: np.ndarray,
+) -> ExteriorStack | None:
+    r"""The layers of ``Model(background=)`` beyond a :math:`\pm\hat z` face, if any.
+
+    The face's layer is the one its region lies in; an interface at the
+    face's height (within :math:`10^{-9}` of the mesh's :math:`z` extent)
+    counts as beyond it, at distance 0 (so the layer behind the interface is
+    the first exterior layer). The exterior side is opposite to ``normal``,
+    which points into the solve domain.
+
+    Raises:
+        NotImplementedError: A tilted face with an interface or a ground plane
+            in the background, a ground plane beyond the face, or a face
+            region that is a `MaterialField`.
+        ValueError: The face's region is not the material of the layer the face
+            lies in.
+        NonDifferentiableError: A plane of the stack, or a leaf of the face's
+            or of a layer's material, is traced by JAX: whether (and what)
+            lies beyond the face is read as a number.
+    """
+    background = model.background
+    if background is None:
+        return None
+    interfaces_present = len(background.interfaces) > 0
+    if not interfaces_present and background.ground is None:
+        return None
+    if traced_planes(background):
+        raise NonDifferentiableError(
+            f"{lead}: a plane of the background stack (an interface or the ground "
+            "plane) is traced by JAX, but whether a layer lies beyond the face of "
+            f"{surface!r} is read from its height. Give the planes as fixed "
+            "numbers for a model with a Floquet port."
+        )
+    if math.hypot(float(normal[0]), float(normal[1])) > IN_PLANE_SINE:
+        raise NotImplementedError(
+            f"{lead}: the face of {surface!r} is not normal to z, and the model's "
+            "background has planes (interfaces or a ground plane); a layered "
+            "exterior is read beyond a face normal to z only. Rotate the cell so "
+            "that the face is normal to z, or give the background one layer."
+        )
+    planes = np.asarray(background.interfaces, float).reshape(-1)
+    z_face = float(origin[2])
+    z = np.asarray(model.mesh.imported_nodes, float)[:, 2]
+    tol = PLANE_ON_FACE * float(np.ptp(z))
+    below = float(normal[2]) > 0  # the domain is above: the exterior is below
+    ground = background.ground
+    if below and ground is not None and float(ground) < z_face - tol:
+        raise NotImplementedError(
+            f"{lead}: the background's ground plane (z = {float(ground):g} m) lies "
+            f"beyond the face of {surface!r} (z = {z_face:g} m), and a PEC beyond a "
+            "Floquet face is not modelled. Mesh down to the ground plane and put "
+            "gfem.PEC on it, ending the cell there."
+        )
+    if below:
+        i_face = int(np.sum(planes <= z_face + tol))
+        count = i_face
+    else:
+        i_face = int(np.sum(planes < z_face - tol))
+        count = len(planes) - i_face
+    if count == 0:
+        return None
+    step = -1 if below else 1
+    indices = [i_face + step * j for j in range(count + 1)]
+    _check_leaves(lead, surface, [background.layers[k] for k in indices], indices)
+    if isinstance(material, MaterialField):
+        raise NotImplementedError(
+            f"{lead}: region {region!r} behind {surface!r} is a MaterialField, "
+            "but the background has layers beyond the face, and the face's medium "
+            "must be the plain Material of its layer to continue the stack. Give "
+            "the region the layer's gfem.Material."
+        )
+    leaf = _traced_leaf(material)
+    if leaf:
+        raise NonDifferentiableError(
+            f"{lead}: {leaf} of region {region!r} behind {surface!r} is traced by "
+            "JAX, but a background layer lies beyond the face, and the face's "
+            "medium is compared with the layer's. Give the region a fixed material."
+        )
+    from gfem._engine.incident import same_material
+
+    if not same_material(material, background.layers[i_face]):
+        raise ValueError(
+            f"{lead}: region {region!r} behind {surface!r} is {material!r}, but "
+            f"the background layer the face lies in is {background.layers[i_face]!r}. "
+            "A layer beyond the face continues the medium behind it, so the two "
+            "must be the same gfem.Material."
+        )
+    beyond = planes[:i_face][::-1] if below else planes[i_face:]
+    edges = [z_face, *map(float, beyond)]
+    lengths = [abs(b - a) for a, b in itertools.pairwise(edges)]
+    lengths = [0.0 if t <= tol else t for t in lengths]
+    return ExteriorStack.of([background.layers[k] for k in indices[1:]], lengths)
 
 
 def _flat(x: np.ndarray, used: np.ndarray, lead: str) -> tuple[np.ndarray, np.ndarray]:
@@ -1292,9 +1631,22 @@ def check_passive(face: FloquetFace, frequency: Any, lead: str) -> None:
     what = _passivity(*face.values(frequency))
     if what:
         raise NotImplementedError(_unfit(lead, face.region, what))
+    if face.stack is not None:
+        eps, mu = face.stack.values(frequency)
+        for j in range(eps.shape[1]):
+            what = _passivity(eps[:, j], mu[:, j])
+            if what:
+                raise NotImplementedError(
+                    f"{lead}: layer {j + 1} beyond the face has {what}. A layer of a "
+                    "stack beyond a Floquet face must be passive: lossless or "
+                    "absorbing, its wave number squared positive or with a negative "
+                    "imaginary part."
+                )
 
 
-def check_plain(face: FloquetFace, who: str, needs: str, remedy: str) -> None:
+def check_plain(
+    face: FloquetFace, who: str, needs: str, remedy: str, *, layered_ok: bool = False
+) -> None:
     """Refuse a medium that may absorb or follow a law, for a caller that needs none.
 
     For a caller that compares or prints the medium as one real constant
@@ -1307,11 +1659,20 @@ def check_plain(face: FloquetFace, who: str, needs: str, remedy: str) -> None:
         who: The caller's name, which opens the message.
         needs: What the caller needs of the medium, completing "but ...".
         remedy: What the user does instead.
+        layered_ok: Whether the caller reads a lossless layered exterior (a
+            stack of layers beyond the face) through the face's scalars.
 
     Raises:
         NotImplementedError: The medium behind the face may absorb or follows a
-            permittivity law.
+            permittivity law, or layers lie beyond the face and the caller does
+            not read them (or they may absorb).
     """
+    if face.stack is not None and (not layered_ok or face.stack.may_absorb):
+        what = "may absorb" if layered_ok else "are not read"
+        raise NotImplementedError(
+            f"{who}: the layers beyond surface {face.surface!r} (the background "
+            f"stack) {what}, but {needs}. {remedy}"
+        )
     if face.may_absorb:
         raise NotImplementedError(
             f"{who}: the half-space medium behind surface {face.surface!r} (region "
@@ -1354,11 +1715,16 @@ def exterior_values(face: FloquetFace, frequency: Any) -> bytes:
     """Every value the DtN of ``face`` reads, as bytes: a key of its orders.
 
     The medium's permittivity and permeability at each frequency (loss and
-    law included), as complex numbers. Two media with the same bytes give the
-    same orders, impedances and Robin weight.
+    law included), as complex numbers, then those of each layer beyond the
+    face and the lengths of the layers. Two exteriors with the same bytes give
+    the same orders, impedances and Robin weight.
     """
     eps, mu = face.values(frequency)
-    return np.stack([eps, mu]).astype(complex).tobytes()
+    key = np.stack([eps, mu]).astype(complex).tobytes()
+    if face.stack is None:
+        return key
+    eps_l, mu_l = face.stack.values(frequency)
+    return key + np.stack([eps_l, mu_l]).tobytes() + face.stack.key()
 
 
 def check_medium_fixed(face: FloquetFace, who: str, because: str) -> None:
@@ -1460,6 +1826,8 @@ class SurfaceOrders:
         exterior_inputs: ``(kappa, k0, eps_t, eps_n, mu_t, mu_n, area)``, the
             real inputs `exterior` was computed from (`exterior_scalars`), which
             a derivative differentiates along.
+        layers: ``((eps, mu), thickness)`` of the layers beyond the face
+            (`exterior_scalars`'s ``layers`` and ``thickness``), or ``None``.
     """
 
     face: FloquetFace
@@ -1472,14 +1840,18 @@ class SurfaceOrders:
     impedance: np.ndarray
     exterior: ExteriorScalars
     exterior_inputs: tuple[Any, ...]
+    layers: tuple[Any, ...] | None = None
 
     @property
     def lossy(self) -> bool:
-        r"""Whether the medium absorbs: :math:`\mathrm{Im}\,k^2<0` at some frequency."""
-        eps, mu = (
-            np.asarray(self.exterior_inputs[2]),
-            np.asarray(self.exterior_inputs[4]),
-        )
+        r"""Whether the half-space medium has :math:`\mathrm{Im}\,k^2<0` somewhere."""
+        if self.layers is not None:
+            eps, mu = (v[:, -1] for v in self.layers[0])
+        else:
+            eps, mu = (
+                np.asarray(self.exterior_inputs[2]),
+                np.asarray(self.exterior_inputs[4]),
+            )
         return bool(np.any((eps * mu).imag < 0))
 
     @property
@@ -1507,7 +1879,7 @@ def order_table(
     for surface, ports in floquet_surfaces(model.ports).items():
         lead = surface_lead(surface, ports)
         face = floquet_face(model, surface, lead)
-        if face.may_absorb:
+        if face.may_absorb or face.stack is not None:
             check_passive(face, f, lead)
         truncation = modelled_orders(
             face,
@@ -1522,7 +1894,16 @@ def order_table(
         kappa = np.hypot(rows.wave_vector @ frame[0], rows.wave_vector @ frame[1])
         eps, mu = face.values(f)
         inputs = (kappa, 2 * np.pi * f / C0, eps, eps, mu, mu, face.area)
-        exterior = exterior_scalars(np, *inputs[:-1], area=face.area)
+        layers = None
+        if face.stack is not None:
+            layers = (face.stack.values(f), np.asarray(face.stack.thickness))
+        exterior = exterior_scalars(
+            np,
+            *inputs[:-1],
+            area=face.area,
+            layers=None if layers is None else layers[0],
+            thickness=None if layers is None else layers[1],
+        )
         kept = set(truncation.orders)
         out[surface] = SurfaceOrders(
             face=face,
@@ -1535,6 +1916,7 @@ def order_table(
             impedance=exterior.z_ref,
             exterior=exterior,
             exterior_inputs=inputs,
+            layers=layers,
         )
     return out
 
@@ -1552,7 +1934,7 @@ def warn_order_cap(table: dict[str, SurfaceOrders], tolerance: float) -> None:
             ", ..." if len(t.cut) > 4 else ""
         )
         if t.alpha_cap > 0:
-            reach = math.log(1 / tolerance) / (2 * t.alpha_cap)
+            reach = math.log(t.weight / tolerance) / (2 * t.alpha_cap)
             remedy = (
                 f"Move {surface!r} out to {reach:.3g} m from the nearest structure, "
                 f"or refine the mesh of {surface!r}."

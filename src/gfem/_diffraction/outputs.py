@@ -191,7 +191,7 @@ def _modelled_finder(face: Any, f: np.ndarray, options: Any) -> Any:
     from gfem._floquet import modelled_orders
     from gfem.options import SolverOptions
 
-    if not face.may_absorb:
+    if not face.exterior_may_absorb:
         return lambda _w: set()
     options = SolverOptions() if options is None else options
 
@@ -781,7 +781,7 @@ def _check_complete(cell: Cell, places: Sequence[Any], kappas: Sequence[Any]) ->
         # across the face: the solve's modelled orders all need a port
         modelled = (
             set(dict(cell.results[0].modelled_orders).get(surface, ()))
-            if cell.face(surface).may_absorb
+            if cell.face(surface).exterior_may_absorb
             else set()
         )
         for i, f in enumerate(freqs):
@@ -996,7 +996,9 @@ def _check_lossy_offsets(cell: Cell) -> None:
     for name in cell.floquet:
         surface = cell.info[name].surface
         offset = cell.offsets.get(name, 0.0)
-        if cell.face(surface).may_absorb and (is_traced(offset) or offset != 0):
+        if cell.face(surface).reference_may_absorb and (
+            is_traced(offset) or offset != 0
+        ):
             raise ValueError(
                 f"{cell.who}: Floquet port {name!r} on {surface!r} is referred to a "
                 "plane away from the face, in a medium that absorbs: the factor that "

@@ -298,6 +298,7 @@ class PortNetwork:
     layout: DofLayout = ONE_PROCESS
     floquet: list[FloquetPortCoupling] = dataclasses.field(default_factory=list)
     lumped: AffineTerm | None = None
+    direct: np.ndarray | None = None
     deembedding: np.ndarray = dataclasses.field(init=False)
     offsets: np.ndarray = dataclasses.field(init=False)
 
@@ -453,6 +454,7 @@ class PortNetwork:
             layout=operator.layout or ONE_PROCESS,
             floquet=orders,
             lumped=fed_lumped,
+            direct=_direct_terms(orders, columns, n_freq),
         )
 
     def rhs(self, omega: float) -> np.ndarray:
@@ -496,14 +498,20 @@ class PortNetwork:
             sum(t.combine(np.asarray(t.coefficients(omega)).T) for t in self.outputs)
         )
 
+    def _direct(self) -> Any:
+        """The direct term of each excited column: ``(n_freq, width)``, or 1."""
+        return 1.0 if self.direct is None else self.direct
+
     def scattering(self, waves: np.ndarray) -> np.ndarray:
         """S from the outgoing waves ``(n_freq, n_ports, width)``.
 
-        Subtracts the incident wave at each excited port, then de-embeds
-        each wave port by ``exp(gamma offset)`` on its row and column.
+        Subtracts the direct term at each excited port (1: the incident wave;
+        a Floquet port over layers beyond its face has the stack's own,
+        `FloquetPortCoupling.direct`), then de-embeds each wave port by
+        ``exp(gamma offset)`` on its row and column.
         """
         s = np.array(waves, dtype=complex)
-        s[:, self.columns, range(len(self.columns))] -= 1.0
+        s[:, self.columns, range(len(self.columns))] -= self._direct()
         d = self.deembedding
         return s * d[:, :, None] * d[:, None, self.columns]
 
@@ -614,6 +622,19 @@ class PortNetwork:
         return {
             id(t.vectors): _nbytes(t.vectors) for t in (*self.excitation, *self.outputs)
         }
+
+
+def _direct_terms(
+    orders: Sequence[FloquetPortCoupling], columns: Sequence[int], n_freq: int
+) -> np.ndarray | None:
+    """``(n_freq, width)`` the direct term of each excited column, or ``None`` for 1."""
+    if not any(c.direct is not None and np.any(c.direct != 1) for c in orders):
+        return None
+    direct = np.ones((n_freq, len(columns)), complex)
+    for c in orders:
+        if c.index in columns and c.direct is not None:
+            direct[:, columns.index(c.index)] = c.direct
+    return direct
 
 
 def _nbytes(vectors: Any) -> int:
