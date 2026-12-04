@@ -43,11 +43,69 @@ n = len(mesh.elements("substrate"))
 value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 4.4))  # grad: (n,)
 ```
 
-```{recipe-figure} s-parameter-gradient
+:::{recipe-figure} s-parameter-gradient
+```python
+import numpy as np
+
+result = gfem.solve(model, problem)  # the sweep once more: the objective keeps the mean
+s21 = np.abs(np.asarray(result.s["p2", "p1"])) ** 2
+frequency_ghz = np.asarray(problem.frequency) / 1e9
 ```
 
-```{recipe-figure} s-parameter-gradient-gradient
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(frequency_ghz, s21, "o-", markersize=4)
+ax.set(xlabel="frequency (GHz)", ylabel=r"$|S_{21}|^2$", ylim=(0, 1))
+plt.show()
 ```
+:::
+
+:::{recipe-figure} s-parameter-gradient-gradient
+```python
+import numpy as np
+
+# grad summed over the elements of each column of cells (the same x and y): the
+# derivative of the objective with respect to the permittivity of a column. It is
+# read on a pixel grid by nearest cell, half the narrowest cell (the 50 um gap).
+nodes = np.asarray(mesh.imported_nodes) * 1e6  # um
+centre = nodes[mesh.volume_elements[mesh.elements("substrate")]].mean(axis=1)
+x_edges, y_edges = (np.unique(np.round(nodes[:, i], 6)) for i in (0, 1))
+column = np.searchsorted(x_edges, centre[:, 0]) - 1
+row = np.searchsorted(y_edges, centre[:, 1]) - 1
+total = np.zeros((len(y_edges) - 1, len(x_edges) - 1))
+np.add.at(total, (row, column), np.asarray(grad))
+pixel = 25.0  # um
+px = np.arange(x_edges[0] + pixel / 2, x_edges[-1], pixel)
+py = np.arange(y_edges[0] + pixel / 2, y_edges[-1], pixel)
+per_column = gfem.FieldSample(
+    # in 1e-3 units: a scaled unit, no offset text
+    1e3
+    * total[np.searchsorted(y_edges, py) - 1, :][:, np.searchsorted(x_edges, px) - 1],
+    x=px * 1e-6,
+    y=py * 1e-6,
+    z=None,
+    dims=("y", "x"),
+    quantity="dJ/deps",
+    unit="1e-3",
+)
+```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(per_column, ax=ax)
+image.colorbar.set_label(r"$10^{3}\,\partial J/\partial\varepsilon_r$ per column")
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 - Anything computed from `result.s` in `jnp` differentiates: `s.db()`,
   `s.y()`, `s.z()`, `s.renormalize(...)`. The reference impedances `s.z_ref`
