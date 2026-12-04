@@ -924,8 +924,8 @@ def _synthetic(
     scripts.mkdir(parents=True)
     out = "" if shown is None else f"\n```text\n{shown}\n```\n"
     text = page or PAGE_HEAD + out + "\n" + _fold()
-    (recipes / "t.md").write_text(text, encoding="utf-8")
-    (scripts / "t.py").write_text(script, encoding="utf-8")
+    (recipes / "t.md").write_bytes(text.encode("utf-8"))  # LF on every platform
+    (scripts / "t.py").write_bytes(script.encode("utf-8"))
     monkeypatch.setattr(runner, "RECIPES", recipes)
     monkeypatch.setattr(runner, "SCRIPTS", scripts)
     monkeypatch.setattr(runner, "ROOT", tmp_path)
@@ -934,9 +934,11 @@ def _synthetic(
 
 
 def _edit(path, old, new):
-    text = path.read_text(encoding="utf-8")
-    assert old in text
-    path.write_text(text.replace(old, new), encoding="utf-8")
+    # Bytes, not text mode: a Windows text-mode write turns LF into CRLF, and a text
+    # read of the CR CR LF pages some tests build doubles each of their blank lines.
+    data = path.read_bytes()
+    assert old.encode() in data
+    path.write_bytes(data.replace(old.encode(), new.encode()))
 
 
 def test_a_cache_is_fresh_only_for_the_code_and_script_it_was_computed_from(
