@@ -34,18 +34,29 @@ check it:
   over one period, H.264, the static figure as its poster. A render without a
   loop also ships a vtk.js scene pair, opened by the "Rotate in 3D" button.
 
-On a page, a two-line fence right after the output block it illustrates::
+On a page, a colon fence right after the code or output block it illustrates, holding
+the code that draws the figure, at most two python fences (a sample block, then the
+draw block)::
 
-    ```{recipe-figure} waveguide-dispersion
+    :::{recipe-figure} waveguide-dispersion
+    ```python
+    ...sample block: sweeps, gfem.sample (no plotting)...
     ```
 
-emits one ``<figure class="gfem-figure">`` with a light and a dark ``<img>``,
-swapped by Shibuya's ``light-only`` / ``dark-only`` classes; a figure with a
-scene or a loop adds the iframes and button, or is a pair of ``<video>`` with the
-image as poster. The directive takes no content: a caption inside the fence
-would be prose the page's word budget never counts. It emits raw HTML, not
-image nodes, because Sphinx copies the file of every image node into
-``_images/`` while ``_static/`` is copied already.
+    ```python
+    ...draw block: matplotlib or pyvista and gfem.plot, ending in plt.show()...
+    ```
+    :::
+
+emits one ``<figure class="gfem-figure">`` with a light and a dark ``<img>``, swapped
+by Shibuya's ``light-only`` / ``dark-only`` classes; a figure with a scene or a loop
+adds the iframes and button, or is a pair of ``<video>`` with the image as poster.
+The fence's code follows in a closed "Plot it" ``<details>``. A fence with no content
+is the figure that the page's own preceding block draws; the older two-line form, a
+backtick fence of the same name with no content, stays valid for a figure that still
+has a script of its own. The directive emits raw HTML, not image nodes, because
+Sphinx copies the file of every image node into ``_images/`` while ``_static/`` is
+copied already.
 
 The top of the module imports the standard library, numpy and gfem.plot's colour
 rules; importing those runs the ``gfem.plot`` package, which imports matplotlib,
@@ -75,6 +86,7 @@ from gfem.plot._rules import (  # noqa: F401
     KIND_RULES,
     LOG_DECADES,
     PHASE_FLOOR,
+    SCENE_THEMES,
     limits,
     phase_map,
 )
@@ -85,7 +97,7 @@ THEMES = ("light", "dark")
 
 WIDTH_IN = 6.25  # in: 600 CSS px, inside the 720 px measure of gfem.css
 CSS_DPI = 96
-GROUND_COLOURS = {"light": "#f2f2f2", "dark": "#1b1b1b"}  # as gfem_scenes.THEMES
+GROUND_COLOURS = {theme: c["background"] for theme, c in SCENE_THEMES.items()}
 MAX_PER_PAGE = 2
 # Matplotlib's SVG ids hash the content with this salt: fixed, a redraw is
 # byte-identical and leaves no git diff.
@@ -103,6 +115,13 @@ VIDEO_MAX = 500_000  # B per .mp4
 WARP_SPAN = 0.04  # the largest displacement of a warped mesh, of the span
 FLUXES = ("power flow", "heat flux")  # real, time-averaged or steady
 GLYPHED = ("field", "displacement")  # real parts at a stated phase
+# The folded code under a figure: Shibuya styles ``details.toggle-details``, closed.
+PLOT_IT_OPEN = (
+    '<details class="toggle-details gfem-plot-it">'
+    '<summary class="toggle-details__summary">Plot it</summary>'
+    '<div class="toggle-details__container">'
+)
+PLOT_IT_CLOSE = "</div></details>"
 VIEWER = "static_viewer.html"  # copied to _static/ by conf.py, as for the tutorials
 
 
@@ -802,17 +821,67 @@ def _is_colormapped(fig):
     return bool(_drawn(fig)[1])
 
 
-def _recorded(owner, artists):
-    """The ``fields`` and ``vectors`` of what the helpers drew on ``owner``.
+def _registered(fig):
+    """The ``fields`` and ``vectors`` of the `gfem.plot` artists drawn on ``fig``.
 
-    A colour-mapped artist no helper drew is a field of ``kind: null``, which
+    `gfem.plot` keeps, per artist, the quantity kind, whether it is complex, its phase
+    and (for a field) the colour-limit rule it applied. A field entry is that rule
+    plus the colour bar's label and the limits the artist actually draws, so that a
+    ``vmin=`` override is seen; arrows are vectors of the style's ink.
+    Returns ``(fields, vectors, ids)``, the ids being those of the artists read.
+    """
+    from matplotlib.quiver import Quiver
+
+    from gfem.plot._draw import REGISTRY
+
+    fields, vectors, ids = [], [], set()
+    for artist in fig.findobj(lambda a: a.get_visible()):
+        try:
+            drawn = REGISTRY[artist]
+        except (KeyError, TypeError):
+            continue
+        ids.add(_identity(artist))
+        if isinstance(artist, Quiver):
+            vectors.append(
+                {
+                    "style": "quiver",
+                    "complex": drawn.complex,
+                    "phase": float(drawn.phase) if drawn.complex else None,
+                    "colour": "ink" if artist.get_array() is None else "magnitude",
+                }
+            )
+        elif drawn.limits is not None and hasattr(artist, "norm"):
+            bar = getattr(artist, "colorbar", None)
+            fields.append(
+                {
+                    **drawn.limits,
+                    "label": bar.ax.get_ylabel() if bar else None,
+                    "drawn_vmin": float(artist.norm.vmin),
+                    "drawn_vmax": float(artist.norm.vmax),
+                }
+            )
+    return fields, vectors, ids
+
+
+def _recorded(owner, artists):
+    """The ``fields`` and ``vectors`` of what the helpers and `gfem.plot` drew.
+
+    A colour-mapped artist that neither drew is a field of ``kind: null``, which
     the guard test fails: the map is then drawn with no kind's norm.
     """
     drawn = _DRAWN.get(owner, {"fields": [], "vectors": []})
-    known = _MAPPED.get(owner, set())
+    known = set(_MAPPED.get(owner, set()))
     fields = [dict(f) for f in drawn["fields"]]
+    vectors = [dict(v) for v in drawn["vectors"]]
+    if hasattr(
+        owner, "findobj"
+    ):  # a figure; a plotter's actors are not in the registry
+        more_fields, more_vectors, ids = _registered(owner)
+        fields += more_fields
+        vectors += more_vectors
+        known |= ids
     fields += [{"kind": None} for artist in artists if _identity(artist) not in known]
-    return fields, [dict(v) for v in drawn["vectors"]]
+    return fields, vectors
 
 
 # --- writing ------------------------------------------------------------------------
@@ -1208,13 +1277,18 @@ class Saver:
     (`harmonic`): the figure is then a loop, its image the poster. A render with
     no loop also gets a scene unless ``scene=False``. The sidecar of each figure is
     kept in ``records``. ``stand_in``, the script's ``STAND_IN`` text, is recorded in
-    every sidecar and captions the figure on the page.
+    every sidecar and captions the figure on the page; so are ``sources``, the hashes
+    of what drew the figures (tools/recipe_figures.py), the same in each sidecar of a
+    recipe.
     """
 
-    def __init__(self, stem, directory=FIGURES, preview=None, stand_in=None):
+    def __init__(
+        self, stem, directory=FIGURES, preview=None, stand_in=None, sources=None
+    ):
         """Write ``stem``'s figures into ``directory``; PNG reviews into ``preview``."""
         self.stem = stem
         self.stand_in = stand_in
+        self.sources = sources
         self.directory = Path(directory)
         self.preview = None if preview is None else Path(preview)
         self.records = {}
@@ -1272,6 +1346,8 @@ class Saver:
             fallback = None
         if self.stand_in:
             record["stand_in"] = self.stand_in
+        if self.sources:
+            record["sources"] = self.sources
         (self.directory / f"{name}.json").write_text(
             json.dumps(record, indent=1) + "\n", encoding="utf-8"
         )
@@ -1394,7 +1470,7 @@ def setup(app):
     class RecipeFigure(Directive):
         required_arguments = 1
         optional_arguments = 0
-        has_content = False
+        has_content = True
 
         def run(self):
             name = self.arguments[0]
@@ -1435,7 +1511,18 @@ def setup(app):
                 lambda t, e: Path(os.path.relpath(files[t, e], here)).as_posix(),
                 viewer=Path(os.path.relpath(static / VIEWER, here)).as_posix(),
             )
-            return [nodes.raw("", markup, format="html")]
+            found = [nodes.raw("", markup, format="html")]
+            if not self.content:
+                return found
+            # The code that draws the figure, folded under the figure.
+            body = nodes.container()
+            self.state.nested_parse(self.content, self.content_offset, body)
+            return [
+                *found,
+                nodes.raw("", PLOT_IT_OPEN, format="html"),
+                *body.children,
+                nodes.raw("", PLOT_IT_CLOSE, format="html"),
+            ]
 
     app.add_directive("recipe-figure", RecipeFigure)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
