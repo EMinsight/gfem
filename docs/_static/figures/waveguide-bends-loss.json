@@ -37,5 +37,13 @@
  },
  "fields": [],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "156cc367c398d24913c4b52b0d2ea9b03142c5bd4d2ece2f78940969da247408",
+  "draw": "87424bf36fc35e987f2513c6e375a314905c6b462485f5ccf9494ee5d7aeaf66",
+  "script": "a843b30864866608ef7afbde0ec7edb0d7c69383fc23e6c5007fcc1e7c8bd3d4",
+  "files": {
+   "docs/recipes/strip_section.py": "da35713e1a5571e8b253a00f50c377607e657f8efb5b278d67eb5d609709bc26"
+  }
+ }
 }

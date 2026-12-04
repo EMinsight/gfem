@@ -105,8 +105,64 @@ n_eff 2.4859, loss 6.67e-02 dB per 90 deg
 caustic at x = 0.72 um, the layer starts at 2.00 um
 ```
 
-```{recipe-figure} waveguide-bends-mode
+:::{recipe-figure} waveguide-bends-mode
+```python
+# E_x along the radial line at the core's mid-height, turned so that its largest
+# value is real and positive, carried round the turn by exp(-i nu phi): the top view.
+radius = float(bent.bend.radius)  # m
+line = gfem.sample(
+    bent,
+    x=np.linspace(-0.5e-6, 2e-6, 1251),
+    y=0.11e-6,
+    z=0.0,
+    component="x",
+    phase="peak",
+)
+nu = -1j * complex(bent.gamma[0]) * radius
+side = np.linspace(0.0, radius + line.x[-1], 500)
+px, py = np.meshgrid(side, side)
+r, phi = np.hypot(px, py), np.arctan2(py, px)
+inside = (r >= radius + line.x[0]) & (phi <= np.pi / 2)  # the section's quarter turn
+near = np.clip(r - radius, line.x[0], line.x[-1])  # the section's x is r - R
+radial = np.interp(near, line.x, line.values.real) + 1j * np.interp(
+    near, line.x, line.values.imag
+)
+top = gfem.FieldSample(
+    np.where(inside, radial * np.exp(-1j * nu * phi), np.nan) / 1e6,
+    x=side,
+    y=side,
+    z=np.asarray(0.0),
+    dims=("y", "x"),
+    quantity="E_r",
+    unit="MV/m",
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(top, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_r$ (MV/m)")
+angle = np.linspace(0.0, np.pi / 2, 100)
+# The core's edges, the caustic (dashed) and where the layer starts (dotted).
+for offset, style in ((0.25, "-"), (-0.25, "-"), (x_c, "--"), (2.0, ":")):
+    arc = radius + offset * 1e-6
+    ax.plot(arc * np.cos(angle), arc * np.sin(angle), style, color="#262626", lw=0.8)
+ax.annotate(
+    "caustic",
+    (0.62 * (radius + x_c * 1e-6), 0.78 * (radius + x_c * 1e-6)),
+    fontsize=7,
+)
+ax.set_aspect("equal")
+anim = gfem.plot.loop(image)
+plt.show()
+```
+:::
 
 The caustic sits 0.72 µm from the guide's centre, the layer 1.28 µm beyond it.
 
@@ -138,8 +194,36 @@ R = 1.50 um: 3.87e-03 dB per 90 deg
 d(loss)/dR at 1.5 um: -2.17e-02 dB/um, -5.6 per um
 ```
 
-```{recipe-figure} waveguide-bends-loss
+:::{recipe-figure} waveguide-bends-loss
+```python
+radii = np.linspace(1.0, 1.5, 11)  # um
+losses = np.array([float(bend_loss_um(float(r))) for r in radii])  # dB per 90 deg
+printed = np.array([float(v) for v in (loss_100, loss_125, loss_150)])
 ```
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.semilogy(radii, losses, label="solves")
+(dots,) = ax.semilogy([1.0, 1.25, 1.5], printed, "o", markersize=4, label="printed")
+dots.set_color("#262626")
+tangent = np.array([1.3, 1.5])  # the line the gradient gives at 1.5 um
+ax.semilogy(
+    tangent,
+    printed[-1] * np.exp(float(slope) / printed[-1] * (tangent - 1.5)),
+    "--",
+    color="#262626",
+    label=r"$\mathrm{d}L/\mathrm{d}R$ at 1.5 µm",
+)
+ax.set_xlabel("bend radius $R$ (µm)")
+ax.set_ylabel("loss (dB per 90°)")
+ax.legend()
+plt.show()
+```
+:::
 
 The loss at 1.5 µm falls by $e^{5.6}$ per µm, a factor 4 for each 0.25 µm, as
 the table says. The gradient is exact, not a difference of solves, and the
