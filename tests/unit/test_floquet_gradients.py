@@ -1039,18 +1039,18 @@ def si_mesh(tmp_path_factory):
     return pc.flat_cell_mesh(tmp_path_factory.mktemp("si_cell"), layers, 4)
 
 
-def _si_cell(mesh, **loss):
+def _si_cell(mesh, eps=SI_EPS, phi=0.0, **loss):
     """``(model, problem)``: air over silicon with every modelled order declared."""
     bare = gfem.Model(
         mesh,
-        materials={"si": gfem.Material(eps_r=SI_EPS, **loss), "air": gfem.Material()},
+        materials={"si": gfem.Material(eps_r=eps, **loss), "air": gfem.Material()},
         boundaries=[
             gfem.Periodic(("x_min", "x_max")),
             gfem.Periodic(("y_min", "y_max")),
         ],
         ports=[],
     )
-    k = bare.bloch_wave_vector("z_max", F0, theta=SI_THETA, phi=0.0)
+    k = bare.bloch_wave_vector("z_max", F0, theta=SI_THETA, phi=phi)
     ports = [
         port
         for surface in ("z_max", "z_min")
@@ -1142,3 +1142,266 @@ def test_the_orders_of_a_traced_loss_differentiate_with_the_loss(si_mesh, name):
         # (|gamma|^2 / |kappa^2 - k^2| = 1): 1e-12 leaves a few hundred ulps
         assert float(re) == pytest.approx(expected.real, rel=1e-12, abs=0)
         assert float(im) == pytest.approx(expected.imag, rel=1e-12, abs=0)
+
+
+# --- a lossy half-space medium against fourth-order differences ---------------------
+
+#: T1's silicon, eps = 18.4246 (1 - i tan_delta) with eps'' = 0.6242.
+T1_EPS = 18.4246
+T1_TAN = 0.6242 / T1_EPS
+#: A silicon-like half-space medium under F2: eps_r 11.7 with a loss tangent
+#: and a conductivity (eps'' = 11.7 * 0.05 + sigma / (eps_0 omega) = 0.585 + 0.06).
+F2_SI = {"eps_r": 11.7, "tan_delta": 0.05, "conductivity": 1e3}
+#: The same medium as one complex permittivity (a complex leaf).
+F2_SI_COMPLEX = 11.7 - 0.6j
+#: Oblique, conical incidence from the air (rad) on both cells.
+LOSSY_THETA, LOSSY_PHI = math.radians(30.0), math.radians(20.0)
+
+
+class _LossyCell:
+    """A cell behind a lossy half-space medium: S of the declared orders.
+
+    ``build(x)`` gives the ``(model, in-plane wave vector)`` of the input
+    ``x``. The functionals are a real part and a power of S with fixed random
+    weights, the cost of one solve shared between them.
+    """
+
+    def __init__(self, model, k, *, excite, frequency, fixed_angle=False):
+        self.model = model
+        self.k = np.asarray(k)[:2]
+        self.excite, self.frequency, self.fixed_angle = excite, frequency, fixed_angle
+        self._memo: dict = {}
+        shape = np.asarray(self._solve(model, self.k)).shape
+        rng = np.random.default_rng(11)
+        self.w = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        self.w2 = rng.standard_normal(shape)
+
+    def _solve(self, model, k):
+        problem = gfem.Driven(
+            self.frequency,
+            wave_vector=jnp.stack([k[0], k[1], 0.0 * k[0]]),
+            wave_vector_frequency=F0 if self.fixed_angle else None,
+            excite=self.excite,
+        )
+        return gfem.solve(model, problem, options=SERIAL).s.values
+
+    def s_at(self, build, x):
+        key = None
+        if not isinstance(x, jax.core.Tracer):
+            key = tuple(complex(c) for c in np.atleast_1d(np.asarray(x)))
+            if key in self._memo:
+                return self._memo[key]
+        s = self._solve(*build(x))
+        if key is not None:
+            self._memo[key] = s
+        return s
+
+    def functional(self, build, kind):
+        if kind == "s":
+            return lambda x: jnp.sum(jnp.real(self.w * self.s_at(build, x)))
+        return lambda x: jnp.sum(self.w2 * jnp.abs(self.s_at(build, x)) ** 2)
+
+    def tables(self, build, x):
+        """The order tables of the concrete input ``x``, and each frequency's scale."""
+        model, k = build(x)
+        scale = [f / F0 if self.fixed_angle else 1.0 for f in self.frequency]
+        ks = [(s * k[0], s * k[1], 0.0) for s in scale]
+        table = _floquet.order_table(model, self.frequency, ks, SERIAL)
+        return table, np.asarray(scale)
+
+    def orders(self, build, x):
+        table, _ = self.tables(build, x)
+        return {s: (t.orders, tuple(t.modelled)) for s, t in table.items()}
+
+
+def _kappa_length(cell, build, x):
+    """``L`` for the in-plane wave vector: ``min(k0, min |gamma|^2 / |k|)``.
+
+    The curvature scale of gamma(kappa) over the modelled orders in both
+    media, both polarizations and every frequency, in the input's units (a
+    frequency below ``F0`` at a fixed angle divides by ``f / F0``). It stays
+    finite where the medium absorbs.
+    """
+    table, scale = cell.tables(build, x)
+    best = 2 * np.pi * F0 / const.c
+    for t in table.values():
+        gamma = np.abs(t.exterior.gamma[:, t.modelled]) ** 2
+        k = np.abs(t.rows.wavenumber)[:, None, None]
+        best = min(best, float((gamma / k / scale[:, None, None]).min()))
+    return best
+
+
+def _leaf_length(cell, build, x, region, prop, *, direction=1.0):
+    r"""``L`` for a leaf of the half-space medium: the distance to its singularities.
+
+    :math:`\varepsilon` is linear in each leaf, so the leaf's complex plane
+    holds the zero of the leaf (zero loss, or zero permittivity) and the
+    light line of each modelled order, at
+    :math:`\varepsilon^\star=\kappa_t^2/(k_0^2\mu)`: a distance
+    :math:`|\varepsilon-\varepsilon^\star|/|d\varepsilon/dp|` from the leaf. An
+    interior leaf (``region`` not behind a face) has the zero only.
+    """
+    table, _ = cell.tables(build, x)
+    best = abs(complex(x))
+    for t in table.values():
+        if t.face.region != region:
+            continue
+        f = np.asarray(cell.frequency)
+        eps, mu = t.face.values(f)
+        d_eps, _ = t.face.value_tangent(prop, f, direction)
+        kappa = t.rows.wave_vector
+        kt2 = (kappa @ t.face.frame[0]) ** 2 + (kappa @ t.face.frame[1]) ** 2
+        k0 = (2 * np.pi * f / const.c)[:, None]
+        star = kt2 / (k0**2 * np.real(mu)[:, None])
+        distance = np.abs(eps[:, None] - star) / np.abs(d_eps)[:, None]
+        modelled = kt2[:, t.modelled] > 0
+        best = min(best, float(distance[:, t.modelled][modelled].min()))
+    return best
+
+
+def _check_lossy(cell, build, x0, directions, h, *, kind):
+    """Errors of the gradient against the differences at ``h`` and ``h / 2``."""
+    functional = cell.functional(build, kind)
+    grad = jax.grad(functional)(x0)
+    assert np.isfinite(np.asarray(grad)).all()
+    base = cell.orders(build, x0)
+    out = []
+    for step in (h, h / 2):
+        fd = [derivative(functional, x0, d, step) for d in directions]
+        got = [float(jnp.real(jnp.sum(jnp.asarray(grad) * d))) for d in directions]
+        scale = max(abs(v) for v in fd)
+        assert scale > 0
+        # the modelled orders are piecewise constant in the input: a stencil
+        # must not cross a change of them, which the difference would read as a jump
+        for d in directions:
+            for sign in (-2, 2):
+                assert cell.orders(build, x0 + sign * step * d) == base
+        out.append(max(abs(a - b) / scale for a, b in zip(got, fd, strict=True)))
+    return out
+
+
+def _assert_converged(errors, label):
+    """The gate at both steps, ``h`` and ``h / 2``.
+
+    The error model a t^4 + 1.5 delta / t (t = h / L, delta = 2e-15 serial)
+    gives 1.5e-12 at ``h`` and 3e-12 at ``h / 2`` for an objective that
+    changes by its own size over L. The objective here is a few tens of times
+    better conditioned than that bound's unit (the derivative of a power over
+    a sum of terms that nearly cancel), and what the two steps show is
+    round-off (measured 2.5e-11 and 1.2e-10 at worst), not truncation, which
+    would drop 16-fold with ``h``: a wrong term is flat in h near 1e-3 or more,
+    the gate is 1e-8, and both steps sit under it by two decades.
+    """
+    assert max(errors) < GATE, f"{label}: errors at h and h / 2 {errors}"
+
+
+@pytest.fixture(scope="module")
+def t1_cell(si_mesh):
+    """F1: T1's silicon behind the bottom face, oblique and conical from the air."""
+    model, problem = _si_cell(si_mesh, eps=T1_EPS, phi=LOSSY_PHI, tan_delta=T1_TAN)
+    k = np.asarray(problem.wave_vector)
+    excite = ["z_max (0, 0) TE", "z_max (0, 0) TM"]
+    return model, k, excite
+
+
+def _t1_cells(t1_cell):
+    model, k, excite = t1_cell
+    return {
+        "plain": _LossyCell(model, k, excite=excite, frequency=[F0]),
+        "fixed_angle": _LossyCell(
+            model, k, excite=excite, frequency=[F0, 0.9 * F0], fixed_angle=True
+        ),
+    }
+
+
+@pytest.mark.parametrize("kind", ["s", "power"])
+@pytest.mark.parametrize("cell", ["plain", "fixed_angle"])
+def test_the_wave_vector_gradient_over_a_lossy_silicon_matches_differences(
+    t1_cell, cell, kind
+):
+    c = _t1_cells(t1_cell)[cell]
+
+    def build(p):
+        return c.model, p
+
+    length = _kappa_length(c, build, c.k)
+    directions = [np.array([0.6, 0.8])] if cell == "fixed_angle" else [E1, E2]
+    errors = _check_lossy(c, build, c.k, directions, STEP * length, kind=kind)
+    _assert_converged(errors, f"{cell} {kind}")
+
+
+@pytest.mark.parametrize("kind", ["s", "power"])
+def test_the_real_eps_of_a_lossy_silicon_matches_differences(t1_cell, kind):
+    c = _t1_cells(t1_cell)["plain"]
+
+    def build(e):
+        return _uniform(c.model, "si", eps_r=e), c.k
+
+    length = _leaf_length(c, build, T1_EPS, "si", "eps_r")
+    errors = _check_lossy(c, build, T1_EPS, [1.0], STEP * length, kind=kind)
+    _assert_converged(errors, f"eps_r {kind}")
+
+
+@pytest.fixture(scope="module")
+def f2_lossy(f2_mesh):
+    """F2 on a silicon-like half-space medium, oblique and conical from the air."""
+    model = pc.f2(f2_mesh).with_material("sub", gfem.Material(**F2_SI))
+    k = np.asarray(
+        model.bloch_wave_vector("z_max", F0, theta=LOSSY_THETA, phi=LOSSY_PHI)
+    )
+    return _LossyCell(model, k, excite=list(F2_EXCITE), frequency=[F0])
+
+
+def _leaf_build(cell, region, prop):
+    def build(x):
+        return _uniform(cell.model, region, **{prop: x}), cell.k
+
+    return build
+
+
+def test_the_wave_vector_gradient_over_a_lossy_f2_matches_differences(f2_lossy):
+    c = f2_lossy
+
+    def build(p):
+        return c.model, p
+
+    length = _kappa_length(c, build, c.k)
+    for kind in ("s", "power"):
+        errors = _check_lossy(c, build, c.k, [E1, E2], STEP * length, kind=kind)
+        _assert_converged(errors, f"kappa {kind}")
+
+
+@pytest.mark.parametrize(
+    ("region", "prop"),
+    [("sub", "tan_delta"), ("sub", "conductivity"), ("ridge", "eps_r")],
+)
+def test_a_real_leaf_of_a_lossy_f2_matches_differences(f2_lossy, region, prop):
+    # the loss leaves of the half-space medium, and the ridge's eps_r inside the
+    # cell, which reaches the orders only through the field the ports read
+    c = f2_lossy
+    build = _leaf_build(c, region, prop)
+    x0 = float(getattr(c.model.materials[region], prop))
+    length = _leaf_length(c, build, x0, region, prop)
+    for kind in ("s", "power"):
+        errors = _check_lossy(c, build, x0, [1.0], STEP * length, kind=kind)
+        _assert_converged(errors, f"{region}.{prop} {kind}")
+
+
+def test_a_complex_eps_of_a_lossy_f2_matches_differences_along_one_and_i(f2_lossy):
+    # JAX's gradient over a complex leaf is dJ/dx - i dJ/dy: the real and the
+    # imaginary parts of eps_r are checked apart, each at its own step
+    c = f2_lossy
+    base = c.model.with_material("sub", gfem.Material(eps_r=F2_SI["eps_r"]))
+    cell = _LossyCell(
+        base, c.k, excite=c.excite, frequency=c.frequency, fixed_angle=False
+    )
+    build = _leaf_build(cell, "sub", "eps_r")
+    for direction in (1.0, 1j):
+        length = _leaf_length(
+            cell, build, F2_SI_COMPLEX, "sub", "eps_r", direction=direction
+        )
+        for kind in ("s", "power"):
+            errors = _check_lossy(
+                cell, build, F2_SI_COMPLEX, [direction], STEP * length, kind=kind
+            )
+            _assert_converged(errors, f"eps_r along {direction} {kind}")

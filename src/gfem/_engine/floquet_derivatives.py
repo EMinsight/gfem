@@ -166,8 +166,7 @@ def _zero_tangent(surface_orders: SurfaceOrders) -> ExteriorTangent:
 def _unit_tangents(primals: Sequence[Any], moved: int, value: Any) -> tuple[Any, ...]:
     """The tangents of ``primals``: ``value`` on the input ``moved``, 0 elsewhere."""
     return tuple(
-        value if i == moved else np.zeros_like(np.asarray(x, float))
-        for i, x in enumerate(primals)
+        value if i == moved else np.zeros(np.shape(x)) for i, x in enumerate(primals)
     )
 
 
