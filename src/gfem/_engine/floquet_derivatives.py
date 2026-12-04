@@ -414,7 +414,7 @@ def _surface_derivatives(
                 dC[off + 2 * o + p] = scale * t.lam_in[row, o, p] / area + extra
         for port in c.ports:
             o, p = divmod(port.column, 2)
-            if not port.propagating[n]:
+            if not port.reads[n]:
                 continue  # r = 0, d = 1: the row reads exactly 0
             de[port.index] = scale**2 * t.load[row, o, p]
             dr[port.index] = scale * t.row[row, o, p]

@@ -4279,9 +4279,42 @@ def _out_unsupported_floquet_half_space(request, material):
     model.with_material("air", material(model))
 
 
-def _complex_field(_model):
-    # e^{+i omega t}: a lossy eps_r has a negative imaginary part
-    return gfem.MaterialField(eps_r=1.0 - 0.1j)
+def _lossy_sub(model):
+    return model.with_material("sub", gfem.Material(eps_r=2.25, tan_delta=0.1))
+
+
+def _out_real_eps_of_an_absorbing_floquet_half_space(request):
+    # an absorbing half-space: the orders are not those of the lossless medium
+    model = _lossy_sub(request.getfixturevalue("floquet_cell"))
+    problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE"])
+
+    def objective(e):
+        field = gfem.MaterialField.uniform("sub", model.materials["sub"])
+        m = model.with_material("sub", dataclasses.replace(field, eps_r=e))
+        return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
+
+    jax.make_jaxpr(jax.grad(objective))(2.25)
+
+
+def _out_bloch_wave_vector_of_an_absorbing_floquet_half_space(request):
+    model = _lossy_sub(request.getfixturevalue("floquet_cell"))
+    k0 = 2 * np.pi * pc.F1_FREQUENCY / pc.C0
+
+    def objective(kx):
+        problem = gfem.Driven(
+            frequency=pc.F1_FREQUENCY,
+            excite=["R_TE"],
+            wave_vector=jnp.stack([kx, 0.0, 0.0]),
+        )
+        return jnp.sum(jnp.abs(gfem.solve(model, problem).s.values) ** 2)
+
+    jax.make_jaxpr(jax.grad(objective))(0.3 * k0)
+
+
+def _out_excited_port_behind_an_absorbing_half_space(request):
+    # the bottom port sits behind the absorbing substrate: it only reads
+    model = _lossy_sub(request.getfixturevalue("floquet_cell"))
+    gfem.solve(model, gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["T_TE"]))
 
 
 def _anisotropic_field(_model):
@@ -5257,8 +5290,28 @@ OUT_OF_SCOPE = [
         gfem.NonDifferentiableError,
         (
             r"model\.materials\['air'\]\.tan_delta: region 'air' is the half-space "
-            r"behind Floquet surface 'z_max', which stays lossless in this version"
+            r"the loss \(tan_delta\) of region 'air', the half-space behind "
+            r"Floquet surface 'z_max', has no derivative in this version"
         ),
+    ),
+    (
+        "driven x real eps_r of an absorbing Floquet port's half-space",
+        _out_real_eps_of_an_absorbing_floquet_half_space,
+        gfem.NonDifferentiableError,
+        r"eps_r of the absorbing region 'sub', the half-space behind Floquet "
+        r"surface 'z_min', has no derivative in this version",
+    ),
+    (
+        "Bloch driven x absorbing Floquet port's half-space",
+        _out_bloch_wave_vector_of_an_absorbing_floquet_half_space,
+        gfem.NonDifferentiableError,
+        r"Bloch wave vector.*absorbing half-space medium",
+    ),
+    (
+        "Floquet port x excited port behind an absorbing half-space",
+        _out_excited_port_behind_an_absorbing_half_space,
+        ValueError,
+        r"absorbing",
     ),
     *(
         (
@@ -5271,12 +5324,6 @@ OUT_OF_SCOPE = [
         )
         for what, make, error, match in (
             (
-                "complex",
-                _complex_field,
-                NotImplementedError,
-                r"region 'air' behind it has a complex eps_r\.",
-            ),
-            (
                 "anisotropic",
                 _anisotropic_field,
                 NotImplementedError,
@@ -5287,12 +5334,6 @@ OUT_OF_SCOPE = [
                 _blended_field,
                 NotImplementedError,
                 r"region 'air' behind it has a blended MaterialField\.",
-            ),
-            (
-                "dispersive",
-                _law_material,
-                NotImplementedError,
-                r"region 'air' behind it has a permittivity law\.",
             ),
         )
     ),

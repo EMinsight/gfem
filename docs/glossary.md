@@ -1019,7 +1019,7 @@ Floquet surface
   An open face of a periodic cell, closed by
   {term}`Floquet ports <Floquet port>`: a planar exterior face whose rim lies on the seams of two
   {term}`periodic pairs <Periodic pair>` spanning it, with one homogeneous,
-  lossless, isotropic medium behind it. Its ports together absorb every
+  passive, isotropic medium behind it. Its ports together absorb every
   diffraction order at any angle. See {doc}`recipes/floquet-ports`.
 
 Diffraction order
@@ -1052,8 +1052,8 @@ Jones matrix
 
 Absorptance
   The fraction of the incident power a cell dissipates: one minus the
-  reflected, transmitted and port-coupled fractions. It is defined when every
-  propagating {term}`diffraction order` has a {term}`Floquet port`. See {doc}`recipes/emissivity`.
+  reflected, transmitted and port-coupled fractions. Defined when every
+  propagating (or modelled) {term}`diffraction order` has a {term}`Floquet port`. See {doc}`recipes/emissivity`.
 
 Angle sweep
   A list of incidence directions on one {term}`Floquet surface`, each solved

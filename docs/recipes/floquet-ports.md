@@ -324,7 +324,7 @@ How gfem itself is checked: {doc}`../verification`.
 ## Limits
 
 - **The half-space.** The medium behind a Floquet face is homogeneous, isotropic
-  and lossless, or `NotImplementedError`; put lossy layers inside the cell.
+  and passive, or `NotImplementedError`; absorbing ones are read, never excited.
 - **Two pairs.** Model a 1D grating as a thin cell paired along the lines too.
 - **Which problems.** Only the uniform driven sweep, on `direct` or
   `bddc_gmres`; the adaptive sweep, PETSc, GPU, MPI, refinement and eigenmode

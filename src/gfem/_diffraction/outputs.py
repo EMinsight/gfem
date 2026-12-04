@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from gfem._boundaries import FloquetPort
     from gfem.model import Model
+    from gfem.options import SolverOptions
     from gfem.results import DrivenResult
 
 __all__ = [
@@ -58,6 +59,7 @@ def floquet_ports(
     wave_vector: ArrayLike | None = None,
     wave_vector_frequency: float | None = None,
     offset: float = 0.0,
+    options: SolverOptions | None = None,
 ) -> list[FloquetPort]:
     r"""A `gfem.FloquetPort` for every order that propagates behind a face.
 
@@ -75,6 +77,13 @@ def floquet_ports(
     sequence of wave vectors (shape ``(n, 3)``, e.g. one per angle of an angle
     sweep) declares the union of the orders over all of them.
 
+    Behind an absorbing half-space medium an evanescent order also carries
+    power across the face, so the power balance needs a port for every order
+    the solve models, not only the propagating ones. There the ports declare
+    the modelled set, which depends on ``options`` (the element ``order`` and
+    ``floquet_order_tolerance`` of the solve): pass the options the problem
+    is solved with.
+
     Args:
         model: A periodic cell (`gfem.Model`).
         surface: An open face of the cell.
@@ -88,6 +97,9 @@ def floquet_ports(
         offset: The ports' de-embedding distance, m. It may be traced by JAX:
             every port holds the one value, so the polarization pairs of an
             order share it and a coherent output reads them at one plane.
+        options: The `gfem.SolverOptions` of the solve, read only behind an
+            absorbing medium, for the orders it models; ``None`` takes the
+            defaults.
 
     Returns:
         The ports, for ``model.replace(ports=[...])``.
@@ -126,13 +138,17 @@ def floquet_ports(
         "differentiates",
     )
     found: set[tuple[int, int]] = set()
+    face = model._face(surface, who)  # noqa: SLF001
+    modelled = _modelled_finder(face, f, options)
     if wave_vector is None:
         found |= set(model.propagating_orders(surface, f))
+        found |= modelled(None)
     else:
         k = _wave_vectors(wave_vector)
         if wave_vector_frequency is None:
             for w in k:
                 found |= set(model.propagating_orders(surface, f, wave_vector=w))
+                found |= modelled(w)
         else:
             f0 = wave_vector_frequency
             ok = isinstance(f0, (int, float, np.integer, np.floating)) and not (
@@ -151,6 +167,7 @@ def floquet_ports(
                             surface, [fi], wave_vector=w * (fi / f0)
                         )
                     )
+                found |= modelled(w[None] * (f[:, None] / f0))
     return [
         FloquetPort(
             f"{surface} ({m}, {n}) {pol}",
@@ -162,6 +179,33 @@ def floquet_ports(
         for m, n in sort_orders(found)
         for pol in ("TE", "TM")
     ]
+
+
+def _modelled_finder(face: Any, f: np.ndarray, options: Any) -> Any:
+    """``wave_vector -> orders`` the solve models behind ``face``; none if lossless.
+
+    Behind a lossless medium only the propagating orders carry power, and
+    `gfem.Model.propagating_orders` finds them; behind an absorbing one the
+    modelled orders do, as `gfem._floquet.modelled_orders` truncates them.
+    """
+    from gfem._floquet import modelled_orders
+    from gfem.options import SolverOptions
+
+    if not face.may_absorb:
+        return lambda _w: set()
+    options = SolverOptions() if options is None else options
+
+    def find(w: Any) -> set[tuple[int, int]]:
+        found = modelled_orders(
+            face,
+            f,
+            w,
+            tolerance=options.floquet_order_tolerance,
+            cap=face.cap(options.order),
+        )
+        return set(found.orders)
+
+    return find
 
 
 def _wave_vectors(wave_vector: ArrayLike) -> np.ndarray:
@@ -267,7 +311,8 @@ class PowerBalance:
     r"""The reflected, transmitted, coupled and absorbed power for one incidence.
 
     Fractions of the incident power. ``absorptance`` is
-    :math:`1 - R - T - \text{coupled}` exactly.
+    :math:`1 - R - T - \text{coupled}` exactly. Behind an absorbing half-space
+    medium it counts the power absorbed between the faces' reference planes.
 
     Attributes:
         frequency: ``(n_freq,)`` Hz.
@@ -687,7 +732,10 @@ def check_complete(cell: Cell) -> jax.Array | None:
     r"""Raise unless every propagating (order, polarization) has a port.
 
     Per frequency, at the Bloch wave vector recovered from the declared
-    orders: :math:`k_t = \kappa_{(m,n)} - m b_1 - n b_2`.
+    orders: :math:`k_t = \kappa_{(m,n)} - m b_1 - n b_2`. Behind an absorbing
+    half-space medium every order the solve modelled needs a port too (the
+    result's ``modelled_orders``), because an evanescent order carries power
+    across the face there.
 
     With the declared orders traced by JAX (a traced wave vector, or a result
     that entered `jax.jit` as an argument) the orders that propagate are
@@ -729,8 +777,19 @@ def _check_complete(cell: Cell, places: Sequence[Any], kappas: Sequence[Any]) ->
         b1, b2 = cell.face(surface).reciprocal
         kt = np.asarray(kappa, float) - d0.order[0] * b1 - d0.order[1] * b2
         declared = {(d.order, d.polarization) for d in ports}
+        # behind an absorbing medium an evanescent order also carries power
+        # across the face: the solve's modelled orders all need a port
+        modelled = (
+            set(dict(cell.results[0].modelled_orders).get(surface, ()))
+            if cell.face(surface).may_absorb
+            else set()
+        )
         for i, f in enumerate(freqs):
-            for o in cell.model.propagating_orders(surface, f, wave_vector=kt[i]):
+            needed = {
+                *cell.model.propagating_orders(surface, f, wave_vector=kt[i]),
+                *modelled,
+            }
+            for o in sorted(needed):
                 for pol in ("TE", "TM"):
                     if (o, pol) not in declared:
                         missing.setdefault((surface, o, pol), set()).add(i)
@@ -884,7 +943,12 @@ def power_balance(
     absorbed. So at every frequency, at the Bloch wave vector recovered from
     the declared orders, every propagating (order, polarization) of every
     Floquet surface of the result must have a port; grazing orders are not
-    required. `gfem.diffraction.floquet_ports` declares them all.
+    required. `gfem.diffraction.floquet_ports` declares them all. Behind an
+    absorbing half-space medium the absorptance counts the power absorbed
+    between the cell's faces, the reference planes being the faces: every
+    order the solve modelled needs a port (an evanescent order carries power
+    across the face there), `gfem.diffraction.floquet_ports` declares them
+    with ``options=``, and a port offset other than 0 is refused.
 
     Args:
         result: A `gfem.DrivenResult` of a model with Floquet ports, or a
@@ -899,8 +963,10 @@ def power_balance(
 
     Raises:
         TypeError: As for `efficiencies`.
-        ValueError: As for `efficiencies`, and a propagating (order,
-            polarization) without a Floquet port.
+        ValueError: As for `efficiencies`, a propagating (order,
+            polarization) without a Floquet port (behind an absorbing medium,
+            a modelled one), and a nonzero or traced port offset on a surface
+            behind an absorbing medium.
         NonDifferentiableError: ``polarization`` is traced.
 
     Under `jax.jit` with traced diffraction orders (a traced wave vector, or a
@@ -919,6 +985,27 @@ def power_balance(
     )
 
 
+def _check_lossy_offsets(cell: Cell) -> None:
+    r"""Refuse a nonzero or traced offset on a surface behind an absorbing medium.
+
+    The offset multiplies a port's wave by :math:`e^{\gamma\ell}` with
+    :math:`\mathrm{Re}\,\gamma>0`, which scales the power of the wave
+    while the medium absorbs part of it between the plane and the face: the
+    sum of :math:`|S|^2` no longer counts the power of the cell.
+    """
+    for name in cell.floquet:
+        surface = cell.info[name].surface
+        offset = cell.offsets.get(name, 0.0)
+        if cell.face(surface).may_absorb and (is_traced(offset) or offset != 0):
+            raise ValueError(
+                f"{cell.who}: Floquet port {name!r} on {surface!r} is referred to a "
+                "plane away from the face, in a medium that absorbs: the factor that "
+                "moves the plane changes the wave's power while the medium absorbs "
+                "part of it, so R + T + A would not add to 1. Solve with offset=0 on "
+                "this surface, or read the S-parameters."
+            )
+
+
 def balance_of(
     who: str,
     result: Any,
@@ -932,6 +1019,7 @@ def balance_of(
     cell = cell_of(result, model, who)
     order = check_order(order, who)
     inc = incidence_of(cell, surface, polarization, order)
+    _check_lossy_offsets(cell)
     zero = check_complete(cell)
     from gfem._boundaries import LumpedPort
 

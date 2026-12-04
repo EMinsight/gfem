@@ -2520,23 +2520,36 @@ class DrivenRule:
         )
 
     def _half_space_unsupported(self, kind: tuple) -> str | None:
-        """Why the loss of a Floquet half-space cannot be differentiated, or ``None``.
+        """Why a Floquet half-space's medium cannot be differentiated, or ``None``.
 
-        The real eps_r and mu_r of the region behind a Floquet surface differentiate
-        (`_add_medium_terms`). Its loss (``tan_delta``, ``conductivity``) does
-        not: the orders are plane waves of a lossless medium, and the power
-        normalization by a real impedance has no analytic continuation off it.
+        The real eps_r and mu_r of a lossless region behind a Floquet surface
+        differentiate (`_add_medium_terms`). The loss of the region
+        (``tan_delta``, ``conductivity``), its eps_r and mu_r once it absorbs,
+        and the parameters of a permittivity law do not: the backward pass
+        differentiates the orders of a lossless medium, and a complex medium
+        or one that follows a law is not that function.
         """
-        if kind[0] != "material" or kind[1] not in self.half_spaces:
-            return None
-        if kind[2] not in ("tan_delta", "conductivity"):
+        if kind[0] not in ("material", "law") or kind[1] not in self.half_spaces:
             return None
         surface = self.half_spaces[kind[1]][0]
+        face = self.orders[surface].face if surface in self.orders else None
+        lossy = face is not None and face.may_absorb
+        if kind[0] == "material" and kind[2] in ("tan_delta", "conductivity"):
+            what = f"the loss ({kind[2]}) of region {kind[1]!r}"
+        elif lossy:
+            what = (
+                f"the permittivity law's parameters of region {kind[1]!r}"
+                if kind[0] == "law"
+                else f"{kind[2]} of the absorbing region {kind[1]!r}"
+            )
+        else:
+            return None
         return (
-            f"region {kind[1]!r} is the half-space behind Floquet surface "
-            f"{surface!r}, which stays lossless in this version: its diffraction "
-            "orders are plane waves of a lossless medium, so its loss has no "
-            "derivative; build its MaterialField from eps_r and mu_r alone"
+            f"{what}, the half-space behind Floquet surface {surface!r}, has no "
+            "derivative in this version: the diffraction orders of an absorbing "
+            "medium are plane waves of a complex index, which the derivative of "
+            "the orders does not cover; build its MaterialField from real eps_r "
+            "and mu_r, or wrap the input in jax.lax.stop_gradient"
         )
 
     def _wave_vector_unsupported(self) -> str | None:
@@ -2547,6 +2560,12 @@ class DrivenRule:
         """
         what = "gradients with respect to the Bloch wave vector are not verified "
         remedy = "; wrap problem.wave_vector in jax.lax.stop_gradient"
+        if any(t.face.may_absorb for t in self.orders.values()):
+            return (
+                f"{what}with a Floquet surface behind an absorbing half-space "
+                "medium in this version: the derivative of the diffraction orders "
+                f"covers a lossless medium only{remedy}"
+            )
         if self.comm is not None:
             return (
                 f"{what}under MPI ranks in this version: the entry-wise derivative "
@@ -4376,6 +4395,9 @@ class DrivenRule:
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
             diffraction_orders=self._diffraction_orders(out.rows),
+            modelled_orders=tuple(
+                (surface, tuple(table.orders)) for surface, table in self.orders.items()
+            ),
             **self._source_leaves(out),
         )
         return result._build_offsets()  # noqa: SLF001

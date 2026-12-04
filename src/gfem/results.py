@@ -2882,6 +2882,13 @@ class DrivenResult:
             polarization source gives the field, W, ``(n_freq,)``, by source
             name (`gfem.conventions`, Point dipoles). Empty without them, or
             with ``Driven(source_fields=False)``.
+        modelled_orders: ``(surface, orders)`` of each Floquet surface: the
+            diffraction orders that the solve modelled behind it, sorted as
+            `gfem.Model.propagating_orders` sorts them. Behind an absorbing
+            half-space medium an evanescent order also carries power across
+            the face, so the modelled set is wider than the propagating one
+            and `gfem.diffraction.power_balance` needs a port for each.
+            Static; empty without Floquet ports.
 
     On a 2D model (a mesh of dimension 2, `gfem.conventions`) every port is
     fed 1 W/m time-averaged incident power per metre along :math:`z`, and S is
@@ -2905,6 +2912,7 @@ class DrivenResult:
     sources: Mapping[str, Source] = dataclasses.field(default_factory=dict)
     port_waves: jax.Array | None = None
     emitted_power: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
+    modelled_orders: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] = ()
     #: ``(row of s.frequency, excited port)`` of each kept field: static, so a
     #: traced frequency labels the fields through ``s``. ``kept`` reads it.
     _kept: tuple[tuple[int, str], ...] = dataclasses.field(

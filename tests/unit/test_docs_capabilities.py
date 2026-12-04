@@ -449,10 +449,13 @@ HALF_SPACE_RAISES = {
         "NotImplementedError"
     ),
     "driven x loss of a Floquet port's half-space": "NonDifferentiableError",
-    "Floquet port x complex half-space": "NotImplementedError",
+    "driven x real eps_r of an absorbing Floquet port's half-space": (
+        "NonDifferentiableError"
+    ),
+    "Bloch driven x absorbing Floquet port's half-space": "NonDifferentiableError",
+    "Floquet port x excited port behind an absorbing half-space": "ValueError",
     "Floquet port x anisotropic half-space": "NotImplementedError",
     "Floquet port x blended half-space": "NotImplementedError",
-    "Floquet port x dispersive half-space": "NotImplementedError",
     **{
         f"{who} x traced medium behind a Floquet face": "NonDifferentiableError"
         for who in (

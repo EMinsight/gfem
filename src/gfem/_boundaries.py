@@ -1091,7 +1091,10 @@ class FloquetPort:
     It sits on an open face of a periodic cell (a Floquet surface): an
     exterior planar face whose rim lies on the seams of two `Periodic` pairs
     whose translations :math:`a_1`, :math:`a_2` span the face, with one
-    homogeneous lossless isotropic medium behind it. The order :math:`(m, n)`
+    homogeneous isotropic passive medium behind it, lossless or absorbing (a
+    port behind an absorbing one reads the wave and is not excited: its
+    surface is a measurement face, with the light entering from the cell's
+    other face). The order :math:`(m, n)`
     is the plane wave with in-plane wave vector
     :math:`\kappa = k_t + m b_1 + n b_2`
     (:math:`b_i \cdot a_j = 2\pi \delta_{ij}`, :math:`k_t` the problem's
@@ -1115,7 +1118,9 @@ class FloquetPort:
         offset: De-embedding distance in m, >= 0, along the face normal. A
             design input: S differentiates with respect to it, through the
             factor :math:`e^{\gamma\ell}` of the de-embedding, with
-            :math:`\gamma = 0` for an order that does not propagate.
+            :math:`\gamma` complex behind an absorbing medium, and
+            :math:`\gamma = 0` for an order that does not propagate behind a
+            lossless one (a row that reads no power).
 
     Raises:
         TypeError: ``name`` or ``surface`` is not a string, or ``order`` is

@@ -562,20 +562,26 @@ RAISES_LABELS = {
     ),
     "driven x loss of a Floquet port's half-space": (
         "Driven S-parameters, with respect to the loss tangent or the "
-        "conductivity of the half-space behind a Floquet port (its orders are "
-        "plane waves of a lossless medium)"
+        "conductivity of the half-space behind a Floquet port"
     ),
-    "Floquet port x complex half-space": (
-        "A Floquet port with a complex `eps_r` or `mu_r` behind its face"
+    "driven x real eps_r of an absorbing Floquet port's half-space": (
+        "Driven S-parameters, with respect to the `eps_r` or `mu_r` of an "
+        "absorbing half-space behind a Floquet port, or the parameters of its "
+        "permittivity law"
+    ),
+    "Bloch driven x absorbing Floquet port's half-space": (
+        "Driven S-parameters, with respect to the Bloch wave vector, with an "
+        "absorbing half-space behind a Floquet port"
+    ),
+    "Floquet port x excited port behind an absorbing half-space": (
+        "A Floquet port behind an absorbing half-space as the excited port "
+        "(light enters from another face)"
     ),
     "Floquet port x anisotropic half-space": (
         "A Floquet port with an anisotropic medium behind its face"
     ),
     "Floquet port x blended half-space": (
         "A Floquet port with a blended `MaterialField` behind its face"
-    ),
-    "Floquet port x dispersive half-space": (
-        "A Floquet port with a permittivity law behind its face"
     ),
     "Model.propagating_orders x traced medium behind a Floquet face": (
         "`gfem.Model.propagating_orders`, with the medium behind the face traced"

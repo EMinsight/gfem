@@ -1026,7 +1026,6 @@ for _cls in (
     SteadyThermal,
     LumpedPort,
     FloquetPort,
-    DiffractionOrderResult,
     NetworkParameters,
     SweepInfo,
     Eigenmode,
@@ -1122,8 +1121,10 @@ _codec.register(
         "sources": {},
         "port_waves": None,
         "emitted_power": {},
+        "modelled_orders": (),
     },
 )
+_codec.register(DiffractionOrderResult, omitted={"reads": None})
 for _cls in (
     PlaneWave,
     GaussianBeam,
