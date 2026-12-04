@@ -177,9 +177,6 @@ down ramp: radiated or absorbed 20 % of the input
 4.5e+06 W/m is 0.99 W in a 220 nm film
 ```
 
-The figure plots the transmission along the curve, the ramps' states on it,
-and the turning points:
-
 :::{recipe-figure} kerr-ring-bistability
 ```python
 curve_mw = np.asarray(result.curve_power) * 1e-6  # W/m -> MW/m
@@ -211,6 +208,9 @@ ax.legend(loc="lower left")
 plt.show()
 ```
 :::
+
+The figure plots the transmission along the curve, the ramps' states on it,
+and the turning points.
 
 ## What the powers mean
 
