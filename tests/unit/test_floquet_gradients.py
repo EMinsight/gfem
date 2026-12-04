@@ -1508,3 +1508,183 @@ def test_a_complex_eps_of_a_lossy_f2_matches_differences_along_one_and_i(f2_loss
                 cell, build, F2_SI_COMPLEX, [direction], STEP * length, kind=kind
             )
             _assert_converged(errors, f"eps_r along {direction} {kind}")
+
+
+# --- F3: a film on glass under F2, against fourth-order differences -------------------
+
+#: F3's stack beyond the substrate face (z_min): the face layer (the substrate,
+#: eps 2.25) continues `F3_T0` below the face, then a film of eps 4 of
+#: `F3_FILM`, then a half-space medium of eps 1. 30 degrees puts no order's
+#: in-plane wave number inside the film's guided window (1.5 k0 to 2 k0), the
+#: nearest being (1, 0) at 1.333 k0 and (2, 0) at 2.167 k0 (`_f3_length`).
+F3_T0, F3_FILM = 0.1 * UM, 0.15 * UM
+F3_THETA = math.radians(30.0)
+F3_EXCITE = ("z_max (0, 0) TE", "z_min (0, 0) TE")
+
+
+def _f3_layers():
+    return [
+        gfem.Material(eps_r=1.0),
+        gfem.Material(eps_r=4.0),
+        gfem.Material(eps_r=pc.F1_EPS_SUB),
+    ]
+
+
+class _F3Cell:
+    """F3 at the design point: its solves, memoized, and one functional of S.
+
+    The design is ``(kappa_x, planes, dz)``: the Bloch wave vector's x
+    component (rad/m), the two interfaces' heights (m, the film's far side
+    first) and a rigid motion of the substrate face's nodes along z (m).
+    """
+
+    def __init__(self, mesh):
+        layers = _f3_layers()
+        self.layers = layers
+        self.planes0 = np.array([-(F3_T0 + F3_FILM), -F3_T0])
+        base = pc.f2(mesh, ports=[])
+        first = base.replace(background=gfem.Background(layers, self.planes0))
+        self.k = np.asarray(first.bloch_wave_vector("z_max", F0, theta=F3_THETA))
+        ports = [
+            port
+            for surface in ("z_max", "z_min")
+            for port in dif.floquet_ports(
+                first, surface, F0, wave_vector=self.k, options=SERIAL
+            )
+        ]
+        self.model = base.replace(ports=ports)
+        self.face = np.flatnonzero(np.asarray(mesh.imported_nodes)[:, 2] == 0.0)
+        rng = np.random.default_rng(11)
+        shape = (len(F3_EXCITE), len(ports))
+        self.w = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        self.w2 = rng.standard_normal(shape)
+        self._memo: dict = {}
+
+    def solve(self, kx, planes, dz):
+        key = None
+        if not any(isinstance(v, jax.core.Tracer) for v in (kx, planes, dz)):
+            key = (float(kx), tuple(map(float, planes)), float(dz))
+            if key in self._memo:
+                return self._memo[key]
+        model = self.model.replace(
+            background=gfem.Background(self.layers, interfaces=planes)
+        )
+        nodes = jnp.asarray(model.mesh.nodes).at[self.face, 2].add(dz)
+        moved = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(model.mesh), [nodes]
+        )
+        problem = gfem.Driven(
+            F0,
+            wave_vector=jnp.stack([kx, jnp.asarray(self.k[1]), 0.0 * kx]),
+            excite=list(F3_EXCITE),
+        )
+        s = gfem.solve(model.replace(mesh=moved), problem, options=SERIAL).s.values
+        out = jnp.sum(jnp.real(self.w * s)) + jnp.sum(self.w2 * jnp.abs(s) ** 2)
+        if key is not None:
+            self._memo[key] = out
+        return out
+
+    def x0(self):
+        return jnp.asarray(self.k[0]), jnp.asarray(self.planes0), jnp.asarray(0.0)
+
+    def length_k(self):
+        """L for the wave vector: the nearest of the layers' k and the orders' kappa."""
+        table = _floquet.order_table(
+            self.model.replace(
+                background=gfem.Background(self.layers, interfaces=self.planes0)
+            ),
+            [F0],
+            [(self.k[0], self.k[1], 0.0)],
+            SERIAL,
+        )["z_min"]
+        kappa = table.exterior_inputs[0][0]
+        k0 = table.exterior_inputs[1][0]
+        eps = np.real(table.layers[0][0][0])
+        waves = k0 * np.sqrt(eps)
+        return float(np.abs(waves[None, :] - kappa[:, None]).min()), table
+
+    def length_height(self, table):
+        r"""L for a height: :math:`1/(2\max|\gamma_j|)` over layers and orders.
+
+        S carries :math:`e^{\pm2\gamma_jt_j}` of each layer, so a unit of length
+        in it is the wavelength of the phase :math:`2\gamma`; a guided pole is
+        none of them (no order inside the film's window, `F3_THETA`).
+        """
+        kappa = table.exterior_inputs[0][0]
+        k0 = table.exterior_inputs[1][0]
+        eps = np.real(table.layers[0][0][0])
+        gamma = np.sqrt(np.abs(kappa[:, None] ** 2 - k0**2 * eps[None, :]))
+        return 1.0 / (2.0 * float(gamma.max()))
+
+
+@pytest.fixture(scope="module")
+def f3_cell(tmp_path_factory):
+    return _F3Cell(pc.f2_mesh(tmp_path_factory.mktemp("f3")))
+
+
+@pytest.fixture(scope="module")
+def f3_gradient(f3_cell):
+    x0 = f3_cell.x0()
+    grad = jax.grad(f3_cell.solve, argnums=(0, 1, 2))(*x0)
+    return [np.asarray(g) for g in grad]
+
+
+def _f3_fd(cell, along, h):
+    """Fourth-order difference along ``along`` (a function of the step) at h."""
+    return derivative(lambda t: cell.solve(*along(t)), jnp.asarray(0.0), 1.0, h)
+
+
+def _f3_along(cell, kappa=0.0, planes=(0.0, 0.0), dz=0.0):
+    x0 = cell.x0()
+    d = (kappa, np.asarray(planes, float), dz)
+
+    def move(t):
+        return (x0[0] + t * d[0], x0[1] + t * jnp.asarray(d[1]), x0[2] + t * d[2])
+
+    return move
+
+
+# The error of a fourth-order difference of step h is a t^4 + 1.5 delta / t, with
+# t = h / L (L the scale of each input below), a ~ 0.64 and delta 2e-15 on one
+# serial thread: at STEP t = 2e-3 the truncation is 1e-11 and the round-off
+# 1.5e-12, both under the 1e-8 gate relative to the gradient's largest entry.
+def test_the_wave_vector_gradient_over_a_film_matches_differences(f3_cell, f3_gradient):
+    length, _ = f3_cell.length_k()
+    fd = _f3_fd(f3_cell, _f3_along(f3_cell, kappa=1.0), STEP * length)
+    assert abs(float(f3_gradient[0]) - fd) < GATE * abs(fd)
+
+
+@pytest.mark.parametrize("plane", [0, 1], ids=["far side of the film", "face layer"])
+def test_a_film_interface_height_matches_differences(f3_cell, f3_gradient, plane):
+    _, table = f3_cell.length_k()
+    d = np.zeros(2)
+    d[plane] = 1.0
+    fd = _f3_fd(
+        f3_cell, _f3_along(f3_cell, planes=d), STEP * f3_cell.length_height(table)
+    )
+    scale = max(abs(f3_gradient[1]))
+    assert abs(float(f3_gradient[1][plane]) - fd) < GATE * scale
+
+
+def test_a_translation_of_the_face_matches_differences_and_needs_both_terms(
+    f3_cell, f3_gradient
+):
+    # the full gradient of the face's height: the node term (the face's
+    # projections follow the nodes) plus the term of the film's distance to it,
+    # which is minus the sum of the interfaces' (sliding the stack with the face
+    # leaves every length alone)
+    _, table = f3_cell.length_k()
+    h = STEP * f3_cell.length_height(table)
+    fd = _f3_fd(f3_cell, _f3_along(f3_cell, dz=1.0), h)
+    total = float(f3_gradient[2])
+    assert abs(total - fd) < GATE * abs(fd)
+    height = -float(f3_gradient[1].sum())
+    node = total - height
+    # each term alone is far from the difference: dropping either fails
+    assert abs(height) > 1e-2 * abs(fd)
+    assert abs(node) > 1e-2 * abs(fd)
+    # the node term alone is the derivative of the face moved with the whole
+    # stack, computed without the interface terms
+    slide = _f3_along(f3_cell, planes=(1.0, 1.0), dz=1.0)
+    together = _f3_fd(f3_cell, slide, h)
+    assert abs(node - together) < GATE * max(abs(node), abs(together))
