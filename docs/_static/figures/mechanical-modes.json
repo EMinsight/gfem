@@ -8,8 +8,8 @@
  "alt": "Vertical displacement of the first mode of a 0.5 um thick glass plate (974.6 MHz, wavenumber 2 rad per um along the guide) over one period: the 3 um suspended film moves up and down as a whole between the two clamped frames, and the warped outline shows the motion enlarged",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (nm)"
   },
   {
    "x": null,
@@ -44,14 +44,16 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -0.9999999999999999,
-   "vmax": 0.9999999999999999,
+   "vmin": -1.0,
+   "vmax": 1.0,
    "norm": "linear",
-   "data_max": 0.9999999999999999,
+   "data_max": 1.0,
    "complex": true,
    "decades_span": null,
    "floor": null,
-   "label": "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u|$"
+   "label": "$\\mathrm{Re}\\,u_y\\,/\\,\\max|u|$",
+   "drawn_vmin": -1.0,
+   "drawn_vmax": 1.0
   }
  ],
  "vectors": [],
@@ -65,5 +67,13 @@
    1200,
    364
   ]
+ },
+ "sources": {
+  "code": "b81ffa6e0a5cb7e0ce15c0fbc898d30a4b9b23eb337714e00f396e624cc26058",
+  "draw": "f7684041421eb1f367ee4d75a1485d20c0c117298c0b6765ed27810ef932d7f4",
+  "script": "034a77f5f27bf369cf0b0efbd68b692f78d222750cad178c5aa52fc205544558",
+  "files": {
+   "docs/recipes/plate_section.py": "ce8a9af895d6988aaaf8171c500bc81b3d211845f3fd1ca11e8c263fa9832c0a"
+  }
  }
 }

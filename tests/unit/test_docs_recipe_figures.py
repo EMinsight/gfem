@@ -1684,7 +1684,7 @@ def test_encode_writes_a_faststart_h264_clip_of_even_size_and_is_repeatable(
 
 
 def _loop_figure(mpl, frames):
-    """A figure of a complex map and its `gfem.plot.loop`, ``frames`` frames."""
+    """A figure of a complex map and its `gfem.plot.loop` of ``frames`` frames (or none)."""
     import matplotlib.pyplot as plt
 
     import gfem
@@ -1702,7 +1702,7 @@ def _loop_figure(mpl, frames):
     )
     fig = plt.figure(figsize=(mpl.WIDTH_IN, 2.5), layout="constrained")
     image = gfem.plot.field(sample, ax=fig.subplots())
-    return fig, gfem.plot.loop(image, frames=frames)
+    return fig, None if frames is None else gfem.plot.loop(image, frames=frames)
 
 
 def test_the_saver_encodes_the_animation_of_gfem_plot_loop_in_both_themes(
@@ -1735,7 +1735,7 @@ def test_the_poster_of_a_loop_is_the_still_a_figure_without_a_loop_gets(mpl, tmp
     pytest.importorskip("imageio_ffmpeg")
     fig, animation = _loop_figure(mpl, 4)
     mpl.Saver("loop", tmp_path)(fig, alt="A map.", frames=animation)
-    still, _ = _loop_figure(mpl, 4)
+    still, _ = _loop_figure(mpl, None)
     mpl.Saver("still", tmp_path)(still, alt="A map.")
     # the same drawing at frame 0 through the same renderer: the same bytes
     for theme in ("light", "dark"):
