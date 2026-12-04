@@ -42,9 +42,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
+from jax.custom_derivatives import SymbolicZero
 
 from gfem._boundaries import Absorbing, FloquetPort, Periodic, surfaces_of
-from gfem._checks import is_traced
+from gfem._checks import host_zero, is_traced
 from gfem._domain import physics_of
 from gfem._floquet_exterior import (
     ExteriorScalars,
@@ -313,7 +314,10 @@ def _lossy_rows(  # noqa: PLR0917
         n2 = k1**2 + k2**2
         norm = xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
         g2 = n2 - k[:, None] ** 2
-    # a zero imaginary part is +0: the root takes the upper side of its cut
+    # a zero imaginary part is +0: the root takes the upper side of its cut.
+    # This drops the tangent of Im g2 where Im g2 = 0, that is at zero loss
+    # only, where a loss or complex leaf's gradient is refused on the host
+    # (`_lossy_set_guard`)
     g2 = xp.where(xp.imag(g2) == 0, xp.real(g2) + 0j, g2)
     vanishing = g2 == 0
     gamma = xp.where(vanishing, 0j, xp.sqrt(xp.where(vanishing, 1.0, g2) + 0j))
@@ -679,20 +683,25 @@ class FloquetFace:
         cannot hold. Real, scalar-like arrays where the medium cannot absorb
         (`may_absorb`), complex ``(n_f,)`` ones otherwise.
 
+        A loss leaf or a complex leaf differentiates only where the medium
+        loses strictly, :math:`\mathrm{Im}(\varepsilon\mu)<0` at every
+        frequency; elsewhere its gradient is refused on the host
+        (`_lossy_set_guard`), as the solve's own backward refuses it.
+
         Args:
             frequency: Hz, concrete.
         """
         f = np.atleast_1d(np.asarray(frequency, float))
         if not self.may_absorb:
             return jnp.asarray(self.eps_r), jnp.asarray(self.mu_r)
-        eps = np.asarray(self.law(f)) if self.law is not None else self.eps_r
-        eps = jnp.asarray(eps, complex)
-        eps = eps * (1 - 1j * jnp.asarray(self.tan_delta))
-        eps = eps - 1j * jnp.asarray(self.conductivity) / (
-            const.epsilon_0 * 2 * np.pi * jnp.asarray(f)
+        base = np.asarray(self.law(f)) if self.law is not None else self.eps_r
+        guarded = _lossy_set_guard(self.region, self.surface, f)
+        return guarded(
+            jnp.asarray(base),
+            jnp.asarray(self.mu_r),
+            jnp.asarray(self.tan_delta),
+            jnp.asarray(self.conductivity),
         )
-        mu = jnp.asarray(self.mu_r, complex)
-        return jnp.broadcast_to(eps, f.shape), jnp.broadcast_to(mu, f.shape)
 
     def traced_index(self, frequency: Any) -> Any:
         r"""`index_at` on JAX arrays: a traced loss stays a function of its value.
@@ -1155,6 +1164,100 @@ def _medium_values(  # noqa: PLR0917
     if np.iscomplexobj(mu) and not np.any(mu.imag):
         mu = mu.real
     return eps, mu
+
+
+def zero_loss_refusal(prop: str, region: str, surface: str) -> str:
+    """Why a loss or complex leaf of a half-space has no derivative at zero loss."""
+    return (
+        f"the {prop} of region {region!r}, the half-space behind Floquet surface "
+        f"{surface!r}, has no derivative where the medium does not lose at every "
+        "frequency: at zero loss the medium sits on the edge of the passive set, "
+        "where the orders' rows grow as the square root of the loss and a "
+        "propagating order's gamma jumps across the branch cut of its root, so "
+        "the derivative is not defined. Give the medium a loss (tan_delta or "
+        "conductivity above 0) at every frequency, or wrap the input in "
+        "jax.lax.stop_gradient"
+    )
+
+
+#: The leaves of a half-space medium, in the order `_lossy_set_guard` takes them.
+_GUARDED_LEAVES = ("eps_r", "mu_r", "tan_delta", "conductivity")
+
+
+def _lossy_set_guard(region: str, surface: str, frequency: np.ndarray) -> Any:
+    r"""``(eps_r, mu_r, tan_delta, conductivity) -> (eps, mu)``, refused at zero loss.
+
+    :math:`\varepsilon=\varepsilon_r(1-i\tan\delta)-i\sigma/(\varepsilon_0\omega)`
+    and :math:`\mu=\mu_r`, ``(n_f,)`` complex each, as a ``jax.custom_vjp``
+    whose backward is JAX's own derivative of that formula. Where the
+    cotangent is not zero and the perturbed leaves include a loss leaf or a
+    complex :math:`\varepsilon_r` or :math:`\mu_r`, the backward also checks
+    on the host that :math:`\mathrm{Im}(\varepsilon\mu)<0` at every frequency
+    and raises `gfem.NonDifferentiableError` otherwise.
+
+    At zero loss :math:`\gamma^2=\kappa^2-k_0^2\varepsilon\mu` of a
+    propagating order is on the cut of the principal root: the lossy side
+    gives :math:`\gamma\to i\beta`, the gain side :math:`-i\beta`, so its
+    derivative along the loss is one-sided at best. The order rows also take
+    a zero imaginary part of :math:`\gamma^2` as :math:`+0`, which drops the
+    loss's tangent there, so without this check the derivative would be a
+    silent zero.
+
+    Args:
+        region: The region behind the face (named in the refusal).
+        surface: The Floquet surface (named in the refusal).
+        frequency: ``(n_f,)`` Hz, concrete.
+    """
+    shape = frequency.shape
+    omega_eps0 = const.epsilon_0 * 2 * np.pi * jnp.asarray(frequency)
+
+    def values(eps_r: Any, mu_r: Any, tan_delta: Any, conductivity: Any) -> Any:
+        eps = jnp.asarray(eps_r, complex) * (1 - 1j * tan_delta)
+        eps = eps - 1j * conductivity / omega_eps0
+        mu = jnp.asarray(mu_r, complex)
+        return jnp.broadcast_to(eps, shape), jnp.broadcast_to(mu, shape)
+
+    state: dict[str, tuple[str, ...]] = {}
+
+    @jax.custom_vjp
+    def guarded(eps_r: Any, mu_r: Any, tan_delta: Any, conductivity: Any) -> Any:
+        return values(eps_r, mu_r, tan_delta, conductivity)
+
+    def fwd(*leaves: Any) -> tuple[Any, Any]:
+        primals = tuple(x.value for x in leaves)
+        # a loss leaf, or a complex leaf moved along i, leaves the medium's
+        # passive set at zero loss
+        state["strict"] = tuple(
+            name
+            for name, x in zip(_GUARDED_LEAVES, leaves, strict=True)
+            if x.perturbed
+            and (name in ("tan_delta", "conductivity") or jnp.iscomplexobj(x.value))
+        )
+        return values(*primals), primals
+
+    def bwd(primals: Any, cotangents: Any) -> tuple[Any, ...]:
+        if all(isinstance(ct, SymbolicZero) for ct in cotangents):
+            return tuple(jnp.zeros_like(x) for x in primals)
+        live = tuple(
+            jnp.zeros(shape, complex) if isinstance(ct, SymbolicZero) else ct
+            for ct in cotangents
+        )
+        _, pullback = jax.vjp(values, *primals)
+        grads = pullback(live)
+        if not state["strict"]:
+            return grads
+        prop = state["strict"][0]
+
+        def check(eps: np.ndarray, mu: np.ndarray) -> np.float64:
+            if not np.all((np.asarray(eps) * np.asarray(mu)).imag < 0):
+                raise NonDifferentiableError(zero_loss_refusal(prop, region, surface))
+            return np.float64(0.0)
+
+        zero = host_zero(lambda m: check(*m), values(*primals))
+        return tuple(g + zero.astype(g.dtype) for g in grads)
+
+    guarded.defvjp(fwd, bwd, symbolic_zeros=True)
+    return guarded
 
 
 def _passivity(eps: np.ndarray, mu: np.ndarray) -> str:

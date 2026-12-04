@@ -52,7 +52,12 @@ from gfem._engine.floquet_ports import (
     projections,
 )
 from gfem._engine.mesh import EngineMesh
-from gfem._floquet import POLARIZATIONS, ZERO_KAPPA_RTOL, SurfaceOrders
+from gfem._floquet import (
+    POLARIZATIONS,
+    ZERO_KAPPA_RTOL,
+    SurfaceOrders,
+    zero_loss_refusal,
+)
 from gfem._floquet_exterior import ExteriorTangent, exterior_jvp
 from gfem._linalg.base import free_mask
 from gfem.errors import NonDifferentiableError
@@ -499,13 +504,7 @@ def medium_derivatives(
         )
         if not np.all((eps * mu).imag < 0):
             raise NonDifferentiableError(
-                f"the {prop} of region {face.region!r}, the half-space behind "
-                f"Floquet surface {face.surface!r}, has no derivative where the "
-                "medium does not lose at every frequency: at zero loss the "
-                "orders' rows grow as the square root of the loss, so the "
-                "derivative is infinite. Give the medium a loss (tan_delta or "
-                "conductivity above 0) at every frequency, or wrap the input "
-                "in jax.lax.stop_gradient"
+                zero_loss_refusal(prop, face.region, face.surface)
             )
     _guard_grazing(
         surface_orders,

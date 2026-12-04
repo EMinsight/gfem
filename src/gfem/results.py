@@ -1728,7 +1728,11 @@ class DiffractionOrderResult:
     Bloch wave vector :math:`\mathbf k_t`, ``wave_vector``, ``gamma``, ``theta``
     and ``phi`` differentiate; with respect to the half-space medium (a uniform
     `gfem.MaterialField`), ``gamma``, ``index`` and, off normal incidence,
-    ``theta`` do. ``gamma`` and ``theta`` have an infinite derivative at
+    ``theta`` do; with respect to its loss (``tan_delta``, ``conductivity``,
+    a complex value) they do only where the medium loses at every frequency,
+    and raise `gfem.NonDifferentiableError` at zero loss, where a propagating
+    order's :math:`\gamma^2` sits on the branch cut of its root.
+    ``gamma`` and ``theta`` have an infinite derivative at
     grazing, and ``theta`` and ``phi`` are NaN where the order is evanescent.
     ``frequency``, ``order``, ``polarization`` and ``surface`` are constants,
     and ``propagating`` is a boolean leaf with no derivative. Without a traced
