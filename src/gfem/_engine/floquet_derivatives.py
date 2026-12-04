@@ -56,6 +56,7 @@ from gfem._floquet import (
     POLARIZATIONS,
     ZERO_KAPPA_RTOL,
     SurfaceOrders,
+    loss_products,
     zero_loss_refusal,
 )
 from gfem._floquet_exterior import ExteriorTangent, exterior_jvp
@@ -528,11 +529,9 @@ def medium_derivatives(
     """
     face = surface_orders.face
     if strict or prop in LOSS_PROPS:
-        eps, mu = (
-            np.asarray(surface_orders.exterior_inputs[2]),
-            np.asarray(surface_orders.exterior_inputs[4]),
-        )
-        if not np.all((eps * mu).imag < 0):
+        # every wave of the medium loses: each product of its principal values
+        products = loss_products(*surface_orders.principal_values)
+        if not np.all(products.imag < 0):
             raise NonDifferentiableError(
                 zero_loss_refusal(prop, face.region, face.surface)
             )

@@ -98,6 +98,7 @@ __all__ = [
     "floquet_surfaces",
     "half_space_leaves",
     "lattice_frame",
+    "loss_products",
     "modelled_orders",
     "order_cap",
     "order_rows",
@@ -774,6 +775,20 @@ class ExteriorStack:
         return np.asarray(self.thickness, float).tobytes()
 
 
+def loss_products(eps_t: Any, eps_n: Any, mu_t: Any, mu_n: Any) -> np.ndarray:
+    r"""The products whose imaginary parts tell whether a medium loses, stacked.
+
+    :math:`\varepsilon_t\mu_t` (the wave along the normal),
+    :math:`\varepsilon_t\mu_n` (TE off the normal) and
+    :math:`\varepsilon_n\mu_t` (TM off the normal): the medium loses for some
+    wave where an imaginary part is negative, and for every wave where all
+    three are. Equal pairs of an isotropic medium give one product three times.
+    """
+    return np.stack(
+        [np.asarray(eps_t * mu_t), np.asarray(eps_t * mu_n), np.asarray(eps_n * mu_t)]
+    )
+
+
 # --- the face of a Floquet surface ------------------------------------------------
 
 
@@ -908,7 +923,9 @@ class FloquetFace:
         return k if self.stack.half_space_may_absorb else np.real(k)
 
     def reference_lossy_at(self, frequency: Any) -> bool:
-        r"""`lossy_at` of the half-space medium."""
+        r"""`lossy_at` of the half-space medium (the face's without a stack)."""
+        if self.stack is None:
+            return self.lossy_at(frequency)
         eps, mu = self.half_space_values(frequency)
         return bool(np.any((eps * mu).imag < 0))
 
@@ -1081,14 +1098,13 @@ class FloquetFace:
         return n
 
     def lossy_at(self, frequency: Any) -> bool:
-        r"""Whether :math:`\mathrm{Im}\,k^2<0` at some of ``frequency``."""
+        r"""Whether :math:`\mathrm{Im}\,k^2<0` at some of ``frequency``.
+
+        For some wave of the medium: `loss_products` of its principal values.
+        """
         eps, mu = self.values(frequency)
         eps_n, mu_n = self.normal_values(frequency)
-        return bool(
-            np.any((eps * mu).imag < 0)
-            or np.any((eps * mu_n).imag < 0)
-            or np.any((eps_n * mu).imag < 0)
-        )
+        return bool(np.any(loss_products(eps, eps_n, mu, mu_n).imag < 0))
 
     def index_at(self, frequency: Any) -> Any:
         r"""The index :math:`\sqrt{\varepsilon_r\mu_r}`: a float, or per frequency.
@@ -2201,15 +2217,24 @@ class SurfaceOrders:
 
     @property
     def lossy(self) -> bool:
-        r"""Whether the half-space medium has :math:`\mathrm{Im}\,k^2<0` somewhere."""
+        r"""Whether the half-space medium has :math:`\mathrm{Im}\,k^2<0` somewhere.
+
+        In either polarization: `loss_products` of its principal values (the
+        layers and the half-space medium behind them are isotropic).
+        """
         if self.layers is not None:
             eps, mu = (v[:, -1] for v in self.layers[0])
-        else:
-            eps, mu = (
-                np.asarray(self.exterior_inputs[2]),
-                np.asarray(self.exterior_inputs[4]),
-            )
-        return bool(np.any((eps * mu).imag < 0))
+            return bool(np.any((eps * mu).imag < 0))
+        return bool(np.any(loss_products(*self.principal_values).imag < 0))
+
+    @property
+    def principal_values(self) -> tuple[np.ndarray, ...]:
+        r"""``(eps_t, eps_n, mu_t, mu_n)`` of the face's medium, ``(n_f,)`` each.
+
+        The values `exterior` was computed from (`exterior_inputs`); equal
+        pairs for an isotropic medium.
+        """
+        return tuple(np.asarray(v) for v in self.exterior_inputs[2:6])
 
     @property
     def orders(self) -> tuple[Order, ...]:
