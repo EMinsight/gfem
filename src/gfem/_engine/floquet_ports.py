@@ -581,10 +581,11 @@ def check_excitable(
     for surface_orders in table.values():
         for port in surface_orders.ports:
             o = surface_orders.orders.index(port.order)
+            p = POLARIZATIONS.index(port.polarization)
             propagating[port.name] = (
                 port,
                 surface_orders.face.surface,
-                surface_orders.rows.propagating[:, o],
+                surface_orders.rows.propagating[:, o, p],
             )
             if surface_orders.lossy:
                 absorbing[port.name] = surface_orders.face.surface

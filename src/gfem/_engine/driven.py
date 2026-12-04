@@ -1285,6 +1285,14 @@ class DrivenRule:
             for surface, ports in _floquet.floquet_surfaces(model.ports).items():
                 lead = _floquet.surface_lead(surface, ports)
                 face = _floquet.floquet_face(model, surface, lead)
+                if face.anisotropic and self._k_traced:
+                    raise NonDifferentiableError(
+                        f"Driven: the wave vector is traced, but the half-space "
+                        f"medium behind surface {surface!r} is transverse-isotropic: "
+                        "the ordinary and extraordinary waves have different "
+                        "wave numbers, and their gradients are not carried. Hold "
+                        "the wave vector fixed, or use an isotropic medium."
+                    )
                 self._faces[surface] = (face, ports)
         if nodes_read and any(f.stack is not None for f, _ in self._faces.values()):
             self._planes_traced = True
@@ -4692,10 +4700,14 @@ class DrivenRule:
                     surface=surface,
                     index=index,
                     wave_vector=np.asarray(r.wave_vector[rows, o]),
-                    gamma=np.asarray(r.gamma[rows, o]),
-                    propagating=np.asarray(r.propagating[rows, o]),
-                    theta=np.asarray(r.theta[rows, o]),
-                    phi=np.asarray(r.phi[rows, o]),
+                    gamma=np.asarray(r.gamma[rows, o, p]),
+                    propagating=np.asarray(r.propagating[rows, o, p]),
+                    theta=np.asarray(r.theta[rows, o, p]),
+                    phi=np.where(
+                        np.asarray(r.propagating[rows, o, p]),
+                        np.asarray(r.phi[rows, o]),
+                        np.nan,
+                    ),
                     reads=np.asarray(table.exterior.reads[rows, o, p]),
                 )
         return out
@@ -4755,10 +4767,10 @@ class DrivenRule:
                     surface=surface,
                     index=index,
                     wave_vector=r.wave_vector[:, o],
-                    gamma=r.gamma[:, o],
-                    propagating=r.propagating[:, o],
-                    theta=r.theta[:, o],
-                    phi=r.phi[:, o],
+                    gamma=r.gamma[:, o, p],
+                    propagating=r.propagating[:, o, p],
+                    theta=r.theta[:, o, p],
+                    phi=jnp.where(r.propagating[:, o, p], r.phi[:, o], jnp.nan),
                     reads=scalars.reads[:, o, p],
                 )
         return out
@@ -5328,6 +5340,16 @@ def _floquet_prepass(
                     "permittivity law, so its index changes along the sweep. Solve "
                     "each frequency with its own wave_vector (a sweep per angle), or "
                     "give the medium a constant eps_r."
+                )
+            if port.name in excite and face is not None and face.anisotropic:
+                raise ValueError(
+                    f"Driven: a fixed-angle sweep (wave_vector_frequency) scales the "
+                    f"wave vector with the frequency, which holds one angle fixed "
+                    f"only where both polarizations share one index; the half-space "
+                    f"medium behind {port.surface!r} (excited port {port.name!r}) is "
+                    "transverse-isotropic, so the ordinary and extraordinary waves "
+                    "have different indices. Solve each frequency with its own "
+                    "wave_vector (a sweep per angle)."
                 )
     if orders:
         _floquet.warn_order_cap(orders, options.floquet_order_tolerance)

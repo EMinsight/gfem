@@ -1634,11 +1634,12 @@ class Driven:
             not to its periodic envelope (`gfem.conventions`).
         wave_vector_frequency: The frequency, Hz, at which ``wave_vector``
             holds, for a fixed-angle sweep: the solve at frequency f uses the
-            wave vector ``wave_vector * f / wave_vector_frequency``. A Floquet
-            port's half-space has a constant index unless it follows a
+            wave vector ``wave_vector * f / wave_vector_frequency``. An isotropic
+            Floquet port's half-space has a constant index unless it follows a
             permittivity law, so this keeps the incidence angle fixed in every
             port medium at once; the sweep refuses an excited port whose medium
-            follows a law. Build
+            follows a law or is transverse-isotropic (one index per
+            polarization). Build
             ``wave_vector`` with `gfem.Model.bloch_wave_vector` at this
             frequency. ``None``: the same wave vector at every frequency.
         polarization: On a 2D mesh, the field normal to the plane that the

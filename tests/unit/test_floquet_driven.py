@@ -456,7 +456,7 @@ def _grazing_frequency(model):
             for _ in range(step):
                 trial = np.nextafter(trial, math.copysign(np.inf, g))
             table = _floquet.order_table(model, [trial], None, P2)["z_max"]
-            if table.rows.gamma[0, table.orders.index((1, 0))] == 0:
+            if table.rows.gamma[0, table.orders.index((1, 0)), 0] == 0:
                 return float(trial)
     raise AssertionError("no float frequency grazes")  # pragma: no cover
 

@@ -302,6 +302,15 @@ def angle_sweep(
         "the angles' wave vectors, their dedupe and the pre-solve checks read "
         "it as a number",
     )
+    _floquet.check_isotropic(
+        model._face(surface, who),  # noqa: SLF001
+        who,
+        "it gives one incidence angle to both polarizations and holds the angle "
+        "fixed over the frequencies, which a medium with one index per "
+        "polarization does not allow",
+        "Solve a Driven problem per polarization, with the wave_vector of "
+        "Model.bloch_wave_vector(..., polarization=...).",
+    )
     # the range checks of `bloch_wave_vector`, for every incidence
     vectors = [
         model.bloch_wave_vector(surface, f_ref, theta=float(a), phi=float(b))

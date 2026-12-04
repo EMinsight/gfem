@@ -212,7 +212,7 @@ def _guard_grazing(surface_orders: SurfaceOrders, what: str, remedy: str) -> Non
     """
     rows, face = surface_orders.rows, surface_orders.face
     modelled = surface_orders.modelled[None, :]
-    bad = (rows.gamma == 0) | surface_orders.infinite.any(-1)
+    bad = (rows.gamma == 0).any(-1) | surface_orders.infinite.any(-1)
     bad &= modelled
     if bad.any():
         f, o = np.argwhere(bad)[0]

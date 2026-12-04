@@ -12,12 +12,14 @@ codec. The cells are `structured_meshes.periodic_cell` boxes in um, 1.2 x
 
 import dataclasses
 import math
+import re
 import warnings
 
 import jax
 import numpy as np
 import pytest
 import scipy.constants as const
+import scipy.linalg
 import structured_meshes as sm
 
 import gfem
@@ -121,7 +123,7 @@ def test_gamma_is_i_beta_when_propagating_alpha_when_evanescent_and_zero_at_graz
         a2=(0, AY, 0),
         eps_r=1.0,
     )
-    gamma = rows.gamma[0]
+    gamma = rows.gamma[0, :, 0]
     assert gamma[0] == 0
     assert gamma[1].imag == 0
     assert gamma[1].real > 0
@@ -135,13 +137,13 @@ def test_gamma_is_i_beta_when_propagating_alpha_when_evanescent_and_zero_at_graz
         gamma[2].imag, math.sqrt(k**2 - (k - 2 * np.pi / AX) ** 2), rtol=1e-12
     )
     # strictly: a grazing order does not propagate
-    assert rows.propagating[0].tolist() == [False, False, True]
-    assert rows.theta[0, 0] == np.pi / 2
+    assert rows.propagating[0, :, 0].tolist() == [False, False, True]
+    assert rows.theta[0, 0, 0] == np.pi / 2
     assert rows.phi[0, 0] == 0.0
-    assert np.isnan(rows.theta[0, 1])
+    assert np.isnan(rows.theta[0, 1, 0])
     assert np.isnan(rows.phi[0, 1])
     np.testing.assert_allclose(
-        rows.theta[0, 2], math.asin(abs(k - 2 * np.pi / AX) / k), rtol=1e-12
+        rows.theta[0, 2, 0], math.asin(abs(k - 2 * np.pi / AX) / k), rtol=1e-12
     )
     assert rows.phi[0, 2] == 0.0
 
@@ -601,19 +603,158 @@ def test_a_lossy_or_dispersive_half_space_is_admitted(mesh, material):
     assert face.may_absorb
 
 
-def test_an_anisotropic_half_space_is_not_implemented(mesh):
+def _tilted(angle=0.3):
+    c, s = math.cos(angle), math.sin(angle)
+    return [[1, 0, 0], [0, c, s], [0, -s, c]]
+
+
+@pytest.mark.parametrize(
+    ("material", "why"),
+    [
+        (
+            gfem.Material(eps_r=(1.0, 2.0, 3.0)),
+            "eps_r with different values across the face normal",
+        ),
+        (
+            gfem.Material(mu_r=(1.0, 1.5, 1.5)),
+            "mu_r with different values across the face normal",
+        ),
+        (
+            gfem.Material(eps_r=(1.0, 1.0, 2.0), axes=_tilted()),
+            "a principal axis of eps_r that is not along the face normal",
+        ),
+        (
+            gfem.Material(conductivity=(0.0, 0.0, 1.0), axes=_tilted()),
+            "a principal axis of conductivity that is not along the face normal",
+        ),
+    ],
+    ids=["biaxial eps_r", "in-plane mu_r", "tilted axis", "tilted conductivity"],
+)
+def test_a_half_space_that_is_not_transverse_isotropic_about_the_normal_is_refused(
+    mesh, material, why
+):
+    # the optic axis is the face normal, with equal in-plane values: anything
+    # else couples the polarizations and is a follow-up
     with pytest.raises(
         NotImplementedError,
         match=r"FloquetPort 'R' on surface 'z_max': region 'air' behind it has "
-        r"anisotropic eps_r or mu_r\. In this version of gfem a Floquet port needs "
-        r"an isotropic, passive material behind its face: lossless or absorbing, "
-        r"constant or dispersive, its wave number squared positive or with a "
-        r"negative imaginary part\. Put a layer of such a material between the "
-        r"face and that medium\.",
+        + re.escape(why)
+        + r"\. In this version of gfem a Floquet port needs a passive material "
+        r"behind its face, isotropic or transverse-isotropic about the face "
+        r"normal: ",
     ):
-        _model(
-            mesh, materials={**MATERIALS, "air": gfem.Material(eps_r=(1.0, 1.0, 2.0))}
-        )
+        _model(mesh, materials={**MATERIALS, "air": material})
+
+
+def test_a_per_element_anisotropic_field_on_the_half_space_is_refused(mesh):
+    n = len(mesh.elements("air"))
+    field = gfem.MaterialField(eps_r=np.full((n, 3), 2.0), axes=np.eye(3))
+    with pytest.raises(NotImplementedError, match="one value per element"):
+        _model(mesh, materials={**MATERIALS, "air": field})
+
+
+UNIAXIAL = {"eps_t": 2.25, "eps_n": 5.0625, "mu_t": 1.3, "mu_n": 0.8}
+
+
+def _uniaxial_face(mesh, *, as_field=False, **kw):
+    values = {**UNIAXIAL, **kw}
+    eps = (values["eps_t"], values["eps_t"], values["eps_n"])
+    mu = (values["mu_t"], values["mu_t"], values["mu_n"])
+    # a Material with equal values is isotropic; a field with axes keeps its structure
+    material = (
+        gfem.MaterialField(eps_r=np.array(eps), mu_r=np.array(mu), axes=np.eye(3))
+        if as_field
+        else gfem.Material(eps_r=eps, mu_r=mu)
+    )
+    model = _model(mesh, materials={**MATERIALS, "air": material})
+    return fl.floquet_face(model, "z_max", "FloquetPort 'R' on surface 'z_max'")
+
+
+def test_a_transverse_isotropic_half_space_is_admitted_with_its_normal_values(mesh):
+    face = _uniaxial_face(mesh)
+    assert face.anisotropic
+    assert (face.eps_r, face.eps_n, face.mu_r, face.mu_n) == (2.25, 5.0625, 1.3, 0.8)
+    # the structure decides, not the values: a field of principal values with
+    # equal entries stays on the anisotropic path, so no refusal flips with an input
+    equal = _uniaxial_face(mesh, as_field=True, eps_n=2.25, mu_n=1.3)
+    assert equal.anisotropic
+
+
+def _det_roots(kappa, k0, p):
+    """The kz^2 of the plane waves of the uniaxial medium: the roots of the determinant.
+
+    Maxwell's curl-curl equation for E along z, with K = [k]_x for
+    k = (kappa, 0, kz), reads (K mu^-1 K + k0^2 eps) E = 0. The matrix
+    polynomial M0 + kz M1 + kz^2 M2 is linearized to a 6 x 6 pencil, whose
+    finite eigenvalues are the kz (the rank-two K leaves M2 singular).
+    """
+    eps = np.diag([p["eps_t"], p["eps_t"], p["eps_n"]]).astype(complex)
+    inv_mu = np.diag([1 / p["mu_t"], 1 / p["mu_t"], 1 / p["mu_n"]])
+
+    def cross(v):
+        return np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+
+    kx, kz = cross([kappa, 0, 0]), cross([0, 0, 1])
+    m0 = kx @ inv_mu @ kx + k0**2 * eps
+    m1 = kx @ inv_mu @ kz + kz @ inv_mu @ kx
+    m2 = kz @ inv_mu @ kz
+    eye, zero = np.eye(3), np.zeros((3, 3))
+    a = np.block([[zero, eye], [-m0, -m1]])
+    b = np.block([[eye, zero], [zero, m2]])
+    w = scipy.linalg.eig(a, b, right=False)
+    return np.sort((w[np.isfinite(w)] ** 2).real)
+
+
+@pytest.mark.parametrize(
+    "kappa_over_k0", [0.0, 0.4, 1.1, 1.45, 1.9, 2.6], ids=lambda v: f"kappa={v}k0"
+)
+def test_the_order_table_is_the_roots_of_the_plane_wave_determinant(
+    mesh, kappa_over_k0
+):
+    # gamma^2 = -kz^2 for TE and TM, in a medium where both light cones differ
+    # (sqrt(eps_t mu_n) = 1.34, sqrt(eps_n mu_t) = 2.57, sqrt(eps_t mu_t) = 1.71).
+    face = _uniaxial_face(mesh)
+    kappa = kappa_over_k0 * K0
+    rows = face.rows([(0, 0)], F0, (kappa, 0.0, 0.0))
+    got = np.sort((-(rows.gamma[0, 0] ** 2)).real)
+    # error model: the pencil has entries of size k0^2 eps_max = 5.1 k0^2 and
+    # LAPACK's eigenvalues carry a backward error of a few machine epsilons of
+    # that norm, so kz^2 is good to 1e-14 k0^2 eps_max; the table is a few
+    # operations on gamma^2, good to 1e-15 relative. 1e-13 k0^2 holds both with
+    # margin on every LAPACK flavour.
+    roots = _det_roots(kappa, K0, UNIAXIAL)
+    # each polarization appears twice (kz and -kz): take one of each
+    np.testing.assert_allclose(got, roots[::2], rtol=0, atol=1e-13 * K0**2)
+
+
+def test_the_two_polarizations_propagate_in_their_own_light_cones(mesh):
+    face = _uniaxial_face(mesh)
+    # TE cone: k0 sqrt(eps_t mu_n) = 1.342 k0, TM cone: k0 sqrt(eps_n mu_t) = 2.565 k0
+    kappa = 2.0 * K0
+    rows = face.rows([(0, 0)], F0, (kappa, 0.0, 0.0))
+    assert rows.propagating.shape == (1, 1, 2)
+    assert rows.propagating[0, 0].tolist() == [False, True]
+    assert rows.gamma.shape == rows.theta.shape == (1, 1, 2)
+    assert np.isnan(rows.theta[0, 0, 0])
+    assert rows.phi[0, 0] == 0.0
+    # the angle of the propagating wave's direction: tan(theta) = kappa / beta
+    beta = -rows.gamma[0, 0, 1].imag * -1
+    np.testing.assert_allclose(rows.theta[0, 0, 1], math.atan2(kappa, beta), rtol=1e-14)
+    # the order is modelled and propagating once, as the union of the two
+    assert (0, 0) in fl.propagating_orders(face, F0, (kappa, 0.0, 0.0))
+
+
+def test_an_equal_valued_uniaxial_medium_matches_the_isotropic_one(mesh):
+    iso = fl.floquet_face(_model(mesh), "z_max", "FloquetPort 'R' on surface 'z_max'")
+    equal = _uniaxial_face(
+        mesh, as_field=True, eps_t=1.0, eps_n=1.0, mu_t=1.0, mu_n=1.0
+    )
+    kt = (0.7 * K0, 0.0, 0.0)
+    a, b = iso.rows([(0, 0), (1, 0)], F0, kt), equal.rows([(0, 0), (1, 0)], F0, kt)
+    # the ratios of the equal values are exactly 1, so the same operations run
+    # up to the stacking: round-off only (a few ulp of gamma^2 ~ k0^2)
+    np.testing.assert_allclose(b.gamma[..., 0], a.gamma[..., 0], rtol=1e-14, atol=0)
+    np.testing.assert_allclose(b.gamma[..., 1], a.gamma[..., 0], rtol=1e-14, atol=0)
 
 
 def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):

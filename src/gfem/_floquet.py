@@ -56,7 +56,13 @@ from gfem._floquet_exterior import (
     reference_impedance,
     reflection,
 )
-from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._materials import (
+    Material,
+    MaterialField,
+    PermittivityLaw,
+    field_principal_values,
+    principal_tensor,
+)
 from gfem._periodic import Pairing, side_edges
 from gfem._text import hertz, hertz_band
 from gfem._transfer_matrix import layer_constants
@@ -80,6 +86,7 @@ __all__ = [
     "OrderRows",
     "SurfaceOrders",
     "Truncation",
+    "check_isotropic",
     "check_medium_fixed",
     "check_passive",
     "check_plain",
@@ -178,18 +185,21 @@ def _wave_vectors(wave_vector: Any, n_f: int) -> np.ndarray:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class OrderRows:
-    """Per frequency and diffraction order, the plane wave's values.
+    r"""Per frequency and diffraction order, the plane wave's values.
 
     Attributes:
         orders: The orders (m, n).
         frequency: ``(n_f,)`` Hz.
         wavenumber: ``(n_f,)`` k = k0 n of the medium, rad/m.
         wave_vector: ``(n_f, n_o, 3)`` κ, rad/m.
-        gamma: ``(n_f, n_o)`` complex gamma, 1/m: iβ, alpha > 0 or 0.
-        propagating: ``(n_f, n_o)`` gamma² < 0, strictly.
-        theta: ``(n_f, n_o)`` rad, arcsin(|κ|/k); π/2 at grazing, NaN
+        gamma: ``(n_f, n_o, 2)`` complex gamma, 1/m: iβ, alpha > 0 or 0, per
+            polarization (`POLARIZATIONS`); the two agree in an isotropic medium.
+        propagating: ``(n_f, n_o, 2)`` gamma² < 0, strictly, per polarization.
+        theta: ``(n_f, n_o, 2)`` rad, :math:`\arctan2(|\kappa|, \beta)` with
+            :math:`\gamma=i\beta`, the angle of the wave vector; π/2 at grazing, NaN
             evanescent.
-        phi: ``(n_f, n_o)`` rad from ê1 toward ê2; NaN evanescent.
+        phi: ``(n_f, n_o)`` rad from ê1 toward ê2; NaN where neither
+            polarization propagates.
         te: ``(n_f, n_o, 3)`` TE reference vector ê3 x κ̂.
         tm: ``(n_f, n_o, 3)`` TM reference vector κ̂.
     """
@@ -207,7 +217,7 @@ class OrderRows:
 
     @property
     def grazing(self) -> np.ndarray:
-        """``(n_f, n_o)`` gamma = 0 exactly."""
+        """``(n_f, n_o, 2)`` gamma = 0 exactly."""
         return self.gamma == 0
 
 
@@ -250,13 +260,19 @@ def in_plane_norm(k1: Any, k2: Any, xp: Any = np) -> Any:
     return xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
 
 
-def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
-    """`order_rows` from the medium's wavenumber ``k`` and the wave vectors ``kt``.
+def _rows(orders, f, k, kt, *, a1, a2, xp=np, ratio=None) -> OrderRows:
+    r"""`order_rows` from the medium's wavenumber ``k`` and the wave vectors ``kt``.
 
     With ``xp=jax.numpy`` and a traced ``kt`` the values are traced, exact
     functions of it: square roots and arctangents are taken on safe arguments
     where their branch is not the one taken, so the branch not taken has no NaN
     derivative. With ``xp=numpy`` they are the same values as ever.
+
+    ``ratio`` is ``None`` (an isotropic medium: both polarizations have
+    :math:`\gamma^2=|\kappa|^2-k^2`) or ``(n_f, 2)``, the coefficients of
+    :math:`|\kappa|^2` in :math:`\gamma_\mathrm{TE}^2` and
+    :math:`\gamma_\mathrm{TM}^2` of a transverse-isotropic medium,
+    :math:`\mu_t/\mu_n` and :math:`\varepsilon_t/\varepsilon_n`.
     """
     frame = lattice_frame(a1, a2)
     b = reciprocal_lattice(a1, a2)
@@ -264,25 +280,25 @@ def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
     kappa = kt[:, None, :] + (mn @ b)[None, :, :]
     k1 = kappa @ frame[0]
     k2 = kappa @ frame[1]
-    if xp.iscomplexobj(k):
-        return _lossy_rows(orders, f, k, kappa, k1, k2, frame, b, xp)
+    if xp.iscomplexobj(k) or (ratio is not None and xp.iscomplexobj(ratio)):
+        return _lossy_rows(orders, f, k, kappa, k1, k2, frame, b, xp, ratio)
     if xp is np:
         norm = np.hypot(k1, k2)
-        g2 = norm**2 - k[:, None] ** 2
+        n2 = norm**2
     else:  # the square root of 0 has an infinite derivative: take it off 0
         n2 = k1**2 + k2**2
         norm = xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
-        g2 = n2 - k[:, None] ** 2
+    g2 = _gamma_squared(xp, n2, k, ratio)
     evanescent = g2 > 0
     propagating = g2 < 0
     root_up = xp.sqrt(xp.where(evanescent, g2, 1.0))
     beta = xp.where(propagating, xp.sqrt(xp.where(propagating, -g2, 1.0)), 0.0)
     gamma = xp.where(g2 >= 0, xp.where(evanescent, root_up, 0.0) + 0j, 1j * beta)
-    theta = xp.where(evanescent, xp.nan, xp.arctan2(norm, beta))
+    theta = xp.where(evanescent, xp.nan, xp.arctan2(norm[..., None], beta))
     zero = norm <= ZERO_KAPPA_RTOL * float(np.linalg.norm(b, axis=1).max())
     c = xp.where(zero, 1.0, k1 / xp.where(zero, 1.0, norm))
     s = xp.where(zero, 0.0, k2 / xp.where(zero, 1.0, norm))
-    phi = xp.where(evanescent, xp.nan, xp.arctan2(s, c))
+    phi = xp.where(evanescent.all(-1), xp.nan, xp.arctan2(s, c))
     tm = c[..., None] * frame[0] + s[..., None] * frame[1]
     te = xp.cross(frame[2], tm)
     return OrderRows(
@@ -299,8 +315,21 @@ def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
     )
 
 
+def _gamma_squared(xp, n2, k, ratio):
+    r""":math:`\gamma^2` per polarization, ``(n_f, n_o, 2)``.
+
+    :math:`|\kappa|^2-k^2` for both where ``ratio`` is ``None`` (an isotropic
+    medium, the same operations as ever), else :math:`r_p|\kappa|^2-k^2` with
+    :math:`r_p` the polarization's ratio.
+    """
+    if ratio is None:
+        g2 = n2 - k[:, None] ** 2
+        return xp.stack([g2, g2], -1)
+    return ratio[:, None, :] * n2[..., None] - (k[:, None] ** 2)[..., None]
+
+
 def _lossy_rows(  # noqa: PLR0917
-    orders, f, k, kappa, k1, k2, frame, b, xp=np
+    orders, f, k, kappa, k1, k2, frame, b, xp=np, ratio=None
 ) -> OrderRows:
     r"""`_rows` in an absorbing medium, where :math:`k` is complex.
 
@@ -310,15 +339,16 @@ def _lossy_rows(  # noqa: PLR0917
     than it decays) and only then has :math:`\theta=\arctan2(|\kappa|,
     \mathrm{Im}\,\gamma)` and :math:`\phi`. With ``xp=jax.numpy`` the values are
     exact functions of a traced wave vector and medium: the square roots and
-    arctangents are taken off their singular arguments.
+    arctangents are taken off their singular arguments. ``ratio`` is as for
+    `_rows`.
     """
     if xp is np:
         norm = np.hypot(k1, k2)
-        g2 = norm**2 - k[:, None] ** 2
+        n2 = norm**2
     else:
         n2 = k1**2 + k2**2
         norm = xp.where(n2 > 0, xp.sqrt(xp.where(n2 > 0, n2, 1.0)), 0.0)
-        g2 = n2 - k[:, None] ** 2
+    g2 = _gamma_squared(xp, n2, k, ratio)
     # a zero imaginary part is +0: the root takes the upper side of its cut.
     # This drops the tangent of Im g2 where Im g2 = 0, that is at zero loss
     # only, where a loss or complex leaf's gradient is refused on the host
@@ -330,13 +360,16 @@ def _lossy_rows(  # noqa: PLR0917
     beta = xp.where(propagating, xp.imag(gamma), 0.0)
     theta = xp.where(
         propagating,
-        xp.arctan2(xp.where(propagating, norm, 1.0), xp.where(propagating, beta, 1.0)),
+        xp.arctan2(
+            xp.where(propagating, norm[..., None], 1.0),
+            xp.where(propagating, beta, 1.0),
+        ),
         xp.nan,
     )
     zero = norm <= ZERO_KAPPA_RTOL * float(np.linalg.norm(b, axis=1).max())
     c = xp.where(zero, 1.0, k1 / xp.where(zero, 1.0, norm))
     s = xp.where(zero, 0.0, k2 / xp.where(zero, 1.0, norm))
-    phi = xp.where(propagating, xp.arctan2(s, c), xp.nan)
+    phi = xp.where(propagating.any(-1), xp.arctan2(s, c), xp.nan)
     tm = c[..., None] * frame[0] + s[..., None] * frame[1]
     te = xp.cross(frame[2], tm)
     return OrderRows(
@@ -475,16 +508,29 @@ def modelled_orders(
     alpha_max = math.log(1 / tolerance) / (2 * distance) if distance > 0 else math.inf
     kept: set[Order] = set()
     cut: set[Order] = set()
+    ratio = face.ratios(f)
     if math.isfinite(alpha_max):
-        for kf, ktf in zip(k, kt, strict=True):
-            radius2 = float(np.real(kf**2)) + alpha_max**2
+        for i, (kf, ktf) in enumerate(zip(k, kt, strict=True)):
+            # gamma_p^2 = r_p |kappa|^2 - k^2 < alpha_max^2 + Re k^2 at the
+            # largest |1 / r_p|: the box holds every order of every polarization
+            reach = 1.0 if ratio is None else float(np.max(np.abs(1 / ratio[i])))
+            radius2 = reach * (float(np.real(kf**2)) + alpha_max**2)
             if radius2 < 0:
                 continue
             grid = _orders_within(a, ktf, math.sqrt(radius2))
-            rows = _rows(grid, f[:1], np.array([kf]), ktf[None], a1=a[0], a2=a[1])
+            rows = _rows(
+                grid,
+                f[i : i + 1],
+                np.array([kf]),
+                ktf[None],
+                a1=a[0],
+                a2=a[1],
+                ratio=None if ratio is None else ratio[i : i + 1],
+            )
             alpha = rows.gamma[0].real
-            for o, al, prop in zip(grid, alpha, rows.propagating[0], strict=True):
-                if prop or al == 0 or al < alpha_max:
+            # an order is modelled when any polarization of it is
+            for o, als, props in zip(grid, alpha, rows.propagating[0], strict=True):
+                if (props | (als == 0) | (als < alpha_max)).any():
                     inside = abs(o[0]) <= cap[0] and abs(o[1]) <= cap[1]
                     (kept if inside else cut).add(o)
     else:
@@ -497,7 +543,7 @@ def modelled_orders(
     alpha_cap = math.nan
     if cut:
         ring = _ring(cap)
-        rows = _rows(ring, f, k, kt, a1=a[0], a2=a[1])
+        rows = _rows(ring, f, k, kt, a1=a[0], a2=a[1], ratio=ratio)
         alpha_cap = float(rows.gamma.real.min())
     return Truncation(sort_orders(kept), cap, sort_orders(cut), alpha_cap)
 
@@ -614,9 +660,11 @@ def propagating_orders(
             if np.iscomplexobj(k)
             else float(k)
         )
-        grid = _orders_within(a, kt, radius)
+        ratio = face.ratios(fk)
+        reach = 1.0 if ratio is None else float(np.max(np.abs(1 / ratio)))
+        grid = _orders_within(a, kt, radius * math.sqrt(reach))
         rows = face.rows(grid, fk, kt)
-        found |= {o for o, p in zip(grid, rows.propagating[0], strict=True) if p}
+        found |= {o for o, p in zip(grid, rows.propagating[0], strict=True) if p.any()}
     return sort_orders(found)
 
 
@@ -757,6 +805,13 @@ class FloquetFace:
         law: Its `PermittivityLaw`, or ``None``.
         stack: The layers beyond the face (`ExteriorStack`), or ``None`` for
             a half-space of the face's medium.
+        eps_n: The permittivity along the face normal, before loss, when the
+            medium is transverse-isotropic about it (`eps_r`, `mu_r`,
+            `tan_delta` and `conductivity` then hold the in-plane values);
+            ``None`` for an isotropic medium.
+        mu_n: The permeability along the normal, as ``eps_n``.
+        tan_delta_n: The loss tangent along the normal, as ``eps_n``.
+        conductivity_n: The conductivity along the normal, S/m, as ``eps_n``.
     """
 
     surface: str
@@ -775,6 +830,19 @@ class FloquetFace:
     conductivity: Any = 0.0
     law: PermittivityLaw | None = None
     stack: ExteriorStack | None = None
+    eps_n: Any = None
+    mu_n: Any = None
+    tan_delta_n: Any = None
+    conductivity_n: Any = None
+
+    @property
+    def anisotropic(self) -> bool:
+        r"""Whether the medium is transverse-isotropic about the face normal.
+
+        Structural: a medium given as principal values (even equal ones) is
+        read as one, so that the answer does not change with the values.
+        """
+        return self.eps_n is not None
 
     @property
     def may_absorb(self) -> bool:
@@ -788,8 +856,30 @@ class FloquetFace:
         return (
             self.law is not None
             or any(np.iscomplexobj(v) for v in (self.eps_r, self.mu_r))
-            or any(is_traced(v) or v != 0 for v in (self.tan_delta, self.conductivity))
+            or any(
+                is_traced(v) or v != 0
+                for v in (
+                    self.tan_delta,
+                    self.conductivity,
+                    *self._normal_losses,
+                    *self._normal_complex,
+                )
+            )
         )
+
+    @property
+    def _normal_losses(self) -> tuple[Any, ...]:
+        """The loss tangent and conductivity along the normal (none if isotropic)."""
+        if not self.anisotropic:
+            return ()
+        return (self.tan_delta_n, self.conductivity_n)
+
+    @property
+    def _normal_complex(self) -> tuple[Any, ...]:
+        """The values along the normal that are complex, as 1 (none if isotropic)."""
+        if not self.anisotropic:
+            return ()
+        return tuple(1 for v in (self.eps_n, self.mu_n) if np.iscomplexobj(v))
 
     @property
     def reference_may_absorb(self) -> bool:
@@ -843,7 +933,13 @@ class FloquetFace:
             self.law is not None
             or any(np.iscomplexobj(v) for v in (self.eps_r, self.mu_r))
             or any(
-                not is_traced(v) and v != 0 for v in (self.tan_delta, self.conductivity)
+                not is_traced(v) and v != 0
+                for v in (
+                    self.tan_delta,
+                    self.conductivity,
+                    *self._normal_losses,
+                    *self._normal_complex,
+                )
             )
         )
 
@@ -867,6 +963,35 @@ class FloquetFace:
             self.law,
             frequency,
         )
+
+    def normal_values(self, frequency: Any) -> tuple[np.ndarray, np.ndarray]:
+        r"""``(eps_n, mu_n)``, ``(n_f,)`` each: the values along the normal.
+
+        As `values`, for the principal values along the face normal of a
+        transverse-isotropic medium; `values` itself for an isotropic one.
+        """
+        if not self.anisotropic:
+            return self.values(frequency)
+        return _medium_values(
+            self.eps_n,
+            self.mu_n,
+            self.tan_delta_n,
+            self.conductivity_n,
+            self.law,
+            frequency,
+        )
+
+    def ratios(self, frequency: Any) -> np.ndarray | None:
+        r"""``(n_f, 2)`` the coefficients of :math:`\kappa^2` in :math:`\gamma^2`.
+
+        :math:`\mu_t/\mu_n` (TE) and :math:`\varepsilon_t/\varepsilon_n` (TM), in
+        `POLARIZATIONS` order; ``None`` for an isotropic medium, whose both are 1.
+        """
+        if not self.anisotropic:
+            return None
+        eps, mu = self.values(frequency)
+        eps_n, mu_n = self.normal_values(frequency)
+        return np.stack([mu / mu_n, eps / eps_n], axis=-1)
 
     def wavenumber(self, frequency: Any) -> Any:
         """K = 2πf/c0 · sqrt(eps_r mu_r) of the medium at ``frequency``, rad/m.
@@ -958,7 +1083,12 @@ class FloquetFace:
     def lossy_at(self, frequency: Any) -> bool:
         r"""Whether :math:`\mathrm{Im}\,k^2<0` at some of ``frequency``."""
         eps, mu = self.values(frequency)
-        return bool(np.any((eps * mu).imag < 0))
+        eps_n, mu_n = self.normal_values(frequency)
+        return bool(
+            np.any((eps * mu).imag < 0)
+            or np.any((eps * mu_n).imag < 0)
+            or np.any((eps_n * mu).imag < 0)
+        )
 
     def index_at(self, frequency: Any) -> Any:
         r"""The index :math:`\sqrt{\varepsilon_r\mu_r}`: a float, or per frequency.
@@ -999,10 +1129,12 @@ class FloquetFace:
     def rows(
         self, orders: Sequence[Order], frequency: Any, wave_vector: Any
     ) -> OrderRows:
-        """`order_rows` of ``orders`` in this face's lattice and its half-space medium.
+        r"""`order_rows` of ``orders`` in this face's lattice and its half-space medium.
 
         Without layers beyond the face that is the face's own medium; with
         them, the last layer's (an order propagates where the port reads it).
+        A transverse-isotropic medium has :math:`\gamma` and the propagation
+        per polarization (`OrderRows`).
         """
         if self.stack is not None:
             f = np.atleast_1d(np.asarray(frequency, float))
@@ -1014,7 +1146,7 @@ class FloquetFace:
                 a1=self.a1,
                 a2=self.a2,
             )
-        if not self.may_absorb:
+        if not self.may_absorb and not self.anisotropic:
             return order_rows(
                 orders,
                 frequency,
@@ -1032,6 +1164,7 @@ class FloquetFace:
             _wave_vectors(wave_vector, len(f)),
             a1=self.a1,
             a2=self.a2,
+            ratio=self.ratios(f),
         )
 
 
@@ -1112,7 +1245,8 @@ def floquet_face(
     p1, p2 = _rim_pairs(model, surface, lead, tris, pairs)
     for p in (p1, p2):
         _check_twins(model, surface, lead, tris, p)
-    region, material = _medium(model, surface, lead, tets)
+    region, material = _medium(model, surface, lead, tets, normal)
+    split = transverse_split(material, normal)
     x = model.mesh.imported_nodes[tris]
     area = 0.5 * float(
         np.linalg.norm(np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0]), axis=1).sum()
@@ -1123,10 +1257,20 @@ def floquet_face(
     return FloquetFace(
         surface=surface,
         region=region,
-        eps_r=_medium_value(material, "eps_r"),
-        mu_r=_medium_value(material, "mu_r"),
-        tan_delta=_medium_value(material, "tan_delta", 0.0),
-        conductivity=_medium_value(material, "conductivity", 0.0),
+        eps_r=_medium_value(material, "eps_r") if split is None else split[0][0],
+        mu_r=_medium_value(material, "mu_r") if split is None else split[1][0],
+        tan_delta=(
+            _medium_value(material, "tan_delta", 0.0) if split is None else split[2][0]
+        ),
+        conductivity=(
+            _medium_value(material, "conductivity", 0.0)
+            if split is None
+            else split[3][0]
+        ),
+        eps_n=None if split is None else split[0][1],
+        mu_n=None if split is None else split[1][1],
+        tan_delta_n=None if split is None else split[2][1],
+        conductivity_n=None if split is None else split[3][1],
         law=material.eps_r if isinstance(material.eps_r, PermittivityLaw) else None,
         normal=normal,
         origin=origin,
@@ -1448,12 +1592,14 @@ def _check_twins(
 
 
 def _medium(
-    model: Model, surface: str, lead: str, tets: np.ndarray
+    model: Model, surface: str, lead: str, tets: np.ndarray, normal: np.ndarray
 ) -> tuple[str, Material | MaterialField]:
     """The one region behind the face and its material.
 
     Raises:
         NotImplementedError: Several regions, or an unsupported medium.
+        NonDifferentiableError: A transverse-isotropic medium whose values
+            are traced by JAX.
     """
     mesh = model.mesh
     volumes = mesh._region_names()  # noqa: SLF001
@@ -1468,7 +1614,7 @@ def _medium(
         )
     region = regions[0]
     material = model.materials[region]
-    what = _unsupported_medium(material)
+    what = _unsupported_medium(material, normal)
     if what == _PER_ELEMENT:
         raise NotImplementedError(
             f"{lead}: region {region!r} behind it has {what}. In this version of "
@@ -1486,28 +1632,33 @@ _PER_ELEMENT = "a MaterialField with one value per element"
 _LOSS = ("tan_delta", "conductivity")
 
 
-def _unsupported_medium(material: Material | MaterialField) -> str:
-    """What makes a half-space medium unsupported, or ``""``.
+def _unsupported_medium(material: Material | MaterialField, normal: Any) -> str:
+    r"""What makes a half-space medium unsupported, or ``""``.
 
     A uniform `MaterialField` (one value of eps_r and of mu_r for the region,
     complex or with loss leaves) is supported, and may be traced by JAX: this
-    reads only its structure (type, ``n_elements``, ``axes`` and ``blend``),
-    and the values only where they are concrete. A medium that follows a law
-    has values per frequency, checked at the order table
-    (`check_passive`); a traced one is checked on the host, where the solve
-    runs on concrete values.
+    reads only its structure (type, ``n_elements`` and ``blend``), and the
+    values only where they are concrete. A medium given as principal values
+    (a tensor-valued `Material`, or a field with ``axes``) is supported when it
+    is transverse-isotropic about the face ``normal`` (`transverse_split`); its
+    values must be concrete. A medium that follows a law has values per
+    frequency, checked at the order table (`check_passive`); a traced one is
+    checked on the host, where the solve runs on concrete values.
+
+    Raises:
+        NonDifferentiableError: A transverse-isotropic medium traced by JAX.
     """
     if isinstance(material, MaterialField):
         checks = [
             (material.blend is not None, "a blended MaterialField"),
-            (material.axes is not None, "anisotropic eps_r or mu_r"),
             (material.n_elements is not None, _PER_ELEMENT),
         ]
         what = next((what for bad, what in checks if bad), "")
         if what:
             return what
-    elif not material.isotropic:
-        return "anisotropic eps_r or mu_r"
+    split = transverse_split(material, normal)
+    if isinstance(split, str):
+        return split
     leaves = {n: getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS)}
     if isinstance(leaves["eps_r"], PermittivityLaw):
         if any(is_traced(x) for x in jax.tree_util.tree_leaves(leaves["eps_r"])):
@@ -1519,6 +1670,8 @@ def _unsupported_medium(material: Material | MaterialField) -> str:
         return ""
     if any(v is not None and is_traced(v) for v in leaves.values()):
         return ""
+    if split is not None:
+        return _passivity_normal(split)
     held = {n: _concrete(v, _DEFAULTS[n]) for n, v in leaves.items()}
     # the signs of the wave number squared do not depend on the frequency
     # without a law (conductivity adds to the loss at every frequency)
@@ -1534,6 +1687,111 @@ def _unsupported_medium(material: Material | MaterialField) -> str:
 
 
 _DEFAULTS = {"eps_r": 1.0, "mu_r": 1.0, "tan_delta": 0.0, "conductivity": 0.0}
+
+#: Relative tolerance of "two principal values are equal" and "a principal
+#: axis lies along the normal": the tensors are compared to the largest entry
+#: of the tensor, so a round-off in the rotation (a few ulp, 1e-15) is far
+#: below it and a deliberate 1e-6 tilt far above.
+_TENSOR_TOL = 1e-9
+
+
+def _isotropic(material: Material | MaterialField) -> bool:
+    """Whether the material is given as one value per property (no principal axes)."""
+    if isinstance(material, MaterialField):
+        return material.axes is None
+    return material.isotropic
+
+
+def transverse_split(
+    material: Material | MaterialField, normal: np.ndarray
+) -> tuple[tuple[Any, Any], ...] | str | None:
+    r"""The values of a medium along and across the face normal, or why it has none.
+
+    A medium given as principal values (a tensor-valued `Material`, or a
+    `MaterialField` with ``axes``) is *transverse-isotropic about* ``normal``
+    when each of its four tensor properties :math:`T` (``eps_r``, ``mu_r``,
+    ``tan_delta``, ``conductivity``) has the normal as a principal axis,
+    :math:`P T n=0` with :math:`P=I-nn^\mathsf{T}`, and equal in-plane values,
+    :math:`PTP=t\,P`. Both are tested to `_TENSOR_TOL` of the largest entry
+    of :math:`T`, on the structure of the material and its concrete values.
+
+    Args:
+        material: The face's material.
+        normal: The unit normal of the face.
+
+    Returns:
+        ``None`` for an isotropic material (given as one value per property);
+        else, for ``eps_r``, ``mu_r``, ``tan_delta`` and ``conductivity`` in
+        that order, the pair ``(t, n)`` of the value across the normal and along
+        it; or the reason the medium is not transverse-isotropic.
+
+    Raises:
+        NonDifferentiableError: A value is traced by JAX.
+    """
+    if _isotropic(material):
+        return None
+    names = ("eps_r", "mu_r", "tan_delta", "conductivity")
+    for name in names:
+        if is_traced(getattr(material, name)):
+            raise NonDifferentiableError(
+                f"the {name} of the half-space medium behind a Floquet face is "
+                "given as principal values and traced by JAX: its derivative is "
+                "not available for a transverse-isotropic medium in this version. "
+                "Give the values as fixed numbers (jax.lax.stop_gradient)."
+            )
+    n = np.asarray(normal, float)
+    n = n / np.linalg.norm(n)
+    # an orthonormal frame of the face plane
+    helper = np.eye(3)[int(np.argmin(np.abs(n)))]
+    e1 = np.cross(n, helper)
+    e1 /= np.linalg.norm(e1)
+    frame = np.stack([e1, np.cross(n, e1)])
+    out = []
+    for name in names:
+        value = getattr(material, name)
+        if isinstance(value, PermittivityLaw):
+            values = np.full(3, float(value.eps_inf))
+        elif isinstance(material, MaterialField):
+            values = np.asarray(field_principal_values(material, name))
+        else:
+            values = np.broadcast_to(np.asarray(value), (3,))
+        tensor = principal_tensor(values, material.axes)
+        scale = float(np.abs(tensor).max())
+        cross = frame @ tensor @ n
+        block = frame @ tensor @ frame.T
+        if np.abs(cross).max() > _TENSOR_TOL * scale:
+            return f"a principal axis of {name} that is not along the face normal"
+        if (
+            abs(block[0, 1]) > _TENSOR_TOL * scale
+            or abs(block[0, 0] - block[1, 1]) > _TENSOR_TOL * scale
+        ):
+            return f"{name} with different values across the face normal"
+        across = 0.5 * (block[0, 0] + block[1, 1])
+        along = n @ tensor @ n
+        convert = complex if np.iscomplexobj(tensor) else float
+        out.append((convert(across), convert(along)))
+    return tuple(out)
+
+
+def _passivity_normal(split: tuple[tuple[Any, Any], ...]) -> str:
+    r"""`_passivity` of a transverse-isotropic medium's concrete values, or ``""``.
+
+    The wave numbers squared that matter are those of the two light cones,
+    :math:`\varepsilon_t\mu_n` (TE) and :math:`\varepsilon_n\mu_t` (TM), and
+    :math:`\varepsilon_t\mu_t`; each is tested as an isotropic medium would be.
+    """
+    (eps_t, eps_n), (mu_t, mu_n), (tan_t, tan_n), (sigma_t, sigma_n) = split
+    along = {}
+    for key, eps, tan, sigma in (
+        ("t", eps_t, tan_t, sigma_t),
+        ("n", eps_n, tan_n, sigma_n),
+    ):
+        along[key] = _medium_values(eps, 1.0, tan, sigma, None, 1e12)[0]
+    for e, m in (("t", mu_t), ("t", mu_n), ("n", mu_t)):
+        what = _passivity(along[e], np.full(1, m))
+        if what:
+            return what
+    return ""
 
 
 def _concrete(value: Any, default: float) -> Any:
@@ -1691,7 +1949,12 @@ def check_passive(face: FloquetFace, frequency: Any, lead: str) -> None:
             positive nor with a negative imaginary part, at a frequency
             (a permittivity law's values depend on it).
     """
-    what = _passivity(*face.values(frequency))
+    eps, mu = face.values(frequency)
+    what = _passivity(eps, mu)
+    if not what and face.anisotropic:
+        # the light cones of the two polarizations: eps_t mu_n and eps_n mu_t
+        eps_n, mu_n = face.normal_values(frequency)
+        what = _passivity(eps, mu_n) or _passivity(eps_n, mu) or _passivity(eps_n, mu_n)
     if what:
         raise NotImplementedError(_unfit(lead, face.region, what))
     if face.stack is not None:
@@ -1736,6 +1999,7 @@ def check_plain(
             f"{who}: the layers beyond surface {face.surface!r} (the background "
             f"stack) {what}, but {needs}. {remedy}"
         )
+    check_isotropic(face, who, needs, remedy)
     if face.may_absorb:
         raise NotImplementedError(
             f"{who}: the half-space medium behind surface {face.surface!r} (region "
@@ -1744,11 +2008,37 @@ def check_plain(
         )
 
 
+def check_isotropic(face: FloquetFace, who: str, needs: str, remedy: str) -> None:
+    r"""Refuse a transverse-isotropic half-space medium.
+
+    A caller that gives one incidence angle to both polarizations, or that
+    compares the medium as one constant pair, reads the structure of the face
+    only, as `check_plain` does.
+
+    Args:
+        face: The face.
+        who: The caller's name, which opens the message.
+        needs: What the caller needs of the medium, completing "but ...".
+        remedy: What the user does instead.
+
+    Raises:
+        NotImplementedError: The medium behind the face is transverse-isotropic
+            (`FloquetFace.anisotropic`).
+    """
+    if face.anisotropic:
+        raise NotImplementedError(
+            f"{who}: the half-space medium behind surface {face.surface!r} (region "
+            f"{face.region!r}) is transverse-isotropic, so the two polarizations "
+            f"have different wave numbers, but {needs}. {remedy}"
+        )
+
+
 def _unfit(lead: str, region: str, what: str) -> str:
     """The message of a medium that a Floquet port cannot sit behind."""
     return (
         f"{lead}: region {region!r} behind it has {what}. In this version of gfem "
-        "a Floquet port needs an isotropic, passive material behind its face: "
+        "a Floquet port needs a passive material behind its face, isotropic or "
+        "transverse-isotropic about the face normal: "
         "lossless or absorbing, constant or dispersive, its wave number squared "
         "positive or with a negative imaginary part. Put a layer of such a "
         "material between the face and that medium."
@@ -1778,12 +2068,16 @@ def exterior_values(face: FloquetFace, frequency: Any) -> bytes:
     """Every value the DtN of ``face`` reads, as bytes: a key of its orders.
 
     The medium's permittivity and permeability at each frequency (loss and
-    law included), as complex numbers, then those of each layer beyond the
+    law included), as complex numbers, those along the normal of a
+    transverse-isotropic medium, then those of each layer beyond the
     face and the lengths of the layers. Two exteriors with the same bytes give
     the same orders, impedances and Robin weight.
     """
     eps, mu = face.values(frequency)
     key = np.stack([eps, mu]).astype(complex).tobytes()
+    if face.anisotropic:
+        eps_n, mu_n = face.normal_values(frequency)
+        key += np.stack([eps_n, mu_n]).astype(complex).tobytes()
     if face.stack is None:
         return key
     eps_l, mu_l = face.stack.values(frequency)
@@ -1956,7 +2250,8 @@ def order_table(
         frame = face.frame
         kappa = np.hypot(rows.wave_vector @ frame[0], rows.wave_vector @ frame[1])
         eps, mu = face.values(f)
-        inputs = (kappa, 2 * np.pi * f / C0, eps, eps, mu, mu, face.area)
+        eps_n, mu_n = face.normal_values(f)
+        inputs = (kappa, 2 * np.pi * f / C0, eps, eps_n, mu, mu_n, face.area)
         layers = None
         if face.stack is not None:
             face.stack.require_lengths()
@@ -2043,7 +2338,9 @@ def warn_unrequested(table: dict[str, SurfaceOrders]) -> None:
     """
     for surface, surface_orders in table.items():
         declared = {(p.order, p.polarization) for p in surface_orders.ports}
-        propagating = surface_orders.rows.propagating
+        # per order: a polarization that is evanescent still warns when the
+        # other propagates (the ports of an order are read in both)
+        propagating = surface_orders.rows.propagating.any(-1)
         missing: list[tuple[tuple[int, int], tuple[str, ...]]] = []
         for k, o in enumerate(surface_orders.orders):
             if not propagating[:, k].any():
@@ -2210,7 +2507,9 @@ def _propagating(
     rows = _rows(grid, np.ones(1), np.array([k]), kt[None], a1=a[0], a2=a[1])
     return [
         (o, float(t))
-        for o, p, t in zip(grid, rows.propagating[0], rows.theta[0], strict=True)
+        for o, p, t in zip(
+            grid, rows.propagating[0, :, 0], rows.theta[0, :, 0], strict=True
+        )
         if p
     ]
 
