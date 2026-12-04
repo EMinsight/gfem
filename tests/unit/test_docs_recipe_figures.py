@@ -15,6 +15,7 @@ are the site's, and that the files stay within their size caps.
 import ast
 import importlib.util
 import json
+import os
 import re
 import struct
 import zipfile
@@ -864,8 +865,25 @@ def _runner():
         "gfem_recipe_figures_tool", DOCS.parent / "tools" / "recipe_figures.py"
     )
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The tool sets its process defaults at import (CPU JAX, the OSMesa window):
+    # left in this process, they would steer every later in-process render to
+    # OSMesa, which a machine with only EGL lacks.
+    before = dict(os.environ)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for key in set(os.environ) - set(before):
+            del os.environ[key]
+        os.environ.update(before)
     return module
+
+
+def test_loading_the_runner_leaves_the_environment_as_it_was(monkeypatch):
+    monkeypatch.delenv("VTK_DEFAULT_OPENGL_WINDOW", raising=False)
+    monkeypatch.delenv("JAX_PLATFORMS", raising=False)
+    before = dict(os.environ)
+    _runner()
+    assert dict(os.environ) == before
 
 
 def _cache(runner, cache, stem, **changes):

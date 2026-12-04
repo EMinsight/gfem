@@ -7,6 +7,7 @@ is a clean ``False`` with a reason, never a dead test run.
 """
 
 import functools
+import os
 import re
 import subprocess
 import sys
@@ -48,7 +49,18 @@ def probe(
     )
 
 
-@functools.cache
 def can_render() -> tuple[bool, str]:
-    """The cached ``(ok, reason)`` of the render probe; ``reason`` is empty when ok."""
+    """The cached ``(ok, reason)`` of the render probe; ``reason`` is empty when ok.
+
+    Cached per ``VTK_DEFAULT_OPENGL_WINDOW``: that variable picks VTK's window
+    class, so an answer probed under one value says nothing of a render under
+    another (an OSMesa window where only EGL is installed aborts the process).
+    """
+    return _can_render(os.environ.get("VTK_DEFAULT_OPENGL_WINDOW"))
+
+
+@functools.cache
+def _can_render(window: str | None) -> tuple[bool, str]:
+    # ``window`` is only the cache key: the child inherits it from os.environ
+    del window
     return probe()

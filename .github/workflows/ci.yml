@@ -121,8 +121,10 @@ jobs:
         enable-cache: true
     - name: System libraries for gmsh and off-screen rendering
       if: runner.os == 'Linux' && env.RUN_TIER == 'true'
-      # gmsh's OpenGL and X11 libraries, and EGL on Mesa for off-screen scene renders.
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1 libegl1 libegl-mesa0 libgl1-mesa-dri
+      # gmsh's OpenGL and X11 libraries, and EGL on Mesa for off-screen scene
+      # renders; OSMesa (mesa-compat, universe) for VTK's last fallback and the
+      # tools that ask for its window, as on the machines without EGL.
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1 libegl1 libegl-mesa0 libgl1-mesa-dri libosmesa6
     - name: Install
       if: env.RUN_TIER == 'true'
       # viz, the alias of plot: kept so the alias stays installable
@@ -389,8 +391,10 @@ jobs:
         version: ${{ env.UV_VERSION }}
         python-version: "3.12"
     - name: System libraries for gmsh and off-screen rendering
-      # gmsh's OpenGL and X11 libraries, and EGL on Mesa for off-screen scene renders.
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1 libegl1 libegl-mesa0 libgl1-mesa-dri
+      # gmsh's OpenGL and X11 libraries, and EGL on Mesa for off-screen scene
+      # renders; OSMesa (mesa-compat, universe) for VTK's last fallback and the
+      # tools that ask for its window, as on the machines without EGL.
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1 libegl1 libegl-mesa0 libgl1-mesa-dri libosmesa6
     - name: Install
       # Resolving lowest rewrites uv.lock; put it back, as tests read the lock.
       run: |

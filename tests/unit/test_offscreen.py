@@ -1,5 +1,6 @@
 """The off-screen render probe: it reports failure instead of crashing the test run."""
 
+import os
 import sys
 
 import offscreen
@@ -39,3 +40,19 @@ def test_the_real_probe_is_cached_and_well_formed(offscreen_probe_result):
     assert isinstance(ok, bool)
     assert (reason == "") is ok
     assert offscreen.can_render() is offscreen.can_render()
+
+
+def test_the_probe_is_cached_per_window_class(monkeypatch):
+    # VTK_DEFAULT_OPENGL_WINDOW picks the window class an in-process render
+    # gets: a change of it must probe again, a repeat must not.
+    asked = []
+
+    def fake_probe():
+        asked.append(os.environ.get("VTK_DEFAULT_OPENGL_WINDOW"))
+        return False, "fake"
+
+    monkeypatch.setattr(offscreen, "probe", fake_probe)
+    for window in ("gfem-test-window-a", "gfem-test-window-a", "gfem-test-window-b"):
+        monkeypatch.setenv("VTK_DEFAULT_OPENGL_WINDOW", window)
+        assert offscreen.can_render() == (False, "fake")
+    assert asked == ["gfem-test-window-a", "gfem-test-window-b"]
