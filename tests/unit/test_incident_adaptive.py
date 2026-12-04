@@ -495,3 +495,41 @@ def test_a_design_at_a_wave_port_face_is_refused_beside_an_adaptive_incident_fie
         r"sweep=\"uniform\".*jax\.lax\.stop_gradient",
     ):
         jax.grad(objective)(jnp.ones(n))
+
+
+# --- a dispersive law in the layer ---------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def law_layer(model):
+    """The lossy box with a Lorentz law as the layer's material, and no source.
+
+    An incident field cannot meet such a layer: a law is always part of the
+    scatterer (the incident background holds numbers only), so the layer would
+    be a scatterer that the incident field enters; see the refusal below.
+    """
+    return model.with_material("pml", gfem.Material(eps_r=pc.lorentz_law()))
+
+
+def test_a_plane_wave_is_refused_beside_a_law_in_the_layer(law_layer):
+    # right: the plane wave of the air background is not a solution in a layer
+    # whose medium is a law, which it reaches at the layer's face
+    with pytest.raises(ValueError, match="enters the PML layer"):
+        _solve(law_layer, "adaptive", sources=(WAVE,))
+
+
+def test_an_adaptive_sweep_follows_the_uniform_one_with_a_law_in_the_layer(
+    model, law_layer
+):
+    uniform = _solve(law_layer, "uniform", sources=())
+    adaptive = _solve(law_layer, "adaptive", sources=())
+    assert not all(adaptive.sweep.solved)
+    got, want = np.asarray(adaptive.s.values), np.asarray(uniform.s.values)
+    # S is linear in the port-excited column, whose field is held to
+    # FIELD_BOUND (relative) at the grid frequencies, samples and between
+    # them; the port functional adds at most that again, against the largest S
+    assert np.abs(got - want).max() <= 2 * FIELD_BOUND * np.abs(want).max()
+    # the law is felt: the same model with the layer in air differs far above
+    # the bound (the stretched law piece is in the reduced operator)
+    air = np.asarray(_solve(model, "uniform", sources=()).s.values)
+    assert np.abs(air - want).max() > 100 * 2 * FIELD_BOUND * np.abs(want).max()
