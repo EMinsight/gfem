@@ -1543,7 +1543,9 @@ class _F3Cell:
         self.layers = layers
         self.planes0 = np.array([-(F3_T0 + F3_FILM), -F3_T0])
         base = pc.f2(mesh, ports=[])
-        first = base.replace(background=gfem.Background(layers, interfaces=self.planes0))
+        first = base.replace(
+            background=gfem.Background(layers, interfaces=self.planes0)
+        )
         self.k = np.asarray(first.bloch_wave_vector("z_max", F0, theta=F3_THETA))
         ports = [
             port
@@ -1555,7 +1557,7 @@ class _F3Cell:
         self.model = base.replace(ports=ports)
         self.face = np.flatnonzero(np.asarray(mesh.imported_nodes)[:, 2] == 0.0)
         rng = np.random.default_rng(11)
-        shape = (len(F3_EXCITE), len(ports))
+        shape = (len(ports), len(F3_EXCITE))
         self.w = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
         self.w2 = rng.standard_normal(shape)
         self._memo: dict = {}
@@ -1578,7 +1580,7 @@ class _F3Cell:
             wave_vector=jnp.stack([kx, jnp.asarray(self.k[1]), 0.0 * kx]),
             excite=list(F3_EXCITE),
         )
-        s = gfem.solve(model.replace(mesh=moved), problem, options=SERIAL).s.values
+        s = gfem.solve(model.replace(mesh=moved), problem, options=SERIAL).s.values[0]
         out = jnp.sum(jnp.real(self.w * s)) + jnp.sum(self.w2 * jnp.abs(s) ** 2)
         if key is not None:
             self._memo[key] = out
