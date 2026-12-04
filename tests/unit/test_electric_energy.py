@@ -179,7 +179,7 @@ def test_a_bloch_field_measurement_has_a_finite_gradient(cell, measure):
 
     g = jax.grad(value)(1.0)
     assert np.isfinite(float(g))
-    assert float(g) == pytest.approx(2 * float(value(1.0)), rel=1e-9)
+    assert float(g) == pytest.approx(2 * float(value(1.0)), rel=1e-9, abs=0)
 
 
 # --- an eigenmode ------------------------------------------------------------------
@@ -200,7 +200,7 @@ def test_a_mode_field_holds_half_its_bulk_participation(tmp_path):
     assert set(energy) == {"low", "high"}
     for region, share in modes.bulk_participation.items():
         assert 2 * float(energy[region]) == pytest.approx(
-            float(share[0]) * MODE_ENERGY, rel=1e-10
+            float(share[0]) * MODE_ENERGY, rel=1e-10, abs=0
         )
 
 
@@ -360,7 +360,7 @@ def test_the_energy_is_jittable_and_equals_its_forward(line):
 
     jitted = jax.jit(of_the_field)(1.0)
     for region, value in plain.items():
-        assert float(jitted[region]) == pytest.approx(float(value), rel=1e-14)
+        assert float(jitted[region]) == pytest.approx(float(value), rel=1e-14, abs=0)
 
 
 def test_the_energy_is_quadratic_in_the_field_scale(line):
@@ -427,7 +427,7 @@ def test_the_energy_of_an_adaptive_sweeps_field_has_a_gradient(lumped_mesh):
     # the energy is quadratic in the field: d(a^2 W)/da = 2 W at a = 1 (the
     # same operations as the forward, scaled by 2, so a few ulp)
     assert float(jax.grad(objective)(1.0)) == pytest.approx(
-        2 * float(forward["core"]), rel=1e-12
+        2 * float(forward["core"]), rel=1e-12, abs=0
     )
 
 

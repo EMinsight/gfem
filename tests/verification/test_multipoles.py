@@ -169,7 +169,7 @@ def test_v2_partial_cross_sections_match_mie(lossy, name):
     for g, e in zip(got, exact, strict=True):
         for gi, ei in zip(g, e, strict=True):
             if ei >= 1e-2 * total:
-                assert gi == pytest.approx(ei, rel=PARTIAL_GATE)
+                assert gi == pytest.approx(ei, rel=PARTIAL_GATE, abs=0)
             else:
                 assert abs(gi - ei) <= PARTIAL_GATE * total
 
@@ -326,11 +326,11 @@ def test_v10_dipoles_round_trip_in_vacuum(vacuum, name):
     d = float(np.linalg.norm(CENTRE - R0))
     lmax = max(4, mpm._wiscombe(k * d))
     shifted = _projected(model, result, name, (k, eta, f), CENTRE, lmax)
-    assert _power(shifted) == pytest.approx(_power(mp), rel=SHIFT_POWER_GATE)
+    assert _power(shifted) == pytest.approx(_power(mp), rel=SHIFT_POWER_GATE, abs=0)
     radiated = float(
         gfem.far_field(result, name, 0.3, 0.2, model=model).radiated_power[0]
     )
-    assert _power(shifted) == pytest.approx(radiated, rel=RADIATED_GATE)
+    assert _power(shifted) == pytest.approx(radiated, rel=RADIATED_GATE, abs=0)
 
 
 @pytest.mark.parametrize("name", ["p", "m"])
@@ -443,7 +443,7 @@ def test_rm2_the_anapole_has_no_exact_dipole_but_long_wavelength_moments(tmp_pat
     p0 = np.asarray(cm.long_wavelength_dipole)[0] / unit
     kt = 1j * k * np.asarray(cm.toroidal_dipole)[0] / unit
     want_p0, want_kt = mc.ANAPOLE_LONG_WAVELENGTH["D'"]
-    assert p0[0] == pytest.approx(want_p0, rel=MOMENT_GATE)
-    assert -kt[0] == pytest.approx(want_kt, rel=MOMENT_GATE)
+    assert p0[0] == pytest.approx(want_p0, rel=MOMENT_GATE, abs=0)
+    assert -kt[0] == pytest.approx(want_kt, rel=MOMENT_GATE, abs=0)
     miss = np.linalg.norm(p0 - kt) / np.linalg.norm(p0)
     assert 0.03 <= miss <= 0.12

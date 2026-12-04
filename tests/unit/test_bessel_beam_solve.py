@@ -152,9 +152,9 @@ def test_the_intensity_is_one_cone_waves_in_the_incidence_layer(model, lit):
     eta = _incident.impedance_of(AIR)
     xs = gfem.cross_sections(lit, "vortex", model=model)
     # |E_0|^2 / (2 eta) with E_0 = 2i, one division and one product
-    assert xs.intensity[0] == pytest.approx(4 / (2 * eta), rel=1e-14)
+    assert xs.intensity[0] == pytest.approx(4 / (2 * eta), rel=1e-14, abs=0)
     plane = gfem.cross_sections(lit, "wave", model=model)
-    assert plane.intensity[0] == pytest.approx(1 / (2 * eta), rel=1e-14)
+    assert plane.intensity[0] == pytest.approx(1 / (2 * eta), rel=1e-14, abs=0)
 
 
 def test_the_absorbed_power_is_the_corrected_flux_of_the_particle(model, lit):
@@ -166,7 +166,9 @@ def test_the_absorbed_power_is_the_corrected_flux_of_the_particle(model, lit):
     # (the cross-section tests' gate): its two sides differ by the solve's
     # round-off, far under 1e-10, the gate that stays over the threaded
     # factorization spread of about 1e-12 by two decades
-    assert xs.absorption[0] * xs.intensity[0] == pytest.approx(absorbed, rel=1e-10)
+    assert xs.absorption[0] * xs.intensity[0] == pytest.approx(
+        absorbed, rel=1e-10, abs=0
+    )
 
 
 def _relative(a, b):

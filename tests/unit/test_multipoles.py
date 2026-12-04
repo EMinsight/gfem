@@ -997,7 +997,7 @@ def test_current_moments_is_refused_under_jax_transforms(run):
             ).sum()
         )
     )(1.0)
-    assert out == pytest.approx(inside(result), rel=1e-12)
+    assert out == pytest.approx(inside(result), rel=1e-12, abs=0)
 
 
 def test_current_moments_of_the_cube_approximate_the_exact_dipole(run, reference):

@@ -234,15 +234,28 @@ def test_a_port_and_a_dipole_on_one_factorization_equal_their_own_solves(line):
 
 
 def test_the_emitted_power_splits_into_ports_layer_and_losses(line):
-    # T14: the discrete balance holds to round-off
     result = _line_solve(line, excite=(), sources=LINE_DIPOLE)
     field = result.e_field(fsc.F0)
     emitted = float(result.emitted_power["d"][0])
     guided = float(np.abs(result.port_wave("p1", "d")[0]) ** 2)
     absorbed = -float(gfem.power_flow(field, "slab", model=line))
     radiated = -float(gfem.power_flow(field, "pml", model=line))
+    # what the port's Robin term takes: the power into the first element layer
+    port = -float(gfem.power_flow(field, lambda c: c[:, 2] < 0.1 * fsc.UM, model=line))
     assert min(guided, absorbed, radiated) > 1e-3 * emitted
-    assert guided + absorbed + radiated == pytest.approx(emitted, rel=1e-8)
+    # the discrete balance holds to round-off (measured 1e-15)
+    assert (port + absorbed + radiated) / emitted == pytest.approx(1, rel=1e-8)
+    # The lone TEM mode's Robin term absorbs every tangential field on the port
+    # face, also the evanescent higher-order modes the dipole drives there, which
+    # the modal amplitude does not count: guided falls short of what the port
+    # takes by their power, a fraction of order exp(-2 kappa z) at the dipole's
+    # height z, with kappa^2 = (pi / b)^2 - k0^2 for the first cut-off mode of the
+    # b-wide section. Measured 7.3e-4 = 0.73 exp(-2 kappa z) here (1.1 and 0.9
+    # times exp(-2 kappa z) with the dipole 0.1 um nearer or farther).
+    k0 = 2 * np.pi / fsc.WAVELENGTH
+    kappa = np.sqrt((np.pi / min(pml_cases.LINE_SECTION)) ** 2 - k0**2)
+    height = float(np.asarray(LINE_DIPOLE.position)[2]) / fsc.UM
+    assert 0 < 1 - guided / port < np.exp(-2 * kappa * height)
 
 
 def test_power_flow_refuses_a_side_whose_element_layer_holds_a_dipole(line):
