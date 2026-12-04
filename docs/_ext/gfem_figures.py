@@ -43,7 +43,7 @@ from matplotlib.patches import Patch
 from matplotlib.text import Text
 
 from gfem.plot._colormaps import ramp, register  # noqa: F401  (ramp: read by the stills)
-from gfem.plot._rules import RAMPS  # noqa: F401  (read by the stills)
+from gfem.plot._rules import RAMPS
 
 MPL_DIR = Path(__file__).resolve().parents[1] / "_mpl"
 LIGHT_STYLE = resources.files("gfem.plot") / "light.mplstyle"
@@ -69,16 +69,9 @@ PLAIN = {
     "#808080": "#9a9a96",  # "gray" -> muted-dark
 }
 
-CMAP_SWAP = {
-    name: f"{name}_dark"
-    for name in (
-        "gfem_sensitivity",
-        "gfem_magnitude",
-        "gfem_signed",
-        "gfem_temperature",
-        "gfem_phase",
-    )
-}
+# Every ramp of gfem.plot: a light one becomes its dark sibling, a dark one (a block
+# drawn under ``gfem.plot.dark``) is already dark and stays.
+CMAP_SWAP = {name: name if name.endswith("_dark") else f"{name}_dark" for name in RAMPS}
 # Greyscale density maps are data: the same in both themes.
 DATA_CMAPS = {"gray", "gray_r", "Greys", "Greys_r"}
 
