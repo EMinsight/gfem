@@ -873,7 +873,9 @@ STATUS_TEXT = {"verified": "FD-verified", "zero": "exact zero", "raises": "raise
 OUTCOMES = {"gradient", "zero", "raises", "raises on the host"}
 #: An outcome the page reads as another: a stack plane on the mesh's faces
 #: refuses its gradient on the host only when the nodes are held, and gives
-#: it (FD-verified in the matrix) when the nodes move with it.
+#: it (FD-verified in the matrix) when the nodes move with it; the loss of a
+#: Floquet port's half-space refuses it on the host only at zero loss, and
+#: gives it (FD-verified) where the medium loses at every frequency.
 CLAIMED_AS = {"raises on the host": "gradient"}
 #: How a gfem error raised in the backward pass reaches the caller.
 GRADIENT = "while the gradient is computed"
@@ -1188,9 +1190,9 @@ _VERIFIED_CLAIMS = {name: ({"gradient"},) for name in OFF_GRID} | {
     # lumped-port cells differentiate; the Floquet-port cells of the same row
     # raise until their terms are verified
     "wave_vector": ({"gradient"}, {"gradient", "raises"}),
-    # eps_r, mu_r and the loss (refused on the host at zero loss, read as a
-    # gradient like a stack plane on the mesh's faces) differentiate, the rest
-    # is read by nothing
+    # eps_r, mu_r and the loss differentiate; the loss is refused on the host
+    # at zero loss by S, the wave impedances and the orders' gamma, index and
+    # theta (read as a gradient, `CLAIMED_AS`); the rest is read by nothing
     "half_space": ({"gradient", "zero"},),
 }
 

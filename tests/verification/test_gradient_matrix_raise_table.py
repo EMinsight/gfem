@@ -672,8 +672,9 @@ EXPECTED |= {
 # coordinates. The half-spaces behind the faces are uniform fields of air and
 # sub: their eps_r and mu_r differentiate (S, the wave impedances z_ref, and
 # the propagation constant, index and polar angle of the orders behind the
-# face), their loss is refused while tracing (the orders are plane waves of a
-# lossless medium) and their other properties are read by nothing. The
+# face), their loss (zero here) is refused on the host by every result that
+# reads it (`_zero_loss_outcome`) and their other properties are read by
+# nothing. The
 # orders' frequency, wave vector and propagating flag are constants of the
 # solve, and the incidence raises (`OUT_OF_SCOPE`), and so does a move of a
 # Floquet surface that bends it off its plane (an in-plane move and a rigid
@@ -717,12 +718,7 @@ FLOQUET_PORT_REGION = {"R": "air", "T": "sub"}
 def _half_space_outcome(problem, out, region, prop):
     """The outcome of ``out`` against ``prop`` of a half-space behind a Floquet face."""
     if prop in ("tan_delta", "conductivity"):
-        # the base media lose nothing: S and the wave impedances are refused on
-        # the host (zero loss is the edge of the lossy set, where the rows grow
-        # as the square root of the loss); the orders' own values carry the loss
-        # through JAX and are even in it at zero loss, so their first
-        # derivative is an exact zero
-        return HOST_RAISES if out in ("s.values", "s.z_ref") else ZERO
+        return _zero_loss_outcome(out, region)
     if prop not in ("eps_r", "mu_r"):
         return ZERO
     if out in ("s.values", "s.z_ref"):
@@ -734,6 +730,31 @@ def _half_space_outcome(problem, out, region, prop):
     # theta is the order's polar angle: 0 at normal incidence, whatever the medium
     if FLOQUET_PORT_REGION[port[0]] == region and leaf == "theta":
         return GRADIENT if problem == "driven_floquet_bloch" else ZERO
+    return ZERO
+
+
+def _zero_loss_outcome(out, region):
+    r"""The outcome of ``out`` against the loss of a half-space that loses nothing.
+
+    Zero loss is the edge of the passive set: the rows that read grow as the
+    square root of the loss, and a propagating order's
+    :math:`\gamma^2=\kappa^2-k_0^2\varepsilon\mu` sits on the cut of its
+    root (:math:`\gamma\to i\beta` on the lossy side, :math:`-i\beta` on the
+    gain side), so every result that reads the loss refuses it on the host: S,
+    the wave impedances, and the propagation constant, index and polar angle
+    :math:`\theta=\arctan2(|\kappa|,\mathrm{Im}\,\gamma)` of the orders
+    behind the face (even at normal incidence, where :math:`\theta` jumps from
+    0 to :math:`\pi` across the cut). The rest is an exact zero: an order's
+    frequency is the grid's, its wave vector
+    :math:`\kappa=\mathbf k_t+\mathbf G_{mn}` and azimuth :math:`\phi` are
+    the lattice's and the incidence's, its propagating and reads flags are
+    booleans, and the orders of the other face read the other region.
+    """
+    if out in ("s.values", "s.z_ref"):
+        return HOST_RAISES
+    port, leaf = out.removeprefix("diffraction_orders.").rsplit(".", 1)
+    if FLOQUET_PORT_REGION[port[0]] == region and leaf in ("gamma", "index", "theta"):
+        return HOST_RAISES
     return ZERO
 
 

@@ -1148,6 +1148,96 @@ def test_the_orders_of_a_traced_loss_differentiate_with_the_loss(si_mesh, name):
         assert float(im) == pytest.approx(expected.imag, rel=1e-12, abs=0)
 
 
+#: The parts of the transmitted order a loss leaf moves: gamma (attenuation and
+#: phase), the complex index and the polar angle.
+ORDER_PARTS = (
+    ("gamma", jnp.real),
+    ("gamma", jnp.imag),
+    ("index", jnp.real),
+    ("index", jnp.imag),
+    ("theta", jnp.real),
+)
+
+
+@pytest.mark.parametrize("name", list(LOSS_LEAVES))
+def test_the_orders_of_a_lossy_half_space_match_differences_in_its_loss(si_mesh, name):
+    # Inside the lossy set the orders are smooth in the loss. With
+    # u = tan_delta + sigma / (eps_0 omega eps_r), gamma^2 = kappa^2 -
+    # k0^2 eps_r (1 - i u) vanishes at u = -i (1 - sin^2(theta) / eps_r)
+    # (kappa = k0 sin(theta) from the air), and the index sqrt(eps_r (1 - i u))
+    # branches at u = -i: L = 1 - sin^2(30 deg) / 11.7 = 0.98 in u, times
+    # eps_0 omega eps_r in sigma. theta = arctan2(|kappa|, Im gamma) is
+    # real-analytic in gamma, on the same scale. The fourth-order difference at
+    # h = 1e-3 L truncates at about (h / L)^4 |f| / |f'| <= 1e-12 * 1e3 relative
+    # (|f| / (L |f'|) is largest, about 1e3, for Re(index) and theta under the
+    # conductivity: they move as u / 4 with u = 5e-3 there), and its samples
+    # u0 +- 2h stay inside the lossy set. The orders are closed forms (no solve
+    # noise): the round-off 1.5 delta |f| / (h |f'|) with delta = 2.2e-16 is
+    # at most 3e-10. Measured at most 1.1e-10 (theta under the conductivity),
+    # the same at h / 2, so round-off; the gate 1e-8 leaves about 90x.
+    value = LOSS_LEAVES[name]
+    model, problem = _si_cell(si_mesh, **{name: value})
+    length = 1 - math.sin(SI_THETA) ** 2 / SI_EPS
+    if name == "conductivity":
+        length *= const.epsilon_0 * 2 * np.pi * F0 * SI_EPS
+    h = 1e-3 * length
+
+    def parts(x):
+        m = _uniform(model, "si", **{name: x})
+        orders = gfem.solve(m, problem, options=P2).diffraction_orders
+        order = orders["z_min (0, 0) TE"]
+        return jnp.stack(
+            [part(jnp.ravel(getattr(order, leaf))[0]) for leaf, part in ORDER_PARTS]
+        )
+
+    grads = np.asarray(jax.jacrev(parts)(value))
+    samples = [np.asarray(parts(value + k * h)) for k in (-2, -1, 1, 2)]
+    fd = (8 * (samples[2] - samples[1]) - (samples[3] - samples[0])) / (12 * h)
+    for (leaf, part), got, want in zip(ORDER_PARTS, grads, fd, strict=True):
+        what = f"{part.__name__}({leaf})"
+        # every part moves with the loss: none is a dropped dependence
+        assert abs(want) > 0, what
+        assert got == pytest.approx(want, rel=1e-8, abs=0), what
+
+
+@pytest.mark.parametrize("leaf", ["gamma", "index", "theta"])
+def test_the_orders_refuse_a_loss_at_zero_loss_by_name_on_the_host(f1_model, leaf):
+    # At zero loss a propagating order's gamma^2 = kappa^2 - k0^2 eps sits on the
+    # cut of its root: i beta on the lossy side, -i beta on the gain side, so
+    # gamma and theta = arctan2(|kappa|, Im gamma) (0 or pi at normal
+    # incidence) jump; the index differentiates two-sidedly but reads the loss
+    # like them. Each is refused, never a silent zero.
+    def objective(x):
+        model = _uniform(f1_model, "sub", tan_delta=x)
+        order = gfem.solve(model, PROBLEM, options=P2).diffraction_orders["T_TE"]
+        return jnp.sum(jnp.real(jnp.asarray(getattr(order, leaf))))
+
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=(
+            r"NonDifferentiableError: the tan_delta of region 'sub', the "
+            r"half-space behind Floquet surface 'z_min', has no derivative "
+            r"where the medium does not lose at every frequency"
+        ),
+    ):
+        jax.grad(objective)(0.0)
+
+
+def test_a_jitted_order_refuses_a_complex_eps_at_zero_loss_by_name(f1_model):
+    # a complex eps_r moved along i leaves the passive set at zero loss too;
+    # the refusal reads the values on the host, so it holds under jax.jit
+    def objective(eps):
+        model = _uniform(f1_model, "sub", eps_r=eps)
+        order = gfem.solve(model, PROBLEM, options=P2).diffraction_orders["T_TE"]
+        return jnp.sum(jnp.imag(order.gamma))
+
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=r"NonDifferentiableError: the eps_r of region 'sub', the half-space",
+    ):
+        jax.jit(jax.grad(objective))(jnp.asarray(pc.F1_EPS_SUB + 0j))
+
+
 # --- a lossy half-space medium against fourth-order differences ---------------------
 
 #: T1's silicon, eps = 18.4246 (1 - i tan_delta) with eps'' = 0.6242.
