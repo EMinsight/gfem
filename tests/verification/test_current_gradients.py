@@ -143,12 +143,12 @@ def _allowed(mesh, source):
             np.abs(nodes[:, axis] - length * UM) < 1e-9
         )
         allowed[wall, axis] = False
-    # a wave port must stay one flat cross-section: its nodes do not slide out
-    ends = (np.abs(nodes[:, 2]) < 1e-9) | (np.abs(nodes[:, 2] - LENGTH * UM) < 1e-9)
-    allowed[ends, 2] = False
     if source.name == "edges":
         axis = np.hypot(nodes[:, 0] - 0.1 * UM, nodes[:, 1] - 0.1 * UM) < 1e-9
         allowed[axis] = [False, False, True]
+    # a wave port must stay one flat cross-section: its nodes do not slide out
+    ends = (np.abs(nodes[:, 2]) < 1e-9) | (np.abs(nodes[:, 2] - LENGTH * UM) < 1e-9)
+    allowed[ends, 2] = False
     return distance.min(axis=1) < NEAR, allowed
 
 
