@@ -14,7 +14,7 @@ import numpy as np
 import periodic_cases as pc
 import pytest
 
-import gfem  # noqa: F401  (importing gfem turns on JAX double precision)
+import gfem  # (importing gfem turns on JAX double precision)
 from gfem import _floquet as fl
 from gfem._floquet_exterior import (
     ETA0,
@@ -668,3 +668,311 @@ def test_a_medium_with_zero_loss_in_complex_arrays_has_the_lossless_derivatives(
         )
         scale = np.nanmax(np.abs(a)) if np.any(a) else 1.0
         assert np.nanmax(np.abs(a - b)) <= 1e-12 * scale, field
+
+
+# --- the jvp through a layered exterior ------------------------------------------
+
+#: Air as the face medium, a film (eps 4) and glass (eps 2.25) behind it, in m.
+#: |kappa| / k0 of the orders: 0 and 0.6 propagate everywhere, 1.1 is evanescent
+#: in the air and propagates in the film and the glass (frustrated), 1.7 is
+#: evanescent in the air and the glass and propagates in the film (guided or
+#: total internal reflection, no order reads), 2.5 is evanescent everywhere.
+#: The light lines are at 1, 1.5 and 2, so every order is at least 0.1 k0 from
+#: each (the nearest, 1.1 against 1).
+STACK_KAPPA = np.array([0.0, 0.6, 1.1, 1.7, 2.5])
+STACK_EPS = np.array([[4.0, 2.25]])
+STACK_MU = np.ones((1, 2))
+STACK_THICK = np.array([0.15 * UM, 0.2 * UM])
+STACK_NAMES = ("kappa", "k0", "eps_t", "eps1", "eps2", "mu1", "mu2", "t0", "t1")
+
+
+def _stack_point():
+    return {
+        "kappa": (STACK_KAPPA * K0)[None, :],
+        "k0": np.array([K0]),
+        "eps_t": 1.0,
+        "eps": STACK_EPS.copy(),
+        "mu": STACK_MU.copy(),
+        "thick": STACK_THICK.copy(),
+    }
+
+
+def _stack_call(p):
+    return exterior_scalars(
+        np,
+        p["kappa"],
+        p["k0"],
+        p["eps_t"],
+        p["eps_t"],
+        1.0,
+        1.0,
+        area=AREA,
+        layers=(p["eps"], p["mu"]),
+        thickness=p["thick"],
+    )
+
+
+def _stack_move(p, name, s):
+    """The point moved by ``s`` along one named input (a layer value or a length)."""
+    q = {k: np.copy(v) if isinstance(v, np.ndarray) else v for k, v in p.items()}
+    if name in ("kappa", "k0", "eps_t"):
+        q[name] = q[name] + s
+    elif name.startswith("eps"):
+        q["eps"] = q["eps"] + s * np.eye(2)[int(name[3]) - 1][None]
+    elif name.startswith("mu"):
+        q["mu"] = q["mu"] + s * np.eye(2)[int(name[2]) - 1][None]
+    else:
+        q["thick"] = q["thick"] + s * np.eye(2)[int(name[1])]
+    return q
+
+
+def _stack_jvp(p, name, direction=1.0):
+    kappa, k0 = p["kappa"], p["k0"]
+    zero = {
+        "kappa": np.zeros_like(kappa),
+        "k0": np.zeros_like(k0),
+        "eps_t": 0.0,
+    }
+    d = {**zero}
+    d_layers = [np.zeros((1, 2), complex), np.zeros((1, 2), complex)]
+    d_thick = np.zeros(2)
+    if name in ("kappa", "k0", "eps_t"):
+        d[name] = np.ones_like(d[name]) * direction
+    elif name.startswith("eps"):
+        d_layers[0][0, int(name[3]) - 1] = direction
+    elif name.startswith("mu"):
+        d_layers[1][0, int(name[2]) - 1] = direction
+    else:
+        d_thick[int(name[1])] = 1.0
+    primals = (kappa, k0, p["eps_t"], p["eps_t"], 1.0, 1.0, AREA)
+    tangents = (d["kappa"], d["k0"], d["eps_t"], d["eps_t"], 0.0, 0.0, 0.0)
+    return exterior_jvp(
+        primals,
+        tangents,
+        layers=(p["eps"], p["mu"]),
+        thickness=p["thick"],
+        layer_tangents=tuple(d_layers),
+        thickness_tangent=d_thick,
+    )
+
+
+def _stack_scale(name, p):
+    r"""L: the distance of one input of the stack to the nearest singularity.
+
+    Every medium's :math:`\gamma_j^2=\kappa^2-k_0^2\varepsilon_j\mu_j` has its
+    zero at a light line, a square-root singularity of the scalars at the
+    distance of the input to it:
+
+    - kappa: :math:`k_0\sqrt{\varepsilon_j\mu_j}` of each medium;
+    - k0: :math:`\kappa/\sqrt{\varepsilon_j\mu_j}`;
+    - eps_j, mu_j: :math:`\kappa^2/(k_0^2\mu_j)` and
+      :math:`\kappa^2/(k_0^2\varepsilon_j)`;
+    - a length :math:`t_j`: the exponentials :math:`e^{-2\gamma_jt_j}` vary on
+      :math:`1/|\gamma_j|` for every medium j (never scaled by the thickness
+      itself, which would hide a fast phase); a derivative along it is also
+      capped by the thickness (a length is not singular at 0 but is by its
+      own size).
+
+    Each is capped by k0 (the curvature scale of the root) for the wave
+    numbers and by the input's own value for the quotients.
+    """
+    k0, kap = p["k0"][0], p["kappa"][0]
+    n2 = np.concatenate([[p["eps_t"]], p["eps"][0] * p["mu"][0]])
+    if name == "kappa":
+        roots = k0 * np.sqrt(n2)
+        return min(k0, float(np.abs(kap[:, None] - roots).min()))
+    if name == "k0":
+        return float(np.abs(k0 - kap[kap > 0, None] / np.sqrt(n2)).min())
+    if name.startswith("t"):
+        gam = np.sqrt(np.abs(kap[:, None] ** 2 - k0**2 * n2))
+        return float(1 / gam.max())
+    if name == "eps_t":
+        return float(np.abs(p["eps_t"] - kap[kap > 0] ** 2 / k0**2).min())
+    j = int(name[-1]) - 1
+    value = p["eps"][0, j] if name.startswith("eps") else p["mu"][0, j]
+    other = p["mu"][0, j] if name.startswith("eps") else p["eps"][0, j]
+    roots = kap[kap > 0] ** 2 / (k0**2 * other)
+    return float(min(value, np.abs(roots - value).min()))
+
+
+def _stack_length(name, p):
+    r"""L: `_stack_scale` capped by the distance to the nearest guided-mode pole.
+
+    The stack's :math:`\lambda_\mathrm{in}` has a pole where a mode of the
+    stack is guided (a bound mode of the film between the face medium and the
+    glass), at a distance in each input that no light line gives. It is found
+    by the largest value of :math:`|\lambda_\mathrm{in}|` over a grid of 2001
+    points on :math:`\pm L_0` (step :math:`10^{-3}L_0`, a pole sits
+    within half a step of the maximum, 0.05% of L_0), taken where it exceeds
+    100 times the median over the grid.
+    """
+    length = _stack_scale(name, p)
+    s = np.linspace(-length, length, 2001)
+    values = []
+    for x in s:
+        q = _stack_move(p, name, x)
+        values.append(np.abs(_stack_call(q).lam_in[0]))
+    values = np.array(values)  # (grid, order, polarization)
+    near = length
+    for k in np.ndindex(values.shape[1:]):
+        v = values[(slice(None), *k)]
+        peak = np.flatnonzero((v[1:-1] > v[:-2]) & (v[1:-1] > v[2:]))
+        peak = peak[v[peak + 1] > 100 * np.median(v)] + 1
+        if peak.size:
+            near = min(near, float(np.abs(s[peak]).min()))
+    return near
+
+
+def _stack_fourth_order(p, name, h):
+    f = [_stack_call(_stack_move(p, name, s * h)) for s in (-2, -1, 1, 2)]
+    return {
+        field: (8 * (f[2][i] - f[1][i]) - (f[3][i] - f[0][i])) / (12 * h)
+        for i, field in enumerate(f[0]._fields)
+        if field in ExteriorTangentFields
+    }
+
+
+ExteriorTangentFields = (
+    "gamma",
+    "gamma_s",
+    "lam_in",
+    "robin",
+    "load",
+    "row",
+    "z_ref",
+    "direct",
+)
+
+
+@pytest.mark.parametrize("name", STACK_NAMES)
+def test_the_layered_jvp_equals_fourth_order_differences(name):
+    p = _stack_point()
+    out = _stack_call(p)
+    assert out.propagating_any.any()
+    assert not out.infinite.any()
+    jvp = _stack_jvp(p, name)
+    length = _stack_length(name, p)
+    # A fourth-order central difference of step h has relative error
+    # a t^4 + 1.5 delta / t, t = h / L, where L is the distance to the nearest
+    # singularity (`_stack_scale`): the truncation is h^4 f^(5) / (30 f'), with
+    # a <= 4 at a square-root singularity and the rate of an exponential of a
+    # phase gamma t, which the scale 1/|gamma| bounds, and delta = 2e-15 (a few
+    # ulps of a quantity of conditioning <= 10 through at most 3 media). At
+    # h = 2e-3 L the model gives 4 * 1.6e-11 + 1.5e-12 = 7e-11, and at h / 2
+    # 6e-12 + 3e-12, far under the 1e-9 gate; the error must also fall with h
+    # (truncation, not round-off). Measured over the nine inputs at h and h / 2:
+    # at most 6.4e-11 and 5.8e-12, a fall of 11x to 16x.
+    gate = 1e-9
+    worst = {}
+    for h in (2e-3 * length, 1e-3 * length):
+        for field, value in _stack_fourth_order(p, name, h).items():
+            got, ref = np.asarray(getattr(jvp, field)), np.asarray(value)
+            if field == "z_ref":  # NaN where no row reads
+                got, ref = np.where(out.reads, got, 0.0), np.where(out.reads, ref, 0.0)
+            size = max(
+                np.max(np.abs(got)), np.max(np.abs(getattr(out, field))) / length
+            )
+            if size == 0:
+                continue
+            worst[field, h] = np.max(np.abs(got - ref)) / size
+    assert max(worst.values()) < gate, worst
+
+
+#: The film of the stack with a loss: Im eps < 0 is a passive medium.
+LOSSY_FILM = 4.0 - 0.4j
+
+
+def _lossy_stack_point():
+    p = _stack_point()
+    p["eps"] = np.array([[LOSSY_FILM, 2.25 + 0j]])
+    return p
+
+
+@pytest.mark.parametrize("direction", [1.0, 1j])
+@pytest.mark.parametrize("name", ["eps1", "mu1"])
+def test_the_jvp_along_a_lossy_layer_equals_fourth_order_differences(name, direction):
+    p = _lossy_stack_point()
+    out = _stack_call(p)
+    jvp = _stack_jvp(p, name, direction)
+    # gamma_1^2 = kappa^2 - k0^2 eps mu vanishes at eps = kappa^2 / (k0^2 mu),
+    # a real value, at the distance |eps - root| in the complex plane of the
+    # input (the loss 0.4 keeps it off the real axis), and the film's mu
+    # likewise at kappa^2 / (k0^2 eps); the guided poles of the lossless film
+    # (a real value, found as `_stack_length` does on a grid of 2001 points
+    # over the lossless film's real axis within L_0 of the real part) are at
+    # the complex distance from the lossy value, which is the nearest
+    # singularity for eps (a pole at 4.35 against the value 4 - 0.4i). L is the
+    # smallest, capped by the value's modulus. The truncation model is the real
+    # inputs' one (relative error a t^4 + 1.5 delta / t, a <= 4, delta = 2e-15),
+    # about 6e-11 at h = 2e-3 L and 4e-12 at h / 2 (measured at most 6.4e-11
+    # and 4.2e-12 over the four cases, a fall of 15x: truncation).
+    kap = STACK_KAPPA[STACK_KAPPA > 0]
+    value = LOSSY_FILM if name == "eps1" else 1.0
+    other = 1.0 if name == "eps1" else LOSSY_FILM
+    roots = kap**2 / other
+    length = float(min(abs(value), np.abs(roots - value).min()))
+    lossless = _stack_point()
+    key = "eps" if name == "eps1" else "mu"
+    grid = np.linspace(value.real - length, value.real + length, 2001)
+    values = []
+    for x in grid:
+        q = {k: np.copy(v) for k, v in lossless.items() if isinstance(v, np.ndarray)}
+        q["eps_t"] = 1.0
+        q[key] = q[key].astype(complex)
+        q[key][0, 0] = x
+        values.append(np.abs(_stack_call(q).lam_in[0]))
+    values = np.array(values)
+    for k in np.ndindex(values.shape[1:]):
+        v = values[(slice(None), *k)]
+        peak = np.flatnonzero((v[1:-1] > v[:-2]) & (v[1:-1] > v[2:]))
+        peak = peak[v[peak + 1] > 100 * np.median(v)] + 1
+        if peak.size:
+            length = min(length, float(np.abs(grid[peak] - value).min()))
+    worst = {}
+    for h in (2e-3 * length, 1e-3 * length):
+
+        def at(s, h=h):
+            q = {
+                k: np.copy(v) if isinstance(v, np.ndarray) else v for k, v in p.items()
+            }
+            key = "eps" if name == "eps1" else "mu"
+            q[key] = q[key].astype(complex)
+            q[key][0, 0] += s * h * direction
+            return _stack_call(q)
+
+        f = [at(s) for s in (-2, -1, 1, 2)]
+        for i, field in enumerate(f[0]._fields):
+            if field not in ExteriorTangentFields:
+                continue
+            ref = (8 * (f[2][i] - f[1][i]) - (f[3][i] - f[0][i])) / (12 * h)
+            got = np.asarray(getattr(jvp, field))
+            if field == "z_ref":
+                got, ref = np.where(out.reads, got, 0), np.where(out.reads, ref, 0)
+            size = max(
+                np.max(np.abs(got)), np.max(np.abs(getattr(out, field))) / length
+            )
+            if size:
+                worst[field, h] = np.max(np.abs(got - ref)) / size
+    assert max(worst.values()) < 1e-9, worst
+
+
+@pytest.mark.parametrize("name", ["eps1", "eps2", "mu1", "mu2"])
+def test_a_loss_direction_of_a_lossless_layer_is_refused(name):
+    # Im(gamma^2) = 0 takes the cut of the root as +0 (`_upper_cut`), which drops
+    # the tangent of the loss: the jvp would answer 0 where the derivative along
+    # the loss is not zero (next test). The real direction is fine.
+    p = _stack_point()
+    with pytest.raises(gfem.NonDifferentiableError, match="does not lose"):
+        _stack_jvp(p, name, 1j)
+    assert np.isfinite(np.asarray(_stack_jvp(p, name, 1.0).lam_in)).all()
+
+
+def test_the_loss_derivative_a_silent_zero_would_hide_is_not_zero():
+    # In the lossy limit the derivative of lambda_in along the film's loss is of
+    # the size of the one along its real part (both are of the film's phase):
+    # the refused answer, 0, would be wrong by 100% of it.
+    p = _lossy_stack_point()
+    p["eps"] = np.array([[4.0 - 1e-6j, 2.25 + 0j]])
+    real = np.abs(np.asarray(_stack_jvp(p, "eps1", 1.0).lam_in)).max()
+    loss = np.abs(np.asarray(_stack_jvp(p, "eps1", 1j).lam_in)).max()
+    assert loss > 0.1 * real

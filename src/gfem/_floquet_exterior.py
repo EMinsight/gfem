@@ -52,6 +52,8 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
+from gfem.errors import NonDifferentiableError
+
 __all__ = [
     "ETA0",
     "ExteriorScalars",
@@ -464,8 +466,35 @@ def _through_stack(
     )
 
 
-def exterior_jvp(
-    primals: tuple[Any, ...], tangents: tuple[Any, ...]
+def _lossless_loss_direction(
+    kappa: Any, k0: Any, values: tuple[Any, Any, Any, Any], moved: tuple[Any, ...]
+) -> bool:
+    r"""Whether a medium has an imaginary tangent where :math:`\mathrm{Im}\,\gamma^2=0`.
+
+    `exterior_scalars` takes a zero imaginary part of :math:`\gamma^2` as
+    :math:`+0` (`_upper_cut`), which drops the tangent of the imaginary part of
+    :math:`\gamma^2` there: the jvp along a loss direction of a medium that does
+    not lose would be a silent zero, where the true derivative is one-sided at
+    best. ``values`` are ``(eps_t, eps_n, mu_t, mu_n)`` of the medium and
+    ``moved`` their tangents, in the same order.
+    """
+    if not any(np.any(np.imag(np.asarray(t)) != 0) for t in moved):
+        return False
+    eps_t, eps_n, mu_t, mu_n = (np.asarray(v, complex) for v in values)
+    k2 = np.asarray(k0, float)[:, None] ** 2 * eps_t * mu_t
+    kappa2 = np.asarray(kappa, float) ** 2
+    te = (mu_t / mu_n) * kappa2 - k2
+    tm = (eps_t / eps_n) * kappa2 - k2
+    return bool(np.any(np.imag(te) == 0) or np.any(np.imag(tm) == 0))
+
+
+def exterior_jvp(  # noqa: PLR0917
+    primals: tuple[Any, ...],
+    tangents: tuple[Any, ...],
+    layers: tuple[Any, Any] | None = None,
+    thickness: Any = None,
+    layer_tangents: tuple[Any, Any] | None = None,
+    thickness_tangent: Any = None,
 ) -> ExteriorTangent:
     r"""The derivative of `exterior_scalars` along one direction of its inputs.
 
@@ -483,19 +512,80 @@ def exterior_jvp(
             scalars.
         tangents: The direction, with the shape and the dtype of each primal
             (a real dtype drops an imaginary part).
+        layers: ``(eps, mu)`` of the layers beyond the face, as in
+            `exterior_scalars`; ``None`` is a half-space of the face medium.
+        thickness: The lengths of the layers, with ``layers``.
+        layer_tangents: The direction in ``layers`` (complex, same shapes).
+            Default zero.
+        thickness_tangent: The direction in ``thickness``, a real length per
+            layer. Default zero.
+
+    Raises:
+        NonDifferentiableError: A direction along the imaginary part of the
+            value of a medium (the face's or a layer's) whose
+            :math:`\gamma^2` is real: the tangent of the loss is dropped by the
+            principal root's cut and the derivative is not defined at zero
+            loss. Give the medium a loss, or move it along the real axis only.
     """
+    stacked = layers is not None
+    if stacked != (thickness is not None):
+        raise ValueError("layers and thickness come together")
 
     def differentiable(*x: Any) -> ExteriorTangent:
-        kappa, k0, eps_t, eps_n, mu_t, mu_n, area = x
-        out = exterior_scalars(jnp, kappa, k0, eps_t, eps_n, mu_t, mu_n, area=area)
+        kappa, k0, eps_t, eps_n, mu_t, mu_n, area = x[:7]
+        extra = {}
+        if stacked:
+            extra = {"layers": (x[7], x[8]), "thickness": x[9]}
+        out = exterior_scalars(
+            jnp, kappa, k0, eps_t, eps_n, mu_t, mu_n, area=area, **extra
+        )
         return ExteriorTangent(*(getattr(out, f) for f in ExteriorTangent._fields))
 
+    plain = tuple(primals)
+    moved = tuple(tangents)
+    if stacked:
+        assert layers is not None  # noqa: S101
+        zero = tuple(np.zeros(np.shape(v), complex) for v in layers)
+        d_layers = zero if layer_tangents is None else tuple(layer_tangents)
+        d_thick = (
+            np.zeros(np.shape(thickness))
+            if thickness_tangent is None
+            else thickness_tangent
+        )
+        n_f = np.shape(plain[0])[0]
+        for j in range(np.shape(layers[0])[1]):
+            values = tuple(
+                np.broadcast_to(np.asarray(v, complex)[:, j], (n_f,))[:, None]
+                for v in (layers[0], layers[0], layers[1], layers[1])
+            )
+            along = tuple(
+                np.broadcast_to(np.asarray(d, complex)[:, j], (n_f,))[:, None]
+                for d in (d_layers[0], d_layers[0], d_layers[1], d_layers[1])
+            )
+            if _lossless_loss_direction(plain[0], plain[1], values, along):
+                raise NonDifferentiableError(_LOSSLESS_LAYER.format(layer=j + 1))
+        layers = tuple(np.asarray(v, complex) for v in layers)
+        plain = (*plain, *layers, thickness)
+        moved = (*moved, *d_layers, d_thick)
+    if any(np.iscomplexobj(p) for p in plain[2:6]) and _lossless_loss_direction(
+        plain[0], plain[1], tuple(plain[2:6]), tuple(moved[2:6])
+    ):
+        raise NonDifferentiableError(_LOSSLESS_LAYER.format(layer=0))
     primals = tuple(
-        jnp.asarray(p, complex if np.iscomplexobj(p) else float) for p in primals
+        jnp.asarray(p, complex if np.iscomplexobj(p) else float) for p in plain
     )
     tangents = tuple(
         jnp.asarray(np.real(t) if not jnp.iscomplexobj(p) else t, p.dtype)
-        for t, p in zip(tangents, primals, strict=True)
+        for t, p in zip(moved, primals, strict=True)
     )
     _, out = jax.jvp(differentiable, primals, tangents)
     return ExteriorTangent(*(np.asarray(v) for v in out))
+
+
+_LOSSLESS_LAYER = (
+    "the exterior has no derivative along the loss of a medium that does not "
+    "lose (layer {layer}, 0 being the face's medium): at zero loss gamma^2 is "
+    "real, on the edge of the principal root's cut, and its derivative with "
+    "the loss is one-sided at best. Give the medium a loss, or differentiate "
+    "its real part only"
+)
