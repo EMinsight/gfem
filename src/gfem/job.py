@@ -1130,11 +1130,39 @@ for _cls in (
     BesselBeam,
     ElectricDipole,
     MagneticDipole,
-    LineCurrent,
-    SurfaceCurrent,
     PolarizationSource,
 ):
     _codec.register(_cls)
+
+
+def _line_current_args(source: LineCurrent, _: _codec.Context) -> dict[str, Any]:
+    # the values a user gave (a current is a complex number, a point a tuple),
+    # not the real and imaginary leaves it is stored as
+    return {
+        "name": source.name,
+        "start": tuple(float(x) for x in source.start),
+        "end": tuple(float(x) for x in source.end),
+        "current": source.current,
+    }
+
+
+def _surface_current_args(source: SurfaceCurrent, _: _codec.Context) -> dict[str, Any]:
+    return {
+        "name": source.name,
+        "corner": tuple(float(x) for x in source.corner),
+        "sides": source.sides,
+        "density": source.density,
+    }
+
+
+_codec.register(
+    LineCurrent, to_args=_line_current_args, names=("name", "start", "end", "current")
+)
+_codec.register(
+    SurfaceCurrent,
+    to_args=_surface_current_args,
+    names=("name", "corner", "sides", "density"),
+)
 
 
 def _background_args(stack: Background, _: _codec.Context) -> dict[str, Any]:

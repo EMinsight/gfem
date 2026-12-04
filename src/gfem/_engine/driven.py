@@ -186,6 +186,7 @@ from gfem._engine.sensitivity import (
     Integrated,
     Term,
     is_background_kind,
+    is_current_leaf,
     is_lumped,
     is_sheet,
     is_source_leaf,
@@ -2745,6 +2746,9 @@ class DrivenRule:
         polarized = bool(self.polarized) and (
             wanted is None or any(is_source_leaf(k) for k in wanted)
         )
+        currents = bool(self.dipoles) and (
+            wanted is None or any(is_current_leaf(k) for k in wanted)
+        )
         wave_vector = (
             wanted is None or WAVE_VECTOR_KIND in wanted
         ) and self.wave_vector is not None
@@ -2886,6 +2890,24 @@ class DrivenRule:
                         floquet.collect(n, omega, pair, ports, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
+                    if currents and sources is not None:
+                        self._add_current_terms(
+                            model,
+                            sources,
+                            omega,
+                            adjoint=adjoint[:, width:],
+                            x=x[:, width:],
+                            ct_p=None if ct_p is None else np.asarray(ct_p[n]),
+                            reciprocal=(
+                                None
+                                if reading is None or ct_w is None
+                                else (
+                                    reading.solutions(ports.columns, x),
+                                    np.asarray(ct_w[n]) * ports.deembedding[n][:, None],
+                                )
+                            ),
+                            skip=reading is not None and ct_w is None,
+                        )
                     if planes and sources is not None and not self.reciprocal:
                         self._add_plane_terms(model, sources, omega, adjoint[:, width:])
                     if nodes and sources is not None and reading is not None:
@@ -3344,6 +3366,58 @@ class DrivenRule:
                 held = self._explicit_problem.get(key)
                 self._explicit_problem[key] = value if held is None else held + value
 
+    def _add_current_terms(
+        self,
+        model: Model,
+        sources: SourceColumns,
+        omega: float,
+        *,
+        adjoint: np.ndarray,
+        x: np.ndarray,
+        ct_p: np.ndarray | None,
+        reciprocal: tuple[np.ndarray, np.ndarray] | None,
+        skip: bool,
+    ) -> None:
+        r"""Add the currents' parameter terms at :math:`\omega` to `explicit_problem`.
+
+        The load is linear in the amplitude and moves with the endpoints
+        (`PointLoads.current_leaves`). ``adjoint`` and ``x`` are the source
+        columns' ``(N, n_sources)``; ``reciprocal`` the ports' own solutions
+        and the de-embedded cotangent of port waves read by reciprocity
+        (`PointLoads.port_wave_current_leaves`), whose columns are not solved;
+        ``skip`` a reciprocal solve with no cotangent on the port waves.
+        """
+        found = sources.dipoles
+        if found is None or skip:
+            return
+        positions, loads = found
+        layout = self._field_layout()
+        if reciprocal is None:
+            terms = loads.current_leaves(
+                model.mesh,
+                layout,
+                omega,
+                adjoint=adjoint[:, positions],
+                solution=x[:, positions],
+                power=np.zeros(len(positions)) if ct_p is None else ct_p,
+                comm=self.comm,
+            )
+        else:
+            solutions, weights = reciprocal
+            terms = loads.port_wave_current_leaves(
+                model.mesh,
+                layout,
+                omega,
+                solutions=solutions,
+                weights=np.asarray(weights)[:, positions],
+                comm=self.comm,
+            )
+        for j, leaves in terms.items():
+            for name, value in leaves.items():
+                key = ("problem", f".sources[{positions[j]}].{name}")
+                held = self._explicit_problem.get(key)
+                self._explicit_problem[key] = value if held is None else held + value
+
     def explicit_inputs(self) -> dict[tuple, Any]:
         """The cotangents by input kind the backward computed itself.
 
@@ -3514,6 +3588,13 @@ class DrivenRule:
         near field is in no basis of port solutions, so a reduced adjoint
         would miss it for a design near a dipole, at the samples too.
         """
+        if wanted is not None and any(is_current_leaf(k) for k in wanted):
+            raise NotImplementedError(
+                "The adaptive sweep does not differentiate a LineCurrent or a "
+                "SurfaceCurrent by its own parameters (amplitude, start, end, "
+                "corner, density). Use sweep='uniform', or give the current as "
+                "a fixed value."
+            )
         kept = ReducedKept.of(entry)
         basis, matrices = kept.basis, kept.matrices
         functionals, coordinates = kept.functionals, kept.coordinates

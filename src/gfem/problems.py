@@ -1392,6 +1392,20 @@ def _sources(value: Any) -> tuple[Source, ...]:
     return items
 
 
+def _refuse_adaptive_current_gradients(problem: Driven) -> None:
+    """Refuse a current computed inside a transformation under the adaptive sweep."""
+    if problem.sweep != "adaptive":
+        return
+    for s in problem.sources:
+        if isinstance(s, CURRENTS) and is_traced(s):
+            raise NotImplementedError(
+                f"The adaptive sweep cannot differentiate the {type(s).__name__} "
+                f"{s.name!r} by its own parameters: its amplitude and position "
+                "are gradients of the uniform sweep. Use sweep='uniform', or "
+                "give the current as a fixed value."
+            )
+
+
 def _check_sources(problem: Driven) -> None:
     """The refusals of ``sources`` that the problem alone shows."""
     sources = problem.sources
@@ -1435,6 +1449,7 @@ def _check_sources(problem: Driven) -> None:
             f"{problem.polarization!r}) takes no sources. Solve a slab model, "
             "one element thick, for a 2D-like geometry."
         )
+    _refuse_adaptive_current_gradients(problem)
     incident = [s for s in sources if isinstance(s, INCIDENT)]
     if not problem.source_fields:
         _check_reciprocal_sources(problem, incident)

@@ -124,6 +124,7 @@ from gfem._sources import (
     LineCurrent,
     MagneticDipole,
     SurfaceCurrent,
+    check_current_values,
     load_moment,
 )
 from gfem.mesh import Mesh
@@ -147,7 +148,7 @@ _Current = LineCurrent | SurfaceCurrent
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class PointLoads:
-    """The dipoles' and currents' load columns on one operator's space.
+    r"""The dipoles' and currents' load columns on one operator's space.
 
     A column is a weighted sum of point evaluations: one point for a dipole,
     the quadrature points of the pieces of a line or a patch for a current.
@@ -176,6 +177,12 @@ class PointLoads:
             (`current_rim`), over all columns (none for a dipole).
         rim_weight: ``(n_rim,)`` complex, the rim points' weights.
         rim_owner: ``(n_rim,)`` the column of each rim point.
+        param: ``(n_points,)`` each point's position :math:`s\in[0, 1]` along its
+            line (0 for a dipole or a patch).
+        rim_param: ``(n_rim,)`` the same for the rim points (a line's ends).
+        line: ``(n,)``, whether each column is a line current.
+        unit: ``(n, 3)`` real, the moment per unit amplitude of each current:
+            :math:`r_1 - r_0` (a line), :math:`A` repeated (a patch).
         layout: The DOF layout of the loads (``DISTRIBUTED`` columns).
     """
 
@@ -191,6 +198,10 @@ class PointLoads:
     rim: Located
     rim_weight: np.ndarray
     rim_owner: np.ndarray
+    param: np.ndarray
+    rim_param: np.ndarray
+    line: np.ndarray
+    unit: np.ndarray
     layout: DofLayout = ONE_PROCESS
 
     def _column_points(self, k: int) -> slice:
@@ -198,6 +209,56 @@ class PointLoads:
         last = k + 1 == len(self.names)
         end = len(self.located.tetrahedra) if last else int(self.first_point[k + 1])
         return slice(int(self.first_point[k]), end)
+
+    def _stokes_points(
+        self,
+        mesh: Mesh,
+        layout: Layout,
+        k: int,
+        *,
+        fields: np.ndarray,
+        conjugate: Sequence[bool],
+        comm: Any = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        r"""The Stokes-form vectors of current column ``k`` at its evaluation points.
+
+        ``fields`` ``(m, N)`` are ``m`` coefficient vectors and ``conjugate``
+        whether each is paired with the conjugate load (the emitted power's
+        own term). Every point of the quadrature and of the rim is expanded to
+        the elements of the solve holding it (`_expand_holders`). Returns
+        ``(tets, bary, held, lam, s)``: the elements and barycentric
+        coordinates of the ``n`` evaluation points, the fraction of each this
+        rank counts (zero on the ranks that do not hold its element), ``lam``
+        ``(m, n, 3)`` complex, the rim points' :math:`f_q\lambda(r_q)` and the
+        quadrature points' :math:`\hat w_q M\times(\nabla\times\lambda)(r_q)`,
+        and ``s`` the position along the line of the point each came from.
+        """
+        span = self._column_points(k)
+        rim = np.flatnonzero(self.rim_owner == k)
+        n = span.stop - span.start
+        tets, bary, origin, frac = _expand_holders(
+            mesh,
+            layout,
+            np.concatenate([self.located.tetrahedra[span], self.rim.tetrahedra[rim]]),
+            np.concatenate([self.located.barycentric[span], self.rim.barycentric[rim]]),
+        )
+        probed = probe(mesh, layout, Located(tets, bary), comm)
+        held = np.zeros(len(tets))
+        held[probed._own] = frac[probed._own]  # noqa: SLF001
+        curls = probed.values(fields, curl=True)
+        values = probed.values(fields)
+        interior = origin < n
+        lam = np.zeros((len(fields), len(tets), 3), complex)
+        share = self.share[span][np.minimum(origin, n - 1)]
+        for a in range(len(fields)):
+            flip = np.conj if conjugate[a] else np.asarray
+            m = flip(self.moments[k])
+            f = flip(self.rim_weight[rim])
+            stokes = share[:, None] * np.cross(m[None, :], curls[a])
+            edge = f[np.maximum(origin - n, 0)][:, None] * values[a]
+            lam[a] = np.where(interior[:, None], stokes, edge)
+        along = np.concatenate([self.param[span], self.rim_param[rim]])[origin]
+        return tets, bary, held, lam, along
 
     def _current_terms(
         self,
@@ -232,32 +293,131 @@ class PointLoads:
         weights (`current_rim`). Under ranks a point counts on the rank
         that holds it.
         """
-        span = self._column_points(k)
-        rim = np.flatnonzero(self.rim_owner == k)
-        n = span.stop - span.start
-        tets, bary, origin, frac = _expand_holders(
-            mesh,
-            layout,
-            np.concatenate([self.located.tetrahedra[span], self.rim.tetrahedra[rim]]),
-            np.concatenate([self.located.barycentric[span], self.rim.barycentric[rim]]),
+        tets, bary, held, lam, _ = self._stokes_points(
+            mesh, layout, k, fields=fields, conjugate=conjugate, comm=comm
         )
-        probed = probe(mesh, layout, Located(tets, bary), comm)
-        held = np.zeros(len(tets))
-        held[probed._own] = frac[probed._own]  # noqa: SLF001
-        curls = probed.values(fields, curl=True)
-        values = probed.values(fields)
-        interior = origin < n
-        out = np.zeros((len(fields), len(tets), 4, 3), complex)
-        for a in range(len(fields)):
-            flip = np.conj if conjugate[a] else np.asarray
-            m = flip(self.moments[k])
-            f = flip(self.rim_weight[rim])
-            share = self.share[span][np.minimum(origin, n - 1)]
-            stokes = share[:, None] * np.cross(m[None, :], curls[a])
-            edge = f[np.maximum(origin - n, 0)][:, None] * values[a]
-            lam = np.where(interior[:, None], stokes, edge)
-            out[a] = -weights[a] * bary[:, :, None] * (held[:, None] * lam)[:, None, :]
+        out = -weights[:, None, None, None] * (
+            bary[None, :, :, None] * (held[:, None] * lam)[:, :, None, :]
+        )
         return np.asarray(mesh.tetrahedra)[tets], out
+
+    def _current_parameters(
+        self,
+        mesh: Mesh,
+        layout: Layout,
+        k: int,
+        *,
+        adjoint: np.ndarray,
+        solution: np.ndarray | None,
+        coefficient: complex,
+        comm: Any = None,
+    ) -> dict[str, np.ndarray]:
+        r"""The derivatives of current column ``k``'s load by its own parameters.
+
+        ``adjoint`` and ``solution`` ``(N,)`` are the column's adjoint
+        :math:`\lambda` and field :math:`x` (``None``: no emitted power's own
+        term) and ``coefficient`` the load's :math:`c`. Each value is
+        ``(m, d)`` complex, row 0 the pairing :math:`g = \lambda^\mathsf T
+        \partial_p b` and, with a solution, row 1 :math:`h = \partial_p
+        b^{H} x`, for ``d`` components of the parameter:
+
+        - ``amplitude``: per unit of amplitude the load is :math:`c\,u\cdot
+          \sum_q\hat w_q\varphi(r_q)`, :math:`u` the moment per unit
+          amplitude (`unit`): one component for a line (summed over the
+          axes), the three of the density for a patch;
+        - ``start``, ``end`` (a line) and ``corner`` (a patch): with the
+          curve moved by :math:`\delta r` the load moves by :math:`c\big(
+          \sum_q f_q\,\delta r\cdot\lambda(r_q) + \sum_q\hat w_q\,
+          \delta r\cdot (M\times(\nabla\times\lambda))(r_q)\big)`, the
+          node terms of `_current_terms` with the sign reversed and
+          :math:`\delta r` the displacement of the point: constant over a
+          patch, :math:`(1-s)\delta r_0 + s\,\delta r_1` along a line,
+          :math:`s` the position along it. The values are the gradients per
+          axis (per metre).
+
+        Under ranks a point counts on the rank that holds it.
+        """
+        pair = solution is not None
+        fields = np.stack([adjoint, solution] if pair else [adjoint])
+        conjugate = [False, True][: len(fields)]
+        w = np.array([coefficient, np.conj(coefficient)])[: len(fields)]
+        _, _, held, lam, along = self._stokes_points(
+            mesh, layout, k, fields=fields, conjugate=conjugate, comm=comm
+        )
+        # the amplitude's derivative reads the forward's own points
+        span = self._column_points(k)
+        located = Located(self.located.tetrahedra[span], self.located.barycentric[span])
+        probed = probe(mesh, layout, located, comm)
+        own = np.zeros(span.stop - span.start)
+        own[probed._own] = 1.0  # noqa: SLF001
+        mean = np.einsum("n,n,ant->at", own, self.share[span], probed.values(fields))
+        amplitude = w[:, None] * mean * self.unit[k][None, :]
+        out: dict[str, np.ndarray] = {}
+        if self.line[k]:
+            out["amplitude"] = amplitude.sum(axis=1, keepdims=True)
+            for name, weight in (
+                ("start", held * (1.0 - along)),
+                ("end", held * along),
+            ):
+                out[name] = w[:, None] * np.einsum("n,ant->at", weight, lam)
+        else:
+            out["amplitude"] = amplitude
+            out["corner"] = w[:, None] * np.einsum("n,ant->at", held, lam)
+        return out
+
+    def current_leaves(
+        self,
+        mesh: Mesh,
+        layout: Layout,
+        omega: float,
+        *,
+        adjoint: np.ndarray,
+        solution: np.ndarray | None,
+        power: np.ndarray | None,
+        comm: Any = None,
+    ) -> dict[int, dict[str, np.ndarray]]:
+        r"""The cotangents of the currents' parameters at :math:`\omega`, by column.
+
+        ``adjoint`` and ``solution`` are ``(N, n)`` (``solution`` and ``power``
+        ``None`` for port waves read by reciprocity: no emitted power). For a
+        real leaf the cotangent is :math:`\operatorname{Re} g` plus the
+        emitted power's own term :math:`-\operatorname{Im} h\cdot s` times
+        its cotangent, :math:`s` the `power_scale`; the real part of a
+        complex amplitude gets that of :math:`g`, its imaginary part that of
+        :math:`i g` (:math:`-\operatorname{Im} g`, and :math:`+\operatorname{Re}
+        h\cdot s`). Each value has the leaf's shape (a vector per position,
+        ``()`` per line amplitude part, ``(3,)`` per density part).
+        """
+        coefficients = self.coefficients(omega)
+        scale = self.power_scale(omega)
+        out: dict[int, dict[str, np.ndarray]] = {}
+        for column in np.flatnonzero(self.current):
+            k = int(column)
+            found = self._current_parameters(
+                mesh,
+                layout,
+                k,
+                adjoint=adjoint[:, k],
+                solution=None if solution is None else solution[:, k],
+                coefficient=coefficients[k],
+                comm=comm,
+            )
+            ct = 0.0 if power is None else float(power[k]) * scale
+            leaves: dict[str, np.ndarray] = {}
+            for name, value in found.items():
+                g = value[0]
+                h = value[1] if len(value) > 1 else np.zeros_like(g)
+                if name == "amplitude":
+                    re = np.real(g) - ct * np.imag(h)
+                    im = -np.imag(g) + ct * np.real(h)
+                    shape = () if self.line[k] else (3,)
+                    prefix = "current" if self.line[k] else "density"
+                    leaves[f"{prefix}_re"] = re.reshape(shape)
+                    leaves[f"{prefix}_im"] = im.reshape(shape)
+                else:
+                    leaves[name] = np.real(g) - ct * np.imag(h)
+            out[k] = leaves
+        return out
 
     def coefficients(self, omega: float) -> np.ndarray:
         r"""``(n,)``: :math:`\mu_0 L\omega^2` (electric dipole), else the curl's.
@@ -413,6 +573,37 @@ class PointLoads:
             )
             np.add.at(out, vertices, np.real(moved[0]))
         return out
+
+    def port_wave_current_leaves(
+        self,
+        mesh: Mesh,
+        layout: Layout,
+        omega: float,
+        *,
+        solutions: np.ndarray,
+        weights: np.ndarray,
+        comm: Any = None,
+    ) -> dict[int, dict[str, np.ndarray]]:
+        r"""`current_leaves` of port waves read by reciprocity at :math:`\omega`.
+
+        As `port_wave_nodes`: current :math:`k`'s adjoint is
+        :math:`\lambda_k = \sum_i w_{ik} z_i` from the ports' own solutions
+        ``solutions`` ``(N, n_ports)`` and ``weights`` ``(n_ports, n)``, and no
+        emitted power is read.
+        """
+        rows = np.flatnonzero(np.any(weights != 0, axis=1))
+        adjoint = np.zeros((solutions.shape[0], len(self.names)), complex)
+        if rows.size:
+            adjoint = solutions[:, rows] @ weights[rows]
+        return self.current_leaves(
+            mesh,
+            layout,
+            omega,
+            adjoint=adjoint,
+            solution=None,
+            power=None,
+            comm=comm,
+        )
 
     def power_scale(self, omega: float) -> float:
         r"""Emitted power per :math:`-\operatorname{Im}(b^H x)`, in W."""
@@ -884,6 +1075,7 @@ def _check_current(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One current's points and shares, after the region refusals."""
     mesh = model.mesh
+    check_current_values(source)
     located, share = current_points(mesh, layout, source)
     names = mesh._region_names()  # noqa: SLF001
     tags = mesh._topology.volume_tags  # noqa: SLF001
@@ -1113,6 +1305,16 @@ def point_loads(
     moments = np.array([load_moment(s) for s in sources], complex)
     magnetic = np.array([isinstance(s, MagneticDipole) for s in sources])
     current = np.array([isinstance(s, CURRENTS) for s in sources])
+    line = np.array([isinstance(s, LineCurrent) for s in sources])
+    unit = np.zeros((len(sources), 3))
+    origin = np.zeros((len(sources), 3))
+    for k, s in enumerate(sources):
+        if isinstance(s, LineCurrent):
+            origin[k] = np.asarray(s.start, float)
+            unit[k] = np.asarray(s.end, float) - origin[k]
+        elif isinstance(s, SurfaceCurrent):
+            a, b = (np.asarray(v, float) for v in s.sides)
+            unit[k] = float(np.linalg.norm(np.cross(a, b)))
     # a point carries its share of its source's moment (1 for a dipole)
     at_points = share[:, None] * moments[owner]
     # one shape-function pass for all points; a point's column holds only its
@@ -1135,8 +1337,25 @@ def point_loads(
         np.concatenate([r[1].tetrahedra for r in rim] or [np.zeros(0, np.int64)]),
         np.concatenate([r[1].barycentric for r in rim] or [np.zeros((0, 4))]),
     )
+    corners = np.asarray(model.mesh._topology.volume_elements)[located.tetrahedra]  # noqa: SLF001
+    at = np.einsum(
+        "pi,pij->pj", located.barycentric, np.asarray(model.mesh.nodes, float)[corners]
+    )
+    param = np.zeros(len(owner))
+    for k in np.flatnonzero(line):
+        mine = owner == k
+        d = unit[k]
+        param[mine] = (at[mine] - origin[k]) @ d / (d @ d)
+    rim_param = np.concatenate(
+        [np.array([0.0, 1.0]) if line[r[0]] else np.zeros(len(r[2])) for r in rim]
+        or [np.zeros(0)]
+    )
     return PointLoads(
         names=tuple(s.name for s in sources),
+        param=param,
+        rim_param=rim_param,
+        line=line,
+        unit=unit,
         moments=moments,
         magnetic=magnetic,
         vectors=vectors,

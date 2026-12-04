@@ -740,18 +740,36 @@ def law_key(name: str, parameter: tuple) -> str:
 
 
 _POLARIZATION_LEAF = re.compile(r"\.sources\[\d+\]\.(re|im)")
+#: A line or surface current's differentiable leaves: its amplitude's real and
+#: imaginary parts and its position.
+_CURRENT_LEAF = re.compile(
+    r"\.sources\[\d+\]\.(start|end|corner|current_re|current_im|density_re|density_im)"
+)
+
+
+def is_current_leaf(kind: tuple) -> bool:
+    """Whether input ``kind`` is a line or surface current's amplitude or position."""
+    return (
+        kind[0] == "problem"
+        and len(kind) == 2
+        and _CURRENT_LEAF.fullmatch(str(kind[1])) is not None
+    )
 
 
 def is_source_leaf(kind: tuple) -> bool:
-    """Whether input ``kind`` is a polarization source's value (``.re`` or ``.im``).
+    """Whether input ``kind`` is a source's value the rule differentiates itself.
 
-    Any other leaf of a source (a dipole's position, ...) is not listed, so the
-    kernel gate refuses it by default.
+    A polarization source's ``.re`` or ``.im``, or a current's amplitude or
+    position. Any other leaf of a source (a dipole's position, ...) is not
+    listed, so the kernel gate refuses it by default.
     """
     return (
         kind[0] == "problem"
         and len(kind) == 2
-        and _POLARIZATION_LEAF.fullmatch(str(kind[1])) is not None
+        and (
+            _POLARIZATION_LEAF.fullmatch(str(kind[1])) is not None
+            or _CURRENT_LEAF.fullmatch(str(kind[1])) is not None
+        )
     )
 
 

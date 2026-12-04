@@ -27,7 +27,7 @@ REFUSALS = (
     dp.ROOT / "tests" / "unit" / "test_current_sources.py",
 )
 #: Refusal tests the traced-current slice adds; empty once it has.
-PENDING = ("test_an_adaptive_sweep_refuses_a_traced_current",)
+PENDING = ()
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
     "A position inside one lossless, isotropic material": (

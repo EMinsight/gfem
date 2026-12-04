@@ -2,7 +2,9 @@ r"""The sources of a driven problem: incident fields, point dipoles and polariza
 
 A source is one right-hand-side column of a `gfem.Driven` problem beside its
 excited ports, named like a port. Its parameters are fixed values: gfem does
-not differentiate with respect to an angle, a waist, a position or a moment.
+not differentiate with respect to an angle, a waist, a position or a moment,
+except the amplitudes and the positions of a `gfem.LineCurrent` and a
+`gfem.SurfaceCurrent` on a uniform sweep.
 """
 
 from __future__ import annotations
@@ -13,10 +15,11 @@ from collections.abc import Callable, Sequence
 from typing import Any, Literal, get_args
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from gfem._checks import is_traced, static_float
-from gfem._pytree import register_fields
+from gfem._pytree import readonly, register_fields
 from gfem.errors import NonDifferentiableError
 
 __all__ = [
@@ -876,7 +879,110 @@ class MagneticDipole(_PointDipole):
 _TANGENT = 1e-9
 
 
-@dataclasses.dataclass(frozen=True, init=False, repr=False)
+def _vector_leaf(value: Any, what: str, *, unit: str) -> Any:
+    """A real 3-vector as a leaf: a read-only float array, or the traced array."""
+    if is_traced(value):
+        out = jnp.asarray(value)
+        if out.shape != (3,):
+            raise ValueError(f"{what} must be 3 {unit}, got shape {out.shape}.")
+        return out
+    return readonly(np.asarray(_point(value, what), float))
+
+
+def _amplitude_leaves(value: Any, what: str, shape: tuple[int, ...]) -> tuple[Any, Any]:
+    """The real and imaginary parts of a complex amplitude, as leaves.
+
+    A traced value stays traced (its parts are `jnp.real` and `jnp.imag`, which
+    carry the cotangents of both directions); a concrete one is checked for its
+    shape and for finiteness.
+    """
+    if is_traced(value):
+        z = jnp.asarray(value)
+        if z.shape != shape:
+            raise ValueError(f"{what} must have shape {shape}, got {z.shape}.")
+        return jnp.real(z), jnp.imag(z)
+    if shape:
+        z = np.asarray(_moment(value, what), complex)
+    else:
+        z = np.asarray(_complex(value, what), complex)
+    return readonly(np.real(z).astype(float)), readonly(np.imag(z).astype(float))
+
+
+def _read_vector(leaf: Any) -> Any:
+    """A leaf vector as a tuple of floats when concrete, else as it is."""
+    if is_traced(leaf):
+        return leaf
+    return tuple(float(x) for x in np.asarray(leaf, float))
+
+
+def _join(re: Any, im: Any, *, shape: tuple[int, ...]) -> Any:
+    """The complex amplitude of its real and imaginary leaves."""
+    if is_traced(re) or is_traced(im):
+        return re + 1j * im
+    if shape:
+        return tuple(
+            complex(a, b)
+            for a, b in zip(np.asarray(re, float), np.asarray(im, float), strict=True)
+        )
+    return complex(float(re), float(im))
+
+
+def _frozen_key(source: Any) -> tuple | None:
+    """The concrete values of a current as a hashable key, ``None`` if traced."""
+    leaves = jax.tree.leaves(source)
+    if any(is_traced(leaf) for leaf in leaves):
+        return None
+    return (
+        type(source).__name__,
+        source.name,
+        *(np.asarray(leaf, float).tobytes() for leaf in leaves),
+        getattr(source, "sides", None),
+    )
+
+
+def check_current_values(source: LineCurrent | SurfaceCurrent) -> None:
+    """Refuse a current whose values are not finite, a degenerate line or a patch.
+
+    The constructor checks concrete values; a source built from traced ones is
+    checked here, at the solve, where the values are concrete.
+
+    Raises:
+        ValueError: A value is not finite, a line has zero length or a density
+            has a component along the patch's normal.
+    """
+    if isinstance(source, LineCurrent):
+        r0, r1 = (np.asarray(v, float) for v in (source.start, source.end))
+        _finite(r0, "LineCurrent.start")
+        _finite(r1, "LineCurrent.end")
+        _finite(np.asarray(source.current), "LineCurrent.current")
+        if np.array_equal(r0, r1):
+            raise ValueError(
+                f"LineCurrent.end must differ from start, got {tuple(r0)!r} twice: a "
+                "line of zero length carries no current moment."
+            )
+        return
+    _finite(np.asarray(source.corner, float), "SurfaceCurrent.corner")
+    k = np.asarray(source.density, complex)
+    _finite(k, "SurfaceCurrent.density")
+    a, b = (np.asarray(v, float) for v in source.sides)
+    cross = np.cross(a, b)
+    normal = cross / float(np.linalg.norm(cross))
+    for part, what in ((np.real, "real"), (np.imag, "imaginary")):
+        v = part(k)
+        if abs(float(v @ normal)) > _TANGENT * float(np.linalg.norm(v)):
+            raise ValueError(
+                f"SurfaceCurrent.density must be tangent to the patch: its "
+                f"{what} part has a component {float(v @ normal):.3g} A/m along "
+                f"the normal a x b (|K| = {float(np.linalg.norm(v)):.3g} A/m)."
+            )
+
+
+def _finite(value: np.ndarray, what: str) -> None:
+    if not np.isfinite(value).all():
+        raise ValueError(f"{what} must be finite, got {value}.")
+
+
+@dataclasses.dataclass(frozen=True, init=False, eq=False, repr=False)
 class LineCurrent:
     r"""A straight filament carrying a uniform current :math:`I` (A).
 
@@ -893,6 +999,10 @@ class LineCurrent:
     gives emitted power, port waves and kept fields as a dipole's, except
     the Purcell factor.
 
+    ``start``, ``end`` and the current may be computed inside `jax.grad` on a
+    uniform sweep: the current enters as its real and imaginary parts, whose
+    gradients are those of the emitted power and the port waves.
+
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
@@ -903,15 +1013,15 @@ class LineCurrent:
     Raises:
         TypeError: ``name`` is not a non-empty string.
         ValueError: ``start``, ``end`` or ``current`` is not finite, or the
-            line has zero length.
-        NonDifferentiableError: A parameter is computed inside `jax.grad`,
-            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+            line has zero length (concrete values; traced ones are checked at
+            the solve).
     """
 
     name: str
-    start: tuple[float, float, float]
-    end: tuple[float, float, float]
-    current: complex
+    start: Any
+    end: Any
+    current_re: Any
+    current_im: Any
 
     def __init__(
         self,
@@ -922,29 +1032,48 @@ class LineCurrent:
         current: complex,
     ) -> None:
         """Validate and normalize (see the class docstring)."""
-        r0 = _point(start, "LineCurrent.start")
-        r1 = _point(end, "LineCurrent.end")
-        if r0 == r1:
-            raise ValueError(
-                f"LineCurrent.end must differ from start, got {r0!r} twice: a "
-                "line of zero length carries no current moment."
-            )
+        r0 = _vector_leaf(start, "LineCurrent.start", unit="coordinates")
+        r1 = _vector_leaf(end, "LineCurrent.end", unit="coordinates")
+        re, im = _amplitude_leaves(current, "LineCurrent.current", ())
         _set(
             self,
             name=_name(name, "LineCurrent"),
             start=r0,
             end=r1,
-            current=_complex(current, "LineCurrent.current"),
+            current_re=re,
+            current_im=im,
         )
+        if not any(is_traced(v) for v in (r0, r1, re, im)):
+            check_current_values(self)
+
+    @property
+    def current(self) -> Any:
+        """:math:`I`, a complex number (the traced value when computed)."""
+        return _join(self.current_re, self.current_im, shape=())
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, LineCurrent):
+            return NotImplemented
+        mine, theirs = _frozen_key(self), _frozen_key(other)
+        if mine is None or theirs is None:
+            return self is other
+        return mine == theirs
+
+    def __hash__(self) -> int:
+        key = _frozen_key(self)
+        return hash(key) if key is not None else id(self)
 
     def __repr__(self) -> str:
         return (
-            f"LineCurrent({self.name!r}, start={self.start!r}, end={self.end!r}, "
-            f"current={self.current!r})"
+            f"LineCurrent({self.name!r}, start={_read_vector(self.start)!r}, "
+            f"end={_read_vector(self.end)!r}, current={self.current!r})"
         )
 
 
-@dataclasses.dataclass(frozen=True, init=False, repr=False)
+register_fields(LineCurrent, ("start", "end", "current_re", "current_im"))
+
+
+@dataclasses.dataclass(frozen=True, init=False, eq=False, repr=False)
 class SurfaceCurrent:
     r"""A parallelogram carrying a uniform tangent surface current :math:`K` (A/m).
 
@@ -956,6 +1085,10 @@ class SurfaceCurrent:
     mesh face plane, cross faces and interfaces and touch boundary faces; the
     placement rules are those of `gfem.LineCurrent`.
 
+    ``corner`` and ``density`` may be computed inside `jax.grad` on a uniform
+    sweep; ``sides`` are fixed values (rotating the patch would turn it out of
+    the tangent plane of a fixed :math:`K`).
+
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
@@ -966,15 +1099,17 @@ class SurfaceCurrent:
     Raises:
         TypeError: ``name`` is not a non-empty string.
         ValueError: A value is not finite, ``sides`` is not two 3-vectors with
-            :math:`|a\times b| > 0`, or ``density`` is not tangent.
-        NonDifferentiableError: A parameter is computed inside `jax.grad`,
-            `jax.jit` or `jax.vmap`; source parameters are fixed values.
+            :math:`|a\times b| > 0`, or ``density`` is not tangent (concrete
+            values; a traced ``density`` is checked at the solve).
+        NonDifferentiableError: ``sides`` is computed inside `jax.grad`,
+            `jax.jit` or `jax.vmap`.
     """
 
     name: str
-    corner: tuple[float, float, float]
+    corner: Any
     sides: tuple[tuple[float, float, float], tuple[float, float, float]]
-    density: tuple[complex, complex, complex]
+    density_re: Any
+    density_im: Any
 
     def __init__(
         self,
@@ -997,36 +1132,50 @@ class SurfaceCurrent:
             )
         a = _point(pair[0], "SurfaceCurrent.sides[0]")
         b = _point(pair[1], "SurfaceCurrent.sides[1]")
-        cross = np.cross(a, b)
-        area = float(np.linalg.norm(cross))
+        area = float(np.linalg.norm(np.cross(a, b)))
         if not area > 0.0:
             raise ValueError(
                 "SurfaceCurrent.sides must span a parallelogram (a x b != 0), "
                 f"got a={a!r}, b={b!r}."
             )
-        k = _moment(density, "SurfaceCurrent.density")
-        normal = cross / area
-        for part, what in ((np.real, "real"), (np.imag, "imaginary")):
-            v = part(np.asarray(k))
-            if abs(float(v @ normal)) > _TANGENT * float(np.linalg.norm(v)):
-                raise ValueError(
-                    f"SurfaceCurrent.density must be tangent to the patch: its "
-                    f"{what} part has a component {float(v @ normal):.3g} A/m along "
-                    f"the normal a x b (|K| = {float(np.linalg.norm(v)):.3g} A/m)."
-                )
+        c = _vector_leaf(corner, "SurfaceCurrent.corner", unit="coordinates")
+        re, im = _amplitude_leaves(density, "SurfaceCurrent.density", (3,))
         _set(
             self,
             name=_name(name, "SurfaceCurrent"),
-            corner=_point(corner, "SurfaceCurrent.corner"),
+            corner=c,
             sides=(a, b),
-            density=k,
+            density_re=re,
+            density_im=im,
         )
+        if not any(is_traced(v) for v in (c, re, im)):
+            check_current_values(self)
+
+    @property
+    def density(self) -> Any:
+        """:math:`K`, 3 complex components (the traced array when computed)."""
+        return _join(self.density_re, self.density_im, shape=(3,))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SurfaceCurrent):
+            return NotImplemented
+        mine, theirs = _frozen_key(self), _frozen_key(other)
+        if mine is None or theirs is None:
+            return self is other
+        return mine == theirs
+
+    def __hash__(self) -> int:
+        key = _frozen_key(self)
+        return hash(key) if key is not None else id(self)
 
     def __repr__(self) -> str:
         return (
-            f"SurfaceCurrent({self.name!r}, corner={self.corner!r}, "
+            f"SurfaceCurrent({self.name!r}, corner={_read_vector(self.corner)!r}, "
             f"sides={self.sides!r}, density={self.density!r})"
         )
+
+
+register_fields(SurfaceCurrent, ("corner", "density_re", "density_im"))
 
 
 def load_moment(source: Any) -> np.ndarray:
@@ -1189,7 +1338,5 @@ for _cls in (
     IncidentField,
     ElectricDipole,
     MagneticDipole,
-    LineCurrent,
-    SurfaceCurrent,
 ):
     jax.tree_util.register_static(_cls)

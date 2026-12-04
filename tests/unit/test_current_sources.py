@@ -282,11 +282,38 @@ def test_a_surface_refuses_parallel_sides_and_a_normal_density():
 
 
 def test_a_traced_parameter_is_refused():
+    # the sides turn the patch out of the tangent plane of a fixed density
     def build(x):
-        return gfem.LineCurrent("a", start=(0, 0, 0), end=(0, 0, x), current=1)
+        return gfem.SurfaceCurrent(
+            "a",
+            corner=(0, 0, 0),
+            sides=((x, 0, 0), (0, 1, 0)),
+            density=(1, 0, 0),
+        )
 
     with pytest.raises(gfem.NonDifferentiableError):
         jax.grad(lambda x: build(x) and 0.0)(1.0)
+
+
+def test_an_adaptive_sweep_refuses_a_traced_current():
+    def build(z):
+        line = gfem.LineCurrent("a", start=(0, 0, 0), end=(0, 0, 1), current=z)
+        return gfem.Driven(fsc.F0, sources=line, sweep="adaptive")
+
+    with pytest.raises(NotImplementedError, match="adaptive sweep"):
+        jax.grad(lambda z: build(z) and 0.0, holomorphic=True)(1.0 + 0j)
+
+    def sheet(x):
+        patch = gfem.SurfaceCurrent(
+            "s",
+            corner=(x, 0, 0),
+            sides=((1, 0, 0), (0, 1, 0)),
+            density=(1, 0, 0),
+        )
+        return gfem.Driven(fsc.F0, sources=patch, sweep="adaptive")
+
+    with pytest.raises(NotImplementedError, match="adaptive sweep"):
+        jax.grad(lambda x: sheet(x) and 0.0)(1.0)
 
 
 def test_a_current_is_a_driven_source_with_its_own_message():
