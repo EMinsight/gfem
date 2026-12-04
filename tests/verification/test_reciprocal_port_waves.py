@@ -29,6 +29,7 @@ import numpy as np
 import pml_cases
 import pytest
 import reciprocity_cases as rc
+import scipy.constants
 
 import gfem
 from gfem._engine.system_operator import SystemOperator
@@ -37,6 +38,15 @@ from gfem.shape import boundary_morph
 #: Relative to the max-norm of the column path's gradient: both are exact, so
 #: round-off of differently ordered sums (6e-15 measured on the line).
 UNIFORM_GATE = 1e-10
+#: The incident gradients of the PML cube, relative to the largest entry. The
+#: two paths solve different right-hand sides on one factorization and pair
+#: them in a different order, so they differ by the backward error of the
+#: solves amplified by the operator's condition number: about
+#: $\kappa(A)\,\varepsilon$ with $\kappa(A) \sim 10^{5}$-$10^{6}$ on this PML
+#: cube at order 2 and $\varepsilon = 2.2\times10^{-16}$, i.e. up to ~2e-10 per
+#: solve. Measured 3e-14 (MKL PARDISO) and 1.1e-10 (a non-MKL build, the
+#: capacitance input); the gate is 10x that bound's scale.
+INCIDENT_GRADIENT_GATE = 2e-9
 
 
 @pytest.fixture(scope="module")
@@ -611,12 +621,12 @@ def test_cube_incident_gradients_are_the_column_path_s(cube_mesh, kind, excite):
     assert np.abs(column).max() > 0
     error = _relative(reciprocal, column)
     print(f"cube {kind} {excite}: gradient error {error:.2g}")  # noqa: T201
-    assert error <= UNIFORM_GATE
+    assert error <= INCIDENT_GRADIENT_GATE
 
 
 def _wave_along_z(points, frequency):
     """E along y, uniform across the line's section, a Gaussian along z."""
-    k = 2 * np.pi * frequency / 299792458.0
+    k = 2 * np.pi * frequency / scipy.constants.c
     z = points[:, 2] / 1e-6
     e = np.exp(-1j * k * points[:, 2] - (z - 0.9) ** 2 / 0.34**2)
     return np.stack([0 * e, e, 0 * e], axis=1)
