@@ -2348,7 +2348,21 @@ class DrivenRule:
         differentiated through `PlaneWave` columns on one process
         (`_planes_unsupported`). The frequencies are refused under MPI ranks
         and with port waves read by reciprocity (`_frequency_unsupported`).
+        Port waves of an incident field read by reciprocity
+        (``source_fields=False``) refuse every input under MPI ranks: no case
+        verifies their adjoint there.
         """
+        if self.reciprocal and self.incident and self.comm is not None:
+            return (
+                "gfem does not differentiate a Driven(source_fields=False) solve "
+                "with an incident field under MPI ranks in this version: no case "
+                "verifies its adjoint across ranks. Run the gradient on one "
+                "process, or solve with source_fields=True (the default)."
+            )
+        return self._input_unsupported(kind)
+
+    def _input_unsupported(self, kind: tuple) -> str | None:
+        """`unsupported_input` of an input the ranks refusal lets through."""
         if kind == WAVE_VECTOR_KIND:
             return self._wave_vector_unsupported()
         if is_background_kind(kind):
