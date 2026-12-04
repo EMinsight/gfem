@@ -1719,7 +1719,8 @@ register_fields(
 class DiffractionOrderResult:
     r"""The diffraction order of a Floquet port over frequency.
 
-    Read off the lattice and the medium behind the Floquet surface, with
+    Read off the lattice and the half-space medium behind the Floquet surface
+    (the last layer of a background stack beyond it), with
     :math:`\kappa = \mathbf k_t + \mathbf G_{mn}` and
     :math:`\gamma = \sqrt{|\kappa|^2 - k^2}` (principal root; :math:`k` is
     complex in an absorbing half-space medium, and then :math:`\gamma` is
