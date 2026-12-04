@@ -705,7 +705,7 @@ class ExteriorStack:
     @classmethod
     def unplaced(cls, layers: Sequence[Material]) -> ExteriorStack:
         """The stack of ``layers`` whose planes are traced: no lengths yet."""
-        built = cls.of(layers, np.zeros(len(layers)))
+        built = cls.of(layers, [0.0] * len(layers))
         return dataclasses.replace(built, deferred=True)
 
     def require_lengths(self) -> None:
@@ -1144,7 +1144,7 @@ def floquet_face(
 PLANE_ON_FACE = 1e-9
 
 
-def _traced_leaf(material: Material) -> str:
+def _traced_leaf(material: Material | MaterialField) -> str:
     """The name of the first leaf of ``material`` traced by JAX, or ``""``."""
     for name in ("eps_r", "mu_r", "tan_delta", "conductivity"):
         if is_traced(getattr(material, name)):

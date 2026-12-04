@@ -467,7 +467,7 @@ def _through_stack(
 
 
 def _lossless_loss_direction(
-    kappa: Any, k0: Any, values: tuple[Any, Any, Any, Any], moved: tuple[Any, ...]
+    kappa: Any, k0: Any, values: tuple[Any, ...], moved: tuple[Any, ...]
 ) -> bool:
     r"""Whether a medium has an imaginary tangent where :math:`\mathrm{Im}\,\gamma^2=0`.
 
