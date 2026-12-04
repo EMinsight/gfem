@@ -322,6 +322,34 @@ def test_existing_label_is_kept_and_formatter_text():
     assert fmt(-1.5e-6, 0) == "-1.5"
 
 
+def test_both_axes_of_a_plane_show_one_length_unit():
+    # 5 um across, 80 nm up: the larger extent sets the prefix for both axes
+    rng = np.random.default_rng(5)
+    wide = (np.linspace(-2.5e-6, 2.5e-6, 7), np.linspace(0.0, 80e-9, 5))
+
+    def sample(x, y, quantity, shape=()):
+        return gfem.FieldSample(
+            values=rng.normal(size=(y.size, x.size, *shape)),
+            x=x,
+            y=y,
+            z=np.asarray(0.0),
+            dims=("y", "x"),
+            quantity=quantity,
+            unit="V/m",
+        )
+
+    ax = plt.figure().subplots()
+    gfem.plot.field(sample(*wide, "Ey"), ax=ax)
+    assert (ax.get_xlabel(), ax.get_ylabel()) == ("x (µm)", "y (µm)")
+    # 80 nm is 0.08 um on the shared scale: the tick text is the metre value over
+    # 1e-6 printed to 6 digits, so a float quotient agrees to well under 1e-6
+    assert float(ax.yaxis.get_major_formatter()(80e-9, 0)) == pytest.approx(0.08)
+    # the larger extent may be the vertical one; the arrows of a plane agree
+    ax = plt.figure().subplots()
+    gfem.plot.arrows(sample(*wide[::-1], "E", (3,)), ax=ax)
+    assert (ax.get_xlabel(), ax.get_ylabel()) == ("x (µm)", "y (µm)")
+
+
 def test_ax_none_uses_gca_and_given_ax_is_respected():
     _, (first, second) = plt.subplots(2)
     plt.sca(first)

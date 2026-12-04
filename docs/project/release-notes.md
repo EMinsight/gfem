@@ -1,5 +1,13 @@
 # Release notes
 
+## Unreleased
+
+Results and files:
+
+- **Behaviour change: one length unit per plane.** `gfem.plot.field` and
+  `gfem.plot.arrows` label both axes of a plane with one SI prefix, the one the
+  larger extent asks for, where each axis had chosen its own ({doc}`../recipes/plot-results`).
+
 ## 0.3.0 (2026-12-04)
 
 Get started:

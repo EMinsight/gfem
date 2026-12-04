@@ -152,13 +152,18 @@ def _scaled_axis(
 
 
 def _length_axes(ax: Axes, sample: gfem.FieldSample) -> None:
+    """Show the length axes of ``sample`` in one unit, the one its largest asks for.
+
+    The two axes of a plane share one SI prefix, so that an equal-aspect map is not
+    read as micrometres across and nanometres up.
+    """
     axes = {"x": ax.xaxis, "y": ax.yaxis}
     if len(sample.dims) == 2:
         pairs = [(axes["x"], sample.dims[1]), (axes["y"], sample.dims[0])]
     else:
         pairs = [(axes["x"], sample.dims[0])]
+    peak = max(float(np.max(np.abs(getattr(sample, name)))) for _, name in pairs)
     for axis, name in pairs:
-        peak = float(np.max(np.abs(getattr(sample, name))))
         _scaled_axis(axis, name, peak, LENGTH_SCALES)
 
 
