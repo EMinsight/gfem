@@ -215,8 +215,7 @@ print(sorted(run))
 ## Solve once, read it back
 
 Name a directory with `cache=` and gfem keeps each finished result there; the
-same call again reads it back instead of solving. Nothing is kept unless a call
-names a directory.
+same call again reads it back instead of solving.
 
 ```python
 import logging
@@ -291,10 +290,8 @@ where.
   or one is complex, pass `z0=`. With no port reference (wave ports without a
   `voltage_path`), `z0=` is a nominal label; a mix cannot be written.
 - A {py:obj}`gfem.IncidentField` is not saved (its function is code) and
-  raises `TypeError`; use a `PlaneWave` or `GaussianBeam`, or sample the
-  function with `IncidentField.tabulate(model, frequency)`, which is saved
-  ({doc}`incident-fields`).
-- A result holds only the fields `keep_fields` asked for.
+  raises `TypeError`; use a `PlaneWave` or `GaussianBeam`, or save its
+  `IncidentField.tabulate(model, frequency)` ({doc}`custom-incident-fields`).
 
 ## Next
 

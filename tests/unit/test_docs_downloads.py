@@ -48,6 +48,7 @@ OWN_DATA = {
     "recipes/adaptive-sweep-gradient": {"filter.msh"},
     "recipes/capacitance-gradient": {"stack.msh"},
     "recipes/diffraction-efficiency": {"grating_cell.msh"},
+    "recipes/custom-incident-fields": {"job.json"},
     "recipes/dispersive-materials": {"microstrip.msh"},
     "recipes/distributed-solve": {"job.json"},
     "recipes/effective-medium": {"rod_cell.msh"},

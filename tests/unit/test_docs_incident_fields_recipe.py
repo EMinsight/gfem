@@ -23,8 +23,6 @@ REFUSALS = (
     dp.ROOT / "tests" / "unit" / "test_incident_solve.py",
     dp.ROOT / "tests" / "unit" / "test_driven_result_sources.py",
     dp.ROOT / "tests" / "unit" / "test_layered_solve.py",
-    dp.ROOT / "tests" / "unit" / "test_incident_field_parameters.py",
-    dp.ROOT / "tests" / "unit" / "test_incident_tabulated.py",
 )
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
@@ -63,27 +61,6 @@ LIMITS = {
     "Gradients": (
         "test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable",
         "test_the_stack_planes_are_refused_beside_an_adaptive_incident_field",
-    ),
-    "Traced field parameters": (
-        "test_a_numpy_function_is_refused_before_anything_is_factored",
-        "test_the_parameters_are_refused_on_an_adaptive_sweep",
-        "test_a_reader_of_the_field_refuses_traced_parameters",
-    ),
-    "Port waves alone under `source_fields=False`": (
-        "test_an_adaptive_incident_field_is_refused_by_source_fields_false",
-        "test_reciprocal_incident_gradients_under_ranks_are_refused",
-        "test_reciprocal_incident_plane_heights_are_refused",
-    ),
-    "A table fits one solve": (
-        "test_another_order_is_refused",
-        "test_moved_nodes_are_refused",
-        "test_a_frequency_that_was_not_tabulated_is_refused",
-        "test_walls_of_another_model_are_refused",
-        "test_the_node_gradient_is_refused",
-        "test_a_traced_frequency_is_refused",
-        "test_a_result_of_an_incident_function_cannot_be_written",
-        "test_an_incident_field_cannot_be_written",
-        "test_a_job_with_an_incident_field_cannot_be_written",
     ),
 }
 #: What makes a test name a refusal.
@@ -128,41 +105,6 @@ def test_the_absorbed_power_is_the_cross_section_s(ran, tmp_path, monkeypatch):
     xs = gfem.cross_sections(namespace["result"], "te", model=namespace["model"])
     absorbed = float(xs.absorption[0] * xs.intensity[0])
     assert float(namespace["absorbed"]) == pytest.approx(absorbed, rel=1e-10, abs=0)
-
-
-def test_the_page_s_function_is_its_plane_wave(page):
-    (block,) = [b for b in dp.blocks(page, "python") if "def te_wave" in b]
-    namespace = {"np": np, "gfem": gfem, "theta": np.radians(30)}
-    exec(compile(block, str(PAGE), "exec"), namespace)  # noqa: S102
-    wave = gfem.PlaneWave("te", theta=np.radians(30), phi=0.0, polarization="TE")
-    points = np.random.default_rng(1).uniform(-1e-6, 1e-6, (7, 3))
-    background = gfem.Background([gfem.Material()])
-    f = 3e14
-    np.testing.assert_allclose(
-        namespace["te_wave"](points, f),
-        incident._incident.values(wave, background, points, f),
-        rtol=1e-12,
-    )
-
-
-def test_the_page_s_traced_function_is_its_plane_wave(page):
-    (block,) = [b for b in dp.blocks(page, "python") if "def te_angle" in b]
-    namespace = {"np": np, "gfem": gfem}
-    # only the function: the block's solve is run by the page's examples
-    exec(compile(block.split("def energy")[0], str(PAGE), "exec"), namespace)  # noqa: S102
-    theta = np.pi - np.radians(30)
-    wave = gfem.PlaneWave("te", theta=theta, phi=0.0, polarization="TE")
-    points = np.random.default_rng(1).uniform(-1e-6, 1e-6, (7, 3))
-    background = gfem.Background([gfem.Material()])
-    f = 3e14
-    got = namespace["te_angle"](points, f, {"theta": theta})
-    # one phase of order 1e1 rad evaluated two ways: a few hundred ulps
-    np.testing.assert_allclose(
-        np.asarray(got),
-        incident._incident.values(wave, background, points, f),
-        rtol=1e-12,
-        atol=1e-12,
-    )
 
 
 def test_the_page_states_the_contact_limit(page):

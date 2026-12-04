@@ -799,8 +799,7 @@ Scatterer
 Source
   A {term}`driven problem`'s excitation that is not a {term}`port`: an
   {term}`incident field`, a {term}`point dipole` or a {term}`current source`
-  (`Driven(sources=...)`). It
-  adds a column to the solve (a dipole, a current or an incident field adds none under
+  (`Driven(sources=...)`). It adds a column to the solve (none under
   `Driven(source_fields=False)`, which reads its {term}`port waves <Port wave>`
   by reciprocity) and is never part of the device. See {doc}`tutorials/nanosphere`.
 
@@ -822,7 +821,7 @@ Point dipole
 Current source
   A uniform current on a straight segment or a parallelogram
   (`gfem.LineCurrent`, `gfem.SurfaceCurrent`), one {term}`source` column like a
-  {term}`point dipole`. See {doc}`recipes/point-dipoles`.
+  {term}`point dipole`. See {doc}`recipes/line-and-surface-currents`.
 
 Emitted power
   The time-averaged power a {term}`point dipole` or a {term}`current source`

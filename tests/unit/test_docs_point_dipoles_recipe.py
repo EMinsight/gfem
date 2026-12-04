@@ -23,12 +23,7 @@ import gfem
 from gfem import _purcell
 
 PAGE = dp.DOCS / "recipes" / "point-dipoles.md"
-REFUSALS = (
-    dp.ROOT / "tests" / "unit" / "test_dipoles.py",
-    dp.ROOT / "tests" / "unit" / "test_current_sources.py",
-)
-#: Refusal tests the traced-current slice adds; empty once it has.
-PENDING = ()
+REFUSALS = (dp.ROOT / "tests" / "unit" / "test_dipoles.py",)
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
     "A position inside one lossless, isotropic material": (
@@ -50,20 +45,6 @@ LIMITS = {
         "test_source_fields_false_needs_a_port_with_a_defined_wave",
         "test_source_fields_false_without_an_excited_port_refuses_keep_fields",
         "test_a_dipole_without_its_field_refuses_purcell_e_field_and_far_field",
-    ),
-    "Uniform currents on straight pieces": (
-        "test_a_line_refuses_a_zero_length_or_a_non_finite_value",
-        "test_a_surface_refuses_parallel_sides_and_a_normal_density",
-    ),
-    "Inside the lossless, isotropic domain": (
-        "test_a_current_leaving_the_domain_is_refused",
-        "test_a_current_in_a_layer_is_refused",
-        "test_a_current_in_a_lossy_region_is_refused",
-    ),
-    "No Purcell factor for a current": ("test_a_current_has_no_purcell_factor",),
-    "Traced current parameters on a uniform sweep only": (
-        "test_a_traced_parameter_is_refused",
-        "test_an_adaptive_sweep_refuses_a_traced_current",
     ),
 }
 #: Refusal tests of the measurement's input, not limits of the dipole.
@@ -179,31 +160,8 @@ def test_every_refusal_test_has_a_limit_and_every_limit_its_tests():
     found = r"^def (test_\w*(?:refuse|needs|no_purcell)\w*)"
     tests = set(re.findall(found, text, re.MULTILINE))
     tied = {t for names in LIMITS.values() for t in names}
-    assert tied <= tests | set(INPUT_CHECKS) | set(PENDING), tied - tests
+    assert tied <= tests | set(INPUT_CHECKS), tied - tests
     assert tests - tied == set(INPUT_CHECKS), tests - tied
-
-
-def test_the_currents_match_the_line_s_closed_forms(ran):
-    section = [e.printed for e in ran if e.section == "Line and surface currents"]
-    text = "\n".join(section)
-    wire = re.search(
-        r"wire: P = (\S+) W, R = 2P/\|I\|\^2 = (\S+) ohm, beta = (\S+)", text
-    )
-    sheet = re.search(r"sheet: P = (\S+) W, .* = (\S+) W", text)
-    power, resistance, beta = (float(v) for v in wire.groups())
-    # The page prints four significant digits, so each printed value is good to a
-    # relative 5e-5 (half a unit of the fourth digit, at worst for a leading 1);
-    # the gates are 1e-3, set by the page's own precision and the order-3 mesh,
-    # not by round-off. The sheet's power is about 4e-18 W, so every absolute
-    # tolerance is stated as zero: a default one would pass anything.
-    # R is the page's 2P/|I|^2 with I = 1 mA
-    assert resistance == pytest.approx(2 * power / 1e-3**2, rel=1e-3, abs=0)
-    # beta is a ratio near 1/2: an absolute gate of 1e-3 is a relative 2e-3
-    assert beta == pytest.approx(0.5, rel=0, abs=1e-3)
-    # the sheet emits eta |K|^2 A / 4; the order-3 line is good to 1e-4 here
-    assert float(sheet[1]) == pytest.approx(float(sheet[2]), rel=1e-3, abs=0)
-    # the reciprocal port waves are the solved columns' to the direct solve
-    assert float(re.findall(r"difference (\S+) relative", text)[0]) < 1e-9
 
 
 def test_the_map_has_the_column_s_power_and_the_lines_phase(ran):
