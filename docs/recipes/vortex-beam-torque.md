@@ -94,8 +94,47 @@ rcp_m2: m = -1, tau_z omega / P_abs = -0.9988
 lcp_1: m = +0, tau_z omega / P_abs = -0.0006
 ```
 
-```{recipe-figure} vortex-beam-torque
+:::{recipe-figure} vortex-beam-torque
+```python
+spins = {"RCP": 1, "LCP": -1}
+sweep_beams = [
+    gfem.LaguerreGaussianBeam(
+        f"b{charge}{pol}", waist=0.6e-6, theta=0.0, charge=charge, polarization=pol
+    )
+    for charge in (-2, -1, 0, 1, 2)
+    for pol in spins
+]
+sweep = gfem.solve(
+    model, gfem.Driven(f, sources=sweep_beams, keep_fields=True), options=options
+)
+momentum, ratio = [], []
+for beam in sweep_beams:
+    field = sweep.e_field(f, beam.name)
+    absorbed = float(gfem.dissipated_power(field, model=model)["sphere"])
+    torque = float(gfem.optical_force(field, "sphere", model=model).torque[2])
+    momentum.append(beam.charge + spins[beam.polarization])
+    ratio.append(torque * omega / absorbed)
+momentum, ratio = np.array(momentum, float), np.array(ratio)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot([-3.5, 3.5], [-3.5, 3.5], "--", color="#262626", lw=0.9, label="$m$")
+ax.plot(momentum, ratio, "o", markersize=5, label="gfem")
+ax.set(
+    xlim=(-3.5, 3.5),
+    ylim=(-3.5, 3.5),
+    xticks=np.arange(-3, 4),
+    xlabel=r"angular momentum $m = \ell + \sigma$ (dimensionless)",
+    ylabel=r"$\tau_z\,\omega / P_\mathrm{abs}$ (dimensionless)",
+)
+ax.legend(loc="upper left")
+plt.show()
+```
+:::
 
 The torque reverses with $m$, and the beam of $m = 0$ (`"LCP"` at
 $\ell = 1$, where the spin cancels the charge) twists the sphere not at all,
