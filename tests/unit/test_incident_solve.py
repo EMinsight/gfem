@@ -19,6 +19,7 @@ import gfem
 from gfem._checks import is_traced
 from gfem._engine import driven as engine
 from gfem._engine.incident import background_model
+from gfem._engine.input_kinds import BACKGROUND_INTERFACES_KIND
 from gfem._engine.source_columns import SourceColumns
 
 ALL = ("-x", "+x", "-y", "+y", "-z", "+z")
@@ -650,3 +651,115 @@ def test_a_moved_wave_port_face_with_an_incident_field_is_not_differentiable(tmp
     nodes[np.unique(mesh.triangles[mesh.elements("port")])] += 1e-9
     with pytest.raises(jax.errors.JaxRuntimeError, match="keep the port faces"):
         jax.grad(objective)(jnp.asarray(nodes))
+
+
+# --- port waves by reciprocity: Driven(source_fields=False) ----------------------
+
+#: Relative to max |a|. The two readings solve different systems on separate
+#: factorizations of the same symmetric operator: the column path solves the
+#: incident column, the reciprocal one the port's own column. Each is exact up
+#: to the factorization's backward error, which NGSolve's refined Cholesky
+#: keeps below 3.1e-13 relative to the largest term (the 1e-12 the column and
+#: port solves are compared at above). The reciprocal reading adds the
+#: subtraction z^T b - g^T chi Pi w, whose terms are at most (1 + r) max |a|
+#: with r = max |g^T chi Pi w| / max |a| = 0.81 on this cube, so its round-off
+#: is (1 + r) 3.1e-13 < 6e-13, and the gate is 2e-12 (3x that). Measured:
+#: 8.0e-15 and 4.6e-15.
+RECIPROCAL_VALUE_GATE = 2e-12
+
+#: A tilted circular beam in the cube's middle (`BEAM` is named like `WAVE`).
+SECOND_BEAM = gfem.GaussianBeam(
+    "b",
+    waist=0.6e-6,
+    focus=(0.5e-6, 0.5e-6, 0.5e-6),
+    theta=0.5,
+    phi=1.0,
+    polarization="RCP",
+)
+
+
+@pytest.mark.parametrize("excite", [(), ("p1",)], ids=["no_port", "p1"])
+def test_reciprocal_port_waves_of_incident_fields_are_the_columns(meshes, excite):
+    model = _fed_model(meshes["fed"])
+    waves = []
+    for source_fields in (True, False):
+        problem = gfem.Driven(
+            F, excite=excite, sources=[WAVE, SECOND_BEAM], source_fields=source_fields
+        )
+        waves.append(np.asarray(gfem.solve(model, problem, options=OPTIONS).port_waves))
+    columns, reciprocal = waves
+    assert reciprocal.shape == columns.shape
+    scale = np.abs(columns).max()
+    assert scale > 0
+    error = np.abs(reciprocal - columns).max() / scale
+    print(f"reciprocal incident port waves, excite={excite}: error {error:.2g}")  # noqa: T201
+    assert error <= RECIPROCAL_VALUE_GATE
+
+
+def test_reciprocal_port_waves_of_an_incident_function_on_a_wave_port(tmp_path):
+    mesh = gfem.Mesh.from_gmsh(pc.slab_line(tmp_path / "line.msh"))
+    n = len(mesh.elements("slab"))
+    model = gfem.Model(
+        mesh,
+        materials={
+            "air": AIR,
+            "pml": AIR,
+            "slab": gfem.MaterialField(eps_r=np.full(n, 2.5)),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port")],
+        pml=gfem.PML("pml"),
+        background=AIR,
+    )
+    source = gfem.IncidentField("g", _wave_along_z)
+    for excite in [(), ("p1",)]:
+        waves = [
+            np.asarray(
+                gfem.solve(
+                    model,
+                    gfem.Driven(
+                        pc.F0, excite=excite, sources=source, source_fields=flag
+                    ),
+                    options=OPTIONS,
+                ).port_waves
+            )
+            for flag in (True, False)
+        ]
+        scale = np.abs(waves[0]).max()
+        assert scale > 0
+        error = np.abs(waves[1] - waves[0]).max() / scale
+        print(f"reciprocal incident wave on a wave port, {excite}: {error:.2g}")  # noqa: T201
+        # same derivation as RECIPROCAL_VALUE_GATE; 0.4 % of |a| is the
+        # port's own reading of the incident field here (r = 0.0042)
+        assert error <= RECIPROCAL_VALUE_GATE
+
+
+def test_reciprocal_incident_fields_read_no_field(meshes):
+    model = _fed_model(meshes["fed"])
+    problem = gfem.Driven(
+        F, excite=("p1",), sources=WAVE, source_fields=False, keep_fields=True
+    )
+    result = gfem.solve(model, problem, options=OPTIONS)
+    with pytest.raises(ValueError, match=r"source_fields=False"):
+        result.e_field(F, "w")
+    with pytest.raises(ValueError, match=r"source_fields=False"):
+        gfem.cross_sections(result, "w", model=model)
+    assert result.e_field(F, "p1") is not None
+
+
+def test_reciprocal_incident_gradients_under_ranks_are_refused(meshes):
+    model = _fed_model(meshes["fed"])
+    problem = gfem.Driven(F, sources=WAVE, source_fields=False)
+    rule = engine.DrivenRule(model, problem, OPTIONS)
+    rule.comm = object()  # the refusal reads only that ranks exist
+    for kind in (("material", "scat", "eps_r"), ("nodes",)):
+        assert "MPI" in str(rule.unsupported_input(kind))
+
+
+def test_reciprocal_incident_plane_heights_are_refused(meshes):
+    model = _fed_model(meshes["fed"])
+    problem = gfem.Driven(F, sources=WAVE, source_fields=False)
+    rule = engine.DrivenRule(model, problem, OPTIONS)
+    reason = rule.unsupported_input(BACKGROUND_INTERFACES_KIND)
+    assert reason is not None
+    assert "source_fields=False" in reason

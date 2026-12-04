@@ -499,3 +499,162 @@ def test_adaptive_reciprocal_node_gradients_are_exact_at_the_samples(
     adaptive = gradient(False, sweep="adaptive", samples=(grid[0], grid[4], grid[2]))
     assert np.abs(np.asarray(column)).max() > 0
     assert _relative(adaptive, column) <= SAMPLE_GATE
+
+
+# --- incident fields ---------------------------------------------------------------
+#
+# An incident column's port wave is d_i (z_i^T b_c - g_i^T chi Pi w_c), read
+# by reciprocity, so a gradient needs no column of its own: the stock adjoint
+# pair, and for the nodes the same pass shifted by the incident field plus the
+# load's own node term. Each case compares jax.grad of
+# ``sum |W|^2 + Re(c . W)`` with the incident columns' own.
+
+
+def _cube_region(c):
+    if ((c > 0.25) & (c < 0.75)).all():
+        return "scat"
+    return "air" if ((c > 0) & (c < 1)).all() else "pml"
+
+
+def _cube_feed(c):
+    on = abs(c[0] - 0.75) < 1e-9 and 0.25 < c[1] < 0.75 and 0.25 < c[2] < 0.75
+    return "feed" if on else ""
+
+
+CUBE_WAVE = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TM")
+CUBE_BEAM = gfem.GaussianBeam(
+    "b",
+    waist=0.6e-6,
+    focus=(0.5e-6, 0.5e-6, 0.5e-6),
+    theta=0.5,
+    phi=1.0,
+    polarization="RCP",
+)
+CUBE_OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct")
+#: The weights of the linear part of the objective, one per source.
+LINEAR = jnp.array([1 + 2j, -0.5j])
+
+
+@pytest.fixture(scope="module")
+def cube_mesh(tmp_path_factory):
+    path = pml_cases.box(
+        tmp_path_factory.mktemp("cube") / "f.msh",
+        ("-x", "+x", "-y", "+y", "-z", "+z"),
+        cells=4,
+        volume=_cube_region,
+        surface=_cube_feed,
+    )
+    return gfem.Mesh.from_gmsh(path)
+
+
+def _cube(mesh, scat, capacitance=None):
+    air = gfem.Material()
+    port = gfem.LumpedPort(
+        "p1", "feed", "+z", resistance=50.0, capacitance=capacitance
+    )
+    return gfem.Model(
+        mesh,
+        materials={"air": air, "pml": air, "scat": scat},
+        pml=gfem.PML("pml"),
+        background=air,
+        ports=[port],
+    )
+
+
+def _incident_objective(build, excite, sources, frequency, options, linear, flag):
+    def objective(p):
+        problem = gfem.Driven(
+            frequency, excite=excite, sources=sources, source_fields=flag
+        )
+        w = gfem.solve(build(p), problem, options=options).port_waves
+        return jnp.sum(jnp.abs(w) ** 2) + jnp.real(jnp.sum(w * linear))
+
+    return objective
+
+
+def _incident_gradients(build, p, excite, sources, frequency, options, linear):
+    """The gradient with the columns, then by reciprocity."""
+    return [
+        np.asarray(
+            jax.grad(
+                _incident_objective(
+                    build, excite, sources, frequency, options, linear, flag
+                )
+            )(p)
+        )
+        for flag in (True, False)
+    ]
+
+
+@pytest.mark.parametrize("excite", [(), ("p1",)], ids=["no_port", "p1"])
+@pytest.mark.parametrize("kind", ["eps_r", "nodes", "capacitance"])
+def test_cube_incident_gradients_are_the_column_path_s(cube_mesh, kind, excite):
+    n = len(cube_mesh.elements("scat"))
+    rng = np.random.default_rng(0)
+    if kind == "eps_r":
+        p = jnp.asarray(4.0 + rng.uniform(-0.5, 0.5, n))
+
+        def build(p):
+            scat = gfem.MaterialField(eps_r=p)
+            return _cube(cube_mesh, scat)
+
+    elif kind == "nodes":
+        p = jnp.asarray(cube_mesh.nodes)
+
+        def build(p):
+            model = _cube(cube_mesh, gfem.Material(eps_r=4.0))
+            return model.replace(mesh=model.mesh.with_nodes(p))
+
+    else:
+        p = jnp.zeros(1)
+
+        def build(t):
+            return _cube(cube_mesh, gfem.Material(eps_r=4.0), 2e-13 * (1 + t[0]))
+
+    column, reciprocal = _incident_gradients(
+        build, p, excite, [CUBE_WAVE, CUBE_BEAM], pml_cases.F0, CUBE_OPTIONS, LINEAR
+    )
+    assert np.abs(column).max() > 0
+    error = _relative(reciprocal, column)
+    print(f"cube {kind} {excite}: gradient error {error:.2g}")  # noqa: T201
+    assert error <= UNIFORM_GATE
+
+
+def _wave_along_z(points, frequency):
+    """E along y, uniform across the line's section, a Gaussian along z."""
+    k = 2 * np.pi * frequency / 299792458.0
+    z = points[:, 2] / 1e-6
+    e = np.exp(-1j * k * points[:, 2] - (z - 0.9) ** 2 / 0.34**2)
+    return np.stack([0 * e, e, 0 * e], axis=1)
+
+
+@pytest.mark.parametrize("excite", [(), ("p1",)], ids=["no_port", "p1"])
+def test_wave_port_incident_gradient_is_the_column_path_s(tmp_path, excite):
+    mesh = gfem.Mesh.from_gmsh(pml_cases.slab_line(tmp_path / "line.msh"))
+    n = len(mesh.elements("slab"))
+    air = gfem.Material()
+
+    def build(eps):
+        return gfem.Model(
+            mesh,
+            materials={"air": air, "pml": air, "slab": gfem.MaterialField(eps_r=eps)},
+            boundaries=[gfem.PEC("pec")],
+            ports=[gfem.WavePort("p1", "port")],
+            pml=gfem.PML("pml"),
+            background=air,
+        )
+
+    eps = jnp.asarray(2.5 + np.random.default_rng(1).uniform(-0.5, 0.5, n))
+    column, reciprocal = _incident_gradients(
+        build,
+        eps,
+        excite,
+        [gfem.IncidentField("g", _wave_along_z)],
+        pml_cases.F0,
+        CUBE_OPTIONS,
+        jnp.array([1 + 2j]),
+    )
+    assert np.abs(column).max() > 0
+    error = _relative(reciprocal, column)
+    print(f"line eps {excite}: gradient error {error:.2g}")  # noqa: T201
+    assert error <= UNIFORM_GATE
