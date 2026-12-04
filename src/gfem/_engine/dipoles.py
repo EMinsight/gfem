@@ -37,6 +37,32 @@ the faces a tangent source lies on, so a piece on a face is counted once,
 whichever element holds it; a patch in a face plane takes the element on
 the :math:`+\hat n` side.
 
+Node gradients of a current (:math:`\delta\lambda = -\mathcal L_W\lambda`, the
+Lie derivative along the P1 displacement :math:`W` of the nodes, per piece of
+the clipped quadrature): the covariant transport of each point would miss the
+jumps of the normal component where element faces cross the source, so the
+load is differentiated in Stokes form from point values and curls only,
+
+.. math::
+
+    -cI\Big([W\cdot\lambda]_{r_0}^{r_1}
+    + \int_C \hat t\cdot\big((\nabla\times\lambda)\times W\big)\Big),
+    \qquad
+    -c\Big(\oint (K\cdot\hat\nu)\,(W\cdot\lambda)
+    + \int_S K\cdot\big((\nabla\times\lambda)\times W\big)\Big),
+
+with :math:`c` the load's coefficient. The curl terms are the interior
+points of the quadrature; the endpoint and rim terms are points of
+`current_rim` (the ends of a line, the four edges of a patch, each cut by the
+elements). A point on a face, edge or vertex is evaluated in every element of
+the solve holding it, each with the weight one over their number: the load
+is not smooth in the nodes when the source lies in a face plane or along an
+edge, where moving the nodes leaves it in one element or another, and the
+central derivative is the mean of the one-sided ones, which this average is
+exactly for a point interior to a face and a heuristic on an edge or a
+vertex. A sheet whose own edges lie on edges of the mesh has no such
+derivative.
+
 Gradients: with :math:`\lambda = A^{-T} g` the adjoint of an output whose
 cotangent on :math:`x` is :math:`g`, the node coordinates move the
 electric load through its point evaluation. For a field :math:`l_h` of
@@ -938,10 +964,10 @@ def _expand_holders(
     nodes = np.asarray(mesh.nodes, float)
     corners = np.asarray(mesh._topology.volume_elements)  # noqa: SLF001
     support = in_support(mesh, layout)
-    on_face = np.flatnonzero(bary.min(axis=1) < ON_FACE)
+    on_face = bary.min(axis=1) < ON_FACE
     rows: list[tuple[np.ndarray, np.ndarray]] = []
     for i in range(len(tets)):
-        if i not in on_face:
+        if not on_face[i]:
             rows.append((tets[i : i + 1], bary[i : i + 1]))
             continue
         point = bary[i] @ nodes[corners[tets[i]]]
