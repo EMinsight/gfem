@@ -11,7 +11,7 @@ coordinates of
   (``source_fields=False``),
 
 matches the fourth-order differences along a random displacement of the nodes
-within 0.15 um of the source, the gradient's own direction (the displacement
+within 0.15 um of the source, the gradient's own direction there (the displacement
 of largest effect) and a uniform translation of all nodes. The sources: a
 line along mesh edges, a line across elements at a generic angle that ends on
 the PEC plates, a sheet in a face plane of the mesh and a sheet off every face
@@ -224,7 +224,7 @@ def test_node_gradients_of_a_current_meet_differences(guide, name, kind, source_
     grad = np.asarray(jax.grad(objective)(x0))
     rng = np.random.default_rng(5)
     d = rng.standard_normal(grad.shape) * allowed * near[:, None]
-    along = grad * allowed
+    along = grad * allowed * near[:, None]
     shift = np.tile(TRANSLATIONS[name], (len(x0), 1))
     directions = [d / np.linalg.norm(d), along / np.linalg.norm(along), shift]
     difference = _one_sided if name == "on" else _central
