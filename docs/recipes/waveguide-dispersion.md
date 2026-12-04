@@ -98,11 +98,65 @@ PortModeResult(port 'wg', mode 1, 21 frequencies 181.7-206.8 THz (6 exact solves
 beta_2 at 1.55 um: -618.5 ps^2/km = -0.618 ps^2/m
 ```
 
-```{recipe-figure} waveguide-dispersion
+:::{recipe-figure} waveguide-dispersion
+```python
+n_g = np.asarray(mode.n_g.real)
+dispersion = np.asarray(mode.D.real) * 1e6  # s/m^2 -> ps/(nm km)
+rows = [0, 5, 10, 15, 20]  # the rows printed above
 ```
 
-```{recipe-figure} waveguide-dispersion-mode
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+for ax, values in ((top, n_g), (bottom, dispersion)):
+    (line,) = ax.plot(wavelength * 1e9, values)
+    ax.plot(
+        wavelength[rows] * 1e9, values[rows], "o", color=line.get_color(), markersize=4
+    )
+top.set_ylabel("group index $n_g$")
+bottom.set_ylabel("dispersion $D$ (ps nm$^{-1}$ km$^{-1}$)")
+bottom.set_xlabel("wavelength (nm)")
+top.label_outer()
+plt.show()
 ```
+:::
+
+:::{recipe-figure} waveguide-dispersion-mode
+```python
+import dataclasses
+
+peak = gfem.sample(
+    mode,
+    x=np.linspace(-0.9e-6, 0.9e-6, 91),  # 0.65 um beside the core
+    y=np.linspace(-0.45e-6, 0.67e-6, 57),  # and 0.45 um above and below it
+    z=0.0,
+    frequency=c / 1.55e-6,
+    phase="peak",  # turned so the largest component is real: phase 0 is the peak
+)  # V/m
+ex = dataclasses.replace(  # MV/m: a scaled unit, no offset text
+    peak, values=peak.values[..., 0] / 1e6, quantity="Ex", unit="MV/m"
+)
+```
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(ex, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_x$ (MV/m)")
+gfem.plot.arrows(peak, ax=ax)
+# The 500 nm by 220 nm core: bottom at y = 0, centred on x = 0.
+ax.add_patch(Rectangle((-250e-9, 0), 500e-9, 220e-9, fill=False, lw=0.8))
+ax.set_aspect("equal")
+plt.show()
+```
+:::
 
 - `n_g` is $c\,\mathrm{d}\beta/\mathrm{d}\omega$: an envelope travels at
   $v_g = c / n_g$. `beta_2` is $\mathrm{d}^2\beta/\mathrm{d}\omega^2$ in s²/m
