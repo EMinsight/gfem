@@ -8,8 +8,8 @@
  "alt": "Two maps of a 3 um square design area, in the fraction of each pixel that is solid from 0 to 1: left, the filtered density, a soft quarter ring from the left edge to the bottom edge; right, the pattern contoured from it at a threshold of 0.5, the same ring with sharp edges",
  "axes": [
   {
-   "x": "$x$ (\u00b5m)",
-   "y": "$y$ (\u00b5m)"
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
   },
   {
    "x": null,
@@ -51,9 +51,19 @@
    "complex": false,
    "decades_span": null,
    "floor": null,
-   "label": "density (dimensionless)"
+   "label": "density (dimensionless)",
+   "drawn_vmin": 0.0,
+   "drawn_vmax": 1.0
   }
  ],
  "vectors": [],
- "media": []
+ "media": [],
+ "sources": {
+  "code": "e903050ac2d3c8c58b834a7e40b9ff54e6c4919c6e05d6d9bb46319dccfbd6bf",
+  "draw": "0ed783275f8adf676b743227105a148b86cb4e9ac7182dbdcee96380ceedc12e",
+  "script": "d37dc3120cddce49151dcf8468787aa775039ad7c3a33b33b5d9a116ef4c1ec2",
+  "files": {
+   "docs/tutorials/data/bend2d.msh": "ecd5e22643b61ec7a7ec5a689e917ddc14ee3a6985f1c55fa7546b5da86fd157"
+  }
+ }
 }

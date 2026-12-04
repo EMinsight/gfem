@@ -45,8 +45,55 @@ print(pattern)
 LayerPattern('design', 1 polygon, 0 holes, 122 vertices, solid 14.4 % of 9e-12 m^2, eta=0.5)
 ```
 
-```{recipe-figure} fabricable-layout
+:::{recipe-figure} fabricable-layout
+```python
+# Two panels in one image, so that one colour bar and one scale serve both: the
+# filtered density, a gap of 6 pixels, the pattern as the fraction of each pixel
+# that is solid.
+before = np.asarray(blur(rho))
+after = np.asarray(grid.area_fraction(pattern))
+pitch = float(grid.pitch)  # m
+side = after.shape[1]
+gap = 6  # pixels between the panels
+joined = np.full((after.shape[0], 2 * side + gap), np.nan)
+joined[:, :side], joined[:, side + gap :] = before, after
+shift = (side + gap) * pitch  # from the first panel's x to the second's
+density = gfem.FieldSample(
+    joined,
+    x=float(grid.x[0]) + pitch * np.arange(joined.shape[1]),
+    y=np.asarray(grid.y),
+    z=None,
+    dims=("y", "x"),
+    quantity="density",
+    unit="",
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(density, kind="magnitude", ax=ax)
+image.colorbar.set_label("density (dimensionless)")
+ticks = np.array([-1.0, 0.0, 1.0]) * um
+ax.set_xticks(np.r_[ticks, ticks + shift], [f"{t / um:g}" for t in (*ticks, *ticks)])
+ax.set_xlabel("x (µm)")
+ax.set_ylabel("y (µm)")
+for offset, name in ((0.0, "filtered density"), (shift, "pattern")):
+    ax.text(
+        offset + 0.5 * (density.x[side - 1] + density.x[0]),
+        density.y[-1] + 0.5 * pitch,
+        name,
+        ha="center",
+        va="bottom",
+        fontsize=8,
+    )
+plt.show()
+```
+:::
 
 - `grid.pattern` contours the **filtered** density `blur(rho)` at the projection
   threshold, the $\beta \to \infty$ edge of `design.project(blur(rho), beta)`,
