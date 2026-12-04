@@ -42,21 +42,42 @@ pytestmark = pytest.mark.verification
 OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
 UM = fsc.UM
 A, B, LENGTH, H = 0.3, 0.3, 2.0, 0.1
-#: The step of every node difference, m. The objectives are normalised to 1 at
-#: the design, their solves carry a relative error delta ~ 1e-13 (a direct
-#: solve of conditioning ~1e3 at order 3), so the five-point formula's
-#: round-off is about 1.5 delta / h = 1.5e-4 per unit objective at h = 1e-9 m,
-#: and its truncation h^4 f^(5) / 30 is below 1e-9 of the derivative for a
-#: scale of variation of the load of one element (1e-7 m). A smaller step
-#: raises the first, a larger one the second; this one balances them below the
-#: gate.
+#: The rounding error of an objective (normalised to 1 at the design) solved
+#: at displaced nodes, rms, by source. It is the rounding of the assembly and
+#: of the direct solve, the same in size on every IEEE double platform but not
+#: in realisation: each displaced mesh rounds differently, and so does each
+#: CPU and solver. Measured on MN5 (MKL PARDISO, and NGSolve's sparse Cholesky
+#: on the same nodes, which agree) as the scatter of the objective about a
+#: polynomial fit along each direction: 1.1e-13 (on), 1.3e-13 (off), 6e-14
+#: (oblique), about a direct solve's conditioning (~1e3 at order 3) times the
+#: double epsilon. The line along edges, z-directed, barely couples to the
+#: guide's TEM wave: its port waves are a small remainder and carry 3.7e-10
+#: (2.6e-12 for its power).
+DELTA = {"edges": 5e-10, "oblique": 1e-13, "on": 1.5e-13, "off": 1.5e-13}
+#: The step of every node difference, m. A difference sum_k c_k f(x + k h d)
+#: carries a round-off of at most L1 delta / h, with L1 the sum of |c_k| h:
+#: 1.5 for the central five-point formula, 103 / 12 for the mean of the two
+#: one-sided five-point formulas (the value at x cancels between the two
+#: sides). Its truncation, w h^4 f^(5) with w = 1/30 (central) and 1/5 (one
+#: side), falls as h^4 while the round-off grows as 1/h. At this step the
+#: round-off bound is 2e-4 (central) and 1.3e-3 (one-sided) per unit objective
+#: for delta = 1.5e-13, against derivatives of 1.3e3 to 3e7 per unit objective
+#: along the gradient, and the truncation is up to 1e-7 of the derivative (see
+#: `TRUNCATION`): the two balance near this step.
 NODE_STEP = 1e-9
-#: Relative gate on a directional derivative against its difference, taken
-#: against the largest derivative of the three directions. The round-off above
-#: over the smallest of those (about 1e3 per unit objective) is 1.5e-7; the
-#: worst measured error of the twelve checks is 1.5e-7 (oblique line, waves by
-#: reciprocity) and the gate is three times that.
-RTOL = 5e-7
+#: The sum of the formulas' absolute weights, times the step.
+L1 = {"central": 1.5, "one-sided": 103 / 12}
+#: The truncation of each formula at `NODE_STEP`, relative to the largest
+#: derivative of the three directions: ten times the largest measured over the
+#: twelve checks. It is a property of the objective, not of its rounding, so
+#: the same on every platform. Measured on MN5 from the differences at four
+#: times the step, where it dominates, times 4^-4 (the differences at h and
+#: 4h follow h^4): 1e-7 for the central formula (the oblique line along the
+#: gradient; 3.5e-8 for the sheet off the face planes, translated, which lies
+#: 3.7e-8 m from the face plane z = 1 um, where its load stops being smooth)
+#: and 6e-9 for the one-sided one (the sheet in a face plane, along the
+#: gradient).
+TRUNCATION = {"central": 1e-6, "one-sided": 6e-8}
 #: Distance (m) under which a node counts as near the source.
 NEAR = 0.15 * UM
 
@@ -164,10 +185,15 @@ def _allowed(mesh, source):
 
 #: A uniform translation that keeps each source where its check holds: along
 #: the line's own axis, along the sheet's normal, else with every component
-#: its source and the walls it touches allow.
+#: its source and the walls it touches allow. The oblique line's is the
+#: direction along the plates that keeps it farthest from passing through a
+#: mesh edge, where its load is not smooth: it meets one after 8.9e-9 m of
+#: motion. Along (0.6, 0, 0.8) it met one after 2.8e-9 m, so near the samples
+#: (2e-9 m out) that the central difference was off by 1.4e-7 of the
+#: derivative.
 TRANSLATIONS = {
     "edges": (0.0, 0.0, 1.0),
-    "oblique": (0.6, 0.0, 0.8),
+    "oblique": (-0.96, 0.0, 0.28),
     "on": (0.3, -0.5, 0.812404),
     "off": (0.0, 0.0, 1.0),
 }
@@ -211,12 +237,13 @@ def _central(objective, x, d, h):
 
 
 def _one_sided(objective, x, d, h):
-    """The mean of the two one-sided five-point derivatives along ``d``."""
-    w = np.array([-25.0, 48.0, -36.0, 16.0, -3.0]) / (12 * h)
-    f0 = _value(objective, x)
-    right = w @ np.array([f0] + [_value(objective, x + k * h * d) for k in range(1, 5)])
-    left = -w @ np.array([f0] + [_value(objective, x - k * h * d) for k in range(1, 5)])
-    return (right + left) / 2
+    """The mean of the two one-sided five-point derivatives along ``d``.
+
+    The two formulas weigh the value at ``x`` by -25 and +25: it cancels.
+    """
+    f = {k: _value(objective, x + k * h * d) for k in (-4, -3, -2, -1, 1, 2, 3, 4)}
+    w = {1: 48.0, 2: -36.0, 3: 16.0, 4: -3.0}
+    return sum(c * (f[k] - f[-k]) for k, c in w.items()) / (24 * h)
 
 
 @pytest.mark.parametrize("name", ["edges", "oblique", "on", "off"])
@@ -225,7 +252,9 @@ def _one_sided(objective, x, d, h):
     [("power", True), ("waves", True), ("waves", False)],
     ids=["power", "waves", "waves-reciprocal"],
 )
-def test_node_gradients_of_a_current_meet_differences(guide, name, kind, source_fields):
+def test_node_gradients_of_a_current_meet_differences(
+    guide, name, kind, source_fields, record_property
+):
     source = _sources()[name]
     objective = _objective(guide, source, kind, source_fields=source_fields)
     x0 = jnp.asarray(guide.mesh.nodes)
@@ -237,10 +266,19 @@ def test_node_gradients_of_a_current_meet_differences(guide, name, kind, source_
     along = grad * allowed * near[:, None]
     shift = np.tile(TRANSLATIONS[name], (len(x0), 1))
     directions = [d / np.linalg.norm(d), along / np.linalg.norm(along), shift]
+    formula = "one-sided" if name == "on" else "central"
     difference = _one_sided if name == "on" else _central
     got = np.array([float(np.sum(grad * v)) for v in directions])
     want = np.array([difference(objective, x0, v, NODE_STEP) for v in directions])
-    # each against the largest derivative: a direction nearly orthogonal to
-    # the gradient has a derivative the round-off of the objective swamps
-    error = np.abs(got - want) / np.abs(want).max()
-    assert error.max() <= RTOL
+    # The same absolute gate on each direction: the round-off of a difference
+    # does not shrink with its derivative, so a direction nearly orthogonal to
+    # the gradient is held to the largest derivative's truncation. Three times
+    # the round-off bound L1 delta / h: independent roundings of rms delta
+    # give the formula an rms error of ||c||_2 delta / h (0.95 and 3.66
+    # delta / h), so the gate is 4.7 (central) and 7 (one-sided) of it.
+    scale = np.abs(want).max()
+    gate = 3 * L1[formula] * DELTA[name] / NODE_STEP + TRUNCATION[formula] * scale
+    error = np.abs(got - want)
+    record_property("relative_errors", (error / scale).tolist())
+    record_property("relative_gate", gate / scale)
+    assert error.max() <= gate, (error / scale, gate / scale)
