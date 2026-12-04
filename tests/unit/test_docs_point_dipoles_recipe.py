@@ -130,7 +130,7 @@ def test_the_page_formulas_are_gfem_s_bulk_power(page):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"ElectricDipole", "MagneticDipole", "purcell_factor"} <= names
-    assert names - {"shape", "conventions"} <= set(gfem.__all__)
+    assert names - {"shape", "conventions", "plot"} <= set(gfem.__all__)
 
 
 def test_the_page_passes_the_static_check(page):

@@ -134,7 +134,9 @@ def test_the_torque_across_the_axis_vanishes(namespace):
 def test_every_gfem_name_on_the_page_is_public(page):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", page))
     assert {"LaguerreGaussianBeam", "BesselBeam", "optical_force"} <= names
-    assert names <= set(gfem.__all__) | {"conventions"}
+    assert names - {"plot"} <= set(gfem.__all__) | {
+        "conventions"
+    }  # "gfem.plot.light" style name
     assert not dp.static_problems(page), dp.static_problems(page)
 
 
