@@ -7,6 +7,7 @@ products, since such a method still converges to the right S.
 """
 
 import inspect
+import math
 import os
 import re
 import sys
@@ -154,16 +155,16 @@ REDUCTIONS = {
     HALF: lambda _, __: 2,
     ONE_RANK: coarse.reduction,
 }
-#: Sequential METIS on every second rank: the rule's thresholds patched, since a
+#: Sequential METIS on two coarse ranks: the rule's thresholds patched, since a
 #: tiny wirebasket takes PT-Scotch on one rank. ``"learnt"`` keeps the columns'
 #: threshold, so a set-up takes METIS from enough columns or a pattern seen before.
-#: ``"capped"``: the rule of a stack with the ordering cap, PT-Scotch on every
-#: second rank, whatever the stack.
+#: ``"capped"``: the rule of a stack with the ordering cap, PT-Scotch on two
+#: coarse ranks, whatever the stack.
 METIS, LEARNT, CAPPED = "metis", "learnt", "capped"
 THRESHOLDS = {
-    METIS: {"COARSE_EVERY": 2, "COARSE_DOFS_PER_RANK": 1, "METIS_COLUMNS": 1},
-    LEARNT: {"COARSE_EVERY": 2, "COARSE_DOFS_PER_RANK": 1},
-    CAPPED: {"COARSE_EVERY": 2, "COARSE_DOFS_PER_RANK": 1},
+    METIS: {"COARSE_RANKS_PER_NODE": 2, "COARSE_DOFS_PER_RANK": 1, "METIS_COLUMNS": 1},
+    LEARNT: {"COARSE_RANKS_PER_NODE": 2, "COARSE_DOFS_PER_RANK": 1},
+    CAPPED: {"COARSE_RANKS_PER_NODE": 2, "COARSE_DOFS_PER_RANK": 1},
 }
 
 
@@ -178,6 +179,9 @@ def _take_route(route):
         bddc._coarse_on_mumps = lambda *_, **__: False
         return
     kind = coarse.CAPPED if route == CAPPED else coarse.STOCK
+    patched = THRESHOLDS.get(route, {"reduction": None, "stack_kind": None})
+    for name in patched:  # a rename must fail here, not patch a name nothing reads
+        assert hasattr(coarse, name), name
     coarse.stack_kind = lambda _comm: kind
     if route in THRESHOLDS:
         for name, value in THRESHOLDS[route].items():
@@ -254,15 +258,15 @@ def test_a_sweep_reusing_bddc_on_either_coarse_route(tmp_path):
 @pytest.mark.parametrize("ranks", [4, 8])
 def test_a_metis_coarse_changes_neither_iterations_nor_s(tmp_path, ranks):
     seen = _assert_routes_agree(tmp_path, (FREQUENCY,), ranks, routes=[METIS])
-    assert seen[METIS] == [("telescope", 2, coarse.METIS)]
+    assert seen[METIS] == [("telescope", math.ceil(ranks / 2), coarse.METIS)]
 
 
 @needs_stack
 @pytest.mark.parametrize("ranks", [3, 4, 8])
 def test_a_capped_stacks_coarse_changes_neither_iterations_nor_s(tmp_path, ranks):
-    # three ranks on one node: every second rank is 2, an even layout
+    # two coarse ranks on one node, whatever the ranks: an even layout
     seen = _assert_routes_agree(tmp_path, (FREQUENCY,), ranks, routes=[CAPPED])
-    assert seen[CAPPED] == [("telescope", 2, coarse.PT_SCOTCH)]
+    assert seen[CAPPED] == [("telescope", math.ceil(ranks / 2), coarse.PT_SCOTCH)]
 
 
 @needs_stack

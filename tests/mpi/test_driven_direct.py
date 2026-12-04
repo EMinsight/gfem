@@ -6,6 +6,7 @@ What a stack without MPI does sits at the end, and is skipped on the MPI stack.
 """
 
 import contextlib
+import logging
 import os
 import re
 import sys
@@ -15,7 +16,7 @@ import gradient_cases as cases
 import numpy as np
 import pytest
 import structured_meshes as sm
-from ranks import on_ranks, on_ranks_argv
+from ranks import assert_same_bits, on_ranks, on_ranks_argv
 
 import gfem
 from gfem import _mpi, _petsc
@@ -186,8 +187,22 @@ def test_a_handle_reports_its_rank_s_memory(tmp_path):
     assert freed == 0
 
 
+class _Records(logging.Handler):
+    """The messages of the WARNING records a rank logs."""
+
+    def __init__(self):
+        super().__init__(level=logging.WARNING)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
 def _forced_workspace_errors(directory, failures):
-    """INFOG(1)=-9 ``failures`` times, on the real path: each new KSP's ICNTL(14)."""
+    """INFOG(1)=-9 ``failures`` times, on the real path: each new KSP's ICNTL(14).
+
+    Returns what the solve gave, the workspaces, and this rank's WARNING messages.
+    """
     workspace = []
     real = petsc_handle.RankPetscHandle._agreed_failure
 
@@ -199,34 +214,56 @@ def _forced_workspace_errors(directory, failures):
         return real(self)
 
     petsc_handle.RankPetscHandle._agreed_failure = forced
+    records = _Records()
+    logger = logging.getLogger("gfem.solver")
+    logger.addHandler(records)
     options = cases.tight("direct", threads=1)
     model = cases.layered_line(directory)
     problem = gfem.Driven(FREQUENCY)
     try:
         s = np.asarray(gfem.solve(model, problem, options=options).s.values)
     except _mpi.AgreedError as err:
-        return "factorization failed" in str(err), workspace, _world().allreduce(1)
-    return s, workspace
+        return str(err), workspace, records.messages, _world().allreduce(1)
+    finally:
+        logger.removeHandler(records)
+    return s, workspace, records.messages
 
 
 @needs_stack
 def test_a_too_small_workspace_retries_on_a_new_ksp(tmp_path):
     s_one = _s(tmp_path, (FREQUENCY,), cases.tight("direct", threads=1))
-    (s, workspace), *_ = on_ranks(_forced_workspace_errors, tmp_path, 1, ranks=4)
+    # only rank 0 logs, so the records differ across ranks by design
+    results = on_ranks(_forced_workspace_errors, tmp_path, 1, ranks=4, replicated=False)
+    assert_same_bits([result[:2] for result in results])
+    s, workspace, _ = results[0]
     assert workspace == [60, 120]
     assert np.abs(s - s_one).max() < S_GATE * np.abs(s_one).max()
+    # one record for the job, from rank 0; on one node all 4 ranks share it
+    (message,) = results[0][2]
+    assert "ICNTL(14)=120" in message
+    assert "4 per node" in message
+    assert "fewer ranks per node" in message
+    assert all(not result[2] for result in results[1:])
 
 
 @needs_stack
 def test_a_workspace_too_small_for_every_retry_is_an_agreed_error(tmp_path):
     # no NaN comes back, and every rank goes on to a later collective
     limit = petsc_handle.MUMPS_RETRIES + 1
-    (named, workspace, ranks), *_ = on_ranks(
-        _forced_workspace_errors, tmp_path, limit, ranks=4
+    results = on_ranks(
+        _forced_workspace_errors, tmp_path, limit, ranks=4, replicated=False
     )
-    assert named
+    assert_same_bits([(r[0], r[1], r[3]) for r in results])
+    text, workspace, messages, ranks = results[0]
+    assert "factorization failed" in text
+    assert "fewer ranks per node" in text
     assert workspace == [60, 120, 240]
     assert ranks == 4
+    assert [("ICNTL(14)=120" in m, "ICNTL(14)=240" in m) for m in messages] == [
+        (True, False),
+        (False, True),
+    ]
+    assert all(not result[2] for result in results[1:])
 
 
 def _working_memory_of_one_megabyte(directory):

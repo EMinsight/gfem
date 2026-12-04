@@ -121,9 +121,9 @@ Give every rank the same number of cores, and size the layout by the solver:
 - **With the MPI PETSc stack** (`direct`, `petsc`, or `bddc_gmres` with the
   stack installed): about 4 threads per rank, for example 28 ranks × 4 threads
   on a 112-core node (`srun --ntasks-per-node=28 --cpus-per-task=4`).
-- **Without PETSc**: one BDDC step runs on the first rank, so use fewer ranks
-  with more threads, for example 8 ranks × 14 threads.
-- Use fewer ranks when a rank would hold under about 90 k DOF. No `--cpu-bind`.
+- **Without PETSc** (one BDDC step runs on the first rank), or **`direct` out of
+  memory or time on many nodes**: fewer, wider ranks (8 ranks × 14 threads).
+- Use fewer ranks below about 90 k DOF per rank. No `--cpu-bind`.
 - `bddc_gmres` on a large model ran faster on 16 and 32 nodes than on 8
   ({doc}`../project/scaling`; stack from the current `petsc_wheelhouse.sh`,
   {doc}`petsc-slepc`). Keep a loop's designs in one script on the same ranks.

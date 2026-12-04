@@ -27,21 +27,22 @@ PETSc stack every rank runs, and the rule follows it:
   at most 32 processes, so the fill stays put as the coarse ranks grow.
 - A stock stack, without that cap, such as one an earlier script built.
 
-On a ParMETIS or capped stack the coarse ranks are the even coarse layout nearest every
-`COARSE_EVERY`-th rank, at least `COARSE_DOFS_PER_RANK` DOFs each (`even_factor`): every
-node holding a coarse rank holds as many, 7 per node at 28 ranks per node. Only such a
-layout keeps the cap: an uneven one orders on every coarse rank. Where the nearest
-even layout has fewer coarse ranks than a stock stack's PT-Scotch would take, the
-largest even layout up to that count is taken instead. Every set-up takes the same
-ordering, and the pool keeps its analysis across set-ups. Sequential METIS is never
-taken there: against a kept capped PT-Scotch analysis, its serial one pays back only
-after about 14 designs, and ParMETIS has its fill without it.
+On a ParMETIS or capped stack the coarse ranks are the even coarse layout nearest
+`COARSE_RANKS_PER_NODE` per node, at least `COARSE_DOFS_PER_RANK` DOFs each
+(`even_factor`): every node holding a coarse rank holds as many, the even layout
+nearest 7 per node whatever the ranks per node. Only such a layout keeps the cap: an
+uneven one orders on every coarse rank. Where the nearest even layout has fewer
+coarse ranks than a stock stack's PT-Scotch would take, the largest even layout up
+to that count is taken instead. Every set-up takes the same ordering, and the pool
+keeps its analysis across set-ups. Sequential METIS is never taken there: against a
+kept capped PT-Scotch analysis, its serial one pays back only after about 14
+designs, and ParMETIS has its fill without it.
 
 On a stock stack:
 
 - PT-Scotch by default, on at most one rank per `DOFS_PER_RANK` and `MAX_RANKS`: 56
   ranks order on 32, but 64 order on 64, where the fill jumps.
-- Sequential METIS on every `COARSE_EVERY`-th rank, at least
+- Sequential METIS on `COARSE_RANKS_PER_NODE` ranks per node, at least
   `COARSE_DOFS_PER_RANK` DOFs each, when that gives more ranks than PT-Scotch may
   take. Its fill does not depend on the ranks, so its apply keeps getting faster
   with nodes, but its analysis runs on one process and costs several PT-Scotch
@@ -128,9 +129,13 @@ PT_SCOTCH: Final = "pt-scotch"
 METIS: Final = "metis"
 PARMETIS: Final = "parmetis"
 type Ordering = Literal["pt-scotch", "metis", "parmetis"]
-#: Coarse ranks are every this-many-th rank, or the even layout nearest it: 7 per
-#: node at 28 ranks per node, under METIS, ParMETIS and capped PT-Scotch alike.
-COARSE_EVERY = 4
+#: Coarse ranks per node, or the even layout nearest it (about seven), under METIS,
+#: ParMETIS and capped PT-Scotch alike. 7 per node is every fourth rank at 28 ranks
+#: per node, the only per-node count measured in whole solves from 8 to 32 nodes,
+#: and 14 ranks per node at 7 coarse ranks per node solved as fast as 28. A share
+#: of the ranks would shrink the coarse problem's nodes' bandwidth as the ranks per
+#: node drop.
+COARSE_RANKS_PER_NODE = 7
 #: Wirebasket DOFs per coarse rank at least, but under stock PT-Scotch
 #: (`DOFS_PER_RANK`): r0.5 on 224 ranks, 31.5 k each, still applied faster than on
 #: 56.
@@ -433,11 +438,11 @@ def is_even(factor: int, nodes: Sequence[int]) -> bool:
 
 
 def even_factor(dofs: int, nodes: Sequence[int]) -> int:
-    r"""``PCTELESCOPE``'s factor of the even coarse layout nearest every fourth rank.
+    r"""``PCTELESCOPE``'s factor of the even coarse layout nearest seven ranks per node.
 
-    With :math:`n` the coarse DOFs and :math:`P` the ranks, the target is
-    :math:`c^* = \min(\lceil P / 4 \rceil, \max(1, \lfloor n / 30\,000 \rfloor))`
-    coarse ranks. Of the factors :math:`f` whose :math:`\lceil P / f \rceil` kept
+    With :math:`n` the coarse DOFs and :math:`N` the nodes, the target is
+    :math:`c^* = \min(7N, \max(1, \lfloor n / 30\,000 \rfloor))` coarse ranks, with
+    :math:`P` the ranks. Of the factors :math:`f` whose :math:`\lceil P / f \rceil` kept
     ranks are even per node (`is_even`) and at most the floor's
     :math:`\max(1, \lfloor n / 30\,000 \rfloor)`, it takes the count nearest
     :math:`c^*`, ties to more ranks, then the smallest factor. A placement whose
@@ -452,7 +457,7 @@ def even_factor(dofs: int, nodes: Sequence[int]) -> int:
     """
     size = len(nodes)
     floor = max(1, dofs // COARSE_DOFS_PER_RANK)
-    target = min(math.ceil(size / COARSE_EVERY), floor)
+    target = min(COARSE_RANKS_PER_NODE * len(set(nodes)), floor)
     even = [
         f
         for f in range(1, size + 1)
@@ -485,14 +490,15 @@ def rule(
 
     On a `PARMETIS` or `CAPPED` stack the fill no longer grows with the ranks
     ordering it, so the coarse problem takes ParMETIS or PT-Scotch on the even
-    layout nearest every fourth rank (`even_factor`), for every set-up alike.
+    layout nearest seven coarse ranks per node (`even_factor`), for every set-up alike.
 
     On a `STOCK` stack, with :math:`n` the coarse DOFs and :math:`P` the ranks,
     PT-Scotch takes :math:`c_P = \max(1, \min(P, \lfloor n / 100\,000 \rfloor,
-    56))` ranks and sequential METIS :math:`c_M = \max(1, \min(\lceil P / 4
-    \rceil, \lfloor n / 30\,000 \rfloor))`. METIS orders when :math:`c_M > c_P`
-    and the set-up serves at least `METIS_COLUMNS` columns or repeats a pattern: its
-    serial analysis costs several PT-Scotch set-ups, which only a faster apply over
+    56))` ranks and sequential METIS :math:`c_M = \max(1, \min(P, 7N,
+    \lfloor n / 30\,000 \rfloor))` with :math:`N` the nodes (1 for ``nodes=None``).
+    METIS orders when :math:`c_M > c_P` and the set-up serves at least
+    `METIS_COLUMNS` columns or repeats a pattern: its serial analysis costs several
+    PT-Scotch set-ups, which only a faster apply over
     many columns, or an analysis kept across set-ups, pays back.
 
     The rule reads counts and the agreed node of each rank only, so every rank and
@@ -515,7 +521,14 @@ def rule(
         factor = even_factor(dofs, layout)
         return (PARMETIS if kind == PARMETIS else PT_SCOTCH), factor
     scotch = _scotch_ranks(dofs, size)
-    metis = max(1, min(math.ceil(size / COARSE_EVERY), dofs // COARSE_DOFS_PER_RANK))
+    metis = max(
+        1,
+        min(
+            size,
+            COARSE_RANKS_PER_NODE * (len(set(nodes)) if nodes is not None else 1),
+            dofs // COARSE_DOFS_PER_RANK,
+        ),
+    )
     if metis > scotch and (columns >= METIS_COLUMNS or seen):
         return METIS, math.ceil(size / metis)
     return PT_SCOTCH, reduction(dofs, size)

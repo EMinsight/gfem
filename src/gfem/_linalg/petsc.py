@@ -29,6 +29,8 @@ on a matrix not flagged symmetric; ``petsc`` refuses it as on one process.
 
 from __future__ import annotations
 
+import collections
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
@@ -86,6 +88,8 @@ RANK_MUMPS_OPTIONS: tuple[tuple[str, Any], ...] = (
 MUMPS_WORKSPACE_ERROR = -9
 #: New KSPs on a too small workspace, each with ICNTL(14) doubled.
 MUMPS_RETRIES = 2
+
+_LOGGER = logging.getLogger("gfem.solver")
 
 
 class _Block(NamedTuple):
@@ -829,7 +833,7 @@ class RankPetscHandle(PetscHandle):
             if failure is None:
                 return
             if failure != MUMPS_WORKSPACE_ERROR or attempt == MUMPS_RETRIES:
-                raise self._factorization_failed()
+                raise self._factorization_failed(failure)
             self._retry_with_more_workspace()
 
     def _agreed_failure(self) -> int | None:
@@ -844,12 +848,17 @@ class RankPetscHandle(PetscHandle):
             return _mpi.agree_min(comm, int(pc.getFactorMatrix().getMumpsInfog(1)))
         return 0
 
+    def _ranks_per_node(self) -> int:
+        """The most ranks any node holds (collective on its first call)."""
+        return max(collections.Counter(_mpi.node_ids(self.layout.comm)).values())
+
     def _retry_with_more_workspace(self) -> None:
         """A new KSP, in the scope of the handle's options, with ICNTL(14) doubled."""
         PETSc = _petsc.require_petsc()
         name = "mat_mumps_icntl_14"
         options: dict[str, Any] = dict(self._options)
         options[name] = 2 * max(int(options[name]), 20)
+        self._say_workspace_ran_short(options[name])
         self._options = tuple(options.items())
         # `scoped_options` deletes this name on exit whatever it holds
         PETSc.Options().setValue(f"-{self._prefix}{name}", str(options[name]))
@@ -858,8 +867,47 @@ class RankPetscHandle(PetscHandle):
         spent.destroy()
         self._configure(self._user, reuse=self._reuse)
 
-    def _factorization_failed(self) -> RuntimeError:
-        return _mpi.AgreedError(str(super()._factorization_failed()))
+    def _say_workspace_ran_short(self, icntl_14: int) -> None:
+        """One WARNING record from rank 0 at a workspace retry.
+
+        MUMPS's memory, summed over the ranks, grows with their count. A job killed
+        for memory leaves no Python traceback, so this record may be the last word
+        the user gets, and it names the remedy. The failure is agreed, so one rank
+        says it for the job.
+        """
+        comm = self.layout.comm
+        per_node = self._ranks_per_node()  # collective on its first call
+        if comm.rank != 0:
+            return
+        if per_node > 1:
+            _LOGGER.warning(
+                "MUMPS ran out of workspace (INFOG(1)=-9) on %d ranks, %d per node; "
+                "factorizing again with ICNTL(14)=%d. If the job then runs out of "
+                "memory or time, use fewer ranks per node with more threads each, "
+                "for example 8 ranks of 14 threads on a 112-core node.",
+                comm.size,
+                per_node,
+                icntl_14,
+            )
+        else:
+            _LOGGER.warning(
+                "MUMPS ran out of workspace (INFOG(1)=-9) on %d ranks; "
+                "factorizing again with ICNTL(14)=%d.",
+                comm.size,
+                icntl_14,
+            )
+
+    def _factorization_failed(self, failure: int | None = None) -> RuntimeError:
+        """The agreed error; for an agreed INFOG(1)=-9 it adds the layout remedy."""
+        text = str(super()._factorization_failed())
+        if failure == MUMPS_WORKSPACE_ERROR:
+            per_node = self._ranks_per_node()
+            if per_node > 1:
+                text += (
+                    " Across ranks, fewer ranks per node with more threads each "
+                    f"also lowers MUMPS's memory ({per_node} per node here)."
+                )
+        return _mpi.AgreedError(text)
 
     def _load_rows(self, cols: np.ndarray) -> np.ndarray:
         rows = np.zeros((self._numbering.count, cols.shape[1]), dtype=complex)

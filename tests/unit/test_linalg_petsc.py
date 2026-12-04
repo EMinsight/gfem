@@ -1585,3 +1585,74 @@ def test_a_stock_stack_says_the_ranks_its_rule_took_not_pt_scotchs(
     (record,) = [r for r in caplog.records if "rebuilt" in r.message]
     assert "runs on 1 ranks" in record.message
     assert "would then run on 4 ranks" in record.message
+
+
+def _rank_handle_failed_with(monkeypatch, info, ranks_per_node):
+    """A `RankPetscHandle` whose MUMPS reports INFOG(1)=``info``, no ranks needed."""
+    PETSc = _petsc.require_petsc()
+    factor = types.SimpleNamespace(getMumpsInfog=lambda _i: info)
+    pc = types.SimpleNamespace(
+        getFailedReason=lambda: PETSc.PC.FailedReason.FACTOR_NUMERIC_ZEROPIVOT,
+        getType=lambda: "lu",
+        getFactorSolverType=lambda: "mumps",
+        getFactorMatrix=lambda: factor,
+    )
+    handle = petsc.RankPetscHandle.__new__(petsc.RankPetscHandle)
+    handle._ksp = types.SimpleNamespace(getPC=lambda: pc)
+    handle.layout = types.SimpleNamespace(comm=object())
+    monkeypatch.setattr(petsc._mpi, "node_ids", lambda _comm: (0,) * ranks_per_node)
+    return handle
+
+
+def test_a_failure_that_is_not_a_workspace_one_names_no_layout_remedy(monkeypatch):
+    # a singular pivot (INFOG(1)=-10) is not cured by fewer ranks per node
+    handle = _rank_handle_failed_with(monkeypatch, -10, 4)
+    text = str(handle._factorization_failed(-10))
+    assert "INFOG(1)=-10" in text
+    assert "ranks per node" not in text
+
+
+def test_a_workspace_failure_names_the_layout_remedy_only_where_nodes_hold_ranks(
+    monkeypatch,
+):
+    crowded = _rank_handle_failed_with(monkeypatch, -9, 4)
+    text = str(crowded._factorization_failed(petsc.MUMPS_WORKSPACE_ERROR))
+    assert "fewer ranks per node" in text
+    assert "(4 per node here)" in text
+    alone = _rank_handle_failed_with(monkeypatch, -9, 1)
+    text = str(alone._factorization_failed(petsc.MUMPS_WORKSPACE_ERROR))
+    assert "ranks per node" not in text
+
+
+def _workspace_retry_handle(monkeypatch, rank, size, ranks_per_node):
+    """A `RankPetscHandle` on ``rank`` of ``size``, no MPI needed."""
+    handle = petsc.RankPetscHandle.__new__(petsc.RankPetscHandle)
+    handle.layout = types.SimpleNamespace(
+        comm=types.SimpleNamespace(rank=rank, size=size)
+    )
+    monkeypatch.setattr(petsc._mpi, "node_ids", lambda _comm: (0,) * ranks_per_node)
+    return handle
+
+
+def test_a_workspace_retry_is_said_by_rank_0_with_the_remedy_on_shared_nodes(
+    monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING, logger="gfem.solver")
+    _workspace_retry_handle(monkeypatch, 1, 8, 4)._say_workspace_ran_short(40)
+    assert caplog.records == []
+    _workspace_retry_handle(monkeypatch, 0, 8, 4)._say_workspace_ran_short(40)
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "ICNTL(14)=40" in record.getMessage()
+    assert "fewer ranks per node" in record.getMessage()
+
+
+def test_a_workspace_retry_on_one_rank_per_node_names_no_layout_remedy(
+    monkeypatch, caplog
+):
+    caplog.set_level(logging.WARNING, logger="gfem.solver")
+    _workspace_retry_handle(monkeypatch, 0, 8, 1)._say_workspace_ran_short(40)
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "ICNTL(14)=40" in record.getMessage()
+    assert "ranks per node" not in record.getMessage()
