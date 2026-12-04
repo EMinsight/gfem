@@ -627,6 +627,32 @@ def test_floquet_ports_scale_a_wave_vector_with_the_frequency(model):
     assert {p.order for p in fixed} != expected
 
 
+def test_floquet_ports_keep_the_specular_order_where_nothing_propagates(model):
+    # incident from the eps 2.25 substrate at 60 degrees: kappa = 1.3 k0 is past
+    # the light cone of the air above, so no order propagates there. A face with
+    # no port is PMC; the specular pair keeps the face a Floquet face, its
+    # evanescent order carrying the decaying field of the total reflection.
+    k = model.bloch_wave_vector(BOT, F0, theta=math.radians(60.0), phi=0.0)
+    assert model.propagating_orders(TOP, F0, wave_vector=k) == ()
+    expected = ["z_max (0, 0) TE", "z_max (0, 0) TM"]
+    assert [p.name for p in dif.floquet_ports(model, TOP, F0, wave_vector=k)] == (
+        expected
+    )
+    assert [
+        p.name for p in dif.floquet_ports(model, TOP, F0, wave_vector=np.array([k, k]))
+    ] == expected
+    assert [
+        p.name
+        for p in dif.floquet_ports(
+            model, TOP, F0, wave_vector=k, wave_vector_frequency=F0
+        )
+    ] == expected
+    # where something propagates, the declaration is the propagating set
+    assert {p.order for p in dif.floquet_ports(model, BOT, F0, wave_vector=k)} == set(
+        model.propagating_orders(BOT, F0, wave_vector=k)
+    )
+
+
 def test_floquet_ports_make_a_complete_declaration(model):
     k = model.bloch_wave_vector(TOP, F0, theta=math.radians(30.0), phi=0.4)
     f = [F0, 1.6 * F0]

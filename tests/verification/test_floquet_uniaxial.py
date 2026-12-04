@@ -196,6 +196,34 @@ def test_one_polarization_past_its_cone_is_totally_reflected(dense_mesh, case):
     assert abs(s11 - c11) <= DENSE_TOL
 
 
+#: An isotropic eps 2.25 under the dense layer, through the parameters of the
+#: closed form (equal principal values are the isotropic medium).
+ISOTROPIC = {"eps_t": 2.25, "eps_n": 2.25, "mu_t": 1.0, "mu_n": 1.0}
+
+
+@pytest.mark.parametrize("pol", POLARIZATIONS)
+def test_a_plain_face_past_its_light_cone_totally_reflects(dense_mesh, pol):
+    # kappa = 1.8 k0 is past the cone of the plain eps 2.25 medium (1.5 k0) in
+    # both polarizations: no order propagates behind z_min, and the ports come
+    # from floquet_ports alone. The face stays a Floquet face through its
+    # evanescent specular pair; a face with no port would be PMC, whose |S11|
+    # is also 1 but at another phase (3e-2 from the closed form, measured at
+    # p = 2 on the coarser cell, against DENSE_TOL).
+    bare = _model(dense_mesh, gfem.Material(eps_r=ISOTROPIC["eps_t"]), DENSE)
+    theta = math.asin(1.8 / math.sqrt(DENSE))
+    k = bare.bloch_wave_vector("z_max", F, theta=theta)
+    low = gfem.diffraction.floquet_ports(bare, "z_min", F, wave_vector=k)
+    assert [port.name for port in low] == ["z_min (0, 0) TE", "z_min (0, 0) TM"]
+    top = gfem.diffraction.floquet_ports(bare, "z_max", F, wave_vector=k)
+    model = bare.replace(ports=[*top, *low])
+    s = _solve(model, k, pol).s
+    column = f"z_max (0, 0) {pol}"
+    kt = float(np.linalg.norm(k))
+    c11, _ = _closed(ISOTROPIC, kt, pol, incident=DENSE)
+    assert abs(c11) == pytest.approx(1.0, rel=1e-12, abs=0)
+    assert abs(complex(s[column, column][0]) - c11) <= DENSE_TOL
+
+
 # --- a lossy transverse-isotropic medium ---------------------------------------------
 
 #: Loss tangents along the face (t) and along the normal (n) of the c-cut.
