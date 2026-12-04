@@ -1721,7 +1721,10 @@ class DiffractionOrderResult:
 
     Read off the lattice and the medium behind the Floquet surface, with
     :math:`\kappa = \mathbf k_t + \mathbf G_{mn}` and
-    :math:`\gamma = \sqrt{|\kappa|^2 - k^2}`. With respect to the problem's
+    :math:`\gamma = \sqrt{|\kappa|^2 - k^2}` (principal root; :math:`k` is
+    complex in an absorbing half-space medium, and then :math:`\gamma` is
+    complex with :math:`\mathrm{Re}\,\gamma>0`, also for an order that
+    propagates). With respect to the problem's
     Bloch wave vector :math:`\mathbf k_t`, ``wave_vector``, ``gamma``, ``theta``
     and ``phi`` differentiate; with respect to the half-space medium (a uniform
     `gfem.MaterialField`), ``gamma``, ``index`` and, off normal incidence,
@@ -1745,21 +1748,27 @@ class DiffractionOrderResult:
         polarization: ``"TE"`` or ``"TM"``.
         surface: The Floquet surface.
         index: The refractive index :math:`\sqrt{\varepsilon_r \mu_r}` of the
-            medium behind it; a pytree leaf, so it differentiates with respect
+            half-space medium behind it, a float; complex where the medium
+            absorbs, and ``(n_freq,)`` where it follows a permittivity law or
+            a conductivity. A pytree leaf, so it differentiates with respect
             to a medium assigned as a uniform `gfem.MaterialField`.
         wave_vector: ``(n_freq, 3)`` the order's in-plane wave vector
             :math:`\kappa`, rad/m.
         gamma: ``(n_freq,)`` complex, 1/m: :math:`i\beta` where the order
             propagates, :math:`\alpha > 0` where it is evanescent, 0 at
-            grazing.
-        propagating: ``(n_freq,)`` bool, :math:`\gamma^2 < 0` strictly (False
-            at grazing).
+            grazing (in an absorbing medium, complex).
+        propagating: ``(n_freq,)`` bool, :math:`\mathrm{Re}\,\gamma^2 < 0`
+            strictly (False at grazing).
         theta: ``(n_freq,)`` rad, the angle from the face's inward normal,
             :math:`\arcsin(|\kappa| / k)`; :math:`\pi/2` at grazing, NaN where
             evanescent.
         phi: ``(n_freq,)`` rad, the azimuth of :math:`\kappa` from
             :math:`\hat e_1` toward :math:`\hat e_2` in the
             lattice frame; NaN where evanescent.
+        reads: ``(n_freq,)`` bool, where the port's row reads the order
+            (:math:`\mathrm{Re}\,Y>0`): where it propagates, and in an
+            absorbing medium wherever it carries power across the face.
+            ``None`` reads as `propagating`.
     """
 
     port: str
@@ -1773,12 +1782,20 @@ class DiffractionOrderResult:
     propagating: np.ndarray
     theta: np.ndarray
     phi: np.ndarray
+    reads: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         """Hold the order as two ints."""
         object.__setattr__(self, "order", tuple(int(i) for i in self.order))
         if not is_traced(self.index):  # a traced medium gives a JAX scalar
-            object.__setattr__(self, "index", float(self.index))
+            index = np.asarray(self.index)
+            if index.ndim:
+                held = index
+            elif np.iscomplexobj(index):
+                held = complex(index)
+            else:
+                held = float(index)
+            object.__setattr__(self, "index", held)
 
     def __repr__(self) -> str:
         f = np.asarray(self.frequency)
@@ -1793,7 +1810,16 @@ class DiffractionOrderResult:
 
 register_fields(
     DiffractionOrderResult,
-    ("frequency", "index", "wave_vector", "gamma", "propagating", "theta", "phi"),
+    (
+        "frequency",
+        "index",
+        "wave_vector",
+        "gamma",
+        "propagating",
+        "theta",
+        "phi",
+        "reads",
+    ),
 )
 
 
@@ -3151,8 +3177,9 @@ class DrivenResult:
         e^{\gamma_j (d_j - d_j^\mathrm{old})}` at each frequency,
         :math:`\gamma` the ports' propagation
         constants in `port_modes` (a Floquet port's order's in
-        `diffraction_orders`, the factor 1 where the order does not
-        propagate), and `offsets` records the new distances.
+        `diffraction_orders`, the factor 1 where the port's row reads 0: where
+        the order does not propagate, and in an absorbing medium where it
+        carries no power), and `offsets` records the new distances.
         A port not named keeps its plane. ``z_ref``, the kept fields,
         `port_modes` and `sweep` are unchanged.
 
@@ -3255,15 +3282,16 @@ class DrivenResult:
     def _plane_gamma(self, port: str) -> jax.Array:
         """``(n_freq,)``: the propagation constant that moves a port's plane.
 
-        A Floquet port's is 0 where its order does not propagate (its row
-        reads 0 there, and ``exp(|gamma| d)`` would overflow).
+        A Floquet port's is 0 where its row reads 0 (an order that does not
+        propagate in a lossless medium: ``exp(|gamma| d)`` would overflow).
         """
         if port in self.port_modes:
             return jnp.asarray(_objective.constant(self.port_modes[port].gamma))
         order = self.diffraction_orders[port]
-        propagating = jnp.asarray(_objective.constant(order.propagating))
+        reads = order.propagating if order.reads is None else order.reads
+        reads = jnp.asarray(_objective.constant(reads))
         gamma = jnp.asarray(_objective.constant(order.gamma))
-        return jnp.where(propagating, gamma, 0.0)
+        return jnp.where(reads, gamma, 0.0)
 
     def _plane_shift(self, port: str, distance: float) -> jax.Array:
         """``(n_freq,)``: ``exp(gamma distance)`` of a wave or Floquet port."""

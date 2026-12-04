@@ -38,6 +38,7 @@ import warnings
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
@@ -74,8 +75,10 @@ __all__ = [
     "SurfaceOrders",
     "Truncation",
     "check_medium_fixed",
+    "check_passive",
     "check_planar",
     "dtn",
+    "exterior_values",
     "floquet_face",
     "floquet_ports_in",
     "floquet_surfaces",
@@ -131,11 +134,16 @@ def wavenumber(frequency: Any, eps_r: Any, mu_r: Any) -> Any:
     """K = 2πf/c0 · sqrt(eps_r mu_r), rad/m.
 
     A JAX array when the medium is traced by JAX, a NumPy array otherwise.
+    ``eps_r`` and ``mu_r`` may be complex (an absorbing medium: the principal
+    root, Re K > 0, Im K < 0) and arrays per frequency.
     """
     f = np.asarray(frequency, float)
     if is_traced((eps_r, mu_r)):
         return 2 * jnp.pi * jnp.asarray(f) / C0 * jnp.sqrt(eps_r * mu_r)
-    return 2 * np.pi * f / C0 * math.sqrt(eps_r * mu_r)
+    em = eps_r * mu_r
+    if np.ndim(em) == 0 and not np.iscomplexobj(em):
+        return 2 * np.pi * f / C0 * math.sqrt(em)
+    return 2 * np.pi * f / C0 * np.sqrt(em)
 
 
 def sort_orders(orders: Iterable[Order]) -> tuple[Order, ...]:
@@ -237,6 +245,8 @@ def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
     kappa = kt[:, None, :] + (mn @ b)[None, :, :]
     k1 = kappa @ frame[0]
     k2 = kappa @ frame[1]
+    if xp is np and np.iscomplexobj(k):
+        return _lossy_rows(orders, f, k, kappa, k1, k2, frame, b)
     if xp is np:
         norm = np.hypot(k1, k2)
         g2 = norm**2 - k[:, None] ** 2
@@ -256,6 +266,45 @@ def _rows(orders, f, k, kt, *, a1, a2, xp=np) -> OrderRows:
     phi = xp.where(evanescent, xp.nan, xp.arctan2(s, c))
     tm = c[..., None] * frame[0] + s[..., None] * frame[1]
     te = xp.cross(frame[2], tm)
+    return OrderRows(
+        orders=tuple((int(m), int(n)) for m, n in orders),
+        frequency=f,
+        wavenumber=k,
+        wave_vector=kappa,
+        gamma=gamma,
+        propagating=propagating,
+        theta=theta,
+        phi=phi,
+        te=te,
+        tm=tm,
+    )
+
+
+def _lossy_rows(  # noqa: PLR0917
+    orders, f, k, kappa, k1, k2, frame, b
+) -> OrderRows:
+    r"""`_rows` in an absorbing medium, where :math:`k` is complex.
+
+    :math:`\gamma=\sqrt{|\kappa|^2-k^2}` on the principal root, so
+    :math:`\mathrm{Re}\,\gamma\ge0` and :math:`\mathrm{Im}\,\gamma\ge0`. An order
+    propagates when :math:`\mathrm{Re}\,\gamma^2<0` (it oscillates faster
+    than it decays) and only then has :math:`\theta=\arctan2(|\kappa|,
+    \mathrm{Im}\,\gamma)` and :math:`\phi`.
+    """
+    norm = np.hypot(k1, k2)
+    g2 = norm**2 - k[:, None] ** 2
+    # a zero imaginary part is +0: the root takes the upper side of its cut
+    g2 = np.where(g2.imag == 0, g2.real + 0j, g2)
+    gamma = np.sqrt(g2)
+    propagating = g2.real < 0
+    beta = np.where(propagating, gamma.imag, 0.0)
+    theta = np.where(propagating, np.arctan2(norm, beta), np.nan)
+    zero = norm <= ZERO_KAPPA_RTOL * float(np.linalg.norm(b, axis=1).max())
+    c = np.where(zero, 1.0, k1 / np.where(zero, 1.0, norm))
+    s = np.where(zero, 0.0, k2 / np.where(zero, 1.0, norm))
+    phi = np.where(propagating, np.arctan2(s, c), np.nan)
+    tm = c[..., None] * frame[0] + s[..., None] * frame[1]
+    te = np.cross(frame[2], tm)
     return OrderRows(
         orders=tuple((int(m), int(n)) for m, n in orders),
         frequency=f,
@@ -375,21 +424,26 @@ def modelled_orders(
         cap: The order cap (`order_cap`).
     """
     f = np.atleast_1d(np.asarray(frequency, float))
-    k = wavenumber(f, face.eps_r, face.mu_r)
+    k = face.wavenumber(f)
     kt = _wave_vectors(wave_vector, len(f))
     a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
     distance = face.distance
-    # keep alpha < alpha_max, i.e. |κ|² < k² + alpha_max²
+    # keep Re gamma < alpha_max; with gamma^2 = |κ|² - k², Re gamma^2 = Re gamma²
+    # - Im gamma², and 2 Re gamma Im gamma = -Im k², the orders below it have
+    # |κ|² < Re k² + alpha_max²
     alpha_max = math.log(1 / tolerance) / (2 * distance) if distance > 0 else math.inf
     kept: set[Order] = set()
     cut: set[Order] = set()
     if math.isfinite(alpha_max):
         for kf, ktf in zip(k, kt, strict=True):
-            grid = _orders_within(a, ktf, math.sqrt(kf**2 + alpha_max**2))
+            radius2 = float(np.real(kf**2)) + alpha_max**2
+            if radius2 < 0:
+                continue
+            grid = _orders_within(a, ktf, math.sqrt(radius2))
             rows = _rows(grid, f[:1], np.array([kf]), ktf[None], a1=a[0], a2=a[1])
             alpha = rows.gamma[0].real
-            for o, al in zip(grid, alpha, strict=True):
-                if al == 0 or al < alpha_max:
+            for o, al, prop in zip(grid, alpha, rows.propagating[0], strict=True):
+                if prop or al == 0 or al < alpha_max:
                     inside = abs(o[0]) <= cap[0] and abs(o[1]) <= cap[1]
                     (kept if inside else cut).add(o)
     else:
@@ -419,10 +473,13 @@ def propagating_orders(
     a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
     kt = np.zeros(3) if wave_vector is None else np.asarray(wave_vector, float)
     found: set[Order] = set()
-    for fk, k in zip(
-        f, np.atleast_1d(wavenumber(f, face.eps_r, face.mu_r)), strict=True
-    ):
-        grid = _orders_within(a, kt, float(k))
+    for fk, k in zip(f, np.atleast_1d(face.wavenumber(f)), strict=True):
+        radius = (
+            math.sqrt(max(float(np.real(k**2)), 0.0))
+            if np.iscomplexobj(k)
+            else float(k)
+        )
+        grid = _orders_within(a, kt, radius)
         rows = face.rows(grid, fk, kt)
         found |= {o for o, p in zip(grid, rows.propagating[0], strict=True) if p}
     return sort_orders(found)
@@ -449,9 +506,11 @@ class FloquetFace:
     Attributes:
         surface: The surface name.
         region: The one volume region behind it.
-        eps_r: The region's relative permittivity (real): a float, or the 0-d
-            JAX tracer of a uniform field traced by JAX.
-        mu_r: The region's relative permeability (real), as ``eps_r``.
+        eps_r: The region's relative permittivity before loss: a float, a
+            complex number (a complex field), or the 0-d JAX tracer of a
+            uniform field traced by JAX; a permittivity law's high-frequency
+            value (`values` gives the permittivity at each frequency).
+        mu_r: The region's relative permeability, as ``eps_r``.
         normal: The unit normal pointing into the solve domain.
         origin: A point of the face plane (its nodes' mean), m.
         a1: The first in-plane pair's translation, m.
@@ -463,6 +522,9 @@ class FloquetFace:
             vertex of an element of another region or of a surface that
             carries a boundary condition or port (other than the pairs and
             Floquet surfaces); ``inf`` when there is none.
+        tan_delta: The region's loss tangent (a float, or a tracer).
+        conductivity: Its conductivity, S/m (a float, or a tracer).
+        law: Its `PermittivityLaw`, or ``None``.
     """
 
     surface: str
@@ -477,6 +539,73 @@ class FloquetFace:
     area: float
     h_face: float
     distance: float
+    tan_delta: Any = 0.0
+    conductivity: Any = 0.0
+    law: PermittivityLaw | None = None
+
+    @property
+    def may_absorb(self) -> bool:
+        """Whether the medium may absorb, from its structure alone.
+
+        A permittivity law, a complex value, or a loss tangent or conductivity
+        that is nonzero or traced by JAX. Static, so that dtypes that
+        depend on it are known before the solve; `lossy_at` tells whether it
+        does absorb.
+        """
+        return (
+            self.law is not None
+            or any(np.iscomplexobj(v) for v in (self.eps_r, self.mu_r))
+            or any(is_traced(v) or v != 0 for v in (self.tan_delta, self.conductivity))
+        )
+
+    def values(self, frequency: Any) -> tuple[np.ndarray, np.ndarray]:
+        r"""``(eps, mu)`` per frequency, ``(n_f,)`` each: the medium's values.
+
+        :math:`\varepsilon=\varepsilon_r(1-i\tan\delta)-i\sigma/
+        (\varepsilon_0\omega)`, with :math:`\varepsilon_r(f)` a law's value where
+        the medium follows one. Real arrays when no value has an imaginary
+        part, complex ones otherwise (:math:`e^{+i\omega t}`: loss is a
+        negative imaginary part).
+
+        Args:
+            frequency: Hz.
+        """
+        return _medium_values(
+            self.eps_r,
+            self.mu_r,
+            self.tan_delta,
+            self.conductivity,
+            self.law,
+            frequency,
+        )
+
+    def wavenumber(self, frequency: Any) -> Any:
+        """K = 2πf/c0 · sqrt(eps_r mu_r) of the medium at ``frequency``, rad/m.
+
+        Complex where the medium absorbs (`wavenumber`).
+        """
+        if not self.may_absorb:
+            return wavenumber(frequency, self.eps_r, self.mu_r)
+        return wavenumber(frequency, *self.values(frequency))
+
+    def lossy_at(self, frequency: Any) -> bool:
+        r"""Whether :math:`\mathrm{Im}\,k^2<0` at some of ``frequency``."""
+        eps, mu = self.values(frequency)
+        return bool(np.any((eps * mu).imag < 0))
+
+    def index_at(self, frequency: Any) -> Any:
+        r"""The index :math:`\sqrt{\varepsilon_r\mu_r}`: a float, or per frequency.
+
+        A float for a constant real medium; ``(n_f,)`` for a permittivity law
+        or a conductivity; complex wherever the medium absorbs.
+        """
+        if not self.may_absorb:
+            return self.index
+        eps, mu = self.values(frequency)
+        n = np.sqrt(eps * mu)
+        if self.law is None and not float(self.conductivity):
+            return n[0].item()
+        return n
 
     @property
     def frame(self) -> np.ndarray:
@@ -504,14 +633,24 @@ class FloquetFace:
         self, orders: Sequence[Order], frequency: Any, wave_vector: Any
     ) -> OrderRows:
         """`order_rows` of ``orders`` in this face's lattice and medium."""
-        return order_rows(
-            orders,
-            frequency,
-            wave_vector,
+        if not self.may_absorb:
+            return order_rows(
+                orders,
+                frequency,
+                wave_vector,
+                a1=self.a1,
+                a2=self.a2,
+                eps_r=self.eps_r,
+                mu_r=self.mu_r,
+            )
+        f = np.atleast_1d(np.asarray(frequency, float))
+        return _rows(
+            tuple(orders),
+            f,
+            self.wavenumber(f),
+            _wave_vectors(wave_vector, len(f)),
             a1=self.a1,
             a2=self.a2,
-            eps_r=self.eps_r,
-            mu_r=self.mu_r,
         )
 
 
@@ -551,7 +690,9 @@ def floquet_face(
     and one-sidedness): a periodic pair exists; no pair translates out of
     the face plane; the rim lies on two pairs and nothing else; the face
     spans whole periods (rim twins on the face); one region behind it; that
-    region lossless, isotropic, real and constant.
+    region isotropic and passive (lossless, or absorbing: a loss tangent, a
+    conductivity, a permittivity law or a complex uniform field) and one
+    medium (the same at every point).
 
     Args:
         model: The model (its pairs may still be being built).
@@ -566,8 +707,9 @@ def floquet_face(
         PortGeometryError: Not planar, the domain on both sides, rim edges
             on no pair, or rim twins off the face.
         NotImplementedError: The rim on one pair only, several regions
-            behind the face, or a medium that is not lossless, isotropic,
-            real and constant.
+            behind the face, or a medium that is anisotropic, blended, per
+            element, a gain medium or one with :math:`k^2` neither positive
+            nor with a negative imaginary part.
     """
     pairs = list(model._periodic if pairs is None else pairs)  # noqa: SLF001
     if not pairs:
@@ -601,6 +743,9 @@ def floquet_face(
         region=region,
         eps_r=_medium_value(material, "eps_r"),
         mu_r=_medium_value(material, "mu_r"),
+        tan_delta=_medium_value(material, "tan_delta", 0.0),
+        conductivity=_medium_value(material, "conductivity", 0.0),
+        law=material.eps_r if isinstance(material.eps_r, PermittivityLaw) else None,
         normal=normal,
         origin=origin,
         a1=np.asarray(p1.translation, float),
@@ -796,18 +941,13 @@ def _medium(
     if what == _PER_ELEMENT:
         raise NotImplementedError(
             f"{lead}: region {region!r} behind it has {what}. In this version of "
-            "gfem a Floquet port needs one homogeneous lossless isotropic medium "
+            "gfem a Floquet port needs one homogeneous isotropic medium "
             "behind its face; to differentiate with respect to that medium, assign "
             "gfem.MaterialField.uniform(region, material), or a MaterialField with "
             "one value of eps_r and mu_r."
         )
     if what:
-        raise NotImplementedError(
-            f"{lead}: region {region!r} behind it has {what}. In this version of "
-            "gfem a Floquet port needs a lossless isotropic material with constant "
-            "real eps_r and mu_r behind its face. Put a lossless layer between the "
-            "face and that material."
-        )
+        raise NotImplementedError(_unfit(lead, region, what))
     return region, material
 
 
@@ -818,55 +958,158 @@ _LOSS = ("tan_delta", "conductivity")
 def _unsupported_medium(material: Material | MaterialField) -> str:
     """What makes a half-space medium unsupported, or ``""``.
 
-    A uniform `MaterialField` (one real, isotropic value of eps_r and of mu_r
-    for the region) is supported, and may be traced by JAX: this reads only
-    its structure (type, ``n_elements``, ``axes``, ``blend`` and dtype), and
-    the loss and the sign only where the values are concrete. A traced value
-    is checked on the host, where the solve runs on concrete values.
+    A uniform `MaterialField` (one value of eps_r and of mu_r for the region,
+    complex or with loss leaves) is supported, and may be traced by JAX: this
+    reads only its structure (type, ``n_elements``, ``axes`` and ``blend``),
+    and the values only where they are concrete. A medium that follows a law
+    has values per frequency, checked at the order table
+    (`check_passive`); a traced one is checked on the host, where the solve
+    runs on concrete values.
     """
     if isinstance(material, MaterialField):
-        held = {n: getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS)}
-        concrete = {n: v for n, v in held.items() if v is not None and not is_traced(v)}
         checks = [
             (material.blend is not None, "a blended MaterialField"),
             (material.axes is not None, "anisotropic eps_r or mu_r"),
             (material.n_elements is not None, _PER_ELEMENT),
         ]
-        checks += [
-            (held[n] is not None and jnp.iscomplexobj(held[n]), f"a complex {n}")
-            for n in ("eps_r", "mu_r")
-        ]
-        loss = {"tan_delta": "a loss tangent", "conductivity": "a conductivity"}
-        checks += [
-            (n in concrete and bool(np.any(np.asarray(concrete[n]) != 0)), what)
-            for n, what in loss.items()
-        ]
-        checks += [
-            (
-                n in concrete and bool(np.any(np.asarray(concrete[n]) <= 0)),
-                f"a non-positive {n}",
+        what = next((what for bad, what in checks if bad), "")
+        if what:
+            return what
+    elif not material.isotropic:
+        return "anisotropic eps_r or mu_r"
+    leaves = {n: getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS)}
+    if isinstance(leaves["eps_r"], PermittivityLaw):
+        if any(is_traced(x) for x in jax.tree_util.tree_leaves(leaves["eps_r"])):
+            raise NonDifferentiableError(
+                "the permittivity law of a medium behind a Floquet port has "
+                "parameters traced by JAX: their gradients are not available in "
+                "this version. Hold the law's parameters with jax.lax.stop_gradient."
             )
-            for n in ("eps_r", "mu_r")
-        ]
-        return next((what for bad, what in checks if bad), "")
-    checks = [
-        (isinstance(material.eps_r, PermittivityLaw), "a permittivity law"),
-        (not material.isotropic, "anisotropic eps_r or mu_r"),
-        (np.iscomplexobj(np.asarray(material.eps_r)), "a complex eps_r"),
-        (material.conductivity != 0, "a conductivity"),
-        (material.tan_delta != 0, "a loss tangent"),
-    ]
-    return next((what for bad, what in checks if bad), "")
+        return ""
+    if any(v is not None and is_traced(v) for v in leaves.values()):
+        return ""
+    held = {n: _concrete(v, _DEFAULTS[n]) for n, v in leaves.items()}
+    # the signs of the wave number squared do not depend on the frequency
+    # without a law (conductivity adds to the loss at every frequency)
+    eps, mu = _medium_values(
+        held["eps_r"],
+        held["mu_r"],
+        held["tan_delta"],
+        held["conductivity"],
+        None,
+        1e12,
+    )
+    return _passivity(eps, mu)
 
 
-def _medium_value(material: Material | MaterialField, name: str) -> Any:
-    """eps_r or mu_r of a supported half-space medium: a float, or a 0-d tracer."""
+_DEFAULTS = {"eps_r": 1.0, "mu_r": 1.0, "tan_delta": 0.0, "conductivity": 0.0}
+
+
+def _concrete(value: Any, default: float) -> Any:
+    """A leaf's number, ``default`` for ``None``."""
+    return default if value is None else np.asarray(value).item()
+
+
+def _medium_values(  # noqa: PLR0917
+    eps_r: Any,
+    mu_r: Any,
+    tan_delta: Any,
+    conductivity: Any,
+    law: PermittivityLaw | None,
+    frequency: Any,
+) -> tuple[np.ndarray, np.ndarray]:
+    """`FloquetFace.values` from the medium's leaves."""
+    f = np.atleast_1d(np.asarray(frequency, float))
+    eps = np.asarray(law(f)) if law is not None else np.full(f.shape, eps_r)
+    if (
+        law is not None
+        or np.iscomplexobj(eps)
+        or float(tan_delta)
+        or float(conductivity)
+    ):
+        eps = eps * (1 - 1j * float(tan_delta))
+        eps = eps - 1j * float(conductivity) / (const.epsilon_0 * 2 * np.pi * f)
+    mu = np.full(f.shape, mu_r)
+    if np.iscomplexobj(eps) and not np.any(eps.imag):
+        eps = eps.real
+    if np.iscomplexobj(mu) and not np.any(mu.imag):
+        mu = mu.real
+    return eps, mu
+
+
+def _passivity(eps: np.ndarray, mu: np.ndarray) -> str:
+    r"""What makes the values ``eps``, ``mu`` unfit for a half-space medium, or ``""``.
+
+    A value with no imaginary part must be positive. A lossy one is fit when
+    :math:`\mathrm{Im}\,k^2<0` (:math:`k^2\propto\varepsilon\mu`; a metal has
+    :math:`\mathrm{Re}\,\varepsilon<0`) and neither part is gain.
+    """
+    if np.any(eps.imag > 0) or np.any(mu.imag > 0):
+        return "gain (a positive imaginary part of eps_r or mu_r)"
+    plain = (eps.imag == 0) & (mu.imag == 0)
+    for name, v in (("eps_r", eps), ("mu_r", mu)):
+        if np.any(plain & (v.real <= 0)):
+            return f"a non-positive {name}"
+    k2 = (eps * mu)[~plain]
+    if np.any(k2.imag > 0):
+        return "a wave number squared with a positive imaginary part"
+    if np.any((k2.imag == 0) & (k2.real <= 0)):
+        return "a lossless wave number squared that is not positive"
+    return ""
+
+
+def check_passive(face: FloquetFace, frequency: Any, lead: str) -> None:
+    """Raise unless the medium behind ``face`` is fit at every ``frequency``.
+
+    Raises:
+        NotImplementedError: Gain, or a wave number squared that is neither
+            positive nor with a negative imaginary part, at a frequency
+            (a permittivity law's values depend on it).
+    """
+    what = _passivity(*face.values(frequency))
+    if what:
+        raise NotImplementedError(_unfit(lead, face.region, what))
+
+
+def _unfit(lead: str, region: str, what: str) -> str:
+    """The message of a medium that a Floquet port cannot sit behind."""
+    return (
+        f"{lead}: region {region!r} behind it has {what}. In this version of gfem "
+        "a Floquet port needs an isotropic, passive material behind its face: "
+        "lossless or absorbing, constant or dispersive, its wave number squared "
+        "positive or with a negative imaginary part. Put a layer of such a "
+        "material between the face and that medium."
+    )
+
+
+def _medium_value(
+    material: Material | MaterialField, name: str, default: float = 1.0
+) -> Any:
+    """A leaf of a supported half-space medium: a number, or a 0-d tracer.
+
+    ``default`` stands for a field's property that is ``None``. A permittivity
+    law's ``eps_r`` is its high-frequency value (the law gives the rest).
+    """
     value = getattr(material, name)
     if value is None:
-        return 1.0
+        return default
+    if isinstance(value, PermittivityLaw):
+        return float(value.eps_inf)
     if is_traced(value):
-        return jnp.asarray(value, jnp.float64)
-    return float(value)
+        complex_ = jnp.iscomplexobj(value)
+        return jnp.asarray(value, jnp.complex128 if complex_ else jnp.float64)
+    return np.asarray(value).item()
+
+
+def exterior_values(face: FloquetFace, frequency: Any) -> bytes:
+    """Every value the DtN of ``face`` reads, as bytes: a key of its orders.
+
+    The medium's permittivity and permeability at each frequency (loss and
+    law included), as complex numbers. Two media with the same bytes give the
+    same orders, impedances and Robin weight.
+    """
+    eps, mu = face.values(frequency)
+    return np.stack([eps, mu]).astype(complex).tobytes()
 
 
 def check_medium_fixed(face: FloquetFace, who: str, because: str) -> None:
@@ -897,9 +1140,19 @@ def half_space_leaves(material: Material | MaterialField) -> tuple[Any, ...]:
     """The electromagnetic values a half-space medium's orders read, as held.
 
     eps_r, mu_r, the loss tangent and the conductivity (a `Material`'s are
-    floats; a field's may be tracers, or ``None``).
+    floats; a field's may be tracers, or ``None``), and the numbers of a
+    permittivity law in place of its ``eps_r``.
     """
-    return tuple(getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS))
+    held = (getattr(material, n) for n in ("eps_r", "mu_r", *_LOSS))
+    return tuple(
+        leaf
+        for value in held
+        for leaf in (
+            jax.tree_util.tree_leaves(value)
+            if isinstance(value, PermittivityLaw)
+            else [value]
+        )
+    )
 
 
 def _distance(
@@ -936,7 +1189,7 @@ def _distance(
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class SurfaceOrders:
-    """The order table of one Floquet surface over a sweep.
+    r"""The order table of one Floquet surface over a sweep.
 
     Attributes:
         face: The surface's geometry and medium.
@@ -946,7 +1199,8 @@ class SurfaceOrders:
         modelled: ``(n_o,)`` whether each of `orders` is modelled.
         lam: ``(n_f, n_o, 2)`` λ per polarization (`POLARIZATIONS`), 1/m.
         infinite: ``(n_f, n_o, 2)`` where λ is infinite (TM at gamma = 0).
-        impedance: ``(n_f, n_o, 2)`` Z_o, ohm; NaN where not propagating.
+        impedance: ``(n_f, n_o, 2)`` Z_o, ohm: complex, :math:`1/Y_o`; NaN
+            where the row does not read (:math:`\mathrm{Re}\,Y_o=0`).
         exterior: Every scalar of the face's medium per (frequency, order,
             polarization): `gfem._floquet_exterior.ExteriorScalars`, in m.
             `lam`, `infinite` and `impedance` are views of it.
@@ -965,6 +1219,15 @@ class SurfaceOrders:
     impedance: np.ndarray
     exterior: ExteriorScalars
     exterior_inputs: tuple[Any, ...]
+
+    @property
+    def lossy(self) -> bool:
+        r"""Whether the medium absorbs: :math:`\mathrm{Im}\,k^2<0` at some frequency."""
+        eps, mu = (
+            np.asarray(self.exterior_inputs[2]),
+            np.asarray(self.exterior_inputs[4]),
+        )
+        return bool(np.any((eps * mu).imag < 0))
 
     @property
     def orders(self) -> tuple[Order, ...]:
@@ -989,7 +1252,10 @@ def order_table(
     f = np.atleast_1d(np.asarray(frequency, float))
     out: dict[str, SurfaceOrders] = {}
     for surface, ports in floquet_surfaces(model.ports).items():
-        face = floquet_face(model, surface, surface_lead(surface, ports))
+        lead = surface_lead(surface, ports)
+        face = floquet_face(model, surface, lead)
+        if face.may_absorb:
+            check_passive(face, f, lead)
         truncation = modelled_orders(
             face,
             f,
@@ -1001,7 +1267,7 @@ def order_table(
         rows = face.rows(orders, f, wave_vector)
         frame = face.frame
         kappa = np.hypot(rows.wave_vector @ frame[0], rows.wave_vector @ frame[1])
-        eps, mu = float(face.eps_r), float(face.mu_r)
+        eps, mu = face.values(f)
         inputs = (kappa, 2 * np.pi * f / C0, eps, eps, mu, mu, face.area)
         exterior = exterior_scalars(np, *inputs[:-1], area=face.area)
         kept = set(truncation.orders)
@@ -1013,7 +1279,7 @@ def order_table(
             modelled=np.array([o in kept for o in orders]),
             lam=exterior.lam_in,
             infinite=exterior.infinite,
-            impedance=exterior.z_ref.real,
+            impedance=exterior.z_ref,
             exterior=exterior,
             exterior_inputs=inputs,
         )

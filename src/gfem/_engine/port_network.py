@@ -74,15 +74,25 @@ __all__ = [
 PARALLEL_RTOL = 1e-10
 
 
-def complex_reference(ports: Sequence[Port]) -> bool:
-    """Whether ``z_ref`` is complex: some `WavePort` has a ``voltage_path``.
+def complex_reference(ports: Sequence[Port], floquet_may_absorb: bool = False) -> bool:
+    """Whether ``z_ref`` is complex.
 
-    Its reference is its mode's complex ``Z_PV``; every other port's is
-    real (a resistance, a Floquet order's wave impedance) or NaN, so
-    ``z_ref`` stays real without one. Static: JAX needs the dtype before
-    the solve.
+    True when some `WavePort` has a ``voltage_path`` (its reference is its
+    mode's complex ``Z_PV``), or when the medium behind some Floquet surface
+    that has ports may absorb (a Floquet order's reference is then
+    :math:`1/Y`, complex). Every other port's is real (a resistance, a
+    lossless Floquet order's wave impedance) or NaN. Static: JAX needs the
+    dtype before the solve, so it reads the structure of the media, not
+    their values.
+
+    Args:
+        ports: The model's ports.
+        floquet_may_absorb: Whether a Floquet surface's medium may absorb
+            (`gfem._floquet.FloquetFace.may_absorb`).
     """
-    return any(isinstance(p, WavePort) and p.voltage_path is not None for p in ports)
+    return floquet_may_absorb or any(
+        isinstance(p, WavePort) and p.voltage_path is not None for p in ports
+    )
 
 
 def resistance(port: Port) -> float:
@@ -423,7 +433,10 @@ class PortNetwork:
         waves = sorted((c for s in surfaces for c in s.ports), key=lambda c: c.index)
         orders = sorted((c for s in floquet for c in s.ports), key=lambda c: c.index)
         z_ref = np.zeros(
-            (n_freq, n_ports), complex if complex_reference(model.ports) else float
+            (n_freq, n_ports),
+            complex
+            if complex_reference(model.ports, any(s.may_absorb for s in floquet))
+            else float,
         )
         for i in lumped:
             z_ref[:, i] = resistance(model.ports[i])

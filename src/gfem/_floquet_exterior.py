@@ -26,7 +26,8 @@ with the principal square root for :math:`\gamma`. :math:`\lambda` is the
 order's Dirichlet-to-Neumann value, :math:`e` the load of a port excited with
 1 W, :math:`r` the row that reads its amplitude, :math:`Z` the port's
 reference impedance. The Robin weight of the face is
-:math:`\sqrt{\varepsilon_t/\mu_t}`.
+:math:`\sqrt{\varepsilon_t/\mu_t}` in a lossless medium and
+:math:`\gamma_0/(ik_0\mu_t)` in an absorbing one (complex values).
 
 The function is array-generic: the forward calls it with NumPy, and
 `exterior_jvp` differentiates it with ``jax.jvp`` along each real input, so no
@@ -35,7 +36,8 @@ arguments where their branch is not the one taken, so no derivative is NaN at
 a masked entry (an order exactly at grazing).
 
 The face medium and the half-space medium are the same here, so
-:math:`\gamma_s=\gamma` and the direct term :math:`D` is 1.
+:math:`\gamma_s=\gamma` and the direct term :math:`D` is 1. Complex values
+(an absorbing medium) take the principal root, so :math:`\mathrm{Re}\,\gamma\ge0`.
 
 Lengths share one unit: :math:`\kappa_t`, :math:`k_0` and :math:`1/\sqrt{A}`
 are per that unit, and :math:`Z=i\eta_0k_0/\lambda` does not depend on it.
@@ -71,7 +73,7 @@ class ExteriorScalars(NamedTuple):
         gamma: gamma of each order in the face medium, 1/length.
         gamma_s: gamma in the half-space medium (the one a port reports in).
         lam_in: λ seen from the face, 1/length; ``inf+0j`` where infinite.
-        robin: ``(n_f,)`` the face's Robin weight :math:`\sqrt{\varepsilon_t/\mu_t}`.
+        robin: ``(n_f,)`` the face's Robin weight (see the module docstring).
         load: The load of a port excited with 1 W; 0 where the row does not read.
         row: The row's factor; 0 where it does not read.
         z_ref: The reference impedance, ohm; NaN where the row does not read.
@@ -148,6 +150,32 @@ def reference_impedance(xp: Any, lam: Any, infinite: Any, k0: Any) -> tuple[Any,
     return y, (xp.real(y) > 0) & ~infinite
 
 
+def _upper_cut(xp: Any, g2: Any) -> Any:
+    """``g2`` with a zero imaginary part taken as +0, so the root has Re >= 0, Im >= 0.
+
+    A lossless medium held in a complex array has :math:`-k^2` with imaginary
+    part :math:`-0`, which the principal square root would send to the
+    decaying side of the cut.
+    """
+    return xp.where(xp.imag(g2) == 0, xp.real(g2) + 0j, g2)
+
+
+def _robin(  # noqa: PLR0917
+    xp: Any, k0: Any, k2: Any, eps_t: Any, mu_t: Any, absorbing: bool
+) -> Any:
+    r"""The face's Robin weight, :math:`\lambda_\mathrm{TE}(\kappa=0)/(ik_0)`.
+
+    :math:`\sqrt{\varepsilon_t/\mu_t}` in a lossless medium,
+    :math:`\gamma_0/(ik_0\mu_t)` with :math:`\gamma_0=\sqrt{-k^2}` in an
+    absorbing one (principal root). The lossless one keeps its own form, so the
+    values of a lossless face do not change.
+    """
+    if not absorbing:
+        return xp.sqrt(eps_t / mu_t)
+    g2 = _upper_cut(xp, -k2 + 0j)
+    return xp.sqrt(g2) / (1j * k0 * mu_t)
+
+
 def exterior_scalars(  # noqa: PLR0917
     xp: Any,
     kappa: Any,
@@ -185,14 +213,20 @@ def exterior_scalars(  # noqa: PLR0917
     n_f = kappa.shape[0]
 
     def per_frequency(x: Any) -> Any:
-        return xp.broadcast_to(xp.asarray(x, float), (n_f,))[:, None]
+        x = xp.asarray(x)
+        x = x if xp.iscomplexobj(x) else x.astype(float)
+        return xp.broadcast_to(x, (n_f,))[:, None]
 
     k0c = per_frequency(k0)
     eps_t, eps_n = per_frequency(eps_t), per_frequency(eps_n)
     mu_t, mu_n = per_frequency(mu_t), per_frequency(mu_n)
+    # an absorbing medium has complex values: the real inputs never do
+    absorbing = any(xp.iscomplexobj(v) for v in (eps_t, eps_n, mu_t, mu_n))
     k2 = k0c**2 * eps_t * mu_t
     kappa2 = kappa**2
     g2 = xp.stack([(mu_t / mu_n) * kappa2 - k2, (eps_t / eps_n) * kappa2 - k2], -1)
+    if absorbing:
+        g2 = _upper_cut(xp, g2)
     zero = g2 == 0
     # the square root of 0 has an infinite derivative: take it off 0
     gamma = xp.where(zero, 0.0 + 0j, xp.sqrt(xp.where(zero, 1.0, g2) + 0j))
@@ -215,7 +249,7 @@ def exterior_scalars(  # noqa: PLR0917
         gamma=gamma,
         gamma_s=gamma,
         lam_in=lam,
-        robin=xp.sqrt(eps_t[:, 0] / mu_t[:, 0]),
+        robin=_robin(xp, k0c[:, 0], k2[:, 0], eps_t[:, 0], mu_t[:, 0], absorbing),
         load=load,
         row=row,
         z_ref=xp.where(reads, z, xp.nan),

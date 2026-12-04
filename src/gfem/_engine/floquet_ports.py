@@ -1,4 +1,4 @@
-"""Floquet ports in the driven problem: plane-wave orders coupled to the cell.
+r"""Floquet ports in the driven problem: plane-wave orders coupled to the cell.
 
 A Floquet surface (`gfem._floquet`) enters the driven operator as follows, in the units
 of `gfem._engine.terms` (lengths in mesh file units):
@@ -23,9 +23,13 @@ Each Floquet port reads its order's coefficient ``c_o = vᴴ (P x) / A`` and
 is fed by the load ``2 λ_q Pᴴ v_q``, scaled to power waves: an
 order carries ``|c|² A / (2 Z_o)`` through one cell, so the load is
 multiplied by ``sqrt(2 Z_q / A)`` (1 W incident) and the row by
-``sqrt(A / (2 Z_p))``. A row reads exactly 0 where its order does not
-propagate, its ``z_ref`` is the order's wave impedance (NaN there) and its
-de-embedding ``exp(gamma offset)`` (1 there).
+``sqrt(A / (2 Z_p))``. A row reads exactly 0 where its order carries no power
+across the face (:math:`\mathrm{Re}\,Y=0`: where it does not propagate in a
+lossless medium),
+its ``z_ref`` is the order's wave impedance (complex in an absorbing medium, NaN
+there) and its de-embedding ``exp(gamma offset)`` (1 there). In an absorbing
+medium an order carries power even when it does not propagate, so the row
+factor is ``sqrt(A Re Y / 2) / A`` and ``z_ref`` is ``1 / Y``.
 """
 
 from __future__ import annotations
@@ -73,7 +77,7 @@ def _at(omegas: np.ndarray, omega: float) -> int:
 
 @dataclasses.dataclass(eq=False)
 class FloquetPortCoupling:
-    """One Floquet port's terms in the driven problem, over the output grid.
+    r"""One Floquet port's terms in the driven problem, over the output grid.
 
     Attributes:
         index: The port's position in the model's ports.
@@ -84,9 +88,12 @@ class FloquetPortCoupling:
             (1 W incident) in mesh file units; 0 where the row does not read.
         row: ``(n_freq,)`` the row's factor on its conjugated column,
             ``sqrt(A / (2 Z)) / A``, in mesh file units; 0 where it does not read.
-        impedance: ``(n_freq,)`` Z_o, ohm; NaN where not propagating.
+        impedance: ``(n_freq,)`` Z_o, ohm (complex: :math:`1/Y_o`); NaN where
+            the row does not read.
         gamma: ``(n_freq,)`` gamma of its order, 1/m.
         propagating: ``(n_freq,)`` whether its order propagates.
+        reads: ``(n_freq,)`` whether its row reads the order
+            (:math:`\mathrm{Re}\,Y>0`).
     """
 
     index: int
@@ -98,6 +105,7 @@ class FloquetPortCoupling:
     impedance: np.ndarray
     gamma: np.ndarray
     propagating: np.ndarray
+    reads: np.ndarray
 
     def excitation(self, omega: float) -> complex:
         """The load's factor on its column: ``2 λ sqrt(2 Z / A)`` (1 W incident)."""
@@ -106,22 +114,22 @@ class FloquetPortCoupling:
     def functional(self, omega: float) -> float:
         """The row's factor on its conjugated column: ``sqrt(A / (2 Z)) / A``.
 
-        0 where the order does not propagate.
+        0 where the row does not read.
         """
         return float(self.row[_at(self.omegas, omega)])
 
     @property
     def z_ref(self) -> np.ndarray:
-        """``(n_freq,)`` the order's wave impedance, NaN where not propagating."""
+        """``(n_freq,)`` the order's wave impedance, NaN where the row does not read."""
         return self.impedance
 
     def deembedding(self, omega: float, offset: float) -> complex:
-        """``exp(gamma offset)`` where the order propagates, 1 elsewhere.
+        """``exp(gamma offset)`` where the row reads, 1 elsewhere.
 
         ``offset`` (m) is the solve's: a kept coupling serves every offset.
         """
         k = _at(self.omegas, omega)
-        if not self.propagating[k]:
+        if not self.reads[k]:
             return 1.0 + 0j
         return complex(deembedding(self.gamma[k], offset))
 
@@ -145,6 +153,9 @@ class FloquetSurfaceCoupling:
             grazing).
         omegas: ``(n_freq,)`` the output grid, rad/s.
         ports: The surface's Floquet ports, in model port order.
+        may_absorb: Whether the surface's medium may absorb (its structure:
+            `gfem._floquet.FloquetFace.may_absorb`), so that its ``z_ref`` may
+            be complex.
         transpose: Whether this is the transposed system's coupling
             (``conj(U) Cᵀ Uᵀ``).
         projections: ``(unpaired ndof, 2 n_o)``: the Fourier projections
@@ -162,6 +173,7 @@ class FloquetSurfaceCoupling:
     ports: tuple[FloquetPortCoupling, ...]
     transpose: bool = False
     projections: np.ndarray | None = None
+    may_absorb: bool = False
 
     def shift_at(self, omega: float) -> np.ndarray:
         """``(2 n_o,)`` the diagonal of ``C`` at ``omega``."""
@@ -187,19 +199,35 @@ class FloquetSurfaceCoupling:
 def floquet_piece(
     built: EngineMesh, order: int, surface_orders: SurfaceOrders
 ) -> terms.Piece:
-    """The Robin term of a Floquet surface: ``i k0 ∫ (n / mu) E_t · v_t``."""
+    r"""The Robin term of a Floquet surface: ``i k0 ∫ w E_t · v_t``.
+
+    ``w`` is :math:`\gamma_0/(ik_0\mu_r)`: :math:`\sqrt{\varepsilon_r/\mu_r}` in
+    a lossless medium, complex in an absorbing one, and per frequency where the
+    medium follows a law or a conductivity (then ``w`` moves into the piece's
+    frequency factor, which is tabulated on the table's grid).
+    """
     face = surface_orders.face
     region = boundary_region(built, (face.surface,))
-    weight = float(surface_orders.exterior.robin[0])  # the face's, at every frequency
+    robin = np.asarray(surface_orders.exterior.robin)
     scale = built.scale
+    constant = bool(np.all(robin == robin[0]))
+    weight: Any = 1.0
+    if constant:
+        weight = complex(robin[0]) if np.iscomplexobj(robin) else float(robin[0])
+        if np.iscomplexobj(robin) and weight.imag == 0:
+            weight = weight.real
 
     def integrand(u: Any, v: Any) -> Any:
         ds = quadrature.ds(order, definedon=region)
         return weight * u.Trace() * v.Trace() * ds
 
+    theta: Any = lambda w: 1j * w * scale / const.c  # i k0, per file unit  # noqa: E731
+    if not constant:
+        omegas = 2 * np.pi * surface_orders.rows.frequency
+        theta = terms.Tabulated(omegas, 1j * omegas * scale / const.c * robin)
     return terms.Piece(
         f"floquet {face.surface}",
-        lambda w: 1j * w * scale / const.c,  # i k0, per file unit
+        theta,
         integrand,
         kind="port",
         shape="surface",
@@ -328,6 +356,7 @@ def floquet_couplings(
                     impedance=z[:, column],
                     gamma=exterior.gamma_s[at, o, p],
                     propagating=exterior.propagating[at, o, p],
+                    reads=exterior.reads[at, o, p],
                 )
             )
         out.append(
@@ -340,6 +369,7 @@ def floquet_couplings(
                 omegas=omegas,
                 ports=tuple(ports),
                 projections=v,
+                may_absorb=face.may_absorb,
             )
         )
     return out
@@ -520,14 +550,21 @@ class FloquetNodePass:
 def check_excitable(
     table: dict[str, SurfaceOrders], excite: Sequence[str], frequency: Sequence[float]
 ) -> None:
-    """Raise for an excited Floquet port whose order does not propagate somewhere.
+    """Raise for an excited Floquet port that cannot carry an incident wave.
+
+    A port cannot when its face's medium absorbs (an incident plane wave from
+    inside an absorbing medium grows without bound, and with a complex
+    admittance the incident and reflected waves interfere, so :math:`|S|^2`
+    is no longer a power), or when its order does not propagate somewhere.
 
     Raises:
-        ValueError: An excited Floquet port's order has gamma² >= 0 at a
-            frequency of the grid: it carries no incident power there.
-            Raised for the whole sweep, before any factorization.
+        ValueError: An excited Floquet port sits on an absorbing face, or its
+            order has gamma² >= 0 at a frequency of the grid: it carries no
+            incident power there. Raised for the whole sweep, before any
+            factorization.
     """
     propagating = {}
+    absorbing = {}
     for surface_orders in table.values():
         for port in surface_orders.ports:
             o = surface_orders.orders.index(port.order)
@@ -536,7 +573,28 @@ def check_excitable(
                 surface_orders.face.surface,
                 surface_orders.rows.propagating[:, o],
             )
-    always = [n for n, (_, _, ok) in propagating.items() if ok.all()]
+            if surface_orders.lossy:
+                absorbing[port.name] = surface_orders.face.surface
+    always = [
+        n for n, (_, _, ok) in propagating.items() if ok.all() and n not in absorbing
+    ]
+    listed = ", ".join(repr(p) for p in always)
+    for name in excite:
+        if name in absorbing:
+            m, n = propagating[name][0].order
+            remedy = (
+                f"Excite a port on a lossless face, e.g. Driven(..., excite=[{listed}])"
+                if always
+                else "Excite a port on a lossless face"
+            )
+            raise ValueError(
+                f"FloquetPort {name!r} (order ({m}, {n}), "
+                f"{propagating[name][0].polarization}) cannot be excited: the "
+                f"medium behind {absorbing[name]!r} absorbs, so an incident "
+                "plane wave from inside it is unbounded and |S|^2 would not be "
+                f"a power. {remedy}; this port still reads its order's power, "
+                "and excite=None excites every port, this one included."
+            )
     for name in excite:
         if name not in propagating:
             continue
@@ -547,7 +605,6 @@ def check_excitable(
             hertz(f) for f, good in zip(frequency, ok, strict=True) if not good
         )
         m, n = port.order
-        listed = ", ".join(repr(p) for p in always)
         raise ValueError(
             f"FloquetPort {name!r} (order ({m}, {n}), {port.polarization}) cannot "
             f"be excited at {freqs}: the order is evanescent or grazing in the "

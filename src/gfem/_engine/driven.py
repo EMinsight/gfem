@@ -1363,7 +1363,7 @@ class DrivenRule:
             if is_traced(leaves):
                 return None
             key += tuple(
-                np.asarray(leaf, float).tobytes() for leaf in leaves if leaf is not None
+                np.asarray(leaf).tobytes() for leaf in leaves if leaf is not None
             )
         return key
 
@@ -2341,10 +2341,19 @@ class DrivenRule:
             ndof=ndof,
             n_fields=len(self.kept) * len(self.columns),
             reduced=self._padded_size() if self.adaptive else None,
-            complex_z_ref=complex_reference(model.ports),
+            complex_z_ref=complex_reference(model.ports, self._floquet_may_absorb()),
             n_sources=len(self.sources),
             n_dipoles=len(self.emitting),
         )
+
+    def _floquet_may_absorb(self) -> bool:
+        """Whether a Floquet surface's medium may absorb (its structure)."""
+        faces = (
+            [face for face, _ in self._faces.values()]
+            if self._faces
+            else [o.face for o in self.orders.values()]
+        )
+        return any(face.may_absorb for face in faces)
 
     def role(self, kind: tuple) -> str:
         """``"read"`` if the driven solve depends on input ``kind``.
@@ -4418,20 +4427,23 @@ class DrivenRule:
         out = {}
         for surface, table in self.orders.items():
             r = table.rows
+            index = table.face.index_at(frequency)
             for port in table.ports:
                 o = table.orders.index(port.order)
+                p = _floquet.POLARIZATIONS.index(port.polarization)
                 out[port.name] = DiffractionOrderResult(
                     port=port.name,
                     frequency=frequency,
                     order=port.order,
                     polarization=port.polarization,
                     surface=surface,
-                    index=table.face.index,
+                    index=index,
                     wave_vector=np.asarray(r.wave_vector[rows, o]),
                     gamma=np.asarray(r.gamma[rows, o]),
                     propagating=np.asarray(r.propagating[rows, o]),
                     theta=np.asarray(r.theta[rows, o]),
                     phi=np.asarray(r.phi[rows, o]),
+                    reads=np.asarray(table.exterior.reads[rows, o, p]),
                 )
         return out
 
@@ -4455,6 +4467,16 @@ class DrivenRule:
         )
         out = {}
         for surface, (face, ports) in self._faces.items():
+            if face.may_absorb:
+                raise NonDifferentiableError(
+                    f"the Bloch wave vector or the medium behind Floquet surface "
+                    f"{surface!r} is traced by JAX, but that medium may absorb "
+                    "(a loss tangent, a conductivity, a permittivity law or a "
+                    "complex value): the gradients of its orders are not "
+                    "available in this version. Hold the wave vector and the "
+                    "medium's values with jax.lax.stop_gradient, or differentiate "
+                    "the design alone."
+                )
             orders = _floquet.sort_orders(p.order for p in ports)
             k = _floquet.wavenumber(frequency, face.eps_r, face.mu_r)
             r = _floquet._rows(  # noqa: SLF001
