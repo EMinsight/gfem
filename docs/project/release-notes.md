@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Free-space scattering:
+
+- **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, gradients), and incident fields take `source_fields=False` for their port waves by reciprocity ({doc}`../recipes/point-dipoles`).
+
 Results and files:
 
 - **Behaviour change: one length unit per plane.** `gfem.plot.field` and

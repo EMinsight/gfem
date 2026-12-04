@@ -797,8 +797,9 @@ Scatterer
 
 Source
   A {term}`driven problem`'s excitation that is not a {term}`port`: an
-  {term}`incident field` or a {term}`point dipole` (`Driven(sources=...)`). It
-  adds a column to the solve (a point dipole adds none under
+  {term}`incident field`, a {term}`point dipole` or a {term}`current source`
+  (`Driven(sources=...)`). It
+  adds a column to the solve (a dipole, a current or an incident field adds none under
   `Driven(source_fields=False)`, which reads its {term}`port waves <Port wave>`
   by reciprocity) and is never part of the device. See {doc}`tutorials/nanosphere`.
 
@@ -817,9 +818,14 @@ Point dipole
   An electric or magnetic point current at one position
   (`gfem.ElectricDipole`, `gfem.MagneticDipole`). See {doc}`recipes/point-dipoles`.
 
+Current source
+  A uniform current on a straight segment or a parallelogram
+  (`gfem.LineCurrent`, `gfem.SurfaceCurrent`), one {term}`source` column like a
+  {term}`point dipole`. See {doc}`recipes/point-dipoles`.
+
 Emitted power
-  The time-averaged power a {term}`point dipole` gives the field
-  (`DrivenResult.emitted_power`): what it radiates plus what nearby lossy
+  The time-averaged power a {term}`point dipole` or a {term}`current source`
+  gives the field (`DrivenResult.emitted_power`): what it radiates plus what nearby lossy
   materials absorb. See {doc}`tutorials/nanosphere`.
 
 Cross sections

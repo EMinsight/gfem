@@ -77,7 +77,7 @@ feature also runs in 2D.
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
 | Incident fields | {py:obj}`gfem.PlaneWave`, {py:obj}`gfem.GaussianBeam`, {py:obj}`gfem.LaguerreGaussianBeam`, {py:obj}`gfem.BesselBeam`, {py:obj}`gfem.IncidentField` | Yes | Matrix | {doc}`recipes/incident-fields` |
-| Point dipoles | {py:obj}`gfem.ElectricDipole`, {py:obj}`gfem.MagneticDipole` | Yes | Matrix | {doc}`recipes/point-dipoles` |
+| Point dipoles, line and surface currents | {py:obj}`gfem.ElectricDipole`, {py:obj}`gfem.MagneticDipole`, {py:obj}`gfem.LineCurrent`, {py:obj}`gfem.SurfaceCurrent` | Yes | Matrix | {doc}`recipes/point-dipoles` |
 | Cross sections | {py:obj}`gfem.cross_sections`, {py:obj}`gfem.purcell_factor` | Yes | Yes | {doc}`recipes/cross-sections` |
 | Far field | {py:obj}`gfem.far_field`, {py:obj}`gfem.beam_coupling` | Yes | Yes | {doc}`recipes/far-field` |
 | Multipoles | {py:obj}`gfem.multipoles`, {py:obj}`gfem.current_moments` | Yes | Partial: multipoles | {doc}`recipes/multipoles` |

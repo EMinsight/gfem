@@ -227,6 +227,93 @@ A {py:obj}`gfem.MagneticDipole` has the same outputs and $P_0$ with
 $\varepsilon_r$ in place of $\mu_r$. Its emitted power converges one order more
 slowly than an electric dipole's.
 
+## Line and surface currents
+
+A {term}`current source` is the extended cousin of a dipole: a
+{py:obj}`gfem.LineCurrent` carries a uniform current $I$ (A) along a straight
+segment from `start` to `end`, a {py:obj}`gfem.SurfaceCurrent` a uniform
+tangent density $K$ (A/m) over a parallelogram (`corner`, `sides`), both in
+model coordinates (m) and peak phasors. Give them to `Driven(sources=...)`
+beside or instead of dipoles; each is one more column and takes the same
+outputs (`gfem.conventions`, Line and surface currents).
+
+On the same line, a feed across its gap at 0.74 µm (a current along $y$ from
+$y = 0.04$ µm to $0.16$ µm, 1 mA) and a sheet current of 1 mA/m over the
+whole cross-section at the same plane:
+
+```python
+um = 1e-6
+wire = gfem.LineCurrent(
+    "wire",
+    start=(0.07 * um, 0.04 * um, 0.74 * um),
+    end=(0.07 * um, 0.16 * um, 0.74 * um),
+    current=1e-3,
+)  # A
+sheet = gfem.SurfaceCurrent(
+    "sheet",
+    corner=(0, 0, 0.74 * um),
+    sides=((0.2 * um, 0, 0), (0, 0.2 * um, 0)),
+    density=(0, 1e-3, 0),
+)  # A/m
+currents = gfem.solve(
+    model,
+    gfem.Driven(f0, excite=(), sources=(wire, sheet), keep_fields=True),
+    options=gfem.SolverOptions(order=3),
+)
+
+P = currents.emitted_power["wire"][0]
+beta = abs(currents.port_wave("p1", "wire")[0]) ** 2 / P
+print(
+    f"wire: P = {P:.4e} W, R = 2P/|I|^2 = {2 * P / 1e-3**2:.2f} ohm, beta = {beta:.4f}"
+)
+eta = 4e-7 * np.pi * 299_792_458.0  # ohm, the wave impedance of vacuum
+P = currents.emitted_power["sheet"][0]
+print(
+    f"sheet: P = {P:.4e} W, eta |K|^2 A / 4 = {eta * 1e-3**2 * (0.2 * um) ** 2 / 4:.4e} W"
+)
+```
+
+```text
+wire: P = 3.3904e-05 W, R = 2P/|I|^2 = 67.81 ohm, beta = 0.5000
+sheet: P = 3.7671e-18 W, eta |K|^2 A / 4 = 3.7673e-18 W
+```
+
+- The emitted power is $P = -\tfrac12 \operatorname{Re}\int
+  \mathbf{J}^* \cdot \mathbf{E}\,\mathrm{d}V$, and the radiation
+  resistance of a feed carrying $I$ is $R = 2P/|I|^2$, here the resistance of
+  the line seen by the wire.
+- A sheet current across a guide's whole cross-section of area $A$ launches a
+  plane wave to each side and emits $\eta |K|^2 A / 4$, half into the port.
+- A short line of length $l$ is the dipole of moment $p = Il/(i\omega)$.
+- There is no Purcell factor: an extended source has no
+  {term}`bulk power`, and `gfem.purcell_factor` raises `ValueError`.
+- `result.port_wave`, `result.e_field(f0, name)` and `gfem.far_field` take a
+  current's name as a dipole's.
+
+`source_fields=False` reads a current's port waves by reciprocity too, from
+the ports' own fields, with no column per current and no field to keep:
+
+```python
+reciprocal = gfem.solve(
+    model,
+    gfem.Driven(f0, excite=(), sources=(wire, sheet), source_fields=False),
+    options=gfem.SolverOptions(order=3),
+)
+b = reciprocal.port_waves[0, 0]  # sqrt(W): port p1, one value per current
+ref = np.array([currents.port_wave("p1", s)[0] for s in ("wire", "sheet")])
+print(f"largest difference {max(abs(b - ref) / abs(ref)):.1e} relative")
+```
+
+```text
+largest difference 3.4e-14 relative
+```
+
+The gradients of a current's outputs are those of a dipole's: material fields,
+law parameters and node coordinates, and, in the current's own values,
+`current`, `density` (real and imaginary parts), `start`, `end` and `corner`;
+`sides` is a fixed value. A traced current parameter needs a uniform sweep
+(an adaptive sweep refuses it).
+
 ## Accuracy
 
 The emitted power is accurate to 1-3 % at about 50 000 unknowns: order 3 with
@@ -261,4 +348,16 @@ wavelength thick. Refining around the dipole alone does not help.
   incident fields (an incident field on an adaptive sweep raises
   `NotImplementedError`), and the model needs a port with a defined wave;
   `excite=()` takes no `keep_fields`.
-- **Point dipoles only**: there are no line or area currents.
+- **Uniform currents on straight pieces**: a `LineCurrent` is one straight
+  segment of one complex current and a `SurfaceCurrent` one parallelogram of
+  one tangent density (a normal component, parallel sides or a zero-length
+  line raise `ValueError`); build curves and varying sheets from several.
+- **Inside the lossless, isotropic domain**: a current raises `ValueError` where
+  it leaves the solve domain, enters a perfectly matched layer region or a lossy
+  material.
+- **No Purcell factor for a current**: `gfem.purcell_factor` raises
+  `ValueError`; read $P$ and $R = 2P/|I|^2$ instead.
+- **Traced current parameters on a uniform sweep only**: `current`, `density`,
+  `start`, `end` and `corner` take `jax.grad` there; an adaptive sweep raises
+  `NotImplementedError`, and `sides` cannot be traced
+  (`gfem.NonDifferentiableError`).
