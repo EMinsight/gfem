@@ -38,11 +38,83 @@ print(res)
 MechanicalEigenmodeResult([171.608 kHz (Q 1000), 849.567 kHz (Q 1000)])
 ```
 
-```{recipe-figure} mechanical-resonators
+:::{recipe-figure} mechanical-resonators
+```python
+body = model.mesh
+points = np.asarray(body.nodes)
+# The displacement of each mode at the nodes, (n, 3): the peak of its largest
+# component real and positive, scaled to a peak of 1.
+mode_u = []
+for k in range(2):
+    u = res.displacement(k)
+    field = np.column_stack([np.nan_to_num(np.asarray(u[c].at(points))) for c in "xyz"])
+    main = np.argmax(np.abs(field).max(axis=0))  # the component that moves most
+    field = field * np.exp(
+        -1j * np.angle(field[np.argmax(np.abs(field[:, main])), main])
+    )
+    mode_u.append(field / np.abs(field).max())
 ```
 
-```{recipe-figure} mechanical-resonators-overtone
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+beam = pv.UnstructuredGrid(
+    {pv.CellType.TETRA: np.asarray(body.tetrahedra)}, np.asarray(body.nodes)
+)
+skin = beam.extract_surface(algorithm=None)
+u = mode_u[0][skin["vtkOriginalPointIds"]]  # the displacement of the surface nodes
+# A display choice: the largest displacement is a tenth of the length, so that
+# the thin beam's bend shows; the colours carry the amplitude.
+skin.points = (skin.points + 0.1 * np.ptp(skin.points, axis=0).max() * u.real).astype(
+    np.float32
+)
+skin["z displacement"] = u[:, 2].real
+peak = np.abs(skin["z displacement"]).max()
+plotter.add_mesh(
+    skin,
+    scalars="z displacement",
+    cmap="gfem_signed",
+    clim=(-peak, peak),
+    show_scalar_bar=False,
+)
+plotter.show()
 ```
+:::
+
+:::{recipe-figure} mechanical-resonators-overtone
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+beam = pv.UnstructuredGrid(
+    {pv.CellType.TETRA: np.asarray(body.tetrahedra)}, np.asarray(body.nodes)
+)
+skin = beam.extract_surface(algorithm=None)
+u = mode_u[1][skin["vtkOriginalPointIds"]]  # the displacement of the surface nodes
+# A display choice: the sideways bend reads against the 10 um width only at
+# twice the swing of the vertical mode; the colours carry the amplitude.
+skin.points = (skin.points + 0.2 * np.ptp(skin.points, axis=0).max() * u.real).astype(
+    np.float32
+)
+skin["y displacement"] = u[:, 1].real
+peak = np.abs(skin["y displacement"]).max()
+plotter.add_mesh(
+    skin,
+    scalars="y displacement",
+    cmap="gfem_signed",
+    clim=(-peak, peak),
+    show_scalar_bar=False,
+)
+plotter.show()
+```
+:::
 
 The beam bends along $z$ at the first mode. A thin beam of length $L$,
 thickness $t$, modulus $E$ and density $\rho$ has the Euler-Bernoulli
