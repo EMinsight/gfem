@@ -247,8 +247,6 @@ pairs per pulse 0.0324
 pairs per second at 100 MHz: 3.24e+06
 ```
 
-The figure puts the signal frequency down and the idler across:
-
 :::{recipe-figure} photon-pair-sources-jsa
 ```python
 idler_thz = np.asarray(spectrum.idler_frequency) * 1e-12
@@ -281,6 +279,8 @@ ax.set(xlim=(low, high), ylim=(low, high))
 plt.show()
 ```
 :::
+
+The figure puts the signal frequency down and the idler across.
 
 - The photons are as wide as the matching allows, strongly correlated and far
   from pure; a narrower band is a filter that trades pairs for purity.
