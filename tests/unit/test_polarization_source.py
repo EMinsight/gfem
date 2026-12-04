@@ -653,6 +653,7 @@ class TestRefusals:
             pump,
             sources={"x": wave},
             kept=(*pump.kept, *((f, "x") for f, _ in pump.kept)),
+            e_fields=(*pump.e_fields, *pump.e_fields),
         )
         with pytest.raises(ValueError, match=r"PlaneWave column 'x'.*amplitude"):
             gfem.Pump(absolute, FREQUENCY, excite="x", incident_power=1.0)
