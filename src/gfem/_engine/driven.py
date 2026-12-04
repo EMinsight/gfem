@@ -2532,7 +2532,7 @@ class DrivenRule:
         if kind[0] not in ("material", "law") or kind[1] not in self.half_spaces:
             return None
         surface = self.half_spaces[kind[1]][0]
-        face = self.orders[surface].face if surface in self.orders else None
+        face = self._faces[surface][0] if surface in self._faces else None
         lossy = face is not None and face.may_absorb
         if kind[0] == "material" and kind[2] in ("tan_delta", "conductivity"):
             what = f"the loss ({kind[2]}) of region {kind[1]!r}"
@@ -2560,7 +2560,7 @@ class DrivenRule:
         """
         what = "gradients with respect to the Bloch wave vector are not verified "
         remedy = "; wrap problem.wave_vector in jax.lax.stop_gradient"
-        if any(t.face.may_absorb for t in self.orders.values()):
+        if any(face.may_absorb for face, _ in self._faces.values()):
             return (
                 f"{what}with a Floquet surface behind an absorbing half-space "
                 "medium in this version: the derivative of the diffraction orders "
