@@ -461,3 +461,49 @@ def test_jvp_equals_fourth_order_differences_over_an_absorbing_medium(
             err = np.max(np.abs(got - ref))
             worst[field, h] = err / size
     assert max(worst.values()) < gate, worst
+
+
+@pytest.mark.parametrize("mu", [1.0, 1.2])
+@pytest.mark.parametrize("name", ["kappa", "k0", "eps", "mu", "area"])
+def test_a_medium_with_zero_loss_in_complex_arrays_has_the_lossless_derivatives(
+    name, mu
+):
+    # The lossless medium held in complex arrays (zero imaginary part) takes the
+    # absorbing branch of the function: the Robin weight as gamma_0 / (i k0 mu)
+    # and the principal root on the upper cut, in place of sqrt(eps / mu) and a
+    # real root. Both are the same algebra on the same operands up to a few
+    # roundings, so the values and the jvp agree to round-off, not bit for bit.
+    # Measured at most 1.2e-16 relative to the field's largest entry (the Robin
+    # weight at mu = 1.2); the bound 1e-12 is the same-solve identity's.
+    eps = 11.7
+    kappa = (RATIOS * K0 * math.sqrt(eps * mu))[None]
+    real = (kappa, np.array([K0]), eps, eps, mu, mu, AREA)
+    held = (
+        kappa,
+        np.array([K0]),
+        eps + 0j,
+        eps + 0j,
+        mu + 0j,
+        mu + 0j,
+        AREA,
+    )
+    medium = {"kappa": (0,), "k0": (1,), "eps": (2, 3), "mu": (4, 5), "area": (6,)}
+    tangents = tuple(
+        np.ones(np.shape(x)) if i in medium[name] else np.zeros(np.shape(x))
+        for i, x in enumerate(real)
+    )
+    want, got = exterior_jvp(real, tangents), exterior_jvp(held, tangents)
+    for field in want._fields:
+        a, b = np.asarray(getattr(want, field)), np.asarray(getattr(got, field))
+        scale = np.max(np.abs(a)) if np.any(a) else 1.0
+        assert np.max(np.abs(a - b)) <= 1e-12 * scale, field
+    values = exterior_scalars(np, *real[:-1], area=AREA)
+    values_held = exterior_scalars(np, *held[:-1], area=AREA)
+    np.testing.assert_array_equal(values.reads, values_held.reads)
+    for field in ("gamma", "lam_in", "robin", "load", "row", "z_ref"):
+        a, b = (
+            np.asarray(getattr(values, field)),
+            np.asarray(getattr(values_held, field)),
+        )
+        scale = np.nanmax(np.abs(a)) if np.any(a) else 1.0
+        assert np.nanmax(np.abs(a - b)) <= 1e-12 * scale, field
