@@ -549,9 +549,7 @@ def cube_mesh(tmp_path_factory):
 
 def _cube(mesh, scat, capacitance=None):
     air = gfem.Material()
-    port = gfem.LumpedPort(
-        "p1", "feed", "+z", resistance=50.0, capacitance=capacitance
-    )
+    port = gfem.LumpedPort("p1", "feed", "+z", resistance=50.0, capacitance=capacitance)
     return gfem.Model(
         mesh,
         materials={"air": air, "pml": air, "scat": scat},
@@ -561,26 +559,22 @@ def _cube(mesh, scat, capacitance=None):
     )
 
 
-def _incident_objective(build, excite, sources, frequency, options, linear, flag):
+def _incident_objective(build, excite, sources, linear, flag):
     def objective(p):
         problem = gfem.Driven(
-            frequency, excite=excite, sources=sources, source_fields=flag
+            pml_cases.F0, excite=excite, sources=sources, source_fields=flag
         )
-        w = gfem.solve(build(p), problem, options=options).port_waves
+        w = gfem.solve(build(p), problem, options=CUBE_OPTIONS).port_waves
         return jnp.sum(jnp.abs(w) ** 2) + jnp.real(jnp.sum(w * linear))
 
     return objective
 
 
-def _incident_gradients(build, p, excite, sources, frequency, options, linear):
+def _incident_gradients(build, p, excite, sources, linear):
     """The gradient with the columns, then by reciprocity."""
     return [
         np.asarray(
-            jax.grad(
-                _incident_objective(
-                    build, excite, sources, frequency, options, linear, flag
-                )
-            )(p)
+            jax.grad(_incident_objective(build, excite, sources, linear, flag))(p)
         )
         for flag in (True, False)
     ]
@@ -612,7 +606,7 @@ def test_cube_incident_gradients_are_the_column_path_s(cube_mesh, kind, excite):
             return _cube(cube_mesh, gfem.Material(eps_r=4.0), 2e-13 * (1 + t[0]))
 
     column, reciprocal = _incident_gradients(
-        build, p, excite, [CUBE_WAVE, CUBE_BEAM], pml_cases.F0, CUBE_OPTIONS, LINEAR
+        build, p, excite, [CUBE_WAVE, CUBE_BEAM], LINEAR
     )
     assert np.abs(column).max() > 0
     error = _relative(reciprocal, column)
@@ -650,8 +644,6 @@ def test_wave_port_incident_gradient_is_the_column_path_s(tmp_path, excite):
         eps,
         excite,
         [gfem.IncidentField("g", _wave_along_z)],
-        pml_cases.F0,
-        CUBE_OPTIONS,
         jnp.array([1 + 2j]),
     )
     assert np.abs(column).max() > 0

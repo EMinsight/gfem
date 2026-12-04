@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from gfem._engine.dipoles import PointLoads
     from gfem._engine.incident import IncidentColumns
     from gfem._engine.incident_expansion import IncidentExpansion
+    from gfem._engine.port_network import PortNetwork
     from gfem._engine.system_operator import SystemOperator
     from gfem._engine.volume_loads import VolumeLoads
     from gfem._pml import Stretch
@@ -215,18 +216,28 @@ class SourceColumns:
                 return positions, loads
         return None
 
-    def port_waves(self, omega: float, z: np.ndarray) -> np.ndarray:
-        """``(n_ports, n_sources)``: the sources' port waves from the ports' solutions.
+    def port_waves(self, omega: float, z: np.ndarray, ports: PortNetwork) -> np.ndarray:
+        r"""``(n_ports, n_sources)``: the sources' port waves from the ports' solutions.
 
-        ``z`` is ``(N, n_ports)`` (`PortSolutions.solutions`); a dipole's
-        wave is one point overlap with it (`PointLoads.port_waves`). Only
-        point dipoles are read this way.
+        ``z`` is ``(N, n_ports)`` (`PortSolutions.solutions`). A dipole's
+        wave is one point overlap with it (`PointLoads.port_waves`). An
+        incident field's is :math:`z_i^\mathsf{T} b_c - g_i^\mathsf{T}\chi\Pi
+        w_c` (`IncidentColumns.port_waves`): what the ports read of the
+        scattered field :math:`u - \chi\Pi w` the column path reads, the
+        incident field's own reading taken out with the same
+        `PortNetwork.outgoing` call.
         """
         out = np.zeros((z.shape[1], len(self.names)), complex)
         found = self.dipoles
         if found is not None:
             positions, loads = found
             out[:, positions] = loads.port_waves(omega, z)
+        found = self.incident
+        if found is not None:
+            positions, loads = found
+            out[:, positions] = loads.port_waves(omega, z) - ports.outgoing(
+                omega, loads.coefficients(omega)
+            )
         return out
 
     def reduced_port_waves(
@@ -251,11 +262,33 @@ class SourceColumns:
         de-embedded: the adjoint loads of their backward
         (`PointLoads.weighted`).
         """
+        weights = np.asarray(weights)
+        out = np.zeros((self.ndof, len(weights)), complex)
         found = self.dipoles
-        if found is None:
-            return np.zeros((self.ndof, len(weights)), complex)
-        positions, loads = found
-        return loads.port_wave_loads(omega, np.asarray(weights)[:, positions])
+        if found is not None:
+            positions, loads = found
+            out += loads.port_wave_loads(omega, weights[:, positions])
+        found = self.incident
+        if found is not None:
+            positions, loads = found
+            out += loads(omega) @ weights[:, positions].T
+        return out
+
+    def port_wave_shift(self, omega: float, weights: np.ndarray) -> np.ndarray:
+        r"""``(N, r)``: the incident fields' :math:`\chi\Pi w` summed with ``weights``.
+
+        The node pass of port waves read by reciprocity pairs the adjoint
+        :math:`y_i` shifted by :math:`s_i = \sum_c C_{ic}\chi\Pi w_c`, the
+        counterpart of the column path's scattered field (`scattered`).
+        ``weights`` is ``(r, n_sources)`` as in `port_wave_loads`.
+        """
+        weights = np.asarray(weights)
+        out = np.zeros((self.ndof, len(weights)), complex)
+        found = self.incident
+        if found is not None:
+            positions, loads = found
+            out += loads.coefficients(omega) @ weights[:, positions].T
+        return out
 
     def emitted_power(self, omega: float, x: np.ndarray) -> np.ndarray:
         """``(n_emitters,)`` W from the source columns' solutions ``(N, n_sources)``.

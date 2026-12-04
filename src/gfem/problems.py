@@ -1472,19 +1472,20 @@ def _check_polarization_sources(problem: Driven, polarized: Sequence[Source]) ->
     if not problem.source_fields:
         raise NotImplementedError(
             "Driven(source_fields=False) reads port waves by reciprocity for "
-            f"point dipoles only; the PolarizationSource {polarized[0].name!r} "
-            "needs its own field. Solve it with source_fields=True (the default)."
+            "point dipoles and incident fields only; the PolarizationSource "
+            f"{polarized[0].name!r} needs its own field. Solve it with "
+            "source_fields=True (the default)."
         )
 
 
 def _check_reciprocal_sources(problem: Driven, incident: Sequence[Source]) -> None:
     """The refusals of ``source_fields=False`` that the problem alone shows."""
-    if incident:
+    if incident and problem.sweep == "adaptive":
         raise NotImplementedError(
-            "Driven(source_fields=False) reads port waves by reciprocity for point "
-            f"dipoles only; the incident field {incident[0].name!r} "
-            f"({type(incident[0]).__name__}) is not supported. Solve it with "
-            "source_fields=True (the default)."
+            "Driven(source_fields=False) reads port waves by reciprocity on a "
+            f"uniform sweep only for incident fields; the incident field "
+            f"{incident[0].name!r} ({type(incident[0]).__name__}) needs "
+            "sweep='uniform', or source_fields=True (the default)."
         )
     if problem.excite == () and problem.keep_fields:
         raise ValueError(
@@ -1517,8 +1518,8 @@ class Driven:
     emitted power of a dipole, a current or
     a polarization source (``DrivenResult.emitted_power``) and, on request,
     its total field. With
-    ``source_fields=False`` a point dipole gets no column: its port waves
-    are read from the ports' own solutions by reciprocity. Port
+    ``source_fields=False`` a point dipole or an incident field gets no column:
+    its port waves are read from the ports' own solutions by reciprocity. Port
     names and source names label the same columns, so they are distinct.
 
     A `WavePort` is fed by its own port mode, solved before the 3D solve to
@@ -1661,11 +1662,17 @@ class Driven:
             :math:`b_i = -\tfrac{i\omega}{4}\,\mathbf{p}\cdot\mathbf{E}_i(\mathbf{r}_0)`
             with :math:`\mathbf{E}_i` the field of port :math:`i` fed 1 W, at
             the cost of one point overlap per dipole: a coupling map over any
-            number of positions. Unlike ``keep_fields``, which chooses which
-            solved fields are stored, this chooses whether the sources' fields
-            are solved at all. Point dipoles only. The gradients cost one
+            number of positions. An incident field's port waves are read the
+            same way, from one pairing of its load with each port's solution,
+            on the scattered field the ports read: many beams for few ports
+            cost one solve per port. Unlike ``keep_fields``, which chooses
+            which solved fields are stored, this chooses whether the sources'
+            fields are solved at all. Point dipoles and incident fields; an
+            incident field takes a uniform sweep only, and its gradients are
+            refused by the background stack's plane heights and under MPI
+            ranks. The gradients cost one
             adjoint solve per port at each frequency whatever the number of
-            dipoles. On a uniform sweep they are exact. On an adaptive sweep
+            sources. On a uniform sweep they are exact. On an adaptive sweep
             they are exact at the samples and accurate to the sweep's field
             error between them, at one full-size factorization per frequency
             whose port waves carry a cotangent: cheap for an objective at a
@@ -1717,8 +1724,9 @@ class Driven:
             notebook or REPL).
         NotImplementedError: incident fields or dipoles with a ``wave_vector``,
             or ``sources`` with a 2D ``polarization``, a polarization source
-            with ``sweep="adaptive"``, an incident field or a polarization
-            source with ``source_fields=False``. `gfem.solve` raises
+            with ``sweep="adaptive"``, a polarization source with
+            ``source_fields=False``, an incident field with ``source_fields=False``
+            on an adaptive sweep. `gfem.solve` raises
             it for ``wave_vector`` with ``sweep="adaptive"`` or a GPU
             ``device``; solve a uniform sweep on the CPU; for
             incident fields and dipoles on a model with a `gfem.Periodic`
@@ -2012,7 +2020,7 @@ def _check_reciprocal_ports(model: Any) -> None:
     if not model.ports:
         raise ValueError(
             start + "the model has no port: solve with source_fields=True for the "
-            "emitted power."
+            "sources' own fields."
         )
     defined = [
         not (isinstance(p, LumpedPort) and p.rlc[0] is None) for p in model.ports
@@ -2021,7 +2029,7 @@ def _check_reciprocal_ports(model: Any) -> None:
         raise ValueError(
             start + "no port of the model has a defined wave (a wave port, or a "
             "lumped port with a resistance): give a port a resistance, or solve "
-            "with source_fields=True for the emitted power."
+            "with source_fields=True for the sources' own fields."
         )
 
 

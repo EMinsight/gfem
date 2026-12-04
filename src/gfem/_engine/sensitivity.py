@@ -512,6 +512,10 @@ class FieldPair:
             pairs the scattered field, whose background-operator part
             replaces that of the load, where every other input pairs the
             total field.
+        node_left: The columns the node pass reads in place of ``left``
+            (``None``: ``left``). Port waves of an incident field read by
+            reciprocity have no incident column: the adjoint shifts by the
+            incident field instead, where every other input pairs it as it is.
     """
 
     space: ngs.FESpace
@@ -521,12 +525,19 @@ class FieldPair:
     order: int
     domain: ngs.Region
     node_right: np.ndarray | None = None
+    node_left: np.ndarray | None = None
 
     def for_nodes(self) -> FieldPair:
         """The pair the node pass reads."""
-        if self.node_right is None:
+        if self.node_right is None and self.node_left is None:
             return self
-        return dataclasses.replace(self, right=self.node_right, node_right=None)
+        return dataclasses.replace(
+            self,
+            left=self.left if self.node_left is None else self.node_left,
+            right=self.right if self.node_right is None else self.node_right,
+            node_right=None,
+            node_left=None,
+        )
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

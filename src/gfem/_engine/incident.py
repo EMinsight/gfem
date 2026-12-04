@@ -49,6 +49,17 @@ operator moves with the mesh. With :math:`A = A_\mathrm{bg} + D` and
 so the stock node pass runs on the scattered field and one more runs on the
 scatterer's terms alone (`IncidentColumns.node_term`).
 
+With ``Driven(source_fields=False)`` no incident column is solved: the
+port waves are read from the ports' own solutions :math:`z_i = A^{-1} g_i`,
+:math:`a_{ic} = d_i (z_i^\mathsf{T} b_c - g_i^\mathsf{T}\chi\Pi w_c)`,
+the second term being the port's reading of the incident field, which the
+column path also leaves out. :math:`b` and :math:`g` read no material, so
+the stock adjoint pair :math:`(-y_i, z_i)` is the whole derivative of a
+material, a law or a lumped value, with :math:`y_i = A^{-1}\sum_c C_{ic} b_c`.
+For the nodes the pair's left side shifts by :math:`s_i = \sum_c C_{ic}
+\chi\Pi w_c` and `IncidentColumns.node_term` runs on :math:`\Lambda_c =
+\sum_i C_{ic} z_i`.
+
 The solution holds the total field, the kept field; the scattered part is
 :math:`u - \chi\Pi w` and the incident part :math:`\chi\Pi w`, interpolated
 again on the field's own space when read (`incident_coefficients`).
@@ -979,6 +990,17 @@ class IncidentColumns:
             )
             out += found["nodes",]
         return out
+
+    def port_waves(self, omega: float, z: np.ndarray) -> np.ndarray:
+        r"""``(n_ports, n_sources)``: :math:`z_i^\mathsf{T} b_c`, the ports' overlaps.
+
+        ``z`` ``(N, n_ports)`` holds each port's own solution :math:`z_i =
+        A^{-1} g_i`, and :math:`b_c` is the load (`__call__`), so the product
+        is :math:`g_i^\mathsf{T} A^{-1} b_c` for a complex symmetric
+        :math:`A`: the port's reading of the total field, before the port's own
+        reading of :math:`\chi\Pi w` is taken out (`SourceColumns.port_waves`).
+        """
+        return np.asarray(self.layout.pair(self(omega), z)).T
 
     def __call__(self, omega: float) -> np.ndarray:
         """The loads at ω, ``(N, n_sources)``."""

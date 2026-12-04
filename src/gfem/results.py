@@ -3050,17 +3050,30 @@ class DrivenResult:
         ),
         remedy: str = "it",
     ) -> None:
-        """Raise for a dipole of a ``source_fields=False`` solve.
+        """Raise for an unsolved source of a ``source_fields=False`` solve.
 
-        Such a dipole is among the sources but has no emitted power: gfem
-        reads its port waves by reciprocity and never solves its field.
+        Such a source is among the sources but has no field: gfem reads its
+        port waves by reciprocity and never solves it. A dipole or current has
+        no emitted power; an incident field is missing from the kept fields'
+        labels, where some field was kept.
 
         Raises:
-            ValueError: ``name`` is a point dipole or a current without an emitted
-                power.
+            ValueError: ``name`` is a point dipole or a current without an
+                emitted power, or an incident field a ``source_fields=False``
+                solve did not solve.
         """
         source = self.sources.get(name)
-        if isinstance(source, (*DIPOLES, *CURRENTS)) and name not in self.emitted_power:
+        # a dipole or current has an emitted power iff solved; an incident
+        # field has a kept field iff some field was kept and its column was
+        # solved
+        unsolved = (
+            isinstance(source, (*DIPOLES, *CURRENTS)) and name not in self.emitted_power
+        ) or (
+            isinstance(source, INCIDENT)
+            and bool(self.kept)
+            and all(label != name for _, label in self.kept)
+        )
+        if unsolved:
             raise ValueError(
                 f"{name!r} was solved with Driven(source_fields=False): {why}, "
                 f"{consequence}. Solve with source_fields=True (the default) "

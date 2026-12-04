@@ -1711,7 +1711,7 @@ class DrivenRule:
                             s[n] = ports.outgoing(omega, x[:, :width])
                             z = reading.solutions(ports.columns, x)
                             waves[n] = ports.deembedding[n][:, None] * (
-                                sources.port_waves(omega, z)
+                                sources.port_waves(omega, z, ports)
                             )
                     elif n_ports:
                         # an incident column's port waves are the scattered
@@ -2506,6 +2506,16 @@ class DrivenRule:
 
     def _planes_unsupported(self) -> str | None:
         """Why the background stack's planes cannot be differentiated, or ``None``."""
+        if self.reciprocal and self.incident:
+            # the plane terms read the sources' adjoint columns, which here are
+            # the ports' own
+            return (
+                "gfem does not differentiate a Driven(source_fields=False) solve "
+                "with an incident field by the background stack's planes in this "
+                "version: the plane term needs the incident fields' own adjoint "
+                "columns, and none is solved. Solve with source_fields=True "
+                "(the default), or keep the planes fixed (jax.lax.stop_gradient)."
+            )
         # every incident kind but the plane wave: gfem computes no field of
         # theirs that follows a moved plane (a function's values are the
         # user's), so a new kind is refused until it gets its own stack term
@@ -2571,9 +2581,11 @@ class DrivenRule:
 
         The source columns follow the ports' ``width`` ones; an incident
         column's port waves, port condition and node pass read
-        :math:`u - \chi\Pi w`. ``x`` itself without incident columns.
+        :math:`u - \chi\Pi w`. ``x`` itself without incident columns, and with
+        ``source_fields=False``, where ``x`` holds the ports' own columns and
+        the incident fields have none.
         """
-        if sources is None or not self.incident:
+        if sources is None or not self.incident or self.reciprocal:
             return x
         return np.concatenate(
             [x[:, :width], sources.scattered(omega, x[:, width:])], axis=1
@@ -2806,12 +2818,24 @@ class DrivenRule:
                     # the scattered field, as the forward does, and so does
                     # the node pass (`IncidentColumns.node_term`)
                     x_s = self._scattered(sources, omega, x, width)
-                    if nodes and self.incident:
+                    if nodes and self.incident and reading is None:
                         pair = dataclasses.replace(
                             pair,
                             node_right=op.pair(
                                 -adjoint, x_s, weights={}, domain=domain
                             ).right,
+                        )
+                    elif nodes and self.incident and sources is not None:
+                        # no incident column: the pair's left side is shifted by
+                        # the incident field instead (`_reciprocal_shift`)
+                        shift = self._reciprocal_shift(
+                            sources, ports, reading, omega, n, cotangents, x
+                        )
+                        pair = dataclasses.replace(
+                            pair,
+                            node_left=op.pair(
+                                -(adjoint - shift), x, weights={}, domain=domain
+                            ).left,
                         )
                     pairs[n] = pair
                     if wave_vector:
@@ -2843,7 +2867,7 @@ class DrivenRule:
                         floquet.collect(n, omega, pair, ports, cotangents)
                     if polarized and sources is not None:
                         self._add_polarization_terms(sources, omega, adjoint[:, width:])
-                    if planes and sources is not None:
+                    if planes and sources is not None and not self.reciprocal:
                         self._add_plane_terms(model, sources, omega, adjoint[:, width:])
                     if nodes and sources is not None and reading is not None:
                         self._add_reciprocal_nodes(
@@ -3876,6 +3900,32 @@ class DrivenRule:
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
+    def _reciprocal_shift(  # noqa: PLR0917 - one frequency's columns
+        self,
+        sources: SourceColumns,
+        ports: PortNetwork,
+        reading: PortSolutions,
+        omega: float,
+        n: int,
+        cotangents: Mapping[str, np.ndarray],
+        x: np.ndarray,
+    ) -> np.ndarray:
+        r"""Frequency ``n``'s shift of the node pass's adjoint columns, like ``x``.
+
+        The incident fields' :math:`s_i = \sum_c C_{ic}\chi\Pi w_c`, placed in
+        the column that holds port :math:`i`'s adjoint exactly as its load is
+        (`_reciprocal_loads`): the column path's node pass reads the scattered
+        field, and here the pair's left side takes the difference instead.
+        """
+        shift = np.zeros_like(x)
+        ct_w = cotangents.get("port_waves")
+        if ct_w is not None:
+            ct = np.asarray(ct_w[n]) * ports.deembedding[n][:, None]
+            _reciprocal_loads(
+                reading, ports.columns, sources.port_wave_shift, omega, ct, shift
+            )
+        return shift
+
     def _add_reciprocal_nodes(  # noqa: PLR0917 - one frequency's columns
         self,
         model: Model,
@@ -3918,18 +3968,37 @@ class DrivenRule:
         ``(n_ports, n_sources)`` the port waves' cotangent, de-embedded
         (`PointLoads.port_wave_nodes`).
         """
+        term = None
         found = sources.dipoles
-        if found is None:
+        if found is not None:
+            positions, loads = found
+            term = loads.port_wave_nodes(
+                model.mesh,
+                self._field_layout(),
+                omega,
+                solutions=solutions,
+                weights=np.asarray(weights)[:, positions],
+                comm=self.comm,
+            )
+        found = sources.incident
+        if found is not None:
+            # the incident load's own node term, on the adjoint columns
+            # \Lambda_c = sum_i C_ic z_i
+            positions, columns = found
+            w = np.asarray(weights)[:, positions]
+            rows = np.flatnonzero(np.any(w != 0, axis=1))
+            if rows.size:
+                incident = columns.node_term(
+                    omega,
+                    solutions[:, rows] @ w[rows],
+                    self.operator(model),
+                    form=self.form,
+                    waves=self.wave_faces_held,
+                    comm=self.comm,
+                )
+                term = incident if term is None else term + incident
+        if term is None:
             return
-        positions, loads = found
-        term = loads.port_wave_nodes(
-            model.mesh,
-            self._field_layout(),
-            omega,
-            solutions=solutions,
-            weights=np.asarray(weights)[:, positions],
-            comm=self.comm,
-        )
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
