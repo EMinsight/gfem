@@ -1,13 +1,11 @@
 # Floquet ports
 
-Light a periodic structure (a grating, a metasurface, a frequency-selective
-surface) with a plane wave, and read how much power leaves in each diffraction
-order. Pair a cell's side faces with {py:obj}`gfem.Periodic`
+Light a periodic structure with a plane wave, and
+read the power in each diffraction order. Pair a cell's sides with {py:obj}`gfem.Periodic`
 ({doc}`periodic-cell`) and close each open face, a {term}`Floquet surface`,
 with {py:obj}`gfem.FloquetPort` ports. A {term}`Floquet port` is one
 {term}`diffraction order` in one polarization; $|S|^2$ is its
-{term}`diffraction efficiency`. The
-{doc}`metagrating tutorial <../tutorials/metagrating>` designs a grating this way.
+{term}`diffraction efficiency`.
 
 ## A slab under a plane wave
 
@@ -69,10 +67,9 @@ for pol in ("TE", "TM"):
     print(pol, abs(s[f"T {pol}", f"R {pol}"][0] - t))  # transmission error
 ```
 
-- Both differences shrink with refinement or `order`; how gfem is checked:
-  {doc}`../verification`.
+- Both shrink with refinement or `order`; see {doc}`../verification`.
 - At normal incidence a flat interface reflects $(n_1 - n_2) / (n_1 + n_2)$ in
-  both polarizations (tangential-E sign, opposite to the Fresnel $r_p$).
+  both polarizations.
 
 ## Name the orders
 
@@ -149,21 +146,17 @@ plt.show()
 
 - `gfem.diffraction.floquet_ports(model, face, f)` declares a TE and a TM port
   of every propagating order, named `"top (0, 0) TE"`.
-- Order +1 leans along $+\mathbf{b}_1$; swapping the first pair's faces flips it.
 - `result.diffraction_orders[name]` gives each port's `wave_vector`, `gamma`,
   `propagating` and angles ({py:obj}`gfem.DiffractionOrderResult`).
-- Several Floquet ports share one face, as on a
-  {doc}`shared port surface <shared-port-surface>`. `excite=` solves only the
-  columns you need.
 - A propagating order with no port is absorbed but missing from S:
   {py:obj}`gfem.UnrequestedOrderWarning` names it.
-- Evanescent orders need no port: gfem keeps those reaching the face with more
-  than `SolverOptions.floquet_order_tolerance` (1e-4) of their amplitude;
+- Evanescent orders need no port: gfem keeps those reaching the face with over
+  `SolverOptions.floquet_order_tolerance` (1e-4) of their amplitude;
   {py:obj}`gfem.FloquetOrderCapWarning` says how far to move the face.
 
 ## Oblique incidence and a fixed angle across a band
 
-The problem's `wave_vector` is the specular order's in-plane wave vector.
+The `wave_vector` is the specular order's in-plane wave vector.
 {py:meth}`gfem.Model.bloch_wave_vector` builds it from `theta` (from the face's
 inward normal) and `phi` (from ê1 toward ê2):
 
@@ -174,9 +167,8 @@ oblique = gfem.solve(slab, tilted, options=options).s
 ```
 
 A fixed `wave_vector` holds at every frequency, so the angle changes. Give the
-frequency at which it holds and the solve at f uses k f / f_ref, which keeps the
-angle. More orders open as the frequency rises, so list them at the highest
-frequency:
+frequency it holds at and the solve at f uses k f / f_ref, keeping the angle.
+Orders open as the frequency rises, so list them at the highest:
 
 ```python
 band = np.linspace(0.9, 1.1, 5) * f
@@ -213,15 +205,14 @@ te, tm = pair.excited.index("R+0,+0 TE"), pair.excited.index("R+0,+0 TM")
 rhcp = (pair.values[:, :, tm] + 1j * pair.values[:, :, te]) / np.sqrt(2)
 ```
 
-`rhcp[:, i]` is row i's response over frequency. From the bottom face the same
-combination is left-handed ({py:obj}`gfem.conventions`).
+From the bottom face the same combination is left-handed
+({py:obj}`gfem.conventions`).
 
 ## Differentiate an efficiency
 
-S of a Floquet model differentiates with respect to the materials and nodes
-inside the cell, the Floquet surfaces' nodes and half-spaces
-({doc}`s-parameter-gradient`). The efficiency of the
-transmitted −1 order, per element of the ridge:
+S differentiates with respect to the materials and nodes inside the cell, the
+Floquet surfaces' nodes and half-spaces ({doc}`s-parameter-gradient`). The efficiency of the
+transmitted −1 order per ridge element:
 
 ```python
 import jax
@@ -243,9 +234,7 @@ grad = jax.grad(efficiency_of)(jnp.full(n, 4.0))
 
 - Build objectives from $|S|^2$, $|S|$ or $\operatorname{Re} S$; the row of an
   evanescent order is exactly 0, so take dB after optimizing.
-- A pixel design takes {py:obj}`gfem.design.LayerGrid` with
-  `periodic=(True, False)`, whose pitch divides the period
-  ({doc}`metagrating tutorial <../tutorials/metagrating>`).
+- A pixel design takes {py:obj}`gfem.design.LayerGrid` with `periodic=(True, False)`.
 - For finite differences keep orders away from a {term}`Rayleigh anomaly`,
   where $|S|$ varies as $\sqrt{|\gamma|}$.
 
@@ -272,15 +261,14 @@ h = 1e-3  # rad: a central difference of two incidences
 check = (efficiency_at(theta0 + h, eps0) - efficiency_at(theta0 - h, eps0)) / (2 * h)
 ```
 
-- One adjoint gives both gradients.
-- To hold an efficiency over a cone of angles, average it over a few incidences
+- To hold an efficiency over a cone, average it over a few incidences
   ({doc}`diffraction-efficiency`); differentiating the slope again raises.
 
 ## A fed cell
 
-A phased-array element: a feed inside the cell, a Floquet port on its open face,
-the scan angle set by `wave_vector`. S gives the active reflection and the
-efficiency radiated into each order:
+A phased-array element: a feed in the cell, a Floquet port on its open face, the
+scan angle set by `wave_vector`. S gives the active reflection and the
+efficiency into each order:
 
 ```python
 element = gfem.Model(
@@ -302,41 +290,72 @@ active_reflection = scan["feed", "feed"][0]
 - A Floquet row's reference impedance is the order's wave impedance,
   $\eta / \cos\theta$ for TE and $\eta \cos\theta$ for TM, NaN where it does
   not propagate (`scan.z_ref`).
-- `to_touchstone(path, z0=50.0)` renormalizes to one real impedance, terminating
-  the Floquet channels in 50 Ω; `scan.to_xarray()` keeps S as solved.
+- `to_touchstone(path, z0=50.0)` renormalizes to 50 Ω; `scan.to_xarray()` keeps S
+  as solved.
+
+## Behind the face
+
+A face's half-space medium may absorb, lie behind layers or be uniaxial:
+
+```python
+silicon = gfem.Material(eps_r=11.7, tan_delta=0.05)  # a lossy half-space medium
+lossy = slab.with_material("below", silicon)
+s = gfem.solve(lossy, gfem.Driven(f, excite="R TE"), options=options).s
+entering = abs(s["T TE", "R TE"][0]) ** 2  # power that crosses into the silicon
+
+glass, film = gfem.Material(eps_r=2.25), gfem.Material(eps_r=4.0)
+stack = gfem.Background([glass, film, air], interfaces=[-0.5e-6, -0.2e-6])
+layered = slab.replace(background=stack)  # "bottom" face at z = 0
+
+axis = gfem.Material(eps_r=(2.25, 2.25, 5.06))  # optic axis along the face normal
+uniaxial = slab.with_material("below", axis)
+k_te = uniaxial.bloch_wave_vector(
+    "bottom", f, theta=np.radians(30.0), polarization="TE"
+)
+```
+
+- An absorbing medium (`tan_delta`, `conductivity`, complex $\varepsilon$, a
+  permittivity law) has ports you read, never excite; $|S|^2$ is the power
+  entering it.
+- A `background=` with an interface beyond a face is that face's exterior; ports
+  report in its outermost layer, where it begins. The face's region must equal
+  the layer it lies in.
+- TE and TM see different indices in a uniaxial medium: `bloch_wave_vector`
+  needs `polarization=`.
 
 ## Check your results
 
 - **Power balance.** For a lossless cell the efficiencies of every propagating
   order on both faces add up to 1 per excited column;
   `gfem.diffraction.power_balance` refuses an undeclared order.
-- **Reciprocity.** A reversed wave takes order $(m, n)$ to $(-m, -n)$. With
-  $\sigma = -1$ for an order with $\boldsymbol{\kappa} \neq 0$ and $+1$ otherwise,
+- **Reciprocity.** A reversed wave takes order $(m, n)$ to $(-m, -n)$:
   $S_{p\leftarrow q}(\mathbf{k}) = \sigma_p \sigma_q S_{-q\leftarrow -p}(-\mathbf{k})$,
-  with $-p$ the port on the same face with the opposite order; the plain
-  transpose does not hold. The {doc}`metagrating tutorial
-  <../tutorials/metagrating>` runs this at normal incidence.
-- **Moving a face.** Moving an open face with `offset` grown by the same
+  with $\sigma = -1$ for an order with $\boldsymbol{\kappa} \neq 0$, else $+1$, and
+  $-p$ the port of the opposite order on the same face. The plain transpose
+  does not hold ({doc}`metagrating tutorial <../tutorials/metagrating>`).
+- **Moving a face.** Moving an open face and growing `offset` by the same
   distance leaves S unchanged.
 
 ## Limits
 
-- **The half-space.** A face's medium is homogeneous, passive and
-  isotropic or transverse-isotropic about the face normal, or layers of
-  isotropic ones (`Background`), else `NotImplementedError`; absorbing: read,
-  never excited.
-- **Two pairs.** Model a 1D grating as a thin cell paired along the lines too.
+- **The half-space.** Homogeneous and passive, isotropic or
+  transverse-isotropic about the face normal, behind layers of isotropic ones
+  (`Background`) or not; anything else raises `NotImplementedError`.
+  `effective_medium` and `cell_response` refuse all but a plain medium
+  (`cell_response` reads lossless layers).
+- **Two pairs.** Model a 1D grating as a thin cell, paired along the lines too.
 - **Which problems.** Only the uniform driven sweep, on `direct` or
   `bddc_gmres`; the adaptive sweep, PETSc, GPU, MPI, refinement and eigenmode
   solves raise.
-- **Gradients.** A half-space differentiates in its real `eps_r` and `mu_r`
-  as a uniform `gfem.MaterialField`; frequencies and the order helpers raise
-  ({py:obj}`gfem.NonDifferentiableError`).
+- **Gradients.** The wave vector, angle and stack planes differentiate. So do
+  an isotropic half-space's `eps_r` and `mu_r` as a uniform
+  `gfem.MaterialField`, and its loss where it absorbs at every frequency. A
+  uniaxial medium's principal values, a law's parameters, frequencies and the
+  order helpers raise ({py:obj}`gfem.NonDifferentiableError`).
 - **Ports.** A {py:obj}`gfem.WavePort` may not touch a paired face.
 
 ## Next
 
 {doc}`diffraction-efficiency`, {doc}`emissivity`, {doc}`metasurface-from-cells`,
 {doc}`../tutorials/metagrating`, {doc}`../tutorials/metalens`,
-{doc}`periodic-cell`, {py:obj}`gfem.FloquetPort`, {py:obj}`gfem.conventions`,
-{doc}`s-parameter-gradient`, {doc}`../capabilities`.
+{doc}`periodic-cell`, {doc}`s-parameter-gradient`, {doc}`../capabilities`.

@@ -1019,8 +1019,26 @@ Floquet surface
   An open face of a periodic cell, closed by
   {term}`Floquet ports <Floquet port>`: a planar exterior face whose rim lies on the seams of two
   {term}`periodic pairs <Periodic pair>` spanning it, with one homogeneous,
-  passive, isotropic medium (or layers) behind it. Its ports absorb every
+  passive {term}`half-space medium` (or layers) behind it. Its ports absorb every
   diffraction order at any angle. See {doc}`recipes/floquet-ports`.
+
+Half-space medium
+  The homogeneous passive medium in which a {term}`Floquet surface` reports its
+  {term}`diffraction orders <Diffraction order>`: the region behind the face or,
+  over an {term}`exterior stack`, the outermost layer. It may be lossless,
+  absorbing or transverse-isotropic, and fixes each order's wave number and
+  reference impedance. See {doc}`recipes/floquet-ports`.
+
+Exterior stack
+  The layers of a model's `Background` beyond a {term}`Floquet surface`, out to
+  its {term}`half-space medium`. Orders leave through them, and their reference
+  plane is where the half-space medium begins. See {doc}`recipes/floquet-ports`.
+
+Transverse-isotropic half-space
+  A {term}`half-space medium` whose permittivity, permeability and losses each
+  have a principal axis along the face normal and equal in-plane values. Its
+  orders stay TE (ordinary) and TM (extraordinary), each with its own wave
+  number. See {doc}`recipes/floquet-ports`.
 
 Diffraction order
   One of the plane waves a periodic cell sends into the medium behind a face,
@@ -1051,9 +1069,11 @@ Jones matrix
   See {doc}`recipes/diffraction-efficiency`.
 
 Absorptance
-  The fraction of the incident power a cell dissipates: one minus the
-  reflected, transmitted and port-coupled fractions. Defined when every
-  propagating (or modelled) {term}`diffraction order` has a {term}`Floquet port`. See {doc}`recipes/emissivity`.
+  The fraction of the incident power dissipated between the reference planes,
+  exterior layers included: one minus the reflected, transmitted and port-coupled
+  fractions. A {term}`half-space medium` is a sink, not counted. Defined when
+  every propagating (or modelled) {term}`diffraction order` has a
+  {term}`Floquet port`. See {doc}`recipes/emissivity`.
 
 Angle sweep
   A list of incidence directions on one {term}`Floquet surface`, each solved
