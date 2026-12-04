@@ -180,32 +180,6 @@ down ramp: radiated or absorbed 20 % of the input
 The figure plots the transmission along the curve, the ramps' states on it,
 and the turning points:
 
-```python
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-fig, ax = plt.subplots()
-for branch in range(3):
-    mask = (result.curve_branch == branch) & (result.curve_power > 0)
-    ax.plot(
-        result.curve_power[mask] * 1e-6,
-        curve_t[mask],
-        "k--" if branch == 1 else "k-",
-        label="unstable" if branch == 1 else None,
-    )
-for ramp, marker in (("up", "^"), ("down", "v")):
-    through = np.abs(np.asarray(result.port_wave("out", ramp))) ** 2 / powers
-    ax.plot(powers * 1e-6, through, marker, label=f"{ramp} ramp")
-for fold in result.turning_points:
-    ax.axvline(fold * 1e-6, color="0.7", lw=0.8)
-ax.set_xlabel("incident power (MW/m)")
-ax.set_ylabel("transmission")
-ax.legend()
-fig.savefig("kerr_ring_bistability.png", dpi=150)
-```
-
 :::{recipe-figure} kerr-ring-bistability
 ```python
 curve_mw = np.asarray(result.curve_power) * 1e-6  # W/m -> MW/m

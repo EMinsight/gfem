@@ -114,21 +114,48 @@ L* = 3.195 um, T(L*) = 0.95248
  10.0 um  0.8853
 ```
 
-To plot the sweep:
+A full solve of the whole coupler at $L^*$ gives the same power:
 
 ```python
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-fig, ax = plt.subplots()
-ax.plot(lengths, power)
-ax.set_xlabel("coupler length (µm)")
-ax.set_ylabel("$T$ at the first output")
-fig.savefig("mmi_sweep.png", dpi=150)
-plt.close(fig)
+full = solve(
+    full_device(float(best)),
+    [
+        gfem.WavePort("in1", "left"),
+        gfem.WavePort("out1", "right", mode=1),
+        gfem.WavePort("out2", "right", mode=2),
+    ],
+)
+t_full = abs(np.asarray(full.s.values)[0, 1, 0]) ** 2
+print(f"full solve at L*: T = {t_full:.5f}")
 ```
+
+```text
+full solve at L*: T = 0.95248
+```
+
+:::{recipe-figure} mode-cascade-sweep
+```python
+printed = jax.vmap(transmission)(table)  # the rows above
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(lengths, power, label="cascade")
+(rows,) = ax.plot(table, printed, "o", markersize=4, label="printed")
+rows.set_color("#262626")
+(check,) = ax.plot(
+    [float(best)], [t_full], "x", markersize=7, label="full solve at $L^*$"
+)
+check.set_color("#262626")
+ax.set_xlabel("coupler length $L$ (µm)")
+ax.set_ylabel("$T$ at the first output")
+ax.legend(loc="lower right")
+plt.show()
+```
+:::
 
 ## Kept modes
 
@@ -141,17 +168,9 @@ ones. The boxed section has some propagating modes that the guides do not
 carry: they are an artifact of the closed box. To check $N$, re-solve the
 blocks at a larger $N$ and compare. Dropping modes from one solve looks
 converged when it is not: the planes then hold only the modes they were
-solved with. Against one full solve at $L^*$:
+solved with. Against that full solve:
 
 ```python
-full = solve(
-    full_device(float(best)),
-    [
-        gfem.WavePort("in1", "left"),
-        gfem.WavePort("out1", "right", mode=1),
-        gfem.WavePort("out2", "right", mode=2),
-    ],
-)
 names = ["in1", "out1", "out2"]
 
 
@@ -269,37 +288,12 @@ output port carries:
 
 ```python
 t_cascade = float(transmission(best))
-t_full = abs(np.asarray(full.s.values)[0, 1, 0]) ** 2
 print(f"T cascade {t_cascade:.5f}, T full solve {t_full:.5f}")
 ```
 
 ```text
 T cascade 0.95248, T full solve 0.95248
 ```
-
-:::{recipe-figure} mode-cascade-sweep
-```python
-printed = jax.vmap(transmission)(table)  # the rows above
-```
-
-```python
-import matplotlib.pyplot as plt
-
-plt.style.use("gfem.plot.light")
-fig, ax = plt.subplots(layout="constrained")
-ax.plot(lengths, power, label="cascade")
-(rows,) = ax.plot(table, printed, "o", markersize=4, label="printed")
-rows.set_color("#262626")
-(check,) = ax.plot(
-    [float(best)], [t_full], "x", markersize=7, label="full solve at $L^*$"
-)
-check.set_color("#262626")
-ax.set_xlabel("coupler length $L$ (µm)")
-ax.set_ylabel("$T$ at the first output")
-ax.legend(loc="lower right")
-plt.show()
-```
-:::
 
 :::{recipe-figure} mode-cascade-field
 ```python

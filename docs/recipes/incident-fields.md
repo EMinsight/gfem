@@ -185,6 +185,7 @@ import gfem.plot
 plt.style.use("gfem.plot.light")
 fig, ax = plt.subplots(layout="constrained")
 image = gfem.plot.field(e_y, ax=ax)
+image.colorbar.set_label(r"$\mathrm{Re}\,E_y$ (V/m)")
 angle = np.linspace(0.0, 2 * np.pi, 200)
 radius = 0.25e-6  # the page's sphere
 ax.plot(radius * np.cos(angle), radius * np.sin(angle), color="#262626", lw=0.8)

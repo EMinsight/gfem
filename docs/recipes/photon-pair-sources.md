@@ -247,6 +247,8 @@ pairs per pulse 0.0324
 pairs per second at 100 MHz: 3.24e+06
 ```
 
+The figure puts the signal frequency down and the idler across:
+
 :::{recipe-figure} photon-pair-sources-jsa
 ```python
 idler_thz = np.asarray(spectrum.idler_frequency) * 1e-12
@@ -309,29 +311,6 @@ T (ps)   pairs/pulse   purity   Schmidt number
 
 - The purity is low ($K$ of 30 to 45) with a maximum near 1 ps, where the
   pump's bandwidth matches the matching's width in the sum.
-
-## Plot the joint spectrum
-
-The signal frequency runs down, the idler across, in `gfem.JointSpectrum`:
-
-```python
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-fig, ax = plt.subplots()
-image = ax.pcolormesh(
-    spectrum.idler_frequency * 1e-12,
-    spectrum.signal_frequency * 1e-12,
-    np.abs(np.asarray(spectrum.jsa)) ** 2,
-    shading="auto",
-)
-ax.set_xlabel("idler frequency (THz)")
-ax.set_ylabel("signal frequency (THz)")
-fig.colorbar(image, label="$|f|^2$ (1/Hz$^2$)")
-fig.savefig("joint_spectrum.png", dpi=150)
-```
 
 ## The gradient of the purity
 

@@ -236,7 +236,6 @@ core = (guides | (design & pixel)).astype(float)
 
 ```python
 import matplotlib.pyplot as plt
-from matplotlib.collections import LineCollection
 
 import gfem.plot
 
@@ -245,9 +244,7 @@ fig, ax = plt.subplots(layout="constrained")
 image = gfem.plot.field(ez, ax=ax)
 image.colorbar.set_label(r"$\mathrm{Re}\,E_z$ (kV/m)")
 # The outline is the 0.5 level of the core indicator, drawn as plain lines.
-levels = ax.contour(ez.x, ez.y, core, [0.5])
-ax.add_collection(LineCollection(levels.allsegs[0], colors="#262626", linewidths=0.7))
-levels.remove()
+ax.contour(ez.x, ez.y, core, [0.5], colors="#262626", linewidths=0.7)
 ax.set_aspect("equal")
 anim = gfem.plot.loop(image)
 plt.show()
