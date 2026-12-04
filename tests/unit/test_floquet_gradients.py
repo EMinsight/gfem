@@ -1514,11 +1514,12 @@ def test_a_complex_eps_of_a_lossy_f2_matches_differences_along_one_and_i(f2_loss
 
 #: F3's stack beyond the substrate face (z_min): the face layer (the substrate,
 #: eps 2.25) continues `F3_T0` below the face, then a film of eps 4 of
-#: `F3_FILM`, then a half-space medium of eps 1. 30 degrees puts no order's
-#: in-plane wave number inside the film's guided window (1.5 k0 to 2 k0), the
-#: nearest being (1, 0) at 1.333 k0 and (2, 0) at 2.167 k0 (`_f3_length`).
+#: `F3_FILM`, then a half-space medium of eps 1. 25 degrees puts no order's
+#: in-plane wave number inside the film's guided window (1.5 k0 to 2 k0) or on a
+#: medium's light line: the nearest are (-3, 0) at 2.077 k0 and (2, 0) at 2.09 k0
+#: against the film's 2 k0, and (1, 0), (-2, 0) at 1.25 k0 against 1.5 k0.
 F3_T0, F3_FILM = 0.1 * UM, 0.15 * UM
-F3_THETA = math.radians(30.0)
+F3_THETA = math.radians(25.0)
 F3_EXCITE = ("z_max (0, 0) TE", "z_min (0, 0) TE")
 
 
@@ -1589,32 +1590,37 @@ class _F3Cell:
     def x0(self):
         return jnp.asarray(self.k[0]), jnp.asarray(self.planes0), jnp.asarray(0.0)
 
-    def length_k(self):
-        """L for the wave vector: the nearest of the layers' k and the orders' kappa."""
-        table = _floquet.order_table(
-            self.model.replace(
-                background=gfem.Background(self.layers, interfaces=self.planes0)
-            ),
-            [F0],
-            [(self.k[0], self.k[1], 0.0)],
-            SERIAL,
-        )["z_min"]
+    def table(self):
+        """The substrate face's order table at the design point."""
+        model = self.model.replace(
+            background=gfem.Background(self.layers, interfaces=self.planes0)
+        )
+        k = [(self.k[0], self.k[1], 0.0)]
+        return _floquet.order_table(model, [F0], k, SERIAL)["z_min"]
+
+    @staticmethod
+    def media(table):
+        """``(kappa, k0, eps)``: the orders' in-plane wave numbers, k0, and the
+        permittivity of the face's medium and of each layer beyond it."""
         kappa = table.exterior_inputs[0][0]
         k0 = table.exterior_inputs[1][0]
-        eps = np.real(table.layers[0][0][0])
+        eps = np.real([table.exterior_inputs[2][0], *table.layers[0][0][0]])
+        return kappa, k0, eps
+
+    def length_k(self, table):
+        """L for the wave vector: the nearest of a medium's k and an order's kappa."""
+        kappa, k0, eps = self.media(table)
         waves = k0 * np.sqrt(eps)
-        return float(np.abs(waves[None, :] - kappa[:, None]).min()), table
+        return float(np.abs(waves[None, :] - kappa[:, None]).min())
 
     def length_height(self, table):
-        r"""L for a height: :math:`1/(2\max|\gamma_j|)` over layers and orders.
+        r"""L for a height: :math:`1/(2\max|\gamma_j|)` over media and orders.
 
-        S carries :math:`e^{\pm2\gamma_jt_j}` of each layer, so a unit of length
-        in it is the wavelength of the phase :math:`2\gamma`; a guided pole is
-        none of them (no order inside the film's window, `F3_THETA`).
+        S carries :math:`e^{\pm2\gamma_jt_j}` of each medium, so the length of its
+        phase is :math:`1/(2|\gamma|)`; a guided pole is none of them (no order
+        inside the film's window, `F3_THETA`).
         """
-        kappa = table.exterior_inputs[0][0]
-        k0 = table.exterior_inputs[1][0]
-        eps = np.real(table.layers[0][0][0])
+        kappa, k0, eps = self.media(table)
         gamma = np.sqrt(np.abs(kappa[:, None] ** 2 - k0**2 * eps[None, :]))
         return 1.0 / (2.0 * float(gamma.max()))
 
@@ -1651,14 +1657,14 @@ def _f3_along(cell, kappa=0.0, planes=(0.0, 0.0), dz=0.0):
 # serial thread: at STEP t = 2e-3 the truncation is 1e-11 and the round-off
 # 1.5e-12, both under the 1e-8 gate relative to the gradient's largest entry.
 def test_the_wave_vector_gradient_over_a_film_matches_differences(f3_cell, f3_gradient):
-    length, _ = f3_cell.length_k()
+    length = f3_cell.length_k(f3_cell.table())
     fd = _f3_fd(f3_cell, _f3_along(f3_cell, kappa=1.0), STEP * length)
     assert abs(float(f3_gradient[0]) - fd) < GATE * abs(fd)
 
 
 @pytest.mark.parametrize("plane", [0, 1], ids=["far side of the film", "face layer"])
 def test_a_film_interface_height_matches_differences(f3_cell, f3_gradient, plane):
-    _, table = f3_cell.length_k()
+    table = f3_cell.table()
     d = np.zeros(2)
     d[plane] = 1.0
     fd = _f3_fd(
@@ -1675,7 +1681,7 @@ def test_a_translation_of_the_face_matches_differences_and_needs_both_terms(
     # projections follow the nodes) plus the term of the film's distance to it,
     # which is minus the sum of the interfaces' (sliding the stack with the face
     # leaves every length alone)
-    _, table = f3_cell.length_k()
+    table = f3_cell.table()
     h = STEP * f3_cell.length_height(table)
     fd = _f3_fd(f3_cell, _f3_along(f3_cell, dz=1.0), h)
     total = float(f3_gradient[2])
