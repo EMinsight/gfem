@@ -49,11 +49,64 @@ print(s.z_ref[0])  # ohm, the reference impedance of each port at 2 GHz
 [62.78833333 62.78833333]
 ```
 
-```{recipe-figure} solve-a-device-spectrum
+:::{recipe-figure} solve-a-device-spectrum
+```python
+band = np.linspace(2e9, 8e9, 121)  # 0.05 GHz steps: the S11 dips are resolved
+dense = gfem.solve(model, gfem.Driven(frequency=band)).s
+curves = {  # |S| in dB: the dense sweep, then the points the page prints
+    "$S_{11}$": (dense.db("p1", "p1"), s.db("p1", "p1")),
+    "$S_{21}$": (dense.db("p2", "p1"), s.db("p2", "p1")),
+}
+printed_ghz = result.frequency / 1e9
 ```
 
-```{recipe-figure} solve-a-device
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+for name, (curve, points) in curves.items():
+    (line,) = ax.plot(band / 1e9, curve, label=name)
+    ax.plot(printed_ghz, points, "o", markersize=4, color=line.get_color())
+ax.set_xlabel("frequency (GHz)")
+ax.set_ylabel("$|S|$ (dB)")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, frameon=False)
+plt.show()
 ```
+:::
+
+:::{recipe-figure} solve-a-device
+```python
+# 5 GHz is a transmission peak of the line (|S21| = 0.90).
+driven = gfem.solve(model, gfem.Driven(frequency=5e9, excite="p1", keep_fields=True))
+e_field = driven.e_field(5e9, excite="p1")
+```
+
+```python
+import numpy as np
+import pyvista as pv
+
+import gfem.plot
+
+plotter = pv.Plotter(theme=gfem.plot.theme("light"))
+# |E| on the plane midway between the plates.
+gfem.plot.field3d(
+    e_field,
+    plotter=plotter,
+    z=0.5e-3,
+    component="magnitude",
+    scalar_bar_args={"title": "|E| (V/m)"},
+)
+# The ceramic, a translucent body over the plane.
+tets = np.asarray(mesh.tetrahedra)[mesh.elements("design")]
+ceramic = pv.UnstructuredGrid({pv.CellType.TETRA: tets}, np.asarray(mesh.nodes))
+plotter.add_mesh(
+    ceramic.extract_surface(algorithm=None), color="lightgrey", opacity=0.25
+)
+plotter.set_scale(zscale=4.0)  # the line is 1 mm high: stretch it
+plotter.show()
+```
+:::
 
 - `frequency` is in Hz, one full solve each (hundreds: {doc}`frequency-sweep`).
   Every port is excited in turn unless you pass `excite="p1"`.
