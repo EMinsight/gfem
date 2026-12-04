@@ -280,10 +280,15 @@ class AssembledPieces:
         zeros may remain. Full-pattern pieces share their index arrays, which
         are never written into. ``None`` without a pattern.
         """
-        template, parts = self._assembled()
-        if template is None:
-            return None
+        # one critical section: a `free` and a rebuild cannot pair an old index
+        # with new parts
         with self._lock:
+            if not self._built:
+                self._build()
+            template = self._template
+            parts: list = self._parts
+            if template is None:
+                return None
             if self._index is None:
                 local = local_matrix(template, self._comm)
                 _, cols, rowptr = local.CSR()
@@ -360,7 +365,8 @@ class AssembledPieces:
         fixed parts' values and their varying parts' positions.
         """
         with self._lock:
-            template, parts = self._template, self._parts
+            template = self._template
+            parts: list = self._parts
         if template is None:
             return {}
         held = {id(template): host_bytes(local_matrix(template, self._comm))}
