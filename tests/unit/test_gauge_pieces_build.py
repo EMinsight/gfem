@@ -265,17 +265,20 @@ def test_pieces_without_a_piece_method_fall_back_to_matrices(cpw):
     )  # same sums, same order
 
 
-def test_pieces_on_one_pattern_share_one_positions_array(cpw):
+@pytest.mark.parametrize("curl", [True, False])
+def test_pieces_on_one_pattern_share_one_positions_array(cpw, curl):
     operator = driven.driven_operator(cpw, 1)
     basis = gauge.gauge_basis(operator)
-    gauged = GaugedPieces(
-        _assembled(operator), basis, [p.kind for p in operator.pieces]
+    chosen = next(p for p in operator.pieces if (p.kind in gauge.CURL_KINDS) == curl)
+    other = next(p for p in operator.pieces if p.kind != chosen.kind)
+    # two pieces of one integrand (one pattern) and one of another kind
+    integrands = [chosen.integrand, chosen.integrand, other.integrand]
+    kinds = [chosen.kind, chosen.kind, other.kind]
+    inner = piece_sums.AssembledPieces(
+        operator.space, integrands, symmetric=operator.symmetric
     )
+    gauged = GaugedPieces(inner, basis, kinds)
     assert gauged.generation is not None  # forms the pieces
-    ats = [at for _, at in gauged._parts]
-    patterns = {id(at) for at in ats}
-    assert len(patterns) < len(ats)  # the volume pieces share
-    # distinct objects are distinct positions
-    for i, a in enumerate(ats):
-        for b in ats[i + 1 :]:
-            assert a is b or not np.array_equal(a, b)
+    (_, first), (_, second), (_, third) = gauged._parts
+    assert second is first
+    assert third is not first
