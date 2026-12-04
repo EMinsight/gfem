@@ -20,6 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
+from finite_differences import derivative
 
 import gfem
 
@@ -255,6 +256,109 @@ def test_two_frequency_workers_give_the_sequential_sweep(mesh):
     # only, 1e-16 times a conditioning of a few thousand
     np.testing.assert_allclose(two.s.values, one.s.values, rtol=0, atol=1e-11)
     np.testing.assert_allclose(two.s.z_ref, one.s.z_ref, rtol=1e-12)
+
+
+# --- F4: the gradient by the planes' heights ----------------------------------------
+
+#: The step of the differences is h = STEP L, with L = 1 / (2 max |gamma|) over
+#: the media of the stack and the one order of a flat cell: S carries
+#: exp(+-2 gamma_j t_j) of each medium, so L is the length of its phase (no
+#: guided pole: 30 degrees through a film of eps 4 between eps 1 and 2.25 has
+#: kappa = 0.5 k0, below every light line but the film's). The error of a
+#: fourth-order difference is a t^4 + 1.5 delta / t, t = h / L, a about 0.64 and
+#: delta 2e-15 on one thread: at t = 2e-3 the truncation is 1e-11 and the
+#: round-off 1.5e-12.
+STEP = 2e-3
+F4_GATE = 1e-8
+#: Relative to the gradient's largest entry: the gradient of the finite-element
+#: S against the difference of its closed form. The cell's S differs from the
+#: Airy form by 1.6e-6 at this angle in air (the discretization of the cell
+#: itself), and the gradient inherits that error through the same exterior.
+F4_DISCRETIZATION = 1e-4
+
+
+def _f4_weights(pol):
+    rng = np.random.default_rng(5 if pol == "TE" else 6)
+    c = rng.standard_normal(4) + 1j * rng.standard_normal(4)
+    return c, rng.standard_normal(4)
+
+
+def _f4_functional(entries, pol):
+    c, w = _f4_weights(pol)
+    s = jnp.stack([entries[n] for n in ("s11", "s21", "s22", "s12")])
+    return jnp.sum(jnp.real(c * s)) + jnp.sum(w * jnp.abs(s) ** 2)
+
+
+def _f4_lengths(theta):
+    k0 = 2 * math.pi * F / pc.C0
+    kappa = k0 * math.sin(math.radians(theta))
+    eps = (1.0, 4.0, 2.25)
+    gamma = [math.sqrt(abs(kappa**2 - k0**2 * e)) for e in eps]
+    return 1.0 / (2.0 * max(gamma))
+
+
+@pytest.mark.parametrize("pol", POLARIZATIONS)
+def test_the_gradient_by_the_planes_of_a_film_matches_differences(mesh, pol):
+    face_eps, films, half_space, t0, theta = CASES["film"]
+    (_, _, tf) = films[0]
+    model, k = _declare(
+        _model(mesh, face_eps, _stack(face_eps, films, half_space, t0)), theta
+    )
+    kt = float(np.linalg.norm(k))
+    layers = [
+        gfem.Material(eps_r=half_space),
+        gfem.Material(eps_r=4.0),
+        gfem.Material(eps_r=face_eps),
+    ]
+    memo = {}
+
+    def solved(planes):
+        key = None
+        if not isinstance(planes, jax.core.Tracer):
+            key = tuple(float(p) for p in planes)
+            if key in memo:
+                return memo[key]
+        moved = model.replace(background=gfem.Background(layers, interfaces=planes))
+        out = _f4_functional(_entries(_solve(moved, k, pol), pol), pol)
+        if key is not None:
+            memo[key] = out
+        return out
+
+    planes0 = -np.array([t0 + tf, t0]) * UM
+    grad = np.asarray(jax.grad(solved)(jnp.asarray(planes0)))
+    h = STEP * _f4_lengths(theta) / UM  # the difference's step, um
+
+    def closed(planes):
+        # planes in um: t0 = -planes[1], the film's tf = planes[1] - planes[0]
+        case = (
+            face_eps,
+            [(4.0, 0.0, planes[1] - planes[0])],
+            half_space,
+            -planes[1],
+            theta,
+        )
+        values = _closed(case, kt, pol)
+        return _f4_functional(
+            dict(zip(("s11", "s21", "s22", "s12"), values, strict=True)), pol
+        )
+
+    for i in (0, 1):
+        d = np.zeros(2)
+        d[i] = 1.0
+        same = derivative(
+            lambda t: solved(jnp.asarray(planes0) + t * UM * jnp.asarray(d)),
+            0.0,
+            1.0,
+            h,
+        )
+        exact = derivative(
+            lambda t: closed(planes0 / UM + t * jnp.asarray(d)), 0.0, 1.0, h
+        )
+        scale = max(abs(grad))
+        # the gradient per m against the differences per um
+        same, exact = same / UM, exact / UM
+        assert abs(grad[i] - same) < F4_GATE * scale, (i, grad[i], same)
+        assert abs(grad[i] - exact) < F4_DISCRETIZATION * scale, (i, grad[i], exact)
 
 
 # --- refusals ----------------------------------------------------------------
