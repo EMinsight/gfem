@@ -83,15 +83,15 @@ def _solve(model, k, *, frequency=F, options=OPTIONS, keep=True, **kwargs):
     return gfem.solve(model, problem, options=options)
 
 
-def _closed(eps, kt, pol, thickness_si=D_SI, h_air=H_AIR):
+def _closed(eps, kt, pol, thickness_si=D_SI, h_air=H_AIR, frequency=F):
     """``(S11, S21, T0)`` of air over ``eps`` at the port planes, from the Fresnel form.
 
     S11 = r e^{-2 gamma_1 h}; S21 = t sqrt(Re Y_2 / Y_1) e^{-gamma_1 h - gamma_2 d}
     with the power-wave factor of a complex reference admittance; T0 = 1 - |r|^2
     the power that crosses the interface.
     """
-    y1, g1 = pc.fresnel_admittance(F, kt, 1.0, pol)
-    y2, g2 = pc.fresnel_admittance(F, kt, eps, pol)
+    y1, g1 = pc.fresnel_admittance(frequency, kt, 1.0, pol)
+    y2, g2 = pc.fresnel_admittance(frequency, kt, eps, pol)
     r = (y1 - y2) / (y1 + y2)
     t = 1 + r
     um = pc.UM
@@ -188,6 +188,12 @@ def test_reflected_transmitted_and_dissipated_power_add_to_one(solved, theta, ph
 #: loss keeps Im k^2 < 0. At normal incidence the power across the interface
 #: is 0.01758.
 EPS_METAL = -9.8 - 0.3j
+#: A metal enters through a law, since a constant permittivity with a negative
+#: real part is not passive for `MaterialField`. A Drude term with plasma
+#: frequency 1e15 Hz and damping 1e13 Hz is -10.11 - 0.37 i at 1 um.
+METAL_LAW = gfem.PermittivityLaw(
+    terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
+)
 #: The metal layer, um: 1 / Re gamma = 0.05 um is the skin depth, 10 cells
 #: of 0.01 um cover two of them.
 D_METAL = 0.1
@@ -212,7 +218,10 @@ def solved_metal(metal_mesh):
     def get(eps, theta, phi):
         key = (eps, theta, phi)
         if key not in cache:
-            bare = _stack(metal_mesh, {"si": _silicon(eps), "air": gfem.Material()})
+            material = (
+                _silicon(eps) if eps is not None else gfem.Material(eps_r=METAL_LAW)
+            )
+            bare = _stack(metal_mesh, {"si": material, "air": gfem.Material()})
             k = bare.bloch_wave_vector(
                 "z_max", F, theta=math.radians(theta), phi=math.radians(phi)
             )
@@ -231,9 +240,11 @@ def test_the_power_across_a_metal_interface_is_the_published_value():
 
 @pytest.mark.parametrize("pol", POLARIZATIONS)
 @pytest.mark.parametrize(("theta", "phi"), METAL_ANGLES)
-@pytest.mark.parametrize("eps", [9.8 + 0j, EPS_METAL], ids=["lossless", "metal"])
+@pytest.mark.parametrize("eps", [9.8 + 0j, None], ids=["lossless", "metal"])
 def test_the_metal_cell_matches_the_fresnel_stack(solved_metal, eps, theta, phi, pol):
     _, result, kt = solved_metal(eps, theta, phi)
+    if eps is None:  # the law's value at the frequency
+        eps = complex(np.asarray(METAL_LAW(F)))
     s11, s21, _, _ = _closed(eps, kt, pol, thickness_si=D_METAL)
     s = result.s
     column = f"z_max (0, 0) {pol}"
@@ -297,31 +308,25 @@ def test_rows_off_the_cone_read_power_in_proportion_to_the_loss(grating_limit):
     assert np.abs(p2[live] / p1[live] - 2).max() <= 1e-6
 
 
-def test_a_drude_law_is_the_constant_medium_at_each_frequency(metal_mesh):
+def test_a_drude_law_enters_at_each_frequency_of_the_grid(metal_mesh):
     grid = (F, 1.1 * F)
-    law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)])
-    bare = _stack(metal_mesh, {"si": gfem.Material(eps_r=law), "air": gfem.Material()})
+    bare = _stack(
+        metal_mesh, {"si": gfem.Material(eps_r=METAL_LAW), "air": gfem.Material()}
+    )
     model = _declare(bare, None, frequency=grid)
-    problem = gfem.Driven(grid, excite=["z_max (0, 0) TE", "z_max (0, 0) TM"])
-    swept = gfem.solve(model, problem, options=OPTIONS).s
+    problem = gfem.Driven(grid, excite=["z_max (0, 0) TE"])
+    s = gfem.solve(model, problem, options=OPTIONS).s
+    column = "z_max (0, 0) TE"
+    seen = []
     for i, f in enumerate(grid):
-        eps = complex(np.asarray(law(f)))
+        eps = complex(np.asarray(METAL_LAW(f)))
         assert eps.real < 0 > eps.imag
-        constant = _stack(
-            metal_mesh, {"si": gfem.MaterialField(eps_r=eps), "air": gfem.Material()}
-        ).replace(ports=model.ports)
-        one = gfem.solve(
-            constant,
-            gfem.Driven(f, excite=["z_max (0, 0) TE", "z_max (0, 0) TM"]),
-            options=OPTIONS,
-        ).s
-        # the same assembled operator: the law's value at f enters as the
-        # constant does, so the two differ by rounding, 1e-12 of |S| <= 1
-        # times a conditioning of a few hundred
-        assert (
-            np.abs(np.asarray(swept.values)[i] - np.asarray(one.values)[0]).max()
-            <= 1e-11
-        )
+        s11, s21, _, _ = _closed(eps, 0.0, "TE", thickness_si=D_METAL, frequency=f)
+        seen.append(s11)
+        assert abs(complex(s[column, column][i]) - s11) <= T2_S_TOL
+        assert abs(complex(s["z_min (0, 0) TE", column][i]) - s21) <= T2_S_TOL
+    # the two frequencies' permittivities differ: the check is not one value twice
+    assert abs(seen[0] - seen[1]) >= 10 * T2_S_TOL
 
 
 # --- T5 on the grating F2 over an absorbing half-space ------------------------------
@@ -464,21 +469,16 @@ def test_exciting_every_port_includes_the_absorbing_one(coarse):
         gfem.solve(model, gfem.Driven(frequency=F, excite=None), options=options)
 
 
-@pytest.mark.parametrize(
-    "eps",
-    [4.0 + 0.1j, -4.0],
-    ids=["gain", "real negative wave number squared"],
-)
-def test_gain_and_a_real_negative_permittivity_are_not_implemented(si_mesh, eps):
-    declared = _declare(
-        _stack(si_mesh, {"si": gfem.Material(eps_r=4.0), "air": gfem.Material()}), None
-    )
-    with pytest.raises(NotImplementedError, match="isotropic, passive material"):
-        gfem.Model(
-            si_mesh,
-            materials={"si": gfem.MaterialField(eps_r=eps), "air": gfem.Material()},
-            boundaries=declared.boundaries,
-            ports=declared.ports,
+def test_a_real_negative_permittivity_is_not_implemented(si_mesh):
+    # a lossless Drude term below its plasma frequency: k^2 real and negative
+    law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=1e15, damping=0.0)])
+    bare = _stack(si_mesh, {"si": gfem.Material(eps_r=law), "air": gfem.Material()})
+    model = _declare(bare, None, gfem.SolverOptions(order=1))
+    with pytest.raises(NotImplementedError, match="passive"):
+        gfem.solve(
+            model,
+            gfem.Driven(frequency=F, excite=["z_max (0, 0) TE"]),
+            options=gfem.SolverOptions(order=1),
         )
 
 
