@@ -273,8 +273,15 @@ def test_field_readings_by_permittivity(split, case):
 
 @pytest.mark.parametrize("case", ["gamma", "bloch"])
 def test_field_readings_by_sheet_fill(sheet_cell, case):
-    # the damped cell with a resistive sheet. |E(p)|^2 (phase-invariant) at
-    # h = 1e-4 to 3e-8 (measured 1.8e-9 at Γ, 9.6e-9 under Bloch). Re E_y,
+    # the damped cell with a resistive sheet. |E(p)|^2 (phase-invariant): at
+    # Γ h = 1e-4 to 3e-8 (measured 1.8e-9). Under Bloch |f'| is only 1.7e-3
+    # |f|, so the solve's round-off weighs: eps_f / |f'| = 5e-12 (8e-15 |f|;
+    # the most of rel * h at h = 1e-5 to 1e-4, which varies from run to run
+    # and does not fall from eigen_tolerance 1e-10 to 1e-12), the truncation
+    # h^2 * 0.095 relative (8.5e-7 and 9.3e-8 at h = 3e-3 and 1e-3): h* =
+    # (3 eps_f / |f'''|)^(1/3) = 3e-4, E(h*) / |f'| = 8.6e-9 + 1.7e-8, the
+    # tolerance 3 E = 7.6e-8, rounded to 8e-8 (measured 4.6e-10 to 2e-8; at
+    # h = 1e-4 the noise alone reaches 5e-8, measured 4.1e-8). Re E_y,
     # relative to |f'|: at Γ h = 1e-3 to 5e-7 (measured 9.4e-8). Under Bloch
     # Re E_y is 1/73 of |E_y|, so its relative noise is large: eps_f / |f'|
     # = 5e-10 (the most measured, by central differences at h = 5e-5 and
@@ -302,7 +309,13 @@ def test_field_readings_by_sheet_fill(sheet_cell, case):
     x0 = jnp.asarray(design["fill"])
     rng = np.random.default_rng(7)
     d = _direction(rng, len(x0))
-    _check(lambda f: reading(f)[1:], x0, d, 1e-4, 3e-8)
+    _check(
+        lambda f: reading(f)[1:],
+        x0,
+        d,
+        3e-4 if bloch else 1e-4,
+        8e-8 if bloch else 3e-8,
+    )
     _check(
         lambda f: reading(f)[:1],
         x0,
