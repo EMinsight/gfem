@@ -622,12 +622,13 @@ def captured_shows():
     real_show = plt.show
 
     def show(*_args, **_kwargs):
-        for number in plt.get_fignums():
+        for number in sorted(set(plt.get_fignums()) - shown_before):
             fig = plt.figure(number)
             if not any(fig is s for s in shown):
                 shown.append(fig)
 
     plt.show = show
+    shown_before = set(plt.get_fignums())  # figures of an earlier fold stay open
     pv = sys.modules.get("pyvista")
     if pv is not None:
         real_plotter_show, real_off_screen = pv.Plotter.show, pv.OFF_SCREEN

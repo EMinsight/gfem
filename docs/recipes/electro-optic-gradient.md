@@ -156,8 +156,35 @@ sum eps dphi/deps / phi: +1.0e-15
 V dphi/dV / phi:         1.000000
 ```
 
-```{recipe-figure} electro-optic-gradient-shares
+:::{recipe-figure} electro-optic-gradient-shares
+```python
+static_shares = np.array(
+    [
+        *np.asarray(eps_ln * d_ln / value),
+        float(eps_ox * d_ox / value),
+        float(eps_air * d_air / value),
+    ]
+)
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+names = ["$r_{13}$", "$r_{22}$", "$r_{33}$", "$r_{51}$"]
+names += ["$\\varepsilon_x$ (crystal)", "$\\varepsilon_y$ (crystal)"]
+names += ["$\\varepsilon_z$ (crystal)", "$\\varepsilon$ (oxide)"]
+names += ["$\\varepsilon$ (air)"]
+fig, ax = plt.subplots(layout="constrained")
+ax.barh(np.arange(len(names)), np.concatenate([shares, static_shares]))
+ax.set_axisbelow(True)  # the grid runs under the bars
+ax.set_yticks(np.arange(len(names)), names)
+ax.invert_yaxis()
+ax.axvline(0.0, color="#262626", lw=0.8)
+ax.set(xlabel="share of the phase (dimensionless)", ylabel="input")
+plt.show()
+```
+:::
 
 $r_{33}$ earns almost all of the phase, since the TE mode's field and the
 static field both lie along the crystal's $z$; $r_{22}$ gives none, its axis
@@ -298,8 +325,49 @@ d/dw:    -0.0831 V cm per um
 d/dg:    +0.9470 V cm per um
 ```
 
-```{recipe-figure} electro-optic-gradient
+:::{recipe-figure} electro-optic-gradient
+```python
+from scipy.constants import c
+
+gaps_um = np.array([3.0, 3.25, 3.5, 3.75, 4.0])
+v_pi_l_gaps = []
+for gap in gaps_um:
+    remesh = tfln_section(gap=gap * um, width=w0, coarsen=2.0)
+    remesh_potential = gfem.solve(
+        static_model(remesh.static, *inputs[1:4]), drive, options=options
+    ).potential["signal"]
+    remesh_shift = gfem.electro_optic_shift(
+        window_model(remesh.window_a, inputs[0]),
+        remesh_potential,
+        port="arm",
+        frequency=frequency,
+        mode=2,
+    )
+    dn = abs(float(remesh_shift.delta_n_eff_per_volt))
+    v_pi_l_gaps.append(100 * c / frequency / (2 * dn))
+page_gap_um = section.gap / um
+page_vpl = float(vpl)
+page_slope = float(d_g) * um  # V cm per m -> V cm per um
 ```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(gaps_um, v_pi_l_gaps, "o-", markersize=4, label="remeshed sections")
+ax.plot(
+    gaps_um,
+    page_vpl + page_slope * (gaps_um - page_gap_um),
+    "--",
+    color="#262626",
+    label="adjoint slope",
+)
+ax.set(xlabel="electrode gap (µm)", ylabel="$V_\\pi L$ (V cm)")
+ax.legend(loc="upper left")
+plt.show()
+```
+:::
 
 - **Move the ridge in both meshes.** With the window alone, the static field
   still sees the old ridge, and the gradient has the other sign.
