@@ -443,6 +443,9 @@ def test_jvp_equals_fourth_order_differences_over_an_absorbing_medium(
     # error a t^4 + 1.5 delta / t with t = h / L, a <= about 4 and delta =
     # 2e-15, so 7e-11 at h = 2e-3 L and 9e-12 at h / 2, both under the 1e-9
     # gate; the error must fall by about 16x with h (truncation, not round-off).
+    # Measured at h and h / 2 over the 21 cases: at most 2.7e-10 and 1.7e-11
+    # (kappa in silicon, whose curvature scale |gamma|^2 / |k| undershoots the
+    # nearest singularity by 2x), and 6e-11 and 4e-12 for the others.
     gate = 1e-9
     worst = {}
     for h in (2e-3 * length, 1e-3 * length):
