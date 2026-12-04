@@ -58,13 +58,24 @@ def _model(mesh, medium, incident=1.0):
 
 
 def _declare(model, k):
-    """``model`` with every modelled order of both faces, in TE and TM."""
+    """``model`` with every modelled order of both faces, in TE and TM.
+
+    The specular order is declared in both polarizations even where neither
+    propagates, so a total reflection keeps its evanescent order in the solve.
+    """
     ports = [
         port
         for surface in ("z_max", "z_min")
         for port in gfem.diffraction.floquet_ports(
             model, surface, F, wave_vector=k, options=OPTIONS
         )
+    ]
+    named = {port.name for port in ports}
+    ports += [
+        gfem.FloquetPort(name, surface, order=(0, 0), polarization=pol)
+        for surface in ("z_max", "z_min")
+        for pol in POLARIZATIONS
+        if (name := f"{surface} (0, 0) {pol}") not in named
     ]
     return model.replace(ports=ports)
 
@@ -149,9 +160,19 @@ PAST_CONE = {
 }
 
 
+#: Cells of the dense incident layer (a wavelength of 0.33 um in it).
+DENSE_CELLS = 12
+#: |S - closed form| of the dense cells on the isotropic baseline: 3.3e-7 where
+#: both polarizations propagate in the lower medium and 2.3e-6 where both are
+#: totally reflected (the same mesh, the specular order declared in both
+#: polarizations), so 10 times the larger. The anisotropic cells measure 2.2e-6
+#: at most.
+DENSE_TOL = 2.5e-5
+
+
 @pytest.fixture(scope="module")
 def dense_mesh(tmp_path_factory):
-    layers = [("low", D_LOW, CELLS[0]), ("up", H_UP, 2 * CELLS[1])]
+    layers = [("low", D_LOW, CELLS[0]), ("up", H_UP, DENSE_CELLS)]
     return pc.flat_cell_mesh(tmp_path_factory.mktemp("dense"), layers, LATERAL_CELLS)
 
 
@@ -161,14 +182,50 @@ def test_one_polarization_past_its_cone_is_totally_reflected(dense_mesh, case):
     theta = math.degrees(math.asin(ratio / math.sqrt(DENSE)))
     s11, s21, kt = _entries(dense_mesh, p, theta, 0.0, passing, incident=DENSE)
     c11, c21 = _closed(p, kt, passing, incident=DENSE)
-    assert abs(s11 - c11) <= S_TOL
-    assert abs(s21 - c21) <= S_TOL
+    assert abs(s11 - c11) <= DENSE_TOL
+    assert abs(s21 - c21) <= DENSE_TOL
     # the blocked polarization: |r| = 1 (the lower medium's admittance is
     # imaginary), with the phase of the closed form
     s11, _, kt = _entries(dense_mesh, p, theta, 0.0, blocked, incident=DENSE)
     c11, _ = _closed(p, kt, blocked, incident=DENSE)
     assert abs(c11) == pytest.approx(1.0, rel=1e-12, abs=0)
-    assert abs(s11 - c11) <= S_TOL
+    assert abs(s11 - c11) <= DENSE_TOL
+
+
+# --- a lossy transverse-isotropic medium ---------------------------------------------
+
+#: Loss tangents along the face (t) and along the normal (n) of the c-cut.
+LOSS_T, LOSS_N = 0.02, 0.05
+
+
+def _lossy_cell(mesh):
+    medium = gfem.Material(
+        eps_r=(CUT["eps_t"], CUT["eps_t"], CUT["eps_n"]),
+        tan_delta=(LOSS_T, LOSS_T, LOSS_N),
+    )
+    return _model(mesh, medium)
+
+
+@pytest.mark.parametrize("pol", POLARIZATIONS)
+def test_the_lossy_medium_dissipates_the_power_that_crosses_the_interface(mesh, pol):
+    bare = _lossy_cell(mesh)
+    theta = 40.0
+    k = bare.bloch_wave_vector("z_max", F, theta=math.radians(theta))
+    model = _declare(bare, k)
+    column = f"z_max (0, 0) {pol}"
+    problem = gfem.Driven(frequency=F, wave_vector=k, excite=[column], keep_fields=[F])
+    result = gfem.solve(model, problem, options=OPTIONS)
+    kt = float(np.linalg.norm(k))
+    # eps_axis (1 - i tan_delta_axis): the permittivity of each principal axis
+    eps_t = CUT["eps_t"] * (1 - 1j * LOSS_T)
+    eps_n = CUT["eps_n"] * (1 - 1j * LOSS_N)
+    y1, _ = pc.fresnel_admittance(F, kt, 1.0, pol)
+    y2, g2 = pc.uniaxial_fresnel(F, kt, eps_t, eps_n, pol)
+    r = (y1 - y2) / (y1 + y2)
+    expected = (1 - abs(r) ** 2) * (1 - math.exp(-2 * g2.real * D_LOW * pc.UM))
+    power = gfem.dissipated_power(result.e_field(F, column), model=model)
+    assert abs(float(power["low"]) - expected) <= 2 * S_TOL
+    assert float(power["up"]) == 0.0
 
 
 # --- the face deeper in the same medium ---------------------------------------------

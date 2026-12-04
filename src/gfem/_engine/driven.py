@@ -4770,7 +4770,10 @@ class DrivenRule:
                     gamma=r.gamma[:, o, p],
                     propagating=r.propagating[:, o, p],
                     theta=r.theta[:, o, p],
-                    phi=jnp.where(r.propagating[:, o, p], r.phi[:, o], jnp.nan),
+                    phi=cast(
+                        "np.ndarray",  # JAX arrays when traced, as the other fields
+                        jnp.where(r.propagating[:, o, p], r.phi[:, o], jnp.nan),
+                    ),
                     reads=scalars.reads[:, o, p],
                 )
         return out
