@@ -685,6 +685,7 @@ DIFFRACTION_ORDER_OUTPUTS = (
     "wave_vector",
     "gamma",
     "propagating",
+    "reads",
     "theta",
     "phi",
 )
@@ -754,7 +755,9 @@ def _wave_vector_outcome(problem, out):
     """The outcome of ``out`` against the wave vector on a Bloch cell."""
     if problem == "driven_floquet_bloch" and out.startswith("diffraction_orders."):
         leaf = out.rsplit(".", 1)[1]
-        return ZERO if leaf in ("frequency", "index", "propagating") else GRADIENT
+        return (
+            ZERO if leaf in ("frequency", "index", "propagating", "reads") else GRADIENT
+        )
     if problem == "driven_floquet_bloch" and out == "s.z_ref":
         return GRADIENT
     return GRADIENT if out == "s.values" or out.endswith("coefficients") else ZERO
@@ -5289,8 +5292,8 @@ OUT_OF_SCOPE = [
         lambda request: _out_traced_loss_of_a_floquet_half_space(request, "tan_delta"),
         gfem.NonDifferentiableError,
         (
-            r"model\.materials\['air'\]\.tan_delta: region 'air' is the half-space "
-            r"the loss \(tan_delta\) of region 'air', the half-space behind "
+            r"model\.materials\['air'\]\.tan_delta: the loss \(tan_delta\) of "
+            r"region 'air', the half-space behind "
             r"Floquet surface 'z_max', has no derivative in this version"
         ),
     ),
@@ -5313,7 +5316,7 @@ OUT_OF_SCOPE = [
         "Floquet port x excited port behind an absorbing half-space",
         _out_excited_port_behind_an_absorbing_half_space,
         ValueError,
-        r"absorbing",
+        r"cannot be excited: the medium behind 'z_min' absorbs",
     ),
     *(
         (

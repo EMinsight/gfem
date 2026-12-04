@@ -473,13 +473,8 @@ def test_a_real_negative_permittivity_is_not_implemented(si_mesh):
     # a lossless Drude term below its plasma frequency: k^2 real and negative
     law = gfem.PermittivityLaw(terms=[gfem.Drude(plasma_frequency=1e15, damping=0.0)])
     bare = _stack(si_mesh, {"si": gfem.Material(eps_r=law), "air": gfem.Material()})
-    model = _declare(bare, None, gfem.SolverOptions(order=1))
-    with pytest.raises(NotImplementedError, match="passive"):
-        gfem.solve(
-            model,
-            gfem.Driven(frequency=F, excite=["z_max (0, 0) TE"]),
-            options=gfem.SolverOptions(order=1),
-        )
+    with pytest.raises(NotImplementedError, match="passive material"):
+        _declare(bare, None, gfem.SolverOptions(order=1))
 
 
 def test_no_bloch_wave_vector_enters_from_an_absorbing_half_space(si_mesh):
