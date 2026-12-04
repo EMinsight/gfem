@@ -260,7 +260,6 @@ def test_the_face_at_two_depths_differs_by_the_propagation_in_between(
 
 
 def test_equal_principal_values_give_the_isotropic_cell(mesh):
-    iso = dict(eps_t=2.25, eps_n=2.25, mu_t=1.3, mu_n=1.3)
     field = gfem.MaterialField(
         eps_r=np.array([2.25, 2.25, 2.25]),
         mu_r=np.array([1.3, 1.3, 1.3]),
@@ -274,11 +273,11 @@ def test_equal_principal_values_give_the_isotropic_cell(mesh):
         model = _declare(bare, k)
         out.append(np.asarray(_solve(model, k, "TM").s.values))
     # both cells solve one linear system whose entries differ by round-off
-    # (the tensor path multiplies by exactly 1.0 ratios): the S entries differ by
-    # about cond(A) * eps_mach ~ 1e3 * 1.1e-16 per entry at this size, and 1e-12
-    # leaves a factor 10 on cond ~ 1e4
+    # (the tensor path multiplies by exactly 1.0 ratios and assembles a diagonal
+    # tensor): S differs by at most cond(A) * eps_mach, and cond(A) of this
+    # 4-cell-wide order-3 cell is below 1e4, so 1e-12 bounds it with a factor 5
+    # (1.1e-15 measured, the entries being O(1)).
     np.testing.assert_allclose(out[1], out[0], rtol=0, atol=1e-12)
-    del iso
 
 
 # --- the refusals of a medium with one index per polarization ----------------------
@@ -400,7 +399,11 @@ def test_a_traced_principal_value_is_refused_by_name(mesh):
 def test_the_retrieval_refuses_the_medium(uniaxial):
     result = gfem.solve(
         uniaxial,
-        gfem.Driven(frequency=F, excite=["z_max (0, 0) TE"], keep_fields=False),
+        gfem.Driven(
+            frequency=F,
+            excite=["z_max (0, 0) TE", "z_max (0, 0) TM"],
+            keep_fields=False,
+        ),
         options=OPTIONS,
     )
     with pytest.raises(
