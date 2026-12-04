@@ -23,6 +23,8 @@ import pytest
 from finite_differences import derivative
 
 import gfem
+from gfem import _floquet
+from gfem._floquet_exterior import exterior_scalars
 
 F = pc.F1_FREQUENCY
 UM = pc.UM
@@ -353,6 +355,467 @@ def test_the_gradient_by_the_planes_of_a_film_matches_differences(mesh, pol):
         scale = max(abs(grad))
         assert abs(grad[i] - same) < F4_GATE * scale, (i, grad[i], same)
         assert abs(grad[i] - exact) < F4_DISCRETIZATION * scale, (i, grad[i], exact)
+
+
+# --- the hard regimes of a layered exterior, against fourth-order differences ----
+
+#: One thread and a direct factorization: one S sample carries the round-off
+#: delta of about 2e-15 relative that the steps below are derived for.
+SERIAL = gfem.SolverOptions(order=2, threads=1, linear_solver="direct")
+#: The solve gate of F3 and F4, relative, at the steps t = h / L = STEP = 2e-3
+#: and STEP / 2 (the error model is derived above the regime tests).
+REGIME_GATE = F4_GATE
+
+
+def _regime_layers(face_eps, films, half_space):
+    """The background's materials from the half-space medium up, as `_stack`."""
+    materials = [gfem.Material(eps_r=half_space)]
+    materials += [gfem.Material(eps_r=e) for e, _ in films[::-1]]
+    return [*materials, gfem.Material(eps_r=face_eps)]
+
+
+def _regime_planes(films, t0):
+    """The planes, m, of ``films`` (``(eps, um)``) from ``t0`` um below the face."""
+    lengths = [t0] + [t for _, t in films]
+    return -np.cumsum(lengths)[::-1] * UM
+
+
+class _Regime:
+    """A cell over a stack at its design point: one functional of S, memoized.
+
+    The design is ``(kx, planes, dz)``: the Bloch wave vector's x component
+    (rad/m), the background's plane heights (m) and a rigid motion along z of
+    the bottom face's nodes (m). The functional is a real part and a power of
+    every entry of S with fixed random weights.
+    """
+
+    def __init__(self, base, layers, planes, theta, excite, seed):  # noqa: PLR0917
+        self.base, self.layers = base, layers
+        self.planes0 = np.asarray(planes, float)
+        self.theta = theta
+        self.k = np.asarray(base.bloch_wave_vector("z_max", F, theta=theta), float)
+        first = self.at_planes(base, self.planes0)
+        ports = [
+            port
+            for surface in ("z_max", "z_min")
+            for port in gfem.diffraction.floquet_ports(
+                first, surface, F, wave_vector=self.k, options=SERIAL
+            )
+        ]
+        self.model = base.replace(ports=ports)
+        self.ports = [p.name for p in ports]
+        self.excite = list(excite)
+        self.face = np.flatnonzero(np.asarray(base.mesh.imported_nodes)[:, 2] == 0.0)
+        rng = np.random.default_rng(seed)
+        shape = (len(ports), len(self.excite))
+        self.w = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        self.w2 = rng.standard_normal(shape)
+        self._memo: dict = {}
+
+    def at_planes(self, model, planes):
+        return model.replace(background=gfem.Background(self.layers, interfaces=planes))
+
+    def moved(self, kx, planes, dz):
+        """The model and the wave vector of the design ``(kx, planes, dz)``."""
+        nodes = jnp.asarray(self.model.mesh.nodes).at[self.face, 2].add(dz)
+        mesh = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(self.model.mesh), [nodes]
+        )
+        # one replace: the face and the planes move together
+        model = self.model.replace(
+            mesh=mesh, background=gfem.Background(self.layers, interfaces=planes)
+        )
+        return model, jnp.stack([kx, jnp.asarray(self.k[1]), 0.0 * kx])
+
+    def s(self, kx, planes, dz):
+        key = None
+        if not any(isinstance(v, jax.core.Tracer) for v in (kx, planes, dz)):
+            key = (float(kx), tuple(map(float, planes)), float(dz))
+            if key in self._memo:
+                return self._memo[key]
+        model, k = self.moved(kx, planes, dz)
+        problem = gfem.Driven(F, wave_vector=k, excite=self.excite)
+        out = gfem.solve(model, problem, options=SERIAL).s.values[0]
+        if key is not None:
+            self._memo[key] = out
+        return out
+
+    def functional(self, kx, planes, dz):
+        s = self.s(kx, planes, dz)
+        return jnp.sum(jnp.real(self.w * s)) + jnp.sum(self.w2 * jnp.abs(s) ** 2)
+
+    def x0(self):
+        return jnp.asarray(self.k[0]), jnp.asarray(self.planes0), jnp.asarray(0.0)
+
+    def tables(self, kx=None, planes=None, dz=0.0):
+        """The order tables of a concrete design (the design point by default)."""
+        kx = float(self.k[0] if kx is None else kx)
+        planes = self.planes0 if planes is None else np.asarray(planes, float)
+        nodes = np.array(self.model.mesh.nodes, float)
+        nodes[self.face, 2] += dz
+        mesh = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(self.model.mesh), [nodes]
+        )
+        model = self.at_planes(self.model.replace(mesh=mesh), planes)
+        k = (kx, float(self.k[1]), 0.0)
+        return _floquet.order_table(model, [F], [k], SERIAL)
+
+    def modelled(self, **design):
+        return {s: tuple(t.modelled) for s, t in self.tables(**design).items()}
+
+
+def _media(table):
+    r""":math:`n^2` of the face's medium and of every layer beyond it."""
+    eps_t, mu_t = (np.ravel(table.exterior_inputs[i])[0] for i in (2, 4))
+    n2 = [np.real(eps_t * mu_t)]
+    if table.layers is not None:
+        (eps, mu), _ = table.layers
+        n2 += list(np.real(np.asarray(eps)[0] * np.asarray(mu)[0]))
+    return np.asarray(n2)
+
+
+def _in_plane(table):
+    """``(kx, ky)`` of the modelled orders, rad/m, on the face's lattice frame."""
+    kappa = table.rows.wave_vector[0][table.modelled]
+    frame = table.face.frame
+    return kappa @ frame[0], kappa @ frame[1]
+
+
+def _exterior(table, kappa=None, thickness=None):
+    """`exterior_scalars` of a table's face, at other kappa or lengths."""
+    kap, k0, eps_t, eps_n, mu_t, mu_n, area = table.exterior_inputs
+    (eps, mu), t = table.layers
+    return exterior_scalars(
+        np,
+        kap if kappa is None else kappa,
+        k0,
+        eps_t,
+        eps_n,
+        mu_t,
+        mu_n,
+        area=area,
+        layers=(eps, mu),
+        thickness=t if thickness is None else thickness,
+    )
+
+
+def _nearest_peak(grid, response):
+    r"""The smallest :math:`|s|` of a pole of the response on ``grid``, or inf.
+
+    ``response`` is :math:`1/|\lambda_f+\lambda_\mathrm{in}|` on the grid's
+    axis 0: the bound modes of the stack seen from the face medium, where
+    the order's direct term and its port's reading have a pole. A pole sits
+    within half a step of a local maximum that exceeds 100 times the
+    median (the grid's step is 1e-3 of its half-width).
+    """
+    near = np.inf
+    flat = response.reshape(len(grid), -1)
+    for v in flat.T:
+        peak = np.flatnonzero((v[1:-1] > v[:-2]) & (v[1:-1] > v[2:])) + 1
+        peak = peak[v[peak] > 100 * np.median(v)]
+        if peak.size:
+            near = min(near, float(np.abs(grid[peak]).min()))
+    return near
+
+
+def _kappa_length(cell):
+    r"""L for kx: the distance to the nearest singularity of S, rad/m.
+
+    Over every face and modelled order: the light line
+    :math:`|\kappa_o|=k_0n_j` of the face's medium and of every layer beyond
+    it (the cutoff of an order guided by a layer, the edge of a gap's
+    evanescence, the critical angle of total internal reflection), and the
+    pole of a bound mode of the stack, found on a grid of 2001 values of kx
+    within that distance (`_nearest_peak`); capped by k0.
+    """
+    k0 = 2 * math.pi * F / pc.C0
+    best = k0
+    for table in cell.tables().values():
+        kx, ky = _in_plane(table)
+        kt = np.hypot(kx, ky)
+        light = float(np.abs(kt[:, None] - k0 * np.sqrt(_media(table))).min())
+        best = min(best, light)
+        if table.layers is None:
+            continue
+        grid = np.linspace(-light, light, 2001)
+        moved = np.hypot(kx[None, :] + grid[:, None], ky[None, :])
+        out = _exterior(table, kappa=moved.reshape(1, -1))
+        response = 1 / np.abs(out.lam_face + out.lam_in)[0]
+        best = min(best, _nearest_peak(grid, response.reshape(len(grid), -1)))
+    return best
+
+
+def _height_length(cell):
+    r"""L for a plane or the face's height: the scale of S in each length, m.
+
+    S carries :math:`e^{\pm2\gamma_jt_j}` of every medium, whose length is
+    :math:`1/(2|\gamma_j|)` over the media and the modelled orders (never
+    scaled by a thickness), and a bound mode's pole moves with each length:
+    each length is scanned over that half-width on 2001 values
+    (`_nearest_peak`) for a pole crossing a modelled order.
+    """
+    k0 = 2 * math.pi * F / pc.C0
+    best = np.inf
+    for table in cell.tables().values():
+        kx, ky = _in_plane(table)
+        kt2 = kx**2 + ky**2
+        gamma = np.sqrt(np.abs(kt2[:, None] - k0**2 * _media(table)[None, :]))
+        best = min(best, 1.0 / (2.0 * float(gamma.max())))
+    for table in cell.tables().values():
+        if table.layers is None:
+            continue
+        thickness = np.asarray(table.layers[1], float)
+        grid = np.linspace(-best, best, 2001)
+        kappa = np.asarray(table.exterior_inputs[0])[:, table.modelled]
+        for j in range(len(thickness)):
+            response = []
+            for s in grid:
+                t = thickness + s * np.eye(len(thickness))[j]
+                out = _exterior(table, kappa=kappa, thickness=t)
+                response.append(1 / np.abs(out.lam_face + out.lam_in)[0])
+            best = min(best, _nearest_peak(grid, np.asarray(response)))
+    return best
+
+
+def _regime_fd(cell, along, h):
+    r"""Fourth-order differences of the functional along ``along``.
+
+    At the steps :math:`h` and :math:`h/2`.
+    """
+    return [
+        derivative(lambda t: cell.functional(*along(t)), jnp.asarray(0.0), 1.0, step)
+        for step in (h, h / 2)
+    ]
+
+
+def _regime_along(cell, kappa=0.0, planes=None, dz=0.0):
+    x0 = cell.x0()
+    d = np.zeros(len(cell.planes0)) if planes is None else np.asarray(planes, float)
+
+    def move(t):
+        return x0[0] + t * kappa, x0[1] + t * jnp.asarray(d), x0[2] + t * dz
+
+    return move
+
+
+def _regime_check(cell):
+    """``{input: (gradient, (fd at h, fd at h / 2), scale)}`` over every input.
+
+    The inputs are kx, each plane and the face's height; each difference
+    keeps the modelled orders across its stencil (they are piecewise constant
+    in the inputs: a stencil across a change would read a jump).
+    """
+    x0 = cell.x0()
+    grad = jax.grad(cell.functional, argnums=(0, 1, 2))(*x0)
+    lk, lh = _kappa_length(cell), _height_length(cell)
+    base = cell.modelled()
+    n = len(cell.planes0)
+    out = {}
+    inputs = {"kx": ({"kappa": 1.0}, lk, float(grad[0]))}
+    for i in range(n):
+        inputs[f"plane {i}"] = ({"planes": np.eye(n)[i]}, lh, float(grad[1][i]))
+    inputs["face"] = ({"dz": 1.0}, lh, float(grad[2]))
+    for name, (direction, length, g) in inputs.items():
+        h = STEP * length
+        for sign in (-2, 2):
+            moved = _regime_along(cell, **direction)(sign * h)
+            design = {
+                "kx": float(moved[0]),
+                "planes": np.asarray(moved[1]),
+                "dz": float(moved[2]),
+            }
+            assert cell.modelled(**design) == base, name
+        out[name] = (g, _regime_fd(cell, _regime_along(cell, **direction), h), length)
+    return out
+
+
+# Each regime is the flat cell over a stack, at 50 degrees from the cell's top
+# medium of eps 2.25: the specular order has kappa = 1.5 sin 50 = 1.149 k0.
+# (a) Guided: the cell's bottom layer is air, over 0.1 um more of air, a film of
+# eps 4 of 0.1 um and air. The order is evanescent in the face's medium and in
+# the half-space medium, propagating in the film alone (its window is 1 k0 to
+# 2 k0), and is modelled for it; the film's bound modes seen from the face are
+# at 1.032 k0 (TM) and 1.283 k0 (TE).
+# (b) Frustrated: the cell of eps 2.25 over a gap of air of 0.1 um, 0.2 um
+# beyond its face, then eps 2.25. The critical angle being 41.8 degrees, the
+# order is evanescent in the gap, propagating beyond it.
+# (c) Total internal reflection: the same cell over a film of eps 4 of 0.1 um,
+# 0.2 um beyond its face, then air. The order propagates in the cell and the
+# film, not in the half-space medium: its rows below read 0.
+THETA = math.radians(50.0)
+#: ``(face's eps, cell's top eps, [(film eps, um)], half-space eps, t0 um)``.
+REGIMES = {
+    "guided": (1.0, pc.F1_EPS_SUB, [(4.0, 0.1)], 1.0, 0.1),
+    "frustrated": (pc.F1_EPS_SUB, pc.F1_EPS_SUB, [(1.0, 0.1)], pc.F1_EPS_SUB, 0.2),
+    "tir": (pc.F1_EPS_SUB, pc.F1_EPS_SUB, [(4.0, 0.1)], 1.0, 0.2),
+}
+#: The ports whose (0, 0) order propagates, excited: in (a) and (c) the bottom
+#: port's order is evanescent in the half-space medium and reads nothing.
+EXCITED = {"guided": ("z_max",), "frustrated": ("z_max", "z_min"), "tir": ("z_max",)}
+
+
+def _regime_model(mesh, face_eps, top_eps):
+    materials = {
+        "lo": gfem.Material(eps_r=face_eps),
+        "hi": gfem.Material(eps_r=top_eps),
+    }
+    return _model(mesh, face_eps).replace(materials=materials)
+
+
+@pytest.fixture(scope="module")
+def regimes(tmp_path_factory):
+    cache = {}
+
+    def get(name):
+        if name not in cache:
+            face, top, films, half_space, t0 = REGIMES[name]
+            base = _regime_model(_cell(tmp_path_factory.mktemp(name)), face, top)
+            excite = [f"{s} (0, 0) {p}" for s in EXCITED[name] for p in POLARIZATIONS]
+            layers = _regime_layers(face, films, half_space)
+            planes = _regime_planes(films, t0)
+            cache[name] = _Regime(base, layers, planes, THETA, excite, 22)
+        return cache[name]
+
+    return get
+
+
+def _order_media(cell, surface):
+    """Whether the (0, 0) order propagates in the face's medium and each layer."""
+    table = cell.tables()[surface]
+    kx, ky = _in_plane(table)
+    k0 = 2 * math.pi * F / pc.C0
+    return np.hypot(kx, ky)[0] < k0 * np.sqrt(_media(table)), table
+
+
+def _assert_regime(cell):
+    r"""Every input's gradient against its differences at :math:`h` and :math:`h/2`.
+
+    A difference's round-off is absolute, :math:`1.5\delta|J|/h`, the same over
+    inputs of one step: each is read against the largest derivative of its
+    group (:math:`k_x` alone; the planes and the face, of one length
+    :math:`L`), so an input whose derivative cancels (the face's, a
+    difference of the planes' terms) is not read against its own small value.
+    """
+    out = _regime_check(cell)
+    heights = max(
+        abs(fd) for name, (_, fds, _) in out.items() if name != "kx" for fd in fds
+    )
+    for name, (g, fds, _) in out.items():
+        scale = abs(fds[1]) if name == "kx" else heights
+        for fd in fds:
+            assert abs(g - fd) <= REGIME_GATE * scale, (name, g, fds)
+
+
+# The error of each difference against the gate, read against its scale G (the
+# largest derivative of its group): a t^4 + 1.5 delta |J| / (h G), t = h / L =
+# STEP, delta = 2e-15 on one thread. Truncation: a t^4 = 1.6e-11 a at h, a
+# fourth at h / 2 under a square-root singularity at L (a <= 4). Round-off:
+# 1.5 delta / t = 1.5e-12 at h where G = |J| / L, times |J| / (L G) where an
+# input moves J less than its length scale says. The lengths are found on each
+# cell (`_kappa_length`, `_height_length`) and asserted at the margins below.
+
+
+def test_the_gradient_through_an_order_guided_by_a_film_matches_differences(regimes):
+    cell = regimes("guided")
+    # the order is modelled below, evanescent in the face's medium and the
+    # half-space medium, propagating in the film alone
+    inside, table = _order_media(cell, "z_min")
+    assert tuple(inside) == (False, True, False)
+    assert tuple(table.modelled) == (True,)
+    # L for kx: the TM mode of the film at 1.032 k0, 0.117 k0 = 7.34e5 rad/m
+    # away (the air's light line 0.149 k0, the TE mode 0.134 k0). For the
+    # heights: the film's TE mode reaches the order at a film 35 nm thinner,
+    # L = 3.52e-8 m, under 1 / (2 max |gamma|) = 4.86e-8 m (the film's gamma).
+    # Measured: kx 3.0e-11 at h, 2.6e-12 at h / 2; the heights 8.5e-11 and
+    # 9.7e-12 at most (a fall of 9 from h: truncation, a = 5)
+    k0 = 2 * math.pi * F / pc.C0
+    assert _kappa_length(cell) > 0.11 * k0
+    assert _height_length(cell) > 3e-8
+    _assert_regime(cell)
+
+
+def test_the_gradient_through_an_order_frustrated_across_a_gap_matches_differences(
+    regimes,
+):
+    cell = regimes("frustrated")
+    # the order propagates in the cell and beyond the gap, evanescent in it,
+    # and the bottom port reads it
+    inside, table = _order_media(cell, "z_min")
+    assert tuple(inside) == (True, False, True)
+    assert tuple(table.modelled) == (True,)
+    # L for kx: the gap's light line, 0.149 k0 = 9.37e5 rad/m away (the stack
+    # has no bound mode: its media are no denser than the face's); for the
+    # heights 1 / (2 max |gamma|) = 8.25e-8 m, at the face medium's gamma.
+    # Measured: 7.8e-12 at most, at h and h / 2 (round-off)
+    k0 = 2 * math.pi * F / pc.C0
+    assert _kappa_length(cell) > 0.14 * k0
+    assert _height_length(cell) > 8e-8
+    _assert_regime(cell)
+
+
+def test_the_gradient_under_total_internal_reflection_matches_differences(regimes):
+    cell = regimes("tir")
+    # the order propagates in the cell and the film, not in the half-space
+    # medium: the bottom port's rows are zero by construction, not by rounding
+    inside, table = _order_media(cell, "z_min")
+    assert tuple(inside) == (True, True, False)
+    assert tuple(table.modelled) == (True,)
+    s = np.asarray(cell.s(*cell.x0()))
+    below = [i for i, p in enumerate(cell.ports) if p.startswith("z_min")]
+    assert np.all(s[below] == 0.0)
+    # and the cell reflects all (the cross-polarized entries are the mesh's)
+    assert np.abs(np.diag(s[: below[0]])) == pytest.approx(1.0, abs=1e-2)
+    # L for kx: the critical angle's line kappa = k0, 0.149 k0 = 9.37e5 rad/m
+    # away (no bound mode under 1.5 k0); for the heights
+    # 1 / (2 max |gamma|) = 4.86e-8 m, at the film's gamma
+    # Measured: kx 3.4e-11 at h, 1.3e-11 at h / 2; the heights 6.5e-10 and
+    # 1.1e-10 at most, at G = 2.4e5: |J| / (L G) = 160 (|S| is 1 whatever the
+    # heights, only phases move), so a round-off of 2.4e-10 at h, 4.8e-10 at
+    # h / 2; under the gate by 15
+    k0 = 2 * math.pi * F / pc.C0
+    assert _kappa_length(cell) > 0.14 * k0
+    assert _height_length(cell) > 4e-8
+    _assert_regime(cell)
+
+
+def test_the_gradient_by_the_angle_under_total_internal_reflection_matches_differences(
+    regimes,
+):
+    cell = regimes("tir")
+    planes, dz = cell.x0()[1:]
+
+    def functional(theta):
+        k = cell.base.bloch_wave_vector("z_max", F, theta=theta)
+        return cell.functional(k[0], planes, dz)
+
+    # L: the critical angle asin(1 / 1.5) = 41.81 degrees, 0.1429 rad below.
+    # Measured: 1.9e-12 at h, 2.3e-12 at h / 2 (round-off)
+    length = THETA - math.asin(1 / math.sqrt(pc.F1_EPS_SUB))
+    assert length == pytest.approx(0.1429, abs=1e-4)
+    g = float(jax.grad(functional)(jnp.asarray(THETA)))
+    for h in (STEP * length, STEP * length / 2):
+        fd = derivative(functional, jnp.asarray(THETA), 1.0, h)
+        assert abs(g - fd) <= REGIME_GATE * abs(fd), (g, fd)
+
+
+def test_a_traced_half_space_medium_over_a_stack_is_refused_by_name(regimes):
+    # a background layer is a constant Material: a gradient by the half-space
+    # medium under total internal reflection is refused naming the value,
+    # never a silent zero
+    cell = regimes("tir")
+    x0 = cell.x0()
+
+    def functional(eps):
+        layers = [gfem.Material(eps_r=eps), *cell.layers[1:]]
+        model, k = cell.moved(*x0)
+        model = model.replace(background=gfem.Background(layers, interfaces=x0[1]))
+        problem = gfem.Driven(F, wave_vector=k, excite=cell.excite)
+        return jnp.sum(jnp.abs(gfem.solve(model, problem, options=SERIAL).s.values[0]))
+
+    with pytest.raises(
+        gfem.NonDifferentiableError, match=r"Material: eps_r is computed inside"
+    ):
+        jax.grad(functional)(1.0)
 
 
 # --- refusals ----------------------------------------------------------------
