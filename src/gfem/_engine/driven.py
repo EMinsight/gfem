@@ -2882,6 +2882,8 @@ class DrivenRule:
         self._host_model = model
         if self.incident and wanted is not None and ("nodes",) not in wanted:
             self._refuse_planes_on_held_faces(model, wanted)
+        if wanted is not None and self._layered:
+            self._refuse_planes_on_floquet_faces(wanted)
         # the pairs carry the law pieces' dθ/dp only when a law parameter is
         # wanted, so a gradient beside a law computes and factors none of them
         laws = wanted is None or any(k[0] == "law" for k in wanted)
@@ -4251,6 +4253,35 @@ class DrivenRule:
         )
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
+
+    def _refuse_planes_on_floquet_faces(self, wanted: Collection) -> None:
+        """Refuse a wanted plane that lies on a Floquet face whose nodes are held.
+
+        A plane at the face's height gives the face layer's rest a length of
+        0, the edge of the lengths' set: moving the plane toward the cell is
+        not a layered exterior any more, and the derivative at the face is
+        one-sided. Moving the nodes with the plane keeps it on the face, and
+        the two terms together are the derivative of that motion.
+
+        Raises:
+            NonDifferentiableError: The background's planes are wanted, a
+                plane lies on a Floquet face and the node coordinates are not
+                wanted.
+        """
+        if BACKGROUND_INTERFACES_KIND not in wanted or ("nodes",) in wanted:
+            return
+        for surface, table in self.orders.items():
+            stack = table.face.stack
+            if stack is not None and stack.thickness[0] == 0.0:
+                raise NonDifferentiableError(
+                    "gfem cannot differentiate a Driven solve with respect to the "
+                    "background stack's planes with the mesh nodes held: a plane "
+                    f"lies on the face of Floquet surface {surface!r}, so the face "
+                    "layer's rest has no length to move. Move the nodes with the "
+                    "plane (a node map, for example Mesh.with_nodes of nodes "
+                    "computed from its height), or keep the plane fixed "
+                    "(jax.lax.stop_gradient)."
+                )
 
     def _refuse_planes_on_held_faces(self, model: Model, wanted: Collection) -> None:
         """Refuse a wanted stack plane that lies on faces of held nodes.

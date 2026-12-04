@@ -1543,7 +1543,7 @@ class _F3Cell:
         self.layers = layers
         self.planes0 = np.array([-(F3_T0 + F3_FILM), -F3_T0])
         base = pc.f2(mesh, ports=[])
-        first = base.replace(background=gfem.Background(layers, self.planes0))
+        first = base.replace(background=gfem.Background(layers, interfaces=self.planes0))
         self.k = np.asarray(first.bloch_wave_vector("z_max", F0, theta=F3_THETA))
         ports = [
             port
