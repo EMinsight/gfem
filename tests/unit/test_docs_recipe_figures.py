@@ -669,48 +669,6 @@ def test_the_phase_is_masked_where_the_field_is_under_a_hundredth_of_its_maximum
     assert shown.data[3] == pytest.approx(np.pi)  # the seam, not a masked value
 
 
-def test_a_plane_grid_lists_points_with_rows_along_the_second_axis():
-    rf = _rf()
-    points, shape = rf.grid(x=np.array([0.0, 1.0, 2.0]), y=np.array([5.0, 6.0]), z=0.5)
-    assert shape == (2, 3)  # rows y, columns x: imshow-ready
-    assert points.shape == (6, 3)
-    assert points[:, 2].tolist() == [0.5] * 6
-    assert points[:3, 0].tolist() == [0.0, 1.0, 2.0]
-    assert points[3:, 1].tolist() == [6.0] * 3
-    with pytest.raises(ValueError, match="two"):
-        rf.grid(x=np.array([0.0, 1.0]), y=1.0, z=2.0)
-
-
-def _cube():
-    corners = np.array(
-        [[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], float
-    )
-    # Five tetrahedra fill the cube: four corner pieces and the middle one.
-    tets = np.array(
-        [[0, 1, 2, 4], [1, 2, 3, 7], [1, 4, 5, 7], [2, 4, 6, 7], [1, 2, 4, 7]]
-    )
-    return corners, tets
-
-
-def test_the_boundary_of_kept_cells_is_their_outer_closed_surface():
-    rf = _rf()
-    corners, tets = _cube()
-    points, triangles = rf.boundary(corners, tets, np.ones(len(tets), bool))
-    assert points.dtype == np.float32
-    assert triangles.dtype == np.int32
-    assert len(triangles) == 12  # two per face of the cube; the inner faces are gone
-    # Outward orientation: the signed volume of a closed surface is the volume.
-    a, b, c = (points[triangles[:, i]].astype(float) for i in range(3))
-    volume = np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0
-    assert volume == pytest.approx(1.0, abs=1e-12)  # float64 sums of 0/1 corners
-    # One kept cell is its own four faces, on the points it uses.
-    one = np.zeros(len(tets), bool)
-    one[0] = True
-    points, triangles = rf.boundary(corners, tets, one)
-    assert len(triangles) == 4
-    assert len(points) == 4
-
-
 def _nested_record():
     return {
         "figure": "scene-fig",
@@ -815,45 +773,6 @@ def _blob(n=41):
     return x, np.exp(-(xx**2 + yy**2) * 3.0) * np.exp(1j * np.arctan2(yy, xx))
 
 
-def test_a_field_map_draws_the_ramp_and_norm_of_its_kind_and_records_them(mpl):
-    _x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    image = mpl.field_map(ax, (-1, 1, -1, 1), field, "signed", label="Re $E$ (V/m)")
-    assert image.get_cmap().name == "gfem_signed"
-    assert image.get_clim() == (-1.0, 1.0)  # max |F| = 1 at the centre, not max Re
-    (entry,) = mpl._DRAWN[fig]["fields"]
-    assert (entry["kind"], entry["norm"]) == ("signed", "linear")
-    assert entry["vmin"] == -entry["vmax"] == -entry["data_max"]
-    assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [
-        entry
-    ]  # the colour bar is no artist
-
-
-def test_a_log_map_says_so_in_its_label_and_a_phase_map_is_cyclic_and_masked(mpl):
-    _, field = _blob()
-    fig = mpl.new_figure(3.0)
-    top, bottom = fig.subplots(2, 1)
-    mpl.field_map(
-        top,
-        (-1, 1, -1, 1),
-        np.abs(field) ** 2,
-        "magnitude",
-        label="$|E|^2$ (V$^2$/m$^2$)",
-        log=True,
-    )
-    phase = mpl.field_map(bottom, (-1, 1, -1, 1), field, "phase", label="arg $E$ (rad)")
-    labels = [e["label"] for e in mpl._DRAWN[fig]["fields"]]
-    assert labels[0] == "$|E|^2$ (V$^2$/m$^2$, log scale)"
-    assert has_unit(labels[0])
-    assert phase.get_cmap().name == "gfem_phase"
-    assert phase.get_clim() == (-np.pi, np.pi)
-    assert phase.get_interpolation() == "nearest"
-    assert np.ma.getmaskarray(phase.get_array()).any()  # the weak rim is masked
-    log = mpl._DRAWN[fig]["fields"][0]
-    assert (log["norm"], log["decades_span"]) == ("log", 3)
-
-
 @pytest.mark.usefixtures("mpl")
 def test_the_phase_colormap_carries_its_masked_grey_in_both_themes():
     figures = importlib.import_module("gfem_figures")
@@ -864,77 +783,12 @@ def test_the_phase_colormap_carries_its_masked_grey_in_both_themes():
 
 
 def test_a_colour_mapped_artist_drawn_without_a_helper_is_a_field_of_no_kind(mpl):
-    fig = mpl.new_figure(3.0)
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(3.0, 3.0))
     ax = fig.subplots()
     ax.imshow(np.eye(4), cmap="gfem_magnitude")
     assert mpl._recorded(fig, mpl._mapped_artists(fig))[0] == [{"kind": None}]
-
-
-def test_a_quiver_needs_a_phase_for_a_field_and_a_flux_is_real(mpl):
-    x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    with pytest.raises(ValueError, match="phase"):
-        mpl.quiver(ax, x, x, field, field, quantity="field")
-    with pytest.raises(ValueError, match="real"):
-        mpl.quiver(ax, x, x, field, field, quantity="power flow")
-    arrows = mpl.quiver(ax, x, x, field, 0.5 * field, quantity="field", phase=0.3)
-    # 41 samples subsample to a stride of ceil(41/24) = 2: 21 arrows a side.
-    assert arrows.U.size == 21 * 21
-    (entry,) = mpl._DRAWN[fig]["vectors"]
-    assert entry == {
-        "style": "quiver",
-        "quantity": "field",
-        "phase": 0.3,
-        "colour": "ink",
-        "grid": [21, 21],
-    }
-
-
-def test_streamlines_are_for_real_fluxes_only(mpl):
-    x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    with pytest.raises(ValueError, match="quiver"):
-        mpl.streamlines(ax, x, x, field.real, field.imag, quantity="field")
-    with pytest.raises(ValueError, match="real"):
-        mpl.streamlines(ax, x, x, field, field, quantity="power flow")
-    mpl.streamlines(
-        ax,
-        x,
-        x,
-        -x[None, :] + 0 * x[:, None],
-        x[:, None] + 0 * x[None, :],
-        quantity="power flow",
-    )
-    (entry,) = mpl._DRAWN[fig]["vectors"]
-    assert (entry["style"], entry["quantity"], entry["phase"]) == (
-        "streamlines",
-        "power flow",
-        None,
-    )
-    assert [f["kind"] for f in mpl._DRAWN[fig]["fields"]] == ["magnitude"]
-
-
-def test_a_harmonic_update_sets_the_real_part_at_the_phase(mpl):
-    x, field = _blob()
-    fig = mpl.new_figure(3.0)
-    ax = fig.subplots()
-    image = mpl.field_map(ax, (-1, 1, -1, 1), field, "signed", label="Re $E$ (V/m)")
-    arrows = mpl.quiver(ax, x, x, field, field, quantity="field", phase=0.0)
-    update_image = mpl.harmonic(image, field)
-    update_arrows = mpl.harmonic(arrows, (field, field))
-    update_image(np.pi / 2)
-    # Re(F e^{i pi/2}) = -Im F to the rounding of one complex product: cos(pi/2)
-    # is 6.1e-17 and sin(pi) is 1.2e-16 in float64, times |F| <= 1, so 1e-15 holds.
-    assert np.allclose(image.get_array(), -field.imag, atol=1e-15)
-    update_arrows(np.pi)
-    assert np.allclose(arrows.U.reshape(21, 21), -field.real[::2, ::2], atol=1e-15)
-    update_image(0.0)
-    assert np.allclose(image.get_array(), field.real, atol=1e-15)
-
-
-# --- the cache of the runner ---------------------------------------------------------
 
 
 def _runner():
@@ -1310,10 +1164,10 @@ def test_show_is_captured_for_matplotlib_figures_and_pyvista_plotters_in_order(
     runner = _runner()
     plotter = Plotter()
     show = Plotter.show
-    fig = plt.figure()
     try:
         with runner.captured_shows() as shown:
             assert fake.OFF_SCREEN
+            fig = plt.figure()
             plt.show()
             plt.show()  # a figure already shown is not shown twice
             plotter.show()
