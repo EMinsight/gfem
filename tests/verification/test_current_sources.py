@@ -189,28 +189,118 @@ def _sheet_power(density):
     return ETA0 * abs(density) ** 2 * (A * UM) * (B * UM) / 4
 
 
-def test_t_sheet_a_sheet_across_a_guide_launches_the_tem_wave_both_ways(tmp_path):
-    model = _guide_model(tmp_path)
+@pytest.fixture(scope="module")
+def guide(tmp_path_factory):
+    return _guide_model(tmp_path_factory.mktemp("guide"))
+
+
+def _feed():
+    """A line from plate to plate: it ends on the PEC faces."""
+    return gfem.LineCurrent(
+        "feed",
+        start=(0.11 * UM, 0.0, 0.43 * UM),
+        end=(0.11 * UM, B * UM, 0.43 * UM),
+        current=0.8 - 0.3j,
+    )
+
+
+@pytest.fixture(scope="module")
+def sheet_result(guide):
     problem = gfem.Driven(fsc.F0, excite=(), sources=_sheets(), keep_fields=True)
-    result = gfem.solve(model, problem, options=OPTIONS)
+    return gfem.solve(guide, problem, options=OPTIONS)
+
+
+@pytest.mark.parametrize("name", list(PLANES))
+def test_t_sheet_a_sheet_across_a_guide_launches_the_tem_wave_both_ways(
+    sheet_result, name
+):
+    result = sheet_result
     k = 2 * math.pi * fsc.F0 / C0
     xy = np.array([[0.11, 0.13], [0.2, 0.25], [0.04, 0.29]]) * UM
-    for name, z0 in PLANES.items():
-        density = DENSITIES[name]
-        power = float(result.emitted_power[name][0])
-        waves = [complex(result.port_wave(p, name)[0]) for p in ("end1", "end2")]
-        z = np.array([-0.7, -0.4, 0.45, 0.8]) + z0
-        points = np.array([(x, y, zz * UM) for zz in z for x, y in xy])
-        expected = np.array(
-            [
-                -ETA0 * density / 2 * np.exp(-1j * k * abs(zz * UM - z0 * UM))
-                for zz in z
-                for _ in xy
-            ]
-        )
-        field = np.asarray(result.e_field(fsc.F0, name).at(points))
-        ey = field[:, 1]
-        print("T-sheet", name, power / _sheet_power(density) - 1)
-        print("T-sheet waves", name, [abs(w) ** 2 / (power / 2) - 1 for w in waves])
-        print("T-sheet field", name, np.abs(ey / expected - 1).max())
-        print("T-sheet offaxis", name, np.abs(field[:, [0, 2]]).max() / abs(ey).max())
+    z0, density = PLANES[name] * UM, DENSITIES[name]
+    power = float(result.emitted_power[name][0])
+    waves = [complex(result.port_wave(p, name)[0]) for p in ("end1", "end2")]
+    z = (np.array([-0.7, -0.4, 0.45, 0.8]) + PLANES[name]) * UM
+    points = np.array([(x, y, zz) for zz in z for x, y in xy])
+    expected = np.repeat(
+        -ETA0 * density / 2 * np.exp(-1j * k * np.abs(z - z0)), len(xy)
+    )
+    field = np.asarray(result.e_field(fsc.F0, name).at(points))
+    exact = ETA0 * abs(density) ** 2 * (A * UM) * (B * UM) / 4
+    print("T-sheet", name, power / exact - 1)
+    print("T-sheet waves", name, [abs(w) ** 2 / (power / 2) - 1 for w in waves])
+    print("T-sheet field", name, np.abs(field[:, 1] / expected - 1).max())
+    print(
+        "T-sheet offaxis", name, np.abs(field[:, [0, 2]]).max() / np.abs(expected).max()
+    )
+
+
+# --- T-recip ------------------------------------------------------------------------
+
+
+def test_t_recip_a_line_along_mesh_edges_and_a_dipole_are_reciprocal(tmp_path):
+    mesh = gfem.Mesh.from_gmsh(_box(tmp_path / "box.msh"))
+    model = _model(mesh)
+    current = 0.8 - 0.3j
+    z_edges = np.linspace(0.2, 0.8, 4) * UM
+    line = gfem.LineCurrent(
+        "line",
+        start=(0.4 * UM, 0.6 * UM, z_edges[0]),
+        end=(0.4 * UM, 0.6 * UM, z_edges[-1]),
+        current=current,
+    )
+    r0 = np.array([0.47, 0.53, 0.56]) * UM
+    moment = np.array([0.3, -0.5, 1.0]) * 1e-30
+    dipole = gfem.ElectricDipole("probe", position=r0, moment=moment)
+    problem = gfem.Driven(fsc.F0, sources=[line, dipole], keep_fields=True)
+    result = gfem.solve(model, problem, options=OPTIONS)
+    omega = 2 * math.pi * fsc.F0
+    e_line = np.asarray(result.e_field(fsc.F0, "line").at(r0[None]))[0]
+    left = 1j * omega * (moment @ e_line)
+    xi, w = np.polynomial.legendre.leggauss(3)
+    total = 0.0
+    for a, b in zip(z_edges[:-1], z_edges[1:], strict=True):
+        z = (a + b) / 2 + (b - a) / 2 * xi
+        points = np.stack([np.full(3, 0.4 * UM), np.full(3, 0.6 * UM), z], axis=1)
+        e_probe = np.asarray(result.e_field(fsc.F0, "probe").at(points))
+        total += (b - a) / 2 * np.sum(w * e_probe[:, 2])
+    right = current * total
+    print("T-recip", abs(left / right - 1))
+    assert left == pytest.approx(right, rel=1e-8, abs=0)
+
+
+# --- port waves by reciprocity, adaptive sweep -------------------------------------
+
+
+def test_port_waves_by_reciprocity_equal_the_solved_columns(guide, sheet_result):
+    sources = [*_sheets(), _feed()]
+    solved = gfem.solve(
+        guide, gfem.Driven(fsc.F0, excite=(), sources=sources), options=OPTIONS
+    )
+    reciprocal = gfem.solve(
+        guide,
+        gfem.Driven(fsc.F0, excite=(), sources=sources, source_fields=False),
+        options=OPTIONS,
+    )
+    for source in sources:
+        for port in ("end1", "end2"):
+            a = complex(solved.port_wave(port, source.name)[0])
+            b = complex(reciprocal.port_wave(port, source.name)[0])
+            print("T-recip-ports", source.name, port, abs(a), abs(b / a - 1))
+
+
+def test_adaptive_sweep_emitted_power_equals_the_uniform_sweeps(guide):
+    sources = [*_sheets(), _feed()]
+    band = tuple(np.linspace(0.95, 1.05, 9) * fsc.F0)
+    uniform = gfem.solve(
+        guide, gfem.Driven(band, excite=(), sources=sources), options=OPTIONS
+    )
+    adaptive = gfem.solve(
+        guide,
+        gfem.Driven(band, excite=(), sources=sources, sweep="adaptive"),
+        options=OPTIONS,
+    )
+    for source in sources:
+        a = np.asarray(uniform.emitted_power[source.name])
+        b = np.asarray(adaptive.emitted_power[source.name])
+        print("T-adaptive", source.name, np.abs(b / a - 1).max())
