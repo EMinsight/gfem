@@ -273,8 +273,10 @@ F4_GATE = 1e-8
 #: Relative to the gradient's largest entry: the gradient of the finite-element
 #: S against the difference of its closed form. The cell's S differs from the
 #: Airy form by 1.6e-6 at this angle in air (the discretization of the cell
-#: itself), and the gradient inherits that error through the same exterior.
-F4_DISCRETIZATION = 1e-4
+#: itself), and the gradient inherits it through the same exterior: measured
+#: 1.3e-7 to 3.1e-6 over both polarizations and both planes, and ten times the
+#: largest is the tolerance, as for S.
+F4_DISCRETIZATION = 3e-5
 
 
 def _f4_weights(pol):
@@ -345,18 +347,10 @@ def test_the_gradient_by_the_planes_of_a_film_matches_differences(mesh, pol):
     for i in (0, 1):
         d = np.zeros(2)
         d[i] = 1.0
-        same = derivative(
-            lambda t: solved(jnp.asarray(planes0) + t * UM * jnp.asarray(d)),
-            0.0,
-            1.0,
-            h,
-        )
-        exact = derivative(
-            lambda t: closed(planes0 / UM + t * jnp.asarray(d)), 0.0, 1.0, h
-        )
+        # the steps in m and in um, the gradient and the differences per m
+        same = derivative(solved, jnp.asarray(planes0), jnp.asarray(d), h * UM)
+        exact = derivative(closed, planes0 / UM, jnp.asarray(d), h) / UM
         scale = max(abs(grad))
-        # the gradient per m against the differences per um
-        same, exact = same / UM, exact / UM
         assert abs(grad[i] - same) < F4_GATE * scale, (i, grad[i], same)
         assert abs(grad[i] - exact) < F4_DISCRETIZATION * scale, (i, grad[i], exact)
 
