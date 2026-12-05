@@ -1545,9 +1545,10 @@ def test_direct_factors_keep_reciprocity_below_the_low_frequency_floor(
     below the floor (down to k0 h = 3e-8) and lose C read from S like
     1e-16/(k0 h)^2, ungauged. The sweep factors at the first frequency and
     refactorizes at the second. Each column's computed backward error is at
-    round-off there, below the residual's rounding floor, so no column is
-    refined: a refinement step taken by one excitation's column and not the
-    other's would move S12 and S21 apart by the forward error, 3e-10."""
+    round-off there (0.7-1.2 u), so no column of the solve block is above the
+    2 u refinement floor and none is refined: a refinement step taken by one
+    excitation's column and not the other's would move S12 and S21 apart by
+    the forward error, 3e-10."""
     if factors == "sparse cholesky":
         monkeypatch.setattr(direct_backend, "pardiso_inverse", lambda *_, **__: None)
     kh = (5e-7, 1e-3)
