@@ -74,15 +74,25 @@ __all__ = [
 PARALLEL_RTOL = 1e-10
 
 
-def complex_reference(ports: Sequence[Port]) -> bool:
-    """Whether ``z_ref`` is complex: some `WavePort` has a ``voltage_path``.
+def complex_reference(ports: Sequence[Port], floquet_may_absorb: bool = False) -> bool:
+    """Whether ``z_ref`` is complex.
 
-    Its reference is its mode's complex ``Z_PV``; every other port's is
-    real (a resistance, a Floquet order's wave impedance) or NaN, so
-    ``z_ref`` stays real without one. Static: JAX needs the dtype before
-    the solve.
+    True when some `WavePort` has a ``voltage_path`` (its reference is its
+    mode's complex ``Z_PV``), or when the medium behind some Floquet surface
+    that has ports may absorb (a Floquet order's reference is then
+    :math:`1/Y`, complex). Every other port's is real (a resistance, a
+    lossless Floquet order's wave impedance) or NaN. Static: JAX needs the
+    dtype before the solve, so it reads the structure of the media, not
+    their values.
+
+    Args:
+        ports: The model's ports.
+        floquet_may_absorb: Whether a Floquet surface's medium may absorb
+            (`gfem._floquet.FloquetFace.may_absorb`).
     """
-    return any(isinstance(p, WavePort) and p.voltage_path is not None for p in ports)
+    return floquet_may_absorb or any(
+        isinstance(p, WavePort) and p.voltage_path is not None for p in ports
+    )
 
 
 def resistance(port: Port) -> float:
@@ -288,6 +298,7 @@ class PortNetwork:
     layout: DofLayout = ONE_PROCESS
     floquet: list[FloquetPortCoupling] = dataclasses.field(default_factory=list)
     lumped: AffineTerm | None = None
+    direct: np.ndarray | None = None
     deembedding: np.ndarray = dataclasses.field(init=False)
     offsets: np.ndarray = dataclasses.field(init=False)
 
@@ -423,7 +434,10 @@ class PortNetwork:
         waves = sorted((c for s in surfaces for c in s.ports), key=lambda c: c.index)
         orders = sorted((c for s in floquet for c in s.ports), key=lambda c: c.index)
         z_ref = np.zeros(
-            (n_freq, n_ports), complex if complex_reference(model.ports) else float
+            (n_freq, n_ports),
+            complex
+            if complex_reference(model.ports, any(s.may_absorb for s in floquet))
+            else float,
         )
         for i in lumped:
             z_ref[:, i] = resistance(model.ports[i])
@@ -440,6 +454,7 @@ class PortNetwork:
             layout=operator.layout or ONE_PROCESS,
             floquet=orders,
             lumped=fed_lumped,
+            direct=_direct_terms(orders, columns, n_freq),
         )
 
     def rhs(self, omega: float) -> np.ndarray:
@@ -483,14 +498,20 @@ class PortNetwork:
             sum(t.combine(np.asarray(t.coefficients(omega)).T) for t in self.outputs)
         )
 
+    def _direct(self) -> Any:
+        """The direct term of each excited column: ``(n_freq, width)``, or 1."""
+        return 1.0 if self.direct is None else self.direct
+
     def scattering(self, waves: np.ndarray) -> np.ndarray:
         """S from the outgoing waves ``(n_freq, n_ports, width)``.
 
-        Subtracts the incident wave at each excited port, then de-embeds
-        each wave port by ``exp(gamma offset)`` on its row and column.
+        Subtracts the direct term at each excited port (1: the incident wave;
+        a Floquet port over layers beyond its face has the stack's own,
+        `FloquetPortCoupling.direct`), then de-embeds each wave port by
+        ``exp(gamma offset)`` on its row and column.
         """
         s = np.array(waves, dtype=complex)
-        s[:, self.columns, range(len(self.columns))] -= 1.0
+        s[:, self.columns, range(len(self.columns))] -= self._direct()
         d = self.deembedding
         return s * d[:, :, None] * d[:, None, self.columns]
 
@@ -601,6 +622,19 @@ class PortNetwork:
         return {
             id(t.vectors): _nbytes(t.vectors) for t in (*self.excitation, *self.outputs)
         }
+
+
+def _direct_terms(
+    orders: Sequence[FloquetPortCoupling], columns: Sequence[int], n_freq: int
+) -> np.ndarray | None:
+    """``(n_freq, width)`` the direct term of each excited column, or ``None`` for 1."""
+    if not any(c.direct is not None and np.any(c.direct != 1) for c in orders):
+        return None
+    direct = np.ones((n_freq, len(columns)), complex)
+    for c in orders:
+        if c.index in columns and c.direct is not None:
+            direct[:, columns.index(c.index)] = c.direct
+    return direct
 
 
 def _nbytes(vectors: Any) -> int:

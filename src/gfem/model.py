@@ -41,13 +41,13 @@ from gfem._curved import refuse_model as refuse_curved
 from gfem._dim2 import refuse_model
 from gfem._domain import EMDomain, em_domain, enclosed_entities, physics_of
 from gfem._floquet import (
+    C0,
     FloquetFace,
     check_medium_fixed,
     floquet_face,
     floquet_surfaces,
     propagating_orders,
     surface_lead,
-    wavenumber,
 )
 from gfem._materials import (
     Debye,
@@ -78,7 +78,7 @@ from gfem._pml import (
     missing_background,
 )
 from gfem._sheet import SheetField
-from gfem.errors import RegionNotFoundError
+from gfem.errors import NonDifferentiableError, RegionNotFoundError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -807,16 +807,32 @@ class Model:
         return floquet_face(self, surface, f"{owner}: surface {surface!r}")
 
     def bloch_wave_vector(
-        self, surface: str, frequency: float, *, theta: float, phi: float = 0.0
+        self,
+        surface: str,
+        frequency: float,
+        *,
+        theta: float,
+        phi: float = 0.0,
+        polarization: str | None = None,
     ) -> tuple[float, float, float] | jax.Array:
         r"""The Bloch wave vector of a plane wave incident through a face, rad/m.
 
         :math:`k_0 n \sin\theta\, (\cos\phi\, \hat e_1 + \sin\phi\, \hat e_2)`,
         with :math:`n = \sqrt{\varepsilon_r \mu_r}` of the medium behind
-        ``surface`` and :math:`(\hat e_1, \hat e_2)` its lattice
+        ``surface`` (the half-space medium, the last layer of the background
+        when layers lie beyond the face) and :math:`(\hat e_1, \hat e_2)` its lattice
         frame (`gfem.conventions`). Pass it as ``wave_vector`` of
         `gfem.Driven`: it is the specular order's in-plane wave vector, the
         same on every face of the cell.
+
+        Behind a transverse-isotropic half-space medium (principal axis along
+        the face normal, values :math:`\varepsilon_t, \varepsilon_n,
+        \mu_t, \mu_n`) the two polarizations have different wave numbers, so
+        the angle names a wave of one polarization (``polarization``):
+        :math:`k_0 \sin\theta / \sqrt{\sin^2\theta / D +
+        \cos^2\theta / (\varepsilon_t \mu_t)}` along the same unit
+        vector, with :math:`D = \varepsilon_t \mu_n` for ``"TE"`` (the
+        ordinary wave) and :math:`D = \varepsilon_n \mu_t` for ``"TM"``.
 
         Args:
             surface: An open face of the cell (a Floquet surface, with or
@@ -826,18 +842,24 @@ class Model:
                 :math:`|\theta| \le \pi/2`.
             phi: The azimuth from :math:`\hat e_1` toward :math:`\hat e_2`,
                 rad.
+            polarization: ``"TE"`` or ``"TM"``: required behind a
+                transverse-isotropic medium; an isotropic medium ignores it.
 
         Returns:
             ``(kx, ky, kz)`` in rad/m, in model coordinates; a float64
             ``(3,)`` array when ``theta``, ``phi`` or the medium behind the
             face is traced by JAX (it differentiates with respect to them: a
-            fixed angle held while the medium moves).
+            fixed angle held while the medium moves; behind a
+            transverse-isotropic medium only the angles, per polarization).
 
         Raises:
-            NonDifferentiableError: ``frequency`` is traced by JAX.
+            NonDifferentiableError: ``frequency`` is traced by JAX, or the
+                principal values of a transverse-isotropic medium are.
             ValueError: A non-positive frequency, an angle out of range (a
-                concrete angle only), or ``surface`` is not an open face of
-                the cell.
+                concrete angle only), ``surface`` is not an open face of
+                the cell, the medium behind it absorbs at ``frequency``, or
+                ``polarization`` is missing behind a transverse-isotropic
+                medium or is neither ``"TE"`` nor ``"TM"``.
             PortGeometryError, NotImplementedError: As for a `FloquetPort`
                 on ``surface``.
         """
@@ -856,26 +878,111 @@ class Model:
                 )
         face = self._face(surface, owner)
         e1, e2, _ = face.frame
+        if polarization not in (None, "TE", "TM"):
+            raise ValueError(
+                f"{owner}: polarization must be 'TE', 'TM' or None, got "
+                f"{polarization!r}."
+            )
+        if face.anisotropic:
+            return self._anisotropic_wave_vector(
+                face,
+                surface,
+                f,
+                theta=theta,
+                phi=phi,
+                polarization=polarization,
+                traced=traced,
+                owner=owner,
+            )
         # the medium behind the face is a uniform MaterialField's value, which
         # JAX may trace too: one expression of it and the angles
-        traced = traced or is_traced((face.eps_r, face.mu_r))
-        k = wavenumber(f, face.eps_r, face.mu_r)
+        # (behind layers, the half-space medium is their last one, a number)
+        traced = traced or (face.stack is None and is_traced((face.eps_r, face.mu_r)))
+        if face.reference_may_absorb and (
+            is_traced((face.tan_delta, face.conductivity)) or face.reference_lossy_at(f)
+        ):
+            raise ValueError(
+                f"{owner}: the half-space medium behind {surface!r} absorbs at "
+                f"{f:g} Hz, so no real angle in it sets a Bloch wave vector (the "
+                "wave in an absorbing medium is not a plane wave of real angle). "
+                "Pass the wave_vector of the incident wave directly, from the "
+                "angle in the medium the light comes from."
+            )
+        k = face.reference_wavenumber(f)
+        k = k if traced else float(np.real(k[0] if np.ndim(k) else k))
         if traced:  # one expression of the angles and the medium: JAX differentiates it
             th, ph = jnp.asarray(theta, jnp.float64), jnp.asarray(phi, jnp.float64)
             return (k * jnp.sin(th)) * (jnp.cos(ph) * e1 + jnp.sin(ph) * e2)
-        k = float(k)
         v = (k * math.sin(th)) * (math.cos(ph) * e1 + math.sin(ph) * e2)
+        return (float(v[0]), float(v[1]), float(v[2]))
+
+    @staticmethod
+    def _anisotropic_wave_vector(
+        face: FloquetFace,
+        surface: str,
+        f: float,
+        *,
+        theta: Any,
+        phi: Any,
+        polarization: str | None,
+        traced: bool,
+        owner: str,
+    ) -> tuple[float, float, float] | jax.Array:
+        """`bloch_wave_vector` behind a transverse-isotropic half-space medium."""
+        if is_traced((face.eps_r, face.mu_r, face.eps_n, face.mu_n)):
+            raise NonDifferentiableError(
+                f"{owner}: the half-space medium behind {surface!r} is "
+                "transverse-isotropic and its principal values are traced by "
+                "JAX, and their gradient is not carried; give concrete values."
+            )
+        if polarization is None:
+            raise ValueError(
+                f"{owner}: the half-space medium behind {surface!r} is "
+                "transverse-isotropic, so TE and TM waves of one angle have "
+                "different in-plane wave vectors; pass polarization='TE' or "
+                "polarization='TM'."
+            )
+        if face.may_absorb and face.lossy_at(f):
+            raise ValueError(
+                f"{owner}: the half-space medium behind {surface!r} absorbs at "
+                f"{f:g} Hz, so no real angle in it sets a Bloch wave vector (the "
+                "wave in an absorbing medium is not a plane wave of real angle). "
+                "Pass the wave_vector of the incident wave directly, from the "
+                "angle in the medium the light comes from."
+            )
+        freq = np.array([f])
+        (eps_t,), (mu_t,) = (np.real(v) for v in face.values(freq))
+        (eps_n,), (mu_n,) = (np.real(v) for v in face.normal_values(freq))
+        den = eps_t * mu_n if polarization == "TE" else eps_n * mu_t
+        k0 = 2 * math.pi * f / C0
+        e1, e2, _ = face.frame
+        if traced:  # one expression of the angles: JAX differentiates it
+            th, ph = jnp.asarray(theta, jnp.float64), jnp.asarray(phi, jnp.float64)
+            kappa = (
+                k0
+                * jnp.sin(th)
+                / jnp.sqrt(jnp.sin(th) ** 2 / den + jnp.cos(th) ** 2 / (eps_t * mu_t))
+            )
+            return kappa * (jnp.cos(ph) * e1 + jnp.sin(ph) * e2)
+        th, ph = float(theta), float(phi)
+        kappa = (
+            k0
+            * math.sin(th)
+            / math.sqrt(math.sin(th) ** 2 / den + math.cos(th) ** 2 / (eps_t * mu_t))
+        )
+        v = kappa * (math.cos(ph) * e1 + math.sin(ph) * e2)
         return (float(v[0]), float(v[1]), float(v[2]))
 
     def propagating_orders(
         self, surface: str, frequency: Any, *, wave_vector: Any = None
     ) -> tuple[tuple[int, int], ...]:
-        """The diffraction orders that propagate behind a face.
+        r"""The diffraction orders that propagate behind a face.
 
         Orders (m, n) on the reciprocal lattice of the face's two pairs
         (`gfem.FloquetPort`) whose in-plane wave vector is shorter than the
         medium's wavenumber at some of the frequencies (strictly: a grazing
-        order is not listed).
+        order is not listed). In an absorbing medium an order is listed when
+        :math:`\mathrm{Re}\,\gamma^2<0`, as for the ports' rows.
 
         Args:
             surface: An open face of the cell.

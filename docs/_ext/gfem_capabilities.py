@@ -560,22 +560,40 @@ RAISES_LABELS = {
         "value per element (assign `gfem.MaterialField.uniform` to differentiate "
         "its `eps_r` and `mu_r`)"
     ),
-    "driven x loss of a Floquet port's half-space": (
+    "driven x loss of a Floquet port's half-space at zero loss": (
         "Driven S-parameters, with respect to the loss tangent or the "
-        "conductivity of the half-space behind a Floquet port (its orders are "
-        "plane waves of a lossless medium)"
+        "conductivity of the half-space medium behind a Floquet port, or to a "
+        "complex `eps_r` or `mu_r` of it, where the medium does not lose at "
+        "every frequency (it differentiates once it absorbs)"
     ),
-    "Floquet port x complex half-space": (
-        "A Floquet port with a complex `eps_r` or `mu_r` behind its face"
+    "driven x permittivity law of a Floquet port's half-space": (
+        "Driven S-parameters, with respect to the parameters of the "
+        "permittivity law of the half-space medium behind a Floquet port"
     ),
-    "Floquet port x anisotropic half-space": (
-        "A Floquet port with an anisotropic medium behind its face"
+    "driven x plane on a Floquet face with held nodes": (
+        "Driven S-parameters, with respect to the height of a background plane "
+        "that lies on a Floquet face, with the mesh nodes held (move the nodes "
+        "with the plane)"
+    ),
+    "driven x layer of a Floquet exterior at grazing": (
+        "Driven S-parameters, with respect to the planes' heights or the wave "
+        "vector, where a layer between a Floquet face and the half-space "
+        "medium is exactly at grazing for a modelled order"
+    ),
+    "Floquet port x excited port behind an absorbing half-space": (
+        "A Floquet port behind an absorbing half-space as the excited port "
+        "(light enters from another face)"
+    ),
+    "Floquet port x biaxial half-space": (
+        "A Floquet port with a medium behind its face whose values differ "
+        "across the face normal (biaxial)"
+    ),
+    "Floquet port x tilted half-space": (
+        "A Floquet port with a medium behind its face whose principal axis is "
+        "off the face normal (tilted)"
     ),
     "Floquet port x blended half-space": (
         "A Floquet port with a blended `MaterialField` behind its face"
-    ),
-    "Floquet port x dispersive half-space": (
-        "A Floquet port with a permittivity law behind its face"
     ),
     "Model.propagating_orders x traced medium behind a Floquet face": (
         "`gfem.Model.propagating_orders`, with the medium behind the face traced"
@@ -592,6 +610,28 @@ RAISES_LABELS = {
     ),
     "cell_response x traced medium behind a Floquet face": (
         "`gfem.diffraction.cell_response`, with the medium behind a face traced"
+    ),
+    "angle_sweep x transverse-isotropic half-space": (
+        "`gfem.diffraction.angle_sweep` (so `emissivity`) over a "
+        "transverse-isotropic half-space (one index per polarization)"
+    ),
+    "effective_medium x transverse-isotropic half-space": (
+        "`gfem.diffraction.effective_medium` over a transverse-isotropic half-space"
+    ),
+    "cell_response x transverse-isotropic half-space": (
+        "`gfem.diffraction.cell_response` over a transverse-isotropic half-space"
+    ),
+    "driven x fixed-angle sweep x transverse-isotropic half-space": (
+        "A fixed-angle sweep (`wave_vector_frequency`) that excites a Floquet "
+        "port behind a transverse-isotropic half-space"
+    ),
+    "driven x principal values of a transverse-isotropic half-space": (
+        "Driven S-parameters, with respect to the principal values of a "
+        "transverse-isotropic half-space behind a Floquet port"
+    ),
+    "Model.bloch_wave_vector x transverse-isotropic half-space": (
+        "`gfem.Model.bloch_wave_vector` behind a transverse-isotropic "
+        "half-space, without `polarization`"
     ),
     "driven x non-planar move of a Floquet port surface": (
         "Driven S-parameters, with respect to node coordinates that bend a "
@@ -870,7 +910,9 @@ STATUS_TEXT = {"verified": "FD-verified", "zero": "exact zero", "raises": "raise
 OUTCOMES = {"gradient", "zero", "raises", "raises on the host"}
 #: An outcome the page reads as another: a stack plane on the mesh's faces
 #: refuses its gradient on the host only when the nodes are held, and gives
-#: it (FD-verified in the matrix) when the nodes move with it.
+#: it (FD-verified in the matrix) when the nodes move with it; the loss of a
+#: Floquet port's half-space refuses it on the host only at zero loss, and
+#: gives it (FD-verified) where the medium loses at every frequency.
 CLAIMED_AS = {"raises on the host": "gradient"}
 #: How a gfem error raised in the backward pass reaches the caller.
 GRADIENT = "while the gradient is computed"
@@ -1185,8 +1227,10 @@ _VERIFIED_CLAIMS = {name: ({"gradient"},) for name in OFF_GRID} | {
     # lumped-port cells differentiate; the Floquet-port cells of the same row
     # raise until their terms are verified
     "wave_vector": ({"gradient"}, {"gradient", "raises"}),
-    # eps_r and mu_r differentiate, the loss raises, the rest is read by nothing
-    "half_space": ({"gradient", "zero", "raises"},),
+    # eps_r, mu_r and the loss differentiate; the loss is refused on the host
+    # at zero loss by S, the wave impedances and the orders' gamma, index and
+    # theta (read as a gradient, `CLAIMED_AS`); the rest is read by nothing
+    "half_space": ({"gradient", "zero"},),
 }
 
 

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import jax
 import numpy as np
 
+from gfem import _floquet
 from gfem._boundaries import (
     Port,
     lead_port,
@@ -42,7 +43,6 @@ from gfem._linalg.layout import ONE_PROCESS
 from gfem._port_section import port_section_key
 
 if TYPE_CHECKING:
-    from gfem import _floquet
     from gfem._engine.driven import DrivenOperator
     from gfem._linalg import ResolvedLinearSolver
     from gfem._pml import Stretch
@@ -334,16 +334,17 @@ class FloquetKey(NamedTuple):
         wave_vector: The operator's Bloch wave vector, rad/m, or ``None``.
         wave_vector_frequency: A fixed-angle sweep's reference frequency,
             Hz, or ``None``.
-        media: Per Floquet surface, its half-space medium
-            ``(surface, eps_r, mu_r)``: a new medium on the same mesh
-            (`gfem.Model.with_material`) gives new orders and impedances.
+        media: Per Floquet surface, the values of its half-space medium
+            (`gfem._floquet.exterior_values`): a new medium on the same mesh
+            (`gfem.Model.with_material`) gives new orders and impedances,
+            whether it changes eps_r, mu_r, a loss, a law or a thickness.
     """
 
     tolerance: float
     grid: tuple[float, ...]
     wave_vector: tuple[float, float, float] | None
     wave_vector_frequency: float | None
-    media: tuple[tuple[str, float, float], ...]
+    media: tuple[tuple[str, bytes], ...]
 
     @classmethod
     def of(
@@ -357,7 +358,7 @@ class FloquetKey(NamedTuple):
     ) -> FloquetKey:
         """The key of the order table ``table`` and its solve's settings."""
         media = tuple(
-            (surface, orders.face.eps_r, orders.face.mu_r)
+            (surface, _floquet.exterior_values(orders.face, grid))
             for surface, orders in table.items()
         )
         return cls(tolerance, grid, wave_vector, wave_vector_frequency, media)

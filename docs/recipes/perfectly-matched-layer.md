@@ -173,9 +173,9 @@ This is the remedy the {py:obj}`gfem.ObliqueAbsorberWarning` names:
 ```text
 Absorbing 'bottom' meets a plane wave at 60.0° (order (0, 0) at 299.792 THz),
 and its first-order condition reflects about 33.3% of the amplitude of such
-a wave; a gfem.FloquetPort on 'bottom' absorbs every order at any angle, and
-so does a perfectly matched layer (gfem.PML) meshed beyond it, which also
-takes a lossy or layered substrate.
+a wave; a gfem.FloquetPort on 'bottom' absorbs every order at any angle, also
+over a lossy or layered half-space medium, and so does a perfectly matched
+layer (gfem.PML) meshed beyond it.
 ```
 
 The layer spans the whole period, stretches along the non-periodic axis only

@@ -672,8 +672,9 @@ EXPECTED |= {
 # coordinates. The half-spaces behind the faces are uniform fields of air and
 # sub: their eps_r and mu_r differentiate (S, the wave impedances z_ref, and
 # the propagation constant, index and polar angle of the orders behind the
-# face), their loss is refused while tracing (the orders are plane waves of a
-# lossless medium) and their other properties are read by nothing. The
+# face), their loss (zero here) is refused on the host by every result that
+# reads it (`_zero_loss_outcome`) and their other properties are read by
+# nothing. The
 # orders' frequency, wave vector and propagating flag are constants of the
 # solve, and the incidence raises (`OUT_OF_SCOPE`), and so does a move of a
 # Floquet surface that bends it off its plane (an in-plane move and a rigid
@@ -685,6 +686,7 @@ DIFFRACTION_ORDER_OUTPUTS = (
     "wave_vector",
     "gamma",
     "propagating",
+    "reads",
     "theta",
     "phi",
 )
@@ -716,7 +718,7 @@ FLOQUET_PORT_REGION = {"R": "air", "T": "sub"}
 def _half_space_outcome(problem, out, region, prop):
     """The outcome of ``out`` against ``prop`` of a half-space behind a Floquet face."""
     if prop in ("tan_delta", "conductivity"):
-        return RAISES
+        return _zero_loss_outcome(out, region)
     if prop not in ("eps_r", "mu_r"):
         return ZERO
     if out in ("s.values", "s.z_ref"):
@@ -728,6 +730,31 @@ def _half_space_outcome(problem, out, region, prop):
     # theta is the order's polar angle: 0 at normal incidence, whatever the medium
     if FLOQUET_PORT_REGION[port[0]] == region and leaf == "theta":
         return GRADIENT if problem == "driven_floquet_bloch" else ZERO
+    return ZERO
+
+
+def _zero_loss_outcome(out, region):
+    r"""The outcome of ``out`` against the loss of a half-space that loses nothing.
+
+    Zero loss is the edge of the passive set: the rows that read grow as the
+    square root of the loss, and a propagating order's
+    :math:`\gamma^2=\kappa^2-k_0^2\varepsilon\mu` sits on the cut of its
+    root (:math:`\gamma\to i\beta` on the lossy side, :math:`-i\beta` on the
+    gain side), so every result that reads the loss refuses it on the host: S,
+    the wave impedances, and the propagation constant, index and polar angle
+    :math:`\theta=\arctan2(|\kappa|,\mathrm{Im}\,\gamma)` of the orders
+    behind the face (even at normal incidence, where :math:`\theta` jumps from
+    0 to :math:`\pi` across the cut). The rest is an exact zero: an order's
+    frequency is the grid's, its wave vector
+    :math:`\kappa=\mathbf k_t+\mathbf G_{mn}` and azimuth :math:`\phi` are
+    the lattice's and the incidence's, its propagating and reads flags are
+    booleans, and the orders of the other face read the other region.
+    """
+    if out in ("s.values", "s.z_ref"):
+        return HOST_RAISES
+    port, leaf = out.removeprefix("diffraction_orders.").rsplit(".", 1)
+    if FLOQUET_PORT_REGION[port[0]] == region and leaf in ("gamma", "index", "theta"):
+        return HOST_RAISES
     return ZERO
 
 
@@ -754,7 +781,9 @@ def _wave_vector_outcome(problem, out):
     """The outcome of ``out`` against the wave vector on a Bloch cell."""
     if problem == "driven_floquet_bloch" and out.startswith("diffraction_orders."):
         leaf = out.rsplit(".", 1)[1]
-        return ZERO if leaf in ("frequency", "index", "propagating") else GRADIENT
+        return (
+            ZERO if leaf in ("frequency", "index", "propagating", "reads") else GRADIENT
+        )
     if problem == "driven_floquet_bloch" and out == "s.z_ref":
         return GRADIENT
     return GRADIENT if out == "s.values" or out.endswith("coefficients") else ZERO
@@ -4258,9 +4287,9 @@ def _out_material_of_a_floquet_half_space(request):
     model.with_material("air", gfem.MaterialField(eps_r=jnp.ones(n)))
 
 
-def _out_traced_loss_of_a_floquet_half_space(request, name):
-    # the orders are plane waves of a lossless medium: its loss has no
-    # derivative, refused while tracing (gate 2)
+def _out_zero_loss_of_a_floquet_half_space(request, name):
+    # a zero loss is the edge of the passive set, where the rows that read grow
+    # as the square root of the loss: refused on the host, in the backward pass
     model = request.getfixturevalue("floquet_cell")
     problem = gfem.Driven(frequency=pc.F1_FREQUENCY)
 
@@ -4269,7 +4298,7 @@ def _out_traced_loss_of_a_floquet_half_space(request, name):
         m = model.with_material("air", dataclasses.replace(field, **{name: x}))
         return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
 
-    jax.make_jaxpr(jax.grad(objective))(0.01)
+    jax.grad(objective)(0.0)
 
 
 def _out_unsupported_floquet_half_space(request, material):
@@ -4279,13 +4308,86 @@ def _out_unsupported_floquet_half_space(request, material):
     model.with_material("air", material(model))
 
 
-def _complex_field(_model):
-    # e^{+i omega t}: a lossy eps_r has a negative imaginary part
-    return gfem.MaterialField(eps_r=1.0 - 0.1j)
+def _lossy_sub(model):
+    return model.with_material("sub", gfem.Material(eps_r=2.25, tan_delta=0.1))
 
 
-def _anisotropic_field(_model):
-    return gfem.MaterialField(eps_r=np.array([1.0, 1.0, 2.0]), axes=np.eye(3))
+def _out_law_parameter_of_a_floquet_half_space(request):
+    # a dispersive half-space medium follows its law at every frequency: the
+    # law's parameters have no derivative of the orders, refused while tracing
+    model = request.getfixturevalue("floquet_cell")
+    problem = gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["R_TE"])
+    law = gfem.PermittivityLaw(
+        eps_inf=2.25,
+        terms=(
+            gfem.Lorentz(
+                delta_eps=0.5, resonance_frequency=10 * pc.F1_FREQUENCY, damping=1e12
+            ),
+        ),
+    )
+
+    def objective(law):
+        m = model.with_material("sub", gfem.Material(eps_r=law))
+        return jnp.sum(jnp.abs(gfem.solve(m, problem).s.values) ** 2)
+
+    jax.make_jaxpr(jax.grad(objective))(law)
+
+
+def _out_excited_port_behind_an_absorbing_half_space(request):
+    # the bottom port sits behind the absorbing substrate: it only reads
+    model = _lossy_sub(request.getfixturevalue("floquet_cell"))
+    gfem.solve(model, gfem.Driven(frequency=pc.F1_FREQUENCY, excite=["T_TE"]))
+
+
+def _out_plane_on_a_floquet_face_with_held_nodes(request):
+    # a plane at the face's height leaves the face layer's rest no length to
+    # move: the nodes must move with the plane
+    model = request.getfixturevalue("floquet_cell")
+    k = model.bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.3)
+
+    def objective(planes):
+        layered = model.replace(
+            background=gfem.Background(
+                [gfem.Material(), model.materials["sub"]], interfaces=planes
+            )
+        )
+        problem = gfem.Driven(frequency=pc.F1_FREQUENCY, wave_vector=k, excite=["R_TE"])
+        return jnp.sum(jnp.abs(gfem.solve(layered, problem).s.values))
+
+    jax.grad(objective)(jnp.asarray([0.0]))
+
+
+def _out_layer_of_a_floquet_exterior_at_grazing(request):
+    # kappa = k0 / 2 and a film of eps 1/4: gamma^2 = kappa^2 - k0^2 eps is
+    # exactly 0 (every operation is a scaling by a power of 2)
+    model = request.getfixturevalue("floquet_cell")
+    k0 = 2 * math.pi * pc.F1_FREQUENCY / pc.C0
+    k = jnp.asarray([0.5 * k0, 0.0, 0.0])
+    materials = [
+        gfem.Material(),
+        gfem.Material(eps_r=0.25),
+        model.materials["sub"],
+    ]
+
+    def objective(planes):
+        layered = model.replace(
+            background=gfem.Background(materials, interfaces=planes)
+        )
+        problem = gfem.Driven(frequency=pc.F1_FREQUENCY, wave_vector=k, excite=["R_TE"])
+        return jnp.sum(jnp.abs(gfem.solve(layered, problem).s.values))
+
+    jax.grad(objective)(jnp.asarray([-2e-7, -1e-7]))
+
+
+def _biaxial_field(_model):
+    return gfem.MaterialField(eps_r=np.array([1.0, 2.0, 3.0]), axes=np.eye(3))
+
+
+def _tilted_field(_model):
+    # the optic axis 0.3 rad off the face normal: it couples the polarizations
+    c, s = np.cos(0.3), np.sin(0.3)
+    axes = np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
+    return gfem.MaterialField(eps_r=np.array([1.0, 1.0, 2.0]), axes=axes)
 
 
 def _blended_field(model):
@@ -4304,6 +4406,44 @@ def _law_material(_model):
             terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
         )
     )
+
+
+def _uniaxial_cell(request):
+    """F1 with a transverse-isotropic medium (optic axis the normal) behind z_max."""
+    model = request.getfixturevalue("floquet_cell")
+    medium = gfem.Material(eps_r=(1.0, 1.0, 2.0))
+    return model.with_material("air", medium)
+
+
+def _out_transverse_isotropic_helper(request, call):
+    call(_uniaxial_cell(request))
+
+
+def _out_fixed_angle_sweep_of_a_transverse_isotropic_half_space(request):
+    model = _uniaxial_cell(request)
+    k = model.bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.2, polarization="TE")
+    problem = gfem.Driven(
+        frequency=[pc.F1_FREQUENCY, 1.05 * pc.F1_FREQUENCY],
+        wave_vector=k,
+        wave_vector_frequency=pc.F1_FREQUENCY,
+        excite=["R_TE"],
+    )
+    gfem.solve(model, problem)
+
+
+def _out_principal_values_of_a_transverse_isotropic_half_space(request):
+    model = request.getfixturevalue("floquet_cell")
+
+    def objective(e):
+        field = gfem.MaterialField(eps_r=jnp.stack([e, e, 2 * e]), axes=np.eye(3))
+        model.with_material("air", field)
+        return e
+
+    jax.grad(objective)(1.0)
+
+
+def _out_bloch_wave_vector_without_polarization(request):
+    _uniaxial_cell(request).bloch_wave_vector("z_max", pc.F1_FREQUENCY, theta=0.2)
 
 
 def _out_traced_floquet_half_space_helper(request, call):
@@ -5252,13 +5392,50 @@ OUT_OF_SCOPE = [
         ),
     ),
     (
-        "driven x loss of a Floquet port's half-space",
-        lambda request: _out_traced_loss_of_a_floquet_half_space(request, "tan_delta"),
+        "driven x loss of a Floquet port's half-space at zero loss",
+        lambda request: _out_zero_loss_of_a_floquet_half_space(request, "tan_delta"),
+        HOST,
+        (
+            r"NonDifferentiableError: the tan_delta of region 'air', the "
+            r"half-space behind Floquet surface 'z_max', has no derivative where "
+            r"the medium does not lose at every frequency"
+        ),
+    ),
+    (
+        "driven x permittivity law of a Floquet port's half-space",
+        _out_law_parameter_of_a_floquet_half_space,
         gfem.NonDifferentiableError,
         (
-            r"model\.materials\['air'\]\.tan_delta: region 'air' is the half-space "
-            r"behind Floquet surface 'z_max', which stays lossless in this version"
+            r"the permittivity law of a medium behind a Floquet port has "
+            r"parameters traced by JAX: their gradients are not available in "
+            r"this version"
         ),
+    ),
+    (
+        "driven x plane on a Floquet face with held nodes",
+        _out_plane_on_a_floquet_face_with_held_nodes,
+        HOST,
+        (
+            r"NonDifferentiableError: gfem cannot differentiate a Driven solve "
+            r"with respect to the background stack's planes with the mesh nodes "
+            r"held: a plane lies on the face of Floquet surface 'z_min'"
+        ),
+    ),
+    (
+        "driven x layer of a Floquet exterior at grazing",
+        _out_layer_of_a_floquet_exterior_at_grazing,
+        HOST,
+        (
+            r"NonDifferentiableError: the derivative of the layered exterior of "
+            r"surface 'z_min' cannot be taken here: the diffraction order \(0, 0\) "
+            r"is exactly grazing \(gamma = 0\) in layer 0"
+        ),
+    ),
+    (
+        "Floquet port x excited port behind an absorbing half-space",
+        _out_excited_port_behind_an_absorbing_half_space,
+        ValueError,
+        r"cannot be excited: the medium behind 'z_min' absorbs",
     ),
     *(
         (
@@ -5271,28 +5448,28 @@ OUT_OF_SCOPE = [
         )
         for what, make, error, match in (
             (
-                "complex",
-                _complex_field,
+                "biaxial",
+                _biaxial_field,
                 NotImplementedError,
-                r"region 'air' behind it has a complex eps_r\.",
+                (
+                    r"region 'air' behind it has eps_r with different values across "
+                    r"the face normal\."
+                ),
             ),
             (
-                "anisotropic",
-                _anisotropic_field,
+                "tilted",
+                _tilted_field,
                 NotImplementedError,
-                r"region 'air' behind it has anisotropic eps_r or mu_r\.",
+                (
+                    r"region 'air' behind it has a principal axis of eps_r that is not "
+                    r"along the face normal\."
+                ),
             ),
             (
                 "blended",
                 _blended_field,
                 NotImplementedError,
                 r"region 'air' behind it has a blended MaterialField\.",
-            ),
-            (
-                "dispersive",
-                _law_material,
-                NotImplementedError,
-                r"region 'air' behind it has a permittivity law\.",
             ),
         )
     ),
@@ -5333,6 +5510,48 @@ OUT_OF_SCOPE = [
         ),
         gfem.NonDifferentiableError,
         r"cell_response: the cell's design is traced by JAX",
+    ),
+    *(
+        (
+            f"{who} x transverse-isotropic half-space",
+            lambda request, call=call: _out_transverse_isotropic_helper(request, call),
+            NotImplementedError,
+            (
+                rf"{who}: the half-space medium behind surface 'z_max' "
+                r"\(region 'air'\) is transverse-isotropic"
+            ),
+        )
+        for who, call in (
+            (
+                "angle_sweep",
+                lambda m: gfem.diffraction.angle_sweep(
+                    m, [pc.F1_FREQUENCY], surface="z_max", theta=[0.1]
+                ),
+            ),
+            ("effective_medium", _solved_effective_medium),
+            ("cell_response", _traced_cell_response),
+        )
+    ),
+    (
+        "driven x fixed-angle sweep x transverse-isotropic half-space",
+        _out_fixed_angle_sweep_of_a_transverse_isotropic_half_space,
+        ValueError,
+        r"fixed-angle sweep \(wave_vector_frequency\).*transverse-isotropic",
+    ),
+    (
+        "driven x principal values of a transverse-isotropic half-space",
+        _out_principal_values_of_a_transverse_isotropic_half_space,
+        gfem.NonDifferentiableError,
+        (
+            r"the eps_r of the half-space medium behind a Floquet face is given as "
+            r"principal values and traced by JAX"
+        ),
+    ),
+    (
+        "Model.bloch_wave_vector x transverse-isotropic half-space",
+        _out_bloch_wave_vector_without_polarization,
+        ValueError,
+        r"pass polarization='TE' or polarization='TM'",
     ),
     (
         "driven x non-planar move of a Floquet port surface",

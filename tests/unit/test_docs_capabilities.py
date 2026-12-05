@@ -377,7 +377,7 @@ def test_raising_cells_name_their_error(derived):
 
 def test_raises_list_is_the_out_of_scope_rows_off_the_grid(derived):
     rows = {r["key"]: r for r in derived["raises"]}
-    assert len(rows) == 102
+    assert len(rows) == 111
     assert rows["design in the far-field layer"]["error"] == "ValueError"
     fit = rows["fit_rational under jax.grad"]
     assert fit["error"] == "NonDifferentiableError"
@@ -448,11 +448,27 @@ HALF_SPACE_RAISES = {
     "driven x per-element material of a Floquet port's half-space": (
         "NotImplementedError"
     ),
-    "driven x loss of a Floquet port's half-space": "NonDifferentiableError",
-    "Floquet port x complex half-space": "NotImplementedError",
-    "Floquet port x anisotropic half-space": "NotImplementedError",
+    "driven x loss of a Floquet port's half-space at zero loss": (
+        "NonDifferentiableError"
+    ),
+    "driven x permittivity law of a Floquet port's half-space": (
+        "NonDifferentiableError"
+    ),
+    "driven x plane on a Floquet face with held nodes": "NonDifferentiableError",
+    "driven x layer of a Floquet exterior at grazing": "NonDifferentiableError",
+    "Floquet port x excited port behind an absorbing half-space": "ValueError",
+    "Floquet port x biaxial half-space": "NotImplementedError",
+    "Floquet port x tilted half-space": "NotImplementedError",
+    "driven x fixed-angle sweep x transverse-isotropic half-space": "ValueError",
+    "driven x principal values of a transverse-isotropic half-space": (
+        "NonDifferentiableError"
+    ),
+    "Model.bloch_wave_vector x transverse-isotropic half-space": "ValueError",
     "Floquet port x blended half-space": "NotImplementedError",
-    "Floquet port x dispersive half-space": "NotImplementedError",
+    **{
+        f"{who} x transverse-isotropic half-space": "NotImplementedError"
+        for who in ("angle_sweep", "effective_medium", "cell_response")
+    },
     **{
         f"{who} x traced medium behind a Floquet face": "NonDifferentiableError"
         for who in (

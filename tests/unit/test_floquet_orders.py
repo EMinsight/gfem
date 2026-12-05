@@ -12,12 +12,15 @@ codec. The cells are `structured_meshes.periodic_cell` boxes in um, 1.2 x
 
 import dataclasses
 import math
+import re
 import warnings
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants as const
+import scipy.linalg
 import structured_meshes as sm
 
 import gfem
@@ -121,7 +124,7 @@ def test_gamma_is_i_beta_when_propagating_alpha_when_evanescent_and_zero_at_graz
         a2=(0, AY, 0),
         eps_r=1.0,
     )
-    gamma = rows.gamma[0]
+    gamma = rows.gamma[0, :, 0]
     assert gamma[0] == 0
     assert gamma[1].imag == 0
     assert gamma[1].real > 0
@@ -135,13 +138,13 @@ def test_gamma_is_i_beta_when_propagating_alpha_when_evanescent_and_zero_at_graz
         gamma[2].imag, math.sqrt(k**2 - (k - 2 * np.pi / AX) ** 2), rtol=1e-12
     )
     # strictly: a grazing order does not propagate
-    assert rows.propagating[0].tolist() == [False, False, True]
-    assert rows.theta[0, 0] == np.pi / 2
+    assert rows.propagating[0, :, 0].tolist() == [False, False, True]
+    assert rows.theta[0, 0, 0] == np.pi / 2
     assert rows.phi[0, 0] == 0.0
-    assert np.isnan(rows.theta[0, 1])
+    assert np.isnan(rows.theta[0, 1, 0])
     assert np.isnan(rows.phi[0, 1])
     np.testing.assert_allclose(
-        rows.theta[0, 2], math.asin(abs(k - 2 * np.pi / AX) / k), rtol=1e-12
+        rows.theta[0, 2, 0], math.asin(abs(k - 2 * np.pi / AX) / k), rtol=1e-12
     )
     assert rows.phi[0, 2] == 0.0
 
@@ -380,23 +383,79 @@ def test_the_order_table_holds_the_modelled_and_declared_orders(mesh):
     assert again.orders == top.orders
 
 
-def test_the_cap_warning_names_the_surface_and_the_distance_to_move_it_to(mesh):
+def _cap_warning(table, order):
+    with pytest.warns(gfem.FloquetOrderCapWarning) as record:
+        fl.warn_order_cap(table, 1e-4, order)
+    assert len(record) == 1
+    return str(record[0].message)
+
+
+def test_the_cap_warning_names_the_face_mesh_that_resolves_the_cut_orders(mesh):
     model = _model(mesh)
     table = fl.order_table(model, [F0], None, gfem.SolverOptions(order=1))
     cut = [s for s, t in table.items() if t.truncation.cut]
     assert cut == ["z_min"]  # 0.3 um from the slab, h = 0.28 um, order 1
-    t = table["z_min"].truncation
-    reach = math.log(1e4) / (2 * t.alpha_cap)
-    with pytest.warns(gfem.FloquetOrderCapWarning) as record:
-        fl.warn_order_cap(table, 1e-4)
-    assert len(record) == 1
-    text = str(record[0].message)
+    t, face = table["z_min"].truncation, table["z_min"].face
+    text = _cap_warning(table, 1)
     assert text.startswith("Floquet surface 'z_min': its face mesh resolves")
-    assert f"Move 'z_min' out to {reach:.3g} m" in text
-    assert "or refine the mesh of 'z_min'" in text
+    found = re.search(
+        r"[Rr]efine the mesh of 'z_min' to triangles no longer than (\S+) m", text
+    )
+    assert found is not None, text
+    h = float(found[1])
+    # the edge it names gives a cap that reaches every order the rule keeps ...
+    b1, b2 = face.reciprocal
+    cap = fl.order_cap(b1, b2, h, 1)
+    assert all(abs(m) <= cap[0] and abs(n) <= cap[1] for m, n in t.cut)
+    # ... and is the longest that does, rounded down to the three digits it
+    # prints: below the bound by less than one unit of the third digit, which
+    # is at most 1e-2 of it (a leading digit 1)
+    needed = [max(abs(o[i]) for o in (*t.orders, *t.cut)) for i in (0, 1)]
+    bound = min(
+        math.pi / (float(np.linalg.norm(b)) * m)
+        for b, m in zip((b1, b2), needed, strict=True)
+        if m
+    )
+    assert bound * (1 - 1e-2) <= h <= bound < face.h_face
+
+
+def test_the_cap_warning_moves_the_face_to_a_tenth_of_the_tolerance(mesh):
+    model = _model(mesh)
+    table = fl.order_table(model, [F0], None, gfem.SolverOptions(order=1))
+    t, face = table["z_min"].truncation, table["z_min"].face
+    text = _cap_warning(table, 1)
+    found = re.search(
+        r"or move 'z_min' out to (\S+) m from the nearest structure", text
+    )
+    assert found is not None, text
+    # where the round trip of the orders past the cap, weight e^{-2 alpha d},
+    # is a tenth of the tolerance; three printed digits round to half a unit
+    # of the third, at most 5e-3 of the value
+    reach = math.log(10 * t.weight / 1e-4) / (2 * t.alpha_cap)
+    assert float(found[1]) == pytest.approx(reach, rel=5e-3, abs=0)
+    # a move of at least ln(10) / (2 alpha) past the tolerance's own reach
+    assert reach - face.distance >= math.log(10) / (2 * t.alpha_cap)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        fl.warn_order_cap(fl.order_table(model, [F0], None, gfem.SolverOptions()), 1e-4)
+        fl.warn_order_cap(
+            fl.order_table(model, [F0], None, gfem.SolverOptions()), 1e-4, 2
+        )
+
+
+def test_a_face_at_the_structure_is_told_to_move_only(mesh):
+    # at d = 0 the rule keeps every order, so no face mesh resolves them all
+    model = _model(mesh)
+    table = fl.order_table(model, [F0], None, gfem.SolverOptions(order=1))
+    entry = table["z_min"]
+    touching = dataclasses.replace(
+        entry, face=dataclasses.replace(entry.face, distance=0.0)
+    )
+    text = _cap_warning({"z_min": touching}, 1)
+    assert "efine the mesh" not in text
+    reach = math.log(10 * entry.truncation.weight / 1e-4) / (
+        2 * entry.truncation.alpha_cap
+    )
+    assert f"Move 'z_min' out to {reach:.3g} m from the nearest structure" in text
 
 
 # --- Model helpers ----------------------------------------------------------------
@@ -582,32 +641,181 @@ def test_several_regions_behind_the_face_are_not_implemented(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("material", "what"),
+    "material",
     [
-        (gfem.Material(conductivity=1.0), "a conductivity"),
-        (gfem.Material(tan_delta=1e-3), "a loss tangent"),
-        (gfem.Material(eps_r=(1.0, 1.0, 2.0)), "anisotropic eps_r or mu_r"),
-        (
-            gfem.Material(
-                eps_r=gfem.PermittivityLaw(
-                    terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
-                )
-            ),
-            "a permittivity law",
+        gfem.Material(conductivity=1.0),
+        gfem.Material(tan_delta=1e-3),
+        gfem.Material(
+            eps_r=gfem.PermittivityLaw(
+                terms=[gfem.Drude(plasma_frequency=1e15, damping=1e13)]
+            )
         ),
     ],
+    ids=["a conductivity", "a loss tangent", "a permittivity law"],
 )
-def test_a_lossy_anisotropic_dispersive_or_field_half_space_is_not_implemented(
-    mesh, material, what
+def test_a_lossy_or_dispersive_half_space_is_admitted(mesh, material):
+    # the face takes the medium behind it, absorbing or following a law
+    model = _model(mesh, materials={**MATERIALS, "air": material})
+    face = fl.floquet_face(model, "z_max", "FloquetPort 'R' on surface 'z_max'")
+    assert face.may_absorb
+
+
+#: The principal axes of a field: the coordinate axes.
+AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+
+def _tilted(angle=0.3):
+    c, s = math.cos(angle), math.sin(angle)
+    return [[1, 0, 0], [0, c, s], [0, -s, c]]
+
+
+@pytest.mark.parametrize(
+    ("material", "why"),
+    [
+        (
+            gfem.Material(eps_r=(1.0, 2.0, 3.0)),
+            "eps_r with different values across the face normal",
+        ),
+        (
+            gfem.Material(mu_r=(1.0, 1.5, 1.5)),
+            "mu_r with different values across the face normal",
+        ),
+        (
+            gfem.Material(eps_r=(1.0, 1.0, 2.0), axes=_tilted()),
+            "a principal axis of eps_r that is not along the face normal",
+        ),
+        (
+            gfem.Material(conductivity=(0.0, 0.0, 1.0), axes=_tilted()),
+            "a principal axis of conductivity that is not along the face normal",
+        ),
+    ],
+    ids=["biaxial eps_r", "in-plane mu_r", "tilted axis", "tilted conductivity"],
+)
+def test_a_half_space_that_is_not_transverse_isotropic_about_the_normal_is_refused(
+    mesh, material, why
 ):
+    # the optic axis is the face normal, with equal in-plane values: anything
+    # else couples the polarizations and is a follow-up
     with pytest.raises(
         NotImplementedError,
-        match=rf"FloquetPort 'R' on surface 'z_max': region 'air' behind it has "
-        rf"{what}\. In this version of gfem a Floquet port needs a lossless isotropic "
-        r"material with constant real eps_r and mu_r behind its face\. Put a "
-        r"lossless layer between the face and that material\.",
+        match=r"FloquetPort 'R' on surface 'z_max': region 'air' behind it has "
+        + re.escape(why)
+        + r"\. In this version of gfem a Floquet port needs a passive material "
+        r"behind its face, isotropic or transverse-isotropic about the face "
+        r"normal: ",
     ):
         _model(mesh, materials={**MATERIALS, "air": material})
+
+
+def test_a_per_element_anisotropic_field_on_the_half_space_is_refused(mesh):
+    n = len(mesh.elements("air"))
+    field = gfem.MaterialField(eps_r=jnp.full((n, 3), 2.0), axes=AXES)
+    with pytest.raises(NotImplementedError, match="one value per element"):
+        _model(mesh, materials={**MATERIALS, "air": field})
+
+
+UNIAXIAL = {"eps_t": 2.25, "eps_n": 5.0625, "mu_t": 1.3, "mu_n": 0.8}
+
+
+def _uniaxial_face(mesh, *, as_field=False, **kw):
+    values = {**UNIAXIAL, **kw}
+    eps = (values["eps_t"], values["eps_t"], values["eps_n"])
+    mu = (values["mu_t"], values["mu_t"], values["mu_n"])
+    # a Material with equal values is isotropic; a field with axes keeps its structure
+    material = (
+        gfem.MaterialField(eps_r=jnp.asarray(eps), mu_r=jnp.asarray(mu), axes=AXES)
+        if as_field
+        else gfem.Material(eps_r=eps, mu_r=mu)
+    )
+    model = _model(mesh, materials={**MATERIALS, "air": material})
+    return fl.floquet_face(model, "z_max", "FloquetPort 'R' on surface 'z_max'")
+
+
+def test_a_transverse_isotropic_half_space_is_admitted_with_its_normal_values(mesh):
+    face = _uniaxial_face(mesh)
+    assert face.anisotropic
+    assert (face.eps_r, face.eps_n, face.mu_r, face.mu_n) == (2.25, 5.0625, 1.3, 0.8)
+    # the structure decides, not the values: a field of principal values with
+    # equal entries stays on the anisotropic path, so no refusal flips with an input
+    equal = _uniaxial_face(mesh, as_field=True, eps_n=2.25, mu_n=1.3)
+    assert equal.anisotropic
+
+
+def _det_roots(kappa, k0, p):
+    """The kz^2 of the plane waves of the uniaxial medium: the roots of the determinant.
+
+    Maxwell's curl-curl equation for E along z, with K = [k]_x for
+    k = (kappa, 0, kz), reads (K mu^-1 K + k0^2 eps) E = 0. The matrix
+    polynomial M0 + kz M1 + kz^2 M2 is linearized to a 6 x 6 pencil, whose
+    finite eigenvalues are the kz (the rank-two K leaves M2 singular).
+    """
+    eps = np.diag([p["eps_t"], p["eps_t"], p["eps_n"]]).astype(complex)
+    inv_mu = np.diag([1 / p["mu_t"], 1 / p["mu_t"], 1 / p["mu_n"]])
+
+    def cross(v):
+        return np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+
+    kx, kz = cross([kappa, 0, 0]), cross([0, 0, 1])
+    m0 = kx @ inv_mu @ kx + k0**2 * eps
+    m1 = kx @ inv_mu @ kz + kz @ inv_mu @ kx
+    m2 = kz @ inv_mu @ kz
+    eye, zero = np.eye(3), np.zeros((3, 3))
+    a = np.block([[zero, eye], [-m0, -m1]])
+    b = np.block([[eye, zero], [zero, m2]])
+    w = scipy.linalg.eig(a, b, right=False)
+    return np.sort((w[np.isfinite(w)] ** 2).real)
+
+
+@pytest.mark.parametrize(
+    "kappa_over_k0", [0.0, 0.4, 1.1, 1.45, 1.9, 2.6], ids=lambda v: f"kappa={v}k0"
+)
+def test_the_order_table_is_the_roots_of_the_plane_wave_determinant(
+    mesh, kappa_over_k0
+):
+    # gamma^2 = -kz^2 for TE and TM, in a medium where both light cones differ
+    # (sqrt(eps_t mu_n) = 1.34, sqrt(eps_n mu_t) = 2.57, sqrt(eps_t mu_t) = 1.71).
+    face = _uniaxial_face(mesh)
+    kappa = kappa_over_k0 * K0
+    rows = face.rows([(0, 0)], F0, (kappa, 0.0, 0.0))
+    got = np.sort((-(rows.gamma[0, 0] ** 2)).real)
+    # error model: the pencil has entries of size k0^2 eps_max = 5.1 k0^2 and
+    # LAPACK's eigenvalues carry a backward error of a few machine epsilons of
+    # that norm, so kz^2 is good to 1e-14 k0^2 eps_max; the table is a few
+    # operations on gamma^2, good to 1e-15 relative. 1e-13 k0^2 holds both with
+    # margin on every LAPACK flavour.
+    roots = _det_roots(kappa, K0, UNIAXIAL)
+    # each polarization appears twice (kz and -kz): take one of each
+    np.testing.assert_allclose(got, roots[::2], rtol=0, atol=1e-13 * K0**2)
+
+
+def test_the_two_polarizations_propagate_in_their_own_light_cones(mesh):
+    face = _uniaxial_face(mesh)
+    # TE cone: k0 sqrt(eps_t mu_n) = 1.342 k0, TM cone: k0 sqrt(eps_n mu_t) = 2.565 k0
+    kappa = 2.0 * K0
+    rows = face.rows([(0, 0)], F0, (kappa, 0.0, 0.0))
+    assert rows.propagating.shape == (1, 1, 2)
+    assert rows.propagating[0, 0].tolist() == [False, True]
+    assert rows.gamma.shape == rows.theta.shape == (1, 1, 2)
+    assert np.isnan(rows.theta[0, 0, 0])
+    assert rows.phi[0, 0] == 0.0
+    # the angle of the propagating wave's direction: tan(theta) = kappa / beta
+    beta = -rows.gamma[0, 0, 1].imag * -1
+    np.testing.assert_allclose(rows.theta[0, 0, 1], math.atan2(kappa, beta), rtol=1e-14)
+    # the order is modelled and propagating once, as the union of the two
+    assert (0, 0) in fl.propagating_orders(face, F0, (kappa, 0.0, 0.0))
+
+
+def test_an_equal_valued_uniaxial_medium_matches_the_isotropic_one(mesh):
+    iso = fl.floquet_face(_model(mesh), "z_max", "FloquetPort 'R' on surface 'z_max'")
+    equal = _uniaxial_face(
+        mesh, as_field=True, eps_t=1.0, eps_n=1.0, mu_t=1.0, mu_n=1.0
+    )
+    kt = (0.7 * K0, 0.0, 0.0)
+    a, b = iso.rows([(0, 0), (1, 0)], F0, kt), equal.rows([(0, 0), (1, 0)], F0, kt)
+    # the ratios of the equal values are exactly 1, so the same operations run
+    # up to the stacking: round-off only (a few ulp of gamma^2 ~ k0^2)
+    np.testing.assert_allclose(b.gamma[..., 0], a.gamma[..., 0], rtol=1e-14, atol=0)
+    np.testing.assert_allclose(b.gamma[..., 1], a.gamma[..., 0], rtol=1e-14, atol=0)
 
 
 def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):
@@ -618,7 +826,7 @@ def test_a_per_element_field_on_the_half_space_names_the_uniform_field(mesh):
         NotImplementedError,
         match=r"FloquetPort 'R' on surface 'z_max': region 'air' behind it has a "
         r"MaterialField with one value per element\. In this version of gfem a "
-        r"Floquet port needs one homogeneous lossless isotropic medium behind its "
+        r"Floquet port needs one homogeneous isotropic medium behind its "
         r"face; to differentiate with respect to that medium, assign "
         r"gfem\.MaterialField\.uniform\(region, material\), or a MaterialField "
         r"with one value of eps_r and mu_r\.",
@@ -691,3 +899,51 @@ def test_the_warning_classes_are_exported():
         assert issubclass(getattr(gfem, name), UserWarning)
         assert name in gfem.__all__
     assert "FloquetPort" in gfem.__all__
+
+
+# --- layers beyond a face --------------------------------------------------------
+
+
+def _layered(mesh, half_space, film):
+    """The cell with ``film`` over ``half_space`` beyond z_min, 0.1 um of face layer."""
+    stack = gfem.Background(
+        [half_space, film, MATERIALS["sub"]],
+        interfaces=-np.array([0.1 + 0.15, 0.1]) * UM,
+    )
+    return _model(mesh).replace(background=stack)
+
+
+def test_propagating_orders_are_those_of_the_half_space_medium(mesh):
+    dense = _layered(mesh, gfem.Material(eps_r=9.0), gfem.Material(eps_r=4.0))
+    # kappa = m / 1.2 k0 < 3 for |m| <= 3 in the eps 9 half-space medium, but
+    # < 1.5 (eps 2.25) only for |m| <= 1 in the face's own
+    assert {m for m, _ in dense.propagating_orders("z_min", F0)} == {
+        -3,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3,
+    }
+    assert {m for m, _ in _model(mesh).propagating_orders("z_min", F0)} == {-1, 0, 1}
+
+
+def test_an_order_guided_in_a_layer_is_modelled_but_does_not_propagate(mesh):
+    guide = _layered(mesh, gfem.Material(), gfem.Material(eps_r=5.76))
+    face = fl.floquet_face(guide, "z_min", "lead")
+    truncation = fl.modelled_orders(
+        face, np.array([F0]), None, tolerance=1e-4, cap=face.cap(2)
+    )
+    # kappa = 2 / 1.2 k0 = 1.67 k0 lies between the face's n = 1.5 and the
+    # guide's 2.4
+    assert {(-2, 0), (2, 0)} <= set(truncation.orders)
+    assert not {(-2, 0), (2, 0)} & set(guide.propagating_orders("z_min", F0))
+
+
+def test_a_face_without_layers_has_a_truncation_weight_of_one(mesh):
+    face = fl.floquet_face(_model(mesh), "z_min", "lead")
+    truncation = fl.modelled_orders(
+        face, np.array([F0]), None, tolerance=1e-4, cap=face.cap(2)
+    )
+    assert truncation.weight == 1.0

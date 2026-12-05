@@ -9,8 +9,9 @@ vectors, impedances, projections and de-embedding) is in it, so a wrong or
 missing one shows at 1e-8. The half-space's eps_r and mu_r (a uniform
 `gfem.MaterialField` of the region behind a Floquet surface) are checked the
 same way: they fix the orders, the absorbing weight, the excitation, the
-reading and the reference impedance. Its loss stays a constant of the solve
-(`gfem.NonDifferentiableError` while tracing), a moved node of a Floquet
+reading and the reference impedance, and so do its loss and its complex
+values wherever the medium loses at every frequency (at zero loss the
+derivative is refused on the host, by name). A moved node of a Floquet
 surface raises `gfem.PortGeometryError` on the host in the backward pass, and
 the ports' offset is a traced value whose gradient joins the wave vector's
 (checked together against differences). A traced angle of
@@ -18,6 +19,7 @@ the ports' offset is a traced value whose gradient joins the wave vector's
 """
 
 import dataclasses
+import math
 import re
 
 import jax
@@ -47,24 +49,25 @@ def _uniform(model, region, **values):
 
 @pytest.mark.parametrize(("region", "surface"), [("air", "z_max"), ("sub", "z_min")])
 @pytest.mark.parametrize("name", ["tan_delta", "conductivity"])
-def test_a_traced_loss_of_the_half_space_raises_while_tracing(
+def test_a_loss_at_zero_loss_is_refused_by_name_on_the_host(
     f1_model, region, surface, name
 ):
+    # a zero loss is the edge of the passive set: the rows that read grow as
+    # the square root of the loss, so the derivative is refused (the
+    # host-side check raises inside JAX's runtime error)
     def objective(x):
         model = _uniform(f1_model, region, **{name: x})
         return jnp.sum(jnp.abs(gfem.solve(model, PROBLEM, options=P2).s.values) ** 2)
 
     with pytest.raises(
-        gfem.NonDifferentiableError,
+        jax.errors.JaxRuntimeError,
         match=(
-            rf"model\.materials\['{region}'\]\.{name}: region '{region}' is the "
-            rf"half-space behind Floquet surface '{surface}', which stays lossless "
-            r"in this version: its diffraction orders are plane waves of a lossless "
-            r"medium, so its loss has no derivative; build its MaterialField from "
-            r"eps_r and mu_r alone\."
+            rf"NonDifferentiableError: the {name} of region '{region}', the "
+            rf"half-space behind Floquet surface '{surface}', has no derivative "
+            r"where the medium does not lose at every frequency"
         ),
     ):
-        jax.make_jaxpr(jax.grad(objective))(0.01)
+        jax.grad(objective)(0.0)
 
 
 def test_a_uniform_field_on_the_half_space_is_admitted(f1_model):
@@ -78,7 +81,7 @@ def test_a_per_element_field_on_the_half_space_names_the_uniform_field(f1_model)
         NotImplementedError,
         match=r"FloquetPort 'R_TE' on surface 'z_max': region 'air' behind it has a "
         r"MaterialField with one value per element\. In this version of gfem a "
-        r"Floquet port needs one homogeneous lossless isotropic medium behind its "
+        r"Floquet port needs one homogeneous isotropic medium behind its "
         r"face; to differentiate with respect to that medium, assign "
         r"gfem\.MaterialField\.uniform\(region, material\), or a MaterialField "
         r"with one value of eps_r and mu_r\.",
@@ -756,6 +759,38 @@ def test_effective_medium_refuses_a_traced_medium(f1_model):
     _refuses(f1_model, call, "effective_medium")
 
 
+def test_power_balance_reads_the_orders_of_a_traced_medium_on_the_host(f1_model):
+    # which orders propagate depends on the medium's value: the completeness
+    # check runs on the host, with the values JAX gives it
+    def absorptance(x):
+        model = _uniform(f1_model, "air", eps_r=x)
+        result = gfem.solve(model, PROBLEM, options=P2)
+        balance = dif.power_balance(result, "z_max", polarization="TE", model=model)
+        return jnp.sum(balance.absorptance)
+
+    value, grad = jax.value_and_grad(absorptance)(1.0)
+    eager = dif.power_balance(
+        gfem.solve(f1_model, PROBLEM, options=P2),
+        "z_max",
+        polarization="TE",
+        model=f1_model,
+    ).absorptance
+    # the traced forward is the Material forward to CROSS relative on S, and
+    # A = 1 - sum |S|^2 over four rows of modulus at most one moves by at most
+    # 2 x 4 x CROSS
+    assert float(value) == pytest.approx(float(eager[0]), rel=0, abs=8 * CROSS)
+    assert math.isfinite(float(grad))
+    # eps 7 in the air: lambda / sqrt(7) = 0.378 um is below the 0.4 um period,
+    # so the first orders propagate there, without ports
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=re.escape(
+            "power_balance: Diffraction order (-1, 0) TE and TM on 'z_max'"
+        ),
+    ):
+        jax.value_and_grad(absorptance)(7.0)
+
+
 PROBLEM_BOTH = gfem.Driven([F0], excite=list(EXCITE))
 
 
@@ -846,7 +881,7 @@ def _grazing_frequency(model):
             for _ in range(steps):
                 trial = np.nextafter(trial, sign * np.inf)
             table = _floquet.order_table(model, [trial], None, SERIAL)["z_max"]
-            if table.rows.gamma[0, table.orders.index((1, 0))] == 0:
+            if table.rows.gamma[0, table.orders.index((1, 0)), 0] == 0:
                 return float(trial)
     raise AssertionError("no float frequency grazes")  # pragma: no cover
 
@@ -1021,3 +1056,709 @@ def test_differentiating_the_slope_again_raises(tmp_path_factory):
     assert np.isfinite(float(jax.grad(objective)(1.0)))
     with pytest.raises(Exception):  # noqa: B017 - the exception type is not part of the contract
         jax.grad(jax.grad(objective))(1.0)
+
+
+# --- the orders of a traced loss carry the loss --------------------------------------
+
+#: Silicon behind the "z_min" face of a flat cell: eps 11.7, 30 degrees from the air.
+SI_EPS = 11.7
+SI_THETA = math.radians(30.0)
+
+
+@pytest.fixture(scope="module")
+def si_mesh(tmp_path_factory):
+    layers = [("si", 0.3, 6), ("air", 0.3, 3)]
+    return pc.flat_cell_mesh(tmp_path_factory.mktemp("si_cell"), layers, 4)
+
+
+def _si_cell(mesh, eps=SI_EPS, phi=0.0, **loss):
+    """``(model, problem)``: air over silicon with every modelled order declared."""
+    bare = gfem.Model(
+        mesh,
+        materials={"si": gfem.Material(eps_r=eps, **loss), "air": gfem.Material()},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+        ports=[],
+    )
+    k = bare.bloch_wave_vector("z_max", F0, theta=SI_THETA, phi=phi)
+    ports = [
+        port
+        for surface in ("z_max", "z_min")
+        for port in gfem.diffraction.floquet_ports(
+            bare, surface, F0, wave_vector=k, options=P2
+        )
+    ]
+    problem = gfem.Driven(
+        [F0],
+        wave_vector=k,  # ty: ignore[invalid-argument-type]
+        excite=["z_max (0, 0) TE"],
+    )
+    return bare.replace(ports=ports), problem
+
+
+#: The loss leaves of a uniform field and a value of each that makes the silicon
+#: absorb: eps'' = tan_delta eps_r = 0.585, and sigma / (eps_0 omega) = 0.06.
+LOSS_LEAVES = {"tan_delta": 0.05, "conductivity": 1e3}
+
+
+@pytest.mark.parametrize("name", list(LOSS_LEAVES))
+def test_the_orders_of_a_traced_loss_carry_the_loss(si_mesh, name):
+    value = LOSS_LEAVES[name]
+    model, problem = _si_cell(si_mesh, **{name: value})
+    held = gfem.solve(model, problem, options=P2).diffraction_orders
+
+    def traced(x):
+        m = _uniform(model, "si", **{name: x})
+        return gfem.solve(m, problem, options=P2).diffraction_orders
+
+    jitted = jax.jit(traced)(value)
+    assert held.keys() == jitted.keys()
+    seen = set()
+    for port, want in held.items():
+        got = jitted[port]
+        # the same square roots of the same operands on NumPy and on XLA: a few
+        # ulps (2.2e-16) of |gamma^2| / (|kappa|^2 + |k|^2) at worst a factor
+        # 10 of conditioning, so 1e-12 leaves 400x
+        for field in ("index", "gamma", "wave_vector", "theta", "phi"):
+            np.testing.assert_allclose(
+                np.asarray(getattr(got, field)),
+                np.asarray(getattr(want, field)),
+                rtol=1e-12,
+                atol=0,
+                err_msg=f"{port}.{field}",
+            )
+        np.testing.assert_array_equal(got.propagating, want.propagating)
+        np.testing.assert_array_equal(got.reads, want.reads)
+        seen.add(bool(np.asarray(want.reads)[0]) and port.startswith("z_min"))
+    # the silicon's index is complex: the leaves are not the lossless ones
+    index = jitted["z_min (0, 0) TE"].index
+    assert np.asarray(index).ravel()[0].imag < -1e-3
+    assert True in seen
+
+
+@pytest.mark.parametrize("name", list(LOSS_LEAVES))
+def test_the_orders_of_a_traced_loss_differentiate_with_the_loss(si_mesh, name):
+    # eps = eps_r (1 - i tan_delta) - i sigma / (eps_0 omega), so with
+    # gamma = sqrt(kappa^2 - k0^2 eps) and n = sqrt(eps)
+    # d gamma / d eps = -k0^2 / (2 gamma) and d n / d eps = 1 / (2 n), times
+    # d eps / d tan_delta = -i eps_r or d eps / d sigma = -i / (eps_0 omega).
+    value = LOSS_LEAVES[name]
+    model, problem = _si_cell(si_mesh, **{name: value})
+    k0 = 2 * np.pi * F0 / const.c
+    kappa = float(np.linalg.norm(np.asarray(problem.wave_vector)))
+    deps = (
+        -1j * SI_EPS
+        if name == "tan_delta"
+        else -1j / (const.epsilon_0 * 2 * np.pi * F0)
+    )
+    eps = (
+        SI_EPS * (1 - 1j * LOSS_LEAVES["tan_delta"])
+        if name == "tan_delta"
+        else (SI_EPS - 1j * value / (const.epsilon_0 * 2 * np.pi * F0))
+    )
+    gamma = np.sqrt(kappa**2 - k0**2 * eps + 0j)
+    want = {
+        "gamma": -(k0**2) / (2 * gamma) * deps,
+        "index": 1 / (2 * np.sqrt(eps)) * deps,
+    }
+
+    def leaf(x, field):
+        m = _uniform(model, "si", **{name: x})
+        order = gfem.solve(m, problem, options=P2).diffraction_orders["z_min (0, 0) TE"]
+        return jnp.ravel(getattr(order, field))[0]
+
+    for field, expected in want.items():
+        # JAX's gradient of a real function of a complex output is
+        # Re(ct dy/dx) with ct = 1 or -i: the real and imaginary parts
+        re = jax.grad(lambda x, f=field: jnp.real(leaf(x, f)))(value)
+        im = jax.grad(lambda x, f=field: jnp.imag(leaf(x, f)))(value)
+        # a few multiplications and one division on O(1)-conditioned operands
+        # (|gamma|^2 / |kappa^2 - k^2| = 1): 1e-12 leaves a few hundred ulps
+        assert float(re) == pytest.approx(expected.real, rel=1e-12, abs=0)
+        assert float(im) == pytest.approx(expected.imag, rel=1e-12, abs=0)
+
+
+#: The parts of the transmitted order a loss leaf moves: gamma (attenuation and
+#: phase), the complex index and the polar angle.
+ORDER_PARTS = (
+    ("gamma", jnp.real),
+    ("gamma", jnp.imag),
+    ("index", jnp.real),
+    ("index", jnp.imag),
+    ("theta", jnp.real),
+)
+
+
+@pytest.mark.parametrize("name", list(LOSS_LEAVES))
+def test_the_orders_of_a_lossy_half_space_match_differences_in_its_loss(si_mesh, name):
+    # Inside the lossy set the orders are smooth in the loss. With
+    # u = tan_delta + sigma / (eps_0 omega eps_r), gamma^2 = kappa^2 -
+    # k0^2 eps_r (1 - i u) vanishes at u = -i (1 - sin^2(theta) / eps_r)
+    # (kappa = k0 sin(theta) from the air), and the index sqrt(eps_r (1 - i u))
+    # branches at u = -i: L = 1 - sin^2(30 deg) / 11.7 = 0.98 in u, times
+    # eps_0 omega eps_r in sigma. theta = arctan2(|kappa|, Im gamma) is
+    # real-analytic in gamma, on the same scale. The fourth-order difference at
+    # h = 1e-3 L truncates at about (h / L)^4 |f| / |f'| <= 1e-12 * 1e3 relative
+    # (|f| / (L |f'|) is largest, about 1e3, for Re(index) and theta under the
+    # conductivity: they move as u / 4 with u = 5e-3 there), and its samples
+    # u0 +- 2h stay inside the lossy set. The orders are closed forms (no solve
+    # noise): the round-off 1.5 delta |f| / (h |f'|) with delta = 2.2e-16 is
+    # at most 3e-10. Measured at most 1.1e-10 (theta under the conductivity),
+    # the same at h / 2, so round-off; the gate 1e-8 leaves about 90x.
+    value = LOSS_LEAVES[name]
+    model, problem = _si_cell(si_mesh, **{name: value})
+    length = 1 - math.sin(SI_THETA) ** 2 / SI_EPS
+    if name == "conductivity":
+        length *= const.epsilon_0 * 2 * np.pi * F0 * SI_EPS
+    h = 1e-3 * length
+
+    def parts(x):
+        m = _uniform(model, "si", **{name: x})
+        orders = gfem.solve(m, problem, options=P2).diffraction_orders
+        order = orders["z_min (0, 0) TE"]
+        return jnp.stack(
+            [part(jnp.ravel(getattr(order, leaf))[0]) for leaf, part in ORDER_PARTS]
+        )
+
+    grads = np.asarray(jax.jacrev(parts)(value))
+    samples = [np.asarray(parts(value + k * h)) for k in (-2, -1, 1, 2)]
+    fd = (8 * (samples[2] - samples[1]) - (samples[3] - samples[0])) / (12 * h)
+    for (leaf, part), got, want in zip(ORDER_PARTS, grads, fd, strict=True):
+        what = f"{part.__name__}({leaf})"
+        # every part moves with the loss: none is a dropped dependence
+        assert abs(want) > 0, what
+        assert got == pytest.approx(want, rel=1e-8, abs=0), what
+
+
+@pytest.mark.parametrize("leaf", ["gamma", "index", "theta"])
+def test_the_orders_refuse_a_loss_at_zero_loss_by_name_on_the_host(f1_model, leaf):
+    # At zero loss a propagating order's gamma^2 = kappa^2 - k0^2 eps sits on the
+    # cut of its root: i beta on the lossy side, -i beta on the gain side, so
+    # gamma and theta = arctan2(|kappa|, Im gamma) (0 or pi at normal
+    # incidence) jump; the index differentiates two-sidedly but reads the loss
+    # like them. Each is refused, never a silent zero.
+    def objective(x):
+        model = _uniform(f1_model, "sub", tan_delta=x)
+        order = gfem.solve(model, PROBLEM, options=P2).diffraction_orders["T_TE"]
+        return jnp.sum(jnp.real(jnp.asarray(getattr(order, leaf))))
+
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=(
+            r"NonDifferentiableError: the tan_delta of region 'sub', the "
+            r"half-space behind Floquet surface 'z_min', has no derivative "
+            r"where the medium does not lose at every frequency"
+        ),
+    ):
+        jax.grad(objective)(0.0)
+
+
+def test_a_jitted_order_refuses_a_complex_eps_at_zero_loss_by_name(f1_model):
+    # a complex eps_r moved along i leaves the passive set at zero loss too;
+    # the refusal reads the values on the host, so it holds under jax.jit
+    def objective(eps):
+        model = _uniform(f1_model, "sub", eps_r=eps)
+        order = gfem.solve(model, PROBLEM, options=P2).diffraction_orders["T_TE"]
+        return jnp.sum(jnp.imag(order.gamma))
+
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=r"NonDifferentiableError: the eps_r of region 'sub', the half-space",
+    ):
+        jax.jit(jax.grad(objective))(jnp.asarray(pc.F1_EPS_SUB + 0j))
+
+
+# --- a lossy half-space medium against fourth-order differences ---------------------
+
+#: T1's silicon, eps = 18.4246 (1 - i tan_delta) with eps'' = 0.6242.
+T1_EPS = 18.4246
+T1_TAN = 0.6242 / T1_EPS
+#: A silicon-like half-space medium under F2: eps_r 11.7 with a loss tangent
+#: and a conductivity (eps'' = 11.7 * 0.05 + sigma / (eps_0 omega) = 0.585 + 0.06).
+F2_SI: dict[str, float] = {"eps_r": 11.7, "tan_delta": 0.05, "conductivity": 1e3}
+#: The same medium as one complex permittivity (a complex leaf).
+F2_SI_COMPLEX = 11.7 - 0.6j
+#: Oblique, conical incidence from the air (rad) on both cells.
+LOSSY_THETA, LOSSY_PHI = math.radians(30.0), math.radians(20.0)
+
+
+class _LossyCell:
+    """A cell behind a lossy half-space medium: S of the declared orders.
+
+    ``build(x)`` gives the ``(model, in-plane wave vector)`` of the input
+    ``x``. The functionals are a real part and a power of S with fixed random
+    weights, the cost of one solve shared between them.
+    """
+
+    def __init__(self, model, k, *, excite, frequency, fixed_angle=False):
+        self.model = model
+        self.k = np.asarray(k)[:2]
+        self.excite, self.frequency, self.fixed_angle = excite, frequency, fixed_angle
+        self._memo: dict = {}
+        shape = np.asarray(self._solve(model, self.k)).shape
+        rng = np.random.default_rng(11)
+        self.w = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        self.w2 = rng.standard_normal(shape)
+
+    def _solve(self, model, k):
+        problem = gfem.Driven(
+            self.frequency,
+            wave_vector=jnp.stack([k[0], k[1], 0.0 * k[0]]),  # ty: ignore[invalid-argument-type]
+            wave_vector_frequency=F0 if self.fixed_angle else None,
+            excite=self.excite,
+        )
+        return gfem.solve(model, problem, options=SERIAL).s.values
+
+    def s_at(self, build, x):
+        key = None
+        if not isinstance(x, jax.core.Tracer):  # ty: ignore[possibly-missing-submodule]
+            key = tuple(complex(c) for c in np.atleast_1d(np.asarray(x)))
+            if key in self._memo:
+                return self._memo[key]
+        s = self._solve(*build(x))
+        if key is not None:
+            self._memo[key] = s
+        return s
+
+    def functional(self, build, kind):
+        if kind == "s":
+            return lambda x: jnp.sum(jnp.real(self.w * self.s_at(build, x)))
+        return lambda x: jnp.sum(self.w2 * jnp.abs(self.s_at(build, x)) ** 2)
+
+    def tables(self, build, x):
+        """The order tables of the concrete input ``x``, and each frequency's scale."""
+        model, k = build(x)
+        scale = [f / F0 if self.fixed_angle else 1.0 for f in self.frequency]
+        ks = [(s * k[0], s * k[1], 0.0) for s in scale]
+        table = _floquet.order_table(model, self.frequency, ks, SERIAL)
+        return table, np.asarray(scale)
+
+    def orders(self, build, x):
+        table, _ = self.tables(build, x)
+        return {s: (t.orders, tuple(t.modelled)) for s, t in table.items()}
+
+
+def _kappa_length(cell, build, x):
+    """``L`` for the in-plane wave vector: ``min(k0, min |gamma|^2 / |k|)``.
+
+    The curvature scale of gamma(kappa) over the modelled orders in both
+    media, both polarizations and every frequency, in the input's units (a
+    frequency below ``F0`` at a fixed angle divides by ``f / F0``). It stays
+    finite where the medium absorbs.
+    """
+    table, scale = cell.tables(build, x)
+    best = 2 * np.pi * F0 / const.c
+    for t in table.values():
+        gamma = np.abs(t.exterior.gamma[:, t.modelled]) ** 2
+        k = np.abs(t.rows.wavenumber)[:, None, None]
+        best = min(best, float((gamma / k / scale[:, None, None]).min()))
+    return best
+
+
+def _leaf_length(cell, build, x, region, prop, *, direction=1.0):
+    r"""``L`` for a leaf of the half-space medium: the distance to its singularities.
+
+    :math:`\varepsilon` is linear in each leaf, so the leaf's complex plane
+    holds the zero of the leaf (zero loss, or zero permittivity) and the
+    light line of each modelled order, at
+    :math:`\varepsilon^\star=\kappa_t^2/(k_0^2\mu)`: a distance
+    :math:`|\varepsilon-\varepsilon^\star|/|d\varepsilon/dp|` from the leaf. An
+    interior leaf (``region`` not behind a face) has the zero only.
+    """
+    table, _ = cell.tables(build, x)
+    best = abs(complex(x))
+    for t in table.values():
+        if t.face.region != region:
+            continue
+        f = np.asarray(cell.frequency)
+        eps, mu = t.face.values(f)
+        d_eps, _ = t.face.value_tangent(prop, f, direction)
+        kappa = t.rows.wave_vector
+        kt2 = (kappa @ t.face.frame[0]) ** 2 + (kappa @ t.face.frame[1]) ** 2
+        k0 = (2 * np.pi * f / const.c)[:, None]
+        star = kt2 / (k0**2 * np.real(mu)[:, None])
+        distance = np.abs(eps[:, None] - star) / np.abs(d_eps)[:, None]
+        modelled = kt2[:, t.modelled] > 0
+        best = min(best, float(distance[:, t.modelled][modelled].min()))
+    return best
+
+
+def _check_lossy(cell, build, x0, directions, h, *, kind):
+    """Errors of the gradient against the differences at ``h`` and ``h / 2``."""
+    functional = cell.functional(build, kind)
+    grad = jax.grad(functional)(x0)
+    assert np.isfinite(np.asarray(grad)).all()
+    base = cell.orders(build, x0)
+    out = []
+    for step in (h, h / 2):
+        fd = [derivative(functional, x0, d, step) for d in directions]
+        got = [float(jnp.real(jnp.sum(jnp.asarray(grad) * d))) for d in directions]
+        scale = max(abs(v) for v in fd)
+        assert scale > 0
+        # the modelled orders are piecewise constant in the input: a stencil
+        # must not cross a change of them, which the difference would read as a jump
+        for d in directions:
+            for sign in (-2, 2):
+                assert cell.orders(build, x0 + sign * step * d) == base
+        out.append(max(abs(a - b) / scale for a, b in zip(got, fd, strict=True)))
+    return out
+
+
+def _assert_converged(errors, label):
+    """The gate at both steps, ``h`` and ``h / 2``.
+
+    The error model a t^4 + 1.5 delta / t (t = h / L, delta = 2e-15 serial)
+    gives 1.5e-12 at ``h`` and 3e-12 at ``h / 2`` for an objective that
+    changes by its own size over L. The objective here is a few tens of times
+    better conditioned than that bound's unit (the derivative of a power over
+    a sum of terms that nearly cancel), and what the two steps show is
+    round-off (measured 2.5e-11 and 1.2e-10 at worst), not truncation, which
+    would drop 16-fold with ``h``: a wrong term is flat in h near 1e-3 or more,
+    the gate is 1e-8, and both steps sit under it by two decades.
+    """
+    assert max(errors) < GATE, f"{label}: errors at h and h / 2 {errors}"
+
+
+@pytest.fixture(scope="module")
+def t1_cell(si_mesh):
+    """F1: T1's silicon behind the bottom face, oblique and conical from the air."""
+    model, problem = _si_cell(si_mesh, eps=T1_EPS, phi=LOSSY_PHI, tan_delta=T1_TAN)
+    k = np.asarray(problem.wave_vector)
+    excite = ["z_max (0, 0) TE", "z_max (0, 0) TM"]
+    return model, k, excite
+
+
+def _t1_cells(t1_cell):
+    model, k, excite = t1_cell
+    return {
+        "plain": _LossyCell(model, k, excite=excite, frequency=[F0]),
+        "fixed_angle": _LossyCell(
+            model, k, excite=excite, frequency=[F0, 0.9 * F0], fixed_angle=True
+        ),
+    }
+
+
+@pytest.mark.parametrize("kind", ["s", "power"])
+@pytest.mark.parametrize("cell", ["plain", "fixed_angle"])
+def test_the_wave_vector_gradient_over_a_lossy_silicon_matches_differences(
+    t1_cell, cell, kind
+):
+    c = _t1_cells(t1_cell)[cell]
+
+    def build(p):
+        return c.model, p
+
+    length = _kappa_length(c, build, c.k)
+    directions = [np.array([0.6, 0.8])] if cell == "fixed_angle" else [E1, E2]
+    errors = _check_lossy(c, build, c.k, directions, STEP * length, kind=kind)
+    _assert_converged(errors, f"{cell} {kind}")
+
+
+@pytest.mark.parametrize("kind", ["s", "power"])
+def test_the_real_eps_of_a_lossy_silicon_matches_differences(t1_cell, kind):
+    c = _t1_cells(t1_cell)["plain"]
+
+    def build(e):
+        return _uniform(c.model, "si", eps_r=e), c.k
+
+    length = _leaf_length(c, build, T1_EPS, "si", "eps_r")
+    errors = _check_lossy(c, build, T1_EPS, [1.0], STEP * length, kind=kind)
+    _assert_converged(errors, f"eps_r {kind}")
+
+
+@pytest.fixture(scope="module")
+def f2_lossy(f2_mesh):
+    """F2 on a silicon-like half-space medium, oblique and conical from the air."""
+    sub = gfem.Material(**F2_SI)  # ty: ignore[invalid-argument-type]
+    model = pc.f2(f2_mesh).with_material("sub", sub)
+    k = np.asarray(
+        model.bloch_wave_vector("z_max", F0, theta=LOSSY_THETA, phi=LOSSY_PHI)
+    )
+    return _LossyCell(model, k, excite=list(F2_EXCITE), frequency=[F0])
+
+
+def _leaf_build(cell, region, prop):
+    def build(x):
+        return _uniform(cell.model, region, **{prop: x}), cell.k
+
+    return build
+
+
+def test_the_wave_vector_gradient_over_a_lossy_f2_matches_differences(f2_lossy):
+    c = f2_lossy
+
+    def build(p):
+        return c.model, p
+
+    length = _kappa_length(c, build, c.k)
+    for kind in ("s", "power"):
+        errors = _check_lossy(c, build, c.k, [E1, E2], STEP * length, kind=kind)
+        _assert_converged(errors, f"kappa {kind}")
+
+
+@pytest.mark.parametrize(
+    ("region", "prop"),
+    [("sub", "tan_delta"), ("sub", "conductivity"), ("ridge", "eps_r")],
+)
+def test_a_real_leaf_of_a_lossy_f2_matches_differences(f2_lossy, region, prop):
+    # the loss leaves of the half-space medium, and the ridge's eps_r inside the
+    # cell, which reaches the orders only through the field the ports read
+    c = f2_lossy
+    build = _leaf_build(c, region, prop)
+    x0 = float(getattr(c.model.materials[region], prop))
+    length = _leaf_length(c, build, x0, region, prop)
+    if region == "ridge":
+        # the ridge's permittivity meets the cell's own resonances, not only
+        # the orders' singularities. Measured at L = 4 (h = 8e-3): errors
+        # 1.7e-7 then 1.1e-8 at h / 2, a ratio 16 = 2^4, so the error is the
+        # truncation a h^4 with a = 1.7e-7 / (8e-3)^4 ~ 41. At L = 0.5
+        # (h = 1e-3) it is ~ 4e-11, far under the 1e-8 gate, while the
+        # round-off 1.5 delta / h stays near 1e-9 at the threaded delta
+        length = min(length, 0.5)
+    for kind in ("s", "power"):
+        errors = _check_lossy(c, build, x0, [1.0], STEP * length, kind=kind)
+        _assert_converged(errors, f"{region}.{prop} {kind}")
+
+
+def test_a_complex_eps_of_a_lossy_f2_matches_differences_along_one_and_i(f2_lossy):
+    # JAX's gradient over a complex leaf is dJ/dx - i dJ/dy: the real and the
+    # imaginary parts of eps_r are checked apart, each at its own step
+    c = f2_lossy
+    base = c.model.with_material("sub", gfem.Material(eps_r=F2_SI["eps_r"]))
+    cell = _LossyCell(
+        base, c.k, excite=c.excite, frequency=c.frequency, fixed_angle=False
+    )
+    build = _leaf_build(cell, "sub", "eps_r")
+    for direction in (1.0, 1j):
+        length = _leaf_length(
+            cell, build, F2_SI_COMPLEX, "sub", "eps_r", direction=direction
+        )
+        for kind in ("s", "power"):
+            errors = _check_lossy(
+                cell, build, F2_SI_COMPLEX, [direction], STEP * length, kind=kind
+            )
+            _assert_converged(errors, f"eps_r along {direction} {kind}")
+
+
+# --- F3: a film on glass under F2, against fourth-order differences -------------------
+
+#: F3's stack beyond the substrate face (z_min): the face layer (the substrate,
+#: eps 2.25) continues `F3_T0` below the face, then a film of eps 4 of
+#: `F3_FILM`, then a half-space medium of eps 1. 25 degrees puts no order's
+#: in-plane wave number inside the film's guided window (1.5 k0 to 2 k0) or on a
+#: medium's light line: the nearest are (-3, 0) at 2.077 k0 and (2, 0) at 2.09 k0
+#: against the film's 2 k0, and (1, 0), (-2, 0) at 1.25 k0 against 1.5 k0.
+F3_T0, F3_FILM = 0.1 * UM, 0.15 * UM
+F3_THETA = math.radians(25.0)
+F3_EXCITE = ("z_max (0, 0) TE", "z_min (0, 0) TE")
+
+
+def _f3_layers():
+    return [
+        gfem.Material(eps_r=1.0),
+        gfem.Material(eps_r=4.0),
+        gfem.Material(eps_r=pc.F1_EPS_SUB),
+    ]
+
+
+class _F3Cell:
+    """F3 at the design point: its solves, memoized, and one functional of S.
+
+    The design is ``(kappa_x, planes, dz)``: the Bloch wave vector's x
+    component (rad/m), the two interfaces' heights (m, the film's far side
+    first) and a rigid motion of the substrate face's nodes along z (m).
+    """
+
+    def __init__(self, mesh, t0=F3_T0):
+        layers = _f3_layers()
+        self.layers = layers
+        self.planes0 = np.array([-(t0 + F3_FILM), -t0])
+        base = pc.f2(mesh, ports=[])
+        first = base.replace(
+            background=gfem.Background(layers, interfaces=self.planes0)
+        )
+        self.k = np.asarray(first.bloch_wave_vector("z_max", F0, theta=F3_THETA))
+        ports = [
+            port
+            for surface in ("z_max", "z_min")
+            for port in dif.floquet_ports(
+                first, surface, F0, wave_vector=self.k, options=SERIAL
+            )
+        ]
+        self.model = base.replace(ports=ports)
+        self.mesh = mesh
+        self.face = np.flatnonzero(np.asarray(mesh.imported_nodes)[:, 2] == 0.0)
+        rng = np.random.default_rng(11)
+        shape = (len(ports), len(F3_EXCITE))
+        self.w = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        self.w2 = rng.standard_normal(shape)
+        self._memo: dict = {}
+
+    def solve(self, kx, planes, dz):
+        key = None
+        if not any(isinstance(v, jax.core.Tracer) for v in (kx, planes, dz)):
+            key = (float(kx), tuple(map(float, planes)), float(dz))
+            if key in self._memo:
+                return self._memo[key]
+        nodes = jnp.asarray(self.model.mesh.nodes).at[self.face, 2].add(dz)
+        moved = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(self.model.mesh), [nodes]
+        )
+        # one replace: the face and the planes move together, so the face is
+        # never checked against the planes of another design
+        model = self.model.replace(
+            mesh=moved, background=gfem.Background(self.layers, interfaces=planes)
+        )
+        problem = gfem.Driven(
+            F0,
+            wave_vector=jnp.stack([kx, jnp.asarray(self.k[1]), 0.0 * kx]),
+            excite=list(F3_EXCITE),
+        )
+        s = gfem.solve(model, problem, options=SERIAL).s.values[0]
+        out = jnp.sum(jnp.real(self.w * s)) + jnp.sum(self.w2 * jnp.abs(s) ** 2)
+        if key is not None:
+            self._memo[key] = out
+        return out
+
+    def x0(self):
+        return jnp.asarray(self.k[0]), jnp.asarray(self.planes0), jnp.asarray(0.0)
+
+    def table(self):
+        """The substrate face's order table at the design point."""
+        model = self.model.replace(
+            background=gfem.Background(self.layers, interfaces=self.planes0)
+        )
+        k = [(self.k[0], self.k[1], 0.0)]
+        return _floquet.order_table(model, [F0], k, SERIAL)["z_min"]
+
+    @staticmethod
+    def media(table):
+        """``(kappa, k0, eps)``: the orders' in-plane wave numbers, k0, and the
+        permittivity of the face's medium and of each layer beyond it."""
+        kappa = table.exterior_inputs[0][0]
+        k0 = table.exterior_inputs[1][0]
+        eps = np.real([table.exterior_inputs[2][0], *table.layers[0][0][0]])
+        return kappa, k0, eps
+
+    def length_k(self, table):
+        """L for the wave vector: the nearest of a medium's k and an order's kappa."""
+        kappa, k0, eps = self.media(table)
+        waves = k0 * np.sqrt(eps)
+        return float(np.abs(waves[None, :] - kappa[:, None]).min())
+
+    def length_height(self, table):
+        r"""L for a height: :math:`1/(2\max|\gamma_j|)` over media and orders.
+
+        S carries :math:`e^{\pm2\gamma_jt_j}` of each medium, so the length of its
+        phase is :math:`1/(2|\gamma|)`; a guided pole is none of them (no order
+        inside the film's window, `F3_THETA`).
+        """
+        kappa, k0, eps = self.media(table)
+        gamma = np.sqrt(np.abs(kappa[:, None] ** 2 - k0**2 * eps[None, :]))
+        return 1.0 / (2.0 * float(gamma.max()))
+
+
+@pytest.fixture(scope="module")
+def f3_cell(tmp_path_factory):
+    return _F3Cell(pc.f2_mesh(tmp_path_factory.mktemp("f3")))
+
+
+@pytest.fixture(scope="module")
+def f3_gradient(f3_cell):
+    x0 = f3_cell.x0()
+    grad = jax.grad(f3_cell.solve, argnums=(0, 1, 2))(*x0)
+    return [np.asarray(g) for g in grad]
+
+
+def _f3_fd(cell, along, h):
+    """Fourth-order difference along ``along`` (a function of the step) at h."""
+    return derivative(lambda t: cell.solve(*along(t)), jnp.asarray(0.0), 1.0, h)
+
+
+def _f3_along(cell, kappa=0.0, planes=(0.0, 0.0), dz=0.0):
+    x0 = cell.x0()
+    d = (kappa, np.asarray(planes, float), dz)
+
+    def move(t):
+        return (x0[0] + t * d[0], x0[1] + t * jnp.asarray(d[1]), x0[2] + t * d[2])
+
+    return move
+
+
+# The error of a fourth-order difference of step h is a t^4 + 1.5 delta / t, with
+# t = h / L (L the scale of each input below), a ~ 0.64 and delta 2e-15 on one
+# serial thread: at STEP t = 2e-3 the truncation is 1e-11 and the round-off
+# 1.5e-12, both under the 1e-8 gate relative to the gradient's largest entry.
+def test_the_wave_vector_gradient_over_a_film_matches_differences(f3_cell, f3_gradient):
+    length = f3_cell.length_k(f3_cell.table())
+    fd = _f3_fd(f3_cell, _f3_along(f3_cell, kappa=1.0), STEP * length)
+    assert abs(float(f3_gradient[0]) - fd) < GATE * abs(fd)
+
+
+@pytest.mark.parametrize("plane", [0, 1], ids=["far side of the film", "face layer"])
+def test_a_film_interface_height_matches_differences(f3_cell, f3_gradient, plane):
+    table = f3_cell.table()
+    d = np.zeros(2)
+    d[plane] = 1.0
+    fd = _f3_fd(
+        f3_cell, _f3_along(f3_cell, planes=d), STEP * f3_cell.length_height(table)
+    )
+    scale = max(abs(f3_gradient[1]))
+    assert abs(float(f3_gradient[1][plane]) - fd) < GATE * scale
+
+
+def test_a_translation_of_the_face_matches_differences_and_needs_both_terms(
+    f3_cell, f3_gradient
+):
+    # the full gradient of the face's height: the node term (the face's
+    # projections follow the nodes) plus the term of the film's distance to it,
+    # which is minus the sum of the interfaces' (sliding the stack with the face
+    # leaves every length alone)
+    table = f3_cell.table()
+    h = STEP * f3_cell.length_height(table)
+    fd = _f3_fd(f3_cell, _f3_along(f3_cell, dz=1.0), h)
+    total = float(f3_gradient[2])
+    assert abs(total - fd) < GATE * abs(fd)
+    height = -float(f3_gradient[1].sum())
+    node = total - height
+    # each term alone is far from the difference: dropping either fails
+    assert abs(height) > 1e-2 * abs(fd)
+    assert abs(node) > 1e-2 * abs(fd)
+    # the node term alone is the derivative of the face moved with the whole
+    # stack, computed without the interface terms
+    slide = _f3_along(f3_cell, planes=(1.0, 1.0), dz=1.0)
+    together = _f3_fd(f3_cell, slide, h)
+    assert abs(node - together) < GATE * max(abs(node), abs(together))
+
+
+@pytest.fixture(scope="module")
+def f3_flush(f3_cell):
+    """The film cell with the film's interface on the face (the face layer's rest 0)."""
+    return _F3Cell(f3_cell.mesh, t0=0.0)
+
+
+def test_a_plane_on_the_face_with_held_nodes_is_refused_by_name(f3_flush):
+    x0 = f3_flush.x0()
+    with pytest.raises(
+        jax.errors.JaxRuntimeError,
+        match=r"NonDifferentiableError: gfem cannot differentiate a Driven solve "
+        r"with respect to the background stack's planes with the mesh nodes held: "
+        r"a plane lies on the face of Floquet surface 'z_min'",
+    ):
+        jax.grad(f3_flush.solve, argnums=1)(*x0)
+
+
+def test_a_plane_moved_with_the_face_keeps_its_place_and_differentiates(f3_flush):
+    # the plane and the face's nodes move together: the face layer's rest stays
+    # 0, and the gradient is that of the joint motion, whose derivative has no
+    # one-sided part
+    x0 = f3_flush.x0()
+    _, g_planes, g_dz = jax.grad(f3_flush.solve, argnums=(0, 1, 2))(*x0)
+    table = f3_flush.table()
+    h = STEP * f3_flush.length_height(table)
+    joint = _f3_along(f3_flush, planes=(0.0, 1.0), dz=1.0)
+    fd = _f3_fd(f3_flush, joint, h)
+    got = float(g_planes[1] + g_dz)
+    assert abs(got - fd) < GATE * abs(fd)

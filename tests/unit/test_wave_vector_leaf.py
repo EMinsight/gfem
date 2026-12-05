@@ -263,10 +263,10 @@ def test_the_traced_rows_are_exact_functions_of_the_vector_without_nan():
 
     def beta(x):
         # |gamma| of the propagating orders: sqrt(k^2 - |kappa|^2)
-        return rows(jnp.stack([x, kt[0, 1], 0.0])[None], jnp).gamma[0, :2].imag
+        return rows(jnp.stack([x, kt[0, 1], 0.0])[None], jnp).gamma[0, :2, 0].imag
 
     kappa = np.asarray(host.wave_vector[0, :2])
-    expected = -kappa[:, 0] / np.asarray(host.gamma[0, :2].imag)
+    expected = -kappa[:, 0] / np.asarray(host.gamma[0, :2, 0].imag)
     # one square root of one sum: a few units in the last place
     np.testing.assert_allclose(jax.jacfwd(beta)(kt[0, 0]), expected, rtol=1e-13)
     # at normal incidence and on the evanescent order the derivatives are finite
@@ -278,7 +278,8 @@ def test_the_traced_rows_are_exact_functions_of_the_vector_without_nan():
                     rows(v, jnp).gamma.real,
                     rows(v, jnp).gamma.imag,
                     rows(v, jnp).theta,
-                    rows(v, jnp).phi,
+                    rows(v, jnp).phi[..., None]
+                    * jnp.ones(2),  # per order: both polarizations
                 ]
             ).sum(axis=-1)
         )(value)

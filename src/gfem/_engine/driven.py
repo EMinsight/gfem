@@ -150,6 +150,8 @@ from gfem._engine.floquet_derivatives import (
     medium_derivative,
     medium_derivatives,
     order_term,
+    stack_derivative,
+    thickness_derivatives,
 )
 from gfem._engine.floquet_ports import (
     FloquetNodePass,
@@ -204,6 +206,7 @@ from gfem._engine.sweep_outputs import SweepOutputs
 from gfem._engine.system_operator import FixedPieces, SystemOperator, SystemSweep
 from gfem._engine.terms import Piece
 from gfem._engine.wave_ports import PortSurfaceCoupling
+from gfem._floquet_exterior import ExteriorTangent, exterior_scalars
 from gfem._incident import IncidentPart
 from gfem._linalg import (
     PMG_BYTES_PER_UNKNOWN,
@@ -1173,7 +1176,10 @@ class DrivenRule:
         # built on the host copy like a traced wave vector's
         orders = (
             None
-            if self._f_traced or self._k_traced or self._medium_traced
+            if self._f_traced
+            or self._k_traced
+            or self._medium_traced
+            or self._planes_traced
             else self._host_prepass(model, stacklevel=5)
         )
         #: The Floquet surfaces behind each region: the regions whose eps_r and
@@ -1247,13 +1253,41 @@ class DrivenRule:
         #: not read the wave vector, and the medium as JAX holds it, for the
         #: declared orders' traced rows (`_diffraction_orders`).
         self._faces = {}
-        if self._k_traced or _traces_material(model):
+        #: Whether the heights of the background's planes are traced by JAX
+        #: while a Floquet face reads them: what lies beyond the face, and how
+        #: far, is read from numbers, so the order table, the port network
+        #: and their key bind on the host copy (`_host_state`), like a traced
+        #: wave vector's.
+        floquet = bool(_floquet.floquet_surfaces(model.ports))
+        #: Whether the heights of the planes themselves are traced.
+        self._plane_values_traced = floquet and traced_planes(model.background)
+        # moved nodes move the face's height: with planes in the background
+        # the face's layers are read from the host model's nodes
+        nodes_read = (
+            floquet
+            and model.background is not None
+            and len(model.background.interfaces) > 0
+            and is_traced(model.mesh.nodes)
+        )
+        self._planes_traced = self._plane_values_traced
+        #: Whether planes of the background may lie beyond a Floquet face.
+        self._layered = (
+            floquet
+            and model.background is not None
+            and len(model.background.interfaces) > 0
+        )
+        if (
+            self._k_traced
+            or self._plane_values_traced
+            or nodes_read
+            or _traces_material(model)
+        ):
             for surface, ports in _floquet.floquet_surfaces(model.ports).items():
                 lead = _floquet.surface_lead(surface, ports)
-                self._faces[surface] = (
-                    _floquet.floquet_face(model, surface, lead),
-                    ports,
-                )
+                face = _floquet.floquet_face(model, surface, lead)
+                self._faces[surface] = (face, ports)
+        if nodes_read and any(f.stack is not None for f, _ in self._faces.values()):
+            self._planes_traced = True
         #: Whether a Floquet half-space's medium (a uniform field's eps_r,
         #: mu_r or loss) is traced by JAX: like the wave vector, its values
         #: bind on the host copy (`_host_state`).
@@ -1270,6 +1304,7 @@ class DrivenRule:
         self._f_traced = is_traced(self.problem.frequency)
         self._k_traced = is_traced(getattr(self.problem, "wave_vector", None))
         self._medium_traced = False
+        self._planes_traced = self._plane_values_traced = False
         #: The Floquet surfaces behind each region (none by default).
         self.half_spaces: dict[str, tuple[str, ...]] = {}
         #: The host state of this rule and of its shallow copies, by the
@@ -1337,12 +1372,12 @@ class DrivenRule:
         grid = self._order_frequency
         return tuple(self.problem.frequency if grid is None else grid)
 
-    def _host_key(self) -> Any:
+    def _host_key(self) -> Any:  # noqa: PLR0911
         """The problem's concrete leaves, as a hashable key; ``None`` if traced.
 
         The frequencies and the wave vector, and a traced half-space medium's
-        values read from the host model (a concrete one is fixed for the
-        rule's life).
+        values and traced planes' heights read from the host model (a concrete
+        one is fixed for the rule's life).
         """
         f = self.problem.frequency
         k = getattr(self.problem, "_wave_vector", None)
@@ -1352,18 +1387,31 @@ class DrivenRule:
             np.asarray(f, float).tobytes(),
             None if k is None else np.asarray(k, float).tobytes(),
         )
-        if not self._medium_traced:
+        if not (self._medium_traced or self._planes_traced):
             return key
         model = self._host_model
         if model is None:
             return None
+        if self._planes_traced:
+            # a moved plane has other layers' lengths, so other orders
+            background = model.background
+            planes = [] if background is None else background.interfaces
+            if is_traced(planes):
+                return None
+            nodes = model.mesh.nodes
+            if is_traced(nodes):
+                return None
+            key += (
+                np.asarray(planes, float).tobytes(),
+                np.asarray(nodes, float).tobytes(),
+            )
         # the half-spaces' values: a changed medium has other orders
         for region in sorted(self.half_spaces):
             leaves = _floquet.half_space_leaves(model.materials[region])
             if is_traced(leaves):
                 return None
             key += tuple(
-                np.asarray(leaf, float).tobytes() for leaf in leaves if leaf is not None
+                np.asarray(leaf).tobytes() for leaf in leaves if leaf is not None
             )
         return key
 
@@ -1421,6 +1469,17 @@ class DrivenRule:
         orders = _floquet_prepass(
             model, problem, self.options, self._order_grid(), self.excite
         )
+        if self._plane_values_traced and not any(
+            t.face.stack is not None for t in orders.values()
+        ):
+            raise NonDifferentiableError(
+                "the heights of the background's planes are traced by JAX, but "
+                "no layer lies beyond a Floquet face at their values: the planes "
+                "enter the solve through the layers beyond a Floquet face, and "
+                "the face's medium is the half-space medium everywhere here. "
+                "Give the planes as fixed numbers (jax.lax.stop_gradient) or "
+                "keep a plane beyond a face."
+            )
         # the parent's warning, from the same grid
         _floquet.warn_oblique_absorbers(
             model,
@@ -2341,10 +2400,23 @@ class DrivenRule:
             ndof=ndof,
             n_fields=len(self.kept) * len(self.columns),
             reduced=self._padded_size() if self.adaptive else None,
-            complex_z_ref=complex_reference(model.ports),
+            complex_z_ref=complex_reference(
+                model.ports, self._floquet_may_absorb(model)
+            ),
             n_sources=len(self.sources),
             n_dipoles=len(self.emitting),
         )
+
+    def _floquet_may_absorb(self, model: Model) -> bool:
+        """Whether a Floquet surface's medium may absorb (its structure)."""
+        if not _floquet.floquet_surfaces(model.ports):
+            return False  # no Floquet face: nothing to read, traced or not
+        faces = (
+            [face for face, _ in self._faces.values()]
+            if self._faces
+            else [o.face for o in self.orders.values()]
+        )
+        return any(face.reference_may_absorb for face in faces)
 
     def role(self, kind: tuple) -> str:
         """``"read"`` if the driven solve depends on input ``kind``.
@@ -2355,9 +2427,10 @@ class DrivenRule:
         offsets are not (the host de-embeds at the offset's value and the
         result builder carries its derivative), so their gradient is an exact
         zero. The background stack's planes are read by the incident columns'
-        load alone: unread without one.
+        load and by the layers beyond a Floquet face: unread without either.
         """
-        unread = _UNREAD if getattr(self, "incident", ()) else _UNREAD_NO_INCIDENT
+        read = getattr(self, "incident", ()) or getattr(self, "_layered", False)
+        unread = _UNREAD if read else _UNREAD_NO_INCIDENT
         return input_role(kind, unread=unread, properties=self.reads)
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:
@@ -2457,7 +2530,6 @@ class DrivenRule:
             self._adaptive_incident_unsupported,
             self._mpi_bloch_unsupported,
             self._port_face_unsupported,
-            self._half_space_unsupported,
         ):
             reason = check(kind)
             if reason is not None:
@@ -2508,26 +2580,6 @@ class DrivenRule:
             f"{what} are not available on an adaptive sweep with the incident "
             f"field {self.incident[0].name!r} in this version: {why}. Solve "
             f'sweep="uniform", or {remedy} in jax.lax.stop_gradient'
-        )
-
-    def _half_space_unsupported(self, kind: tuple) -> str | None:
-        """Why the loss of a Floquet half-space cannot be differentiated, or ``None``.
-
-        The real eps_r and mu_r of the region behind a Floquet surface differentiate
-        (`_add_medium_terms`). Its loss (``tan_delta``, ``conductivity``) does
-        not: the orders are plane waves of a lossless medium, and the power
-        normalization by a real impedance has no analytic continuation off it.
-        """
-        if kind[0] != "material" or kind[1] not in self.half_spaces:
-            return None
-        if kind[2] not in ("tan_delta", "conductivity"):
-            return None
-        surface = self.half_spaces[kind[1]][0]
-        return (
-            f"region {kind[1]!r} is the half-space behind Floquet surface "
-            f"{surface!r}, which stays lossless in this version: its diffraction "
-            "orders are plane waves of a lossless medium, so its loss has no "
-            "derivative; build its MaterialField from eps_r and mu_r alone"
         )
 
     def _wave_vector_unsupported(self) -> str | None:
@@ -2807,6 +2859,8 @@ class DrivenRule:
         self._host_model = model
         if self.incident and wanted is not None and ("nodes",) not in wanted:
             self._refuse_planes_on_held_faces(model, wanted)
+        if wanted is not None and getattr(self, "_layered", False):
+            self._refuse_planes_on_floquet_faces(wanted)
         # the pairs carry the law pieces' dθ/dp only when a law parameter is
         # wanted, so a gradient beside a law computes and factors none of them
         laws = wanted is None or any(k[0] == "law" for k in wanted)
@@ -2851,9 +2905,19 @@ class DrivenRule:
         medium = [
             (region, prop)
             for region in self.half_spaces
-            for prop in ("eps_r", "mu_r")
+            for prop in ("eps_r", "mu_r", "tan_delta", "conductivity")
             if wanted is None or ("material", region, prop) in wanted
         ]
+        stack = [
+            surface
+            for surface, table in self.orders.items()
+            if table.face.stack is not None
+        ]
+        height = bool(stack) and (
+            wanted is None
+            or BACKGROUND_INTERFACES_KIND in wanted
+            or ("nodes",) in wanted
+        )
         frequency = (
             wanted is None or FREQUENCY_KIND in wanted
         ) and self._frequency_unsupported() is None
@@ -2864,6 +2928,7 @@ class DrivenRule:
             self._explicit_problem[FREQUENCY_KIND] = np.zeros(len(frequencies))
         self._wave_vector_state = None
         self._medium_state = None
+        self._stack_state = None
         pairs: list[FieldPair | None] = [None] * len(frequencies)
         port_terms: list[Integrated] = []
         rebuilt = not isinstance(entry.handle, _Kept)  # frequency workers keep none
@@ -2978,6 +3043,15 @@ class DrivenRule:
                             cotangents=cotangents,
                             wanted=medium,
                         )
+                    if height:
+                        self._add_stack_terms(
+                            (op, system, ports),
+                            adjoint,
+                            x,
+                            n,
+                            omega=omega,
+                            cotangents=cotangents,
+                        )
                     if frequency:
                         self._add_frequency_term(
                             op, ports, sources, n, adjoint=adjoint, x=x, ct_p=ct_p
@@ -3036,9 +3110,12 @@ class DrivenRule:
                 term = floquet.nodes()
                 held = self._explicit_nodes
                 self._explicit_nodes = term if held is None else held + term
+        if height:
+            self._finish_stack_terms(model, wanted)
         # one backward's frequency-independent pieces (dense ones among them):
         # the next backward builds its own
         self._wave_vector_state = self._medium_state = None
+        self._stack_state = None
         if rebuilt:
             # as a rerun forward's (`gfem._adjoint.solve_vjp`): the kept state
             # this backward built goes down to the budget, no entry evicted
@@ -3192,7 +3269,6 @@ class DrivenRule:
                 derivative = state.floquet.derivative(
                     n,
                     row,
-                    omega,
                     d,
                     dK=value,
                     n_ports=len(self.port_names),
@@ -3277,33 +3353,45 @@ class DrivenRule:
             surface: np.sum(p_left * form.apply(omega, xi))
             for surface, form in state.forms.items()
         }
-        for (region, prop), behind in state.terms.items():
-            d_k = sum(t.dw / t.w * robin[surface] for surface, t in behind.items())
-            derivative = medium_derivative(
-                state.columns,
-                self.orders,
-                behind,
-                n=n,
-                row=row,
-                omega=omega,
-                scale=op.built.scale,
-                n_ports=len(self.port_names),
-                dK=d_k,
-            )
-            value = order_term(
-                state.columns,
-                ports,
-                adjoint,
-                x,
-                cotangents,
-                n=n,
-                omega=omega,
-                derivative=derivative,
-            )
+        for (region, prop), directions in state.terms.items():
+            # a complex leaf's cotangent is dJ/dx - i dJ/dy: the derivative
+            # along 1 and along i of the same function
+            value = 0.0
+            for direction, behind in directions.items():
+                d_k = sum(
+                    t.dw[row] / t.w[row] * robin[surface]
+                    for surface, t in behind.items()
+                )
+                derivative = medium_derivative(
+                    state.columns,
+                    self.orders,
+                    behind,
+                    n=n,
+                    row=row,
+                    omega=omega,
+                    scale=op.built.scale,
+                    n_ports=len(self.port_names),
+                    dK=d_k,
+                )
+                along = float(
+                    np.real(
+                        order_term(
+                            state.columns,
+                            ports,
+                            adjoint,
+                            x,
+                            cotangents,
+                            n=n,
+                            omega=omega,
+                            derivative=derivative,
+                        )
+                    )
+                )
+                value += along if direction == 1 else -1j * along
             # the kernel's pass holds one value per element of the region (a
             # uniform field's leaf sums them): spread the one value evenly
             n_elements = len(self._bound_model().mesh.elements(region))
-            term = np.full(n_elements, float(np.real(value)) / n_elements)
+            term = np.full(n_elements, value / n_elements)
             key = ("material", region, prop)
             held = self._explicit_inputs.get(key)
             self._explicit_inputs[key] = term if held is None else held + term
@@ -3326,19 +3414,30 @@ class DrivenRule:
                 "system has no Floquet surface"
             )
         couplings = {c.surface: c for c in columns.surfaces}
-        terms: dict[tuple[str, str], dict[str, MediumDerivatives]] = {}
+        terms: dict[tuple[str, str], dict[complex, dict[str, MediumDerivatives]]] = {}
         forms: dict[str, UnpairedForms] = {}
         for region, prop in wanted:
+            # a complex eps_r or mu_r is a leaf of two real parts
+            complex_leaf = prop in ("eps_r", "mu_r") and any(
+                np.iscomplexobj(getattr(self.orders[s].face, prop))
+                for s in self.half_spaces[region]
+            )
             terms[region, prop] = {}
-            for surface in self.half_spaces[region]:
-                terms[region, prop][surface] = medium_derivatives(
-                    self.orders[surface], couplings[surface], prop
-                )
-                if surface not in forms:
-                    forms[surface] = UnpairedForms(
-                        op.expansion.space,  # ty: ignore[unresolved-attribute]
-                        [couplings[surface].piece],
+            for direction in (1.0, 1j) if complex_leaf else (1.0,):
+                behind = terms[region, prop][direction] = {}
+                for surface in self.half_spaces[region]:
+                    behind[surface] = medium_derivatives(
+                        self.orders[surface],
+                        couplings[surface],
+                        prop,
+                        direction,
+                        strict=complex_leaf,
                     )
+                    if surface not in forms:
+                        forms[surface] = UnpairedForms(
+                            op.expansion.space,  # ty: ignore[unresolved-attribute]
+                            [couplings[surface].piece],
+                        )
         return _MediumState(columns, forms, terms)
 
     def _wave_vector_setup(
@@ -3400,6 +3499,107 @@ class DrivenRule:
             model=self._bound_model(), plain=plain, dp=dp, dp_conj=dp_conj
         )
         return _WaveVectorState(plain, basis, dp, dp_conj, robin, floquet, lumped)
+
+    def _add_stack_terms(
+        self,
+        operators: tuple[DrivenOperator, SystemOperator, PortNetwork],
+        adjoint: np.ndarray,
+        x: np.ndarray,
+        n: int,
+        *,
+        omega: float,
+        cotangents: Mapping[str, np.ndarray],
+    ) -> None:
+        r"""Add frequency ``n``'s terms along the layer lengths to the stack's sums.
+
+        For each Floquet surface with layers beyond its face, the derivative
+        :math:`g_j=\partial J/\partial t_j` along each length :math:`t_j` of
+        the stack (`gfem._engine.floquet_derivatives.thickness_derivatives`):
+        only the orders' scalars move, so it is `order_term` of
+        `stack_derivative` (:math:`\partial K=0`, :math:`\partial U=0`). The
+        sums over frequencies go to the planes and the faces' heights after
+        the loop (`_finish_stack_terms`).
+        """
+        op, system, ports = operators
+        state = self._stack_state
+        if state is None:
+            columns = FloquetColumns.of(system.surfaces)
+            if columns is None:
+                raise NonDifferentiableError(
+                    "internal error: a layered exterior is wanted but the system "
+                    "has no Floquet surface"
+                )
+            tangents = {
+                c.surface: thickness_derivatives(self.orders[c.surface])
+                for c in columns.surfaces
+                if self.orders[c.surface].face.stack is not None
+            }
+            sums = {s: np.zeros(len(t)) for s, t in tangents.items()}
+            state = self._stack_state = _StackState(columns, tangents, sums)
+        row = self.order_frequency.index(self.problem.frequency[n])
+        for surface, tangents in state.tangents.items():
+            for j, tangent in enumerate(tangents):
+                derivative = stack_derivative(
+                    state.columns,
+                    self.orders,
+                    {surface: tangent},
+                    n=n,
+                    row=row,
+                    scale=op.built.scale,
+                    n_ports=len(self.port_names),
+                )
+                state.sums[surface][j] += float(
+                    np.real(
+                        order_term(
+                            state.columns,
+                            ports,
+                            adjoint,
+                            x,
+                            cotangents,
+                            n=n,
+                            omega=omega,
+                            derivative=derivative,
+                        )
+                    )
+                )
+
+    def _finish_stack_terms(self, model: Model, wanted: Collection | None) -> None:
+        r"""Spread the stack's length derivatives over the planes and the face nodes.
+
+        With the lengths :math:`t_j=\sigma(e_{j+1}-e_j)` of the planes
+        :math:`e_k` (:math:`e_0=z_f` the face's height, :math:`\sigma=\pm1`
+        the side of the exterior), :math:`\partial J/\partial e_k=
+        \sigma(g_{k-1}-g_k)` (:math:`g_N=0`) and :math:`\partial J/\partial z_f
+        =-\sigma g_0`, spread evenly over the nodes of the face (a rigid
+        translation moves them all by the same :math:`\delta z`).
+        """
+        state = self._stack_state
+        if state is None:
+            return
+        background = model.background
+        mesh = model.mesh
+        planes = np.zeros(0 if background is None else len(background.interfaces))
+        nodes = np.zeros((len(mesh.imported_nodes), 3))
+        for surface, g in state.sums.items():
+            stack = self.orders[surface].face.stack
+            if stack is None:  # pragma: no cover - the sums come from stacks
+                continue
+            sign = stack.sign
+            padded = np.append(g, 0.0)
+            for k, plane in enumerate(stack.planes):
+                planes[plane] += sign * (padded[k] - padded[k + 1])
+            used = np.unique(
+                mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag]
+            )
+            nodes[used, 2] += -sign * g[0] / len(used)
+        if wanted is None or BACKGROUND_INTERFACES_KIND in wanted:
+            held = self._explicit_problem.get(BACKGROUND_INTERFACES_KIND)
+            self._explicit_problem[BACKGROUND_INTERFACES_KIND] = (
+                planes if held is None else held + planes
+            )
+        if wanted is None or ("nodes",) in wanted:
+            held = self._explicit_nodes
+            self._explicit_nodes = nodes if held is None else held + nodes
 
     def _add_frequency_term(
         self,
@@ -4031,6 +4231,35 @@ class DrivenRule:
         held = getattr(self, "_explicit_nodes", None)
         self._explicit_nodes = term if held is None else held + term
 
+    def _refuse_planes_on_floquet_faces(self, wanted: Collection) -> None:
+        """Refuse a wanted plane that lies on a Floquet face whose nodes are held.
+
+        A plane at the face's height gives the face layer's rest a length of
+        0, the edge of the lengths' set: moving the plane toward the cell is
+        not a layered exterior any more, and the derivative at the face is
+        one-sided. Moving the nodes with the plane keeps it on the face, and
+        the two terms together are the derivative of that motion.
+
+        Raises:
+            NonDifferentiableError: The background's planes are wanted, a
+                plane lies on a Floquet face and the node coordinates are not
+                wanted.
+        """
+        if BACKGROUND_INTERFACES_KIND not in wanted or ("nodes",) in wanted:
+            return
+        for surface, table in self.orders.items():
+            stack = table.face.stack
+            if stack is not None and stack.thickness[0] == 0.0:
+                raise NonDifferentiableError(
+                    "gfem cannot differentiate a Driven solve with respect to the "
+                    "background stack's planes with the mesh nodes held: a plane "
+                    f"lies on the face of Floquet surface {surface!r}, so the face "
+                    "layer's rest has no length to move. Move the nodes with the "
+                    "plane (a node map, for example Mesh.with_nodes of nodes "
+                    "computed from its height), or keep the plane fixed "
+                    "(jax.lax.stop_gradient)."
+                )
+
     def _refuse_planes_on_held_faces(self, model: Model, wanted: Collection) -> None:
         """Refuse a wanted stack plane that lies on faces of held nodes.
 
@@ -4368,9 +4597,32 @@ class DrivenRule:
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
             diffraction_orders=self._diffraction_orders(out.rows),
+            modelled_orders=self._modelled_orders(model),
             **self._source_leaves(out),
         )
         return result._build_offsets()  # noqa: SLF001
+
+    def _modelled_orders(
+        self, model: Model
+    ) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
+        """``(surface, orders)`` of each Floquet surface the solve modelled.
+
+        Read from the host's order table wherever the orders do not depend on
+        a traced value (a design inside the cell leaves them fixed); empty
+        where they do (a traced frequency, wave vector, half-space medium or
+        exterior plane), or without a Floquet face.
+        """
+        traced = (
+            self._f_traced
+            or self._k_traced
+            or self._medium_traced
+            or self._planes_traced
+        )
+        if traced or not _floquet.floquet_surfaces(model.ports):
+            return ()
+        return tuple(
+            (surface, tuple(table.orders)) for surface, table in self.orders.items()
+        )
 
     def _source_leaves(self, out: SweepOutputs) -> dict[str, Any]:
         """The result's leaves of the sources: names, port waves, emitted power."""
@@ -4413,26 +4665,33 @@ class DrivenRule:
         grid = [self.problem.frequency[i] for i in rows]
         frequency = np.asarray(grid)
         # traced values bind on the host copy only: read the faces instead
-        if self._k_traced or self._medium_traced:
+        if self._k_traced or self._medium_traced or self._planes_traced:
             return self._traced_diffraction_orders(grid)
         rows = [self.order_frequency.index(f) for f in grid]  # the table's rows
         out = {}
         for surface, table in self.orders.items():
             r = table.rows
+            index = table.face.reference_index_at(frequency)
             for port in table.ports:
                 o = table.orders.index(port.order)
+                p = _floquet.POLARIZATIONS.index(port.polarization)
                 out[port.name] = DiffractionOrderResult(
                     port=port.name,
                     frequency=frequency,
                     order=port.order,
                     polarization=port.polarization,
                     surface=surface,
-                    index=table.face.index,
+                    index=index,
                     wave_vector=np.asarray(r.wave_vector[rows, o]),
-                    gamma=np.asarray(r.gamma[rows, o]),
-                    propagating=np.asarray(r.propagating[rows, o]),
-                    theta=np.asarray(r.theta[rows, o]),
-                    phi=np.asarray(r.phi[rows, o]),
+                    gamma=np.asarray(r.gamma[rows, o, p]),
+                    propagating=np.asarray(r.propagating[rows, o, p]),
+                    theta=np.asarray(r.theta[rows, o, p]),
+                    phi=np.where(
+                        np.asarray(r.propagating[rows, o, p]),
+                        np.asarray(r.phi[rows, o]),
+                        np.nan,
+                    ),
+                    reads=np.asarray(table.exterior.reads[rows, o, p]),
                 )
         return out
 
@@ -4457,24 +4716,66 @@ class DrivenRule:
         out = {}
         for surface, (face, ports) in self._faces.items():
             orders = _floquet.sort_orders(p.order for p in ports)
-            k = _floquet.wavenumber(frequency, face.eps_r, face.mu_r)
+            # the values of the medium as JAX holds them: a loss traced by JAX
+            # is a function of its value, so the orders carry it
+            k0 = 2 * jnp.pi * jnp.asarray(frequency) / _floquet.C0
+            eps_n = mu_n = ratio = None
+            if face.stack is None and face.anisotropic:
+                # the principal values are numbers (a traced one is refused),
+                # and each polarization has its own gamma
+                eps, mu = (jnp.asarray(v) for v in face.values(frequency))
+                eps_n, mu_n = (jnp.asarray(v) for v in face.normal_values(frequency))
+                k = jnp.asarray(face.wavenumber(frequency))
+                ratio = jnp.asarray(face.ratios(frequency))
+                index = face.index_at(frequency)
+            elif face.stack is None:
+                eps, mu = face.traced_values(frequency)
+                k = k0 * jnp.sqrt(eps * mu)
+                index = face.traced_index(frequency)
+            else:
+                # the orders are read in the layer the stack ends in: its values
+                # are numbers (a layer's leaves are never traced)
+                eps, mu = (jnp.asarray(v) for v in face.half_space_values(frequency))
+                if not face.stack.half_space_may_absorb:
+                    eps, mu = jnp.real(eps), jnp.real(mu)
+                k = jnp.asarray(face.reference_wavenumber(frequency))
+                index = face.reference_index_at(frequency)
             r = _floquet._rows(  # noqa: SLF001
-                orders, frequency, k, kt, a1=face.a1, a2=face.a2, xp=jnp
+                orders, frequency, k, kt, a1=face.a1, a2=face.a2, xp=jnp, ratio=ratio
+            )
+            frame = face.frame
+            kappa = _floquet.in_plane_norm(
+                r.wave_vector @ frame[0], r.wave_vector @ frame[1], jnp
+            )
+            scalars = exterior_scalars(
+                jnp,
+                kappa,
+                k0,
+                eps,
+                eps if eps_n is None else eps_n,
+                mu,
+                mu if mu_n is None else mu_n,
+                area=face.area,
             )
             for port in ports:
                 o = orders.index(port.order)
+                p = _floquet.POLARIZATIONS.index(port.polarization)
                 out[port.name] = DiffractionOrderResult(
                     port=port.name,
                     frequency=frequency,
                     order=port.order,
                     polarization=port.polarization,
                     surface=surface,
-                    index=face.index,
+                    index=index,
                     wave_vector=r.wave_vector[:, o],
-                    gamma=r.gamma[:, o],
-                    propagating=r.propagating[:, o],
-                    theta=r.theta[:, o],
-                    phi=r.phi[:, o],
+                    gamma=r.gamma[:, o, p],
+                    propagating=r.propagating[:, o, p],
+                    theta=r.theta[:, o, p],
+                    phi=cast(
+                        "np.ndarray",  # JAX arrays when traced, as the other fields
+                        jnp.where(r.propagating[:, o, p], r.phi[:, o], jnp.nan),
+                    ),
+                    reads=scalars.reads[:, o, p],
                 )
         return out
 
@@ -5031,8 +5332,31 @@ def _floquet_prepass(
     Floquet ports.
     """
     orders = _floquet.order_table(model, grid, wave_vectors(problem, grid), options)
+    if problem.wave_vector_frequency is not None:
+        for port in _floquet.floquet_ports_in(model.ports):
+            face = orders[port.surface].face if port.surface in orders else None
+            if port.name in excite and face is not None and face.law is not None:
+                raise ValueError(
+                    f"Driven: a fixed-angle sweep (wave_vector_frequency) scales the "
+                    f"wave vector with the frequency, which holds the angle fixed "
+                    f"only in a medium of constant index; the half-space medium "
+                    f"behind {port.surface!r} (excited port {port.name!r}) follows a "
+                    "permittivity law, so its index changes along the sweep. Solve "
+                    "each frequency with its own wave_vector (a sweep per angle), or "
+                    "give the medium a constant eps_r."
+                )
+            if port.name in excite and face is not None and face.anisotropic:
+                raise ValueError(
+                    f"Driven: a fixed-angle sweep (wave_vector_frequency) scales the "
+                    f"wave vector with the frequency, which holds one angle fixed "
+                    f"only where both polarizations share one index; the half-space "
+                    f"medium behind {port.surface!r} (excited port {port.name!r}) is "
+                    "transverse-isotropic, so the ordinary and extraordinary waves "
+                    "have different indices. Solve each frequency with its own "
+                    "wave_vector (a sweep per angle)."
+                )
     if orders:
-        _floquet.warn_order_cap(orders, options.floquet_order_tolerance)
+        _floquet.warn_order_cap(orders, options.floquet_order_tolerance, options.order)
         _floquet.warn_unrequested(orders)
         check_excitable(orders, excite, grid)
     return orders
@@ -5523,6 +5847,23 @@ def _lumped_phase_term(
 
 
 @dataclasses.dataclass(eq=False)
+class _StackState:
+    r"""What the layered exterior's terms share over one backward's frequencies.
+
+    Attributes:
+        columns: The Floquet columns.
+        tangents: Per surface with layers beyond its face, the order scalars'
+            derivative along each length of the stack.
+        sums: Per such surface, :math:`\partial J/\partial t_j`, summed over
+            the frequencies so far.
+    """
+
+    columns: FloquetColumns
+    tangents: dict[str, list[ExteriorTangent]]
+    sums: dict[str, np.ndarray]
+
+
+@dataclasses.dataclass(eq=False)
 class _MediumState:
     """What the half-space medium's terms share over one backward's frequencies.
 
@@ -5535,7 +5876,7 @@ class _MediumState:
 
     columns: FloquetColumns
     forms: dict[str, UnpairedForms]
-    terms: dict[tuple[str, str], dict[str, MediumDerivatives]]
+    terms: dict[tuple[str, str], dict[complex, dict[str, MediumDerivatives]]]
 
 
 def _traces_material(model: Model) -> bool:

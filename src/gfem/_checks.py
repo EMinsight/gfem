@@ -217,12 +217,13 @@ def host_zero(host: Any, value: Any) -> jax.Array:
     ``host`` returns a float64 scalar zero. The zero is added to the quantity
     to protect (a value that is not used is removed before it runs), and it
     carries no derivative. ``vmap_method="sequential"`` runs the check per
-    batch element.
+    batch element. ``value`` enters without its derivative too: a callback
+    has none, and the check reads values only.
     """
     flag = jax.pure_callback(
         host,
         jax.ShapeDtypeStruct((), jnp.float64),
-        value,
+        jax.tree_util.tree_map(jax.lax.stop_gradient, value),
         vmap_method="sequential",
     )
     return jax.lax.stop_gradient(flag)

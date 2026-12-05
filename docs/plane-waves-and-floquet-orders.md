@@ -298,6 +298,50 @@ one leaves towards $-\hat{\boldsymbol{\kappa}}$, so the absorptance of the incid
 $(\theta, \varphi)$ is the emissivity towards $(\theta, \varphi + \pi)$, and
 `gfem.diffraction.emissivity` labels its rows so.
 
+**The half-space medium.** The medium behind a face fixes each order's decay
+constant $\gamma$ (principal root, $\mathrm{Re}\,\gamma \ge 0$), and the order
+propagates when $\mathrm{Re}\,\gamma^2 < 0$. With $\kappa = |\boldsymbol{\kappa}|$,
+in-plane values $\varepsilon_t, \mu_t$ and normal values $\varepsilon_n, \mu_n$
+(equal to them in an isotropic medium), TE and TM have their own $\gamma$ and
+Dirichlet-to-Neumann value $\lambda$:
+
+$$\gamma_\mathrm{TE}^2 = \frac{\mu_t}{\mu_n}\kappa^2 - k_0^2\varepsilon_t\mu_t,\quad
+\gamma_\mathrm{TM}^2 = \frac{\varepsilon_t}{\varepsilon_n}\kappa^2 - k_0^2\varepsilon_t\mu_t,$$
+
+$$\lambda_\mathrm{TE} = \frac{\gamma_\mathrm{TE}}{\mu_t},\quad
+\lambda_\mathrm{TM} = -\frac{k_0^2\varepsilon_t}{\gamma_\mathrm{TM}},\quad
+Y = \frac{\lambda}{i\omega\mu_0},\quad Z = \frac{1}{Y}.$$
+
+$Z$ is the port's reference impedance, $\eta / \cos\theta$ and $\eta \cos\theta$
+in a lossless isotropic medium. A port reads an order where $\mathrm{Re}\,Y > 0$,
+with the row factor $\sqrt{A\,\mathrm{Re}\,Y / 2}\,/A$ for a cell of area $A$, so
+$|S|^2$ is the power that crosses its reference plane. In an absorbing medium
+($\mathrm{Im}\,k^2 < 0$, a metal with $\mathrm{Re}\,\varepsilon < 0$ included)
+$Y$ and $Z$ are complex and every order with $\mathrm{Re}\,Y > 0$ is read,
+evanescent ones too. Such a port is never excited: the wave incident from
+infinity in an absorbing medium grows without bound.
+
+**An exterior stack.** Layers of the model's `Background` beyond the face
+carry the half-space medium's $\lambda$ back to the face by the Rouard
+recursion, layer by layer. It gives the reflection $\Gamma_0$ of the stack
+seen from the face, with $\lambda_0$ the face medium's own value:
+
+$$\lambda_\mathrm{in} = \lambda_0\,\frac{1 - \Gamma_0}{1 + \Gamma_0},$$
+
+the face's Dirichlet-to-Neumann value, and the transmissions $\tau$ (inward) and
+$\tau'$ (outward) with the reflection $\rho_s$ at the plane where the half-space
+medium begins. A port reports there, in the half-space medium, with its
+$\gamma_s$ and $Z_s$; the incident term the cell subtracts, 1 over a
+homogeneous exterior, becomes
+$D = \tau\tau' / (1 + \Gamma_0) - \rho_s$, and `offset` de-embeds by
+$e^{\gamma_s \ell}$ from that plane. Every order that propagates in any
+exterior layer is modelled, guided and frustrated ones included.
+
+**Absorptance.** The power absorbed between the reference planes: the cell and
+the exterior layers before the half-space medium. The half-space medium is a
+sink, so what it absorbs past its plane is not counted. Over a homogeneous
+exterior $A$ is the power dissipated in the cell.
+
 (theory-plane-waves-and-floquet-orders-aperture-fields)=
 ## Aperture fields
 
