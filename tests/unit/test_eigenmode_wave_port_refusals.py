@@ -1,13 +1,12 @@
 """What an eigenmode solve with a wave port refuses, and the refinement it runs.
 
 Each refusal names the wave port and gives a way out: more than one MPI
-rank, a Bloch wave vector, a quantity estimate, a port face cutting a
+rank, a quantity estimate, a port face cutting a
 perfectly matched layer, a target below the cutoff of a requested port
 mode, and an absorbing edge beside a permittivity law in the port's
 section. Field-estimator refinement runs.
 """
 
-import math
 import re
 
 import numpy as np
@@ -62,17 +61,6 @@ def _periodic_cell_with_a_port(tmp_path):
         boundaries=[gfem.Periodic(("x_min", "x_max"))],
         ports=[gfem.WavePort("w", "port")],
     )
-
-
-def test_a_bloch_wave_vector_raises_naming_the_port(tmp_path):
-    model = _periodic_cell_with_a_port(tmp_path)
-    problem = gfem.Eigenmode(target=20e9, wave_vector=(0.3 * math.pi / 10e-3, 0, 0))
-    with pytest.raises(NotImplementedError) as raised:
-        gfem.solve(model, problem, options=ORDER_2)
-    message = str(raised.value)
-    assert "WavePort 'w'" in message
-    assert "wave_vector" in message
-    assert "gfem.Driven" in message
 
 
 @pytest.mark.parametrize(

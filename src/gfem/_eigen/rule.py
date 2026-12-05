@@ -346,7 +346,7 @@ class EigenmodeRule:
         elif options.eigen_solver == "slepc":
             _petsc.require_slepc("eigen_solver")
         _check_supported(model)
-        _check_wave_ports(model, problem)
+        _check_wave_ports(model)
         lumped = [p for p in model.ports if isinstance(p, LumpedPort)]
         #: Ports with a resistance (coupling Q) and with an inductance
         #: (participation), in model order.
@@ -2182,25 +2182,16 @@ def _below_cutoff(ports: Sequence[EigenPort]) -> Callable[[float], bool]:
     return below
 
 
-def _check_wave_ports(model: Model, problem: Eigenmode) -> None:
+def _check_wave_ports(model: Model) -> None:
     """Raise for a wave port this version cannot solve as an eigenmode.
 
-    The first wave port in model order is named: under a Bloch wave vector
-    (two-sided refinement with the port's term is unverified), or with a face
-    in a perfectly matched layer (its section's layer modes are not
-    filtered at a complex port wavenumber).
+    The first wave port in model order is named when its face crosses a
+    perfectly matched layer (its section's layer modes are not filtered at a
+    complex port wavenumber).
     """
     ports = [p for p in model.ports if isinstance(p, WavePort)]
     if not ports:
         return
-    if problem.wave_vector is not None:
-        raise NotImplementedError(
-            f"Eigenmode does not support WavePort {ports[0].name!r} with a "
-            "wave_vector in this version of gfem: the Bloch modes refine on the "
-            "transposed system too, which is not verified with the port's term. "
-            "Find the resonances and Q from a gfem.Driven sweep at the same "
-            "wave_vector."
-        )
     if cut := wave_ports_in_layer(model):
         raise NotImplementedError(
             f"Eigenmode does not support WavePort {cut[0].name!r} on "

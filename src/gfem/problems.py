@@ -2283,7 +2283,7 @@ class Eigenmode:
     wavelength is shorter than two of its longest edges, raises ValueError. A
     ``target`` below the cutoff of a requested port mode raises
     `gfem.PortModeError` naming the port, the mode and the cutoff. A wave
-    port with ``wave_vector``, a wave port face crossing a `gfem.PML`, an
+    port face crossing a `gfem.PML`, an
     absorbing edge beside a `gfem.PermittivityLaw` in a port's
     cross-section, and a `gfem.FloquetPort` raise NotImplementedError: use a
     `gfem.Driven` sweep. With ``wave_vector``, it raises

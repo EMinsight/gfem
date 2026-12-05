@@ -194,7 +194,7 @@ returning a wrong value:
 | **Free space** | 3D only; needs a perfectly matched layer or absorbing faces; refused on periodic models | {doc}`recipes/incident-fields` |
 | **Multipoles** | Incident-field columns, homogeneous lossless background; `current_moments` is not differentiable | {doc}`recipes/multipoles` |
 | **Unrequested port modes** | A propagating mode no port requests is partly reflected, not converted | {doc}`modes-and-ports` |
-| **Eigenmodes with wave ports** | One process, no Bloch vector; a target below a port mode's cutoff raises; Q above about 2 only | {doc}`modes-and-ports` |
+| **Eigenmodes with wave ports** | One process; a target below a port mode's cutoff raises; Q above about 2 only | {doc}`modes-and-ports` |
 | **Lossy port lines** | Give every wave port a `voltage_path`, or none, for a symmetric S | {doc}`recipes/shared-port-surface` |
 | **Mode cascades** | 2D line ports only; closed or `Absorbing` sections, no perfectly matched layer; one frequency grid; a traced block needs a `polarity` on every kept mode | {doc}`recipes/mode-cascade` |
 | **Designs at wave ports** | Renormalize S where a port meets a fixed line; eigenmode solves raise {py:obj}`gfem.PortGeometryError` | {doc}`recipes/port-mode-gradient` |

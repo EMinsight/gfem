@@ -190,6 +190,14 @@ wave port the power its requested mode carries out through the face). With
 other losses, $1/Q \approx \sum_p 1/Q_p$ plus the material and wall losses,
 closer as Q grows.
 
+A periodic cell under a Bloch wave vector takes wave ports too, on a face off
+the periodic pair. Keep the port a feed length away from the cell: the Bloch
+phase couples the resonance to port-mode families that the zero wave vector
+keeps out by symmetry, and a port flush on the cell absorbs their evanescent
+tail as an unrequested loss. The requested power share recovers as
+$e^{-2\alpha L}$ with the feed length $L$ and $\alpha$ the decay constant of
+the lowest of those families.
+
 **Which resonances are found.** With a wave port, an `Eigenmode` solve returns
 the `n_modes` resonances with $\mathrm{Im}\,\omega \le \omega_t / 4$
 ($\omega_t = 2\pi\,$`target`, so a Q above about 2 near the target) whose
