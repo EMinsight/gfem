@@ -247,12 +247,10 @@ class LowRank:
         d_c = self.source.at(k).d_c
         return np.where(self.free[:, None], self.source.vectors, 0), d_c
 
-    def right(self) -> np.ndarray:
-        """``V``, zero on the fixed rows (``U`` itself for a source without one)."""
+    def right(self) -> np.ndarray | None:
+        """``V``, zero on the fixed rows; ``None`` when the source has none."""
         v = getattr(self.source, "right", None)
-        if v is None:
-            v = self.source.vectors
-        return np.where(self.free[:, None], v, 0)
+        return None if v is None else np.where(self.free[:, None], v, 0)
 
 
 class ShiftPreparer(Protocol):
@@ -356,7 +354,7 @@ class EigenOperator:
         self,
         base: Handle,
         k: complex,
-        stacked: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+        stacked: tuple[np.ndarray, np.ndarray, np.ndarray | None] | None = None,
     ) -> Handle:
         """``base`` with the low-rank terms at ``k`` (``base`` itself without).
 
@@ -374,18 +372,24 @@ class EigenOperator:
         *,
         slope: bool = False,
         which: tuple[LowRank, ...] | None = None,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
         """The low-rank terms' ``U`` side by side, ``C(k)`` (``C'(k)``), ``V``.
 
-        ``C`` is block-diagonal. ``which``: those terms, instead of every one.
+        ``C`` is block-diagonal. ``V`` is ``None`` when no term has a right
+        factor of its own (every ``V = U``: the arithmetic of a symmetric
+        term). ``which``: those terms, instead of every one.
         """
         which = self.low_rank if which is None else which
         parts = [t.slope(k) if slope else t.at(k) for t in which]
-        return (
-            np.concatenate([u for u, _ in parts], axis=1),
-            scipy.linalg.block_diag(*(c for _, c in parts)),
-            np.concatenate([t.right() for t in which], axis=1),
-        )
+        u = np.concatenate([u for u, _ in parts], axis=1)
+        rights = [t.right() for t in which]
+        v = None
+        if any(r is not None for r in rights):
+            v = np.concatenate(
+                [p[0] if r is None else r for p, r in zip(parts, rights, strict=True)],
+                axis=1,
+            )
+        return (u, scipy.linalg.block_diag(*(c for _, c in parts)), v)
 
     def _low_rank(
         self,
@@ -401,6 +405,7 @@ class EigenOperator:
         ``transpose``: the transpose, ``Σ V C(k)^T U^T x``.
         """
         u, c, v = self._stacked(k, slope=slope, which=which)
+        v = u if v is None else v
         x = np.where(self.free, x, 0)
         if transpose:
             return v @ (c.T @ self.layout.pair(u, x))
@@ -693,6 +698,7 @@ class EigenOperator:
         port basis).
         """
         u, c, v = self._stacked(k)
+        v = u if v is None else v
         if (
             self._range is None
             or not np.array_equal(self._range[0], u)

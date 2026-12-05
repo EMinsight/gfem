@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from typing import cast
 
 import numpy as np
 import scipy.constants as const
@@ -120,9 +121,7 @@ class Unrequested:
 
     def __init__(self, port: EigenPort, share: np.ndarray, loss: np.ndarray) -> None:
         """Flag the modes of one surface from its two rows."""
-        if not isinstance(port.term, PortTerm):  # pragma: no cover
-            raise TypeError("Unrequested reads a wave port surface's term.")
-        self.term = port.term
+        self.term = cast("PortTerm", port.term)  # a wave port surface's
         with np.errstate(invalid="ignore"):
             self.flagged = np.flatnonzero((share < THRESHOLD) & (loss >= LOSS_FLOOR))
         self._share = share
