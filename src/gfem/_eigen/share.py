@@ -25,7 +25,8 @@ from collections.abc import Callable, Sequence
 import numpy as np
 import scipy.constants as const
 
-from gfem._engine.eigen import EigenPort, assemble, matvec
+from gfem._engine.eigen import EigenPort, FloquetTerm, assemble, matvec
+from gfem._engine.port_term import PortTerm
 from gfem._sweep.port_mode import propagating_modes
 from gfem._text import hertz
 from gfem.conventions import MODE_ENERGY
@@ -76,8 +77,21 @@ def requested_power_shares(
     loss = np.full((len(ports), len(ks)), np.nan)
     per_k = const.c / scale
     for i, port in enumerate(ports):
-        face = assemble(space, [(1.0, port.piece)])
         term = port.term
+        if isinstance(term, FloquetTerm):
+            # the face absorbs the power its modelled orders carry out: every
+            # one is in T, so the declared ports' part of it is the share
+            for j, k in enumerate(ks):
+                every = term.column_powers(k, x[:, j], pair)
+                total = float(np.sum(every))
+                if not total > 0:
+                    continue
+                share[i, j] = float(np.sum(every[list(term.columns)])) / total
+                loss[i, j] = (
+                    quality_factor(k * per_k) * total / ((k * per_k).real * MODE_ENERGY)
+                )
+            continue
+        face = assemble(space, [(1.0, port.piece)])
         for j, k in enumerate(ks):
             xj = x[:, j]
             value = term.at(k)
@@ -106,6 +120,8 @@ class Unrequested:
 
     def __init__(self, port: EigenPort, share: np.ndarray, loss: np.ndarray) -> None:
         """Flag the modes of one surface from its two rows."""
+        if not isinstance(port.term, PortTerm):  # pragma: no cover
+            raise TypeError("Unrequested reads a wave port surface's term.")
         self.term = port.term
         with np.errstate(invalid="ignore"):
             self.flagged = np.flatnonzero((share < THRESHOLD) & (loss >= LOSS_FLOOR))

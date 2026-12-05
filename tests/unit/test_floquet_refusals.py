@@ -2,7 +2,7 @@
 
 Every path but the uniform driven sweep refuses a model with Floquet ports
 by name: the adaptive sweep, the GPU solver and PETSc before the
-linear solver is resolved, eigenmode, mesh refinement, error estimates and
+linear solver is resolved, mesh refinement, error estimates and
 `gfem.PortMode`; the MPI refusal is a row of `mpi_cases`. An objective that
 reads `DrivenResult.diffraction_orders` is a refused leaf of the estimates,
 and `gfem.power_flow` admits a Floquet face inside its side and names one
@@ -103,18 +103,6 @@ def test_a_driven_path_with_no_floquet_path_refuses_before_resolving_the_solver(
 
 
 # --- the other paths -------------------------------------------------------------
-
-
-def test_eigenmode_refuses_a_floquet_port(f1_model):
-    with pytest.raises(NotImplementedError) as caught:
-        gfem.solve(f1_model, gfem.Eigenmode(target=pc.F1_FREQUENCY, n_modes=1))
-    assert str(caught.value) == (
-        "Eigenmode does not support Floquet port 'R_TE' in this version of gfem: "
-        "its orders' propagation constants must be evaluated at the complex "
-        "eigenfrequency. Find the resonances and Q from a gfem.Driven sweep, or "
-        "end the cell with gfem.Absorbing on 'z_max' (first order: it reflects "
-        "oblique waves)."
-    )
 
 
 def test_mesh_refinement_refuses_a_floquet_port(f1_model, monkeypatch):

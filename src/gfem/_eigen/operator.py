@@ -218,14 +218,16 @@ class LowRankSource(Protocol):
 
 @dataclasses.dataclass(frozen=True)
 class LowRank:
-    """One low-rank term ``U C(k) U^T`` of the eigenmode operator.
+    r"""One low-rank term :math:`U C(k) V^\mathsf{T}` of the eigenmode operator.
 
-    A wave port surface's modal correction. ``C`` is complex symmetric, so
-    the term is its own transpose.
+    A wave port surface's modal correction, with :math:`V = U` and :math:`C`
+    complex symmetric: the term is its own transpose. A Floquet surface's
+    has the right factor :math:`V = \overline U` (a source with a ``right``
+    attribute), so the term is not symmetric under a Bloch wave vector.
 
     Attributes:
         name: For messages.
-        source: ``U`` and ``C(k)``.
+        source: ``U`` and ``C(k)`` (and ``V`` if it has a ``right``).
         free: Free-DOF mask: ``U`` is taken on the free rows.
         seed_order: As `NonPolynomial.seed_order`.
     """
@@ -244,6 +246,13 @@ class LowRank:
         """``(U, C'(k))``."""
         d_c = self.source.at(k).d_c
         return np.where(self.free[:, None], self.source.vectors, 0), d_c
+
+    def right(self) -> np.ndarray:
+        """``V``, zero on the fixed rows (``U`` itself for a source without one)."""
+        v = getattr(self.source, "right", None)
+        if v is None:
+            v = self.source.vectors
+        return np.where(self.free[:, None], v, 0)
 
 
 class ShiftPreparer(Protocol):
@@ -321,7 +330,7 @@ class EigenOperator:
     #: θ_p of the shift the base was prepared at: K subtracts these, since an
     #: enrichment of a port basis since then moves θ_p(shift) off them
     _thetas: tuple[complex, ...] = ()
-    _range: tuple[np.ndarray, np.ndarray] | None = None
+    _range: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
     @property
     def handle(self) -> Handle:
@@ -347,7 +356,7 @@ class EigenOperator:
         self,
         base: Handle,
         k: complex,
-        stacked: tuple[np.ndarray, np.ndarray] | None = None,
+        stacked: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> Handle:
         """``base`` with the low-rank terms at ``k`` (``base`` itself without).
 
@@ -356,8 +365,8 @@ class EigenOperator:
         """
         if not self.low_rank:
             return base
-        u, c = stacked if stacked is not None else self._stacked(k)
-        return low_rank_update(base, u, c, borrow=True)
+        u, c, v = stacked if stacked is not None else self._stacked(k)
+        return low_rank_update(base, u, c, right=v, borrow=True)
 
     def _stacked(
         self,
@@ -365,16 +374,17 @@ class EigenOperator:
         *,
         slope: bool = False,
         which: tuple[LowRank, ...] | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """The low-rank terms' ``U`` side by side, ``C(k)`` (``C'(k)``) block-diagonal.
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The low-rank terms' ``U`` side by side, ``C(k)`` (``C'(k)``), ``V``.
 
-        ``which``: those, instead of every one.
+        ``C`` is block-diagonal. ``which``: those terms, instead of every one.
         """
         which = self.low_rank if which is None else which
         parts = [t.slope(k) if slope else t.at(k) for t in which]
         return (
             np.concatenate([u for u, _ in parts], axis=1),
             scipy.linalg.block_diag(*(c for _, c in parts)),
+            np.concatenate([t.right() for t in which], axis=1),
         )
 
     def _low_rank(
@@ -386,11 +396,15 @@ class EigenOperator:
         transpose: bool = False,
         which: tuple[LowRank, ...] | None = None,
     ) -> np.ndarray:
-        """``Σ U C(k) U^T x`` (``slope``: with ``C'(k)``; ``transpose``: ``C^T``)."""
-        u, c = self._stacked(k, slope=slope, which=which)
+        """``Σ U C(k) V^T x`` (``slope``: with ``C'(k)``).
+
+        ``transpose``: the transpose, ``Σ V C(k)^T U^T x``.
+        """
+        u, c, v = self._stacked(k, slope=slope, which=which)
+        x = np.where(self.free, x, 0)
         if transpose:
-            c = c.T
-        return u @ (c @ self.layout.pair(u, np.where(self.free, x, 0)))
+            return v @ (c.T @ self.layout.pair(u, x))
+        return u @ (c @ self.layout.pair(v, x))
 
     def reshift(self, k: complex, *, solves: int = RESHIFT_SOLVES) -> None:
         """Refactorize at ``k``.
@@ -673,15 +687,24 @@ class EigenOperator:
         return _hashed(self.numbers)
 
     def _low_rank_norm(self, k: complex) -> float:
-        """``|Σ U C(k) U^T|_2 = |R C(k) R^T|_2`` with ``U = Q R``.
+        """``|Σ U C(k) V^T|_2 = |R_U C(k) R_V^T|_2`` with ``U = Q R_U``, ``V = Q' R_V``.
 
-        ``R`` is kept until ``U`` changes (an enrichment of its basis).
+        The ``R`` are kept until ``U`` or ``V`` change (an enrichment of a
+        port basis).
         """
-        u, c = self._stacked(k)
-        if self._range is None or not np.array_equal(self._range[0], u):
-            self._range = (u, np.linalg.qr(u, mode="r"))
-        r = self._range[1]
-        return float(np.linalg.norm(r @ c @ r.T, 2))
+        u, c, v = self._stacked(k)
+        if (
+            self._range is None
+            or not np.array_equal(self._range[0], u)
+            or not np.array_equal(self._range[2], v)
+        ):
+            self._range = (
+                u,
+                np.linalg.qr(u, mode="r"),
+                v,
+                np.linalg.qr(v, mode="r"),
+            )
+        return float(np.linalg.norm(self._range[1] @ c @ self._range[3].T, 2))
 
     def backward_error(
         self, k: complex, x: np.ndarray, *, transpose: bool = False

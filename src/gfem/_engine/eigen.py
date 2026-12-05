@@ -26,6 +26,7 @@ phases.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
@@ -58,8 +59,10 @@ from gfem._engine.domain import (
     space_key,
 )
 from gfem._engine.driven import EXPANSION_FLOOR, DrivenOperator, real_space
-from gfem._engine.port_term import PortTerm, port_terms
+from gfem._engine.floquet_ports import floquet_couplings, floquet_piece
+from gfem._engine.port_term import PortTerm, outgoing, port_terms
 from gfem._engine.stretch import stretch_metric
+from gfem._floquet import POLARIZATIONS, SurfaceOrders, order_table
 from gfem._linalg import Handle, Operator, ResolvedLinearSolver, Symmetry
 from gfem._linalg.base import free_mask, host_bytes
 from gfem._linalg.layout import ONE_PROCESS, DofLayout, RankLayout
@@ -72,11 +75,13 @@ from gfem.model import Model
 __all__ = [
     "DivFreeProjector",
     "EigenPort",
+    "FloquetTerm",
     "assemble",
     "eigen_operator",
     "eigen_ports",
     "element_energy",
     "energy_parts",
+    "floquet_eigen_ports",
     "law_scale",
     "layer_energy",
     "matvec",
@@ -105,15 +110,18 @@ _NEAR_CUTOFF = 1.125
 
 @dataclasses.dataclass(frozen=True)
 class EigenPort:
-    """A wave port surface in an eigenmode operator.
+    """A wave port or Floquet surface in an eigenmode operator.
 
     Attributes:
-        term: Its Robin scalar and modal correction at complex wavenumbers.
+        term: Its Robin scalar and modal correction at complex wavenumbers
+            (a wave port surface's), or its order operator (a Floquet
+            surface's, `FloquetTerm`).
         piece: Its Robin term, a nonpolynomial driven piece of ``kind``
-            ``"port"`` (`PortTerm.robin_piece`).
+            ``"port"`` (`PortTerm.robin_piece`), or a Floquet surface's
+            (linear in ``k``: it lands in the damping).
     """
 
-    term: PortTerm
+    term: PortTerm | FloquetTerm
     piece: terms.Piece
 
     def seed_order(self, sigma: complex) -> Literal[0, 1]:
@@ -125,6 +133,10 @@ class EigenPort:
         \sigma^2 = \sigma\beta\beta'` and :math:`k_c^2 = \sigma\beta\beta' -
         \beta^2`, so the test reads the sweep alone, for any section.
         """
+        if isinstance(self.term, FloquetTerm):
+            # each order's term is closed form: the first-order freeze is
+            # exact to the slope, and C is finite at the shift's complex part
+            return 1
         value = self.term.at(sigma)
         for gamma, slope in zip(value.gamma, value.d_gamma, strict=True):
             beta2 = (-gamma * gamma).real
@@ -132,6 +144,184 @@ class EigenPort:
             if sloped < _NEAR_CUTOFF * (sloped - beta2):
                 return 0
         return 1
+
+
+@dataclasses.dataclass(frozen=True)
+class FloquetValue:
+    r"""A Floquet surface's order operator at one wavenumber.
+
+    Attributes:
+        c: ``(2 n_o, 2 n_o)`` the diagonal :math:`C(k)`.
+        d_c: Its slope :math:`C'(k)`.
+        lam: ``(2 n_o,)`` the Dirichlet-to-Neumann value :math:`\lambda_o(k)`
+            of each column, per file unit.
+    """
+
+    c: np.ndarray
+    d_c: np.ndarray
+    lam: np.ndarray
+
+
+class FloquetTerm:
+    r"""One Floquet surface's order operator :math:`U C(k) V^\mathsf{T}`.
+
+    The face looks into a homogeneous lossless isotropic half-space
+    (:math:`\varepsilon`, :math:`\mu`). Per modelled (order, polarization)
+    column of ``U`` (`gfem._engine.floquet_ports.FloquetSurfaceCoupling`),
+    with in-plane wavenumber :math:`|\kappa_o|` and :math:`k` per file unit,
+
+    .. math::
+
+        \gamma_o^2 = |\kappa_o|^2 - \varepsilon\mu k^2,\qquad
+        \gamma_o = s_o(k)\,\mathrm{out}(\gamma_o^2),\qquad
+        \lambda_\mathrm{TE} = \gamma_o/\mu,\quad
+        \lambda_\mathrm{TM} = -\varepsilon k^2/\gamma_o,
+
+    :math:`C_{oo} = (\lambda_o - i k \sqrt{\varepsilon/\mu})/A` with :math:`A`
+    the face area, the Robin term's :math:`ik\sqrt{\varepsilon/\mu}` being
+    the face's own piece (`piece`). :math:`\mathrm{out}` is
+    `gfem._engine.port_term.outgoing` and :math:`s_o = +1` where the order is
+    open at :math:`\mathrm{Re}\,k` (:math:`|\kappa_o| <
+    \sqrt{\varepsilon\mu}\,\mathrm{Re}\,k`), :math:`-1` where it is closed. At
+    every real :math:`k` this is the driven operator; between two openings it
+    continues that segment analytically, so no incoming or anti-bound root
+    arises.
+
+    The right factor is :math:`V = \overline U`, as the driven face's.
+
+    Attributes:
+        vectors: ``(ndof, 2 n_o)`` the columns :math:`U`.
+        ports: The surface's Floquet ports, in model order.
+        columns: Each port's column in `vectors`.
+        modelled: ``(2 n_o,)`` which columns carry a term.
+        orders: Each column's ``(order, polarization)``.
+    """
+
+    def __init__(self, coupling: Any, orders: SurfaceOrders, scale: float) -> None:
+        face = orders.face
+        # |kappa| per file unit, from the table's first (only) frequency row
+        kappa = np.asarray(orders.exterior_inputs[0])[0] * scale
+        self._kappa2 = np.repeat(kappa**2, 2)
+        eps = float(np.real(np.asarray(orders.exterior_inputs[2])[0]))
+        mu = float(np.real(np.asarray(orders.exterior_inputs[4])[0]))
+        self._eps, self._mu = eps, mu
+        self._robin = math.sqrt(eps / mu)
+        self._area = face.area / scale**2
+        self._scale = scale
+        self._kc = np.sqrt(self._kappa2 / (eps * mu))
+        self._tm = np.tile([False, True], len(orders.orders))
+        self.modelled = np.repeat(orders.modelled, 2)
+        self.vectors = coupling.vectors
+        self.ports = orders.ports
+        self.columns = tuple(
+            2 * orders.orders.index(p.order) + POLARIZATIONS.index(p.polarization)
+            for p in orders.ports
+        )
+        self.orders = tuple((o, p) for o in orders.orders for p in POLARIZATIONS)
+        self.surface = face.surface
+        self.table = orders
+        #: the columns whose value is infinite at the shift (TM at grazing)
+        self.infinite = np.asarray(coupling.infinite)[0]
+        self._coupling = coupling
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes of ``U`` (``V`` is its conjugate, formed when needed)."""
+        return int(self.vectors.nbytes)
+
+    @property
+    def right(self) -> np.ndarray:
+        r""":math:`V = \overline U`."""
+        return np.conj(self.vectors)
+
+    def sheet(self, k: complex) -> np.ndarray:
+        """``(2 n_o,)`` :math:`s_o`: +1 for the columns open at ``Re k``."""
+        return np.where(self._kc < k.real, 1.0, -1.0)
+
+    def anomaly(self, f: float, scale: float) -> list[tuple[Any, str]]:
+        """The modelled (order, polarization) columns grazing at ``f`` (Hz)."""
+        k = 2 * math.pi * f * scale / const.c
+        bad = self.modelled & (
+            self.infinite | np.isclose(self._kc, k, rtol=1e-12, atol=0.0)
+        )
+        return [self.orders[i] for i in np.flatnonzero(bad)]
+
+    def at(self, k: complex) -> FloquetValue:
+        r""":math:`C(k)`, :math:`C'(k)` and :math:`\lambda_o(k)`."""
+        k = complex(k)
+        em = self._eps * self._mu
+        g2 = self._kappa2 - em * k * k
+        g = self.sheet(k) * np.array([outgoing(z) for z in g2])
+        dg = -em * k / g
+        lam = np.where(self._tm, -self._eps * k * k / g, g / self._mu)
+        dlam = np.where(
+            self._tm,
+            -2 * self._eps * k / g + self._eps * k * k * dg / g**2,
+            dg / self._mu,
+        )
+        r, dr = 1j * k * self._robin, 1j * self._robin
+        c = np.where(self.modelled, (lam - r) / self._area, 0)
+        d_c = np.where(self.modelled, (dlam - dr) / self._area, 0)
+        return FloquetValue(np.diag(c), np.diag(d_c), lam)
+
+    def column_powers(
+        self,
+        k: complex,
+        x: np.ndarray,
+        pair: Callable[[np.ndarray, np.ndarray], np.ndarray] = lambda a, b: a.T @ b,
+    ) -> np.ndarray:
+        r"""``(2 n_o,)`` the power each column carries out of the face, W.
+
+        :math:`P_o = \mathrm{Im}(\lambda_o)\,|u_o^\mathsf{H}x|^2 / (2 A\,
+        \mathrm{Re}\,\omega\,\mu_0 s)`, 0 on an unmodelled column, for the
+        field ``x`` at the wavenumber ``k`` per file unit.
+        """
+        lam = self.at(k).lam
+        a = pair(self.right, x)  # U^H x
+        omega = (k * const.c / self._scale).real
+        p = np.imag(lam * np.abs(a) ** 2 / self._area) / (
+            2 * omega * const.mu_0 * self._scale
+        )
+        return np.where(self.modelled, p, 0.0)
+
+    def outgoing_power(
+        self,
+        k: complex,
+        x: np.ndarray,
+        pair: Callable[[np.ndarray, np.ndarray], np.ndarray] = lambda a, b: a.T @ b,
+    ) -> np.ndarray:
+        """``(n,)`` the power each declared port's column carries out, W."""
+        return self.column_powers(k, x, pair)[list(self.columns)]
+
+    def robin_piece(self, model: Model, built: Any, order: int) -> terms.Piece:  # noqa: ARG002
+        """The face's Robin term (`gfem._engine.floquet_ports.floquet_piece`)."""
+        return floquet_piece(built, order, self.table)
+
+
+def floquet_eigen_ports(
+    model: Model,
+    op: DrivenOperator,
+    *,
+    target: float,
+    wave_vector: tuple[float, float, float] | None,
+    options: Any,
+) -> tuple[EigenPort, ...]:
+    r"""Each Floquet surface of ``model`` for the eigen operator of ``op``.
+
+    The order table is built at the target: an order that is modelled only
+    above it (a higher frequency of the search) is left to the face's Robin
+    piece, as the driven operator leaves out the orders below its tolerance.
+    Empty without Floquet ports.
+    """
+    table = order_table(model, [target], wave_vector, options)
+    if not table:
+        return ()
+    couplings = floquet_couplings(model, op, table, [target])
+    out = []
+    for coupling, orders in zip(couplings, table.values(), strict=True):
+        term = FloquetTerm(coupling, orders, op.built.scale)
+        out.append(EigenPort(term, coupling.piece))
+    return tuple(out)
 
 
 def eigen_ports(

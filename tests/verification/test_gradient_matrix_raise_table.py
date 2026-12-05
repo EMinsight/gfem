@@ -4538,15 +4538,17 @@ def _out_angle_sweep_traced_angle(request):
     jax.grad(objective)(0.3)
 
 
-def _out_eigenmode_floquet_port(request):
-    # an order's propagation constant at a complex frequency: refused
+def _out_eigenmode_floquet_half_space(request):
+    # the Floquet term holds the half-space medium: its material is no design
     model = request.getfixturevalue("floquet_cell")
     problem = gfem.Eigenmode(target=pc.F1_FREQUENCY, n_modes=1)
 
     def objective(e):
-        return jnp.real(gfem.solve(_slab(model, e), problem).omega[0])
+        field = gfem.MaterialField.uniform("air", model.materials["air"])
+        m = model.with_material("air", dataclasses.replace(field, eps_r=e))
+        return jnp.real(gfem.solve(m, problem).omega[0])
 
-    jax.grad(objective)(pc.F1_EPS_SLAB)
+    jax.grad(objective)(1.0)
 
 
 # --- periodic eigenmode rows ----------------------------------------------------------
@@ -5582,10 +5584,13 @@ OUT_OF_SCOPE = [
         r"linear_solver='petsc' has no Floquet port path",
     ),
     (
-        "eigenmode x Floquet port",
-        _out_eigenmode_floquet_port,
-        NotImplementedError,
-        r"Eigenmode does not support Floquet port 'R_TE'",
+        "eigenmode x Floquet half-space design",
+        _out_eigenmode_floquet_half_space,
+        gfem.NonDifferentiableError,
+        (
+            r"the Floquet term reads the half-space region 'air' behind Floquet "
+            r"face 'z_max'; hold it fixed"
+        ),
     ),
     (
         "cell_response x the cell's own design",

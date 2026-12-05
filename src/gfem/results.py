@@ -3553,7 +3553,7 @@ class EigenmodeResult:
         requested_power_share: The share of the power each wave port surface
             absorbs from the mode that the surface's requested modes carry,
             by surface name in the order of each surface's first wave port,
-            ``(n_modes,)``:
+            ``(n_modes,)``, then each Floquet surface's (below):
             :math:`\eta_s = \sum_{p \in s} P_p / P_s`, with :math:`P_p`
             the power wave port :math:`p`'s requested mode carries out (the
             one `q_port` divides) and :math:`P_s = \mathrm{Im}(\bar x^\mathsf{T}
@@ -3569,11 +3569,16 @@ class EigenmodeResult:
             requested mode carries, and the Q over :math:`\eta_s` is close to
             the Q of a port moved away. Empty without wave ports; NaN where
             the surface absorbs no power from the mode. Below one half a
-            solve warns `gfem.UnrequestedPortModeWarning`. A diagnostic of the
-            found mode, like ``error``: not differentiable.
+            solve warns `gfem.UnrequestedPortModeWarning`. A Floquet surface's
+            is the declared Floquet ports' part of the power its modelled
+            orders carry out of the face, without a warning: every modelled
+            order stays in the operator, so Q does not depend on it. A
+            diagnostic of the found mode, like ``error``: not differentiable.
         q_port: Coupling Q of each port that takes power out of the mode, by
-            port name, in model order: each lumped port with a resistance R
-            and each wave port. A lumped port's is
+            port name, in model order: each lumped port with a resistance R,
+            each wave port and each Floquet port (its declared order and
+            polarization, the power that column carries out of the face). A
+            lumped port's is
             :math:`\mathrm{Re}\,\omega / \kappa` with the port's coupling
             rate :math:`\kappa = R |I|^2 / (2 E)`, :math:`I = V / R` the
             current through R for the port voltage V of the mode and

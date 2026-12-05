@@ -2242,8 +2242,22 @@ class Eigenmode:
     share below one half warns `gfem.UnrequestedPortModeWarning`.
 
     Ports are terminations here: nothing is excited. A lumped port with a
-    resistance and every wave port get a coupling Q, a lumped port with an
-    inductance a participation ratio (see `gfem.EigenmodeResult`).
+    resistance, every wave port and every `gfem.FloquetPort` get a coupling Q,
+    a lumped port with an inductance a participation ratio (see
+    `gfem.EigenmodeResult`).
+
+    A periodic cell whose open faces carry `gfem.FloquetPort` ports into a
+    homogeneous lossless isotropic half-space gives the leaky resonances of
+    the cell: each face's modelled diffraction orders enter at the complex
+    frequency, every order on its outgoing branch where it propagates at
+    :math:`\mathrm{Re}\,\omega` and its decaying one where it does not, so
+    the operator is the driven one at every real frequency and a root is a
+    pole of the driven response. A bound mode below every order's opening
+    reads a finite Q set by ``floquet_order_tolerance`` and the mesh. The
+    modelled orders are those at ``target``; a face's ``requested_power_share``
+    is the declared ports' part of the power its modelled orders carry out,
+    reported without a warning (every modelled order stays in the operator,
+    so Q does not depend on the declaration). The group velocity reads NaN.
 
     Example:
         The two modes nearest 5 GHz::
@@ -2285,8 +2299,13 @@ class Eigenmode:
     `gfem.PortModeError` naming the port, the mode and the cutoff. A wave
     port face crossing a `gfem.PML`, an
     absorbing edge beside a `gfem.PermittivityLaw` in a port's
-    cross-section, and a `gfem.FloquetPort` raise NotImplementedError: use a
-    `gfem.Driven` sweep. With ``wave_vector``, it raises
+    cross-section raise NotImplementedError: use a `gfem.Driven` sweep. So
+    does a Floquet face looking into a layered, absorbing, anisotropic or
+    dispersive half-space, a model with both Floquet ports and wave ports,
+    and the PETSc or GPU solvers with Floquet ports; a target on a diffracted
+    order's Wood anomaly (where it grazes the face) raises ValueError, and
+    the half-space's material is not a design (`gfem.NonDifferentiableError`).
+    With ``wave_vector``, it raises
     ValueError on a model without a `gfem.Periodic` pair, for a k with a
     component outside the span of the pairs' translations, and with any
     ``linear_solver`` but ``"direct"``; and NotImplementedError on a GPU
