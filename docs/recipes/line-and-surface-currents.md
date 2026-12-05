@@ -121,11 +121,11 @@ reciprocal = gfem.solve(
 )
 b = reciprocal.port_waves[0, 0]  # sqrt(W): port p1, one value per current
 ref = np.array([currents.port_wave("p1", s)[0] for s in ("wire", "sheet")])
-print(f"largest difference {max(abs(b - ref) / abs(ref)):.1e} relative")
+print(f"largest difference {max(abs(b - ref)) / max(abs(ref)):.1e} of the largest wave")
 ```
 
 ```text
-largest difference 3.4e-14 relative
+largest difference 3.8e-14 of the largest wave
 ```
 
 The gradients of a current's outputs are those of a dipole's: material fields,
