@@ -267,14 +267,22 @@ class PardisoFactors:
     """
 
     def __init__(
-        self, inverse: Any, free: np.ndarray, *, is_complex: bool = True
+        self,
+        inverse: Any,
+        free: np.ndarray,
+        *,
+        is_complex: bool = True,
+        refine: bool = False,
     ) -> None:
         """Hold ``inverse``, factored on the matrix's ``free`` rows and columns.
 
         ``is_complex``: whether its entries are complex (16 B) or real (8 B).
+        ``refine`` marks factors whose solves a direct handle refines
+        (`gfem._linalg.direct.refine_column`).
         """
         #: The inverse a solve applies.
         self.inverse = inverse
+        self.refine = refine
         self._free = free
         #: Built at the first `new_values` (`_built`); ``None`` once built
         #: refactorizes by ``Update()``.

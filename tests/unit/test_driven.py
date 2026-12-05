@@ -31,6 +31,7 @@ from gfem._engine.driven import DrivenRule
 from gfem._engine.solve_request import SolveRequest
 from gfem._engine.system_operator import SystemOperator
 from gfem._linalg import KRYLOV_KINDS, bddc, krylov_handle, pardiso, prepare
+from gfem._linalg import direct as direct_backend
 from gfem._linalg.base import PlannedHandle, same_pattern
 from gfem._linalg.direct import DirectHandle
 from gfem._linalg.krylov_handle import KrylovHandle
@@ -1525,11 +1526,30 @@ def test_petsc_gmres_on_mumps_matches_the_factorization_below_the_low_frequency_
     np.testing.assert_allclose(s[:, 0, 1], s[:, 1, 0], rtol=0, atol=1e-7)  # 1.5e-9
 
 
-@pytest.mark.skipif(not pardiso.pardiso_available(), reason="needs the mkl extra")
-def test_pardiso_keeps_reciprocity_below_the_low_frequency_floor(mesh, line):
-    """MKL PARDISO, like MUMPS, keeps reciprocity and L below the floor (down
-    to k0 h = 3e-8) and loses C read from S like 1e-16/(k0 h)^2, ungauged.
-    The sweep factors at the first frequency and refactorizes at the second."""
+@pytest.mark.parametrize(
+    "factors",
+    [
+        pytest.param(
+            "pardiso",
+            marks=pytest.mark.skipif(
+                not pardiso.pardiso_available(), reason="needs the mkl extra"
+            ),
+        ),
+        "sparse cholesky",
+    ],
+)
+def test_direct_factors_keep_reciprocity_below_the_low_frequency_floor(
+    mesh, line, factors, monkeypatch
+):
+    """MKL PARDISO and sparse Cholesky, like MUMPS, keep reciprocity and L
+    below the floor (down to k0 h = 3e-8) and lose C read from S like
+    1e-16/(k0 h)^2, ungauged. The sweep factors at the first frequency and
+    refactorizes at the second. Each column's computed backward error is at
+    round-off there, below the residual's rounding floor, so no column is
+    refined: a refinement step taken by one excitation's column and not the
+    other's would move S12 and S21 apart by the forward error, 3e-10."""
+    if factors == "sparse cholesky":
+        monkeypatch.setattr(direct_backend, "pardiso_inverse", lambda *_, **__: None)
     kh = (5e-7, 1e-3)
     f = [_f(k, mesh) for k in kh]
     options = gfem.SolverOptions(linear_solver="direct", gauge="none")

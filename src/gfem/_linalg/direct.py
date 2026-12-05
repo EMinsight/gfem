@@ -19,13 +19,23 @@ digits that PARDISO's Bunch-Kaufman pivoting keeps. Every solve on its factors
 is therefore refined to round-off, in working precision: with
 :math:`r = b - A x` on the free rows and the normwise backward error
 :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
-a column with :math:`\omega > u` (:math:`u = 2^{-53}`) takes
+a column whose computed :math:`\hat\omega` is above the rounding floor
+of :math:`fl(b - A x)` (`ResidualRounding.floor`, hundreds to thousands of
+:math:`u = 2^{-53}` on a finite element matrix) takes
 :math:`x \leftarrow x + A^{-1} r`, at most `REFINEMENT_STEPS` times and only
-while a step at least halves :math:`\omega` (`refine_column`). A well-conditioned
-matrix is usually already at :math:`\omega \le u`: it then costs one matvec per
-column and no back-solve; one step is typical otherwise, a second rare. Each
-step costs one back-solve and one matvec. PARDISO and UMFPACK solves are not
-refined.
+while a step at least halves :math:`\omega` (`refine_column`). Below the
+floor :math:`\hat\omega` cannot tell a column from the rounded solution, and
+a step would only follow the residual's rounding: on an ill-conditioned
+operator (an ungauged one below the low-frequency floor) it moves the column
+by up to its forward error, and a step taken by one excitation's column and
+not by another's breaks the reciprocity :math:`S_{ij} = S_{ji}` the factors
+keep to round-off. A backward-stable solve is at the floor: it then costs one
+matvec per column and no back-solve; one step is typical otherwise, a second
+rare. Each step costs one back-solve and one matvec. PARDISO's symmetric matrix type
+pivots (Bunch-Kaufman) only inside a supernode, so its solves are refined
+the same way: on a tree-cotree gauged operator a column's backward error is
+about :math:`10^{-11}` with no perturbed pivot, and one step brings it to
+round-off. PARDISO's LU and UMFPACK solves are not refined.
 
 Installing ``mkl`` switches NGSolve's process-wide default inverse to PARDISO
 (an LU with minimum degree), so every inverse gfem creates names its type.
@@ -59,8 +69,9 @@ from gfem._linalg.factor_reuse import (
     cholesky_ratio,
 )
 from gfem._linalg.gmres import Gmres, StopNorm
-from gfem._linalg.pardiso import (  # noqa: F401 (the first two re-exported)
+from gfem._linalg.pardiso import (  # noqa: F401 (PARDISO_FLAGS, pardiso_available)
     PARDISO_FLAGS,
+    SYMMETRIC,
     PardisoFactors,
     pardiso_available,
     pardiso_inverse,
@@ -94,9 +105,20 @@ def _infinity_norm(matrix: Any, free: np.ndarray) -> float:
     chunks).
     """
     values, cols, rowptr = matrix.CSR()
+    sums = _row_sums(matrix, np.abs(np.asarray(values)), cols, rowptr, free)
+    return float(sums.max(initial=0.0))
+
+
+def _row_sums(
+    matrix: Any, weight: np.ndarray, cols: Any, rowptr: Any, free: np.ndarray
+) -> np.ndarray:
+    """Each row's sum of ``weight`` (one per stored entry) over the free columns.
+
+    Zero on the fixed rows; a symmetric half-storage is mirrored. ``weight``
+    is overwritten.
+    """
     cols, rowptr = np.asarray(cols), np.asarray(rowptr, dtype=np.int64)
     n = len(rowptr) - 1
-    weight = np.abs(np.asarray(values))
     weight *= free[cols]
     # np.add.reduceat of an empty row returns the next row's first entry, so
     # only the rows with entries are summed
@@ -114,7 +136,58 @@ def _infinity_norm(matrix: Any, free: np.ndarray) -> float:
             mirrored = weight[start:stop] * free[row]
             off = row != col
             sums += np.bincount(col[off], weights=mirrored[off], minlength=n)
-    return float(sums.max(initial=0.0))
+    return sums
+
+
+class ResidualRounding:
+    r"""The rounding bound of :math:`fl(b - A x)`, row by row, over the free DOFs.
+
+    A row with :math:`k_i` nonzero entries over the free columns (a stored
+    exact zero rounds nothing) is evaluated with an error below
+    :math:`\gamma_{c(k_i+1)} (|b| + |A||x|)_i`, with
+    :math:`\gamma_n = n u / (1 - n u)` (Higham 3.5): :math:`c = 1` for real
+    entries; a complex product errs by :math:`\sqrt 2 \gamma_2` and a complex
+    sum by :math:`u`, so :math:`k` products, :math:`k` sums and the load
+    give :math:`(2 \sqrt 2 + 1) k u + u \le 4 (k + 1) u`: :math:`c = 4`.
+    Holds :math:`\gamma_{c(k_i+1)}`, the row sums :math:`s_i = \sum_j |A_{ij}|`
+    and :math:`\|A\|_\infty = \max_i s_i`.
+    """
+
+    def __init__(self, matrix: Any, free: np.ndarray, *, is_complex: bool) -> None:
+        values, cols, rowptr = matrix.CSR()
+        values = np.asarray(values)
+        self.sums = _row_sums(matrix, np.abs(values), cols, rowptr, free)
+        #: :math:`\|A\|_\infty` over the free DOFs (`_infinity_norm`).
+        self.norm_a = float(self.sums.max(initial=0.0))
+        entries = _row_sums(matrix, (values != 0).astype(float), cols, rowptr, free)
+        n = (4 if is_complex else 1) * (np.rint(entries) + 1)
+        self.gamma = n * UNIT_ROUNDOFF / (1 - n * UNIT_ROUNDOFF)
+        self.sums, self.gamma = self.sums[free], self.gamma[free]
+
+    def floor(self, b: np.ndarray, x_norm: float) -> float:
+        r"""The largest :math:`\hat\omega` of a column at round-off.
+
+        ``b`` is the load on the free DOFs and ``x_norm``
+        :math:`\|x\|_\infty`. The exact solution rounded to working
+        precision has :math:`\omega \le u` (rounding :math:`x` moves
+        :math:`r` by at most :math:`u |A||x|`); with
+        :math:`(|A||x|)_i \le s_i \|x\|_\infty` its computed
+        :math:`\hat\omega` is at most
+
+        .. math::
+
+            u + \max_i \frac{\gamma_{c(k_i+1)} (|b_i| + s_i \|x\|_\infty)}
+            {\|A\|_\infty \|x\|_\infty + \|b\|_\infty}.
+
+        Below it :math:`\hat\omega` cannot tell the column from the rounded
+        solution, and a refinement step only follows the residual's rounding.
+        """
+        b = np.abs(b)
+        scale = self.norm_a * x_norm + float(b.max(initial=0.0))
+        if not scale:
+            return UNIT_ROUNDOFF
+        noise = self.gamma * (b + self.sums * x_norm)
+        return UNIT_ROUNDOFF + float(noise.max(initial=0.0)) / scale
 
 
 def refine_column(
@@ -125,6 +198,7 @@ def refine_column(
     *,
     free: np.ndarray,
     norm_a: float,
+    floor: float = UNIT_ROUNDOFF,
 ) -> int:
     r"""Refine one column :math:`x \approx A^{-1} b` in place to round-off.
 
@@ -133,7 +207,8 @@ def refine_column(
     mask and ``norm_a`` :math:`\|A\|_\infty` over the free DOFs. With
     :math:`r = b - A x` zeroed off the free rows and
     :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
-    it stops when :math:`\omega \le u`; otherwise it takes
+    it stops when :math:`\omega \le` ``floor`` (`ResidualRounding.floor` for
+    a direct handle's solves, :math:`u` by default); otherwise it takes
     :math:`x \leftarrow x + A^{-1} r`, and stops when a step fails to halve
     :math:`\omega` (keeping the better iterate) or after `REFINEMENT_STEPS`
     steps. Returns the steps taken, 0 when ``x`` was already at round-off (one
@@ -150,7 +225,7 @@ def refine_column(
         return float(np.abs(r.FV().NumPy()).max(initial=0.0)) / scale if scale else 0.0
 
     omega, steps = backward_error(), 0
-    while omega > UNIT_ROUNDOFF and steps < REFINEMENT_STEPS:
+    while omega > floor and steps < REFINEMENT_STEPS:
         kept = x.FV().NumPy().copy()
         d.data = inverse * r
         x.data += d
@@ -341,10 +416,10 @@ class DirectHandle(PlannedHandle):
 
     A solve on sparse Cholesky factors is refined to round-off
     (`refine_column`): one extra matvec per column, and one back-solve and
-    matvec per refinement step when the column is not already at
-    :math:`\omega \le u` (usually it is on a well-conditioned matrix; one
-    step is typical otherwise, a second rare). PARDISO and UMFPACK solves are
-    not refined.
+    matvec per refinement step when the column is not already at its
+    rounding floor (usually it is on a well-conditioned matrix; one
+    step is typical otherwise, a second rare). So is a solve on PARDISO's
+    symmetric factors; PARDISO's LU and UMFPACK solves are not refined.
 
     `last_action` and `last_reason` say what the last step did and why
     (`gfem._linalg.report`): ``factorized`` (a new plan, ``first``),
@@ -400,6 +475,9 @@ class DirectHandle(PlannedHandle):
         # None until a refined solve reads it, and whenever the values or the
         # factors change
         self._norm_a: float | None = None
+        # the held matrix's residual rounding, for refinement's floor; rebuilt
+        # whenever _norm_a is None
+        self._rounding: ResidualRounding | None = None
         # the held values' stop norm, for reused-factor GMRES (`_hold_stop_norm`)
         self._stop: StopNorm | None = None
         #: What the last step did, and why (see the class docstring).
@@ -435,7 +513,15 @@ class DirectHandle(PlannedHandle):
         if pardiso is None:
             # only sparse Cholesky does not pivot; UMFPACK does
             return UpdateFactors(solver, free, refine=inverse == INVERSE)
-        return PardisoFactors(solver, self._free, is_complex=self._complex)
+        # symmetric PARDISO factors are refined as sparse Cholesky's are (see
+        # the module docstring): unrefined, a gauged solve's port waves are
+        # off by a relative 1e-9
+        return PardisoFactors(
+            solver,
+            self._free,
+            is_complex=self._complex,
+            refine=inverse == SYMMETRIC,
+        )
 
     def _prefers_cholesky(self) -> bool:
         """Whether the handle asked for sparse Cholesky (`__init__`), if it can."""
@@ -650,10 +736,22 @@ class DirectHandle(PlannedHandle):
         if not getattr(self._factors, "refine", False):
             return 0
         matrix = self._live()
-        if self._norm_a is None:
-            self._norm_a = _infinity_norm(matrix, self._free)
+        if self._norm_a is None or self._rounding is None:
+            # both are reset with the values or the factors
+            self._rounding = ResidualRounding(
+                matrix, self._free, is_complex=self._complex
+            )
+            self._norm_a = self._rounding.norm_a
+        free = self._free
+        x_norm = float(np.abs(x.FV().NumPy()[free]).max(initial=0.0))
         return refine_column(
-            self._solver, matrix, b, x, free=self._free, norm_a=self._norm_a
+            self._solver,
+            matrix,
+            b,
+            x,
+            free=free,
+            norm_a=self._norm_a,
+            floor=self._rounding.floor(b.FV().NumPy()[free], x_norm),
         )
 
     def _inverse_map(
