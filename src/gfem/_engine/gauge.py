@@ -39,8 +39,10 @@ whether a driven solve runs through the gauge (``SolverOptions.gauge``).
 
 from __future__ import annotations
 
+import concurrent.futures
 import dataclasses
 import hashlib
+import itertools
 import threading
 import time
 import weakref
@@ -70,6 +72,13 @@ Reference = Literal["largest", "smallest"]
 
 #: Entries of the gauge space's superset graph masked per chunk (`_template`).
 _MASK_CHUNK = 1 << 22
+
+#: Entries of a row block a threaded product keeps at least (`_product`).
+_PRODUCT_BLOCK = 1 << 20
+
+#: A hat with at least 1/`_MERGE_RATIO` of the pattern's entries has its positions
+#: merged against the whole pattern; a smaller one reads the rows it touches.
+_MERGE_RATIO = 8
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -129,6 +138,27 @@ class GaugeBasis:
     floating: int
     regions: int
     timings: Mapping[str, float]
+    # T on the whole driven space's rows, by its DOF count
+    _spread: dict[int, sp.csr_matrix] = dataclasses.field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def _on_space(self, ndof: int) -> sp.csr_matrix:
+        r"""``T_full``, row :math:`i` of :math:`T` at ``v_dofs[i]``.
+
+        Shape ``(ndof, n)``, built once per ``ndof``; the other rows are empty.
+        The free DOFs ``v_dofs`` increase, so a product of the free rows of
+        :math:`A` with it meets the same entries in the same order as with the
+        free block of :math:`A`.
+        """
+        held = self._spread.get(ndof)
+        if held is None:
+            # `_spread_rows` checks that `v_dofs` increases, which the equal
+            # order of the products rests on
+            held = self._spread.setdefault(
+                ndof, _spread_rows(self.T, self.v_dofs, ndof)
+            )
+        return held
 
     def transform(self, piece: Any, kind: str) -> sp.csr_matrix:
         r"""The gauged piece :math:`\hat A_k = T^\mathsf{T} A_k T`, Y-free numbering.
@@ -148,25 +178,69 @@ class GaugeBasis:
         a = _to_scipy(piece)
         if kind in CURL_KINDS:
             dofs = self.v_dofs[self.cotree_rows]
-            hat = sp.csr_matrix(a[dofs][:, dofs])
+            # the rows, then the columns by one pass: new index of each cotree DOF
+            rows = a[dofs]
+            new = np.full(a.shape[1], -1, np.int64)
+            new[dofs] = np.arange(len(dofs))
+            cols = new[rows.indices]
+            keep = cols >= 0
+            kept = np.zeros(len(keep) + 1, np.int64)
+            np.cumsum(keep, out=kept[1:])
             n = self.T.shape[1]
-            hat.resize((n, n))
+            m = len(dofs)
+            indptr = np.concatenate([kept[rows.indptr], np.full(n - m, kept[-1])])
+            hat = sp.csr_matrix((rows.data[keep], cols[keep], indptr), shape=(n, n))
         else:
-            a = a[self.v_dofs][:, self.v_dofs]
-            hat = sp.csr_matrix(self.TT @ (a @ self.T))
+            # only the free rows of A are read: the fixed DOFs' rows meet empty
+            # rows of T^T, so they are never gathered
+            free_rows = a[self.v_dofs]
+            hat = sp.csr_matrix(
+                _product(self.TT, _product(free_rows, self._on_space(a.shape[0])))
+            )
         hat.sum_duplicates()
         hat.sort_indices()
         return hat
 
     def positions(self, hat: sp.csr_matrix) -> np.ndarray:
-        """The positions of ``hat``'s entries in `pattern`'s (and `template`'s) values.
+        r"""The positions of ``hat``'s entries in `pattern`'s (and `template`'s) values.
+
+        A ``hat`` with a good share of `pattern`'s entries is merged with it
+        row by row: the elementwise product of `pattern`'s position ids with
+        ``hat``'s structure, linear in both. A small one (a surface piece)
+        searches only the pattern rows it touches. Both give the positions
+        in ``hat``'s entry order.
+
+        Args:
+            hat: A gauged piece, CSR with sorted indices and no duplicates
+                (what `transform` returns).
+
+        Returns:
+            The positions, int64, one per entry of ``hat``.
 
         Raises:
             ValueError: ``hat`` has an entry outside `pattern`.
         """
-        at = _positions(
-            self.pattern.indptr, self.pattern.indices, hat.indptr, hat.indices
-        )
+        if hat.nnz * _MERGE_RATIO >= self.pattern.nnz and hat.has_canonical_format:
+            p = self.pattern
+            # `pattern`'s structure with the value position plus one as data,
+            # built here so that nothing of pattern size stays on the basis
+            ids = sp.csr_matrix(
+                (np.arange(1, p.nnz + 1, dtype=np.int64), p.indices, p.indptr),
+                shape=p.shape,
+            )
+            unit = sp.csr_matrix(
+                (np.ones(hat.nnz, np.int64), hat.indices, hat.indptr), shape=hat.shape
+            )
+            merged = ids.multiply(unit)
+            del ids
+            # an entry outside the pattern has no counterpart in the product
+            if merged.nnz == hat.nnz:
+                return np.asarray(merged.data - 1, dtype=np.int64)
+            at = None
+        else:
+            at = _positions(
+                self.pattern.indptr, self.pattern.indices, hat.indptr, hat.indices
+            )
         if at is None:
             raise ValueError(
                 "The gauged piece has an entry outside the gauged pattern."
@@ -527,11 +601,23 @@ def _template(
     graph = sp.csr_matrix(
         (np.ones(len(cols), np.float32), cols, rowptr), shape=(n_y, n_y)
     )
-    element = graph[v_base][:, v_base]
-    ungauged_nnz = int(element.nnz)
+    # P's entries on the free rows of V: both ends of the entry in v_base
+    free_v = np.zeros(n_y, bool)
+    free_v[v_base] = True
+    ungauged_nnz = int(
+        np.count_nonzero(
+            np.repeat(free_v, np.diff(rowptr.astype(np.int64))) & free_v[cols]
+        )
+    )
+    # Only the rows of the graph at v_base are read (the H1 and number rows are
+    # dropped), against |T| on the whole space (its rows at v_base): the entries
+    # of those rows off v_base meet empty rows.
+    t_abs = abs(t).astype(np.float32)
+    a = _spread_rows(t_abs, v_base, n_y)
+    pattern = sp.csr_matrix(
+        _product(sp.csr_matrix(t_abs.T), _product(graph[v_base], a))
+    )
     del graph
-    a = abs(t).astype(np.float32)
-    pattern = sp.csr_matrix(a.T @ (element @ a))
     pattern.sum_duplicates()
     pattern.sort_indices()
     pattern.data = np.ones(pattern.nnz, np.int8)
@@ -549,9 +635,11 @@ def _mask(
     pattern: sp.csr_matrix,
     y_dofs: np.ndarray,
 ) -> None:
-    """Set ``matrix``'s values to 1 on ``pattern`` (rows/cols ``y_dofs``), 0 elsewhere.
+    r"""Set ``matrix``'s values to 1 on ``pattern`` (rows/cols ``y_dofs``), 0 elsewhere.
 
-    Searched in chunks of rows so that the int64 keys stay small.
+    Per chunk of rows, the elementwise product of the graph's rows (data the
+    value position plus one) with ``pattern`` mapped to the gauge space's
+    numbering gives the positions to set: a sorted merge, linear in both.
 
     Raises:
         RuntimeError: an entry of ``pattern`` is not in ``matrix``'s graph.
@@ -559,8 +647,7 @@ def _mask(
     values = matrix.AsVector().FV().NumPy()
     values[:] = 0
     rowptr = rowptr.astype(np.int64)
-    width = int(matrix.width) + 1
-    lengths = np.diff(pattern.indptr)
+    n_y = int(matrix.width)
     per_row = max(1, len(cols) // max(1, len(y_dofs)))
     step = max(1, _MASK_CHUNK // per_row)
     for lo in range(0, len(y_dofs), step):
@@ -570,18 +657,93 @@ def _mask(
         span = ends - starts
         offset = np.cumsum(span) - span
         at = np.repeat(starts - offset, span) + np.arange(span.sum())
-        keys = np.repeat(np.arange(hi - lo, dtype=np.int64), span) * width + cols[at]
-        a, b = pattern.indptr[lo], pattern.indptr[hi]
-        wanted = (
-            np.repeat(np.arange(hi - lo, dtype=np.int64), lengths[lo:hi]) * width
-            + y_dofs[pattern.indices[a:b]]
+        indptr = np.concatenate([[0], np.cumsum(span)])
+        # the value position plus one, exact in float64 below 2^53
+        graph = sp.csr_matrix(
+            ((at + 1).astype(np.float64), cols[at], indptr), shape=(hi - lo, n_y)
         )
-        found = np.searchsorted(keys, wanted)
-        if len(wanted) and (
-            found.max() >= len(keys) or not np.array_equal(keys[found], wanted)
-        ):
+        a, b = pattern.indptr[lo], pattern.indptr[hi]
+        # y_dofs increases: the columns keep their sorted order
+        wanted = sp.csr_matrix(
+            (
+                np.ones(b - a),
+                y_dofs[pattern.indices[a:b]],
+                pattern.indptr[lo : hi + 1] - a,
+            ),
+            shape=(hi - lo, n_y),
+        )
+        found = graph.multiply(wanted)
+        if found.nnz != wanted.nnz:
             raise RuntimeError("The gauged pattern leaves the gauge space's graph.")
-        values[at[found]] = 1
+        values[found.data.astype(np.int64) - 1] = 1
+
+
+def _spread_rows(matrix: sp.csr_matrix, rows: np.ndarray, n: int) -> sp.csr_matrix:
+    """``matrix`` with row ``i`` moved to ``rows[i]`` of ``n`` (``rows`` increasing)."""
+    assert np.all(rows[1:] > rows[:-1])  # noqa: S101
+    counts = np.zeros(n + 1, matrix.indptr.dtype)
+    counts[rows + 1] = np.diff(matrix.indptr)
+    return sp.csr_matrix(
+        (matrix.data, matrix.indices, np.cumsum(counts, dtype=matrix.indptr.dtype)),
+        shape=(n, matrix.shape[1]),
+    )
+
+
+def _product(a: sp.csr_matrix, b: sp.csr_matrix) -> sp.csr_matrix:
+    """``a @ b`` on the threads NGSolve runs, one block of ``a``'s rows each.
+
+    Serial where ``a`` has fewer than `_PRODUCT_BLOCK` entries per thread.
+    """
+    return _parallel_product(
+        a, b, min(max(1, ngs.GetNumThreads()), a.nnz // _PRODUCT_BLOCK)
+    )
+
+
+def _parallel_product(
+    a: sp.csr_matrix, b: sp.csr_matrix, workers: int
+) -> sp.csr_matrix:
+    r"""``a @ b`` with ``a``'s rows in ``workers`` contiguous blocks of equal entries.
+
+    Each block is one SciPy product, which releases the GIL, on a thread.
+    Every output row is computed by the same operations as in the whole
+    product (rows are independent), so the stacked result has the same
+    ``indptr``, ``indices`` and ``data``, in the same order, as ``a @ b``.
+    """
+    a, b = sp.csr_matrix(a), sp.csr_matrix(b)
+    if workers <= 1 or a.shape[0] < 2:
+        return sp.csr_matrix(a @ b)
+    targets = (a.nnz * np.arange(1, workers)) // workers
+    cuts = np.searchsorted(a.indptr, targets)
+    bounds = np.unique(np.concatenate([[0], cuts, [a.shape[0]]]))
+
+    def block(lo: int, hi: int) -> sp.csr_matrix:
+        # a view of rows lo:hi: the data and indices are slices, not copies
+        s, e = int(a.indptr[lo]), int(a.indptr[hi])
+        view = sp.csr_matrix(
+            (a.data[s:e], a.indices[s:e], a.indptr[lo : hi + 1] - s),
+            shape=(hi - lo, a.shape[1]),
+        )
+        return sp.csr_matrix(view @ b)
+
+    with concurrent.futures.ThreadPoolExecutor(len(bounds) - 1) as pool:
+        parts: list[Any] = list(
+            pool.map(lambda r: block(*r), itertools.pairwise(bounds))
+        )
+    nnz = sum(p.nnz for p in parts)
+    indptr = np.zeros(a.shape[0] + 1, np.int64)
+    data = np.empty(nnz, np.result_type(*(p.data.dtype for p in parts)))
+    indices = np.empty(nnz, np.result_type(*(p.indices.dtype for p in parts)))
+    row = at = 0
+    # each part is dropped once copied, so the output is not held twice
+    for k in range(len(parts)):
+        part, parts[k] = parts[k], None
+        rows = part.shape[0]
+        indptr[row + 1 : row + rows + 1] = part.indptr[1:].astype(np.int64) + at
+        data[at : at + part.nnz] = part.data
+        indices[at : at + part.nnz] = part.indices
+        row += rows
+        at += part.nnz
+    return sp.csr_matrix((data, indices, indptr), shape=(a.shape[0], b.shape[1]))
 
 
 def _active_dofs(space: Any, base: Any) -> np.ndarray:

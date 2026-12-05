@@ -26,6 +26,12 @@ Distributed solves:
   more threads when MUMPS runs out of memory or time, and a MUMPS workspace retry
   across ranks now logs a warning that says so ({ref}`distributed-layout`).
 
+RF and microwave:
+
+- **Faster gauged setup.** A driven direct solve under the tree-cotree gauge
+  sets up about three times faster: 20 s to 7 s on a 720k-unknown coplanar
+  line, with the same S to the last bit.
+
 ## 0.3.0 (2026-12-04)
 
 Get started:
