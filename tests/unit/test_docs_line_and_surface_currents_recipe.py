@@ -81,11 +81,9 @@ def test_the_currents_match_the_line_s_closed_forms(ran):
     # round-off, measured against the largest wave as the solve's backward error
     # is (normwise, as in test_reciprocal_port_waves): the sheet's wave is 3e-6
     # of the wire's, so a per-wave relative difference would amplify the same
-    # absolute error 3e5 times on it, and the system's condition number times
-    # the platform's PARDISO ordering decide that error (3e-15 to 7e-14 here
-    # across MKL threading and reproducibility modes, 2.5e-9 per wave seen on
-    # Windows). 1e-12 is the sibling test's gate: a few hundred times the
-    # measured normwise spread, far below the page's four digits.
+    # absolute error 3e5 times on it. Both solves are refined to round-off
+    # (unrefined, PARDISO's gauged solves left a 2e-9 difference on Windows);
+    # 1e-12 is the sibling test's gate, far below the page's four digits.
     assert float(re.findall(r"difference (\S+) of the largest", text)[0]) < 1e-12
 
 

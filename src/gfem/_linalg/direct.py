@@ -24,8 +24,11 @@ a column with :math:`\omega > u` (:math:`u = 2^{-53}`) takes
 while a step at least halves :math:`\omega` (`refine_column`). A well-conditioned
 matrix is usually already at :math:`\omega \le u`: it then costs one matvec per
 column and no back-solve; one step is typical otherwise, a second rare. Each
-step costs one back-solve and one matvec. PARDISO and UMFPACK solves are not
-refined.
+step costs one back-solve and one matvec. PARDISO's symmetric matrix type
+pivots (Bunch-Kaufman) only inside a supernode, so its solves are refined
+the same way: on a tree-cotree gauged operator a column's backward error is
+about :math:`10^{-11}` with no perturbed pivot, and one step brings it to
+round-off. PARDISO's LU and UMFPACK solves are not refined.
 
 Installing ``mkl`` switches NGSolve's process-wide default inverse to PARDISO
 (an LU with minimum degree), so every inverse gfem creates names its type.
@@ -59,8 +62,9 @@ from gfem._linalg.factor_reuse import (
     cholesky_ratio,
 )
 from gfem._linalg.gmres import Gmres, StopNorm
-from gfem._linalg.pardiso import (  # noqa: F401 (the first two re-exported)
+from gfem._linalg.pardiso import (  # noqa: F401 (PARDISO_FLAGS, pardiso_available)
     PARDISO_FLAGS,
+    SYMMETRIC,
     PardisoFactors,
     pardiso_available,
     pardiso_inverse,
@@ -343,8 +347,8 @@ class DirectHandle(PlannedHandle):
     (`refine_column`): one extra matvec per column, and one back-solve and
     matvec per refinement step when the column is not already at
     :math:`\omega \le u` (usually it is on a well-conditioned matrix; one
-    step is typical otherwise, a second rare). PARDISO and UMFPACK solves are
-    not refined.
+    step is typical otherwise, a second rare). So is a solve on PARDISO's
+    symmetric factors; PARDISO's LU and UMFPACK solves are not refined.
 
     `last_action` and `last_reason` say what the last step did and why
     (`gfem._linalg.report`): ``factorized`` (a new plan, ``first``),
@@ -435,7 +439,15 @@ class DirectHandle(PlannedHandle):
         if pardiso is None:
             # only sparse Cholesky does not pivot; UMFPACK does
             return UpdateFactors(solver, free, refine=inverse == INVERSE)
-        return PardisoFactors(solver, self._free, is_complex=self._complex)
+        # symmetric PARDISO factors are refined as sparse Cholesky's are (see
+        # the module docstring): unrefined, a gauged solve's port waves are
+        # off by a relative 1e-9
+        return PardisoFactors(
+            solver,
+            self._free,
+            is_complex=self._complex,
+            refine=inverse == SYMMETRIC,
+        )
 
     def _prefers_cholesky(self) -> bool:
         """Whether the handle asked for sparse Cholesky (`__init__`), if it can."""

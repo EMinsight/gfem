@@ -245,7 +245,9 @@ def test_without_mkl_s_local_thread_setting_a_pardiso_handle_drops_its_factoriza
     with task_manager(2):
         handle = gfem._linalg.factorize(matrix)
     X = handle.solve(rhs)
-    assert phases == [12, 33]
+    # the analysis, then a back-solve, and one more per refinement step
+    assert phases[0] == 12
+    assert set(phases[1:]) == {33}
     assert np.linalg.norm(X - ref) / np.linalg.norm(ref) < 1e-12
 
 
