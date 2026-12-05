@@ -2859,7 +2859,7 @@ class DrivenRule:
         self._host_model = model
         if self.incident and wanted is not None and ("nodes",) not in wanted:
             self._refuse_planes_on_held_faces(model, wanted)
-        if wanted is not None and self._layered:
+        if wanted is not None and getattr(self, "_layered", False):
             self._refuse_planes_on_floquet_faces(wanted)
         # the pairs carry the law pieces' dθ/dp only when a law parameter is
         # wanted, so a gradient beside a law computes and factors none of them
