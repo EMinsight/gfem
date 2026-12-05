@@ -20,7 +20,7 @@ is therefore refined to round-off, in working precision: with
 :math:`r = b - A x` on the free rows and the normwise backward error
 :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
 a column whose computed :math:`\hat\omega` is above the rounding floor
-of :math:`fl(b - A x)` (`ResidualRounding.floor`, hundreds to thousands of
+of :math:`fl(b - A x)` (`ResidualRounding.floor`, a few
 :math:`u = 2^{-53}` on a finite element matrix) takes
 :math:`x \leftarrow x + A^{-1} r`, at most `REFINEMENT_STEPS` times and only
 while a step at least halves :math:`\omega` (`refine_column`). Below the
@@ -140,53 +140,80 @@ def _row_sums(
 
 
 class ResidualRounding:
-    r"""The rounding bound of :math:`fl(b - A x)`, row by row, over the free DOFs.
+    r"""The rounding of :math:`fl(b - A x)`, row by row, over the free DOFs.
 
     A row with :math:`k_i` nonzero entries over the free columns (a stored
-    exact zero rounds nothing) is evaluated with an error below
-    :math:`\gamma_{c(k_i+1)} (|b| + |A||x|)_i`, with
-    :math:`\gamma_n = n u / (1 - n u)` (Higham 3.5): :math:`c = 1` for real
-    entries; a complex product errs by :math:`\sqrt 2 \gamma_2` and a complex
-    sum by :math:`u`, so :math:`k` products, :math:`k` sums and the load
-    give :math:`(2 \sqrt 2 + 1) k u + u \le 4 (k + 1) u`: :math:`c = 4`.
-    Holds :math:`\gamma_{c(k_i+1)}`, the row sums :math:`s_i = \sum_j |A_{ij}|`
-    and :math:`\|A\|_\infty = \max_i s_i`.
+    exact zero rounds nothing) sums :math:`n_i = c (k_i + 1)` rounded terms:
+    :math:`c = 1` for real entries; a complex product errs by
+    :math:`\sqrt 2 \gamma_2` and a complex sum by :math:`u`, so :math:`k`
+    products, :math:`k` sums and the load give
+    :math:`(2 \sqrt 2 + 1) k u + u \le 4 (k + 1) u`: :math:`c = 4`. The
+    worst case, :math:`\gamma_{n_i} (|b| + |A||x|)_i` with
+    :math:`\gamma_n = n u / (1 - n u)` (Higham 3.5), adds every rounding
+    error with the same sign. They are independent and of mean zero, so the
+    sum grows like :math:`\sqrt{n_i} u (|b| + |A||x|)_i` instead (Higham and
+    Mary 2019, :math:`\lambda = 1`). Holds :math:`\sqrt{n_i} u`, :math:`|A|`
+    over the free columns and :math:`\|A\|_\infty`.
     """
 
     def __init__(self, matrix: Any, free: np.ndarray, *, is_complex: bool) -> None:
         values, cols, rowptr = matrix.CSR()
         values = np.asarray(values)
-        self.sums = _row_sums(matrix, np.abs(values), cols, rowptr, free)
+        magnitude = np.abs(values)
         #: :math:`\|A\|_\infty` over the free DOFs (`_infinity_norm`).
-        self.norm_a = float(self.sums.max(initial=0.0))
+        self.norm_a = float(
+            _row_sums(matrix, magnitude.copy(), cols, rowptr, free).max(initial=0.0)
+        )
         entries = _row_sums(matrix, (values != 0).astype(float), cols, rowptr, free)
-        n = (4 if is_complex else 1) * (np.rint(entries) + 1)
-        self.gamma = n * UNIT_ROUNDOFF / (1 - n * UNIT_ROUNDOFF)
-        self.sums, self.gamma = self.sums[free], self.gamma[free]
+        n = (4 if is_complex else 1) * (np.rint(entries[free]) + 1)
+        self.root_n_u = np.sqrt(n) * UNIT_ROUNDOFF
+        size = len(rowptr) - 1
+        magnitude *= free[cols]
+        self._abs = sp.csr_matrix(
+            (magnitude, np.asarray(cols), np.asarray(rowptr, dtype=np.int64)),
+            shape=(size, size),
+        )
+        # the stored (i, j) stands for (j, i) too: |A| |x| adds the mirror
+        self._mirrored = "Symmetric" in type(matrix).__name__
+        self._free = free
 
-    def floor(self, b: np.ndarray, x_norm: float) -> float:
+    def _abs_product(self, x: np.ndarray) -> np.ndarray:
+        r""":math:`(|A| |x|)_i` on the free rows, over the free columns."""
+        x = np.abs(x) * self._free
+        product = self._abs @ x
+        if self._mirrored:
+            product += self._abs.T @ x - self._abs.diagonal() * x
+        return product[self._free]
+
+    def floor(self, b: np.ndarray, x: np.ndarray) -> float:
         r"""The largest :math:`\hat\omega` of a column at round-off.
 
-        ``b`` is the load on the free DOFs and ``x_norm``
-        :math:`\|x\|_\infty`. The exact solution rounded to working
-        precision has :math:`\omega \le u` (rounding :math:`x` moves
-        :math:`r` by at most :math:`u |A||x|`); with
-        :math:`(|A||x|)_i \le s_i \|x\|_\infty` its computed
-        :math:`\hat\omega` is at most
+        ``b`` is the load on the free DOFs and ``x`` the whole column. The
+        exact solution rounded to working precision has :math:`\omega \le u`
+        (rounding :math:`x` moves :math:`r` by at most :math:`u |A||x|`), and
+        its computed :math:`\hat\omega` exceeds that by the residual's own
+        rounding:
 
         .. math::
 
-            u + \max_i \frac{\gamma_{c(k_i+1)} (|b_i| + s_i \|x\|_\infty)}
+            u + \max_i \frac{\sqrt{n_i} u (|b| + |A||x|)_i}
             {\|A\|_\infty \|x\|_\infty + \|b\|_\infty}.
 
         Below it :math:`\hat\omega` cannot tell the column from the rounded
         solution, and a refinement step only follows the residual's rounding.
+        On finite element matrices it is a few :math:`u` (the rounding
+        measured against an extended-precision residual is below
+        :math:`u / 2`); the worst-case :math:`\gamma_{n_i}` and
+        :math:`(|A||x|)_i \le \|A\|_\infty \|x\|_\infty` would put it
+        at hundreds of :math:`u`, above backward errors that a step reduces
+        and that move the solution by more than its rounding.
         """
         b = np.abs(b)
+        x_norm = float(np.abs(x[self._free]).max(initial=0.0))
         scale = self.norm_a * x_norm + float(b.max(initial=0.0))
         if not scale:
             return UNIT_ROUNDOFF
-        noise = self.gamma * (b + self.sums * x_norm)
+        noise = self.root_n_u * (b + self._abs_product(x))
         return UNIT_ROUNDOFF + float(noise.max(initial=0.0)) / scale
 
 
@@ -743,7 +770,6 @@ class DirectHandle(PlannedHandle):
             )
             self._norm_a = self._rounding.norm_a
         free = self._free
-        x_norm = float(np.abs(x.FV().NumPy()[free]).max(initial=0.0))
         return refine_column(
             self._solver,
             matrix,
@@ -751,7 +777,7 @@ class DirectHandle(PlannedHandle):
             x,
             free=free,
             norm_a=self._norm_a,
-            floor=self._rounding.floor(b.FV().NumPy()[free], x_norm),
+            floor=self._rounding.floor(b.FV().NumPy()[free], x.FV().NumPy()),
         )
 
     def _inverse_map(
