@@ -101,6 +101,13 @@ class RoleKernel:
         return self.roles[name].description
 
 
+def padded_piece(grad: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    """A rank's load part, zero-padded to the piece's shape, complex."""
+    out = np.zeros(shape, complex)
+    out[: len(grad)] = grad
+    return out
+
+
 def engine(name: str) -> Any:
     """The NGSolve module ``gfem._engine.<name>``, imported on first use."""
     return importlib.import_module(f"gfem._engine.{name}")

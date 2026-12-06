@@ -683,9 +683,13 @@ def test_no_guard_key_is_left():
     assert "general_operator" not in _mpi._REFUSALS
 
 
-def test_the_lifted_solves_have_no_row(derived):
+def test_the_lifted_calls_have_no_row(derived):
     features = {r["feature"] for r in derived["refusals"]}
-    assert not features & {"eigenmode", "electrostatic", "general_operator"}
+    assert not features & {
+        "eigenmode",
+        "electrostatic",
+        "general_operator",
+    }
 
 
 def test_a_case_with_no_label_fails_the_build(monkeypatch):
