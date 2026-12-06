@@ -501,13 +501,13 @@ class SolverOptions:
             low-frequency floor (:math:`k_0 h_{\min} < 10^{-6}`) and
             `gfem.LowFrequencyWarning` does not fire. The wave ports' mode
             problem is not gauged and keeps its own floor: a gauged solve
-            with a `gfem.WavePort` still warns there. Above the floor, S
-            moves by :math:`10^{-13}` to :math:`10^{-10}`: towards the exact
-            answer on most models, but away from it, by up to
-            :math:`2 \times 10^{-10}`, on models with highly conducting
-            `gfem.Conductor` sheets above about 1 GHz, where the ungauged S
-            is the accurate one. ``"none"`` restores the ungauged S bit for
-            bit. Measured costs: a setup of about one factorization per new
+            with a `gfem.WavePort` still warns there. Each gauged direct
+            solve ends with one refinement step, its residual formed in the
+            ungauged space, so S agrees with the ungauged solve to round-off,
+            also on highly conducting `gfem.Conductor` sheets; the step costs
+            one more back-substitution per solve and keeps the ungauged
+            assembled pieces in memory. ``"none"`` restores the ungauged S bit
+            for bit. Measured costs: a setup of about one factorization per new
             mesh topology (reused across shape steps) and 10 % to 20 % more
             per refactorization. Eigenmode,
             electrostatic, DC conduction, thermal and `gfem.PortMode` solves
