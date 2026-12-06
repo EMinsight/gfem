@@ -65,7 +65,7 @@ def _bundle(field, comm):
 def _context(directory):
     """The launch's context: driven and scalar fields, their models and pieces."""
     comm = _comm()
-        model, problem, options = mpi_cases.lossy_cavity(directory)
+    model, problem, options = mpi_cases.lossy_cavity(directory)
     result = gfem.solve(model, problem, options=options)
     driven = _bundle(result.e_field(mpi_cases.CAVITY_FREQUENCY), comm)
     driven.model = model
