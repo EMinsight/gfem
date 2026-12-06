@@ -1544,7 +1544,7 @@ def test_mean_coefficient_cotangents_pair_as_one_process(request, ranks):
 # $J(\sigma) = P_\text{body}(\sigma) + w F_x(\sigma)$ runs the whole chain on ranks
 # (the solve, `dissipated_power` and `optical_force`), once per evaluation, with the
 # body's per-element conductivity as the only input. The weight $w$ is fixed
-# before any differentiation, at the base point: $w = P_\text{body} / |F_x|$ makes
+# before any differentiation, at the base point: $w = P_\text{body} / F_x$ makes
 # the two terms of $J$ equal in size there, so a wrong gradient of either one shows
 # in $J'$ at the same size.
 #
@@ -1616,7 +1616,7 @@ def _end_to_end_objective(ctx):
         return power, force, power + weight * force
 
     power0, force0, _ = _alone(forward, p0, 0.0)
-    weight = float(power0) / abs(float(force0))
+    weight = float(power0) / float(force0)
 
     def objective(p):
         return forward(p, weight)[2]
