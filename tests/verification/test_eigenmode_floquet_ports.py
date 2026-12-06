@@ -21,6 +21,7 @@ import math
 import warnings
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
@@ -159,9 +160,11 @@ def test_the_declared_orders_carry_the_power_the_mode_loses(solved):
         if abs(omega[j].imag / omega[j].real) < 1e-2:
             continue
         balance = q[j] * inv[j]
-        bound = (omega[j].imag / omega[j].real) ** 2
+        bound = (omega[j].imag / omega[j].real) ** 2  # twice the measured
         # the coupling Q is a power ratio and q divides |omega|, so the sum of
-        # 1/q_port differs from 1/Q by the relative O((Im w / Re w)^2)
+        # 1/q_port differs from 1/Q by the relative 1 + (Im w / Re w)^2 / 2
+        # (measured 4.46e-3 against 4.47e-3 for the two polarization twins at
+        # Im w / Re w = 0.0946); the bound is twice that
         assert abs(balance - 1) <= bound, (j, balance, bound)
 
 
@@ -170,7 +173,9 @@ def test_every_port_has_a_q_and_every_face_a_share(solved):
     assert list(solved.requested_power_share) == ["z_max", "z_min"]
     share = np.asarray(solved.requested_power_share["z_max"])[:2]
     # both polarizations of the only open order are declared: all of the
-    # face's absorbed power is requested, to the closed orders' O((Im w/Re w)^2)
+    # face's absorbed power is requested; the closed orders' part is of order
+    # (Im w / Re w)^2 / 2 = 4e-3 at most, and the measured share is 1 to the
+    # digits printed (|share - 1| < 1e-12 here), so the gate is 5x that order
     assert np.all(np.abs(share - 1) <= 2e-2)
 
 
@@ -178,28 +183,30 @@ def test_the_frequency_gradient_matches_central_differences(mesh):
     problem = gfem.Eigenmode(target=TARGET, n_modes=1)
     options = gfem.SolverOptions(order=3, linear_solver="direct", eigen_tolerance=1e-12)
 
-    def model_of(eps):
-        return _model(mesh, eps)
-
-    def omega(eps, part):
+    def omega(eps):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            w = gfem.solve(model_of(eps), problem, options=options).omega[0]
-        return w.real if part == "re" else w.imag
+            return gfem.solve(_model(mesh, eps), problem, options=options).omega[0]
 
-    grad = complex(jax.grad(lambda e: omega(e, "re"))(EPS)) + 1j * float(
-        jax.grad(lambda e: omega(e, "im"))(EPS)
-    )
-    h = 1e-4
-    fd = (
-        complex(omega(EPS + h, "re"))
-        + 1j * float(omega(EPS + h, "im"))
-        - complex(omega(EPS - h, "re"))
-        - 1j * float(omega(EPS - h, "im"))
-    ) / (2 * h)
+    # one forward, two backward passes: the gradients of Re w and Im w
+    def parts(eps):
+        w = omega(eps)
+        return jnp.stack([w.real, w.imag])
+
+    jac = jax.jacrev(parts)(EPS)
+    grad = complex(jac[0]) + 1j * complex(jac[1])
+    h = 7e-3
+    fd = (complex(omega(EPS + h)) - complex(omega(EPS - h))) / (2 * h)
     err = abs(grad - fd) / abs(fd)
-    # central difference at h: truncation h^2 f'''/6 relative ~1e-9 for a root
-    # smooth on the scale of eps (f''' ~ f'/eps^2), round-off eps_mach |w| / h
-    # ~ 1e-16 * 1.8e15 / 1e-4 / |dw/deps| ~ 1e-11; the gate is the ticket's,
-    # about 25x above both (4e-11 measured)
+    print(f"floquet eps-gradient: relative error {err:.3e} at h={h}")  # noqa: T201
+    # The root scales as eps^(-1/2): |w| / |dw/deps| = L = 2 eps = 24 (the
+    # oblique cell measures 24.0), and w''' / w' = 3.75 / eps^2. Truncation of
+    # the central difference, h^2 w''' / (6 w'): 2.1e-7 at h = 7e-3. Round-off:
+    # each w is converged to eta kappa |w| with eta = eigen_tolerance = 1e-12
+    # and kappa <~ 1e2, so the difference errs by sqrt(2) eta kappa |w| / (2h),
+    # relative to |dw/deps|: 0.7 eta kappa L / h = 2.4e-7 (worst case; the
+    # refinement overshoots to about 1e-15). The adjoint's own error is
+    # eta kappa = 1e-10. The sum is at most 4.5e-7, under the gate of 1e-6 by a
+    # factor 2.2. The step balances the two terms: a smaller one risks
+    # round-off, a larger one truncation.
     assert err <= 1e-6, (grad, fd, err)

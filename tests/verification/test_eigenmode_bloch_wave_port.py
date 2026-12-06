@@ -15,10 +15,11 @@ non-symmetric (a two-cell fold, phase -1, would stay complex symmetric and
 hide a transpose or conjugate mix-up).
 
 Tolerances. Each eigenpair is refined to a backward error of at most
-``eigen_tolerance`` = 1e-10, and the frequency's condition on this mesh is
-bounded by the stiffness-to-mass spread at the target, about 1e2, so two roots
-of the same discrete operator agree to 1e-8 relative on any platform or factor
-path (measured about 1e-15 on the sparse path). A wrong port term under Bloch
+``eigen_tolerance`` = 1e-13 (``eta``), and the frequency's condition on this
+mesh is bounded by the stiffness-to-mass spread at the target, about 1e2
+(``kappa``), so two roots of the same discrete operator agree to
+``eta kappa`` = 1e-11 relative on any platform or factor path, 1e3 under the
+gate 1e-8 (measured about 1e-15 on the sparse path). A wrong port term under Bloch
 shifts the root by 1e-3 or more.
 """
 
@@ -37,7 +38,7 @@ A, B, H, L = 10.0, 7.0, 15.0, 6.0  # mm
 X0, X1 = 2.5, 7.5  # stub's extent along x, mm
 TARGET = 11.75e9
 KX = 2 * np.pi / (3 * A * 1e-3)
-OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct")
+OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct", eigen_tolerance=1e-13)
 TOL = 1e-8  # see the module docstring
 EPS = 1e-9
 
@@ -146,7 +147,8 @@ def test_a_zero_wave_vector_equals_none(meshes):
 def test_q_port_balances_the_power_of_a_lossless_cell(at_k):
     # Lossless, one radiating surface: Q_port * eta = Re(w) / (2 Im(w)) holds
     # exactly for the discrete pair (both sides are Re(w) E / P). A relative
-    # error d in w is about 2 Q d in Im(w): at most 1e-8 for d <= 1e-10, Q ~ 50.
+    # error d in w is about 2 Q d in Im(w), with d <= eta kappa = 1e-13 * 1e2
+    # (module doc) and Q ~ 50: at most 1e-9, ten times under the gate 1e-8.
     result, _ = at_k
     omega = complex(result.omega[0])
     q_port = float(result.q_port["p1"][0])
@@ -171,10 +173,19 @@ def test_the_gradient_of_the_root_and_a_participation_matches_finite_differences
     meshes, wave_vector
 ):
     # J = Re w + 100 Im w (scaled) + participation of the insert, by the
-    # permittivity of the insert. Fourth-order central differences at h = 1e-2:
-    # truncation h^4 J'''''/30 measured below 1e-9 relative (2h grows it 16x),
-    # round-off about 1.5 * 1e-15 / h * (1e2 condition) = 1e-11; the gate 1e-6
-    # keeps a margin of 1e3 over both. It is the gate that sees the left vector.
+    # permittivity of the insert. Fourth-order central differences at h = 1e-2.
+    # Truncation h^4 J^(5) / 30 relative to J': 5.3e-10 measured (it scales as
+    # h^4: 5.4e-6 at h = 0.1, 3.4e-7 at 0.05). Round-off: each w is refined to
+    # a backward error eta = eigen_tolerance = 1e-13 and its error is eta kappa
+    # with kappa <~ 1e2, so J (about 101 |w| / scale = 120 times that) errs by
+    # 1.2e-9 and the stencil by 1.5 * 1.2e-9 / h = 1.8e-7, 4e-7 of the slope
+    # 0.48 with a wave vector. Without one the slope is 0.03 and the worst
+    # case reaches 6e-6, so there the gate rests on the refinement's converged
+    # floor, which sits far below its stopping test (the last step of the
+    # quadratic iteration overshoots to about 1e-15, measured), so the stencil
+    # errs by 1.5 * 120 * 1e-15 / h / 0.03 = 6e-10. Both cases measure 5e-10,
+    # the truncation; the gate 1e-6 keeps a margin of 2e3 over the measured
+    # sum. It is the gate that sees the left vector.
     mesh = meshes["insert"]
     scale = 2 * np.pi * 1e10
 

@@ -9,6 +9,7 @@ before any solve.
 
 import types
 
+import numpy as np
 import periodic_cases as pc
 import pytest
 import scipy.constants as const
@@ -20,7 +21,7 @@ UM = pc.UM
 OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct")
 LAW = gfem.PermittivityLaw(
     eps_inf=1.0,
-    terms=[gfem.Lorentz(delta_eps=1.0, resonance_frequency=1e15, damping=0.0)],
+    terms=(gfem.Lorentz(delta_eps=1.0, resonance_frequency=1e15, damping=0.0),),
 )
 
 
@@ -146,3 +147,64 @@ def test_the_half_space_material_is_not_a_design(mesh):
     assert rule.unsupported_input(("material", "slab", "eps_r")) is None
     # the face at the other end looks into 'air'
     assert rule.unsupported_input(("material", "air", "eps_r")) is not None
+
+
+def _term(mesh):
+    """A Floquet term with the order table at 1 um and nothing else."""
+    from gfem._engine.eigen import FloquetTerm
+    from gfem._floquet import order_table
+
+    table = order_table(_model(mesh), [pc.F1_FREQUENCY], None, OPTIONS)["z_max"]
+    term = object.__new__(FloquetTerm)
+    term._eps = term._mu = 1.0
+    term.table = table
+    term.surface = "z_max"
+    return term, table
+
+
+def test_an_open_order_the_table_lacks_is_named(mesh):
+    term, table = _term(mesh)
+    held = {o for o, m in zip(table.orders, table.modelled, strict=True) if m}
+    # at the table's own frequency every order that propagates is modelled
+    assert term.unmodelled_open(pc.F1_FREQUENCY, None) == ()
+    # at 0.05 um the disc |kappa| < 2 pi / 0.05 um holds orders far beyond the
+    # table (the period is 0.4 um): every one named is open and not modelled
+    lacking = term.unmodelled_open(20 * pc.F1_FREQUENCY, None)
+    assert lacking
+    assert not held.intersection(lacking)
+    kappa = 2 * np.pi * np.hypot(*np.array(lacking).T) / (pc.F1_A * UM)
+    assert np.all(kappa < 2 * np.pi * 20 * pc.F1_FREQUENCY / const.c)
+
+
+def test_a_root_past_an_unmodelled_opening_warns(mesh):
+    rule = EigenmodeRule(_model(mesh), _problem(), OPTIONS)
+    term, _ = _term(mesh)
+    scale = UM
+    per_k = scale / const.c
+    low = 2 * np.pi * pc.F1_FREQUENCY * per_k
+    high = 20 * low
+    port = types.SimpleNamespace(term=term)
+    with pytest.warns(UserWarning, match=r"mode 1 at .* propagates there without") as w:
+        rule._warn_unmodelled([port], [low + 0j, high + 0.1j], scale)  # ty: ignore[invalid-argument-type]
+    assert len(w) == 1
+
+
+def test_the_mode_fields_have_no_gradient_under_floquet_ports(mesh):
+    import dataclasses
+
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    field = gfem.MaterialField.uniform("slab", gfem.Material(eps_r=4.0))
+
+    def participation(eps):
+        slab = dataclasses.replace(field, eps_r=eps)
+        model = _model(mesh).with_material("slab", slab)
+        result = gfem.solve(model, _problem(), options=OPTIONS)
+        return result.bulk_participation["slab"][0]
+
+    with pytest.raises(
+        gfem.NonDifferentiableError,
+        match=r"of a model with Floquet ports: the mode fields have no verified",
+    ):
+        jax.grad(participation)(4.0)

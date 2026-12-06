@@ -40,7 +40,8 @@ class _Scripted:
         return self.iterates.pop(0) if len(self.iterates) > 1 else self.iterates[0]
 
     def backward_error(self, k, x, transpose=False):  # noqa: ARG002
-        # converged once the iterate is within 1e-3 of the fixed point 2.5
+        # error 1e-6 |k - 2.5| is under the tolerance 1e-12 once the iterate is
+        # within 1e-6 of the fixed point 2.5
         return abs(k - 2.5) * 1e-6
 
     def apply(self, k, x, transpose=False):  # noqa: ARG002
@@ -96,7 +97,7 @@ def _search():
         max_refine_iterations=5,
         cluster_rtol=1e-6,
         laws=False,
-        eigen_solver=None,
+        eigen_solver=None,  # ty: ignore[invalid-argument-type]
         crowding=lambda: None,
     )
 
@@ -128,7 +129,8 @@ class _Source:
 def test_the_operator_names_the_first_cut_between_two_iterates():
     op = object.__new__(EigenOperator)
     free = np.ones(2, dtype=bool)
-    object.__setattr__(op, "low_rank", (LowRank("face", _Source(), free),))
+    face = LowRank("face", _Source(), free)  # ty: ignore[invalid-argument-type]
+    object.__setattr__(op, "low_rank", (face,))
     assert op.crossing(0.5 + 0j, 0.9 + 0j) is None
     assert op.crossing(0.5 + 0j, 2.0 + 0j) == ((0, 0), 1.0)
     # both cuts lie between: the first column is named

@@ -24,6 +24,7 @@ import math
 import warnings
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
@@ -147,9 +148,10 @@ def _matched(f, other):
 
 
 def test_the_roots_do_not_depend_on_the_sign_of_kt(coarse):
-    # +kt and -kt mirror the cell: the same operations on mirrored data,
-    # equal to the refinement's round-off (measured 1.5e-15 |omega|); the
-    # ticket's 1e-9 sits 6 orders above it and above eta * kappa (module doc)
+    # T(-k_t) = T(k_t)^T (reciprocity: U(-k_t) is the conjugate of U(k_t), the
+    # same C), so the two have the same eigenvalues; two different
+    # computations agree to eta * kappa = 1e-12 * 1e2 = 1e-10 at worst (module
+    # doc), measured 1.5e-15 |omega|. The gate 1e-9 is 10x the worst case.
     d = _matched(coarse[(KT_SMALL, 0.0, 0.0)], coarse[(-KT_SMALL, 0.0, 0.0)])
     assert d <= 1e-9, d
 
@@ -276,25 +278,36 @@ def test_the_oblique_frequency_gradient_matches_central_differences(tmp_path_fac
     problem = gfem.Eigenmode(target=447e12, n_modes=1, wave_vector=(KT_CROSS, 0.0, 0.0))
     options = gfem.SolverOptions(order=2, linear_solver="direct", eigen_tolerance=1e-12)
 
-    def omega(eps, part):
+    def omega(eps):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            w = gfem.solve(_model(mesh, eps), problem, options=options).omega[0]
-        return w.real if part == "re" else w.imag
+            return gfem.solve(_model(mesh, eps), problem, options=options).omega[0]
 
-    grad = complex(jax.grad(lambda e: omega(e, "re"))(EPS)) + 1j * float(
-        jax.grad(lambda e: omega(e, "im"))(EPS)
-    )
-    h = 1e-4
-    fd = (
-        complex(omega(EPS + h, "re"))
-        + 1j * float(omega(EPS + h, "im"))
-        - complex(omega(EPS - h, "re"))
-        - 1j * float(omega(EPS - h, "im"))
-    ) / (2 * h)
+    def parts(eps):
+        w = omega(eps)
+        return jnp.stack([w.real, w.imag])
+
+    jac = jax.jacrev(parts)(EPS)
+    grad = complex(jac[0]) + 1j * complex(jac[1])
+    # fourth-order central difference of the complex root, 4 solves
+    h = 0.1
+    f = [omega(EPS + k * h) for k in (-2, -1, 1, 2)]
+    fd = complex(8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
     err = abs(grad - fd) / abs(fd)
-    # central difference at h: truncation h^2 f'''/6 relative ~1e-9, round-off
-    # eps_mach |w| / h ~ 1e-11 on |dw/deps| (as at normal incidence); the gate
-    # is the ticket's 1e-6, 5e4 above the 1.8e-11 measured with the two-sided
-    # adjoint (left vectors) through the Floquet term held
+    print(f"oblique eps-gradient: relative error {err:.3e} at h={h}")  # noqa: T201
+    # The root scales as eps^(-1/2) (measured |w| / |dw/deps| = L = 24.0 = 2
+    # eps), so w^(5) / w' = 59 / eps^4. Truncation h^4 w^(5) / (30 w'): 9.5e-9
+    # at h = 0.1. Round-off: each w is converged to eta kappa |w| with eta =
+    # eigen_tolerance = 1e-12 and kappa <~ 1e2, so the stencil errs by
+    # 1.5 eta kappa L / h = 3.6e-8 relative to |dw/deps| (worst case; measured
+    # far below). The adjoint's own error is eta kappa = 1e-10. The sum is at
+    # most 5e-8, under the gate of 1e-6 by a factor 20.
     assert err <= 1e-6, (grad, fd, err)
+
+
+def test_the_group_velocity_is_nan_under_floquet_ports(mesh):
+    # the band velocity leaves out the Floquet term's derivative with respect
+    # to the wave vector, so it reads NaN rather than a wrong number
+    result = _solve(_model(mesh), TARGET, (KT_SMALL, 0.0, 0.0), order=1, n_modes=1)
+    assert result.v_g is not None
+    assert np.all(np.isnan(np.asarray(result.v_g)))
