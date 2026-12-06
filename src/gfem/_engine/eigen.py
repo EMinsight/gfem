@@ -952,6 +952,8 @@ class EnergyPart:
         source = ngs.GridFunction(space).vec
         target = source.CreateVector()
         source.FV().NumPy()[:] = x
+        # under ranks the piece is a state (cumulated); the result is a load
+        (self._op.layout or ONE_PROCESS).mark_state(source)
         self._form.Apply(source, target)
         return target.FV().NumPy().copy()
 

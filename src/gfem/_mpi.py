@@ -197,11 +197,6 @@ _REFUSALS = {
         "with Job.run(out=) and call it on one process on the result load_result "
         f"gives, {_COPIES}."
     ),
-    "electric_energy": (
-        "gfem.electric_energy has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
     "pmg_gmres": (
         "linear_solver='pmg_gmres' runs on one process in this version of gfem. "
         "Across MPI ranks use linear_solver='bddc_gmres' (or 'auto', which picks "

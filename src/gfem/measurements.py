@@ -2501,6 +2501,10 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
     sweep's field error in between; the coordinates of that field are not
     differentiable.
 
+    On a field of a distributed solve it is a collective call: every rank
+    calls it with the same model, each integrates its own elements, and every
+    rank gets the same values.
+
     Args:
         field: A time-harmonic electric field (quantity ``"E"``, in H(curl),
             with an ``omega``), e.g. ``result.e_field(f)``.
@@ -2525,7 +2529,6 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             (`MaterialField.interpolate` with a permittivity law), which is
             supported by the driven problem only; on a 2D model, an Hz
             field with a permittivity law region.
-        gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: The coordinates of an adaptive sweep's
             field are differentiated; on a 2D model, a material
             value or the node coordinates are.
@@ -2537,8 +2540,6 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
         raise TypeError(
             f"electric_energy needs a gfem.Field, got {type(field).__name__}."
         )
-    if field._communicator is not None:  # noqa: SLF001
-        _mpi.refuse_feature("electric_energy")
     if not isinstance(model, Model):
         raise TypeError(
             f"electric_energy needs model= a gfem.Model, got {type(model).__name__}."

@@ -393,7 +393,6 @@ def _refused_methods(directory):
         "field3d": _feature(lambda: gfem.plot.field3d(field, plotter=None)),
         "arrows3d": _feature(lambda: gfem.plot.arrows3d(field, plotter=None, z=0.0)),
         "region_mean": _feature(lambda: gfem.region_mean(field, "sub")),
-        "electric_energy": _feature(lambda: gfem.electric_energy(field, model=model)),
         "dissipated_power": _feature(lambda: gfem.dissipated_power(field, model=model)),
         "electromagnetic_heating": _feature(
             lambda: gfem.electromagnetic_heating(
@@ -453,7 +452,6 @@ def test_export_means_energy_and_estimate_raise_their_keys_on_every_rank(tmp_pat
         "field3d": "field_export",
         "arrows3d": "field_export",
         "region_mean": "region_mean",
-        "electric_energy": "electric_energy",
         "dissipated_power": "dissipated_power",
         "electromagnetic_heating": "electromagnetic_heating",
         "error_estimate": "error_estimate",
