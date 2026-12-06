@@ -98,7 +98,9 @@ def _field(line, handle, operator, B):
     """The driven field of ``B`` through the gauged ``handle`` at ``operator``."""
     op, basis, pieces, _ = line
     scaling = pieces.scaling(operator.piece_sum.weights)
-    wrapped = GaugedHandle(handle, basis, scaling, ndof=op.space.ndof, borrow=True)
+    wrapped = GaugedHandle(
+        handle, basis, scaling, ndof=op.space.ndof, residual=None, borrow=True
+    )
     return wrapped.solve_counted(B)
 
 

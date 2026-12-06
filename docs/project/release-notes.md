@@ -41,6 +41,7 @@ RF and microwave:
 - **Faster gauged setup.** A driven direct solve under the tree-cotree gauge
   sets up about three times faster: 20 s to 7 s on a 720k-unknown coplanar
   line, with the same S to the last bit.
+- **Gauged S matches the ungauged one.** A tree-cotree gauged direct solve ends with one refinement step, so S agrees with the ungauged solve to round-off, also with highly conducting `gfem.Conductor` sheets, for one extra back-substitution.
 
 ## 0.3.0 (2026-12-04)
 

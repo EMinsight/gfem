@@ -667,6 +667,7 @@ class SystemOperator:
                 self._gauge,
                 pieces.scaling(self._weights(omega)),
                 ndof=self.operator.space.ndof,
+                residual=functools.partial(pieces.residual, self._weights(omega)),
                 borrow=borrow,
             )
         if not self.surfaces:
