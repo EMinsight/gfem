@@ -108,7 +108,7 @@ from gfem._eigen.ratios import (
 )
 from gfem._eigen.reach import FIELD_TOLERANCE, ModeReach, blocker
 from gfem._eigen.refine import Refined
-from gfem._eigen.search import FoundModes, ModeSearch
+from gfem._eigen.search import FoundModes, ModeSearch, cover_top
 from gfem._eigen.share import Unrequested, quality_factor, requested_power_shares
 from gfem._engine import dispersion, terms
 from gfem._engine.cache import Entry, discretization
@@ -523,6 +523,7 @@ class EigenmodeRule:
                 )
                 outputs["share"] = share
                 self._warn_modes(found, built.scale)
+                self._warn_crossed(eop.crossed, built.scale)
                 self._warn_unrequested(ports, share, loss, ks, built.scale)
                 lowest = min(k.real for k in ks) * const.c / built.scale
                 _check_low_frequency(
@@ -803,6 +804,7 @@ class EigenmodeRule:
             target=self.problem.target,
             wave_vector=self.problem.wave_vector,
             options=self.options,
+            top=cover_top(self.problem.target),
         )
         self._check_anomaly(floquet, op.built.scale)
         ports = (*ports, *floquet)
@@ -856,6 +858,23 @@ class EigenmodeRule:
                 continue
             for message in unrequested.messages(surface, ks, scale, q):
                 _mpi.warn(self.comm, message, UnrequestedPortModeWarning, stacklevel=4)
+
+    def _warn_crossed(
+        self, roots: Sequence[tuple[complex, tuple[Any, str], float]], scale: float
+    ) -> None:
+        """Warn once per root dropped for crossing a Floquet order's cut."""
+        per_hz = const.c / scale / (2 * math.pi)
+        for k, (order, _), k_c in roots:
+            cut = hertz(k_c * per_hz)
+            _mpi.warn(
+                self.comm,
+                f"Eigenmode: a root near {hertz(k.real * per_hz)} crossed the "
+                f"Wood anomaly of Floquet order {order} at {cut}; it is not a "
+                f"pole of either band and is dropped. Move the target away "
+                f"from {cut}.",
+                UserWarning,
+                stacklevel=4,
+            )
 
     def _warn_anti_bound(self, roots: Sequence[complex], scale: float) -> None:
         """Warn `AntiBoundRootWarning` once for the roots dropped below cutoff."""

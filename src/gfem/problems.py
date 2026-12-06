@@ -2254,10 +2254,17 @@ class Eigenmode:
     the operator is the driven one at every real frequency and a root is a
     pole of the driven response. A bound mode below every order's opening
     reads a finite Q set by ``floquet_order_tolerance`` and the mesh. The
-    modelled orders are those at ``target``; a face's ``requested_power_share``
+    modelled orders are those at 1.25 ``target``, past the least reach of the
+    search, so an order that opens between the two is in the operator, and
+    one farther above is left to the face's absorbing term alone. A root
+    whose refinement crosses an order's opening on the way is kept once it
+    is a root of the band it ended in, and dropped with a warning if it sits
+    on the opening. A face's ``requested_power_share``
     is the declared ports' part of the power its modelled orders carry out,
     reported without a warning (every modelled order stays in the operator,
     so Q does not depend on the declaration). The group velocity reads NaN.
+    Near an opening the bound modes of the closed orders crowd the leaky
+    ones: raise ``n_modes`` to reach a broad resonance above it.
 
     Example:
         The two modes nearest 5 GHz::

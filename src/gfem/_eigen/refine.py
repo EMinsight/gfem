@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from typing import Any
 
 import numpy as np
 
@@ -73,6 +74,9 @@ class Refined:
         refusal: The wave port term's refusal that stopped the refinement
             (the seed is lost: ``converged`` is False and the pair is the
             best seen before it), ``None`` otherwise.
+        cut: ``((order, polarization), k_c)`` of a Floquet order whose cut
+            the iterates crossed between the first and the pair returned
+            (`EigenOperator.crossing`), ``None`` otherwise.
     """
 
     k: complex
@@ -82,6 +86,7 @@ class Refined:
     converged: bool
     y: np.ndarray | None = None
     refusal: PortTermRefusalError | None = None
+    cut: tuple[tuple[Any, str], float] | None = None
 
 
 def refine(
@@ -93,6 +98,7 @@ def refine(
     max_iterations: int,
     reshift: bool = True,
     reshift_first: bool = False,
+    _again: bool = True,
 ) -> Refined:
     """Refine the pair ``(k, x)`` to backward error ``tolerance``.
 
@@ -115,9 +121,11 @@ def refine(
     best: Refined | None = None
     history: list[float] = []
     shifts = 0
+    first: complex | None = None
     try:
         for step in range(max_iterations + 1):
             k = op.rayleigh(x, k, left=y)
+            first = k if first is None else first
             error = op.backward_error(k, x)
             if y is not None:
                 error = max(error, op.backward_error(k, y, transpose=True))
@@ -145,9 +153,28 @@ def refine(
         if best is None:
             best = Refined(k, x, math.inf, 0, False, y)
         return dataclasses.replace(best, converged=False, refusal=refusal)
-    if best is None:  # pragma: no cover - the loop runs at least once
+    if best is None or first is None:  # pragma: no cover - the loop runs at least once
         raise RuntimeError("No refinement step ran.")
-    return best
+    cut = op.crossing(first, best.k)
+    if cut is None:
+        return best
+    # The iterates moved across a Floquet order's cut (the term's sheet follows
+    # Re k), so the pair is a root of the band it ended in only if that band's
+    # operator, with no more crossing, still has it: restart at the pair. One
+    # that sits on the cut itself keeps crossing, and is flagged.
+    if _again and best.converged:
+        restart = refine(
+            op,
+            best.k,
+            best.x,
+            tolerance=tolerance,
+            max_iterations=max_iterations,
+            reshift=reshift,
+            _again=False,
+        )
+        if restart.converged and restart.cut is None:
+            return restart
+    return dataclasses.replace(best, cut=cut)
 
 
 def _misses(history: list[float], tolerance: float, steps: int) -> bool:

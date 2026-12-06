@@ -220,8 +220,6 @@ class FloquetTerm:
         self.orders = tuple((o, p) for o in orders.orders for p in POLARIZATIONS)
         self.surface = face.surface
         self.table = orders
-        #: the columns whose value is infinite at the shift (TM at grazing)
-        self.infinite = np.asarray(coupling.infinite)[0]
         self._coupling = coupling
 
     @property
@@ -238,12 +236,14 @@ class FloquetTerm:
         """``(2 n_o,)`` :math:`s_o`: +1 for the columns open at ``Re k``."""
         return np.where(self._kc < k.real, 1.0, -1.0)
 
+    def cut(self, column: int) -> float:
+        r"""The cut :math:`k_c = |\kappa_o|/\sqrt{\varepsilon\mu}` of a column."""
+        return float(self._kc[column])
+
     def anomaly(self, f: float, scale: float) -> list[tuple[Any, str]]:
         """The modelled (order, polarization) columns grazing at ``f`` (Hz)."""
         k = 2 * math.pi * f * scale / const.c
-        bad = self.modelled & (
-            self.infinite | np.isclose(self._kc, k, rtol=1e-12, atol=0.0)
-        )
+        bad = self.modelled & np.isclose(self._kc, k, rtol=1e-12, atol=0.0)
         return [self.orders[i] for i in np.flatnonzero(bad)]
 
     def at(self, k: complex) -> FloquetValue:
@@ -305,18 +305,23 @@ def floquet_eigen_ports(
     target: float,
     wave_vector: tuple[float, float, float] | None,
     options: Any,
+    top: float | None = None,
 ) -> tuple[EigenPort, ...]:
     r"""Each Floquet surface of ``model`` for the eigen operator of ``op``.
 
-    The order table is built at the target: an order that is modelled only
-    above it (a higher frequency of the search) is left to the face's Robin
-    piece, as the driven operator leaves out the orders below its tolerance.
-    Empty without Floquet ports.
+    The order table is built at ``top`` (Hz, the target by default), the
+    highest frequency the search can reach: an order's decay rate falls as
+    the frequency grows, so the orders modelled there contain those modelled
+    at every lower frequency, and an order that opens between the target and
+    ``top`` is in the operator, not left to the face's Robin piece (which
+    holds only the orders the driven operator's tolerance drops). Empty
+    without Floquet ports.
     """
-    table = order_table(model, [target], wave_vector, options)
+    top = target if top is None else max(top, target)
+    table = order_table(model, [top], wave_vector, options)
     if not table:
         return ()
-    couplings = floquet_couplings(model, op, table, [target])
+    couplings = floquet_couplings(model, op, table, [top])
     out = []
     for coupling, orders in zip(couplings, table.values(), strict=True):
         term = FloquetTerm(coupling, orders, op.built.scale)

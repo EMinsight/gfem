@@ -322,6 +322,10 @@ class EigenOperator:
     numbering: Any = None
     shifts: int = 0
     low_rank: tuple[LowRank, ...] = ()
+    #: The roots dropped for crossing a Floquet order's cut during their
+    #: refinement, as ``(k, (order, polarization), k_c)`` (`crossing`): the
+    #: search appends, the rule warns.
+    crossed: list = dataclasses.field(default_factory=list, compare=False)
     _norms: tuple[float, ...] | None = None
     _handle: Handle | None = None
     _base: Handle | None = None
@@ -410,6 +414,33 @@ class EigenOperator:
         if transpose:
             return v @ (c.T @ self.layout.pair(u, x))
         return u @ (c @ self.layout.pair(v, x))
+
+    def sheets(self, k: complex) -> tuple[np.ndarray, ...]:
+        r"""Each Floquet surface's sheet vector at :math:`\mathrm{Re}\,k`.
+
+        A Floquet order's :math:`\gamma` is continued analytically on each side
+        of its cut :math:`\mathrm{Re}\,k = k_c`, so a root that moves across
+        a cut is a pole of neither band. Empty without Floquet surfaces.
+        """
+        sources: list[Any] = [term.source for term in self.low_rank]
+        return tuple(s.sheet(k) for s in sources if hasattr(s, "sheet"))
+
+    def crossing(
+        self, first: complex, last: complex
+    ) -> tuple[tuple[Any, str], float] | None:
+        r"""The first cut between the iterates ``first`` and ``last``, or ``None``.
+
+        Returns the ``(order, polarization)`` whose sheet differs between the
+        two and its cut :math:`k_c` per file unit.
+        """
+        for term in self.low_rank:
+            source: Any = term.source
+            if not hasattr(source, "sheet"):
+                continue
+            moved = np.flatnonzero(source.sheet(first) != source.sheet(last))
+            if len(moved):
+                return source.orders[moved[0]], float(source.cut(moved[0]))
+        return None
 
     def reshift(self, k: complex, *, solves: int = RESHIFT_SOLVES) -> None:
         """Refactorize at ``k``.

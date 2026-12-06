@@ -3697,7 +3697,9 @@ class EigenmodeResult:
             different slopes (the frequency is not differentiable there),
             for a group that ``n_modes`` cuts, for a defective group, and
             (then for every mode) where the expansion's phase template does
-            not stand for the periodic pairs.
+            not stand for the periodic pairs or the model has
+            `gfem.FloquetPort` ports (their order operator depends on the
+            wave vector, a derivative the group velocity does not carry).
             Not differentiable: a gradient through it raises
             `gfem.NonDifferentiableError`. The group index is
             :math:`c / |v_g|`.
