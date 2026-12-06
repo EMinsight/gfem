@@ -593,7 +593,7 @@ class _LinearStub:
         self.shift = complex(k)
         self.reshifts.append(self.shift)
 
-    def crossing(self, first, last):
+    def crossing(self, first, last):  # noqa: ARG002
         # no Floquet term: no order's sheet can change between iterates
         return None
 
