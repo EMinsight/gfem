@@ -544,7 +544,9 @@ RAISES_LABELS = {
     "Floquet driven x petsc": (
         '`Driven` with Floquet ports on `linear_solver="petsc"`'
     ),
-    "eigenmode x Floquet port": "`Eigenmode` on a model with Floquet ports",
+    "eigenmode x Floquet half-space design": (
+        "`Eigenmode` with respect to the material behind a Floquet face"
+    ),
     "diffraction outputs x incident polarization": (
         "`gfem.diffraction` efficiencies, power balances, Jones matrices and "
         "aperture fields, with respect to the incident polarization (a constant "

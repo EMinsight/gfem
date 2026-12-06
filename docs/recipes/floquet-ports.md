@@ -345,9 +345,9 @@ k_te = uniaxial.bloch_wave_vector(
   `effective_medium` and `cell_response` refuse all but a plain medium
   (`cell_response` reads lossless layers).
 - **Two pairs.** Model a 1D grating as a thin cell, paired along the lines too.
-- **Which problems.** Only the uniform driven sweep, on `direct` or
-  `bddc_gmres`; the adaptive sweep, PETSc, GPU, MPI, refinement and eigenmode
-  solves raise.
+- **Which problems.** The uniform driven sweep, on `direct` or `bddc_gmres`,
+  and `Eigenmode` ({doc}`../modes-and-ports`); the adaptive sweep, PETSc, GPU,
+  MPI and refinement raise.
 - **Gradients.** The wave vector, angle and stack planes differentiate. So do
   an isotropic half-space's `eps_r` and `mu_r` as a uniform
   `gfem.MaterialField`, and its loss where it absorbs at every frequency. A

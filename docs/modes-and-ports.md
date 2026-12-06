@@ -190,6 +190,14 @@ wave port the power its requested mode carries out through the face). With
 other losses, $1/Q \approx \sum_p 1/Q_p$ plus the material and wall losses,
 closer as Q grows.
 
+A periodic cell under a Bloch wave vector takes wave ports too, on a face off
+the periodic pair. Keep the port a feed length away from the cell: the Bloch
+phase couples the resonance to port-mode families that the zero wave vector
+keeps out by symmetry, and a port flush on the cell absorbs their evanescent
+tail as an unrequested loss. The requested power share recovers as
+$e^{-2\alpha L}$ with the feed length $L$ and $\alpha$ the decay constant of
+the lowest of those families.
+
 **Which resonances are found.** With a wave port, an `Eigenmode` solve returns
 the `n_modes` resonances with $\mathrm{Im}\,\omega \le \omega_t / 4$
 ($\omega_t = 2\pi\,$`target`, so a Q above about 2 near the target) whose
@@ -220,6 +228,50 @@ stays, the mode is trapped. If none propagates, the mode is trapped inside the
 model: its Q is a lower bound on the device's, so move the port away. A share
 from one half to 1 is reported, not warned: a discontinuity close to the port
 lowers both the share and the Q, and moving the port away restores them.
+
+### A resonance through a Floquet face
+
+A periodic cell with a {term}`Floquet surface` on each open face has leaky
+resonances too, the poles of its driven S ({doc}`recipes/floquet-ports`).
+`Eigenmode` reads each face's half-space as one homogeneous lossless isotropic
+medium and puts every modelled {term}`diffraction order` in the operator as a
+closed form at the complex frequency, so the faces radiate and nothing is
+excited. Take the cell of that recipe with a high-index slab ($\varepsilon_r = 12$): a
+glass slab's resonances have a Q near 1, below the search's Q floor of about 2,
+so the search would return only bound modes far from the target.
+
+```python
+dense = slab.with_material("slab", gfem.Material(eps_r=12.0))
+problem = gfem.Eigenmode(target=c / 1.0e-6, n_modes=3, wave_vector=k)
+resonances = gfem.solve(dense, problem, options=options)
+f_res = resonances.omega / (2 * np.pi)  # Hz, Im f > 0
+q_top = resonances.q_port["R TE"]  # the TE order of the top face alone
+share = resonances.requested_power_share["top"]
+```
+
+Each order takes its {term}`outgoing branch` where it propagates at
+$\mathrm{Re}\,\omega$ and its decaying one where it does not, so the operator
+is the driven one at every real frequency and a root is a pole of the driven
+response. Leave `wave_vector` out for normal incidence.
+
+- Each Floquet port reports a {term}`coupling Q` in `q_port` for its declared
+  order and polarization, and the face a requested power share: the declared
+  ports' part of what its modelled orders carry out. No warning follows a low
+  share, because every modelled order stays in the operator whether or not a
+  port declares it, so Q does not depend on the declaration.
+- A bound mode below the opening of every order reads a finite Q, set by
+  `SolverOptions.floquet_order_tolerance` and the mesh.
+- The orders in the operator are those modelled at 1.25 times `target`: keep
+  the window of interest inside it.
+- Near an opening, the bound modes of the closed orders crowd the broad
+  resonance above it: raise `n_modes` to reach it.
+- A `target` on an order's opening (where it grazes the face) raises
+  `ValueError`; a root that sits on an opening is dropped with a warning. Move
+  the target or the wave vector.
+- The group velocity `v_g` reads NaN, the half-space's material and the wave
+  vector are not designs, and a model with both Floquet and wave ports, a
+  layered, absorbing, anisotropic or dispersive half-space, PETSc and the GPU raise: solve
+  those with `gfem.Driven` and fit the pole.
 
 ## One leak, seen from both sides
 

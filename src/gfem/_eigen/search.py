@@ -35,7 +35,7 @@ from gfem._linalg.layout import ONE_PROCESS, DofLayout
 from gfem._text import complex_hertz, hertz
 from gfem.errors import EigenmodeConvergenceError, LinearSolverConvergenceError
 
-__all__ = ["EigenSolver", "FoundModes", "ModeSearch"]
+__all__ = ["EigenSolver", "FoundModes", "ModeSearch", "cover_top"]
 
 #: Seeds with Re k at or below this fraction of the shift are the curl-curl
 #: null space, a lossy medium's relaxation modes (Re k = 0), mirror roots or
@@ -94,6 +94,7 @@ _COVER_NEV = 9
 #: the last, before an uncovered strip is an error (the densest trapped-mode
 #: disc measured needs three).
 _COVER_ATTEMPTS = 4
+
 #: Arnoldi tolerance of a nonlinear problem's frozen seeds. Their roots are
 #: off the true ones by the freeze error anyway (small for a conductor,
 #: whose seeds reach backward error 1e-8 to 1e-4 now that the projection
@@ -160,6 +161,19 @@ class FoundModes:
     def polish_failed(self) -> np.ndarray:
         """Whether each mode's polish failed (`ModeReach.polish_failed`)."""
         return self.reach.polish_failed
+
+
+def cover_top(sigma: float) -> float:
+    r"""The wavenumber up to which a Floquet face's order table is built.
+
+    The coverage search's disc has radius at least :math:`m h/2`
+    (`_COVER_MARGIN`, :math:`h = \sigma/(2 Q_\text{floor})` the strip's
+    height) around :math:`\sigma + i h/2` and grows with the modes' own spread.
+    The table is built at :math:`\sigma + h`, beyond that least reach: a mode
+    farther above the target meets, past the table's last order, the face's
+    Robin term alone.
+    """
+    return sigma * (1 + 1 / (2 * _Q_FLOOR))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -852,6 +866,7 @@ class ModeSearch:
         """
         return (
             self._longitudinal(op, mode)
+            or self._crossed(op, mode)
             or (mode.converged and self._in_layer(mode.k, mode.x, dropped))
             or (anti_bound is not None and self._anti_bound(mode, anti_bound))
         )
@@ -899,6 +914,20 @@ class ModeSearch:
         ):
             return twin
         return None
+
+    def _crossed(self, op: EigenOperator, mode: Refined) -> bool:
+        """Whether ``mode`` is a converged root whose refinement crossed a cut.
+
+        A Floquet order's term continues its band analytically only between
+        two openings: the root of a refinement that started on one side of an
+        opening and converged on the other belongs to neither band. Its
+        ``k`` and the cut join ``op.crossed``, once per root.
+        """
+        if mode.cut is None or not mode.converged:
+            return False
+        if not any(_close(mode.k, k, 1e-3) for k, _, _ in op.crossed):
+            op.crossed.append((complex(mode.k), *mode.cut))
+        return True
 
     def _longitudinal(self, op: EigenOperator, mode: Refined) -> bool:
         """Whether ``mode`` is a converged longitudinal mode of a law model.

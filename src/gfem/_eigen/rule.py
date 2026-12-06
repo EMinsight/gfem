@@ -108,7 +108,7 @@ from gfem._eigen.ratios import (
 )
 from gfem._eigen.reach import FIELD_TOLERANCE, ModeReach, blocker
 from gfem._eigen.refine import Refined
-from gfem._eigen.search import FoundModes, ModeSearch
+from gfem._eigen.search import FoundModes, ModeSearch, cover_top
 from gfem._eigen.share import Unrequested, quality_factor, requested_power_shares
 from gfem._engine import dispersion, terms
 from gfem._engine.cache import Entry, discretization
@@ -128,9 +128,11 @@ from gfem._engine.driven import (
 from gfem._engine.eigen import (
     DivFreeProjector,
     EigenPort,
+    FloquetTerm,
     eigen_operator,
     eigen_ports,
     element_energy,
+    floquet_eigen_ports,
     law_scale,
     layer_energy,
     principal_energy,
@@ -139,6 +141,7 @@ from gfem._engine.eigen import (
 )
 from gfem._engine.fields import dof_shape, fe_space, one_process_dofs, rank_piece
 from gfem._engine.input_kinds import input_role
+from gfem._engine.port_term import PortTerm
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
     FieldPair,
@@ -146,10 +149,11 @@ from gfem._engine.sensitivity import (
     is_lumped,
 )
 from gfem._engine.solve_request import SolveRequest
+from gfem._floquet import floquet_face, floquet_surfaces, surface_lead
 from gfem._linalg import Kind, ResolvedLinearSolver
 from gfem._linalg.layout import ONE_PROCESS, DofLayout, RankLayout
 from gfem._materials import Material, PermittivityLaw
-from gfem._periodic import check_bloch, check_wave_vector, pair_names
+from gfem._periodic import check_bloch, check_floquet, check_wave_vector, pair_names
 from gfem._pml import Stretch, physical_regions, wave_ports_in_layer
 from gfem._pml import reference_frequency as layer_reference_frequency
 from gfem._pml import stretch as layer_stretch
@@ -337,6 +341,14 @@ class EigenmodeRule:
                     "refinement solves on the shift's factors"
                 ),
             )
+        floquet = [p for p in model.ports if isinstance(p, FloquetPort)]
+        # the sibling of the Bloch refusals, before the solver is resolved
+        check_floquet(
+            "Eigenmode",
+            [p.name for p in floquet],
+            device=options.device,
+            linear_solver=options.linear_solver,
+        )
         # before any assembly
         self.linear = ResolvedLinearSolver.resolve(
             options, default=DEFAULT_SOLVER, problem="eigenmode", comm=comm
@@ -345,18 +357,19 @@ class EigenmodeRule:
             _require_rank_slepc(comm)
         elif options.eigen_solver == "slepc":
             _petsc.require_slepc("eigen_solver")
-        _check_supported(model)
-        _check_wave_ports(model, problem)
+        #: The Floquet surface behind each half-space region (held fixed).
+        self._half_spaces = _check_supported(model)
+        _check_wave_ports(model)
         lumped = [p for p in model.ports if isinstance(p, LumpedPort)]
         #: Ports with a resistance (coupling Q) and with an inductance
         #: (participation), in model order.
         self.resistive = tuple(p.name for p in lumped if p.rlc[0] is not None)
         #: The ports with a coupling Q (``q_port``), in model order: the
-        #: resistive lumped ports and the wave ports.
+        #: resistive lumped ports, the wave ports and the Floquet ports.
         self.coupled = tuple(
             p.name
             for p in model.ports
-            if isinstance(p, WavePort) or p.name in self.resistive
+            if isinstance(p, (WavePort, FloquetPort)) or p.name in self.resistive
         )
         self.inductive = tuple(p.name for p in lumped if p.rlc[1] is not None)
         #: The wave ports, in model order.
@@ -364,6 +377,10 @@ class EigenmodeRule:
         #: The wave port surfaces (``requested_power_share``), in the order of
         #: each surface's first wave port.
         self.port_surfaces = tuple(wave_port_surfaces(model.ports))
+        #: The Floquet surfaces, in the order of each one's first port: their
+        #: rows of ``requested_power_share`` follow the wave port surfaces'.
+        self._floquet_surfaces = tuple(floquet_surfaces(model.ports))
+        self.port_surfaces = (*self.port_surfaces, *self._floquet_surfaces)
         #: The surfaces of the `Impedance` sheets with an inductance (sheet
         #: participation), in model order.
         self.kinetic = tuple(
@@ -506,6 +523,8 @@ class EigenmodeRule:
                 )
                 outputs["share"] = share
                 self._warn_modes(found, built.scale)
+                self._warn_unmodelled(ports, ks, built.scale)
+                self._warn_crossed(eop.crossed, built.scale)
                 self._warn_unrequested(ports, share, loss, ks, built.scale)
                 lowest = min(k.real for k in ks) * const.c / built.scale
                 _check_low_frequency(
@@ -571,7 +590,9 @@ class EigenmodeRule:
         """
         n = len(found.modes)
         nan = np.full((n, 3), np.nan + 0j)
-        if self.problem.wave_vector is None:
+        if self.problem.wave_vector is None or self._floquet_surfaces:
+            # the group velocity leaves out the Floquet term's derivative
+            # with respect to the wave vector
             return nan
         if op.expansion is None or op.expansion.lattice_vectors is None:
             return nan
@@ -778,12 +799,74 @@ class EigenmodeRule:
             tolerance=self.options.port_mode_tolerance,
             stretch=stretch,
         )
+        floquet = floquet_eigen_ports(
+            model,
+            op,
+            target=self.problem.target,
+            wave_vector=self.problem.wave_vector,
+            options=self.options,
+            top=cover_top(self.problem.target),
+        )
+        self._check_anomaly(floquet, op.built.scale)
+        ports = (*ports, *floquet)
         return self.operator(op, sigma, ports=ports), ports
+
+    def _check_anomaly(self, floquet: Sequence[EigenPort], scale: float) -> None:
+        """Raise `ValueError` for a target on a Floquet order's Wood anomaly.
+
+        The forward factorizes at the real target, where an order that
+        grazes the face has no finite term. The first one in model order is
+        named.
+
+        Raises:
+            ValueError: A modelled order is at grazing at the target.
+        """
+        for port in floquet:
+            term = port.term
+            if not isinstance(term, FloquetTerm):  # pragma: no cover
+                continue
+            if bad := term.anomaly(self.problem.target, scale):
+                order, polarization = bad[0]
+                raise ValueError(
+                    f"Eigenmode: the target {hertz(self.problem.target)} sits on "
+                    f"the Wood anomaly of Floquet order {order} on face "
+                    f"{term.surface!r} ({polarization}, where it grazes the "
+                    "face); move the target or the wave vector."
+                )
 
     def _warn_modes(self, found: FoundModes, scale: float) -> None:
         """`_warn_gain` for the modes found, and `_warn_anti_bound`."""
         self._warn_gain(found.ks, scale)
         self._warn_anti_bound(found.anti_bound, scale)
+
+    def _warn_unmodelled(
+        self, ports: Sequence[EigenPort], ks: Sequence[complex], scale: float
+    ) -> None:
+        """Warn once per root with an open order the operator does not model.
+
+        The order table stands at the coverage search's top frequency; a root
+        above it can sit past the opening of an order the table lacks, which
+        that root then sees through the face's Robin term alone: its Q is
+        approximate.
+        """
+        per_hz = const.c / scale / (2 * math.pi)
+        for port in ports:
+            term = port.term
+            if not isinstance(term, FloquetTerm):
+                continue
+            for j, k in enumerate(ks):
+                f = k.real * per_hz
+                if opened := term.unmodelled_open(f, self.problem.wave_vector):
+                    _mpi.warn(
+                        self.comm,
+                        f"Eigenmode: mode {j} at {hertz(f)} lies above the "
+                        f"frequency the Floquet orders of face {term.surface!r} "
+                        f"were modelled at, and order {opened[0]} propagates "
+                        "there without being modelled: that root's Q is "
+                        "approximate. Set the target closer to it.",
+                        UserWarning,
+                        stacklevel=4,
+                    )
 
     def _warn_unrequested(
         self,
@@ -795,14 +878,33 @@ class EigenmodeRule:
     ) -> None:
         """Warn `UnrequestedPortModeWarning` once per surface and form."""
         q = np.array([quality_factor(k) for k in ks])
+        # a Floquet face keeps every modelled order in T: its Q needs no warning
+        waves = [p for p in ports if isinstance(p.term, PortTerm)]
         for i, (port, surface) in enumerate(
-            zip(ports, self.port_surfaces, strict=True)
+            zip(waves, self.port_surfaces[: len(waves)], strict=True)
         ):
             unrequested = Unrequested(port, share[i], loss[i])
             if not len(unrequested.flagged):
                 continue
             for message in unrequested.messages(surface, ks, scale, q):
                 _mpi.warn(self.comm, message, UnrequestedPortModeWarning, stacklevel=4)
+
+    def _warn_crossed(
+        self, roots: Sequence[tuple[complex, tuple[Any, str], float]], scale: float
+    ) -> None:
+        """Warn once per root dropped for crossing a Floquet order's cut."""
+        per_hz = const.c / scale / (2 * math.pi)
+        for k, (order, _), k_c in roots:
+            cut = hertz(k_c * per_hz)
+            _mpi.warn(
+                self.comm,
+                f"Eigenmode: a root near {hertz(k.real * per_hz)} crossed the "
+                f"Wood anomaly of Floquet order {order} at {cut}; it is not a "
+                f"pole of either band and is dropped. Move the target away "
+                f"from {cut}.",
+                UserWarning,
+                stacklevel=4,
+            )
 
     def _warn_anti_bound(self, roots: Sequence[complex], scale: float) -> None:
         """Warn `AntiBoundRootWarning` once for the roots dropped below cutoff."""
@@ -1290,6 +1392,12 @@ class EigenmodeRule:
                 eigenfrequency holds the mode.
         """
         self.port_design.check(kind)
+        if kind[0] in ("material", "law") and kind[1] in self._half_spaces:
+            return (
+                f"Eigenmode: the Floquet term reads the half-space region "
+                f"{kind[1]!r} behind Floquet face {self._half_spaces[kind[1]]!r}; "
+                "hold it fixed"
+            )
         if kind == ("nodes",):
             return self.nodes_unsupported
         if kind[0] == "law" and (
@@ -1357,6 +1465,11 @@ class EigenmodeRule:
                 )
             return f"{head}: it is {what}. " + opt_out
         why = self._solve_refusal()
+        if why is None and self._floquet_surfaces:
+            why = (
+                "of a model with Floquet ports: the mode fields have no verified "
+                "gradient there"
+            )
         refusal = None if why is not None else self._input_refusal(kinds)
         if refusal is not None and refusal.kind == "law":
             return (
@@ -1608,14 +1721,15 @@ class EigenmodeRule:
         holder = entry.handle
         eop = getattr(holder, "operator", None)
         # the forward's port terms: the backward never sweeps a port again
-        terms_kept = [p.term for p in getattr(holder, "ports", ())]
+        held = tuple(getattr(holder, "ports", ()))
+        terms_kept = [p.term for p in held if isinstance(p.term, PortTerm)]
         own = eop is None
         gap = fields["gap"]
         if own:
             first = wanted[0]
             ports = tuple(
-                EigenPort(term, term.robin_piece(model, op.built, op.order))
-                for term in terms_kept
+                EigenPort(p.term, p.term.robin_piece(model, op.built, op.order))
+                for p in held
             )
             eop = self.operator(
                 op, k[first] * (1 + reshift_offset(float(gap[first]))), ports=ports
@@ -2177,30 +2291,24 @@ def _below_cutoff(ports: Sequence[EigenPort]) -> Callable[[float], bool]:
     """
 
     def below(k: float) -> bool:
-        return any(p.term.below_cutoff(k) for p in ports)
+        # a Floquet face has no anti-bound roots (its sheets follow Re k)
+        return any(
+            p.term.below_cutoff(k) for p in ports if isinstance(p.term, PortTerm)
+        )
 
     return below
 
 
-def _check_wave_ports(model: Model, problem: Eigenmode) -> None:
+def _check_wave_ports(model: Model) -> None:
     """Raise for a wave port this version cannot solve as an eigenmode.
 
-    The first wave port in model order is named: under a Bloch wave vector
-    (two-sided refinement with the port's term is unverified), or with a face
-    in a perfectly matched layer (its section's layer modes are not
-    filtered at a complex port wavenumber).
+    The first wave port in model order is named when its face crosses a
+    perfectly matched layer (its section's layer modes are not filtered at a
+    complex port wavenumber).
     """
     ports = [p for p in model.ports if isinstance(p, WavePort)]
     if not ports:
         return
-    if problem.wave_vector is not None:
-        raise NotImplementedError(
-            f"Eigenmode does not support WavePort {ports[0].name!r} with a "
-            "wave_vector in this version of gfem: the Bloch modes refine on the "
-            "transposed system too, which is not verified with the port's term. "
-            "Find the resonances and Q from a gfem.Driven sweep at the same "
-            "wave_vector."
-        )
     if cut := wave_ports_in_layer(model):
         raise NotImplementedError(
             f"Eigenmode does not support WavePort {cut[0].name!r} on "
@@ -2211,18 +2319,48 @@ def _check_wave_ports(model: Model, problem: Eigenmode) -> None:
         )
 
 
-def _check_supported(model: Model) -> None:
+def _check_supported(model: Model) -> dict[str, str]:
     """Raise for model terms this version cannot solve as eigenmodes.
 
-    The first Floquet port in model order is reported.
+    A Floquet port needs a homogeneous lossless isotropic half-space behind
+    its face, and no wave port beside it (the half-space's region is then
+    held fixed, `EigenmodeRule.unsupported_input`). The first offending face
+    in model order is named.
+
+    Returns:
+        The Floquet surface behind each half-space region, by region.
+
+    Raises:
+        NotImplementedError: A Floquet face looks into a layered, absorbing,
+            anisotropic or dispersive half-space, or the model also has a
+            wave port.
     """
-    for port in model.ports:
-        if isinstance(port, FloquetPort):
-            raise NotImplementedError(
-                f"Eigenmode does not support Floquet port {port.name!r} in this "
-                "version of gfem: its orders' propagation constants must be "
-                "evaluated at the complex eigenfrequency. Find the resonances and "
-                "Q from a gfem.Driven sweep, or end the cell with gfem.Absorbing "
-                f"on {port.surface!r} (first order: it reflects oblique waves)."
-            )
+    held: dict[str, str] = {}
+    floquet = floquet_surfaces(model.ports)
+    if floquet and any(isinstance(p, WavePort) for p in model.ports):
+        names = ", ".join(repr(p.name) for p in model.ports if isinstance(p, WavePort))
+        raise NotImplementedError(
+            f"Eigenmode: the model has Floquet ports and wave ports ({names}); "
+            "eigenmodes take one kind of port in this version of gfem. Solve it "
+            "with Driven and fit the pole."
+        )
+    for surface, ports in floquet.items():
+        face = floquet_face(model, surface, surface_lead(surface, ports))
+        if face.stack is not None:
+            kind = "layered"
+        elif face.law is not None:
+            kind = "dispersive"
+        elif face.anisotropic:
+            kind = "anisotropic"
+        elif face.may_absorb:
+            kind = "absorbing"
+        else:
+            held[face.region] = surface
+            continue
+        raise NotImplementedError(
+            f"Eigenmode: Floquet face {surface!r} looks into a {kind} "
+            "half-space; eigenmodes read a homogeneous lossless isotropic one. "
+            "Solve it with Driven and fit the pole."
+        )
     terms.check_absorbing(model)
+    return held

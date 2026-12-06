@@ -7,6 +7,11 @@ Free-space scattering:
 - **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, `source_fields=False`) and gradients by their current, position and the mesh nodes ({doc}`../recipes/line-and-surface-currents`).
 - **Incident fields: reciprocity, parameters, files.** An incident field's port waves come by reciprocity under `source_fields=False`; `gfem.IncidentField(..., parameters=...)` carries numbers `jax.grad` traces; `IncidentField.tabulate` saves it as a `gfem.TabulatedIncidentField` that jobs, result bundles and the solve cache accept ({doc}`../recipes/incident-fields`).
 
+Eigenmode solves:
+
+- **Wave ports under a Bloch wave vector.** `gfem.Eigenmode(wave_vector=...)` takes a `gfem.WavePort` on a periodic cell and returns the resonance, `q_port` and the requested power share, with gradients of the frequency, Q and the mode fields ({doc}`../modes-and-ports`).
+- **Floquet ports in an eigenmode.** `gfem.Eigenmode` on a periodic cell with `gfem.FloquetPort` faces returns its leaky resonances, normal or oblique, with `q_port` per port and frequency gradients ({doc}`../modes-and-ports`).
+
 Periodic surfaces:
 
 - **Behind a Floquet face.** The half-space medium may absorb, be uniaxial about the normal, or sit behind a `Background` stack. Behaviour change: a `background=` with an interface beyond a Floquet face is now read as its exterior, not ignored ({doc}`../recipes/floquet-ports`).
