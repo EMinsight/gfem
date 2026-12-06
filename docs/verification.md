@@ -814,6 +814,7 @@ rank holding the same result, bit for bit.
 |---|---|---|---|
 | Driven solves on `"bddc_gmres"`, same iteration count | One process | {gfem-test}`tests/mpi` | Every change |
 | Driven solves on `"direct"`; every eigenmode solve on SLEPc | One process; frequencies, $Q$, fields | {gfem-test}`tests/mpi` | Twice a week |
+| Measurements of their fields: means, energies, dissipated power and heat, optical force, and their gradients | The same coefficients on one process, within a derived round-off bound | {gfem-test}`tests/mpi/test_measurements.py` | Every change; eigenmode fields twice a week |
 | Periodic driven cells, pairs kept and swapped | One process | {gfem-test}`tests/mpi` | Twice a week |
 | 10,248,856 DOF coplanar line, 1 to 32 nodes | Each solver's own one-process run; same iterations | {doc}`project/scaling` | Once |
 | 47,277,960 DOF on 16 nodes | `bddc_gmres` against `direct` | {doc}`project/scaling` | Once |

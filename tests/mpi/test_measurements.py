@@ -1537,3 +1537,174 @@ def test_mean_coefficient_cotangents_pair_as_one_process(request, ranks):
         _show_mean(f"cotangent pairing of {name}", ranks, row)
         assert row["padding is zero"], name
         assert _within(row), name
+
+
+# --- end to end: heat and force together ----------------------------------------------
+#
+# $J(\sigma) = P_\text{body}(\sigma) + w F_x(\sigma)$ runs the whole chain on ranks
+# (the solve, `dissipated_power` and `optical_force`), once per evaluation, with the
+# body's per-element conductivity as the only input. The weight $w$ is fixed
+# before any differentiation, at the base point: $w = P_\text{body} / |F_x|$ makes
+# the two terms of $J$ equal in size there, so a wrong gradient of either one shows
+# in $J'$ at the same size.
+#
+# Finite differences. The input is $\sigma = \sigma_0 p$ with $p$ of order 1, one entry
+# per body element, and a direction $d$ has unit norm, so $h$ is a norm of $p$. The
+# response is a rational function of $p$ whose poles (a resonance pulled onto the
+# drive) lie at a distance $\rho \ge 1/2$ in $p$ along any unit $d$: no entry moves by
+# more than $h$. The fourth-order difference then has truncation
+# $\lesssim 4 (h/\rho)^4 |J|/\rho$, which for $h = 10^{-1}$ and $\rho = 1/2$ is
+# $6 \times 10^{-3} |J|$ at worst, the worst case being a $d$ on one element; a unit $d$
+# spread over the $n$ body elements has derivatives smaller by the same
+# $\sqrt{n}$ at every order, so the ratio stays. The step is therefore taken from the
+# measured agreement of the second- and fourth-order differences (printed) and
+# not from this bound alone. Round-off: the solver stops at `tolerance` $10^{-12}$ and
+# each sample solves alone (as `finite_differences` does), so the noise of a sample
+# is below $10^{-12} |J|$ and the fourth-order difference carries
+# $1.5 \times 10^{-12} |J| / h$.
+_END_TO_END_SEED = 7
+#: The step in $p$ and the relative gate of the difference (see above).
+_END_TO_END_STEP = 2e-2
+_END_TO_END_RTOL = 1e-6
+
+
+def _alone(call, *args):
+    """``call(*args)`` solved as if alone: no design guess or pooled factorization.
+
+    The same three calls as `finite_differences` makes before each sample, so that
+    an evaluation starts from nothing and eager, jit and every difference sample
+    stop at the same iterate.
+    """
+    from gfem._engine import cache
+
+    for disc in cache._DISCRETIZATIONS.values():
+        disc.drop_guesses()
+    cache.ENTRIES.free_consumed()
+    cache.ENTRIES.free_plans_off(set())
+    return call(*args)
+
+
+def _end_to_end_objective(ctx):
+    """``(objective, p0, weight)``: $J(p)$ with the weight $w$ set at ``p0``."""
+    import gradient_cases as cases
+    import jax.numpy as jnp
+
+    model = ctx.driven.model
+    frequency = mpi_cases.CAVITY_FREQUENCY
+    problem = gfem.Driven(frequency=[frequency], keep_fields=[frequency])
+    options = cases.tight("bddc_gmres", threads=1)
+    block = model.materials["block"]
+    n = len(model.mesh.elements("block"))
+    sigma0 = float(np.asarray(block.conductivity))
+    rng = np.random.default_rng(_END_TO_END_SEED)
+    p0 = jnp.asarray(rng.uniform(0.8, 1.2, n))
+
+    def forward(p, weight):
+        field_model = model.replace(
+            materials={
+                **model.materials,
+                "block": gfem.MaterialField(eps_r=block.eps_r, conductivity=sigma0 * p),
+            }
+        )
+        result = gfem.solve(field_model, problem, options=options)
+        field = result.e_field(frequency)
+        power = gfem.dissipated_power(field, model=field_model)["block"]
+        force = gfem.optical_force(field, "block", model=field_model).force[0]
+        return power, force, power + weight * force
+
+    power0, force0, _ = _alone(forward, p0, 0.0)
+    weight = float(power0) / abs(float(force0))
+
+    def objective(p):
+        return forward(p, weight)[2]
+
+    return objective, p0, weight, (float(power0), float(force0))
+
+
+def _end_to_end(ctx):
+    import jax
+    from finite_differences import assert_gradient_matches, unit_directions
+    from rank_gates import gamma
+
+    if ctx.comm.size != 4:
+        return None
+    objective, p0, weight, (power0, force0) = _end_to_end_objective(ctx)
+    directions = unit_directions(
+        np.random.default_rng(_END_TO_END_SEED + 1), p0.shape, 2
+    )
+
+    samples = []
+
+    def sampled(p):
+        value = objective(p)
+        samples.append(float(value))
+        return value
+
+    grad = _alone(jax.grad(objective), p0)
+    samples.clear()
+    message = None
+    try:
+        assert_gradient_matches(
+            sampled,
+            p0,
+            directions,
+            step=_END_TO_END_STEP,
+            rel=_END_TO_END_RTOL,
+            grad=grad,
+        )
+    except AssertionError as err:
+        message = str(err)
+    # the observed errors, from the eight recorded samples of the two directions
+    h = _END_TO_END_STEP
+    errors = []
+    for i, d in enumerate(directions):
+        f = samples[4 * i : 4 * i + 4]
+        fourth = (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
+        second = (f[2] - f[1]) / (2 * h)
+        got = float(np.sum(np.asarray(grad) * d))
+        errors.append(
+            {
+                "got": got,
+                "fourth": fourth,
+                "second": second,
+                "error": abs(got - fourth) / abs(fourth),
+            }
+        )
+    eager = _alone(objective, p0)
+    jitted = _alone(jax.jit(objective), p0)
+    # the sum of two terms, $1 \cdot P + w F_x$: two products and one addition
+    terms = (power0, weight * force0)
+    gate = 2 * gamma(2) * sum(abs(t) for t in terms)
+    return {
+        "message": message,
+        "differences": errors,
+        "weight": weight,
+        "terms": terms,
+        "eager": float(eager),
+        "jit": float(jitted),
+        "gate": gate,
+        "error": abs(float(eager) - float(jitted)),
+    }
+
+
+FAMILIES["end_to_end"] = _end_to_end
+
+
+def test_heat_and_force_gradient_matches_finite_differences(at_4):
+    row = at_4["end_to_end"]
+    for i, d in enumerate(row["differences"]):
+        print(  # noqa: T201
+            f"end to end, direction {i}: gradient {d['got']:.9e}, fourth-order "
+            f"{d['fourth']:.9e}, relative error {d['error']:.3e}, gate "
+            f"{_END_TO_END_RTOL:.0e}, second-order {d['second']:.9e}"
+        )
+    assert row["message"] is None, row["message"]
+    # both terms are of one size at the base point: the weight did that
+    power, weighted_force = row["terms"]
+    assert 0.5 < abs(weighted_force) / power < 2.0
+
+
+def test_jit_matches_eager_on_the_weighted_sum(at_4):
+    row = at_4["end_to_end"]
+    _printed("end to end jit against eager", 4, row["error"], row["gate"])
+    assert row["error"] <= row["gate"]

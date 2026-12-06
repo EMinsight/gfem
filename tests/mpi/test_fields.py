@@ -434,7 +434,7 @@ def _spread(model, field):
     return dataclasses.replace(result, temperature=piece)
 
 
-def test_export_means_energy_and_estimate_raise_their_keys_on_every_rank(tmp_path):
+def test_export_estimate_and_heat_flow_raise_their_keys_on_every_rank(tmp_path):
     (seen, total), *_ = on_ranks(_refused_methods, tmp_path, ranks=3, limit=120)
     assert seen == {
         "to_meshio": "field_export",

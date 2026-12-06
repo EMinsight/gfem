@@ -121,8 +121,20 @@ def test_the_page_names_public_objects():
 
 
 @pytest.mark.parametrize(
-    "name", ["gfem.Driven", "gfem.Electrostatic", "gfem.Eigenmode", "gfem.Periodic"]
+    "name",
+    [
+        "gfem.Driven",
+        "gfem.Electrostatic",
+        "gfem.Eigenmode",
+        "gfem.Periodic",
+        "gfem.region_mean",
+        "gfem.element_mean",
+        "gfem.electric_energy",
+        "gfem.dissipated_power",
+        "gfem.electromagnetic_heating",
+        "gfem.optical_force",
+    ],
 )
-def test_what_runs_names_each_lifted_solve(page, name):
+def test_what_runs_names_each_lifted_call(page, name):
     what_runs = page.split("## What runs across ranks")[1].split("\n## ")[0]
     assert f"`{name}`" in what_runs
