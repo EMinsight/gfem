@@ -908,7 +908,6 @@ def test_every_refusal_key_is_snake_case():
     "key",
     [
         "region_mean",
-        "electric_energy",
         "dissipated_power",
         "electromagnetic_heating",
     ],
@@ -1122,9 +1121,6 @@ def test_a_field_from_ranks_refuses_export_on_a_stub(tmp_path):
     with pytest.raises(gfem.DistributedUnsupportedError) as caught:
         gfem.region_mean(piece, "sub")
     assert caught.value.feature == "region_mean"
-    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        gfem.electric_energy(piece, model=cases.layered_line(tmp_path))
-    assert caught.value.feature == "electric_energy"
 
 
 def test_a_scalar_field_from_ranks_refuses_element_mean_on_a_stub(tmp_path):

@@ -687,6 +687,7 @@ def test_the_lifted_calls_have_no_row(derived):
     features = {r["feature"] for r in derived["refusals"]}
     assert not features & {
         "eigenmode",
+        "electric_energy",
         "electrostatic",
         "general_operator",
     }

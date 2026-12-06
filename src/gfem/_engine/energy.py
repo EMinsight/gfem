@@ -15,11 +15,12 @@ also on a model with `gfem.Periodic` pairs.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import scipy.constants as const
 
+from gfem import _mpi
 from gfem._engine import dispersion
 from gfem._engine.driven import driven_operator
 from gfem._engine.eigen import (
@@ -72,9 +73,11 @@ class EnergyParts:
         order: int,
         support: np.ndarray,
         names: tuple[str, ...],
+        comm: Any = None,
     ) -> None:
         mesh = model.mesh
         self.model = model
+        self.comm = comm
         # only the space is read: no piece is assembled
         self.op: DrivenOperator = driven_operator(
             model,
@@ -82,6 +85,7 @@ class EnergyParts:
             elements=np.zeros(len(mesh.tetrahedra), bool),
             faces=np.zeros(len(mesh.triangles), bool),
             paired=False,
+            comm=comm,
         )
         self.unit = 0.25 * const.epsilon_0 * self.op.built.scale
         self.regions = names
@@ -108,15 +112,30 @@ class EnergyParts:
         self._density = element_energy(model, self.op)
 
     def energies(self, e: np.ndarray) -> np.ndarray:
-        """The regions' unit-weight energies of the coefficients ``e``, J."""
+        """The regions' unit-weight energies of the coefficients ``e``, J.
+
+        Under ranks ``e`` is the rank's piece cut to ``op.space.ndof``: each
+        rank integrates its own tetrahedra (each has one holder) and one
+        reduction of ``n_regions`` values gives every rank the same energies.
+        """
         per_tet = np.zeros(len(self.model.mesh.tetrahedra))
         per_tet[self.op.built.cell_order] = self.unit * np.real(self._density(e))
         per_tet *= self._unit_law
-        return np.array([per_tet[part.elements].sum() for part in self.parts])
+        local = np.array([per_tet[part.elements].sum() for part in self.parts])
+        if self.comm is None:
+            return local
+        return np.asarray(_mpi.reduce_bcast(self.comm, local))
 
 
 def build(
-    model: Model, order: int, support: np.ndarray, names: tuple[str, ...]
+    model: Model,
+    order: int,
+    support: np.ndarray,
+    names: tuple[str, ...],
+    comm: Any = None,
 ) -> EnergyParts:
-    """The `EnergyParts` of ``names`` on ``model`` and a field's ``support``."""
-    return EnergyParts(model, order, support, names)
+    """The `EnergyParts` of ``names`` on ``model`` and a field's ``support``.
+
+    ``comm`` is the communicator of a field across ranks, ``None`` otherwise.
+    """
+    return EnergyParts(model, order, support, names, comm)

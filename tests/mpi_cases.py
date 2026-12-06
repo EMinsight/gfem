@@ -200,7 +200,6 @@ METHOD_KEYS = (
     "load_result_fields",
     "region_mean",
     "element_mean",
-    "electric_energy",
     "dissipated_power",
     "optical_force",
     "electromagnetic_heating",

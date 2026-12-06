@@ -249,3 +249,307 @@ def test_a_cavity_mode_piece_gathers_back_bit_for_bit(modes_at_3):
         "padding is zero": True,
         "one width": True,
     }
+
+
+# --- electric_energy ---------------------------------------------------------------
+
+
+def _sizes(bundle):
+    """``(p, q)``: the most DOFs of an element of the field's space, and the points
+    of the pinned quadrature rule, both read from the engine.
+
+    ``p`` is the largest over the ranks (a rank holding no element has none).
+    """
+    import ngsolve as ngs
+
+    from gfem._engine import quadrature
+    from gfem._engine.driven import driven_operator
+
+    field = bundle.field
+    model = bundle.model
+    n = len(model.mesh.tetrahedra)
+    op = driven_operator(
+        model,
+        field.order,
+        elements=np.zeros(n, bool),
+        faces=np.zeros(len(model.mesh.triangles), bool),
+        paired=False,
+        comm=field._communicator,
+    )
+    own = max((len(el.dofs) for el in op.space.Elements(ngs.VOL)), default=0)
+    p = max(_comm().allgather(own))
+    q = len(ngs.IntegrationRule(ngs.ET.TET, quadrature.degree(field.order)).points)
+    return p, q
+
+
+def _weights(names):
+    """Fixed weights of the regions in the scalarized energy: 1, 2, ..."""
+    return {name: 1.0 + i for i, name in enumerate(sorted(names))}
+
+
+def _energies(field, model):
+    return {r: float(v) for r, v in gfem.electric_energy(field, model=model).items()}
+
+
+def _weighted_energy(field, model):
+    energy = gfem.electric_energy(field, model=model)
+    weights = _weights(energy)
+    return sum(weights[r] * energy[r] for r in energy)
+
+
+def _with(field, coefficients):
+    import dataclasses
+
+    import jax.numpy as jnp
+
+    return dataclasses.replace(field, coefficients=jnp.asarray(coefficients))
+
+
+def _forward(comm, bundle):
+    r"""The ranked energies against the same coefficients on one process.
+
+    Each region's energy is a sum of $N$ element integrals, each of $K = q p^2$
+    products ($q$ quadrature points, $p$ DOFs of an element, both read from the
+    engine), added across $R$ ranks. The energy is a non-negative quadratic
+    form, so $A = p\,|m|$ bounds the absolute terms (`rank_gates`).
+    """
+    from rank_gates import on_rank_0, round_off_gate
+
+    ranks = _energies(bundle.piece, bundle.model)
+    one = on_rank_0(comm, lambda: _energies(bundle.one, bundle.model))
+    p, q = _sizes(bundle)
+    mesh = bundle.model.mesh
+    error, gate = {}, {}
+    for name, value in one.items():
+        n = len(mesh.elements(name))
+        error[name] = abs(ranks[name] - value)
+        gate[name] = round_off_gate(n, comm.size, q * p * p, p * abs(value))
+    return {"ranks": ranks, "one": one, "error": error, "gate": gate, "p": p, "q": q}
+
+
+def _pairing(comm, bundle):
+    r"""The coefficient cotangent paired with a random $\delta$, ranks against one.
+
+    The ranked cotangent is a rank's load part, so the sum over the ranks of its
+    product with the rank's piece of $\delta$ is the one-process product
+    $\langle g,\delta\rangle$ (padding must be exactly zero). Cauchy-Schwarz on
+    each region's Hermitian form bounds $|\langle g,\delta\rangle|$ by
+    $2\sum_r |w_r| \sqrt{m_r(c)\,m_r(\delta)}$; the factor $p$ of the
+    non-negative quadratic, as in the energy, gives $A$. The product sums $N$
+    element terms into each DOF and then the DOFs: $N$ is the number of
+    elements plus the number of DOFs.
+    """
+    import jax
+    import jax.numpy as jnp
+    from rank_gates import on_rank_0, round_off_gate, scatter_back
+
+    from gfem._engine import fields as engine_fields
+
+    field, model = bundle.piece, bundle.model
+    rng = np.random.default_rng(20)
+    size = len(bundle.whole)
+    delta = rng.standard_normal(size) + 1j * rng.standard_normal(size)
+
+    def cotangent(f):
+        return np.asarray(
+            jax.grad(lambda c: _weighted_energy(_with(f, c), model))(
+                jnp.asarray(f.coefficients)
+            )
+        )
+
+    g_ranks = cotangent(field)
+    g_one = on_rank_0(comm, lambda: cotangent(bundle.one))
+    delta_piece = np.asarray(scatter_back(bundle.field, delta).coefficients)
+    _, ndof = engine_fields.dof_shape(
+        field.mesh,
+        field.support,
+        field._excluded,
+        field.space,
+        field.order,
+        comm=field._communicator,
+    )
+    local = np.array([np.sum(g_ranks * delta_piece)])
+    ranks = complex(_mpi.reduce_bcast(comm, local)[0])
+    one = complex(np.sum(g_one * delta))
+    energy_c = on_rank_0(comm, lambda: _energies(bundle.one, model))
+    energy_d = on_rank_0(comm, lambda: _energies(_with(bundle.one, delta), model))
+    weights = _weights(energy_c)
+    pair = sum(2 * weights[r] * np.sqrt(energy_c[r] * energy_d[r]) for r in energy_c)
+    p, q = _sizes(bundle)
+    n = len(model.mesh.tetrahedra) + size
+    return {
+        "ranks": ranks,
+        "one": one,
+        "error": abs(ranks - one),
+        "gate": round_off_gate(n, comm.size, q * p * p, p * pair),
+        "padding is zero": _mpi.agree_all(comm, flag=not g_ranks[ndof:].any()),
+        "bound": float(pair),
+    }
+
+
+def _per_element(comm, bundle):
+    r"""The cotangent of a per-element $\varepsilon_r$, ranks against one.
+
+    Each element has one holder, so there is no sum over elements or ranks (the
+    reduce adds exact zeros) and each element's cotangent is a non-negative
+    quadratic form of $K = q p^2$ products: $A_e = p\,|g_e|$, gated at
+    $2\gamma_K A_e$.
+    """
+    import dataclasses
+
+    import jax
+    import jax.numpy as jnp
+    from rank_gates import element_gate, on_rank_0
+
+    model = bundle.model
+    block = model.materials["block"]
+    n = len(model.mesh.elements("block"))
+    eps = 4.0 + 0.5 * np.random.default_rng(21).random(n)
+
+    def cotangent(field):
+        def objective(values):
+            material = dataclasses.replace(block, eps_r=values)
+            moved = model.replace(materials={**model.materials, "block": material})
+            return _weighted_energy(field, moved)
+
+        return np.asarray(jax.grad(objective)(jnp.asarray(eps)))
+
+    ranks = cotangent(bundle.piece)
+    one = on_rank_0(comm, lambda: cotangent(bundle.one))
+    p, q = _sizes(bundle)
+    gate = element_gate(q * p * p, p * np.abs(one))
+    error = np.abs(ranks - one)
+    return {
+        "worst error over its gate": float(np.max(error / np.maximum(gate, 1e-300))),
+        "within": bool(np.all(error <= gate)),
+        "smallest cotangent": float(np.min(np.abs(one))),
+        "largest cotangent": float(np.max(np.abs(one))),
+    }
+
+
+def _gradient_bound(model):
+    r"""$g = \max_e \sum_v |\nabla\lambda_v|$ over the tetrahedra, 1/m (numpy)."""
+    nodes = np.asarray(model.mesh.nodes)[np.asarray(model.mesh.tetrahedra)]
+    edges = nodes[:, 1:, :] - nodes[:, :1, :]
+    # rows of the inverse of [x1-x0, x2-x0, x3-x0]^T are the gradients of lambda_1..3
+    grads = np.linalg.inv(edges)
+    norms = np.linalg.norm(grads, axis=1)  # |grad lambda_v|, v = 1..3 per tet
+    first = np.linalg.norm(grads.sum(axis=2), axis=1)  # |grad lambda_0|
+    return float(np.max(norms.sum(axis=1) + first))
+
+
+def _node_cotangent(comm, bundle):
+    r"""The cotangent of the node coordinates, ranks against one.
+
+    A node's cotangent sums shape terms of the elements around it, each a
+    quadratic form of $K = q p^2$ products whose size is bounded by the energy
+    density times $\sum_v|\nabla\lambda_v|$ (the velocity enters through
+    $\nabla\lambda$): $A = p\,g\,\sum_r |w_r| W_r$ with
+    $g = \max_e\sum_v|\nabla\lambda_v|$, for every entry.
+    """
+    import dataclasses
+
+    import jax
+    import jax.numpy as jnp
+    from rank_gates import on_rank_0, round_off_gate
+
+    model = bundle.model
+    nodes0 = jnp.asarray(model.mesh.nodes)
+    structure = jax.tree_util.tree_structure(model.mesh)
+
+    def cotangent(field):
+        def objective(nodes):
+            moved = jax.tree_util.tree_unflatten(structure, [nodes])
+            return _weighted_energy(
+                dataclasses.replace(field, mesh=moved), model.replace(mesh=moved)
+            )
+
+        return np.asarray(jax.grad(objective)(nodes0))
+
+    ranks = cotangent(bundle.piece)
+    one = on_rank_0(comm, lambda: cotangent(bundle.one))
+    energy = on_rank_0(comm, lambda: _energies(bundle.one, model))
+    weights = _weights(energy)
+    total = sum(abs(weights[r]) * energy[r] for r in energy)
+    p, q = _sizes(bundle)
+    g = _gradient_bound(model)
+    gate = round_off_gate(
+        len(model.mesh.tetrahedra), comm.size, q * p * p, p * g * total
+    )
+    return {
+        "error": float(np.max(np.abs(ranks - one))),
+        "gate": gate,
+        "largest cotangent": float(np.max(np.abs(one))),
+    }
+
+
+def _electric_energy(ctx):
+    comm = ctx.comm
+    out = {
+        "forward": _forward(comm, ctx.driven),
+        "pairing": _pairing(comm, ctx.driven),
+        "per element": _per_element(comm, ctx.driven),
+    }
+    if comm.size == 4:
+        out["nodes"] = _node_cotangent(comm, ctx.driven)
+    return out
+
+
+def _electric_energy_of_a_mode(ctx):
+    return _forward(ctx.comm, ctx.mode)
+
+
+FAMILIES["electric_energy"] = _electric_energy
+MODE_FAMILIES["electric_energy"] = _electric_energy_of_a_mode
+
+
+def _show(label, error, gate):
+    print(f"{label}: error {error:.3e}, gate {gate:.3e}")  # noqa: T201
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_electric_energy_matches_one_process(request, ranks):
+    rows = request.getfixturevalue(f"at_{ranks}")["electric_energy"]["forward"]
+    assert set(rows["one"]) == {"air", "block"}
+    for name, value in rows["one"].items():
+        _show(
+            f"energy of {name} at {ranks} ranks",
+            rows["error"][name],
+            rows["gate"][name],
+        )
+        assert value > 0.0
+        assert rows["error"][name] <= rows["gate"][name]
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_electric_energy_coefficient_cotangent_pairs_as_one_process(request, ranks):
+    row = request.getfixturevalue(f"at_{ranks}")["electric_energy"]["pairing"]
+    _show(f"cotangent pairing at {ranks} ranks", row["error"], row["gate"])
+    assert row["padding is zero"]  # a structural zero, no tolerance
+    # the pairing is not lost under its gate
+    assert abs(row["one"]) > 100 * row["gate"]
+    assert row["error"] <= row["gate"]
+
+
+@pytest.mark.parametrize("ranks", [2, 4])
+def test_electric_energy_eps_r_cotangent_matches_per_element(request, ranks):
+    row = request.getfixturevalue(f"at_{ranks}")["electric_energy"]["per element"]
+    print(f"per-element eps_r cotangent at {ranks} ranks: {row}")  # noqa: T201
+    assert row["smallest cotangent"] > 0.0
+    assert row["within"]
+
+
+def test_electric_energy_node_cotangent_matches_one_process(at_4):
+    row = at_4["electric_energy"]["nodes"]
+    _show("node cotangent at 4 ranks", row["error"], row["gate"])
+    assert row["largest cotangent"] > 100 * row["gate"]
+    assert row["error"] <= row["gate"]
+
+
+@needs_mpi_petsc
+def test_electric_energy_of_a_cavity_mode_matches_one_process(modes_at_3):
+    row = modes_at_3["electric_energy"]
+    for name, value in row["one"].items():
+        _show(f"mode energy of {name}", row["error"][name], row["gate"][name])
+        assert value > 0.0
+        assert row["error"][name] <= row["gate"][name]
