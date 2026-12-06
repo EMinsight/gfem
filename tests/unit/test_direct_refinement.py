@@ -188,10 +188,10 @@ def test_a_well_conditioned_matrix_takes_at_most_one_refinement_step(monkeypatch
     monkeypatch.setattr(direct, "refine_column", spy)
     b = _load(False)
     x = handle.solve(b)
-    # the factors of a kappa <= 3 matrix are at a few u; a step is taken only
-    # above u and one reaches round-off, so a column takes at most one
-    assert len(steps) == 1
-    assert steps[0] <= 1
+    # the factors of a kappa <= 3 matrix are at a few u: the block is refined
+    # only when its column is above 2u, and then one step reaches round-off
+    assert len(steps) <= 1
+    assert all(taken <= 1 for taken in steps)
     assert _omega(form.mat, b, x) <= OMEGA_BOUND[False]
 
 
@@ -471,3 +471,65 @@ def test_the_infinity_norm_mirrors_a_half_storage_over_the_free_dofs(
     assert direct._infinity_norm(form.mat, mask) == pytest.approx(
         expected, rel=10 * U, abs=0
     )
+
+
+def _spied(monkeypatch, omegas: list[float]) -> list[dict]:
+    """Report ``omegas`` as the block's backward errors; record each refinement."""
+    calls: list[dict] = []
+    original = direct.refine_column
+    reported = iter(omegas)
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(direct, "refine_column", spy)
+    monkeypatch.setattr(DirectHandle, "_backward_error", lambda *_: next(reported, 0.0))
+    return calls
+
+
+def test_the_refinement_floor_is_twice_the_unit_roundoff():
+    # the exact solution rounded has omega <= u: a step from 2u or below
+    # cannot be counted on to halve omega
+    assert direct.REFINEMENT_FLOOR == 2 * U
+
+
+def test_a_block_at_roundoff_is_left_as_solved(monkeypatch):
+    form = _indefinite(complex_valued=True)
+    handle = _handle(form, complex_valued=True)
+    B = np.stack([_load(True, seed) for seed in range(3)], axis=1)
+    calls = _spied(monkeypatch, [1.2 * U, 2 * U, 0.7 * U])
+    X = handle.solve(B)
+    assert calls == []
+    for j in range(3):
+        np.testing.assert_array_equal(X[:, j], _bare(handle, form.mat, B[:, j]))
+
+
+def test_a_block_with_one_column_above_twice_u_refines_every_column_to_u(
+    monkeypatch,
+):
+    form = _indefinite(complex_valued=True)
+    handle = _handle(form, complex_valued=True)
+    B = np.stack([_load(True, seed) for seed in range(3)], axis=1)
+    # only the middle column is above 2u: all three are refined, to u
+    calls = _spied(monkeypatch, [0.7 * U, 2.5 * U, 1.0 * U])
+    X = handle.solve(B)
+    assert len(calls) == 3
+    assert all(call.get("floor", U) == U for call in calls)
+    for j in range(3):
+        assert _omega(form.mat, B[:, j], X[:, j]) <= OMEGA_BOUND[True]
+
+
+def test_a_reused_handle_s_lone_direct_column_is_a_block_of_one(monkeypatch):
+    form = _indefinite(complex_valued=False)
+    handle = _handle(form, complex_valued=False)
+    matrix = form.mat
+    b, x = matrix.CreateColVector(), matrix.CreateRowVector()
+    b.FV().NumPy()[:] = _load(False)
+    x.data = handle._solver * b
+    calls = _spied(monkeypatch, [2 * U])
+    assert handle._refine(b, x) == 0
+    assert calls == []
+    calls = _spied(monkeypatch, [3 * U])
+    handle._refine(b, x)
+    assert len(calls) == 1

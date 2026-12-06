@@ -15,23 +15,37 @@ system A^T X = B (``solve(..., transpose=True)``).
 
 NGSolve's sparse Cholesky does not pivot, so on an indefinite matrix (a
 shift-invert operator, a lossless Helmholtz one) its growth factor can cost
-digits that PARDISO's Bunch-Kaufman pivoting keeps. Every solve on its factors
-is therefore refined to round-off, in working precision: with
-:math:`r = b - A x` on the free rows and the normwise backward error
+digits that PARDISO's Bunch-Kaufman pivoting keeps. Its solves are therefore
+refined to round-off, in working precision. With :math:`r = b - A x` on the
+free rows and the normwise backward error
 :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
-a column whose computed :math:`\hat\omega` is above the rounding floor
-of :math:`fl(b - A x)` (`ResidualRounding.floor`, hundreds to thousands of
-:math:`u = 2^{-53}` on a finite element matrix) takes
-:math:`x \leftarrow x + A^{-1} r`, at most `REFINEMENT_STEPS` times and only
-while a step at least halves :math:`\omega` (`refine_column`). Below the
-floor :math:`\hat\omega` cannot tell a column from the rounded solution, and
-a step would only follow the residual's rounding: on an ill-conditioned
-operator (an ungauged one below the low-frequency floor) it moves the column
-by up to its forward error, and a step taken by one excitation's column and
-not by another's breaks the reciprocity :math:`S_{ij} = S_{ji}` the factors
-keep to round-off. A backward-stable solve is at the floor: it then costs one
-matvec per column and no back-solve; one step is typical otherwise, a second
-rare. Each step costs one back-solve and one matvec. PARDISO's symmetric matrix type
+a column takes :math:`x \leftarrow x + A^{-1} r` while
+:math:`\hat\omega > u` (:math:`u = 2^{-53}`), at most `REFINEMENT_STEPS`
+times and only while a step at least halves :math:`\omega`
+(`refine_column`).
+
+The decision is made per solve block, the columns one call solves on the
+same factors. The exact solution rounded to working precision has
+:math:`\omega \le u`, so a column at :math:`\hat\omega \le 2u` is at
+round-off and a step from there cannot be counted on to halve
+:math:`\omega`: whether it does follows the rounding, not the column. A
+block whose every column is at most `REFINEMENT_FLOOR` (:math:`2u`) is left
+as solved. Refining some of its columns and not the others would follow that
+rounding too, and on an ill-conditioned operator (an ungauged one below the
+low-frequency floor, :math:`\hat\omega` of :math:`0.7u` to :math:`1.2u`) a
+step moves a column by up to its forward error, so one excitation's column
+stepping and another's not breaks the reciprocity :math:`S_{ij} = S_{ji}`
+the factors keep to round-off. A block with a column above :math:`2u` is not
+backward stable on its loads (the residual's own rounding is below
+:math:`u/2`, measured against an extended-precision residual), so every
+column of it is refined to :math:`u`, alike: the relations between columns
+(reciprocity, a lossless model's zero absorption, which reads the residual)
+then hold to round-off, as they do when no column steps.
+
+A backward-stable solve's block is usually at round-off: it then costs one
+matvec per column and no back-solve; otherwise one step per column is
+typical, a second rare, each one back-solve and one matvec (and one more
+matvec per column to read the block). PARDISO's symmetric matrix type
 pivots (Bunch-Kaufman) only inside a supernode, so its solves are refined
 the same way: on a tree-cotree gauged operator a column's backward error is
 about :math:`10^{-11}` with no perturbed pivot, and one step brings it to
@@ -88,6 +102,10 @@ UNIT_ROUNDOFF = float(np.finfo(float).eps) / 2
 #: The most refinement steps per column. LAPACK's xGERFS allows 5; one step
 #: reaches round-off on the matrices this refines, so three is generous.
 REFINEMENT_STEPS = 3
+#: A solve block whose every column's computed backward error is at most
+#: :math:`2u` is at round-off and left as solved; one with a column above it
+#: is refined column by column to :math:`u` (the module docstring).
+REFINEMENT_FLOOR = 2 * UNIT_ROUNDOFF
 
 
 #: Entries per chunk of the symmetric half-storage's mirrored column sums.
@@ -139,55 +157,23 @@ def _row_sums(
     return sums
 
 
-class ResidualRounding:
-    r"""The rounding bound of :math:`fl(b - A x)`, row by row, over the free DOFs.
+def backward_error(
+    matrix: Any, b: Any, x: Any, *, free: np.ndarray, norm_a: float, r: Any = None
+) -> float:
+    r"""The normwise backward error of the column :math:`x \approx A^{-1} b`.
 
-    A row with :math:`k_i` nonzero entries over the free columns (a stored
-    exact zero rounds nothing) is evaluated with an error below
-    :math:`\gamma_{c(k_i+1)} (|b| + |A||x|)_i`, with
-    :math:`\gamma_n = n u / (1 - n u)` (Higham 3.5): :math:`c = 1` for real
-    entries; a complex product errs by :math:`\sqrt 2 \gamma_2` and a complex
-    sum by :math:`u`, so :math:`k` products, :math:`k` sums and the load
-    give :math:`(2 \sqrt 2 + 1) k u + u \le 4 (k + 1) u`: :math:`c = 4`.
-    Holds :math:`\gamma_{c(k_i+1)}`, the row sums :math:`s_i = \sum_j |A_{ij}|`
-    and :math:`\|A\|_\infty = \max_i s_i`.
+    :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`
+    with :math:`r = b - A x` zeroed off the free rows (``free``, the free-DOF
+    mask; ``norm_a``, :math:`\|A\|_\infty` over the free DOFs). ``r``, an
+    NGSolve column vector, receives the residual when given. One matvec.
     """
-
-    def __init__(self, matrix: Any, free: np.ndarray, *, is_complex: bool) -> None:
-        values, cols, rowptr = matrix.CSR()
-        values = np.asarray(values)
-        self.sums = _row_sums(matrix, np.abs(values), cols, rowptr, free)
-        #: :math:`\|A\|_\infty` over the free DOFs (`_infinity_norm`).
-        self.norm_a = float(self.sums.max(initial=0.0))
-        entries = _row_sums(matrix, (values != 0).astype(float), cols, rowptr, free)
-        n = (4 if is_complex else 1) * (np.rint(entries) + 1)
-        self.gamma = n * UNIT_ROUNDOFF / (1 - n * UNIT_ROUNDOFF)
-        self.sums, self.gamma = self.sums[free], self.gamma[free]
-
-    def floor(self, b: np.ndarray, x_norm: float) -> float:
-        r"""The largest :math:`\hat\omega` of a column at round-off.
-
-        ``b`` is the load on the free DOFs and ``x_norm``
-        :math:`\|x\|_\infty`. The exact solution rounded to working
-        precision has :math:`\omega \le u` (rounding :math:`x` moves
-        :math:`r` by at most :math:`u |A||x|`); with
-        :math:`(|A||x|)_i \le s_i \|x\|_\infty` its computed
-        :math:`\hat\omega` is at most
-
-        .. math::
-
-            u + \max_i \frac{\gamma_{c(k_i+1)} (|b_i| + s_i \|x\|_\infty)}
-            {\|A\|_\infty \|x\|_\infty + \|b\|_\infty}.
-
-        Below it :math:`\hat\omega` cannot tell the column from the rounded
-        solution, and a refinement step only follows the residual's rounding.
-        """
-        b = np.abs(b)
-        scale = self.norm_a * x_norm + float(b.max(initial=0.0))
-        if not scale:
-            return UNIT_ROUNDOFF
-        noise = self.gamma * (b + self.sums * x_norm)
-        return UNIT_ROUNDOFF + float(noise.max(initial=0.0)) / scale
+    if r is None:
+        r = matrix.CreateColVector()
+    r.data = b - matrix * x
+    r.FV().NumPy()[~free] = 0
+    b_norm = float(np.abs(b.FV().NumPy()[free]).max(initial=0.0))
+    scale = norm_a * float(np.abs(x.FV().NumPy()[free]).max(initial=0.0)) + b_norm
+    return float(np.abs(r.FV().NumPy()).max(initial=0.0)) / scale if scale else 0.0
 
 
 def refine_column(
@@ -205,32 +191,25 @@ def refine_column(
     ``inverse`` and ``matrix`` are NGSolve operators (the factors and the
     matrix they factor), ``b`` and ``x`` NGSolve vectors, ``free`` the free-DOF
     mask and ``norm_a`` :math:`\|A\|_\infty` over the free DOFs. With
-    :math:`r = b - A x` zeroed off the free rows and
-    :math:`\omega = \|r\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)`,
-    it stops when :math:`\omega \le` ``floor`` (`ResidualRounding.floor` for
-    a direct handle's solves, :math:`u` by default); otherwise it takes
+    :math:`\omega` the column's `backward_error`, it stops when
+    :math:`\omega \le` ``floor`` (:math:`u` by default); otherwise it takes
     :math:`x \leftarrow x + A^{-1} r`, and stops when a step fails to halve
     :math:`\omega` (keeping the better iterate) or after `REFINEMENT_STEPS`
     steps. Returns the steps taken, 0 when ``x`` was already at round-off (one
     matvec, no back-solve).
     """
-    b_free = np.abs(b.FV().NumPy()[free])
-    b_norm = float(b_free.max(initial=0.0))
     r, d = matrix.CreateColVector(), matrix.CreateRowVector()
 
-    def backward_error() -> float:
-        r.data = b - matrix * x
-        r.FV().NumPy()[~free] = 0
-        scale = norm_a * float(np.abs(x.FV().NumPy()[free]).max(initial=0.0)) + b_norm
-        return float(np.abs(r.FV().NumPy()).max(initial=0.0)) / scale if scale else 0.0
+    def omega_now() -> float:
+        return backward_error(matrix, b, x, free=free, norm_a=norm_a, r=r)
 
-    omega, steps = backward_error(), 0
+    omega, steps = omega_now(), 0
     while omega > floor and steps < REFINEMENT_STEPS:
         kept = x.FV().NumPy().copy()
         d.data = inverse * r
         x.data += d
         steps += 1
-        stepped = backward_error()
+        stepped = omega_now()
         if stepped > omega / 2:
             if stepped >= omega:
                 x.FV().NumPy()[:] = kept
@@ -414,11 +393,11 @@ class DirectHandle(PlannedHandle):
     finishes that solve direct: a reused solve never raises. Reused columns
     report their iterations (`solve_counted`); direct ones none.
 
-    A solve on sparse Cholesky factors is refined to round-off
-    (`refine_column`): one extra matvec per column, and one back-solve and
-    matvec per refinement step when the column is not already at its
-    rounding floor (usually it is on a well-conditioned matrix; one
-    step is typical otherwise, a second rare). So is a solve on PARDISO's
+    A solve on sparse Cholesky factors is refined to round-off, block by
+    block (the module docstring): one extra matvec per column, and when a
+    column of the block is above `REFINEMENT_FLOOR` (rare on a
+    well-conditioned matrix) every column is refined (`refine_column`), one
+    step typical, a second rare. So is a solve on PARDISO's
     symmetric factors; PARDISO's LU and UMFPACK solves are not refined.
 
     `last_action` and `last_reason` say what the last step did and why
@@ -475,9 +454,6 @@ class DirectHandle(PlannedHandle):
         # None until a refined solve reads it, and whenever the values or the
         # factors change
         self._norm_a: float | None = None
-        # the held matrix's residual rounding, for refinement's floor; rebuilt
-        # whenever _norm_a is None
-        self._rounding: ResidualRounding | None = None
         # the held values' stop norm, for reused-factor GMRES (`_hold_stop_norm`)
         self._stop: StopNorm | None = None
         #: What the last step did, and why (see the class docstring).
@@ -716,43 +692,67 @@ class DirectHandle(PlannedHandle):
     def _inverse(self):
         return self._solver
 
-    def _refiner(self) -> Callable[[Any, Any, Any], None] | None:
-        """``_map``'s ``after`` for a solve on refined factors, else ``None``."""
-        factors = self._factors
-        if factors is None or not getattr(factors, "refine", False):
-            return None
-        return self._refine_after
+    def _refines(self) -> bool:
+        """Whether the factors' solves are refined (`Factors.refine`)."""
+        return bool(getattr(self._factors, "refine", False))
 
-    def _refine_after(self, _op: Any, b: Any, x: Any) -> None:
-        r"""``_map``'s ``after``: refine the column :math:`x = A^{-1} b`."""
-        self._refine(b, x)
+    def _backward_error(self, matrix: Any, b: Any, x: Any) -> float:
+        r"""`backward_error` of :math:`x = A^{-1} b` on ``matrix``; under the lock."""
+        return backward_error(matrix, b, x, free=self._free, norm_a=self._norm())
+
+    def _norm(self) -> float:
+        r""":math:`\|A\|_\infty` of the live matrix, over the free DOFs (cached)."""
+        if self._norm_a is None:
+            self._norm_a = _infinity_norm(self._live(), self._free)
+        return self._norm_a
 
     def _refine(self, b: Any, x: Any) -> int:
-        r"""Refine the column :math:`x = A^{-1} b` on refined factors; under the lock.
+        r"""Refine a block of one column :math:`x = A^{-1} b`; under the lock.
 
         Returns the steps taken: 0 on factors that are not refined, or a
-        column already at round-off.
+        column at most `REFINEMENT_FLOOR`.
         """
-        if not getattr(self._factors, "refine", False):
+        if not self._refines():
             return 0
         matrix = self._live()
-        if self._norm_a is None or self._rounding is None:
-            # both are reset with the values or the factors
-            self._rounding = ResidualRounding(
-                matrix, self._free, is_complex=self._complex
-            )
-            self._norm_a = self._rounding.norm_a
-        free = self._free
-        x_norm = float(np.abs(x.FV().NumPy()[free]).max(initial=0.0))
+        if self._backward_error(matrix, b, x) <= REFINEMENT_FLOOR:
+            return 0
         return refine_column(
-            self._solver,
-            matrix,
-            b,
-            x,
-            free=free,
-            norm_a=self._norm_a,
-            floor=self._rounding.floor(b.FV().NumPy()[free], x_norm),
+            self._solver, matrix, b, x, free=self._free, norm_a=self._norm()
         )
+
+    def _refine_block(self, B: np.ndarray, X: np.ndarray) -> np.ndarray:
+        r"""Refine the solve block :math:`X = A^{-1} B` (the module docstring).
+
+        Under the lock, ``X`` as ``_map`` returned it. Left as is when every
+        column's backward error is at most `REFINEMENT_FLOOR`; otherwise every
+        column is refined to :math:`u` (`refine_column`).
+        """
+        cols, flat = self._columns(B)
+        out = X[:, None] if flat else X
+        matrix = self._live()
+        b, x = matrix.CreateColVector(), matrix.CreateRowVector()
+        layout = self.layout
+
+        def load(j: int) -> None:
+            b.FV().NumPy()[:] = cols[:, j]
+            x.FV().NumPy()[:] = out[:, j]
+            layout.mark_load(b)
+            layout.mark_state(x)
+
+        worst = 0.0
+        for j in range(cols.shape[1]):
+            load(j)
+            worst = max(worst, self._backward_error(matrix, b, x))
+        if worst <= REFINEMENT_FLOOR:
+            return X
+        for j in range(cols.shape[1]):
+            load(j)
+            refine_column(
+                self._solver, matrix, b, x, free=self._free, norm_a=self._norm()
+            )
+            out[:, j] = x.FV().NumPy()
+        return X
 
     def _inverse_map(
         self,
@@ -770,7 +770,9 @@ class DirectHandle(PlannedHandle):
         with self._lock:
             if rule is not None and rule.reusing:
                 return self._reused_map(rule, B, tolerance)
-            X = self._map(lambda _: self._solver, B, after=self._refiner())
+            X = self._map(lambda _: self._solver, B)
+            if self._refines():
+                X = self._refine_block(B, X)
             if rule is not None:
                 rule.solved_direct(1 if B.ndim == 1 else B.shape[1])
             return X, ()
