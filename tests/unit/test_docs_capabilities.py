@@ -688,11 +688,13 @@ def test_the_lifted_calls_have_no_row(derived):
     assert not features & {
         "dissipated_power",
         "eigenmode",
+        "element_mean",
         "electric_energy",
         "electromagnetic_heating",
         "electrostatic",
         "general_operator",
         "optical_force",
+        "region_mean",
     }
 
 

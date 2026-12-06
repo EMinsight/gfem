@@ -177,16 +177,6 @@ _REFUSALS = {
         "on each rank, so it is refused above one rank: read it on one process, or "
         "pass comm=MPI.COMM_SELF for one-process fields on each rank."
     ),
-    "region_mean": (
-        "gfem.region_mean has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
-    "element_mean": (
-        "gfem.element_mean has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
     "pmg_gmres": (
         "linear_solver='pmg_gmres' runs on one process in this version of gfem. "
         "Across MPI ranks use linear_solver='bddc_gmres' (or 'auto', which picks "

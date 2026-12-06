@@ -198,8 +198,6 @@ KEYS = (
 METHOD_KEYS = (
     "field_export",
     "load_result_fields",
-    "region_mean",
-    "element_mean",
     "error_estimate",
     "mesh_refinement",
     "mode_field_gradient",
