@@ -921,11 +921,13 @@ def element_rows(
     # NGSolve element i is gfem tetrahedron cell_order[i]
     of_tet = inverse_order(built.cell_order, len(mesh.volume_elements))
     # a tetrahedron this rank does not hold has no row of its own: an empty one
-    held = of_tet[tetrahedra] >= 0
-    out = (
-        scipy.sparse.diags(held.astype(float))
-        @ matrix[np.where(held, of_tet[tetrahedra], 0)]
+    held = np.flatnonzero(of_tet[tetrahedra] >= 0)
+    # a selector, not indexing: a rank that holds no tetrahedron has no matrix rows
+    select = scipy.sparse.csr_matrix(
+        (np.ones(len(held)), (held, of_tet[tetrahedra[held]])),
+        shape=(len(tetrahedra), l2.ndof),
     )
+    out = select @ matrix
     _ELEMENT_ROWS[key] = (topology, out)
     while len(_ELEMENT_ROWS) > _MAX_MEANS:
         _ELEMENT_ROWS.popitem(last=False)
