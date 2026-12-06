@@ -9,7 +9,8 @@ Free-space scattering:
 
 Eigenmode solves:
 
-- **Wave ports under a Bloch wave vector.** `gfem.Eigenmode(wave_vector=...)` takes a `gfem.WavePort` on a periodic cell and returns the resonance, `q_port` and the requested power share, with gradients of the frequency and the mode-field outputs; the roots match a folded supercell to round-off ({doc}`../modes-and-ports`).
+- **Wave ports under a Bloch wave vector.** `gfem.Eigenmode(wave_vector=...)` takes a `gfem.WavePort` on a periodic cell and returns the resonance, `q_port` and the requested power share, with gradients; the roots match a folded supercell to round-off ({doc}`../modes-and-ports`).
+- **Floquet ports in an eigenmode.** `gfem.Eigenmode` on a periodic cell with `gfem.FloquetPort` faces returns its leaky resonances, normal or oblique, with `q_port` per port and frequency gradients ({doc}`../modes-and-ports`).
 
 Periodic surfaces:
 
