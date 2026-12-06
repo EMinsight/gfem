@@ -1429,8 +1429,6 @@ REFUSAL_LABELS = {
     ),
     "field_export": "`Field.to_meshio`, `Field.to_pyvista`",
     "load_result_fields": "`load_result` of a bundle with fields",
-    "region_mean": "`region_mean`",
-    "element_mean": "`element_mean`",
     "electric_energy": "`electric_energy`",
     "dissipated_power": "`dissipated_power`",
     "optical_force": "`optical_force`",

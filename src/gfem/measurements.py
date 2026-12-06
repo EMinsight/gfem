@@ -2073,6 +2073,10 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     small region has an error estimate (`gfem.QuantityEstimator`), a
     point value has none.
 
+    On a field of a distributed solve it is a collective call: every rank
+    calls it with the same regions, each integrates its own elements, and every
+    rank gets the same mean.
+
     Args:
         field: A field of a result, e.g. ``result.e_field(f)`` or
             ``result.potential["t1"]``.
@@ -2088,15 +2092,12 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
         RegionNotFoundError: A named region does not exist.
         ValueError: A name is a surface region, or the regions hold no
             element of the field's support.
-        gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: The mesh node coordinates are differentiated.
     """
     from gfem._field import Field
 
     if not isinstance(field, Field):
         raise TypeError(f"region_mean needs a gfem.Field, got {type(field).__name__}.")
-    if field._communicator is not None:  # noqa: SLF001
-        _mpi.refuse_feature("region_mean")
     names = _region_names(region)
     _check_mean_regions(field, names)
     recorder = _objective.recording()
@@ -2259,7 +2260,7 @@ class _MeanKernel:
             field.order,
         )
         self.names = names
-        self.comm = None
+        self.comm = field._communicator  # noqa: SLF001
         components = _probe.COMPONENTS[field.space]
         shape = () if components == 1 else (components,)
         dtype = field.coefficients.dtype
@@ -2280,11 +2281,49 @@ class _MeanKernel:
     def _rows(self, nodes: np.ndarray) -> np.ndarray:
         from gfem._engine.fields import mean_rows
 
-        return mean_rows(Mesh(nodes, self.topology), self.layout, self.names)
+        return mean_rows(
+            Mesh(nodes, self.topology), self.layout, self.names, comm=self.comm
+        )
+
+    def _width(self, nodes: np.ndarray, coefficients: np.ndarray) -> int:
+        """The piece's width, after an agreed check that the field fits its mesh."""
+        from gfem._engine.fields import dof_shape
+
+        width = dof_shape(Mesh(nodes, self.topology), *self.layout, comm=self.comm)[0]
+        if len(coefficients) != width:
+            raise _mpi.agreed(
+                ValueError(
+                    f"The field has {len(coefficients)} coefficients but its "
+                    f"{self.layout[2]} order-{self.layout[3]} space has {width} "
+                    "DOFs: the field does not belong to this mesh."
+                )
+            )
+        return width
+
+    def _apply(self, rows: Any, values: dict[str, np.ndarray]) -> np.ndarray:
+        """``rows @ c``; under ranks the rank sum of the rows' own products.
+
+        `RankLayout.pair` is not used: it casts to the real space's dtype and
+        would drop the imaginary part of a complex field's mean.
+        """
+        c = values["coefficients"]
+        if self.comm is None:
+            return rows @ c
+        self._width(values["nodes"], c)
+        return _mpi.reduce_bcast(self.comm, rows @ c[: rows.shape[1]])
+
+    def _pad(self, grad: np.ndarray, values: dict[str, np.ndarray]) -> np.ndarray:
+        """A rank's load part, zero-padded to the piece (unchanged on one process)."""
+        if self.comm is None:
+            return grad
+        shape = np.shape(values["coefficients"])
+        out = np.zeros(shape, np.result_type(grad.dtype, float))
+        out[: len(grad)] = grad
+        return out
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         rows = self._rows(values["nodes"])
-        mean = rows @ values["coefficients"]
+        mean = self._apply(rows, values)
         return {"mean": mean[0] if len(rows) == 1 else mean}
 
     def backward(
@@ -2297,7 +2336,7 @@ class _MeanKernel:
             raise NotImplementedError(f"no region mean gradient for {wanted}")
         rows = self._rows(values["nodes"])
         ct = np.reshape(cotangents["mean"], (len(rows),))
-        return {"coefficients": rows.T @ ct}
+        return {"coefficients": self._pad(rows.T @ ct, values)}
 
 
 def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
@@ -2313,6 +2352,10 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     average of the element means is the region mean. Inside a perfectly
     matched layer (`gfem.PML`) the means are of the stretched field, not a
     physical one.
+
+    On a field of a distributed solve it is a collective call: every rank
+    calls it with the same regions, each integrates its own elements, and every
+    rank gets the same means.
 
     Example:
         A permittivity that follows the temperature rise in the core::
@@ -2337,7 +2380,6 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
         RegionNotFoundError: A named region does not exist.
         ValueError: A name is a surface region, or the region holds an
             element outside the field's support.
-        gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: The mesh node coordinates are differentiated.
     """
     from gfem._field import Field
@@ -2350,8 +2392,6 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
             f"field is a vector ({field.space}); average a vector field over a "
             "region with region_mean."
         )
-    if field._communicator is not None:  # noqa: SLF001
-        _mpi.refuse_feature("element_mean")
     names = _region_names(region)
     _check_mean_regions(field, names)
     elements = np.concatenate([field.mesh.elements(n) for n in names])
@@ -2407,10 +2447,12 @@ class _ElementMeanKernel(_MeanKernel):
     def _rows(self, nodes: np.ndarray) -> Any:
         from gfem._engine.fields import element_rows
 
-        return element_rows(Mesh(nodes, self.topology), self.layout, self.elements)
+        return element_rows(
+            Mesh(nodes, self.topology), self.layout, self.elements, comm=self.comm
+        )
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        return {"mean": self._rows(values["nodes"]) @ values["coefficients"]}
+        return {"mean": self._apply(self._rows(values["nodes"]), values)}
 
     def backward(
         self,
@@ -2421,7 +2463,8 @@ class _ElementMeanKernel(_MeanKernel):
         if wanted != ("coefficients",):  # the measure wrapper raised for others
             raise NotImplementedError(f"no element mean gradient for {wanted}")
         rows = self._rows(values["nodes"])
-        return {"coefficients": rows.T @ np.asarray(cotangents["mean"])}
+        grad = rows.T @ np.asarray(cotangents["mean"])
+        return {"coefficients": self._pad(grad, values)}
 
 
 def _recorded_region_mean(

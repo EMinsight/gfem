@@ -182,16 +182,6 @@ _REFUSALS = {
         "Job.run(out=) and call it on one process on the field load_result "
         f"gives, {_COPIES}."
     ),
-    "region_mean": (
-        "gfem.region_mean has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
-    "element_mean": (
-        "gfem.element_mean has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
     "dissipated_power": (
         "gfem.dissipated_power has no distributed path: write the result with "
         "Job.run(out=) and call it on one process on the field load_result "

@@ -24,6 +24,7 @@ from gfem._engine.cache import discretization
 from gfem._engine.coefficients import p0
 from gfem._engine.mesh import EngineMesh, cell_domains, inverse_order
 from gfem._engine.runtime import serial_spaces
+from gfem._linalg.base import local_matrix
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -804,6 +805,8 @@ def mean_rows(
     mesh: Mesh,
     layout: tuple[tuple[str, ...], tuple[tuple[int, int], ...], str, int],
     regions: tuple[str, ...],
+    *,
+    comm: Any = None,
 ) -> np.ndarray:
     """``(components, ndof)``: a field's mean over ``regions`` is ``rows @ c``.
 
@@ -812,12 +815,16 @@ def mean_rows(
     the discrete field, since the integrand is a polynomial of the space's
     order on each straight-sided element. It depends on the node positions,
     which ``mesh`` holds as numbers. ``layout`` is the field's (support,
-    excluded entities, space, order). One process only.
+    excluded entities, space, order). Under ``comm`` the rows are this rank's
+    own: they run over the rank's elements and its space, and carry the whole
+    region's volume, which is summed over ranks once at build (so a miss is
+    collective).
     """
     support, excluded, space, order = layout
     topology = mesh._topology  # noqa: SLF001
     nodes = np.ascontiguousarray(mesh.nodes)
     key = (
+        _mpi.comm_key(comm),
         id(topology),
         support,
         excluded,
@@ -830,11 +837,16 @@ def mean_rows(
     if found is not None and found[0] is topology:
         _MEANS.move_to_end(key)
         return found[1]
-    built, fes, _ = fe_space(mesh, support, excluded, space, order)
+    built, fes, _ = fe_space(mesh, support, excluded, space, order, comm=comm)
     inside = tuple(r for r in regions if r in support)
     region = support_region(built, mesh, inside, excluded)
     dx = quadrature.dx(order, definedon=region)
-    volume = ngs.Integrate(ngs.CF(1.0) * dx, built.mesh)
+    # Integrate of a SumOfIntegrals is rank-local: sum the volume over ranks.
+    volume = float(
+        _mpi.reduce_bcast(
+            comm, np.array([ngs.Integrate(ngs.CF(1.0) * dx, built.mesh)])
+        )[0]
+    )
     v = fes.TestFunction()
     components = [v] if v.dim == 1 else [v[k] for k in range(v.dim)]
     rows = np.zeros((len(components), fes.ndof))
@@ -857,6 +869,8 @@ def element_rows(
     mesh: Mesh,
     layout: tuple[tuple[str, ...], tuple[tuple[int, int], ...], str, int],
     tetrahedra: np.ndarray,
+    *,
+    comm: Any = None,
 ) -> Any:
     """``(len(tetrahedra), ndof)`` sparse rows: the element means are ``rows @ c``.
 
@@ -864,7 +878,9 @@ def element_rows(
     order): exact for the discrete field, on the pinned rule of its order.
     Every listed tetrahedron must lie in the field's support. ``layout`` is
     the field's (support, excluded entities, space, order); a scalar space
-    (h1, l2). One process only.
+    (h1, l2). Under ``comm`` the rows are this rank's own: a tetrahedron the
+    rank does not hold has an empty row, and the rank sum of the products is
+    the element mean.
     """
     import scipy.sparse
 
@@ -873,6 +889,7 @@ def element_rows(
     nodes = np.ascontiguousarray(mesh.nodes)
     tetrahedra = np.asarray(tetrahedra, np.int64)
     key = (
+        _mpi.comm_key(comm),
         id(topology),
         support,
         excluded,
@@ -885,7 +902,7 @@ def element_rows(
     if found is not None and found[0] is topology:
         _ELEMENT_ROWS.move_to_end(key)
         return found[1]
-    built, fes, _ = fe_space(mesh, support, excluded, space, order)
+    built, fes, _ = fe_space(mesh, support, excluded, space, order, comm=comm)
     l2 = ngs.L2(built.mesh, order=0)
     dx = quadrature.dx(order)
     q = l2.TestFunction()
@@ -895,16 +912,20 @@ def element_rows(
     volume = ngs.LinearForm(l2)
     volume += q * dx
     volume.Assemble()
-    rows, cols, values = form.mat.COO()
+    rows, cols, values = local_matrix(form.mat, comm).COO()
     element = np.asarray(rows, np.int64)
     matrix = scipy.sparse.csr_matrix(
         (np.asarray(values) / volume.vec.FV().NumPy()[element], (element, cols)),
         shape=(l2.ndof, fes.ndof),
     )
     # NGSolve element i is gfem tetrahedron cell_order[i]
-    of_tet = np.empty(len(built.cell_order), np.int64)
-    of_tet[built.cell_order] = np.arange(len(built.cell_order))
-    out = matrix[of_tet[tetrahedra]]
+    of_tet = inverse_order(built.cell_order, len(mesh.volume_elements))
+    # a tetrahedron this rank does not hold has no row of its own: an empty one
+    held = of_tet[tetrahedra] >= 0
+    out = (
+        scipy.sparse.diags(held.astype(float))
+        @ matrix[np.where(held, of_tet[tetrahedra], 0)]
+    )
     _ELEMENT_ROWS[key] = (topology, out)
     while len(_ELEMENT_ROWS) > _MAX_MEANS:
         _ELEMENT_ROWS.popitem(last=False)
