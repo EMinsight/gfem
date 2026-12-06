@@ -689,6 +689,7 @@ def test_the_lifted_calls_have_no_row(derived):
         "eigenmode",
         "electrostatic",
         "general_operator",
+        "optical_force",
     }
 
 

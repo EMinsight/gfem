@@ -1237,6 +1237,10 @@ def optical_force(
     along that wall are NaN, the others are the force on the body held on the
     wall. Rotations are about axes through the centroid.
 
+    On a field of a distributed solve it is a collective call: every rank calls
+    it with the same body and model, each integrates its own elements, and every
+    rank gets the same force and torque.
+
     The total field of an incident-field column (``result.e_field(f,
     "wave")``) is read; its incident and scattered parts are refused.
 
@@ -1267,7 +1271,6 @@ def optical_force(
             node is on a periodic pair; or a point dipole whose load solved
             the field is in the shell.
         NotImplementedError: A 2D model.
-        gfem.DistributedUnsupportedError: A field across ranks.
         gfem.MeshRefinementUnsupportedError: Under the refinement recorder.
         NonDifferentiableError: A differentiated input is the node
             coordinates, the medium of a region in the shell, or the
@@ -1292,8 +1295,6 @@ def optical_force(
         raise TypeError(
             f"optical_force needs model= a gfem.Model, got {type(model).__name__}."
         )
-    if field._communicator is not None:  # noqa: SLF001
-        _mpi.refuse_feature("optical_force")
     names = _body_names(body)
     around = _origin(origin)
     # the body's elements are fixed from the imported mesh at trace time: a

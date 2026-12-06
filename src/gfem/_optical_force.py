@@ -22,7 +22,7 @@ inputs the measurement reads are known then:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -39,6 +39,7 @@ from gfem._field_kernels import (
     field_inputs,
     field_role,
     model_inputs,
+    padded_piece,
     rebuild,
 )
 from gfem._power_flow import concrete_field
@@ -96,6 +97,7 @@ def evaluate(
         lambda kind: _model_role(kind, shell_regions),
     )
     kernel = _OpticalForceKernel(
+        comm=field._communicator,  # noqa: SLF001
         roles=roles,
         field_def=field_def,
         model_def=model_def,
@@ -135,20 +137,27 @@ def _model_role(kind: tuple[Any, ...], shell_regions: set[str]) -> Role:
 
 
 class _OpticalForceKernel(RoleKernel):
-    """The force and torque of a body, and their pullback on the field."""
+    """The force and torque of a body, and their pullback on the field.
 
+    Under ranks (``comm``) a collective host call: the coefficients are a
+    rank's piece, the outputs agreed, and the pullback a rank's part of a load.
+    """
+
+    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
     name = "gfem.optical_force"
     output_specs = {"force": _VECTOR, "torque": _VECTOR, "centroid": _VECTOR}  # noqa: RUF012
 
     def __init__(
         self,
         *,
+        comm: Any,
         roles: dict[str, Role],
         field_def: tuple[Any, tuple[str, ...]],
         model_def: tuple[Any, tuple[str, ...]],
         body: SideSpec,
         order: int,
     ) -> None:
+        self.comm = comm
         self.roles = roles
         self.field_def = field_def
         self.model_def = model_def
@@ -168,11 +177,17 @@ class _OpticalForceKernel(RoleKernel):
         if self._cached is None or self._cached[0] != key:
             where = of.shell(field, self.body, model)
             stress = of.build(
-                field, model, where, stretch=_pml.field_stretch(model, field)
+                field,
+                model,
+                where,
+                stretch=_pml.field_stretch(model, field),
+                comm=self.comm,
             )
             self._cached = (key, (where, stress))
         where, stress = self._cached[1]
-        e = np.asarray(values["coefficients"])
+        e = engine("power_flow").local_coefficients(
+            np.asarray(values["coefficients"]), stress.op, self.comm
+        )
         engine("power_flow").check_size(e, stress.op, self.order)
         return where, stress, model, e
 
@@ -204,7 +219,7 @@ class _OpticalForceKernel(RoleKernel):
         )
         out: dict[str, np.ndarray] = {}
         if "coefficients" in wanted:
-            out["coefficients"] = grad_e
+            out["coefficients"] = padded_piece(grad_e, np.shape(values["coefficients"]))
         if "omega" in wanted:
             out["omega"] = np.asarray(grad_omega)
         return out
