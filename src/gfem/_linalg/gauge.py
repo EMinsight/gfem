@@ -204,17 +204,23 @@ class GaugedPieces:
         X: np.ndarray,
         y: np.ndarray,
     ) -> np.ndarray:
-        r"""The driven residual of a gauged solve, on the free rows of :math:`V`.
+        r"""The residual of a gauged solve, its non-curl pieces formed in :math:`V`.
 
         .. math::
 
-            r = B - \sum_{k \in \mathrm{curl}} \theta_k A_k (E_c y_c)
-                  - \sum_{k \notin \mathrm{curl}} \theta_k A_k X
+            r = T^\mathsf{T} \Big( B - \sum_{k \notin \mathrm{curl}}
+                \theta_k A_k X \Big)
+                - E_c^\mathsf{T} \sum_{k \in \mathrm{curl}} \theta_k A_k E_c y_c
 
-        with :math:`A_k` the driven pieces, :math:`E_c y_c` the field of the
-        cotree part of ``y`` alone (zero on the gradients, so a curl piece
-        meets exact zeros there), and ``X`` the field :math:`T y` the solve
-        returned. Row :math:`i` is DOF ``basis.v_dofs[i]``.
+        with :math:`A_k` the driven pieces, ``X`` the field :math:`T y` the
+        solve returned and :math:`E_c y_c` the field of the cotree part of
+        ``y`` alone. The curl term is :math:`\hat A_k y` itself (a curl
+        piece's gauged form is its cotree block, copied), so its gradient
+        rows are exact zeros: the residual is the gauged operator's, which
+        keeps its symmetry and its accuracy below the low-frequency floor.
+        Only the other products, those that meet a good conductor's sheet
+        where the gauged unknowns cancel, are formed in :math:`V`. Row
+        :math:`i` is Y-free DOF :math:`i`.
 
         Args:
             weights: The pieces' weights :math:`\theta_k`.
@@ -224,7 +230,7 @@ class GaugedPieces:
                 Y-free numbering.
 
         Returns:
-            ``(n_v_free, k)``.
+            ``(n_y_free, k)``, Y-free numbering.
         """
         with self._lock:
             self._build()
@@ -238,11 +244,16 @@ class GaugedPieces:
         is_curl = [kind in CURL_KINDS for kind in self._kinds]
         curl_weights = [w if c else 0 for w, c in zip(weights, is_curl, strict=True)]
         other_weights = [0 if c else w for w, c in zip(weights, is_curl, strict=True)]
-        # the curl pieces on the cotree field alone; the others on X
+        # the curl pieces on the cotree field alone, read on the cotree rows
+        # only: a curl term on the gradient rows would be the curl piece's
+        # kernel defect, one-sided, which breaks the symmetry (and below the
+        # floor the gradient block it lands on is k0^2 small); the others on X
         Z = np.zeros(X.shape, complex)
         Z[basis.v_dofs[basis.cotree_rows]] = y[: basis.cotree]
-        acc = inner.apply(curl_weights, Z) + inner.apply(other_weights, X)
-        return B[basis.v_dofs] - acc[basis.v_dofs]
+        r = basis.TT @ (B[basis.v_dofs] - inner.apply(other_weights, X)[basis.v_dofs])
+        curl = inner.apply(curl_weights, Z)[basis.v_dofs[basis.cotree_rows]]
+        r[: basis.cotree] -= curl
+        return r
 
     def free(self) -> None:
         """Drop the gauged values and the wrapped pieces."""
@@ -331,7 +342,7 @@ class GaugedHandle:
         """Wrap ``base`` (of the gauged piece sum scaled by ``scaling``).
 
         ``ndof``: the driven space's DOFs. ``residual`` is
-        ``(B, X, y) -> r`` (`GaugedPieces.residual` at the weights) for the
+        ``(B, X, y) -> r_Y`` (`GaugedPieces.residual` at the weights) for the
         refinement step of a direct solve, ``None`` for no step. ``borrow``
         leaves ``base`` to its owner: `free` does not free it.
         """
@@ -404,18 +415,19 @@ class GaugedHandle:
         ignores it).
 
         After a direct base solve (no iteration counts) one refinement step
-        follows: the residual is formed in the driven space, where the curl
-        pieces see the cotree part of the solution only, and corrected with
-        the same factorization,
+        follows with the same factorization:
 
         .. math::
 
-            \Delta y = d \circ M (d \circ T^\mathsf{T} r), \quad
-            X \leftarrow X + T \Delta y.
+            \Delta y = d \circ M (d \circ r), \quad
+            X \leftarrow X + T \Delta y,
 
-        The driven residual sees the curl pieces on the cotree part only, as the
-        gauged operator does, so the step corrects the gauged solve's error in
-        the field. A reused-factor step (counted iterations) stops at a
+        :math:`r` the gauged residual whose non-curl products are formed in
+        the driven space (`GaugedPieces.residual`). On a good conductor's
+        sheet the tangential field is a small difference of large gauge
+        potentials, so the gauged solve's rounding reaches S amplified; the
+        residual formed in :math:`V` sees that error and the step removes it.
+        A reused-factor step (counted iterations) stops at a
         fraction of the tolerance, orders above that error: it is not refined,
         a second GMRES would double its cost. The counts returned are the first
         solve's.
@@ -441,7 +453,7 @@ class GaugedHandle:
         if self._residual is not None and its == ():
             r = self._residual(columns, X, y)
             loads[:] = 0
-            loads[basis.y_dofs] = d * (basis.TT @ r)
+            loads[basis.y_dofs] = d * r
             out, _ = base.solve_counted(loads, transpose=transpose, tolerance=tolerance)
             X[basis.v_dofs] += basis.T @ (d * out[basis.y_dofs])
         return (X[:, 0] if flat else X), its

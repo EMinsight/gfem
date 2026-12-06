@@ -90,11 +90,12 @@ def _s(model, frequency, gauge_mode):
 
 # The ungauged direct solve's S carries rounding of the operator's condition
 # number (about 1e-14 on the conductor line, 6e-15 on the PEC one). With the
-# step the gauged S differs from it by at most 9e-15 (conductor, 10 GHz) and
-# 3.2e-15 (PEC, 100 GHz), both backends measured; without it by 1.6e-11 to
-# 2.1e-11 and 1.8e-13 to 5.2e-13. The bounds are 11x and 16x over the stepped
-# errors (margin for other BLAS and PARDISO builds) and 160x and 3.6x under the
-# unstepped ones, so they fail without the step.
+# step the gauged S differs from it by at most 1.5e-14 (conductor, 10 GHz) and
+# 6.5e-15 (PEC, 100 GHz), both backends measured; without it by 1.6e-11 to
+# 2.1e-11 and 1.8e-13 to 5.2e-13. The bounds are 6.7x and 7.7x over the
+# stepped errors (margin for other BLAS and PARDISO builds, whose rounding
+# moves these by less than 2x in the runs measured) and 160x and 3.6x under
+# the unstepped ones, so they fail without the step.
 @pytest.mark.usefixtures("backend")
 @pytest.mark.parametrize(
     ("conductor", "frequency", "bound"),
@@ -108,8 +109,9 @@ def test_gauged_s_matches_the_ungauged_s(mesh, conductor, frequency, bound):
     assert np.abs(gauged - plain).max() <= bound
 
 
-# S12 - S21 measured at 3.4e-15 (PARDISO) and 4.1e-15 (sparse Cholesky); the
-# bound 1e-13 is 24x over that, the level of the ungauged comparison above.
+# S12 - S21 measured at 4e-16 (PARDISO) and 8.6e-16 (sparse Cholesky): the
+# step solves with the gauged operator's own symmetric residual. The bound
+# 1e-13 is the level of the ungauged comparison above, 100x over that.
 @pytest.mark.usefixtures("backend")
 def test_gauged_s_is_reciprocal_with_conductor_plates(mesh):
     s = _s(_model(mesh, conductor=True), 1e10, "tree_cotree")
@@ -200,20 +202,32 @@ def test_the_residual_forms_in_the_driven_space(line):
     X = _random(ndof, k)
     y = _random(basis.ndof_y, k)[basis.y_dofs]
     r = pieces.residual(weights, loads, X, y)
-    # the same sum by SciPy products of each piece alone
+    # the same sum by SciPy products of each piece alone: the non-curl pieces
+    # on X, mapped by T^T; the curl pieces on the cotree field, cotree rows only
     Z = np.zeros_like(X)
-    Z[basis.v_dofs[basis.cotree_rows]] = y[: basis.cotree]
-    expected = loads[basis.v_dofs].copy()
-    for k, (w, piece) in enumerate(zip(weights, op.pieces, strict=True)):
-        applied = inner.piece(k) @ (Z if piece.kind in gauge.CURL_KINDS else X)
-        expected -= w * applied[basis.v_dofs]
-    # the same operations on different containers: a few units of rounding on
-    # the sum of |theta_k| |A_k| |.|, as the product by parts above
-    absolute = sum(abs(w) * abs(inner.piece(k)) for k, w in enumerate(weights))
+    cotree = basis.v_dofs[basis.cotree_rows]
+    Z[cotree] = y[: basis.cotree]
+    driven_part = loads[basis.v_dofs].copy()
+    curl_part = np.zeros((basis.cotree, k), complex)
+    for j, (w, piece) in enumerate(zip(weights, op.pieces, strict=True)):
+        if piece.kind in gauge.CURL_KINDS:
+            curl_part += w * (inner.piece(j) @ Z)[cotree]
+        else:
+            driven_part -= w * (inner.piece(j) @ X)[basis.v_dofs]
+    expected = basis.TT @ driven_part
+    expected[: basis.cotree] -= curl_part
+    # The same operations on different containers. In V: a few units of
+    # rounding on the sum of |theta_k| |A_k| |.| (as the product by parts
+    # above) plus the loads' own; T^T (entries 0 or +-1, at most mt per row)
+    # carries that bound through |T^T| and adds 2 mt u of its own result.
+    absolute = sum(abs(w) * abs(inner.piece(j)) for j, w in enumerate(weights))
     m = int(np.diff(absolute.indptr).max())
-    scale = absolute @ np.maximum(np.abs(X), np.abs(Z))
-    tolerance = 2 * (m + len(weights) + 2) * U * (scale[basis.v_dofs])
-    tolerance += 2 * U * np.abs(loads[basis.v_dofs])
+    scale = (absolute @ np.maximum(np.abs(X), np.abs(Z)))[basis.v_dofs]
+    in_v = 2 * (m + len(weights) + 2) * U * scale + 2 * U * np.abs(driven_part)
+    tt = abs(basis.TT)
+    mt = int(np.diff(tt.indptr).max())
+    tolerance = tt @ in_v + 2 * (mt + 1) * U * (tt @ np.abs(driven_part))
+    tolerance[: basis.cotree] += in_v[basis.cotree_rows]
     assert np.all(np.abs(r - expected) <= tolerance)
 
 
@@ -227,8 +241,9 @@ def test_a_pure_gradient_leaves_the_loads_when_only_curl_pieces_weigh(line):
     y = np.zeros((len(basis.y_dofs), loads.shape[1]), complex)
     y[basis.cotree :] = _random(len(basis.y_dofs) - basis.cotree, loads.shape[1])
     r = pieces.residual(weights, loads, X, y)
-    # y_c = 0: the curl pieces multiply exact zeros, the others have no weight
-    assert np.array_equal(r, loads[basis.v_dofs])
+    # y_c = 0: the curl pieces multiply exact zeros and the others have no
+    # weight, so the residual is T^T B by the same product
+    assert np.array_equal(r, basis.TT @ loads[basis.v_dofs])
 
 
 def test_the_kept_pieces_are_counted(line):
