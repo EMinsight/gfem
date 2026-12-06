@@ -62,7 +62,14 @@ from gfem._engine.driven import EXPANSION_FLOOR, DrivenOperator, real_space
 from gfem._engine.floquet_ports import floquet_couplings, floquet_piece
 from gfem._engine.port_term import PortTerm, outgoing, port_terms
 from gfem._engine.stretch import stretch_metric
-from gfem._floquet import POLARIZATIONS, SurfaceOrders, order_table
+from gfem._floquet import (
+    POLARIZATIONS,
+    SurfaceOrders,
+    _orders_within,
+    _wave_vectors,
+    order_table,
+    sort_orders,
+)
 from gfem._linalg import Handle, Operator, ResolvedLinearSolver, Symmetry
 from gfem._linalg.base import free_mask, host_bytes
 from gfem._linalg.layout import ONE_PROCESS, DofLayout, RankLayout
@@ -212,6 +219,7 @@ class FloquetTerm:
         self._tm = np.tile([False, True], len(orders.orders))
         self.modelled = np.repeat(orders.modelled, 2)
         self.vectors = coupling.vectors
+        self._right = np.conj(self.vectors)
         self.ports = orders.ports
         self.columns = tuple(
             2 * orders.orders.index(p.order) + POLARIZATIONS.index(p.polarization)
@@ -224,13 +232,13 @@ class FloquetTerm:
 
     @property
     def nbytes(self) -> int:
-        """Bytes of ``U`` (``V`` is its conjugate, formed when needed)."""
-        return int(self.vectors.nbytes)
+        """Bytes of ``U`` and of its conjugate ``V``."""
+        return int(self.vectors.nbytes + self._right.nbytes)
 
     @property
     def right(self) -> np.ndarray:
-        r""":math:`V = \overline U`."""
-        return np.conj(self.vectors)
+        r""":math:`V = \overline U`, formed once: a Floquet term never enriches."""
+        return self._right
 
     def sheet(self, k: complex) -> np.ndarray:
         """``(2 n_o,)`` :math:`s_o`: +1 for the columns open at ``Re k``."""
@@ -243,8 +251,34 @@ class FloquetTerm:
     def anomaly(self, f: float, scale: float) -> list[tuple[Any, str]]:
         """The modelled (order, polarization) columns grazing at ``f`` (Hz)."""
         k = 2 * math.pi * f * scale / const.c
+        # only exact grazing makes gamma = 0 (a division by zero); off it C is
+        # large but finite, factorized as in Driven. 1e-12 covers the round-off
+        # of k_c and 2 pi f s / c, a few ulp
         bad = self.modelled & np.isclose(self._kc, k, rtol=1e-12, atol=0.0)
         return [self.orders[i] for i in np.flatnonzero(bad)]
+
+    def unmodelled_open(
+        self, f: float, wave_vector: Any
+    ) -> tuple[tuple[int, int], ...]:
+        """The orders outside the operator that propagate at the real ``f`` (Hz).
+
+        Those a root above the table's frequency sees through the face's Robin
+        term alone, so its Q is approximate.
+        """
+        face = self.table.face
+        medium = math.sqrt(self._eps * self._mu)
+        radius = 2 * math.pi * f * medium / const.c
+        a = np.stack([np.asarray(face.a1, float), np.asarray(face.a2, float)])
+        kt = _wave_vectors(wave_vector, 1)[0]
+        held = {
+            o for o, m in zip(self.table.orders, self.table.modelled, strict=True) if m
+        }
+        extra = sort_orders(o for o in _orders_within(a, kt, radius) if o not in held)
+        if not extra:
+            return ()
+        rows = face.rows(extra, [f], wave_vector)
+        open_ = np.asarray(rows.propagating)[0].any(axis=-1)
+        return tuple(o for o, on in zip(extra, open_, strict=True) if on)
 
     def at(self, k: complex) -> FloquetValue:
         r""":math:`C(k)`, :math:`C'(k)` and :math:`\lambda_o(k)`."""
@@ -309,8 +343,9 @@ def floquet_eigen_ports(
 ) -> tuple[EigenPort, ...]:
     r"""Each Floquet surface of ``model`` for the eigen operator of ``op``.
 
-    The order table is built at ``top`` (Hz, the target by default), the
-    highest frequency the search can reach: an order's decay rate falls as
+    The order table is built at ``top`` (Hz, the target by default), beyond
+    the least reach of the coverage search (``cover_top``): an order's decay
+    rate falls as
     the frequency grows, so the orders modelled there contain those modelled
     at every lower frequency, and an order that opens between the target and
     ``top`` is in the operator, not left to the face's Robin piece (which

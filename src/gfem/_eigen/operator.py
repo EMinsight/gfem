@@ -1,4 +1,4 @@
-"""The eigenmode operator ``T(k) = K + k D + k^2 M + A(k)`` from the driven pieces.
+r"""The eigenmode operator ``T(k) = K + k D + k^2 M + A(k)`` from the driven pieces.
 
 The driven operator is a sum of pieces ``θ_p(ω) a_p`` (`gfem._engine.terms`).
 With ``k`` the vacuum wavenumber per mesh file unit (``k = ω scale / c``),
@@ -12,8 +12,9 @@ second-order absorbing boundary) makes the problem nonlinear: it stays a
 separate term ``θ_p(k) A_p`` of ``A(k)``, applied with its exact θ and
 dθ/dk.
 
-A wave port adds a low-rank term ``U C(k) U^T`` (`LowRank`, its modal
-correction): ``U`` is fixed by the port mode basis and only the small
+A wave port adds a low-rank term :math:`U C(k) U^\mathsf{T}` (`LowRank`, its
+modal correction), a Floquet face :math:`U C(k) V^\mathsf{T}`: :math:`U` is
+fixed by the port mode basis and only the small
 ``C(k)`` moves. The prepared ``T(sigma)`` holds it as a Woodbury update of
 the factorized rest (`gfem._linalg.low_rank_update`); a reshift
 refactorizes the rest on its plan and wraps it again.
@@ -236,21 +237,38 @@ class LowRank:
     source: LowRankSource
     free: np.ndarray
     seed_order: Literal[0, 1] = 1
+    _kept: dict[str, np.ndarray] = dataclasses.field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def _masked(self, name: str, build: Any) -> np.ndarray:
+        """``build()`` zero on the fixed rows; kept when the source has a ``V``.
+
+        A source with a right factor (a Floquet surface) never enriches its
+        ``U``, so its masked factors are formed once instead of on every apply.
+        A wave port's ``U`` may grow with ``at``, so it is read afresh.
+        """
+        if getattr(self.source, "right", None) is None:
+            return np.where(self.free[:, None], build(), 0)
+        kept = self._kept
+        if name not in kept:
+            kept[name] = np.where(self.free[:, None], build(), 0)
+        return kept[name]
 
     def at(self, k: complex) -> tuple[np.ndarray, np.ndarray]:
         """``(U, C(k))``, ``U`` zero on the fixed rows."""
         c = self.source.at(k).c
-        return np.where(self.free[:, None], self.source.vectors, 0), c
+        return self._masked("u", lambda: self.source.vectors), c
 
     def slope(self, k: complex) -> tuple[np.ndarray, np.ndarray]:
         """``(U, C'(k))``."""
         d_c = self.source.at(k).d_c
-        return np.where(self.free[:, None], self.source.vectors, 0), d_c
+        return self._masked("u", lambda: self.source.vectors), d_c
 
     def right(self) -> np.ndarray | None:
         """``V``, zero on the fixed rows; ``None`` when the source has none."""
         v = getattr(self.source, "right", None)
-        return None if v is None else np.where(self.free[:, None], v, 0)
+        return None if v is None else self._masked("v", lambda: v)
 
 
 class ShiftPreparer(Protocol):
@@ -332,7 +350,9 @@ class EigenOperator:
     #: θ_p of the shift the base was prepared at: K subtracts these, since an
     #: enrichment of a port basis since then moves θ_p(shift) off them
     _thetas: tuple[complex, ...] = ()
-    _range: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+    _range: (
+        tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None] | None
+    ) = None
 
     @property
     def handle(self) -> Handle:
@@ -377,9 +397,11 @@ class EigenOperator:
         slope: bool = False,
         which: tuple[LowRank, ...] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        """The low-rank terms' ``U`` side by side, ``C(k)`` (``C'(k)``), ``V``.
+        r"""The low-rank terms' :math:`U` side by side, :math:`C(k)` and :math:`V`.
 
-        ``C`` is block-diagonal. ``V`` is ``None`` when no term has a right
+        With ``slope``, :math:`C'(k)` replaces :math:`C(k)`.
+
+        :math:`C` is block-diagonal. ``V`` is ``None`` when no term has a right
         factor of its own (every ``V = U``: the arithmetic of a symmetric
         term). ``which``: those terms, instead of every one.
         """
@@ -404,9 +426,9 @@ class EigenOperator:
         transpose: bool = False,
         which: tuple[LowRank, ...] | None = None,
     ) -> np.ndarray:
-        """``Σ U C(k) V^T x`` (``slope``: with ``C'(k)``).
+        r""":math:`\sum U C(k) V^\mathsf{T} x` (``slope``: with :math:`C'(k)`).
 
-        ``transpose``: the transpose, ``Σ V C(k)^T U^T x``.
+        ``transpose``: the transpose, :math:`\sum V C(k)^\mathsf{T} U^\mathsf{T} x`.
         """
         u, c, v = self._stacked(k, slope=slope, which=which)
         v = u if v is None else v
@@ -563,7 +585,7 @@ class EigenOperator:
         r"""$T'(k)\,x$, the derivative of the operator at ``k`` on ``x``.
 
         $T'(k)\,x = D x + 2 k M x + \sum_p \theta_p'(k) A_p x + \sum U C'(k)
-        U^\mathsf{T} x$.
+        V^\mathsf{T} x$.
 
         $'$ is $\mathrm d/\mathrm dk$. With ``transpose``, $T'(k)^\mathsf{T} x$
         (the same on a complex-symmetric operator): the left vector's
@@ -613,12 +635,15 @@ class EigenOperator:
         )
 
     def seed_damping(self, x: np.ndarray) -> np.ndarray:
-        """The seed's damping on ``x``: ``D`` plus each ``θ_p'(sigma) A_p``.
+        r"""The seed's damping on ``x``.
 
-        And each low-rank ``U C'(sigma) U^T``; a term with ``seed_order``
-        0 adds nothing. (The seed's ``K`` adds ``θ_p(sigma) - sigma
-        θ_p'(sigma)`` per term, or ``θ_p(sigma)`` at order 0, which only
-        enters through ``T(sigma)``.)
+        :math:`D` plus each :math:`\theta_p'(\sigma) A_p`.
+
+        And each low-rank :math:`U C'(\sigma) V^\mathsf{T}`; a term with
+        ``seed_order`` 0 adds nothing. (The seed's :math:`K` adds
+        :math:`\theta_p(\sigma) - \sigma\theta_p'(\sigma)` per term, or
+        :math:`\theta_p(\sigma)` at order 0, which only enters through
+        :math:`T(\sigma)`.)
         """
         s = self.shift
         d = np.zeros(len(self.free), dtype=complex)
@@ -641,14 +666,15 @@ class EigenOperator:
     def rayleigh(
         self, x: np.ndarray, k: complex, *, left: np.ndarray | None = None
     ) -> complex:
-        """The root of ``y^T T(k) x = 0`` nearest ``k``, ``y`` = ``left`` or ``x``.
+        r"""The root of ``y^T T(k) x = 0`` nearest ``k``, ``y`` = ``left`` or ``x``.
 
         A quadratic's root in closed form. With nonpolynomial terms, a
         Newton iteration that keeps the quadratic exact: each step takes the
         root nearest the current ``k`` of the quadratic with every term
         linearized around ``k`` (`NonPolynomial.linear`), so it stays on the
         branch of the start and converges quadratically. A low-rank term
-        enters as the scalar ``y^T U C(k) U^T x``, linearized the same way.
+        enters as the scalar :math:`y^\mathsf{T} U C(k) V^\mathsf{T} x`,
+        linearized the same way.
         """
         y = x if left is None else np.where(self.free, left, 0)
         kx, dx, mx, ax = self._parts(x)
@@ -723,32 +749,38 @@ class EigenOperator:
         return _hashed(self.numbers)
 
     def _low_rank_norm(self, k: complex) -> float:
-        """``|Σ U C(k) V^T|_2 = |R_U C(k) R_V^T|_2`` with ``U = Q R_U``, ``V = Q' R_V``.
+        r""":math:`\|\sum U C(k) V^\mathsf{T}\|_2 = \|R_U C(k) R_V^\mathsf{T}\|_2`.
 
-        The ``R`` are kept until ``U`` or ``V`` change (an enrichment of a
-        port basis).
+        :math:`U = Q R_U` and :math:`V = Q' R_V` (one QR when :math:`V = U`).
+        The :math:`R` are kept until :math:`U` or :math:`V` change (an
+        enrichment of a port basis).
         """
         u, c, v = self._stacked(k)
-        v = u if v is None else v
-        if (
-            self._range is None
-            or not np.array_equal(self._range[0], u)
-            or not np.array_equal(self._range[2], v)
-        ):
-            self._range = (
-                u,
-                np.linalg.qr(u, mode="r"),
-                v,
-                np.linalg.qr(v, mode="r"),
+        held = self._range
+        same = held is not None and np.array_equal(held[0], u)
+        if same and held is not None:
+            old = held[2]
+            same = (v is None and old is None) or (
+                v is not None and old is not None and np.array_equal(old, v)
             )
-        return float(np.linalg.norm(self._range[1] @ c @ self._range[3].T, 2))
+        if held is None or not same:
+            # V is U for a wave port: one QR serves both factors
+            r_u = np.linalg.qr(u, mode="r")
+            held = self._range = (
+                u,
+                r_u,
+                v,
+                None if v is None else np.linalg.qr(v, mode="r"),
+            )
+        r_v = held[1] if held[3] is None else held[3]
+        return float(np.linalg.norm(held[1] @ c @ r_v.T, 2))
 
     def backward_error(
         self, k: complex, x: np.ndarray, *, transpose: bool = False
     ) -> float:
         """``|T(k) x| / ((|K| + |k| |D| + |k|^2 |M| + Σ |θ_p(k)| |A_p| + |W|) |x|)``.
 
-        ``W = Σ U_q C_q(k) U_q^T`` (`_low_rank_norm`). ``transpose``: of
+        ``W = Σ U_q C_q(k) V_q^T`` (`_low_rank_norm`). ``transpose``: of
         ``T(k)^T x``, a left eigenvector's.
         """
         nk, nd, nm, *na = self.norms

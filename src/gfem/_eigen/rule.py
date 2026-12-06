@@ -523,6 +523,7 @@ class EigenmodeRule:
                 )
                 outputs["share"] = share
                 self._warn_modes(found, built.scale)
+                self._warn_unmodelled(ports, ks, built.scale)
                 self._warn_crossed(eop.crossed, built.scale)
                 self._warn_unrequested(ports, share, loss, ks, built.scale)
                 lowest = min(k.real for k in ks) * const.c / built.scale
@@ -838,6 +839,35 @@ class EigenmodeRule:
         self._warn_gain(found.ks, scale)
         self._warn_anti_bound(found.anti_bound, scale)
 
+    def _warn_unmodelled(
+        self, ports: Sequence[EigenPort], ks: Sequence[complex], scale: float
+    ) -> None:
+        """Warn once per root with an open order the operator does not model.
+
+        The order table stands at the coverage search's top frequency; a root
+        above it can sit past the opening of an order the table lacks, which
+        that root then sees through the face's Robin term alone: its Q is
+        approximate.
+        """
+        per_hz = const.c / scale / (2 * math.pi)
+        for port in ports:
+            term = port.term
+            if not isinstance(term, FloquetTerm):
+                continue
+            for j, k in enumerate(ks):
+                f = k.real * per_hz
+                if opened := term.unmodelled_open(f, self.problem.wave_vector):
+                    _mpi.warn(
+                        self.comm,
+                        f"Eigenmode: mode {j} at {hertz(f)} lies above the "
+                        f"frequency the Floquet orders of face {term.surface!r} "
+                        f"were modelled at, and order {opened[0]} propagates "
+                        "there without being modelled: that root's Q is "
+                        "approximate. Set the target closer to it.",
+                        UserWarning,
+                        stacklevel=4,
+                    )
+
     def _warn_unrequested(
         self,
         ports: Sequence[EigenPort],
@@ -851,7 +881,7 @@ class EigenmodeRule:
         # a Floquet face keeps every modelled order in T: its Q needs no warning
         waves = [p for p in ports if isinstance(p.term, PortTerm)]
         for i, (port, surface) in enumerate(
-            zip(waves, self.port_surfaces, strict=False)
+            zip(waves, self.port_surfaces[: len(waves)], strict=True)
         ):
             unrequested = Unrequested(port, share[i], loss[i])
             if not len(unrequested.flagged):
