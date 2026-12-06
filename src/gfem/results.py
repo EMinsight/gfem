@@ -3567,7 +3567,7 @@ class EigenmodeResult:
             and 1 a discontinuity close to the port puts an evanescent tail
             on it: :math:`1 - \eta_s` is the part of the port loss no
             requested mode carries, and the Q over :math:`\eta_s` is close to
-            the Q of a port moved away. Empty without wave ports; NaN where
+            the Q of a port moved away. Empty without wave or Floquet ports; NaN where
             the surface absorbs no power from the mode. Below one half a
             solve warns `gfem.UnrequestedPortModeWarning`. A Floquet surface's
             is the declared Floquet ports' part of the power its modelled

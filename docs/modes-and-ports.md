@@ -236,11 +236,14 @@ resonances too, the poles of its driven S ({doc}`recipes/floquet-ports`).
 `Eigenmode` reads each face's half-space as one homogeneous lossless isotropic
 medium and puts every modelled {term}`diffraction order` in the operator as a
 closed form at the complex frequency, so the faces radiate and nothing is
-excited. With the cell of that recipe,
+excited. Take the cell of that recipe with a high-index slab ($\varepsilon_r = 12$): a
+glass slab's resonances have a Q near 1, below the search's Q floor of about 2,
+so the search would return only bound modes far from the target.
 
 ```python
+dense = slab.with_material("slab", gfem.Material(eps_r=12.0))
 problem = gfem.Eigenmode(target=c / 1.0e-6, n_modes=3, wave_vector=k)
-resonances = gfem.solve(slab, problem, options=options)
+resonances = gfem.solve(dense, problem, options=options)
 f_res = resonances.omega / (2 * np.pi)  # Hz, Im f > 0
 q_top = resonances.q_port["R TE"]  # the TE order of the top face alone
 share = resonances.requested_power_share["top"]
@@ -267,7 +270,7 @@ response. Leave `wave_vector` out for normal incidence.
   the target or the wave vector.
 - The group velocity `v_g` reads NaN, the half-space's material and the wave
   vector are not designs, and a model with both Floquet and wave ports, a
-  layered, absorbing or uniaxial half-space, PETSc and the GPU raise: solve
+  layered, absorbing, anisotropic or dispersive half-space, PETSc and the GPU raise: solve
   those with `gfem.Driven` and fit the pole.
 
 ## One leak, seen from both sides
