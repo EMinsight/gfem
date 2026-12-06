@@ -5,8 +5,8 @@ tree-cotree gauge :math:`x = T y` (`gfem._engine.gauge.GaugeBasis`):
 
 - `GaugedPieces` is a `gfem._linalg.pieces.Pieces` whose matrices are the
   gauged piece sum on the gauge space :math:`Y`. It forms each gauged piece
-  :math:`\hat A_k = T^\mathsf{T} A_k T` once from the assembled pieces (then
-  frees those), and at each set of weights writes
+  :math:`\hat A_k = T^\mathsf{T} A_k T` once from the assembled pieces (it
+  keeps those for the refinement step), and at each set of weights writes
 
   .. math::
 
@@ -33,14 +33,20 @@ them.
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import ngsolve as ngs
 import numpy as np
 
+from gfem._engine.gauge import CURL_KINDS
 from gfem._linalg.base import csr_bytes, host_bytes
-from gfem._linalg.pieces import Pieces, _scatter_compiled, _scatter_numpy
+from gfem._linalg.pieces import (
+    AssembledPieces,
+    Pieces,
+    _scatter_compiled,
+    _scatter_numpy,
+)
 
 if TYPE_CHECKING:
     import scipy.sparse as sp
@@ -58,9 +64,10 @@ class GaugedPieces:
     Wraps the driven space's pieces :math:`A_k` (an `AssembledPieces`). At
     first use it forms each gauged piece
     :math:`\hat A_k = T^\mathsf{T} A_k T` (`GaugeBasis.transform`), keeps
-    its values, their positions in the gauge template and its diagonal, and
-    frees the wrapped pieces. `free` drops the gauged values; the next use
-    assembles and transforms again (kept fixed parts stay in their store).
+    its values, their positions in the gauge template and its diagonal. It
+    keeps the wrapped pieces: `residual` forms the driven residual of a
+    gauged solve from them. `free` drops both; the next use assembles and
+    transforms again (kept fixed parts stay in their store).
 
     The pattern is the gauge template itself, for every build: a handle
     prepared on one design sums the next one's values in place.
@@ -179,12 +186,63 @@ class GaugedPieces:
         held = sum(int(values.nbytes) for values, _ in parts)
         held += sum(int(at.nbytes) for at in {id(at): at for _, at in parts}.values())
         held += 0 if diagonals is None else int(diagonals.nbytes)
-        return held + (0 if rows is None else int(rows.nbytes))
+        held += 0 if rows is None else int(rows.nbytes)
+        return held + int(self._inner.nbytes)
 
     def shared(self) -> dict[int, int]:
-        """The gauge template's bytes, by identity: handles and the pool hold it too."""
+        """The gauge template's bytes and the kept pieces' shared ones, by identity.
+
+        Handles and the pool hold the template too.
+        """
         template = self._basis.template
-        return {id(template): host_bytes(template)}
+        return {**self._inner.shared(), id(template): host_bytes(template)}
+
+    def residual(
+        self,
+        weights: Sequence[complex],
+        B: np.ndarray,
+        X: np.ndarray,
+        y: np.ndarray,
+    ) -> np.ndarray:
+        r"""The driven residual of a gauged solve, on the free rows of :math:`V`.
+
+        .. math::
+
+            r = B - \sum_{k \in \mathrm{curl}} \theta_k A_k (E_c y_c)
+                  - \sum_{k \notin \mathrm{curl}} \theta_k A_k X
+
+        with :math:`A_k` the driven pieces, :math:`E_c y_c` the field of the
+        cotree part of ``y`` alone (zero on the gradients, so a curl piece
+        meets exact zeros there), and ``X`` the field :math:`T y` the solve
+        returned. Row :math:`i` is DOF ``basis.v_dofs[i]``.
+
+        Args:
+            weights: The pieces' weights :math:`\theta_k`.
+            B: The loads, ``(ndof, k)`` on the driven space (fixed rows unread).
+            X: The solved field, ``(ndof, k)``.
+            y: The gauge coordinates of ``X``, ``(n_y_free, k)``, unscaled,
+                Y-free numbering.
+
+        Returns:
+            ``(n_v_free, k)``.
+        """
+        with self._lock:
+            self._build()
+        basis = self._basis
+        weights = [complex(w) for w in weights]
+        if len(weights) != len(self._kinds):
+            raise ValueError(f"{len(self._kinds)} weights, got {len(weights)}.")
+        inner = self._inner
+        if not isinstance(inner, AssembledPieces):
+            raise TypeError("The residual needs assembled pieces.")
+        is_curl = [kind in CURL_KINDS for kind in self._kinds]
+        curl_weights = [w if c else 0 for w, c in zip(weights, is_curl, strict=True)]
+        other_weights = [0 if c else w for w, c in zip(weights, is_curl, strict=True)]
+        # the curl pieces on the cotree field alone; the others on X
+        Z = np.zeros(X.shape, complex)
+        Z[basis.v_dofs[basis.cotree_rows]] = y[: basis.cotree]
+        acc = inner.apply(curl_weights, Z) + inner.apply(other_weights, X)
+        return B[basis.v_dofs] - acc[basis.v_dofs]
 
     def free(self) -> None:
         """Drop the gauged values and the wrapped pieces."""
@@ -237,8 +295,6 @@ class GaugedPieces:
                 seen.append((hat, at))
             parts.append((np.asarray(hat.data, complex), at))
             diagonals[k] = hat.diagonal()
-        # the gauged values hold the pieces now
-        self._inner.free()
         indptr = basis.pattern.indptr
         self._rows = np.repeat(np.arange(len(indptr) - 1), np.diff(indptr))
         self._parts, self._diagonals = parts, diagonals
@@ -269,12 +325,15 @@ class GaugedHandle:
         scaling: np.ndarray,
         *,
         ndof: int,
+        residual: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None,
         borrow: bool = False,
     ) -> None:
         """Wrap ``base`` (of the gauged piece sum scaled by ``scaling``).
 
-        ``ndof``: the driven space's DOFs. ``borrow`` leaves ``base`` to its
-        owner: `free` does not free it.
+        ``ndof``: the driven space's DOFs. ``residual`` is
+        ``(B, X, y) -> r`` (`GaugedPieces.residual` at the weights) for the
+        refinement step of a direct solve, ``None`` for no step. ``borrow``
+        leaves ``base`` to its owner: `free` does not free it.
         """
         self.kind: str = base.kind
         self.symmetry: Symmetry = base.symmetry
@@ -283,6 +342,7 @@ class GaugedHandle:
         self._base: Handle | None = base
         self._basis = basis
         self._scaling = np.asarray(scaling)
+        self._residual = residual
         self._owner = not borrow
 
     @property
@@ -340,8 +400,25 @@ class GaugedHandle:
         r"""Solve :math:`A X = B` through the gauged base.
 
         As `gfem._linalg.Handle.solve_counted`. ``transpose`` and
-        ``tolerance`` go to the base solve; ``x0`` is dropped (a direct base
+        ``tolerance`` go to the base solves; ``x0`` is dropped (a direct base
         ignores it).
+
+        After a direct base solve (no iteration counts) one refinement step
+        follows: the residual is formed in the driven space, where the curl
+        pieces see the cotree part of the solution only, and corrected with
+        the same factorization,
+
+        .. math::
+
+            \Delta y = d \circ M (d \circ T^\mathsf{T} r), \quad
+            X \leftarrow X + T \Delta y.
+
+        The driven residual sees the curl pieces on the cotree part only, as the
+        gauged operator does, so the step corrects the gauged solve's error in
+        the field. A reused-factor step (counted iterations) stops at a
+        fraction of the tolerance, orders above that error: it is not refined,
+        a second GMRES would double its cost. The counts returned are the first
+        solve's.
         """
         base = self._base
         if base is None:
@@ -358,8 +435,15 @@ class GaugedHandle:
         loads = np.zeros((basis.ndof_y, columns.shape[1]), complex)
         loads[basis.y_dofs] = d * (basis.TT @ columns[basis.v_dofs])
         out, its = base.solve_counted(loads, transpose=transpose, tolerance=tolerance)
+        y = d * out[basis.y_dofs]
         X = np.zeros((self.ndof, columns.shape[1]), complex)
-        X[basis.v_dofs] = basis.T @ (d * out[basis.y_dofs])
+        X[basis.v_dofs] = basis.T @ y
+        if self._residual is not None and its == ():
+            r = self._residual(columns, X, y)
+            loads[:] = 0
+            loads[basis.y_dofs] = d * (basis.TT @ r)
+            out, _ = base.solve_counted(loads, transpose=transpose, tolerance=tolerance)
+            X[basis.v_dofs] += basis.T @ (d * out[basis.y_dofs])
         return (X[:, 0] if flat else X), its
 
     def apply(self, X: np.ndarray, *, transpose: bool = False) -> np.ndarray:

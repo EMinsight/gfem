@@ -337,6 +337,47 @@ class AssembledPieces:
         if not _scatter_compiled(out, scattered):
             _scatter_numpy(out, scattered)
 
+    def apply(self, weights: Sequence[complex], X: np.ndarray) -> np.ndarray:
+        r"""The product :math:`\sum_k \theta_k A_k X`, part by part.
+
+        ``X`` is ``(ndof, k)`` (or ``(ndof,)``). Each part multiplies as a
+        CSR view over the held values and the template's index (a scattered
+        part by its positions); a zero weight skips its piece. No sum of the
+        pieces is formed, so no matrix of the operator's pattern is written:
+        the transient is one product, not the operator's nonzeros. One
+        process only.
+
+        Raises:
+            ValueError: With a communicator, or a wrong number of weights.
+        """
+        if self._comm is not None:
+            raise ValueError("The product by parts is for one process only.")
+        template, parts = self._assembled()
+        if template is None:
+            raise ValueError("These pieces have no common sparsity pattern.")
+        weights = [complex(w) for w in weights]
+        if len(weights) != len(self._integrands):
+            raise ValueError(f"{len(self._integrands)} weights, got {len(weights)}.")
+        X = np.asarray(X)
+        with self._lock:
+            if self._index is None:
+                local = local_matrix(template, self._comm)
+                _, cols, rowptr = local.CSR()
+                self._index = (*_scipy_index(rowptr, cols), (local.height, local.width))
+            indptr, indices, shape = self._index
+        out = np.zeros((shape[0], *X.shape[1:]), complex)
+        for values, at, k, _ in parts:
+            if weights[k] == 0:
+                continue
+            if at is None:
+                data = values.FV().NumPy()
+                part = sp.csr_matrix((data, indices, indptr), shape=shape)
+            else:
+                rows = np.searchsorted(indptr, at, side="right") - 1
+                part = sp.csr_matrix((values, (rows, indices[at])), shape=shape)
+            out += weights[k] * (part @ X)
+        return out
+
     @property
     def nbytes(self) -> int:
         """Host memory of the assembled pieces, in bytes (0 before first use).
