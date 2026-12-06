@@ -83,8 +83,9 @@ def _channel_pole(kt, pol, m):
 
 
 def _model(mesh, eps=EPS):
-    slab = gfem.Material(eps_r=eps)
-    if not isinstance(eps, float):
+    if isinstance(eps, float):
+        slab = gfem.Material(eps_r=eps)
+    else:  # a design field traced by JAX
         field = gfem.MaterialField.uniform("slab", gfem.Material(eps_r=EPS))
         slab = dataclasses.replace(field, eps_r=eps)
     return gfem.Model(
