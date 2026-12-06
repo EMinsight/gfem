@@ -289,19 +289,21 @@ def test_the_oblique_frequency_gradient_matches_central_differences(tmp_path_fac
 
     jac = jax.jacrev(parts)(EPS)
     grad = complex(jac[0]) + 1j * complex(jac[1])
-    # fourth-order central difference of the complex root, 4 solves
-    h = 0.1
-    f = [omega(EPS + k * h) for k in (-2, -1, 1, 2)]
-    fd = complex(8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
+    h = 1e-2
+    fd = (complex(omega(EPS + h)) - complex(omega(EPS - h))) / (2 * h)
     err = abs(grad - fd) / abs(fd)
     print(f"oblique eps-gradient: relative error {err:.3e} at h={h}")  # noqa: T201
     # The root scales as eps^(-1/2) (measured |w| / |dw/deps| = L = 24.0 = 2
-    # eps), so w^(5) / w' = 59 / eps^4. Truncation h^4 w^(5) / (30 w'): 9.5e-9
-    # at h = 0.1. Round-off: each w is converged to eta kappa |w| with eta =
-    # eigen_tolerance = 1e-12 and kappa <~ 1e2, so the stencil errs by
-    # 1.5 eta kappa L / h = 3.6e-8 relative to |dw/deps| (worst case; measured
-    # far below). The adjoint's own error is eta kappa = 1e-10. The sum is at
-    # most 5e-8, under the gate of 1e-6 by a factor 20.
+    # eps), so w''' / w' = 3.75 / eps^2 and the truncation of the central
+    # difference, h^2 w''' / (6 w'), is 4.3e-7 at h = 1e-2 (measured 4.1e-7).
+    # Round-off: each w is converged to eta kappa |w| with eta = eigen_tolerance
+    # = 1e-12 and kappa <~ 1e2, so the difference errs by 0.7 eta kappa L / h =
+    # 1.7e-7 relative to |dw/deps| (worst case; the refinement overshoots to
+    # about 1e-15), and the adjoint's own error is eta kappa = 1e-10. The sum
+    # is at most 6e-7, under the gate of 1e-6 by a factor 1.7. The step cannot
+    # grow: the nearest root to the target is another one at eps = 12.05 (Im w
+    # jumps from 3.5e13 to 4.3e12 rad/s), at 12.02 for a four-point stencil,
+    # and the seed solve fails at 12.2.
     assert err <= 1e-6, (grad, fd, err)
 
 

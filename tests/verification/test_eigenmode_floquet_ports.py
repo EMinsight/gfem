@@ -180,23 +180,34 @@ def test_every_port_has_a_q_and_every_face_a_share(solved):
 
 
 def test_the_frequency_gradient_matches_central_differences(mesh):
-    problem = gfem.Eigenmode(target=TARGET, n_modes=1)
+    # the root has a polarization twin 2.5e9 Hz away whose order in the
+    # returned list changes with eps (at -5e-4 or so): n_modes = 2, and each
+    # difference point takes the root nearest the first-order prediction from
+    # EPS (its error w'' h^2 / 2 ~ 5e8 rad/s is 30x under the twin gap 1.6e10)
+    problem = gfem.Eigenmode(target=TARGET, n_modes=2)
     options = gfem.SolverOptions(order=3, linear_solver="direct", eigen_tolerance=1e-12)
 
-    def omega(eps):
+    def roots(eps):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return gfem.solve(_model(mesh, eps), problem, options=options).omega[0]
+            return gfem.solve(_model(mesh, eps), problem, options=options).omega
+
+    def omega(eps, ref):
+        w = roots(eps)
+        return w[int(np.argmin(np.abs(np.asarray(w) - ref)))]
 
     # one forward, two backward passes: the gradients of Re w and Im w
     def parts(eps):
-        w = omega(eps)
-        return jnp.stack([w.real, w.imag])
+        w = roots(eps)
+        return jnp.stack([w[0].real, w[0].imag]), w[0]
 
-    jac = jax.jacrev(parts)(EPS)
+    jac, w0 = jax.jacrev(parts, has_aux=True)(EPS)
     grad = complex(jac[0]) + 1j * complex(jac[1])
+    w0 = complex(w0)
     h = 7e-3
-    fd = (complex(omega(EPS + h)) - complex(omega(EPS - h))) / (2 * h)
+    fd = (
+        complex(omega(EPS + h, w0 + grad * h)) - complex(omega(EPS - h, w0 - grad * h))
+    ) / (2 * h)
     err = abs(grad - fd) / abs(fd)
     print(f"floquet eps-gradient: relative error {err:.3e} at h={h}")  # noqa: T201
     # The root scales as eps^(-1/2): |w| / |dw/deps| = L = 2 eps = 24 (the
