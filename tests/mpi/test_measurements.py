@@ -1548,20 +1548,23 @@ def test_mean_coefficient_cotangents_pair_as_one_process(request, ranks):
 # the two terms of $J$ equal in size there, so a wrong gradient of either one shows
 # in $J'$ at the same size.
 #
-# Finite differences. The input is $\sigma = \sigma_0 p$ with $p$ of order 1, one entry
-# per body element, and a direction $d$ has unit norm, so $h$ is a norm of $p$. The
-# response is a rational function of $p$ whose poles (a resonance pulled onto the
-# drive) lie at a distance $\rho \ge 1/2$ in $p$ along any unit $d$: no entry moves by
-# more than $h$. The fourth-order difference then has truncation
-# $\lesssim 4 (h/\rho)^4 |J|/\rho$, which for $h = 10^{-1}$ and $\rho = 1/2$ is
-# $6 \times 10^{-3} |J|$ at worst, the worst case being a $d$ on one element; a unit $d$
-# spread over the $n$ body elements has derivatives smaller by the same
-# $\sqrt{n}$ at every order, so the ratio stays. The step is therefore taken from the
-# measured agreement of the second- and fourth-order differences (printed) and
-# not from this bound alone. Round-off: the solver stops at `tolerance` $10^{-12}$ and
-# each sample solves alone (as `finite_differences` does), so the noise of a sample
-# is below $10^{-12} |J|$ and the fourth-order difference carries
-# $1.5 \times 10^{-12} |J| / h$.
+# Finite differences. The input is $\sigma = \sigma_0 p$, with $p$ of order 1 and one
+# entry per body element; a direction $d$ has unit norm, so the step $h$ is a norm
+# of $p$. Along $d$, $f(t) = J(p_0 + t d)$ is smooth, and the fourth-order central
+# difference of `finite_differences` has two errors, relative to $f'$:
+#
+# - truncation $h^4 f^{(5)} / (30 f')$. Along a direction the successive
+#   derivatives shrink by one factor, $\kappa = f^{(3)}/f' \approx f^{(5)}/f^{(3)}$,
+#   and the second-order difference, which the test prints beside the fourth-order
+#   one, differs from $f'$ by $e_2 = h^2 \kappa / 6$. So the truncation is
+#   $h^4 \kappa^2 / 30 = 1.2\, e_2^2$. The observed $e_2$ is below $10^{-6}$ at
+#   $h = 2 \times 10^{-2}$, hence a truncation below $10^{-11}$;
+# - round-off $1.5\,\delta |f| / (h |f'|)$, where $\delta$ is the noise of a
+#   sample. The solver stops at `tolerance` $10^{-12}$ and each sample solves alone
+#   (`_alone`), so $\delta \le 10^{-12}$. Here $|f|/|f'|$ is about $10^2$ ($f \approx
+#   0.1$, $f' \approx 10^{-3}$), so the round-off is below $10^{-8}$.
+#
+# Both sit two decades under the gate, the default `RTOL` of $10^{-6}$.
 _END_TO_END_SEED = 7
 #: The step in $p$ and the relative gate of the difference (see above).
 _END_TO_END_STEP = 2e-2
@@ -1701,7 +1704,8 @@ def test_heat_and_force_gradient_matches_finite_differences(at_4):
     assert row["message"] is None, row["message"]
     # both terms are of one size at the base point: the weight did that
     power, weighted_force = row["terms"]
-    assert 0.5 < abs(weighted_force) / power < 2.0
+    print(f"end to end terms: P {power:.6e}, w F_x {weighted_force:.6e}")  # noqa: T201
+    assert weighted_force == pytest.approx(power, rel=1e-12)
 
 
 def test_jit_matches_eager_on_the_weighted_sum(at_4):
