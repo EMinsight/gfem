@@ -548,9 +548,7 @@ def _heat_copy(ctx):
     source = _source(dataclasses.replace(d.result, e_fields=(d.piece,)), d.model)
     heated = d.model.replace(
         materials={
-            r: dataclasses.replace(
-                m, thermal_conductivity=np.full(len(d.model.mesh.elements(r)), 1.4)
-            )
+            r: dataclasses.replace(m, thermal_conductivity=1.4)
             for r, m in d.model.materials.items()
         },
         boundaries=[
