@@ -8,6 +8,7 @@ function can build it from arguments that pickle.
 """
 
 import dataclasses
+import os
 from pathlib import Path
 
 import gradient_cases as cases
@@ -378,7 +379,11 @@ def _cavity_surface(c) -> str:
 
 def _cavity_mesh(directory: Path) -> gfem.Mesh:
     mesh = sm.structured(_EDGES, _cavity_volume, _cavity_surface)
-    path = sm.write_msh22(Path(directory) / "cavity.msh", mesh)
+    # every launched rank writes the file, to the same path: a write to a name of
+    # its own, then an atomic replace, so that no rank reads half a file
+    path = Path(directory) / "cavity.msh"
+    own = sm.write_msh22(path.with_name(f"cavity-{os.getpid()}.msh"), mesh)
+    own.replace(path)
     return gfem.Mesh.from_gmsh(path, length_unit="mm")
 
 

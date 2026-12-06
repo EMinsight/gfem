@@ -24,7 +24,6 @@ The eigen launch needs MPI SLEPc, so its tests skip without it.
 
 import time
 import types
-from pathlib import Path
 
 import mpi_cases
 import numpy as np
@@ -63,22 +62,14 @@ def _bundle(field, comm):
     )
 
 
-def _own_directory(directory, comm):
-    """A folder of this rank's: every rank writes its own copy of a mesh file."""
-    own = Path(directory) / f"rank-{comm.rank}"
-    own.mkdir(parents=True, exist_ok=True)
-    return own
-
-
 def _context(directory):
     """The launch's context: driven and scalar fields, their models and pieces."""
     comm = _comm()
-    own = _own_directory(directory, comm)
-    model, problem, options = mpi_cases.lossy_cavity(own)
+        model, problem, options = mpi_cases.lossy_cavity(directory)
     result = gfem.solve(model, problem, options=options)
     driven = _bundle(result.e_field(mpi_cases.CAVITY_FREQUENCY), comm)
     driven.model = model
-    smodel = mpi_cases.stack(own)
+    smodel = mpi_cases.stack(directory)
     # bddc_gmres at its default tolerance: real BDDC with CG stalls near 5e-10 here
     soptions = gfem.SolverOptions(order=2, linear_solver="bddc_gmres", threads=1)
     sresult = gfem.solve(smodel, mpi_cases.ELECTROSTATIC, options=soptions)
@@ -90,7 +81,7 @@ def _context(directory):
 def _mode_context(directory):
     """The eigen launch's context: the closed cavity's first mode."""
     comm = _comm()
-    model, problem, options = mpi_cases.closed_cavity(_own_directory(directory, comm))
+    model, problem, options = mpi_cases.closed_cavity(directory)
     result = gfem.solve(model, problem, options=options)
     mode = _bundle(result.e_field(0), comm)
     mode.model = model
