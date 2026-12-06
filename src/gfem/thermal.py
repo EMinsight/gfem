@@ -829,6 +829,10 @@ def electromagnetic_heating(
     :math:`\sqrt{P_p P_q}`, so its derivative with respect to a power of
     exactly 0 W next to a driven partner is unbounded (``inf``).
 
+    On a result of a distributed solve it is a collective call, and every
+    rank gets the same `gfem.HeatSource`; a thermal solve across ranks
+    raises, so solve it with ``comm=MPI.COMM_SELF`` on each rank.
+
     Example:
         A differential feed of 1 mW per port, then a steady thermal solve::
 

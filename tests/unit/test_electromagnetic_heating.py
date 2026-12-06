@@ -21,7 +21,6 @@ from anisotropy import turned
 from finite_differences import assert_gradient_matches, unit_directions
 
 import gfem
-from gfem import _mpi
 
 GHZ = 1e9
 F = 7 * GHZ
@@ -279,15 +278,6 @@ def test_a_complex_mu_r_is_refused_by_region(mesh):
     e = _solve(model).e_field(F)
     with pytest.raises(NotImplementedError, match=r"'core' has a complex mu_r"):
         gfem.dissipated_power(e, model=model)
-
-
-def test_a_field_across_ranks_is_refused(lossy):
-    model, e = lossy
-    piece = dataclasses.replace(e, _comm=_mpi.StaticComm(5, object()))
-    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        gfem.dissipated_power(piece, model=model)
-    assert caught.value.feature == "dissipated_power"
-    assert "load_result" in str(caught.value)
 
 
 def test_a_name_that_is_a_region_and_a_sheet_is_refused(sheet_mesh, monkeypatch):

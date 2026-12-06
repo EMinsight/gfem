@@ -32,6 +32,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from gfem import _mpi
 from gfem._adjoint.measure import measure
 from gfem._boundaries import Conductor, Impedance
 from gfem._checks import is_traced
@@ -43,6 +44,7 @@ from gfem._field_kernels import (
     field_inputs,
     field_role,
     model_inputs,
+    padded_piece,
     rebuild,
 )
 from gfem._probe import NODES_REASON
@@ -93,6 +95,7 @@ def loss_matrices(fields: Sequence[Field], model: Model) -> dict[str, jax.Array]
         model, inputs, roles, lambda kind: _model_role(kind, model, heated)
     )
     kernel = _HeatKernel(
+        comm=fields[0]._communicator,  # noqa: SLF001
         roles=roles,
         field_defs=field_defs,
         model_def=model_def,
@@ -178,6 +181,11 @@ class _HeatKernel(RoleKernel):
 
     The forward gives `OUTPUTS`; the backward the fields' coefficient
     cotangents (field term) and the read model leaves' (explicit term).
+
+    Under ranks (``comm``, which every field shares) a collective host call:
+    each coefficient input is a rank's piece, the outputs are agreed, the
+    coefficient cotangents are a rank's part of a load and the explicit ones
+    are agreed.
     """
 
     name = "gfem.dissipated_power"
@@ -185,6 +193,7 @@ class _HeatKernel(RoleKernel):
     def __init__(
         self,
         *,
+        comm: Any,
         roles: dict[str, Role],
         field_defs: tuple[tuple[Any, tuple[str, ...]], ...],
         model_def: tuple[Any, tuple[str, ...]],
@@ -193,12 +202,15 @@ class _HeatKernel(RoleKernel):
         n_tetrahedra: int,
         n_triangles: int,
     ) -> None:
+        self.comm = comm
         self.roles = roles
         self.field_defs = field_defs
         self.model_def = model_def
         self.support = support
         self.order = order
         p = len(field_defs)
+        # each field's coefficients are a rank's piece: only their shapes agree
+        self.pieces = frozenset(f"coefficients[{i}]" for i in range(p))  # ty: ignore[invalid-attribute-access]
         self.output_specs = {
             "tetrahedra_re": jax.ShapeDtypeStruct((n_tetrahedra, p, p), jnp.float64),
             "tetrahedra_im": jax.ShapeDtypeStruct((n_tetrahedra, p, p), jnp.float64),
@@ -227,16 +239,27 @@ class _HeatKernel(RoleKernel):
         if self._cached is None or self._cached[0] != key:
             self._cached = (
                 key,
-                engine("heat").build(model, self.order, self.support, omegas[0]),
+                engine("heat").build(
+                    model, self.order, self.support, omegas[0], comm=self.comm
+                ),
             )
         losses = self._cached[1]
-        e = np.stack(columns, axis=1)
+        e = flow_engine.local_coefficients(
+            np.stack(columns, axis=1), losses.op, self.comm
+        )
         flow_engine.check_size(e[:, 0], losses.op, self.order)
         return losses, e, model
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         losses, e, _ = self._host(values)
         tets, faces = losses.matrices(e)
+        # each element has one holder, so the rank sum adds exact zeros; tets
+        # and faces travel in one buffer
+        both = _mpi.reduce_bcast(
+            self.comm, np.concatenate([tets.ravel(), faces.ravel()])
+        )
+        tets = both[: tets.size].reshape(tets.shape)
+        faces = both[tets.size :].reshape(faces.shape)
         return {
             "tetrahedra_re": tets.real,
             "tetrahedra_im": tets.imag,
@@ -265,11 +288,14 @@ class _HeatKernel(RoleKernel):
         if fields:
             grads = losses.pullback(e, g_tets, g_faces)
             for name in fields:
-                out[name] = grads[:, int(name[len("coefficients[") : -1])]
+                grad = grads[:, int(name[len("coefficients[") : -1])]
+                out[name] = padded_piece(grad, np.shape(values[name]))
         kinds = {self.roles[n].kind: n for n in wanted if n.startswith("model")}
         explicit = losses.explicit(e, g_tets, g_faces, set(kinds))
         for kind, name in kinds.items():
+            # a rank's own elements' part (zeros elsewhere): one sum, agreed
             g = np.asarray(explicit[kind])
+            g = np.asarray(_mpi.reduce_bcast(self.comm, g)).reshape(g.shape)
             leaf = np.asarray(values[name])
             if not leaf.ndim:
                 g = g.sum()

@@ -505,20 +505,6 @@ def test_a_traced_frequency_is_refused(line):
         jax.grad(total)(F)
 
 
-def test_a_result_across_ranks_is_refused(line):
-    from gfem import _mpi
-
-    model, result = line
-    pieces = [
-        dataclasses.replace(e, _comm=_mpi.StaticComm(4, object()))
-        for e in result.e_fields
-    ]
-    spread = dataclasses.replace(result, e_fields=pieces)
-    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        _heat(spread, model)
-    assert caught.value.feature == "electromagnetic_heating"
-
-
 # --- gradients through the chain -------------------------------------------------
 # driven solve -> heat -> steady thermal solve -> mean temperature
 
