@@ -232,8 +232,6 @@ class GaugedPieces:
         Returns:
             ``(n_y_free, k)``, Y-free numbering.
         """
-        with self._lock:
-            self._build()
         basis = self._basis
         weights = [complex(w) for w in weights]
         if len(weights) != len(self._kinds):
@@ -414,8 +412,9 @@ class GaugedHandle:
         ``tolerance`` go to the base solves; ``x0`` is dropped (a direct base
         ignores it).
 
-        After a direct base solve (no iteration counts) one refinement step
-        follows with the same factorization:
+        After a direct base solve (no iteration counts), and for the columns
+        a reused-factor step solved direct after its cap (count 0), one
+        refinement step follows with the same factorization:
 
         .. math::
 
@@ -427,10 +426,9 @@ class GaugedHandle:
         sheet the tangential field is a small difference of large gauge
         potentials, so the gauged solve's rounding reaches S amplified; the
         residual formed in :math:`V` sees that error and the step removes it.
-        A reused-factor step (counted iterations) stops at a
-        fraction of the tolerance, orders above that error: it is not refined,
-        a second GMRES would double its cost. The counts returned are the first
-        solve's.
+        A column solved by reused-factor GMRES stops at a fraction of the
+        tolerance, orders above that error: it is not refined, a second GMRES
+        would double its cost. The counts returned are the first solve's.
         """
         base = self._base
         if base is None:
@@ -450,12 +448,22 @@ class GaugedHandle:
         y = d * out[basis.y_dofs]
         X = np.zeros((self.ndof, columns.shape[1]), complex)
         X[basis.v_dofs] = basis.T @ y
-        if self._residual is not None and its == ():
-            r = self._residual(columns, X, y)
-            loads[:] = 0
-            loads[basis.y_dofs] = d * r
-            out, _ = base.solve_counted(loads, transpose=transpose, tolerance=tolerance)
-            X[basis.v_dofs] += basis.T @ (d * out[basis.y_dofs])
+        if self._residual is not None:
+            # a direct solve (no counts) steps every column; a reused-factor
+            # one steps the columns it solved direct after the cap (count 0)
+            if its == ():
+                stepped = np.arange(columns.shape[1])
+            else:
+                stepped = np.flatnonzero(np.asarray(its) == 0)
+            if stepped.size:
+                Xs, ys = X[:, stepped], y[:, stepped]
+                r = self._residual(columns[:, stepped], Xs, ys)
+                loads = np.zeros((basis.ndof_y, stepped.size), complex)
+                loads[basis.y_dofs] = d * r
+                out, _ = base.solve_counted(
+                    loads, transpose=transpose, tolerance=tolerance
+                )
+                X[np.ix_(basis.v_dofs, stepped)] += basis.T @ (d * out[basis.y_dofs])
         return (X[:, 0] if flat else X), its
 
     def apply(self, X: np.ndarray, *, transpose: bool = False) -> np.ndarray:

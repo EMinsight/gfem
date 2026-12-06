@@ -503,13 +503,17 @@ class SolverOptions:
             problem is not gauged and keeps its own floor: a gauged solve
             with a `gfem.WavePort` still warns there. Each gauged direct
             solve ends with one refinement step, its residual formed in the
-            ungauged space, so S agrees with the ungauged solve to round-off,
-            also on highly conducting `gfem.Conductor` sheets; the step costs
-            one more back-substitution per solve and keeps the ungauged
-            assembled pieces in memory. ``"none"`` restores the ungauged S bit
-            for bit. Measured costs: a setup of about one factorization per new
-            mesh topology (reused across shape steps) and 10 % to 20 % more
-            per refactorization. Eigenmode,
+            ungauged space, so S agrees with the ungauged solve to round-off
+            at frequencies above the low-frequency floor, also on highly
+            conducting `gfem.Conductor` sheets; the step costs one more
+            back-substitution per solve and keeps the ungauged assembled
+            pieces in memory. A sweep step that reuses the previous
+            factorization (iterations on the held factors) is not refined,
+            except for the columns it solves direct after its iteration cap.
+            ``"none"`` restores the ungauged S bit for bit. Measured costs: a
+            setup of about one factorization per new mesh topology (reused
+            across shape steps) and 10 % to 20 % more per refactorization.
+            Eigenmode,
             electrostatic, DC conduction, thermal and `gfem.PortMode` solves
             ignore it, even ``"tree_cotree"``.
 

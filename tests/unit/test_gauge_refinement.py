@@ -8,8 +8,7 @@ parts against the summed matrix, the residual against an independent product,
 and the cases where no step is taken (no gauge, a reused-factor solve).
 
 Rounding unit: u = 2**-53. Tolerances are derived in the comments from the
-measured errors, with a factor of 10 or more of margin for other BLAS and
-PARDISO versions.
+errors measured on both backends, with the margin stated at each one.
 """
 
 import dataclasses
@@ -89,13 +88,15 @@ def _s(model, frequency, gauge_mode):
 
 
 # The ungauged direct solve's S carries rounding of the operator's condition
-# number (about 1e-14 on the conductor line, 6e-15 on the PEC one). With the
-# step the gauged S differs from it by at most 1.5e-14 (conductor, 10 GHz) and
-# 6.5e-15 (PEC, 100 GHz), both backends measured; without it by 1.6e-11 to
-# 2.1e-11 and 1.8e-13 to 5.2e-13. The bounds are 6.7x and 7.7x over the
-# stepped errors (margin for other BLAS and PARDISO builds, whose rounding
-# moves these by less than 2x in the runs measured) and 160x and 3.6x under
-# the unstepped ones, so they fail without the step.
+# number (about 1e-14 on the conductor line, 6e-15 on the PEC one). The
+# gauged S, with the step, differs from it by the rounding of the gauged
+# factorization: at most 1.5e-14 (conductor, 10 GHz) and 6.5e-15 (PEC,
+# 100 GHz) on the two backends measured. The bounds, 1e-13 and 5e-14, are
+# 6.7x and 7.7x over those, margin for other BLAS and PARDISO builds, whose
+# rounding moved these by less than 2x in the runs measured. On the
+# conductor line the step is what brings the error under the bound (1.6e-11
+# to 2.1e-11 without it, 160x over); the PEC bound is not claimed to fail
+# without the step.
 @pytest.mark.usefixtures("backend")
 @pytest.mark.parametrize(
     ("conductor", "frequency", "bound"),
@@ -111,7 +112,7 @@ def test_gauged_s_matches_the_ungauged_s(mesh, conductor, frequency, bound):
 
 # S12 - S21 measured at 4e-16 (PARDISO) and 8.6e-16 (sparse Cholesky): the
 # step solves with the gauged operator's own symmetric residual. The bound
-# 1e-13 is the level of the ungauged comparison above, 100x over that.
+# 1e-13 is the level of the ungauged comparison above, 100x over the larger.
 @pytest.mark.usefixtures("backend")
 def test_gauged_s_is_reciprocal_with_conductor_plates(mesh):
     s = _s(_model(mesh, conductor=True), 1e10, "tree_cotree")
@@ -121,8 +122,9 @@ def test_gauged_s_is_reciprocal_with_conductor_plates(mesh):
 @pytest.mark.usefixtures("backend")
 def test_no_gauge_never_takes_the_step(mesh, monkeypatch):
     def refuse(*_, **__):
-        raise AssertionError("the gauged residual was formed without a gauge")
+        raise AssertionError("a gauged handle was built without a gauge")
 
+    monkeypatch.setattr(GaugedHandle, "__init__", refuse)
     monkeypatch.setattr(GaugedPieces, "residual", refuse)
     s = _s(_model(mesh, conductor=False), 1e9, "none")
     assert np.all(np.isfinite(s))
@@ -173,13 +175,16 @@ def _bound(inner, weights, X):
     at most m + K terms (m: the longest row, K: the pieces) with weights
     |theta_k| |A_k| |X|; each carries a relative error of (m + K) u at most
     (the standard dot-product bound), and the two computations differ by twice
-    that: 2 (m + K) u * sum_k |theta_k| |A_k| |X|.
+    that: 2 (m + K) u * sum_k |theta_k| |A_k| |X|. Complex products and sums
+    carry a factor sqrt(2) on the real-arithmetic bound (a complex product's
+    relative error is at most sqrt(2) gamma_2, Higham 3.3), so the bound is
+    sqrt(2) times that.
     """
     absolute = sum(
         abs(w) * abs(inner.piece(k)) for k, w in enumerate(weights) if w != 0
     )
     m = int(np.diff(absolute.indptr).max())
-    return 2 * (m + len(weights)) * U * (absolute @ np.abs(X))
+    return math.sqrt(2) * 2 * (m + len(weights)) * U * (absolute @ np.abs(X))
 
 
 def test_the_product_by_parts_matches_the_summed_matrix(line):
@@ -246,6 +251,23 @@ def test_a_pure_gradient_leaves_the_loads_when_only_curl_pieces_weigh(line):
     assert np.array_equal(r, basis.TT @ loads[basis.v_dofs])
 
 
+def test_curl_only_weights_leave_the_gradient_rows_to_the_loads(line):
+    op, basis, pieces, _, loads = line
+    weights = tuple(
+        w if p.kind in gauge.CURL_KINDS else 0
+        for w, p in zip(_weights(op), op.pieces, strict=True)
+    )
+    X = _random(op.space.ndof, loads.shape[1])
+    y = _random(len(basis.y_dofs), loads.shape[1])  # y_c != 0
+    r = pieces.residual(weights, loads, X, y)
+    # the curl term lands on the cotree rows only: the gradient rows are
+    # T^T B by the same operations as here, exactly (an all-rows curl term
+    # would change them)
+    expected = basis.TT @ loads[basis.v_dofs]
+    assert np.array_equal(r[basis.cotree :], expected[basis.cotree :])
+    assert not np.array_equal(r[: basis.cotree], expected[: basis.cotree])
+
+
 def test_the_kept_pieces_are_counted(line):
     _, _, pieces, inner, _ = line
     pieces.residual(
@@ -255,6 +277,9 @@ def test_the_kept_pieces_are_counted(line):
         np.zeros((len(pieces.basis.y_dofs), 1), complex),
     )
     assert inner.nbytes > 0
+    index = inner._index
+    assert index is not None
+    assert inner.nbytes >= index[0].nbytes + index[1].nbytes
     assert pieces.nbytes >= inner.nbytes
     assert set(inner.shared()) <= set(pieces.shared())
 
@@ -324,3 +349,59 @@ def test_a_direct_solve_takes_one_step_and_a_reused_one_none(line, monkeypatch):
     assert counting.calls == 1
     assert len(calls) == 1
     handle.free()
+
+
+class _Mixed:
+    """A base handle that reports a reused-factor step with capped columns.
+
+    Its solve returns the unit vector scaled by the column number, and the
+    counts ``its``; the residual stub records the columns it is given.
+    """
+
+    def __init__(self, base, its):
+        self._base = base
+        self._its = its
+        self.loads: list[np.ndarray] = []
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+    def solve_counted(self, loads, **_):
+        self.loads.append(np.array(loads))
+        return np.array(loads), self._its[: loads.shape[1]]
+
+
+def test_a_mixed_count_steps_only_the_columns_solved_direct(line):
+    op, basis, _, _, _ = line
+    k = 4
+    B = _random(op.space.ndof, k)
+    its = (3, 0, 5, 0)
+    base = _Mixed(object(), its)
+    base.kind, base.symmetry, base.layout = "direct", "complex_symmetric", None
+    seen: list[tuple[int, ...]] = []
+
+    def residual(Bs, Xs, ys):
+        seen.append((Bs.shape[1], Xs.shape[1], ys.shape[1]))
+        # a recognisable residual per stepped column
+        return np.ones((len(basis.y_dofs), Bs.shape[1]), complex)
+
+    scaling = np.ones(len(basis.y_dofs))
+    handle = GaugedHandle(
+        base, basis, scaling, ndof=op.space.ndof, residual=residual, borrow=True
+    )
+    X, counts = handle.solve_counted(B)
+    assert counts == its
+    assert seen == [(2, 2, 2)]  # the two zero-count columns only
+    # the second solve got two columns of loads; the others were left alone
+    assert base.loads[1].shape[1] == 2
+    first = base.loads[0]
+    plain = np.zeros_like(X)
+    y = first[basis.y_dofs]
+    plain[basis.v_dofs] = basis.T @ y
+    delta = basis.T @ np.ones((len(basis.y_dofs), 1))
+    # unstepped columns hold the first solve; stepped ones add T (ones)
+    # (identical operations on identical data per column: exact)
+    for j in (0, 2):
+        assert np.array_equal(X[:, j], plain[:, j])
+    for j in (1, 3):
+        assert np.array_equal(X[basis.v_dofs, j], plain[basis.v_dofs, j] + delta[:, 0])
