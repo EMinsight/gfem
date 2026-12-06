@@ -295,6 +295,6 @@ def test_the_oblique_frequency_gradient_matches_central_differences(tmp_path_fac
     err = abs(grad - fd) / abs(fd)
     # central difference at h: truncation h^2 f'''/6 relative ~1e-9, round-off
     # eps_mach |w| / h ~ 1e-11 on |dw/deps| (as at normal incidence); the gate
-    # is the ticket's 1e-6, 1.7e4 above the 5.8e-11 measured with the two-sided
+    # is the ticket's 1e-6, 5e4 above the 1.8e-11 measured with the two-sided
     # adjoint (left vectors) through the Floquet term held
     assert err <= 1e-6, (grad, fd, err)
