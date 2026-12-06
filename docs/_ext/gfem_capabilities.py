@@ -1431,8 +1431,6 @@ REFUSAL_LABELS = {
     "load_result_fields": "`load_result` of a bundle with fields",
     "region_mean": "`region_mean`",
     "element_mean": "`element_mean`",
-    "dissipated_power": "`dissipated_power`",
-    "electromagnetic_heating": "`electromagnetic_heating`",
     "error_estimate": "`error_estimate` of a result solved across ranks",
     "mesh_refinement": "`refine_mesh`",
     "mode_field_gradient": (

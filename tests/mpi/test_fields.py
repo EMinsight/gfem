@@ -393,15 +393,6 @@ def _refused_methods(directory):
         "field3d": _feature(lambda: gfem.plot.field3d(field, plotter=None)),
         "arrows3d": _feature(lambda: gfem.plot.arrows3d(field, plotter=None, z=0.0)),
         "region_mean": _feature(lambda: gfem.region_mean(field, "sub")),
-        "dissipated_power": _feature(lambda: gfem.dissipated_power(field, model=model)),
-        "electromagnetic_heating": _feature(
-            lambda: gfem.electromagnetic_heating(
-                result,
-                model=model,
-                frequency=FREQUENCIES[1],
-                incident_power={"p1": 1e-3},
-            )
-        ),
         "error_estimate": _feature(
             lambda: gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
         ),
@@ -452,8 +443,6 @@ def test_export_means_energy_and_estimate_raise_their_keys_on_every_rank(tmp_pat
         "field3d": "field_export",
         "arrows3d": "field_export",
         "region_mean": "region_mean",
-        "dissipated_power": "dissipated_power",
-        "electromagnetic_heating": "electromagnetic_heating",
         "error_estimate": "error_estimate",
         # no distributed thermal result exists: the thermal solve's key
         "heat_flow": "thermal",

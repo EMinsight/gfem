@@ -908,8 +908,6 @@ def test_every_refusal_key_is_snake_case():
     "key",
     [
         "region_mean",
-        "dissipated_power",
-        "electromagnetic_heating",
     ],
 )
 def test_a_refused_measurement_names_the_route_through_a_saved_result(key):

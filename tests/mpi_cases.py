@@ -200,8 +200,6 @@ METHOD_KEYS = (
     "load_result_fields",
     "region_mean",
     "element_mean",
-    "dissipated_power",
-    "electromagnetic_heating",
     "error_estimate",
     "mesh_refinement",
     "mode_field_gradient",

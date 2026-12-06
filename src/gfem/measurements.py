@@ -1414,6 +1414,10 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     solved frequencies; the field's frequency and the node coordinates
     raise.
 
+    On a field of a distributed solve it is a collective call: every rank
+    calls it with the same model, each integrates its own elements, and every
+    rank gets the same values.
+
     Args:
         field: A driven electric field (quantity ``"E"``, in H(curl),
             complex, with a real ``omega``), e.g. ``result.e_field(f)``.
@@ -1436,7 +1440,6 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
             is not heat in this version).
         gfem.MeshRefinementUnsupportedError: Called while an objective is
             classified for `gfem.refine_mesh`.
-        gfem.DistributedUnsupportedError: The field is a piece across ranks.
         NonDifferentiableError: While `jax.grad` traces it: the node
             coordinates or the field's ``omega`` are differentiated, or the
             coordinates of an adaptive sweep's field are.
@@ -1507,7 +1510,6 @@ def check_heat_field(field: Any, model: Any, who: str) -> None:
             volume region and a sheet surface.
         NotImplementedError: A 2D model.
         gfem.MeshRefinementUnsupportedError: Under the refinement recorder.
-        gfem.DistributedUnsupportedError: A field across ranks.
     """
     from gfem._engine.heat import sheet_surfaces
     from gfem._field import Field
@@ -1516,8 +1518,6 @@ def check_heat_field(field: Any, model: Any, who: str) -> None:
     refuse_entry(getattr(field, "mesh", None), who)
     if not isinstance(field, Field):
         raise TypeError(f"{who} needs a gfem.Field, got {type(field).__name__}.")
-    if field._communicator is not None:  # noqa: SLF001
-        _mpi.refuse_feature(who)
     if not isinstance(model, Model):
         raise TypeError(f"{who} needs model= a gfem.Model, got {type(model).__name__}.")
     if _objective.recording() is not None:

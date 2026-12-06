@@ -312,7 +312,9 @@ The full table is on {doc}`../capabilities`.
 - **The wrong result type** raises `TypeError`: an eigenmode result has no
   drive, and {py:obj}`gfem.joule_heating` of a driven result names
   `electromagnetic_heating`.
-- **Several MPI ranks**, **eigenmodes** and **mesh refinement** objectives raise, naming the call.
+- **Several MPI ranks** give every rank the same heat; solve its thermal
+  problem as {term}`rank copies`. **Eigenmodes** and **mesh refinement**
+  objectives raise, naming the call.
 - The heat does not change the loss: there is no electro-thermal iteration.
 
 ## Next
