@@ -26,6 +26,7 @@ import gfem
 from gfem import _floquet
 from gfem import diffraction as dif
 from gfem._boundaries import check_port_offsets
+from gfem._engine.floquet_ports import check_excitable
 from gfem._floquet_exterior import exterior_jvp, exterior_scalars
 from gfem._text import hertz
 
@@ -401,40 +402,30 @@ def test_a_cut_propagating_order_on_a_kept_face_is_refused(tmp_path_factory):
 F_GRAZE = pc.C0 / (pc.FLAT_A * UM)
 
 
-def _grazing_wave_vector(model):
-    """An in-plane wave vector at which the top (1, 0) order grazes: gamma == 0.
-
-    gamma^2 = |kappa|^2 - k^2 is computed on the float grid of spacing 0.125
-    (|kappa|^2 ~ 1e15), and at a fixed frequency the first-order sweep of the
-    frequency jumps over 0. The wave vector's x component moves |kappa|^2 in
-    steps of 2 |b| ulp(|b|) ~ 0.23, on another phase of that grid, so some
-    step in a window of a few hundred ulps lands on exactly 0 (searched, not
-    assumed, so the test holds wherever the square root rounds differently).
-    """
-    table = _floquet.order_table(model, [F_GRAZE], None, OPTIONS)["z_max"]
-    b = float(np.linalg.norm(table.face.reciprocal[0]))
-    for n in range(-2000, 2000):
-        kx = n * float(np.spacing(b))
-        k = np.array([kx, 0.0, 0.0])
-        if table.face.rows([(1, 0)], [F_GRAZE], k).gamma[0, 0, 0] == 0:
-            return (kx, 0.0, 0.0)
-    raise AssertionError("no wave vector grazes")  # pragma: no cover
-
-
-def test_exciting_a_kept_port_at_exact_grazing_names_the_frequency(air_mesh):
-    model = _model(
-        air_mesh,
-        {"air": gfem.Material()},
-        [_kept("graze", "z_max", (1, 0)), _kept("below", "z_min")],
-    )
-    k = _grazing_wave_vector(model)
-    with pytest.raises(ValueError, match=re.escape(hertz(F_GRAZE))) as err:
-        gfem.solve(
-            model,
-            gfem.Driven([F_GRAZE], wave_vector=k, excite=["graze"]),
-            options=OPTIONS,
+def test_exciting_a_kept_port_at_exact_grazing_names_the_frequency():
+    # gamma is zero only when |kappa|^2 - k^2 rounds to exactly 0, which a
+    # float grid of spacing 0.125 reaches by chance and another platform's
+    # rounding may not. The refusal reads the table's gamma, so the table
+    # holds a literal 0 and no platform's arithmetic is involved.
+    port = _kept("graze", "z_max", (1, 0))
+    gamma = np.zeros((1, 1, 2))  # (frequency, order, polarization)
+    table = {
+        "z_max": types.SimpleNamespace(
+            ports=[port],
+            orders=[(1, 0)],
+            face=types.SimpleNamespace(surface="z_max"),
+            rows=types.SimpleNamespace(
+                propagating=np.zeros((1, 1, 2), bool), gamma=gamma
+            ),
+            lossy=False,
         )
+    }
+    with pytest.raises(ValueError, match=re.escape(hertz(F_GRAZE))) as err:
+        check_excitable(table, ["graze"], [F_GRAZE])
     assert "grazes exactly" in str(err.value)
+    # off grazing, the same port is excitable
+    gamma[...] = 1.0
+    check_excitable(table, ["graze"], [F_GRAZE])
 
 
 # --- the Bloch-vector derivative ------------------------------------------------------
