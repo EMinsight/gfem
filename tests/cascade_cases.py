@@ -647,3 +647,83 @@ def taper_blocks(directory: Path, m: int, n: int, d: float, *, h: float = 0.1):
 def taper_sections(m: int, d: float) -> dict:
     """The sections' plane-to-plane lengths (m) of `taper_blocks`."""
     return {f"s{k}": (TAPER_L / m - 2 * d) * 1e-6 for k in range(1, m + 1)}
+
+
+# --- 3D periodic cells joined through Floquet sections ------------------------------
+
+#: The layer height of the Floquet cells, um: one lateral-uniform cell per layer.
+FLOQUET_HZ = 0.1
+#: Two threads, the direct solver: one factorization per frequency.
+FLOQUET_OPTIONS = gfem.SolverOptions(order=2, threads=2, linear_solver="direct")
+
+
+def floquet_cell(
+    directory: Path,
+    layers: Sequence[tuple[gfem.Material, float]],
+    *,
+    lateral: int = 2,
+) -> gfem.Model:
+    """A periodic stack with no ports yet, um: ``layers`` = (material, thickness).
+
+    The layers stack from z = 0 up on `periodic_cases.flat_cell_mesh`, each one
+    `FLOQUET_HZ` thick per element layer; the open faces are "z_min" and
+    "z_max".
+    """
+    import periodic_cases as pc
+
+    cells = [(f"l{i}", t, round(t / FLOQUET_HZ)) for i, (_, t) in enumerate(layers)]
+    mesh = pc.flat_cell_mesh(directory, cells, lateral)
+    return gfem.Model(
+        mesh,
+        materials={f"l{i}": m for i, (m, _) in enumerate(layers)},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+    )
+
+
+def floquet_ported(
+    bare: gfem.Model,
+    frequency: float,
+    wave_vector,
+    *,
+    exposed: str | None = None,
+    joined: str | None = None,
+    facing: tuple[gfem.Model, str] | None = None,
+    section: str = "gap",
+) -> gfem.Model:
+    """``bare`` with plain ports on ``exposed`` and a kept section on ``joined``.
+
+    The exposed face gets the propagating orders (`gfem.diffraction.floquet_ports`);
+    the joined face gets the modelled orders as ``section@1 ... section@N``,
+    ranked over the union with the ``facing`` face.
+    """
+    from gfem import diffraction as dif
+
+    ports = []
+    if exposed is not None:
+        ports += dif.floquet_ports(
+            bare, exposed, frequency, wave_vector=wave_vector, options=FLOQUET_OPTIONS
+        )
+    if joined is not None:
+        ports += dif.floquet_ports(
+            bare,
+            joined,
+            frequency,
+            wave_vector=wave_vector,
+            options=FLOQUET_OPTIONS,
+            allow_evanescent=True,
+            section=section,
+            facing=facing,
+        )
+    return bare.replace(ports=ports)
+
+
+def floquet_solve(model: gfem.Model, frequency: float, wave_vector):
+    """The driven solve with every port excited, at one frequency and wave vector."""
+    return gfem.solve(
+        model,
+        gfem.Driven([frequency], excite=None, wave_vector=wave_vector),
+        options=FLOQUET_OPTIONS,
+    )

@@ -61,6 +61,8 @@ def floquet_ports(
     offset: float = 0.0,
     options: SolverOptions | None = None,
     allow_evanescent: bool = False,
+    section: str | None = None,
+    facing: tuple[Model, str] | None = None,
 ) -> list[FloquetPort]:
     r"""A `gfem.FloquetPort` for every order that propagates behind a face.
 
@@ -107,6 +109,16 @@ def floquet_ports(
     :math:`\ln(1/\text{tol})^2`). A face at :math:`d=0` keeps every order of
     the cap.
 
+    With ``section="gap"`` the ports of a kept face are named
+    ``"gap@1"`` ... ``"gap@N"`` instead, the ranks that `gfem.cascade` pairs
+    across a spacer: rank :math:`k` runs over the orders (sorted as above) and,
+    within an order, TE then TM. Pass the facing face as
+    ``facing=(other_model, "z_min")`` and both ends rank the union of the two
+    faces' sets, so ``gap@k`` is the same (order, polarization) on both. The
+    facing face is read under the same ``frequency``, ``wave_vector``,
+    ``wave_vector_frequency`` and ``options``. Without ``facing`` a face ranks
+    its own set, and `gfem.cascade` then refuses a pair whose sets differ.
+
     Where no order propagates (a total reflection), the specular order is
     declared all the same: a face without ports would be a perfect magnetic
     conductor, while the evanescent specular order keeps the decaying field
@@ -131,6 +143,10 @@ def floquet_ports(
             models; ``None`` takes the defaults.
         allow_evanescent: Declare the solve's modelled set, every port kept
             as a pseudo-wave (see above). It takes no offset.
+        section: The name of the spacer section these ports end, so that the
+            ports read ``"{section}@{k}"``. Needs ``allow_evanescent=True``.
+        facing: The model and the surface of the face across the spacer, whose
+            declared orders join this face's. Needs ``section``.
 
     Returns:
         The ports, for ``model.replace(ports=[...])``.
@@ -138,7 +154,10 @@ def floquet_ports(
     Raises:
         ValueError: ``wave_vector_frequency`` without ``wave_vector``, or not
             a positive frequency; a wave vector of another shape; a nonzero
-            ``offset`` with ``allow_evanescent``; and what
+            ``offset`` with ``allow_evanescent``; ``section`` without
+            ``allow_evanescent``, or ``facing`` without ``section``; an order
+            of the union past this face's order cap (the message names the
+            longest face edge that resolves it); and what
             `gfem.Model.propagating_orders` raises.
         NonDifferentiableError: An argument but ``offset`` is traced by JAX.
     """
@@ -169,6 +188,63 @@ def floquet_ports(
         "the Floquet ports it returns are part of the model, fixed while JAX "
         "differentiates",
     )
+    if section is not None and not allow_evanescent:
+        raise ValueError(
+            f"{who}: section={section!r} names the ports of a kept face, which "
+            "needs allow_evanescent=True."
+        )
+    if facing is not None and section is None:
+        raise ValueError(f"{who}: facing joins the ranks of a section; give section.")
+    found = _declared_orders(
+        model, surface, f, wave_vector, wave_vector_frequency, options, allow_evanescent
+    )
+    if facing is not None:
+        other, other_surface = facing
+        check_medium_fixed(
+            other._face(other_surface, who),  # noqa: SLF001
+            who,
+            "the Floquet ports it returns are part of the model, fixed while JAX "
+            "differentiates",
+        )
+        found |= _declared_orders(
+            other,
+            other_surface,
+            f,
+            wave_vector,
+            wave_vector_frequency,
+            options,
+            allow_evanescent,
+        )
+        _check_union_within_cap(model._face(surface, who), surface, found, options)  # noqa: SLF001
+    if not found:
+        # a face with no port is PMC: the specular pair keeps it a Floquet face
+        # carrying the evanescent field of a total reflection
+        found = {(0, 0)}
+    pairs = [(o, pol) for o in sort_orders(found) for pol in ("TE", "TM")]
+    return [
+        FloquetPort(
+            f"{surface} ({m}, {n}) {pol}" if section is None else f"{section}@{rank}",
+            surface,
+            order=(m, n),
+            polarization=pol,
+            offset=offset,
+            allow_evanescent=allow_evanescent,
+        )
+        for rank, ((m, n), pol) in enumerate(pairs, 1)
+    ]
+
+
+def _declared_orders(  # noqa: PLR0917
+    model: Model,
+    surface: str,
+    f: np.ndarray,
+    wave_vector: ArrayLike | None,
+    wave_vector_frequency: float | None,
+    options: SolverOptions | None,
+    allow_evanescent: bool,
+) -> set[tuple[int, int]]:
+    """The orders `floquet_ports` declares behind ``surface``, before the fallback."""
+    who = "floquet_ports"
     found: set[tuple[int, int]] = set()
     face = model._face(surface, who)  # noqa: SLF001
     modelled = _modelled_finder(face, f, options, allow_evanescent)
@@ -200,22 +276,35 @@ def floquet_ports(
                         )
                     )
                 found |= modelled(w[None] * (f[:, None] / f0))
-    if not found:
-        # a face with no port is PMC: the specular pair keeps it a Floquet face
-        # carrying the evanescent field of a total reflection
-        found = {(0, 0)}
-    return [
-        FloquetPort(
-            f"{surface} ({m}, {n}) {pol}",
-            surface,
-            order=(m, n),
-            polarization=pol,
-            offset=offset,
-            allow_evanescent=allow_evanescent,
-        )
-        for m, n in sort_orders(found)
-        for pol in ("TE", "TM")
-    ]
+    return found
+
+
+def _check_union_within_cap(
+    face: Any, surface: str, union: set[tuple[int, int]], options: Any
+) -> None:
+    """Refuse an order of ``union`` past the face's order cap, naming the edge."""
+    from gfem._floquet import (
+        Truncation,
+        _past_cap,
+        _resolving_edge,
+        sort_orders,
+    )
+    from gfem.options import SolverOptions
+
+    order = (SolverOptions() if options is None else options).order
+    cap = face.cap(order)
+    past = sorted(o for o in union if _past_cap(o, cap))
+    if not past:
+        return
+    wide = Truncation(sort_orders(union), cap, (), math.nan)
+    edge = _resolving_edge(face, wide, order)
+    shown = ", ".join(str(o) for o in past[:4])
+    raise ValueError(
+        f"floquet_ports: the union with the facing face holds order(s) {shown}, "
+        f"past the order cap |m| <= {cap[0]}, |n| <= {cap[1]} that the mesh of "
+        f"{surface!r} resolves: refine it to triangles no longer than "
+        f"{edge:.3g} m, or give the facing face a coarser set."
+    )
 
 
 def _modelled_finder(
