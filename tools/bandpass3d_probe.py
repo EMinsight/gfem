@@ -25,13 +25,13 @@ for h in [float(a) for a in sys.argv[1:]]:
     t = time.time(); u = gfem.solve(ms, gfem.Driven(frequency=f[::10], excite="p1"), options=opt)
     print(f"uniform {len(f[::10])} freqs: {time.time()-t:.1f} s", flush=True)
     t = time.time(); a = gfem.solve(ms, gfem.Driven(frequency=f, excite="p1", sweep="adaptive"), options=opt)
-    print(f"adaptive 51: {time.time()-t:.1f} s, {a.sweep.sampled_frequencies.size} samples, converged {a.sweep.converged}", flush=True)
+    print(f"adaptive 51: {time.time()-t:.1f} s, {len(a.sweep.sampled_frequencies)} samples, converged {a.sweep.converged}", flush=True)
     Tu = np.abs(np.asarray(u.s["p2", "p1"]))**2; Ta = np.abs(np.asarray(a.s["p2", "p1"]))[::10]**2
     print("straight |S21|^2 uniform", Tu.round(5), "adaptive", Ta.round(5), "max diff", np.abs(Tu - Ta).max(), flush=True)
     rho = 0.5 + 0.1 * np.random.default_rng(0).standard_normal(grid.shape)
     t = time.time(); a = gfem.solve(m.with_material("design", mat(rho)), gfem.Driven(frequency=f, excite="p1", sweep="adaptive"), options=opt)
     smp = a.sweep.sampled_frequencies
-    print(f"grey adaptive: {time.time()-t:.1f} s, {smp.size} samples", flush=True)
+    print(f"grey adaptive: {time.time()-t:.1f} s, {len(smp)} samples", flush=True)
     pb = gfem.Driven(frequency=f, excite="p1", sweep="adaptive", samples=smp)
     def loss(r): return jnp.mean(jnp.abs(gfem.solve(m.with_material("design", mat(r)), pb, options=opt).s["p2", "p1"])**2)
     vg = jax.value_and_grad(loss)
