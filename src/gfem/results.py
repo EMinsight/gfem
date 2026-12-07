@@ -1799,7 +1799,7 @@ class DiffractionOrderResult:
     #: lattice or not facing each other. It is a field so that a pytree round
     #: trip and ``dataclasses.replace`` keep it; the job codec never writes it
     #: (a result read from a bundle holds ``None``).
-    _plane: tuple[tuple[float, float, float], ...] | None = dataclasses.field(
+    _plane: tuple[tuple[float, ...], ...] | None = dataclasses.field(
         default=None, repr=False
     )
 

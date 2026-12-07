@@ -7,6 +7,13 @@ propagating ones and enough evanescent ones to carry the field across the
 block's short guide stub. `cascade` then joins blocks through the sections
 analytically, mode by mode, with a length that is a plain (traced) number:
 a length sweep needs no new mesh or solve and differentiates in each length.
+
+The same holds for 3D periodic cells (a unit cell of a lattice, stacked along
+:math:`z`): each cell ends in the kept Floquet orders of its faces
+(`gfem.diffraction.floquet_ports` with ``allow_evanescent=True`` and
+``section=``), the propagating orders and the evanescent ones the spacer
+between two cells carries, and `cascade` joins each (order, polarization)
+across the spacer as :math:`e^{-\gamma d}`.
 """
 
 from __future__ import annotations
@@ -42,15 +49,17 @@ __all__ = ["CascadeResult", "cascade"]
 # by up to 4e-5 (measured), so this leaves a margin of about 250.
 _MISMATCH = 1e-2
 
-# Two ends of a Floquet section must face one medium: their propagation
-# constants of an order are the principal root of
-# \kappa^2 - k^2 with the same \kappa and the same k, so they agree to the
-# round-off of that root, a few 1e-16 k0 (a root of a difference of squares
-# loses at most the ratio of the two terms, 1e3 for the orders kept here, so
-# about 1e-12 k0 at worst), with no discretization error: the value comes from
-# the lattice and the medium, never from the fields. 1e-6 k0 sits above that by
-# 1e6 and below the gap between two media that a user can tell apart: a medium
-# whose index differs by 1e-6 moves gamma by k0 n dn / (gamma/k0) >= 1e-6 k0.
+# Two ends of a Floquet section face one medium when |gamma_A - gamma_B| / k0
+# stays below this. The constants of an order are the principal root of
+# kappa^2 - k^2 for the same in-plane wave vector kappa and wave number k, so
+# two ends of one medium agree to the round-off of that root, which is 0 on
+# every pair of cells measured (the same operations on the same inputs) and at
+# worst a few eps times the ratio of the two squares, 1e-12 k0 for the orders
+# kept here. No discretization error enters: gamma comes from the lattice and
+# the medium, never from the fields. 1e-6 k0 lies 1e6 above that round-off and
+# below what a user can tell apart: a medium of index n shifted by dn moves
+# gamma by k0^2 n dn / |gamma|, which is at least 1e-6 k0 for dn = 1e-6
+# whenever |gamma| <= k0 n.
 _FLOQUET_MISMATCH = 1e-6
 
 # two blocks carry the same mode when the mass-normalized overlap of their
@@ -67,8 +76,10 @@ class CascadeResult:
     r"""The result of `cascade`: S of the exposed ports of the joined blocks.
 
     A cascade result is a block of the same kind as a `DrivenResult` for
-    `cascade` (it carries ``s``, ``port_modes``, ``offsets`` and
-    ``polarization``), so cascades nest.
+    `cascade` (it carries ``s``, ``port_modes``, ``offsets``,
+    ``polarization``, ``diffraction_orders`` and ``modelled_orders``), so
+    cascades nest, through wave port sections (2D) and through Floquet
+    sections (3D periodic cells) alike.
 
     Attributes:
         s: The scattering parameters of the exposed ports
@@ -79,12 +90,14 @@ class CascadeResult:
             (`PortModeResult`, by port name), as its block carries it.
         sections: The length of each section as given, m.
         gamma: The propagation constant :math:`\gamma_m` used for each mode
-            of each section, ``(n_freq, N)``, 1/m: the mean of the two ends'.
+            of each section, ``(n_freq, N)``, 1/m: the mean of the two ends'
+            (the order of port ``s@m`` of a Floquet section).
         gamma_mismatch: :math:`|\gamma_A - \gamma_B| / k_0` of each mode of
             each section, ``(n_freq, N)``, with :math:`k_0 = \omega/c_0`: how
             far the two blocks are from modelling one guide.
         polarization: The field normal to the plane the blocks computed,
-            ``"Ez"`` or ``"Hz"`` (a static label).
+            ``"Ez"`` or ``"Hz"`` (a static label); ``None`` for 3D periodic
+            cells, whose ports are Floquet orders.
         offsets: ``(port name, distance in m)`` of each exposed wave port
             (the names are static, the distances leaves), as in
             `DrivenResult`: S differentiates with respect to a distance
@@ -92,8 +105,7 @@ class CascadeResult:
         diffraction_orders: The `DiffractionOrderResult` of each exposed
             Floquet port (by port name), as its block carries it: a cascade of
             periodic cells has them, and joins again through a Floquet
-            section. ``gamma`` and ``gamma_mismatch`` of a Floquet section
-            hold the order of port ``s@k`` in column :math:`k`.
+            section.
         modelled_orders: ``(surface, orders)`` of each exposed Floquet
             surface, as `DrivenResult` holds them, copied from the blocks of
             the exposed ports. Two exposed faces of different blocks with one
@@ -181,16 +193,37 @@ def cascade(
     pseudo-waves that carry no power (`gfem.WavePort`), so a cascade is
     passive on its exposed ports, not on the joined ones.
 
+    Floquet sections. Two 3D periodic cells are joined through a uniform
+    spacer: solve each cell once with the kept orders of the joined face,
+    ``floquet_ports(..., allow_evanescent=True, section="s", facing=(other
+    model, its surface))``, so that both ends rank the same union of modelled
+    orders as ``s@1`` ... ``s@N``, and join them with
+    ``cascade([a, b], {"s": d})``. Each (order, polarization) crosses the
+    spacer as exactly :math:`e^{-\gamma d}`, with :math:`\gamma` the mean of
+    the two ends' `DiffractionOrderResult.gamma` (complex in a lossy spacer),
+    with no gauge: a kept order's port reads :math:`\sqrt{AY/2}/A` and is
+    excited with :math:`2\lambda/\sqrt{AY/2}`, so the two ends are reciprocal
+    and agree on the sign. The join works inside `jax.jit`, `jax.vmap` and
+    `jax.grad` with a traced :math:`d`; under `jax.jit` build the blocks'
+    entries (the cells, the lists of blocks and the mapping of sections) inside
+    the function. A cell keeps its own model coordinates: there is no lateral
+    phase between two cells, so a spacer does not shift one cell against the
+    other; for a lateral shift of one cell, solve it with that shift in its
+    model. The result is accurate at any section length, 0 included: an order
+    that both blocks drop couples them by at most ``floquet_order_tolerance``;
+    a face close to the structure keeps many orders.
+
     Ports. A port ``s@m`` with ``s`` a key of ``sections`` is internal. Every
     other port name must occur in exactly one block and is exposed, in block
     order and then each block's port order; every exposed port is excited
     and keeps its ``z_ref`` (nothing is renormalized). A block is a
-    `DrivenResult` of a 2D model solved with every port excited
-    (``Driven(excite=None)``), or a `CascadeResult`.
+    `DrivenResult` of a 2D model or of a 3D periodic cell solved with every
+    port excited (``Driven(excite=None)``), or a `CascadeResult`.
 
-    Gauge. A mode's sign is arbitrary in each block, so the second block's
-    row and column :math:`m` are multiplied by :math:`t_m = \pm 1`. Where both
-    ends of the mode carry a ``polarity`` (`gfem.WavePort`) it is
+    Gauge (wave port sections). A mode's sign is arbitrary in each block, so
+    the second block's row and column :math:`m` are multiplied by
+    :math:`t_m = \pm 1`. Where both ends of the mode carry a ``polarity``
+    (`gfem.WavePort`) it is
     :math:`t_m = \mathrm{sign}(\hat d_A \cdot \hat z)\,
     \mathrm{sign}(\hat d_B \cdot \hat z)`, with or without a trace. Inside
     `jax.grad`, `jax.jit` or `jax.vmap` the blocks solved inside the
@@ -232,7 +265,22 @@ def cascade(
             a mode is undetermined or changes sign across the band; the
             polarity and the pairing gauge of a mode disagree; a mode has no
             polarity on both ends and no port fields to align (outside a
-            transformation).
+            transformation). For a Floquet section: a joined port is not kept
+            (``allow_evanescent`` is False) or does not read its order (an
+            order at exact grazing); the two ends have another in-plane wave
+            vector :math:`\kappa`, another lattice, or faces that are not
+            antiparallel (read from the ends' private plane, which a result
+            read back from a bundle does not carry, so its lattice and
+            facing are not checked); the ends face another medium
+            (:math:`|\gamma_A - \gamma_B| > 10^{-6} k_0`, another index, or
+            a finite ``z_ref`` that differs); a block has another Floquet
+            port on a joined surface or an offset on a joined port; a wave
+            port section touches a 3D block, or a section mixes Floquet and
+            wave port modes; the two ends carry unequal sets of orders (the
+            message names the missing (order, polarization)); the joined
+            orders differ from the orders the block modelled behind that
+            surface (`DrivenResult.modelled_orders`); two exposed faces of
+            different blocks share a surface name.
         NonDifferentiableError: As the last case, inside `jax.grad`,
             `jax.jit` or `jax.vmap`.
 

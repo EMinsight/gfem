@@ -220,7 +220,8 @@ def floquet_ports(
         # a face with no port is PMC: the specular pair keeps it a Floquet face
         # carrying the evanescent field of a total reflection
         found = {(0, 0)}
-    pairs = [(o, pol) for o in sort_orders(found) for pol in ("TE", "TM")]
+    pols: tuple[Literal["TE", "TM"], ...] = ("TE", "TM")
+    pairs = [(o, pol) for o in sort_orders(found) for pol in pols]
     return [
         FloquetPort(
             f"{surface} ({m}, {n}) {pol}" if section is None else f"{section}@{rank}",

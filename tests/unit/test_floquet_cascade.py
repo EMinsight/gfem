@@ -484,3 +484,298 @@ def test_the_thickness_gradient_is_the_fourth_order_difference_of_the_cascade(
     gate = 4 * (8.5e-8 * 2 * gamma_max + 1.5 * EPS / h) * np.abs(f).max()
     assert abs(grad - fd4) <= gate
     assert abs(grad) > 100 * gate  # the gate is tight: a real derivative
+
+
+# --- refusals ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def pair(tmp_path_factory):
+    """Two 0.3 um air cells joined by a kept section, solved at normal incidence."""
+    bare_a = _bare(tmp_path_factory, "pair-a", [(AIR, 0.3)])
+    bare_b = _bare(tmp_path_factory, "pair-b", [(AIR, 0.3)])
+    model_a = cc.floquet_ported(
+        bare_a, F0, None, exposed="z_min", joined="z_max", facing=(bare_b, "z_min")
+    )
+    model_b = cc.floquet_ported(
+        bare_b, F0, None, exposed="z_max", joined="z_min", facing=(bare_a, "z_max")
+    )
+    a = cc.floquet_solve(model_a, F0, None)
+    b = cc.floquet_solve(model_b, F0, None)
+    return a, b, model_a
+
+
+def _edit(block, port=None, **changes):
+    """``block`` with ``changes`` on one order, or on every ``gap@`` order."""
+    ports = [port] if port else [p for p in block.diffraction_orders if "@" in p]
+    orders = dict(block.diffraction_orders)
+    for p in ports:
+        orders[p] = dataclasses.replace(orders[p], **changes)
+    return dataclasses.replace(block, diffraction_orders=orders)
+
+
+def _join_fails(a, b, match):
+    with pytest.raises(ValueError, match=match):
+        gfem.cascade([a, b], {"gap": 0.1 * UM})
+
+
+def test_the_untouched_pair_joins(pair):
+    a, b, _ = pair
+    c = gfem.cascade([a, b], {"gap": 0.1 * UM})
+    assert c.s.ports == (
+        "z_min (0, 0) TE",
+        "z_min (0, 0) TM",
+        "z_max (0, 0) TE",
+        "z_max (0, 0) TM",
+    )
+
+
+def test_blocks_solved_at_other_frequencies_are_refused(pair):
+    a, b, _ = pair
+    other = dataclasses.replace(b.s, frequency=(F0 * 1.01,))
+    _join_fails(a, dataclasses.replace(b, s=other), "frequencies")
+
+
+def test_a_joined_port_that_is_not_kept_is_refused(pair):
+    a, b, _ = pair
+    _join_fails(a, _edit(b, "gap@2", allow_evanescent=False), "is not kept")
+
+
+def test_a_joined_port_that_does_not_read_is_refused(pair):
+    a, b, _ = pair
+    never = np.zeros_like(np.asarray(b.diffraction_orders["gap@1"].propagating))
+    _join_fails(a, _edit(b, "gap@1", reads=never), "does not read")
+
+
+def test_a_different_bloch_wave_vector_is_refused(pair):
+    a, b, _ = pair
+    shifted = np.asarray(b.diffraction_orders["gap@1"].wave_vector) + np.array(
+        [1e5, 0, 0]
+    )
+    _join_fails(a, _edit(b, "gap@1", wave_vector=shifted), "Bloch wave vector")
+
+
+def test_a_different_lattice_is_refused(pair):
+    a, b, _ = pair
+    a1, a2, normal = b.diffraction_orders["gap@1"]._plane
+    stretched = ((1.1 * a1[0], a1[1], a1[2]), a2, normal)
+    _join_fails(a, _edit(b, _plane=stretched), "different lattices")
+
+
+def test_two_faces_that_do_not_look_at_each_other_are_refused(pair):
+    a, b, _ = pair
+    a1, a2, _ = b.diffraction_orders["gap@1"]._plane
+    # a block joined at its z_max against another z_max face: the normals agree
+    _join_fails(a, _edit(b, _plane=(a1, a2, (0.0, 0.0, -1.0))), "antiparallel")
+
+
+def test_a_medium_of_another_index_is_refused(pair):
+    a, b, _ = pair
+    _join_fails(a, _edit(b, index=1.5), "different index")
+
+
+def test_a_gamma_off_by_more_than_the_mismatch_is_refused(pair):
+    a, b, _ = pair
+    k0 = 2 * np.pi * F0 / pc.C0
+    # 10 x the limit, in units of k0 (round-off in gamma is 1e-16 k0)
+    off = np.asarray(b.diffraction_orders["gap@1"].gamma) + 1e-5 * k0
+    _join_fails(a, _edit(b, "gap@1", gamma=off), "do not face one medium")
+
+
+def test_a_different_reference_impedance_is_refused(pair):
+    a, b, _ = pair
+    z = np.asarray(b.s.z_ref).copy()
+    z[:, b.s.ports.index("gap@1")] *= 1.01
+    _join_fails(a, dataclasses.replace(b, s=dataclasses.replace(b.s, z_ref=z)), "z_ref")
+
+
+def test_another_floquet_port_on_a_joined_surface_is_refused(pair):
+    a, b, _ = pair
+    orders = dict(b.diffraction_orders)
+    orders["extra"] = dataclasses.replace(orders["gap@1"], port="extra")
+    _join_fails(
+        a, dataclasses.replace(b, diffraction_orders=orders), "another Floquet port"
+    )
+
+
+def test_an_offset_on_a_joined_port_is_refused(pair):
+    a, b, _ = pair
+    _join_fails(a, dataclasses.replace(b, offsets=(("gap@1", 1e-9),)), "offset")
+
+
+def _wave_block(n, polarization=None):
+    return cc.synthetic_block(
+        cc.section_ports("gap", n),
+        np.eye(n)[None].repeat(2, 0) * 0.5,
+        gamma={p: cc.evanescent(1) for p in cc.section_ports("gap", n)},
+        polarization=polarization,
+    )
+
+
+def test_a_wave_port_section_touching_a_3d_block_is_refused():
+    # a block with no polarization is a 3D one: Ez and Hz name 2D fields
+    _join_fails(_wave_block(2), _wave_block(2), "3D")
+
+
+def test_a_section_mixing_floquet_and_wave_ports_is_refused(pair):
+    a, b, _ = pair
+    n = len([p for p in b.s.ports if p.startswith("gap@")])
+    wave = _wave_block(n)
+    wave = dataclasses.replace(
+        wave, s=dataclasses.replace(wave.s, frequency=tuple(b.s.frequency))
+    )
+    with pytest.raises(ValueError, match="mixes port kinds"):
+        gfem.cascade([a, wave], {"gap": 0.1 * UM})
+
+
+def test_unequal_sets_name_the_missing_order_and_polarization(pair):
+    a, b, _ = pair
+    # gap@2 of one end is the (7, 7) order: it lacks the other end's gap@2
+    # order and the other end lacks (7, 7)
+    bad = _edit(b, "gap@2", order=(7, 7))
+    held = b.diffraction_orders["gap@2"]
+    with pytest.raises(ValueError, match="unequal sets") as err:
+        gfem.cascade([a, bad], {"gap": 0.1 * UM})
+    text = str(err.value)
+    assert f"block 0 lacks (7, 7) {held.polarization}" in text
+    assert f"block 1 lacks {held.order} {held.polarization}" in text
+
+
+def test_a_joined_set_other_than_the_modelled_one_is_refused(pair):
+    a, b, _ = pair
+    (surface, held), *_ = [m for m in b.modelled_orders if m[0] == "z_min"]
+    short = tuple((s, o[:-1] if s == surface else o) for s, o in b.modelled_orders)
+    bad = dataclasses.replace(b, modelled_orders=short)
+    with pytest.raises(ValueError, match="not the orders block 1 modelled") as err:
+        gfem.cascade([a, bad], {"gap": 0.1 * UM})
+    assert f"not modelled: {[held[-1]]}" in str(err.value)
+
+
+def test_two_exposed_faces_of_one_surface_name_are_refused(pair):
+    a, b, _ = pair
+    clash = {
+        p: dataclasses.replace(o, surface="z_min") if p.startswith("z_max") else o
+        for p, o in b.diffraction_orders.items()
+    }
+    with pytest.raises(ValueError, match="surface named 'z_min'"):
+        gfem.cascade(
+            [a, dataclasses.replace(b, diffraction_orders=clash)], {"gap": 0.1 * UM}
+        )
+
+
+def test_a_result_read_from_a_bundle_joins_and_skips_only_the_plane_checks(
+    pair, tmp_path
+):
+    a, b, model_a = pair
+    path = tmp_path / "a"
+    gfem.Job(model_a, gfem.Driven([F0], excite=None), OPTIONS).run(out=path)
+    loaded = gfem.load_result(path)
+    assert loaded.diffraction_orders["gap@1"]._plane is None
+    live = gfem.cascade([a, b], {"gap": 0.1 * UM}).s.values
+    got = gfem.cascade([loaded, b], {"gap": 0.1 * UM}).s.values
+    # the bundle holds float64 exactly and the algebra is the same operations:
+    # a few eps per entry of |S| <= 1 is the whole difference (64 eps)
+    assert np.abs(np.asarray(got) - np.asarray(live)).max() <= 64 * EPS
+    # the other end's lattice is not checked against a plane that is not there ...
+    a1, a2, normal = b.diffraction_orders["gap@1"]._plane
+    stretched = _edit(b, _plane=((1.1 * a1[0], a1[1], a1[2]), a2, normal))
+    gfem.cascade([loaded, stretched], {"gap": 0.1 * UM})
+    # ... but the kept values still are
+    _join_fails(loaded, _edit(b, index=1.5), "different index")
+
+
+# --- nesting ----------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def chain(tmp_path_factory):
+    """Cells A | B | C of a slab stack, joined by sections g1 (A, B) and g2 (B, C)."""
+    a_layers = [(GLASS, 0.3), (AIR, 0.1)]
+    b_layers = [(AIR, 0.1), (SLAB, 0.3), (AIR, 0.1)]
+    c_layers = [(AIR, 0.1), (GLASS, 0.3)]
+    bare = [
+        _bare(tmp_path_factory, f"chain-{k}", layers)
+        for k, layers in zip("abc", (a_layers, b_layers, c_layers), strict=True)
+    ]
+    bare_a, bare_b, bare_c = bare
+    kt = bare_b.bloch_wave_vector(
+        "z_min", F0, theta=math.radians(30), phi=math.radians(20)
+    )
+    ports = lambda m, *args, **kw: dif.floquet_ports(  # noqa: E731
+        m, *args, wave_vector=kt, options=OPTIONS, **kw
+    )
+    keep = {"allow_evanescent": True}
+    model_a = bare_a.replace(
+        ports=[
+            *ports(bare_a, "z_min", F0),
+            *ports(bare_a, "z_max", F0, section="g1", facing=(bare_b, "z_min"), **keep),
+        ]
+    )
+    model_b = bare_b.replace(
+        ports=[
+            *ports(bare_b, "z_min", F0, section="g1", facing=(bare_a, "z_max"), **keep),
+            *ports(bare_b, "z_max", F0, section="g2", facing=(bare_c, "z_min"), **keep),
+        ]
+    )
+    model_c = bare_c.replace(
+        ports=[
+            *ports(bare_c, "z_min", F0, section="g2", facing=(bare_b, "z_max"), **keep),
+            *ports(bare_c, "z_max", F0),
+        ]
+    )
+    return [cc.floquet_solve(m, F0, kt) for m in (model_a, model_b, model_c)]
+
+
+def test_a_cascade_exposes_its_orders_and_joins_again(chain):
+    a, b, c = chain
+    l1, l2 = 0.07 * UM, 0.11 * UM
+    ab = gfem.cascade([a, b], {"g1": l1})
+    # the exposed ports of A and the free face of B, each with its order
+    assert set(ab.diffraction_orders) == set(ab.s.ports)
+    assert {n for n in ab.s.ports if n.startswith("g2@")} == {
+        n for n in b.s.ports if n.startswith("g2@")
+    }
+    assert dict(ab.modelled_orders).keys() == {
+        o.surface for o in ab.diffraction_orders.values()
+    }
+    for port, order in ab.diffraction_orders.items():
+        source = a if port in a.diffraction_orders else b
+        assert order is source.diffraction_orders[port]
+    nested = gfem.cascade([ab, c], {"g2": l2}).s.values
+    flat = gfem.cascade([a, b, c], {"g1": l1, "g2": l2}).s.values
+    assert nested.shape == flat.shape
+
+    # The two eliminate the same interconnection in two orders: the whole
+    # system I - S_ii G at once against the g1 system, then the g2 one. Each
+    # solve has a relative error of a few eps cond(.), and the two steps add;
+    # 64 eps (1 + max|S|) times the largest of the three conds covers it.
+    conds = []
+    for pair_, name in (((a, b), "g1"), ((ab, c), "g2")):
+        s, _, i, g, _ = cc.join_parts(*pair_, name, l1 if name == "g1" else l2)
+        conds.append(np.linalg.cond(np.eye(len(i)) - s[np.ix_(i, i)] @ g))
+    s_a, s_b, s_c = (np.asarray(x.s.values)[0] for x in chain)
+    all_ports = [(k, p) for k, x in enumerate(chain) for p in x.s.ports]
+    s_all = np.zeros((len(all_ports),) * 2, complex)
+    at = 0
+    for s_k in (s_a, s_b, s_c):
+        s_all[at : at + len(s_k), at : at + len(s_k)] = s_k
+        at += len(s_k)
+    joined = [n for n, (_, p) in enumerate(all_ports) if "@" in p]
+    pos = {all_ports[n]: j for j, n in enumerate(joined)}
+    g_all = np.zeros((len(joined),) * 2, complex)
+    for name, (x, y), length in (("g1", (0, 1), l1), ("g2", (1, 2), l2)):
+        for p in (p for p in chain[x].s.ports if p.startswith(f"{name}@")):
+            decay = np.exp(
+                -0.5
+                * (
+                    chain[x].diffraction_orders[p].gamma[0]
+                    + chain[y].diffraction_orders[p].gamma[0]
+                )
+                * length
+            )
+            g_all[pos[x, p], pos[y, p]] = g_all[pos[y, p], pos[x, p]] = decay
+    conds.append(
+        np.linalg.cond(np.eye(len(joined)) - s_all[np.ix_(joined, joined)] @ g_all)
+    )
+    atol = 64 * EPS * (1 + np.abs(s_all).max()) * max(conds)
+    assert np.abs(np.asarray(nested) - np.asarray(flat)).max() <= atol
