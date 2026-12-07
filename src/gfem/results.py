@@ -2163,6 +2163,17 @@ class NetworkParameters:
         network.port_names = list(sub.ports)
         return network
 
+    def _renamed(self, names: Mapping[str, str]) -> NetworkParameters:
+        """The same network with the ports in ``names`` (old to new) renamed.
+
+        Rows, columns and ``z_ref`` are untouched; only the labels change.
+        """
+        return dataclasses.replace(
+            self,
+            ports=tuple(names.get(p, p) for p in self.ports),
+            excited=tuple(names.get(p, p) for p in self.excited),
+        )
+
     def _subnetwork(self, ports: tuple[str, ...], what: str) -> NetworkParameters:
         """The network of ``ports`` with the other ports terminated as solved.
 

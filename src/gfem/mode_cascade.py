@@ -168,7 +168,7 @@ Block = DrivenResult | CascadeResult
 
 
 def cascade(
-    blocks: Sequence[DrivenResult | CascadeResult],
+    blocks: Sequence[Block | tuple[Block, Mapping[str, str]]],
     sections: Mapping[str, ArrayLike],
 ) -> CascadeResult:
     r"""S of a device whose blocks are joined through uniform sections.
@@ -213,6 +213,32 @@ def cascade(
     that both blocks drop couples them by at most ``floquet_order_tolerance``;
     a face close to the structure keeps many orders.
 
+    Block copies. One solved cell stacked N times is solved once: an entry of
+    ``blocks`` may be ``(block, {"top": "j1"})``, which renames the part of
+    each port name before its first ``@`` (the whole name when it has none)
+    inside this call only, in S, ``port_modes``, ``diffraction_orders`` and
+    ``offsets``; surfaces keep their names, and the block itself is not
+    changed. For three copies of ``cell``::
+
+        cascade(
+            [
+                (cell, {"top": "j1"}),
+                (cell, {"bot": "j1", "top": "j2"}),
+                (cell, {"bot": "j2"}),
+            ],
+            {"j1": t1, "j2": t2},
+        )
+
+    It works for wave port blocks and Floquet blocks, for a `DrivenResult` and
+    a `CascadeResult` alike. This plain interconnection solves one system of
+    :math:`2(N-1)P` joined ports per frequency, :math:`O((2(N-1)P)^3)` for N
+    copies of a cell with :math:`P` ports on a face; joining the copies in
+    pairs through nested cascades (a cascade of two copies is a block, joined
+    with itself, and so on) costs :math:`O(P^3 \log N)` for N periods. Under
+    `jax.jit`, `jax.vmap` or `jax.grad`, build the entries inside the function,
+    mappings included: a mapping is static, and a block that enters as an
+    argument is renamed where the function runs.
+
     Ports. A port ``s@m`` with ``s`` a key of ``sections`` is internal. Every
     other port name must occur in exactly one block and is exposed, in block
     order and then each block's port order; every exposed port is excited
@@ -233,7 +259,8 @@ def cascade(
     ``WavePort.kept_modes(..., polarity={m: (point, direction)})``.
 
     Args:
-        blocks: The solved blocks.
+        blocks: The solved blocks, each a block or ``(block, mapping)`` of
+            the stems to rename (old name to new name; see Block copies).
         sections: Section name to its length in m between the two blocks'
             port planes (plane to plane, not the physical length of the
             guide), a scalar :math:`\ge 0`: 0 joins the blocks directly. It
@@ -246,9 +273,13 @@ def cascade(
         NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
             `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
             `gfem.Driven`), or index the kept fields by row.
-        ValueError: ``sections`` is not a mapping; there are no blocks; the
-            blocks' frequencies differ; a block does not have every port
-            excited; a section name contains ``"@"``; a section's ports sit
+        ValueError: ``sections`` is not a mapping; there are no blocks; an
+            entry of ``blocks`` is neither a block nor a pair of a block and a
+            mapping; a key of a mapping is no port stem of its block; a new
+            name is not a string or contains ``"@"``; two ports of a block have
+            one name after renaming; the blocks' frequencies differ; a block does
+            not have every port excited; a section name contains ``"@"``; a
+            section's ports sit
             in no block, one block or three or more; its ends carry
             different numbers of modes, ranks other than :math:`1..N`, or a
             port that is not a wave port mode; a port name other than a
@@ -290,7 +321,7 @@ def cascade(
     solved inside a transformation skip the field checks: run the cascade
     once outside the transformation to have them all.
     """
-    blocks = list(blocks)
+    blocks = _copies(blocks)
     if not isinstance(sections, Mapping):
         raise ValueError(  # noqa: TRY004 - a bad argument is a ValueError throughout
             f"cascade: sections must map each section name to its length, got "
@@ -325,6 +356,83 @@ class _Section:
 
     def port(self, m: int) -> str:
         return f"{self.name}@{m}"
+
+
+def _stem(port: str) -> str:
+    """The part of a port name before its first ``@``, or the whole name."""
+    return port.partition("@")[0]
+
+
+def _copies(entries: Sequence[Block | tuple[Block, Mapping[str, str]]]) -> list[Block]:
+    """The blocks of the entries: a ``(block, mapping)`` as its renamed view."""
+    blocks: list[Block] = []
+    for i, entry in enumerate(entries):
+        if isinstance(entry, tuple):
+            if len(entry) != 2 or not isinstance(entry[1], Mapping):
+                raise ValueError(
+                    f"cascade: entry {i} is a tuple that is not (block, mapping): "
+                    f'a copy is (block, {{"top": "j1"}}), a pair of a block and '
+                    "a mapping of the port stems to rename."
+                )
+            block, names = entry
+            if not isinstance(block, DrivenResult | CascadeResult):
+                raise ValueError(  # noqa: TRY004 - as above
+                    f"cascade: entry {i} pairs a {type(block).__name__} with a "
+                    "mapping; the first item must be a DrivenResult or a "
+                    "CascadeResult."
+                )
+            block = _renamed(block, names, i)
+        elif isinstance(entry, DrivenResult | CascadeResult):
+            block = entry
+        else:
+            raise ValueError(  # noqa: TRY004 - as above
+                f"cascade: entry {i} is a {type(entry).__name__}; a block is a "
+                "DrivenResult or a CascadeResult, or (block, mapping) to rename "
+                "the stems of its ports."
+            )
+        blocks.append(block)
+    return blocks
+
+
+def _renamed(block: Block, stems: Mapping[str, str], i: int) -> Block:
+    """A view of ``block`` whose port stems are renamed: ``stems`` old to new."""
+    have = {_stem(p) for p in block.s.ports}
+    for old, new in stems.items():
+        if old not in have:
+            raise ValueError(
+                f"cascade: entry {i} renames {old!r}, which is no port stem of "
+                f"its block (the stems are {sorted(have)})."
+            )
+        if not isinstance(new, str) or "@" in new:
+            raise ValueError(
+                f"cascade: entry {i} renames {old!r} to {new!r}; a new stem is a "
+                "string without '@', which separates a stem from its mode rank."
+            )
+    names = {
+        p: stems[_stem(p)] + p[len(_stem(p)) :]
+        for p in block.s.ports
+        if _stem(p) in stems
+    }
+    after = [names.get(p, p) for p in block.s.ports]
+    if len(set(after)) != len(after):
+        clash = sorted({p for p in after if after.count(p) > 1})
+        raise ValueError(
+            f"cascade: entry {i} gives two ports the name {clash[0]!r} after "
+            "renaming; the new stems must not collide with another port's."
+        )
+    return dataclasses.replace(
+        block,
+        s=block.s._renamed(names),  # noqa: SLF001
+        port_modes={
+            names.get(p, p): dataclasses.replace(m, port=names.get(p, p))
+            for p, m in block.port_modes.items()
+        },
+        diffraction_orders={
+            names.get(p, p): dataclasses.replace(o, port=names.get(p, p))
+            for p, o in block.diffraction_orders.items()
+        },
+        offsets=tuple((names.get(p, p), v) for p, v in block.offsets),
+    )
 
 
 def _ranks(block: Block, name: str) -> list[int | None]:
@@ -384,7 +492,9 @@ def _plan_section(blocks: list[Block], name: str) -> _Section:
         )
         raise ValueError(
             f"cascade: section {name!r} has ports {name}@1 ... in {where}; "
-            "it must join exactly two blocks."
+            "it must join exactly two blocks. To stack copies of one block, "
+            'give each copy its own section names: (block, {"top": "j1"}) '
+            "renames the ports top@m to j1@m inside this call."
         )
     counts = []
     for i in holders:
@@ -487,7 +597,9 @@ def _check_exposed(blocks: list[Block], plan: list[_Section]) -> None:
                     f"cascade: port {port!r} occurs in blocks {seen[port]} and "
                     f"{i} and is not a section's. To join two blocks at one "
                     "plane, give the ports WavePort.kept_modes(...) and a "
-                    "section of length 0: sections={'name': 0.0}."
+                    "section of length 0: sections={'name': 0.0}. For copies "
+                    "of one block, rename the ports of each copy: "
+                    '(block, {"top": "j1"}).'
                 )
             seen[port] = i
     surfaces: dict[str, int] = {}
