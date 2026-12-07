@@ -32,7 +32,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, overload
+from typing import TYPE_CHECKING, Any, overload
 
 import jax
 import jax.numpy as jnp
@@ -299,7 +299,7 @@ class _PowerFlowKernel(RoleKernel):
     rank's piece, the outputs agreed, and the pullback a rank's part of a load.
     """
 
-    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
+    pieces = frozenset({"coefficients"})
 
     def __init__(
         self,

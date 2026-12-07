@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import jax
 import numpy as np
@@ -87,7 +87,7 @@ class RoleKernel:
     ``output_specs``, ``forward`` and ``backward``.
     """
 
-    pieces: ClassVar[frozenset[str]] = frozenset()
+    pieces: frozenset[str] = frozenset()
     comm = None
     roles: dict[str, Role]
 

@@ -197,10 +197,28 @@ def power_flow(field: Field, side: SideSpec, model: Model) -> float:
 def local_coefficients(e: np.ndarray, op: DrivenOperator, comm: Any) -> np.ndarray:
     """A field's coefficients on ``op``'s space: under ranks, its piece unpadded.
 
-    A rank's piece is padded to one width on every rank; its first
-    ``op.space.ndof`` entries are this rank's DOFs.
+    A rank's piece is padded to one width on every rank (the largest rank's
+    ``op.space.ndof``); its first ``op.space.ndof`` entries are this rank's DOFs.
+    The width is checked before the cut, so that coefficients of another model
+    cannot pass as an over-long piece.
+
+    Raises:
+        ValueError: The piece is not that width (the same on every rank).
     """
-    return e if comm is None else e[: op.space.ndof]
+    if comm is None:
+        return e
+    from gfem import _mpi
+
+    width = _mpi.agree_max(comm, int(op.space.ndof))
+    if e.shape[0] != width:
+        raise _mpi.agreed(
+            ValueError(
+                f"The field has {e.shape[0]} coefficients but the model's "
+                f"driven space has {width} DOFs on its widest rank: the field "
+                "was not solved on this model."
+            )
+        )
+    return e[: op.space.ndof]
 
 
 def surface(field: Field, side: SideSpec, model: Model) -> Surface:
@@ -412,6 +430,8 @@ def check_size(e: np.ndarray, op: DrivenOperator, order: int) -> None:
         ValueError: Another number of DOFs.
     """
     if e.shape[0] != op.space.ndof:
+        # one process: a rank's piece is cut to its DOFs, so the width check
+        # that every rank agrees on is in `local_coefficients`
         raise ValueError(
             f"The field has {e.shape[0]} coefficients but the model's order-"
             f"{order} driven space has {op.space.ndof} DOFs: the field "
@@ -426,7 +446,10 @@ def check_nodes(field: Field, model: Model) -> None:
         ValueError: They differ.
     """
     if not np.array_equal(np.asarray(field.mesh.nodes), np.asarray(model.mesh.nodes)):
-        raise _other_mesh()
+        # replicated nodes: every rank raises
+        from gfem import _mpi
+
+        raise _mpi.agreed(_other_mesh())
 
 
 def check_nodes_at_values(field: Field, model: Model) -> None:

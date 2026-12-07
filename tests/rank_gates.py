@@ -27,7 +27,10 @@ where $A \ge \sum |\text{terms}|$ bounds the absolute values of the terms
   form and $q p$ for a mean, with $q$ quadrature points and $p$ local DOFs;
 - $A$ depends on the family. A non-negative quadratic has
   $A = p\,|m|$, the factor $p$ covering cancellation inside the hierarchical
-  basis. Each test states its own $A$.
+  basis. Each test states its own $A$. This $A = p|m|$ is a heuristic bound
+  for the cancellation inside an element's hierarchical basis, not the
+  rigorous Higham $A$: it was chosen with the spec and checked against the
+  errors observed on ranks.
 
 An element-wise output has no sum over $N$ and no rank sum (every element has
 one holder, so the reduce adds exact zeros), and is gated at

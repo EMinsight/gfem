@@ -23,7 +23,7 @@ import dataclasses
 import importlib
 import math
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
@@ -574,7 +574,7 @@ class _FarFieldKernel(RoleKernel):
     """
 
     name = "gfem.far_field"
-    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
+    pieces = frozenset({"coefficients"})
 
     def __init__(
         self,

@@ -210,7 +210,7 @@ class _HeatKernel(RoleKernel):
         self.order = order
         p = len(field_defs)
         # each field's coefficients are a rank's piece: only their shapes agree
-        self.pieces = frozenset(f"coefficients[{i}]" for i in range(p))  # ty: ignore[invalid-attribute-access]
+        self.pieces = frozenset(f"coefficients[{i}]" for i in range(p))
         self.output_specs = {
             "tetrahedra_re": jax.ShapeDtypeStruct((n_tetrahedra, p, p), jnp.float64),
             "tetrahedra_im": jax.ShapeDtypeStruct((n_tetrahedra, p, p), jnp.float64),
@@ -231,9 +231,12 @@ class _HeatKernel(RoleKernel):
             columns.append(np.asarray(field.coefficients))
             omegas.append(float(np.real(np.asarray(field.omega))))
         if any(w != omegas[0] for w in omegas):
-            raise ValueError(
-                "The fields have different frequencies: the loss matrices "
-                "couple fields of one frequency only."
+            # the fields' frequencies are replicated: every rank raises
+            raise _mpi.agreed(
+                ValueError(
+                    "The fields have different frequencies: the loss matrices "
+                    "couple fields of one frequency only."
+                )
             )
         key = design_key(values, self.model_def[1]) + np.float64(omegas[0]).tobytes()
         if self._cached is None or self._cached[0] != key:

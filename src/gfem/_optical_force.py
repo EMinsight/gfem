@@ -22,13 +22,13 @@ inputs the measurement reads are known then:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem import _pml
+from gfem import _mpi, _pml
 from gfem._adjoint.measure import measure
 from gfem._checks import is_traced
 from gfem._field_kernels import (
@@ -143,7 +143,7 @@ class _OpticalForceKernel(RoleKernel):
     rank's piece, the outputs agreed, and the pullback a rank's part of a load.
     """
 
-    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
+    pieces = frozenset({"coefficients"})
     name = "gfem.optical_force"
     output_specs = {"force": _VECTOR, "torque": _VECTOR, "centroid": _VECTOR}  # noqa: RUF012
 
@@ -175,7 +175,9 @@ class _OpticalForceKernel(RoleKernel):
         key = design_key(values, self.model_def[1])
         key += np.ascontiguousarray(values["omega"]).tobytes()
         if self._cached is None or self._cached[0] != key:
-            where = of.shell(field, self.body, model)
+            # the body and the mesh are replicated: every rank raises
+            with _mpi.raised_together(ValueError):
+                where = of.shell(field, self.body, model)
             stress = of.build(
                 field,
                 model,

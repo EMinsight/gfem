@@ -29,7 +29,7 @@ the model's leaves:
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
@@ -234,7 +234,7 @@ class _EnergyKernel(RoleKernel):
     """
 
     name = "gfem.electric_energy"
-    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
+    pieces = frozenset({"coefficients"})
 
     def __init__(
         self,

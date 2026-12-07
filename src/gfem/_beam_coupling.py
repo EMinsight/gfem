@@ -382,7 +382,7 @@ class _CouplingKernel(RoleKernel):
     """
 
     name = "gfem.beam_coupling"
-    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
+    pieces = frozenset({"coefficients"})
     output_specs: ClassVar[dict[str, jax.ShapeDtypeStruct]] = {
         "coupling": jax.ShapeDtypeStruct((), jnp.complex128)
     }
