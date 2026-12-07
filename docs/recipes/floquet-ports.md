@@ -317,7 +317,8 @@ k_te = uniaxial.bloch_wave_vector(
 
 - An absorbing medium (`tan_delta`, `conductivity`, complex $\varepsilon$, a
   permittivity law) has ports you read, never excite; $|S|^2$ is the power
-  entering it.
+  entering it. A kept order (`allow_evanescent`, below) is the exception: it
+  can be excited there.
 - A `background=` with an interface beyond a face is that face's exterior; ports
   report in its outermost layer, where it begins. The face's region must equal
   the layer it lies in.
@@ -332,6 +333,11 @@ evanescent orders ({doc}`mode-cascade`, "Periodic stacks"). Declare them with
 {term}`kept order` is a pseudo-wave where it does not propagate: it carries no
 power, `z_ref` is NaN there, and the power outputs (`power_balance`,
 efficiencies) skip those rows. Read S at the propagating orders only.
+
+A kept port has offset 0 and no layered exterior. The power outputs refuse it
+on an absorbing face (there an order's power is not the squared modulus of its
+pseudo-wave), and `effective_medium`, `cell_response`, `angle_sweep` and the
+emissivity refuse a model that has one: build plain ports for those.
 
 ## Check your results
 

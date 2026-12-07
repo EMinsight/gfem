@@ -162,6 +162,9 @@ def dtn_lambda(
     return lam, infinite
 
 
+_EPS = float(np.finfo(float).eps)
+
+
 def reference_impedance(xp: Any, lam: Any, infinite: Any, k0: Any) -> tuple[Any, Any]:
     r"""The admittance :math:`Y=\lambda/(i\omega\mu_0)` and where a row reads it.
 
@@ -450,8 +453,14 @@ def _kept_pseudo_waves(
     root = xp.sqrt(area * y_safe / 2 + 0j)
     row_k = xp.where(live, root / area, 0.0)
     load_k = xp.where(live, 2 * xp.where(infinite, 0.0, lam) / root, 0.0)
-    # a real reference impedance exists only where Y is real and positive
-    real = live & (xp.imag(y) == 0) & (xp.real(y) > 0)
+    # A real reference impedance exists only where Y is real and positive. Y is
+    # real in exact arithmetic wherever lambda is real or imaginary (a lossless
+    # medium), but its imaginary part is computed through a complex division
+    # and products whose zero parts another platform's complex arithmetic may
+    # round to a few ulp of |Y|: a part within 8 eps |Y| (a few operations of
+    # one rounding each, doubled for the two parts) is that round-off, and a
+    # loss that small moves nothing a reference impedance is used for.
+    real = live & (xp.abs(xp.imag(y)) <= 8 * _EPS * xp.abs(y)) & (xp.real(y) > 0)
     z_k = xp.where(real, 1 / y_safe, xp.nan)
     return (
         xp.where(kept, row_k, row),

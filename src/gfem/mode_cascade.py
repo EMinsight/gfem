@@ -211,10 +211,11 @@ def cascade(
     and agree on the sign. The join works inside `jax.jit`, `jax.vmap` and
     `jax.grad` with a traced :math:`d`; under `jax.jit` only the traced
     quantities (the thicknesses) must be computed inside the function, blocks
-    closed over from outside work. A cell keeps its own model coordinates: there is no lateral
-    phase between two cells, so a spacer does not shift one cell against the
-    other; for a lateral shift of one cell, solve it with that shift in its
-    model. The result is accurate at any section length, 0 included: an order
+    closed over from outside work. A cell keeps its own model coordinates:
+    there is no lateral phase between two cells, so a spacer does not shift one
+    cell against the other; for a lateral shift of one cell, solve it with that
+    shift in its model. The result is accurate at any section length, 0
+    included: an order
     that both blocks drop couples them by at most ``floquet_order_tolerance``;
     a face close to the structure keeps many orders.
 

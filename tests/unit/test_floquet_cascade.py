@@ -554,7 +554,9 @@ def test_a_joined_port_that_does_not_read_is_refused(pair):
     a, b, _ = pair
     never = np.zeros_like(np.asarray(b.diffraction_orders["gap@1"].propagating))
     # the message names the frequency where the order is not read
-    _join_fails(a, _edit(b, "gap@1", reads=never), rf"does not read.* at {re.escape(hertz(F0))}")
+    _join_fails(
+        a, _edit(b, "gap@1", reads=never), rf"does not read.* at {re.escape(hertz(F0))}"
+    )
 
 
 def test_a_different_bloch_wave_vector_is_refused(pair):

@@ -2271,14 +2271,7 @@ def order_table(
         if face.stack is not None:
             face.stack.require_lengths()
             layers = (face.stack.values(f), np.asarray(face.stack.thickness))
-        kept_mask = None
-        if any(p.allow_evanescent for p in ports):
-            kept_mask = np.zeros((len(orders), 2), bool)
-            for p in ports:
-                if p.allow_evanescent:
-                    kept_mask[
-                        orders.index(p.order), POLARIZATIONS.index(p.polarization)
-                    ] = True
+        kept_mask = kept_order_mask(orders, ports)
         exterior = exterior_scalars(
             np,
             *inputs[:-1],
@@ -2287,13 +2280,13 @@ def order_table(
             thickness=None if layers is None else layers[1],
             kept=kept_mask,
         )
-        kept = set(truncation.orders)
+        modelled = set(truncation.orders)
         out[surface] = SurfaceOrders(
             face=face,
             ports=ports,
             truncation=truncation,
             rows=rows,
-            modelled=np.array([o in kept for o in orders]),
+            modelled=np.array([o in modelled for o in orders]),
             lam=exterior.lam_in,
             infinite=exterior.infinite,
             impedance=exterior.z_ref,
@@ -2303,6 +2296,25 @@ def order_table(
             kept=kept_mask,
         )
     return out
+
+
+def kept_order_mask(
+    orders: Sequence[tuple[int, int]], ports: Sequence[FloquetPort]
+) -> np.ndarray | None:
+    """``(len(orders), 2)`` bool of the kept (order, polarization) ports, or ``None``.
+
+    ``None`` when no port keeps its order (``allow_evanescent``); the columns
+    follow `POLARIZATIONS`.
+    """
+    if not any(p.allow_evanescent for p in ports):
+        return None
+    mask = np.zeros((len(orders), 2), bool)
+    for p in ports:
+        if p.allow_evanescent:
+            mask[list(orders).index(p.order), POLARIZATIONS.index(p.polarization)] = (
+                True
+            )
+    return mask
 
 
 def _with_kept_orders(  # noqa: PLR0917

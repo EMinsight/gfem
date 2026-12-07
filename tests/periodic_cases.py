@@ -937,8 +937,9 @@ def airy(
     thicknesses the port distances; mu_r = 1). The wave comes from the top
     with tangential wave number ``kt`` (rad/m). S11 is the tangential-E
     reflection coefficient at the top plane; S21 the tangential-E
-    transmission at the bottom plane times sqrt(Z_top / Z_bottom), the
-    power-normalized entry of `gfem.conventions` (e^{+iωt}).
+    transmission at the bottom plane times :math:`\sqrt{Z_\mathrm{top}/
+    Z_\mathrm{bottom}}`, the power-normalized entry of `gfem.conventions`
+    (:math:`e^{+i\omega t}`).
 
     Each medium's normal wave number is :math:`k_z=-i\gamma`, with
     :math:`\gamma=\sqrt{k_t^2-k_0^2\varepsilon}` the principal root

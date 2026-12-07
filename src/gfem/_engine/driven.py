@@ -4796,15 +4796,7 @@ class DrivenRule:
             kappa = _floquet.in_plane_norm(
                 r.wave_vector @ frame[0], r.wave_vector @ frame[1], jnp
             )
-            kept = None
-            if any(q.allow_evanescent for q in ports):
-                kept = np.zeros((len(orders), 2), bool)
-                for q in ports:
-                    if q.allow_evanescent:
-                        kept[
-                            orders.index(q.order),
-                            _floquet.POLARIZATIONS.index(q.polarization),
-                        ] = True
+            kept = _floquet.kept_order_mask(orders, ports)
             scalars = exterior_scalars(
                 jnp,
                 kappa,

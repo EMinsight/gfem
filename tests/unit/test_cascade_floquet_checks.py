@@ -29,9 +29,9 @@ def _end(kappa):
 
 
 def _check(ka, kb):
-    sec = mc._Section("s", 0, 1, 1, floquet=True)  # noqa: SLF001
+    sec = mc._Section("s", 0, 1, 1, floquet=True)
     blocks = [_end(ka), _end(kb)]
-    mc._check_order_values(blocks, sec, K0)  # noqa: SLF001
+    mc._check_order_values(blocks, sec, K0)
 
 
 def test_round_off_in_a_zero_wave_vector_is_not_a_mismatch():

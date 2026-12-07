@@ -755,7 +755,7 @@ def refuse_kept_model(model: Any, who: str, why: str) -> None:
 
 
 def _check_kept_power(cell: Cell) -> None:
-    """Raise for a kept port on an absorbing face: ``|b|^2`` is not its power."""
+    r"""Raise for a kept port on an absorbing face: :math:`|b|^2` is not its power."""
     for name in kept_ports(cell):
         surface = cell.info[name].surface
         if cell.face(surface).exterior_may_absorb:
@@ -1174,7 +1174,9 @@ def efficiencies(
             inconsistent sequence; a kept port (``allow_evanescent``) on an
             absorbing face, or an incident kept order that does not propagate
             at every frequency.
-        NonDifferentiableError: ``polarization`` is traced.
+        NonDifferentiableError: ``polarization`` is traced, or the incident
+            order is a kept one (``allow_evanescent``) on a wave vector traced
+            by JAX, so that whether it propagates cannot be checked.
     """
     who = "efficiencies"
     cell = cell_of(result, model, who)
@@ -1294,6 +1296,8 @@ def power_balance(
             absorbing medium or layers, the modelled orders follow a value
             traced by JAX (the wave vector, the frequency, the half-space
             medium or an exterior plane), so the result does not hold them.
+            An incident kept order (``allow_evanescent``) on a wave vector
+            traced by JAX, so that whether it propagates cannot be checked.
 
     Under `jax.jit` with traced diffraction orders (a traced wave vector, or a
     result passed in as an argument) or a traced half-space medium, the

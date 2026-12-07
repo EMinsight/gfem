@@ -22,20 +22,20 @@ solved.
 Each Floquet port reads its order's coefficient ``c_o = vᴴ (P x) / A`` and
 is fed by the load ``2 λ_q Pᴴ v_q``, scaled to power waves: an
 order carries ``|c|² A / (2 Z_o)`` through one cell, so the load is
-multiplied by ``sqrt(2 Z_q / A)`` (1 W incident) and the row by
-``sqrt(A / (2 Z_p))``. A row reads exactly 0 where its order carries no power
+multiplied by :math:`\sqrt{2 Z_q/A}` (1 W incident) and the row by
+:math:`\sqrt{A/(2 Z_p)}`. A row reads exactly 0 where its order carries no power
 across the face (:math:`\mathrm{Re}\,Y=0`: where it does not propagate in a
 lossless medium),
 its ``z_ref`` is the order's wave impedance (complex in an absorbing medium, NaN
-there) and its de-embedding ``exp(gamma offset)`` (1 there). In an absorbing
-medium an order carries power even when it does not propagate, so the row
-factor is ``sqrt(A Re Y / 2) / A`` and ``z_ref`` is ``1 / Y``.
+there) and its de-embedding :math:`e^{\gamma\,\mathrm{offset}}` (1 there). In an
+absorbing medium an order carries power even when it does not propagate, so the row
+factor is :math:`\sqrt{A\,\mathrm{Re}\,Y/2}/A` and ``z_ref`` is :math:`1/Y`.
 
 A port that keeps its order (``allow_evanescent``) reads the reciprocal
 pseudo-wave instead, on the principal root wherever the order's gamma is not
-0: the row is ``sqrt(A Y / 2) / A`` and the load ``2 λ / sqrt(A Y / 2)``
+0: the row is :math:`\sqrt{AY/2}/A` and the load :math:`2\lambda/\sqrt{AY/2}`
 (complex where the order is evanescent or the medium absorbs), so that the
-direct term is 1 and S obeys Bloch reciprocity. ``z_ref`` is ``1 / Y`` only
+direct term is 1 and S obeys Bloch reciprocity. ``z_ref`` is :math:`1/Y` only
 where ``Y`` is real and positive (lossless propagation) and NaN elsewhere,
 the de-embedding is 1 (such a port takes no offset), and the engine models
 the order of every kept port whatever the truncation rule keeps. Such a port

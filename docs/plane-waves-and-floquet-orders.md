@@ -318,8 +318,9 @@ with the row factor $\sqrt{A\,\mathrm{Re}\,Y / 2}\,/A$ for a cell of area $A$, s
 $|S|^2$ is the power that crosses its reference plane. In an absorbing medium
 ($\mathrm{Im}\,k^2 < 0$, a metal with $\mathrm{Re}\,\varepsilon < 0$ included)
 $Y$ and $Z$ are complex and every order with $\mathrm{Re}\,Y > 0$ is read,
-evanescent ones too. Such a port is never excited: the wave incident from
-infinity in an absorbing medium grows without bound.
+evanescent ones too. Such a port is never excited, except a kept order (`allow_evanescent`, which
+reads a pseudo-wave instead of a power wave): the wave incident from infinity
+in an absorbing medium grows without bound.
 
 **An exterior stack.** Layers of the model's `Background` beyond the face
 carry the half-space medium's $\lambda$ back to the face by the Rouard
