@@ -29,7 +29,7 @@ Results and files:
 
 Distributed solves:
 
-- **Measurements across ranks.** `gfem.region_mean`, `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`, `gfem.electromagnetic_heating`, `gfem.optical_force` and `gfem.electro_optic_shift` are collective calls on a distributed solve's fields, with gradients ({doc}`../recipes/distributed-solve`).
+- **Measurements across ranks.** `gfem.region_mean`, `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`, `gfem.electromagnetic_heating`, `gfem.optical_force` and `gfem.electro_optic_shift` are collective calls on a distributed solve's fields, with gradients, and `gfem.shape.cad_morph` runs under a launcher ({doc}`../recipes/distributed-solve`).
 - **BDDC's coarse problem follows the nodes.** With `bddc_gmres` on the MPI PETSc
   stack, it takes about seven ranks per node, so fewer ranks per node no longer
   shrink it; 28 ranks per node is unchanged ({doc}`../recipes/distributed-solve`).

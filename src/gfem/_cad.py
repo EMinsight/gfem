@@ -16,11 +16,19 @@ import tempfile
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 
-from gfem.mesh import _TRI_MID_FROM_MESHIO, LENGTH_UNITS, Mesh, _read_gmsh
+from gfem import _mpi
+from gfem.mesh import (
+    _TRI_MID_FROM_MESHIO,
+    LENGTH_UNITS,
+    Mesh,
+    _bcast_topology,
+    _read_gmsh,
+)
 
 #: Debian/Ubuntu packages the PyPI gmsh wheel loads at import (OpenGL and X11).
 _APT_PACKAGES = "libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1"
@@ -581,6 +589,67 @@ def build_cad(
         dim=dim,
         slide_triangles=lookup[triangles],
         slide_midnodes=None if triangle_mids is None else lookup[triangle_mids],
+        size=size,
+        steps=steps,
+        scale=scale,
+    )
+
+
+def build_cad_on_rank_0(
+    comm: Any,
+    build: Callable[..., object],
+    p0: Mapping[str, float],
+    length_unit: str,
+    step: Mapping[str, float] | None = None,
+    *,
+    curved: bool = False,
+) -> CadMesh:
+    """`build_cad` on rank 0 alone, its result the same bits on every rank.
+
+    Only rank 0 imports gmsh. One of the errors `build_cad` documents is raised
+    on every rank; anything else ends the job with rank 0's traceback. Every
+    rank must call this with the same arguments, and ``curved`` is False: a
+    curved mesh has no distributed solve.
+
+    Args:
+        comm: The resolved communicator, or ``None`` on one process, where this
+            is `build_cad`.
+        build: As in `build_cad`; only rank 0 calls it.
+        p0: As in `build_cad`.
+        length_unit: As in `build_cad`.
+        step: As in `build_cad`.
+        curved: As in `build_cad`.
+    """
+    if comm is None:
+        return build_cad(build, p0, length_unit, step, curved=curved)
+    built: list[CadMesh] = []
+
+    def compute() -> dict[str, np.ndarray]:
+        cad = build_cad(build, p0, length_unit, step, curved=curved)
+        built.append(cad)
+        return {
+            "velocity": cad.velocity,
+            "dim": cad.dim,
+            "slide_triangles": cad.slide_triangles,
+        }
+
+    arrays = _mpi.on_root(
+        comm, compute, results=(ValueError, TypeError, ImportError, OSError)
+    )
+    root = built[0] if built else None
+    scalars = comm.bcast(
+        None if root is None else (root.size, root.steps, root.scale), root=0
+    )
+    topology = _bcast_topology(comm, None if root is None else root.mesh._topology)  # noqa: SLF001
+    if root is not None:
+        return root
+    size, steps, scale = scalars
+    return CadMesh(
+        mesh=Mesh(jnp.asarray(topology.imported_nodes), topology),
+        velocity=arrays["velocity"],
+        dim=arrays["dim"],
+        slide_triangles=arrays["slide_triangles"],
+        slide_midnodes=None,
         size=size,
         steps=steps,
         scale=scale,

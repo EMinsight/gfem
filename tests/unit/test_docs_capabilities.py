@@ -686,6 +686,7 @@ def test_no_guard_key_is_left():
 def test_the_lifted_calls_have_no_row(derived):
     features = {r["feature"] for r in derived["refusals"]}
     assert not features & {
+        "cad_morph",
         "dissipated_power",
         "eigenmode",
         "element_mean",
