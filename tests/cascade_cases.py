@@ -688,7 +688,7 @@ def floquet_ported(
     frequency: float,
     wave_vector,
     *,
-    exposed: str | None = None,
+    exposed: str | Sequence[str] = (),
     joined: str | None = None,
     facing: tuple[gfem.Model, str] | None = None,
     section: str = "gap",
@@ -702,9 +702,9 @@ def floquet_ported(
     from gfem import diffraction as dif
 
     ports = []
-    if exposed is not None:
+    for surface in [exposed] if isinstance(exposed, str) else exposed:
         ports += dif.floquet_ports(
-            bare, exposed, frequency, wave_vector=wave_vector, options=FLOQUET_OPTIONS
+            bare, surface, frequency, wave_vector=wave_vector, options=FLOQUET_OPTIONS
         )
     if joined is not None:
         ports += dif.floquet_ports(
@@ -727,3 +727,102 @@ def floquet_solve(model: gfem.Model, frequency: float, wave_vector):
         gfem.Driven([frequency], excite=None, wave_vector=wave_vector),
         options=FLOQUET_OPTIONS,
     )
+
+
+def stack_eps(material: gfem.Material) -> complex:
+    """:math:`\\varepsilon_r(1 - i\\tan\\delta)` of a `gfem.Material`."""
+    return complex(material.eps_r) * (1 - 1j * (material.tan_delta or 0.0))
+
+
+#: Relative loss put on the two port media of a reference stack, so that the
+#: principal root of an evanescent order's :math:`k_z^2` lies just below the
+#: negative real axis and takes the decaying branch :math:`\mathrm{Im}\,k_z<0`
+#: that a kept port reads (`pc.airy` takes the other one). It moves
+#: :math:`k_z` of a propagating order by 5e-13 relative: far below the
+#: 1e-4 discretization errors the references are compared with.
+PORT_LOSS = 1e-12
+
+
+def flat_reference(result, layers: Sequence[tuple[complex, float]], frequency: float):
+    r"""The analytic S of a laterally uniform stack on the ports of ``result``.
+
+    ``layers`` lists ``(eps_r, thickness in m)`` from the top port plane
+    (surface "z_max") down to the bottom one ("z_min"), as `pc.airy` takes
+    them. An order of one polarization does not couple to any other, so
+    :math:`S_{pq}` is nonzero only between ports of one (order,
+    polarization): the reflection :math:`S_{11}` of the stack seen from the
+    port's own side for two ports on one face, and :math:`S_{21}` (power
+    normalized) for one port on each face. The in-plane wave number of each
+    order is read off the result's `gfem.DiffractionOrderResult`.
+    """
+    import periodic_cases as pc
+
+    names = result.s.ports
+    info = []
+    for name in names:
+        order = result.diffraction_orders[name]
+        kappa = float(np.linalg.norm(np.asarray(order.wave_vector)[0]))
+        info.append((order.order, order.polarization, order.surface == "z_max", kappa))
+    first, last = layers[0], layers[-1]
+    shaded = list(layers)
+    shaded[0] = (first[0] * (1 - 1j * PORT_LOSS), first[1])
+    shaded[-1] = (last[0] * (1 - 1j * PORT_LOSS), last[1])
+    flipped = shaded[::-1]
+    out = np.zeros((len(names), len(names)), complex)
+    for i, (oi, pi, top_i, k) in enumerate(info):
+        for j, (oj, pj, top_j, _) in enumerate(info):
+            if (oi, pi) != (oj, pj):
+                continue
+            stack = shaded if top_j else flipped  # the side the wave comes from
+            r, t = pc.airy(frequency, k, stack, pi)
+            out[i, j] = r if top_i == top_j else t
+    return out
+
+
+def join_parts(a, b, section: str, length: float):
+    r"""The pieces of the interconnection of two blocks, in NumPy.
+
+    An independent implementation of the algebra of `gfem.cascade` for one
+    frequency: the block-diagonal :math:`S`, the exposed and joined index
+    lists, and :math:`\Gamma` of the section of ``length``, built from the
+    ends' :math:`\gamma` as :math:`e^{-\gamma\ell}` with the mean of the two.
+    Returns ``(S, exposed, joined, Gamma, names)``.
+    """
+    blocks = [a, b]
+    names = [(k, p) for k, blk in enumerate(blocks) for p in blk.s.ports]
+    n = len(names)
+    s = np.zeros((n, n), complex)
+    at = 0
+    for blk in blocks:
+        m = len(blk.s.ports)
+        s[at : at + m, at : at + m] = np.asarray(blk.s.values)[0]
+        at += m
+    joined = [i for i, (_, p) in enumerate(names) if p.startswith(f"{section}@")]
+    exposed = [i for i in range(n) if i not in joined]
+    place = {names[i]: pos for pos, i in enumerate(joined)}
+    gamma = np.zeros((len(joined), len(joined)), complex)
+    ranks = sorted({p for _, p in (names[i] for i in joined)})
+    for p in ranks:
+        ga = np.asarray(a.diffraction_orders[p].gamma)[0]
+        gb = np.asarray(b.diffraction_orders[p].gamma)[0]
+        decay = np.exp(-0.5 * (ga + gb) * length)
+        gamma[place[0, p], place[1, p]] = decay
+        gamma[place[1, p], place[0, p]] = decay
+    return s, exposed, joined, gamma, names
+
+
+def join_reference(a, b, section: str, length: float):
+    """``(S_ext, mu, kappa)``: the NumPy interconnection and its two norms.
+
+    ``mu`` is :math:`\\|\\Gamma(I - S_{ii}\\Gamma)^{-1}\\|_2` and ``kappa`` is
+    :math:`\\|(I - \\Gamma S_{ii})^{-1}\\Gamma S_{ie}\\|_2`.
+    """
+    s, e, i, g, _ = join_parts(a, b, section, length)
+    see, sei = s[np.ix_(e, e)], s[np.ix_(e, i)]
+    sie, sii = s[np.ix_(i, e)], s[np.ix_(i, i)]
+    eye = np.eye(len(i))
+    inv = np.linalg.inv(eye - sii @ g)
+    s_ext = see + sei @ g @ inv @ sie
+    mu = np.linalg.norm(g @ inv, 2)
+    kappa = np.linalg.norm(np.linalg.inv(eye - g @ sii) @ g @ sie, 2)
+    return s_ext, float(mu), float(kappa)

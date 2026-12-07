@@ -11,6 +11,7 @@ stack `periodic_cases.airy`.
 """
 
 import dataclasses
+import math
 
 import cascade_cases as cc
 import jax
@@ -180,3 +181,306 @@ def test_a_result_read_back_from_a_bundle_has_no_plane(uniform, tmp_path):
     loaded = gfem.load_result(path)
     assert loaded.diffraction_orders["gap@1"]._plane is None
     assert "_plane" not in (path / "result.json").read_text()
+
+
+# --- the flat cells: U1 to U4 ---------------------------------------------------------
+
+LOSSY = gfem.Material(eps_r=2.25, tan_delta=0.05)
+GLASS_EPS = 2.25
+SLAB_EPS = 4.0
+
+
+class Flat:
+    """Two cells, their whole cell, and the stacks that `flat_reference` reads."""
+
+    def __init__(self, tmp_path_factory, name, a, b, whole, kt_face, theta, phi):  # noqa: PLR0917
+        make = lambda tag, layers: cc.floquet_cell(  # noqa: E731
+            tmp_path_factory.mktemp(f"{name}-{tag}"), layers
+        )
+        bare_a, bare_b, bare_w = make("a", a), make("b", b), make("w", whole)
+        self.kt = bare_b.bloch_wave_vector(
+            kt_face, F0, theta=math.radians(theta), phi=math.radians(phi)
+        )
+        self.a = cc.floquet_solve(
+            cc.floquet_ported(
+                bare_a,
+                F0,
+                self.kt,
+                exposed="z_min",
+                joined="z_max",
+                facing=(bare_b, "z_min"),
+            ),
+            F0,
+            self.kt,
+        )
+        self.b = cc.floquet_solve(
+            cc.floquet_ported(
+                bare_b,
+                F0,
+                self.kt,
+                exposed="z_max",
+                joined="z_min",
+                facing=(bare_a, "z_max"),
+            ),
+            F0,
+            self.kt,
+        )
+        self.w = cc.floquet_solve(
+            cc.floquet_ported(bare_w, F0, self.kt, exposed=("z_min", "z_max")),
+            F0,
+            self.kt,
+        )
+
+
+def _stack(layers):
+    """``(eps_r, thickness in m)`` of ``(material, thickness in um)`` layers."""
+    return [(cc.stack_eps(m), t * UM) for m, t in layers]
+
+
+def _u1(tmp_path_factory, kind):
+    """A = sub | slab | spacer 0.1, B = spacer 0.1 | slab | air; spacer 0.3 between."""
+    spacer = AIR if kind == "lossless" else LOSSY
+    a = [(GLASS, 0.3), (SLAB, 0.3), (spacer, 0.1)]
+    b = [(spacer, 0.1), (SLAB, 0.3), (AIR, 0.3)]
+    whole = [(GLASS, 0.3), (SLAB, 0.3), (spacer, 0.5), (SLAB, 0.3), (AIR, 0.3)]
+    flat = Flat(tmp_path_factory, f"u1-{kind}", a, b, whole, "z_max", 40, 30)
+    flat.lossless = kind == "lossless"
+    flat.length = 0.3 * UM
+    # the stacks from the top port plane down, for the blocks and the whole cell
+    flat.layers_a = _stack(a[::-1])
+    flat.layers_b = _stack(b[::-1])
+    flat.layers_w = _stack(whole[::-1])
+    flat.layers_at = lambda length: _stack(
+        [
+            (AIR, 0.3),
+            (SLAB, 0.3),
+            (spacer, 0.2 + length / UM),
+            (SLAB, 0.3),
+            (GLASS, 0.3),
+        ]
+    )
+    return flat
+
+
+@pytest.fixture(scope="module")
+def u1_lossless(tmp_path_factory):
+    return _u1(tmp_path_factory, "lossless")
+
+
+@pytest.fixture(scope="module")
+def u1_lossy(tmp_path_factory):
+    return _u1(tmp_path_factory, "lossy")
+
+
+@pytest.fixture(params=["lossless", "lossy"])
+def u1(request):
+    return request.getfixturevalue(f"u1_{request.param}")
+
+
+def _block_error(result, layers):
+    """``||S_k - Airy_k||_2`` over every port of a block."""
+    s = np.asarray(result.s.values)[0]
+    return float(np.linalg.norm(s - cc.flat_reference(result, layers, F0), 2))
+
+
+def _propagating(result):
+    return [
+        i
+        for i, p in enumerate(result.s.ports)
+        if bool(np.asarray(result.diffraction_orders[p].propagating)[0])
+    ]
+
+
+def test_two_flat_cells_and_a_spacer_are_the_whole_flat_cell(u1):
+    c = gfem.cascade([u1.a, u1.b], {"gap": u1.length})
+    s = np.asarray(c.s.values)[0]
+    names = c.s.ports
+    assert names == tuple(
+        n for blk in (u1.a, u1.b) for n in blk.s.ports if not n.startswith("gap@")
+    )
+    index = [u1.w.s.ports.index(n) for n in names]
+    whole = np.asarray(u1.w.s.values)[0][np.ix_(index, index)]
+    airy = cc.flat_reference(c, u1.layers_w, F0)
+
+    # (i) The cascade differs from the whole cell by less than half the whole
+    # cell's own error: both discretize the same stack and share its resolution
+    # error, which the cascade does not add to (ticket gate, measured below).
+    worst_whole = np.abs(whole - airy).max()
+    assert np.abs(s - whole).max() <= 0.5 * worst_whole
+
+    # (ii) First order in the blocks' errors E_k = S_k - Airy_k: dC = dE_ee +
+    # dE_ei G M S_ie + S_ei G M dE_ie + S_ei G M dE_ii G M S_ie, M = (I -
+    # S_ii G)^-1, with ||S_k|| <= 1 and mu = ||G M||, so (1 + mu)^2 max_k ||E_k||;
+    # the factor 2 holds the second order terms.
+    errors = [_block_error(u1.a, u1.layers_a), _block_error(u1.b, u1.layers_b)]
+    s_ref, mu, kappa = cc.join_reference(u1.a, u1.b, "gap", u1.length)
+    assert np.linalg.norm(s - airy, 2) <= 2 * (1 + mu) ** 2 * max(errors)
+
+    # the NumPy interconnection is the same algebra: both solve one system
+    # I - S_ii G, so they differ by its condition number times a few
+    # eps max|S| per entry; 64 eps cond covers the pivoting growth
+    parts = cc.join_parts(u1.a, u1.b, "gap", u1.length)
+    cond = np.linalg.cond(
+        np.eye(len(parts[2])) - parts[0][np.ix_(parts[2], parts[2])] @ parts[3]
+    )
+    atol = 64 * EPS * max(1.0, np.abs(parts[0]).max()) * cond
+    assert np.abs(s - s_ref).max() <= atol
+
+    if u1.lossless:
+        # (iii) power over the exposed rows: the propagating part of each
+        # block conserves power up to D_k = I - S_pp^H S_pp (discretization),
+        # the evanescent pseudo-waves carry none but take S_ep of the
+        # propagating columns; a joined mode returns through G M with norm
+        # kappa, so D_k enters twice (1 + kappa^2) and S_ep once squared.
+        defect = np.abs(1 - (np.abs(s) ** 2).sum(axis=0))
+        unitary, leak = [], 0.0
+        for blk in (u1.a, u1.b):
+            sk = np.asarray(blk.s.values)[0]
+            p = _propagating(blk)
+            e = [i for i in range(sk.shape[0]) if i not in p]
+            d = np.eye(len(p)) - sk[np.ix_(p, p)].conj().T @ sk[np.ix_(p, p)]
+            unitary.append(np.linalg.norm(d, 2))
+            leak += np.linalg.norm(sk[np.ix_(e, p)], 2) ** 2
+        assert defect.max() <= (1 + kappa**2) * max(unitary) + leak + 64 * EPS
+
+
+@pytest.fixture(scope="module")
+def u2(tmp_path_factory):
+    """Glass | air cells at 50 degrees from the glass: beyond the critical angle."""
+    a = [(GLASS, 0.3), (AIR, 0.1)]
+    b = [(AIR, 0.1), (GLASS, 0.3)]
+    whole = [(GLASS, 0.3), (AIR, 0.3), (GLASS, 0.3)]
+    flat = Flat(tmp_path_factory, "u2", a, b, whole, "z_max", 50, 0)
+    flat.layers_a = _stack(a[::-1])
+    flat.layers_b = _stack(b[::-1])
+    flat.layers_w = _stack(whole[::-1])
+    flat.layers_at = lambda length: _stack(
+        [(GLASS, 0.3), (AIR, 0.2 + length / UM), (GLASS, 0.3)]
+    )
+    return flat
+
+
+@pytest.mark.parametrize("length", [0.1, 0.3])
+def test_frustrated_total_internal_reflection_tunnels_through_the_spacer(u2, length):
+    ell = length * UM
+    c = gfem.cascade([u2.a, u2.b], {"gap": ell})
+    s = np.asarray(c.s.values)[0]
+    airy = cc.flat_reference(c, u2.layers_at(ell), F0)
+    # the orders in the air are evanescent: this is tunnelling, not propagation
+    assert not np.asarray(u2.a.diffraction_orders["gap@1"].propagating).any()
+    assert np.abs(airy).max() > 0.5
+
+    # (i) at the whole cell's 0.1 um spacer
+    if length == 0.1:
+        index = [u2.w.s.ports.index(n) for n in c.s.ports]
+        whole = np.asarray(u2.w.s.values)[0][np.ix_(index, index)]
+        airy_w = cc.flat_reference(c, u2.layers_w, F0)
+        assert np.abs(s - whole).max() <= 0.5 * np.abs(whole - airy_w).max()
+
+    # (ii) as for the flat cells
+    errors = [_block_error(u2.a, u2.layers_a), _block_error(u2.b, u2.layers_b)]
+    _, mu, _ = cc.join_reference(u2.a, u2.b, "gap", ell)
+    assert np.linalg.norm(s - airy, 2) <= 2 * (1 + mu) ** 2 * max(errors)
+
+    # Power over the glass rows. The analytic S is unitary on them (lossless,
+    # the glass ports carry all the power) up to round-off, 64 eps, so by
+    # |sum |C|^2 - sum |A|^2| <= sum (|C| + |A|) |C - A| per column.
+    defect = np.abs(1 - (np.abs(s) ** 2).sum(axis=0))
+    bound = ((np.abs(s) + np.abs(airy)) * np.abs(s - airy)).sum(axis=0) + 64 * EPS
+    assert (defect <= bound).all()
+
+
+SWEEP = np.linspace(0.0, 0.5 * UM, 16)  # includes 0: the blocks joined directly
+
+
+@pytest.fixture(params=["u1_lossless", "u1_lossy", "u2"])
+def sweep_case(request):
+    return request.getfixturevalue(request.param)
+
+
+def test_a_thickness_sweep_is_one_trace_and_no_solve(sweep_case, monkeypatch):
+    case = sweep_case
+    traces = []
+
+    def spectrum(ell):
+        traces.append(1)  # runs once per trace, never per call of the compiled one
+        return gfem.cascade([case.a, case.b], {"gap": ell}).s.values
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("the sweep must not solve")
+
+    monkeypatch.setattr(gfem, "solve", boom)
+    sweep = jax.jit(jax.vmap(spectrum))
+    batch = jnp.asarray(SWEEP)
+    got = np.asarray(sweep(batch))
+    np.asarray(sweep(batch[::-1]))  # a second batch of the same shape
+    assert len(traces) == 1
+
+    eager = np.stack([np.asarray(spectrum(jnp.asarray(x))) for x in SWEEP])
+    # the same solve of I - S_ii G in two compilations (a batched LU under jit
+    # against one LU each): they differ by the condition number times a few eps
+    # max|S|, 64 eps covers the pivoting growth; the worst length sets cond
+    conds, scale = [], 0.0
+    for x in SWEEP:
+        s, _, i, g, _ = cc.join_parts(case.a, case.b, "gap", float(x))
+        conds.append(np.linalg.cond(np.eye(len(i)) - s[np.ix_(i, i)] @ g))
+        scale = max(scale, np.abs(s).max())
+    atol = 64 * EPS * max(1.0, scale) * max(conds)
+    assert np.abs(got - eager).max() <= atol
+
+    # every point is an Airy stack within the blocks' own error, (ii) of U1
+    errors = max(
+        _block_error(case.a, case.layers_a), _block_error(case.b, case.layers_b)
+    )
+    for x, s in zip(SWEEP, got, strict=True):
+        c = gfem.cascade([case.a, case.b], {"gap": float(x)})
+        airy = cc.flat_reference(c, case.layers_at(float(x)), F0)
+        _, mu, _ = cc.join_reference(case.a, case.b, "gap", float(x))
+        assert np.linalg.norm(s[0] - airy, 2) <= 2 * (1 + mu) ** 2 * errors
+
+
+@pytest.mark.parametrize(
+    ("name", "row", "column", "length"),
+    [
+        ("u1_lossless", "z_max (0, 0) TM", "z_max (0, 0) TM", 0.3),
+        ("u1_lossy", "z_max (0, 0) TM", "z_max (0, 0) TM", 0.3),
+        ("u2", "z_max (0, 0) TM", "z_min (0, 0) TM", 0.1),
+        ("u2", "z_max (0, 0) TM", "z_min (0, 0) TM", 0.3),
+    ],
+)
+def test_the_thickness_gradient_is_the_fourth_order_difference_of_the_cascade(
+    request, name, row, column, length
+):
+    case = request.getfixturevalue(name)
+    assert row in case.b.s.ports or row in case.a.s.ports
+
+    def power(ell):
+        c = gfem.cascade([case.a, case.b], {"gap": ell})
+        s = c.s.values[0]
+        return jnp.abs(s[c.s.ports.index(row), c.s.ports.index(column)]) ** 2
+
+    # the fastest exponent of the joined orders sets the scale of f(ell)
+    gamma_max = max(
+        float(np.abs(np.asarray(o.gamma)).max())
+        for blk in (case.a, case.b)
+        for n, o in blk.diffraction_orders.items()
+        if n.startswith("gap@")
+    )
+    h = 0.02 / gamma_max
+    ell = length * UM
+    grid = ell + h * np.arange(-2, 3)
+    f = np.array([float(power(jnp.asarray(x))) for x in grid])
+    fd4 = (f[0] - 8 * f[1] + 8 * f[3] - f[4]) / (12 * h)
+    grad = float(jax.grad(power)(jnp.asarray(ell)))
+
+    # f is a sum of exponentials e^(-g ell) with |g| <= 2 gamma_max (a power
+    # is a product of two amplitudes), so |f^(5)| <= (2 gamma_max)^5 max|f| and
+    # the four-point central difference has truncation h^4 |f^(5)| / 30
+    # = 2 gamma_max (2 gamma_max h)^4 / 30 max|f| = 2 gamma_max 8.5e-8 max|f|
+    # at 2 gamma_max h = 0.04. The stencil weights sum to 1.5 in absolute
+    # value, so the round-off of the values is 1.5 eps max|f| / h. The factor 4
+    # covers the unit-roundoff slack of the cascade's own solve in f (the
+    # gradient is exact up to a few eps) and the max over the stencil.
+    gate = 4 * (8.5e-8 * 2 * gamma_max + 1.5 * EPS / h) * np.abs(f).max()
+    assert abs(grad - fd4) <= gate
+    assert abs(grad) > 100 * gate  # the gate is tight: a real derivative
