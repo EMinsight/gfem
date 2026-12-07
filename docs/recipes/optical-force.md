@@ -266,8 +266,8 @@ coordinates and the materials of the stress shell do not.
 - **Sheets on the body or off it**: a {py:obj}`gfem.Conductor` or
   {py:obj}`gfem.Impedance` touching the body without lying on it is refused.
 - **Total fields only**: of an incident-field column the total field is read.
-- **One process, no refinement**: a field across MPI ranks and an objective
-  classified for {py:obj}`gfem.refine_mesh` are refused.
+- **No refinement**: an objective classified for {py:obj}`gfem.refine_mesh` is
+  refused. A field across MPI ranks is measured as a collective call.
 - **No gradient through the geometry or the shell**: node coordinates, a
   {py:obj}`gfem.MaterialField` in the shell and the coordinates of an adaptive
   sweep's field raise {py:obj}`gfem.NonDifferentiableError`; design the body with a

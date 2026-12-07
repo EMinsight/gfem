@@ -46,9 +46,7 @@ LIMITS = {
     "Total fields only": (
         "test_the_layer_and_the_parts_of_an_incident_column_are_refused",
     ),
-    "One process, no refinement": (
-        "test_a_distributed_field_the_recorder_and_a_2d_mesh_are_refused",
-    ),
+    "No refinement": ("test_the_recorder_and_a_2d_mesh_are_refused",),
     "No gradient through the geometry or the shell": (
         "test_the_node_coordinates_and_the_shell_material_raise_by_name",
     ),
