@@ -509,6 +509,58 @@ FAMILIES["optical_force"] = _optical_force_row
 MODE_FAMILIES["optical_force"] = _optical_force_mode_row
 
 
+def _refusal(comm, call):
+    """What ``call()`` raised, on every rank: ``(class name, message)`` per rank."""
+    try:
+        call()
+    except Exception as err:  # noqa: BLE001
+        outcome = (type(err).__name__, str(err))
+    else:
+        outcome = None
+    return comm.allgather(outcome)
+
+
+def _refusals(ctx):
+    """Documented user errors raise on every rank; none of them ends the job.
+
+    The checks read replicated data, so all ranks raise together. The two calls
+    reuse the launch's field: a body that selects no element, and
+    coefficients of another model's width (a longer piece than the model's).
+    """
+    import dataclasses
+
+    import jax.numpy as jnp
+
+    def empty_body():
+        return gfem.optical_force(
+            ctx.driven.piece, lambda c: np.zeros(len(c), bool), model=ctx.driven.model
+        )
+
+    def another_width():
+        piece = ctx.driven.piece
+        longer = jnp.concatenate([jnp.asarray(piece.coefficients), jnp.zeros(5)])
+        other = dataclasses.replace(piece, coefficients=longer)
+        return gfem.optical_force(other, "block", model=ctx.driven.model)
+
+    return {
+        "empty body": _refusal(ctx.comm, empty_body),
+        "another width": _refusal(ctx.comm, another_width),
+    }
+
+
+FAMILIES["refusals"] = _refusals
+
+
+@pytest.mark.parametrize("name", ["empty body", "another width"])
+def test_a_user_error_raises_on_every_rank_without_ending_the_job(at_4, name):
+    outcomes = at_4["refusals"][name]
+    print(f"refusal, {name}: {outcomes[0]}")  # noqa: T201
+    assert len(outcomes) == 4
+    assert all(o is not None and o[0] == "ValueError" for o in outcomes), outcomes
+    # one message: the ranks raised together, from replicated data
+    assert len(set(outcomes)) == 1, outcomes
+
+
 def _print_force(name, row):
     for key in ("force", "torque", "coefficient cotangent", "omega cotangent"):
         if key in row:
@@ -1553,22 +1605,35 @@ def test_mean_coefficient_cotangents_pair_as_one_process(request, ranks):
 # of $p$. Along $d$, $f(t) = J(p_0 + t d)$ is smooth, and the fourth-order central
 # difference of `finite_differences` has two errors, relative to $f'$:
 #
-# - truncation $h^4 f^{(5)} / (30 f')$. Along a direction the successive
-#   derivatives shrink by one factor, $\kappa = f^{(3)}/f' \approx f^{(5)}/f^{(3)}$,
-#   and the second-order difference, which the test prints beside the fourth-order
-#   one, differs from $f'$ by $e_2 = h^2 \kappa / 6$. So the truncation is
-#   $h^4 \kappa^2 / 30 = 1.2\, e_2^2$. The observed $e_2$ is below $10^{-6}$ at
-#   $h = 2 \times 10^{-2}$, hence a truncation below $10^{-11}$;
+# - truncation $h^4 f^{(5)} / (30 f')$. Assume the successive derivatives shrink
+#   by one factor along the direction, $\kappa = f^{(3)}/f' \approx f^{(5)}/f^{(3)}$.
+#   The second-order difference, which the test prints beside the fourth-order
+#   one, differs from $f'$ by $e_2 = h^2 \kappa / 6$ (relative), so the truncation
+#   is $h^4 \kappa^2 / 30 = 1.2\, e_2^2$. The assumption fails at worst for a
+#   function dominated by one pole at distance $R$ from the base point, where
+#   $f^{(n)} \propto n!/R^{n+1}$: then $f^{(5)}/f^{(3)} = 20/R^2$ against
+#   $f^{(3)}/f' = 6/R^2$, $e_2 = h^2/R^2$ and the truncation is $4 h^4/R^4 = 4 e_2^2$.
+#   Either way it is at most $4 e_2^2$, and it is at most $10^{-8}$, two decades
+#   under the gate, when $e_2 \le 5 \times 10^{-5}$, the level `_END_TO_END_E2` the
+#   test asserts on the printed $e_2$ (observed below $10^{-6}$ at
+#   $h = 2 \times 10^{-2}$, a truncation below $4 \times 10^{-12}$);
 # - round-off $1.5\,\delta |f| / (h |f'|)$, where $\delta$ is the noise of a
-#   sample. The solver stops at `tolerance` $10^{-12}$ and each sample solves alone
-#   (`_alone`), so $\delta \le 10^{-12}$. Here $|f|/|f'|$ is about $10^2$ ($f \approx
-#   0.1$, $f' \approx 10^{-3}$), so the round-off is below $10^{-8}$.
+#   sample relative to $|f|$. The solver's iterative error is the same smooth
+#   function of $p$ at every sample (each solves alone, `_alone`) and cancels, so
+#   $\delta$ is the non-smooth part of $J$ in $p$, about $10^{-15}$ (see
+#   `finite_differences`); the observed errors imply about $2 \times 10^{-15}$.
+#   Here $|f|/|f'|$ is about $10^2$ ($f \approx 0.1$, $f' \approx 10^{-3}$), so the
+#   round-off is $1.5 \cdot 2\times 10^{-15} \cdot 10^2 / (2 \times 10^{-2}) \approx
+#   1.5 \times 10^{-11}$.
 #
-# Both sit two decades under the gate, the default `RTOL` of $10^{-6}$.
+# Both sit at least four decades under the gate, the default `RTOL` of $10^{-6}$.
 _END_TO_END_SEED = 7
 #: The step in $p$ and the relative gate of the difference (see above).
 _END_TO_END_STEP = 2e-2
 _END_TO_END_RTOL = 1e-6
+#: The largest second-order relative error $e_2$ the truncation derivation
+#: allows (see above): $4 e_2^2 \le 10^{-8}$.
+_END_TO_END_E2 = 5e-5
 
 
 def _alone(call, *args):
@@ -1618,20 +1683,24 @@ def _end_to_end_objective(ctx):
     power0, force0, _ = _alone(forward, p0, 0.0)
     weight = float(power0) / float(force0)
 
-    def objective(p):
-        return forward(p, weight)[2]
+    def parts(p):
+        """``(P, F_x, J)`` of one evaluation."""
+        return forward(p, weight)
 
-    return objective, p0, weight, (float(power0), float(force0))
+    def objective(p):
+        return parts(p)[2]
+
+    return objective, parts, p0, weight, (float(power0), float(force0))
 
 
 def _end_to_end(ctx):
     import jax
     from finite_differences import assert_gradient_matches, unit_directions
-    from rank_gates import gamma
+    from rank_gates import U, gamma
 
     if ctx.comm.size != 4:
         return None
-    objective, p0, weight, (power0, force0) = _end_to_end_objective(ctx)
+    objective, parts, p0, weight, (power0, force0) = _end_to_end_objective(ctx)
     directions = unit_directions(
         np.random.default_rng(_END_TO_END_SEED + 1), p0.shape, 2
     )
@@ -1657,10 +1726,11 @@ def _end_to_end(ctx):
         )
     except AssertionError as err:
         message = str(err)
-    # the observed errors, from the eight recorded samples of the two directions
+    # the observed errors, from the recorded samples: four per direction, and
+    # only the directions up to the failing one were sampled
     h = _END_TO_END_STEP
     errors = []
-    for i, d in enumerate(directions):
+    for i, d in enumerate(directions[: len(samples) // 4]):
         f = samples[4 * i : 4 * i + 4]
         fourth = (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
         second = (f[2] - f[1]) / (2 * h)
@@ -1671,22 +1741,53 @@ def _end_to_end(ctx):
                 "fourth": fourth,
                 "second": second,
                 "error": abs(got - fourth) / abs(fourth),
+                "second order error": abs(second - fourth) / abs(fourth),
             }
         )
-    eager = _alone(objective, p0)
-    jitted = _alone(jax.jit(objective), p0)
-    # the sum of two terms, $1 \cdot P + w F_x$: two products and one addition
-    terms = (power0, weight * force0)
-    gate = 2 * gamma(2) * sum(abs(t) for t in terms)
+    if message is not None:
+        message += "; observed: " + "; ".join(
+            f"direction {i}: gradient {d['got']:.9e}, fourth-order {d['fourth']:.9e}, "
+            f"second-order {d['second']:.9e}"
+            for i, d in enumerate(errors)
+        )
+    eager = tuple(float(x) for x in _alone(parts, p0))
+    jitted = tuple(float(x) for x in _alone(jax.jit(parts), p0))
+    # Eager against jit, per part. The callbacks get bit-identical inputs: each
+    # conductivity is one rounded product $\sigma_0 p$, and $w$ is a Python
+    # constant, so what differs is only the arithmetic that XLA fuses around them.
+    #
+    # - $P$ is `jnp.sum` of the $N_b$ per-element outputs of the callback, all $\ge 0$,
+    #   in an order XLA may change: two sums of the same exact value differ by at
+    #   most $2\gamma_{N_b} \sum|t_i| = 2\gamma_{N_b} P$ ($A = P$ since the
+    #   terms are non-negative);
+    # - $F_x$ is a callback output with no arithmetic around it, the same on both
+    #   paths up to one rounding $u |F_x|$ (never an exact equality);
+    # - $J = P + w F_x$: the two differences carry through, $|\Delta P| + |w|
+    #   |\Delta F_x|$, and each evaluation rounds the product and the sum, a fused
+    #   multiply-add being one of them, within $\gamma_2 (P + |w F_x|)$, so the
+    #   final add contributes $2 \gamma_2 (P + |w F_x|)$.
+    n_b = len(ctx.driven.model.mesh.elements("block"))
+    (p_e, f_e, j_e), (p_j, f_j, j_j) = eager, jitted
+    delta_p = abs(p_e - p_j)
+    delta_f = abs(f_e - f_j)
+    delta_j = abs(j_e - j_j)
+    gates = {
+        "P": 2 * gamma(n_b) * abs(p_e),
+        "F": U * abs(f_e),
+        "J": delta_p
+        + abs(weight) * delta_f
+        + 2 * gamma(2) * (abs(p_e) + abs(weight * f_e)),
+    }
     return {
         "message": message,
         "differences": errors,
         "weight": weight,
-        "terms": terms,
-        "eager": float(eager),
-        "jit": float(jitted),
-        "gate": gate,
-        "error": abs(float(eager) - float(jitted)),
+        "terms": (power0, weight * force0),
+        "eager": eager,
+        "jit": jitted,
+        "n_b": n_b,
+        "errors": {"P": delta_p, "F": delta_f, "J": delta_j},
+        "gates": gates,
     }
 
 
@@ -1694,21 +1795,39 @@ FAMILIES["end_to_end"] = _end_to_end
 
 
 def test_heat_and_force_gradient_matches_finite_differences(at_4):
+    from rank_gates import gamma
+
     row = at_4["end_to_end"]
     for i, d in enumerate(row["differences"]):
         print(  # noqa: T201
             f"end to end, direction {i}: gradient {d['got']:.9e}, fourth-order "
             f"{d['fourth']:.9e}, relative error {d['error']:.3e}, gate "
-            f"{_END_TO_END_RTOL:.0e}, second-order {d['second']:.9e}"
+            f"{_END_TO_END_RTOL:.0e}, second-order {d['second']:.9e}, "
+            f"e2 {d['second order error']:.3e}, e2 gate {_END_TO_END_E2:.0e}"
         )
     assert row["message"] is None, row["message"]
-    # both terms are of one size at the base point: the weight did that
+    # the truncation derivation holds: a change of smoothness shows here
+    for i, d in enumerate(row["differences"]):
+        assert d["second order error"] <= _END_TO_END_E2, i
+    # both terms are of one size at the base point: the weight did that. With
+    # $w = \mathrm{fl}(P / F_x)$ and $w F_x$ one more product, $w F_x$ is $P$ up to
+    # two roundings: $\gamma_2 P$ (the difference of two close floats is exact).
     power, weighted_force = row["terms"]
-    print(f"end to end terms: P {power:.6e}, w F_x {weighted_force:.6e}")  # noqa: T201
-    assert weighted_force == pytest.approx(power, rel=1e-12)
+    print(  # noqa: T201
+        f"end to end terms: P {power:.6e}, w F_x {weighted_force:.6e}, "
+        f"difference {abs(weighted_force - power):.3e}, gate {gamma(2) * power:.3e}"
+    )
+    assert abs(weighted_force - power) <= gamma(2) * power
 
 
 def test_jit_matches_eager_on_the_weighted_sum(at_4):
     row = at_4["end_to_end"]
-    _printed("end to end jit against eager", 4, row["error"], row["gate"])
-    assert row["error"] <= row["gate"]
+    for part in ("P", "F", "J"):
+        _printed(
+            f"end to end jit against eager, {part} (N_b = {row['n_b']})",
+            4,
+            row["errors"][part],
+            row["gates"][part],
+        )
+    for part in ("P", "F", "J"):
+        assert row["errors"][part] <= row["gates"][part], part
