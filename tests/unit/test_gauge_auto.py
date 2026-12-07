@@ -1,8 +1,9 @@
 """``gauge="auto"`` gauges a driven solve only below a cutoff in k0 h_min.
 
-The cutoff is ``gauge._GAUGE_CUTOFF`` (k0 h_min = 1e-3 at the solve's lowest
-frequency). The boundary frequency is derived from it, the model's shortest
-edge (``LowFrequencyFloor``) and the exact speed of light.
+The cutoff is ``gauge._gauge_cutoff(gauge_tolerance)``: k0 h_min = 1e-5 at the
+solve's lowest frequency by default, 1e-3 at ``gauge_tolerance=1e-10``. The
+boundary frequency is derived from it, the model's shortest edge
+(``LowFrequencyFloor``) and the exact speed of light.
 """
 
 import dataclasses
@@ -43,7 +44,7 @@ def model(tmp_path_factory):
 def _cutoff_frequency(model):
     """The frequency at which k0 h_min = the cutoff, Hz."""
     h_min = driven.LowFrequencyFloor.of(model).h_min
-    return gauge._GAUGE_CUTOFF * const.c / (2 * math.pi * h_min)
+    return K * const.c / (2 * math.pi * h_min)
 
 
 def _options(mode):
@@ -63,7 +64,7 @@ def _s(model, frequency, mode):
 
 # --- the resolver ---------------------------------------------------------------
 
-K = gauge._GAUGE_CUTOFF
+K = gauge._gauge_cutoff(gfem.SolverOptions().gauge_tolerance)
 
 
 def _resolve(mode="auto", **kwargs):
@@ -85,13 +86,42 @@ def test_auto_gauges_where_the_lowest_frequency_is_unknown():
 
 
 def test_the_ungauged_choice_names_k0h_and_the_cutoff():
-    choice = _resolve(k0h_low=2.1e-3)
-    assert choice.reason == "k0*h_min = 0.0021 >= 0.001 at the lowest frequency"
+    choice = _resolve(k0h_low=2.1e-5)
+    assert choice.reason == "k0*h_min = 2.1e-05 >= 1e-05 at the lowest frequency"
     assert choice.clause == (
-        "The solve is ungauged (k0*h_min = 0.0021 at its lowest frequency, at or "
-        "above gauge='auto''s cutoff of 0.001): gauge='tree_cotree' keeps these "
+        "The solve is ungauged (k0*h_min = 2.1e-05 at its lowest frequency, at or "
+        "above gauge='auto''s cutoff of 1e-05): gauge='tree_cotree' keeps these "
         "digits."
     )
+    loose = _resolve(k0h_low=2.1e-3, tolerance=1e-10)
+    assert loose.reason == "k0*h_min = 0.0021 >= 0.001 at the lowest frequency"
+
+
+def test_the_cutoff_follows_the_tolerance():
+    # sqrt(1e-16 / tol): exact powers of ten up to one rounding of the sqrt
+    assert gauge._gauge_cutoff(1e-6) == pytest.approx(1e-5, rel=1e-14)
+    assert gauge._gauge_cutoff(1e-10) == pytest.approx(1e-3, rel=1e-14)
+    assert pytest.approx(1e-5, rel=1e-14) == K
+
+
+def test_a_tighter_tolerance_gauges_between_the_two_cutoffs():
+    # k0 h_min = 1e-4 lies between 1e-5 (default) and 1e-3 (tolerance 1e-10)
+    assert not _resolve(k0h_low=1e-4).on
+    assert _resolve(k0h_low=1e-4, tolerance=1e-10).on
+    assert not _resolve(k0h_low=1e-3 * 1.01, tolerance=1e-10).on
+
+
+def test_a_thin_conductor_scale_stays_gauged_by_default():
+    # a 50 nm feature at 1 GHz: k0 h = 2 pi 1e9 5e-8 / c ~ 1e-6 < 1e-5
+    k0h = 2 * math.pi * 1e9 * 50e-9 / const.c
+    assert 0.5e-6 < k0h < 2e-6
+    assert _resolve(k0h_low=k0h).on
+
+
+@pytest.mark.parametrize("bad", [0, -1e-6, 1, 2.0, math.nan, math.inf, -math.inf])
+def test_an_invalid_gauge_tolerance_raises_naming_the_field(bad):
+    with pytest.raises(ValueError, match="gauge_tolerance"):
+        gfem.SolverOptions(gauge_tolerance=bad)
 
 
 def test_tree_cotree_and_none_ignore_k0h_low():
@@ -125,6 +155,14 @@ def test_the_choice_follows_the_lowest_frequency(model):
     off = _choice(model, gfem.Driven((2 * f_c,)))
     assert not off.on
     assert off.reason.startswith("k0*h_min = ")
+
+
+def test_a_tighter_gauge_tolerance_gauges_a_solve_the_default_leaves_ungauged(model):
+    # k0 h_min = 10 K = 1e-4, between the default cutoff and 1e-3
+    problem = gfem.Driven((10 * _cutoff_frequency(model),))
+    assert not _choice(model, problem).on
+    tight = dataclasses.replace(OPTIONS, gauge_tolerance=1e-10)
+    assert DrivenRule(model, problem, tight).gauge.on
 
 
 def test_a_sweep_across_the_cutoff_keeps_one_choice(model, caplog):

@@ -43,6 +43,7 @@ import concurrent.futures
 import dataclasses
 import hashlib
 import itertools
+import math
 import threading
 import time
 import weakref
@@ -793,14 +794,22 @@ class GaugeChoice:
     clause: str | None = None
 
 
-#: ``gauge="auto"`` gauges an in-scope solve only where ``k0 h_min`` at its
-#: lowest frequency is below this. The ungauged S has an error of at most
-#: ``1e-16 / (k0 h_min)**2`` (the low-frequency warning's formula: round-off
-#: of a curl-curl matrix against the ``(k0 h)**2`` mass term), which is
-#: ``1e-10`` at ``k0 h_min = 1e-3`` and smaller above it: the solve's digits
-#: pass a ``1e-10`` target without the gauge's extra assembly and solve.
-_GAUGE_CUTOFF = 1e-3
-_CUTOFF_TEXT = f"{_GAUGE_CUTOFF:g}"
+#: Unit round-off scale of a curl-curl matrix against the ``(k0 h)**2`` mass
+#: term: the ungauged S has an error of at most ``_ROUND_OFF / (k0 h_min)**2``
+#: (the low-frequency warning's formula).
+_ROUND_OFF = 1e-16
+
+
+def _gauge_cutoff(tolerance: float) -> float:
+    """The ``k0 h_min`` below which ``gauge="auto"`` gauges an in-scope solve.
+
+    The ungauged S error ``_ROUND_OFF / (k0 h_min)**2`` stays within
+    ``tolerance`` from ``k0 h_min = sqrt(_ROUND_OFF / tolerance)`` up: ``1e-5``
+    at a tolerance of ``1e-6`` and ``1e-3`` at ``1e-10``. Above it the solve's
+    digits pass the tolerance without the gauge's extra assembly and solve.
+    """
+    return math.sqrt(_ROUND_OFF / tolerance)
+
 
 #: What a ``"tree_cotree"`` refusal suggests besides the fix.
 _OR_AUTO = "or gauge='auto' to solve ungauged"
@@ -818,6 +827,7 @@ def resolve_gauge(
     bloch: bool = False,
     floquet: bool = False,
     k0h_low: float | None = None,
+    tolerance: float = 1e-6,
 ) -> GaugeChoice:
     r"""Resolve ``SolverOptions.gauge`` for one driven solve.
 
@@ -825,7 +835,8 @@ def resolve_gauge(
     ``"direct"`` on the CPU in one process, for a model with no periodic
     pair, Bloch wave vector or Floquet port. ``"auto"`` gauges such a solve
     where :math:`k_0 h_{\min}` at its lowest frequency is below
-    ``_GAUGE_CUTOFF`` (or unknown) and runs every other one ungauged;
+    the cutoff of ``tolerance`` (or unknown; `_gauge_cutoff`) and runs every
+    other one ungauged;
     ``"tree_cotree"`` gauges at every frequency and raises for every solve out
     of scope; ``"none"`` runs ungauged.
 
@@ -844,6 +855,8 @@ def resolve_gauge(
             ``None`` where it is unknown (a frequency traced by JAX, whose
             in-scope ``"auto"`` the driven rule resolves again from the
             concrete frequencies); only ``"auto"`` reads it.
+        tolerance: ``SolverOptions.gauge_tolerance``, the S error ``"auto"``
+            accepts from the ungauged solve; only ``"auto"`` reads it.
 
     Raises:
         gfem.DistributedUnsupportedError: ``"tree_cotree"`` across ranks.
@@ -873,14 +886,15 @@ def resolve_gauge(
             )
         return GaugeChoice(on=False, reason="gauge='none'")
     if out is None:
-        if gauge == "auto" and k0h_low is not None and k0h_low >= _GAUGE_CUTOFF:
+        cutoff = _gauge_cutoff(tolerance)
+        if gauge == "auto" and k0h_low is not None and k0h_low >= cutoff:
+            text = f"{cutoff:.2g}"
             return GaugeChoice(
                 on=False,
-                reason=f"k0*h_min = {k0h_low:.2g} >= {_CUTOFF_TEXT} at the lowest "
-                "frequency",
+                reason=f"k0*h_min = {k0h_low:.2g} >= {text} at the lowest frequency",
                 clause=f"The solve is ungauged (k0*h_min = {k0h_low:.2g} at its "
                 f"lowest frequency, at or above gauge='auto''s cutoff of "
-                f"{_CUTOFF_TEXT}): gauge='tree_cotree' keeps these digits.",
+                f"{text}): gauge='tree_cotree' keeps these digits.",
             )
         return GaugeChoice(on=True)
     reason, remedy = out

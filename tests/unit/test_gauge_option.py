@@ -104,7 +104,7 @@ def test_an_unknown_gauge_names_the_choices():
 
 def test_the_default_gauges_a_direct_line_solve_and_logs_it(line, caplog):
     with caplog.at_level(logging.INFO, logger="gfem.solver"):
-        rule, _ = _rule(line, gfem.Driven(_below(line, 5e-4)), DIRECT)
+        rule, _ = _rule(line, gfem.Driven(_below(line, 5e-6)), DIRECT)
     assert rule.gauge.on
     (record,) = _gauge_records(caplog)
     assert record.gauge == "tree_cotree"
@@ -141,8 +141,8 @@ def test_auto_runs_a_periodic_model_ungauged(tmp_path):
 def test_a_gauge_basis_build_is_logged_once(tmp_path, caplog):
     model = _strip(tmp_path)  # a topology of its own: the basis is built here
     with caplog.at_level(logging.INFO, logger="gfem.solver"):
-        # Below the gauge's cutoff (k0 h_min = 1e-3), where "auto" gauges.
-        f = _below(model, 2e-4)
+        # Below the gauge's cutoff (k0 h_min = 1e-5), where "auto" gauges.
+        f = _below(model, 2e-6)
         gfem.solve(model, gfem.Driven([f, 2 * f]), options=DIRECT)
         gfem.solve(model, gfem.Driven(3 * f), options=DIRECT)
     (record,) = [r for r in caplog.records if hasattr(r, "floating")]
