@@ -145,7 +145,7 @@ feature also runs in 2D.
 | `linear_solver="bddc_gmres"` | MPI ranks, periodic and Bloch models, electrostatics | Driven, electrostatic, thermal; no PML | Matrix | {doc}`recipes/distributed-solve` |
 | `linear_solver="petsc"`, `eigen_solver="slepc"` | MUMPS, your own PETSc or SLEPc settings | Driven, eigenmode, thermal | n/a | {doc}`recipes/petsc-slepc` |
 | `device="cuda"` | One NVIDIA GPU, experimental | Driven, direct | n/a | {doc}`recipes/gpu-direct-solver` |
-| Several MPI ranks | Uniform driven sweeps, electrostatic and eigenmode solves, one-axis periodic cells, and the measurements of their fields | Others raise {py:obj}`gfem.DistributedUnsupportedError` | Except mode fields | {doc}`recipes/distributed-solve` |
+| Several MPI ranks | Uniform driven sweeps, electrostatic and eigenmode solves, one-axis periodic cells, and the measurements of their fields | Others raise {py:obj}`gfem.DistributedUnsupportedError` | Except mode fields and the electro-optic shift by nodes | {doc}`recipes/distributed-solve` |
 
 `"auto"` picks the direct solver while its factorization fits in half the
 memory, then `"pmg_gmres"`, then `"bddc_gmres"`. Thermal and DC conduction

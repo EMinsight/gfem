@@ -445,6 +445,7 @@ def _mode_weights(
     pml: bool = False,
     lossy: bool = False,
     _unconjugated: bool = False,
+    comm: Any = None,
 ) -> tuple[int, jax.Array, jax.Array, float]:
     r"""The port's mode on ``model`` and its first-order weight per section triangle.
 
@@ -479,6 +480,8 @@ def _mode_weights(
             whole section), complex, and ``n_eff`` is complex. A traced loss
             of a section region is allowed; traced node coordinates, ``mu_r``
             or ``axes`` raise.
+        comm: The communicator the mode is solved on, ``None`` for the
+            launcher's; a ``mode`` result is not solved again.
 
     Returns:
         The mode number, ``n_eff``, the weights (``(n_tri,)`` :math:`u_t` or
@@ -512,7 +515,9 @@ def _mode_weights(
     )
     if given and not solved_inside:
         _check_traced_boundaries(model, owner)
-    result = mode if given else solve(model, PortMode(port, frequency, mode=mode))
+    result = (
+        mode if given else solve(model, PortMode(port, frequency, mode=mode), comm=comm)
+    )
     if is_traced(result.frequency):
         # a solve under a traced input returns its frequency traced as well;
         # the section's frequency is the request's, a constant of the shift

@@ -225,7 +225,6 @@ class StaticFieldKernel:
 
     name = "the electro-optic shift's static field"
     pieces = frozenset({"coefficients"})
-    comm = None
 
     def __init__(
         self,
@@ -236,6 +235,7 @@ class StaticFieldKernel:
         *,
         located: Any = None,
         nodes: np.ndarray | None = None,
+        comm: Any = None,
     ) -> None:
         """The points and their rule.
 
@@ -246,7 +246,9 @@ class StaticFieldKernel:
             weights: ``(q,)`` rule weights summing to 1.
             located: The points located at ``nodes``, or ``None``.
             nodes: The node coordinates ``located`` holds for.
+            comm: The potential's communicator, ``None`` on one process.
         """
+        self.comm = comm
         self.topology = topology
         self.layout = layout
         self.points = np.asarray(points, float)
@@ -262,7 +264,12 @@ class StaticFieldKernel:
         return "read"
 
     def unsupported(self, name: str) -> str | None:
-        del name
+        # under ranks the node and point cotangents need a padded Hessian and a
+        # reduced node pass, which the reading does not have
+        if self.comm is not None and name in ("nodes", "points"):
+            from gfem._probe import _RANKS
+
+            return _RANKS
         return None
 
     def describe(self, name: str) -> str:
@@ -286,8 +293,10 @@ class StaticFieldKernel:
                 and points is self.points
             )
             if located is None or not held:
-                located = _probe.locate(mesh, self.layout, points)
-            found = self._probes[key] = GradientProbe(mesh, self.layout, located)
+                located = _probe.locate(mesh, self.layout, points, self.comm)
+            found = self._probes[key] = GradientProbe(
+                mesh, self.layout, located, self.comm
+            )
         return found
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
