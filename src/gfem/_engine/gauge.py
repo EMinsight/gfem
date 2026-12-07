@@ -800,6 +800,7 @@ class GaugeChoice:
 #: ``1e-10`` at ``k0 h_min = 1e-3`` and smaller above it: the solve's digits
 #: pass a ``1e-10`` target without the gauge's extra assembly and solve.
 _GAUGE_CUTOFF = 1e-3
+_CUTOFF_TEXT = f"{_GAUGE_CUTOFF:g}"
 
 #: What a ``"tree_cotree"`` refusal suggests besides the fix.
 _OR_AUTO = "or gauge='auto' to solve ungauged"
@@ -872,13 +873,13 @@ def resolve_gauge(
         return GaugeChoice(on=False, reason="gauge='none'")
     if out is None:
         if gauge == "auto" and k0h_low is not None and k0h_low >= _GAUGE_CUTOFF:
-            cutoff = f"{_GAUGE_CUTOFF:.0e}".replace("e-0", "e-")
             return GaugeChoice(
                 on=False,
-                reason=f"k0*h_min = {k0h_low:.1e} >= {cutoff} at the lowest frequency",
+                reason=f"k0*h_min = {k0h_low:.2g} >= {_CUTOFF_TEXT} at the lowest "
+                "frequency",
                 clause=f"The solve is ungauged (k0*h_min = {k0h_low:.2g} at its "
                 f"lowest frequency, at or above gauge='auto''s cutoff of "
-                f"{cutoff}): gauge='tree_cotree' keeps these digits.",
+                f"{_CUTOFF_TEXT}): gauge='tree_cotree' keeps these digits.",
             )
         return GaugeChoice(on=True)
     reason, remedy = out

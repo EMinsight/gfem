@@ -120,8 +120,8 @@ Tree-cotree gauge
   A change of basis for a driven solve's unknowns that writes the gradients
   $\nabla \phi$ as node potentials along a spanning tree, so a direct
   solve keeps its digits at low frequency ($k_0 h_\mathrm{min} < 10^{-6}$).
-  On by default for a one-process CPU direct solve
-  (`SolverOptions.gauge`). See {doc}`recipes/solve-a-device`.
+  On by default for a one-process CPU direct solve whose lowest
+  $k_0 h_{\min}$ is below $10^{-3}$ (`SolverOptions.gauge`). See {doc}`recipes/solve-a-device`.
 
 Field
   A solution quantity (electric field, potential) on the model's mesh, carried

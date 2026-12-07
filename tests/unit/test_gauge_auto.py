@@ -3,8 +3,6 @@
 The cutoff is ``gauge._GAUGE_CUTOFF`` (k0 h_min = 1e-3 at the solve's lowest
 frequency). The boundary frequency is derived from it, the model's shortest
 edge (``LowFrequencyFloor``) and the exact speed of light.
-
-Rounding unit: u = 2**-53.
 """
 
 import dataclasses
@@ -23,7 +21,6 @@ from gfem._engine.driven import DrivenRule
 
 L, W, H = 10.0, 2.0, 1.0  # mm
 SIGMA, THICKNESS = 5.8e7, 1e-6  # copper sheet, 1 um
-U = 2.0**-53
 OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct")
 
 
@@ -89,10 +86,10 @@ def test_auto_gauges_where_the_lowest_frequency_is_unknown():
 
 def test_the_ungauged_choice_names_k0h_and_the_cutoff():
     choice = _resolve(k0h_low=2.1e-3)
-    assert choice.reason == "k0*h_min = 2.1e-03 >= 1e-3 at the lowest frequency"
+    assert choice.reason == "k0*h_min = 0.0021 >= 0.001 at the lowest frequency"
     assert choice.clause == (
         "The solve is ungauged (k0*h_min = 0.0021 at its lowest frequency, at or "
-        "above gauge='auto''s cutoff of 1e-3): gauge='tree_cotree' keeps these "
+        "above gauge='auto''s cutoff of 0.001): gauge='tree_cotree' keeps these "
         "digits."
     )
 
@@ -146,6 +143,15 @@ def test_a_sweep_across_the_cutoff_keeps_one_choice(model, caplog):
     assert record.gauge == "tree_cotree"
 
 
+def test_frequency_workers_keep_the_parents_choice(model, caplog):
+    f_c = _cutoff_frequency(model)
+    options = dataclasses.replace(OPTIONS, frequency_workers=2)
+    with caplog.at_level(logging.INFO, logger="gfem.solver"):
+        gfem.solve(model, gfem.Driven((0.5 * f_c, 2 * f_c)), options=options)
+    (record,) = [r for r in caplog.records if hasattr(r, "gauge")]
+    assert record.gauge == "tree_cotree"
+
+
 def test_a_sweep_above_the_cutoff_is_ungauged(model):
     f_c = _cutoff_frequency(model)
     assert not _choice(model, gfem.Driven((2 * f_c, 4 * f_c))).on
@@ -185,11 +191,13 @@ def test_above_the_cutoff_auto_is_ungauged_and_within_the_bound_of_the_gauge(
     # 1e-16/(k0 h)^2 of the exact one, so the two are within twice that.
     bound = 1e-16 / k0h**2
     assert np.abs(auto - none).max() <= 2 * bound
-    # Against the gauged S: the ungauged bound plus the gauged solve's own
-    # error after its refinement step. Measured |auto - tree_cotree|: 2.5e-13
-    # (factor 2, bound 2.5e-11) and 1.2e-13 (factor 10, bound 1e-12); the
-    # allowance 1e4 u = 1.1e-12 is 4x the larger.
-    allowance = bound + 1e4 * U
+    # Against the gauged S: the ungauged error bound plus the gauged solve's
+    # own difference from an ungauged one after its refinement step, 1e-13 on
+    # this Conductor line (the bound pinned in test_gauge_refinement.py, 6.7x
+    # over the 1.5e-14 measured there). Measured |auto - tree_cotree| here:
+    # 2.5e-13 (factor 2, allowance 2.5e-11) and 1.2e-13 (factor 10, allowance
+    # 1.1e-12).
+    allowance = bound + 1e-13
     assert np.abs(auto - _s(model, f, "tree_cotree")).max() <= allowance
 
 

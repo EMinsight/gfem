@@ -489,10 +489,11 @@ class SolverOptions:
             and the model has no `gfem.Periodic` pair, Bloch wave vector or
             `gfem.FloquetPort`, and :math:`k_0 h_{\min} < 10^{-3}` at the
             solve's lowest frequency (one choice for the whole solve, every
-            frequency and sweep sample). Above that the solve runs ungauged,
-            its S within :math:`10^{-16}/(k_0 h_{\min})^2 \le 10^{-10}` of the
-            gauged one; the choice is logged. Any other driven solve runs
-            ungauged, without a word. ``"tree_cotree"`` gauges at every
+            frequency and sweep sample). At or above it the solve runs
+            ungauged, its S within about
+            :math:`10^{-16}/(k_0 h_{\min})^2 \le 10^{-10}` of the gauged one.
+            Any other driven solve runs ungauged. Every choice is logged at
+            INFO on ``gfem.solver``. ``"tree_cotree"`` gauges at every
             frequency and raises
             `ValueError` when the solve starts wherever it does not apply
             (`gfem.DistributedUnsupportedError` across MPI ranks), including
