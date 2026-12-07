@@ -1,0 +1,199 @@
+"""``gauge="auto"`` gauges a driven solve only below a cutoff in k0 h_min.
+
+The cutoff is ``gauge._GAUGE_CUTOFF`` (k0 h_min = 1e-3 at the solve's lowest
+frequency). The boundary frequency is derived from it, the model's shortest
+edge (``LowFrequencyFloor``) and the exact speed of light.
+
+Rounding unit: u = 2**-53.
+"""
+
+import dataclasses
+import logging
+import math
+import warnings
+
+import numpy as np
+import pytest
+import scipy.constants as const
+import structured_meshes as sm
+
+import gfem
+from gfem._engine import driven, driven_system, gauge
+from gfem._engine.driven import DrivenRule
+
+L, W, H = 10.0, 2.0, 1.0  # mm
+SIGMA, THICKNESS = 5.8e7, 1e-6  # copper sheet, 1 um
+U = 2.0**-53
+OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct")
+
+
+@pytest.fixture(scope="module")
+def model(tmp_path_factory):
+    """A strip line with a Conductor sheet below and a PEC above, order 1."""
+    path = tmp_path_factory.mktemp("line") / "line.msh"
+    sm.write_msh22(path, sm.strip_line(L, W, H, (10, 2, 2)))
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="mm"),
+        materials={"dielectric": gfem.Material(eps_r=4.0)},
+        boundaries=[gfem.Conductor("bottom", SIGMA, THICKNESS), gfem.PEC("top")],
+        ports=[
+            gfem.LumpedPort("p1", "port1", "+z", impedance=50.0),
+            gfem.LumpedPort("p2", "port2", "+z", impedance=50.0),
+        ],
+    )
+
+
+def _cutoff_frequency(model):
+    """The frequency at which k0 h_min = the cutoff, Hz."""
+    h_min = driven.LowFrequencyFloor.of(model).h_min
+    return gauge._GAUGE_CUTOFF * const.c / (2 * math.pi * h_min)
+
+
+def _options(mode):
+    return dataclasses.replace(OPTIONS, gauge=mode)
+
+
+def _choice(model, problem, mode="auto"):
+    return DrivenRule(model, problem, _options(mode)).gauge
+
+
+def _s(model, frequency, mode):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.LowFrequencyWarning)
+        result = gfem.solve(model, gfem.Driven(frequency), options=_options(mode))
+    return np.asarray(result.s.values)
+
+
+# --- the resolver ---------------------------------------------------------------
+
+K = gauge._GAUGE_CUTOFF
+
+
+def _resolve(mode="auto", **kwargs):
+    return gauge.resolve_gauge(
+        mode, linear_solver="direct", kind="direct", device="cpu", **kwargs
+    )
+
+
+def test_auto_gauges_just_below_the_cutoff_and_not_at_or_above_it():
+    assert _resolve(k0h_low=float(np.nextafter(K, 0))).on
+    for k0h in (K, np.nextafter(K, 1), 1.0):
+        choice = _resolve(k0h_low=float(k0h))
+        assert not choice.on
+
+
+def test_auto_gauges_where_the_lowest_frequency_is_unknown():
+    assert _resolve().on
+    assert _resolve(k0h_low=None).on
+
+
+def test_the_ungauged_choice_names_k0h_and_the_cutoff():
+    choice = _resolve(k0h_low=2.1e-3)
+    assert choice.reason == "k0*h_min = 2.1e-03 >= 1e-3 at the lowest frequency"
+    assert choice.clause == (
+        "The solve is ungauged (k0*h_min = 0.0021 at its lowest frequency, at or "
+        "above gauge='auto''s cutoff of 1e-3): gauge='tree_cotree' keeps these "
+        "digits."
+    )
+
+
+def test_tree_cotree_and_none_ignore_k0h_low():
+    for k0h in (None, 1e-8, K, 1.0):
+        assert _resolve("tree_cotree", k0h_low=k0h) == gauge.GaugeChoice(on=True)
+        assert _resolve("none", k0h_low=k0h) == _resolve("none")
+    assert _resolve("none").reason == "gauge='none'"
+
+
+def test_an_out_of_scope_reason_wins_over_the_cutoff():
+    choice = gauge.resolve_gauge(
+        "auto",
+        linear_solver="bddc_gmres",
+        kind="bddc_gmres",
+        device="cpu",
+        k0h_low=1.0,
+    )
+    assert not choice.on
+    assert choice.reason == "linear_solver='bddc_gmres'"
+    periodic = _resolve(periodic=True, k0h_low=1.0)
+    assert periodic.reason == "a periodic pair"
+    assert periodic.clause.startswith("This solve cannot be gauged")
+
+
+# --- the driven solve -----------------------------------------------------------
+
+
+def test_the_choice_follows_the_lowest_frequency(model):
+    f_c = _cutoff_frequency(model)
+    assert _choice(model, gfem.Driven((0.5 * f_c,))).on
+    off = _choice(model, gfem.Driven((2 * f_c,)))
+    assert not off.on
+    assert off.reason.startswith("k0*h_min = ")
+
+
+def test_a_sweep_across_the_cutoff_keeps_one_choice(model, caplog):
+    f_c = _cutoff_frequency(model)
+    grid = (0.5 * f_c, 2 * f_c)
+    assert _choice(model, gfem.Driven(grid)).on
+    adaptive = gfem.Driven(np.linspace(0.5 * f_c, 4 * f_c, 8), sweep="adaptive")
+    assert _choice(model, adaptive).on
+    frozen = dataclasses.replace(
+        adaptive, samples=(adaptive.frequency[3], adaptive.frequency[0])
+    )
+    assert _choice(model, frozen).on
+    with caplog.at_level(logging.INFO, logger="gfem.solver"):
+        gfem.solve(model, gfem.Driven(grid), options=OPTIONS)
+    (record,) = [r for r in caplog.records if hasattr(r, "gauge")]
+    assert record.gauge == "tree_cotree"
+
+
+def test_a_sweep_above_the_cutoff_is_ungauged(model):
+    f_c = _cutoff_frequency(model)
+    assert not _choice(model, gfem.Driven((2 * f_c, 4 * f_c))).on
+
+
+def test_a_traced_frequency_gauges_in_scope(model):
+    import jax
+
+    f_c = _cutoff_frequency(model)
+    seen = []
+
+    def run(f):
+        seen.append(_choice(model, gfem.Driven(f)))
+        return f
+
+    jax.jit(run)(2 * f_c)
+    assert seen[0].on
+
+
+@pytest.mark.parametrize("factor", [2.0, 10.0])
+def test_above_the_cutoff_auto_is_ungauged_and_within_the_bound_of_the_gauge(
+    model, factor, monkeypatch
+):
+    f = factor * _cutoff_frequency(model)
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError("gauge='auto' above the cutoff built a gauge basis")
+
+    monkeypatch.setattr(driven_system, "gauge_basis", refused)
+    auto = _s(model, f, "auto")
+    none = _s(model, f, "none")
+    monkeypatch.undo()
+    k0h = factor * K
+    # "auto" and "none" run the same ungauged operations (no gauge basis is
+    # built above), but two runs of the same direct solve are not bit-equal
+    # (measured 4e-16 between two identical runs). Each S is within
+    # 1e-16/(k0 h)^2 of the exact one, so the two are within twice that.
+    bound = 1e-16 / k0h**2
+    assert np.abs(auto - none).max() <= 2 * bound
+    # Against the gauged S: the ungauged bound plus the gauged solve's own
+    # error after its refinement step. Measured |auto - tree_cotree|: 2.5e-13
+    # (factor 2, bound 2.5e-11) and 1.2e-13 (factor 10, bound 1e-12); the
+    # allowance 1e4 u = 1.1e-12 is 4x the larger.
+    allowance = bound + 1e4 * U
+    assert np.abs(auto - _s(model, f, "tree_cotree")).max() <= allowance
+
+
+def test_none_and_tree_cotree_do_not_read_the_cutoff(model):
+    f_c = _cutoff_frequency(model)
+    assert _choice(model, gfem.Driven((2 * f_c,)), "tree_cotree").on
+    assert not _choice(model, gfem.Driven((0.5 * f_c,)), "none").on

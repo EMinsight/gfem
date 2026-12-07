@@ -5628,6 +5628,17 @@ def _known_kind(
     return "direct" if layer else DEFAULT_SOLVER
 
 
+def _k0h_low(model: Model, problem: Driven, options: SolverOptions) -> float | None:
+    r""":math:`k_0 h_{\min}` at the solve's lowest frequency, or ``None``.
+
+    Only ``gauge="auto"`` reads it; a traced frequency has no value yet.
+    """
+    if options.gauge != "auto" or is_traced(problem.frequency):
+        return None
+    lowest = min((*problem.frequency, *(problem.samples or ())))
+    return float(LowFrequencyFloor.of(model).k0h(lowest))
+
+
 def _resolve_gauge(
     model: Model,
     problem: Driven,
@@ -5648,6 +5659,7 @@ def _resolve_gauge(
         periodic=any(isinstance(b, Periodic) for b in model.boundaries),
         bloch=problem.wave_vector is not None,
         floquet=bool(_floquet.floquet_ports_in(model.ports)),
+        k0h_low=_k0h_low(model, problem, options),
     )
     report.gauge_choice(problem="driven", on=choice.on, reason=choice.reason)
     return choice

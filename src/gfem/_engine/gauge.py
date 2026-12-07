@@ -793,6 +793,14 @@ class GaugeChoice:
     clause: str | None = None
 
 
+#: ``gauge="auto"`` gauges an in-scope solve only where ``k0 h_min`` at its
+#: lowest frequency is below this. The ungauged S has an error of at most
+#: ``1e-16 / (k0 h_min)**2`` (the low-frequency warning's formula: round-off
+#: of a curl-curl matrix against the ``(k0 h)**2`` mass term), which is
+#: ``1e-10`` at ``k0 h_min = 1e-3`` and smaller above it: the solve's digits
+#: pass a ``1e-10`` target without the gauge's extra assembly and solve.
+_GAUGE_CUTOFF = 1e-3
+
 #: What a ``"tree_cotree"`` refusal suggests besides the fix.
 _OR_AUTO = "or gauge='auto' to solve ungauged"
 
@@ -808,14 +816,17 @@ def resolve_gauge(
     periodic: bool = False,
     bloch: bool = False,
     floquet: bool = False,
+    k0h_low: float | None = None,
 ) -> GaugeChoice:
-    """Resolve ``SolverOptions.gauge`` for one driven solve.
+    r"""Resolve ``SolverOptions.gauge`` for one driven solve.
 
     The gauge applies to a solve whose linear solver resolved to
     ``"direct"`` on the CPU in one process, for a model with no periodic
     pair, Bloch wave vector or Floquet port. ``"auto"`` gauges such a solve
-    and runs every other one ungauged; ``"tree_cotree"`` raises for every
-    other one; ``"none"`` runs ungauged.
+    where :math:`k_0 h_{\min}` at its lowest frequency is below
+    ``_GAUGE_CUTOFF`` (or unknown) and runs every other one ungauged;
+    ``"tree_cotree"`` gauges at every frequency and raises for every solve out
+    of scope; ``"none"`` runs ungauged.
 
     Args:
         gauge: ``SolverOptions.gauge``.
@@ -828,6 +839,9 @@ def resolve_gauge(
         periodic: Whether the model has a `gfem.Periodic` pair.
         bloch: Whether the problem has a Bloch wave vector.
         floquet: Whether the model has a `gfem.FloquetPort`.
+        k0h_low: :math:`k_0 h_{\min}` at the solve's lowest frequency, or
+            ``None`` where it is unknown (a traced frequency); only
+            ``"auto"`` reads it.
 
     Raises:
         gfem.DistributedUnsupportedError: ``"tree_cotree"`` across ranks.
@@ -857,6 +871,15 @@ def resolve_gauge(
             )
         return GaugeChoice(on=False, reason="gauge='none'")
     if out is None:
+        if gauge == "auto" and k0h_low is not None and k0h_low >= _GAUGE_CUTOFF:
+            cutoff = f"{_GAUGE_CUTOFF:.0e}".replace("e-0", "e-")
+            return GaugeChoice(
+                on=False,
+                reason=f"k0*h_min = {k0h_low:.1e} >= {cutoff} at the lowest frequency",
+                clause=f"The solve is ungauged (k0*h_min = {k0h_low:.2g} at its "
+                f"lowest frequency, at or above gauge='auto''s cutoff of "
+                f"{cutoff}): gauge='tree_cotree' keeps these digits.",
+            )
         return GaugeChoice(on=True)
     reason, remedy = out
     if remedy is None:
