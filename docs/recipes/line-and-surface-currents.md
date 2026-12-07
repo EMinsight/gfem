@@ -125,7 +125,7 @@ print(f"largest difference {max(abs(b - ref)) / max(abs(ref)):.1e} of the larges
 ```
 
 ```text
-largest difference 3.8e-14 of the largest wave
+largest difference 6.6e-16 of the largest wave
 ```
 
 The gradients of a current's outputs are those of a dipole's: material fields,
