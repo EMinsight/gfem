@@ -1448,7 +1448,10 @@ CELL_STEPS = {
     "driven-law-absorbing1-direct-adaptive": 5e-4,
     # T = 5.8e-12 at 2e-6 (9.7e-5 at 1.28e-4, 6.1e-6 at 6.4e-5); R = 1.3e-6
     # (delta 1.7e-13, |J| / (h0 |J'|) 9.5e6; 2.5e-6 measured at 1e-6 without
-    # MKL): the optimum is 9 h0, E = 2.4e-8 + 1.6e-7 at 8 h0
+    # MKL): the optimum is 9 h0, E = 2.4e-8 + 1.6e-7 at 8 h0. One direction
+    # also carries a step-independent offset of 2e-7 to 4e-7 at 2 to 16 h0 on
+    # every platform (no h^4 growth, no 1 / h decay), so 3.6e-7 is measured
+    # at 8 h0; the step keeps that offset plus round-off under the gate
     "eigenmode_field-nodes-probe-direct": 1.6e-5,
     # T = 5.4e-11 at 2e-6 (9.1e-4 at 1.28e-4, 5.3e-5 at 6.4e-5); R = 2.8e-7
     # (delta 1e-15, |J| / (h0 |J'|) 1.4e8; 5.6e-7 measured at 1e-6): the
