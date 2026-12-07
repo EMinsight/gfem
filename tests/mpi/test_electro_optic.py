@@ -264,6 +264,8 @@ def _pairing(comm, bundle, model, mode):
         **one,
         "padding is zero": _mpi.agree_all(comm, flag=not grad[ndof:].any()),
         "ranks count": comm.size,
+        # the crystal reaches several ranks, or the reduce adds nothing to test
+        "ranks with a load": sum(comm.allgather(bool(grad.any()))),
     }
 
 
@@ -513,6 +515,8 @@ def test_the_shift_coefficient_cotangent_pairs_as_one_process(at_3, variant):
     # the pairing is not lost under its gate
     assert abs(row["pairing"]) >= 100 * gate
     assert row["padding is zero"]
+    print(f"{variant}: {row['ranks with a load']} of 3 ranks hold a load")  # noqa: T201
+    assert row["ranks with a load"] >= 2
 
 
 def test_the_shift_gradient_by_static_eps_r_matches_finite_differences(at_3):
