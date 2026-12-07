@@ -189,9 +189,13 @@ def test_a_cad_gradient_through_a_distributed_solve_matches_a_central_difference
     # $C_4 h^4$ with $C_4 \approx 1.2\ \mu\mathrm{m}^{-4}$ (measured on this strip
     # in the one-process gradient test): $7.2\times10^{-8}$. Its round-off is
     # $1.5\,\delta\,\kappa/h$ with $\kappa = |J/J'| = 7.5$ um and $\delta$ the
-    # relative error of one solve; the 1e-9 gate of BDDC against a direct solve
-    # bounds $\delta$, and the gate $10^{-6}$ holds for $\delta \le 5\times10^{-10}$
-    # together with the truncation. The observed error is printed.
+    # relative error of one solve. Measured on two ranks (MN5): the error is
+    # $8.55\times10^{-8}$, so the round-off is at most $1.3\times10^{-8}$ and
+    # $\delta \le 1.2\times10^{-10}$, from the truncation estimate. The step that
+    # minimizes the sum solves $4 C_4 h^5 = 1.5\,\delta\kappa$, that is
+    # $h = 0.018$ um for that $\delta$: $2^{-6} = 0.0156$ um is at the optimum. The
+    # gate $10^{-6}$ is 12 times the observed error and holds for
+    # $\delta \le 1.3\times10^{-9}$; it is not loosened.
     #
     # Two re-meshes at $w_0 \pm 2^{-3}$ um: budget
     # $2[5\sigma\kappa/(\sqrt2 h) + c_2 h^2 + \beta]$ with the re-meshing noise
