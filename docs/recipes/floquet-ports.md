@@ -291,8 +291,6 @@ active_reflection = scan["feed", "feed"][0]
 - A Floquet row's reference impedance is the order's wave impedance,
   $\eta / \cos\theta$ for TE and $\eta \cos\theta$ for TM, NaN where it does
   not propagate (`scan.z_ref`).
-- `to_touchstone(path, z0=50.0)` renormalizes to 50 Ω; `scan.to_xarray()` keeps S
-  as solved.
 
 ## Behind the face
 
@@ -317,27 +315,13 @@ k_te = uniaxial.bloch_wave_vector(
 
 - An absorbing medium (`tan_delta`, `conductivity`, complex $\varepsilon$, a
   permittivity law) has ports you read, never excite; $|S|^2$ is the power
-  entering it. A kept order (`allow_evanescent`, below) is the exception: it
+  entering it. A kept order ({doc}`periodic-stacks`) is the exception: it
   can be excited there.
 - A `background=` with an interface beyond a face is that face's exterior; ports
-  report in its outermost layer, where it begins. The face's region must equal
-  the layer it lies in.
+  report in its outermost layer. The face's region must equal the layer it
+  lies in.
 - TE and TM see different indices in a uniaxial medium: `bloch_wave_vector`
   needs `polarization=`.
-
-## Kept orders
-
-To join two periodic cells through a spacer, a face must also carry its
-evanescent orders ({doc}`mode-cascade`, "Periodic stacks"). Declare them with
-`gfem.diffraction.floquet_ports(..., allow_evanescent=True)`. A
-{term}`kept order` is a pseudo-wave where it does not propagate: it carries no
-power, `z_ref` is NaN there, and the power outputs (`power_balance`,
-efficiencies) skip those rows. Read S at the propagating orders only.
-
-A kept port has offset 0 and no layered exterior. The power outputs refuse it
-on an absorbing face (there an order's power is not the squared modulus of its
-pseudo-wave), and `effective_medium`, `cell_response`, `angle_sweep` and the
-emissivity refuse a model that has one: build plain ports for those.
 
 ## Check your results
 
@@ -368,8 +352,7 @@ emissivity refuse a model that has one: build plain ports for those.
   `gfem.MaterialField`, and its loss where it absorbs at every frequency. A
   uniaxial medium's principal values, a law's parameters, frequencies and the
   order helpers raise ({py:obj}`gfem.NonDifferentiableError`).
-- **Ports.** A {py:obj}`gfem.WavePort` may not touch a paired face. A kept
-  port has offset 0 and no layered exterior.
+- **Ports.** A {py:obj}`gfem.WavePort` may not touch a paired face.
 
 ## Next
 

@@ -16,7 +16,7 @@ Periodic surfaces:
 
 - **Behind a Floquet face.** The half-space medium may absorb, be uniaxial about the normal, or sit behind a `Background` stack. Behaviour change: a `background=` with an interface beyond a Floquet face is now read as its exterior, not ignored ({doc}`../recipes/floquet-ports`).
 - **Total reflection at a Floquet face.** Where no order propagates, `floquet_ports` now declares the specular TE and TM pair. It declared none, so the face became a magnetic wall and the reflection phase was wrong ({doc}`../recipes/floquet-ports`).
-- **Periodic stacks by cascade.** `gfem.cascade` joins 3D periodic cells through a spacer whose thickness is a plain number, so a thickness sweep needs no new solve and has a gradient. Build the ports of the facing faces with `gfem.diffraction.floquet_ports(..., section=, facing=)` ({doc}`../recipes/mode-cascade`).
+- **Periodic stacks by cascade.** `gfem.cascade` joins 3D periodic cells through a spacer of plain-number thickness: a sweep needs no new solve and has a gradient. Facing faces take `gfem.diffraction.floquet_ports(..., section=, facing=)` ({doc}`../recipes/periodic-stacks`).
 - **Kept Floquet orders.** `allow_evanescent=True` on `gfem.FloquetPort` and `floquet_ports` makes a port read and excite its order where it does not propagate. Such a row carries no power: the power outputs mask it, and `z_ref` is NaN there ({doc}`../recipes/floquet-ports`).
 - **Block copies in a cascade.** An entry `(block, {stem: new_stem})` stacks a solved block again under renamed port stems, so a stack of identical cells is solved once. It works for wave-port cascades too ({doc}`../recipes/mode-cascade`).
 

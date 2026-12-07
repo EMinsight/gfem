@@ -173,12 +173,12 @@ Spacer
   A uniform section between two {term}`Floquet surface`s of stacked periodic
   cells: a layer of the faces' medium that each {term}`kept order` crosses as
   $e^{-\gamma d}$, with $d$ the distance between the faces. It is the section
-  of a {term}`mode cascade` for 3D cells. See {doc}`recipes/mode-cascade`.
+  of a {term}`mode cascade` for 3D cells. See {doc}`recipes/periodic-stacks`.
 
 Block copy
   One entry `(block, {stem: new_stem})` in the block list of `gfem.cascade`
   that reuses a solved block under renamed port stems, so identical cells are
-  solved once. See {doc}`recipes/mode-cascade`.
+  solved once. See {doc}`recipes/periodic-stacks`.
 
 Kept mode
   One of the modes, propagating or evanescent, that a block's plane port
@@ -1064,7 +1064,7 @@ Kept order
   even where it does not propagate (`allow_evanescent=True`), so that a
   cascade can join it across a {term}`spacer`. Where evanescent it is a
   pseudo-wave: it carries no power, and the power outputs skip its rows. See
-  {doc}`recipes/mode-cascade` and {doc}`recipes/floquet-ports`.
+  {doc}`recipes/periodic-stacks`.
 
 Diffraction efficiency
   The fraction of the incident power per cell that leaves in one
