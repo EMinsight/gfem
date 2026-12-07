@@ -88,7 +88,7 @@ def test_kept_lossless_propagating_values_equal_the_plain_ones_to_round_off(eps)
     # 2 lambda / sqrt(A Y / 2) against 2 lambda sqrt(2 Z / A): each is the
     # same few correctly rounded operations (one division, one square root, a
     # product of 2-3 factors) on different operands, so at most about 4 ulp
-    # (ulp = EPS); the ticket's 8 EPS keeps a factor 2.
+    # (ulp = EPS); 8 EPS is twice that bound.
     rtol = 8 * EPS
     for field in ("row", "load", "z_ref"):
         got = np.asarray(getattr(kept, field))[on]
@@ -269,8 +269,15 @@ def test_the_full_s_obeys_bloch_reciprocity_with_kept_evanescent_ports(
         [[s_minus[at[_mirror(q)], at[_mirror(p)]] for q in names] for p in names]
     )
     scale = max(1.0, float(np.abs(s_plus).max()))
-    # the factorization round-off of `direct` (1e-12) scaled by the largest
-    # entry, which a pseudo-wave can push above 1
+    # S(+k) and S(-k) come from two different matrices, hence two different
+    # factorizations: each S entry carries kappa eps of relative error, kappa
+    # the condition of the operator (at most about 1e3 on this mesh: the
+    # element is lambda/10 and the shifted curl-curl operator conditions as
+    # (lambda/h)^2 times a few), so the two differ by 2 kappa eps, times 2 for
+    # the growth of the elimination: 4 kappa eps = 9e-13 < 1e-12, relative to
+    # the largest entry, which a pseudo-wave can push above 1. Measured 3e-15
+    # (14 eps) on one BLAS; the gate leaves for others the factor that their
+    # summation orders can use.
     atol = 1e-12 * scale
     assert np.abs(s_plus).max() > 0.1
     np.testing.assert_allclose(

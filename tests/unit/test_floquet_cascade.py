@@ -11,7 +11,9 @@ stack `periodic_cases.airy`.
 """
 
 import dataclasses
+import importlib
 import math
+import re
 
 import cascade_cases as cc
 import jax
@@ -22,6 +24,8 @@ import pytest
 
 import gfem
 from gfem import diffraction as dif
+from gfem._engine import driven as driven_engine
+from gfem._text import hertz
 
 UM = pc.UM
 F0 = pc.C0 / UM
@@ -298,7 +302,8 @@ def test_two_flat_cells_and_a_spacer_are_the_whole_flat_cell(u1):
 
     # (i) The cascade differs from the whole cell by less than half the whole
     # cell's own error: both discretize the same stack and share its resolution
-    # error, which the cascade does not add to (ticket gate, measured below).
+    # error, which the cascade does not add to. Measured ratio 0.03 to 0.12 over
+    # the cases; the factor 0.5 leaves 4 times above the worst.
     worst_whole = np.abs(whole - airy).max()
     assert np.abs(s - whole).max() <= 0.5 * worst_whole
 
@@ -409,7 +414,12 @@ def test_a_thickness_sweep_is_one_trace_and_no_solve(sweep_case, monkeypatch):
     def boom(*_args, **_kwargs):
         raise AssertionError("the sweep must not solve")
 
+    # the public entry, the dispatcher behind it and the assembly of the driven
+    # operator: a solve through any internal path trips one of them
     monkeypatch.setattr(gfem, "solve", boom)
+    monkeypatch.setattr(importlib.import_module("gfem.solve"), "_solve", boom)
+    monkeypatch.setattr(driven_engine, "driven_operator", boom)
+    monkeypatch.setattr(driven_engine, "solve_cells", boom)
     sweep = jax.jit(jax.vmap(spectrum))
     batch = jnp.asarray(SWEEP)
     got = np.asarray(sweep(batch))
@@ -543,7 +553,8 @@ def test_a_joined_port_that_is_not_kept_is_refused(pair):
 def test_a_joined_port_that_does_not_read_is_refused(pair):
     a, b, _ = pair
     never = np.zeros_like(np.asarray(b.diffraction_orders["gap@1"].propagating))
-    _join_fails(a, _edit(b, "gap@1", reads=never), "does not read")
+    # the message names the frequency where the order is not read
+    _join_fails(a, _edit(b, "gap@1", reads=never), rf"does not read.* at {re.escape(hertz(F0))}")
 
 
 def test_a_different_bloch_wave_vector_is_refused(pair):
@@ -665,15 +676,16 @@ def test_two_exposed_faces_of_one_surface_name_are_refused(pair):
 def test_a_result_read_from_a_bundle_joins_and_skips_only_the_plane_checks(
     pair, tmp_path
 ):
-    a, b, model_a = pair
+    _, b, model_a = pair
     path = tmp_path / "a"
-    gfem.Job(model_a, gfem.Driven([F0], excite=None), OPTIONS).run(out=path)
+    # the very result that is written is the one that is joined live
+    a = gfem.Job(model_a, gfem.Driven([F0], excite=None), OPTIONS).run(out=path)
     loaded = gfem.load_result(path)
     assert loaded.diffraction_orders["gap@1"]._plane is None
     live = gfem.cascade([a, b], {"gap": 0.1 * UM}).s.values
     got = gfem.cascade([loaded, b], {"gap": 0.1 * UM}).s.values
-    # the bundle holds float64 exactly and the algebra is the same operations:
-    # a few eps per entry of |S| <= 1 is the whole difference (64 eps)
+    # the bundle holds float64 exactly and the join runs the same operations
+    # on the same numbers: 64 eps per entry of |S| <= 1 is a margin, not a need
     assert np.abs(np.asarray(got) - np.asarray(live)).max() <= 64 * EPS
     # the other end's lattice is not checked against a plane that is not there ...
     a1, a2, normal = b.diffraction_orders["gap@1"]._plane
