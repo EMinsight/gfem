@@ -29,6 +29,8 @@ one thread in a solve, whose coarse apply gains nothing from them.
 
 from __future__ import annotations
 
+import weakref
+
 import ngsolve as ngs
 
 from gfem import _mpi, _petsc, _timing
@@ -184,6 +186,9 @@ class BddcHandle(KrylovHandle):
         """
         self._coarse = None
         self._analyses = CoarseAnalyses()
+        # a handle dropped without free() still frees the analyses it kept
+        # (not at exit: the process's memory goes with it)
+        weakref.finalize(self, self._analyses.clear).atexit = False
         super().__init__(
             operator,
             symmetry,

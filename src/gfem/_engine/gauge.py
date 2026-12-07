@@ -794,19 +794,21 @@ class GaugeChoice:
     clause: str | None = None
 
 
-#: Unit round-off scale of a curl-curl matrix against the ``(k0 h)**2`` mass
-#: term: the ungauged S has an error of at most ``_ROUND_OFF / (k0 h_min)**2``
-#: (the low-frequency warning's formula).
+#: Unit round-off scale :math:`u` of a curl-curl matrix against the
+#: :math:`(k_0 h)^2` mass term: the ungauged S has an error of at most
+#: :math:`u/(k_0 h_{\min})^2` (the low-frequency warning's formula).
 _ROUND_OFF = 1e-16
 
 
 def _gauge_cutoff(tolerance: float) -> float:
-    """The ``k0 h_min`` below which ``gauge="auto"`` gauges an in-scope solve.
+    r"""The :math:`k_0 h_{\min}` below which ``gauge="auto"`` gauges a solve in scope.
 
-    The ungauged S error ``_ROUND_OFF / (k0 h_min)**2`` stays within
-    ``tolerance`` from ``k0 h_min = sqrt(_ROUND_OFF / tolerance)`` up: ``1e-5``
-    at a tolerance of ``1e-6`` and ``1e-3`` at ``1e-10``. Above it the solve's
-    digits pass the tolerance without the gauge's extra assembly and solve.
+    The ungauged S error :math:`u/(k_0 h_{\min})^2` (:math:`u` =
+    ``_ROUND_OFF``) stays within :math:`\tau` = ``tolerance`` from
+    :math:`k_0 h_{\min} = \sqrt{u/\tau}` up: :math:`10^{-5}` at
+    :math:`\tau = 10^{-6}` and :math:`10^{-3}` at :math:`\tau = 10^{-10}`.
+    Above it the solve's digits pass the tolerance without the gauge's extra
+    assembly and solve.
     """
     return math.sqrt(_ROUND_OFF / tolerance)
 

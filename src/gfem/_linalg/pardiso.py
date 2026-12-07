@@ -683,7 +683,7 @@ class CoarseAnalyses:
     factors released. A handle fills it through the wrappers dropped under
     `keeping_analyses` and empties it with `clear`. Take and give run under
     the handle's lock; the pool's own lock only guards a wrapper dropped by
-    a collector on another thread.
+    a collector on another thread, and `give` never waits on it.
     """
 
     def __init__(self) -> None:
@@ -705,13 +705,22 @@ class CoarseAnalyses:
         return None
 
     def give(self, kept: _Kept) -> bool:
-        """Keep ``kept``, freeing an older analysis of its key; ``False`` if closed."""
-        with self._lock:
+        """Keep ``kept``, freeing an older analysis of its key.
+
+        ``False``, keeping nothing, if closed or if the lock is held: a
+        wrapper collected while this thread holds it (a collection started
+        inside `take` or `give`) must not wait on it.
+        """
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
             if self.closed:
                 return False
             older = [k for k in self._kept if k.key == kept.key]
             self._kept = [k for k in self._kept if k not in older]
             self._kept.append(kept)
+        finally:
+            self._lock.release()
         for k in older:
             _release_state(k.state)
         return True

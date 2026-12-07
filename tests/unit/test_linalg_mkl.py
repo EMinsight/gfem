@@ -772,11 +772,13 @@ def _rhs(ndof):
 
 
 def _assert_same_solution(x, reference):
-    # both solves stop at relative residual 1e-10 on the same operator, so
-    # each is within kappa * 1e-10 of the exact solution (kappa below 10 for
-    # this shifted Laplacian: the shift's imaginary part 2 bounds A away from
-    # 0 against the unit-scale mass matrix); the two differ by at most twice
-    # that: 20 x 1e-10 relative, with GMRES's own round-off far below it
+    # both GMRES solves stop at relative residual 1e-10 on the same matrix,
+    # preconditioned by BDDC with coarse factors of the same pattern and
+    # values (kept or analysed afresh), so each is within kappa_P * 1e-10 of
+    # the exact solution, kappa_P the condition number of the preconditioned
+    # operator, which BDDC keeps of order (1 + log(H/h))^2: below 10 on this
+    # one-subdomain-per-element mesh; the two differ by at most twice that:
+    # 20 x 1e-10 relative, with GMRES's own round-off far below it
     assert np.linalg.norm(x - reference) <= 20 * BDDC_TOLERANCE * np.linalg.norm(
         reference
     )
@@ -893,6 +895,17 @@ def test_freeing_a_bddc_handle_empties_its_pool_and_frees_the_analysis(built, ph
     from gfem._linalg.pardiso import _Kept
 
     assert pool.give(_Kept(None, None, {})) is False
+
+
+def test_a_pool_whose_lock_is_held_keeps_nothing_and_never_waits():
+    # a wrapper collected while this thread holds the lock (inside take or
+    # give) frees its analysis itself instead of waiting on the lock
+    from gfem._linalg.pardiso import _Kept
+
+    pool = pardiso.CoarseAnalyses()
+    with pool._lock:
+        assert pool.give(_Kept(None, None, {})) is False
+    assert len(pool) == 0
 
 
 @needs_mkl
