@@ -1423,6 +1423,58 @@ STEPS = {
     # threads) gives 1.5e-12 .. 7.5e-10, both far under the 1e-6 gate.
     "wave_vector": 2e-3 * 2 * math.pi * pc.G_FREQUENCIES[0] / scipy.constants.c,
 }
+#: Cells whose builder's step sat within 10x of the 1e-6 gate, each moved
+#: toward the step that minimises its fourth-order difference's relative error
+#: ``E(h) = T (h / h0)^4 + R h0 / h`` (the truncation-bound ones only to
+#: h0 / 2, which already leaves them 20x under the gate). The truncation ``T`` at
+#: the old step ``h0`` is read where it dominates (it grows 16x per doubling of
+#: h); the round-off is ``R = 1.5 delta |J| / (h0 |J'|)``, ``delta`` the
+#: objective's relative noise between solves. Without MKL a direct solve is
+#: sparse Cholesky refined to a backward error of at most 2u (u = 2^-53), so
+#: its forward error reaches 2u times the condition number: these objectives
+#: carry delta of 1e-15 to 2e-13 there (measured on 8 threads with and without
+#: MKL, and on one), and the direction with the smallest ``|J'|`` has
+#: ``|J| / (h |J'|)`` of 1e6 to 1e8. The optimum is ``h0 (R / 4 T)^(1/5)``; ``E`` is
+#: quoted at the new step, worst direction.
+CELL_STEPS = {
+    # truncation bound: 9.1e-7 at 1e-9 and 1.5e-5 at 2e-9, with and without
+    # MKL; at 5e-10 the measured 5.8e-8 is the truncation (9.1e-7 / 16) to
+    # 1e-9, round-off 1.5 x 2e-15 x 9e5 = 3e-9
+    "driven_dipole-nodes-direct-uniform": 5e-10,
+    # truncation bound: 6e-7 at 5e-3 and 9.6e-6 at 1e-2; 3.8e-8 at 2.5e-3,
+    # round-off 1.5 x 2e-14 x 5.6e4 = 2e-9 there
+    "dissipated_power-blend-linear-direct": 2.5e-3,
+    # truncation bound: 1.4e-7 at 1e-3 and 2.2e-6 at 2e-3; 1.2e-8 at 5e-4,
+    # round-off 1.5 x 1e-14 x 9e5 = 1.3e-8 there
+    "driven-law-absorbing1-direct-adaptive": 5e-4,
+    # T = 5.8e-12 at 2e-6 (9.7e-5 at 1.28e-4, 6.1e-6 at 6.4e-5); R = 1.3e-6
+    # (delta 1.7e-13, |J| / (h |J'|) 9.5e6 at 1e-6; 2.5e-6 measured there without
+    # MKL): the optimum is 9 h0, E = 2.4e-8 + 1.6e-7 at 8 h0. One direction
+    # also carries a step-independent offset of 2e-7 to 4e-7 at 2 to 16 h0 on
+    # every platform (no h^4 growth, no 1 / h decay), so 3.6e-7 is measured
+    # at 8 h0; the step keeps that offset plus round-off under the gate
+    "eigenmode_field-nodes-probe-direct": 1.6e-5,
+    # T = 5.4e-11 at 2e-6 (9.1e-4 at 1.28e-4, 5.3e-5 at 6.4e-5); R = 2.8e-7
+    # (delta 1e-15 to 3e-15, |J| / (h |J'|) 1.4e8 at 1e-6; 5.6e-7 measured
+    # there): the optimum is 4.3 h0, E = 1.4e-8 + 7e-8 at 4 h0
+    "eigenmode_field-nodes-interface-direct": 8e-6,
+    # T = 3.7e-11 at 1e-5 (2.4e-6 at 1.6e-4, 3.8e-5 at 3.2e-4); R = 3.6e-7
+    # (delta 1e-13, |J| / (h |J'|) 4.7e6 at 5e-6; 7.2e-7 measured there with and
+    # without MKL): the optimum is 5 h0, E = 9.5e-9 + 9e-8 at 4 h0
+    "eigenmode_participation-nodes-chi-direct": 4e-5,
+}
+#: The transient cells' step in the thermal conductivity, 8x `STEPS`'s: T =
+#: 5.6e-12 at 1e-2 for theta and 3.7e-12 for TR-BDF2 (9.4e-5 and 6.2e-5 at
+#: 0.64, 16x less at 0.32); R = 1.1e-6 (delta up to 5e-14 without MKL,
+#: |J| / (h0 |J'|) 1.5e7). The optimum is 8.5 h0, E = 2.3e-8 + 1.4e-7 at
+#: 8e-2 (5.9e-8 measured with MKL).
+TRANSIENT_K_STEP = 8e-2
+#: The heat-out cells' steps in the mass density and specific heat, 16x
+#: `STEPS`'s: the heat out is all but linear in them (T below 1e-10 even at
+#: 64x), and R = 1.5 x 1.5e-13 x 4.7e6 = 1.1e-6 without MKL at `STEPS`'s
+#: (1.5e-6 measured at half of it): 6.6e-8 at 16x.
+HEAT_OUT_STEP_FACTOR = 16
+assert set(CELL_STEPS) <= {str(cell) for cell in CELLS}, "unknown CELL_STEPS key"
 #: Ranges a cell draws its own ``mu_r`` or ``tan_delta`` from (the other
 #: cells' designs carry neither).
 RANGES = {"mu_r": (1.0, 2.0), "tan_delta": (0.01, 0.2)}
@@ -1881,7 +1933,10 @@ def _polarization_material(d: Designs, _cell: Cell, options, seed: int) -> Case:
 
 
 def _dipole_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """A point dipole's power as the slab's face, and the dipole's element, move."""
+    """A point dipole's power as the slab's face, and the dipole's element, move.
+
+    The direct cell's step is `CELL_STEPS`'s.
+    """
     values, _ = _source_design(d.dipole_line, "slab", seed)
     model = _with_source_design(d.dipole_line, "slab", values, "fill", values["fill"])
     morph = boundary_morph(model, "front", grows="slab")
@@ -2388,14 +2443,16 @@ def _field(d: Designs, cell: Cell, options, seed: int) -> Case:
 
     ``nodes``: fixture J's interface "sub__cover" moves, the ports held; the
     probe point sits in "sub", whose extension carries it, and the cells'
-    coefficients are comparable across the moved meshes (same DOFs). The
-    step 2e-6 m is the minimum of the fourth-order central difference's
-    error: truncation $(h/L)^4/30$ with $L \approx 1$ mm (the layers' and
-    elements' size) is 5e-13 and round-off $1.5\epsilon S / (|\nabla G| h)$
-    with $\epsilon \approx 2\times10^{-14}$ (one factorization per
-    sample) and $S / |\nabla G| \approx 8$ mm is 1.2e-10, both far under
-    the 1e-6 gate unless a direction is nearly orthogonal to the gradient
-    (measured worst 8.5e-8 at $|G'\cdot d| = 10^{-3} |G'|$).
+    coefficients are comparable across the moved meshes (same DOFs). The step
+    2e-6 m (the probe and interface cells take `CELL_STEPS`'s, where a
+    direction nearly orthogonal to the gradient makes round-off dominate)
+    bounds the fourth-order central difference's error: truncation $(h/L)^4/30$
+    with $L \approx 1$ mm (the layers' and elements' size) is 5e-13 and
+    round-off $1.5\epsilon S / (|\nabla G| h)$ with $\epsilon \approx
+    2\times10^{-14}$ (one factorization per sample) and $S / |\nabla G| \approx
+    8$ mm is 1.2e-10, both far under the 1e-6 gate unless a direction is nearly
+    orthogonal to the gradient (measured worst 8.5e-8 at $|G'\cdot d| = 10^{-3}
+    |G'|$).
     """
     thickness, eps_layer = FIELD_LAYER
     if cell.input == "nodes":
@@ -2576,10 +2633,10 @@ def _chi(d: Designs, cell: Cell, options, seed: int) -> Case:
     and 7.98 GHz) carry it (participations 0.81 and 0.11), and
     `gfem.quantum.dressed_modes` diagonalizes its cosine on them, with the
     solve's inductance. In the lower layer's permittivity, or as the
-    layers' interface moves (the ports held). The node step is 5x the other
-    node cells': the dressed step's round-off (4e-14 of the shift) then sits
-    further under the gate (measured errors 1e-8 to 1e-7, against up to
-    5e-7 at 2e-6 m).
+    layers' interface moves (the ports held). The node step built here is 5x
+    the other node cells', and the ``"chi"`` cell takes `CELL_STEPS`'s 20x:
+    the dressed step's round-off (4e-14 of the shift) then sits further
+    under the gate.
     """
     mesh = d.junction
     problem = gfem.Eigenmode(target=JUNCTION_TARGET, n_modes=2)
@@ -4178,7 +4235,8 @@ def _transient_thermal(d: Designs, cell: Cell, options, seed: int) -> Case:
     else:
         p = jnp.asarray(rng.uniform(*THERMAL_RANGES[cell.input], len(mesh.tetrahedra)))
     step = STEPS[cell.input]
-    return Case(objective, p, rng, step=step, taylor=10 * step)
+    fd_step = TRANSIENT_K_STEP if cell.input == "thermal_conductivity" else step
+    return Case(objective, p, rng, step=fd_step, taylor=10 * step)
 
 
 def _dc_conduction(d: Designs, cell: Cell, options, seed: int) -> Case:
@@ -4613,7 +4671,10 @@ def _transient_heat_out(d: Designs, cell: Cell, options, seed: int) -> Case:
     else:
         p = jnp.asarray(rng.uniform(*THERMAL_RANGES[cell.input], len(mesh.tetrahedra)))
     step = STEPS[cell.input]
-    return Case(objective, p, rng, step=step, taylor=10 * step)
+    fd_step = step
+    if cell.input in ("mass_density", "specific_heat"):
+        fd_step = HEAT_OUT_STEP_FACTOR * step
+    return Case(objective, p, rng, step=fd_step, taylor=10 * step)
 
 
 def _piezoelectric(d: Designs, cell: Cell, options, seed: int) -> Case:
@@ -5394,7 +5455,9 @@ def _builder(cell: Cell) -> Callable:
 
 def _case(designs: Designs, cell: Cell, *, production: bool, seed: int = 0) -> Case:
     build = _builder(cell)
-    return build(designs, cell, _options(cell, production=production), seed)
+    case = build(designs, cell, _options(cell, production=production), seed)
+    step = CELL_STEPS.get(str(cell))
+    return case if step is None else dataclasses.replace(case, step=step)
 
 
 # --- the cells -----------------------------------------------------------------------
@@ -6093,6 +6156,11 @@ CHAIN_TRANSIENT_DURATION, CHAIN_TRANSIENT_STEPS = 1e-6, 6
 #: at 1e-2 it leaves 3e-6 in the k differences, at 3e-2 1e-7 (fourth-order
 #: truncation 4e-8).
 CHAIN_STEP = 3e-2
+#: The transient chain's step, 8x `CHAIN_STEP`: its truncation is T = 1.8e-13
+#: at 3e-2 (3.1e-6 at 1.92, 16x less at 0.96) and its round-off R = 3e-7
+#: (5.7e-7 measured at 1.5e-2; |J| / (h |J'|) 3.9e4), so the optimum is 13x
+#: and 8x leaves 7.4e-10 + 3.8e-8.
+CHAIN_TRANSIENT_STEP = 8 * CHAIN_STEP
 
 
 def _chain(d: Designs, solver: str, transient: bool):
@@ -6206,9 +6274,10 @@ def test_gradient_matrix_chain_matches_central_differences(designs, solver, vari
     assert np.all(k != 0.0)
     assert np.count_nonzero(dn) >= len(dn) // 3
     assert current[0] != 0.0
-    # worst of 3 directions on ostau: steady 5e-9, transient 7e-8
+    # worst of 3 directions on ostau: steady 5e-9
+    step = CHAIN_TRANSIENT_STEP if variant == "transient" else CHAIN_STEP
     assert_gradient_matches(
-        objective, p, unit_directions(rng, p.shape, 3), step=CHAIN_STEP, grad=grad
+        objective, p, unit_directions(rng, p.shape, 3), step=step, grad=grad
     )
 
 
