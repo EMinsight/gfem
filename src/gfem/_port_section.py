@@ -9,6 +9,7 @@ port along an edge.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import math
 
@@ -221,14 +222,34 @@ class PortSection:
             eigenvalues) and ``(max |eps| + sigma_term) max |mu|`` (an upper
             bound on the ``|n|^2`` of any propagating mode; spectral norms).
         """
+        mu_largest, mu_norm = self._mu_bounds
+        if frequency is None or not self.laws:
+            eps_largest, eps_norm = self._stored_eps_bounds
+        else:
+            eps_tt, eps_nn = self.eps_at(frequency)
+            eps_largest, eps_norm = _largest(eps_tt, eps_nn), _norm(eps_tt, eps_nn)
+        return (
+            float(eps_largest * mu_largest),
+            float((eps_norm + sigma_term) * mu_norm),
+        )
+
+    @functools.cached_property
+    def _mu_bounds(self) -> tuple[float, float]:
+        """The largest eigenvalue and spectral norm over the mu blocks.
+
+        Read once: a sweep asks `index_squared` at every frequency, and the
+        per-triangle norms (one 2x2 SVD each) dominate it.
+        """
         # mu_tt^-1 is congruent to nu_tt by a rotation: same eigenvalues
         mu_tt, mu_nn = np.linalg.inv(self.nu_tt), 1 / self.nu_nn
-        eps_tt, eps_nn = (
-            (self.eps_tt, self.eps_nn) if frequency is None else self.eps_at(frequency)
-        )
+        return float(_largest(mu_tt, mu_nn)), float(_norm(mu_tt, mu_nn))
+
+    @functools.cached_property
+    def _stored_eps_bounds(self) -> tuple[float, float]:
+        """`_mu_bounds` of the stored eps blocks (a law triangle at eps_inf)."""
         return (
-            float(_largest(eps_tt, eps_nn) * _largest(mu_tt, mu_nn)),
-            float((_norm(eps_tt, eps_nn) + sigma_term) * _norm(mu_tt, mu_nn)),
+            float(_largest(self.eps_tt, self.eps_nn)),
+            float(_norm(self.eps_tt, self.eps_nn)),
         )
 
     def eps_at(self, frequency: float) -> tuple[np.ndarray, np.ndarray]:
