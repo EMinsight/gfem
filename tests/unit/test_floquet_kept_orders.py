@@ -26,6 +26,7 @@ import gfem
 from gfem import _floquet
 from gfem import diffraction as dif
 from gfem._boundaries import check_port_offsets
+from gfem._diffraction.outputs import circular_power, power_mask
 from gfem._engine.floquet_ports import check_excitable
 from gfem._floquet_exterior import exterior_jvp, exterior_scalars
 from gfem._text import hertz
@@ -627,6 +628,32 @@ def test_a_kept_circular_basis_masks_the_evanescent_orders_too(open_cell):
             np.testing.assert_allclose(va[..., i], vb[..., eb.rows.index(row)], 0, ATOL)
         else:
             np.testing.assert_array_equal(va[..., i], 0)
+
+
+def test_the_circular_mask_follows_each_linear_columns_own_propagating_flag():
+    # An order that propagates in TE but not in TM (a uniaxial face): the
+    # kept TM column is evanescent and must not enter the circular powers,
+    # the TE column must. Hand-built table: nothing platform dependent.
+    names = ["z@TM", "z@TE"]
+    kept = {n: types.SimpleNamespace(allow_evanescent=True) for n in names}
+    cell = types.SimpleNamespace(info=kept, frequency=np.zeros(1))
+    result = types.SimpleNamespace(
+        diffraction_orders={
+            "z@TM": types.SimpleNamespace(propagating=np.array([False])),
+            "z@TE": types.SimpleNamespace(propagating=np.array([True])),
+        }
+    )
+    keep = power_mask(cell, result, names)
+    np.testing.assert_array_equal(np.asarray(keep), [[False, True]])
+    b = jnp.array([[3.0 + 0j, 0.5 + 0j]])
+    u = jnp.asarray(np.array([[1, 1], [1j, -1j]]) / np.sqrt(2))
+    power = np.asarray(circular_power(b, keep, u))
+    # only the TE amplitude: |0.5 u_TE|^2 on each circular row, exact to the
+    # one rounding of the product, 4 eps relative covers it on any BLAS
+    np.testing.assert_allclose(power, [[0.125, 0.125]], rtol=4 * EPS, atol=0)
+    # unmasked, the evanescent TM amplitude would add to both rows
+    free = np.asarray(circular_power(b, None, u))
+    assert (free > power).all()
 
 
 def test_an_incidence_through_a_propagating_kept_order_works_beside_evanescent_rows(

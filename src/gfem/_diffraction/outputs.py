@@ -787,6 +787,20 @@ def power_mask(cell: Cell, result: Any, names: Sequence[str]) -> jax.Array | Non
     return jnp.stack(columns, axis=-1)
 
 
+def circular_power(b: jax.Array, keep: jax.Array | None, u: jax.Array) -> jax.Array:
+    r"""Circular powers :math:`|b\overline{U}|^2` of the linear amplitudes ``b``.
+
+    Each linear column is masked with its own propagating flag ``keep``
+    (``(n_freq, 2)``, ``None`` for none) before the transform: the two
+    polarizations of one order need not agree (a uniaxial face), and a circular
+    amplitude mixes them, so masking after it would count a kept evanescent
+    column through the other one.
+    """
+    if keep is not None:
+        b = jnp.where(keep, b, 0.0)
+    return jnp.abs(b @ jnp.conj(u)) ** 2
+
+
 def incidence_of(
     cell: Cell,
     surface: str,
@@ -1202,17 +1216,11 @@ def efficiencies(
             else:
                 parts = []
                 for s, o in groups:
-                    b = jnp.stack(
-                        [
-                            col[:, cell.s.ports.index(cell.port(s, o, "TM"))],
-                            col[:, cell.s.ports.index(cell.port(s, o, "TE"))],
-                        ],
-                        axis=-1,
-                    )
-                    circ = b @ jnp.conj(unitary(cell.h_out(s)))
-                    power = jnp.abs(circ) ** 2
-                    keep = power_mask(cell, r, [str(cell.port(s, o, "TE"))])
-                    parts.append(power if keep is None else jnp.where(keep, power, 0.0))
+                    names = [str(cell.port(s, o, p)) for p in ("TM", "TE")]
+                    b = jnp.stack([col[:, cell.s.ports.index(n)] for n in names], -1)
+                    keep = power_mask(cell, r, names)
+                    power = circular_power(b, keep, unitary(cell.h_out(s)))
+                    parts.append(power)
                 part = jnp.concatenate(parts, axis=-1)
             total = total + w * part
         per.append(total)
