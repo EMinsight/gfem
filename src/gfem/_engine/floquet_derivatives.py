@@ -191,11 +191,12 @@ def _jvp(
     """
     primals = surface_orders.exterior_inputs
     if surface_orders.layers is None:
-        return exterior_jvp(primals, tangents)
+        return exterior_jvp(primals, tangents, kept=surface_orders.kept)
     layers, thickness = surface_orders.layers
     return exterior_jvp(
         primals,
         tangents,
+        kept=surface_orders.kept,
         layers=layers,
         thickness=thickness,
         layer_tangents=layer_tangents,
