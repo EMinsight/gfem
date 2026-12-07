@@ -36,8 +36,7 @@ result = gfem.solve(model, gfem.Driven(frequency=(2e9, 5e9, 8e9), excite="p1"))
 
 ```text
 14:02:29.512 INFO  solver linear_solver='auto' chose 'direct' for this driven problem: 24,074 unknowns, est. 1.1 GiB factorization <= 8.0 GiB budget (half of 16 GiB)
-14:02:29.512 INFO  solver Driven: tree-cotree gauge on
-14:02:29.936 INFO  solver Tree-cotree gauge basis: 14130 -> 14130 free unknowns, 2 conductors (1 floating), template 390852 entries (ungauged 362628), basis 0.024 s, template 0.312 s
+14:02:29.512 INFO  solver Driven: tree-cotree gauge off (k0*h_min = 0.021 >= 0.001 at the lowest frequency)
 14:02:30.744 INFO  solver driven forward solve at 2 GHz: direct factorized (first), iterations []
 14:02:31.082 INFO  solver driven forward solve at 5 GHz: direct refactorized (first), iterations []
 14:02:31.220 INFO  solver driven forward solve at 8 GHz: direct refactorized (other frequency), iterations []
@@ -81,7 +80,7 @@ again = gfem.solve(model, gfem.Driven(frequency=5e9, excite="p1"))
 
 ```text
 14:02:32.295 INFO  solver linear_solver='auto' chose 'direct' for this driven problem: 24,074 unknowns, est. 1.1 GiB factorization <= 8.0 GiB budget (half of 16 GiB)
-14:02:32.297 INFO  solver Driven: tree-cotree gauge on
+14:02:32.297 INFO  solver Driven: tree-cotree gauge off (k0*h_min = 0.052 >= 0.001 at the lowest frequency)
 14:02:32.462 INFO  timing driven discretize: 0.159 s
 14:02:33.370 INFO  timing driven assemble at 5 GHz: 0.871 s
 14:02:33.832 INFO  timing driven setup at 5 GHz: 0.469 s

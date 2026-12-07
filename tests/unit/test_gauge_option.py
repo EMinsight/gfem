@@ -104,7 +104,7 @@ def test_an_unknown_gauge_names_the_choices():
 
 def test_the_default_gauges_a_direct_line_solve_and_logs_it(line, caplog):
     with caplog.at_level(logging.INFO, logger="gfem.solver"):
-        rule, _ = _rule(line, gfem.Driven(1e9), DIRECT)
+        rule, _ = _rule(line, gfem.Driven(_below(line, 5e-4)), DIRECT)
     assert rule.gauge.on
     (record,) = _gauge_records(caplog)
     assert record.gauge == "tree_cotree"
@@ -141,8 +141,10 @@ def test_auto_runs_a_periodic_model_ungauged(tmp_path):
 def test_a_gauge_basis_build_is_logged_once(tmp_path, caplog):
     model = _strip(tmp_path)  # a topology of its own: the basis is built here
     with caplog.at_level(logging.INFO, logger="gfem.solver"):
-        gfem.solve(model, gfem.Driven([1e9, 2e9]), options=DIRECT)
-        gfem.solve(model, gfem.Driven(3e9), options=DIRECT)
+        # Below the gauge's cutoff (k0 h_min = 1e-3), where "auto" gauges.
+        f = _below(model, 2e-4)
+        gfem.solve(model, gfem.Driven([f, 2 * f]), options=DIRECT)
+        gfem.solve(model, gfem.Driven(3 * f), options=DIRECT)
     (record,) = [r for r in caplog.records if hasattr(r, "floating")]
     assert record.y_unknowns >= record.v_unknowns
     assert record.conductors == 2
@@ -165,9 +167,10 @@ def test_none_solves_on_the_ungauged_path(line, monkeypatch):
     assert np.all(np.isfinite(np.asarray(s)))
 
 
-def test_auto_and_none_differ_only_in_round_off_above_the_floor(line):
+def test_gauged_and_none_differ_only_in_round_off_above_the_floor(line):
     problem = gfem.Driven([1e9, 5e9])
-    gauged = gfem.solve(line, problem, options=DIRECT).s.values
+    options = gfem.SolverOptions(order=2, linear_solver="direct", gauge="tree_cotree")
+    gauged = gfem.solve(line, problem, options=options).s.values
     options = gfem.SolverOptions(order=2, linear_solver="direct", gauge="none")
     ungauged = gfem.solve(line, problem, options=options).s.values
     assert np.abs(np.asarray(gauged) - np.asarray(ungauged)).max() <= 1e-9

@@ -1790,7 +1790,8 @@ class Driven:
         gradients :math:`\nabla \phi`, on which the curl-curl term vanishes,
         dominate the E-field system. With the default
         ``SolverOptions.gauge="auto"``, a direct solve on the CPU in one
-        process goes through the tree-cotree gauge, which carries those
+        process whose lowest :math:`k_0 h_\mathrm{min}` is below
+        :math:`10^{-3}` goes through the tree-cotree gauge, which carries those
         gradients as node potentials and one floating potential per
         conductor: S, the fields and their gradients keep their digits below
         the floor, and the solve does not warn.
