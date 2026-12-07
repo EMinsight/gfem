@@ -930,7 +930,7 @@ def airy(
     layers: list[tuple[float, float]],
     polarization: str,
 ) -> tuple[complex, complex]:
-    """S11 and S21 of a planar stack between two port planes (tangential-E Airy form).
+    r"""S11 and S21 of a planar stack between two port planes (tangential-E Airy form).
 
     ``layers`` lists ``(eps_r, thickness in m)`` from the top port plane down
     to the bottom port plane (the first and last are the port media, their
@@ -939,11 +939,24 @@ def airy(
     reflection coefficient at the top plane; S21 the tangential-E
     transmission at the bottom plane times sqrt(Z_top / Z_bottom), the
     power-normalized entry of `gfem.conventions` (e^{+iωt}).
+
+    Each medium's normal wave number is :math:`k_z=-i\gamma`, with
+    :math:`\gamma=\sqrt{k_t^2-k_0^2\varepsilon}` the principal root
+    (:math:`\mathrm{Re}\,\gamma\ge0`): the wave leaves its plane as
+    :math:`e^{-\gamma s}=e^{-ik_zs}`. A zero imaginary part of
+    :math:`\gamma^2` (a lossless medium) is taken as :math:`+0`, so a
+    propagating order has :math:`k_z>0` and carries power away, and an
+    evanescent one has :math:`k_z=-i\gamma` and decays away from its plane;
+    a port medium may hold either. The interior layers enter only through
+    :math:`\cos k_zd`, :math:`\sin(k_zd)/Y` and :math:`Y\sin k_zd`, which are
+    even in :math:`k_z`: they take no branch.
     """
     k0 = 2 * math.pi * frequency / C0
 
     def admittance(eps):
-        kz = np.sqrt(complex(k0**2 * eps - kt**2))
+        g2 = complex(kt**2 - k0**2 * eps)
+        g2 = complex(g2.real, 0.0) if g2.imag == 0 else g2  # -0 to +0: the upper side
+        kz = -1j * np.sqrt(g2)
         return kz, (kz if polarization == "TE" else k0**2 * eps / kz)
 
     # (E, H) at the bottom plane for a unit transmitted wave, carried up

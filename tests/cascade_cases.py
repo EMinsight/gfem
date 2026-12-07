@@ -734,15 +734,6 @@ def stack_eps(material: gfem.Material) -> complex:
     return complex(material.eps_r) * (1 - 1j * (material.tan_delta or 0.0))
 
 
-#: Relative loss put on the two port media of a reference stack, so that the
-#: principal root of an evanescent order's :math:`k_z^2` lies just below the
-#: negative real axis and takes the decaying branch :math:`\mathrm{Im}\,k_z<0`
-#: that a kept port reads (`pc.airy` takes the other one). It moves
-#: :math:`k_z` of a propagating order by 5e-13 relative: far below the
-#: 1e-4 discretization errors the references are compared with.
-PORT_LOSS = 1e-12
-
-
 def flat_reference(result, layers: Sequence[tuple[complex, float]], frequency: float):
     r"""The analytic S of a laterally uniform stack on the ports of ``result``.
 
@@ -763,17 +754,13 @@ def flat_reference(result, layers: Sequence[tuple[complex, float]], frequency: f
         order = result.diffraction_orders[name]
         kappa = float(np.linalg.norm(np.asarray(order.wave_vector)[0]))
         info.append((order.order, order.polarization, order.surface == "z_max", kappa))
-    first, last = layers[0], layers[-1]
-    shaded = list(layers)
-    shaded[0] = (first[0] * (1 - 1j * PORT_LOSS), first[1])
-    shaded[-1] = (last[0] * (1 - 1j * PORT_LOSS), last[1])
-    flipped = shaded[::-1]
+    flipped = list(layers)[::-1]
     out = np.zeros((len(names), len(names)), complex)
     for i, (oi, pi, top_i, k) in enumerate(info):
         for j, (oj, pj, top_j, _) in enumerate(info):
             if (oi, pi) != (oj, pj):
                 continue
-            stack = shaded if top_j else flipped  # the side the wave comes from
+            stack = list(layers) if top_j else flipped  # the side the wave comes from
             r, t = pc.airy(frequency, k, stack, pi)
             out[i, j] = r if top_i == top_j else t
     return out
