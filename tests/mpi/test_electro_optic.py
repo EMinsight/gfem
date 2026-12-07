@@ -61,10 +61,17 @@ def _comm():
 
 
 def _mesh(directory, comm):
-    """The L-shaped section, written by rank 0 and read by every rank."""
+    """The L-shaped section: rank 0 writes the file, every rank reads it.
+
+    Reading a mesh is a collective call, so the writer is not `eo.l_core`, which
+    reads it back on rank 0 alone.
+    """
+    import thermal_cases as tc
+
     path = Path(directory) / "lcore.msh"
     if comm.rank == 0:
-        eo.l_core(path, 1.2, 0.4)
+        rects = [(*r, None if r[4] == "clad" else 0.4) for r in eo.L_CORE]
+        tc._write_section(path, *tc._mesh2d(rects, 1.2, eo.PLATES))
     comm.Barrier()
     return gfem.Mesh.from_gmsh_cross_section(path)
 
