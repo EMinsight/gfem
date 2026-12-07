@@ -787,7 +787,7 @@ def power_mask(cell: Cell, result: Any, names: Sequence[str]) -> jax.Array | Non
     return jnp.stack(columns, axis=-1)
 
 
-def circular_power(b: jax.Array, keep: jax.Array | None, u: jax.Array) -> jax.Array:
+def circular_power(b: jax.Array, keep: jax.Array | None, u: Any) -> jax.Array:
     r"""Circular powers :math:`|b\overline{U}|^2` of the linear amplitudes ``b``.
 
     Each linear column is masked with its own propagating flag ``keep``
