@@ -813,3 +813,100 @@ def join_reference(a, b, section: str, length: float):
     mu = np.linalg.norm(g @ inv, 2)
     kappa = np.linalg.norm(np.linalg.inv(eye - g @ sii) @ g @ sie, 2)
     return s_ext, float(mu), float(kappa)
+
+
+def interconnection_bound(s, reference, *, exposed, joined, gamma, keys) -> float:
+    r"""A bound on :math:`\|C-C_A\|_2` from the blocks' errors over what they resolve.
+
+    ``s`` and ``reference`` are the block-diagonal :math:`S` of the solved
+    blocks and :math:`A` of their analytic counterparts, over every port;
+    ``exposed`` and ``joined`` index them, ``gamma`` is :math:`\Gamma` over
+    the joined ports and ``keys`` the (order, polarization) of each port.
+    :math:`C` and :math:`C_A` are the interconnections
+    :math:`S_{ee}+S_{ei}\Gamma M S_{ie}` of the two, with
+    :math:`M=(I-S_{ii}\Gamma)^{-1}`, :math:`M_A=(I-A_{ii}\Gamma)^{-1}`.
+
+    With :math:`E=S-A` and :math:`G=\Gamma M_A`, :math:`\Gamma M=G+G
+    E_{ii}\Gamma M=G+\Gamma M E_{ii}G` gives the exact split
+
+    .. math::
+
+        C-C_A=\begin{pmatrix}I & A_{ei}G\end{pmatrix}E
+        \begin{pmatrix}I\\ GA_{ie}\end{pmatrix}
+        +(E_{ei}+A_{ei}GE_{ii})\,\Gamma M\,(E_{ie}+E_{ii}GA_{ie}).
+
+    :math:`A`, :math:`\Gamma` and so :math:`G` couple only ports of one
+    (order, polarization), so :math:`A_{ei}G` and :math:`GA_{ie}` vanish
+    off the joined ports :math:`R` whose key is an exposed port's: the first
+    term reads :math:`E` only over the exposed ports and :math:`R`, the
+    orders a block resolves. The unresolved orders, whose
+    :math:`E` is of order one on a coarse lateral grid, enter only the
+    second term, through their coupling to :math:`R` and the exposed ports,
+    and only multiplied by another error. Hence
+
+    .. math::
+
+        \|C-C_A\|_2\le\|(I\;A_{ei}G)\|_2\,\|E_{XX}\|_2\,
+        \|(I\;GA_{ie})^\mathsf{T}\|_2
+        +\|E_{ei}+A_{ei}GE_{ii}\|_2\,\mu\,\|E_{ie}+E_{ii}GA_{ie}\|_2,
+
+    :math:`X` the exposed ports and :math:`R`, :math:`A_{ei}G` and
+    :math:`GA_{ie}` taken over :math:`R`, :math:`\mu=\|\Gamma M\|_2`;
+    :math:`\|E_{XX}\|_2` is the largest block's since :math:`E` is block
+    diagonal. The norms are evaluated, not bounded further, so the bound is
+    loose only by the norm inequalities.
+
+    Round-off: :math:`C`, :math:`C_A` and the terms are each one solve of a
+    system of condition number at most :math:`\mathrm{cond}(I-S_{ii}\Gamma)`
+    on entries up to :math:`\max|S|`; :math:`C_A` is the exact stack, which
+    the caller computes another way, to a few :math:`\varepsilon`.
+    :math:`64\varepsilon\max(1,\max|S|)\,\mathrm{cond}` covers them, as for
+    the interconnection itself.
+    """
+    e, i = list(exposed), list(joined)
+    exposed_keys = {keys[k] for k in e}
+    resolved = [k for k in i if keys[k] in exposed_keys]
+    s, reference = np.asarray(s), np.asarray(reference)
+    err = s - reference
+    a_ei = reference[np.ix_(e, i)]
+    a_ie = reference[np.ix_(i, e)]
+    eye = np.eye(len(i))
+    g = gamma @ np.linalg.inv(eye - reference[np.ix_(i, i)] @ gamma)
+    left, right = a_ei @ g, g @ a_ie
+    at = [i.index(k) for k in resolved]
+    x = e + resolved
+    first = (
+        np.linalg.norm(np.hstack([np.eye(len(e)), left[:, at]]), 2)
+        * np.linalg.norm(err[np.ix_(x, x)], 2)
+        * np.linalg.norm(np.vstack([np.eye(len(e)), right[at, :]]), 2)
+    )
+    system = eye - s[np.ix_(i, i)] @ gamma
+    mu = np.linalg.norm(gamma @ np.linalg.inv(system), 2)
+    e_ii = err[np.ix_(i, i)]
+    second = (
+        np.linalg.norm(err[np.ix_(e, i)] + left @ e_ii, 2)
+        * mu
+        * np.linalg.norm(err[np.ix_(i, e)] + e_ii @ right, 2)
+    )
+    eps = np.finfo(float).eps
+    roundoff = 64 * eps * max(1.0, np.abs(s).max()) * np.linalg.cond(system)
+    return float(first + second + roundoff)
+
+
+def flat_join_bound(blocks, layers, section: str, length: float, frequency: float):
+    """`interconnection_bound` of two flat blocks against their `flat_reference`.
+
+    ``blocks`` = (a, b) and ``layers`` their two stacks, as `flat_reference`
+    takes them; the section of ``length`` (m) joins them.
+    """
+    a, b = blocks
+    s, e, i, g, names = join_parts(a, b, section, length)
+    ref = np.zeros_like(s)
+    at = 0
+    for blk, stack in zip(blocks, layers, strict=True):
+        m = len(blk.s.ports)
+        ref[at : at + m, at : at + m] = flat_reference(blk, stack, frequency)
+        at += m
+    orders = [blocks[k].diffraction_orders[p] for k, p in names]
+    keys = [(o.order, o.polarization) for o in orders]
+    return interconnection_bound(s, ref, exposed=e, joined=i, gamma=g, keys=keys)

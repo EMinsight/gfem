@@ -277,12 +277,6 @@ def u1(request):
     return request.getfixturevalue(f"u1_{request.param}")
 
 
-def _block_error(result, layers):
-    """``||S_k - Airy_k||_2`` over every port of a block."""
-    s = np.asarray(result.s.values)[0]
-    return float(np.linalg.norm(s - cc.flat_reference(result, layers, F0), 2))
-
-
 def _propagating(result):
     return [
         i
@@ -308,13 +302,20 @@ def test_two_flat_cells_and_a_spacer_are_the_whole_flat_cell(u1):
     worst_whole = np.abs(whole - airy).max()
     assert np.abs(s - whole).max() <= 0.5 * worst_whole
 
-    # (ii) First order in the blocks' errors E_k = S_k - Airy_k: dC = dE_ee +
-    # dE_ei G M S_ie + S_ei G M dE_ie + S_ei G M dE_ii G M S_ie, M = (I -
-    # S_ii G)^-1, with ||S_k|| <= 1 and mu = ||G M||, so (1 + mu)^2 max_k ||E_k||;
-    # the factor 2 holds the second order terms.
-    errors = [_block_error(u1.a, u1.layers_a), _block_error(u1.b, u1.layers_b)]
-    s_ref, mu, kappa = cc.join_reference(u1.a, u1.b, "gap", u1.length)
-    assert np.linalg.norm(s - airy, 2) <= 2 * (1 + mu) ** 2 * max(errors)
+    # (ii) The cascade adds no error to the blocks' own. The interconnection
+    # of the exact blocks is the exact stack, so C - Airy splits exactly into
+    # the blocks' errors over the orders they resolve (the exposed ports'
+    # (order, polarization), here the specular order) carried by the analytic
+    # interconnection, plus a product of two errors through Gamma (I - S_ii
+    # Gamma)^-1 (`cc.interconnection_bound`). The higher kept orders, off by
+    # order one on two lateral cells, enter only that product. Only norm
+    # inequalities lie between the identity and the bound: it sits 1.2 to 1.7
+    # times above the measured error over U1, U2 and the U3 sweep.
+    bound = cc.flat_join_bound(
+        (u1.a, u1.b), (u1.layers_a, u1.layers_b), "gap", u1.length, F0
+    )
+    assert np.linalg.norm(s - airy, 2) <= bound
+    s_ref, _, kappa = cc.join_reference(u1.a, u1.b, "gap", u1.length)
 
     # the NumPy interconnection is the same algebra: both solve one system
     # I - S_ii G, so they differ by its condition number times a few
@@ -378,9 +379,8 @@ def test_frustrated_total_internal_reflection_tunnels_through_the_spacer(u2, len
         assert np.abs(s - whole).max() <= 0.5 * np.abs(whole - airy_w).max()
 
     # (ii) as for the flat cells
-    errors = [_block_error(u2.a, u2.layers_a), _block_error(u2.b, u2.layers_b)]
-    _, mu, _ = cc.join_reference(u2.a, u2.b, "gap", ell)
-    assert np.linalg.norm(s - airy, 2) <= 2 * (1 + mu) ** 2 * max(errors)
+    bound = cc.flat_join_bound((u2.a, u2.b), (u2.layers_a, u2.layers_b), "gap", ell, F0)
+    assert np.linalg.norm(s - airy, 2) <= bound
 
     # Power over the glass rows. The analytic S is unitary on them (lossless,
     # the glass ports carry all the power) up to round-off, 64 eps, so by
@@ -429,14 +429,13 @@ def test_a_thickness_sweep_is_one_trace_and_no_solve(sweep_case, monkeypatch):
     assert np.abs(got - eager).max() <= atol
 
     # every point is an Airy stack within the blocks' own error, (ii) of U1
-    errors = max(
-        _block_error(case.a, case.layers_a), _block_error(case.b, case.layers_b)
-    )
     for x, s in zip(SWEEP, got, strict=True):
         c = gfem.cascade([case.a, case.b], {"gap": float(x)})
         airy = cc.flat_reference(c, case.layers_at(float(x)), F0)
-        _, mu, _ = cc.join_reference(case.a, case.b, "gap", float(x))
-        assert np.linalg.norm(s[0] - airy, 2) <= 2 * (1 + mu) ** 2 * errors
+        bound = cc.flat_join_bound(
+            (case.a, case.b), (case.layers_a, case.layers_b), "gap", float(x), F0
+        )
+        assert np.linalg.norm(s[0] - airy, 2) <= bound
 
 
 @pytest.mark.parametrize(
