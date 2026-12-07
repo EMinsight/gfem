@@ -157,18 +157,69 @@ def test_a_sweep_above_the_cutoff_is_ungauged(model):
     assert not _choice(model, gfem.Driven((2 * f_c, 4 * f_c))).on
 
 
-def test_a_traced_frequency_gauges_in_scope(model):
+#: One thread and a direct solve, as in test_traced_frequency.py: the jitted and
+#: eager forwards run the same host operations on the same frequencies.
+TRACED_OPTIONS = dataclasses.replace(OPTIONS, threads=1)
+#: test_traced_frequency.py's gate between a traced and an eager solve of one
+#: grid (|S| <= 1): ten times the largest round-off measured between two
+#: solves, floored at 1e-13.
+VMAP_ATOL = 1e-13
+
+
+def _traced_s(model):
+    def s(frequency):
+        problem = gfem.Driven(frequency)
+        return gfem.solve(model, problem, options=TRACED_OPTIONS).s.values
+
+    return s
+
+
+def _gauge_bases(monkeypatch):
+    """The number of gauge bases built, counted from now."""
+    built = []
+
+    def counted(*args, **kwargs):
+        built.append(None)
+        return gauge.gauge_basis(*args, **kwargs)
+
+    monkeypatch.setattr(driven_system, "gauge_basis", counted)
+    return built
+
+
+@pytest.mark.parametrize(("factor", "gauged"), [(0.5, True), (2.0, False)])
+def test_a_jitted_solve_resolves_auto_from_its_concrete_frequency(
+    model, monkeypatch, caplog, factor, gauged
+):
     import jax
+    import jax.numpy as jnp
+
+    grid = (factor * _cutoff_frequency(model),)
+    s = _traced_s(model)
+    eager = np.asarray(s(grid))
+    built = _gauge_bases(monkeypatch)
+    with caplog.at_level(logging.INFO, logger="gfem.solver"):
+        traced = np.asarray(jax.jit(s)(jnp.asarray(grid)))
+    # the host resolves "auto" from the concrete grid: the eager solve's path
+    assert bool(built) is gauged
+    (record,) = [r for r in caplog.records if hasattr(r, "gauge")]
+    assert (record.gauge == "tree_cotree") is gauged
+    np.testing.assert_allclose(traced, eager, rtol=0, atol=VMAP_ATOL)
+
+
+def test_a_vmapped_solve_resolves_auto_per_grid(model, caplog):
+    import jax
+    import jax.numpy as jnp
 
     f_c = _cutoff_frequency(model)
-    seen = []
-
-    def run(f):
-        seen.append(_choice(model, gfem.Driven(f)))
-        return f
-
-    jax.jit(run)(2 * f_c)
-    assert seen[0].on
+    grids = ((0.5 * f_c,), (2 * f_c,))
+    s = _traced_s(model)
+    with caplog.at_level(logging.INFO, logger="gfem.solver"):
+        batched = np.asarray(jax.vmap(s)(jnp.asarray(grids)))
+    # one host call per grid, each with its own choice, logged once
+    records = [r.gauge for r in caplog.records if hasattr(r, "gauge")]
+    assert records == ["tree_cotree", None]
+    for row, grid in zip(batched, grids, strict=True):
+        np.testing.assert_allclose(row, np.asarray(s(grid)), rtol=0, atol=VMAP_ATOL)
 
 
 @pytest.mark.parametrize("factor", [2.0, 10.0])

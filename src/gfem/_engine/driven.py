@@ -992,6 +992,9 @@ class _HostState:
         order_frequency: The grid of the Floquet order table, Hz.
         wave_vector: The operator's Bloch wave vector, rad/m, or ``None``.
         orders: Per Floquet surface, its order table over the whole grid.
+        gauge: The solve's gauge choice: the rule's, or under a traced
+            frequency ``gauge="auto"`` resolved from the concrete
+            frequencies (`DrivenRule._host_gauge`).
         systems: The system operator and port network builder.
         children: A fixed-angle sweep's single-frequency rules, or ``None``.
         split: How the sweep splits its grid into blocks, or ``None``.
@@ -1000,6 +1003,7 @@ class _HostState:
     order_frequency: tuple[float, ...]
     wave_vector: tuple[float, float, float] | None
     orders: dict[str, Any]
+    gauge: GaugeChoice
     systems: DrivenSystemBuilder
     children: FixedAngleChildren | None = None
     split: SweepSplit | None = None
@@ -1120,6 +1124,15 @@ class DrivenRule:
         # resolved next to the linear solver, or the parent rule's
         self.linear, self.gauge = _resolve(
             model, problem, options, comm=comm, gauge=gauge
+        )
+        #: Whether `gauge` waits for the frequencies' values: under a traced
+        #: frequency an in-scope ``gauge="auto"`` gauges until the host state
+        #: resolves it from the concrete frequencies (`_host_gauge`), which
+        #: the solve then runs with. The frequency workers and a fixed-angle
+        #: sweep's children, which read `gauge`, do not run under a traced
+        #: frequency (`_refuse_traced_frequency`).
+        self._gauge_provisional = gauge is None and _provisional(
+            problem, options, self.gauge
         )
         # a frequency on a lossless pole, before any assembly or worker
         # (and warns for a law read outside its fitted range); a traced
@@ -1311,6 +1324,8 @@ class DrivenRule:
         #: problem's concrete leaves (`_host_key`): at most `_HOST_STATES`
         #: entries.
         self._host_cache: dict[Any, _HostState] = {}
+        #: Whether the gauge choice is resolved on the host (none by default).
+        self._gauge_provisional = False
         #: The grid of the Floquet order table the caller gave, or ``None``.
         self._order_frequency = order_frequency
         #: The model the host state of traced values is built on: the one
@@ -1438,9 +1453,24 @@ class DrivenRule:
                     "internal error: the host state was read before a forward or "
                     "backward pass gave the solve its model."
                 )
-            orders = self._host_prepass(model, stacklevel=5)
-            state = self._host_finish(orders)
+            gauge = self._host_gauge(model)
+            orders = self._host_prepass(model, stacklevel=5, gauge=gauge)
+            state = self._host_finish(orders, gauge)
         return state
+
+    def _host_gauge(self, model: Model) -> GaugeChoice:
+        """The solve's gauge choice on the problem's concrete values.
+
+        The rule's, unless it waited for a traced frequency's values: then
+        ``gauge="auto"`` resolved, and logged, from the concrete frequencies,
+        so that a jitted or vmapped solve takes the eager solve's path. One
+        choice per host state, from its whole grid.
+        """
+        if not self._gauge_provisional:
+            return self.gauge
+        return _resolve_gauge(
+            model, self.problem, self.options, comm=self.comm, kind=self.linear.kind
+        )
 
     def _bound_model(self) -> Model:
         """The model the running forward or backward pass was given."""
@@ -1452,17 +1482,22 @@ class DrivenRule:
             )
         return model
 
-    def _host_prepass(self, model: Model, *, stacklevel: int) -> dict:
+    def _host_prepass(
+        self, model: Model, *, stacklevel: int, gauge: GaugeChoice | None = None
+    ) -> dict:
         """The Floquet order table of the grid and the checks that read values.
 
         Also the span half of the wave vector's check when it was traced at
         construction, and under a traced frequency the checks construction
-        skipped (`_frequency_checks`; there is no Floquet port then). Warns
-        once, for the parent.
+        skipped (`_frequency_checks`, with the host state's ``gauge``, the
+        rule's by default; there is no Floquet port then). Warns once, for
+        the parent.
         """
         problem = self.problem
         if self._f_traced:
-            self._frequency_checks(model, stacklevel=stacklevel)
+            self._frequency_checks(
+                model, self.gauge if gauge is None else gauge, stacklevel=stacklevel
+            )
             return {}
         if self._k_traced:
             check_wave_vector(model, problem.wave_vector, "Driven")
@@ -1489,8 +1524,13 @@ class DrivenRule:
         )
         return orders
 
-    def _frequency_checks(self, model: Model, *, stacklevel: int) -> None:
-        """The checks and warnings construction runs on concrete frequencies."""
+    def _frequency_checks(
+        self, model: Model, gauge: GaugeChoice, *, stacklevel: int
+    ) -> None:
+        """The checks and warnings construction runs on concrete frequencies.
+
+        ``gauge`` is the host state's gauge choice (`_host_gauge`).
+        """
         problem, comm = self.problem, self.comm
         dispersion.check_frequencies(
             model, problem.frequency, reader="driven solve", comm=comm
@@ -1502,17 +1542,24 @@ class DrivenRule:
             stacklevel=stacklevel,
         )
         _check_low_frequency(
-            model, problem.frequency, self.gauge, stacklevel=stacklevel, comm=comm
+            model, problem.frequency, gauge, stacklevel=stacklevel, comm=comm
         )
 
-    def _host_finish(self, orders: dict) -> _HostState:
-        """Build, and cache, the host state from the order table."""
+    def _host_finish(
+        self, orders: dict, gauge: GaugeChoice | None = None
+    ) -> _HostState:
+        """Build, and cache, the host state from the order table.
+
+        ``gauge`` is the host state's gauge choice (`_host_gauge`); the
+        rule's by default.
+        """
         problem = self.problem
         key = self._host_key()
         state = _HostState(
             order_frequency=self._order_grid(),
             wave_vector=wave_vector_at(problem, problem.frequency[0]),  # ty: ignore[invalid-argument-type]
             orders=orders,
+            gauge=self.gauge if gauge is None else gauge,
             systems=None,  # ty: ignore[invalid-argument-type]
         )
         self._host_cache[key] = state
@@ -1549,7 +1596,7 @@ class DrivenRule:
             linear=self.linear,
             adjoint_tolerance=adjoint_tolerance(options),
             retain_memory=options.retain_memory,
-            gauge=self.gauge.on,
+            gauge=state.gauge.on,
             polarization=problem.polarization,
             stretch=self.stretch,
         )
@@ -5631,7 +5678,8 @@ def _known_kind(
 def _k0h_low(model: Model, problem: Driven, options: SolverOptions) -> float | None:
     r""":math:`k_0 h_{\min}` at the solve's lowest frequency, or ``None``.
 
-    Only ``gauge="auto"`` reads it; a traced frequency has no value yet.
+    Only ``gauge="auto"`` reads it; a traced frequency has no value yet (the
+    host state resolves the choice from its values, `DrivenRule._host_gauge`).
     """
     if options.gauge != "auto" or is_traced(problem.frequency):
         return None
@@ -5648,7 +5696,11 @@ def _resolve_gauge(
     kind: str,
     auto_reason: str | None = None,
 ) -> GaugeChoice:
-    """``options.gauge`` resolved for a ``kind`` solve (`resolve_gauge`), logged."""
+    """``options.gauge`` resolved for a ``kind`` solve (`resolve_gauge`), logged.
+
+    A provisional choice (`_provisional`) is not logged: the host state
+    logs the one the solve runs with (`DrivenRule._host_gauge`).
+    """
     choice = resolve_gauge(
         options.gauge,
         linear_solver=options.linear_solver,
@@ -5661,8 +5713,18 @@ def _resolve_gauge(
         floquet=bool(_floquet.floquet_ports_in(model.ports)),
         k0h_low=_k0h_low(model, problem, options),
     )
-    report.gauge_choice(problem="driven", on=choice.on, reason=choice.reason)
+    if not _provisional(problem, options, choice):
+        report.gauge_choice(problem="driven", on=choice.on, reason=choice.reason)
     return choice
+
+
+def _provisional(problem: Driven, options: SolverOptions, choice: GaugeChoice) -> bool:
+    """Whether ``choice`` waits for a traced frequency's values.
+
+    An in-scope ``gauge="auto"`` reads the lowest frequency, which a
+    frequency traced by JAX does not have at construction.
+    """
+    return options.gauge == "auto" and choice.on and is_traced(problem.frequency)
 
 
 def rule_class(model: Model) -> type[DrivenRule]:

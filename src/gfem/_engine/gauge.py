@@ -841,8 +841,9 @@ def resolve_gauge(
         bloch: Whether the problem has a Bloch wave vector.
         floquet: Whether the model has a `gfem.FloquetPort`.
         k0h_low: :math:`k_0 h_{\min}` at the solve's lowest frequency, or
-            ``None`` where it is unknown (a traced frequency); only
-            ``"auto"`` reads it.
+            ``None`` where it is unknown (a frequency traced by JAX, whose
+            in-scope ``"auto"`` the driven rule resolves again from the
+            concrete frequencies); only ``"auto"`` reads it.
 
     Raises:
         gfem.DistributedUnsupportedError: ``"tree_cotree"`` across ranks.
