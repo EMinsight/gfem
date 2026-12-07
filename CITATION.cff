@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it using the metadata from this file.
+type: software
+title: gfem
+abstract: "Differentiable finite-element electromagnetics, heat and mechanics for photonic, RF, microwave and superconducting quantum devices."
+authors:
+  - given-names: Benjamin
+    family-names: Vial
+    email: contact@bvial.info
+repository-code: https://github.com/benvial/gfem
+url: https://bvial.info/gfem/
+license: MIT
+version: "0.3.0"
+date-released: 2026-12-04
+keywords:
+  - finite element method
+  - electromagnetics
+  - multiphysics
+  - photonics
+  - microwave
+  - superconducting qubits
+  - differentiable simulation
+  - JAX
+  - NGSolve

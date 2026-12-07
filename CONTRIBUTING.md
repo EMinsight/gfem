@@ -47,6 +47,10 @@ different way, or declined. Talking it over first saves your time.
 gfem is under the [MIT licence](LICENSE), and contributions are accepted under
 the same licence.
 
+## Code of conduct
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Coding agents
 
 You may use AI coding tools. You are responsible for every line you submit:
