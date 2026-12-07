@@ -343,10 +343,12 @@ def test_three_copies_of_a_flat_floquet_cell_are_the_airy_stack(stack):
         [p for p in cell.s.ports if p.startswith("bot@")]
         + [p for p in cell.s.ports if p.startswith("top@")]
     )
-    # layers from the top plane down: cell, 0.1 + l1 + 0.1 of air, cell, ...
+    # layers from the top plane down: the exposed top face is the last copy's
+    # (above j2), the bottom one the first copy's (below j1), so the third
+    # cell, 0.1 + l2 + 0.1 of air, the second cell, 0.1 + l1 + 0.1, the first
     top, mid, bottom = layers[0], layers[1], layers[2]
     spacer = lambda length: (top[0], top[1] + length + bottom[1])  # noqa: E731
-    stacked = [top, mid, spacer(l1), mid, spacer(l2), mid, bottom]
+    stacked = [top, mid, spacer(l2), mid, spacer(l1), mid, bottom]
     airy = cc.flat_reference(c, stacked, F0)
 
     # Gate (ii) of the two-cell stack, first order in the cells' error E =
