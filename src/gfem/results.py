@@ -1794,10 +1794,24 @@ class DiffractionOrderResult:
     phi: np.ndarray
     reads: np.ndarray | None = None
     allow_evanescent: bool = False
+    #: ``(a1, a2, inward normal)`` of the face in its model's coordinates, m and
+    #: unit: static, read by `gfem.cascade` to refuse two faces of another
+    #: lattice or not facing each other. It is a field so that a pytree round
+    #: trip and ``dataclasses.replace`` keep it; the job codec never writes it
+    #: (a result read from a bundle holds ``None``).
+    _plane: tuple[tuple[float, float, float], ...] | None = dataclasses.field(
+        default=None, repr=False
+    )
 
     def __post_init__(self) -> None:
-        """Hold the order as two ints."""
+        """Hold the order as two ints and the plane as tuples of floats."""
         object.__setattr__(self, "order", tuple(int(i) for i in self.order))
+        if self._plane is not None:
+            object.__setattr__(
+                self,
+                "_plane",
+                tuple(tuple(float(x) for x in row) for row in self._plane),
+            )
         if not is_traced(self.index):  # a traced medium gives a JAX scalar
             index = np.asarray(self.index)
             if index.ndim:

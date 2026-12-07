@@ -1103,6 +1103,13 @@ class FloquetFace:
         return lattice_frame(self.a1, self.a2)
 
     @property
+    def plane(self) -> tuple[tuple[float, ...], ...]:
+        """``(a1, a2, inward normal)`` as tuples of floats: the face's static plane."""
+        return tuple(
+            tuple(float(x) for x in v) for v in (self.a1, self.a2, self.normal)
+        )
+
+    @property
     def reciprocal(self) -> np.ndarray:
         """``(b1, b2)`` as rows, rad/m."""
         return reciprocal_lattice(self.a1, self.a2)

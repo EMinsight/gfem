@@ -1125,8 +1125,17 @@ _codec.register(
         "modelled_orders": (),
     },
 )
+# the private plane of an order is never written: a bundle reads back None
+_ORDER_ARGS = tuple(
+    f.name
+    for f in dataclasses.fields(DiffractionOrderResult)
+    if f.init and f.name != "_plane"
+)
 _codec.register(
-    DiffractionOrderResult, omitted={"reads": None, "allow_evanescent": False}
+    DiffractionOrderResult,
+    to_args=lambda order, _: {n: getattr(order, n) for n in _ORDER_ARGS},
+    names=_ORDER_ARGS,
+    omitted={"reads": None, "allow_evanescent": False},
 )
 for _cls in (
     PlaneWave,

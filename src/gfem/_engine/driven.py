@@ -4740,6 +4740,7 @@ class DrivenRule:
                     ),
                     reads=np.asarray(table.exterior.reads[rows, o, p]),
                     allow_evanescent=port.allow_evanescent,
+                    _plane=table.face.plane,
                 )
         return out
 
@@ -4835,6 +4836,7 @@ class DrivenRule:
                     ),
                     reads=scalars.reads[:, o, p],
                     allow_evanescent=port.allow_evanescent,
+                    _plane=face.plane,
                 )
         return out
 

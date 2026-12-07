@@ -13,6 +13,8 @@ stack `periodic_cases.airy`.
 import dataclasses
 
 import cascade_cases as cc
+import jax
+import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
@@ -132,3 +134,49 @@ def test_an_order_of_the_union_past_this_faces_cap_names_the_resolving_edge(
             section="gap",
             facing=(fine, "z_min"),
         )
+
+
+# --- the private plane of an order ----------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def uniform(tmp_path_factory):
+    """One 0.3 um air cell: a plain port below, kept ports above, solved once."""
+    bare = _bare(tmp_path_factory, "uniform", [(AIR, 0.3)])
+    model = cc.floquet_ported(bare, F0, None, exposed="z_min", joined="z_max")
+    return model, cc.floquet_solve(model, F0, None)
+
+
+def test_an_order_carries_its_lattice_and_inward_normal(uniform):
+    _model, uniform = uniform
+    order = uniform.diffraction_orders["gap@1"]
+    a1, a2, normal = order._plane
+    # the 0.2 um lattice, and the face z_max looks down into the cell
+    np.testing.assert_allclose(a1, (pc.FLAT_A * UM, 0.0, 0.0), rtol=1e-12)
+    np.testing.assert_allclose(a2, (0.0, pc.FLAT_A * UM, 0.0), rtol=1e-12)
+    np.testing.assert_allclose(normal, (0.0, 0.0, -1.0), atol=1e-12)
+    below = uniform.diffraction_orders["z_min (0, 0) TE"]._plane
+    np.testing.assert_allclose(below[2], (0.0, 0.0, 1.0), atol=1e-12)
+
+
+def test_the_plane_survives_jit_vmap_and_replace(uniform):
+    _model, uniform = uniform
+    order = uniform.diffraction_orders["gap@1"]
+    kept = order._plane
+    assert kept is not None
+    assert dataclasses.replace(order, port="other")._plane == kept
+    # the plane is static: it comes back from jit and vmap unchanged
+    assert jax.jit(lambda o: o)(order)._plane == kept
+    batch = jax.tree.map(lambda x: jnp.stack([x, x]), order)
+    assert jax.vmap(lambda o: o)(batch)._plane == kept
+    assert jax.jit(lambda r: r.diffraction_orders["gap@1"])(uniform)._plane == kept
+
+
+def test_a_result_read_back_from_a_bundle_has_no_plane(uniform, tmp_path):
+    model, _ = uniform
+    path = tmp_path / "out"
+    job = gfem.Job(model, gfem.Driven([F0], excite=None), OPTIONS)
+    job.run(out=path)
+    loaded = gfem.load_result(path)
+    assert loaded.diffraction_orders["gap@1"]._plane is None
+    assert "_plane" not in (path / "result.json").read_text()
