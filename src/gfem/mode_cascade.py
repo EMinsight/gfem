@@ -168,7 +168,11 @@ Block = DrivenResult | CascadeResult
 
 
 def cascade(
-    blocks: Sequence[Block | tuple[Block, Mapping[str, str]]],
+    blocks: Sequence[
+        DrivenResult
+        | CascadeResult
+        | tuple[DrivenResult | CascadeResult, Mapping[str, str]]
+    ],
     sections: Mapping[str, ArrayLike],
 ) -> CascadeResult:
     r"""S of a device whose blocks are joined through uniform sections.
