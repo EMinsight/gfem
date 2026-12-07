@@ -662,17 +662,23 @@ def floquet_cell(
     layers: Sequence[tuple[gfem.Material, float]],
     *,
     lateral: int = 2,
+    cells: Sequence[int] | None = None,
 ) -> gfem.Model:
     """A periodic stack with no ports yet, um: ``layers`` = (material, thickness).
 
     The layers stack from z = 0 up on `periodic_cases.flat_cell_mesh`, each one
-    `FLOQUET_HZ` thick per element layer; the open faces are "z_min" and
-    "z_max".
+    `FLOQUET_HZ` thick per element layer (or ``cells[i]`` element layers in
+    layer ``i``, so that a thickness sweep keeps its topology); the open faces
+    are "z_min" and "z_max".
     """
     import periodic_cases as pc
 
-    cells = [(f"l{i}", t, round(t / FLOQUET_HZ)) for i, (_, t) in enumerate(layers)]
-    mesh = pc.flat_cell_mesh(directory, cells, lateral)
+    counts = cells or [round(t / FLOQUET_HZ) for _, t in layers]
+    grid = [
+        (f"l{i}", t, n)
+        for i, ((_, t), n) in enumerate(zip(layers, counts, strict=True))
+    ]
+    mesh = pc.flat_cell_mesh(directory, grid, lateral)
     return gfem.Model(
         mesh,
         materials={f"l{i}": m for i, (m, _) in enumerate(layers)},
@@ -692,6 +698,7 @@ def floquet_ported(
     joined: str | None = None,
     facing: tuple[gfem.Model, str] | None = None,
     section: str = "gap",
+    options: gfem.SolverOptions = FLOQUET_OPTIONS,
 ) -> gfem.Model:
     """``bare`` with plain ports on ``exposed`` and a kept section on ``joined``.
 
@@ -704,7 +711,7 @@ def floquet_ported(
     ports = []
     for surface in [exposed] if isinstance(exposed, str) else exposed:
         ports += dif.floquet_ports(
-            bare, surface, frequency, wave_vector=wave_vector, options=FLOQUET_OPTIONS
+            bare, surface, frequency, wave_vector=wave_vector, options=options
         )
     if joined is not None:
         ports += dif.floquet_ports(
@@ -712,7 +719,7 @@ def floquet_ported(
             joined,
             frequency,
             wave_vector=wave_vector,
-            options=FLOQUET_OPTIONS,
+            options=options,
             allow_evanescent=True,
             section=section,
             facing=facing,
@@ -720,12 +727,46 @@ def floquet_ported(
     return bare.replace(ports=ports)
 
 
-def floquet_solve(model: gfem.Model, frequency: float, wave_vector):
+def floquet_solve(
+    model: gfem.Model,
+    frequency: float,
+    wave_vector,
+    options: gfem.SolverOptions = FLOQUET_OPTIONS,
+):
     """The driven solve with every port excited, at one frequency and wave vector."""
     return gfem.solve(
         model,
         gfem.Driven([frequency], excite=None, wave_vector=wave_vector),
-        options=FLOQUET_OPTIONS,
+        options=options,
+    )
+
+
+def floquet_kept_cell(
+    bare: gfem.Model,
+    frequency: float,
+    wave_vector,
+    *,
+    facing: tuple[gfem.Model, gfem.Model] | None = None,
+    options: gfem.SolverOptions = FLOQUET_OPTIONS,
+) -> gfem.Model:
+    """``bare`` with kept orders on both faces: ``bot@m`` below, ``top@m`` above.
+
+    ``facing`` = (the cell below, the cell above) whose faces the bottom and
+    top face are joined to (default: ``bare`` itself, as a stack of copies).
+    """
+    below, above = facing or (bare, bare)
+    keep = {"allow_evanescent": True, "wave_vector": wave_vector, "options": options}
+    from gfem import diffraction as dif
+
+    return bare.replace(
+        ports=[
+            *dif.floquet_ports(
+                bare, "z_min", frequency, section="bot", facing=(below, "z_max"), **keep
+            ),
+            *dif.floquet_ports(
+                bare, "z_max", frequency, section="top", facing=(above, "z_min"), **keep
+            ),
+        ]
     )
 
 
@@ -917,3 +958,172 @@ def flat_join_bound(blocks, layers, section: str, length: float, frequency: floa
     orders = [blocks[k].diffraction_orders[p] for k, p in names]
     keys = [(o.order, o.polarization) for o in orders]
     return interconnection_bound(s, ref, exposed=e, joined=i, gamma=g, keys=keys)
+
+
+# --- NumPy chains of Floquet blocks, and ridge layers -------------------------------
+
+
+@dataclasses.dataclass
+class Chain:
+    r"""Copies of Floquet blocks joined in a chain, in NumPy.
+
+    ``s`` and ``ref`` are the block-diagonal :math:`S` of the solved blocks
+    and :math:`A` of their analytic counterparts (zero where no stack was
+    given); ``exposed`` and ``joined`` index them, ``gamma`` is :math:`\Gamma`
+    over the joined ports, ``keys`` the (order, polarization) and ``labels``
+    the (block, port name) of every port.
+    """
+
+    s: np.ndarray
+    ref: np.ndarray
+    exposed: list[int]
+    joined: list[int]
+    gamma: np.ndarray
+    keys: list[tuple]
+    labels: list[tuple[int, str]]
+
+
+def _order_key(block, port):
+    order = block.diffraction_orders[port]
+    return (order.order, order.polarization)
+
+
+def chain_parts(
+    cells,
+    lengths: Sequence[float],
+    *,
+    stacks=None,
+    frequency: float | None = None,
+    keep=None,
+) -> Chain:
+    r"""``cells`` joined top to bottom through sections of ``lengths`` (m), in NumPy.
+
+    Each cell has the ports ``bot@m`` and ``top@m`` of `gfem.floquet_ports`
+    kept on both faces; the ``top`` ports of cell :math:`k` face the ``bot``
+    ports of cell :math:`k+1` of the same (order, polarization), joined by
+    :math:`e^{-\bar\gamma\ell}` with :math:`\bar\gamma` the mean of the two
+    ends' :math:`\gamma`, as `join_parts`. ``keep`` (a set of
+    (order, polarization), default all) drops every other port of every cell:
+    the sub-block of the orders the interconnection models. ``stacks`` gives
+    each cell's analytic stack as `flat_reference` takes it, at ``frequency``.
+    """
+    names = [
+        [p for p in c.s.ports if keep is None or _order_key(c, p) in keep]
+        for c in cells
+    ]
+    size = sum(map(len, names))
+    s = np.zeros((size, size), complex)
+    ref = np.zeros_like(s)
+    labels, at = [], []
+    for k, (c, ns) in enumerate(zip(cells, names, strict=True)):
+        ix = [c.s.ports.index(p) for p in ns]
+        lo = len(labels)
+        s[lo : lo + len(ns), lo : lo + len(ns)] = np.asarray(c.s.values)[0][
+            np.ix_(ix, ix)
+        ]
+        if stacks is not None:
+            full = flat_reference(c, stacks[k], frequency)
+            ref[lo : lo + len(ns), lo : lo + len(ns)] = full[np.ix_(ix, ix)]
+        labels += [(k, p) for p in ns]
+        at.append(lo)
+    index = {label: i for i, label in enumerate(labels)}
+    joined = [
+        i
+        for i, (k, p) in enumerate(labels)
+        if (p.startswith("top@") and k < len(cells) - 1)
+        or (p.startswith("bot@") and k > 0)
+    ]
+    exposed = [i for i in range(size) if i not in joined]
+    place = {g: i for i, g in enumerate(joined)}
+    gamma = np.zeros((len(joined),) * 2, complex)
+    for k, length in enumerate(lengths):
+        for p in names[k]:
+            if not p.startswith("top@"):
+                continue
+            key = _order_key(cells[k], p)
+            partner = next(
+                q
+                for q in names[k + 1]
+                if q.startswith("bot@") and _order_key(cells[k + 1], q) == key
+            )
+            g_top = cells[k].diffraction_orders[p].gamma[0]
+            g_bot = cells[k + 1].diffraction_orders[partner].gamma[0]
+            decay = np.exp(-0.5 * (g_top + g_bot) * length)
+            i, j = place[index[k, p]], place[index[k + 1, partner]]
+            gamma[i, j] = gamma[j, i] = decay
+    keys = [_order_key(cells[k], p) for k, p in labels]
+    return Chain(s, ref, exposed, joined, gamma, keys, labels)
+
+
+def chain_interconnection(chain: Chain) -> np.ndarray:
+    r""":math:`S_{ee}+S_{ei}\Gamma(I-S_{ii}\Gamma)^{-1}S_{ie}` of a `Chain`, NumPy."""
+    e, i = chain.exposed, chain.joined
+    s = chain.s
+    inner = np.eye(len(i)) - s[np.ix_(i, i)] @ chain.gamma
+    return s[np.ix_(e, e)] + s[np.ix_(e, i)] @ chain.gamma @ np.linalg.solve(
+        inner, s[np.ix_(i, e)]
+    )
+
+
+def chain_bound(chain: Chain, compare=None) -> float:
+    """`interconnection_bound` of a `Chain` built with ``stacks``."""
+    return interconnection_bound(
+        chain.s,
+        chain.ref,
+        exposed=chain.exposed,
+        joined=chain.joined,
+        gamma=chain.gamma,
+        keys=chain.keys,
+        compare=compare,
+    )
+
+
+def port_key(block, port):
+    """``(surface, order, polarization)`` of a port: the same on any block's face."""
+    order = block.diffraction_orders[port]
+    return (order.surface, order.order, order.polarization)
+
+
+def ridge_layer_mesh(directory: Path, layers: Sequence[tuple[str, float]]):
+    """A periodic stack of air and ridge layers on the ridge cell's lateral grid.
+
+    ``layers`` lists ``(kind, thickness um)`` from z = 0 up, ``kind`` "air" or
+    "ridge" (the ridge of `periodic_cases.RIDGE_W0` in air, regions "atom" and
+    "air"); each layer has cells of at most `FLOQUET_HZ`. The lateral grid
+    is `periodic_cases.ridge_lateral_grid`'s and the faces are "z_min" and
+    "z_max" (`structured_meshes.periodic_cell`, paired along x and y).
+    """
+    import periodic_cases as pc
+
+    ex, ey = pc.ridge_lateral_grid()
+    edges = np.concatenate([[0.0], np.cumsum([t for _, t in layers])])
+    ez = [0.0]
+    for a, b in itertools.pairwise(edges):
+        ez += list(np.linspace(a, b, max(1, round((b - a) / FLOQUET_HZ)) + 1)[1:])
+    lo, hi = pc.RIDGE_PITCH / 2 - pc.RIDGE_W0 / 2, pc.RIDGE_PITCH / 2 + pc.RIDGE_W0 / 2
+
+    def volume(c):
+        kind = layers[int(np.searchsorted(edges, c[2]) - 1)][0]
+        return "atom" if kind == "ridge" and lo < c[0] < hi else "air"
+
+    cell = sm.periodic_cell((ex, ey, np.array(ez)), volume, paired="xy")
+    path = sm.write_msh22(Path(directory) / "ridge_layers.msh", cell)
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def ridge_layer_cell(directory: Path, layers: Sequence[tuple[str, float]]):
+    """`ridge_layer_mesh` as a model with no ports yet."""
+    import periodic_cases as pc
+
+    mesh = ridge_layer_mesh(directory, layers)
+    materials = {"air": gfem.Material()}
+    if any(kind == "ridge" for kind, _ in layers):
+        materials["atom"] = gfem.Material(eps_r=pc.RIDGE_EPS)
+    return gfem.Model(
+        mesh,
+        materials=materials,
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+    )

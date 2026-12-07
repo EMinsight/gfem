@@ -1541,6 +1541,22 @@ RIDGE_W0 = 0.25  # the nominal width, 1092 tetrahedra
 RIDGE_FREQUENCY = C0 / 1.0e-6
 
 
+def ridge_lateral_grid(w: float = RIDGE_W0) -> tuple[np.ndarray, np.ndarray]:
+    """The lateral grid ``(x, y)``, um, of the ridge cell of width ``w``.
+
+    Nodes on the sidewall planes, 3 + 2 x 2 cells along x and 2 along y.
+    """
+    lo, hi = RIDGE_PITCH / 2 - w / 2, RIDGE_PITCH / 2 + w / 2
+    ex = np.concatenate(
+        [
+            np.linspace(0, lo, 3),
+            np.linspace(lo, hi, 4)[1:],
+            np.linspace(hi, RIDGE_PITCH, 3)[1:],
+        ]
+    )
+    return ex, np.array([0.0, 0.08, 0.16])
+
+
 def ridge_mesh(
     directory: Path,
     w: float = RIDGE_W0,
@@ -1555,14 +1571,7 @@ def ridge_mesh(
     own bottom is at z = 0 either way.
     """
     lo, hi = RIDGE_PITCH / 2 - w / 2, RIDGE_PITCH / 2 + w / 2
-    ex = np.concatenate(
-        [
-            np.linspace(0, lo, 3),
-            np.linspace(lo, hi, 4)[1:],
-            np.linspace(hi, RIDGE_PITCH, 3)[1:],
-        ]
-    )
-    ey = np.array([0.0, 0.08, 0.16])
+    ex, ey = ridge_lateral_grid(w)
     depth = [0.0]
     for _, t in below:
         depth.append(depth[-1] - t)
