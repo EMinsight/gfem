@@ -709,7 +709,9 @@ def test_a_bddc_setup_serving_many_columns_on_16_threads_factors_its_coarse_prob
         few.refactorize(operator(1.1 - 2j))
     assert inverse(many) == "sparsecholesky"
     assert inverse(few) == "gfem_pardiso"
-    assert len(coarse_wrappers) == 3
+    # the rebuild of ``few`` adopts the kept analysis of its first set-up: it
+    # plans no wrapper of NGSolve's (``coarse_wrappers`` records those)
+    assert len(coarse_wrappers) == 2
 
 
 @pytest.mark.parametrize(
@@ -724,6 +726,193 @@ def test_bddc_coarse_problem_without_mkl_is_sparse_cholesky_or_umfpack(
     op, _ = _laplace(built, complex_valued=True, shift=1 - 2j)
     handle = prepare(op, symmetry=symmetry, kind="bddc_gmres")
     assert handle._preconditioner.flags.ToDict()["inverse"] == inverse
+
+
+# --- BDDC keeps its coarse analysis across set-ups ---------------------------------
+
+
+@pytest.fixture
+def phases(monkeypatch):
+    """The PARDISO phase of every call, in order (``-1`` frees an analysis)."""
+    from ngsolve.solvers import mkl_pardiso
+
+    seen = []
+    call = mkl_pardiso._pardiso
+
+    def recording(*arguments):
+        seen.append(int(arguments[4][0]))
+        return call(*arguments)
+
+    monkeypatch.setattr(mkl_pardiso, "_pardiso", recording)
+    return seen
+
+
+ANALYSES = {11, 12, 13}
+#: BDDC's own GMRES tolerance in these tests
+BDDC_TOLERANCE = 1e-10
+
+
+def _bddc_handle(built, shift, order=4, mesh=None):
+    # no operator is kept: a caller holding the previous one keeps its
+    # preconditioner, and the coarse wrapper, alive
+    op, space = _laplace(mesh or built, True, shift=shift, order=order)
+    handle = prepare(
+        op,
+        symmetry="complex_symmetric",
+        kind="bddc_gmres",
+        tolerance=BDDC_TOLERANCE,
+        reuse_preconditioner=False,
+    )
+    return handle, space.ndof
+
+
+def _rhs(ndof):
+    rng = np.random.default_rng(3)
+    return rng.standard_normal(ndof) + 1j * rng.standard_normal(ndof)
+
+
+def _assert_same_solution(x, reference):
+    # both solves stop at relative residual 1e-10 on the same operator, so
+    # each is within kappa * 1e-10 of the exact solution (kappa below 10 for
+    # this shifted Laplacian: the shift's imaginary part 2 bounds A away from
+    # 0 against the unit-scale mass matrix); the two differ by at most twice
+    # that: 20 x 1e-10 relative, with GMRES's own round-off far below it
+    assert np.linalg.norm(x - reference) <= 20 * BDDC_TOLERANCE * np.linalg.norm(
+        reference
+    )
+
+
+@needs_mkl
+@pytest.mark.usefixtures("ngsolve_threads")
+def test_a_bddc_handle_analyses_its_coarse_problem_once_across_set_ups(built, phases):
+    handle, ndof = _bddc_handle(built, 1 - 2j)
+    assert [p for p in phases if p in ANALYSES] == [12]
+    phases.clear()
+    B = _rhs(ndof)
+    for shift in (1.1 - 2j, 1.2 - 2j):
+        handle.refactorize(_laplace(built, True, shift=shift, order=4)[0])
+        assert handle.last_action == "factorized"
+        assert len(handle._analyses) <= 1
+    # the second and third set-ups factorize numerically (phase 22) only
+    assert not ANALYSES & set(phases)
+    assert phases.count(22) == 2
+    x = handle.solve(B)
+    fresh, _ = _bddc_handle(built, 1.2 - 2j)
+    _assert_same_solution(x, fresh.solve(B))
+    assert pardiso._current_pool() is None  # the context ended with the set-up
+
+
+@needs_mkl
+@pytest.mark.usefixtures("ngsolve_threads")
+def test_a_bddc_handle_pooling_its_analysis_gives_the_unpooled_solution(
+    built, monkeypatch
+):
+    B = None
+    solutions = []
+    for pooled in (True, False):
+        if not pooled:
+            monkeypatch.setattr(pardiso, "_current_pool", lambda: None)
+        handle, ndof = _bddc_handle(built, 1 - 2j)
+        B = _rhs(ndof) if B is None else B
+        for shift in (1.1 - 2j, 1.2 - 2j):
+            handle.refactorize(_laplace(built, True, shift=shift, order=4)[0])
+        solutions.append(handle.solve(B))
+    _assert_same_solution(*solutions)
+
+
+def _coarse_set_up(pool, built, order=2):
+    """BDDC set up on a Laplacian under ``pool``; the preconditioner is dropped."""
+    from gfem._linalg import bddc
+
+    op, _ = _laplace(built, True, shift=1 - 2j, order=order)
+    with pardiso.keeping_analyses(pool):
+        bddc._set_up(op.form, "complex_symmetric", columns=1)
+
+
+@pytest.fixture(scope="module")
+def other_mesh(tmp_path_factory):
+    path = tmp_path_factory.mktemp("mesh") / "other.msh"
+    sm.write_msh22(path, sm.plate(1.0, 1.0, (("box", 1.0),), (3, 2, 2)))
+    return to_ngsolve(gfem.Mesh.from_gmsh(path))
+
+
+@needs_mkl
+@pytest.mark.usefixtures("ngsolve_threads")
+def test_a_pool_analyses_afresh_for_another_coarse_pattern_and_keeps_both(
+    built, other_mesh, phases
+):
+    pool = pardiso.CoarseAnalyses()
+    _coarse_set_up(pool, built)
+    _coarse_set_up(pool, other_mesh)
+    # two patterns: each analysed (phase 12) once, each kept (phase 0)
+    assert [p for p in phases if p in ANALYSES] == [12, 12]
+    assert len(pool) == 2
+    phases.clear()
+    for mesh in (built, other_mesh, built):
+        _coarse_set_up(pool, mesh)
+    # every pattern is in the pool: numeric factorizations only
+    assert not ANALYSES & set(phases)
+    assert phases.count(22) == 3
+    assert len(pool) == 2
+    phases.clear()
+    pool.clear()
+    assert len(pool) == 0
+    assert phases.count(-1) == 2
+
+
+@needs_mkl
+@pytest.mark.usefixtures("ngsolve_threads")
+def test_a_pool_adopts_an_analysis_only_on_the_threads_it_was_made_on(built, phases):
+    pool = pardiso.CoarseAnalyses()
+    with task_manager(2):
+        _coarse_set_up(pool, built)
+    phases.clear()
+    with task_manager(1):
+        _coarse_set_up(pool, built)
+    # MKL solves a handle sequentially once called on fewer threads than its
+    # analysis: the 1-thread set-up analyses again, and replaces the entry
+    assert [p for p in phases if p in ANALYSES] == [12]
+    assert len(pool) == 1
+    pool.clear()
+
+
+@needs_mkl
+@pytest.mark.usefixtures("ngsolve_threads")
+def test_freeing_a_bddc_handle_empties_its_pool_and_frees_the_analysis(built, phases):
+    handle, _ = _bddc_handle(built, 1 - 2j)
+    handle.refactorize(_laplace(built, True, shift=1.1 - 2j, order=4)[0])
+    pool = handle._analyses
+    phases.clear()
+    handle.free()
+    assert len(pool) == 0
+    assert pool.closed
+    # the last set-up's analysis, handed over by its dropped wrapper and then
+    # freed: one phase -1
+    assert phases.count(-1) == 1
+    # a wrapper dropped after the pool closed frees itself
+    from gfem._linalg.pardiso import _Kept
+
+    assert pool.give(_Kept(None, None, {})) is False
+
+
+@needs_mkl
+def test_the_current_pool_is_the_calling_threads_and_restored():
+    outer, inner = pardiso.CoarseAnalyses(), pardiso.CoarseAnalyses()
+    assert pardiso._current_pool() is None
+    with pardiso.keeping_analyses(outer):
+        with pardiso.keeping_analyses(inner):
+            assert pardiso._current_pool() is inner
+        assert pardiso._current_pool() is outer
+    assert pardiso._current_pool() is None
+
+
+@needs_mkl
+def test_a_wrapper_outside_any_pool_is_not_kept(built, phases):
+    op, _ = _laplace(built, True, shift=1 - 2j, order=2)
+    handle = prepare(op, symmetry="complex_symmetric", kind="direct")
+    del handle
+    assert 0 not in phases  # no analysis was handed over
+    assert -1 in phases
 
 
 @pytest.mark.parametrize("symmetry", ["hermitian", "general"])
@@ -1008,3 +1197,30 @@ def test_pardiso_eigenmodes_match_sparse_cholesky(line, monkeypatch):
     ref = gfem.solve(line, problem, options=DIRECT)
     np.testing.assert_allclose(result.omega, ref.omega, rtol=1e-10)
     np.testing.assert_allclose(result.q, ref.q, rtol=1e-8)
+
+
+@needs_mkl
+@pytest.mark.usefixtures("ngsolve_threads")
+def test_a_driven_bddc_sweep_without_reuse_analyses_its_coarse_problem_once(
+    line, phases, monkeypatch
+):
+    # an adaptive sweep sets BDDC up at every sample: three samples
+    problem = gfem.Driven(
+        frequency=np.linspace(1e9, 9e9, 9),
+        sweep="adaptive",
+        samples=[1e9, 5e9, 9e9],
+    )
+    options = gfem.SolverOptions(linear_solver="bddc_gmres")
+    s = np.asarray(gfem.solve(line, problem, options=options).s.values)
+    # one analysis (phase 12), then numeric factorizations only
+    assert [p for p in phases if p in ANALYSES] == [12]
+    assert phases.count(22) == 2
+    phases.clear()
+    monkeypatch.setattr(pardiso, "_current_pool", lambda: None)
+    ref = np.asarray(gfem.solve(line, problem, options=options).s.values)
+    assert [p for p in phases if p in ANALYSES] == [12, 12, 12]
+    # a sample is an S entry |S| <= 1 solved to GMRES's relative tolerance
+    # (SolverOptions.tolerance), twice, with the same coarse matrix values
+    # either way: they differ by the solve's error, not by the pooling
+    tolerance = gfem.SolverOptions().tolerance
+    np.testing.assert_allclose(s, ref, rtol=0, atol=20 * tolerance)

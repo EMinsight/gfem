@@ -383,6 +383,9 @@ class KrylovHandle(NgsHandle):
             elif sweep and _chain_ended(self._chain):
                 reason = "chain"
             if reason is not None:
+                # the old preconditioner must be unreferenced when the new one
+                # sets up, for a BDDC coarse analysis to pass from one to the other
+                pre = None
                 self._build(form)
                 self.last_action, self.last_reason = "factorized", reason
                 return

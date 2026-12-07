@@ -34,6 +34,17 @@ refactorization runs phase 22 on the kept ordering and symbolic
 factorization. MKL does not refuse a solve on released factors (it returns
 NaN, or the old factors' solution, with error 0), so the release is gfem's
 flag (`PardisoFactors.released`), which the handle reads before any solve.
+
+A BDDC handle that sets its preconditioner up again at every refactorization
+(`gfem._linalg.bddc.BddcHandle`) factors a coarse (wirebasket) matrix whose
+sparsity pattern never changes. Under `keeping_analyses`, a coarse wrapper
+that is dropped releases its factors (phase 0) and hands its analysis, with
+its buffers and the index that gathers the matrix's values into them, to the
+handle's `CoarseAnalyses`; the next wrapper whose matrix has the same pattern
+and thread count adopts it, gathers the new values and runs the numeric
+factorization (phase 22) alone, skipping NGSolve's CSR extraction, the
+reordering and the symbolic factorization. A wrapper whose gather index
+cannot be built and checked is never pooled and runs as NGSolve's does.
 """
 
 from __future__ import annotations
@@ -43,7 +54,8 @@ import ctypes
 import functools
 import os
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Generator
 from typing import Any, ClassVar
 
 import ngsolve as ngs
@@ -135,6 +147,107 @@ def _register() -> None:
         def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
             self._apply_flags(self.flags)
+            #: The pool of the `keeping_analyses` context this wrapper was
+            #: made in, or ``None``.
+            self._gfem_pool = _current_pool()
+            self._gfem_key: _PatternKey | None = None
+            self._gfem_gather: np.ndarray | None = None
+            #: Phase 22 is owed after an adopted analysis, in place of the
+            #: factorization an analysis of this wrapper's own would have run.
+            self._gfem_owes_factor = False
+
+        def Analyze(self) -> None:  # noqa: N802 - NGSolve's name
+            pool = self._gfem_pool
+            if pool is None:
+                super().Analyze()
+                return
+            self._gfem_key = self._gfem_gather = None
+            if not self._gfem_adopt(pool):
+                super().Analyze()
+                self._gfem_index()
+
+        def Factor(self) -> None:  # noqa: N802 - NGSolve's name
+            if not self._gfem_owes_factor:
+                super().Factor()
+                return
+            self._gfem_owes_factor = False
+            self._call_pardiso(22)
+
+        def __del__(self) -> None:
+            if not self._gfem_hand_over():
+                super().__del__()
+
+        def _gfem_adopt(self, pool: CoarseAnalyses) -> bool:
+            """Take the pool's analysis of this matrix's pattern; whether it had one.
+
+            Gathers the matrix's values into the adopted buffer and owes the
+            numeric factorization (`Factor`). Never raises.
+            """
+            kept = None
+            try:
+                matrix = self.GetInnerMatrix()
+                key = _PatternKey.of(self, matrix)
+                kept = pool.take(key, max(1, ngs.GetNumThreads()))
+                if kept is None:
+                    return False
+                values = np.asarray(matrix.CSR()[0])  # ty: ignore[unresolved-attribute]
+                np.take(values, kept.gather, out=kept.state["_data_np"], mode="clip")
+                if hasattr(self, "_data_np"):
+                    self._release()  # an analysis of this wrapper's own
+                for name, value in kept.state.items():
+                    setattr(self, name, value)
+                self._error[0] = 0  # ty: ignore[unresolved-attribute]
+            except Exception:  # noqa: BLE001 - analyse afresh instead
+                if kept is not None:
+                    _release_state(kept.state)
+                return False
+            self._gfem_key, self._gfem_gather = key, kept.gather
+            self._gfem_owes_factor = True
+            self._is_first_factor_call = False
+            return True
+
+        def _gfem_index(self) -> None:
+            """Build and check the gather index of this analysis, for the pool.
+
+            Leaves the wrapper unpooled (no index) on any mismatch. Never raises.
+            """
+            try:
+                matrix = self.GetInnerMatrix()
+                if self._n[0] <= 0 or self._error[0] != 0:  # ty: ignore[unresolved-attribute]
+                    return
+                key = _PatternKey.of(self, matrix)
+                gather = _gather_index(self, matrix)
+            except Exception:  # noqa: BLE001 - no index: never pooled
+                return
+            if gather is not None:
+                self._gfem_key, self._gfem_gather = key, gather
+
+        def _gfem_hand_over(self) -> bool:
+            """Give the analysis to the pool, factors released; whether it did.
+
+            Only a wrapper with a checked gather index whose last PARDISO call
+            succeeded and whose pool is open hands over. Never raises.
+            """
+            pool = getattr(self, "_gfem_pool", None)
+            key = getattr(self, "_gfem_key", None)
+            gather = getattr(self, "_gfem_gather", None)
+            if pool is None or key is None or gather is None or pool.closed:
+                return False
+            try:
+                if self._error[0] != 0:  # ty: ignore[unresolved-attribute]
+                    return False
+                self._call_pardiso(0)
+                free = getattr(_mkl_pardiso(), "_mkl_free_buffers", None)
+                if free is not None:
+                    free()
+                state = {name: getattr(self, name) for name in _KEPT}
+            except Exception:  # noqa: BLE001 - release the ordinary way
+                return False
+            self._gfem_key = self._gfem_gather = None
+            if pool.give(_Kept(key, gather, state)):
+                return True
+            _release_state(state)
+            return True
 
         def _call_pardiso(self, phase: int) -> None:
             # PARDISO refuses an empty matrix: a coarse problem whose DOFs
@@ -418,6 +531,223 @@ class PardisoFactors:
         ):
             return None
         return index
+
+
+# --- Keeping a coarse analysis across set-ups ----------------------------------------
+
+#: The fields of a wrapper's analysis a successor needs for phases 22, 33 and -1
+#: (``_data`` to ``_x`` are the ctypes views of the ``*_np`` buffers; ``_csr_mat``
+#: keeps the index view alive).
+_KEPT = (
+    "_pt",
+    "_maxfct",
+    "_mnum",
+    "_matrixtype",
+    "_n",
+    "_params",
+    "_msglevel",
+    "_error",
+    "_nrhs",
+    "_data_np",
+    "_indices_np",
+    "_indptr_np",
+    "_b_np",
+    "_x_np",
+    "_data",
+    "_indices",
+    "_indptr",
+    "_b",
+    "_x",
+    "_csr_mat",
+    "_gfem_threads",
+)
+
+
+def _mkl_pardiso() -> Any:
+    from ngsolve.solvers import mkl_pardiso
+
+    return mkl_pardiso
+
+
+class _PatternKey:
+    """What fixes a wrapper's analysis: the matrix's pattern and PARDISO's type.
+
+    Holds copies of the CSR index arrays, compared exactly.
+    """
+
+    def __init__(self, meta: tuple, indptr: np.ndarray, indices: np.ndarray) -> None:
+        self._meta = meta
+        self._indptr = indptr
+        self._indices = indices
+
+    @classmethod
+    def of(cls, solver: Any, matrix: Any) -> _PatternKey:
+        """The key of ``solver``'s inner ``matrix``."""
+        _, cols, rowptr = matrix.CSR()
+        cols = np.array(cols)
+        meta = (
+            matrix.height,
+            matrix.width,
+            len(cols),
+            bool(solver.is_complex),
+            bool(solver._force_symmetric),  # noqa: SLF001
+            bool(solver.is_symmetric.is_true),
+            bool(solver.is_symmetric_storage),
+        )
+        return cls(meta, np.array(rowptr), cols)
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, _PatternKey)
+            and self._meta == other._meta
+            and np.array_equal(self._indptr, other._indptr)
+            and np.array_equal(self._indices, other._indices)
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def _gather_index(solver: Any, matrix: Any) -> np.ndarray | None:
+    """Where the wrapper's buffer reads ``matrix``'s values, or ``None``.
+
+    Follows NGSolve's ``get_csr``: the whole matrix when it is factored
+    unsymmetric; its upper triangle in CSR order when it is symmetric and
+    stored in full; the transpose of the stored triangle when the storage is
+    symmetric. The index is checked against the wrapper's buffer, exactly:
+    both hold the same values, copied.
+    """
+    buffer = solver._data_np  # noqa: SLF001
+    values, cols, rowptr = matrix.CSR()
+    values = np.asarray(values)
+    cols = np.asarray(cols).astype(np.int64)
+    rows = np.repeat(
+        np.arange(matrix.height), np.diff(np.asarray(rowptr).astype(np.int64))
+    )
+    if not (solver.is_symmetric.is_true or solver._force_symmetric):  # noqa: SLF001
+        index = np.arange(len(cols))
+    elif solver.is_symmetric_storage:
+        index = np.lexsort((rows, cols))
+    else:
+        index = np.flatnonzero(cols >= rows)
+    index = index.astype(np.int32 if len(cols) < 2**31 else np.int64)
+    if index.size != buffer.size or not np.array_equal(values[index], buffer):
+        return None
+    return index
+
+
+class _Kept:
+    """One kept analysis: its key, gather index and wrapper state."""
+
+    def __init__(self, key: _PatternKey, gather: np.ndarray, state: dict) -> None:
+        self.key = key
+        self.gather = gather
+        self.state = state
+
+
+def _release_state(state: dict) -> None:
+    """Free a kept analysis (PARDISO phase -1), as NGSolve's wrapper does."""
+    module = _mkl_pardiso()
+    call = getattr(module, "_pardiso", None)
+    if call is None:
+        return
+    try:
+        phase = (ctypes.c_int * 1)(-1)
+        null = ctypes.c_void_p(0)
+        with module._mkl_threads():  # noqa: SLF001
+            call(
+                state["_pt"],
+                state["_maxfct"],
+                state["_mnum"],
+                state["_matrixtype"],
+                phase,
+                state["_n"],
+                null,
+                state["_indptr"],
+                state["_indices"],
+                null,
+                state["_nrhs"],
+                state["_params"],
+                state["_msglevel"],
+                null,
+                null,
+                state["_error"],
+            )
+    except Exception:  # noqa: BLE001, S110 - a failed release leaves nothing to do
+        pass
+
+
+class CoarseAnalyses:
+    """The PARDISO analyses a BDDC handle keeps between its set-ups.
+
+    Holds at most one analysis per pattern key (`_PatternKey`), with the
+    factors released. A handle fills it through the wrappers dropped under
+    `keeping_analyses` and empties it with `clear`. Take and give run under
+    the handle's lock; the pool's own lock only guards a wrapper dropped by
+    a collector on another thread.
+    """
+
+    def __init__(self) -> None:
+        self._kept: list[_Kept] = []
+        self._lock = threading.Lock()
+        #: Set by `clear`: later wrappers release their analysis themselves.
+        self.closed = False
+
+    def __len__(self) -> int:
+        return len(self._kept)
+
+    def take(self, key: _PatternKey, threads: int) -> _Kept | None:
+        """Remove and return the analysis of ``key`` made on ``threads``, if kept."""
+        with self._lock:
+            for kept in self._kept:
+                if kept.key == key and kept.state["_gfem_threads"] == threads:
+                    self._kept.remove(kept)
+                    return kept
+        return None
+
+    def give(self, kept: _Kept) -> bool:
+        """Keep ``kept``, freeing an older analysis of its key; ``False`` if closed."""
+        with self._lock:
+            if self.closed:
+                return False
+            older = [k for k in self._kept if k.key == kept.key]
+            self._kept = [k for k in self._kept if k not in older]
+            self._kept.append(kept)
+        for k in older:
+            _release_state(k.state)
+        return True
+
+    def clear(self) -> None:
+        """Free every kept analysis (phase -1) and MKL's buffers; no more are kept."""
+        with self._lock:
+            self.closed = True
+            kept, self._kept = self._kept, []
+        for k in kept:
+            _release_state(k.state)
+        if kept:
+            free = getattr(_mkl_pardiso(), "_mkl_free_buffers", None)
+            if free is not None:
+                free()
+
+
+_ACTIVE = threading.local()
+
+
+def _current_pool() -> CoarseAnalyses | None:
+    return getattr(_ACTIVE, "pool", None)
+
+
+@contextlib.contextmanager
+def keeping_analyses(pool: CoarseAnalyses) -> Generator[None]:
+    """Make the gfem PARDISO wrappers made in the block keep their analyses in ``pool``.
+
+    The setting is the calling thread's, and the previous one is set back.
+    """
+    previous = _current_pool()
+    _ACTIVE.pool = pool
+    try:
+        yield
+    finally:
+        _ACTIVE.pool = previous
 
 
 # --- MKL's OpenMP threads ------------------------------------------------------------
