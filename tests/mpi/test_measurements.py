@@ -1667,7 +1667,7 @@ def _end_to_end_objective(ctx):
     rng = np.random.default_rng(_END_TO_END_SEED)
     p0 = jnp.asarray(rng.uniform(0.8, 1.2, n))
 
-    def forward(p, weight):
+    def solved(p):
         field_model = model.replace(
             materials={
                 **model.materials,
@@ -1675,7 +1675,10 @@ def _end_to_end_objective(ctx):
             }
         )
         result = gfem.solve(field_model, problem, options=options)
-        field = result.e_field(frequency)
+        return result.e_field(frequency), field_model
+
+    def forward(p, weight):
+        field, field_model = solved(p)
         power = gfem.dissipated_power(field, model=field_model)["block"]
         force = gfem.optical_force(field, "block", model=field_model).force[0]
         return power, force, power + weight * force
@@ -1690,17 +1693,17 @@ def _end_to_end_objective(ctx):
     def objective(p):
         return parts(p)[2]
 
-    return objective, parts, p0, weight, (float(power0), float(force0))
+    return objective, parts, solved, p0, weight, (float(power0), float(force0))
 
 
 def _end_to_end(ctx):
     import jax
     from finite_differences import assert_gradient_matches, unit_directions
-    from rank_gates import U, gamma
+    from rank_gates import gamma, round_off_gate
 
     if ctx.comm.size != 4:
         return None
-    objective, parts, p0, weight, (power0, force0) = _end_to_end_objective(ctx)
+    objective, parts, solved, p0, weight, (power0, force0) = _end_to_end_objective(ctx)
     directions = unit_directions(
         np.random.default_rng(_END_TO_END_SEED + 1), p0.shape, 2
     )
@@ -1760,20 +1763,40 @@ def _end_to_end(ctx):
     #   in an order XLA may change: two sums of the same exact value differ by at
     #   most $2\gamma_{N_b} \sum|t_i| = 2\gamma_{N_b} P$ ($A = P$ since the
     #   terms are non-negative);
-    # - $F_x$ is a callback output with no arithmetic around it, the same on both
-    #   paths up to one rounding $u |F_x|$ (never an exact equality);
+    # - $F_x$ is a callback output with no XLA arithmetic around it, but a sum
+    #   of shell terms whose order the threaded assembly does not fix, with
+    #   cancellation (the force is far below the sum of its terms): the
+    #   reordering gate $2\gamma_{N+R+K} A$ of the force row, $A = p\,g\,W$, here
+    #   from the field at the base point (a gate of $u |F_x|$ failed, at $7.8 u$);
     # - $J = P + w F_x$: the two differences carry through, $|\Delta P| + |w|
     #   |\Delta F_x|$, and each evaluation rounds the product and the sum, a fused
     #   multiply-add being one of them, within $\gamma_2 (P + |w F_x|)$, so the
     #   final add contributes $2 \gamma_2 (P + |w F_x|)$.
     n_b = len(ctx.driven.model.mesh.elements("block"))
+    field0, model0 = _alone(solved, p0)
+    bundle = _bundle(field0, ctx.comm)
+    bundle.model = model0
+    held = (
+        _force_gate_inputs(bundle, _CUT_FORCE, _CUT_TORQUE)
+        if ctx.comm.rank == 0
+        else None
+    )
+    inputs = ctx.comm.bcast(
+        None if held is None else {k: v for k, v in held.items() if k != "shell"},
+        root=0,
+    )
     (p_e, f_e, j_e), (p_j, f_j, j_j) = eager, jitted
     delta_p = abs(p_e - p_j)
     delta_f = abs(f_e - f_j)
     delta_j = abs(j_e - j_j)
     gates = {
         "P": 2 * gamma(n_b) * abs(p_e),
-        "F": U * abs(f_e),
+        "F": round_off_gate(
+            inputs["n"],
+            ctx.comm.size,
+            inputs["k"],
+            inputs["p"] * inputs["g"] * inputs["w_c"],
+        ),
         "J": delta_p
         + abs(weight) * delta_f
         + 2 * gamma(2) * (abs(p_e) + abs(weight * f_e)),
