@@ -46,7 +46,8 @@ RF and microwave:
   sets up about three times faster: 20 s to 7 s on a 720k-unknown coplanar
   line, with the same S to the last bit.
 - **Gauged S matches the ungauged one.** A tree-cotree gauged direct solve ends with one refinement step, so S agrees with the ungauged solve to round-off, also with highly conducting `gfem.Conductor` sheets, for one extra back-substitution.
-- **`gauge="auto"` skips the gauge at high frequency.** A driven solve whose lowest `k0*h_min` is at least 1e-5 runs ungauged, its S within about 1e-6 of the gauged one (`SolverOptions.gauge_tolerance`, the S floor `auto` accepts; 1e-10 moves the cutoff to 1e-3); `gauge="tree_cotree"` gauges at every frequency. On a 1.1-million-DOF wave-port sweep at `k0*h_min` of 2e-5 the ungauged sweep is about a third faster, its S within 1e-12 of the gauged one.
+- **`gauge="auto"` skips the gauge at high frequency.** A driven solve whose lowest `k0*h_min` is at least 1e-5 runs ungauged, S within 1e-6 of the gauged one (`SolverOptions.gauge_tolerance`; 1e-10 restores the 1e-3 cutoff). A 1.1M-DOF wave-port sweep runs a third faster.
+- **Leaner `bddc_gmres` sweeps.** With MKL, `bddc_gmres` keeps its coarse analysis between frequencies: 5 s and 2 GB less on a 1.1M-DOF coplanar sweep.
 
 ## 0.3.0 (2026-12-04)
 
