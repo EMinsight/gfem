@@ -133,6 +133,7 @@ def test_the_page_names_public_objects():
         "gfem.dissipated_power",
         "gfem.electromagnetic_heating",
         "gfem.optical_force",
+        "gfem.electro_optic_shift",
     ],
 )
 def test_what_runs_names_each_lifted_call(page, name):
