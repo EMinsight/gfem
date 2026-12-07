@@ -189,7 +189,9 @@ How gfem itself is checked: {doc}`../verification`.
 
 - gmsh is an optional extra; without it `cad_morph` raises `ImportError` naming
   `gfem[gmsh]`.
-- One process only: it raises `DistributedUnsupportedError` above one MPI rank.
+- Across MPI ranks only rank 0 calls `build`, meshes and extends; every rank
+  gets the same morph and calls `make_model`. `curved=True` raises
+  `DistributedUnsupportedError` there.
 - 3D and the OCC kernel only.
 - A parameter whose rebuild changes the model's topology within the velocity
   step, moves a held port, or moves nothing raises `ValueError` naming it.

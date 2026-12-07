@@ -16,7 +16,7 @@ import math
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from types import ModuleType
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 import jax
 import jax.numpy as jnp
@@ -1499,10 +1499,11 @@ def _make_cad_morph(
     extension: Extension,
     curved: bool = False,
 ) -> CadMorph:
-    """`cad_morph` and `CadMorph.remesh`: refuse ranks, check, mesh, extend."""
-    # Before anything imports gmsh: it is not distributed.
-    if _mpi.resolve_comm(None) is not None:
-        _mpi.refuse_feature("cad_morph")
+    """`cad_morph` and `CadMorph.remesh`: check, mesh and extend on rank 0."""
+    comm = _mpi.resolve_comm(None)
+    # Before anything imports gmsh: a curved mesh has no distributed solve.
+    if comm is not None and isinstance(curved, (bool, np.bool_)) and curved:
+        _mpi.refuse_feature("curved_mesh")
     values, steps, ports = _check_cad_arguments(
         build=build,
         p0=p0,
@@ -1516,27 +1517,30 @@ def _make_cad_morph(
         msg = f"curved must be True or False, got {curved!r}."
         raise TypeError(msg)
     curved = bool(curved)
-    cad = _cad.build_cad(build, values, length_unit, steps, curved=curved)
-    try:
-        model = make_model(cad.mesh)
-    except Exception as exc:
-        exc.add_note(f"gfem.shape.cad_morph called make_model on the mesh at {values}")
-        raise
-    if not isinstance(model, Model):
-        msg = (
-            f"make_model must return a gfem.Model, got {type(model).__name__}. "
-            "Build it on the mesh it is given: gfem.Model(mesh, materials=..., "
-            "...)."
-        )
-        raise TypeError(msg)
-    if not np.array_equal(model.mesh.imported_nodes, cad.mesh.imported_nodes):
-        msg = (
-            "make_model must build its model on the mesh it is given (the "
-            "design velocities belong to its nodes); the model's mesh has other "
-            "nodes."
-        )
-        raise ValueError(msg)
-    w = _extend(model, cad, tuple(values), ports, extension)
+    _mpi.check_call(
+        comm,
+        "gfem.shape.cad_morph",
+        {
+            "the parameter names": tuple(values),
+            "the parameter values": np.asarray(tuple(values.values())),
+            "the length unit": length_unit,
+            "the steps": repr(sorted(steps.items())),
+            "the sliding ports": ports,
+            "the extension": extension,
+            "curved": curved,
+        },
+    )
+    # Above one rank only rank 0 imports gmsh, builds and meshes; every rank
+    # holds the same mesh and arrays.
+    cad = _cad.build_cad_on_rank_0(
+        comm, build, values, length_unit, steps, curved=curved
+    )
+    model = _model_together(comm, make_model, cad, values)
+    w = _mpi.on_root(
+        comm,
+        lambda: {"w": _extend(model, cad, tuple(values), ports, extension)},
+        results=(ValueError,),
+    )["w"]
     return CadMorph(
         model=model,
         names=tuple(values),
@@ -1548,6 +1552,55 @@ def _make_cad_morph(
         remesh_with=(build, make_model, dict(steps), ports),
         curved=curved,
     )
+
+
+def _model_together(
+    comm: Any,
+    make_model: Callable[[Mesh], Model],
+    cad: _cad.CadMesh,
+    values: Mapping[str, float],
+) -> Model:
+    """``make_model`` on the mesh, its failures raised on every rank together.
+
+    Every rank calls it, so a ``make_model`` that fails on one rank only must
+    not leave its peers waiting: the rank that failed raises its own error and
+    the others one that says so.
+    """
+    error = None
+    model = None
+    try:
+        try:
+            model = make_model(cad.mesh)
+        except Exception as exc:
+            exc.add_note(
+                f"gfem.shape.cad_morph called make_model on the mesh at {values}"
+            )
+            raise
+        if not isinstance(model, Model):
+            msg = (
+                f"make_model must return a gfem.Model, got {type(model).__name__}. "
+                "Build it on the mesh it is given: gfem.Model(mesh, materials=..., "
+                "...)."
+            )
+            raise TypeError(msg)  # noqa: TRY301
+        if not np.array_equal(model.mesh.imported_nodes, cad.mesh.imported_nodes):
+            msg = (
+                "make_model must build its model on the mesh it is given (the "
+                "design velocities belong to its nodes); the model's mesh has "
+                "other nodes."
+            )
+            raise ValueError(msg)  # noqa: TRY301
+    except Exception as exc:  # noqa: BLE001  # raised below, on every rank
+        error = exc
+    if not _mpi.agree_all(comm, flag=error is None):
+        raise _mpi.agreed(
+            error
+            or _mpi.AgreedError(
+                "make_model failed on another rank; every rank must build the "
+                "same model on the mesh it is given."
+            )
+        )
+    return cast("Model", model)
 
 
 def _extend(
@@ -2153,6 +2206,9 @@ def cad_morph(
     has about seven times the nodes of the straight one, and so does the dense
     ``W``.
 
+    Above one rank only rank 0 calls ``build``, meshes and extends; every rank
+    gets the same morph and calls ``make_model``.
+
     Args:
         build: The function of named parameters that draws the model. It must
             not set ``Mesh.ElementOrder``: gfem sets it, with ``curved``.
@@ -2193,8 +2249,7 @@ def cad_morph(
             changes the period.
         TypeError: ``make_model`` returns no `Model`, ``sliding_ports`` is a
             string, or ``curved`` is not a bool.
-        DistributedUnsupportedError: Launched above one process: the CAD model
-            is built with gmsh, which is not distributed.
+        DistributedUnsupportedError: ``curved=True`` above one rank.
     """
     return _make_cad_morph(
         build,

@@ -63,7 +63,8 @@ A {term}`distributed solve` runs these, with their gradients:
 - the collective calls `gfem.power_flow`, `gfem.cross_sections`,
   `gfem.far_field`, `gfem.beam_coupling`, `gfem.region_mean`,
   `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`,
-  `gfem.electromagnetic_heating` and `gfem.optical_force`, and `Job`.
+  `gfem.electromagnetic_heating` and `gfem.optical_force`.
+- `Job` and `gfem.shape.cad_morph`.
 
 Everything else raises {py:obj}`gfem.DistributedUnsupportedError` on every
 rank before any mesh is built. Catch it, or run the feature as
