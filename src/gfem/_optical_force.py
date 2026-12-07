@@ -187,7 +187,7 @@ class _OpticalForceKernel(RoleKernel):
             )
             self._cached = (key, (where, stress))
         where, stress = self._cached[1]
-        e = engine("power_flow").local_coefficients(
+        e = engine("power_flow").checked_coefficients(
             np.asarray(values["coefficients"]), stress.op, self.comm
         )
         engine("power_flow").check_size(e, stress.op, self.order)

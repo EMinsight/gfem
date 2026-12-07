@@ -247,7 +247,7 @@ class _HeatKernel(RoleKernel):
                 ),
             )
         losses = self._cached[1]
-        e = flow_engine.local_coefficients(
+        e = flow_engine.checked_coefficients(
             np.stack(columns, axis=1), losses.op, self.comm
         )
         flow_engine.check_size(e[:, 0], losses.op, self.order)

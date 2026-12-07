@@ -408,9 +408,9 @@ def test_a_piece_of_another_width_is_refused_before_it_is_cut(monkeypatch):
     monkeypatch.setattr(_mpi, "agree_max", lambda *_: 6)
     op = types.SimpleNamespace(space=types.SimpleNamespace(ndof=4))
     comm = object()
-    assert power_flow.local_coefficients(np.arange(6.0), op, comm).shape == (4,)
+    assert power_flow.checked_coefficients(np.arange(6.0), op, comm).shape == (4,)
     with pytest.raises(ValueError, match="9 coefficients") as raised:
-        power_flow.local_coefficients(np.arange(9.0), op, comm)
+        power_flow.checked_coefficients(np.arange(9.0), op, comm)
     assert _mpi.is_agreed(raised.value)
     # one process: the check of the whole column is `check_size`
-    assert power_flow.local_coefficients(np.arange(9.0), op, None).shape == (9,)
+    assert power_flow.checked_coefficients(np.arange(9.0), op, None).shape == (9,)

@@ -197,10 +197,18 @@ def power_flow(field: Field, side: SideSpec, model: Model) -> float:
 def local_coefficients(e: np.ndarray, op: DrivenOperator, comm: Any) -> np.ndarray:
     """A field's coefficients on ``op``'s space: under ranks, its piece unpadded.
 
-    A rank's piece is padded to one width on every rank (the largest rank's
-    ``op.space.ndof``); its first ``op.space.ndof`` entries are this rank's DOFs.
-    The width is checked before the cut, so that coefficients of another model
-    cannot pass as an over-long piece.
+    A rank's piece is padded to one width on every rank; its first
+    ``op.space.ndof`` entries are this rank's DOFs.
+    """
+    return e if comm is None else e[: op.space.ndof]
+
+
+def checked_coefficients(e: np.ndarray, op: DrivenOperator, comm: Any) -> np.ndarray:
+    """`local_coefficients` of a field's own piece, its width checked before the cut.
+
+    Under ranks a piece is padded to the largest rank's ``op.space.ndof``, so
+    coefficients of another model would pass `local_coefficients` as an over-long
+    piece; one process keeps the whole column, which `check_size` checks.
 
     Raises:
         ValueError: The piece is not that width (the same on every rank).
@@ -431,7 +439,7 @@ def check_size(e: np.ndarray, op: DrivenOperator, order: int) -> None:
     """
     if e.shape[0] != op.space.ndof:
         # one process: a rank's piece is cut to its DOFs, so the width check
-        # that every rank agrees on is in `local_coefficients`
+        # that every rank agrees on is in `checked_coefficients`
         raise ValueError(
             f"The field has {e.shape[0]} coefficients but the model's order-"
             f"{order} driven space has {op.space.ndof} DOFs: the field "

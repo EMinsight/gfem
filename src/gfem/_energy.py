@@ -274,7 +274,7 @@ class _EnergyKernel(RoleKernel):
                 ),
             )
         parts = self._cached[1]
-        e = engine("power_flow").local_coefficients(
+        e = engine("power_flow").checked_coefficients(
             np.asarray(field.coefficients), parts.op, self.comm
         )
         engine("power_flow").check_size(e, parts.op, self.order)
