@@ -56,10 +56,11 @@ _MISMATCH = 1e-2
 # every pair of cells measured (the same operations on the same inputs) and at
 # worst a few eps times the ratio of the two squares, 1e-12 k0 for the orders
 # kept here. No discretization error enters: gamma comes from the lattice and
-# the medium, never from the fields. 1e-6 k0 lies 1e6 above that round-off and
-# below what a user can tell apart: a medium of index n shifted by dn moves
-# gamma by k0^2 n dn / |gamma|, which is at least 1e-6 k0 for dn = 1e-6
-# whenever |gamma| <= k0 n.
+# the medium, never from the fields. 1e-6 k0 lies 1e6 above that round-off. A
+# medium of index n shifted by dn moves gamma by k0^2 n dn / |gamma|, at least
+# 1e-6 k0 for dn = 1e-6 only while |gamma| <= k0 n, and the test is strict at
+# the threshold: the comparison of the two ends' indices, which sits in the
+# same check, is what refuses such a shift.
 _FLOQUET_MISMATCH = 1e-6
 
 # two blocks carry the same mode when the mass-normalized overlap of their
@@ -208,9 +209,9 @@ def cascade(
     with no gauge: a kept order's port reads :math:`\sqrt{AY/2}/A` and is
     excited with :math:`2\lambda/\sqrt{AY/2}`, so the two ends are reciprocal
     and agree on the sign. The join works inside `jax.jit`, `jax.vmap` and
-    `jax.grad` with a traced :math:`d`; under `jax.jit` build the blocks'
-    entries (the cells, the lists of blocks and the mapping of sections) inside
-    the function. A cell keeps its own model coordinates: there is no lateral
+    `jax.grad` with a traced :math:`d`; under `jax.jit` only the traced
+    quantities (the thicknesses) must be computed inside the function, blocks
+    closed over from outside work. A cell keeps its own model coordinates: there is no lateral
     phase between two cells, so a spacer does not shift one cell against the
     other; for a lateral shift of one cell, solve it with that shift in its
     model. The result is accurate at any section length, 0 included: an order
@@ -239,9 +240,10 @@ def cascade(
     copies of a cell with :math:`P` ports on a face; joining the copies in
     pairs through nested cascades (a cascade of two copies is a block, joined
     with itself, and so on) costs :math:`O(P^3 \log N)` for N periods. Under
-    `jax.jit`, `jax.vmap` or `jax.grad`, build the entries inside the function,
-    mappings included: a mapping is static, and a block that enters as an
-    argument is renamed where the function runs.
+    `jax.jit`, `jax.vmap` or `jax.grad`, only the traced quantities (the
+    thicknesses) must be computed inside the function; blocks and mappings
+    closed over from outside work, a mapping being static, and a block that
+    enters as an argument is renamed where the function runs.
 
     Ports. A port ``s@m`` with ``s`` a key of ``sections`` is internal. Every
     other port name must occur in exactly one block and is exposed, in block
@@ -795,12 +797,24 @@ def _check_order_values(blocks: list[Block], sec: _Section, k0: np.ndarray) -> N
         [blocks[i].diffraction_orders[sec.port(m)] for m in range(1, sec.n + 1)]
         for i in (sec.a, sec.b)
     ]
+    # The in-plane wave vectors of one lattice and one incidence agree to the
+    # round-off of kappa = k0 sin(theta) + G, a few eps times the largest of
+    # its terms. The tolerance is 1e-6 of the largest |kappa| over every order
+    # and both ends, floored at the largest k0: an order with kappa ~ 0 (the
+    # zeroth at normal incidence) then tolerates a round-off difference, which
+    # a per-order scale would refuse, and 1e-6 k0 stays 1e9 above eps k0.
+    kappas = [
+        np.asarray(o.wave_vector)
+        for pair in zip(*orders, strict=True)
+        for o in pair
+        if not is_traced(o.wave_vector)
+    ]
+    scale = max(
+        [np.linalg.norm(k, axis=-1).max() for k in kappas] + [float(np.max(k0))]
+    )
     for m, (a, b) in enumerate(zip(*orders, strict=True), 1):
         if not is_traced((a.wave_vector, b.wave_vector)):
             ka, kb = np.asarray(a.wave_vector), np.asarray(b.wave_vector)
-            scale = max(
-                np.linalg.norm(ka, axis=-1).max(), np.linalg.norm(kb, axis=-1).max()
-            )
             if np.linalg.norm(ka - kb, axis=-1).max() > 1e-6 * scale:
                 raise ValueError(
                     f"cascade: port {sec.port(m)!r} of section {sec.name!r} has "
