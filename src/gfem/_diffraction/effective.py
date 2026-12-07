@@ -23,6 +23,7 @@ from gfem._diffraction.outputs import (
     check_offsets,
     check_surface,
     jones_block,
+    refuse_kept,
 )
 from gfem._floquet import C0, IN_PLANE_SINE, check_medium_fixed, check_plain
 from gfem._pytree import register_fields
@@ -325,6 +326,11 @@ def effective_medium(
     who = "effective_medium"
     branch = check_branch(branch, who)
     cell = cell_of(result, model, who)
+    refuse_kept(
+        cell,
+        "the retrieval reads the S-parameters of propagating waves, and a "
+        "pseudo-wave is not one",
+    )
     if cell.sequence:
         raise ValueError(
             f"{who}: an angle sweep (a sequence of results) is not retrieved; "

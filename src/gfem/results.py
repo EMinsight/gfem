@@ -3202,6 +3202,10 @@ class DrivenResult:
         `diffraction_orders`, the factor 1 where the port's row reads 0: where
         the order does not propagate, and in an absorbing medium where it
         carries no power), and `offsets` records the new distances.
+        A port that keeps a mode below cutoff (``allow_evanescent``, a wave
+        port or a Floquet port) takes no shift: its pseudo-wave would scale by
+        :math:`e^{\gamma\,\Delta d}` with :math:`\mathrm{Re}\,\gamma>0`,
+        a growing exponential, so only its own distance is accepted.
         A port not named keeps its plane. ``z_ref``, the kept fields,
         `port_modes` and `sweep` are unchanged.
 

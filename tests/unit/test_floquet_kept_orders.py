@@ -547,3 +547,154 @@ def test_the_flag_round_trips_through_a_result_bundle_and_a_file_without_it_read
     path.write_text(json.dumps(doc))
     again = gfem.load_result(tmp_path / "out")
     assert again.diffraction_orders["t"].allow_evanescent is False
+
+
+# --- power outputs on kept rows -------------------------------------------------------
+
+#: |k_t| = 0.5 k0, conical: every (0, 0) order propagates in the glass and the
+#: air, and the first lateral orders (5 k0 away) do not.
+KT_OPEN = (0.3 * K0, 0.4 * K0, 0.0)
+
+
+@pytest.fixture(scope="module")
+def open_cell(glass_bare):
+    kept = _kept_ports(glass_bare, KT_OPEN)
+    plain = [
+        port
+        for surface in ("z_max", "z_min")
+        for port in dif.floquet_ports(
+            glass_bare, surface, F0, wave_vector=KT_OPEN, options=WIDE
+        )
+    ]
+    assert {p.surface for p in plain} == {"z_max", "z_min"}
+    assert len(kept) > len(plain)
+    return (
+        glass_bare.replace(ports=kept),
+        _solve(glass_bare, kept, KT_OPEN),
+        glass_bare.replace(ports=plain),
+        _solve(glass_bare, plain, KT_OPEN),
+    )
+
+
+#: Two solves of one system matrix with different right-hand-side sets, by the
+#: direct factorization: the difference is the factorization's round-off,
+#: about 1e-15 relative per entry; 1e-12 leaves three orders for the
+#: conditioning of the cell. Not a bit comparison.
+ATOL = 1e-12
+
+
+#: |R + T - 1| of the lossless cells here is the discretization's: the
+#: measured values on these meshes are 1e-5 (open cell) and 2.5e-4 (the glass
+#: cell, total internal reflection); the gate is four times the larger one.
+LOSS_GATE = 1e-3
+
+
+@pytest.mark.parametrize("surface", ["z_min", "z_max"])
+@pytest.mark.parametrize("polarization", ["TE", "TM", "unpolarized"])
+def test_a_kept_block_gives_the_balance_and_the_efficiencies_of_the_plain_block(
+    open_cell, surface, polarization
+):
+    kept_model, kept, plain_model, plain = open_cell
+    args = {"surface": surface, "polarization": polarization}
+    a = dif.power_balance(kept, model=kept_model, **args)
+    b = dif.power_balance(plain, model=plain_model, **args)
+    for name in ("reflectance", "transmittance", "coupled", "absorptance"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(a, name)), np.asarray(getattr(b, name)), 0, ATOL
+        )
+    # a lossless cell: nothing is absorbed, and the evanescent rows add nothing
+    assert abs(float(a.reflectance[0] + a.transmittance[0]) - 1) < LOSS_GATE
+    ea = dif.efficiencies(kept, model=kept_model, **args)
+    eb = dif.efficiencies(plain, model=plain_model, **args)
+    assert set(eb.rows) < set(ea.rows)
+    va, vb = np.asarray(ea.values), np.asarray(eb.values)
+    for i, row in enumerate(ea.rows):
+        if row in eb.rows:
+            np.testing.assert_allclose(va[..., i], vb[..., eb.rows.index(row)], 0, ATOL)
+        else:
+            # a kept row counts only where its order propagates: never here
+            np.testing.assert_array_equal(va[..., i], 0)
+
+
+def test_a_kept_circular_basis_masks_the_evanescent_orders_too(open_cell):
+    kept_model, kept, plain_model, plain = open_cell
+    args = {"polarization": "RCP", "basis": "circular"}
+    ea = dif.efficiencies(kept, "z_min", model=kept_model, **args)
+    eb = dif.efficiencies(plain, "z_min", model=plain_model, **args)
+    va, vb = np.asarray(ea.values), np.asarray(eb.values)
+    for i, row in enumerate(ea.rows):
+        if row in eb.rows:
+            np.testing.assert_allclose(va[..., i], vb[..., eb.rows.index(row)], 0, ATOL)
+        else:
+            np.testing.assert_array_equal(va[..., i], 0)
+
+
+def test_an_incidence_through_a_propagating_kept_order_works_beside_evanescent_rows(
+    plus, glass_bare
+):
+    ports, result = plus
+    model = glass_bare.replace(ports=ports)
+    # incident in the glass, where the (0, 0) order propagates: the air face's
+    # (0, 0) pseudo-wave is a row that reads 0 power
+    balance = dif.power_balance(result, "z_min", polarization="TE", model=model)
+    assert abs(float(balance.reflectance[0] + balance.transmittance[0]) - 1) < LOSS_GATE
+
+
+def test_power_outputs_refuse_kept_ports_on_an_absorbing_face(air_mesh):
+    model = _model(air_mesh, {"air": LOSSY}, FOUR)
+    result = gfem.solve(model, gfem.Driven([F0]), options=OPTIONS)
+    for call in (dif.power_balance, dif.efficiencies):
+        with pytest.raises(ValueError, match="allow_evanescent") as err:
+            call(result, "z_min", polarization="TE", model=model)
+        assert "absorb" in str(err.value)
+
+
+def test_power_outputs_refuse_an_incidence_through_a_kept_evanescent_order(
+    plus, glass_bare
+):
+    ports, result = plus
+    model = glass_bare.replace(ports=ports)
+    for call in (dif.power_balance, dif.efficiencies):
+        # the (0, 0) order of the air face evanesces at |k_t| = 1.2 k0
+        with pytest.raises(ValueError, match="allow_evanescent") as err:
+            call(result, "z_max", polarization="TE", model=model)
+        assert hertz(F0) in str(err.value)
+
+
+def test_the_secondary_consumers_refuse_kept_ports(plus, glass_bare):
+    ports, result = plus
+    model = glass_bare.replace(ports=ports)
+    with pytest.raises(ValueError, match="allow_evanescent"):
+        dif.effective_medium(result, "z_min", "z_max", model=model)
+    with pytest.raises(ValueError, match="allow_evanescent"):
+        dif.angle_sweep(model, F0, surface="z_min", theta=[0.1])
+
+    def make_cell(_p, _dp):
+        return model
+
+    with pytest.raises(ValueError, match="allow_evanescent"):
+        dif.cell_response(make_cell, [0.0, 1.0], frequency=[F0], excite=[ports[0].name])
+    sweep = dif.AngleSweepResult(
+        results=(result,),
+        theta=(0.1,),
+        phi=(0.0,),
+        surface="z_min",
+        frequency=(F0,),
+    )
+    with pytest.raises(ValueError, match="allow_evanescent"):
+        dif.emissivity(sweep, model=model)
+
+
+def test_with_offsets_refuses_to_move_a_kept_port(plus):
+    ports, result = plus
+    name = ports[0].name
+    # a zero shift of a port at offset 0 is no shift
+    result.with_offsets({name: 0.0})
+    with pytest.raises(ValueError, match="allow_evanescent"):
+        result.with_offsets({name: 1e-9})
+
+    def traced(d):
+        return jnp.sum(jnp.abs(result.with_offsets({name: d}).s.values))
+
+    with pytest.raises(gfem.NonDifferentiableError, match="allow_evanescent"):
+        jax.jit(traced)(1e-9)

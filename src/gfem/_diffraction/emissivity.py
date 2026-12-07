@@ -224,6 +224,7 @@ def _emit(sweep: Any, model: Model, polarization: Any, who: str) -> Emissivity:
         polarization=polarization,
         model=model,
         order=(0, 0),
+        kept_rows=False,
     )
     phi = []
     for p in sweep.phi:

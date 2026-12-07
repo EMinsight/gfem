@@ -13,6 +13,7 @@ import numpy as np
 
 from gfem import _floquet, _progress
 from gfem._checks import check_fixed, is_traced
+from gfem._diffraction.outputs import refuse_kept_model
 from gfem._pytree import register_fields
 from gfem._text import hertz_band
 from gfem.errors import NonDifferentiableError, UnrequestedOrderWarning
@@ -289,6 +290,12 @@ def angle_sweep(
     from gfem.problems import Driven
 
     who = "angle_sweep"
+    refuse_kept_model(
+        model,
+        who,
+        "an incidence is a propagating wave, and the sweep's efficiencies, "
+        "balance and emissivity read the ports as the power they carry",
+    )
     if is_traced((theta, phi)):
         raise NonDifferentiableError(_TRACED)
     check_fixed(frequency, f"{who}: frequency must be fixed numbers")
