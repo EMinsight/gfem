@@ -1773,7 +1773,12 @@ class DiffractionOrderResult:
         reads: ``(n_freq,)`` bool, where the port's row reads the order
             (:math:`\mathrm{Re}\,Y>0`): where it propagates, and in an
             absorbing medium wherever it carries power across the face.
-            ``None`` reads as `propagating`.
+            ``None`` reads as `propagating`. For a kept port
+            (``allow_evanescent``) it is True wherever :math:`\gamma\ne0`.
+        allow_evanescent: Whether the port keeps its order as a reciprocal
+            pseudo-wave (`gfem.FloquetPort`): its row and column read and
+            excite the order even where it is evanescent, and carry no power
+            there.
     """
 
     port: str
@@ -1788,6 +1793,7 @@ class DiffractionOrderResult:
     theta: np.ndarray
     phi: np.ndarray
     reads: np.ndarray | None = None
+    allow_evanescent: bool = False
 
     def __post_init__(self) -> None:
         """Hold the order as two ints."""
@@ -3260,11 +3266,13 @@ class DrivenResult:
                     f"with_offsets: the offset of port {name!r} must be >= 0 m, "
                     f"got {distance}."
                 )
-            if (
-                name in self.port_modes
-                and self.port_modes[name].allow_evanescent
-                and (traced or is_traced(old[name]) or distance != old[name])
-            ):
+            kept = (
+                name in self.port_modes and self.port_modes[name].allow_evanescent
+            ) or (
+                name in self.diffraction_orders
+                and self.diffraction_orders[name].allow_evanescent
+            )
+            if kept and (traced or is_traced(old[name]) or distance != old[name]):
                 if traced or is_traced(old[name]):
                     raise NonDifferentiableError(
                         f"with_offsets: port {name!r} keeps a mode below cutoff "

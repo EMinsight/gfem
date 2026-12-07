@@ -30,6 +30,16 @@ its ``z_ref`` is the order's wave impedance (complex in an absorbing medium, NaN
 there) and its de-embedding ``exp(gamma offset)`` (1 there). In an absorbing
 medium an order carries power even when it does not propagate, so the row
 factor is ``sqrt(A Re Y / 2) / A`` and ``z_ref`` is ``1 / Y``.
+
+A port that keeps its order (``allow_evanescent``) reads the reciprocal
+pseudo-wave instead, on the principal root wherever the order's gamma is not
+0: the row is ``sqrt(A Y / 2) / A`` and the load ``2 λ / sqrt(A Y / 2)``
+(complex where the order is evanescent or the medium absorbs), so that the
+direct term is 1 and S obeys Bloch reciprocity. ``z_ref`` is ``1 / Y`` only
+where ``Y`` is real and positive (lossless propagation) and NaN elsewhere,
+the de-embedding is 1 (such a port takes no offset), and the engine models
+the order of every kept port whatever the truncation rule keeps. Such a port
+can be excited on a lossless or an absorbing face.
 """
 
 from __future__ import annotations
@@ -126,7 +136,9 @@ class FloquetPortCoupling:
         """The row's factor on its conjugated column: ``T sqrt(A / (2 Z)) / A``.
 
         0 where the row does not read; real unless layers lie beyond the face
-        (the field's transfer :math:`T` through them is complex).
+        (the field's transfer :math:`T` through them is complex) or the port
+        keeps its order (a pseudo-wave row is complex where the order is
+        evanescent).
         """
         return self.row[_at(self.omegas, omega)].item()
 
@@ -410,7 +422,9 @@ class FloquetNodePass:
 
     with :math:`e_q` the load factor, :math:`f_p` the row factor and
     :math:`W_{pq}=\mathrm{ct}_{pq}\,d_pd_q` the S cotangent folded with the
-    de-embedding :math:`d_p`. The columns :math:`q` are the excited ports':
+    de-embedding :math:`d_p`; :math:`e_q` and :math:`f_p` are complex for a kept
+    port (a pseudo-wave), and the formulas read them as they are. The columns
+    :math:`q` are the excited ports':
     a periodic model takes no dipole and no incident field, and the node
     coordinates are refused beside a polarization source, so no source column
     reaches this pass. Because
@@ -563,21 +577,26 @@ class FloquetNodePass:
 def check_excitable(
     table: dict[str, SurfaceOrders], excite: Sequence[str], frequency: Sequence[float]
 ) -> None:
-    """Raise for an excited Floquet port that cannot carry an incident wave.
+    r"""Raise for an excited Floquet port that cannot carry an incident wave.
 
     A port cannot when its face's medium absorbs (an incident plane wave from
     inside an absorbing medium grows without bound, and with a complex
     admittance the incident and reflected waves interfere, so :math:`|S|^2`
     is no longer a power), or when its order does not propagate somewhere.
+    A port that keeps its order (``allow_evanescent``) is a reciprocal
+    pseudo-wave: it is fed from a finite section, carries no power claim, and
+    is excitable on a lossless or an absorbing face wherever its order does not
+    graze exactly (:math:`\gamma\ne0`).
 
     Raises:
         ValueError: An excited Floquet port sits on an absorbing face, or its
             order has gamma² >= 0 at a frequency of the grid: it carries no
-            incident power there. Raised for the whole sweep, before any
-            factorization.
+            incident power there; a kept port raises only at exact grazing.
+            Raised for the whole sweep, before any factorization.
     """
     propagating = {}
     absorbing = {}
+    kept = {}
     for surface_orders in table.values():
         for port in surface_orders.ports:
             o = surface_orders.orders.index(port.order)
@@ -587,13 +606,32 @@ def check_excitable(
                 surface_orders.face.surface,
                 surface_orders.rows.propagating[:, o, p],
             )
-            if surface_orders.lossy:
+            if port.allow_evanescent:
+                # exact grazing is where the pseudo-wave's row and load vanish
+                kept[port.name] = surface_orders.rows.gamma[:, o, p] != 0
+            elif surface_orders.lossy:
                 absorbing[port.name] = surface_orders.face.surface
     always = [
         n for n, (_, _, ok) in propagating.items() if ok.all() and n not in absorbing
     ]
     listed = ", ".join(repr(p) for p in always)
     for name in excite:
+        if name in kept:
+            ok = kept[name]
+            if ok.all():
+                continue
+            port, surface, _ = propagating[name]
+            freqs = ", ".join(
+                hertz(f) for f, good in zip(frequency, ok, strict=True) if not good
+            )
+            m, n = port.order
+            raise ValueError(
+                f"FloquetPort {name!r} (order ({m}, {n}), {port.polarization}) "
+                f"keeps its order but cannot be excited at {freqs}: the order "
+                f"grazes exactly (gamma = 0) in the medium behind {surface!r} "
+                "there, where its pseudo-wave vanishes. Move the frequency or "
+                "the wave vector off the Rayleigh anomaly."
+            )
         if name in absorbing:
             m, n = propagating[name][0].order
             remedy = (
@@ -610,7 +648,7 @@ def check_excitable(
                 "and excite=None excites every port, this one included."
             )
     for name in excite:
-        if name not in propagating:
+        if name not in propagating or name in kept:
             continue
         port, surface, ok = propagating[name]
         if ok.all():

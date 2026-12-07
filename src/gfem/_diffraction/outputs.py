@@ -60,6 +60,7 @@ def floquet_ports(
     wave_vector_frequency: float | None = None,
     offset: float = 0.0,
     options: SolverOptions | None = None,
+    allow_evanescent: bool = False,
 ) -> list[FloquetPort]:
     r"""A `gfem.FloquetPort` for every order that propagates behind a face.
 
@@ -84,6 +85,28 @@ def floquet_ports(
     ``floquet_order_tolerance`` of the solve): pass the options the problem
     is solved with.
 
+    With ``allow_evanescent=True`` the ports declare the solve's modelled set
+    on any face, a lossless one included, and every port keeps its order as a
+    reciprocal pseudo-wave (`gfem.FloquetPort`): an evanescent order is read
+    and excited too, so two cells can be joined through a spacer plane by plane
+    wave. The set is every order that propagates plus every one whose round
+    trip to the nearest scatterer, :math:`e^{-2\alpha d}`, exceeds
+    ``floquet_order_tolerance`` (:math:`d` the face's distance to it), within
+    the order cap. With :math:`A` the cell area, :math:`k` the wave number
+    behind the face and :math:`\alpha_\mathrm{max}=\ln(1/\text{tol})/(2d)`,
+    each face keeps
+
+    .. math::
+
+        n_o \approx \frac{A\,(\mathrm{Re}\,k^2+\alpha_\mathrm{max}^2)}{4\pi}
+
+    orders, and there are :math:`2n_o` ports, each one an excited column. Two
+    knobs set the count: the face's distance :math:`d` to the structure (a
+    face twice as far keeps about four times fewer evanescent orders) and
+    ``options.floquet_order_tolerance`` (the count grows as
+    :math:`\ln(1/\text{tol})^2`). A face at :math:`d=0` keeps every order of
+    the cap.
+
     Where no order propagates (a total reflection), the specular order is
     declared all the same: a face without ports would be a perfect magnetic
     conductor, while the evanescent specular order keeps the decaying field
@@ -104,15 +127,18 @@ def floquet_ports(
             every port holds the one value, so the polarization pairs of an
             order share it and a coherent output reads them at one plane.
         options: The `gfem.SolverOptions` of the solve, read only behind an
-            absorbing medium, for the orders it models; ``None`` takes the
-            defaults.
+            absorbing medium or with ``allow_evanescent``, for the orders it
+            models; ``None`` takes the defaults.
+        allow_evanescent: Declare the solve's modelled set, every port kept
+            as a pseudo-wave (see above). It takes no offset.
 
     Returns:
         The ports, for ``model.replace(ports=[...])``.
 
     Raises:
         ValueError: ``wave_vector_frequency`` without ``wave_vector``, or not
-            a positive frequency; a wave vector of another shape; and what
+            a positive frequency; a wave vector of another shape; a nonzero
+            ``offset`` with ``allow_evanescent``; and what
             `gfem.Model.propagating_orders` raises.
         NonDifferentiableError: An argument but ``offset`` is traced by JAX.
     """
@@ -145,7 +171,7 @@ def floquet_ports(
     )
     found: set[tuple[int, int]] = set()
     face = model._face(surface, who)  # noqa: SLF001
-    modelled = _modelled_finder(face, f, options)
+    modelled = _modelled_finder(face, f, options, allow_evanescent)
     if wave_vector is None:
         found |= set(model.propagating_orders(surface, f))
         found |= modelled(None)
@@ -185,25 +211,29 @@ def floquet_ports(
             order=(m, n),
             polarization=pol,
             offset=offset,
+            allow_evanescent=allow_evanescent,
         )
         for m, n in sort_orders(found)
         for pol in ("TE", "TM")
     ]
 
 
-def _modelled_finder(face: Any, f: np.ndarray, options: Any) -> Any:
+def _modelled_finder(
+    face: Any, f: np.ndarray, options: Any, allow_evanescent: bool = False
+) -> Any:
     """``wave_vector -> orders`` the solve models behind ``face``; none if lossless.
 
     Behind a lossless medium only the propagating orders carry power, and
     `gfem.Model.propagating_orders` finds them; behind an absorbing medium or
     behind layers, where an order guided in a layer or frustrated across a gap
     carries power the half-space medium cannot, the modelled orders do, as
-    `gfem._floquet.modelled_orders` truncates them.
+    `gfem._floquet.modelled_orders` truncates them, and so does a face whose
+    ports keep their orders (``allow_evanescent``).
     """
     from gfem._floquet import modelled_orders
     from gfem.options import SolverOptions
 
-    if not (face.exterior_may_absorb or face.stack is not None):
+    if not (allow_evanescent or face.exterior_may_absorb or face.stack is not None):
         return lambda _w: set()
     options = SolverOptions() if options is None else options
 

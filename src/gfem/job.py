@@ -1025,7 +1025,6 @@ for _cls in (
     HeatSource,
     SteadyThermal,
     LumpedPort,
-    FloquetPort,
     NetworkParameters,
     SweepInfo,
     Eigenmode,
@@ -1042,6 +1041,8 @@ for _cls in (
 _codec.register(EigenmodeResult, omitted={"pml": None, "v_g": None})
 # a polarity only when set, so a port without one is written as before
 _codec.register(WavePort, omitted={"polarity": None, "allow_evanescent": False})
+# the flag only when set, so a Floquet port without it is written as before
+_codec.register(FloquetPort, omitted={"allow_evanescent": False})
 _codec.register(
     Field,
     to_args=_field_args,
@@ -1124,7 +1125,9 @@ _codec.register(
         "modelled_orders": (),
     },
 )
-_codec.register(DiffractionOrderResult, omitted={"reads": None})
+_codec.register(
+    DiffractionOrderResult, omitted={"reads": None, "allow_evanescent": False}
+)
 for _cls in (
     PlaneWave,
     GaussianBeam,
