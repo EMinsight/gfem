@@ -815,13 +815,18 @@ def join_reference(a, b, section: str, length: float):
     return s_ext, float(mu), float(kappa)
 
 
-def interconnection_bound(s, reference, *, exposed, joined, gamma, keys) -> float:
+def interconnection_bound(
+    s, reference, *, exposed, joined, gamma, keys, compare=None
+) -> float:
     r"""A bound on :math:`\|C-C_A\|_2` from the blocks' errors over what they resolve.
 
     ``s`` and ``reference`` are the block-diagonal :math:`S` of the solved
     blocks and :math:`A` of their analytic counterparts, over every port;
     ``exposed`` and ``joined`` index them, ``gamma`` is :math:`\Gamma` over
     the joined ports and ``keys`` the (order, polarization) of each port.
+    ``compare`` is the set of keys over which :math:`C-C_A` is bounded
+    (default: every exposed port's); the bound holds for the sub-matrix of
+    the exposed ports with those keys, written :math:`e` below.
     :math:`C` and :math:`C_A` are the interconnections
     :math:`S_{ee}+S_{ei}\Gamma M S_{ie}` of the two, with
     :math:`M=(I-S_{ii}\Gamma)^{-1}`, :math:`M_A=(I-A_{ii}\Gamma)^{-1}`.
@@ -837,8 +842,8 @@ def interconnection_bound(s, reference, *, exposed, joined, gamma, keys) -> floa
 
     :math:`A`, :math:`\Gamma` and so :math:`G` couple only ports of one
     (order, polarization), so :math:`A_{ei}G` and :math:`GA_{ie}` vanish
-    off the joined ports :math:`R` whose key is an exposed port's: the first
-    term reads :math:`E` only over the exposed ports and :math:`R`, the
+    off the joined ports :math:`R` whose key is in ``compare``: the first
+    term reads :math:`E` only over :math:`e` and :math:`R`, the
     orders a block resolves. The unresolved orders, whose
     :math:`E` is of order one on a coarse lateral grid, enter only the
     second term, through their coupling to :math:`R` and the exposed ports,
@@ -850,7 +855,7 @@ def interconnection_bound(s, reference, *, exposed, joined, gamma, keys) -> floa
         \|(I\;GA_{ie})^\mathsf{T}\|_2
         +\|E_{ei}+A_{ei}GE_{ii}\|_2\,\mu\,\|E_{ie}+E_{ii}GA_{ie}\|_2,
 
-    :math:`X` the exposed ports and :math:`R`, :math:`A_{ei}G` and
+    :math:`X` the ports :math:`e` and :math:`R`, :math:`A_{ei}G` and
     :math:`GA_{ie}` taken over :math:`R`, :math:`\mu=\|\Gamma M\|_2`;
     :math:`\|E_{XX}\|_2` is the largest block's since :math:`E` is block
     diagonal. The norms are evaluated, not bounded further, so the bound is
@@ -863,9 +868,11 @@ def interconnection_bound(s, reference, *, exposed, joined, gamma, keys) -> floa
     :math:`64\varepsilon\max(1,\max|S|)\,\mathrm{cond}` covers them, as for
     the interconnection itself.
     """
-    e, i = list(exposed), list(joined)
-    exposed_keys = {keys[k] for k in e}
-    resolved = [k for k in i if keys[k] in exposed_keys]
+    i = list(joined)
+    if compare is None:
+        compare = {keys[k] for k in exposed}
+    e = [k for k in exposed if keys[k] in compare]
+    resolved = [k for k in i if keys[k] in compare]
     s, reference = np.asarray(s), np.asarray(reference)
     err = s - reference
     a_ei = reference[np.ix_(e, i)]

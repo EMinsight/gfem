@@ -293,9 +293,16 @@ def stack(tmp_path_factory):
     return cell, [(cc.stack_eps(m), t * UM) for m, t in layers[::-1]]
 
 
-def _chain_mu(cell, lengths):
-    r"""``mu = ||Gamma (I - S_ii Gamma)^-1||_2`` of copies joined in a chain, NumPy."""
+def _chain(cell, layers, lengths):
+    r"""Copies of ``cell`` joined in a chain, in NumPy, for `cc.interconnection_bound`.
+
+    Returns the block-diagonal :math:`S` and its `cc.flat_reference`
+    :math:`A`, the exposed and joined indices, :math:`\Gamma` of the
+    sections of ``lengths`` (the mean :math:`\gamma` of the two ends) and
+    the (order, polarization) of each port.
+    """
     s = np.asarray(cell.s.values)[0]
+    a = cc.flat_reference(cell, layers, F0)
     p = len(cell.s.ports) // 2
     top = [cell.s.ports.index(f"top@{m}") for m in range(1, p + 1)]
     bot = [cell.s.ports.index(f"bot@{m}") for m in range(1, p + 1)]
@@ -303,29 +310,32 @@ def _chain_mu(cell, lengths):
     ports = [(k, q) for k in range(n) for q in range(2 * p)]
     at = {key: i for i, key in enumerate(ports)}
     full = np.zeros((len(ports),) * 2, complex)
+    ref = np.zeros_like(full)
     for k in range(n):
-        full[k * 2 * p : (k + 1) * 2 * p, k * 2 * p : (k + 1) * 2 * p] = s
+        block = slice(k * 2 * p, (k + 1) * 2 * p)
+        full[block, block], ref[block, block] = s, a
     joined = [at[k, q] for k in range(n - 1) for q in top] + [
         at[k, q] for k in range(1, n) for q in bot
     ]
+    exposed = [i for i in range(len(ports)) if i not in joined]
     place = {g: i for i, g in enumerate(joined)}
     gam = np.zeros((len(joined),) * 2, complex)
     for k, length in enumerate(lengths):
         for m in range(p):
-            a, b = top[m], bot[m]
+            a_, b_ = top[m], bot[m]
             decay = np.exp(
                 -0.5
                 * (
-                    cell.diffraction_orders[cell.s.ports[a]].gamma[0]
-                    + cell.diffraction_orders[cell.s.ports[b]].gamma[0]
+                    cell.diffraction_orders[cell.s.ports[a_]].gamma[0]
+                    + cell.diffraction_orders[cell.s.ports[b_]].gamma[0]
                 )
                 * length
             )
-            i, j = place[at[k, a]], place[at[k + 1, b]]
+            i, j = place[at[k, a_]], place[at[k + 1, b_]]
             gam[i, j] = gam[j, i] = decay
-    sii = full[np.ix_(joined, joined)]
-    inv = np.linalg.inv(np.eye(len(joined)) - sii @ gam)
-    return float(np.linalg.norm(gam @ inv, 2))
+    orders = [cell.diffraction_orders[cell.s.ports[q]] for _, q in ports]
+    keys = [(o.order, o.polarization) for o in orders]
+    return full, ref, exposed, joined, gam, keys
 
 
 def test_three_copies_of_a_flat_floquet_cell_are_the_airy_stack(stack):
@@ -351,16 +361,34 @@ def test_three_copies_of_a_flat_floquet_cell_are_the_airy_stack(stack):
     stacked = [top, mid, spacer(l2), mid, spacer(l1), mid, bottom]
     airy = cc.flat_reference(c, stacked, F0)
 
-    # Gate (ii) of the two-cell stack, first order in the cells' error E =
-    # S - Airy: the interconnection is linear in the block-diagonal E with
-    # factor (1 + mu)^2, mu = ||Gamma (I - S_ii Gamma)^-1||, of norm
-    # max ||E_k||; the factor 2 holds the second order terms.
-    error = float(
-        np.linalg.norm(
-            np.asarray(cell.s.values)[0] - cc.flat_reference(cell, layers, F0),
-            2,
-        )
+    # Gate (ii) of the two-cell stack, over the propagating orders: the
+    # exposed faces keep every modelled order, and the higher ones are off by
+    # order one on two lateral cells in the cell and in the cascade alike, so
+    # both sides of the bound are taken over the orders the cell resolves.
+    # `cc.interconnection_bound` splits C - Airy there exactly into the
+    # cell's error over those orders, carried by the analytic interconnection,
+    # plus a product of two errors through Gamma (I - S_ii Gamma)^-1.
+    full, ref, exposed, joined, gam, keys = _chain(cell, layers, [l1, l2])
+    resolved = {
+        (o.order, o.polarization)
+        for o in cell.diffraction_orders.values()
+        if bool(np.asarray(o.propagating)[0])
+    }
+    bound = cc.interconnection_bound(
+        full,
+        ref,
+        exposed=exposed,
+        joined=joined,
+        gamma=gam,
+        keys=keys,
+        compare=resolved,
     )
-    mu = _chain_mu(cell, [l1, l2])
+    rows = [
+        n
+        for n, p in enumerate(c.s.ports)
+        if (c.diffraction_orders[p].order, c.diffraction_orders[p].polarization)
+        in resolved
+    ]
+    assert len(rows) == 2 * len(resolved)  # both faces, every resolved order
     s = np.asarray(c.s.values)[0]
-    assert np.linalg.norm(s - airy, 2) <= 2 * (1 + mu) ** 2 * error
+    assert np.linalg.norm((s - airy)[np.ix_(rows, rows)], 2) <= bound
