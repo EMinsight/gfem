@@ -304,10 +304,19 @@ def test_two_ridge_layers_in_near_field_are_the_whole_cell(ridges):
     assert (np.abs(defect_c - defect_w) <= bound).all()
 
     # (iv) Each larger set of orders brings C no further from W, up to the
-    # round-off of the interconnection.
+    # discretization floor. |C - W| holds the cells' own discretization
+    # errors, measured by the control (about 2e-6 at p = 3), besides the
+    # order truncation. Once the truncation falls below that floor, an extra
+    # order moves C by less than its coupling, itself below the floor, and
+    # the difference can shift either way by a fraction of the floor (5% of
+    # it measured from the third set to the full one, and the same rise at
+    # the control). So each step may rise by at most one floor, plus the
+    # interconnections' round-off; a set that breaks the coupling moves C by
+    # the coupling it drops, 4.5e-3 for the (0, 0) set, far above it.
     allow = [roundoff(short, keep) for keep in NESTED]
     for j in range(1, len(NESTED)):
-        assert errs[j] <= errs[j - 1] + max(allow[j], allow[j - 1])
+        rise = errs[j] - errs[j - 1]
+        assert rise <= err_prop_control + max(allow[j], allow[j - 1])
 
 
 # --- V3: the thickness gradient against differences of the whole cell ---------------
