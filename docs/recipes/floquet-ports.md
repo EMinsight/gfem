@@ -324,6 +324,15 @@ k_te = uniaxial.bloch_wave_vector(
 - TE and TM see different indices in a uniaxial medium: `bloch_wave_vector`
   needs `polarization=`.
 
+## Kept orders
+
+To join two periodic cells through a spacer, a face must also carry its
+evanescent orders ({doc}`mode-cascade`, "Periodic stacks"). Declare them with
+`gfem.diffraction.floquet_ports(..., allow_evanescent=True)`. A
+{term}`kept order` is a pseudo-wave where it does not propagate: it carries no
+power, `z_ref` is NaN there, and the power outputs (`power_balance`,
+efficiencies) skip those rows. Read S at the propagating orders only.
+
 ## Check your results
 
 - **Power balance.** For a lossless cell the efficiencies of every propagating
@@ -353,7 +362,8 @@ k_te = uniaxial.bloch_wave_vector(
   `gfem.MaterialField`, and its loss where it absorbs at every frequency. A
   uniaxial medium's principal values, a law's parameters, frequencies and the
   order helpers raise ({py:obj}`gfem.NonDifferentiableError`).
-- **Ports.** A {py:obj}`gfem.WavePort` may not touch a paired face.
+- **Ports.** A {py:obj}`gfem.WavePort` may not touch a paired face. A kept
+  port has offset 0 and no layered exterior.
 
 ## Next
 

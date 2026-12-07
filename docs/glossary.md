@@ -169,6 +169,17 @@ Mode cascade
   $e^{-\gamma\ell}$ (`gfem.cascade`). A length sweep needs no new solve. See
   {doc}`recipes/mode-cascade`.
 
+Spacer
+  A uniform section between two {term}`Floquet surface`s of stacked periodic
+  cells: a layer of the faces' medium that each {term}`kept order` crosses as
+  $e^{-\gamma d}$, with $d$ the distance between the faces. It is the section
+  of a {term}`mode cascade` for 3D cells. See {doc}`recipes/mode-cascade`.
+
+Block copy
+  One entry `(block, {stem: new_stem})` in the block list of `gfem.cascade`
+  that reuses a solved block under renamed port stems, so identical cells are
+  solved once. See {doc}`recipes/mode-cascade`.
+
 Kept mode
   One of the modes, propagating or evanescent, that a block's plane port
   carries into a section (`WavePort.kept_modes`). Keep every propagating
@@ -1047,6 +1058,13 @@ Diffraction order
   propagates when its in-plane wave vector is shorter than the medium's
   wavenumber, and decays away from the face otherwise. See
   {doc}`recipes/floquet-ports`.
+
+Kept order
+  A {term}`diffraction order` that a {term}`Floquet port` reads and excites
+  even where it does not propagate (`allow_evanescent=True`), so that a
+  cascade can join it across a {term}`spacer`. Where evanescent it is a
+  pseudo-wave: it carries no power, and the power outputs skip its rows. See
+  {doc}`recipes/mode-cascade` and {doc}`recipes/floquet-ports`.
 
 Diffraction efficiency
   The fraction of the incident power per cell that leaves in one
