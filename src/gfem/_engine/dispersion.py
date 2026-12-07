@@ -1126,10 +1126,13 @@ def check_energy(
                 if not brillouin
                 else "or solve at another frequency."
             )
-            raise ValueError(
-                f"The {what} {hertz(frequency)} has {name} = {value:.3g} <= 0 in "
-                f"region {lr.region!r}, near {nearest_term(lr.law, frequency)}: "
-                f"{_LOSS_DOMINATES}, {remedy}"
+            # the model and the frequency are replicated: every rank raises
+            raise _mpi.agreed(
+                ValueError(
+                    f"The {what} {hertz(frequency)} has {name} = {value:.3g} <= 0 "
+                    f"in region {lr.region!r}, near "
+                    f"{nearest_term(lr.law, frequency)}: {_LOSS_DOMINATES}, {remedy}"
+                )
             )
 
 

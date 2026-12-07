@@ -29,13 +29,13 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
 
-from gfem import _pml
+from gfem import _mpi, _pml
 from gfem._boundaries import PEC, PMC, Absorbing, Periodic, surfaces_of
 from gfem._checks import is_traced
 from gfem._engine import probe
@@ -383,12 +383,18 @@ def _isin_rows(rows: np.ndarray, wanted: np.ndarray) -> np.ndarray:
 
 
 def build(
-    field: Field, model: Model, where: Shell, *, stretch: _pml.Stretch | None = None
+    field: Field,
+    model: Model,
+    where: Shell,
+    *,
+    stretch: _pml.Stretch | None = None,
+    comm: Any = None,
 ) -> Stress:
     """The operator and terms of ``where``'s shell, at ``model``'s node positions.
 
     ``stretch`` is the field's perfectly matched layer stretch
-    (`gfem._pml.field_stretch`).
+    (`gfem._pml.field_stretch`); ``comm`` the communicator of a field across
+    ranks (collective): the operator then holds a rank's elements only.
     """
     op = driven_operator(
         model,
@@ -397,8 +403,9 @@ def build(
         faces=np.zeros(len(model.mesh.triangles), bool),
         paired=False,
         stretch=stretch,
+        comm=comm,
     )
-    bits = _bits(where.shell, op.built.cell_order, "tetrahedron", part=False)
+    bits = _bits(where.shell, op.built.cell_order, "tetrahedron", part=comm is not None)
     terms = [
         dataclasses.replace(t, elements=bits)
         for t in operator_terms(model, op, nodes=False)
@@ -455,10 +462,15 @@ def _moments(
     """The force and torque of the node pass of the terms weighted by ``weights``."""
     op = stress.op
     pair = op.pair(np.conj(e), e, weights=weights, domain=em_region(model, op.built))
-    nodal = _prefactor(stress, omega) * _node_pass(model, [pair], stress.terms)
+    comm = op.built.comm
+    nodal = _prefactor(stress, omega) * _node_pass(model, [pair], stress.terms, comm)
     nodal = nodal[where.nodes]
     arm = np.asarray(model.mesh.nodes)[where.nodes] - where.centroid
-    return nodal.sum(axis=0), np.cross(arm, nodal).sum(axis=0)
+    moments = np.concatenate([nodal.sum(axis=0), np.cross(arm, nodal).sum(axis=0)])
+    if comm is not None:
+        # a rank's part of the node pass: six numbers, never the whole array
+        moments = np.asarray(_mpi.reduce_bcast(comm, moments))
+    return moments[:3], moments[3:]
 
 
 def pullback(

@@ -392,20 +392,6 @@ def _refused_methods(directory):
         # the refusal comes before the plotter is looked at
         "field3d": _feature(lambda: gfem.plot.field3d(field, plotter=None)),
         "arrows3d": _feature(lambda: gfem.plot.arrows3d(field, plotter=None, z=0.0)),
-        "region_mean": _feature(lambda: gfem.region_mean(field, "sub")),
-        "electric_energy": _feature(lambda: gfem.electric_energy(field, model=model)),
-        "dissipated_power": _feature(lambda: gfem.dissipated_power(field, model=model)),
-        "optical_force": _feature(
-            lambda: gfem.optical_force(field, "sub", model=model)
-        ),
-        "electromagnetic_heating": _feature(
-            lambda: gfem.electromagnetic_heating(
-                result,
-                model=model,
-                frequency=FREQUENCIES[1],
-                incident_power={"p1": 1e-3},
-            )
-        ),
         "error_estimate": _feature(
             lambda: gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
         ),
@@ -448,18 +434,13 @@ def _spread(model, field):
     return dataclasses.replace(result, temperature=piece)
 
 
-def test_export_means_energy_and_estimate_raise_their_keys_on_every_rank(tmp_path):
+def test_export_estimate_and_heat_flow_raise_their_keys_on_every_rank(tmp_path):
     (seen, total), *_ = on_ranks(_refused_methods, tmp_path, ranks=3, limit=120)
     assert seen == {
         "to_meshio": "field_export",
         "to_pyvista": "field_export",
         "field3d": "field_export",
         "arrows3d": "field_export",
-        "region_mean": "region_mean",
-        "electric_energy": "electric_energy",
-        "dissipated_power": "dissipated_power",
-        "optical_force": "optical_force",
-        "electromagnetic_heating": "electromagnetic_heating",
         "error_estimate": "error_estimate",
         # no distributed thermal result exists: the thermal solve's key
         "heat_flow": "thermal",

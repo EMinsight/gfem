@@ -894,30 +894,8 @@ def test_an_electrostatic_solve_on_a_periodic_model_is_refused(tmp_path):
     assert caught.value.feature == "periodic"
 
 
-def test_element_mean_has_region_means_text():
-    assert _mpi._REFUSALS["element_mean"] == _mpi._REFUSALS["region_mean"].replace(
-        "region_mean", "element_mean"
-    )
-
-
 def test_every_refusal_key_is_snake_case():
     assert all(re.fullmatch(r"[a-z0-9_]+", key) for key in _mpi._REFUSALS)
-
-
-@pytest.mark.parametrize(
-    "key",
-    [
-        "region_mean",
-        "electric_energy",
-        "dissipated_power",
-        "electromagnetic_heating",
-    ],
-)
-def test_a_refused_measurement_names_the_route_through_a_saved_result(key):
-    text = _mpi._REFUSALS[key]
-    assert "Job.run(out=)" in text
-    assert "load_result" in text
-    assert "Field.at" not in text  # it gives no power or energy
 
 
 PC_REFUSED = [
@@ -1119,21 +1097,6 @@ def test_a_field_from_ranks_refuses_export_on_a_stub(tmp_path):
             method()
         assert caught.value.feature == "field_export"
         assert "Field.to_vtu" in str(caught.value)
-    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        gfem.region_mean(piece, "sub")
-    assert caught.value.feature == "region_mean"
-    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        gfem.electric_energy(piece, model=cases.layered_line(tmp_path))
-    assert caught.value.feature == "electric_energy"
-
-
-def test_a_scalar_field_from_ranks_refuses_element_mean_on_a_stub(tmp_path):
-    piece = dataclasses.replace(
-        _piece(tmp_path), quantity="T", unit="K", space="h1", omega=None
-    )
-    with pytest.raises(gfem.DistributedUnsupportedError, match="COMM_SELF") as caught:
-        gfem.element_mean(piece, "sub")
-    assert caught.value.feature == "element_mean"
 
 
 def test_a_result_from_ranks_refuses_error_estimate_on_a_stub(tmp_path):

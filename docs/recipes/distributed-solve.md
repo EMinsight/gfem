@@ -34,8 +34,8 @@ srun --mpi=pmix python distributed_line.py direct   # under Slurm
 :start-at: mesh = gfem.Mesh.from_gmsh
 ```
 
-- Rank 0 prints $S_{21}$ at 5 GHz, $|S_{21}|^2$ and the gradient norm, as one
-  process does, and writes `line-<solver>.s2p` and (with every rank)
+- Rank 0 prints $S_{21}$ at 5 GHz, $|S_{21}|^2$ and the gradient norm, and
+  writes `line-<solver>.s2p` and (with every rank)
   `e-<solver>.vtu`.
 - gfem reads the rank count from the launcher; `comm=` on
   {py:obj}`gfem.solve`, `Job.run`, `Mesh.from_gmsh`, `Job.from_json` and
@@ -52,7 +52,7 @@ A {term}`distributed solve` runs these, with their gradients:
 - a `gfem.Driven` uniform sweep, with resistive lumped ports and wave ports;
 - a `gfem.Electrostatic` solve;
 - a `gfem.Eigenmode` solve without wave ports: frequencies, Q, mode fields and
-  participations. A gradient through a mode's field raises;
+  participations;
 - a model with one `gfem.Periodic` pair: driven and eigenmode solves, and a
   driven solve with a {term}`Bloch wave vector` on `direct` or `bddc_gmres`;
 - `PEC`, `PMC` and `Absorbing` boundaries, `Conductor` and `Impedance`
@@ -61,11 +61,15 @@ A {term}`distributed solve` runs these, with their gradients:
 - the solvers `auto` (`bddc_gmres` for driven and electrostatic, `direct` for
   eigenmode), `direct`, `petsc` and `bddc_gmres` (order 2 and above);
 - the collective calls `gfem.power_flow`, `gfem.cross_sections`,
-  `gfem.far_field` and `gfem.beam_coupling`, and `Job`.
+  `gfem.far_field`, `gfem.beam_coupling`, `gfem.region_mean`,
+  `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`,
+  `gfem.electromagnetic_heating`, `gfem.optical_force` and
+  `gfem.electro_optic_shift` (its node gradients raise);
+- `Job` and `gfem.shape.cad_morph`.
 
 Everything else raises {py:obj}`gfem.DistributedUnsupportedError` on every
 rank before any mesh is built. Catch it, or run the feature as
-{term}`rank copies` (`comm=MPI.COMM_SELF`), one complete solve per process:
+{term}`rank copies` (`comm=MPI.COMM_SELF`):
 
 ```{gfem-distributed-refusals}
 ```
@@ -94,8 +98,9 @@ result.e_field(frequency, "p1").to_vtu("field.vtu")  # every rank calls this
 
 - `Field.coefficients` holds only this rank's part; `Field.at` and
   `Field.to_vtu` give the whole field.
-- `Job.run(out=)` gathers the fields on rank 0, so a saved result reads on one
-  process: `load_result(path, comm=MPI.COMM_SELF)`. Mesh and job file sit on a
+- Measure in the same launch. `Job.run(out=)` gathers the fields on rank 0,
+  so a saved result reads on one process:
+  `load_result(path, comm=MPI.COMM_SELF)`. Mesh and job file sit on a
   filesystem every rank sees.
 
 ## Write your own script
@@ -129,7 +134,7 @@ Give every rank the same number of cores, and size the layout by the solver:
   {doc}`petsc-slepc`). Keep a loop's designs in one script on the same ranks.
 
 With `threads=None`, one narrow CPU mask slows every rank; that and BDDC's
-coarse-problem ranks: {py:obj}`gfem.SolverOptions`. Times: {doc}`../project/scaling`.
+coarse-problem ranks: {py:obj}`gfem.SolverOptions`.
 
 ## Check your results
 

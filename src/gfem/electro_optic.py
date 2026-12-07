@@ -126,7 +126,7 @@ register_fields(
 
 
 def _check_potential(potential: Any) -> None:
-    """Raise unless ``potential`` is one terminal's potential on one process."""
+    """Raise unless ``potential`` is one terminal's potential in volts."""
     remedy = (
         "Pass one terminal's potential, e.g. es.potential['signal'] (pick one "
         "terminal; the shift of several terminals is the sum of each "
@@ -147,11 +147,6 @@ def _check_potential(potential: Any) -> None:
             f"{_OWNER} takes a potential in volts (quantity 'V' on h1), got "
             f"a field of quantity {potential.quantity!r} on {potential.space}. "
             f"{remedy}"
-        )
-    if potential._communicator is not None:  # noqa: SLF001
-        raise NotImplementedError(
-            f"{_OWNER}: the potential is split across ranks; gather on one rank "
-            "or solve on one process."
         )
 
 
@@ -237,12 +232,13 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
     Raises:
         ValueError: A point is outside the potential's mesh or support.
     """
-    from gfem import _probe
+    from gfem import _mpi, _probe
     from gfem._adjoint.measure import measure
     from gfem._engine.electro_optic import StaticFieldKernel
 
     engine = _probe.engine()
     layout = _probe.layout(potential)
+    comm = potential._communicator  # noqa: SLF001
     bary, weights = engine.tetrahedron_rule(max(potential.order - 1, 0))
     moving = is_traced(mesh.nodes)
     corner_index = np.asarray(mesh.tetrahedra)[tets]
@@ -259,12 +255,11 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
             # locate the points at the imported nodes first, so that a point
             # outside the mesh raises as on a concrete model
             primal = np.asarray(mesh.imported_nodes, float)[corner_index]
+            at = np.einsum("qk,nkd->nqd", bary, primal).reshape(-1, 3)
             try:
-                engine.locate(
-                    static,
-                    layout,
-                    np.einsum("qk,nkd->nqd", bary, primal).reshape(-1, 3),
-                )
+                with _mpi.section(comm):
+                    _mpi.check_call(comm, _OWNER, {"the points": at})
+                    engine.locate(static, layout, at, comm)
             except ValueError as err:
                 raise ValueError(f"{owner}: {err}") from err
     else:
@@ -279,7 +274,9 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
                 if same:
                     located = _same_mesh(static, layout, tets, bary, points)
                 else:
-                    located = engine.locate(static, layout, points)
+                    with _mpi.section(comm):
+                        _mpi.check_call(comm, _OWNER, {"the points": points})
+                        located = engine.locate(static, layout, points, comm)
             except ValueError as err:
                 raise ValueError(f"{owner}: {err}") from err
     kernel = StaticFieldKernel(
@@ -289,6 +286,7 @@ def _static_field(potential: Field, mesh: Mesh, tets: np.ndarray, owner: str) ->
         weights,
         located=located,
         nodes=nodes,
+        comm=comm,
     )
     return measure(kernel, inputs)["field"]
 
@@ -422,6 +420,9 @@ def electro_optic_shift(
                 / (2 * abs(a.delta_n_eff_per_volt - b.delta_n_eff_per_volt))
             )
 
+    On a potential of a distributed solve it is a collective call; its
+    gradients by node coordinates raise there.
+
     Args:
         model: The optical model.
         potential: One terminal's potential, a scalar `gfem.Field`
@@ -448,10 +449,9 @@ def electro_optic_shift(
             frequency, a sequence of frequencies is given, no element of the section
             has an ``electro_optic_tensor``, or a crystal element lies outside the
             potential's mesh or support (the message names the point).
-        NotImplementedError: The model or the potential is on a 2D mesh, the
-            potential is split across ranks, a region with an
-            ``electro_optic_tensor`` is a density blend with a permittivity-law
-            end, or ``mode`` is a bent result.
+        NotImplementedError: The model or the potential is on a 2D mesh, a
+            region with an ``electro_optic_tensor`` is a density blend with a
+            permittivity-law end, or ``mode`` is a bent result.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated
             function; on a lossy section, traced node coordinates or ``mu_r``.
@@ -475,6 +475,7 @@ def electro_optic_shift(
         tensor=True,
         owner=_OWNER,
         lossy=_section_lossy(model, tets),
+        comm=potential._communicator,  # noqa: SLF001
     )
     eta = jnp.einsum("nIk,nk->nI", r, field)[:, _VOIGT_ROW]
     delta_eps = -eps @ eta @ eps

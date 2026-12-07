@@ -203,6 +203,32 @@ def local_coefficients(e: np.ndarray, op: DrivenOperator, comm: Any) -> np.ndarr
     return e if comm is None else e[: op.space.ndof]
 
 
+def checked_coefficients(e: np.ndarray, op: DrivenOperator, comm: Any) -> np.ndarray:
+    """`local_coefficients` of a field's own piece, its width checked before the cut.
+
+    Under ranks a piece is padded to the largest rank's ``op.space.ndof``, so
+    coefficients of another model would pass `local_coefficients` as an over-long
+    piece; one process keeps the whole column, which `check_size` checks.
+
+    Raises:
+        ValueError: The piece is not that width (the same on every rank).
+    """
+    if comm is None:
+        return e
+    from gfem import _mpi
+
+    width = _mpi.agree_max(comm, int(op.space.ndof))
+    if e.shape[0] != width:
+        raise _mpi.agreed(
+            ValueError(
+                f"The field has {e.shape[0]} coefficients but the model's "
+                f"driven space has {width} DOFs on its widest rank: the field "
+                "was not solved on this model."
+            )
+        )
+    return e[: op.space.ndof]
+
+
 def surface(field: Field, side: SideSpec, model: Model) -> Surface:
     """The surface of ``side``, from the mesh topology.
 
@@ -412,6 +438,8 @@ def check_size(e: np.ndarray, op: DrivenOperator, order: int) -> None:
         ValueError: Another number of DOFs.
     """
     if e.shape[0] != op.space.ndof:
+        # one process: a rank's piece is cut to its DOFs, so the width check
+        # that every rank agrees on is in `checked_coefficients`
         raise ValueError(
             f"The field has {e.shape[0]} coefficients but the model's order-"
             f"{order} driven space has {op.space.ndof} DOFs: the field "
@@ -426,7 +454,10 @@ def check_nodes(field: Field, model: Model) -> None:
         ValueError: They differ.
     """
     if not np.array_equal(np.asarray(field.mesh.nodes), np.asarray(model.mesh.nodes)):
-        raise _other_mesh()
+        # replicated nodes: every rank raises
+        from gfem import _mpi
+
+        raise _mpi.agreed(_other_mesh())
 
 
 def check_nodes_at_values(field: Field, model: Model) -> None:

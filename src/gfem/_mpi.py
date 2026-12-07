@@ -177,36 +177,6 @@ _REFUSALS = {
         "on each rank, so it is refused above one rank: read it on one process, or "
         "pass comm=MPI.COMM_SELF for one-process fields on each rank."
     ),
-    "optical_force": (
-        "gfem.optical_force has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
-    "region_mean": (
-        "gfem.region_mean has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
-    "element_mean": (
-        "gfem.element_mean has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
-    "dissipated_power": (
-        "gfem.dissipated_power has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
-    "electromagnetic_heating": (
-        "gfem.electromagnetic_heating has no distributed path: write the result "
-        "with Job.run(out=) and call it on one process on the result load_result "
-        f"gives, {_COPIES}."
-    ),
-    "electric_energy": (
-        "gfem.electric_energy has no distributed path: write the result with "
-        "Job.run(out=) and call it on one process on the field load_result "
-        f"gives, {_COPIES}."
-    ),
     "pmg_gmres": (
         "linear_solver='pmg_gmres' runs on one process in this version of gfem. "
         "Across MPI ranks use linear_solver='bddc_gmres' (or 'auto', which picks "
@@ -226,10 +196,6 @@ _REFUSALS = {
     "mesh_refinement": (
         f"Mesh refinement has no distributed path: refine on one process, {_COPIES}, "
         "then solve the refined model on ranks."
-    ),
-    "cad_morph": (
-        "gfem.shape.cad_morph builds the CAD model with gmsh, which is not "
-        "distributed; build and optimize on one process"
     ),
 }
 

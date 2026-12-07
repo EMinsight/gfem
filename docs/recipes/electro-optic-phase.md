@@ -321,8 +321,9 @@ plt.show()
 - **Lossy coupling region.** The region carrying the electro-optic coupling may
   be lossy: the shift then uses its complex permittivity. The tutorial still
   keeps electrodes clear of the mode with an {term}`electrode clearance`.
-- **Raises.** A 2D model, a potential split across ranks, and on a lossy
-  section the node-coordinate and `mu_r` gradients.
+- **Raises.** A 2D model, on a lossy section the node-coordinate and `mu_r`
+  gradients, and on a potential split across ranks the node-coordinate
+  gradients; the shift itself is a collective call there.
 
 ## Next
 

@@ -36,6 +36,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
+from gfem import _mpi
 from gfem._adjoint.measure import measure
 from gfem._checks import is_traced
 from gfem._field_kernels import (
@@ -46,6 +47,7 @@ from gfem._field_kernels import (
     field_inputs,
     field_role,
     model_inputs,
+    padded_piece,
     rebuild,
 )
 from gfem._materials import PermittivityLaw
@@ -113,6 +115,7 @@ def electric_energy(field: Field, model: Model) -> dict[str, jax.Array]:
         model, inputs, roles, lambda kind: _model_role(kind, laws)
     )
     kernel = _EnergyKernel(
+        comm=field._communicator,  # noqa: SLF001
         roles=roles,
         field_def=field_def,
         model_def=model_def,
@@ -223,13 +226,20 @@ class _EnergyKernel(RoleKernel):
     The forward gives the energy of each region (J, :math:`w = 1` on a law
     region); the backward the field's coefficient cotangent (field term) and
     the read model leaves' (explicit term).
+
+    Under ranks (``comm``) a collective host call: the coefficients are a
+    rank's piece, each rank integrates its own elements, the energies and the
+    explicit cotangents are agreed, and the coefficient cotangent is a rank's
+    part of a load.
     """
 
     name = "gfem.electric_energy"
+    pieces = frozenset({"coefficients"})
 
     def __init__(
         self,
         *,
+        comm: Any,
         roles: dict[str, Role],
         field_def: tuple[Any, tuple[str, ...]],
         model_def: tuple[Any, tuple[str, ...]],
@@ -237,6 +247,7 @@ class _EnergyKernel(RoleKernel):
         regions: tuple[str, ...],
         order: int,
     ) -> None:
+        self.comm = comm
         self.roles = roles
         self.field_def = field_def
         self.model_def = model_def
@@ -258,10 +269,14 @@ class _EnergyKernel(RoleKernel):
         if self._cached is None or self._cached[0] != key:
             self._cached = (
                 key,
-                engine("energy").build(model, self.order, self.support, self.regions),
+                engine("energy").build(
+                    model, self.order, self.support, self.regions, self.comm
+                ),
             )
         parts = self._cached[1]
-        e = np.asarray(field.coefficients)
+        e = engine("power_flow").checked_coefficients(
+            np.asarray(field.coefficients), parts.op, self.comm
+        )
         engine("power_flow").check_size(e, parts.op, self.order)
         return parts, e, (model, field)
 
@@ -290,7 +305,7 @@ class _EnergyKernel(RoleKernel):
             for c, part in zip(ct, parts.parts, strict=True):
                 if c:
                     g += 2 * c * parts.unit * part.apply(np.conj(e))
-            out["coefficients"] = g
+            out["coefficients"] = padded_piece(g, np.shape(values["coefficients"]))
         # the field's and the model's nodes are one position (the host
         # refuses others): the gradient goes to the first wanted
         nodes = [n for n in wanted if n == "nodes" or n.startswith("model.mesh")]
@@ -318,10 +333,16 @@ class _EnergyKernel(RoleKernel):
                 domain=engine("domain").em_region(model, parts.op.built),
             )
             got = sens.sensitivity(
-                model, [pair], set(kinds), form="driven", terms=lambda _: terms
+                model,
+                [pair],
+                set(kinds),
+                form="driven",
+                terms=lambda _: terms,
+                comm=self.comm,
             )
             for kind, name in kinds.items():
-                g = np.real(np.asarray(got[kind]))
+                # each rank's pass holds its own elements in global zeros
+                g = np.real(np.asarray(_mpi.reduce_bcast(self.comm, got[kind])))
                 leaf = np.asarray(values[name])
                 if not leaf.ndim:
                     g = g.sum()

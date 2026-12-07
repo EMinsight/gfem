@@ -1429,19 +1429,12 @@ REFUSAL_LABELS = {
     ),
     "field_export": "`Field.to_meshio`, `Field.to_pyvista`",
     "load_result_fields": "`load_result` of a bundle with fields",
-    "region_mean": "`region_mean`",
-    "element_mean": "`element_mean`",
-    "electric_energy": "`electric_energy`",
-    "dissipated_power": "`dissipated_power`",
-    "optical_force": "`optical_force`",
-    "electromagnetic_heating": "`electromagnetic_heating`",
     "error_estimate": "`error_estimate` of a result solved across ranks",
     "mesh_refinement": "`refine_mesh`",
     "mode_field_gradient": (
         "A gradient through an `Eigenmode` result's mode field: `q_port`, the "
         "participations, `e_fields`, `interface_participation`"
     ),
-    "cad_morph": "`gfem.shape.cad_morph`, `CadMorph.remesh`",
 }
 
 

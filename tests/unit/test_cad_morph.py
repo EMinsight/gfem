@@ -2,6 +2,7 @@
 velocities, the extended displacement and its gradient, remeshing and the
 refusals."""
 
+import copy
 import importlib
 import signal
 import sys
@@ -399,22 +400,23 @@ def stub_comm(size):
 
 
 @pytest.mark.usefixtures("no_gmsh")
-def test_above_one_rank_cad_morph_refuses_before_gmsh_is_imported(monkeypatch):
+def test_above_one_rank_a_curved_cad_morph_refuses_before_gmsh_is_imported(
+    monkeypatch,
+):
     monkeypatch.setattr(_mpi, "resolve_comm", lambda _comm=None: stub_comm(4))
     with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        gfem.shape.cad_morph(cc.strip_build(LC), P0, cc.make_model)
-    assert caught.value.feature == "cad_morph"
-    assert str(caught.value).endswith(
-        "gfem.shape.cad_morph builds the CAD model with gmsh, which is not "
-        "distributed; build and optimize on one process"
-    )
+        gfem.shape.cad_morph(cc.strip_build(LC), P0, cc.make_model, curved=True)
+    assert caught.value.feature == "curved_mesh"
 
 
 @pytest.mark.usefixtures("no_gmsh")
-def test_above_one_rank_remesh_refuses_too(morph, monkeypatch):
+def test_above_one_rank_a_curved_remesh_refuses_too(morph, monkeypatch):
     monkeypatch.setattr(_mpi, "resolve_comm", lambda _comm=None: stub_comm(2))
-    with pytest.raises(gfem.DistributedUnsupportedError):
-        morph.remesh({"width": 0.55})
+    curved = copy.copy(morph)
+    object.__setattr__(curved, "curved", True)  # the fixture's morph stays straight
+    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
+        curved.remesh({"width": 0.55})
+    assert caught.value.feature == "curved_mesh"
 
 
 @pytest.mark.usefixtures("no_gmsh")

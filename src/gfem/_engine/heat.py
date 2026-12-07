@@ -56,13 +56,13 @@ import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
 
-from gfem import _pml
+from gfem import _mpi, _pml
 from gfem._boundaries import Conductor, Impedance
 from gfem._engine import quadrature
 from gfem._engine.coefficients import coefficient, element_tensors, p0, surface_p0
 from gfem._engine.domain import boundary_region
 from gfem._engine.driven import DrivenOperator, driven_operator, operator_terms
-from gfem._engine.sensitivity import Integrated, sensitivity
+from gfem._engine.sensitivity import Integrated, _surface_tests, sensitivity
 from gfem._engine.terms import sheet_fill
 
 if TYPE_CHECKING:
@@ -116,11 +116,14 @@ def check_magnetic_loss(model: Model, heat: np.ndarray) -> None:
         return
     mesh = model.mesh
     region = next(r for r in mesh.volumes if lossy[mesh.elements(r)].any())
-    raise NotImplementedError(
-        f"Region {region!r} has a complex mu_r: magnetic loss is not turned "
-        "into heat in this version, so its dissipated power would be missing. "
-        "Model the loss as an electric one (a loss tangent or a conductivity), "
-        "or give the region a real mu_r."
+    # the model is replicated: every rank raises
+    raise _mpi.agreed(
+        NotImplementedError(
+            f"Region {region!r} has a complex mu_r: magnetic loss is not turned "
+            "into heat in this version, so its dissipated power would be missing. "
+            "Model the loss as an electric one (a loss tangent or a conductivity), "
+            "or give the region a real mu_r."
+        )
     )
 
 
@@ -236,14 +239,15 @@ class Losses:
         :math:`\sum \int_f` ``integrand`` on each triangle :math:`f`.
         """
         built = self.op.built
-        space = ngs.SurfaceL2(built.mesh, order=0, complex=True)
-        q = space.TestFunction()
+        # one process keeps SurfaceL2; ranks read the facet space, because
+        # SurfaceL2 deadlocks on a cut only one rank holds
+        space, (q,), read = _surface_tests(built, is_complex=True)
         form = ngs.LinearForm(space)
         for integrand, region in parts:
             form += integrand * q * quadrature.ds(order, definedon=region)
         form.Assemble()
         out = np.zeros(self._faces(), complex)
-        out[built.facet_order] = form.vec.FV().NumPy()
+        out[built.facet_order] = read(form)[0]
         return out
 
     def pullback(
@@ -471,8 +475,13 @@ def _per_axis(model: Model, kind: Any) -> bool:
     )
 
 
-def build(model: Model, order: int, support: np.ndarray, omega: float) -> Losses:
+def build(
+    model: Model, order: int, support: np.ndarray, omega: float, comm: Any = None
+) -> Losses:
     """The `Losses` of ``model`` at ``omega`` on the fields' ``support``.
+
+    Under ranks (``comm``) each rank's pieces and integrals hold its own
+    elements in whole-mesh zeros, and the caller sums over ranks.
 
     Raises:
         NotImplementedError: A heated tetrahedron has a complex ``mu_r``.
@@ -485,6 +494,7 @@ def build(model: Model, order: int, support: np.ndarray, omega: float) -> Losses
         elements=heat,
         faces=np.ones(len(model.mesh.triangles), bool),
         paired=False,
+        comm=comm,
     )
     n = len(heat)
     parts = []

@@ -32,7 +32,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, overload
+from typing import TYPE_CHECKING, Any, overload
 
 import jax
 import jax.numpy as jnp
@@ -56,6 +56,7 @@ from gfem._field_kernels import (
     field_inputs,
     field_role,
     model_inputs,
+    padded_piece,
     rebuild,
 )
 from gfem._probe import NODES_REASON
@@ -298,7 +299,7 @@ class _PowerFlowKernel(RoleKernel):
     rank's piece, the outputs agreed, and the pullback a rank's part of a load.
     """
 
-    pieces: ClassVar[frozenset[str]] = frozenset({"coefficients"})
+    pieces = frozenset({"coefficients"})
 
     def __init__(
         self,
@@ -371,12 +372,6 @@ class _PowerFlowKernel(RoleKernel):
         return dataclasses.replace(
             field, _incident=dataclasses.replace(part, background=background)
         )
-
-    def _padded(self, grad: np.ndarray, values: dict[str, np.ndarray]) -> dict:
-        """The coefficients' cotangent at the field's shape (a rank's piece padded)."""
-        out = np.zeros(np.shape(values["coefficients"]), complex)
-        out[: len(grad)] = grad
-        return {"coefficients": out}
 
     def _flux_nodes(
         self, values: dict[str, np.ndarray], flux: Any, e: np.ndarray, omega: float
@@ -480,7 +475,10 @@ class _PowerFlowKernel(RoleKernel):
         out: dict[str, np.ndarray] = {}
         if self.mode == "power":
             if "coefficients" in wanted:
-                out = self._padded(ct("power") * flux.pullback(e, omega), values)
+                grad = ct("power") * flux.pullback(e, omega)
+                out = {
+                    "coefficients": padded_piece(grad, np.shape(values["coefficients"]))
+                }
             if nodes:
                 grad = ct("power") * self._flux_nodes(values, flux, e, omega)
                 out |= self._nodes(values, grad, nodes)
@@ -500,7 +498,7 @@ class _PowerFlowKernel(RoleKernel):
                 grad = grad + weights["scattering"] * flux.pullback(
                     e - reading.incident, omega
                 )
-            out = self._padded(grad, values)
+            out = {"coefficients": padded_piece(grad, np.shape(values["coefficients"]))}
         if nodes:
             grad = self._incident_nodes(values, flux, reading, e, omega, ct=weights)
             out |= self._nodes(values, grad, nodes)

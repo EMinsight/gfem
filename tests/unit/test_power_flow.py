@@ -391,3 +391,26 @@ def test_a_predicate_side_needs_fixed_node_coordinates(step):
     model, e, _, _ = step
     with pytest.raises(TypeError, match=r"power_flow.*jax\.jit.*region"):
         jax.jit(lambda m: gfem.power_flow(e, _below(7.5), model=m))(model)
+
+
+def test_a_piece_of_another_width_is_refused_before_it_is_cut(monkeypatch):
+    """Under ranks the piece is cut to its DOFs only after its width is checked.
+
+    A stub communicator whose widest rank has 6 DOFs: a piece of width 6 is cut
+    to this rank's 4; one of width 9 (a field of another model) is refused, with
+    the error marked as raised by every rank.
+    """
+    import types
+
+    from gfem import _mpi
+    from gfem._engine import power_flow
+
+    monkeypatch.setattr(_mpi, "agree_max", lambda *_: 6)
+    op = types.SimpleNamespace(space=types.SimpleNamespace(ndof=4))
+    comm = object()
+    assert power_flow.checked_coefficients(np.arange(6.0), op, comm).shape == (4,)
+    with pytest.raises(ValueError, match="9 coefficients") as raised:
+        power_flow.checked_coefficients(np.arange(9.0), op, comm)
+    assert _mpi.is_agreed(raised.value)
+    # one process: the check of the whole column is `check_size`
+    assert power_flow.checked_coefficients(np.arange(9.0), op, None).shape == (9,)

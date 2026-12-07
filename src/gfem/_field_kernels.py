@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import jax
 import numpy as np
@@ -87,7 +87,7 @@ class RoleKernel:
     ``output_specs``, ``forward`` and ``backward``.
     """
 
-    pieces: ClassVar[frozenset[str]] = frozenset()
+    pieces: frozenset[str] = frozenset()
     comm = None
     roles: dict[str, Role]
 
@@ -99,6 +99,13 @@ class RoleKernel:
 
     def describe(self, name: str) -> str:
         return self.roles[name].description
+
+
+def padded_piece(grad: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    """A rank's load part, zero-padded to the piece's shape, complex."""
+    out = np.zeros(shape, complex)
+    out[: len(grad)] = grad
+    return out
 
 
 def engine(name: str) -> Any:

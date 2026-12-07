@@ -10,7 +10,6 @@ checks live in the verification tier.
 """
 
 import dataclasses
-import types
 
 import electro_optic_cases as eo
 import jax
@@ -456,11 +455,30 @@ def test_a_model_or_potential_on_a_2d_mesh_raises(tmp_path, model, potential):
             call()
 
 
-def test_a_potential_split_across_ranks_raises(model, potential):
-    piece = dataclasses.replace(potential)
-    object.__setattr__(piece, "_comm", types.SimpleNamespace(comm=object()))
-    with pytest.raises(NotImplementedError, match="gather on one rank"):
-        _shift(model, piece)
+def test_under_ranks_node_and_point_gradients_are_unsupported_with_the_field_at_reason(
+    potential,
+):
+    from gfem import _probe
+    from gfem._engine.electro_optic import StaticFieldKernel
+
+    class Comm:  # a stand-in: the kernel only checks that there is one
+        rank = 0
+        size = 3
+
+    def kernel(comm):
+        return StaticFieldKernel(
+            potential.mesh._topology,
+            _probe.layout(potential),
+            np.zeros((1, 3)),
+            np.ones(1),
+            comm=comm,
+        )
+
+    ranked = kernel(Comm())
+    for name in ("nodes", "points"):
+        assert ranked.unsupported(name) == _probe._RANKS
+        assert kernel(None).unsupported(name) is None
+    assert ranked.unsupported("coefficients") is None
 
 
 def test_a_crystal_outside_the_potential_raises_naming_the_point(tmp_path, model):

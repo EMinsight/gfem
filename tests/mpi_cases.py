@@ -8,12 +8,14 @@ function can build it from arguments that pickle.
 """
 
 import dataclasses
+import os
 from pathlib import Path
 
 import gradient_cases as cases
 import numpy as np
 import periodic_cases as pc
 import semiconductor_cases as sc_cases
+import structured_meshes as sm
 import thermal_cases as tc
 
 import gfem
@@ -196,16 +198,9 @@ KEYS = (
 METHOD_KEYS = (
     "field_export",
     "load_result_fields",
-    "region_mean",
-    "element_mean",
-    "electric_energy",
-    "dissipated_power",
-    "optical_force",
-    "electromagnetic_heating",
     "error_estimate",
     "mesh_refinement",
     "mode_field_gradient",
-    "cad_morph",
 )
 #: The refusal keys no public call reaches, so no page lists them.
 GUARD_KEYS: tuple[str, ...] = ()
@@ -334,3 +329,93 @@ def box(n: int, seed: int = 1) -> gfem.Mesh:
         surface_neighbours=_triangle_neighbours(nodes, tets, tris, Path("box")),
     )
     return gfem.Mesh(metres, topology)
+
+
+# --- a cavity holding a lossy block, for the measurements under ranks -------------
+
+#: The cavity's sides (mm) and the block, on grid planes. Its x edges are not
+#: uniform: the planes 0.2 and 0.6 are block faces. 7 x 4 x 6 cells of six
+#: tetrahedra each are 1008.
+CAVITY = (1.0, 0.8, 1.2)
+BLOCK = ((0.2, 0.6), (0.2, 0.6), (0.4, 0.8))
+_EDGES = (
+    np.array([0.0, 0.1, 0.2, 0.4, 0.6, 0.8, 0.9, 1.0]),
+    np.linspace(0.0, 0.8, 5),
+    np.linspace(0.0, 1.2, 7),
+)
+_GRID = 1e-9  # mm: a classifier tolerance
+#: The lossy cavity is driven at this frequency, away from every mode of the
+#: loaded cavity.
+CAVITY_FREQUENCY = 120e9
+#: The closed cavity's mode is searched near this frequency.
+CAVITY_TARGET = 150e9
+
+
+def _cavity_volume(c) -> str:
+    inside = all(lo < x < hi for x, (lo, hi) in zip(c, BLOCK, strict=True))
+    return "block" if inside else "air"
+
+
+def _cavity_surface(c) -> str:
+    a, b, d = CAVITY
+    if abs(c[0]) < _GRID:
+        return "px0"
+    if abs(c[0] - a) < _GRID:
+        return "px1"
+    if min(abs(c[1]), abs(c[1] - b), abs(c[2]), abs(c[2] - d)) < _GRID:
+        return "wall"
+    # the x = 0.2 face of the block, which the sheet covers
+    if abs(c[0] - 0.2) < _GRID and 0.2 < c[1] < 0.6 and 0.4 < c[2] < 0.8:
+        return "whole"
+    return ""
+
+
+def _cavity_mesh(directory: Path) -> gfem.Mesh:
+    mesh = sm.structured(_EDGES, _cavity_volume, _cavity_surface)
+    # every launched rank writes the file, to the same path: a write to a name of
+    # its own, then an atomic replace, so that no rank reads half a file
+    path = Path(directory) / "cavity.msh"
+    own = sm.write_msh22(path.with_name(f"cavity-{os.getpid()}.msh"), mesh)
+    own.replace(path)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def lossy_cavity(
+    directory: Path,
+) -> tuple[gfem.Model, gfem.Driven, gfem.SolverOptions]:
+    """``(model, problem, options)`` of the driven cavity with a lossy block.
+
+    PEC ``wall`` and ``px0``, a `gfem.LumpedPort` on ``px1``, a block with a
+    complex ``eps_r`` and a conductivity, an `gfem.Impedance` sheet on the
+    block's ``whole`` face, lossless air elsewhere. One frequency, off
+    resonance, whose field is kept.
+    """
+    mesh = _cavity_mesh(directory)
+    block = gfem.MaterialField(eps_r=4.0 - 0.4j, conductivity=20.0)
+    model = gfem.Model(
+        mesh,
+        materials={"air": gfem.Material(), "block": block},
+        boundaries=[
+            gfem.PEC("wall"),
+            gfem.PEC("px0"),
+            gfem.Impedance("whole", resistance=5.0),
+        ],
+        ports=[gfem.LumpedPort("p1", "px1", "+y")],
+    )
+    problem = gfem.Driven(frequency=[CAVITY_FREQUENCY], keep_fields=[CAVITY_FREQUENCY])
+    return model, problem, cases.tight("bddc_gmres", threads=1)
+
+
+def closed_cavity(
+    directory: Path,
+) -> tuple[gfem.Model, gfem.Eigenmode, gfem.SolverOptions]:
+    """``(model, problem, options)`` of the same cavity closed and lossless."""
+    mesh = _cavity_mesh(directory)
+    model = gfem.Model(
+        mesh,
+        materials={"air": gfem.Material(), "block": gfem.Material(eps_r=4.0)},
+        boundaries=[gfem.PEC("wall"), gfem.PEC("px0"), gfem.PEC("px1")],
+    )
+    problem = gfem.Eigenmode(target=CAVITY_TARGET, n_modes=1)
+    options = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
+    return model, problem, options

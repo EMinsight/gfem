@@ -7,6 +7,7 @@ import hashlib
 import json
 import weakref
 from pathlib import Path
+from typing import cast
 
 import jax
 import jax.numpy as jnp
@@ -559,14 +560,25 @@ def _read_on_rank_0(
                 error = err
         error = comm.bcast(error, root=0)
         if error is None:
-            statics, arrays = None, None
-            if topology is not None:
-                statics = {f: getattr(topology, f) for f in _TOPOLOGY_STATICS}
-                arrays = _topology_arrays(topology)
-            statics = comm.bcast(statics, root=0)
-            arrays = _mpi.bcast_arrays(comm, arrays)
+            topology = _bcast_topology(comm, topology)
     if error is not None:
         raise error
+    return cast("_Topology", topology)
+
+
+def _bcast_topology(comm, topology: _Topology | None) -> _Topology:
+    """Rank 0's topology on every rank: the statics pickled, the arrays by ``Bcast``.
+
+    Args:
+        comm: The resolved communicator.
+        topology: The topology on rank 0; ``None`` elsewhere.
+    """
+    statics, arrays = None, None
+    if topology is not None:
+        statics = {f: getattr(topology, f) for f in _TOPOLOGY_STATICS}
+        arrays = _topology_arrays(topology)
+    statics = comm.bcast(statics, root=0)
+    arrays = _mpi.bcast_arrays(comm, arrays)
     if topology is not None:
         return topology
     for array in arrays.values():

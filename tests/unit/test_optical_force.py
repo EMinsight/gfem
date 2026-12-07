@@ -24,7 +24,6 @@ import structured_meshes as sm
 from strip2d import write_strip
 
 import gfem
-from gfem import _mpi
 
 EPS = np.finfo(float).eps
 
@@ -504,15 +503,7 @@ def test_the_layer_and_the_parts_of_an_incident_column_are_refused(cube):
             gfem.optical_force(field, "scat", model=cube.model)
 
 
-def test_a_distributed_field_the_recorder_and_a_2d_mesh_are_refused(
-    cavity, monkeypatch
-):
-    across = dataclasses.replace(
-        cavity.field, _comm=_mpi.StaticComm(5, types.SimpleNamespace(rank=0, size=4))
-    )
-    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
-        _force(cavity, field=across)
-    assert caught.value.feature == "optical_force"
+def test_the_recorder_and_a_2d_mesh_are_refused(cavity, monkeypatch):
     from gfem import measurements
 
     monkeypatch.setattr(measurements._objective, "recording", object)
