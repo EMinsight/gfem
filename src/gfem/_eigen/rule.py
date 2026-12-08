@@ -1155,16 +1155,20 @@ class EigenmodeRule:
                     0.5 * const.epsilon_0 * scale * np.real(split(x))
                 )
             volume, regions, axes = self._volume_energies(mesh, per_tet, per_axis)
+            # the full device's energy: the meshed volume and sheets count their
+            # images, the port capacitors (a full port's C at its full V) once.
             # + 0.0 without a capacitive sheet leaves the sum bit-identical
-            energy = volume + capacitors + (0.0 if sheets is None else sheets(x))
-            # the meshed part holds its share of the full device's 1 J: the
-            # images of each declared plane carry the rest
-            amplitude = math.sqrt(MODE_ENERGY / (self._images * energy))
+            energy = (
+                self._images * volume
+                + capacitors
+                + (0.0 if sheets is None else self._images * sheets(x))
+            )
+            amplitude = math.sqrt(MODE_ENERGY / energy)
             solve[:, j] = x * amplitude
             for r in range(len(self.physical)):
-                bulk[r, j] = regions[r] / energy
+                bulk[r, j] = self._images * regions[r] / energy
             for r in range(len(self.anisotropic)):
-                principal[r, j] = axes[r] / energy
+                principal[r, j] = self._images * axes[r] / energy
             w = omega[j].real
             for p, name in enumerate(self.resistive):
                 resistance = ports[name].port.rlc[0]
