@@ -30,7 +30,7 @@ has no product (`LowRankUpdate.apply` raises).
 ``U`` and ``V`` must vanish on the fixed DOFs (the update acts on the free
 ones, like the base solve).
 
-A one-process complex GMRES base (``bddc_gmres``, ``pmg_gmres``) can take the
+A complex GMRES base (``bddc_gmres``, ``pmg_gmres``) can take the
 term in its Krylov operator instead (`gfem._linalg.krylov_update`), which
 skips the ``p`` columns of ``Z``; Woodbury stays for every other base, and for
 an infinite or row-scaled shift, whose capacitance is exact where a huge shift

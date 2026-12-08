@@ -284,16 +284,13 @@ class KrylovHandle(NgsHandle):
 
     @property
     def takes_update(self) -> bool:
-        """Whether `updated` takes an update: complex GMRES on one process.
+        """Whether `updated` takes an update: complex GMRES.
 
         Conjugate gradients need a Hermitian operator, which a general update
         breaks; a real handle solves a complex right-hand side as two real
-        solves; and under ranks the matvec would need the vectors' parallel
-        status.
+        solves.
         """
-        return (
-            self.symmetry != "hermitian" and self._complex and self.layout.comm is None
-        )
+        return self.symmetry != "hermitian" and self._complex
 
     @contextlib.contextmanager
     def updated(self, update: LowRank) -> Generator[None]:
@@ -308,8 +305,7 @@ class KrylovHandle(NgsHandle):
         """
         if not self.takes_update:
             raise ValueError(
-                "Only a complex GMRES handle on one process takes an update "
-                "inside its operator."
+                "Only a complex GMRES handle takes an update inside its operator."
             )
         with self._lock:
             self._update = update

@@ -1,6 +1,6 @@
 r"""A Krylov handle of ``A + U C Vᵀ``, the update inside the operator.
 
-`KrylovUpdate` wraps a one-process `gfem._linalg.krylov_handle.KrylovHandle`
+`KrylovUpdate` wraps a `gfem._linalg.krylov_handle.KrylovHandle`
 of ``A`` (``bddc_gmres``, ``pmg_gmres``) into a handle of ``A + U C Vᵀ`` like
 `gfem._linalg.lowrank.LowRankUpdate`, but solves by GMRES on the sum
 ``A + U C Vᵀ`` with the preconditioner of ``A``: the matvec adds
@@ -19,9 +19,10 @@ the preconditioner is projected, so the preconditioner is that of ``A`` unchange
 The base keeps all its reuse rules (preconditioner reuse across a sweep, the
 iteration caps, the rebuilds): a solve runs them on the summed matrix.
 
-One process only: the matvec reads the vectors' entries directly, which a
-distributed vector's cumulated and distributed statuses would not allow.
-`KrylovHandle.takes_update` says which bases qualify.
+Under ranks ``U`` and ``V`` are load columns (`gfem._linalg.layout`): the
+matvec cumulates ``x``, pairs it with ``V`` by one rank sum, and adds ``U``'s
+local rows to the distributed product, so ranks run the iteration of one
+process. `KrylovHandle.takes_update` says which bases qualify.
 """
 
 from __future__ import annotations
@@ -79,16 +80,26 @@ class LowRank(ngs.BaseMatrix):
         return self._bound().CreateColVector()
 
     def _product(self, x: ngs.BaseVector) -> np.ndarray:
-        """``U (C (Vᵀ x))``."""
+        """``U (C (Vᵀ x))``, this rank's rows of a load.
+
+        Under ranks ``x`` is made a state first: ``Vᵀ x`` pairs a load with a
+        state, one rank sum (`gfem._linalg.layout.DofLayout.pair`).
+        """
+        if self._layout.comm is not None:
+            x.Cumulate()
         small = self._layout.pair(self._right, x.FV().NumPy())
         return self._left @ (self._coefficients @ small)
 
     def Mult(self, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
-        """``y = U C Vᵀ x``."""
+        """``y = U C Vᵀ x``, a load."""
         y.FV().NumPy()[:] = self._product(x)
+        self._layout.mark_load(y)
 
     def MultAdd(self, value, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
-        """``y += value U C Vᵀ x``."""
+        """``y += value U C Vᵀ x``, ``y`` made a load first."""
+        if self._layout.comm is not None:
+            # a no-op on the matrix product's load; a state keeps its owned values
+            y.Distribute()
         y.FV().NumPy()[:] += value * self._product(x)
 
 
@@ -139,8 +150,7 @@ class KrylovUpdate:
                 )
         if not handle.takes_update:
             raise ValueError(
-                "Only a complex GMRES handle on one process takes an update "
-                "inside its operator."
+                "Only a complex GMRES handle takes an update inside its operator."
             )
         self.kind = handle.kind
         self.symmetry = handle.symmetry

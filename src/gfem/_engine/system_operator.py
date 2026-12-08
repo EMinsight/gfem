@@ -4,7 +4,7 @@
 pieces, and ``W(ω) = U C Vᵀ`` the port surfaces' low-rank corrections, one
 `LowRankTerm` per surface coupling, never assembled: a handle of ``A + W`` is a
 Woodbury update of a handle of ``A`` (`gfem._linalg.low_rank_update`), for
-forward and adjoint solves alike, except on one-process ``bddc_gmres`` and
+forward and adjoint solves alike, except on ``bddc_gmres`` and
 ``pmg_gmres``: there ``W`` is in the Krylov matrix-vector product, with the
 preconditioner of ``A`` (`gfem._linalg.krylov_update`), so a solve has its
 excitation columns only, where Woodbury adds ``A⁻¹ U``'s (two per wave port).
@@ -176,7 +176,7 @@ def _in_the_operator(base: KrylovHandle, term: LowRankTerm) -> bool:
     """Whether ``term`` goes inside ``base``'s Krylov operator, not by Woodbury.
 
     Woodbury solves ``A⁻¹ U``: ``p`` more Krylov columns per handle, most of a
-    wave-port sweep's. A one-process complex GMRES base takes ``U C Vᵀ`` in its
+    wave-port sweep's. A complex GMRES base takes ``U C Vᵀ`` in its
     matvec instead, with the preconditioner of ``A``, and solves the excitation
     columns only. A term with an infinite or row-scaled shift (a Floquet order
     near grazing) stays in the capacitance, where a huge shift is exact, not in
@@ -673,7 +673,7 @@ class SystemOperator:
         """A handle of ``A(ω) + W(ω)`` from a handle ``base`` of ``A(ω)``.
 
         ``base`` itself without port surfaces; otherwise an update that owns
-        ``base`` or ``borrow``s it: inside the Krylov operator for a one-process
+        ``base`` or ``borrow``s it: inside the Krylov operator for a complex
         GMRES base (`_in_the_operator`), else Woodbury. Under a gauge ``base`` is
         the gauged piece sum's, wrapped first in a `GaugedHandle` (that owns or borrows
         it) at ω's scaling: the Woodbury update stays in the driven space.
