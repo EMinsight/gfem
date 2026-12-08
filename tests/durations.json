@@ -9390,6 +9390,7 @@
 "tests.verification.test_fit_permittivity_data::test_gold_film_table": 1.3,
 "tests.verification.test_fit_permittivity_data::test_rakic_gold_is_recovered_from_its_own_samples": 1.3,
 "tests.verification.test_fit_permittivity_data::test_silicon_transparent_table_matches_the_library": 0.4,
+"tests.verification.test_floquet_cascade::test_two_ridge_layers_in_near_field_are_the_whole_cell": 65.0,
 "tests.verification.test_floquet_driven::test_a_fixed_angle_sweep_matches_airy_at_each_frequency[0-TE]": 8.3,
 "tests.verification.test_floquet_driven::test_a_fixed_angle_sweep_matches_airy_at_each_frequency[0-TM]": 10.4,
 "tests.verification.test_floquet_driven::test_a_fixed_angle_sweep_matches_airy_at_each_frequency[1-TE]": 10.0,

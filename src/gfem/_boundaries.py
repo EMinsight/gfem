@@ -965,18 +965,7 @@ class WavePort:
                 f"{owner}: allow_evanescent does not combine with a voltage_path: "
                 "a mode below cutoff carries no power, so it defines no voltage."
             )
-        if self.allow_evanescent and is_traced(offset):
-            raise NonDifferentiableError(
-                f"{owner}: allow_evanescent does not combine with a traced "
-                "offset: a mode below cutoff takes no offset, and zero cannot "
-                "be checked on a traced value. Pass a concrete offset."
-            )
-        if self.allow_evanescent and offset != 0:
-            raise ValueError(
-                f"{owner}: allow_evanescent does not combine with an offset: "
-                "moving the plane of a mode below cutoff would scale its "
-                "pseudo-wave by a growing exponential."
-            )
+        _check_kept_offset(self.allow_evanescent, offset, owner)
 
     @classmethod
     def kept_modes(
@@ -1084,6 +1073,27 @@ def _path(value: Any, owner: str) -> tuple[tuple[float, float, float], ...]:
     return tuple((float(r[0]), float(r[1]), float(r[2])) for r in p.reshape(-1, 3))
 
 
+def _check_kept_offset(kept: bool, offset: Any, owner: str) -> None:
+    """Refuse a traced or nonzero offset on a port that keeps a pseudo-wave.
+
+    Raises:
+        NonDifferentiableError: ``offset`` is traced.
+        ValueError: ``offset`` is not 0.
+    """
+    if kept and is_traced(offset):
+        raise NonDifferentiableError(
+            f"{owner}: allow_evanescent does not combine with a traced "
+            "offset: a mode below cutoff takes no offset, and zero cannot "
+            "be checked on a traced value. Pass a concrete offset."
+        )
+    if kept and offset != 0:
+        raise ValueError(
+            f"{owner}: allow_evanescent does not combine with an offset: "
+            "moving the plane of a mode below cutoff would scale its "
+            "pseudo-wave by a growing exponential."
+        )
+
+
 @dataclasses.dataclass(frozen=True)
 class FloquetPort:
     r"""A Floquet port: one diffraction order in one polarization.
@@ -1121,14 +1131,25 @@ class FloquetPort:
             :math:`\gamma` complex behind an absorbing medium, and
             :math:`\gamma = 0` for an order that does not propagate behind a
             lossless one (a row that reads no power).
+        allow_evanescent: Keep the order as a reciprocal pseudo-wave, even
+            where it is evanescent. Its row reads :math:`\sqrt{AY/2}/A` and
+            its column is excited with :math:`2\lambda/\sqrt{AY/2}` (principal
+            root, :math:`A` the cell area, :math:`Y` the order's wave
+            admittance), so the direct term is 1 and S obeys Bloch
+            reciprocity wherever :math:`\gamma\ne0`. The pseudo-wave carries no
+            power where the order does not propagate, and ``z_ref`` is NaN
+            off lossless propagation. The solve models the order whatever the
+            rule would keep, and the port can be excited on a lossless or an
+            absorbing face. It takes no offset and no layers behind its face.
 
     Raises:
         TypeError: ``name`` or ``surface`` is not a string, or ``order`` is
             not two integers.
-        ValueError: An empty name, an unknown polarization or a negative or
-            non-finite offset.
+        ValueError: An empty name, an unknown polarization, a negative or
+            non-finite offset, or a nonzero offset with ``allow_evanescent``.
         NonDifferentiableError: A traced ``offset`` meets a Kerr solve, a
-            cell response or a retrieval of effective parameters.
+            cell response or a retrieval of effective parameters, or comes
+            with ``allow_evanescent``.
 
     Example:
         ``gfem.FloquetPort("T-1_TE", "bottom", order=(-1, 0), polarization="TE")``
@@ -1140,6 +1161,7 @@ class FloquetPort:
     order: tuple[int, int] = (0, 0)
     polarization: Literal["TE", "TM"]
     offset: float = 0.0
+    allow_evanescent: bool = False
     _physics: ClassVar[str] = "em"
 
     def __post_init__(self) -> None:
@@ -1168,6 +1190,7 @@ class FloquetPort:
         object.__setattr__(
             self, "offset", _offset(self.offset, "FloquetPort.offset", owner)
         )
+        _check_kept_offset(self.allow_evanescent, self.offset, owner)
 
 
 register_fields(WavePort, ("offset",))

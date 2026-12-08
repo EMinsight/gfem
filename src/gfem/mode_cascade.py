@@ -7,6 +7,13 @@ propagating ones and enough evanescent ones to carry the field across the
 block's short guide stub. `cascade` then joins blocks through the sections
 analytically, mode by mode, with a length that is a plain (traced) number:
 a length sweep needs no new mesh or solve and differentiates in each length.
+
+The same holds for 3D periodic cells (a unit cell of a lattice, stacked along
+:math:`z`): each cell ends in the kept Floquet orders of its faces
+(`gfem.diffraction.floquet_ports` with ``allow_evanescent=True`` and
+``section=``), the propagating orders and the evanescent ones the spacer
+between two cells carries, and `cascade` joins each (order, polarization)
+across the spacer as :math:`e^{-\gamma d}`.
 """
 
 from __future__ import annotations
@@ -23,9 +30,14 @@ from numpy.typing import ArrayLike
 
 from gfem._checks import is_traced, require_fixed_frequency
 from gfem._pytree import NamedValues, register_fields
-from gfem._text import hertz_band
+from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
-from gfem.results import DrivenResult, NetworkParameters, PortModeResult
+from gfem.results import (
+    DiffractionOrderResult,
+    DrivenResult,
+    NetworkParameters,
+    PortModeResult,
+)
 
 if TYPE_CHECKING:
     from gfem.problems import Polarization
@@ -36,6 +48,20 @@ __all__ = ["CascadeResult", "cascade"]
 # means two different cross-sections. Two discretizations of one guide differ
 # by up to 4e-5 (measured), so this leaves a margin of about 250.
 _MISMATCH = 1e-2
+
+# Two ends of a Floquet section face one medium when |gamma_A - gamma_B| / k0
+# stays below this. The constants of an order are the principal root of
+# kappa^2 - k^2 for the same in-plane wave vector kappa and wave number k, so
+# two ends of one medium agree to the round-off of that root, which is 0 on
+# every pair of cells measured (the same operations on the same inputs) and at
+# worst a few eps times the ratio of the two squares, 1e-12 k0 for the orders
+# kept here. No discretization error enters: gamma comes from the lattice and
+# the medium, never from the fields. 1e-6 k0 lies 1e6 above that round-off. A
+# medium of index n shifted by dn moves gamma by k0^2 n dn / |gamma|, at least
+# 1e-6 k0 for dn = 1e-6 only while |gamma| <= k0 n, and the test is strict at
+# the threshold: the comparison of the two ends' indices, which sits in the
+# same check, is what refuses such a shift.
+_FLOQUET_MISMATCH = 1e-6
 
 # two blocks carry the same mode when the mass-normalized overlap of their
 # fields exceeds this: the same mode of two discretizations of one guide
@@ -51,8 +77,10 @@ class CascadeResult:
     r"""The result of `cascade`: S of the exposed ports of the joined blocks.
 
     A cascade result is a block of the same kind as a `DrivenResult` for
-    `cascade` (it carries ``s``, ``port_modes``, ``offsets`` and
-    ``polarization``), so cascades nest.
+    `cascade` (it carries ``s``, ``port_modes``, ``offsets``,
+    ``polarization``, ``diffraction_orders`` and ``modelled_orders``), so
+    cascades nest, through wave port sections (2D) and through Floquet
+    sections (3D periodic cells) alike.
 
     Attributes:
         s: The scattering parameters of the exposed ports
@@ -63,16 +91,26 @@ class CascadeResult:
             (`PortModeResult`, by port name), as its block carries it.
         sections: The length of each section as given, m.
         gamma: The propagation constant :math:`\gamma_m` used for each mode
-            of each section, ``(n_freq, N)``, 1/m: the mean of the two ends'.
+            of each section, ``(n_freq, N)``, 1/m: the mean of the two ends'
+            (the order of port ``s@m`` of a Floquet section).
         gamma_mismatch: :math:`|\gamma_A - \gamma_B| / k_0` of each mode of
             each section, ``(n_freq, N)``, with :math:`k_0 = \omega/c_0`: how
             far the two blocks are from modelling one guide.
         polarization: The field normal to the plane the blocks computed,
-            ``"Ez"`` or ``"Hz"`` (a static label).
+            ``"Ez"`` or ``"Hz"`` (a static label); ``None`` for 3D periodic
+            cells, whose ports are Floquet orders.
         offsets: ``(port name, distance in m)`` of each exposed wave port
             (the names are static, the distances leaves), as in
             `DrivenResult`: S differentiates with respect to a distance
             through the block's own factor.
+        diffraction_orders: The `DiffractionOrderResult` of each exposed
+            Floquet port (by port name), as its block carries it: a cascade of
+            periodic cells has them, and joins again through a Floquet
+            section.
+        modelled_orders: ``(surface, orders)`` of each exposed Floquet
+            surface, as `DrivenResult` holds them, copied from the blocks of
+            the exposed ports. Two exposed faces of different blocks with one
+            surface name are refused.
     """
 
     s: NetworkParameters
@@ -82,10 +120,15 @@ class CascadeResult:
     gamma_mismatch: Mapping[str, jax.Array] = dataclasses.field(default_factory=dict)
     polarization: Polarization | None = None
     offsets: tuple[tuple[str, float], ...] = ()
+    diffraction_orders: Mapping[str, DiffractionOrderResult] = dataclasses.field(
+        default_factory=dict
+    )
+    modelled_orders: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the offsets as names (static) and distances (leaves)."""
         object.__setattr__(self, "offsets", NamedValues.of(self.offsets))
+        object.__setattr__(self, "diffraction_orders", dict(self.diffraction_orders))
 
     def __repr__(self) -> str:
         ports = ", ".join(map(repr, self.s.ports))
@@ -99,7 +142,9 @@ class CascadeResult:
             except TypeError:  # a concrete batch of lengths (vmap)
                 low, high = np.min(length), np.max(length)
                 where = f"{low:.6g} to {high:.6g} m"
-            parts.append(f"{name!r} ({n} modes, {where})")
+            # a 3D periodic cell has no polarization label: its sections carry orders
+            kind = "modes" if self.polarization is not None else "orders"
+            parts.append(f"{name!r} ({n} {kind}, {where})")
         sections = ", ".join(parts) if parts else "no sections"
         f = self.s.frequency
         span = hertz_band(min(f), max(f), 4) if f else "no frequencies"
@@ -108,7 +153,15 @@ class CascadeResult:
 
 register_fields(
     CascadeResult,
-    ("s", "port_modes", "sections", "gamma", "gamma_mismatch", "offsets"),
+    (
+        "s",
+        "port_modes",
+        "sections",
+        "gamma",
+        "gamma_mismatch",
+        "offsets",
+        "diffraction_orders",
+    ),
 )
 
 #: What `cascade` accepts as a block.
@@ -116,7 +169,11 @@ Block = DrivenResult | CascadeResult
 
 
 def cascade(
-    blocks: Sequence[DrivenResult | CascadeResult],
+    blocks: Sequence[
+        DrivenResult
+        | CascadeResult
+        | tuple[DrivenResult | CascadeResult, Mapping[str, str]]
+    ],
     sections: Mapping[str, ArrayLike],
 ) -> CascadeResult:
     r"""S of a device whose blocks are joined through uniform sections.
@@ -141,16 +198,65 @@ def cascade(
     pseudo-waves that carry no power (`gfem.WavePort`), so a cascade is
     passive on its exposed ports, not on the joined ones.
 
+    Floquet sections. Two 3D periodic cells are joined through a uniform
+    spacer: solve each cell once with the kept orders of the joined face,
+    ``floquet_ports(..., allow_evanescent=True, section="s", facing=(other
+    model, its surface))``, so that both ends rank the same union of modelled
+    orders as ``s@1`` ... ``s@N``, and join them with
+    ``cascade([a, b], {"s": d})``. Each (order, polarization) crosses the
+    spacer as exactly :math:`e^{-\gamma d}`, with :math:`\gamma` the mean of
+    the two ends' `DiffractionOrderResult.gamma` (complex in a lossy spacer),
+    with no gauge: a kept order's port reads :math:`\sqrt{AY/2}/A` and is
+    excited with :math:`2\lambda/\sqrt{AY/2}`, so the two ends are reciprocal
+    and agree on the sign. The join works inside `jax.jit`, `jax.vmap` and
+    `jax.grad` with a traced :math:`d`; under `jax.jit` only the traced
+    quantities (the thicknesses) must be computed inside the function, blocks
+    closed over from outside work. A cell keeps its own model coordinates:
+    there is no lateral phase between two cells, so a spacer does not shift one
+    cell against the other; for a lateral shift of one cell, solve it with that
+    shift in its model. The result is accurate at any section length, 0
+    included: an order
+    that both blocks drop couples them by at most ``floquet_order_tolerance``;
+    a face close to the structure keeps many orders.
+
+    Block copies. One solved cell stacked N times is solved once: an entry of
+    ``blocks`` may be ``(block, {"top": "j1"})``, which renames the part of
+    each port name before its first ``@`` (the whole name when it has none)
+    inside this call only, in S, ``port_modes``, ``diffraction_orders`` and
+    ``offsets``; surfaces keep their names, and the block itself is not
+    changed. For three copies of ``cell``::
+
+        cascade(
+            [
+                (cell, {"top": "j1"}),
+                (cell, {"bot": "j1", "top": "j2"}),
+                (cell, {"bot": "j2"}),
+            ],
+            {"j1": t1, "j2": t2},
+        )
+
+    It works for wave port blocks and Floquet blocks, for a `DrivenResult` and
+    a `CascadeResult` alike. This plain interconnection solves one system of
+    :math:`2(N-1)P` joined ports per frequency, :math:`O((2(N-1)P)^3)` for N
+    copies of a cell with :math:`P` ports on a face; joining the copies in
+    pairs through nested cascades (a cascade of two copies is a block, joined
+    with itself, and so on) costs :math:`O(P^3 \log N)` for N periods. Under
+    `jax.jit`, `jax.vmap` or `jax.grad`, only the traced quantities (the
+    thicknesses) must be computed inside the function; blocks and mappings
+    closed over from outside work, a mapping being static, and a block that
+    enters as an argument is renamed where the function runs.
+
     Ports. A port ``s@m`` with ``s`` a key of ``sections`` is internal. Every
     other port name must occur in exactly one block and is exposed, in block
     order and then each block's port order; every exposed port is excited
     and keeps its ``z_ref`` (nothing is renormalized). A block is a
-    `DrivenResult` of a 2D model solved with every port excited
-    (``Driven(excite=None)``), or a `CascadeResult`.
+    `DrivenResult` of a 2D model or of a 3D periodic cell solved with every
+    port excited (``Driven(excite=None)``), or a `CascadeResult`.
 
-    Gauge. A mode's sign is arbitrary in each block, so the second block's
-    row and column :math:`m` are multiplied by :math:`t_m = \pm 1`. Where both
-    ends of the mode carry a ``polarity`` (`gfem.WavePort`) it is
+    Gauge (wave port sections). A mode's sign is arbitrary in each block, so
+    the second block's row and column :math:`m` are multiplied by
+    :math:`t_m = \pm 1`. Where both ends of the mode carry a ``polarity``
+    (`gfem.WavePort`) it is
     :math:`t_m = \mathrm{sign}(\hat d_A \cdot \hat z)\,
     \mathrm{sign}(\hat d_B \cdot \hat z)`, with or without a trace. Inside
     `jax.grad`, `jax.jit` or `jax.vmap` the blocks solved inside the
@@ -160,7 +266,8 @@ def cascade(
     ``WavePort.kept_modes(..., polarity={m: (point, direction)})``.
 
     Args:
-        blocks: The solved blocks.
+        blocks: The solved blocks, each a block or ``(block, mapping)`` of
+            the stems to rename (old name to new name; see Block copies).
         sections: Section name to its length in m between the two blocks'
             port planes (plane to plane, not the physical length of the
             guide), a scalar :math:`\ge 0`: 0 joins the blocks directly. It
@@ -173,9 +280,13 @@ def cascade(
         NonDifferentiableError: The result's frequencies are computed inside `jax.jit`,
             `jax.vmap` or `jax.grad`; close over the frequency (pass a concrete one to
             `gfem.Driven`), or index the kept fields by row.
-        ValueError: ``sections`` is not a mapping; there are no blocks; the
-            blocks' frequencies differ; a block does not have every port
-            excited; a section name contains ``"@"``; a section's ports sit
+        ValueError: ``sections`` is not a mapping; there are no blocks; an
+            entry of ``blocks`` is neither a block nor a pair of a block and a
+            mapping; a key of a mapping is no port stem of its block; a new
+            name is not a string or contains ``"@"``; two ports of a block have
+            one name after renaming; the blocks' frequencies differ; a block does
+            not have every port excited; a section name contains ``"@"``; a
+            section's ports sit
             in no block, one block or three or more; its ends carry
             different numbers of modes, ranks other than :math:`1..N`, or a
             port that is not a wave port mode; a port name other than a
@@ -192,7 +303,22 @@ def cascade(
             a mode is undetermined or changes sign across the band; the
             polarity and the pairing gauge of a mode disagree; a mode has no
             polarity on both ends and no port fields to align (outside a
-            transformation).
+            transformation). For a Floquet section: a joined port is not kept
+            (``allow_evanescent`` is False) or does not read its order (an
+            order at exact grazing); the two ends have another in-plane wave
+            vector :math:`\kappa`, another lattice, or faces that are not
+            antiparallel (read from the ends' private plane, which a result
+            read back from a bundle does not carry, so its lattice and
+            facing are not checked); the ends face another medium
+            (:math:`|\gamma_A - \gamma_B| > 10^{-6} k_0`, another index, or
+            a finite ``z_ref`` that differs); a block has another Floquet
+            port on a joined surface or an offset on a joined port; a wave
+            port section touches a 3D block, or a section mixes Floquet and
+            wave port modes; the two ends carry unequal sets of orders (the
+            message names the missing (order, polarization)); the joined
+            orders differ from the orders the block modelled behind that
+            surface (`DrivenResult.modelled_orders`); two exposed faces of
+            different blocks share a surface name.
         NonDifferentiableError: As the last case, inside `jax.grad`,
             `jax.jit` or `jax.vmap`.
 
@@ -202,7 +328,7 @@ def cascade(
     solved inside a transformation skip the field checks: run the cascade
     once outside the transformation to have them all.
     """
-    blocks = list(blocks)
+    blocks = _copies(blocks)
     if not isinstance(sections, Mapping):
         raise ValueError(  # noqa: TRY004 - a bad argument is a ValueError throughout
             f"cascade: sections must map each section name to its length, got "
@@ -233,9 +359,87 @@ class _Section:
     a: int  # index of the first block in the list, the gauge reference
     b: int
     n: int
+    floquet: bool = False  # the ports are kept Floquet orders, not wave port modes
 
     def port(self, m: int) -> str:
         return f"{self.name}@{m}"
+
+
+def _stem(port: str) -> str:
+    """The part of a port name before its first ``@``, or the whole name."""
+    return port.partition("@")[0]
+
+
+def _copies(entries: Sequence[Block | tuple[Block, Mapping[str, str]]]) -> list[Block]:
+    """The blocks of the entries: a ``(block, mapping)`` as its renamed view."""
+    blocks: list[Block] = []
+    for i, entry in enumerate(entries):
+        if isinstance(entry, tuple):
+            if len(entry) != 2 or not isinstance(entry[1], Mapping):
+                raise ValueError(
+                    f"cascade: entry {i} is a tuple that is not (block, mapping): "
+                    f'a copy is (block, {{"top": "j1"}}), a pair of a block and '
+                    "a mapping of the port stems to rename."
+                )
+            block, names = entry
+            if not isinstance(block, DrivenResult | CascadeResult):
+                raise ValueError(  # noqa: TRY004 - as above
+                    f"cascade: entry {i} pairs a {type(block).__name__} with a "
+                    "mapping; the first item must be a DrivenResult or a "
+                    "CascadeResult."
+                )
+            block = _renamed(block, names, i)
+        elif isinstance(entry, DrivenResult | CascadeResult):
+            block = entry
+        else:
+            raise ValueError(  # noqa: TRY004 - as above
+                f"cascade: entry {i} is a {type(entry).__name__}; a block is a "
+                "DrivenResult or a CascadeResult, or (block, mapping) to rename "
+                "the stems of its ports."
+            )
+        blocks.append(block)
+    return blocks
+
+
+def _renamed(block: Block, stems: Mapping[str, str], i: int) -> Block:
+    """A view of ``block`` whose port stems are renamed: ``stems`` old to new."""
+    have = {_stem(p) for p in block.s.ports}
+    for old, new in stems.items():
+        if old not in have:
+            raise ValueError(
+                f"cascade: entry {i} renames {old!r}, which is no port stem of "
+                f"its block (the stems are {sorted(have)})."
+            )
+        if not isinstance(new, str) or "@" in new:
+            raise ValueError(
+                f"cascade: entry {i} renames {old!r} to {new!r}; a new stem is a "
+                "string without '@', which separates a stem from its mode rank."
+            )
+    names = {
+        p: stems[_stem(p)] + p[len(_stem(p)) :]
+        for p in block.s.ports
+        if _stem(p) in stems
+    }
+    after = [names.get(p, p) for p in block.s.ports]
+    if len(set(after)) != len(after):
+        clash = sorted({p for p in after if after.count(p) > 1})
+        raise ValueError(
+            f"cascade: entry {i} gives two ports the name {clash[0]!r} after "
+            "renaming; the new stems must not collide with another port's."
+        )
+    return dataclasses.replace(
+        block,
+        s=block.s._renamed(names),  # noqa: SLF001
+        port_modes={
+            names.get(p, p): dataclasses.replace(m, port=names.get(p, p))
+            for p, m in block.port_modes.items()
+        },
+        diffraction_orders={
+            names.get(p, p): dataclasses.replace(o, port=names.get(p, p))
+            for p, o in block.diffraction_orders.items()
+        },
+        offsets=tuple((names.get(p, p), v) for p, v in block.offsets),
+    )
 
 
 def _ranks(block: Block, name: str) -> list[int | None]:
@@ -295,7 +499,9 @@ def _plan_section(blocks: list[Block], name: str) -> _Section:
         )
         raise ValueError(
             f"cascade: section {name!r} has ports {name}@1 ... in {where}; "
-            "it must join exactly two blocks."
+            "it must join exactly two blocks. To stack copies of one block, "
+            'give each copy its own section names: (block, {"top": "j1"}) '
+            "renames the ports top@m to j1@m inside this call."
         )
     counts = []
     for i in holders:
@@ -306,13 +512,83 @@ def _plan_section(blocks: list[Block], name: str) -> _Section:
                 f"{ranks}; they must be 1..N, once each."
             )
         counts.append(len(ranks))
+    floquet = _is_floquet(blocks, holders, name)
+    if floquet:
+        _check_same_orders(blocks, holders, name)
     if counts[0] != counts[1]:
         raise ValueError(
             f"cascade: section {name!r} has {counts[0]} modes in block "
             f"{holders[0]} and {counts[1]} in block {holders[1]}; the two "
             "ends must keep the same number."
         )
-    return _Section(name, holders[0], holders[1], counts[0])
+    return _Section(name, holders[0], holders[1], counts[0], floquet)
+
+
+def _ends(blocks: list[Block], i: int, name: str) -> list[str]:
+    """The port names ``name@...`` of block ``i``."""
+    return [p for p in blocks[i].s.ports if p.startswith(f"{name}@")]
+
+
+def _is_floquet(blocks: list[Block], holders: list[int], name: str) -> bool:
+    """Whether a section's ports are Floquet orders; a mix of kinds is refused."""
+    floquet = wave = 0
+    for i in holders:
+        for port in _ends(blocks, i, name):
+            floquet += port in blocks[i].diffraction_orders
+            wave += port in blocks[i].port_modes
+    total = sum(len(_ends(blocks, i, name)) for i in holders)
+    if floquet and floquet < total:
+        raise ValueError(
+            f"cascade: section {name!r} mixes port kinds: {floquet} of its "
+            f"{total} ports are Floquet orders and the others are not; a section "
+            "joins Floquet ports at both ends (3D periodic cells) or wave port "
+            "modes at both ends (2D guides)."
+        )
+    if floquet and wave:
+        raise ValueError(
+            f"cascade: section {name!r} mixes port kinds: a port is both a "
+            "Floquet order and a wave port mode."
+        )
+    return bool(floquet)
+
+
+def _order_label(order: DiffractionOrderResult) -> str:
+    return f"{order.order} {order.polarization}"
+
+
+def _check_same_orders(blocks: list[Block], holders: list[int], name: str) -> None:
+    """The two ends of a Floquet section carry one (order, polarization) per rank."""
+    held = [
+        {p: blocks[i].diffraction_orders[p] for p in _ends(blocks, i, name)}
+        for i in holders
+    ]
+    sets = [{(o.order, o.polarization) for o in end.values()} for end in held]
+    if sets[0] != sets[1]:
+        parts = []
+        for k, i in enumerate(holders):
+            lacks = sorted(sets[1 - k] - sets[k])
+            if lacks:
+                shown = ", ".join(f"{o} {pol}" for o, pol in lacks[:6])
+                more = f" and {len(lacks) - 6} more" if len(lacks) > 6 else ""
+                parts.append(f"block {i} lacks {shown}{more}")
+        raise ValueError(
+            f"cascade: the two ends of section {name!r} carry unequal sets of "
+            f"orders: {'; '.join(parts)}. Build both ends with "
+            "floquet_ports(..., allow_evanescent=True, section=..., "
+            "facing=(the other model, its surface)), which ranks the union."
+        )
+    for rank in range(1, len(held[0]) + 1):
+        port = f"{name}@{rank}"
+        if port not in held[0] or port not in held[1]:
+            continue  # ranks other than 1..N are refused by the caller
+        a, b = held[0][port], held[1][port]
+        if (a.order, a.polarization) != (b.order, b.polarization):
+            raise ValueError(
+                f"cascade: port {port!r} is {_order_label(a)} in block "
+                f"{holders[0]} and {_order_label(b)} in block {holders[1]}; the "
+                "ends carry the same orders in another rank order. Build both "
+                "ends with floquet_ports(..., section=..., facing=...)."
+            )
 
 
 def _check_exposed(blocks: list[Block], plan: list[_Section]) -> None:
@@ -328,16 +604,42 @@ def _check_exposed(blocks: list[Block], plan: list[_Section]) -> None:
                     f"cascade: port {port!r} occurs in blocks {seen[port]} and "
                     f"{i} and is not a section's. To join two blocks at one "
                     "plane, give the ports WavePort.kept_modes(...) and a "
-                    "section of length 0: sections={'name': 0.0}."
+                    "section of length 0: sections={'name': 0.0}. For copies "
+                    "of one block, rename the ports of each copy: "
+                    '(block, {"top": "j1"}).'
                 )
             seen[port] = i
+    surfaces: dict[str, int] = {}
+    for i, blk in enumerate(blocks):
+        for port in blk.s.ports:
+            order = blk.diffraction_orders.get(port)
+            if port in internal or order is None:
+                continue
+            if surfaces.setdefault(order.surface, i) != i:
+                raise ValueError(
+                    f"cascade: blocks {surfaces[order.surface]} and {i} both "
+                    f"expose Floquet ports on a surface named {order.surface!r}, "
+                    "and the result tells the faces apart by that name. Give the "
+                    "two faces different names in their meshes, or join them "
+                    "through a section."
+                )
 
 
 def _check_joined(blocks: list[Block], plan: list[_Section]) -> None:
-    """Every joined port is a wave port mode of its rank, unshifted, no layer."""
+    """Every joined port is a wave port mode (or a kept Floquet order) of its rank."""
     for sec in plan:
+        if sec.floquet:
+            _check_joined_orders(blocks, sec)
+            continue
         for i in (sec.a, sec.b):
             blk = blocks[i]
+            if blk.polarization is None:
+                raise ValueError(
+                    f"cascade: section {sec.name!r} joins wave port modes, but "
+                    f"block {i} is a 3D model: a 3D periodic cell joins only "
+                    "through Floquet sections (floquet_ports(..., "
+                    "allow_evanescent=True, section=...))."
+                )
             offsets = dict(blk.offsets)
             for m in range(1, sec.n + 1):
                 port = sec.port(m)
@@ -353,26 +655,79 @@ def _check_joined(blocks: list[Block], plan: list[_Section]) -> None:
                         f"cascade: joined port {port!r} of block {i} carries "
                         f"mode {mode.mode}, not {m}."
                     )
-                if is_traced(offsets.get(port, 0.0)):
-                    raise NonDifferentiableError(
-                        f"cascade: joined port {port!r} of block {i} has an "
-                        "offset computed inside jax.grad, jax.jit or jax.vmap: a "
-                        "joined plane cannot be shifted, and zero cannot be "
-                        "checked on a traced value. Pass a concrete offset, or "
-                        "expose the port."
-                    )
-                if offsets.get(port, 0.0) != 0.0:
-                    raise ValueError(
-                        f"cascade: joined port {port!r} of block {i} has offset "
-                        f"{offsets[port]:g} m; a joined plane cannot be "
-                        "shifted (the section's length is plane to plane)."
-                    )
+                _check_offset(port, i, offsets)
                 if mode.pml is not None:
                     raise ValueError(
                         f"cascade: joined port {port!r} of block {i} has a "
                         "perfectly matched layer in its section; close the "
                         "section with walls, or solve the device whole."
                     )
+
+
+def _check_offset(port: str, i: int, offsets: dict[str, Any]) -> None:
+    """A joined port has no offset: its plane is the section's end."""
+    if is_traced(offsets.get(port, 0.0)):
+        raise NonDifferentiableError(
+            f"cascade: joined port {port!r} of block {i} has an "
+            "offset computed inside jax.grad, jax.jit or jax.vmap: a "
+            "joined plane cannot be shifted, and zero cannot be "
+            "checked on a traced value. Pass a concrete offset, or "
+            "expose the port."
+        )
+    if offsets.get(port, 0.0) != 0.0:
+        raise ValueError(
+            f"cascade: joined port {port!r} of block {i} has offset "
+            f"{offsets[port]:g} m; a joined plane cannot be "
+            "shifted (the section's length is plane to plane)."
+        )
+
+
+def _check_joined_orders(blocks: list[Block], sec: _Section) -> None:
+    """Every port of a Floquet section is a kept order that reads, on one face."""
+    for i in (sec.a, sec.b):
+        blk = blocks[i]
+        offsets = dict(blk.offsets)
+        joined = {sec.port(m) for m in range(1, sec.n + 1)}
+        surfaces = set()
+        for port in sorted(joined, key=lambda p: int(p.rpartition("@")[2])):
+            order = blk.diffraction_orders[port]
+            if not order.allow_evanescent:
+                raise ValueError(
+                    f"cascade: joined port {port!r} of block {i} is not kept "
+                    "(allow_evanescent is False): a plain Floquet port reads "
+                    "propagating orders only, and the spacer also carries the "
+                    "evanescent ones. Build the section's ports with "
+                    "floquet_ports(..., allow_evanescent=True, section=...)."
+                )
+            reads = order.propagating if order.reads is None else order.reads
+            if not is_traced(reads) and not np.asarray(reads).all():
+                bad = np.flatnonzero(~np.asarray(reads))
+                at = ", ".join(hertz(blk.s.frequency[j]) for j in bad[:4])
+                raise ValueError(
+                    f"cascade: joined port {port!r} of block {i} does not read "
+                    f"its order at {at}: an order at exact grazing has a zero "
+                    "row. Move the frequency or the wave vector off the "
+                    "Rayleigh anomaly."
+                )
+            _check_offset(port, i, offsets)
+            surfaces.add(order.surface)
+        if len(surfaces) > 1:
+            raise ValueError(
+                f"cascade: the ports of section {sec.name!r} in block {i} sit on "
+                f"several surfaces {sorted(surfaces)}; a section ends on one face."
+            )
+        (surface,) = surfaces
+        others = [
+            p
+            for p, o in blk.diffraction_orders.items()
+            if o.surface == surface and p not in joined
+        ]
+        if others:
+            raise ValueError(
+                f"cascade: block {i} has another Floquet port {others[0]!r} on "
+                f"the joined surface {surface!r} that is not part of section "
+                f"{sec.name!r}; a joined face carries the section's ports only."
+            )
 
 
 def _lengths(sections: Mapping[str, ArrayLike]) -> dict[str, jax.Array]:
@@ -399,6 +754,9 @@ def _check_values(blocks: list[Block], plan: list[_Section]) -> None:
     """The checks that read values, on the concrete ones."""
     k0 = 2 * np.pi * np.asarray(blocks[0].s.frequency, dtype=float) / scipy.constants.c
     for sec in plan:
+        if sec.floquet:
+            _check_order_values(blocks, sec, k0)
+            continue
         ends = []
         for i in (sec.a, sec.b):
             modes = [blocks[i].port_modes[sec.port(m)] for m in range(1, sec.n + 1)]
@@ -432,6 +790,125 @@ def _check_values(blocks: list[Block], plan: list[_Section]) -> None:
                     f"section {sec.name!r}: |gamma_A - gamma_B|/k0 reaches "
                     f"{mismatch.max():.3g} (limit {_MISMATCH:g})."
                 )
+
+
+def _check_order_values(blocks: list[Block], sec: _Section, k0: np.ndarray) -> None:
+    """The two ends of a Floquet section face one medium over one lattice."""
+    orders = [
+        [blocks[i].diffraction_orders[sec.port(m)] for m in range(1, sec.n + 1)]
+        for i in (sec.a, sec.b)
+    ]
+    # The in-plane wave vectors of one lattice and one incidence agree to the
+    # round-off of kappa = k0 sin(theta) + G, a few eps times the largest of
+    # its terms. The tolerance is 1e-6 of the largest |kappa| over every order
+    # and both ends, floored at the largest k0: an order with kappa ~ 0 (the
+    # zeroth at normal incidence) then tolerates a round-off difference, which
+    # a per-order scale would refuse, and 1e-6 k0 stays 1e9 above eps k0.
+    kappas = [
+        np.asarray(o.wave_vector)
+        for pair in zip(*orders, strict=True)
+        for o in pair
+        if not is_traced(o.wave_vector)
+    ]
+    scale = max(
+        [np.linalg.norm(k, axis=-1).max() for k in kappas] + [float(np.max(k0))]
+    )
+    for m, (a, b) in enumerate(zip(*orders, strict=True), 1):
+        if not is_traced((a.wave_vector, b.wave_vector)):
+            ka, kb = np.asarray(a.wave_vector), np.asarray(b.wave_vector)
+            if np.linalg.norm(ka - kb, axis=-1).max() > 1e-6 * scale:
+                raise ValueError(
+                    f"cascade: port {sec.port(m)!r} of section {sec.name!r} has "
+                    f"in-plane wave vector {ka[0]} in block {sec.a} and {kb[0]} "
+                    f"in block {sec.b} (rad/m): the blocks were solved at "
+                    "different Bloch wave vectors."
+                )
+        if not is_traced((a.gamma, b.gamma)):
+            mismatch = np.abs(np.asarray(a.gamma) - np.asarray(b.gamma)) / k0
+            if mismatch.max() > _FLOQUET_MISMATCH:
+                raise ValueError(
+                    f"cascade: the two ends of section {sec.name!r} do not face "
+                    f"one medium: |gamma_A - gamma_B|/k0 of port {sec.port(m)!r} "
+                    f"reaches {mismatch.max():.3g} (limit {_FLOQUET_MISMATCH:g})."
+                )
+        if not is_traced((a.index, b.index)):
+            ia, ib = np.asarray(a.index), np.asarray(b.index)
+            if (np.abs(ia - ib) > 1e-6 * np.maximum(np.abs(ia), np.abs(ib))).any():
+                raise ValueError(
+                    f"cascade: the two ends of section {sec.name!r} face media of "
+                    f"different index ({ia} and {ib}); a spacer is one medium."
+                )
+    _check_reference_impedance(blocks, sec)
+    _check_plane(sec, orders)
+    _check_modelled(blocks, sec, orders)
+
+
+def _check_reference_impedance(blocks: list[Block], sec: _Section) -> None:
+    """Where both ends have a real ``z_ref``, the two are one."""
+    columns = []
+    for i in (sec.a, sec.b):
+        blk = blocks[i]
+        where = [blk.s.ports.index(sec.port(m)) for m in range(1, sec.n + 1)]
+        columns.append(blk.s.z_ref[:, where])
+    if is_traced(columns):
+        return
+    za, zb = (np.asarray(z) for z in columns)
+    both = np.isfinite(za) & np.isfinite(zb)
+    if (np.abs(za - zb)[both] > 1e-6 * np.abs(za)[both]).any():
+        raise ValueError(
+            f"cascade: the two ends of section {sec.name!r} have different "
+            "reference impedances (z_ref) where both are finite: they face "
+            "different media."
+        )
+
+
+def _check_plane(sec: _Section, orders: list[list[DiffractionOrderResult]]) -> None:
+    """The faces have one lattice and look at each other (their private planes)."""
+    planes = [ends[0]._plane for ends in orders]  # noqa: SLF001
+    if planes[0] is None or planes[1] is None:
+        return  # a result read back from a bundle: only the kept values are checked
+    for name, va, vb in zip(("a1", "a2"), planes[0][:2], planes[1][:2], strict=True):
+        ua, ub = np.asarray(va), np.asarray(vb)
+        if np.linalg.norm(ua - ub) > 1e-6 * max(np.linalg.norm(ua), np.linalg.norm(ub)):
+            raise ValueError(
+                f"cascade: the two ends of section {sec.name!r} have different "
+                f"lattices: {name} is {tuple(ua)} m in block {sec.a} and "
+                f"{tuple(ub)} m in block {sec.b}."
+            )
+    na, nb = np.asarray(planes[0][2]), np.asarray(planes[1][2])
+    # antiparallel up to 1e-6 in the cosine (an angle of about 1.4e-3 rad):
+    # far above the round-off of unit normals, far below any tilted face
+    if float(na @ nb) > -1 + 1e-6:
+        raise ValueError(
+            f"cascade: the faces of section {sec.name!r} do not face each "
+            f"other: the inward normals {tuple(na)} and {tuple(nb)} are not "
+            "antiparallel."
+        )
+
+
+def _check_modelled(
+    blocks: list[Block], sec: _Section, orders: list[list[DiffractionOrderResult]]
+) -> None:
+    """The joined orders are the orders the block modelled behind its face."""
+    for i, end in zip((sec.a, sec.b), orders, strict=True):
+        modelled = dict(blocks[i].modelled_orders)
+        surface = end[0].surface
+        if surface not in modelled:  # empty: the orders follow a traced value
+            continue
+        joined = {o.order for o in end}
+        held = set(modelled[surface])
+        if joined != held:
+            lacks, extra = sorted(held - joined), sorted(joined - held)
+            raise ValueError(
+                f"cascade: the joined orders of section {sec.name!r} are not the "
+                f"orders block {i} modelled behind {surface!r}: it modelled "
+                f"{len(held)} and the section joins {len(joined)}"
+                + (f"; missing from the section: {lacks[:4]}" if lacks else "")
+                + (f"; not modelled: {extra[:4]}" if extra else "")
+                + ". An order the solve models but the section drops would "
+                "couple through the face and be lost: declare the ports with "
+                "floquet_ports(..., section=..., facing=...)."
+            )
 
 
 def _field(mode: PortModeResult) -> Any:
@@ -606,6 +1083,9 @@ def _gauges(
     out = {}
     for sec in plan:
         t = np.ones(sec.n)
+        if sec.floquet:  # kept orders carry no gauge: the same plane wave at both ends
+            out[sec.name] = t
+            continue
         for m in range(1, sec.n + 1):
             a = blocks[sec.a].port_modes[sec.port(m)]
             b = blocks[sec.b].port_modes[sec.port(m)]
@@ -653,7 +1133,14 @@ def _section_gamma(
     for sec in plan:
         ends = [
             jnp.stack(
-                [blocks[i].port_modes[sec.port(m)].gamma for m in range(1, sec.n + 1)],
+                [
+                    (
+                        blocks[i].diffraction_orders
+                        if sec.floquet
+                        else blocks[i].port_modes
+                    )[sec.port(m)].gamma
+                    for m in range(1, sec.n + 1)
+                ],
                 axis=-1,
             )
             for i in (sec.a, sec.b)
@@ -679,6 +1166,23 @@ def _exposed(
                 if port in shift:
                     offsets.append((port, shift[port]))
     return modes, tuple(offsets)
+
+
+def _exposed_orders(
+    blocks: list[Block], names: tuple[str, ...]
+) -> tuple[dict[str, DiffractionOrderResult], tuple]:
+    """The orders of the exposed Floquet ports, and their blocks' modelled sets."""
+    orders: dict[str, DiffractionOrderResult] = {}
+    modelled: dict[str, tuple] = {}
+    for blk in blocks:
+        held = dict(blk.modelled_orders)
+        for port in blk.s.ports:
+            if port in names and port in blk.diffraction_orders:
+                order = blk.diffraction_orders[port]
+                orders[port] = order
+                if order.surface in held:
+                    modelled[order.surface] = held[order.surface]
+    return orders, tuple(modelled.items())
 
 
 def _interconnect(
@@ -777,6 +1281,7 @@ def _join(
         excited=names,
     )
     modes, offsets = _exposed(blocks, names)
+    orders, modelled = _exposed_orders(blocks, names)
     return CascadeResult(
         s=s,
         port_modes=modes,
@@ -785,4 +1290,6 @@ def _join(
         gamma_mismatch=mismatch,
         polarization=blocks[0].polarization,
         offsets=NamedValues.of(offsets),
+        diffraction_orders=orders,
+        modelled_orders=modelled,
     )

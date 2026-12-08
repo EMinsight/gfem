@@ -930,20 +930,34 @@ def airy(
     layers: list[tuple[float, float]],
     polarization: str,
 ) -> tuple[complex, complex]:
-    """S11 and S21 of a planar stack between two port planes (tangential-E Airy form).
+    r"""S11 and S21 of a planar stack between two port planes (tangential-E Airy form).
 
     ``layers`` lists ``(eps_r, thickness in m)`` from the top port plane down
     to the bottom port plane (the first and last are the port media, their
     thicknesses the port distances; mu_r = 1). The wave comes from the top
     with tangential wave number ``kt`` (rad/m). S11 is the tangential-E
     reflection coefficient at the top plane; S21 the tangential-E
-    transmission at the bottom plane times sqrt(Z_top / Z_bottom), the
-    power-normalized entry of `gfem.conventions` (e^{+iωt}).
+    transmission at the bottom plane times :math:`\sqrt{Z_\mathrm{top}/
+    Z_\mathrm{bottom}}`, the power-normalized entry of `gfem.conventions`
+    (:math:`e^{+i\omega t}`).
+
+    Each medium's normal wave number is :math:`k_z=-i\gamma`, with
+    :math:`\gamma=\sqrt{k_t^2-k_0^2\varepsilon}` the principal root
+    (:math:`\mathrm{Re}\,\gamma\ge0`): the wave leaves its plane as
+    :math:`e^{-\gamma s}=e^{-ik_zs}`. A zero imaginary part of
+    :math:`\gamma^2` (a lossless medium) is taken as :math:`+0`, so a
+    propagating order has :math:`k_z>0` and carries power away, and an
+    evanescent one has :math:`k_z=-i\gamma` and decays away from its plane;
+    a port medium may hold either. The interior layers enter only through
+    :math:`\cos k_zd`, :math:`\sin(k_zd)/Y` and :math:`Y\sin k_zd`, which are
+    even in :math:`k_z`: they take no branch.
     """
     k0 = 2 * math.pi * frequency / C0
 
     def admittance(eps):
-        kz = np.sqrt(complex(k0**2 * eps - kt**2))
+        g2 = complex(kt**2 - k0**2 * eps)
+        g2 = complex(g2.real, 0.0) if g2.imag == 0 else g2  # -0 to +0: the upper side
+        kz = -1j * np.sqrt(g2)
         return kz, (kz if polarization == "TE" else k0**2 * eps / kz)
 
     # (E, H) at the bottom plane for a unit transmitted wave, carried up
@@ -1528,6 +1542,22 @@ RIDGE_W0 = 0.25  # the nominal width, 1092 tetrahedra
 RIDGE_FREQUENCY = C0 / 1.0e-6
 
 
+def ridge_lateral_grid(w: float = RIDGE_W0) -> tuple[np.ndarray, np.ndarray]:
+    """The lateral grid ``(x, y)``, um, of the ridge cell of width ``w``.
+
+    Nodes on the sidewall planes, 3 + 2 x 2 cells along x and 2 along y.
+    """
+    lo, hi = RIDGE_PITCH / 2 - w / 2, RIDGE_PITCH / 2 + w / 2
+    ex = np.concatenate(
+        [
+            np.linspace(0, lo, 3),
+            np.linspace(lo, hi, 4)[1:],
+            np.linspace(hi, RIDGE_PITCH, 3)[1:],
+        ]
+    )
+    return ex, np.array([0.0, 0.08, 0.16])
+
+
 def ridge_mesh(
     directory: Path,
     w: float = RIDGE_W0,
@@ -1542,14 +1572,7 @@ def ridge_mesh(
     own bottom is at z = 0 either way.
     """
     lo, hi = RIDGE_PITCH / 2 - w / 2, RIDGE_PITCH / 2 + w / 2
-    ex = np.concatenate(
-        [
-            np.linspace(0, lo, 3),
-            np.linspace(lo, hi, 4)[1:],
-            np.linspace(hi, RIDGE_PITCH, 3)[1:],
-        ]
-    )
-    ey = np.array([0.0, 0.08, 0.16])
+    ex, ey = ridge_lateral_grid(w)
     depth = [0.0]
     for _, t in below:
         depth.append(depth[-1] - t)

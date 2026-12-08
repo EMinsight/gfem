@@ -364,11 +364,14 @@ plt.show()
 
 ## Limits
 
-- **Ports.** 2D line ports only; a 3D section raises.
+- **Ports.** 2D line ports or 3D Floquet ports; other 3D ports raise.
 - **Walls.** Closed or {py:obj}`gfem.Absorbing` sections; no cut by a perfectly
   matched layer.
 - **Geometry.** No bends: a section is straight and uniform.
 - **Frequencies.** All blocks share one frequency grid.
+- **Spacer.** One medium: the two faces of a joint share it.
+- **Cells.** No lateral shift between stacked cells; 3D periodic cells are
+  joined the same way ({doc}`periodic-stacks`).
 - **Evanescent rows.** An evanescent port mode's row of S is a pseudo-wave that
   carries no power; read S only at the external ports.
 
@@ -376,4 +379,4 @@ plt.show()
 
 {py:obj}`gfem.cascade`, {py:obj}`gfem.CascadeResult`,
 {py:obj}`gfem.WavePort.kept_modes`, {doc}`shared-port-surface`,
-{doc}`port-mode-gradient`, {doc}`sax-circuit`.
+{doc}`port-mode-gradient`, {doc}`sax-circuit`, {doc}`periodic-stacks`.

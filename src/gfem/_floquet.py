@@ -1103,6 +1103,13 @@ class FloquetFace:
         return lattice_frame(self.a1, self.a2)
 
     @property
+    def plane(self) -> tuple[tuple[float, ...], ...]:
+        """``(a1, a2, inward normal)`` as tuples of floats: the face's static plane."""
+        return tuple(
+            tuple(float(x) for x in v) for v in (self.a1, self.a2, self.normal)
+        )
+
+    @property
     def reciprocal(self) -> np.ndarray:
         """``(b1, b2)`` as rows, rad/m."""
         return reciprocal_lattice(self.a1, self.a2)
@@ -2177,6 +2184,9 @@ class SurfaceOrders:
             a derivative differentiates along.
         layers: ``((eps, mu), thickness)`` of the layers beyond the face
             (`exterior_scalars`'s ``layers`` and ``thickness``), or ``None``.
+        kept: ``(n_o, 2)`` the (order, polarization) entries of the ports that
+            keep their order as a pseudo-wave (`FloquetPort.allow_evanescent`),
+            or ``None`` without one. Static: `exterior_scalars` reads it.
     """
 
     face: FloquetFace
@@ -2190,6 +2200,7 @@ class SurfaceOrders:
     exterior: ExteriorScalars
     exterior_inputs: tuple[Any, ...]
     layers: tuple[Any, ...] | None = None
+    kept: np.ndarray | None = None
 
     @property
     def lossy(self) -> bool:
@@ -2246,6 +2257,9 @@ def order_table(
             tolerance=options.floquet_order_tolerance,
             cap=face.cap(options.order),
         )
+        truncation = _with_kept_orders(
+            face, ports, truncation, f, wave_vector, options.order
+        )
         orders = sort_orders([*truncation.orders, *(p.order for p in ports)])
         rows = face.rows(orders, f, wave_vector)
         frame = face.frame
@@ -2257,28 +2271,125 @@ def order_table(
         if face.stack is not None:
             face.stack.require_lengths()
             layers = (face.stack.values(f), np.asarray(face.stack.thickness))
+        kept_mask = kept_order_mask(orders, ports)
         exterior = exterior_scalars(
             np,
             *inputs[:-1],
             area=face.area,
             layers=None if layers is None else layers[0],
             thickness=None if layers is None else layers[1],
+            kept=kept_mask,
         )
-        kept = set(truncation.orders)
+        modelled = set(truncation.orders)
         out[surface] = SurfaceOrders(
             face=face,
             ports=ports,
             truncation=truncation,
             rows=rows,
-            modelled=np.array([o in kept for o in orders]),
+            modelled=np.array([o in modelled for o in orders]),
             lam=exterior.lam_in,
             infinite=exterior.infinite,
             impedance=exterior.z_ref,
             exterior=exterior,
             exterior_inputs=inputs,
             layers=layers,
+            kept=kept_mask,
         )
     return out
+
+
+def kept_order_mask(
+    orders: Sequence[tuple[int, int]], ports: Sequence[FloquetPort]
+) -> np.ndarray | None:
+    """``(len(orders), 2)`` bool of the kept (order, polarization) ports, or ``None``.
+
+    ``None`` when no port keeps its order (``allow_evanescent``); the columns
+    follow `POLARIZATIONS`.
+    """
+    if not any(p.allow_evanescent for p in ports):
+        return None
+    mask = np.zeros((len(orders), 2), bool)
+    for p in ports:
+        if p.allow_evanescent:
+            mask[list(orders).index(p.order), POLARIZATIONS.index(p.polarization)] = (
+                True
+            )
+    return mask
+
+
+def _with_kept_orders(  # noqa: PLR0917
+    face: FloquetFace,
+    ports: Sequence[FloquetPort],
+    truncation: Truncation,
+    frequency: np.ndarray,
+    wave_vector: Any,
+    order: int,
+) -> Truncation:
+    r"""``truncation`` extended by the orders of the ports that keep theirs.
+
+    A kept port's incident pseudo-wave must meet the order's exact
+    Dirichlet-to-Neumann value, so its order is modelled whatever the rule
+    kept. ``order`` is the element order the cap was computed at.
+
+    Raises:
+        NotImplementedError: A kept port on a face with layers beyond it.
+        ValueError: A kept order lies past the order cap, or the cap cut an
+            order that propagates (a kept face reads a wave the cut leaves
+            out of S); both name the face edge that resolves them.
+    """
+    kept = [p for p in ports if p.allow_evanescent]
+    if not kept:
+        return truncation
+    surface = face.surface
+    if face.stack is not None:
+        raise NotImplementedError(
+            f"FloquetPort {kept[0].name!r} on surface {surface!r} keeps its order "
+            "(allow_evanescent), but layers lie between the face and the "
+            "half-space behind it: a pseudo-wave is defined for a face in front "
+            "of one uniform medium. Declare it without allow_evanescent, or "
+            "put the face in the uniform medium."
+        )
+    past = sorted({p.order for p in kept if _past_cap(p.order, truncation.cap)})
+    propagating: list[Order] = []
+    if truncation.cut:
+        rows = face.rows(truncation.cut, frequency, wave_vector)
+        reach = rows.propagating.any(axis=(0, 2))
+        propagating = [o for o, hit in zip(truncation.cut, reach, strict=True) if hit]
+    if past or propagating:
+        wide = dataclasses.replace(
+            truncation,
+            orders=sort_orders({*truncation.orders, *past}),
+            cut=sort_orders({*truncation.cut, *propagating}),
+        )
+        edge = _resolving_edge(face, wide, order)
+        refine = (
+            f"refine the mesh of {surface!r} to triangles no longer than {edge:.3g} m"
+        )
+        shown = ", ".join(str(o) for o in (past or propagating)[:4])
+        if past:
+            raise ValueError(
+                f"FloquetPort on surface {surface!r} keeps order(s) {shown} "
+                f"(allow_evanescent), past the order cap |m| <= {truncation.cap[0]}, "
+                f"|n| <= {truncation.cap[1]} that the face mesh resolves: its "
+                f"pseudo-wave would be read on an unresolved projection. "
+                f"R{refine[1:]}, or declare only the orders within the cap."
+            )
+        raise ValueError(
+            f"Surface {surface!r} carries a port that keeps its order "
+            f"(allow_evanescent), and its order cap |m| <= {truncation.cap[0]}, "
+            f"|n| <= {truncation.cap[1]} cuts the propagating order(s) {shown}, "
+            f"whose power the kept ports would not account for. "
+            f"R{refine[1:]}."
+        )
+    extra = {p.order for p in kept} - set(truncation.orders)
+    return dataclasses.replace(
+        truncation, orders=sort_orders({*truncation.orders, *extra})
+    )
+
+
+def _past_cap(order: Order, cap: tuple[int, int]) -> bool:
+    """Whether ``order`` lies outside the cap box."""
+    return abs(order[0]) > cap[0] or abs(order[1]) > cap[1]
 
 
 def _resolving_edge(face: FloquetFace, truncation: Truncation, order: int) -> float:

@@ -19,6 +19,7 @@ import numpy as np
 
 from gfem import _codec, _progress
 from gfem._checks import is_traced
+from gfem._diffraction.outputs import refuse_kept_model
 from gfem._pytree import readonly, register_fields
 from gfem.errors import NonDifferentiableError
 
@@ -627,6 +628,12 @@ def cell_response(
         return model
 
     model0 = concrete(p0)
+    refuse_kept_model(
+        model0,
+        who,
+        "the table keeps the rows of S as the ports' propagating waves, and a "
+        "pseudo-wave is not one",
+    )
     sig0 = _signature(model0, freqs, None)
     if not sig0.ports:
         raise ValueError(

@@ -1773,7 +1773,12 @@ class DiffractionOrderResult:
         reads: ``(n_freq,)`` bool, where the port's row reads the order
             (:math:`\mathrm{Re}\,Y>0`): where it propagates, and in an
             absorbing medium wherever it carries power across the face.
-            ``None`` reads as `propagating`.
+            ``None`` reads as `propagating`. For a kept port
+            (``allow_evanescent``) it is True wherever :math:`\gamma\ne0`.
+        allow_evanescent: Whether the port keeps its order as a reciprocal
+            pseudo-wave (`gfem.FloquetPort`): its row and column read and
+            excite the order even where it is evanescent, and carry no power
+            there.
     """
 
     port: str
@@ -1788,10 +1793,25 @@ class DiffractionOrderResult:
     theta: np.ndarray
     phi: np.ndarray
     reads: np.ndarray | None = None
+    allow_evanescent: bool = False
+    #: ``(a1, a2, inward normal)`` of the face in its model's coordinates, m and
+    #: unit: static, read by `gfem.cascade` to refuse two faces of another
+    #: lattice or not facing each other. It is a field so that a pytree round
+    #: trip and ``dataclasses.replace`` keep it; the job codec never writes it
+    #: (a result read from a bundle holds ``None``).
+    _plane: tuple[tuple[float, ...], ...] | None = dataclasses.field(
+        default=None, repr=False
+    )
 
     def __post_init__(self) -> None:
-        """Hold the order as two ints."""
+        """Hold the order as two ints and the plane as tuples of floats."""
         object.__setattr__(self, "order", tuple(int(i) for i in self.order))
+        if self._plane is not None:
+            object.__setattr__(
+                self,
+                "_plane",
+                tuple(tuple(float(x) for x in row) for row in self._plane),
+            )
         if not is_traced(self.index):  # a traced medium gives a JAX scalar
             index = np.asarray(self.index)
             if index.ndim:
@@ -2142,6 +2162,17 @@ class NetworkParameters:
         # an attribute, because scikit-rf 1.x ignores the port_names keyword
         network.port_names = list(sub.ports)
         return network
+
+    def _renamed(self, names: Mapping[str, str]) -> NetworkParameters:
+        """The same network with the ports in ``names`` (old to new) renamed.
+
+        Rows, columns and ``z_ref`` are untouched; only the labels change.
+        """
+        return dataclasses.replace(
+            self,
+            ports=tuple(names.get(p, p) for p in self.ports),
+            excited=tuple(names.get(p, p) for p in self.excited),
+        )
 
     def _subnetwork(self, ports: tuple[str, ...], what: str) -> NetworkParameters:
         """The network of ``ports`` with the other ports terminated as solved.
@@ -3196,6 +3227,10 @@ class DrivenResult:
         `diffraction_orders`, the factor 1 where the port's row reads 0: where
         the order does not propagate, and in an absorbing medium where it
         carries no power), and `offsets` records the new distances.
+        A port that keeps a mode below cutoff (``allow_evanescent``, a wave
+        port or a Floquet port) takes no shift: its pseudo-wave would scale by
+        :math:`e^{\gamma\,\Delta d}` with :math:`\mathrm{Re}\,\gamma>0`,
+        a growing exponential, so only its own distance is accepted.
         A port not named keeps its plane. ``z_ref``, the kept fields,
         `port_modes` and `sweep` are unchanged.
 
@@ -3260,11 +3295,13 @@ class DrivenResult:
                     f"with_offsets: the offset of port {name!r} must be >= 0 m, "
                     f"got {distance}."
                 )
-            if (
-                name in self.port_modes
-                and self.port_modes[name].allow_evanescent
-                and (traced or is_traced(old[name]) or distance != old[name])
-            ):
+            kept = (
+                name in self.port_modes and self.port_modes[name].allow_evanescent
+            ) or (
+                name in self.diffraction_orders
+                and self.diffraction_orders[name].allow_evanescent
+            )
+            if kept and (traced or is_traced(old[name]) or distance != old[name]):
                 if traced or is_traced(old[name]):
                     raise NonDifferentiableError(
                         f"with_offsets: port {name!r} keeps a mode below cutoff "

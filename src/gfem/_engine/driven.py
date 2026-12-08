@@ -4739,6 +4739,8 @@ class DrivenRule:
                         np.nan,
                     ),
                     reads=np.asarray(table.exterior.reads[rows, o, p]),
+                    allow_evanescent=port.allow_evanescent,
+                    _plane=table.face.plane,
                 )
         return out
 
@@ -4794,6 +4796,7 @@ class DrivenRule:
             kappa = _floquet.in_plane_norm(
                 r.wave_vector @ frame[0], r.wave_vector @ frame[1], jnp
             )
+            kept = _floquet.kept_order_mask(orders, ports)
             scalars = exterior_scalars(
                 jnp,
                 kappa,
@@ -4803,6 +4806,7 @@ class DrivenRule:
                 mu,
                 mu if mu_n is None else mu_n,
                 area=face.area,
+                kept=kept,
             )
             for port in ports:
                 o = orders.index(port.order)
@@ -4823,6 +4827,8 @@ class DrivenRule:
                         jnp.where(r.propagating[:, o, p], r.phi[:, o], jnp.nan),
                     ),
                     reads=scalars.reads[:, o, p],
+                    allow_evanescent=port.allow_evanescent,
+                    _plane=face.plane,
                 )
         return out
 

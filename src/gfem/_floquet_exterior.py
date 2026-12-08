@@ -29,6 +29,22 @@ reference impedance. The Robin weight of the face is
 :math:`\sqrt{\varepsilon_t/\mu_t}` in a lossless medium and
 :math:`\gamma_0/(ik_0\mu_t)` in an absorbing one (complex values).
 
+A *kept* (order, polarization) entry (the ``kept`` mask) replaces the row and
+the load by the pseudo-wave of the reciprocal modal amplitude
+:math:`b=c\sqrt{AY/2}`, on the principal root wherever :math:`Y\ne0`:
+
+.. math::
+
+    e=\frac{2\lambda}{\sqrt{AY/2}},\quad r=\frac{\sqrt{AY/2}}{A}.
+
+Then :math:`r\,e/(2\lambda)=1/A` and the direct term stays 1, also where the
+order is evanescent (:math:`Y` imaginary, no power) or the medium absorbs
+(:math:`Y` complex); a join through a uniform spacer is exactly
+:math:`e^{-\gamma d}`, and S is reciprocal. Where :math:`Y>0` is real (a
+lossless propagating order) the values equal the plain ones to round-off. The
+reference impedance is :math:`1/Y` only there, and NaN elsewhere: a pseudo-wave
+is not a power wave of any real reference. At exact grazing the entry reads 0.
+
 The function is array-generic: the forward calls it with NumPy, and
 `exterior_jvp` differentiates it with ``jax.jvp`` along each real input, so no
 derivative is written by hand. Square roots and divisions are taken on safe
@@ -144,6 +160,9 @@ def dtn_lambda(
     safe = xp.where(infinite, 1.0, gamma)
     lam = xp.where(infinite, complex(np.inf, 0.0), -numerator / safe)
     return lam, infinite
+
+
+_EPS = float(np.finfo(float).eps)
 
 
 def reference_impedance(xp: Any, lam: Any, infinite: Any, k0: Any) -> tuple[Any, Any]:
@@ -317,6 +336,7 @@ def exterior_scalars(  # noqa: PLR0917
     area: Any,
     layers: Any = None,
     thickness: Any = None,
+    kept: Any = None,
 ) -> ExteriorScalars:
     r"""The exterior scalars of a face (see the module docstring).
 
@@ -336,13 +356,26 @@ def exterior_scalars(  # noqa: PLR0917
         thickness: ``(N,)`` the lengths, in the unit of ``kappa``, of the rest
             of the face layer and of the layers :math:`1..N-1`; the
             half-space medium has none. Required with ``layers``.
+        kept: ``(n_o, 2)`` a static boolean mask of the (order, polarization)
+            entries that are kept pseudo-waves (see the module docstring);
+            ``None`` or all False is the plain row and load, with the same
+            arrays bit for bit. Not combined with ``layers``.
 
     Raises:
         ValueError: ``layers`` and ``thickness`` do not come together, or
-            their lengths differ.
+            their lengths differ, or ``kept`` has a True entry with
+            ``layers``, or has another shape than ``(n_o, 2)``.
     """
     if (layers is None) != (thickness is None):
         raise ValueError("layers and thickness come together")
+    kept = None if kept is None else np.asarray(kept, bool)
+    if kept is not None:
+        if kept.shape != (np.shape(kappa)[1], 2):
+            raise ValueError(
+                f"kept has shape {kept.shape}, expected {(np.shape(kappa)[1], 2)}"
+            )
+        if layers is not None and kept.any():
+            raise ValueError("a kept order has no layers beyond its face")
     kappa = xp.asarray(kappa)
     n_f = kappa.shape[0]
 
@@ -373,6 +406,11 @@ def exterior_scalars(  # noqa: PLR0917
         load = xp.where(
             reads, 2 * xp.where(infinite, 0.0, lam) * xp.sqrt(2 * z / area + 0j), 0.0
         )
+        z_ref = xp.where(reads, z, xp.nan)
+        if kept is not None and kept.any():
+            row, load, z_ref, reads = _kept_pseudo_waves(
+                xp, kept, (lam, y, infinite, area), (row, load, z_ref, reads)
+            )
         return ExteriorScalars(
             gamma=gamma,
             gamma_s=gamma,
@@ -380,7 +418,7 @@ def exterior_scalars(  # noqa: PLR0917
             robin=robin,
             load=load,
             row=row,
-            z_ref=xp.where(reads, z, xp.nan),
+            z_ref=z_ref,
             direct=xp.ones(g2.shape) + 0j,
             reads=reads,
             propagating=xp.real(g2) < 0,
@@ -394,6 +432,41 @@ def exterior_scalars(  # noqa: PLR0917
         (g2, gamma, lam, slab, robin),
         layers,
         thickness,
+    )
+
+
+def _kept_pseudo_waves(
+    xp: Any, kept: Any, scalars: Any, plain: Any
+) -> tuple[Any, Any, Any, Any]:
+    r"""``plain`` with the kept entries replaced by their pseudo-wave values.
+
+    ``scalars`` is ``(lam, y, infinite, area)`` and ``plain`` is
+    ``(row, load, z_ref, reads)``. A kept entry reads wherever :math:`Y\ne0`
+    and :math:`\lambda` is finite, with the principal root throughout. Every
+    square root and quotient is taken on :math:`Y=1` where the entry is not
+    read, so no derivative is NaN there.
+    """
+    lam, y, infinite, area = scalars
+    row, load, z_ref, reads = plain
+    live = kept & ~infinite & (y != 0)
+    y_safe = xp.where(live, y, 1.0)
+    root = xp.sqrt(area * y_safe / 2 + 0j)
+    row_k = xp.where(live, root / area, 0.0)
+    load_k = xp.where(live, 2 * xp.where(infinite, 0.0, lam) / root, 0.0)
+    # A real reference impedance exists only where Y is real and positive. Y is
+    # real in exact arithmetic wherever lambda is real or imaginary (a lossless
+    # medium), but its imaginary part is computed through a complex division
+    # and products whose zero parts another platform's complex arithmetic may
+    # round to a few ulp of |Y|: a part within 8 eps |Y| (a few operations of
+    # one rounding each, doubled for the two parts) is that round-off, and a
+    # loss that small moves nothing a reference impedance is used for.
+    real = live & (xp.abs(xp.imag(y)) <= 8 * _EPS * xp.abs(y)) & (xp.real(y) > 0)
+    z_k = xp.where(real, 1 / y_safe, xp.nan)
+    return (
+        xp.where(kept, row_k, row),
+        xp.where(kept, load_k, load),
+        xp.where(kept, z_k, z_ref),
+        xp.where(kept, live, reads),
     )
 
 
@@ -502,6 +575,7 @@ def exterior_jvp(  # noqa: PLR0917
     thickness: Any = None,
     layer_tangents: tuple[Any, Any] | None = None,
     thickness_tangent: Any = None,
+    kept: Any = None,
 ) -> ExteriorTangent:
     r"""The derivative of `exterior_scalars` along one direction of its inputs.
 
@@ -526,6 +600,9 @@ def exterior_jvp(  # noqa: PLR0917
             Default zero.
         thickness_tangent: The direction in ``thickness``, a real length per
             layer. Default zero.
+        kept: ``(n_o, 2)`` the static mask of kept entries
+            (`exterior_scalars`); their pseudo-wave rows are analytic where
+            :math:`Y\ne0`, so the direction goes through them unchanged.
 
     Raises:
         NonDifferentiableError: A direction along the imaginary part of the
@@ -544,7 +621,7 @@ def exterior_jvp(  # noqa: PLR0917
         if stacked:
             extra = {"layers": (x[7], x[8]), "thickness": x[9]}
         out = exterior_scalars(
-            jnp, kappa, k0, eps_t, eps_n, mu_t, mu_n, area=area, **extra
+            jnp, kappa, k0, eps_t, eps_n, mu_t, mu_n, area=area, kept=kept, **extra
         )
         return ExteriorTangent(*(getattr(out, f) for f in ExteriorTangent._fields))
 

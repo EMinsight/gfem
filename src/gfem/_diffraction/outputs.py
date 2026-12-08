@@ -60,6 +60,9 @@ def floquet_ports(
     wave_vector_frequency: float | None = None,
     offset: float = 0.0,
     options: SolverOptions | None = None,
+    allow_evanescent: bool = False,
+    section: str | None = None,
+    facing: tuple[Model, str] | None = None,
 ) -> list[FloquetPort]:
     r"""A `gfem.FloquetPort` for every order that propagates behind a face.
 
@@ -84,6 +87,38 @@ def floquet_ports(
     ``floquet_order_tolerance`` of the solve): pass the options the problem
     is solved with.
 
+    With ``allow_evanescent=True`` the ports declare the solve's modelled set
+    on any face, a lossless one included, and every port keeps its order as a
+    reciprocal pseudo-wave (`gfem.FloquetPort`): an evanescent order is read
+    and excited too, so two cells can be joined through a spacer plane by plane
+    wave. The set is every order that propagates plus every one whose round
+    trip to the nearest scatterer, :math:`e^{-2\alpha d}`, exceeds
+    ``floquet_order_tolerance`` (:math:`d` the face's distance to it), within
+    the order cap. With :math:`A` the cell area, :math:`k` the wave number
+    behind the face and :math:`\alpha_\mathrm{max}=\ln(1/\text{tol})/(2d)`,
+    each face keeps
+
+    .. math::
+
+        n_o \approx \frac{A\,(\mathrm{Re}\,k^2+\alpha_\mathrm{max}^2)}{4\pi}
+
+    orders, and there are :math:`2n_o` ports, each one an excited column. Two
+    knobs set the count: the face's distance :math:`d` to the structure (a
+    face twice as far keeps about four times fewer evanescent orders) and
+    ``options.floquet_order_tolerance`` (the count grows as
+    :math:`\ln(1/\text{tol})^2`). A face at :math:`d=0` keeps every order of
+    the cap.
+
+    With ``section="gap"`` the ports of a kept face are named
+    ``"gap@1"`` ... ``"gap@N"`` instead, the ranks that `gfem.cascade` pairs
+    across a spacer: rank :math:`k` runs over the orders (sorted as above) and,
+    within an order, TE then TM. Pass the facing face as
+    ``facing=(other_model, "z_min")`` and both ends rank the union of the two
+    faces' sets, so ``gap@k`` is the same (order, polarization) on both. The
+    facing face is read under the same ``frequency``, ``wave_vector``,
+    ``wave_vector_frequency`` and ``options``. Without ``facing`` a face ranks
+    its own set, and `gfem.cascade` then refuses a pair whose sets differ.
+
     Where no order propagates (a total reflection), the specular order is
     declared all the same: a face without ports would be a perfect magnetic
     conductor, while the evanescent specular order keeps the decaying field
@@ -104,15 +139,25 @@ def floquet_ports(
             every port holds the one value, so the polarization pairs of an
             order share it and a coherent output reads them at one plane.
         options: The `gfem.SolverOptions` of the solve, read only behind an
-            absorbing medium, for the orders it models; ``None`` takes the
-            defaults.
+            absorbing medium or with ``allow_evanescent``, for the orders it
+            models; ``None`` takes the defaults.
+        allow_evanescent: Declare the solve's modelled set, every port kept
+            as a pseudo-wave (see above). It takes no offset.
+        section: The name of the spacer section these ports end, so that the
+            ports read ``"{section}@{k}"``. Needs ``allow_evanescent=True``.
+        facing: The model and the surface of the face across the spacer, whose
+            declared orders join this face's. Needs ``section``.
 
     Returns:
         The ports, for ``model.replace(ports=[...])``.
 
     Raises:
         ValueError: ``wave_vector_frequency`` without ``wave_vector``, or not
-            a positive frequency; a wave vector of another shape; and what
+            a positive frequency; a wave vector of another shape; a nonzero
+            ``offset`` with ``allow_evanescent``; ``section`` without
+            ``allow_evanescent``, or ``facing`` without ``section``; an order
+            of the union past this face's order cap (the message names the
+            longest face edge that resolves it); and what
             `gfem.Model.propagating_orders` raises.
         NonDifferentiableError: An argument but ``offset`` is traced by JAX.
     """
@@ -143,9 +188,67 @@ def floquet_ports(
         "the Floquet ports it returns are part of the model, fixed while JAX "
         "differentiates",
     )
+    if section is not None and not allow_evanescent:
+        raise ValueError(
+            f"{who}: section={section!r} names the ports of a kept face, which "
+            "needs allow_evanescent=True."
+        )
+    if facing is not None and section is None:
+        raise ValueError(f"{who}: facing joins the ranks of a section; give section.")
+    found = _declared_orders(
+        model, surface, f, wave_vector, wave_vector_frequency, options, allow_evanescent
+    )
+    if facing is not None:
+        other, other_surface = facing
+        check_medium_fixed(
+            other._face(other_surface, who),  # noqa: SLF001
+            who,
+            "the Floquet ports it returns are part of the model, fixed while JAX "
+            "differentiates",
+        )
+        found |= _declared_orders(
+            other,
+            other_surface,
+            f,
+            wave_vector,
+            wave_vector_frequency,
+            options,
+            allow_evanescent,
+        )
+        _check_union_within_cap(model._face(surface, who), surface, found, options)  # noqa: SLF001
+    if not found:
+        # a face with no port is PMC: the specular pair keeps it a Floquet face
+        # carrying the evanescent field of a total reflection
+        found = {(0, 0)}
+    pols: tuple[Literal["TE", "TM"], ...] = ("TE", "TM")
+    pairs = [(o, pol) for o in sort_orders(found) for pol in pols]
+    return [
+        FloquetPort(
+            f"{surface} ({m}, {n}) {pol}" if section is None else f"{section}@{rank}",
+            surface,
+            order=(m, n),
+            polarization=pol,
+            offset=offset,
+            allow_evanescent=allow_evanescent,
+        )
+        for rank, ((m, n), pol) in enumerate(pairs, 1)
+    ]
+
+
+def _declared_orders(  # noqa: PLR0917
+    model: Model,
+    surface: str,
+    f: np.ndarray,
+    wave_vector: ArrayLike | None,
+    wave_vector_frequency: float | None,
+    options: SolverOptions | None,
+    allow_evanescent: bool,
+) -> set[tuple[int, int]]:
+    """The orders `floquet_ports` declares behind ``surface``, before the fallback."""
+    who = "floquet_ports"
     found: set[tuple[int, int]] = set()
     face = model._face(surface, who)  # noqa: SLF001
-    modelled = _modelled_finder(face, f, options)
+    modelled = _modelled_finder(face, f, options, allow_evanescent)
     if wave_vector is None:
         found |= set(model.propagating_orders(surface, f))
         found |= modelled(None)
@@ -174,36 +277,53 @@ def floquet_ports(
                         )
                     )
                 found |= modelled(w[None] * (f[:, None] / f0))
-    if not found:
-        # a face with no port is PMC: the specular pair keeps it a Floquet face
-        # carrying the evanescent field of a total reflection
-        found = {(0, 0)}
-    return [
-        FloquetPort(
-            f"{surface} ({m}, {n}) {pol}",
-            surface,
-            order=(m, n),
-            polarization=pol,
-            offset=offset,
-        )
-        for m, n in sort_orders(found)
-        for pol in ("TE", "TM")
-    ]
+    return found
 
 
-def _modelled_finder(face: Any, f: np.ndarray, options: Any) -> Any:
+def _check_union_within_cap(
+    face: Any, surface: str, union: set[tuple[int, int]], options: Any
+) -> None:
+    """Refuse an order of ``union`` past the face's order cap, naming the edge."""
+    from gfem._floquet import (
+        Truncation,
+        _past_cap,
+        _resolving_edge,
+        sort_orders,
+    )
+    from gfem.options import SolverOptions
+
+    order = (SolverOptions() if options is None else options).order
+    cap = face.cap(order)
+    past = sorted(o for o in union if _past_cap(o, cap))
+    if not past:
+        return
+    wide = Truncation(sort_orders(union), cap, (), math.nan)
+    edge = _resolving_edge(face, wide, order)
+    shown = ", ".join(str(o) for o in past[:4])
+    raise ValueError(
+        f"floquet_ports: the union with the facing face holds order(s) {shown}, "
+        f"past the order cap |m| <= {cap[0]}, |n| <= {cap[1]} that the mesh of "
+        f"{surface!r} resolves: refine it to triangles no longer than "
+        f"{edge:.3g} m, or give the facing face a coarser set."
+    )
+
+
+def _modelled_finder(
+    face: Any, f: np.ndarray, options: Any, allow_evanescent: bool = False
+) -> Any:
     """``wave_vector -> orders`` the solve models behind ``face``; none if lossless.
 
     Behind a lossless medium only the propagating orders carry power, and
     `gfem.Model.propagating_orders` finds them; behind an absorbing medium or
     behind layers, where an order guided in a layer or frustrated across a gap
     carries power the half-space medium cannot, the modelled orders do, as
-    `gfem._floquet.modelled_orders` truncates them.
+    `gfem._floquet.modelled_orders` truncates them, and so does a face whose
+    ports keep their orders (``allow_evanescent``).
     """
     from gfem._floquet import modelled_orders
     from gfem.options import SolverOptions
 
-    if not (face.exterior_may_absorb or face.stack is not None):
+    if not (allow_evanescent or face.exterior_may_absorb or face.stack is not None):
         return lambda _w: set()
     options = SolverOptions() if options is None else options
 
@@ -593,6 +713,94 @@ def _combos(
     return ((1.0, label),), JONES_ORDER, True
 
 
+def kept_ports(cell: Cell) -> tuple[str, ...]:
+    """The result's Floquet ports that keep their order (``allow_evanescent``)."""
+    return tuple(n for n in cell.floquet if cell.info[n].allow_evanescent)
+
+
+def refuse_kept(cell: Cell, why: str) -> None:
+    """Raise if a Floquet port of the result keeps its order.
+
+    Raises:
+        ValueError: A port has ``allow_evanescent``; ``why`` says what the
+            output needs instead.
+    """
+    kept = kept_ports(cell)
+    if kept:
+        raise ValueError(
+            f"{cell.who}: Floquet port {kept[0]!r} keeps its order "
+            f"(allow_evanescent), which reads a pseudo-wave where the order "
+            f"does not propagate; {why}. Build the ports without "
+            "allow_evanescent for this output."
+        )
+
+
+def refuse_kept_model(model: Any, who: str, why: str) -> None:
+    """Raise if a Floquet port of ``model`` keeps its order (``allow_evanescent``).
+
+    Raises:
+        ValueError: A port has ``allow_evanescent``; ``why`` says what the
+            function needs instead.
+    """
+    from gfem._boundaries import FloquetPort
+
+    for port in model.ports:
+        if isinstance(port, FloquetPort) and port.allow_evanescent:
+            raise ValueError(
+                f"{who}: Floquet port {port.name!r} keeps its order "
+                f"(allow_evanescent), which reads a pseudo-wave where the order "
+                f"does not propagate; {why}. Build the ports without "
+                "allow_evanescent for this function."
+            )
+
+
+def _check_kept_power(cell: Cell) -> None:
+    r"""Raise for a kept port on an absorbing face: :math:`|b|^2` is not its power."""
+    for name in kept_ports(cell):
+        surface = cell.info[name].surface
+        if cell.face(surface).exterior_may_absorb:
+            raise ValueError(
+                f"{cell.who}: Floquet port {name!r} keeps its order "
+                f"(allow_evanescent) on {surface!r}, behind a medium that "
+                "absorbs: there the order's power is not the squared "
+                "modulus of its pseudo-wave, so R, T and A would not be "
+                "powers. Build the ports on this face without "
+                "allow_evanescent, or read the S-parameters."
+            )
+
+
+def power_mask(cell: Cell, result: Any, names: Sequence[str]) -> jax.Array | None:
+    """``(n_freq, len(names))`` bool: where each row carries power, else ``None``.
+
+    A kept row counts only where its order propagates; the others count
+    wherever they are read. ``None`` when no named port is kept.
+    """
+    kept = [n in cell.info and cell.info[n].allow_evanescent for n in names]
+    if not any(kept):
+        return None
+    columns = [
+        jnp.asarray(result.diffraction_orders[n].propagating)
+        if k
+        else jnp.ones(cell.frequency.shape, bool)
+        for n, k in zip(names, kept, strict=True)
+    ]
+    return jnp.stack(columns, axis=-1)
+
+
+def circular_power(b: jax.Array, keep: jax.Array | None, u: Any) -> jax.Array:
+    r"""Circular powers :math:`|b\overline{U}|^2` of the linear amplitudes ``b``.
+
+    Each linear column is masked with its own propagating flag ``keep``
+    (``(n_freq, 2)``, ``None`` for none) before the transform: the two
+    polarizations of one order need not agree (a uniaxial face), and a circular
+    amplitude mixes them, so masking after it would count a kept evanescent
+    column through the other one.
+    """
+    if keep is not None:
+        b = jnp.where(keep, b, 0.0)
+    return jnp.abs(b @ jnp.conj(u)) ** 2
+
+
 def incidence_of(
     cell: Cell,
     surface: str,
@@ -651,9 +859,39 @@ def incidence_of(
                 "Driven.excite."
             )
         columns[pol] = cell.s.excited.index(name)
+        _check_incident_propagates(cell, name)
     if coherent:
         check_offsets(cell, surface, order)
     return Incident(surface, order, label, combos, columns)
+
+
+def _check_incident_propagates(cell: Cell, name: str) -> None:
+    """Raise unless a kept incident order propagates at every grid frequency."""
+    d = cell.info[name]
+    if not d.allow_evanescent:
+        return
+    for r in cell.results:
+        propagating = r.diffraction_orders[name].propagating
+        if is_traced(propagating):
+            raise NonDifferentiableError(
+                f"{cell.who}: Floquet port {name!r} keeps its order "
+                "(allow_evanescent), and whether the incident order propagates "
+                "at every frequency cannot be checked on a wave vector traced "
+                "by JAX. Keep the wave vector fixed, or build the port without "
+                "allow_evanescent."
+            )
+        bad = np.flatnonzero(~np.asarray(propagating, bool))
+        if bad.size:
+            freqs = _runs([int(i) for i in bad], cell.frequency)
+            raise ValueError(
+                f"{cell.who}: Floquet port {name!r} (order {d.order}, "
+                f"{d.polarization} on {d.surface!r}) keeps its order "
+                f"(allow_evanescent), and the order does not propagate at "
+                f"{freqs}: a wave incident through an evanescent order carries "
+                "no power, so the efficiencies and the balance are not defined "
+                "there. Incide through an order that propagates at every "
+                "frequency, or narrow the frequency grid."
+            )
 
 
 def check_surface(cell: Cell, surface: str) -> None:
@@ -903,9 +1141,15 @@ def efficiencies(
     :math:`b = U_{h_\mathrm{out}}^\dagger (b_\mathrm{TM}, b_\mathrm{TE})`.
 
     No completeness is needed: a propagating order without a port is not a
-    row. A sequence of results (an angle sweep) is stacked on a leading axis.
-    Differentiable through S; the polarization, orders and basis are
-    constants, and a traced Jones pair raises.
+    row. A port that keeps its order (``allow_evanescent``) is a row that
+    counts only at the frequencies where its order propagates,
+    :math:`\mathrm{Re}\,\gamma^2<0`, and reads 0 elsewhere, so a block of kept
+    ports gives the efficiencies of the plain block. The incident order must
+    propagate at every grid frequency, and a kept port on an absorbing face,
+    where :math:`|b|^2` is not a power, is refused. A sequence of results (an
+    angle sweep) is stacked on a leading axis. Differentiable through S; the
+    polarization, orders and basis are constants, and a traced Jones pair
+    raises.
 
     Args:
         result: A `gfem.DrivenResult` of a model with Floquet ports, or a
@@ -927,11 +1171,16 @@ def efficiencies(
         ValueError: An invalid ``polarization`` or ``basis``, a missing or
             unexcited Floquet port, ports at different offsets where they
             combine, a ``model`` that is not the solved one, an empty or
-            inconsistent sequence.
-        NonDifferentiableError: ``polarization`` is traced.
+            inconsistent sequence; a kept port (``allow_evanescent``) on an
+            absorbing face, or an incident kept order that does not propagate
+            at every frequency.
+        NonDifferentiableError: ``polarization`` is traced, or the incident
+            order is a kept one (``allow_evanescent``) on a wave vector traced
+            by JAX, so that whether it propagates cannot be checked.
     """
     who = "efficiencies"
     cell = cell_of(result, model, who)
+    _check_kept_power(cell)
     order = check_order(order, who)
     if basis not in ("linear", "circular"):
         raise ValueError(f"{who}: basis must be 'linear' or 'circular', got {basis!r}.")
@@ -963,18 +1212,17 @@ def efficiencies(
         for w, col in inc.columns_of(r.s.values):
             if basis == "linear":
                 part = jnp.abs(col[:, f_idx]) ** 2
+                keep = power_mask(cell, r, cell.floquet)
+                if keep is not None:
+                    part = jnp.where(keep, part, 0.0)
             else:
                 parts = []
                 for s, o in groups:
-                    b = jnp.stack(
-                        [
-                            col[:, cell.s.ports.index(cell.port(s, o, "TM"))],
-                            col[:, cell.s.ports.index(cell.port(s, o, "TE"))],
-                        ],
-                        axis=-1,
-                    )
-                    circ = b @ jnp.conj(unitary(cell.h_out(s)))
-                    parts.append(jnp.abs(circ) ** 2)
+                    names = [str(cell.port(s, o, p)) for p in ("TM", "TE")]
+                    b = jnp.stack([col[:, cell.s.ports.index(n)] for n in names], -1)
+                    keep = power_mask(cell, r, names)
+                    power = circular_power(b, keep, unitary(cell.h_out(s)))
+                    parts.append(power)
                 part = jnp.concatenate(parts, axis=-1)
             total = total + w * part
         per.append(total)
@@ -1006,6 +1254,13 @@ def power_balance(
 
     exactly. ``"unpolarized"`` averages the totals of TE and TM.
 
+    A Floquet port that keeps its order (``allow_evanescent``) contributes
+    :math:`|S|^2` only at the frequencies where its order propagates
+    (:math:`\mathrm{Re}\,\gamma^2<0`) and 0 elsewhere, so a block of kept ports
+    gives the balance of the plain block. The incident order must propagate at
+    every grid frequency, and a kept port on an absorbing face, where
+    :math:`|b|^2` is not a power, is refused (both name ``allow_evanescent``).
+
     The balance is complete only if every propagating order has ports: the
     power of an order without a port is missing from S and would count as
     absorbed. So at every frequency, at the Bloch wave vector recovered from
@@ -1033,12 +1288,16 @@ def power_balance(
         TypeError: As for `efficiencies`.
         ValueError: As for `efficiencies`, a propagating (order,
             polarization) without a Floquet port (behind an absorbing medium,
-            a modelled one), and a nonzero or traced port offset on a surface
-            behind an absorbing medium.
+            a modelled one), a nonzero or traced port offset on a surface
+            behind an absorbing medium, a kept port (``allow_evanescent``) on
+            an absorbing face, and an incident kept order that does not
+            propagate at every frequency.
         NonDifferentiableError: ``polarization`` is traced; behind an
             absorbing medium or layers, the modelled orders follow a value
             traced by JAX (the wave vector, the frequency, the half-space
             medium or an exterior plane), so the result does not hold them.
+            An incident kept order (``allow_evanescent``) on a wave vector
+            traced by JAX, so that whether it propagates cannot be checked.
 
     Under `jax.jit` with traced diffraction orders (a traced wave vector, or a
     result passed in as an argument) or a traced half-space medium, the
@@ -1087,9 +1346,18 @@ def balance_of(
     polarization: Any,
     model: Model,
     order: Any = (0, 0),
+    kept_rows: bool = True,
 ) -> PowerBalance:
-    """`power_balance` whose messages name the calling function ``who``."""
+    """`power_balance` whose messages name the calling function ``who``.
+
+    With ``kept_rows=False`` a result with kept Floquet ports is refused.
+    """
     cell = cell_of(result, model, who)
+    if not kept_rows:
+        refuse_kept(
+            cell, "its rows do not carry power where the order does not propagate"
+        )
+    _check_kept_power(cell)
     order = check_order(order, who)
     inc = incidence_of(cell, surface, polarization, order)
     _check_lossy_offsets(cell)
@@ -1116,9 +1384,12 @@ def balance_of(
     ]
     per = []
     for r in cell.results:
+        keep = power_mask(cell, r, ports)
         refl = trans = coup = 0.0
         for w, col in inc.columns_of(r.s.values):
             p = jnp.abs(col) ** 2
+            if keep is not None:
+                p = jnp.where(keep, p, 0.0)
             refl = refl + w * p[:, on].sum(axis=1)
             trans = trans + w * p[:, off].sum(axis=1)
             coup = coup + w * p[:, coupled_idx].sum(axis=1)
@@ -1294,7 +1565,11 @@ def jones(
 
     Both polarizations of each order need a Floquet port, and both incident
     columns must be excited. The block of an outgoing order that is
-    evanescent at a frequency reads 0 there. A sequence of results (an angle
+    evanescent at a frequency reads 0 there. A port that keeps its order
+    (``allow_evanescent``) reads the pseudo-wave amplitude of the order
+    (:math:`\sqrt{AY/2}/A`, the reciprocal reading): where the order does not
+    propagate the block is that amplitude, not a power, and :math:`|J|^2` is not
+    an efficiency (use `efficiencies` for powers). A sequence of results (an angle
     sweep) is stacked on a leading axis. Differentiable through S.
 
     Args:

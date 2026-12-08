@@ -291,8 +291,6 @@ active_reflection = scan["feed", "feed"][0]
 - A Floquet row's reference impedance is the order's wave impedance,
   $\eta / \cos\theta$ for TE and $\eta \cos\theta$ for TM, NaN where it does
   not propagate (`scan.z_ref`).
-- `to_touchstone(path, z0=50.0)` renormalizes to 50 Ω; `scan.to_xarray()` keeps S
-  as solved.
 
 ## Behind the face
 
@@ -317,10 +315,11 @@ k_te = uniaxial.bloch_wave_vector(
 
 - An absorbing medium (`tan_delta`, `conductivity`, complex $\varepsilon$, a
   permittivity law) has ports you read, never excite; $|S|^2$ is the power
-  entering it.
+  entering it. A kept order ({doc}`periodic-stacks`) is the exception: it
+  can be excited there.
 - A `background=` with an interface beyond a face is that face's exterior; ports
-  report in its outermost layer, where it begins. The face's region must equal
-  the layer it lies in.
+  report in its outermost layer. The face's region must equal the layer it
+  lies in.
 - TE and TM see different indices in a uniaxial medium: `bloch_wave_vector`
   needs `polarization=`.
 

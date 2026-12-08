@@ -109,6 +109,7 @@ recipes/line-and-surface-currents
 
 recipes/far-field
 recipes/far-field-over-a-stack
+recipes/periodic-stacks
 recipes/optical-force
 recipes/vortex-beam-torque
 ```

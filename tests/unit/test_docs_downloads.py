@@ -61,6 +61,7 @@ OWN_DATA = {
     "recipes/metasurface-from-cells": {"ridge_cell.msh", "ridge_response.json"},
     "recipes/metasurface-second-harmonic": {"grating_cell.msh"},
     "recipes/optical-force": {"cavity.msh"},
+    "recipes/periodic-stacks": {"lower_cell.msh", "upper_cell.msh"},
     "recipes/perfectly-matched-layer": {"disk.msh", "grating_cell.msh", "strip.msh"},
     "recipes/periodic-cell": {"bragg_cell.msh", "line_cell.msh"},
     "recipes/prepare-a-mesh": {"chip.msh", "coax.msh", "my_line.msh"},
