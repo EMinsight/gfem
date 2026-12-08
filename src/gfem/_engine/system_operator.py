@@ -92,6 +92,8 @@ from gfem._linalg import (
 )
 from gfem._linalg.base import free_mask
 from gfem._linalg.gauge import GaugedHandle, GaugedPieces
+from gfem._linalg.krylov_handle import KrylovHandle
+from gfem._linalg.krylov_update import KrylovUpdate
 from gfem._linalg.pieces import (
     AssembledPieces,
     FixedPart,
@@ -164,6 +166,24 @@ class FixedPieces:
                 FixedPart(self.store, piece.name, digest.hexdigest(), piece.integrand)
             )
         return integrands, fixed
+
+
+def _in_the_operator(base: Handle, term: LowRankTerm) -> bool:
+    """Whether ``term`` goes inside ``base``'s Krylov operator, not by Woodbury.
+
+    Woodbury solves ``A⁻¹ U``: ``p`` more Krylov columns per handle, most of a
+    wave-port sweep's. A one-process complex GMRES base takes ``U C Vᵀ`` in its
+    matvec instead, with the preconditioner of ``A``, and solves the excitation
+    columns only. A term with an infinite or row-scaled shift (a Floquet order
+    near grazing) stays in the capacitance, where a huge shift is exact, not in
+    GMRES's operator.
+    """
+    return (
+        isinstance(base, KrylovHandle)
+        and base.takes_update
+        and term.infinite is None
+        and not term.row_scaled
+    )
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -653,9 +673,10 @@ class SystemOperator:
     def _system_handle(self, base: Handle, omega: float, *, borrow: bool) -> Handle:
         """A handle of ``A(ω) + W(ω)`` from a handle ``base`` of ``A(ω)``.
 
-        ``base`` itself without port surfaces; otherwise a Woodbury update that
-        owns ``base`` or ``borrow``s it. Under a gauge ``base`` is the gauged
-        piece sum's, wrapped first in a `GaugedHandle` (that owns or borrows
+        ``base`` itself without port surfaces; otherwise an update that owns
+        ``base`` or ``borrow``s it: inside the Krylov operator for a one-process
+        GMRES base (`_in_the_operator`), else Woodbury. Under a gauge ``base`` is
+        the gauged piece sum's, wrapped first in a `GaugedHandle` (that owns or borrows
         it) at ω's scaling: the Woodbury update stays in the driven space.
         """
         if self._gauge is not None:
@@ -673,6 +694,10 @@ class SystemOperator:
         if not self.surfaces:
             return base
         term = self.corrections(omega)
+        if _in_the_operator(base, term):
+            return KrylovUpdate(
+                base, term.left, term.coefficients, right=term.right, borrow=borrow
+            )
         return low_rank_update(
             base,
             term.left,

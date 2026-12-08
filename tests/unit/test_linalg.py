@@ -26,6 +26,7 @@ from gfem._linalg import (
     prepare,
 )
 from gfem._linalg.gmres import Gmres
+from gfem._linalg.krylov_update import KrylovUpdate
 from gfem._linalg.pieces import AssembledPieces, Pieces, PieceSum
 
 
@@ -1319,3 +1320,165 @@ def test_a_complex_matrix_needs_general():
     a, _ = _nonsymmetric(True)
     with pytest.raises(ValueError, match="general=True"):
         factorize(a)
+
+
+# --- low-rank updates inside the Krylov operator ----------------------------------
+
+
+def _preconditioned(handle, free, update):
+    """``P (A + U C Vᵀ)`` on the free DOFs, dense, and ``A + U C Vᵀ`` there.
+
+    ``P`` is the held preconditioner applied to the unit vectors; ``update`` is
+    the dense update (zero for none).
+    """
+    n = handle.ndof
+    M = (handle.apply(np.eye(n)) + update)[np.ix_(free, free)]
+    pre = handle._preconditioner.mat
+    vec, img = (
+        ngs.la.CreateVVector(n, complex=True),
+        ngs.la.CreateVVector(n, complex=True),
+    )
+    P = np.zeros((n, n), complex)
+    for j in range(n):
+        vec[:] = 0
+        vec.FV().NumPy()[j] = 1
+        img.data = pre * vec
+        P[:, j] = img.FV().NumPy()
+    return P[np.ix_(free, free)] @ M, M
+
+
+def _krylov_base(built, tolerance=1e-10, shift=1 - 2j, order=2):
+    op, space = _laplace(built, complex_valued=True, shift=shift, order=order)
+    base = prepare(
+        op, symmetry="complex_symmetric", kind="bddc_gmres", tolerance=tolerance
+    )
+    return base, space
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+@pytest.mark.parametrize("general", [False, True])
+def test_a_krylov_update_solves_a_plus_u_c_vt(built, general, transpose):
+    tolerance = 1e-10
+    base, space = _krylov_base(built, tolerance)
+    rng = np.random.default_rng(41)
+    U, C, free = _update(space, rng, p=3)
+    if general:
+        V, _, _ = _update(space, rng, p=3)
+    else:
+        V, C = U, C + C.T  # a wave port's complex symmetric U C Uᵀ
+    # an update of the size of A, so A + W is well conditioned and still felt
+    dense = U @ C @ V.T
+    C = (
+        C
+        * np.linalg.norm(base.apply(np.eye(space.ndof))[np.ix_(free, free)], 2)
+        / (np.linalg.norm(dense, 2))
+    )
+    handle = KrylovUpdate(base, U, C, right=V if general else None, borrow=True)
+    dense = U @ C @ V.T
+    PM, M = _preconditioned(base, free, dense)
+    if transpose:
+        M = M.T
+    B = rng.standard_normal((space.ndof, 3)) + 1j * rng.standard_normal((space.ndof, 3))
+    X, its = handle.solve_counted(B, transpose=transpose)
+    assert len(its) == 3
+    want = np.linalg.solve(M, B[free])
+    # GMRES stops each column at |P r| <= tau |P b| (cold, from x = 0), so the
+    # error is at most |(P M)^-1| tau |P b| <= cond(P M) tau |x| (2-norm; the
+    # reference's own round-off, eps cond(M), is 1e-14 and below). The
+    # transposed system has the same P M up to the symmetric base's own
+    # transpose, and its condition is read off the forward one.
+    kappa = np.linalg.cond(PM)
+    assert kappa * tolerance < 1e-4  # the bound below is a real check
+    err = np.linalg.norm(X[free] - want, axis=0)
+    assert np.all(err <= kappa * tolerance * np.linalg.norm(want, axis=0))
+    np.testing.assert_array_equal(X[~free], 0)
+    # the product is the sum's
+    applied = handle.apply(X, transpose=transpose)
+    reference = (
+        base.apply(X, transpose=transpose)
+        + ((V @ C.T @ U.T) if transpose else dense) @ X
+    )
+    # the same sums of products in one order: round-off only
+    np.testing.assert_allclose(
+        applied, reference, rtol=0, atol=1e-13 * np.abs(reference).max()
+    )
+
+
+def test_a_krylov_update_borrows_or_owns_its_base(built):
+    base, space = _krylov_base(built)
+    rng = np.random.default_rng(42)
+    U, C, _ = _update(space, rng)
+    b = rng.standard_normal(space.ndof) + 0j
+    x = base.solve(b)
+    borrowing = KrylovUpdate(base, U / space.ndof, C, borrow=True)
+    borrowing.solve(b)
+    assert borrowing.nbytes > base.nbytes
+    borrowing.free()
+    assert borrowing.nbytes == 0
+    with pytest.raises(RuntimeError, match="freed"):
+        borrowing.solve(b)
+    # the base is usable, and its solve is untouched by the update that ended
+    np.testing.assert_array_equal(base.solve(b), x)
+    owning = KrylovUpdate(base, U / space.ndof, C)
+    owning.free()
+    with pytest.raises(RuntimeError, match="freed"):
+        base.solve(b)
+
+
+def test_a_krylov_update_leaves_the_bare_handles_solve_unchanged(built):
+    base, space = _krylov_base(built)
+    rng = np.random.default_rng(43)
+    U, C, _ = _update(space, rng)
+    B = rng.standard_normal((space.ndof, 2)) + 0j
+    before = base.solve_counted(B)
+    KrylovUpdate(base, U / space.ndof, C, borrow=True).solve(B)
+    # same calls on the same preconditioner: bit for bit
+    after = base.solve_counted(B)
+    np.testing.assert_array_equal(after[0], before[0])
+    assert after[1] == before[1]
+    assert base._update is None
+
+
+def test_a_krylov_update_refuses_a_hermitian_or_real_base(built):
+    op, space = _laplace(built, complex_valued=True, shift=1.0)
+    U, C, _ = _update(space, np.random.default_rng(44))
+    hermitian = prepare(op, symmetry="hermitian", kind="bddc_gmres")
+    with pytest.raises(ValueError, match="complex GMRES"):
+        KrylovUpdate(hermitian, U, C)
+    op, space = _laplace(built, complex_valued=False, shift=1.0)
+    real = prepare(op, symmetry="symmetric", kind="bddc_gmres")
+    with pytest.raises(ValueError, match="complex GMRES"):
+        KrylovUpdate(real, U.real, C.real)
+
+
+def test_a_krylov_update_warm_start_and_caps_follow_the_base(built):
+    tolerance = 1e-8
+    base, space = _krylov_base(built, tolerance)
+    rng = np.random.default_rng(45)
+    U, C, free = _update(space, rng, p=2)
+    U, C = U / np.sqrt(space.ndof), C + C.T
+    handle = KrylovUpdate(base, U, C, borrow=True)
+    B = rng.standard_normal((space.ndof, 2)) + 0j
+    X, cold = handle.solve_counted(B)
+    # a warm start from the solution: the stopping test is |P b|-relative, so
+    # a good guess stops at once; and the bad-guess test reads A + W
+    again, warm = handle.solve_counted(B, x0=X)
+    assert max(warm) < min(cold)
+    PM, _ = _preconditioned(base, free, U @ C @ U.T)
+    kappa = np.linalg.cond(PM)
+    # both solves are within kappa tau |x| of the truth, so of each other
+    scale = np.linalg.norm(X, axis=0)
+    assert np.all(np.linalg.norm(again - X, axis=0) <= 2 * kappa * tolerance * scale)
+    # a refactorization keeps the preconditioner; the update is the next solve's
+    op, _ = _laplace(built, complex_valued=True, shift=1.1 - 2j)
+    base.refactorize(op, sweep=True)
+    Y, _ = handle.solve_counted(B, x0=X)
+    PM2, M2 = _preconditioned(base, free, U @ C @ U.T)
+    want = np.linalg.solve(M2, B[free])
+    kappa2 = np.linalg.cond(PM2)
+    # a reused preconditioner solves to REUSED_TOLERANCE tau, a column that
+    # caps rebuilds and ends at tau: bounded by the larger
+    assert np.all(
+        np.linalg.norm(Y[free] - want, axis=0)
+        <= kappa2 * tolerance * np.linalg.norm(want, axis=0)
+    )
