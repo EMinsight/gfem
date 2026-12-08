@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 
+from gfem import _symmetry
 from gfem._boundaries import WavePort, offset_free
 from gfem._domain import physics_of
 from gfem._materials import Material, MaterialField, PermittivityLaw
@@ -61,6 +62,10 @@ class LineSection:
         cells: ``(n_seg,)`` the area element (a row of
             `gfem.Mesh.volume_elements`) behind each segment, the owner of its
             material values.
+        symmetry_planes: The model's symmetry planes that cut the line (their
+            normals are not along ``normal``), each with the side the mesh
+            keeps; ``()`` without. The line is the meshed part of the full
+            line, whose images number ``images``.
     """
 
     port: WavePort
@@ -79,12 +84,18 @@ class LineSection:
     laws: tuple[tuple[str, PermittivityLaw], ...] = ()
     law_index: np.ndarray | None = None
     cells: np.ndarray | None = None
+    symmetry_planes: tuple = ()
 
     #: A line port has no impedance edges (the sweep's slow-wave bound).
     impedance_terms = ()
     #: Nor a perfectly matched layer: a 2D model refuses one.
     layer = None
     stretch = None
+
+    @property
+    def images(self) -> int:
+        """The copies that make the full line: ``2**n`` for ``n`` planes."""
+        return 2 ** len(self.symmetry_planes)
 
     @property
     def normal(self) -> np.ndarray:
@@ -263,6 +274,7 @@ def line_section(
         laws=laws,
         law_index=law_index if laws else None,
         cells=cells,
+        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), normal),
     )
 
 
@@ -391,6 +403,9 @@ def line_section_key(model: Model, port: WavePort) -> str:
         tuple(map(offset_free, model.ports)),
     )
     add(tuple(b for b in model.boundaries if physics_of(b) == "em"))
+    # what the section carries of the planes; nothing, for a model without
+    if model.symmetry_planes:
+        add("symmetry", _symmetry.sided(model))
     nb = topology.surface_neighbours[mesh.elements(port.surface)]
     cells = np.unique(nb[(nb >= 0) & domain.active[np.maximum(nb, 0)]])
     names = _region_names(model)

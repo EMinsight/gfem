@@ -87,7 +87,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
-from gfem import _mpi, _petsc, _timing
+from gfem import _mpi, _petsc, _symmetry, _timing
 from gfem._adjoint.solve_vjp import adjoint_tolerance
 from gfem._boundaries import (
     FloquetPort,
@@ -409,6 +409,7 @@ class EigenmodeRule:
         self._materials = dict(model.materials)
         self._periodic_surfaces = pair_names(model._periodic)  # noqa: SLF001
         self._excluded = model._domain.excluded  # noqa: SLF001
+        self._symmetry_planes = _symmetry.sided(model)
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = terms.absorbing_shape_unsupported(model)
         #: What the wave ports' modes read, which the design must stay off.
@@ -2074,6 +2075,7 @@ class EigenmodeRule:
                 _excluded=self._excluded,
                 _comm=_mpi.static_comm(self.comm),
                 _reference_frequency=self._reference_frequency,
+                _symmetry_planes=self._symmetry_planes,
             )
             for j in range(self.problem.n_modes)
         ]

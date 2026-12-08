@@ -8,6 +8,7 @@ import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import jax.numpy as jnp
 import numpy as np
 
 from gfem._boundaries import (
@@ -967,3 +968,144 @@ def _check_lumped(
                 "odd across the plane there, so the port voltage cancels. Use a "
                 f"direction {how} (or the other wall)."
             )
+
+
+# --- the planes a field carries, and the unfold --------------------------------
+
+#: What a field carries of its model's planes: each plane with the side the mesh
+#: keeps, +1 or -1 (the sign of the mesh's distance to the plane).
+Sided = tuple[tuple[SymmetryPlane, int], ...]
+
+#: The quantities of electromagnetic fields, with their parity under the
+#: reflection of a PMC plane: E and Ez are even there, B and Hz odd.
+_PARITY = {"E": 1, "Ez": 1, "B": -1, "Hz": -1}
+
+
+def sided(model: Model) -> Sided:
+    """The planes of ``model`` with the side its mesh keeps (``()`` without planes)."""
+    if not model.symmetry_planes:
+        return ()
+    found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+    return tuple(
+        (plane, info.sigma)
+        for plane, info in zip(model.symmetry_planes, found.planes, strict=True)
+    )
+
+
+def cutting(carried: Sided, normal: Any) -> Sided:
+    """The planes of ``carried`` that cut a section with inward normal ``normal``.
+
+    A plane cuts the section when its normal is not along the port's, so that
+    the section holds points on both sides of it.
+    """
+    normal = np.asarray(normal, float)
+    return tuple(
+        (plane, side)
+        for plane, side in carried
+        if abs(normal[_AXES.index(plane.axis)]) < math.sqrt(0.5)
+    )
+
+
+def check_quantity(carried: Sided, quantity: str) -> None:
+    """Refuse planes on a quantity that is not an electromagnetic field.
+
+    Raises:
+        ValueError: ``carried`` is not empty and ``quantity`` is none of
+            ``"E"``, ``"B"``, ``"Ez"`` and ``"Hz"``.
+    """
+    if carried and quantity not in _PARITY:
+        raise ValueError(
+            f"symmetry planes belong to electromagnetic fields (quantities "
+            f"{', '.join(map(repr, _PARITY))}); a {quantity!r} field has none."
+        )
+
+
+def fold(
+    planes: tuple[SymmetryPlane, ...], sides: tuple[int, ...], points: Any
+) -> tuple[Any, Any]:
+    """Points reflected onto the meshed side of every plane.
+
+    A point whose distance to a plane has the sign opposite to the kept side is
+    reflected through it; a point on the plane, or on the kept side, stays.
+    NumPy for concrete ``points``, ``jnp.where`` for traced ones, so a reading
+    of the folded points stays differentiable (the Jacobian is the constant
+    reflection).
+
+    Args:
+        planes: The planes, any order.
+        sides: The kept side (+1 or -1) of each plane.
+        points: ``(..., dim)`` points, in m.
+
+    Returns:
+        The folded points, same shape, and ``(..., len(planes))`` booleans: the
+        planes each point was reflected through (the image it lay in).
+    """
+    traced = is_traced(points)
+    xp = jnp if traced else np
+    p = points if traced else np.asarray(points, float)
+    columns = [p[..., k] for k in range(p.shape[-1])]
+    far = []
+    for plane, side in zip(planes, sides, strict=True):
+        k = _AXES.index(plane.axis)
+        beyond = side * (columns[k] - plane.position) < 0
+        columns[k] = xp.where(beyond, 2.0 * plane.position - columns[k], columns[k])
+        far.append(beyond)
+    folded = xp.stack(columns, axis=-1)
+    if far:
+        return folded, xp.stack(far, axis=-1)
+    return folded, xp.zeros((*p.shape[:-1], 0), dtype=bool)
+
+
+def image_signs(
+    planes: tuple[SymmetryPlane, ...],
+    image: Any,
+    quantity: str,
+    *,
+    vector: bool,
+) -> Any:
+    r"""The factors that turn a folded reading into the value in the image.
+
+    The value at :math:`x` in the image of the planes :math:`S` is
+    :math:`\prod_{i\in S}(p_q s_i)\,R_S F(R_S x)`, with :math:`s_i = -1` on a
+    PEC plane and :math:`+1` on a PMC plane, :math:`p_q = +1` for E and Ez and
+    :math:`-1` for B and Hz, and :math:`R_S` reflecting the components of a
+    vector along the normals of :math:`S` (a scalar is not reflected).
+
+    Args:
+        planes: As for `fold`.
+        image: The second result of `fold`.
+        quantity: ``"E"``, ``"B"``, ``"Ez"`` or ``"Hz"``.
+        vector: Whether the field has three components.
+
+    Returns:
+        ``(...,)`` factors for a scalar, ``(..., 3)`` for a vector.
+    """
+    xp = jnp if is_traced(image) else np
+    parity = _PARITY[quantity]
+    shape = image.shape[:-1]
+    sign = xp.ones((*shape, 3) if vector else shape)
+    for i, plane in enumerate(planes):
+        base = float(parity * (-1 if plane.wall == "PEC" else 1))
+        if vector:
+            factor = np.full(3, base)
+            factor[_AXES.index(plane.axis)] = -base
+            sign = sign * xp.where(image[..., i, None], factor, 1.0)
+        else:
+            sign = sign * xp.where(image[..., i], base, 1.0)
+    return sign
+
+
+def unfolded(carried: Sided, quantity: str, points: Any, read: Any, *, vector: bool):
+    """``read`` at the folded ``points``, as the full device's field there.
+
+    ``read(folded)`` returns the values at the folded points: the points on
+    the last axis of a scalar field, the components last for a vector, and
+    any leading axes (frequency) before them. With no planes it is
+    ``read(points)``.
+    """
+    if not carried:
+        return read(points)
+    planes = tuple(p for p, _ in carried)
+    folded, image = fold(planes, tuple(s for _, s in carried), points)
+    signs = image_signs(planes, image, quantity, vector=vector)
+    return read(folded) * signs
