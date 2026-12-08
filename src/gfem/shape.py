@@ -31,6 +31,7 @@ from gfem._curved import gated_triangles
 from gfem._dim2 import refuse_entry
 from gfem._pytree import readonly
 from gfem._sparse import Coo, coo, spd_solve
+from gfem._symmetry import describe, layout
 from gfem.errors import (
     MeshQualityError,
     MeshQualityWarning,
@@ -660,6 +661,10 @@ def boundary_morph(  # noqa: PLR0915
       plane moves by :math:`t\,n_t/|n_t|^2` as on a sliding port. The gradient
       by the mesh's raw node coordinates (`Mesh.with_nodes`) is exact along
       every move that keeps stack-plane nodes in their planes.
+    - nodes on a symmetry plane of the model slide in it the same way (the
+      normal is that of the plane's axis, within the plane's tolerance), so the
+      moved mesh keeps its faces on the plane, and a node on two planes slides
+      along their line.
 
     On a curved mesh the parameters stay the corner nodes, and the normals
     come from the quadratic triangles. A mid-edge node on the moving surface
@@ -815,10 +820,10 @@ def boundary_morph(  # noqa: PLR0915
         moving=moving,
         groups=np.searchsorted(params, ties[movers]),
     )
-    on_plane = _stack_plane_nodes(model, x0)
-    if sliding_surfaces or on_plane.any():
+    in_planes = _plane_constraints(model, x0)
+    if sliding_surfaces or in_planes:
         normals = _project_on_sliding_faces(
-            model, normals, params, sliding_surfaces, moving, on_plane=on_plane
+            model, normals, params, sliding_surfaces, moving, in_planes=in_planes
         )
 
     constrained = held | ~in_tet
@@ -826,13 +831,17 @@ def boundary_morph(  # noqa: PLR0915
     slide = ~held_tri
     slide_tris = mesh.triangles[slide]
     slide_normals = _morph.unit_normals(x0, slide_tris)
-    # a stack-plane node is on a planar facet with normal z: a degenerate
-    # triangle on the node carries that normal into the sliding constraint
-    plane_nodes = np.flatnonzero(on_plane & ~constrained)
-    slide_tris = np.concatenate([slide_tris, np.repeat(plane_nodes, 3).reshape(-1, 3)])
-    slide_normals = np.concatenate(
-        [slide_normals, np.tile([0.0, 0.0, 1.0], (len(plane_nodes), 1))]
-    )
+    # a node on a stack plane or a symmetry plane is on a planar facet: a
+    # degenerate triangle on the node carries the plane's normal into the sliding
+    # constraint (two rows on a node of two planes: it slides along their line)
+    for on, normal in in_planes:
+        plane_nodes = np.flatnonzero(on & ~constrained)
+        slide_tris = np.concatenate(
+            [slide_tris, np.repeat(plane_nodes, 3).reshape(-1, 3)]
+        )
+        slide_normals = np.concatenate(
+            [slide_normals, np.tile(normal, (len(plane_nodes), 1))]
+        )
     free = _morph.free_directions(n_nodes, slide_tris, slide_normals, constrained, ties)
     stiffness = _morph.stiffness(x0, mesh.tetrahedra, extension)
     chord = bubble = None
@@ -1106,12 +1115,13 @@ def _project_on_sliding_faces(
     surfaces: set[str],
     moving: str,
     *,
-    on_plane: np.ndarray | None = None,
+    in_planes: Sequence[tuple[np.ndarray, np.ndarray]] = (),
 ) -> np.ndarray:
     r"""``normals`` with those on a sliding face moved into the face's plane.
 
-    ``on_plane`` flags the nodes on a background stack plane, which count as
-    one more face there, with normal :math:`\hat z`.
+    ``in_planes`` pairs a mask of nodes with a unit normal (`_plane_constraints`):
+    a stack plane or a symmetry plane, which counts as one more face at each
+    node it flags.
 
     A node of the moving surface on a sliding face moves by
     :math:`t\,n_t/|n_t|^2`, with :math:`n_t` the normal projected on the
@@ -1132,8 +1142,9 @@ def _project_on_sliding_faces(
     out = normals.copy()
     for i, node in enumerate(params):
         here = corner_normal[corner == node]
-        if on_plane is not None and on_plane[node]:
-            here = np.concatenate([here, [[0.0, 0.0, 1.0]]])
+        extra = [normal for on, normal in in_planes if on[node]]
+        if extra:
+            here = np.concatenate([here, extra])
         if not len(here):
             continue
         _, s, vt = np.linalg.svd(here)
@@ -1154,36 +1165,50 @@ def _project_on_sliding_faces(
             else:
                 msg = (
                     f"The moving surface {moving!r} lies in a background stack "
-                    f"plane at node {int(node)} ({x0[node]} m): move the surfaces "
-                    "that meet it, since moving it would change the stack."
+                    f"plane or a symmetry plane at node {int(node)} ({x0[node]} m): "
+                    "move the surfaces that meet it, since moving it would change "
+                    "the stack or leave the plane."
                 )
             raise ValueError(msg)
         out[i] = n_t / length**2
     return out
 
 
-def _stack_plane_nodes(model: Model, x0: np.ndarray) -> np.ndarray:
-    """The nodes within the straddle tolerance of a background stack plane.
+def _plane_constraints(
+    model: Model, x0: np.ndarray
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    r"""The planes a morph keeps its nodes in, as ``(node mask, unit normal)``.
 
-    The tolerance is that of the solve's layer assignment, :math:`10^{-9}` of
-    the mesh's :math:`z` extent, so a node it flags is on its plane to the
-    solve as well.
+    A background stack plane holds the nodes within the straddle tolerance of
+    the solve's layer assignment, :math:`10^{-9}` of the mesh's :math:`z`
+    extent, so a node it flags is on its plane to the solve as well; its
+    normal is :math:`\hat z`. A symmetry plane holds the nodes within the
+    plane tolerance of the model's checks (which the moved mesh is held to at
+    the solve), with the normal of its axis.
     """
+    found: list[tuple[np.ndarray, np.ndarray]] = []
     stack = background_of(model.background)
     planes = stack.interfaces if stack is not None else ()
-    on = np.zeros(len(x0), dtype=bool)
-    if not len(planes):
-        return on
-    if is_traced(planes):
-        raise NonDifferentiableError(
-            "A boundary morph reads the background stack's planes to hold "
-            "their nodes, and they are traced here. Build the morph from the "
-            "model with concrete planes, outside jax.grad or jax.jit."
-        )
-    tol = 1e-9 * float(np.ptp(x0[:, 2]))
-    for plane in planes:
-        on |= np.abs(x0[:, 2] - plane) <= tol
-    return on
+    if len(planes):
+        if is_traced(planes):
+            raise NonDifferentiableError(
+                "A boundary morph reads the background stack's planes to hold "
+                "their nodes, and they are traced here. Build the morph from the "
+                "model with concrete planes, outside jax.grad or jax.jit."
+            )
+        tol = 1e-9 * float(np.ptp(x0[:, 2]))
+        on = np.zeros(len(x0), dtype=bool)
+        for plane in planes:
+            on |= np.abs(x0[:, 2] - plane) <= tol
+        if on.any():
+            found.append((on, np.array([0.0, 0.0, 1.0])))
+    if model.symmetry_planes:
+        info = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+        for plane, here in zip(model.symmetry_planes, info.planes, strict=True):
+            k = "xyz".index(plane.axis)
+            on = np.abs(x0[:, k] - plane.position) <= here.tol
+            found.append((on, np.eye(3)[k]))
+    return found
 
 
 def _select(
@@ -1583,6 +1608,15 @@ def _model_together(
                 "...)."
             )
             raise TypeError(msg)  # noqa: TRY301
+        if model.symmetry_planes:
+            msg = (
+                "gfem.shape.cad_morph: a model with symmetry planes ("
+                + ", ".join(describe(p, model.mesh) for p in model.symmetry_planes)
+                + ") is not supported in this gfem version (CAD morphing with "
+                "symmetry planes). Mesh the whole device and solve without planes "
+                "(model.replace(symmetry_planes=()))."
+            )
+            raise NotImplementedError(msg)  # noqa: TRY301
         if not np.array_equal(model.mesh.imported_nodes, cad.mesh.imported_nodes):
             msg = (
                 "make_model must build its model on the mesh it is given (the "
@@ -2249,6 +2283,7 @@ def cad_morph(
             changes the period.
         TypeError: ``make_model`` returns no `Model`, ``sliding_ports`` is a
             string, or ``curved`` is not a bool.
+        NotImplementedError: ``make_model`` returns a model with symmetry planes.
         DistributedUnsupportedError: ``curved=True`` above one rank.
     """
     return _make_cad_morph(
