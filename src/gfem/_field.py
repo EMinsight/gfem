@@ -292,8 +292,8 @@ class Field:
             recorder.point(self)
         return field_at(self, points)
 
-    def to_meshio(self) -> meshio.Mesh:
-        """The field sampled for visualization, as a `meshio.Mesh`.
+    def to_meshio(self, *, unfold: bool = True) -> meshio.Mesh:
+        r"""The field sampled for visualization, as a `meshio.Mesh`.
 
         Every tetrahedron of the support is cut into ``order**3`` (at least
         one) sub-tetrahedra (on a 2D mesh, every triangle into ``order**2``
@@ -306,6 +306,21 @@ class Field:
         the parent tetrahedron; mask a perfectly matched layer's regions
         (`gfem.PML`) by ``region``, since the field there is not physical.
 
+        Args:
+            unfold: For a field of a model with symmetry planes
+                (`gfem.SymmetryPlane`), append the :math:`2^n - 1` mirrored
+                copies of the sub-elements so that the file shows the full
+                device (reflected points, cells reordered to keep positive
+                volumes, point data signed as the full device's field, ``region``
+                and ``entity`` copied). The integer cell data ``image`` is the
+                bitmask of the copy: bit :math:`i` is set when it is reflected
+                across the :math:`i`-th plane in the order x, y, z, and 0 is the
+                solved part. Nodes on a plane are duplicated, not merged, so the
+                normal :math:`E` on a PMC plane shows its jump between the two
+                sides (a discretization error: read the field off the plane).
+                ``False`` keeps the solved part alone, without ``image``. No
+                effect without planes.
+
         Raises:
             TypeError: The field holds JAX tracers: export concrete values,
                 outside `jax.jit` / `jax.grad`.
@@ -313,13 +328,18 @@ class Field:
         """
         self._refuse_export()
         self._check_concrete("to_meshio")
-        return _meshio_mesh(_engine().sample(self))
+        return _meshio_mesh(self._sampled(unfold))
 
-    def to_vtu(self, path: str | Path) -> None:
+    def to_vtu(self, path: str | Path, *, unfold: bool = True) -> None:
         """Write the field to a VTU file for ParaView (see `to_meshio`).
 
         Across ranks this is collective: rank 0 gathers the samples and writes the
         one file, the same as one process's but for round-off.
+
+        Args:
+            path: The file to write.
+            unfold: As for `to_meshio`: append the mirrored copies across the
+                model's symmetry planes.
 
         Raises:
             TypeError: The field holds JAX tracers: export concrete values,
@@ -328,7 +348,7 @@ class Field:
         """
         comm = self._communicator
         if comm is None:
-            self.to_meshio().write(Path(path), file_format="vtu")
+            self.to_meshio(unfold=unfold).write(Path(path), file_format="vtu")
             return
         self._check_concrete("to_vtu")
         with _mpi.section(comm):
@@ -338,7 +358,7 @@ class Field:
                 "Field.to_vtu",
                 {"the shape of a piece": shape, "the path": str(path)},
             )
-            sampled = _engine().sample(self)
+            sampled = self._sampled(unfold)
 
             def write() -> dict[str, np.ndarray]:
                 _meshio_mesh(sampled).write(Path(path), file_format="vtu")
@@ -346,10 +366,14 @@ class Field:
 
             _mpi.on_root(comm, write, results=(OSError, ValueError))
 
-    def to_pyvista(self) -> Any:
+    def to_pyvista(self, *, unfold: bool = True) -> Any:
         """The field as a ``pyvista.UnstructuredGrid`` (see `to_meshio`).
 
         Needs the optional ``plot`` extra: ``pip install "gfem[plot]"``.
+
+        Args:
+            unfold: As for `to_meshio`: append the mirrored copies across the
+                model's symmetry planes.
 
         Raises:
             gfem.DistributedUnsupportedError: The field is a piece across ranks.
@@ -361,7 +385,15 @@ class Field:
             raise ImportError(
                 'to_pyvista needs pyvista: pip install "gfem[plot]".'
             ) from None
-        return pyvista.from_meshio(self.to_meshio())
+        return pyvista.from_meshio(self.to_meshio(unfold=unfold))
+
+    def _sampled(self, unfold: bool) -> Any:
+        """The engine's sample, with the images of the symmetry planes if ``unfold``."""
+        sampled = _engine().sample(self)
+        if not unfold:
+            return sampled
+        planes = _symmetry.sorted_planes(tuple(p for p, _ in self._symmetry_planes))
+        return _symmetry.unfold_sample(sampled, planes, self.quantity)
 
     def _gathered(self) -> Field:
         """A piece as a one-process field: whole on rank 0, empty elsewhere.
