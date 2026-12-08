@@ -13,6 +13,7 @@ from symmetry_cases import box_mesh
 
 import gfem
 from gfem._engine.incident import check_contact
+from gfem.problems import check_problem
 
 AIR = gfem.Material()
 PMC_X = gfem.SymmetryPlane("x", "PMC")
@@ -352,3 +353,330 @@ def test_model_wrong_parity_incident_field_names_the_symmetry_remedy(
 )
 def test_model_right_parity_incident_field_passes(open_cube, wall, source):
     check_contact(_cut(open_cube, wall), [source], [F])
+
+
+# --- sources and ports against a plane ("problem" checks) ----------------------------
+
+F_SRC = 1e9
+EM = {"box": AIR}
+
+
+@pytest.fixture(scope="module")
+def cube(tmp_path_factory):
+    """x in [0, 2], y and z in [0, 2]; the face x = 2 is the named ``wall``."""
+    path = tmp_path_factory.mktemp("source") / "cube.msh"
+    return box_mesh(
+        path,
+        x=(0.0, 1.0, 2.0),
+        y=(0.0, 1.0, 2.0),
+        z=(0.0, 1.0, 2.0),
+        surface=lambda c: "wall" if abs(c[0] - 2.0) < 1e-9 else "",
+    )
+
+
+def _cut_cube(cube, plane):
+    return gfem.Model(
+        cube, materials=EM, boundaries=[gfem.PEC("wall")], symmetry_planes=plane
+    )
+
+
+def _driven(*sources):
+    return gfem.Driven(F_SRC, sources=sources)
+
+
+def _check(model, *sources):
+    check_problem(_driven(*sources), model)
+
+
+def _electric(moment, at=(0.0, 0.7, 0.9)):
+    return gfem.ElectricDipole("d", position=at, moment=moment)
+
+
+def _magnetic(moment, at=(0.0, 0.7, 0.9)):
+    return gfem.MagneticDipole("d", position=at, moment=moment)
+
+
+# the plane x = 0 has the normal along x; each row is a moment the image keeps
+# (accepted) or cancels (refused, naming the part)
+DIPOLES = [
+    ("PEC", _electric, (1e-20, 0, 0), None),
+    ("PEC", _electric, (0, 1e-20, 0), "tangential"),
+    ("PMC", _electric, (0, 1e-20, 1e-20), None),
+    ("PMC", _electric, (1e-20, 0, 0), "normal"),
+    ("PEC", _magnetic, (0, 1e-20, 1e-20), None),
+    ("PEC", _magnetic, (1e-20, 0, 0), "normal"),
+    ("PMC", _magnetic, (1e-20, 0, 0), None),
+    ("PMC", _magnetic, (0, 0, 1e-20), "tangential"),
+]
+
+
+@pytest.mark.parametrize(
+    ("wall", "make", "moment", "cancelled"),
+    DIPOLES,
+    ids=[f"{w}-{m.__name__[1:]}-{c}" for w, m, _, c in DIPOLES],
+)
+def test_problem_dipole_on_a_plane_must_keep_its_moment(
+    cube, wall, make, moment, cancelled
+):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", wall))
+    if cancelled is None:
+        _check(model, make(moment))
+        return
+    with pytest.raises(ValueError, match=f"the {wall} symmetry plane x = 0 m") as e:
+        _check(model, make(moment))
+    assert "'d'" in str(e.value)
+    assert f"{cancelled} moment" in str(e.value)
+
+
+def test_problem_dipole_off_the_plane_is_accepted_with_any_moment(cube):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    _check(model, _electric((0, 1e-20, 0), at=(0.5, 0.7, 0.9)))
+
+
+def test_problem_dipole_cancelled_part_is_read_against_1e_9_of_the_norm(cube):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    # the tangential part is 1e-12 and 1e-8 of the norm
+    _check(model, _electric((1e-20, 1e-32, 0)))
+    with pytest.raises(ValueError, match="tangential moment"):
+        _check(model, _electric((1e-20, 1e-28, 0)))
+
+
+def test_problem_dipole_on_a_second_plane_is_checked_against_it_too(cube):
+    planes = (gfem.SymmetryPlane("x", "PMC"), gfem.SymmetryPlane("y", "PEC"))
+    model = _cut_cube(cube, planes)
+    at = (0.0, 0.0, 0.9)
+    # p along y is tangential to x (kept by PMC) and normal to y (kept by PEC);
+    # p along z is tangential to both, which a PEC plane y shorts
+    _check(model, _electric((0, 1e-20, 0), at=at))
+    with pytest.raises(ValueError, match="the PEC symmetry plane y = 0 m"):
+        _check(model, _electric((0, 0, 1e-20), at=at))
+
+
+def test_problem_polarization_source_is_refused(cube):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", "PMC"))
+    zero = np.zeros((1, 3))
+    source = gfem.PolarizationSource(
+        "shg",
+        frequency=F_SRC,
+        process="second-harmonic",
+        pump_frequencies=(F_SRC / 2,),
+        regions=("box",),
+        order=1,
+        generated_order=1,
+        elements=[0],
+        mesh_elements=len(cube.volume_elements),
+        points=zero,
+        re=zero,
+        im=zero,
+    )
+    with pytest.raises(NotImplementedError, match="PolarizationSource 'shg'"):
+        check_problem(gfem.Driven(F_SRC, excite=(), sources=source), model)
+
+
+@pytest.fixture(scope="module")
+def layout():
+    from gfem._engine.probe import Layout
+
+    return Layout(("box",), (), "hcurl", 1)
+
+
+def _place(model, layout, source):
+    from gfem._engine.dipoles import check_positions
+
+    check_positions(model, [source], layout, [F_SRC])
+
+
+def test_problem_dipole_on_a_plane_is_not_a_boundary_dipole(cube, layout):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    _place(model, layout, _electric((1e-20, 0, 0)))
+
+
+def test_problem_dipole_on_a_real_boundary_face_is_still_refused(cube, layout):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    with pytest.raises(ValueError, match="PEC face 'wall'"):
+        _place(model, layout, _electric((1e-20, 0, 0), at=(2.0, 0.7, 0.9)))
+    # a face of the solve domain's hull off the plane stays a boundary too
+    with pytest.raises(ValueError, match="boundary of the solve domain"):
+        _place(model, layout, _electric((1e-20, 0, 0), at=(0.7, 0.7, 0.0)))
+
+
+def _line(at, to):
+    return gfem.LineCurrent("i", start=at, end=to, current=1.0)
+
+
+def test_problem_line_current_in_a_pec_plane_is_refused(cube, layout):
+    model = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    with pytest.raises(ValueError, match="the PEC symmetry plane x = 0 m") as e:
+        _place(model, layout, _line((0.0, 0.5, 0.5), (0.0, 1.5, 0.5)))
+    assert "LineCurrent 'i'" in str(e.value)
+
+
+def test_problem_line_current_in_a_pmc_plane_and_off_planes_is_accepted(cube, layout):
+    pmc = _cut_cube(cube, gfem.SymmetryPlane("x", "PMC"))
+    _place(pmc, layout, _line((0.0, 0.5, 0.5), (0.0, 1.5, 0.5)))
+    pec = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    _place(pec, layout, _line((0.5, 0.5, 0.5), (0.5, 1.5, 0.5)))
+    # a monopole ending on the plane is not lying in it
+    _place(pec, layout, _line((0.0, 0.5, 0.5), (0.5, 0.5, 0.5)))
+
+
+def _sheet(x):
+    return gfem.SurfaceCurrent(
+        "k",
+        corner=(x, 0.4, 0.4),
+        sides=((0, 0.5, 0), (0, 0, 0.5)),
+        density=(0, 1.0, 0),
+    )
+
+
+def test_problem_surface_current_in_a_plane_is_refused_by_wall(cube, layout):
+    pec = _cut_cube(cube, gfem.SymmetryPlane("x", "PEC"))
+    with pytest.raises(ValueError, match="the PEC symmetry plane x = 0 m"):
+        _place(pec, layout, _sheet(0.0))
+    pmc = _cut_cube(cube, gfem.SymmetryPlane("x", "PMC"))
+    with pytest.raises(NotImplementedError, match="the PMC symmetry plane x = 0 m"):
+        _place(pmc, layout, _sheet(0.0))
+    _place(pec, layout, _sheet(0.5))
+
+
+# --- wave ports ----------------------------------------------------------------------
+
+
+def _port_mesh(tmp_path, *, near=lambda c: abs(c[2]) < 1e-9, shear=0.0):
+    """x in [0, 2], y in [0, 1], z in [0, 1]; ``port`` the faces ``near`` accepts."""
+    import structured_meshes as sm
+
+    nodes, *rest = sm.structured(
+        tuple(np.asarray(e, float) for e in ((0.0, 1.0, 2.0), (0.0, 1.0), (0.0, 1.0))),
+        lambda _: "box",
+        lambda c: "port" if near(c) else "",
+    )
+    nodes = nodes.copy()
+    nodes[:, 2] += shear * nodes[:, 0]
+    path = tmp_path / "port.msh"
+    sm.write_msh22(path, (nodes, *rest))
+    return gfem.Mesh.from_gmsh(path, length_unit="m")
+
+
+def _port_model(mesh, port, plane):
+    return gfem.Model(
+        mesh,
+        materials=EM,
+        ports=[port],
+        symmetry_planes=plane,
+    )
+
+
+WAVE = gfem.WavePort("p", "port")
+
+
+def test_problem_wave_port_cut_by_the_plane_is_accepted(tmp_path):
+    mesh = _port_mesh(tmp_path)
+    for plane in (
+        gfem.SymmetryPlane("x", "PMC"),
+        gfem.SymmetryPlane("y", "PEC"),
+        gfem.SymmetryPlane("y", "PMC", position=1.0),
+    ):
+        assert _port_model(mesh, WAVE, plane).symmetry_planes == (plane,)
+
+
+def test_problem_wave_port_parallel_to_the_plane_is_refused(tmp_path):
+    mesh = _port_mesh(tmp_path)
+    plane = gfem.SymmetryPlane("z", "PMC", position=1.0)
+    with pytest.raises(NotImplementedError, match="second port") as e:
+        _port_model(mesh, WAVE, plane)
+    assert "WavePort 'p'" in str(e.value)
+    assert "the PMC symmetry plane z = 1 m" in str(e.value)
+    assert "mesh the device across the plane" in str(e.value)
+
+
+def test_problem_wave_port_away_from_the_plane_is_refused(tmp_path):
+    mesh = _port_mesh(tmp_path, near=lambda c: abs(c[2]) < 1e-9 and c[0] > 1)
+    with pytest.raises(NotImplementedError, match="second port"):
+        _port_model(mesh, WAVE, gfem.SymmetryPlane("x", "PMC"))
+
+
+def _line_mesh(tmp_path):
+    """The square [0, 2] x [0, 1] (m), its left side the surface ``port``."""
+    import structured_meshes as sm
+
+    nodes, tets, names, tris, tri_names = sm.structured(
+        (np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0]), np.array([0.0, 1.0])),
+        lambda _: "area",
+        lambda _: "edge",
+    )
+    pts, tri, tri_names, seg, _seg_names = sm.z0_face(
+        (nodes, tets, names, tris, tri_names)
+    )
+    named = ["port" if pts[s][:, 0].max() < 1e-9 else "edge" for s in seg]
+    path = tmp_path / "line.msh"
+    sm.write_msh22(path, (pts, tri, tri_names, seg, named))
+    return gfem.Mesh.from_gmsh(path, length_unit="m")
+
+
+def test_problem_line_port_is_cut_when_the_plane_meets_its_end(tmp_path):
+    mesh = _line_mesh(tmp_path)
+    cut = gfem.SymmetryPlane("y", "PMC")
+    model = gfem.Model(mesh, materials={"area": AIR}, ports=[WAVE], symmetry_planes=cut)
+    assert model.symmetry_planes == (cut,)
+    parallel = gfem.SymmetryPlane("x", "PMC", position=2.0)
+    with pytest.raises(NotImplementedError, match="second port"):
+        gfem.Model(
+            mesh, materials={"area": AIR}, ports=[WAVE], symmetry_planes=parallel
+        )
+
+
+# --- lumped ports --------------------------------------------------------------------
+
+
+def _gap(x_max):
+    return lambda c: abs(c[2]) < 1e-9 and c[0] < x_max
+
+
+def _lumped(direction):
+    return gfem.LumpedPort("p", "port", direction=direction)
+
+
+# (wall, direction, accepted): the plane x = 0 cuts the element across its width
+# when the direction is in the plane, along its length when it is the normal
+LUMPED = [
+    ("PMC", "y", True),
+    ("PMC", "x", False),
+    ("PEC", "x", True),
+    ("PEC", "y", False),
+    ("PMC", (0.5, 1, 0), False),
+]
+
+
+@pytest.mark.parametrize(
+    ("wall", "direction", "accepted"),
+    LUMPED,
+    ids=[f"{w}-{d}" for w, d, _ in LUMPED],
+)
+def test_problem_lumped_port_cut_by_a_plane_needs_its_direction_kept(
+    tmp_path, wall, direction, accepted
+):
+    mesh = _port_mesh(tmp_path, near=_gap(1.5))
+    plane = gfem.SymmetryPlane("x", wall)
+    if accepted:
+        assert _port_model(mesh, _lumped(direction), plane).symmetry_planes == (plane,)
+        return
+    with pytest.raises(ValueError, match=f"the {wall} symmetry plane x = 0 m") as e:
+        _port_model(mesh, _lumped(direction), plane)
+    assert "LumpedPort 'p'" in str(e.value)
+
+
+def test_problem_lumped_port_off_the_plane_takes_any_direction(tmp_path):
+    mesh = _port_mesh(tmp_path, near=lambda c: abs(c[2]) < 1e-9 and c[0] > 1)
+    for wall in ("PEC", "PMC"):
+        for direction in ("x", "y"):
+            model = _port_model(mesh, _lumped(direction), gfem.SymmetryPlane("x", wall))
+            assert model.symmetry_planes[0].wall == wall
+
+
+def test_problem_lumped_port_tilted_from_the_plane_is_refused(tmp_path):
+    # z = z + 0.2 x tilts the element's normal 11 degrees off the plane's tangent
+    mesh = _port_mesh(tmp_path, near=_gap(1.5), shear=0.2)
+    with pytest.raises(ValueError, match="tilted") as e:
+        _port_model(mesh, _lumped("y"), gfem.SymmetryPlane("x", "PMC"))
+    assert "LumpedPort 'p'" in str(e.value)

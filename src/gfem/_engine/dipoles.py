@@ -1076,8 +1076,11 @@ def _check_current(
     source: _Current, model: Any, layout: Layout, frequency: Sequence[float]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One current's points and shares, after the region refusals."""
+    from gfem._symmetry import check_current as check_current_planes
+
     mesh = model.mesh
     check_current_values(source)
+    check_current_planes(source, model)
     located, share = current_points(mesh, layout, source)
     names = mesh._region_names()  # noqa: SLF001
     tags = mesh._topology.volume_tags  # noqa: SLF001
@@ -1187,6 +1190,7 @@ def _boundary_faces(model: Any, layout: Layout) -> dict[tuple[int, ...], str]:
     included), and every face of the solve domain's boundary.
     """
     from gfem._engine.probe import in_support
+    from gfem._symmetry import hull_faces_on_planes
 
     mesh = model.mesh
     out: dict[tuple[int, ...], str] = {}
@@ -1196,12 +1200,19 @@ def _boundary_faces(model: Any, layout: Layout) -> dict[tuple[int, ...], str]:
     unique, counts = np.unique(faces, axis=0, return_counts=True)
     for f in unique[counts == 1]:
         out[tuple(int(v) for v in f)] = "boundary of the solve domain"
+    # the faces on a symmetry plane are not a boundary: the dipole sees its image
+    on_plane = hull_faces_on_planes(model, np.array(list(out), dtype=int))
+    for key, plane in zip(list(out), on_plane, strict=True):
+        if plane:
+            del out[key]
     triangles = np.sort(np.asarray(mesh.triangles), axis=1)
     for item in (*model.boundaries, *model.ports):
         kind = _kind(item)
         if kind is None:
             continue
         for surface in surfaces_of(item):
+            if surface in model._derived_walls:  # noqa: SLF001
+                continue
             what = f"{kind} face {surface!r}"
             if isinstance(item, (LumpedPort, WavePort, FloquetPort)):
                 what = f"{kind} face {item.name!r} (surface {surface!r})"
