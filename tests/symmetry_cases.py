@@ -130,14 +130,17 @@ LINE_L, LINE_W, LINE_H = 10.0, 2.0, 1.0
 LINE_EPS = 4.0
 
 
-def line_eigen_mesh(path, *, half: bool = False, quarter: bool = False) -> gfem.Mesh:
+def line_eigen_mesh(
+    path, *, half: bool = False, quarter: bool = False, ends: bool = False
+) -> gfem.Mesh:
     """The structured eigen line, full or cut at ``y = W / 2`` and ``z = H / 2``.
 
     ``half`` keeps ``y`` in ``[0, W / 2]``; ``quarter`` also keeps ``z`` in
     ``[0, H / 2]``. Twenty cells along x, two along y and z in the full line,
     so the cut meshes are its exact lower part (mirror-symmetric cells). PEC
     ``bottom`` at ``z = 0`` and ``top`` at ``z = H`` (absent in the quarter);
-    the other faces carry no name. Coordinates are in mm.
+    the other faces carry no name, except with ``ends``, which names the faces
+    ``port1`` at ``x = 0`` and ``port2`` at ``x = L``. Coordinates are in mm.
     """
     cut_y = half or quarter
     x = np.linspace(0.0, LINE_L, 21)
@@ -149,6 +152,10 @@ def line_eigen_mesh(path, *, half: bool = False, quarter: bool = False) -> gfem.
             return "bottom"
         if abs(c[2] - LINE_H) < 1e-9:
             return "top"
+        if ends and abs(c[0]) < 1e-9:
+            return "port1"
+        if ends and abs(c[0] - LINE_L) < 1e-9:
+            return "port2"
         return ""
 
     mesh = sm.structured(
@@ -171,12 +178,26 @@ def line_eigen_planes(*, half: bool = False, quarter: bool = False) -> tuple:
     return tuple(planes)
 
 
-def line_eigen_model(mesh, planes=()) -> gfem.Model:
-    """The open eigen line on any of its meshes."""
+def line_eigen_model(mesh, planes=(), *, impedance=None) -> gfem.Model:
+    """The eigen line on any of its meshes: open ends, or ``impedance`` ohm on each.
+
+    A resistive end is a `gfem.LumpedPort` ``p1`` and ``p2`` on the mesh's
+    ``port1`` and ``port2`` faces (built with ``ends``), directed along +z: the
+    full port is the full line's cross-section, whatever part is meshed.
+    """
+    ports = (
+        []
+        if impedance is None
+        else [
+            gfem.LumpedPort(n, f"port{i}", "+z", impedance=impedance)
+            for i, n in enumerate(("p1", "p2"), 1)
+        ]
+    )
     plates = [n for n in ("bottom", "top") if n in mesh.surfaces]
     return gfem.Model(
         mesh,
         materials={"dielectric": gfem.Material(eps_r=LINE_EPS)},
         boundaries=[gfem.PEC(n) for n in plates],
+        ports=ports,
         symmetry_planes=planes,
     )

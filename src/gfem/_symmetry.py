@@ -981,6 +981,28 @@ def _check_lumped(
             )
 
 
+def lumped_extent(model: Model, surface: str, direction: Any) -> tuple[int, int, int]:
+    """How a lumped port element's meshed part stands for the full device's.
+
+    Returns ``(images, spread, stretch)``: the number of full-device elements
+    the meshed element stands for, ``2 ** (n - c)`` with ``c`` the planes
+    cutting it; the factor its width grows by (each PMC plane cutting it
+    doubles it, the plane running along the excitation); the factor its length
+    grows by (each PEC plane cutting it doubles it, the plane bisecting the gap).
+    """
+    n_cut = a = b = 0
+    d = np.asarray(direction, float)
+    for plane, info in _infos(model):
+        if not _cuts(model, surface, plane, info)[0].any():
+            continue
+        n_cut += 1
+        if plane.wall == "PEC" and abs(d @ _unit(plane)) > 0.5 * np.linalg.norm(d):
+            b += 1
+        else:
+            a += 1
+    return 2 ** (len(model.symmetry_planes) - n_cut), 2**a, 2**b
+
+
 # --- the planes a field carries, and the unfold --------------------------------
 
 #: What a field carries of its model's planes: each plane with the side the mesh

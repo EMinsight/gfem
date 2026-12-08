@@ -70,6 +70,7 @@ import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
 
+from gfem import _symmetry
 from gfem._boundaries import (
     Absorbing,
     Conductor,
@@ -422,14 +423,21 @@ class LumpedElement:
     Attributes:
         surface: The surface name.
         direction: Unit excitation direction.
-        length: Extent of the surface along ``direction``.
-        width: Area over length.
+        length: Extent of the full element along ``direction``.
+        width: Area over length of the full element.
+        images: The full device's elements this meshed element stands for
+            (``2 ** (n - c)`` for ``c`` of ``n`` symmetry planes cutting it).
+        spread: How much wider the full element is than the meshed one.
+        stretch: How much longer the full element is than the meshed one.
     """
 
     surface: str
     direction: tuple[float, float, float]
     length: float
     width: float
+    images: int = 1
+    spread: int = 1
+    stretch: int = 1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -439,14 +447,21 @@ class LumpedPortData:
     port: LumpedPort
     elements: tuple[LumpedElement, ...]
 
+    @property
+    def count(self) -> int:
+        """The full port's elements, in parallel (the images of each counted)."""
+        return sum(e.images for e in self.elements)
+
     def per_square(self, element: LumpedElement) -> tuple[Any, Any, Any]:
         """R_s, L_s, C_s of one element (``None`` where the port has none).
 
         The port's elements are in parallel, each a sheet of ``width``
-        across and ``length`` along the excitation.
+        across and ``length`` along the excitation. With symmetry planes
+        the port is the full device's: its elements, widths and lengths are
+        the unfolded ones.
         """
         r, ind, cap = self.port.rlc
-        ratio = element.width * len(self.elements) / element.length
+        ratio = element.width * self.count / element.length
         return (
             None if r is None else r * ratio,
             None if ind is None else ind * ratio,
@@ -485,7 +500,22 @@ def lumped_ports(model: Model, scale: float) -> tuple[LumpedPortData, ...]:
             along = nodes[np.unique(tris)] @ d
             length = float(along.max() - along.min())
             width = 0.5 * float(twice_area.sum()) / length
-            elements.append(LumpedElement(surface, direction, length, width))
+            images, spread, stretch = 1, 1, 1
+            if model.symmetry_planes:
+                images, spread, stretch = _symmetry.lumped_extent(
+                    model, surface, direction
+                )
+            elements.append(
+                LumpedElement(
+                    surface,
+                    direction,
+                    length * stretch,
+                    width * spread,
+                    images,
+                    spread,
+                    stretch,
+                )
+            )
         out.append(LumpedPortData(port, tuple(elements)))
     return tuple(out)
 
@@ -1812,12 +1842,16 @@ def port_vectors(
     incident = math.sqrt(2.0 * r) if r is not None else 0.0
     excite = ngs.LinearForm(space)
     voltage = ngs.LinearForm(space)
-    n = len(data.elements)
+    n = data.count
     for element in data.elements:
         region = boundary_region(built, (element.surface,))
         ds = quadrature.ds(order, definedon=region)
         d = ngs.CF(element.direction)
-        voltage += (1.0 / (n * element.width)) * d * v.Trace() * ds
+        # the element's voltage is the meshed integral over the meshed width,
+        # a PEC plane bisecting the gap having halved it; the mean is over
+        # the full port's elements
+        weight_v = element.images * element.stretch * element.spread
+        voltage += (weight_v / (n * element.width)) * d * v.Trace() * ds
         rs = data.per_square(element)[0]
         if rs is not None:
             weight = ETA0 * 2.0 / rs * incident / element.length

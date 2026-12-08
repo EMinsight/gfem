@@ -4,7 +4,7 @@ import dataclasses
 
 import numpy as np
 import pytest
-from eigen_cases import F1
+from eigen_cases import F1, line_roots
 from symmetry_cases import (
     line_eigen_mesh,
     line_eigen_model,
@@ -147,3 +147,97 @@ def test_interface_participation_counts_the_images(solved):
     # accumulated mesh integrals; 1e-8 is far above and below any 2^n slip
     np.testing.assert_allclose(p("half", "bottom") + p("half", "top"), full, rtol=1e-8)
     np.testing.assert_allclose(p("quarter", "bottom"), full, rtol=1e-8)
+
+
+# --- lumped ports: R is the full port's -----------------------------------------
+
+
+@pytest.fixture(scope="module")
+def lumped(tmp_path_factory):
+    """``{case: (model, result)}`` of the three terminated lines, 1000 ohm ends."""
+    out = {}
+    for name, (half, quarter) in CASES.items():
+        path = tmp_path_factory.mktemp(f"lumped_{name}") / "line.msh"
+        mesh = line_eigen_mesh(path, half=half, quarter=quarter, ends=True)
+        planes = line_eigen_planes(half=half, quarter=quarter)
+        model = line_eigen_model(mesh, planes, impedance=1000.0)
+        out[name] = (model, gfem.solve(model, gfem.Eigenmode(target=8e9, n_modes=2)))
+    return out
+
+
+def test_lumped_sheet_is_the_full_ports(lumped):
+    from gfem._engine import terms
+
+    # the full end face is W x H = 2 x 1 mm, excited along z: width 2, length 1
+    for name, (model, _) in lumped.items():
+        (data,) = (d for d in terms.lumped_ports(model, 1e-3) if d.port.name == "p1")
+        (element,) = data.elements
+        # sizes are exact products of the mesh's coordinates: 1e-12 is far
+        # above their round-off
+        np.testing.assert_allclose(element.length, 1.0, rtol=1e-12, err_msg=name)
+        np.testing.assert_allclose(element.width, 2.0, rtol=1e-12, err_msg=name)
+        n_planes = len(model.symmetry_planes)
+        # every plane cuts the one element: one full element
+        assert data.count == 1, name
+        assert element.spread * element.stretch == 2**n_planes, name
+        np.testing.assert_allclose(
+            data.per_square(element)[0], 1000.0 * 2.0 / 1.0, rtol=1e-12, err_msg=name
+        )
+
+
+def test_lumped_modes_are_the_full_devices(lumped):
+    expected = line_roots(1000.0, [1, 2])
+    full = lumped["full"][1]
+    # the omega bound of the open line: the eigensolve residuals, but never
+    # below kappa * eps ~ 2e-13 of a few-hundred-unknown problem, floored 1e-12
+    bound = max(
+        1e-12, 10 * max(float(np.max(np.asarray(r.error))) for _, r in lumped.values())
+    )
+    # Q = |w| / (2 Im w|): a relative error eps on w moves Im w by eps |w|, a
+    # relative 2 Q eps, so Q's error is at most eps * (1 + 2 Q)
+    q_full = np.asarray(full.q)
+    bound_q = bound * (1 + 2 * float(q_full.max()))
+    for name, (_, result) in lumped.items():
+        np.testing.assert_allclose(result.omega, expected, rtol=1e-5, err_msg=name)
+        np.testing.assert_allclose(result.omega, full.omega, rtol=bound, err_msg=name)
+        # the discrete line's Q against the transmission line's: 1e-4 as the
+        # plain line's test
+        np.testing.assert_allclose(
+            result.q, np.abs(expected) / (2 * expected.imag), rtol=1e-4, err_msg=name
+        )
+        np.testing.assert_allclose(result.q, q_full, rtol=bound_q, err_msg=name)
+        # the coupling Q is a ratio of quadratic forms of the eigenvector: its
+        # relative error is that of the vector (the residual, 1 / gap of the
+        # modes, which are a full w apart) times the 2 Q of the imaginary part
+        assert set(result.q_port) == {"p1", "p2"}
+        for port in ("p1", "p2"):
+            np.testing.assert_allclose(
+                result.q_port[port],
+                full.q_port[port],
+                rtol=bound_q,
+                err_msg=f"{name} {port}",
+            )
+
+
+def test_lumped_driven_s_and_port_voltage_are_the_full_devices(lumped):
+    # the lines' S and the voltage across the p1 end (the line integral of E_z
+    # on the end face's centre line, read through the unfolded field) match
+    problem = gfem.Driven(frequency=[7e9, 8e9], excite="p1", keep_fields=True)
+    options = gfem.SolverOptions(linear_solver="direct")
+    # 20 Gauss-free midpoints along z cover the full gap, past the plane of
+    # the quarter line (the unfolded field answers there)
+    z = (np.arange(40) + 0.5) / 40 * 1e-3
+    points = np.stack([np.full(40, 1e-5), np.full(40, 0.8e-3), z], axis=1)
+    s, volts = {}, {}
+    for name, (model, _) in lumped.items():
+        result = gfem.solve(model, problem, options=options)
+        s[name] = np.asarray(result.s.values)
+        volts[name] = [
+            np.mean(np.asarray(result.e_field(f).at(points))[:, 2]) * 1e-3
+            for f in problem.frequency
+        ]
+    for name in ("half", "quarter"):
+        # the same discrete problem on a cut mesh: a direct solve differs by
+        # kappa * eps ~ 1e3 * 2.2e-16 ~ 2e-13, far under 1e-8
+        np.testing.assert_allclose(s[name], s["full"], rtol=1e-8, atol=1e-12)
+        np.testing.assert_allclose(volts[name], volts["full"], rtol=1e-8)

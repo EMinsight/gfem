@@ -769,6 +769,10 @@ class LumpedPort:
 
     A traced inductance or capacitance is checked when the solve runs, where a
     non-finite or non-positive one raises `ValueError`.
+
+    R, L, C and the port voltage are the full port's when the model has symmetry
+    planes: a port cut by a plane is the full device's port, so a half port
+    takes the full R, not half of it.
     """
 
     name: str
