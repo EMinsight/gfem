@@ -197,6 +197,7 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
     g_form, t_form, ln, lt = fields.forms()
     scale = fields.space.section.scale
     mu0 = scipy.constants.mu_0
+    images = fields.space.section.images
     w = fields.w
     src = fields.source
     tangential = fields.tangential
@@ -260,8 +261,14 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
         zb0 = zb0 + np.conj(p_bar * pref * (g_form.T @ z0 + gc * (t_form.T @ z0)))
         gamma_bar[i] += np.conj(p_bar * pref * (z0 @ tz))
         lifted0 = w @ z0
-        pairs.append(FormPair("power_g", lifted0, lifted0.conj(), p_bar * pref))
-        pairs.append(FormPair("power_t", lifted0, lifted0.conj(), p_bar * pref * gc))
+        # the pairs differentiate the meshed integrals; the forms above are the
+        # full port's, `images` times those
+        pairs.append(
+            FormPair("power_g", lifted0, lifted0.conj(), p_bar * pref * images)
+        )
+        pairs.append(
+            FormPair("power_t", lifted0, lifted0.conj(), p_bar * pref * gc * images)
+        )
         # the coordinates are (y_t / gamma, y_n)
         np.add.at(y_bar[i], src, np.where(tangential, zb0 / gam, zb0))
         gamma_bar[i] += -np.sum(zb0[tangential] * y[i][src[tangential]]) / gam**2
