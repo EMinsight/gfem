@@ -1449,10 +1449,11 @@ CELL_STEPS = {
     "driven-law-absorbing1-direct-adaptive": 5e-4,
     # T = 5.8e-12 at 2e-6 (9.7e-5 at 1.28e-4, 6.1e-6 at 6.4e-5); R = 1.3e-6
     # (delta 1.7e-13, |J| / (h |J'|) 9.5e6 at 1e-6; 2.5e-6 measured there without
-    # MKL): the optimum is 9 h0, E = 2.4e-8 + 1.6e-7 at 8 h0. One direction
-    # also carries a step-independent offset of 2e-7 to 4e-7 at 2 to 16 h0 on
-    # every platform (no h^4 growth, no 1 / h decay), so 3.6e-7 is measured
-    # at 8 h0; the step keeps that offset plus round-off under the gate
+    # MKL): the optimum is 9 h0, E = 2.4e-8 + 1.6e-7 at 8 h0. The mode
+    # adjoint solves to the options' adjoint tolerance (1e-12 here): at its
+    # former fixed 1e-10 stop the gradient was 1.6e-8 |grad G| off, a
+    # step-independent 2e-7 to 4e-7 on the smallest direction; the mode-field
+    # adjoint test below pins its convergence
     "eigenmode_field-nodes-probe-direct": 1.6e-5,
     # T = 5.4e-11 at 2e-6 (9.1e-4 at 1.28e-4, 5.3e-5 at 6.4e-5); R = 2.8e-7
     # (delta 1e-15 to 3e-15, |J| / (h |J'|) 1.4e8 at 1e-6; 5.6e-7 measured
@@ -5885,6 +5886,47 @@ def _periodic_nodes_objective(model):
         return s_functional(result.s.values)
 
     return objective
+
+
+def test_gradient_matrix_mode_field_adjoint_converges_with_its_tolerance(designs):
+    r"""The probed mode field's node gradient follows ``adjoint_tolerance``.
+
+    The mode's adjoint is a deflated GMRES whose Arnoldi stop is the smaller
+    of 1e-10 and the adjoint tolerance; the deflated operator amplifies the
+    stop about 160 times into the gradient. At the default (stop 1e-10) the
+    gradient is measured $1.6\times10^{-8} |\nabla G|$ from the reference
+    (1e-14); at 1e-12 (`tight`) the amplified stop, $1.6\times10^{-10}$, is
+    under the spread of repeated gradients at one stop, $4\times10^{-10}$
+    to $8\times10^{-10} |\nabla G|$ (each solve's factorization round-off),
+    and 1e-12 is measured $7\times10^{-10}$ to $8\times10^{-10}$ from the
+    reference. The gate $4\times10^{-9} |\nabla G|$ is 5x above that spread
+    and 4x below the default's error. That the converged gradient is the
+    right one: along the default's error the sixth-order difference at 8e-6
+    m sits 4e-10 from it and 7.2e-8 from the default's, and every
+    eigenvalue objective's gradient on the same morph, which needs no mode
+    adjoint, matches its differences to $2\times10^{-9} |\nabla G|$.
+    """
+    model = junction_line(designs.junction, "resistive")
+    morph = boundary_morph(model, "sub__cover", grows="sub")
+    problem = gfem.Eigenmode(target=JUNCTION_TARGET)
+    t = jnp.zeros(morph.n_params)
+
+    def gradient(**adjoint):
+        options = tight("direct", eigen_tolerance=1e-13, **adjoint)
+
+        def objective(t):
+            mesh = morph(t)
+            return _probe(
+                gfem.solve(model.replace(mesh=mesh), problem, options=options)
+            )
+
+        return np.asarray(jax.grad(objective)(t))
+
+    reference = gradient(adjoint_tolerance=1e-14)
+    scale = np.linalg.norm(reference)
+    tight_error = np.linalg.norm(gradient() - reference) / scale
+    default_error = np.linalg.norm(gradient(adjoint_tolerance=1e-6) - reference) / scale
+    assert tight_error <= 4e-9 < default_error, (tight_error, default_error)
 
 
 def test_gradient_matrix_rigid_translation_of_a_periodic_cell_is_free(designs):

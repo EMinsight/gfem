@@ -408,6 +408,10 @@ class SolverOptions:
             communicator (rank copies) can keep memory past it.
         adjoint_tolerance: Relative residual of adjoint solves, in the norm
             ``tolerance`` names for each backend; ``None`` is ``tolerance``.
+            The adjoint of an eigenmode's field or participations solves to
+            the smaller of this and :math:`10^{-10}`, whatever the linear
+            solver: at :math:`10^{-10}` its gradient errs by about
+            :math:`10^{-8} |\nabla G|`, and a tighter value brings that down.
         eigen_tolerance: Backward error accepted for an eigenmode (the
             residual over :math:`|K| + |\omega| |C| + |\omega|^2 |M|`), in the
             eigen solver's first pass (ARPACK's, or SLEPc's ``eps_tol`` with

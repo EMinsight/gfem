@@ -50,11 +50,18 @@ from gfem.errors import EigenmodeConvergenceError, LinearSolverConvergenceError
 if TYPE_CHECKING:
     from gfem._eigen.operator import EigenOperator
 
-__all__ = ["APPLY_CAP", "Deflated", "deflated_solve", "polish", "reshift_offset"]
+__all__ = [
+    "APPLY_CAP",
+    "Deflated",
+    "adjoint_stop",
+    "deflated_solve",
+    "polish",
+    "reshift_offset",
+]
 
-#: The adjoint solve's Arnoldi stop (relative to ``|P b|``, then the
-#: absolute restart tolerance relative to ``|z|``) and its acceptance of
-#: ``rho``.
+#: The adjoint solve's loosest Arnoldi stop (relative to ``|P b|``, then the
+#: absolute restart tolerance relative to ``|z|``; `adjoint_stop`) and its
+#: acceptance of ``rho``.
 STOP, ACCEPT = 1e-10, 1e-8
 #: The polish's stop and acceptance.
 POLISH_STOP, POLISH_ACCEPT = 1e-6, 1e-4
@@ -135,6 +142,19 @@ class _System:
     def matvec(self, v: np.ndarray) -> np.ndarray:
         """The left-preconditioned deflated operator on ``v``."""
         return self.precondition(self.apply(self.gauge(v)))
+
+
+def adjoint_stop(tolerance: float) -> float:
+    r"""The Arnoldi stop of a mode's adjoint solve at the adjoint ``tolerance``.
+
+    `STOP`, or ``tolerance`` (``SolverOptions.adjoint_tolerance``, resolved)
+    when that is tighter. The gradient's error follows the stop: the
+    deflated operator amplifies the solve's residual some hundredfold, so
+    at `STOP` a mode field's gradient errs by about
+    :math:`10^{-8} |\nabla G|`, which a tighter adjoint tolerance brings
+    down.
+    """
+    return min(STOP, tolerance)
 
 
 def deflated_solve(
