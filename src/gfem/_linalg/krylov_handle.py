@@ -40,8 +40,10 @@ agreed value: the iterations, the residuals and the norms of
 
 from __future__ import annotations
 
+import contextlib
 import math
-from typing import ClassVar, Protocol
+from collections.abc import Generator
+from typing import TYPE_CHECKING, ClassVar, Protocol
 
 import ngsolve as ngs
 import numpy as np
@@ -52,6 +54,9 @@ from gfem._linalg.base import NgsHandle, host_bytes, local_matrix
 from gfem._linalg.cg import Cg
 from gfem._linalg.gmres import Gmres
 from gfem.errors import LinearSolverConvergenceError
+
+if TYPE_CHECKING:
+    from gfem._linalg.krylov_update import LowRank
 
 #: Krylov iterations a preconditioner setup is worth, summed over the right-hand
 #: sides of a solve: on the driven references (order 2) one BDDC setup took as long as
@@ -135,6 +140,8 @@ class KrylovHandle(NgsHandle):
     `refactorize` states one.
     """
 
+    #: A matrix summed with the held one for the solves of `updated`, else ``None``.
+    _update: LowRank | None = None
     #: The preconditioner's name in a convergence error.
     preconditioner_name: ClassVar[str]
     #: The remedies a convergence error ends with.
@@ -258,13 +265,54 @@ class KrylovHandle(NgsHandle):
     def _held(self) -> tuple[ngs.BaseMatrix, Preconditioner, ngs.BilinearForm]:
         """The matrix, its preconditioner and its form.
 
+        Inside `updated` the matrix is the held one plus the update: every
+        Krylov product, the bad-guess test and the restart read the operator
+        that is solved, while the preconditioner stays that of the held matrix.
+
         Raises:
             RuntimeError: The handle was freed.
         """
         matrix, pre, form = self._matrix, self._preconditioner, self._form
         if self._solver is None or matrix is None or pre is None or form is None:
             raise RuntimeError("This solver handle was freed.")
+        # read once: a caller outside the lock (the form lookup of a solve
+        # waiting for it) must not see the update end between check and use
+        update = self._update
+        if update is not None:
+            matrix = matrix + update.bind(matrix)
         return matrix, pre, form
+
+    @property
+    def takes_update(self) -> bool:
+        """Whether `updated` takes an update: complex GMRES.
+
+        Conjugate gradients need a Hermitian operator, which a general update
+        breaks; a real handle solves a complex right-hand side as two real
+        solves.
+        """
+        return self.symmetry != "hermitian" and self._complex
+
+    @contextlib.contextmanager
+    def updated(self, update: LowRank) -> Generator[None]:
+        """Solve on the held matrix plus ``update`` inside the block, under the lock.
+
+        The preconditioner stays that of the held matrix, with all its reuse
+        rules. Only GMRES takes an update: conjugate gradients need a Hermitian
+        operator, which a general update breaks.
+
+        Raises:
+            ValueError: The handle is not `takes_update`.
+        """
+        if not self.takes_update:
+            raise ValueError(
+                "Only a complex GMRES handle takes an update inside its operator."
+            )
+        with self._lock:
+            self._update = update
+            try:
+                yield
+            finally:
+                self._update = None
 
     def _krylov(
         self,
@@ -508,6 +556,9 @@ class KrylovHandle(NgsHandle):
                 # GMRES on the reused preconditioner from zero
                 x0 = np.zeros(B.shape, dtype=np.complex128 if self._complex else float)
             solver = self._solver
+            if self._update is not None:
+                # the held solver is on the matrix alone
+                solver = self._krylov(*self._held()[:2])
             prepared = self.tolerance
             # only a solve at the prepared tolerance measures n_ref
             measure = tolerance is None or tolerance == prepared

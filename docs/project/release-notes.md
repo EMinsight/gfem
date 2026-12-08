@@ -48,6 +48,7 @@ RF and microwave:
 - **Gauged S matches the ungauged one.** A tree-cotree gauged direct solve ends with one refinement step, so S agrees with the ungauged solve to round-off, also with highly conducting `gfem.Conductor` sheets, for one extra back-substitution.
 - **`gauge="auto"` skips the gauge at high frequency.** A driven solve whose lowest `k0*h_min` is at least 1e-5 runs ungauged, S within 1e-6 of the gauged one (`SolverOptions.gauge_tolerance`; 1e-10 restores the 1e-3 cutoff). A 1.1M-DOF wave-port sweep runs a third faster.
 - **Leaner `bddc_gmres` sweeps.** With MKL, `bddc_gmres` keeps its coarse analysis between frequencies: 5 s and 2 GB less on a 1.1M-DOF coplanar sweep.
+- **Wave-port sweeps solve the excitations only.** `bddc_gmres` and `pmg_gmres` carry the wave ports' modal term in the matrix-vector product, where each sample used to solve two more columns per wave port; S moves within the solver tolerance.
 
 ## 0.3.0 (2026-12-04)
 

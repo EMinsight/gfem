@@ -27,6 +27,7 @@ from gfem._engine.runtime import task_manager
 from gfem._engine.wave_ports import trace_dofs
 from gfem._linalg import low_rank_update, prepare
 from gfem._linalg.base import free_mask
+from gfem._linalg.krylov_update import KrylovUpdate
 from gfem._port_section import port_section
 from gfem.mesh import Mesh
 
@@ -153,13 +154,17 @@ def test_a_lone_wave_port_is_reciprocal_with_the_scale_of_one_process(tmp_path, 
     np.testing.assert_allclose(scales, one, rtol=1e-12, atol=0)
 
 
-def _update_residual(case, directory):
-    """``apply`` of a Woodbury update gives back the load its ``solve`` was given."""
+def _update_residual(case, directory, inside=False):
+    """``apply`` of an update gives back the load its ``solve`` was given.
+
+    ``inside``: the update in the Krylov operator (`KrylovUpdate`), else Woodbury.
+    """
     comm = _mpi.resolve_comm()
     system, network = _network(case, directory, comm)
     with task_manager(1, comm):
         omega = 2 * np.pi * _sweep(case)[0]
-        handle = low_rank_update(
+        update = KrylovUpdate if inside else low_rank_update
+        handle = update(
             prepare(
                 system.operator_at(omega),
                 symmetry="complex_symmetric",
@@ -178,9 +183,12 @@ def _update_residual(case, directory):
     return layout.norm(np.where(free, back - rhs, 0.0)) / layout.norm(rhs)
 
 
-def test_a_woodbury_update_applies_what_it_solves(tmp_path):
-    # the hybrid line's modes have E_n, so its correction does not vanish
-    residual, *_ = on_ranks(_update_residual, "hybrid", tmp_path, ranks=4)
+@pytest.mark.parametrize("inside", [False, True], ids=["woodbury", "in operator"])
+def test_an_update_applies_what_it_solves(tmp_path, inside):
+    # the hybrid line's modes have E_n, so its correction does not vanish; a
+    # GMRES stop at 1e-12 relative to the preconditioned load leaves 1e-9 for
+    # the preconditioner's conditioning, as the Woodbury gate always has
+    residual, *_ = on_ranks(_update_residual, "hybrid", tmp_path, inside, ranks=4)
     assert residual < 1e-9
 
 
