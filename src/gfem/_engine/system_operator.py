@@ -4,12 +4,16 @@
 pieces, and ``W(ω) = U C Vᵀ`` the port surfaces' low-rank corrections, one
 `LowRankTerm` per surface coupling, never assembled: a handle of ``A + W`` is a
 Woodbury update of a handle of ``A`` (`gfem._linalg.low_rank_update`), for
-forward and adjoint solves alike (``A + W`` is complex symmetric without a
-Bloch wave vector; with one, the operator's symmetry is ``"general"``). A wave
-port surface's rank-two modal correction (`gfem._engine.wave_ports`) is ``U C
-Uᵀ`` with ``C`` complex symmetric (``V = U``); a coupling may instead give its
-own term with a right factor ``V`` (a Floquet surface's ``U C Uᴴ``, ``V =
-conj(U)``), infinite diagonal shifts and a row-scaled capacitance
+forward and adjoint solves alike, except on one-process ``bddc_gmres`` and
+``pmg_gmres``: there ``W`` is in the Krylov matrix-vector product, with the
+preconditioner of ``A`` (`gfem._linalg.krylov_update`), so a solve has its
+excitation columns only, where Woodbury adds ``A⁻¹ U``'s (two per wave port).
+(``A + W`` is complex symmetric without a Bloch wave vector; with one, the
+operator's symmetry is ``"general"``.) A wave port surface's rank-two modal
+correction (`gfem._engine.wave_ports`) is ``U C Uᵀ`` with ``C`` complex
+symmetric (``V = U``); a coupling may instead give its own term with a right
+factor ``V`` (a Floquet surface's ``U C Uᴴ``, ``V = conj(U)``), infinite
+diagonal shifts and a row-scaled capacitance
 (`gfem._linalg.lowrank`). The ``direct`` and ``petsc`` linear solvers sum
 ``A(ω)`` from the pieces ``A_k`` assembled once (the piece sum,
 `gfem._linalg.pieces`), kept until `free`.
@@ -168,7 +172,7 @@ class FixedPieces:
         return integrands, fixed
 
 
-def _in_the_operator(base: Handle, term: LowRankTerm) -> bool:
+def _in_the_operator(base: KrylovHandle, term: LowRankTerm) -> bool:
     """Whether ``term`` goes inside ``base``'s Krylov operator, not by Woodbury.
 
     Woodbury solves ``A⁻¹ U``: ``p`` more Krylov columns per handle, most of a
@@ -178,12 +182,7 @@ def _in_the_operator(base: Handle, term: LowRankTerm) -> bool:
     near grazing) stays in the capacitance, where a huge shift is exact, not in
     GMRES's operator.
     """
-    return (
-        isinstance(base, KrylovHandle)
-        and base.takes_update
-        and term.infinite is None
-        and not term.row_scaled
-    )
+    return base.takes_update and term.infinite is None and not term.row_scaled
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -694,7 +693,7 @@ class SystemOperator:
         if not self.surfaces:
             return base
         term = self.corrections(omega)
-        if _in_the_operator(base, term):
+        if isinstance(base, KrylovHandle) and _in_the_operator(base, term):
             return KrylovUpdate(
                 base, term.left, term.coefficients, right=term.right, borrow=borrow
             )

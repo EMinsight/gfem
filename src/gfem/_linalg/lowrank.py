@@ -30,6 +30,12 @@ has no product (`LowRankUpdate.apply` raises).
 ``U`` and ``V`` must vanish on the fixed DOFs (the update acts on the free
 ones, like the base solve).
 
+A one-process complex GMRES base (``bddc_gmres``, ``pmg_gmres``) can take the
+term in its Krylov operator instead (`gfem._linalg.krylov_update`), which
+skips the ``p`` columns of ``Z``; Woodbury stays for every other base, and for
+an infinite or row-scaled shift, whose capacitance is exact where a huge shift
+in GMRES's operator would not be.
+
 The update owns its base handle unless it borrows it (``borrow=True``): a
 borrowing update's `free` drops only its own columns, and the base stays
 usable (a sweep's base handle, wrapped at each frequency).

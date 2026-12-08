@@ -66,11 +66,16 @@ class LowRank(ngs.BaseMatrix):
     def Width(self) -> int:  # noqa: N802
         return int(self._right.shape[0])
 
+    def _bound(self) -> ngs.BaseMatrix:
+        if self._like is None:
+            raise RuntimeError("A low-rank matrix makes vectors once bound to one.")
+        return self._like
+
     def CreateRowVector(self) -> ngs.BaseVector:  # noqa: N802  # ty: ignore[invalid-method-override]
-        return self._like.CreateRowVector()
+        return self._bound().CreateRowVector()
 
     def CreateColVector(self) -> ngs.BaseVector:  # noqa: N802  # ty: ignore[invalid-method-override]
-        return self._like.CreateColVector()
+        return self._bound().CreateColVector()
 
     def _product(self, x: ngs.BaseVector) -> np.ndarray:
         """``U (C (Vᵀ x))``."""
@@ -81,9 +86,9 @@ class LowRank(ngs.BaseMatrix):
         """``y = U C Vᵀ x``."""
         y.FV().NumPy()[:] = self._product(x)
 
-    def MultAdd(self, s, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
-        """``y += s U C Vᵀ x``."""
-        y.FV().NumPy()[:] += s * self._product(x)
+    def MultAdd(self, value, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
+        """``y += value U C Vᵀ x``."""
+        y.FV().NumPy()[:] += value * self._product(x)
 
 
 class KrylovUpdate:

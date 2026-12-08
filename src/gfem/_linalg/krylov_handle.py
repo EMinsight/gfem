@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
 import ngsolve as ngs
@@ -293,7 +293,7 @@ class KrylovHandle(NgsHandle):
         )
 
     @contextlib.contextmanager
-    def updated(self, update: LowRank) -> Iterator[None]:
+    def updated(self, update: LowRank) -> Generator[None]:
         """Solve on the held matrix plus ``update`` inside the block, under the lock.
 
         The preconditioner stays that of the held matrix, with all its reuse

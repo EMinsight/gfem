@@ -75,6 +75,9 @@ on the MPI PETSc stack, whose absence raises `gfem.SolverUnavailableError`.
 
 `low_rank_update` wraps a handle of ``A`` into one of ``A + U C Vᵀ``
 (Woodbury, the update never assembled): wave ports' modal corrections.
+`gfem._linalg.krylov_update.KrylovUpdate` does the same for a one-process
+``bddc_gmres`` or ``pmg_gmres`` handle by adding the update to the Krylov
+matrix-vector product, solving the right-hand sides only.
 
 `factorize` gives a ``direct`` handle on a real symmetric SciPy matrix, for
 auxiliary systems assembled outside NGSolve.
