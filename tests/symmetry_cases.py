@@ -55,11 +55,17 @@ def plate_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem.Mesh
     return gfem.Mesh.from_gmsh(path, length_unit="um")
 
 
-def plate_materials() -> dict:
-    """The plate's materials: ``fill`` and a denser ``block``."""
+def plate_materials(*, lossy: bool = False) -> dict:
+    """The plate's materials: ``fill`` and a denser ``block``.
+
+    With ``lossy`` both carry a loss tangent (0.02 and 0.05), so each region
+    dissipates.
+    """
+    loss = {"tan_delta": 0.02} if lossy else {}
+    loss_block = {"tan_delta": 0.05} if lossy else {}
     return {
-        "fill": gfem.Material(eps_r=EPS),
-        "block": gfem.Material(eps_r=EPS_BLOCK),
+        "fill": gfem.Material(eps_r=EPS, **loss),
+        "block": gfem.Material(eps_r=EPS_BLOCK, **loss_block),
     }
 
 
@@ -73,11 +79,11 @@ def plate_planes(*, half_x: bool = False, half_y: bool = False) -> tuple:
     return tuple(planes)
 
 
-def plate_model(mesh, planes=()) -> gfem.Model:
+def plate_model(mesh, planes=(), *, lossy: bool = False) -> gfem.Model:
     """The plate line with two wave ports, the model of any of its meshes."""
     return gfem.Model(
         mesh,
-        materials=plate_materials(),
+        materials=plate_materials(lossy=lossy),
         boundaries=[gfem.PEC("plates")],
         ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
         symmetry_planes=planes,

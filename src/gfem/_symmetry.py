@@ -1145,6 +1145,34 @@ def image_signs(
     return sign
 
 
+def mean_weights(carried: Sided, quantity: str, *, vector: bool) -> np.ndarray:
+    r"""Which components of a mean over the meshed part survive the images.
+
+    The full device's mean of a field over a region and its images is
+    :math:`\frac{1}{2^n}\sum_g \sigma_g R_g \bar v` for the meshed mean
+    :math:`\bar v`. For one plane the sum is :math:`\bar v_j (1 + f_j)/2`
+    with :math:`f_j` the image factor of component :math:`j` (`image_signs`),
+    so a component survives (weight 1) when every plane leaves it unchanged
+    in its image and cancels (weight 0) when one of them flips its sign.
+
+    Args:
+        carried: The planes with their kept sides (`sided`).
+        quantity: ``"E"``, ``"B"``, ``"Ez"`` or ``"Hz"``.
+        vector: Whether the field has three components.
+
+    Returns:
+        ``(3,)`` weights for a vector, a 0-d weight for a scalar, each 0.0 or 1.0.
+    """
+    planes = tuple(p for p, _ in carried)
+    weight = np.ones(3 if vector else ())
+    for i, plane in enumerate(planes):
+        image = np.zeros((1, len(planes)), dtype=bool)
+        image[0, i] = True
+        flip = image_signs(planes, image, quantity, vector=vector)[0]
+        weight = weight * (flip > 0)
+    return weight
+
+
 def unfolded(carried: Sided, quantity: str, points: Any, read: Any, *, vector: bool):
     """``read`` at the folded ``points``, as the full device's field there.
 
