@@ -222,6 +222,7 @@ from periodic_cases import (
 
 import gfem
 from gfem import _floquet, _pml
+from gfem._eigen import rule as eigen_rule
 from gfem._port_section import port_section
 from gfem.shape import boundary_morph
 from gfem.thermal import _tet_volumes
@@ -5888,28 +5889,39 @@ def _periodic_nodes_objective(model):
     return objective
 
 
-def test_gradient_matrix_mode_field_adjoint_converges_with_its_tolerance(designs):
+def test_gradient_matrix_mode_field_adjoint_converges_with_its_tolerance(
+    designs, monkeypatch
+):
     r"""The probed mode field's node gradient follows ``adjoint_tolerance``.
 
     The mode's adjoint is a deflated GMRES whose Arnoldi stop is the smaller
-    of 1e-10 and the adjoint tolerance; the deflated operator amplifies the
-    stop about 160 times into the gradient. At the default (stop 1e-10) the
-    gradient is measured $1.6\times10^{-8} |\nabla G|$ from the reference
-    (1e-14); at 1e-12 (`tight`) the amplified stop, $1.6\times10^{-10}$, is
-    under the spread of repeated gradients at one stop, $4\times10^{-10}$
-    to $8\times10^{-10} |\nabla G|$ (each solve's factorization round-off),
-    and 1e-12 is measured $7\times10^{-10}$ to $8\times10^{-10}$ from the
-    reference. The gate $4\times10^{-9} |\nabla G|$ is 5x above that spread
-    and 4x below the default's error. That the converged gradient is the
-    right one: along the default's error the sixth-order difference at 8e-6
-    m sits 4e-10 from it and 7.2e-8 from the default's, and every
-    eigenvalue objective's gradient on the same morph, which needs no mode
-    adjoint, matches its differences to $2\times10^{-9} |\nabla G|$.
+    of 1e-10 and the adjoint tolerance: under `tight` (1e-12) the adjoint
+    solves at 1e-12. The deflated operator amplifies the stop about 160
+    times into the gradient: at a fixed 1e-10 the gradient was measured
+    $1.6\times10^{-8} |\nabla G|$ from the converged one, at 1e-12 the
+    amplified stop, $1.6\times10^{-10}$, is under the spread of repeated
+    gradients at one stop, $4\times10^{-10}$ to $8\times10^{-10} |\nabla G|$
+    (each solve's factorization round-off), and 1e-12 is measured
+    $7\times10^{-10}$ to $8\times10^{-10}$ from the reference (1e-14). The
+    gate $4\times10^{-9} |\nabla G|$ is 5x above that spread and 4x below
+    the fixed stop's error. That the converged gradient is the right one:
+    along the fixed stop's error the sixth-order difference at 8e-6 m sits
+    4e-10 from it and 7.2e-8 from the fixed stop's, and every eigenvalue
+    objective's gradient on the same morph, which needs no mode adjoint,
+    matches its differences to $2\times10^{-9} |\nabla G|$.
     """
     model = junction_line(designs.junction, "resistive")
     morph = boundary_morph(model, "sub__cover", grows="sub")
     problem = gfem.Eigenmode(target=JUNCTION_TARGET)
     t = jnp.zeros(morph.n_params)
+    stops = []
+    solve = eigen_rule.deflated_solve
+
+    def spy(*args, **kwargs):
+        stops.append(kwargs.get("stop"))
+        return solve(*args, **kwargs)
+
+    monkeypatch.setattr(eigen_rule, "deflated_solve", spy)
 
     def gradient(**adjoint):
         options = tight("direct", eigen_tolerance=1e-13, **adjoint)
@@ -5923,10 +5935,10 @@ def test_gradient_matrix_mode_field_adjoint_converges_with_its_tolerance(designs
         return np.asarray(jax.grad(objective)(t))
 
     reference = gradient(adjoint_tolerance=1e-14)
-    scale = np.linalg.norm(reference)
-    tight_error = np.linalg.norm(gradient() - reference) / scale
-    default_error = np.linalg.norm(gradient(adjoint_tolerance=1e-6) - reference) / scale
-    assert tight_error <= 4e-9 < default_error, (tight_error, default_error)
+    stops.clear()
+    error = np.linalg.norm(gradient() - reference) / np.linalg.norm(reference)
+    assert stops == [1e-12], stops
+    assert error <= 4e-9, error
 
 
 def test_gradient_matrix_rigid_translation_of_a_periodic_cell_is_free(designs):
