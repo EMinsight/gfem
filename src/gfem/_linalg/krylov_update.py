@@ -8,10 +8,11 @@ of ``A`` (``bddc_gmres``, ``pmg_gmres``) into a handle of ``A + U C Vᵀ`` like
 Krylov columns per handle, which for a wave port's rank two per port is most of
 a sweep's columns; here only the columns of ``B`` are solved.
 
-With $P$ the preconditioner, $P (A + U C V^\mathsf{T}) = P A + P U C
-V^\mathsf{T}$ and the second term has rank at most $p$: in exact arithmetic the
-minimal polynomial of the preconditioned operator has a degree at most $p$
-above that of $P A$, so the update costs at most $p$ more iterations per column.
+With :math:`P` the preconditioner,
+:math:`P (A + U C V^\mathsf{T}) = P A + P U C V^\mathsf{T}` and the second term
+has rank at most :math:`p`: in exact arithmetic the minimal polynomial of the
+preconditioned operator has a degree at most :math:`p` above that of
+:math:`P A`, so the update costs at most :math:`p` more iterations per column.
 
 The update acts on the free DOFs (``U`` and ``V`` vanish on the fixed ones), where
 the preconditioner is projected, so the preconditioner is that of ``A`` unchanged.
@@ -34,7 +35,7 @@ __all__ = ["KrylovUpdate", "LowRank"]
 
 
 class LowRank(ngs.BaseMatrix):
-    r"""The matrix $U C V^\mathsf{T}$ as an NGSolve operator, never assembled.
+    r"""The matrix :math:`U C V^\mathsf{T}` as an NGSolve operator, never assembled.
 
     The product pairs ``V`` with the vector unconjugated, as a matrix product
     of the transpose does.

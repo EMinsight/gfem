@@ -26,7 +26,7 @@ from gfem._linalg import (
     prepare,
 )
 from gfem._linalg.gmres import Gmres
-from gfem._linalg.krylov_update import KrylovUpdate
+from gfem._linalg.krylov_update import KrylovUpdate, LowRank
 from gfem._linalg.pieces import AssembledPieces, Pieces, PieceSum
 
 
@@ -1439,6 +1439,30 @@ def test_a_krylov_update_leaves_the_bare_handles_solve_unchanged(built):
     assert base._update is None
 
 
+def test_the_held_matrix_reads_the_update_once(built, monkeypatch):
+    # a solve looks its form up before it takes the lock, so the update of a
+    # solve running on another thread can end between a check and its use
+    base, space = _krylov_base(built)
+    U, C, _ = _update(space, np.random.default_rng(46))
+    update = LowRank(U, C, U, layout=base.layout)
+    reads = iter([update, None, None])
+    monkeypatch.setattr(
+        krylov_handle.KrylovHandle,
+        "_update",
+        property(lambda _: next(reads)),
+        raising=True,
+    )
+    matrix, _, _ = base._held()
+    # the read that saw the update is the one used
+    x = np.ones(space.ndof, complex)
+    vec = matrix.CreateColVector()
+    vec.FV().NumPy()[:] = x
+    out = (matrix * vec).Evaluate().FV().NumPy()
+    np.testing.assert_allclose(
+        out, base.apply(x) + U @ (C @ (U.T @ x)), rtol=1e-13, atol=0
+    )
+
+
 def test_a_krylov_update_refuses_a_hermitian_or_real_base(built):
     op, space = _laplace(built, complex_valued=True, shift=1.0)
     U, C, _ = _update(space, np.random.default_rng(44))
@@ -1472,12 +1496,17 @@ def test_a_krylov_update_warm_start_and_caps_follow_the_base(built):
     # a refactorization keeps the preconditioner; the update is the next solve's
     op, _ = _laplace(built, complex_valued=True, shift=1.1 - 2j)
     base.refactorize(op, sweep=True)
+    reused, W = base._preconditioner, U @ C @ U.T
+    PM2, M2 = _preconditioned(base, free, W)
     Y, _ = handle.solve_counted(B, x0=X)
-    PM2, M2 = _preconditioned(base, free, U @ C @ U.T)
     want = np.linalg.solve(M2, B[free])
     kappa2 = np.linalg.cond(PM2)
+    if base._preconditioner is not reused:
+        # a column that capped rebuilt the preconditioner and ended on it
+        kappa2 = max(kappa2, np.linalg.cond(_preconditioned(base, free, W)[0]))
     # a reused preconditioner solves to REUSED_TOLERANCE tau, a column that
-    # caps rebuilds and ends at tau: bounded by the larger
+    # caps ends at tau on the rebuilt one: each within its P's cond(P M) tau
+    # |x|, so within the larger
     assert np.all(
         np.linalg.norm(Y[free] - want, axis=0)
         <= kappa2 * tolerance * np.linalg.norm(want, axis=0)

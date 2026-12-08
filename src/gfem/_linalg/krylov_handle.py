@@ -275,8 +275,11 @@ class KrylovHandle(NgsHandle):
         matrix, pre, form = self._matrix, self._preconditioner, self._form
         if self._solver is None or matrix is None or pre is None or form is None:
             raise RuntimeError("This solver handle was freed.")
-        if self._update is not None:
-            matrix = matrix + self._update.bind(matrix)
+        # read once: a caller outside the lock (the form lookup of a solve
+        # waiting for it) must not see the update end between check and use
+        update = self._update
+        if update is not None:
+            matrix = matrix + update.bind(matrix)
         return matrix, pre, form
 
     @property
