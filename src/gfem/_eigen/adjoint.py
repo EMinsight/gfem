@@ -15,8 +15,12 @@ factors the eigen operator holds at its current shift ``sigma`` near ``k``
 (no refactorization): only `EigenOperator.solve`, ``apply`` and
 ``derivative`` are used. Its stopping rule: an Arnoldi stop at
 ``stop |P b|``, then one more solve gives
-``rho = |P(b - T z)| / |z|``, accepted at ``rho <= accept``; otherwise it
-restarts from the iterate with the absolute tolerance ``stop |z|``. After
+``rho = |P(b - T z)| / |z|``, done at ``rho <= min(accept, stop ACCEPT /
+STOP)`` (`accept` at the loosest stop, tighter with it); otherwise it
+restarts from the iterate with the absolute tolerance ``stop |z|``. Below
+the residual round-off can reach, the Arnoldi estimate runs ahead of the
+true residual, so the restarts keep the iterate of least ``rho``; at
+`APPLY_CAP` applies that iterate is accepted at ``rho <= accept``. After
 `APPLY_CAP` applies (factor solves) without acceptance the operator reshifts
 once to ``k (1 + d)``, ``d = min(1e-3, 1e-2 gap)``, never exactly at ``k``,
 and stays there; after another `APPLY_CAP`, `LinearSolverConvergenceError`.
@@ -226,7 +230,11 @@ def deflated_solve(
 def _cycles(
     system: _System, b: np.ndarray, z: np.ndarray, *, stop: float, accept: float
 ) -> tuple[np.ndarray, float, bool]:
-    """Restarted GMRES from ``z`` on the current factors, `APPLY_CAP` applies."""
+    """Restarted GMRES from ``z`` on the current factors, `APPLY_CAP` applies.
+
+    Done at ``rho <= min(accept, stop ACCEPT / STOP)``; at the cap, the
+    iterate of least ``rho``, accepted at ``rho <= accept``.
+    """
     norm = system.layout.state_norm
     start = system.applies
     # z is a state: a DOF's holders agree, but a rank may hold none of z's
@@ -236,7 +244,8 @@ def _cycles(
     if size == 0:
         return z, 0.0, True
     tolerance = stop * size
-    rho = math.inf
+    target = min(accept, stop * ACCEPT / STOP)
+    best, least = z, math.inf
     while system.applies - start < APPLY_CAP:
         left = APPLY_CAP - (system.applies - start)
         z = system.gauge(
@@ -245,10 +254,12 @@ def _cycles(
         r = system.precondition(b - system.apply(z))
         size = norm(z)
         rho = float(norm(r) / size) if size > 0 else math.inf
-        if rho <= accept:
+        if rho < least:
+            best, least = z, rho
+        if rho <= target:
             return z, rho, True
         tolerance = stop * size
-    return z, rho, False
+    return best, least, least <= accept
 
 
 def _gmres(
