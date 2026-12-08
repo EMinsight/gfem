@@ -29,6 +29,7 @@ from gfem._materials import Material, PermittivityLaw
 from gfem._mode_overlap import _elements, _waves, refuse_bend
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.results import PortModeResult
 
 if TYPE_CHECKING:
@@ -259,6 +260,7 @@ def raman_gain(
             carries a ``raman_spectrum``.
         NotImplementedError: A region carrying a spectrum is anisotropic; an
             Hz line port; a bent mode (`gfem.Bend`).
+            A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
         NonDifferentiableError: The node coordinates are traced by `jax.grad`
@@ -266,6 +268,11 @@ def raman_gain(
             those of a mode's solve are not, or the reverse.
         TypeError: The node coordinates are traced by `jax.jit`.
     """
+    refuse_planes(
+        (model, modes),
+        "gfem.raman_gain",
+        "nonlinear overlaps with symmetry planes",
+    )
     refuse_bend("gfem.raman_gain", modes)
     waves = _waves(model, modes, "gfem.raman_gain", _raman_materials, shape=True)
     raman = waves.materials

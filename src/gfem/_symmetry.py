@@ -33,7 +33,6 @@ from gfem._materials import (
     principal_tensor,
 )
 from gfem._periodic import REL_TOL
-from gfem._pml import _length
 from gfem._pytree import readonly
 from gfem.mesh import (
     _TET_EDGES,
@@ -49,6 +48,18 @@ from gfem.mesh import (
 
 if TYPE_CHECKING:
     from gfem.model import Model
+
+
+def _length(value: float, mesh: Mesh) -> str:
+    """``value`` in the mesh's length unit (`gfem._pml._length`, imported late).
+
+    `gfem._pml` reads the problems, which read the guarded readers, which read
+    this module: the import waits until a message is built.
+    """
+    from gfem._pml import _length as length
+
+    return length(value, mesh)
+
 
 _AXES = ("x", "y", "z")
 _WALLS = ("PEC", "PMC")
@@ -1109,3 +1120,77 @@ def unfolded(carried: Sided, quantity: str, points: Any, read: Any, *, vector: b
     folded, image = fold(planes, tuple(s for _, s in carried), points)
     signs = image_signs(planes, image, quantity, vector=vector)
     return read(folded) * signs
+
+
+# --- readers that refuse -------------------------------------------------------
+
+
+def _carried(subject: Any, found: dict, seen: set[int]) -> None:
+    """Add the planes ``subject`` carries to ``found`` (key to description).
+
+    A Model, a Field, a port mode field, a port mode result, a driven or
+    eigenmode result, or a sequence or mapping of these; anything else carries
+    none. Planes read off a section are named in m, as a section keeps no mesh.
+    """
+    if subject is None or isinstance(subject, (str, bytes, int, float, complex)):
+        return
+    if id(subject) in seen:
+        return
+    seen.add(id(subject))
+    if isinstance(subject, dict):
+        subject = tuple(subject.values())
+    if isinstance(subject, (list, tuple)):
+        for item in subject:
+            _carried(item, found, seen)
+        return
+    for plane, text in _own_planes(subject):
+        found.setdefault(_key(plane), text)
+    if hasattr(subject, "e_field") and hasattr(subject, "gamma"):  # a PortModeResult
+        _carried(subject.e_field, found, seen)
+    for name in ("e_fields", "h_fields", "port_modes"):  # a result
+        _carried(getattr(subject, name, None), found, seen)
+
+
+def _own_planes(subject: Any) -> list[tuple[SymmetryPlane, str]]:
+    """The planes a Model, a Field or a port mode field itself carries, described."""
+    planes = getattr(subject, "symmetry_planes", None)
+    if planes is not None and hasattr(subject, "mesh"):  # a Model
+        return [(p, describe(p, subject.mesh)) for p in planes]
+    sided_planes = getattr(subject, "_symmetry_planes", None)
+    if sided_planes is not None and hasattr(subject, "mesh"):  # a Field
+        return [(p, describe(p, subject.mesh)) for p, _ in sided_planes]
+    if hasattr(subject, "_space") and hasattr(subject, "_port"):  # a PortModeField
+        try:
+            carried = subject._space.section.symmetry_planes  # noqa: SLF001
+        except Exception:  # noqa: BLE001  # a traced deferred field has no section
+            return []
+        return [
+            (p, f"the {p.wall} symmetry plane {p.axis} = {p.position:.6g} m")
+            for p, _ in carried
+        ]
+    return []
+
+
+def _key(plane: SymmetryPlane) -> tuple[str, str, float]:
+    return plane.axis, plane.wall, plane.position
+
+
+def refuse_planes(subject: Any, who: str, follow_up: str) -> None:
+    """Refuse ``subject`` when it carries symmetry planes.
+
+    ``subject`` is a `Model`, a `Field`, a `PortModeField`, a `PortModeResult`
+    (its ``e_field``), a driven or eigenmode result (its kept fields and port
+    modes), or a sequence or mapping of these.
+
+    Raises:
+        NotImplementedError: ``subject`` carries planes; the message names
+            ``who``, the planes and ``follow_up``.
+    """
+    found: dict = {}
+    _carried(subject, found, set())
+    if found:
+        raise NotImplementedError(
+            f"{who}: a model with symmetry planes ({', '.join(found.values())}) "
+            f"is not supported in this gfem version ({follow_up}). Mesh the whole "
+            "device and solve without planes (model.replace(symmetry_planes=()))."
+        )

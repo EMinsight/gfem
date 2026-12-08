@@ -49,6 +49,7 @@ from gfem._sources import (
     IncidentField,
     LaguerreGaussianBeam,
 )
+from gfem._symmetry import refuse_planes
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -180,7 +181,13 @@ def beam_coupling(
             mesh.
         NonDifferentiableError: While `jax.grad` traces it, the
             field's ``omega`` or a material of the layer.
+        NotImplementedError: A model with symmetry planes is refused.
     """
+    refuse_planes(
+        (result, model),
+        "gfem.beam_coupling",
+        "beam coupling on a half port section",
+    )
     from gfem.model import Model
     from gfem.results import DrivenResult
 

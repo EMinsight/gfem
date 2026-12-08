@@ -55,6 +55,7 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.errors import NonDifferentiableError
 from gfem.thermal import Trace
 
@@ -407,12 +408,18 @@ def thermo_optic_shift(
         NotImplementedError: A region with a coefficient is anisotropic or a
             density blend with a permittivity-law end, or ``mode`` is a bent
             result.
+            A model with symmetry planes is refused.
         TypeError: ``rise`` is not a scalar `gfem.Field`, or ``port`` or
             ``frequency`` is missing with an int or ``None`` ``mode``.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated function,
             or, on a lossy section, traced node coordinates or ``mu_r``.
     """
+    refuse_planes(
+        (model, rise, mode),
+        "gfem.thermo_optic_shift",
+        "thermo-optics with symmetry planes",
+    )
     _check_model(model, "thermo_optic_shift")
     request = _request("thermo_optic_shift", port, frequency, mode)
     port, f = request.port, request.frequency
@@ -452,6 +459,11 @@ def thermo_optic_shift(
 
 def with_temperature_rise(model: Model, rise: Field) -> Model:
     """`gfem.Model.with_temperature_rise` (see there)."""
+    refuse_planes(
+        (model, rise),
+        "Model.with_temperature_rise",
+        "thermal coupling with symmetry planes",
+    )
     if rise is None:
         raise TypeError("Model.with_temperature_rise needs a rise Field, got None.")
     mesh = model.mesh
@@ -1071,10 +1083,16 @@ def route_phase(
         NotImplementedError: A region with a coefficient is anisotropic or a
             density blend with a permittivity-law end, the rise is split across
             ranks, or ``mode`` is a bent result.
+            A model with symmetry planes is refused.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated function,
             or, on a lossy window, traced node coordinates or ``mu_r``.
     """
+    refuse_planes(
+        (window, rise, mode),
+        "gfem.route_phase",
+        "thermo-optics with symmetry planes",
+    )
     _check_model(window, "route_phase")
     request = _request("route_phase", port, frequency, mode)
     port, f = request.port, request.frequency

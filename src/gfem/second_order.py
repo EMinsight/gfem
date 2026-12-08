@@ -56,6 +56,7 @@ from gfem._sources import (
     LaguerreGaussianBeam,
     PolarizationSource,
 )
+from gfem._symmetry import refuse_planes
 from gfem.errors import NonDifferentiableError
 from gfem.thermal import _amplitude, _check_finite, _check_non_negative
 
@@ -118,7 +119,8 @@ class Pump:
             ``source_fields=False`` result.
         KeyError: A column the result does not have, or a power or phase for
             a column not fed.
-        NotImplementedError: The result is a 2D model's.
+        NotImplementedError: The result is a 2D model's. A model with symmetry
+            planes is refused.
         NonDifferentiableError: ``frequency`` is traced.
     """
 
@@ -140,6 +142,7 @@ class Pump:
         """Validate (see the class docstring)."""
         from gfem.results import DrivenResult
 
+        refuse_planes(result, "gfem.Pump", "nonlinear overlaps with symmetry planes")
         if not isinstance(result, DrivenResult):
             raise TypeError(
                 "Pump takes the result of gfem.solve(model, gfem.Driven(..., "
@@ -391,10 +394,16 @@ def second_order_polarization(
         NotImplementedError: A pump solved across MPI ranks; the pump orders and
             ``generated_order`` sum to more than 10 (an order-4 pump with the
             default ``generated_order``).
+            A model with symmetry planes is refused.
         NonDifferentiableError: The node coordinates of the model or of a pump's
             mesh are traced (the call is not traceable: make it outside
             ``jax.jit``).
     """
+    refuse_planes(
+        (model, pump),
+        "gfem.second_order_polarization",
+        "nonlinear overlaps with symmetry planes",
+    )
     pumps = _pumps(pump)
     kind = _process(pumps, process)
     mesh = model.mesh

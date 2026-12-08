@@ -88,6 +88,7 @@ from gfem._multipoles import (
 )
 from gfem._purcell import purcell_factor
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem._truncation import truncation
 from gfem.conventions import MODE_ENERGY
 from gfem.errors import MeshRefinementUnsupportedError, NonDifferentiableError
@@ -1633,7 +1634,13 @@ def heat_flow(
         TypeError: ``side`` is a predicate and the node coordinates are
             computed inside `jax.jit` or `jax.vmap` (name the regions, or
             call outside `jax.jit`).
+        NotImplementedError: A model with symmetry planes is refused.
     """
+    refuse_planes(
+        model,
+        "gfem.heat_flow",
+        "thermal problems with symmetry planes",
+    )
     names = _heat_side(result, side, model, "heat_flow")
     if result.temperature.mesh.section_thickness is not None:
         raise ValueError(
@@ -1672,7 +1679,13 @@ def heat_flow_per_length(
         gfem.DistributedUnsupportedError: As for `heat_flow`.
         MeshRefinementUnsupportedError: Called inside a refined objective.
         NonDifferentiableError: As for `heat_flow`.
+        NotImplementedError: A model with symmetry planes is refused.
     """
+    refuse_planes(
+        model,
+        "gfem.heat_flow_per_length",
+        "thermal problems with symmetry planes",
+    )
     names = _heat_side(result, side, model, "heat_flow_per_length")
     thickness = result.temperature.mesh.section_thickness
     if thickness is None:

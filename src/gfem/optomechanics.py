@@ -44,6 +44,7 @@ from gfem._optical_shift import (
 )
 from gfem._port_section import port_geometry
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.acousto_optic import (
     _Caller,
     _check_displacement,
@@ -1060,6 +1061,7 @@ def optomechanical_overlap(
             lossy section (its weights pair the pump with its conjugated twin,
             valid on a lossless section only), or a backward pair meets a
             section element with :math:`\mu_r \ne 1`.
+            A model with symmetry planes is refused.
         NonDifferentiableError: Under `jax.grad`, an input of the optical
             model other than the photoelastic tensors (its ``eps_r``,
             ``tan_delta``, ``mu_r``, ``conductivity`` or node coordinates):
@@ -1069,6 +1071,11 @@ def optomechanical_overlap(
         TypeError: Inside `jax.jit`, the mechanical mesh's node coordinates are
             staged (the support is read at their values).
     """
+    refuse_planes(
+        model,
+        "gfem.optomechanical_overlap",
+        "optomechanics with symmetry planes",
+    )
     setup = _setup(model, port, frequency, _OVERLAP, displacement)
     inside, points = _check_support(setup, displacement, _OVERLAP, port)
     solved = _solve_optical(
@@ -1384,8 +1391,14 @@ def optomechanical_coupling(
             ``mechanical_modes`` is empty, and every ``ValueError`` of
             `optomechanical_overlap`.
         NotImplementedError: As `optomechanical_overlap`.
+            A model with symmetry planes is refused.
         NonDifferentiableError: As `optomechanical_overlap`.
     """
+    refuse_planes(
+        model,
+        "gfem.optomechanical_coupling",
+        "optomechanics with symmetry planes",
+    )
     from gfem.results import MechanicalEigenmodeResult
 
     if not isinstance(mechanical, MechanicalEigenmodeResult):
@@ -1583,8 +1596,14 @@ def brillouin_gain(
             a lossy mode needs the couplings with its reciprocal twin and its
             Petermann factor, not assembled), a backward pair meets a section
             element with :math:`\mu_r \ne 1`, and as `optomechanical_overlap`.
+            A model with symmetry planes is refused.
         NonDifferentiableError: As `optomechanical_overlap`.
     """
+    refuse_planes(
+        model,
+        "gfem.brillouin_gain",
+        "optomechanics with symmetry planes",
+    )
     from gfem.results import MechanicalEigenmodeResult
 
     if not isinstance(mechanical, MechanicalEigenmodeResult):

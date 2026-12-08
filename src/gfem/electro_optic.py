@@ -46,6 +46,7 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
@@ -452,10 +453,16 @@ def electro_optic_shift(
         NotImplementedError: The model or the potential is on a 2D mesh, a
             region with an ``electro_optic_tensor`` is a density blend with a
             permittivity-law end, or ``mode`` is a bent result.
+            A model with symmetry planes is refused.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated
             function; on a lossy section, traced node coordinates or ``mu_r``.
     """
+    refuse_planes(
+        (model, potential, mode),
+        "gfem.electro_optic_shift",
+        "electro-optics with symmetry planes",
+    )
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     refuse_entry(getattr(potential, "mesh", None), _OWNER)
     _check_model(model, _OWNER)
