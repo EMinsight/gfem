@@ -73,6 +73,11 @@ bend3d-data work="/tmp/bend3d-run":
     JAX_PLATFORMS=cpu uv run --extra mkl --group docs python tools/bend3d_run.py all --out "{{ work }}"
     JAX_PLATFORMS=cpu uv run --extra mkl --group docs python tools/bend3d_run.py merge --out "{{ work }}" --record docs/tutorials/data
 
+# Rerun the 3D band-pass filter and rewrite its run record, docs/tutorials/data/bandpass3d.{json,npz} (tools/bandpass3d_run.py): about 5.7 h on a 112-core node with 256 GiB, peak about 100 GiB, with the mkl extra.
+bandpass3d-data work="/tmp/bandpass3d-run":
+    JAX_PLATFORMS=cpu uv run --extra mkl --group docs python tools/bandpass3d_run.py all --out "{{ work }}"
+    JAX_PLATFORMS=cpu uv run --extra mkl --group docs python tools/bandpass3d_run.py merge --out "{{ work }}" --record docs/tutorials/data
+
 # Rerun the meta-atom design and rewrite its run record, docs/tutorials/data/meta_atom.{json,npz} (tools/meta_atom_run.py): about 10 min on 8 threads, 4 GiB.
 meta-atom-data:
     JAX_PLATFORMS=cpu uv run --group docs python tools/meta_atom_run.py --out docs/tutorials/data

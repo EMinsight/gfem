@@ -1,0 +1,325 @@
+{
+ "profile": "full",
+ "provenance": {
+  "commit": "1b1a1b79dbda33e6fe6c4088257743f80ffaae03",
+  "versions": {
+   "gfem": "0.3.0",
+   "python": "3.12.12",
+   "ngsolve": "6.2.2608",
+   "jax": "0.12.0",
+   "jaxlib": "0.12.0",
+   "numpy": "2.5.4",
+   "mkl": "2026.2.0"
+  },
+  "pardiso_available": true,
+  "os": "Red Hat Enterprise Linux 9.6 (Plow)",
+  "kernel": "5.14.0-687.25.1.el9_8.x86_64",
+  "cpu_model": "Intel(R) Xeon(R) Platinum 8480+",
+  "physical_cores": 112,
+  "threads": 224,
+  "memory_limit_bytes": 270105354240,
+  "host": "gs06r2b70",
+  "stages": {
+   "optimize": {
+    "start_utc": "2026-12-07T16:31:14+00:00",
+    "end_utc": "2026-12-07T20:58:53+00:00",
+    "command": "python tools/bandpass3d_run.py optimize --out work --profile full"
+   },
+   "spectrum": {
+    "start_utc": "2026-12-07T20:59:06+00:00",
+    "end_utc": "2026-12-07T21:10:55+00:00",
+    "command": "python tools/bandpass3d_run.py spectrum --out work --profile full"
+   },
+   "robust": {
+    "start_utc": "2026-12-07T21:10:57+00:00",
+    "end_utc": "2026-12-07T21:23:12+00:00",
+    "command": "python tools/bandpass3d_run.py robust --out work --profile full"
+   },
+   "fine": {
+    "start_utc": "2026-12-07T21:23:13+00:00",
+    "end_utc": "2026-12-07T21:35:59+00:00",
+    "command": "python tools/bandpass3d_run.py fine --out work --profile full"
+   },
+   "full": {
+    "start_utc": "2026-12-07T21:36:00+00:00",
+    "end_utc": "2026-12-07T22:15:57+00:00",
+    "command": "python tools/bandpass3d_run.py full --out work --profile full"
+   }
+  },
+  "sha256": {
+   "tools/bandpass3d_run.py": "83d28692fef4d16038d9edb6235a29448d8e5d090ca10f4ce2137e7be44c1ef6",
+   "tools/bandpass3d_mesh.py": "b8ad68b5070a3a89a501929df4922e2e66573cb934dd0eb7ababe6f4b65f8a62",
+   "tools/bend3d_mesh.py": "d25bc4f5bdd06308adc1d5c9cdc53eaa261e7ad2256aa88b201dbe0e91cf2cdb"
+  }
+ },
+ "settings": {
+  "band_um": [
+   1.3,
+   1.8,
+   51,
+   101
+  ],
+  "pass_band_um": [
+   1.5,
+   1.6
+  ],
+  "objective": "1 - mean in-band |S21|^2 + mean out-of-band |S21|^2 over the n_band wavelengths, one adaptive sweep, p1 fed",
+  "indices": {
+   "core": {
+    "material": "Si",
+    "n": 3.4757,
+    "source": "H. H. Li, J. Phys. Chem. Ref. Data 9, 561 (1980)",
+    "sellmeier": null
+   },
+   "cladding": {
+    "material": "SiO2",
+    "n": 1.4440236217032607,
+    "source": "Malitson, JOSA 55, 1205 (1965)",
+    "sellmeier": [
+     [
+      0.6961663,
+      0.0684043
+     ],
+     [
+      0.4079426,
+      0.1162414
+     ],
+     [
+      0.8974794,
+      9.896161
+     ]
+    ]
+   }
+  },
+  "geometry": {
+   "core_width_um": 0.5,
+   "core_thickness_um": 0.22,
+   "z_um": [
+    -1.11,
+    1.11
+   ],
+   "box_half_size_um": [
+    3.5,
+    2.25
+   ],
+   "design_half_size_um": [
+    2.5,
+    1.25
+   ],
+   "port_window_half_width_um": 1.75,
+   "quarter_model": "y >= 0 (PEC on y = 0), z >= 0 (PMC on z = 0)"
+  },
+  "profile_h_um": {
+   "h": 0.1,
+   "h_fine": 0.07
+  },
+  "meshes": {
+   "bandpass3d_h0.1_quarter": {
+    "stages": [
+     "optimize",
+     "spectrum",
+     "robust"
+    ],
+    "h_um": 0.1,
+    "quarter": true,
+    "tets": 96600
+   },
+   "bandpass3d_h0.07_quarter": {
+    "stages": [
+     "fine"
+    ],
+    "h_um": 0.07,
+    "quarter": true,
+    "tets": 235620
+   },
+   "bandpass3d_h0.1_full": {
+    "stages": [
+     "full"
+    ],
+    "h_um": 0.1,
+    "quarter": false,
+    "tets": 378000
+   }
+  },
+  "order": 2,
+  "solver_options": {
+   "optimize": {
+    "order": 2,
+    "linear_solver": "direct",
+    "tolerance": 1e-06,
+    "device": "cpu",
+    "threads": null,
+    "adaptive_tolerance": 0.001,
+    "adaptive_max_samples": 40,
+    "adaptive_memory": 2,
+    "port_mode_tolerance": 1e-06,
+    "floquet_order_tolerance": 0.0001,
+    "retain_memory": null,
+    "adjoint_tolerance": null,
+    "eigen_tolerance": 1e-10,
+    "cluster_rtol": 1e-06,
+    "max_refine_iterations": 50,
+    "frequency_workers": 1,
+    "eigen_solver": "auto",
+    "petsc_options": [],
+    "time_scheme": "tr_bdf2",
+    "theta": 1.0,
+    "gauge": "auto"
+   },
+   "spectrum": {
+    "order": 2,
+    "linear_solver": "direct",
+    "tolerance": 1e-06,
+    "device": "cpu",
+    "threads": null,
+    "adaptive_tolerance": 0.001,
+    "adaptive_max_samples": 40,
+    "adaptive_memory": 2,
+    "port_mode_tolerance": 1e-06,
+    "floquet_order_tolerance": 0.0001,
+    "retain_memory": null,
+    "adjoint_tolerance": null,
+    "eigen_tolerance": 1e-10,
+    "cluster_rtol": 1e-06,
+    "max_refine_iterations": 50,
+    "frequency_workers": 1,
+    "eigen_solver": "auto",
+    "petsc_options": [],
+    "time_scheme": "tr_bdf2",
+    "theta": 1.0,
+    "gauge": "auto"
+   },
+   "robust": {
+    "order": 2,
+    "linear_solver": "direct",
+    "tolerance": 1e-06,
+    "device": "cpu",
+    "threads": null,
+    "adaptive_tolerance": 0.001,
+    "adaptive_max_samples": 40,
+    "adaptive_memory": 2,
+    "port_mode_tolerance": 1e-06,
+    "floquet_order_tolerance": 0.0001,
+    "retain_memory": null,
+    "adjoint_tolerance": null,
+    "eigen_tolerance": 1e-10,
+    "cluster_rtol": 1e-06,
+    "max_refine_iterations": 50,
+    "frequency_workers": 1,
+    "eigen_solver": "auto",
+    "petsc_options": [],
+    "time_scheme": "tr_bdf2",
+    "theta": 1.0,
+    "gauge": "auto"
+   },
+   "fine": {
+    "order": 2,
+    "linear_solver": "direct",
+    "tolerance": 1e-06,
+    "device": "cpu",
+    "threads": null,
+    "adaptive_tolerance": 0.001,
+    "adaptive_max_samples": 40,
+    "adaptive_memory": 2,
+    "port_mode_tolerance": 1e-06,
+    "floquet_order_tolerance": 0.0001,
+    "retain_memory": null,
+    "adjoint_tolerance": null,
+    "eigen_tolerance": 1e-10,
+    "cluster_rtol": 1e-06,
+    "max_refine_iterations": 50,
+    "frequency_workers": 1,
+    "eigen_solver": "auto",
+    "petsc_options": [],
+    "time_scheme": "tr_bdf2",
+    "theta": 1.0,
+    "gauge": "auto"
+   },
+   "full": {
+    "order": 2,
+    "linear_solver": "direct",
+    "tolerance": 1e-06,
+    "device": "cpu",
+    "threads": null,
+    "adaptive_tolerance": 0.001,
+    "adaptive_max_samples": 40,
+    "adaptive_memory": 2,
+    "port_mode_tolerance": 1e-06,
+    "floquet_order_tolerance": 0.0001,
+    "retain_memory": null,
+    "adjoint_tolerance": null,
+    "eigen_tolerance": 1e-10,
+    "cluster_rtol": 1e-06,
+    "max_refine_iterations": 50,
+    "frequency_workers": 1,
+    "eigen_solver": "auto",
+    "petsc_options": [],
+    "time_scheme": "tr_bdf2",
+    "theta": 1.0,
+    "gauge": "auto"
+   }
+  },
+  "schedule": {
+   "betas": [
+    2.0,
+    4.0,
+    8.0,
+    16.0,
+    32.0
+   ],
+   "steps_per_beta": 12,
+   "iterations": 60,
+   "optimizer": "Adam",
+   "learning_rate": 0.1,
+   "adam": [
+    0.9,
+    0.999,
+    1e-08
+   ],
+   "clip": [
+    0.0,
+    1.0
+   ],
+   "start": "0.5 + 0.01 N(0, 1), jax.random.key(0)",
+   "samples": "chosen by one adaptive sweep of the projected design at the start of each beta, frozen under the gradient"
+  },
+  "filter_radius_um": 0.15,
+  "pitch_um": 0.05,
+  "symmetry": "y -> -y and z -> -z, by the quarter model",
+  "threshold": 0.5,
+  "robust": {
+   "beta": 64.0,
+   "delta": 0.1
+  },
+  "maps": {
+   "quantity": "|E| (MV/m, float16) on z = 0, p1 fed with 1 W incident",
+   "step_um": 0.025,
+   "shape": [
+    "y",
+    "x"
+   ]
+  }
+ },
+ "observations": {
+  "optimize": {
+   "wall_s": 16059.3,
+   "peak_rss_bytes": 106992214016
+  },
+  "spectrum": {
+   "wall_s": 709.1,
+   "peak_rss_bytes": 96012873728
+  },
+  "robust": {
+   "wall_s": 735.2,
+   "peak_rss_bytes": 96792518656
+  },
+  "fine": {
+   "wall_s": 765.1,
+   "peak_rss_bytes": 41792114688
+  },
+  "full": {
+   "wall_s": 2397.0,
+   "peak_rss_bytes": 77199597568
+  }
+ }
+}

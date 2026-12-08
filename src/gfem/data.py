@@ -28,6 +28,8 @@ _FILES: dict[str, str] = {
         name: f"{_TUTORIALS}/data/{name}"
         for name in (
             "antenna_box.msh",
+            "bandpass3d.json",
+            "bandpass3d.npz",
             "bend2d.msh",
             "bend2d_7um.msh",
             "bend3d.json",

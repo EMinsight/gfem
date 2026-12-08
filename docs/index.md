@@ -22,11 +22,11 @@ recipes/solve-a-device
 physics/integrated-photonics
 tutorials/bend
 tutorials/bend3d
+tutorials/bandpass3d
 tutorials/metal-bend
 tutorials/grating
 recipes/waveguide-dispersion
 recipes/waveguide-bends
-recipes/shared-port-surface
 recipes/sax-circuit
 recipes/mode-cascade
 ```
@@ -162,6 +162,7 @@ recipes/loss-budget
 :caption: Meshes, materials and boundaries
 
 recipes/prepare-a-mesh
+recipes/shared-port-surface
 recipes/2d-models
 recipes/mesh-refinement
 recipes/perfectly-matched-layer
