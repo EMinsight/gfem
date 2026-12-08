@@ -16,7 +16,7 @@ import numpy as np
 import scipy.constants
 from numpy.typing import ArrayLike
 
-from gfem import _objective
+from gfem import _objective, _symmetry
 from gfem._adjoint.result_build import result_build_factor
 from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
@@ -1302,20 +1302,44 @@ class PortModeField:
                     f"points on line port {self._port!r} must be (x, y) pairs in m, "
                     f"got shape {p.shape}."
                 )
+            p, signs = self._folded(p)
             columns = self._space.evaluate(self._basis.T, self._local(p))
             u = self._coords @ columns
+            if signs is not None:
+                u = u * signs
             return jnp.asarray(u[:, 0] if single else u)
         if p.shape[-1] != 3:
             raise ValueError(f"points must be 3-vectors in m, got shape {p.shape}.")
+        p, signs = self._folded(p)
         local = self._local(p)
         columns = self._space.evaluate(self._basis.T, local)
         e = np.einsum("fk,kpc->fpc", self._coords, columns)
         if self._bend is None:
             e = e @ self._section.frame
+            if signs is not None:
+                e = e * signs
             return jnp.asarray(e[:, 0] if single else e)
         e = jnp.asarray(e) * self._unstretch(p)[None, :, :]
         e = e @ jnp.asarray(self._section.frame)
+        if signs is not None:
+            e = e * signs
         return e[:, 0] if single else e
+
+    def _folded(self, p: np.ndarray, section: Any = None) -> tuple[np.ndarray, Any]:
+        """``p`` on the meshed side of the section's planes, and the signs to apply.
+
+        The signs (``None`` without planes) turn a reading at the folded points
+        into the full port's value at ``p``.
+        """
+        section = self._section if section is None else section
+        carried = section.symmetry_planes
+        if not carried:
+            return p, None
+        planes = tuple(plane for plane, _ in carried)
+        folded, image = _symmetry.fold(planes, tuple(side for _, side in carried), p)
+        vector = len(section.normal) == 3
+        signs = _symmetry.image_signs(planes, image, self.quantity, vector=vector)
+        return folded, signs
 
     def _at_vector(self, points: Any) -> jax.Array:
         """`at` on the traced DOF vector: host-built columns times the vector."""
@@ -1332,6 +1356,7 @@ class PortModeField:
                     f"points on line port {self._port!r} must be (x, y) pairs in m, "
                     f"got shape {p.shape}."
                 )
+            p, signs = self._folded(p, section)
             local = _local_points(section, p)
             dofs, weights = space.point_columns(local)
             picked = jnp.asarray(self._vector)[:, dofs]
@@ -1346,9 +1371,12 @@ class PortModeField:
                     picked=picked,
                     motion=motion,
                 )
+            if signs is not None:
+                u = u * signs
             return u[:, 0] if single else u
         if p.shape[-1] != 3:
             raise ValueError(f"points must be 3-vectors in m, got shape {p.shape}.")
+        p, signs = self._folded(p, section)
         local = _local_points(section, p)
         dofs, weights = space.point_columns(local)
         picked = jnp.asarray(self._vector)[:, dofs]
@@ -1367,6 +1395,8 @@ class PortModeField:
         if self._bend is not None:
             e = e * self._unstretch(p)[None, :, :]
         e = e @ jnp.asarray(section.frame)
+        if signs is not None:
+            e = e * signs
         return e[:, 0] if single else e
 
     def _unstretch(self, p: np.ndarray) -> jax.Array:

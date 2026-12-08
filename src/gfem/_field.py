@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem import _mpi
+from gfem import _mpi, _symmetry
 from gfem._checks import is_traced
 from gfem._probe import field_at
 from gfem._pytree import register_fields
@@ -48,6 +48,14 @@ class Field:
     reference impedance, so time-averaged densities carry a factor 1/2
     (:math:`w_e = \mathrm{Re}(E \cdot D^*) / 4`). An
     eigenmode field has an arbitrary normalization.
+
+    On a model with symmetry planes (`gfem.SymmetryPlane`) the field is the
+    full device's: the 1 W is incident on the full port, an eigenmode field
+    stores 1 J in the full device, and `at` (and `gfem.sample`) read a point
+    on the far side of a plane as the mirror image of the meshed side, with
+    the sign of the plane's wall (the image of an electric field is odd
+    across a PEC plane and even across a PMC plane, the magnetic flux density
+    the reverse).
 
     `jax.grad` reaches a field's ``coefficients``, the mesh node coordinates
     and ``omega``; the rest is fixed.
@@ -114,6 +122,11 @@ class Field:
     #: The scattered part of an incident-field column (the kept field minus
     #: the incident part), which no measurement of the total field may read.
     _scattered: bool = False
+    #: The model's symmetry planes, each with the side the mesh keeps
+    #: (`gfem._symmetry.Sided`): the point readers reflect a point of the far
+    #: side into the mesh and sign the value, so the field reads as the full
+    #: device's. Static and hashable, not a pytree child.
+    _symmetry_planes: tuple = ()
 
     def __post_init__(self) -> None:
         """Check the descriptor against the mesh."""
@@ -136,6 +149,7 @@ class Field:
                     f"Field support {region!r} is not a volume region of the mesh."
                 )
         object.__setattr__(self, "support", support)
+        _symmetry.check_quantity(self._symmetry_planes, self.quantity)
         coefficients = jnp.asarray(self.coefficients)
         if coefficients.ndim != 1:
             raise ValueError(
@@ -374,10 +388,14 @@ class Field:
     def __repr__(self) -> str:
         kind = "complex" if self.is_complex else "real"
         omega = "" if self.omega is None else ", time-harmonic"
+        planes = "".join(
+            f", {plane.wall} symmetry plane {plane.axis}={plane.position:g} m"
+            for plane, _ in self._symmetry_planes
+        )
         return (
             f"Field({self.quantity} in {self.unit}, {self.space} order "
             f"{self.order}, {kind}{omega}, {self.coefficients.shape[0]} "
-            f"coefficients, support={list(self.support)})"
+            f"coefficients, support={list(self.support)}{planes})"
         )
 
 
@@ -449,9 +467,12 @@ class ReducedFields(Sequence[Field]):
     #: JAX transformation only (``()`` otherwise), added to each field's
     #: coefficients so its cotangent reaches the solve whole.
     _carrier: Any = ()
+    #: The model's symmetry planes with their kept sides (`Field`).
+    _symmetry_planes: tuple = ()
 
     def __post_init__(self) -> None:
         """Hold the arrays as JAX arrays with matching shapes."""
+        _symmetry.check_quantity(self._symmetry_planes, self.quantity)
         basis = jnp.asarray(self.basis)
         coordinates = jnp.asarray(self.coordinates)
         omega = jnp.asarray(self.omega)
@@ -504,6 +525,7 @@ class ReducedFields(Sequence[Field]):
             _lattice=self._lattice,
             _point_sources=self._point_sources[k] if self._point_sources else (),
             _incident=self._incident[k] if self._incident else None,
+            _symmetry_planes=self._symmetry_planes,
         )
 
     def __iter__(self) -> Iterator[Field]:

@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 
+from gfem import _symmetry
 from gfem._boundaries import (
     PEC,
     Absorbing,
@@ -133,6 +134,11 @@ class PortSection:
         layer: ``(n_tri,)`` whether each triangle lies on a layer
             tetrahedron, or ``None`` when none does (then ``stretch`` is
             ``None`` too).
+        bend: The bend the section serves, or ``None``.
+        symmetry_planes: The model's symmetry planes that cut the section
+            (their normals are not along ``normal``), each with the side the
+            mesh keeps; ``()`` without. The section is the meshed part of the
+            full section, whose images number ``images``.
     """
 
     port: WavePort
@@ -165,6 +171,12 @@ class PortSection:
     stretch: Stretch | None = None
     layer: np.ndarray | None = None
     bend: SectionBend | None = None
+    symmetry_planes: tuple = ()
+
+    @property
+    def images(self) -> int:
+        """The copies that make the full section: ``2**n`` for ``n`` planes."""
+        return 2 ** len(self.symmetry_planes)
 
     @property
     def normal(self) -> np.ndarray:
@@ -490,6 +502,7 @@ def port_geometry(model: Model, port: WavePort) -> PortSection:
         absorbing_edges=pairs[1],
         absorbing_admittance=np.ones((len(pairs[1]), 2)),
         faces=plane.sel,
+        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), plane.frame[2]),
     )
 
 
@@ -630,6 +643,7 @@ def port_section(
         stretch=None if layer is None else stretch,
         layer=layer,
         bend=None if bend is None else _section_bend(bend, port, plane),
+        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), plane.frame[2]),
     )
     if bend is not None:
         names = mesh._region_names()  # noqa: SLF001
@@ -683,6 +697,9 @@ def port_section_key(
     )
     if stretch is not None:
         add(stretch.key)
+    # what the section carries of the planes; nothing, for a model without
+    if model.symmetry_planes:
+        add("symmetry", _symmetry.sided(model))
     if bend is not None:
         # exact: the repr rounds the radius to 6 digits and hides a traced one
         if is_traced(bend.radius) or is_traced(bend.at):

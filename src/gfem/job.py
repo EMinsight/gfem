@@ -1068,6 +1068,8 @@ _codec.register(
         "_lattice": (),
         "_point_sources": (),
         "_scattered": False,
+        # the model's symmetry planes, with the side the mesh keeps
+        "_symmetry_planes": (),
     },
 )
 _codec.register(
@@ -1082,6 +1084,7 @@ _codec.register(
         "_point_sources": (),
         # present under a JAX transformation only
         "_carrier": (),
+        "_symmetry_planes": (),
     },
 )
 # a blend's fixed ends (MaterialField.blend_ends); a layer density's grid and
@@ -1244,7 +1247,7 @@ _codec.register(ElectrostaticResult, omitted={"_thickness": None})
 # a bend only when set, so a straight section is written as before
 _codec.register(
     PortSection,
-    omitted={"bend": None},
+    omitted={"bend": None, "symmetry_planes": ()},
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0
     names=[f.name for f in dataclasses.fields(PortSection) if f.init] + ["sigma"],
@@ -1331,5 +1334,6 @@ _codec.register(
     # straight port's field is written as before
     omitted={"polarization": None, "bend": None},
 )
-_codec.register(LineSection)
+# the planes that cut a line port only when there are some
+_codec.register(LineSection, omitted={"symmetry_planes": ()})
 _codec.register(Job, from_args=_job_from_args, names=("model", "problem", "options"))

@@ -67,7 +67,7 @@ import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
 
-from gfem import _mpi, _timing
+from gfem import _mpi, _symmetry, _timing
 from gfem._adjoint import adjoint_tolerance
 from gfem._boundaries import PEC, PMC, Absorbing, WavePort, port_offsets
 from gfem._checks import frequency_unverified, is_traced
@@ -198,6 +198,7 @@ class Driven2DRule(DrivenRule):
         self.nodes_unsupported = _NO_GRADIENTS
         self._mesh = model.mesh
         self._excluded = model._domain.excluded  # noqa: SLF001
+        self._symmetry_planes = _symmetry.sided(model)
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
@@ -341,6 +342,7 @@ class Driven2DRule(DrivenRule):
                         omega=jnp.asarray(2 * math.pi * f),
                         _excluded=self._excluded,
                         _comm=_mpi.static_comm(self.comm),
+                        _symmetry_planes=self._symmetry_planes,
                     )
                 )
         result = DrivenResult(

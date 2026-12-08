@@ -33,7 +33,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem import _mpi
+from gfem import _mpi, _symmetry
 from gfem._adjoint.measure import measure
 from gfem._checks import is_traced
 from gfem.mesh import Mesh
@@ -402,11 +402,27 @@ def field_at(field: Field, points: Any) -> jax.Array:
     c = field.coefficients
     n_comp = COMPONENTS[field.space]
     comm = field._communicator  # noqa: SLF001
+    carried = field._symmetry_planes  # noqa: SLF001
+    signs = None
+    if carried:
+        # the full device's field: read the mirror image on the meshed side
+        planes = tuple(plane for plane, _ in carried)
+        p, image = _symmetry.fold(planes, tuple(side for _, side in carried), p)
+        signs = _symmetry.image_signs(planes, image, field.quantity, vector=n_comp == 3)
     located = None
     if not is_traced((mesh.nodes, p)):
         with _mpi.section(comm):
             _mpi.check_call(comm, "Field.at", {"the points": np.asarray(p)})
-            located = engine().locate(mesh, where, np.asarray(p), comm)
+            try:
+                located = engine().locate(mesh, where, np.asarray(p), comm)
+            except ValueError as error:
+                if not carried:
+                    raise
+                raise ValueError(
+                    f"{error} (The point is the mirror image, across the symmetry "
+                    "planes, of the one read: the mesh holds one side of the "
+                    "device.)"
+                ) from error
     kernel = _PointKernel(
         mesh._topology,  # noqa: SLF001
         where,
@@ -423,6 +439,8 @@ def field_at(field: Field, points: Any) -> jax.Array:
     values = measure(kernel, inputs)["values"]
     if n_comp == 1:
         values = values[:, 0]
+    if signs is not None:
+        values = values * signs
     return values[0] if single else values
 
 

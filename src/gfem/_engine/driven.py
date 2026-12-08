@@ -97,7 +97,7 @@ import numpy as np
 import scipy.constants
 import scipy.sparse
 
-from gfem import _floquet, _mpi, _pml, _progress, _timing
+from gfem import _floquet, _mpi, _pml, _progress, _symmetry, _timing
 from gfem._adjoint import adjoint_tolerance
 from gfem._background import traced_planes
 from gfem._boundaries import (
@@ -1245,6 +1245,8 @@ class DrivenRule:
         self._mesh = model.mesh
         self._materials = dict(model.materials)
         self._excluded = model._domain.excluded  # noqa: SLF001
+        #: The model's symmetry planes, which its fields carry.
+        self._symmetry_planes = _symmetry.sided(model)
         #: The translations of the periodic pairs, m, which the kept fields
         #: record for the second-order source's lattice check.
         self._lattice = tuple(
@@ -4623,6 +4625,7 @@ class DrivenRule:
                     _lattice=self._lattice,
                     _incident=incident.get(label),
                     _point_sources=self._point_sources(label),
+                    _symmetry_planes=self._symmetry_planes,
                 )
                 for k, (f, label) in enumerate(kept)
             ]
@@ -4933,6 +4936,7 @@ class DrivenRule:
                 else (),
                 _incident=self._incident_parts(kept, model),
                 _carrier=carrier,
+                _symmetry_planes=self._symmetry_planes,
             )
         result = DrivenResult(
             s=NetworkParameters(
