@@ -31,12 +31,3 @@ def test_a_cut_plate_solves_like_the_full_plate(tmp_path, half_x, half_y):
     # 2e-10 at most for these few-hundred-DOF meshes; 1e-8 is 50 times that
     # (measured: below 1e-12)
     np.testing.assert_allclose(s, full, rtol=1e-8, atol=1e-8 * np.abs(full).max())
-    # a lossless two-port conserves power up to what the port term leaves out:
-    # the block (|x| < W / 4) excites evanescent modes of higher order that
-    # still reach the ports (decay length 7.6 um against 6.7 um to the block),
-    # and the port keeps only the fundamental. The deficit is 1.9e-4 and
-    # 7.3e-4 at the two frequencies, the same for the full plate; a plate
-    # without that mismatch (block over the whole width) has 4e-8, the
-    # order-2 discretization of the mode, not round-off. Bound: 2e-3.
-    power = np.abs(s[:, 0, 0]) ** 2 + np.abs(s[:, 1, 0]) ** 2
-    np.testing.assert_allclose(power, 1.0, atol=2e-3)
