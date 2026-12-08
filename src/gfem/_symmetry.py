@@ -1109,3 +1109,62 @@ def unfolded(carried: Sided, quantity: str, points: Any, read: Any, *, vector: b
     folded, image = fold(planes, tuple(s for _, s in carried), points)
     signs = image_signs(planes, image, quantity, vector=vector)
     return read(folded) * signs
+
+
+def unfold_sample(sample: Any, planes: tuple[SymmetryPlane, ...], quantity: str):
+    r"""A field sample with the images of its cells across ``planes`` appended.
+
+    ``sample`` is what the engine's ``sample`` returns: points, cells, point
+    data and cell data (or ``None`` on a rank that holds none). The
+    :math:`2^n - 1` images are appended after the solved part, each with the
+    points reflected through the planes of its set, the cells reordered so
+    that volumes stay positive (an odd number of reflections reverses them),
+    the point data multiplied by the sign rule of `image_signs`, ``region``
+    and ``entity`` copied, and the integer cell data ``image`` set to the
+    bitmask of the image: bit :math:`i` is set when the image is reflected
+    across the :math:`i`-th plane in ``planes``, and 0 marks the solved part.
+    The nodes on a plane are duplicated, not merged.
+
+    Args:
+        sample: ``(points, cells, point_data, cell_data)`` or ``None``.
+        planes: The planes, in sorted order (the bit order of ``image``).
+        quantity: ``"E"``, ``"B"``, ``"Ez"`` or ``"Hz"``.
+
+    Returns:
+        The same four items for the full device, or ``sample`` itself without
+        planes or on a rank with none.
+    """
+    if sample is None or not planes:
+        return sample
+    points, cells, point_data, cell_data = sample
+    n = len(planes)
+    axes = [_AXES.index(p.axis) for p in planes]
+    where = np.array([p.position for p in planes])
+    out_points, out_cells = [points], [cells]
+    out_data = {k: [v] for k, v in point_data.items()}
+    out_cell = {k: [v] for k, v in cell_data.items()}
+    out_cell["image"] = [np.zeros(len(cells), np.int64)]
+    for mask in range(1, 2**n):
+        bits = np.array([(mask >> i) & 1 for i in range(n)], bool)
+        mirrored = points.copy()
+        for i in np.flatnonzero(bits):
+            mirrored[:, axes[i]] = 2.0 * where[i] - mirrored[:, axes[i]]
+        moved = cells + (mask * len(points)) * np.ones_like(cells)
+        if bits.sum() % 2:
+            moved[:, [-2, -1]] = moved[:, [-1, -2]]
+        out_points.append(mirrored)
+        out_cells.append(moved)
+        image = np.broadcast_to(bits, (len(points), n))
+        for key, values in point_data.items():
+            vector = values.ndim == 2
+            signs = image_signs(planes, image, quantity, vector=vector)
+            out_data[key].append(values * signs)
+        for key, values in cell_data.items():
+            out_cell[key].append(values)
+        out_cell["image"].append(np.full(len(cells), mask, np.int64))
+    return (
+        np.concatenate(out_points),
+        np.concatenate(out_cells),
+        {k: np.concatenate(v) for k, v in out_data.items()},
+        {k: np.concatenate(v) for k, v in out_cell.items()},
+    )
