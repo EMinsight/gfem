@@ -149,7 +149,8 @@ def test_the_closing_cell_asserts_the_checks(cells):
 
 def test_the_page_names_no_other_solver_or_vendor(cells):
     text = " ".join(_source(c) for c in cells).lower()
-    for word in ("palace", "tidy3d", "flexcompute", "photonforge", "3e8"):
+    # A rounded speed of light in code cells is caught by test_speed_of_light.
+    for word in ("palace", "tidy3d", "flexcompute", "photonforge"):
         assert word not in text, word
 
 
