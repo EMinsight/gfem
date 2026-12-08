@@ -354,7 +354,10 @@ def interface_participation(
         thickness=jnp.asarray(thickness, float),
         eps_l=jnp.asarray(eps_r, float),
     )
-    participation = energy / MODE_ENERGY
+    # the layer lies on the meshed part and on its images; the mode holds
+    # MODE_ENERGY in the full device
+    images = 2 ** len(field._symmetry_planes)  # noqa: SLF001
+    participation = images * energy / MODE_ENERGY
     inverse_q = None if tan_delta is None else participation * jnp.asarray(tan_delta)
     return InterfaceParticipation(participation, inverse_q)
 

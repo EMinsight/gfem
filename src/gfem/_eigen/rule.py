@@ -410,6 +410,9 @@ class EigenmodeRule:
         self._periodic_surfaces = pair_names(model._periodic)  # noqa: SLF001
         self._excluded = model._domain.excluded  # noqa: SLF001
         self._symmetry_planes = _symmetry.sided(model)
+        #: The reflections of the declared planes: the meshed part is 1 / this
+        #: of the full device.
+        self._images = 2 ** len(self._symmetry_planes)
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = terms.absorbing_shape_unsupported(model)
         #: What the wave ports' modes read, which the design must stay off.
@@ -521,7 +524,13 @@ class EigenmodeRule:
                 )
                 ks = [m.k for m in modes]
                 share, loss = requested_power_shares(
-                    ports, op.space, x, ks, scale=built.scale, pair=_layout(op).pair
+                    ports,
+                    op.space,
+                    x,
+                    ks,
+                    scale=built.scale,
+                    pair=_layout(op).pair,
+                    images=self._images,
                 )
                 outputs["share"] = share
                 self._warn_modes(found, built.scale)
@@ -1148,7 +1157,9 @@ class EigenmodeRule:
             volume, regions, axes = self._volume_energies(mesh, per_tet, per_axis)
             # + 0.0 without a capacitive sheet leaves the sum bit-identical
             energy = volume + capacitors + (0.0 if sheets is None else sheets(x))
-            amplitude = math.sqrt(MODE_ENERGY / energy)
+            # the meshed part holds its share of the full device's 1 J: the
+            # images of each declared plane carry the rest
+            amplitude = math.sqrt(MODE_ENERGY / (self._images * energy))
             solve[:, j] = x * amplitude
             for r in range(len(self.physical)):
                 bulk[r, j] = regions[r] / energy
@@ -1221,6 +1232,8 @@ class EigenmodeRule:
                 w = (k * per_k).real
                 for p, wave in enumerate(term.ports):
                     row = rows.setdefault(wave.name, np.zeros(len(ks)))
+                    # the port's outgoing power is the full device's (from the
+                    # modal amplitude), as is MODE_ENERGY: no image factor
                     row[j] = w * MODE_ENERGY / power[p] if power[p] > 0 else math.inf
         for i, name in enumerate(self.coupled):
             out[i] = rows[name]
@@ -1343,8 +1356,17 @@ class EigenmodeRule:
             applied = op.apply(piece, solve)
             for j in range(len(omega)):
                 form = float(np.real(layout.pair(applied[:, j], np.conj(solve[:, j]))))
-                out[s, j] = form / (
-                    2 * const.mu_0 * op.built.scale * omega[j].real ** 2 * MODE_ENERGY
+                # the form is the meshed part's; the images hold the rest
+                out[s, j] = (
+                    self._images
+                    * form
+                    / (
+                        2
+                        * const.mu_0
+                        * op.built.scale
+                        * omega[j].real ** 2
+                        * MODE_ENERGY
+                    )
                 )
         return out
 

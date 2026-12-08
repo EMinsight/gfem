@@ -3724,7 +3724,10 @@ class EigenmodeResult:
             lumped capacitors' :math:`C |V|^2 / 2` and the capacitive sheets'
             :math:`\frac{1}{2} \int w C_s |E_t|^2 \, dS` (the total
             time-averaged energy of a lossless mode), and its phase makes
-            :math:`\int D \cdot E \, dV` real and positive.
+            :math:`\int D \cdot E \, dV` real and positive. On a model with
+            symmetry planes (`gfem.SymmetryPlane`) the 1 J is the full
+            device's: the meshed part holds :math:`2^{-n}` J for :math:`n`
+            planes, its images the rest.
         materials: The model's materials the modes were solved with, by
             volume region (`Material` or `MaterialField`). Measurements
             that need the media around a surface read them
