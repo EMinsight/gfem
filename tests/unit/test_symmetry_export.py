@@ -132,14 +132,11 @@ def _matched(cut, full, name):
 
 
 def _agree(got, want, name):
-    # the cut port column is normalized on the cut port: one complex factor,
-    # fixed at the largest value
-    k = int(np.argmax(np.abs(want)))
-    factor = want.reshape(-1)[k] / got.reshape(-1)[k]
-    # the cut and the full solves are one discrete problem up to kappa eps =
-    # 1e6 * 2.2e-16 = 2e-10 of the largest value; 1e-8 of it is 50 times that
+    # the cut and the full solves are one discrete problem with the port mode
+    # at 1 W on the full port, up to kappa eps = 1e6 * 2.2e-16 = 2e-10 of the
+    # largest value; 1e-8 of it is 50 times that
     np.testing.assert_allclose(
-        factor * got, want, rtol=0, atol=1e-8 * np.abs(want).max(), err_msg=name
+        got, want, rtol=0, atol=1e-8 * np.abs(want).max(), err_msg=name
     )
 
 
