@@ -241,3 +241,74 @@ def test_lumped_driven_s_and_port_voltage_are_the_full_devices(lumped):
         # kappa * eps ~ 1e3 * 2.2e-16 ~ 2e-13, far under 1e-8
         np.testing.assert_allclose(s[name], s["full"], rtol=1e-8, atol=1e-12)
         np.testing.assert_allclose(volts[name], volts["full"], rtol=1e-8)
+
+
+# --- gradients of the ratios across planes -------------------------------------
+
+
+@pytest.mark.slow
+def test_ratio_gradients_are_the_full_devices(tmp_path_factory):
+    """A cut line's eps_r gradients of omega, q and the energy ratios are the full's.
+
+    Capacitive ends make the energy ratios depend on the images: the port
+    capacitors hold the full port's energy once, the meshed volume 2^n times.
+    The derivative is in a scalar scaling the region's permittivity, whose
+    gradient sums the per-element ones, so the three meshes compare.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    options = gfem.SolverOptions(eigen_tolerance=1e-13)
+    values, grads = {}, {}
+    for name, (half, quarter) in CASES.items():
+        path = tmp_path_factory.mktemp(f"grad_{name}") / "line.msh"
+        mesh = line_eigen_mesh(path, half=half, quarter=quarter, ends=True)
+        planes = line_eigen_planes(half=half, quarter=quarter)
+        n = len(mesh.elements("dielectric"))
+
+        def read(scale, mesh=mesh, planes=planes, n=n):
+            model = gfem.Model(
+                mesh,
+                materials={
+                    "dielectric": gfem.MaterialField(eps_r=scale * jnp.full(n, 4.0))
+                },
+                boundaries=[
+                    gfem.PEC(s) for s in ("bottom", "top") if s in mesh.surfaces
+                ],
+                ports=[
+                    gfem.LumpedPort(
+                        "p1", "port1", "+z", resistance=1000.0, capacitance=2e-13
+                    ),
+                    gfem.LumpedPort("p2", "port2", "+z", resistance=1000.0),
+                ],
+                symmetry_planes=planes,
+            )
+            r = gfem.solve(
+                model, gfem.Eigenmode(target=8e9, n_modes=2), options=options
+            )
+            return jnp.stack(
+                [
+                    jnp.real(r.omega[0]),
+                    r.q[1],
+                    r.bulk_participation["dielectric"][0],
+                    r.q_port["p1"][0],
+                    r.q_port["p2"][1],
+                ]
+            )
+
+        out, vjp = jax.vjp(read, jnp.asarray(1.0))
+        values[name] = np.asarray(out)
+        # the gradient of each read: one backward per row
+        grads[name] = np.array([float(vjp(jnp.eye(5)[i])[0]) for i in range(5)])
+    # the capacitors hold part of the energy, or the images would not matter
+    assert values["full"][2] < 0.9
+    # omega and q have the cut problem's own gradient (it is the full one on the
+    # symmetric subspace); the energy ratios need the images (without them the
+    # gradients differ by 15 % to 500 %). A ratio of quadratic forms of the
+    # eigenvector is as accurate as the vector: q_port's relative error is at
+    # most eps (1 + 2 Q) with eps ~ 2e-13 (kappa * eps of a few-hundred-unknown
+    # problem, above the reported eigen errors) and Q ~ 30, 1.2e-11; the adjoint's
+    # solve adds as much. 1e-10 covers both with margin (measured 1.6e-12)
+    for name in ("half", "quarter"):
+        np.testing.assert_allclose(values[name], values["full"], rtol=1e-12)
+        np.testing.assert_allclose(grads[name], grads["full"], rtol=1e-10, err_msg=name)
