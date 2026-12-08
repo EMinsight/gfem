@@ -79,7 +79,14 @@ from gfem._pml import (
     missing_background,
 )
 from gfem._sheet import SheetField
-from gfem._symmetry import SymmetryPlane, as_tuple, sorted_planes
+from gfem._symmetry import (
+    SymmetryPlane,
+    as_tuple,
+    augmented,
+    check_model,
+    derive_walls,
+    sorted_planes,
+)
 from gfem.errors import NonDifferentiableError, RegionNotFoundError
 from gfem.mesh import Mesh
 
@@ -394,6 +401,7 @@ class Model:
     _domain: EMDomain
     _periodic: tuple[Pairing, ...]
     symmetry_planes: tuple[SymmetryPlane, ...]
+    _derived_walls: tuple[str, ...]
 
     def __init__(
         self,
@@ -459,6 +467,7 @@ class Model:
         if mesh.dim == 2:
             items = (*_as_tuple(boundaries, "boundaries"), *_as_tuple(ports, "ports"))
             refuse_model(mesh, items, by, pml)
+        mesh, planes = _with_planes(mesh, symmetry_planes)
         if domains is None:
             # physics with the same exclusions share one domain
             keys = [frozenset(_excluded_entities(mesh, e)) for e in by]
@@ -493,15 +502,14 @@ class Model:
             if layers is None:
                 layers = derive_layers(mesh, pml, self._domain.active)
         set_(self, "_layers", layers if pml is not None else None)
-        set_(self, "boundaries", _items(boundaries, _BOUNDARY_TYPES, "boundaries"))
+        user = _items(boundaries, _BOUNDARY_TYPES, "boundaries")
         set_(self, "ports", _items(ports, _PORT_TYPES, "ports"))
-        planes = _items(as_tuple(symmetry_planes), (SymmetryPlane,), "symmetry_planes")
-        set_(self, "symmetry_planes", sorted_planes(planes))
-        if mesh.dim == 2 and any(p.axis == "z" for p in planes):
-            raise ValueError(
-                "Model: a 'z' symmetry plane needs a 3D mesh, but this mesh is "
-                "2D (its plane is x-y). Declare planes on x or y only."
-            )
+        set_(self, "symmetry_planes", planes)
+        # the walls of the planes follow the user's items
+        walls = derive_walls(mesh, planes, user, self.ports)
+        set_(self, "boundaries", (*user, *walls))
+        set_(self, "_derived_walls", tuple(w.surface for w in walls))
+        check_model(self)
         self._check_surfaces()
         set_(self, "_periodic", self._check_periodic())
         if self._layers is not None:
@@ -1065,11 +1073,14 @@ class Model:
                 f"use {', '.join(fields)}."
             )
         args = {f: changes.get(f, getattr(self, f)) for f in fields}
+        if "boundaries" not in changes:
+            # the walls of the planes are derived again
+            args["boundaries"] = self._user_boundaries
         if "excluded" not in changes:
             args["excluded"] = dict(zip(_PHYSICS, self._excluded_by, strict=True))
         same_domain = (
             isinstance(args["mesh"], Mesh)
-            and args["mesh"]._topology is self.mesh._topology  # noqa: SLF001
+            and self._same_topology(args["mesh"], args["symmetry_planes"])
             and "excluded" not in changes
         )
         # the layer geometry is read from the imported nodes: a moved mesh
@@ -1082,6 +1093,25 @@ class Model:
             layers=self._layers if keep else None,
         )
         return new
+
+    def _same_topology(self, mesh: Mesh, planes: Any) -> bool:
+        """Whether ``mesh`` with ``planes`` has this model's topology (after planes)."""
+        topology = mesh._topology  # noqa: SLF001
+        try:
+            topology = augmented(
+                topology,
+                sorted_planes(
+                    _items(as_tuple(planes), (SymmetryPlane,), "symmetry_planes")
+                ),
+            )
+        except (TypeError, ValueError):
+            return False  # the build raises it
+        return topology is self.mesh._topology  # noqa: SLF001
+
+    @property
+    def _user_boundaries(self) -> tuple[Boundary, ...]:
+        """The boundaries as given: without the walls derived for the planes."""
+        return self.boundaries[: len(self.boundaries) - len(self._derived_walls)]
 
     def with_material(self, region: str, material: Material | MaterialField) -> Model:
         """A new model with one volume region's material replaced.
@@ -1192,6 +1222,7 @@ class Model:
             self.pml,
             self._layers,
             self.symmetry_planes,
+            self._derived_walls,
         )
         return children, aux
 
@@ -1203,7 +1234,7 @@ class Model:
     @classmethod
     def tree_unflatten(cls, aux, children) -> Model:
         """JAX pytree protocol (no validation: the structure is unchanged)."""
-        order, excluded_by, domains, periodic, pml, layers, planes = aux
+        order, excluded_by, domains, periodic, pml, layers, planes, walls = aux
         mesh, materials, boundaries, ports, background = children
         new = object.__new__(cls)
         set_ = object.__setattr__
@@ -1220,6 +1251,7 @@ class Model:
         set_(new, "_layers", layers)
         set_(new, "background", background)
         set_(new, "symmetry_planes", planes)
+        set_(new, "_derived_walls", walls)
         return new
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -1242,7 +1274,11 @@ class Model:
             lines.append(f"  excluded ({name}): {ents} (from {spec})")
         if self.boundaries:
             lines.append("  boundaries:")
-            lines += [f"    {b!r}" for b in self.boundaries]
+            user = len(self.boundaries) - len(self._derived_walls)
+            lines += [
+                f"    {b!r}" + ("" if i < user else "  (symmetry plane)")
+                for i, b in enumerate(self.boundaries)
+            ]
         if self.ports:
             lines.append("  ports:")
             lines += [f"    {p!r}" for p in self.ports]
@@ -1270,6 +1306,27 @@ class Model:
                 "  insulated by default (thermal): " + ", ".join(self.default_insulated)
             )
         return "\n".join(lines) + ")"
+
+
+def _with_planes(
+    mesh: Mesh, symmetry_planes: Any
+) -> tuple[Mesh, tuple[SymmetryPlane, ...]]:
+    """The sorted planes and ``mesh`` with the faces on them as surface regions."""
+    planes = sorted_planes(
+        _items(as_tuple(symmetry_planes), (SymmetryPlane,), "symmetry_planes")
+    )
+    if mesh.dim == 2 and any(p.axis == "z" for p in planes):
+        raise ValueError(
+            "Model: a 'z' symmetry plane needs a 3D mesh, but this mesh is "
+            "2D (its plane is x-y). Declare planes on x or y only."
+        )
+    if planes:
+        # the faces become regions before the domains and the boundary checks
+        # read the mesh
+        topology = augmented(mesh._topology, planes)  # noqa: SLF001
+        if topology is not mesh._topology:  # noqa: SLF001
+            mesh = Mesh(mesh.nodes, topology)
+    return mesh, planes
 
 
 def _check_independent(pairs: list[Pairing]) -> None:

@@ -760,7 +760,7 @@ def _model_args(model: Model, _: _codec.Context) -> dict[str, Any]:
     return {
         "mesh": model.mesh,
         "materials": dict(model.materials),
-        "boundaries": model.boundaries,
+        "boundaries": model._user_boundaries,  # noqa: SLF001
         "ports": model.ports,
         "excluded": _excluded_args(model),
         "pml": model.pml,

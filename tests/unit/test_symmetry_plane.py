@@ -14,7 +14,7 @@ from gfem._refine import refine_model
 LAYERS = (("oxide", 0.5), ("nitride", 0.25))
 MATERIALS = {"oxide": gfem.Material(eps_r=3.9), "nitride": gfem.Material(eps_r=7.5)}
 PY = gfem.SymmetryPlane("y", "PMC")
-PX = gfem.SymmetryPlane("x", "PEC", position=1e-6)
+PX = gfem.SymmetryPlane("x", "PMC", position=4e-6)
 PZ = gfem.SymmetryPlane("z", "PEC")
 
 
@@ -130,7 +130,7 @@ def test_repr_block_only_with_planes(mesh):
     text = repr(_model(mesh, [PY, PX]))
     assert "  symmetry planes (electromagnetic problems):" in text
     # lengths are written in the mesh's unit (um here)
-    assert "    PEC  x = 1 um" in text
+    assert "    PMC  x = 4 um" in text
     assert "    PMC  y = 0 um" in text
     assert text.index("x = ") < text.index("y = ")
 
