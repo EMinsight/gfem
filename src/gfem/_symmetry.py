@@ -493,3 +493,58 @@ def check_model(model: Model) -> None:
                 "electromagnetic solves. Put the plane through the solved "
                 "device."
             )
+
+
+def check_moved(model: Model) -> None:
+    """The plane checks on the concrete nodes of a moved mesh.
+
+    A node on a plane of the imported mesh must stay within the plane's ``tol``
+    of it, and no node may cross it: the half model stands for the device only
+    while the moved mesh lies on its side with its faces on the plane.
+
+    Raises:
+        ValueError: A node of a plane's surface moved off the plane, or a node
+            lies on the far side of a plane.
+    """
+    mesh = model.mesh
+    if not model.symmetry_planes or is_traced(mesh.nodes):
+        return
+    nodes = np.asarray(mesh.nodes)
+    imported = np.asarray(mesh.imported_nodes)
+    if np.array_equal(nodes, imported):
+        return
+    topology = mesh._topology  # noqa: SLF001
+    found = layout(topology, model.symmetry_planes)
+    for plane, info in zip(model.symmetry_planes, found.planes, strict=True):
+        k = _AXES.index(plane.axis)
+        was = np.abs(imported[:, k] - plane.position) <= info.tol
+        d = nodes[:, k] - plane.position
+        off = was & (np.abs(d) > info.tol)
+        if off.any():
+            worst = float(np.abs(d[off]).max())
+            raise ValueError(
+                f"The moved mesh moves {int(off.sum())} nodes of the faces on "
+                f"{describe(plane, mesh)} off it (surfaces "
+                f"{_surfaces_of_nodes(topology, was, off)}; worst "
+                f"{_length(worst, mesh)} from the plane, tolerance "
+                f"{_length(info.tol, mesh)}). Nodes on a plane must stay in it: "
+                "build the shape with gfem.shape.boundary_morph, which slides "
+                "them, or move the mesh in the plane."
+            )
+        far = info.sigma * d < -info.tol
+        if far.any():
+            raise ValueError(
+                f"The moved mesh puts {int(far.sum())} nodes on the far side of "
+                f"{describe(plane, mesh)} (worst "
+                f"{_length(float(-(info.sigma * d).min()), mesh)} beyond it). The "
+                "mesh must stay on one side: limit the move."
+            )
+
+
+def _surfaces_of_nodes(topology, on: np.ndarray, moved: np.ndarray) -> str:
+    """The surface regions with a face on the plane that hold a moved node."""
+    faces = topology.surface_elements
+    here = on[faces].all(axis=1) & moved[faces].any(axis=1)
+    names = {r.tag: r.name for r in topology.regions if r.dim == topology.dim - 1}
+    tags = sorted(set(topology.surface_tags[here].tolist()))
+    return ", ".join(repr(names[t]) for t in tags) or "none"
