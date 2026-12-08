@@ -36,6 +36,7 @@ from gfem._materials import Material
 from gfem._mode_overlap import _elements, _waves, refuse_bend
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.results import PortModeResult
 
 if TYPE_CHECKING:
@@ -495,11 +496,17 @@ def three_wave_coupling(
             section geometries; the model is of another mesh or section; no
             element outside a perfectly matched layer carries the tensor.
         NotImplementedError: An Hz line port; a bent mode (`gfem.Bend`).
+            A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
         NonDifferentiableError: The node coordinates of ``model``, or of a
             mode's solve, are traced by `jax.grad`.
     """
+    refuse_planes(
+        (model, modes),
+        "gfem.three_wave_coupling",
+        "nonlinear overlaps with symmetry planes",
+    )
     refuse_bend("gfem.three_wave_coupling", modes)
     waves = _waves(model, modes, "gfem.three_wave_coupling", _chi2_materials)
     e = _three_components(waves.field())
@@ -557,11 +564,17 @@ def second_harmonic(
             twice the pump's (relative :math:`10^{-9}`); otherwise as
             `three_wave_coupling`.
         NotImplementedError: An Hz line port; a bent mode (`gfem.Bend`).
+            A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
         NonDifferentiableError: The node coordinates of ``model``, or of a
             mode's solve, are traced by `jax.grad`.
     """
+    refuse_planes(
+        (model, pump, harmonic),
+        "gfem.second_harmonic",
+        "nonlinear overlaps with symmetry planes",
+    )
     owner = "gfem.second_harmonic"
     refuse_bend(owner, pump, harmonic)
     for name, r in (("pump", pump), ("harmonic", harmonic)):

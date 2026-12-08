@@ -67,6 +67,7 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.thermo_optic import _element_rise
 
 if TYPE_CHECKING:
@@ -320,10 +321,16 @@ def plasma_dispersion_shift(
         NotImplementedError: A carrier region of the section is anisotropic or
             a density blend with a permittivity-law end, or ``mode`` is a bent
             result. A lossy region, a carrier region included, is allowed.
+            A model with symmetry planes is refused.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r`` with
             a ``mode`` result solved outside the differentiated function; on a
             lossy section traced node coordinates, ``mu_r`` or ``axes``.
     """
+    refuse_planes(
+        (model, mode),
+        "gfem.plasma_dispersion_shift",
+        "plasma dispersion with symmetry planes",
+    )
     owner = "plasma_dispersion_shift"
     _check_model(model, owner)
     request = _request(owner, port, frequency, mode)
@@ -401,6 +408,11 @@ def with_carriers(
     law: str,
 ) -> Model:
     """`gfem.Model.with_carriers` (see there)."""
+    refuse_planes(
+        model,
+        "Model.with_carriers",
+        "drift-diffusion coupling with symmetry planes",
+    )
     owner = "Model.with_carriers"
     f = _frequency(frequency, owner)
     _check_law(law, f, owner)

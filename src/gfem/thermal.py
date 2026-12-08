@@ -41,6 +41,7 @@ from gfem._checks import (
 )
 from gfem._curved import refuse_tets, refuse_triangles
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.errors import (
     NonDifferentiableError,
     RegionNotFoundError,
@@ -872,6 +873,7 @@ def electromagnetic_heating(
         NotImplementedError: A `gfem.PortModeResult`, a 2D model (pose the
             driven solve on the slab), or what `gfem.dissipated_power`
             refuses (complex ``mu_r``).
+            A model with symmetry planes is refused.
         ValueError: No excited port, not exactly one drive, the wrong one for
             the mesh, a number for several excited ports, a negative power, or
             no field kept at ``frequency``.
@@ -880,6 +882,11 @@ def electromagnetic_heating(
         NonDifferentiableError: ``frequency`` is traced; or what
             `gfem.dissipated_power` raises under `jax.grad`.
     """
+    refuse_planes(
+        (result, model),
+        "gfem.electromagnetic_heating",
+        "electromagnetic heating with symmetry planes",
+    )
     from gfem._engine.heat import sheet_surfaces
     from gfem._heat import heated_regions, loss_matrices
     from gfem.measurements import check_heat_field

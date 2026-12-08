@@ -31,7 +31,7 @@ from gfem._curved import gated_triangles
 from gfem._dim2 import refuse_entry
 from gfem._pytree import readonly
 from gfem._sparse import Coo, coo, spd_solve
-from gfem._symmetry import describe, layout
+from gfem._symmetry import layout, refuse_planes
 from gfem.errors import (
     MeshQualityError,
     MeshQualityWarning,
@@ -1608,15 +1608,9 @@ def _model_together(
                 "...)."
             )
             raise TypeError(msg)  # noqa: TRY301
-        if model.symmetry_planes:
-            msg = (
-                "gfem.shape.cad_morph: a model with symmetry planes ("
-                + ", ".join(describe(p, model.mesh) for p in model.symmetry_planes)
-                + ") is not supported in this gfem version (CAD morphing with "
-                "symmetry planes). Mesh the whole device and solve without planes "
-                "(model.replace(symmetry_planes=()))."
-            )
-            raise NotImplementedError(msg)  # noqa: TRY301
+        refuse_planes(
+            model, "gfem.shape.cad_morph", "CAD morphing with symmetry planes"
+        )
         if not np.array_equal(model.mesh.imported_nodes, cad.mesh.imported_nodes):
             msg = (
                 "make_model must build its model on the mesh it is given (the "

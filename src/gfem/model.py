@@ -1147,7 +1147,8 @@ class Model:
             ValueError: An element lies outside the rise's mesh or support
                 (the message names the point).
             NotImplementedError: A region with a coefficient has a
-                permittivity law or an anisotropic material.
+                permittivity law or an anisotropic material. A model with
+                symmetry planes is refused.
         """
         from gfem.thermo_optic import with_temperature_rise
 
@@ -1196,7 +1197,8 @@ class Model:
                 element lies outside the carriers' mesh or support (the message
                 names the point).
             NotImplementedError: A carrier region is a density blend with a
-                permittivity-law end, or is anisotropic.
+                permittivity-law end, or is anisotropic. A model with symmetry
+                planes is refused.
         """
         from gfem.plasma_dispersion import with_carriers
 

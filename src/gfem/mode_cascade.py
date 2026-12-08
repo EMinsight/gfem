@@ -30,6 +30,7 @@ from numpy.typing import ArrayLike
 
 from gfem._checks import is_traced, require_fixed_frequency
 from gfem._pytree import NamedValues, register_fields
+from gfem._symmetry import refuse_planes
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
 from gfem.results import (
@@ -321,6 +322,7 @@ def cascade(
             different blocks share a surface name.
         NonDifferentiableError: As the last case, inside `jax.grad`,
             `jax.jit` or `jax.vmap`.
+        NotImplementedError: A model with symmetry planes is refused.
 
     Checks that read values (the voltage path, the lengths, propagation and
     index mismatch, the planes' normals, the overlap and sign of the fields,
@@ -328,6 +330,11 @@ def cascade(
     solved inside a transformation skip the field checks: run the cascade
     once outside the transformation to have them all.
     """
+    refuse_planes(
+        blocks,
+        "gfem.cascade",
+        "mode overlaps on half port sections",
+    )
     blocks = _copies(blocks)
     if not isinstance(sections, Mapping):
         raise ValueError(  # noqa: TRY004 - a bad argument is a ValueError throughout
