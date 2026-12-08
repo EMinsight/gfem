@@ -487,11 +487,16 @@ class SolverOptions:
             through the tree-cotree gauge wherever it applies: the linear
             solver resolves to ``"direct"``, ``device="cpu"``, one process,
             and the model has no `gfem.Periodic` pair, Bloch wave vector or
-            `gfem.FloquetPort`, and :math:`k_0 h_{\min} < 10^{-3}` at the
-            solve's lowest frequency (one choice for the whole solve, every
-            frequency and sweep sample). At or above it the solve runs
-            ungauged, its S within about
-            :math:`10^{-16}/(k_0 h_{\min})^2 \le 10^{-10}` of the gauged one.
+            `gfem.FloquetPort`, and :math:`k_0 h_{\min}` is below the cutoff
+            :math:`(k_0 h_{\min})_c = \sqrt{10^{-16}/\mathrm{gauge\_tolerance}}`
+            at the solve's lowest frequency (one choice for the whole solve,
+            every frequency and sweep sample), :math:`10^{-5}` at the default
+            ``gauge_tolerance``. At or above it the solve runs ungauged, its S
+            within about :math:`10^{-16}/(k_0 h_{\min})^2 \le` ``gauge_tolerance``
+            of the gauged one (the round-off of the curl-curl term against the
+            mass term); ``gauge_tolerance=1e-10`` restores the cutoff
+            :math:`10^{-3}`. Thin conductors stay gauged: a 50 nm feature at
+            1 GHz has :math:`k_0 h \approx 10^{-6}`.
             Any other driven solve runs ungauged. Every choice is logged at
             INFO on ``gfem.solver``. ``"tree_cotree"`` gauges at every
             frequency and raises
@@ -522,6 +527,10 @@ class SolverOptions:
             Eigenmode,
             electrostatic, DC conduction, thermal and `gfem.PortMode` solves
             ignore it, even ``"tree_cotree"``.
+        gauge_tolerance: The error in S that ``gauge="auto"`` accepts from
+            the ungauged solve's round-off, in :math:`(0, 1)`; it sets the
+            cutoff :math:`(k_0 h_{\min})_c` of `gauge`. Only ``"auto"`` reads
+            it.
 
     Notes:
         ``tolerance`` is a different norm per backend, so the same value
@@ -559,6 +568,7 @@ class SolverOptions:
     time_scheme: TimeScheme = "tr_bdf2"
     theta: float = 1.0
     gauge: Gauge = "auto"
+    gauge_tolerance: float = 1e-6
 
     def __post_init__(self) -> None:
         set_ = object.__setattr__
@@ -591,6 +601,7 @@ class SolverOptions:
             "port_mode_tolerance",
             "floquet_order_tolerance",
             "eigen_tolerance",
+            "gauge_tolerance",
         ):
             set_(self, name, _tol(getattr(self, name), name))
         if self.adjoint_tolerance is not None:

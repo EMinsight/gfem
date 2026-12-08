@@ -5718,6 +5718,7 @@ def _resolve_gauge(
         bloch=problem.wave_vector is not None,
         floquet=bool(_floquet.floquet_ports_in(model.ports)),
         k0h_low=_k0h_low(model, problem, options),
+        tolerance=options.gauge_tolerance,
     )
     if not _provisional(problem, options, choice):
         report.gauge_choice(problem="driven", on=choice.on, reason=choice.reason)

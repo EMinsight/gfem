@@ -110,8 +110,9 @@ plt.show()
   | 13 | $1.44/f_\mathrm{max}$ | smoothest |
 
   `n_time=` only interpolates between samples.
-- **First frequency.** Lumped ports solved through the tree-cotree gauge
-  (`SolverOptions.gauge`) can start at $\Delta f$, however low. Wave ports lose
+- **First frequency.** Lumped ports keep their digits at low frequency:
+  `SolverOptions.gauge` gauges the solve wherever $k_0 h_{\min}$ falls below
+  its `auto` cutoff, so the record can start at $\Delta f$, however low. Wave ports lose
   digits below the mesh's low-frequency floor: choose $\Delta f$ at or above
   the floor {py:obj}`gfem.LowFrequencyWarning` names.
 - **Long lines.** An adaptive sweep of a line $W$ phase wraps long needs about

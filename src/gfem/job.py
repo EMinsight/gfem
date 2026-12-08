@@ -1077,12 +1077,17 @@ _codec.register(
 # other properties only when set, so a 3D blend is written as before
 _codec.register(Blend, omitted={"others": (), "pixels": None})
 _codec.register(PixelGeometry)
-# the time-stepping options and the gauge only when set, so a job that leaves
+# the time-stepping options and the gauge options only when set, so a job that leaves
 # them at their defaults reads in a gfem that predates them
 _codec.register(
     SolverOptions,
     to_args=_options_args,
-    omitted={"time_scheme": "tr_bdf2", "theta": 1.0, "gauge": "auto"},
+    omitted={
+        "time_scheme": "tr_bdf2",
+        "theta": 1.0,
+        "gauge": "auto",
+        "gauge_tolerance": 1e-6,
+    },
 )
 _codec.register(
     Driven,

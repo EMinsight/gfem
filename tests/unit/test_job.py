@@ -118,6 +118,11 @@ def test_the_gauge_is_written_only_when_set(model, tmp_path):
     path = gfem.Job(model, PROBLEM, options).to_json(tmp_path / "none.json")
     assert json.loads(path.read_text())["job"]["options"]["gauge"] == "none"
     assert gfem.Job.from_json(path).options == options
+    assert "gauge_tolerance" not in json.loads(path.read_text())["job"]["options"]
+    options = gfem.SolverOptions(gauge_tolerance=1e-10)
+    path = gfem.Job(model, PROBLEM, options).to_json(tmp_path / "tight.json")
+    assert json.loads(path.read_text())["job"]["options"]["gauge_tolerance"] == 1e-10
+    assert gfem.Job.from_json(path).options == options
 
 
 def test_options_default_to_solver_defaults(model, tmp_path):

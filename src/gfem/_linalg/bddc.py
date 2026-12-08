@@ -29,6 +29,8 @@ one thread in a solve, whose coarse apply gains nothing from them.
 
 from __future__ import annotations
 
+import weakref
+
 import ngsolve as ngs
 
 from gfem import _mpi, _petsc, _timing
@@ -44,7 +46,7 @@ from gfem._linalg.krylov_handle import (
     KrylovHandle,
     _slack,  # noqa: F401  (the per-column slack of BDDC's reuse, read here by name)
 )
-from gfem._linalg.pardiso import pardiso_inverse
+from gfem._linalg.pardiso import CoarseAnalyses, keeping_analyses, pardiso_inverse
 
 #: Threads from which a setup serving many columns factors its coarse problem
 #: with sparse Cholesky: at 16 threads PARDISO's one-column solve broke even
@@ -158,7 +160,8 @@ class BddcHandle(KrylovHandle):
     sweep are `gfem._linalg.krylov_handle.KrylovHandle`'s; this handle
     registers BDDC on the form before assembly, which sets it up. Every setup
     chooses its coarse factorization (`_coarse_inverse`) from the columns one
-    setup is expected to serve.
+    setup is expected to serve. A coarse PARDISO analysis is kept across the
+    set-ups of one handle (`gfem._linalg.pardiso.CoarseAnalyses`) and freed with it.
     """
 
     kind = "bddc_gmres"
@@ -182,6 +185,10 @@ class BddcHandle(KrylovHandle):
         expected; they choose the coarse factorization only.
         """
         self._coarse = None
+        self._analyses = CoarseAnalyses()
+        # a handle dropped without free() still frees the analyses it kept
+        # (not at exit: the process's memory goes with it)
+        weakref.finalize(self, self._analyses.clear).atexit = False
         super().__init__(
             operator,
             symmetry,
@@ -205,7 +212,10 @@ class BddcHandle(KrylovHandle):
     def _set_up(self, form: ngs.BilinearForm) -> ngs.Preconditioner:
         """`_set_up` on ``form``, every BLAS at this rank's threads under ranks."""
         comm = self.layout.comm
-        with self.layout.blas_threads(ngs.GetNumThreads()):
+        with (
+            self.layout.blas_threads(ngs.GetNumThreads()),
+            keeping_analyses(self._analyses),
+        ):
             preconditioner = _set_up(
                 form, self.symmetry, columns=self._expected_columns, comm=comm
             )
@@ -222,6 +232,11 @@ class BddcHandle(KrylovHandle):
         matrix = local_matrix(held, self.layout.comm)
         factors = 0 if coarse is None else coarse.nbytes
         return host_bytes(matrix) + host_bytes(pre.mat) + factors
+
+    def _release(self) -> None:
+        """Drop the preconditioner, then the coarse analyses it kept."""
+        super()._release()
+        self._analyses.clear()
 
     def _drop_setup(self) -> None:
         """Give a coarse factorization back to its pool, every rank together."""
