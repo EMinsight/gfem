@@ -10,9 +10,25 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from gfem._boundaries import PEC, PMC, Conductor, Impedance, surfaces_of
-from gfem._checks import is_traced, static_float
+from gfem._boundaries import (
+    PEC,
+    PMC,
+    Conductor,
+    FloquetPort,
+    Impedance,
+    Periodic,
+    surfaces_of,
+)
+from gfem._checks import host_values, is_traced, static_float
 from gfem._domain import physics_of
+from gfem._materials import (
+    _TENSOR_TOL,
+    Material,
+    MaterialField,
+    PermittivityLaw,
+    lossy_permittivity,
+    principal_tensor,
+)
 from gfem._periodic import REL_TOL
 from gfem._pml import _length
 from gfem._pytree import readonly
@@ -474,15 +490,32 @@ def _check_plane_items(mesh, plane, wall, surface, here) -> None:
             )
 
 
+def plane_surfaces(model: Model) -> dict[str, str]:
+    """The surfaces lying wholly on a plane, each with its plane as messages name it."""
+    out: dict[str, str] = {}
+    if not model.symmetry_planes:
+        return out
+    found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+    for plane, info in zip(model.symmetry_planes, found.planes, strict=True):
+        for surface, on, total in info.named:
+            if on == total:
+                out.setdefault(surface, describe(plane, model.mesh))
+    return out
+
+
 def check_model(model: Model) -> None:
     """The model checks of the planes that need the solve domain.
 
     Raises:
         ValueError: A plane meets only volumes excluded from electromagnetic
-            solves.
+            solves, a perfectly matched layer lies beyond a plane, a
+            background stack or a linear material tensor is not its own
+            mirror image.
+        NotImplementedError: A periodic pair or a Floquet port.
     """
     if not model.symmetry_planes:
         return
+    _refuse_periodic(model)
     found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
     active = model._domain.active  # noqa: SLF001
     for plane, info in zip(model.symmetry_planes, found.planes, strict=True):
@@ -493,3 +526,156 @@ def check_model(model: Model) -> None:
                 "electromagnetic solves. Put the plane through the solved "
                 "device."
             )
+        _check_pml(model, plane, info)
+        _check_stack(model, plane, info)
+        _check_tensors(model, plane)
+
+
+def _refuse_periodic(model: Model) -> None:
+    for item in (*model.boundaries, *model.ports):
+        if isinstance(item, (Periodic, FloquetPort)):
+            plane = describe(model.symmetry_planes[0], model.mesh)
+            raise NotImplementedError(
+                f"{item!r} cannot be combined with {plane}: a symmetry plane "
+                "in a periodic cell or a Floquet port is not supported in this "
+                "gfem version. Mesh the whole cell and solve without planes "
+                "(model.replace(symmetry_planes=()))."
+            )
+
+
+def _check_pml(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
+    layers = model._layers  # noqa: SLF001
+    if layers is None:
+        return
+    axis = _AXES.index(plane.axis)
+    for side in layers.sides:
+        if side.axis == axis and side.sign == -info.sigma:
+            regions = ", ".join(repr(r) for r in side.regions)
+            raise ValueError(
+                f"The perfectly matched layer {regions} (side {side.label}) lies "
+                f"beyond {describe(plane, model.mesh)}, where the device's mirror "
+                "image would put the plane's far side. A symmetry plane cuts "
+                "the device's layers only across their length: remove the "
+                "layer on that side from the mesh, or mesh the whole device."
+            )
+
+
+def _check_stack(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
+    stack = model.background
+    if plane.axis != "z" or stack is None:
+        return
+    where = describe(plane, model.mesh)
+    if stack.ground is not None:
+        raise ValueError(
+            f"The background stack has a PEC ground plane, which the mirror "
+            f"image through {where} would put above the stack. Remove the "
+            "ground, or solve without that plane."
+        )
+    count = len(stack.layers)
+    if count == 1:
+        return
+    try:
+        planes = host_values(stack.interfaces, "staged").reshape(-1)
+    except TypeError:
+        # staged by jit or vmap: no value to read, as for the periodic pairs
+        return
+    layers = stack.layers
+    for k in range(count // 2):
+        if layers[k] != layers[count - 1 - k]:
+            raise ValueError(
+                f"Background layer {k} and layer {count - 1 - k} (counted from the "
+                f"bottom) differ, but {where} maps one onto the other: the stack "
+                "must be its own mirror image. Make the two layers the same "
+                "Material, or solve without that plane."
+            )
+    mirror = 2.0 * plane.position - planes[::-1]
+    off = np.abs(mirror - planes)
+    if (off > info.tol).any():
+        i = int(np.argmax(off > info.tol))
+        raise ValueError(
+            f"Background layer {i} and layer {i + 1} meet at z = "
+            f"{_length(float(planes[i]), model.mesh)}, whose mirror image through "
+            f"{where} is z = {_length(float(mirror[len(planes) - 1 - i]), model.mesh)}"
+            ", not an interface of the stack: the stack must be its own mirror "
+            "image. Move the interfaces, or solve without that plane."
+        )
+
+
+_COMPONENTS = ("xy", "xz", "yz")
+
+
+def _check_tensors(model: Model, plane: SymmetryPlane) -> None:
+    """Every linear tensor of an electromagnetic region has no $T_{nt}$ term."""
+    n = _AXES.index(plane.axis)
+    excluded = model._fully_excluded("em")  # noqa: SLF001
+    for region, material in model.materials.items():
+        if region in excluded:
+            continue
+        if isinstance(material, MaterialField):
+            found = _field_coupling(material, n)
+        else:
+            found = _material_coupling(material, n)
+        if found is not None:
+            name, (i, j) = found
+            raise ValueError(
+                f"The {name} of region {region!r} couples the {_AXES[i]} and "
+                f"{_AXES[j]} axes, but {describe(plane, model.mesh)} is normal "
+                f"to {plane.axis}: the material is not its own mirror image "
+                f"(a {_AXES[i]}{_AXES[j]} component maps to its opposite). "
+                "Rotate its principal axes so that each lies along the plane's "
+                "normal or in the plane, or solve without that plane."
+            )
+
+
+def _material_coupling(material: Material, n: int):
+    """The first tensor of ``material`` with a $T_{nt}$ term: ``(name, (n, t))``."""
+    if material.axes is None:
+        return None
+    tensors = {
+        "permeability": principal_tensor(material.mu_r, material.axes),
+        "conductivity": principal_tensor(material.conductivity, material.axes),
+    }
+    if not isinstance(material.eps_r, PermittivityLaw):
+        tensors = {"permittivity": lossy_permittivity(material), **tensors}
+    for name, tensor in tensors.items():
+        bound = _TENSOR_TOL * np.linalg.norm(tensor)
+        for t in range(3):
+            if t != n and abs(tensor[n, t]) > bound:
+                return name, tuple(sorted((n, t)))
+    return None
+
+
+def _field_coupling(field: MaterialField, n: int):
+    """A principal axis of ``field`` that couples $n$ to a tangential direction.
+
+    The values are arbitrary per element, so only the axes decide: an axis
+    must be along the normal or in the plane. A property whose principal
+    values are concrete and equal everywhere is a multiple of the identity.
+    """
+    if field.axes is None:
+        return None
+    named = (
+        ("eps_r", "permittivity"),
+        ("mu_r", "permeability"),
+        ("tan_delta", "loss tangent"),
+        ("conductivity", "conductivity"),
+    )
+    held = []
+    for attribute, name in named:
+        value = getattr(field, attribute)
+        if value is None:
+            continue
+        if not is_traced(value):
+            values = np.asarray(value)
+            if np.all(values == values[..., :1]):
+                continue
+        held.append(name)
+    if not held:
+        return None
+    axes = np.asarray(field.axes, float)
+    for a in axes:
+        for t in range(3):
+            # unit axes: the coupling a_n a_t is a fraction of the value
+            if t != n and abs(a[n] * a[t]) > _TENSOR_TOL:
+                return held[0], tuple(sorted((n, t)))
+    return None

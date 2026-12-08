@@ -105,6 +105,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS
 from gfem._materials import Material, MaterialField, _is_law
 from gfem._sources import _SAME_FREQUENCY, IncidentField, TabulatedIncidentField
+from gfem._symmetry import plane_surfaces
 from gfem._transfer_matrix import layer_index, number
 from gfem.mesh import _TET_FACES, Mesh
 from gfem.model import Model
@@ -563,6 +564,11 @@ _PORT_REMEDY = (
     "Move the port or the beam; for a receiving antenna, drive the port and "
     "use the far field (reciprocity)."
 )
+_SYMMETRY_REMEDY = (
+    "The incident field must have the plane's parity: an E field tangential to "
+    "a PEC plane (normal to a PMC plane) is cancelled by its image; choose the "
+    "other wall or rotate the polarization."
+)
 _WALL_REMEDY = (
     "With an incident field an exterior wall must be a symmetry plane of the "
     "incident field or part of the background stack; put a PML layer or an "
@@ -665,6 +671,7 @@ def _checks(model: Model, background: Background) -> list[_Check]:  # noqa: PLR0
                 rows & physical_side,
             )
     # the walls: faces of the domain's boundary beside the physical region
+    planes = plane_surfaces(model)
     boundary = ~two & ~in_layer_a
     named = np.array([bool(n) for n in faces.surfaces], bool)
     for surface, listed in [*surface_rows.items(), ("", None)]:
@@ -680,15 +687,21 @@ def _checks(model: Model, background: Background) -> list[_Check]:  # noqa: PLR0
             continue
         if kind == "PEC":
             rows &= faces.hull  # a conductor's shell is in the scatterer
+            on = planes.get(surface)
             add(
-                f"does not satisfy the PEC wall {surface!r}: |n x E_inc|",
-                _WALL_REMEDY,
+                f"does not satisfy the PEC wall {surface!r}"
+                + ("" if on is None else f" ({on})")
+                + ": |n x E_inc|",
+                _WALL_REMEDY if on is None else _SYMMETRY_REMEDY,
                 rows,
                 normals=_normals(nodes, faces.nodes[rows]) if rows.any() else None,
             )
         elif kind in (None, "PMC"):
+            on = planes.get(surface)
             if kind == "PMC":
                 where = f"the PMC wall {surface!r}"
+                if on is not None:
+                    where += f" ({on})"
             elif surface:
                 where = (
                     f"the exterior face {surface!r} (PMC by default, no boundary "
@@ -698,7 +711,7 @@ def _checks(model: Model, background: Background) -> list[_Check]:  # noqa: PLR0
                 where = "an unnamed exterior face (PMC by default)"
             add(
                 f"does not satisfy {where}: eta |n x H_inc|",
-                _WALL_REMEDY,
+                _WALL_REMEDY if on is None else _SYMMETRY_REMEDY,
                 rows,
                 normals=_normals(nodes, faces.nodes[rows]),
                 magnetic=True,
