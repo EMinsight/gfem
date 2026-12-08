@@ -121,3 +121,62 @@ def line_mesh(path, *, drop=lambda _: False) -> gfem.Mesh:
     kept = [seg_names[i] for i in keep]
     sm.write_msh22(path, (pts, tri, tri_names, seg[keep], kept))
     return gfem.Mesh.from_gmsh(path, length_unit="m")
+
+
+# --- V3: the open eigen line, full / half / quarter, in mm ---------------------
+
+#: The eigen line's length, width and height, mm (tests/eigen_cases.py).
+LINE_L, LINE_W, LINE_H = 10.0, 2.0, 1.0
+LINE_EPS = 4.0
+
+
+def line_eigen_mesh(path, *, half: bool = False, quarter: bool = False) -> gfem.Mesh:
+    """The structured eigen line, full or cut at ``y = W / 2`` and ``z = H / 2``.
+
+    ``half`` keeps ``y`` in ``[0, W / 2]``; ``quarter`` also keeps ``z`` in
+    ``[0, H / 2]``. Twenty cells along x, two along y and z in the full line,
+    so the cut meshes are its exact lower part (mirror-symmetric cells). PEC
+    ``bottom`` at ``z = 0`` and ``top`` at ``z = H`` (absent in the quarter);
+    the other faces carry no name. Coordinates are in mm.
+    """
+    cut_y = half or quarter
+    x = np.linspace(0.0, LINE_L, 21)
+    y = np.linspace(0.0, LINE_W / 2 if cut_y else LINE_W, 2 if cut_y else 3)
+    z = np.linspace(0.0, LINE_H / 2 if quarter else LINE_H, 2 if quarter else 3)
+
+    def surface(c):
+        if abs(c[2]) < 1e-9:
+            return "bottom"
+        if abs(c[2] - LINE_H) < 1e-9:
+            return "top"
+        return ""
+
+    mesh = sm.structured(
+        (x, y, z),
+        lambda _: "dielectric",
+        surface,
+        mirror=(False, not cut_y, not quarter),
+    )
+    sm.write_msh22(path, mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def line_eigen_planes(*, half: bool = False, quarter: bool = False) -> tuple:
+    """The planes of a cut eigen line: PMC at ``y = W / 2``, PEC at ``z = H / 2``."""
+    planes = []
+    if half or quarter:
+        planes.append(gfem.SymmetryPlane("y", "PMC", position=LINE_W / 2 * 1e-3))
+    if quarter:
+        planes.append(gfem.SymmetryPlane("z", "PEC", position=LINE_H / 2 * 1e-3))
+    return tuple(planes)
+
+
+def line_eigen_model(mesh, planes=()) -> gfem.Model:
+    """The open eigen line on any of its meshes."""
+    plates = [n for n in ("bottom", "top") if n in mesh.surfaces]
+    return gfem.Model(
+        mesh,
+        materials={"dielectric": gfem.Material(eps_r=LINE_EPS)},
+        boundaries=[gfem.PEC(n) for n in plates],
+        symmetry_planes=planes,
+    )
