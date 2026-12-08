@@ -1944,6 +1944,11 @@ def _check_model_sources(problem: Any, model: Any) -> None:
                 f"{source.name!r} names both a port of the model and a source "
                 f"({kind}): a name labels one column. Rename the source."
             )
+        if model.symmetry_planes:
+            # _symmetry reaches _pml, which imports this module
+            from gfem._symmetry import check_source
+
+            check_source(source, model)
         if isinstance(source, POLARIZATION):
             _check_polarization_mesh(source, model)
             _check_polarization_lattice(source, problem, model)

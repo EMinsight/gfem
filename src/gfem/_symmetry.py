@@ -16,7 +16,9 @@ from gfem._boundaries import (
     Conductor,
     FloquetPort,
     Impedance,
+    LumpedPort,
     Periodic,
+    WavePort,
     surfaces_of,
 )
 from gfem._checks import host_values, is_traced, static_float
@@ -510,8 +512,10 @@ def check_model(model: Model) -> None:
         ValueError: A plane meets only volumes excluded from electromagnetic
             solves, a perfectly matched layer lies beyond a plane, a
             background stack or a linear material tensor is not its own
-            mirror image.
-        NotImplementedError: A periodic pair or a Floquet port.
+            mirror image, or a lumped port element a plane cuts has a
+            direction its image cancels or is tilted from the plane.
+        NotImplementedError: A periodic pair or a Floquet port, or a wave port
+            that a plane does not cut.
     """
     if not model.symmetry_planes:
         return
@@ -529,6 +533,7 @@ def check_model(model: Model) -> None:
         _check_pml(model, plane, info)
         _check_stack(model, plane, info)
         _check_tensors(model, plane)
+        _check_ports(model, plane, info)
 
 
 def _refuse_periodic(model: Model) -> None:
@@ -734,3 +739,231 @@ def _surfaces_of_nodes(topology, on: np.ndarray, moved: np.ndarray) -> str:
     names = {r.tag: r.name for r in topology.regions if r.dim == topology.dim - 1}
     tags = sorted(set(topology.surface_tags[here].tolist()))
     return ", ".join(repr(names[t]) for t in tags) or "none"
+
+
+# --- sources and ports ---------------------------------------------------------------
+
+#: A cancelled component is at most this share of the vector's norm: unit-size
+#: products round off at 1e-16, so a rounded angle passes while a real
+#: component (1e-8 of the norm and up) is caught.
+_COMPONENT_TOL = 1e-9
+
+
+def _unit(plane: SymmetryPlane, dim: int = 3) -> np.ndarray:
+    n = np.zeros(dim)
+    n[_AXES.index(plane.axis)] = 1.0
+    return n
+
+
+def _infos(model: Model) -> tuple[tuple[SymmetryPlane, _PlaneFaces], ...]:
+    found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+    return tuple(zip(model.symmetry_planes, found.planes, strict=True))
+
+
+def hull_faces_on_planes(model: Model, faces: np.ndarray) -> np.ndarray:
+    """Whether each face (rows of node numbers) lies on a symmetry plane.
+
+    A face is on a plane when all its nodes, in the imported mesh, are within
+    the plane's ``tol``.
+    """
+    on = np.zeros(len(faces), dtype=bool)
+    if not model.symmetry_planes or not len(faces):
+        return on
+    nodes = np.asarray(model.mesh._topology.imported_nodes)  # noqa: SLF001
+    for plane, info in _infos(model):
+        d = nodes[:, _AXES.index(plane.axis)] - plane.position
+        on |= (np.abs(d) <= info.tol)[faces].all(axis=1)
+    return on
+
+
+def check_source(source: Any, model: Model) -> None:
+    r"""The checks of a problem's source against the planes (before assembly).
+
+    A point dipole on a plane must be fixed by the reflection: an electric
+    moment :math:`p = sRp`, a magnetic one :math:`m = -sRm`, with :math:`s` the
+    wall's parity (:math:`-1` PEC, :math:`+1` PMC). A dipole off the planes is
+    imaged and needs nothing.
+
+    Raises:
+        ValueError: A dipole on a plane has a moment its image cancels.
+        NotImplementedError: A `PolarizationSource`.
+    """
+    from gfem._sources import DIPOLES, POLARIZATION
+
+    if isinstance(source, POLARIZATION):
+        raise NotImplementedError(
+            f"PolarizationSource {source.name!r} on a model with symmetry planes: "
+            "the parity of the polarization depends on the second-order tensor "
+            "and the pump parities and cannot be checked from its values. Solve "
+            "it on the full model (model.replace(symmetry_planes=()))."
+        )
+    if not isinstance(source, DIPOLES):
+        return
+    magnetic = type(source).__name__ == "MagneticDipole"
+    position = np.asarray(source.position, float)
+    moment = np.asarray(source.moment, complex)
+    for plane, info in _infos(model):
+        k = _AXES.index(plane.axis)
+        if abs(position[k] - plane.position) > info.tol:
+            continue
+        # the electric moment keeps its normal part on a PEC wall and its
+        # tangential part on a PMC wall; the magnetic moment the opposite
+        keeps_normal = (plane.wall == "PEC") != magnetic
+        lost = moment.copy()
+        if keeps_normal:
+            lost[k] = 0.0
+        else:
+            lost = np.zeros(3, complex)
+            lost[k] = moment[k]
+        if np.linalg.norm(lost) <= _COMPONENT_TOL * np.linalg.norm(moment):
+            continue
+        part = "tangential" if keeps_normal else "normal"
+        unit = "A m^2" if magnetic else "C m"
+        kind = "a magnetic" if magnetic else "an electric"
+        remedy = "along the normal" if keeps_normal else "in the plane"
+        raise ValueError(
+            f"{type(source).__name__} {source.name!r} lies on "
+            f"{describe(plane, model.mesh)} but has a {part} moment "
+            f"{tuple(moment.tolist())!r} {unit}: its image cancels the {part} "
+            f"part of {kind} moment on a {plane.wall} wall. Turn the moment "
+            f"{remedy}, choose the other wall, or move the dipole off the plane."
+        )
+
+
+def check_current(source: Any, model: Model) -> None:
+    """The checks of a line or surface current against the planes.
+
+    Run where the solve reads the current's values. A current lying in a plane
+    (every endpoint, or the whole patch, within ``tol`` of it) is shorted by a
+    PEC plane; a line in a PMC plane is a symmetric source, a sheet in one is
+    not supported yet. Staged values are not read.
+
+    Raises:
+        ValueError: A current lies in a PEC plane.
+        NotImplementedError: A surface current lies in a PMC plane.
+    """
+    from gfem._sources import LineCurrent
+
+    if not model.symmetry_planes:
+        return
+    msg = "A symmetry plane check reads the current's values, which are staged"
+    try:
+        if isinstance(source, LineCurrent):
+            ends = np.stack([host_values(v, msg) for v in (source.start, source.end)])
+            corner, flat = ends, None
+        else:
+            corner = host_values(source.corner, msg)[None]
+            a, b = (np.asarray(v, float) for v in source.sides)
+            cross = np.cross(a, b)
+            flat = cross / float(np.linalg.norm(cross))
+    except TypeError:
+        return
+
+    def lying(plane: SymmetryPlane, info: _PlaneFaces) -> bool:
+        if not _within(corner, plane, info):
+            return False
+        if flat is None:
+            return True
+        n = _unit(plane)
+        # the patch's normal is along the plane's normal to REL_TOL
+        return float(np.linalg.norm(flat - (flat @ n) * n)) <= REL_TOL
+
+    name = f"{type(source).__name__} {source.name!r}"
+    for plane, info in _infos(model):
+        if not lying(plane, info):
+            continue
+        where = describe(plane, model.mesh)
+        if plane.wall == "PEC":
+            raise ValueError(
+                f"{name} lies in {where}: a current along a PEC plane is "
+                "shorted by its image. Move it off the plane, or declare a PMC "
+                "plane."
+            )
+        if not isinstance(source, LineCurrent):
+            raise NotImplementedError(
+                f"{name} lies in {where}: a surface current in a PMC symmetry "
+                "plane is not supported in this gfem version. Move it off the "
+                "plane, or solve the full model "
+                "(model.replace(symmetry_planes=()))."
+            )
+
+
+def _within(points: np.ndarray, plane: SymmetryPlane, info: _PlaneFaces) -> bool:
+    k = _AXES.index(plane.axis)
+    return bool((np.abs(points[:, k] - plane.position) <= info.tol).all())
+
+
+def _face_normals(nodes: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Unit normals of triangles, or of segments in a 2D mesh (rotated tangent)."""
+    p = nodes[faces]
+    if faces.shape[1] == 3:
+        n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    else:
+        t = p[:, 1] - p[:, 0]
+        n = np.stack([-t[:, 1], t[:, 0]], axis=1)
+    return n / np.linalg.norm(n, axis=1, keepdims=True)
+
+
+def _cuts(model: Model, surface: str, plane: SymmetryPlane, info: _PlaneFaces):
+    """The faces of ``surface`` the plane cuts: ``(cut, tilt)`` per face.
+
+    A face is cut when exactly one vertex fewer than the face has lies on the
+    plane (an edge of a triangle, an end of a segment); ``tilt`` is its unit
+    normal's component along the plane's normal.
+    """
+    topology = model.mesh._topology  # noqa: SLF001
+    nodes = np.asarray(topology.imported_nodes)
+    faces = np.asarray(topology.surface_elements)[model.mesh.elements(surface)]
+    faces = faces[:, : topology.dim]
+    d = nodes[:, _AXES.index(plane.axis)] - plane.position
+    on = (np.abs(d) <= info.tol)[faces]
+    cut = on.sum(axis=1) == topology.dim - 1
+    tilt = _face_normals(nodes[:, : topology.dim], faces)[:, _AXES.index(plane.axis)]
+    return cut, np.abs(tilt)
+
+
+def _check_ports(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
+    for port in model.ports:
+        if isinstance(port, WavePort):
+            cut, tilt = _cuts(model, port.surface, plane, info)
+            if not (cut & (tilt <= REL_TOL)).any():
+                raise NotImplementedError(
+                    f"WavePort {port.name!r} does not meet "
+                    f"{describe(plane, model.mesh)}: in the full device its "
+                    "image would be a second port, and the even and odd parts "
+                    "of S are not supported yet. Declare only planes that cut "
+                    "every wave port (mesh the device across the plane), or "
+                    "solve the full model (model.replace(symmetry_planes=()))."
+                )
+        elif isinstance(port, LumpedPort):
+            _check_lumped(model, port, plane, info)
+
+
+def _check_lumped(
+    model: Model, port: LumpedPort, plane: SymmetryPlane, info: _PlaneFaces
+) -> None:
+    where = describe(plane, model.mesh)
+    n = _unit(plane)
+    for surface, direction in port.elements:
+        cut, tilt = _cuts(model, surface, plane, info)
+        if not cut.any():
+            continue
+        if (tilt[cut] > REL_TOL).any():
+            raise ValueError(
+                f"LumpedPort {port.name!r} element {surface!r} is cut by "
+                f"{where} but tilted from it: its normal makes "
+                f"{float(tilt[cut].max()):.3g} with the plane's tangent, so the "
+                "image of the element would bend. Make the element "
+                "perpendicular to the plane, or mesh the whole device."
+            )
+        d = np.asarray(direction, float)
+        along = float(d @ n)
+        lost = d - along * n if plane.wall == "PEC" else along * n
+        if np.linalg.norm(lost) > _COMPONENT_TOL * np.linalg.norm(d):
+            how = "along the plane's normal" if plane.wall == "PEC" else "in the plane"
+            raise ValueError(
+                f"LumpedPort {port.name!r} element {surface!r} is cut by {where} "
+                f"with direction {tuple(float(v) for v in d)!r}: its field is "
+                "odd across the plane there, so the port voltage cancels. Use a "
+                f"direction {how} (or the other wall)."
+            )
