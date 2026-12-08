@@ -208,6 +208,7 @@ def transfer_design(model: Model, fine: Mesh, refinement: Refinement) -> Model:
         excluded=model.excluded,
         pml=model.pml,
         background=model.background,
+        symmetry_planes=model.symmetry_planes,
     )
 
 

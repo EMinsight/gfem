@@ -103,7 +103,7 @@ from gfem.mesh import (
     _topology_arrays,
     _topology_from_arrays,
 )
-from gfem.model import EnclosedBy, Model
+from gfem.model import EnclosedBy, Model, SymmetryPlane
 from gfem.options import SolverOptions
 from gfem.problems import (
     Bend,
@@ -765,6 +765,7 @@ def _model_args(model: Model, _: _codec.Context) -> dict[str, Any]:
         "excluded": _excluded_args(model),
         "pml": model.pml,
         "background": model.background,
+        "symmetry_planes": model.symmetry_planes,
     }
 
 
@@ -933,10 +934,20 @@ _codec.register(
     Model,
     to_args=_model_args,
     from_args=_model_from_args,
-    names=("mesh", "materials", "boundaries", "ports", "excluded", "pml", "background"),
-    # written only when set: a model without a layer encodes as before
-    omitted={"pml": None, "background": None},
+    names=(
+        "mesh",
+        "materials",
+        "boundaries",
+        "ports",
+        "excluded",
+        "pml",
+        "background",
+        "symmetry_planes",
+    ),
+    # written only when set: a model without a layer or a plane encodes as before
+    omitted={"pml": None, "background": None, "symmetry_planes": ()},
 )
+_codec.register(SymmetryPlane)
 _codec.register(
     _Excluded,
     tag="Excluded",

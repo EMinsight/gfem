@@ -71,6 +71,7 @@ from gfem._permittivity_fit import PermittivityFit, fit_permittivity
 from gfem._pml import (
     PML,
     Layers,
+    _length,
     check_regions,
     check_surfaces,
     derive_layers,
@@ -78,6 +79,7 @@ from gfem._pml import (
     missing_background,
 )
 from gfem._sheet import SheetField
+from gfem._symmetry import SymmetryPlane, as_tuple, sorted_planes
 from gfem.errors import NonDifferentiableError, RegionNotFoundError
 from gfem.mesh import Mesh
 
@@ -115,6 +117,7 @@ __all__ = [
     "Port",
     "Schottky",
     "SheetField",
+    "SymmetryPlane",
     "WavePort",
     "enclosed_by",
     "fit_permittivity",
@@ -343,6 +346,12 @@ class Model:
             incident fields, or one `Material` for a homogeneous one;
             ``None`` (the default) for a model without incident fields.
             Point dipoles do not need one.
+        symmetry_planes: One `SymmetryPlane`, or several (at most one per
+            axis): mirror planes of the device. The mesh holds one side;
+            electromagnetic `Driven`, `Eigenmode` and `PortMode` solves
+            treat the plane as a PEC or PMC wall. Every other problem
+            refuses a model with planes (``model.replace(symmetry_planes=())``
+            gives the plain model). Stored as a tuple sorted by axis.
 
     Raises:
         RegionNotFoundError: A name is not a region of the mesh.
@@ -384,6 +393,7 @@ class Model:
     _domains: tuple[EMDomain, ...]
     _domain: EMDomain
     _periodic: tuple[Pairing, ...]
+    symmetry_planes: tuple[SymmetryPlane, ...]
 
     def __init__(
         self,
@@ -395,6 +405,7 @@ class Model:
         excluded: Iterable[Excluded] | Mapping[str, Iterable[Excluded]] = (),
         pml: PML | None = None,
         background: Background | Material | None = None,
+        symmetry_planes: SymmetryPlane | Iterable[SymmetryPlane] = (),
     ) -> None:
         """Validate and build the model (see the class docstring)."""
         self._build(
@@ -405,6 +416,7 @@ class Model:
             excluded=excluded,
             pml=pml,
             background=background,
+            symmetry_planes=symmetry_planes,
             domains=None,
         )
 
@@ -420,6 +432,7 @@ class Model:
         background,
         domains,
         layers=None,
+        symmetry_planes=(),
     ) -> None:
         if not isinstance(mesh, Mesh):
             raise TypeError(
@@ -482,6 +495,13 @@ class Model:
         set_(self, "_layers", layers if pml is not None else None)
         set_(self, "boundaries", _items(boundaries, _BOUNDARY_TYPES, "boundaries"))
         set_(self, "ports", _items(ports, _PORT_TYPES, "ports"))
+        planes = _items(as_tuple(symmetry_planes), (SymmetryPlane,), "symmetry_planes")
+        set_(self, "symmetry_planes", sorted_planes(planes))
+        if mesh.dim == 2 and any(p.axis == "z" for p in planes):
+            raise ValueError(
+                "Model: a 'z' symmetry plane needs a 3D mesh, but this mesh is "
+                "2D (its plane is x-y). Declare planes on x or y only."
+            )
         self._check_surfaces()
         set_(self, "_periodic", self._check_periodic())
         if self._layers is not None:
@@ -1019,7 +1039,8 @@ class Model:
         """A new model with some fields changed, validated again.
 
         The fields are ``mesh``, ``materials``, ``boundaries``, ``ports``,
-        ``excluded``, ``pml`` and ``background``. Shape optimization passes
+        ``excluded``, ``pml``, ``background`` and ``symmetry_planes``
+        (``symmetry_planes=()`` gives the plain model). Shape optimization passes
         ``mesh=moved_mesh``. A new ``excluded`` replaces every physics'
         entries (a list or tuple: the electromagnetic ones, nothing excluded
         for the others); without it, each physics keeps its entries.
@@ -1035,6 +1056,7 @@ class Model:
             "excluded",
             "pml",
             "background",
+            "symmetry_planes",
         )
         unknown = sorted(set(changes) - set(fields))
         if unknown:
@@ -1169,6 +1191,7 @@ class Model:
             self._periodic,
             self.pml,
             self._layers,
+            self.symmetry_planes,
         )
         return children, aux
 
@@ -1180,7 +1203,7 @@ class Model:
     @classmethod
     def tree_unflatten(cls, aux, children) -> Model:
         """JAX pytree protocol (no validation: the structure is unchanged)."""
-        order, excluded_by, domains, periodic, pml, layers = aux
+        order, excluded_by, domains, periodic, pml, layers, planes = aux
         mesh, materials, boundaries, ports, background = children
         new = object.__new__(cls)
         set_ = object.__setattr__
@@ -1196,6 +1219,7 @@ class Model:
         set_(new, "pml", pml)
         set_(new, "_layers", layers)
         set_(new, "background", background)
+        set_(new, "symmetry_planes", planes)
         return new
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -1227,6 +1251,12 @@ class Model:
             lines += [f"    {line}" for line in describe(self._layers, self.mesh)]
         if self.background is not None:
             lines.append(f"  background: {self.background!r}")
+        if self.symmetry_planes:
+            lines.append("  symmetry planes (electromagnetic problems):")
+            lines += [
+                f"    {p.wall}  {p.axis} = {_length(p.position, self.mesh)}"
+                for p in self.symmetry_planes
+            ]
         if self.default_pmc:
             lines.append(
                 "  default PMC (electromagnetic problems): "
