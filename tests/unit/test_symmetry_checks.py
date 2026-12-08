@@ -666,12 +666,35 @@ def test_problem_lumped_port_cut_by_a_plane_needs_its_direction_kept(
     assert "LumpedPort 'p'" in str(e.value)
 
 
-def test_problem_lumped_port_off_the_plane_takes_any_direction(tmp_path):
-    mesh = _port_mesh(tmp_path, near=lambda c: abs(c[2]) < 1e-9 and c[0] > 1)
+def _off_plane(tmp_path):
+    return _port_mesh(tmp_path, near=lambda c: abs(c[2]) < 1e-9 and c[0] > 1)
+
+
+def test_problem_lumped_port_off_a_pmc_plane_takes_any_direction(tmp_path):
+    # the image of an element across a PMC plane is in phase with it
+    mesh = _off_plane(tmp_path)
+    for direction in ("x", "y"):
+        plane = gfem.SymmetryPlane("x", "PMC")
+        assert _port_model(mesh, _lumped(direction), plane).symmetry_planes == (plane,)
+
+
+def test_problem_lumped_port_off_a_pec_plane_is_refused(tmp_path):
+    # E(Rx).(Rd) = -E(x).d across a PEC plane: the union port's voltage cancels
+    mesh = _off_plane(tmp_path)
+    for direction in ("x", "y"):
+        with pytest.raises(ValueError, match="the PEC symmetry plane x = 0 m") as e:
+            _port_model(mesh, _lumped(direction), gfem.SymmetryPlane("x", "PEC"))
+        assert "LumpedPort 'p'" in str(e.value)
+        assert "'port'" in str(e.value)
+        assert "PMC" in str(e.value)
+
+
+def test_problem_lumped_port_lying_in_a_plane_is_refused(tmp_path):
+    mesh = _port_mesh(tmp_path, near=lambda c: abs(c[0]) < 1e-9)
     for wall in ("PEC", "PMC"):
-        for direction in ("x", "y"):
-            model = _port_model(mesh, _lumped(direction), gfem.SymmetryPlane("x", wall))
-            assert model.symmetry_planes[0].wall == wall
+        with pytest.raises(ValueError, match=f"the {wall} symmetry plane x = 0 m") as e:
+            _port_model(mesh, _lumped("y"), gfem.SymmetryPlane("x", wall))
+        assert "LumpedPort(name='p', surface='port'" in str(e.value)
 
 
 def test_problem_lumped_port_tilted_from_the_plane_is_refused(tmp_path):

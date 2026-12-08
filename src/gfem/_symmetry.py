@@ -934,6 +934,15 @@ def _cuts(model: Model, surface: str, plane: SymmetryPlane, info: _PlaneFaces):
     return cut, np.abs(tilt)
 
 
+def _lies_in(model: Model, surface: str, plane: SymmetryPlane, info: _PlaneFaces):
+    """Whether every node of ``surface`` lies on ``plane``."""
+    topology = model.mesh._topology  # noqa: SLF001
+    nodes = np.asarray(topology.imported_nodes)
+    faces = np.asarray(topology.surface_elements)[model.mesh.elements(surface)]
+    used = np.unique(faces[:, : topology.dim])
+    return _within(nodes[used], plane, info)
+
+
 def _check_ports(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
     for port in model.ports:
         if isinstance(port, WavePort):
@@ -959,6 +968,14 @@ def _check_lumped(
     for surface, direction in port.elements:
         cut, tilt = _cuts(model, surface, plane, info)
         if not cut.any():
+            if plane.wall == "PEC" and not _lies_in(model, surface, plane, info):
+                raise ValueError(
+                    f"LumpedPort {port.name!r} element {surface!r} is off "
+                    f"{where}: its image there has the field's voltage with "
+                    "the opposite sign (a PEC plane makes the tangential "
+                    "field odd), so the voltage of the port and its image "
+                    "cancels. Put the port on the plane, or use a PMC plane."
+                )
             continue
         if (tilt[cut] > REL_TOL).any():
             raise ValueError(
