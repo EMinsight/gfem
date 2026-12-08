@@ -628,13 +628,16 @@ class PortModeSpace:
 
         ``int E_t . conj(nu_tt (grad E_n + gamma E_t)) = c^T G conj(c) +
         conj(gamma) c^T T conj(c)``; rows belong to the unconjugated factor
-        (see `power`). Over the physical triangles only, as `power`.
+        (see `power`). Over the physical triangles only, as `power`, and times
+        the section's ``images``: the integral over the full port.
         """
         (et, en), (vt, _vn) = self.space.TnT()
         nu = self._coef["physical"] * ngs.Conj(self._coef["nu_tt"])
         g = self._matrix([(nu * ngs.grad(en)) * vt * self._dx()])
         t = self._matrix([(nu * et) * vt * self._dx()])
-        return g, t
+        images = self.section.images
+        # a plain section keeps its matrices as built
+        return (g, t) if images == 1 else (images * g, images * t)
 
     @functools.cached_property
     def coupling_forms(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
@@ -737,8 +740,13 @@ class PortModeSpace:
         return np.concatenate([gamma0 * trace, np.zeros_like(trace)])
 
     def pairing_factor(self, omegas: np.ndarray) -> np.ndarray:
-        """``factor hᵀ e`` is the reciprocity pairing ``(1/2) int (e x h) . n``, W."""
-        return -0.5j * self.section.scale / (omegas[:, None] * scipy.constants.mu_0)
+        """``factor hᵀ e`` is the reciprocity pairing ``(1/2) int (e x h) . n``, W.
+
+        Of the full port: ``hᵀ e`` is the meshed face's, so the factor carries
+        the section's ``images``.
+        """
+        factor = -0.5j * self.section.scale / (omegas[:, None] * scipy.constants.mu_0)
+        return factor if self.section.images == 1 else self.section.images * factor
 
     # --- fields ---------------------------------------------------------------
 
@@ -896,9 +904,11 @@ class PortModeSpace:
     def power(self, coeffs: np.ndarray, gamma: complex, omega: float) -> complex:
         """Complex power ``1/2 int (E x H*) . n dA`` through the port, W.
 
-        Over the triangles outside a perfectly matched layer: the field in
-        the layer is not physical, so the 1 W of a mode does not depend on
-        the layer's thickness or target reflection.
+        Through the full port: ``images`` times the meshed face's, ``images``
+        being 1 without symmetry planes. Over the triangles outside a
+        perfectly matched layer: the field in the layer is not physical, so
+        the 1 W of a mode does not depend on the layer's thickness or target
+        reflection.
 
         Args:
             coeffs: Full coefficient vector of ``(E_t, E_n)`` (V/m).
@@ -910,13 +920,17 @@ class PortModeSpace:
         mu0 = scipy.constants.mu_0
         cf = self._coef["physical"] * (et * ngs.Conj(self._coef["nu_tt"] * a))
         value = ngs.Integrate(cf, self.mesh, order=quadrature.degree(self.order))
-        return 0.5 * self.section.scale * 1j / (omega * mu0) * complex(value)
+        value = complex(value)
+        if self.section.images != 1:
+            value *= self.section.images
+        return 0.5 * self.section.scale * 1j / (omega * mu0) * value
 
     def pairing(self, coeffs: np.ndarray, gamma: complex, omega: float) -> complex:
         """Reciprocity pairing ``1/2 int (E x H) . n dA``, unconjugated, W.
 
         `power` without the conjugate: 1 W for a lossless 1 W mode of real
-        phase; the normalization of a wave port's modal waves.
+        phase; the normalization of a wave port's modal waves. Over the full
+        port, as `power`.
 
         Args:
             coeffs: Full coefficient vector of ``(E_t, E_n)`` (V/m).
@@ -928,7 +942,10 @@ class PortModeSpace:
         mu0 = scipy.constants.mu_0
         cf = et * (self._coef["nu_tt"] * a)
         value = ngs.Integrate(cf, self.mesh, order=quadrature.degree(self.order))
-        return -0.5j * self.section.scale / (omega * mu0) * complex(value)
+        value = complex(value)
+        if self.section.images != 1:
+            value *= self.section.images
+        return -0.5j * self.section.scale / (omega * mu0) * value
 
     def gauge(self, coeffs: np.ndarray, gamma: complex) -> complex:
         """Phase reference: ``int_Q t . (n_out x H) dA`` up to a factor.

@@ -359,21 +359,26 @@ def _points(seed=11, n=80):
     return rng.uniform((-W / 2, 0.0, 0.0), (W / 2, D, L), (n, 3))
 
 
-def _same_up_to_a_factor(got, want, rtol_note):
-    """``got`` and ``want`` agree after one complex factor, fixed at the largest.
+def _same(got, want, note, *, phase=False):
+    """``got`` and ``want`` agree to 1e-8 of the largest ``|want|``, as they are.
 
-    The port column of a cut plate is normalized to 1 W on the cut port, so a
-    cut field is the full one times one complex number per field.
+    The port column of a cut plate is normalized to 1 W on the full port, so the
+    unfolded field is the full one with no factor. With ``phase``, one unit
+    complex number is allowed (the arbitrary phase of a port mode solved
+    twice) and returned; its modulus is checked to be 1 to the same bound.
     """
-    flat = want.reshape(-1)
-    k = int(np.argmax(np.abs(flat)))
-    factor = flat[k] / got.reshape(-1)[k]
+    factor = 1.0
+    if phase:
+        flat = want.reshape(-1)
+        k = int(np.argmax(np.abs(flat)))
+        factor = flat[k] / got.reshape(-1)[k]
+        np.testing.assert_allclose(abs(factor), 1.0, rtol=0, atol=1e-8, err_msg=note)
     np.testing.assert_allclose(
         factor * got,
         want,
         rtol=0,
         atol=1e-8 * np.abs(want).max(),
-        err_msg=rtol_note,
+        err_msg=note,
     )
     return factor
 
@@ -398,13 +403,13 @@ def test_a_cut_plate_field_reads_as_the_full_plates_on_both_sides(plates, cut, w
     # the points lie on both sides of every plane
     assert (points[:, 0] > 0).any()
     assert (points[:, 1] > D / 2).any() or cut == "half"
-    factor = _same_up_to_a_factor(got, want, "E")  # the cut port's normalization
+    _same(got, want, "E")
     # B = curl E / (-i omega) of the reduced field, signed as a pseudovector
     b_want = np.asarray(e_full.b().at(points))
     b_got = np.asarray(e_cut.b().at(points))
     # one more curl: the same bound, scaled by the largest |B|
     np.testing.assert_allclose(
-        factor * b_got, b_want, rtol=0, atol=1e-8 * np.abs(b_want).max(), err_msg="B"
+        b_got, b_want, rtol=0, atol=1e-8 * np.abs(b_want).max(), err_msg="B"
     )
 
 
@@ -417,7 +422,7 @@ def test_sample_reads_the_far_side_of_a_plane(plates):
     got = gfem.sample(cut.e_field(f, "p1"), x=x, y=0.37 * D, z=0.21 * L)
     want = gfem.sample(full.e_field(f, "p1"), x=x, y=0.37 * D, z=0.21 * L)
     assert not np.isnan(got.values).any()
-    _same_up_to_a_factor(got.values, want.values, "sample")
+    _same(got.values, want.values, "sample")
     # a plane of the sample across the plane
     plane = gfem.sample(
         cut.e_field(f, "p1"),
@@ -466,10 +471,10 @@ def test_a_cut_port_mode_reads_as_the_full_ports(plates):
         assert got.shape == want.shape
         for row in range(len(F)):
             # the same discrete mode up to the normalization of a cut port and
-            # the arbitrary phase of each solve: one complex factor per row;
+            # the arbitrary phase of each solve: one unit factor per row;
             # the 2D mode problems differ by round-off times kappa eps, 1e-8
             # of the largest |E| as for the 3D fields (measured: below 4e-14)
-            _same_up_to_a_factor(got[row], want[row], f"{name} mode {row}")
+            _same(got[row], want[row], f"{name} mode {row}", phase=True)
     # a single point
     one = modes["half"].at(points[0])
     assert one.shape == (len(F), 3)
@@ -547,9 +552,8 @@ def test_a_half_slab_field_reads_as_the_full_slabs(tmp_path, polarization, wall)
     want = np.asarray(fields["full"].at(points))
     got = np.asarray(fields["half"].at(points))
     # one discrete problem solved twice (kappa eps ~ 1e-10, bound 1e-8 of the
-    # largest value); a half line port is normalized to 1 W/m on the half line,
-    # so the fields differ by one complex factor
-    _same_up_to_a_factor(got, want, polarization)
+    # largest value); the line port carries 1 W/m on the full line
+    _same(got, want, polarization)
 
 
 def test_a_traced_point_reads_as_a_concrete_one(plates):

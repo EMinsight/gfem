@@ -1091,11 +1091,12 @@ class PortModeField:
     r"""The field of a port mode on its cross-section, over frequency.
 
     Peak phasor of the mode carrying 1 W time-averaged power through the
-    port (1 W/m through a line port of a 2D mesh), propagating into the solve
-    domain as :math:`e^{-\gamma s}`, :math:`s` the distance along the inward
-    port normal. Fields follow :math:`e^{+i\omega t}`. Under the port's
-    ``polarity`` the field at its point along its direction is real and
-    positive at every frequency.
+    port (1 W/m through a line port of a 2D mesh; on the full port when the
+    model declares symmetry planes, the field being the full port's),
+    propagating into the solve domain as :math:`e^{-\gamma s}`, :math:`s` the
+    distance along the inward port normal. Fields follow
+    :math:`e^{+i\omega t}`. Under the port's ``polarity`` the field at its
+    point along its direction is real and positive at every frequency.
 
     Under `jax.grad` the values `at` returns differentiate with respect to
     the section's material, law, sheet and `Impedance` inputs (see
@@ -1567,7 +1568,8 @@ class PortModeResult:
             solved exactly (shared by the wave ports of a shared port
             surface); elsewhere it comes from the reduced port mode model.
         e_field: The mode's electric field, normalized to 1 W (1 W/m for a
-            line port of a 2D mesh) through the section outside any
+            line port of a 2D mesh) through the full section (the meshed part
+            and its images across declared symmetry planes) outside any
             perfectly matched layer (S does not depend on it); a traced field
             inside `jax.grad`, `jax.jit` or `jax.vmap` (read it with
             `PortModeField.at`); ``None`` on a driven result computed there,
