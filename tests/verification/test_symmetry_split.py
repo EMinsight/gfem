@@ -22,6 +22,7 @@ from symmetry_cases import (
     PLATE_POINT,
     F,
     interior_point,
+    plate_materials,
     plate_mesh,
     source_box_mesh,
     source_box_model,
@@ -195,8 +196,23 @@ def _sector_solve(model, sources, frequency=F):
 
 
 def test_robin_the_pec_sector_borrows_the_tem_gamma_0_and_the_sectors_add_up(plates):
-    pmc = _split._sector(plates["split"], (1,))
-    pec = _split._sector(plates["portless"], (-1,), robin_leads=TEM_LEADS)
+    plan = _split.plan_ports(
+        plates["split"], gfem.Driven(F, excite=()), options=OPTIONS
+    )
+    # both ports are the TEM mode of the even sector; the odd one holds none and
+    # borrows each surface's lead
+    assert {k: v[0] for k, v in plan.home.items()} == {"p1": (1,), "p2": (1,)}
+    assert plan.ports[(-1,)] == ()
+    assert [(s, p.name, p.mode, c) for s, p, c in plan.leads[(-1,)]] == [
+        (s, p.name, p.mode, c) for s, p, c in TEM_LEADS
+    ]
+    assert plan.leads[(1,)] == ()
+    pmc = _split._sector(
+        plates["split"], (1,), robin_leads=plan.leads[(1,)], ports=plan.ports[(1,)]
+    )
+    pec = _split._sector(
+        plates["split"], (-1,), robin_leads=plan.leads[(-1,)], ports=plan.ports[(-1,)]
+    )
     # the Robin-only surfaces are covered, not bare exterior
     assert "port1" not in pec.default_pmc
     assert "port2" not in pec.default_pmc
@@ -260,3 +276,212 @@ def test_robin_negative_controls_the_borrowed_gamma_0_matters(plates):
         - 1
     )
     assert np.all(own_error > 1e-4), f"the sector's own gamma_0: error {own_error}"
+
+
+# --- V3: wave ports cut by the split planes, against the full mirrored plate ------
+#
+# The plate's ports are the TEM mode, even in x and odd in y, so a cut x plane
+# puts every port in sector (+1) and the y plane's PEC sector (the TEM
+# E_y is normal to it); the other sectors hold no port and carry the Robin term
+# of the lead alone. The reference is the full mirrored plate with every port
+# excited, the same discrete problem on the same cells.
+#
+# Tolerance. Both sides solve a direct sparse system of condition number about
+# 1e3 to 1e4 on these 6-cell plates, so a different operation sequence differs
+# by kappa * eps of about 2e-12 per entry, and a split entry sums at most the
+# 8 terms of the recombination. RTOL = 1e-8 is three orders above that; the
+# measured discrepancy is quoted by every assertion. The absolute floor is
+# RTOL times the array's largest entry, for the entries that are zero by parity.
+
+PLATE_D = 10e-6  # m: the gap, the y plane's position is D / 2
+PLATE_Y = gfem.SymmetryPlane("y", "both", position=PLATE_D / 2)
+PLATE_PEC_Y = gfem.SymmetryPlane("y", "PEC", position=PLATE_D / 2)
+
+
+@pytest.fixture(scope="module")
+def cut_plates(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("cut_plate")
+    full = plate_mesh(folder / "full.msh")
+    dipole = gfem.ElectricDipole("d", position=PLATE_POINT, moment=PLATE_MOMENT)
+    reference = gfem.solve(
+        split_plate_model(full, (), dipole=PLATE_POINT),
+        gfem.Driven(F, sources=[dipole]),
+        options=OPTIONS,
+    )
+    return {
+        "dipole": dipole,
+        "reference": reference,
+        "half": plate_mesh(folder / "half.msh", half_x=True),
+        "quarter": plate_mesh(folder / "quarter.msh", half_x=True, half_y=True),
+    }
+
+
+def _discrepancy(got, want):
+    """The largest entry difference over the largest reference entry."""
+    got, want = np.asarray(got), np.asarray(want)
+    return float(np.max(np.abs(got - want)) / np.max(np.abs(want)))
+
+
+def _assert_full_plate(result, reference, label):
+    """S, z_ref, the port waves and the emitted power equal the full plate's."""
+    assert result.s.ports == reference.s.ports == ("p1", "p2")
+    assert result.s.excited == reference.s.excited
+    for name, got, want in (
+        ("S", result.s.values, reference.s.values),
+        ("z_ref", result.s.z_ref, reference.s.z_ref),
+        ("port waves", result.port_waves, reference.port_waves),
+        ("emitted power", result.emitted_power["d"], reference.emitted_power["d"]),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(got),
+            np.asarray(want),
+            rtol=RTOL,
+            atol=RTOL * np.max(np.abs(np.asarray(want))),
+            err_msg=f"{label} {name}: max relative discrepancy "
+            f"{_discrepancy(got, want):.2e}",
+        )
+    for name in ("p1", "p2"):
+        mode, ref = result.port_modes[name], reference.port_modes[name]
+        assert mode.mode == ref.mode == 1
+        np.testing.assert_allclose(
+            np.asarray(mode.gamma),
+            np.asarray(ref.gamma),
+            rtol=RTOL,
+            err_msg=f"{label} gamma of {name}: "
+            f"{_discrepancy(mode.gamma, ref.gamma):.2e}",
+        )
+    assert dict(result.offsets) == dict(reference.offsets)
+    # a transmitting plate: S is not trivially zero
+    assert np.max(np.abs(np.asarray(reference.s.values))) > 0.1
+
+
+@pytest.mark.parametrize(
+    ("mesh", "planes", "walls"),
+    [
+        ("half", (BOTH_X,), {"x": "PMC"}),
+        ("quarter", (BOTH_X, PLATE_Y), {"x": "PMC", "y": "PEC"}),
+        ("quarter", (BOTH_X, PLATE_PEC_Y), {"x": "PMC"}),
+    ],
+    ids=["x", "x-and-y", "x-and-fixed-y"],
+)
+def test_v3_cut_wave_ports_s_waves_and_power_equal_the_full_plate(
+    cut_plates, mesh, planes, walls
+):
+    model = split_plate_model(cut_plates[mesh], planes, dipole=PLATE_POINT)
+    result = gfem.solve(
+        model,
+        gfem.Driven(F, sources=[cut_plates["dipole"]]),
+        options=OPTIONS,
+    )
+    _assert_full_plate(result, cut_plates["reference"], "split")
+    assert {n: dict(m.walls) for n, m in result.port_modes.items()} == {
+        "p1": walls,
+        "p2": walls,
+    }
+    assert all(dict(m.walls) == {} for m in cut_plates["reference"].port_modes.values())
+
+
+def test_v3_excite_subsets_serve_one_column_per_excited_port(cut_plates):
+    model = split_plate_model(cut_plates["half"], (BOTH_X,), dipole=PLATE_POINT)
+    reference = cut_plates["reference"]
+    result = gfem.solve(
+        model,
+        gfem.Driven(F, sources=[cut_plates["dipole"]], excite=("p2",)),
+        options=OPTIONS,
+    )
+    assert result.s.excited == ("p2",)
+    want = np.asarray(reference.s.values)[:, :, [1]]
+    np.testing.assert_allclose(
+        np.asarray(result.s.values),
+        want,
+        rtol=RTOL,
+        atol=RTOL * np.max(np.abs(want)),
+        err_msg=f"excite=('p2',): {_discrepancy(result.s.values, want):.2e}",
+    )
+
+
+def test_v3_the_skipped_mode_warning_is_given_once_on_the_full_ranks(cut_plates):
+    ports = [gfem.WavePort("p1", "port1", mode=2), gfem.WavePort("p2", "port2")]
+    model = gfem.Model(
+        cut_plates["half"],
+        materials=plate_materials(),
+        boundaries=[gfem.PEC("plates")],
+        ports=ports,
+        symmetry_planes=(BOTH_X,),
+    )
+    with pytest.warns(gfem.SkippedPortModeWarning, match="skips mode 1") as caught:
+        gfem.solve(model, gfem.Driven(F[1], excite=("p2",)), options=OPTIONS)
+    skipped = [w for w in caught if issubclass(w.category, gfem.SkippedPortModeWarning)]
+    # one warning, on the user's line: the sectors give none
+    assert len(skipped) == 1
+    assert skipped[0].filename == __file__
+
+
+# --- V8: adaptive sweeps, one per sector --------------------------------------
+#
+# Tolerance. Each sector's reduced model reproduces its full solve to the
+# adaptive tolerance in the field (a relative l2 error), and S and the waves
+# are linear in the sector fields, so the recombined S differs from the uniform
+# split sweep by at most the tolerance times a modest factor: the check is
+# 10 * adaptive_tolerance, as for an unsplit adaptive sweep.
+
+ADAPTIVE = gfem.SolverOptions(order=1, linear_solver="direct")
+GRID = tuple(float(f) for f in np.linspace(1.5e12, 2.0e12, 9))
+
+
+def test_v8_adaptive_split_matches_uniform_and_reports_the_union_of_samples(
+    cut_plates,
+):
+    model = split_plate_model(cut_plates["half"], (BOTH_X,), dipole=PLATE_POINT)
+    sources = [cut_plates["dipole"]]
+    uniform = gfem.solve(model, gfem.Driven(GRID, sources=sources), options=ADAPTIVE)
+    adaptive = gfem.solve(
+        model, gfem.Driven(GRID, sources=sources, sweep="adaptive"), options=ADAPTIVE
+    )
+    bound = 10 * ADAPTIVE.adaptive_tolerance
+    for name, got, want in (
+        ("S", adaptive.s.values, uniform.s.values),
+        ("port waves", adaptive.port_waves, uniform.port_waves),
+        ("emitted power", adaptive.emitted_power["d"], uniform.emitted_power["d"]),
+    ):
+        error = _discrepancy(got, want)
+        assert error <= bound, f"{name}: {error:.2e} above 10 * tolerance = {bound:.1e}"
+    info = adaptive.sweep
+    assert info.kind == "adaptive"
+    samples = info.sampled_frequencies
+    # the union: sorted, without repeats, on the grid, with the band edges
+    assert list(samples) == sorted(set(samples))
+    assert set(samples) <= set(GRID)
+    assert {GRID[0], GRID[-1]} <= set(samples)
+    assert info.solved == tuple(f in samples for f in GRID)
+    assert len(info.sample_errors) == len(samples)
+    assert info.converged is True
+    assert uniform.sweep.kind == "uniform"
+    assert uniform.sweep.sampled_frequencies == GRID
+
+
+def test_v8_given_samples_are_replayed_by_every_sector(cut_plates):
+    model = split_plate_model(cut_plates["half"], (BOTH_X,), dipole=PLATE_POINT)
+    sources = [cut_plates["dipole"]]
+    samples = (GRID[0], GRID[4], GRID[-1])
+    first = gfem.solve(
+        model,
+        gfem.Driven(GRID, sources=sources, sweep="adaptive", samples=samples),
+        options=ADAPTIVE,
+    )
+    # every sector solved exactly the given samples, so their union is the set
+    assert first.sweep.sampled_frequencies == samples
+    assert first.sweep.solved == tuple(f in samples for f in GRID)
+    again = gfem.solve(
+        model,
+        gfem.Driven(
+            GRID,
+            sources=sources,
+            sweep="adaptive",
+            samples=first.sweep.sampled_frequencies,
+        ),
+        options=ADAPTIVE,
+    )
+    # the same operations on the same samples: only round-off of the reduced
+    # solves (condition number below 1e4, so about 1e-12) can differ
+    assert _discrepancy(again.s.values, first.s.values) <= RTOL

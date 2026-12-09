@@ -12,6 +12,7 @@ read back through ``jax.grad`` is a product by a power of two, also exact).
 """
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -19,6 +20,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from symmetry_cases import (
+    F as PLATE_F,
+)
 from symmetry_cases import (
     box_mesh,
     interior_point,
@@ -28,6 +32,7 @@ from symmetry_cases import (
 
 import gfem
 from gfem import _solve_cache, _split, _symmetry
+from gfem.errors import PortModeError
 
 BOTH_X = gfem.SymmetryPlane("x", "both")
 BOTH_Y = gfem.SymmetryPlane("y", "both")
@@ -506,14 +511,16 @@ def test_kept_fields_on_a_split_model_are_refused_for_now(one):
         _solve(one, sources=[_dipole(OFF)], keep_fields=True)
 
 
-def test_ports_on_a_split_model_are_refused_at_the_solve_not_the_build(tmp_path):
+def test_lumped_ports_on_a_split_model_are_refused_at_the_solve_not_the_build(
+    tmp_path,
+):
     named = box_mesh(tmp_path / "port.msh", surface=_at("z", name="p"))
     model = _model(
         named,
         BOTH_X,
         ports=[gfem.LumpedPort("p1", "p", direction="+x", resistance=50.0)],
     )
-    with pytest.raises(NotImplementedError, match="ports on a model with a split"):
+    with pytest.raises(NotImplementedError, match=r"LumpedPort 'p1'.*split"):
         _solve(model)
 
 
@@ -649,3 +656,143 @@ def test_the_plate_mesh_names_the_side_strips_and_cuts_at_half_length(tmp_path):
     assert nodes[:, 2].max() == pytest.approx(10e-6, rel=1e-12)  # m: L / 2
     plain = plate_mesh(tmp_path / "plain.msh", half_x=True)
     assert "side" not in plain.surfaces
+
+
+# --- the rank merge of the wave ports -------------------------------------------
+#
+# Synthetic eigenvalue lists: lam = -beta^2 per unit^2 (negative for a
+# propagating mode), best rank first in each sector, the shift below every lam.
+# The merge reads only the key 1/(lam - shift) and the propagation constants,
+# so the values are exact decimal fractions and every tie below is exact or
+# 1e-6 apart, far from the degeneracy tolerance of 1e-8.
+
+SHIFT = -10.0
+
+
+def test_merge_ranks_the_sectors_modes_by_the_sweep_key():
+    even = (np.array([-4.0, -1.0]), 2)
+    odd = (np.array([-2.0, -0.5]), 2)
+    merged = _split.merge_modes([even, odd], 4, shift=SHIFT)
+    # the more negative lam (the larger beta) ranks first: -4, -2, -1, -0.5
+    assert merged == ((0, 1), (1, 1), (0, 2), (1, 2))
+    assert _split.merge_modes([even, odd], 3, shift=SHIFT) == merged[:3]
+
+
+def test_merge_breaks_a_tie_across_sectors_by_sector_order_pmc_first():
+    # equal beta to 1e-12 relative, well inside the degeneracy tolerance 1e-8
+    pmc = (np.array([-4.0, -1.0]), 2)
+    pec = (np.array([-4.0 * (1 + 2e-12), -0.5]), 2)
+    for lists in ([pmc, pec], [pec, pmc]):
+        merged = _split.merge_modes(lists, 2, shift=SHIFT)
+        # whichever sector is first in the list is first: sector order, not value
+        assert merged == ((0, 1), (1, 1))
+    # the tie is not a window: a gap of 1e-6 relative is ordered by value
+    apart = (np.array([-4.0 * (1 + 2e-6), -0.5]), 2)
+    assert _split.merge_modes([pmc, apart], 2, shift=SHIFT) == ((1, 1), (0, 1))
+
+
+def test_merge_puts_the_evanescent_after_the_propagating_by_descending_lam():
+    # one propagating mode each; the evanescent lam > 0 follow, the smaller first
+    first = (np.array([-3.0, 2.0]), 1)
+    second = (np.array([-1.0, 1.0]), 1)
+    merged = _split.merge_modes([first, second], 4, shift=SHIFT)
+    assert merged == ((0, 1), (1, 1), (1, 2), (0, 2))
+
+
+def test_merge_keeps_the_error_of_a_degenerate_pair_in_one_sector():
+    clash = (np.array([-4.0, -4.0 * (1 + 2e-12)]), 2)
+    other = (np.array([-1.0]), 1)
+    with pytest.raises(PortModeError, match=r"one parity sector.*wall=\"both\""):
+        _split.merge_modes([clash, other], 2, shift=SHIFT, surface="port1")
+    # a clash below the ranks wanted is not one
+    top = (np.array([-9.0]), 1)
+    assert _split.merge_modes([top, clash], 1, shift=SHIFT) == ((0, 1),)
+
+
+def test_merge_names_the_surface_when_the_sectors_hold_too_few_modes():
+    with pytest.raises(PortModeError, match=r"'port1' has 3 modes.*4 ranks"):
+        _split.merge_modes(
+            [(np.array([-1.0, -2.0]), 2), (np.array([-3.0]), 1)],
+            4,
+            shift=SHIFT,
+            surface="port1",
+        )
+
+
+def test_the_degenerate_remedy_names_the_split_plane():
+    from gfem._sweep.port_mode import _DEGENERATE_REMEDY
+
+    assert 'wall="both"' in _DEGENERATE_REMEDY
+
+
+# --- PortModeResult.walls --------------------------------------------------------
+
+
+def _mode(**kwargs):
+    return gfem.PortModeResult(
+        port="p",
+        mode=1,
+        frequency=jnp.array([F]),
+        gamma=jnp.array([1j]),
+        Z_PV=jnp.array([np.nan]),
+        residual=jnp.zeros(1),
+        solved=jnp.array([True]),
+        **kwargs,
+    )
+
+
+def test_walls_default_to_none_and_round_trip_through_the_codec(tmp_path):
+    from gfem import _codec
+
+    assert _mode().walls == {}
+    for walls in ({}, {"x": "PMC"}, {"x": "PMC", "y": "PEC"}):
+        result = _mode(walls=walls)
+        context = _codec.Context(tmp_path)
+        encoder = _codec.Encoder(context)
+        doc = json.loads(json.dumps(encoder.encode(result)))
+        back = _codec.Decoder(context, encoder.arrays).decode(doc)
+        assert dict(back.walls) == walls
+        stored = next(
+            v
+            for v in _walk(doc)
+            if isinstance(v, dict) and v.get("$type") == "PortModeResult"
+        )
+        # an unsplit result writes what it always wrote: no key
+        assert ("walls" in stored) == bool(walls)
+
+
+def _walk(node):
+    yield node
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk(value)
+
+
+# --- what a split solve with wave ports refuses before any sector is solved -------
+
+
+def test_excite_is_validated_against_the_full_port_list(plate_half):
+    model = split_plate_model(plate_half, (BOTH_X,))
+    problem = gfem.Driven(PLATE_F, excite=("p1", "nope"))
+    with pytest.raises(ValueError, match=r"excite names port 'nope'.*'p1', 'p2'"):
+        gfem.solve(model, problem, options=OPTIONS)
+
+
+def test_a_wave_port_off_the_split_plane_is_refused_with_the_remedy(tmp_path):
+    # the side strip lies on x = -W / 2, off the plane x = 0
+    side = plate_mesh(tmp_path / "side.msh", half_x=True, side=True)
+    model = split_plate_model(side, (BOTH_X,), side=True)
+    with pytest.raises(NotImplementedError, match=r"WavePort 'out' does not meet"):
+        gfem.solve(model, gfem.Driven(PLATE_F, excite=("p1",)), options=OPTIONS)
+
+
+def test_keep_fields_stays_refused_with_wave_ports(plate_half):
+    model = split_plate_model(plate_half, (BOTH_X,))
+    problem = gfem.Driven(PLATE_F, keep_fields=True)
+    with pytest.raises(
+        NotImplementedError, match="keep_fields on a model with a split"
+    ):
+        gfem.solve(model, problem, options=OPTIONS)
