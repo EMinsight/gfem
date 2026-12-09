@@ -1021,7 +1021,11 @@ def test_image_polarity_reflects_the_point_and_the_direction():
     image = _split.image_wave_port(port, "p~z", [plane])
     point, direction = image.polarity
     np.testing.assert_allclose(point, (0.1, 0.2, 3.7), rtol=1e-15)
-    np.testing.assert_allclose(direction, (0.0, 1.0, -1.0), rtol=1e-15)
+    # the port keeps the arrow as a unit vector: 1/sqrt(2) = 0.7071067811865476,
+    # equal to a rounding of either side
+    np.testing.assert_allclose(
+        direction, (0.0, 1 / np.sqrt(2), -1 / np.sqrt(2)), rtol=4e-16
+    )
     assert image.name == "p~z"
     # a voltage path is reflected point by point, its order kept (the points
     # are one subtraction from the plane: exact to one rounding)
