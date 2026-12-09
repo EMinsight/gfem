@@ -76,10 +76,14 @@ def test_mode_holds_one_joule_in_the_full_device(solved):
             )
             # the mode's share is 2 W_e (the time average is half the 1 J
             # total, no ports or sheets here), and the images hold 2^n times
-            # the meshed part's. Round-off of the sums over a few thousand
-            # terms is about 1e-15; 1e-8 is the ticket's bound
+            # the meshed part's. The mode is scaled to 1 J by the same
+            # quadratic form, so only summation order differs: at worst
+            # N * eps / 2 for N terms, N at most 1e3 here (the full line has
+            # 20 x 2 x 2 x 6 = 480 tetrahedra), so 1e3 * 1.1e-16 = 1.1e-13;
+            # 1e-12 is 10 times that (measured: 1.1e-16), and a missed image
+            # factor 2 is 1e12 times larger
             np.testing.assert_allclose(
-                2 * 2**n * meshed, MODE_ENERGY, rtol=1e-8, err_msg=name
+                2 * 2**n * meshed, MODE_ENERGY, rtol=1e-12, err_msg=name
             )
         # the bulk participation is a ratio of meshed integrals: unchanged
         np.testing.assert_allclose(
@@ -147,6 +151,19 @@ def test_interface_participation_counts_the_images(solved):
     # accumulated mesh integrals; 1e-8 is far above and below any 2^n slip
     np.testing.assert_allclose(p("half", "bottom") + p("half", "top"), full, rtol=1e-8)
     np.testing.assert_allclose(p("quarter", "bottom"), full, rtol=1e-8)
+
+
+def test_interface_participation_refuses_a_surface_in_a_plane(solved):
+    # a layer on the plane would be held once by the full device but 2^k times
+    # by the images of the meshed part
+    result = solved["half"][1]
+    with pytest.raises(ValueError, match=r"symmetry_y.*PMC symmetry plane y"):
+        gfem.interface_participation(result, "symmetry_y", thickness=1e-9, eps_r=10.0)
+    # the plate on the plane of the quarter line is refused too (the z plane)
+    with pytest.raises(ValueError, match="symmetry_z"):
+        gfem.interface_participation(
+            solved["quarter"][1], ("bottom", "symmetry_z"), thickness=1e-9, eps_r=10.0
+        )
 
 
 # --- lumped ports: R is the full port's -----------------------------------------
