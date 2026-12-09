@@ -133,6 +133,7 @@ __all__ = [
     "PortModeEntry",
     "PortModeRule",
     "PortModeSweep",
+    "lowest_modes",
     "port_mode_sweep",
     "rows_of",
     "sweeps_on",
@@ -160,7 +161,9 @@ _DEGENERATE = 1e-8
 _DEGENERATE_REMEDY = (
     "Select one polarization with a symmetry plane through the guide's axis "
     "(a mirror half model), or break the cross-section's symmetry with a "
-    "WavePort(pec_edges=...) wall."
+    'WavePort(pec_edges=...) wall. A plane declared with wall="both" splits the '
+    "polarizations into parity sectors and ranks them in sector order (the PMC "
+    "one first; see PortModeResult.walls)."
 )
 # A surface impedance on the port's edges (the internal inductance of a
 # conductor, an inductive sheet) slows the mode beyond the bulk wavenumber;
@@ -2673,6 +2676,36 @@ def propagating_modes(space: ModeSpace, frequency: float, mode: int) -> int:
     """
     sweep = _Greedy(space, np.array([float(frequency)]), [mode], 1.0, [])
     return min(len(sweep.candidates_at(0).lam), mode)
+
+
+def lowest_modes(
+    space: ModeSpace, frequency: float, count: int, *, ports: Sequence[WavePort] = ()
+) -> tuple[np.ndarray, int, float]:
+    r"""The candidates of one exact solve at ``frequency``, in rank order.
+
+    The first exact solve of a port mode sweep, which a sweep ranks its modes
+    by: what a split plane's sectors list before their modes are merged into
+    the full port's ranks.
+
+    Args:
+        space: The discrete port mode problem (of one sector's section).
+        frequency: Hz.
+        count: How many modes the caller reads at most (the solve lists at
+            least that many, or all there are).
+        ports: The wave ports on the surface; only whether one keeps its mode
+            below cutoff is read.
+
+    Returns:
+        ``(lam, n_propagating, shift)``: the eigenvalues :math:`\lambda`
+        (:math:`\gamma^2` per local unit squared) of the candidates, best rank
+        first (the propagating ones, then the evanescent ones of a port that
+        keeps them); how many of them propagate; and the shift :math:`\sigma`
+        the rank key :math:`\mathrm{Re}\,1/(\lambda-\sigma)` reads.
+    """
+    sweep = _Greedy(space, np.array([float(frequency)]), [count], 1.0, list(ports))
+    cand = sweep.candidates_at(0)
+    n_propagating = sweep._n_propagating(cand, 0)  # noqa: SLF001
+    return np.asarray(cand.lam), n_propagating, float(sweep.shift[0])
 
 
 def _branch_gamma(lam: Any) -> Any:

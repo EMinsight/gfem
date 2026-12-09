@@ -81,7 +81,13 @@ def sectors(model: Model) -> tuple[Chi, ...]:
     return tuple(itertools.product((1, -1), repeat=len(split_planes(model))))
 
 
-def _sector(model: Model, chi: Chi, *, robin_leads: tuple = ()) -> Model:
+def _sector(
+    model: Model,
+    chi: Chi,
+    *,
+    robin_leads: tuple = (),
+    ports: Sequence[Any] | None = None,
+) -> Model:
     """The model of sector ``chi``: the split planes made walls, nothing else changed.
 
     A copy built like ``Model.tree_unflatten`` does, not ``Model.replace``,
@@ -89,15 +95,18 @@ def _sector(model: Model, chi: Chi, *, robin_leads: tuple = ()) -> Model:
     and some read traced values). It keeps the mesh, the solve domains, the
     layers and the materials by identity, so the plane layout and the
     operator caches hit, and changes the planes (each split one gets the wall
-    of its character), the walls derived for them, and two private records:
-    the planes as declared and ``robin_leads``.
+    of its character), the walls derived for them, the ports when ``ports`` is
+    given, and two private records: the planes as declared and ``robin_leads``.
 
-    Memoized per ``(model, chi, robin_leads)``.
+    Memoized per ``(model, chi, robin_leads, ports)``, the ports by name and
+    mode: a sector's ports are the split model's, with the sector's ranks.
 
     Args:
         model: A model with split planes.
         chi: The character, one sign per split plane (`sectors`).
         robin_leads: The wave-port Robin leads borrowed from other sectors.
+        ports: The ports of the sector (the split model's, filtered and
+            re-ranked: `PortPlan.ports`); ``None`` keeps all of them.
 
     Raises:
         ValueError: ``chi`` does not give one sign per split plane.
@@ -109,10 +118,15 @@ def _sector(model: Model, chi: Chi, *, robin_leads: tuple = ()) -> Model:
             f"this model has {count}, got {chi!r}."
         )
     memo = _SECTORS.setdefault(model, {})
-    key = (tuple(chi), robin_leads)
+    held = (
+        None
+        if ports is None
+        else tuple((p.name, getattr(p, "mode", None)) for p in ports)
+    )
+    key = (tuple(chi), robin_leads, held)
     found = memo.get(key)
     if found is None:
-        found = memo[key] = _build(model, tuple(chi), robin_leads)
+        found = memo[key] = _build(model, tuple(chi), robin_leads, ports)
     return found
 
 
@@ -151,7 +165,12 @@ def sibling(sector: Model, chi: Chi) -> Model:
     return found
 
 
-def _build(model: Model, chi: Chi, robin_leads: tuple) -> Model:
+def _build(
+    model: Model,
+    chi: Chi,
+    robin_leads: tuple,
+    ports: Sequence[Any] | None = None,
+) -> Model:
     from gfem.model import Model
 
     signs = iter(chi)
@@ -173,6 +192,8 @@ def _build(model: Model, chi: Chi, robin_leads: tuple) -> Model:
     set_(new, "_derived_walls", tuple(w.surface for w in walls))
     set_(new, "_split", declared)
     set_(new, "_robin_leads", robin_leads)
+    if ports is not None:
+        set_(new, "ports", tuple(ports))
     return new
 
 
@@ -365,7 +386,241 @@ def project_sources(model: Model, sources: Sequence[Any], chi: Chi) -> tuple[Any
     return tuple(out)
 
 
+# --- wave-port ranks -----------------------------------------------------------
+
+
+def merge_modes(
+    lists: Sequence[tuple[Any, int]],
+    count: int,
+    *,
+    shift: float,
+    surface: str = "",
+) -> tuple[tuple[int, int], ...]:
+    r"""The full port's mode ranks from each sector's candidates.
+
+    Every sector lists its candidates of the first exact port mode solve in its
+    own rank order (`gfem._sweep.port_mode.lowest_modes`). The full port ranks
+    all of them by the key of one sweep: the propagating ones by descending
+    :math:`\mathrm{Re}\,1/(\lambda - \sigma)`, then the evanescent ones by
+    ascending :math:`\mathrm{Re}\,\lambda`. Modes of different sectors whose
+    propagation constants agree to the degeneracy tolerance of the port mode
+    sweep have no order by value (their parity is the only difference): they
+    are ranked in sector order, PMC first.
+
+    Args:
+        lists: Per sector, in sector order, the candidates'
+            :math:`\lambda = \gamma^2` (best rank first) and how many of them
+            propagate.
+        count: How many full ranks are wanted.
+        shift: The rank key's shift :math:`\sigma`, below every
+            :math:`\lambda`.
+        surface: The port surface, named in errors.
+
+    Returns:
+        ``(sector, rank)`` of full ranks ``1..count``: the index of the sector
+        in ``lists`` and the mode's rank in that sector (from 1).
+
+    Raises:
+        PortModeError: Fewer than ``count`` candidates in all, or two
+            candidates of one sector with the same propagation constant among
+            the ranks wanted.
+    """
+    from gfem._sweep.port_mode import _DEGENERATE, _DEGENERATE_REMEDY
+    from gfem.errors import PortModeError
+
+    entries = []
+    for sector, (lam, n_propagating) in enumerate(lists):
+        for i, value in enumerate(np.asarray(lam, complex)):
+            propagating = i < n_propagating
+            key = -(1 / (value - shift)).real if propagating else value.real
+            beta = np.sqrt(-value + 0j)
+            entries.append((not propagating, float(key), sector, i + 1, beta))
+    entries.sort(key=lambda e: e[:4])
+    if len(entries) < count:
+        raise PortModeError(
+            f"surface {surface!r} has {len(entries)} modes at the lowest "
+            f"frequency, fewer than the {count} ranks its wave ports request."
+        )
+    ordered: list[tuple[bool, float, int, int, Any]] = []
+    run: list[Any] = []
+
+    def flush() -> None:
+        run.sort(key=lambda e: (e[2], e[3]))
+        ordered.extend(run)
+        run.clear()
+
+    for entry in entries:
+        if run and (
+            entry[0] != run[-1][0]
+            or abs(entry[4] - run[-1][4]) > _DEGENERATE * abs(run[-1][4])
+        ):
+            flush()
+        run.append(entry)
+    flush()
+    # a run is contiguous, so a same-sector pair in one is two neighbours
+    # in a row of equal propagation constants
+    start = 0
+    while start < len(entries):
+        stop = start + 1
+        while stop < len(entries) and abs(entries[stop][4] - entries[stop - 1][4]) <= (
+            _DEGENERATE * abs(entries[stop - 1][4])
+        ):
+            stop += 1
+        sectors_in_run = [e[2] for e in entries[start:stop]]
+        if start < count and len(set(sectors_in_run)) < len(sectors_in_run):
+            raise PortModeError(
+                f"surface {surface!r}: two modes of one parity sector have the "
+                "same propagation constant at the lowest frequency, so their "
+                "fields are not defined. " + _DEGENERATE_REMEDY
+            )
+        start = stop
+    return tuple((e[2], e[3]) for e in ordered[:count])
+
+
+@dataclasses.dataclass(frozen=True)
+class PortPlan:
+    """Where each wave port of a split model lives, and what its sectors hold.
+
+    Attributes:
+        home: Per port name, ``(character, rank)``: the sector that carries the
+            port's mode and the mode's rank among that sector's modes.
+        ports: Per character, the sector's wave ports (the split model's, in
+            its order, with the sector's ranks).
+        leads: Per character, the Robin leads the sector borrows from other
+            sectors (`Model._robin_leads`).
+    """
+
+    home: dict[str, tuple[Chi, int]]
+    ports: dict[Chi, tuple[Any, ...]]
+    leads: dict[Chi, tuple]
+
+
+def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPlan:
+    """Rank the modes of every wave port surface of a split model over its sectors.
+
+    Per surface, each sector solves the port mode problem once at the lowest
+    frequency of the sweep, the candidates are merged into the full port's ranks
+    (`merge_modes`), and each wave port goes to the sector and sector rank of
+    its full rank. The surface's lead (its lowest mode) is the Robin lead that
+    every sector not holding it borrows.
+
+    Args:
+        model: The split model, its ports at full ranks.
+        problem: The `Driven` problem: its frequencies and polarization.
+        options: The solver options (element order of the port mode problem).
+
+    Raises:
+        NotImplementedError: A traced frequency.
+        PortModeError: As `merge_modes`.
+    """
+    from gfem import _pml
+    from gfem._boundaries import lead_port, wave_port_surfaces
+    from gfem._engine.line_mode import mode_space
+    from gfem._port_section import port_section
+    from gfem._sweep.port_mode import lowest_modes
+
+    if is_traced(problem.frequency):
+        raise NotImplementedError(
+            "wave ports on a model with a split symmetry plane under a "
+            "frequency staged by jax.jit or jax.vmap: the ranks of the ports' "
+            "modes are read from the lowest frequency. Pass concrete "
+            "frequencies, or solve one sector (declare the plane's wall)."
+        )
+    grid = tuple(float(f) for f in np.asarray(problem.frequency, float).ravel())
+    order = sectors(model)
+    models = {chi: _sector(model, chi) for chi in order}
+    home: dict[str, tuple[Chi, int]] = {}
+    lead_of: dict[str, tuple[Chi, Any]] = {}
+    for surface, group in wave_port_surfaces(model.ports).items():
+        wanted = max(p.mode for p in group)
+        lists = []
+        shifts = []
+        for chi in order:
+            sector = models[chi]
+            section = port_section(sector, lead_port(group), _pml.stretch(sector, grid))
+            space = mode_space(section, options.order, problem.polarization)
+            lam, n_propagating, shift = lowest_modes(
+                space, min(grid), wanted, ports=list(group)
+            )
+            lists.append((lam, n_propagating))
+            shifts.append(shift)
+        merged = merge_modes(lists, wanted, shift=shifts[0], surface=surface)
+        for port in group:
+            sector, rank = merged[port.mode - 1]
+            home[port.name] = (order[sector], rank)
+        lead = lead_port(group)
+        chi, rank = home[lead.name]
+        lead_of[surface] = (chi, dataclasses.replace(lead, mode=rank))
+    ports: dict[Chi, tuple[Any, ...]] = {
+        chi: tuple(
+            dataclasses.replace(p, mode=home[p.name][1])
+            for p in model.ports
+            if home[p.name][0] == chi
+        )
+        for chi in order
+    }
+    leads = {
+        chi: tuple(
+            (surface, lead, lead_chi)
+            for surface, (lead_chi, lead) in lead_of.items()
+            if lead_chi != chi
+        )
+        for chi in order
+    }
+    return PortPlan(home, ports, leads)
+
+
 # --- the solve -----------------------------------------------------------------
+
+
+def _planned(
+    model: Model, problem: Any, options: SolverOptions, comm: Any
+) -> tuple[PortPlan | None, tuple[str, ...]]:
+    """The port plan and the full excited list; ``(None, ())`` without ports.
+
+    Validates ``excite`` against the full port list and warns the skipped
+    modes once, on the full ranks (the sectors have ranks of their own).
+    """
+    if not model.ports:
+        return None, ()
+    _symmetry.check_split_ports(model)
+    names = model.port_names
+    excited = names if problem.excite is None else tuple(problem.excite)
+    for name in excited:
+        if name not in names:
+            raise ValueError(
+                f"Driven.excite names port {name!r}, but the model's ports are "
+                f"{', '.join(map(repr, names))}."
+            )
+    plan = plan_ports(model, problem, options=options)
+    from gfem._engine.driven import _check_skipped_port_modes
+
+    _check_skipped_port_modes(model, stacklevel=5, comm=comm)
+    return plan, excited
+
+
+def _loads(
+    model: Model, problem: Any, plan: PortPlan | None, excited: tuple[str, ...]
+) -> list[tuple[Chi, tuple[Any, ...], tuple[str, ...] | None]]:
+    """The sectors to solve: ``(character, sources, excited ports)``.
+
+    A sector with nothing to excite and no source is left out. If none is
+    left, the first sector stands in, so that the solve raises what it
+    raises for a problem with nothing to solve.
+    """
+    solved: list[tuple[Chi, tuple[Any, ...], tuple[str, ...] | None]] = []
+    for chi in sectors(model):
+        sources = project_sources(model, problem.sources, chi)
+        if plan is None:
+            if sources:
+                solved.append((chi, sources, None))
+            continue
+        mine = tuple(n for n in excited if plan.home[n][0] == chi)
+        if sources or mine:
+            solved.append((chi, sources, mine))
+    if not solved:
+        solved = [(sectors(model)[0], (), () if plan is not None else None)]
+    return solved
 
 
 def solve_split(
@@ -377,20 +632,29 @@ def solve_split(
     adjoint_loads: Any,
     cache: SolveCache | None,
 ) -> tuple[DrivenResult, None]:
-    """Solve every sector of a split model and add them: the full device's answer.
+    r"""Solve every sector of a split model and add them: the full device's answer.
 
     A static loop over the sectors, each an ordinary solve of the sector model
-    under the sector's part of the sources, so jit, grad, vmap, MPI and the
-    solve cache pass through unchanged. The result is the first solved
-    sector's with the user's sources and the emitted power added over the
-    sectors column by column (the projectors are orthogonal and commute with
-    the operator, so the sectors have no cross terms).
+    under the sector's part of the sources and its share of the ports, so jit,
+    grad, vmap, MPI and the solve cache pass through unchanged. The sources'
+    emitted power is added over the sectors column by column (the projectors
+    are orthogonal and commute with the operator, so the sectors have no cross
+    terms).
+
+    With wave ports that every split plane cuts, each port is the mode of one
+    sector (`plan_ports`), so the full device's scattering matrix is block
+    diagonal over the sectors: :math:`S_{kl}` is the sector's own
+    :math:`S^{(s)}_{kl}` where ports :math:`k` and :math:`l` share sector
+    :math:`s`, and zero otherwise; the wave at port :math:`k` for a source is
+    that of the sector holding :math:`k`.
 
     Raises:
         NotImplementedError: A problem other than `Driven`, ``adjoint_loads``,
-            a port, ``keep_fields``, an incident field or a surface current
-            in a split plane.
-        ValueError: A source lies beyond a split plane.
+            ``keep_fields``, a lumped port, a wave port a split plane does not
+            cut, an incident field or a surface current in a split plane.
+        ValueError: A source lies beyond a split plane, or ``excite`` names a
+            port the model lacks.
+        PortModeError: As `plan_ports`.
     """
     from gfem.problems import _check_symmetry_planes
     from gfem.solve import _solve
@@ -398,13 +662,6 @@ def solve_split(
     _check_symmetry_planes(problem, model)
     if adjoint_loads is not None:
         _symmetry.refuse_split(model, "solve(adjoint_loads=...)", "a follow-up")
-    if model.ports:
-        raise NotImplementedError(
-            "ports on a model with a split symmetry plane are not supported yet: "
-            "the full device's S from the sectors comes in a later gfem version. "
-            "Declare the plane's wall, PEC or PMC, to solve one sector, or solve "
-            "without the plane."
-        )
     if problem.keep_fields is not False and problem.keep_fields != ():
         raise NotImplementedError(
             "keep_fields on a model with a split symmetry plane: the kept fields "
@@ -413,25 +670,26 @@ def solve_split(
             "one sector."
         )
     check_sources(model, problem.sources)
-    loads = [
-        (chi, project_sources(model, problem.sources, chi)) for chi in sectors(model)
-    ]
-    solved = [(chi, sources) for chi, sources in loads if sources]
-    if not solved:
-        # nothing to load in any sector: the first one raises what a solve does
-        solved = [(sectors(model)[0], ())]
+    plan, excited = _planned(model, problem, options, comm)
+    solved = _loads(model, problem, plan, excited)
     children: list[SolveCache] = []
-    results = []
-    for chi, sources in solved:
-        sector = _sector(model, chi)
+    results = {}
+    for chi, sources, mine in solved:
+        if plan is None:
+            sector = _sector(model, chi)
+            part = dataclasses.replace(problem, sources=sources)
+        else:
+            sector = _sector(
+                model, chi, robin_leads=plan.leads[chi], ports=plan.ports[chi]
+            )
+            part = dataclasses.replace(problem, sources=sources, excite=mine)
         child = None if cache is None else cache.sector(model, chi)
-        part = dataclasses.replace(problem, sources=sources)
-        results.append(_solve(sector, part, options=options, comm=comm, cache=child)[0])
+        results[chi] = _solve(sector, part, options=options, comm=comm, cache=child)[0]
         if child is not None:
             children.append(child)
     if cache is not None:
         cache.absorb(children, model, problem, options)
-    return _added(results, problem), None
+    return _combined(model, problem, plan, results, excited), None
 
 
 def _added(results: Sequence[Any], problem: Any) -> Any:
@@ -446,4 +704,177 @@ def _added(results: Sequence[Any], problem: Any) -> Any:
         results[0],
         sources={s.name: s for s in problem.sources},
         emitted_power={k: jnp.asarray(v) for k, v in ordered.items()},
+        sweep=_sweep_union([r.sweep for r in results]),
     )
+
+
+def _sweep_union(sweeps: Sequence[Any]) -> Any:
+    """The sweep record of the sectors together: the union of their samples.
+
+    A frequency is solved when any sector solved it; the samples are sorted
+    and deduplicated, each with the largest error any sector measured there
+    and the iterations of every sector that sampled it. The sweep has
+    converged when every sector's has; the basis is the sectors' bases
+    together. Sweeps over a frequency staged by JAX (no sample values) keep
+    the first sector's record.
+    """
+    from gfem.results import SweepInfo
+
+    first = sweeps[0]
+    if len(sweeps) == 1 or any(not s.sampled_frequencies for s in sweeps):
+        return first
+    freqs = sorted({f for s in sweeps for f in s.sampled_frequencies})
+
+    def gather(attr: str) -> list[dict[float, Any]]:
+        return [
+            dict(zip(s.sampled_frequencies, getattr(s, attr), strict=True))
+            if getattr(s, attr) is not None
+            else {}
+            for s in sweeps
+        ]
+
+    errors = gather("sample_errors")
+    its = gather("iterations")
+    reused = gather("preconditioner_reused")
+    solved = tuple(any(col) for col in zip(*(s.solved for s in sweeps), strict=True))
+    traced_none = any(s.sample_errors is None for s in sweeps)
+    return SweepInfo(
+        kind=first.kind,
+        solved=solved,
+        sampled_frequencies=tuple(freqs),
+        sample_errors=None
+        if traced_none
+        else tuple(max(e[f] for e in errors if f in e) for f in freqs),
+        converged=None
+        if any(s.converged is None for s in sweeps)
+        else all(s.converged for s in sweeps),
+        tolerance=first.tolerance,
+        basis_size=None
+        if any(s.basis_size is None for s in sweeps)
+        else sum(s.basis_size for s in sweeps),
+        iterations=None
+        if any(s.iterations is None for s in sweeps)
+        else tuple(tuple(i for d in its if f in d for i in d[f]) for f in freqs),
+        preconditioner_reused=None
+        if any(s.preconditioner_reused is None for s in sweeps)
+        else tuple(any(d.get(f, False) for d in reused) for f in freqs),
+    )
+
+
+def _combined(
+    model: Model,
+    problem: Any,
+    plan: PortPlan | None,
+    results: dict[Chi, Any],
+    excited: tuple[str, ...],
+) -> Any:
+    r"""The full device's result from the solved sectors' results.
+
+    Without ports the sectors only add (`_added`). With them, S, the reference
+    impedances, the port waves, the port modes (at their full ranks, with the
+    walls of their sector) and the offsets are read from the sector that holds
+    each port: static indexing of the sectors' arrays, so they differentiate.
+    A port whose sector was not solved (it had nothing to excite and no source)
+    has zero rows and columns in S, a NaN ``z_ref`` and no entry in
+    ``port_modes``.
+    """
+    out = _added(list(results.values()), problem)
+    if plan is None:
+        return out
+    names = model.port_names
+    first = next(iter(results.values()))
+    nf = len(first.s.frequency)
+
+    def where(name: str) -> tuple[Any, int] | None:
+        """The solved sector result of a port and the port's row there."""
+        result = results.get(plan.home[name][0])
+        return None if result is None else (result, result.s.ports.index(name))
+
+    values = first.s.values
+    zero = jnp.zeros((nf,), values.dtype)
+    rows = []
+    for k in names:
+        mine = where(k)
+        cells = []
+        for column in excited:
+            if mine is None or plan.home[column][0] != plan.home[k][0]:
+                cells.append(zero)
+                continue
+            result, i = mine
+            cells.append(result.s.values[:, i, result.s.excited.index(column)])
+        rows.append(
+            jnp.stack(cells, axis=-1) if cells else jnp.zeros((nf, 0), values.dtype)
+        )
+    nan = jnp.full((nf,), jnp.nan)
+    z_ref = jnp.stack(
+        [nan if (w := where(k)) is None else w[0].s.z_ref[:, w[1]] for k in names],
+        axis=1,
+    )
+    s = dataclasses.replace(
+        first.s,
+        values=jnp.stack(rows, axis=1),
+        z_ref=z_ref,
+        ports=names,
+        excited=excited,
+    )
+    modes, offsets = _port_records(model, plan, where)
+    return dataclasses.replace(
+        out,
+        s=s,
+        port_waves=_port_waves(problem, names, results, where, nf),
+        port_modes=modes,
+        offsets=offsets,
+    )
+
+
+def _port_waves(
+    problem: Any, names: tuple[str, ...], results: dict[Chi, Any], where: Any, nf: int
+) -> Any:
+    """The port waves ``(n_freq, n_ports, n_sources)`` of the sectors, or ``None``.
+
+    The wave at a port for a source is the one of the sector holding the port;
+    zero where the source has no part in that sector.
+    """
+    held = [r.port_waves for r in results.values() if r.port_waves is not None]
+    if not problem.sources or not held:
+        return None
+    zero = jnp.zeros((nf,), held[0].dtype)
+    columns = []
+    for k in names:
+        mine = where(k)
+        cells = []
+        for source in problem.sources:
+            if (
+                mine is None
+                or mine[0].port_waves is None
+                or source.name not in mine[0].sources
+            ):
+                cells.append(zero)
+            else:
+                j = list(mine[0].sources).index(source.name)
+                cells.append(mine[0].port_waves[:, mine[1], j])
+        columns.append(jnp.stack(cells, axis=-1))
+    return jnp.stack(columns, axis=1)
+
+
+def _port_records(
+    model: Model, plan: PortPlan, where: Any
+) -> tuple[dict[str, Any], tuple[tuple[str, Any], ...]]:
+    """The wave ports' ``port_modes`` (full rank, sector walls) and ``offsets``."""
+    axes = [p.axis for p in split_planes(model)]
+    plan_mode = {p.name: getattr(p, "mode", 0) for p in model.ports}
+    modes = {}
+    offsets = []
+    for port in model.ports:
+        mine = where(port.name)
+        if mine is None:
+            continue
+        walls = {
+            axis: "PMC" if sign > 0 else "PEC"
+            for axis, sign in zip(axes, plan.home[port.name][0], strict=True)
+        }
+        modes[port.name] = dataclasses.replace(
+            mine[0].port_modes[port.name], mode=plan_mode[port.name], walls=walls
+        )
+        offsets.append((port.name, dict(mine[0].offsets)[port.name]))
+    return modes, tuple(offsets)

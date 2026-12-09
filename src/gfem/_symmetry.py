@@ -1128,6 +1128,39 @@ def _check_ports(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
             _check_lumped(model, port, plane, info)
 
 
+def check_split_ports(model: Model) -> None:
+    """Refuse the ports a split solve cannot carry yet.
+
+    Raises:
+        NotImplementedError: A lumped port, or a wave port that a split plane
+            does not cut (its image would be a second port).
+    """
+    for port in model.ports:
+        if not isinstance(port, WavePort):
+            raise NotImplementedError(
+                f"{type(port).__name__} {port.name!r} on a model with a split "
+                "symmetry plane is not supported in this gfem version: only "
+                "wave ports are (a lumped port's elements a split plane cuts "
+                "come in a later version). Declare the plane's wall, PEC or "
+                "PMC, to solve one sector, or solve without the plane."
+            )
+    for plane, info in split_infos(model):
+        for port in model.ports:
+            if not isinstance(port, WavePort):
+                continue
+            cut, tilt = _cuts(model, port.surface, plane, info)
+            if not (cut & (tilt <= REL_TOL)).any():
+                raise NotImplementedError(
+                    f"WavePort {port.name!r} does not meet "
+                    f"{describe(plane, model.mesh)}: in the full device its "
+                    "image would be a second port, which a split plane does "
+                    "not support in this gfem version. Declare only planes "
+                    "that cut every wave port (mesh the device across the "
+                    "plane), or solve the full model "
+                    "(model.replace(symmetry_planes=()))."
+                )
+
+
 def _check_lumped(
     model: Model, port: LumpedPort, plane: SymmetryPlane, info: _PlaneFaces
 ) -> None:

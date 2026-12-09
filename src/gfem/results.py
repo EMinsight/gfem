@@ -1609,6 +1609,14 @@ class PortModeResult:
             (`gfem.WavePort`). Where it is below cutoff :math:`\mathrm{Re}\,\gamma > 0`
             and ``n_g``, ``beta_2``, ``beta_3`` and ``D`` are NaN.
         polarity: The port's polarity arrow (`gfem.WavePort`), or ``None``.
+        walls: The wall the mode satisfies on each split symmetry plane that
+            cuts the port (`gfem.SymmetryPlane` with ``wall="both"``), by
+            plane axis, e.g. ``{"x": "PMC"}`` for a mode whose electric
+            field is tangential to the plane there; ``{}`` without a split
+            plane. On a split model ``mode`` is the rank among all the modes
+            of the full port, and exactly degenerate modes of different
+            parities are ranked in sector order (PMC before PEC, the first
+            split plane most significant).
     """
 
     port: str
@@ -1627,6 +1635,7 @@ class PortModeResult:
     bend: Bend | None = None
     allow_evanescent: bool = False
     polarity: Polarity | None = None
+    walls: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
     @property
     def n_eff(self) -> jax.Array:
