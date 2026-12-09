@@ -13,7 +13,7 @@ NAMES = [
 ]
 
 
-def write_slab(
+def write_slab(  # noqa: PLR0912
     path: Path,
     thick: float,
     clear: float,
@@ -25,6 +25,8 @@ def write_slab(
     split_core: bool = False,
     mirror: bool = False,
     half: bool = False,
+    mirror_x: bool = False,
+    half_x: bool = False,
 ) -> Path:
     """A slab of thickness ``thick`` ("core") in "clad" to ``clear`` beyond each face.
 
@@ -39,6 +41,12 @@ def write_slab(
     so the mesh is invariant under $y \\to -y$. With ``half`` only the part
     $y \\le 0$ is written (the line $y = 0$ has no name, and "outer" is $y = -Y$
     only).
+
+    ``mirror_x`` and ``half_x`` do the same for the reflection $x \\to$
+    ``length`` $- x$ (``n_x`` even): the cells beyond the middle column have the
+    reflected diagonals, and with ``half_x`` only the columns up to
+    $x$ = ``length`` / 2 are written, so "port2" is absent and the middle line
+    has no name.
     """
     core_half = thick / 2
     n_core = max(1, int(np.ceil(core_half / h_core - 1e-9)))
@@ -55,6 +63,8 @@ def write_slab(
     xs = np.linspace(0, length, n_x + 1)
     if n_x == 2:
         xs = np.array([0.0, length / 2, length])
+    if half_x:
+        xs = xs[xs <= length / 2 * (1 + 1e-12)]
     ny = len(ys)
 
     def node(i, j):
@@ -69,13 +79,19 @@ def write_slab(
                 # left, middle and right quarters-half-quarters of the core
                 tag = 6 if i < n_x // 4 else 7 if i >= n_x - n_x // 4 else 8
             a, b, c, d = node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)
-            if mirror and ys[j] + ys[j + 1] > 0:
+            # a reflection through y = 0 or x = length / 2 turns a cell's diagonal
+            # into the other one; both reflections turn it back
+            flipped = (mirror and ys[j] + ys[j + 1] > 0) != (
+                mirror_x and xs[i] + xs[i + 1] > length
+            )
+            if flipped:
                 elements += [(2, tag, (a, b, d)), (2, tag, (b, c, d))]
             else:
                 elements += [(2, tag, (a, b, c)), (2, tag, (a, c, d))]
     for j in range(ny - 1):
         elements.append((1, 4, (node(0, j), node(0, j + 1))))
-        elements.append((1, 5, (node(len(xs) - 1, j + 1), node(len(xs) - 1, j))))
+        if not half_x:
+            elements.append((1, 5, (node(len(xs) - 1, j + 1), node(len(xs) - 1, j))))
     for i in range(len(xs) - 1):
         elements.append((1, 3, (node(i + 1, 0), node(i, 0))))
         if not half:
