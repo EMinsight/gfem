@@ -662,8 +662,8 @@ def solve_split(
     With wave ports and lumped ports that every split plane cuts, each port is
     the mode (or the voltage) of one sector (`plan_ports`), so the full
     device's scattering matrix is block diagonal over the sectors:
-    :math:`S_{kl}` is the sector's own :math:`S^{(s)}_{kl}` where ports :math:`k` and :math:`l` share sector
-    :math:`s`, and zero otherwise; the wave at port :math:`k` for a source is
+    :math:`S_{kl}` is the sector's own :math:`S^{(s)}_{kl}` where ports
+    :math:`k` and :math:`l` share sector :math:`s`, and zero otherwise; the wave at port :math:`k` for a source is
     that of the sector holding :math:`k`.
 
     Raises:
