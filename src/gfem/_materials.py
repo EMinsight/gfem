@@ -2089,6 +2089,23 @@ _NOT_BLENDED = (
 )
 
 
+def _refuse_tensor_laws(owner: str, ends: dict[str, Material]) -> None:
+    """Raise if an end of a blend (or a uniform field) holds a law per principal axis.
+
+    A field's eps_r is one array per element: it holds no law, and a law blend
+    carries one scalar law per end.
+    """
+    for which, end in ends.items():
+        if _is_law_tuple(end.eps_r):
+            raise ValueError(
+                f"{owner}: the {which} material's eps_r is a permittivity law per "
+                "principal axis, which a MaterialField does not carry (a field's "
+                "eps_r is one value per element, a blend's law end is one scalar "
+                "law). Assign the Material itself to its region, or give constant "
+                "principal values."
+            )
+
+
 def _refuse_unblendable(*ends: Material) -> None:
     """Raise if an end of an interpolation holds a field that cannot blend."""
     for end in ends:
@@ -3237,7 +3254,8 @@ class MaterialField:
         Raises:
             ValueError: Unknown scheme, two materials whose tensors have
                 different principal axes, or an anisotropic end under
-                ``"index"`` or beside a law; an electro-optic end under a
+                ``"index"`` or beside a law; an end whose eps_r is a law per
+                principal axis; an electro-optic end under a
                 layer density or beside a law; one end only a solid (with a
                 `stiffness`) or with a `mechanical_quality_factor`; a solid
                 end under a layer density; one end only with a
@@ -3247,6 +3265,7 @@ class MaterialField:
                 `jax.grad`, `jax.jit` or `jax.vmap`: differentiate a law on a
                 `Material` region instead.
         """
+        _refuse_tensor_laws("MaterialField.interpolate", {"void": void, "solid": solid})
         _check_kerr_ends(void, solid)
         _refuse_unblendable(void, solid)
         if scheme not in _ALL_SCHEMES:
@@ -3402,11 +3421,15 @@ class MaterialField:
             material: The material.
 
         Raises:
-            ValueError: The material has a ``nonlinear_anisotropy`` or a
+            ValueError: The material's eps_r is a law per principal axis, or it
+                has a ``nonlinear_anisotropy`` or a
                 ``raman_spectrum`` or a ``mobility``, which a field does not
                 carry here: build ``MaterialField(mobility=...)`` for a
                 differentiable mobility.
         """
+        _refuse_tensor_laws(
+            f"MaterialField.uniform (region {region!r})", {"given": material}
+        )
         for dropped in ("nonlinear_anisotropy", "raman_spectrum", "mobility"):
             if getattr(material, dropped) is not None:
                 raise ValueError(

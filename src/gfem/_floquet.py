@@ -61,6 +61,7 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _is_law_tuple,
     field_principal_values,
     principal_tensor,
 )
@@ -1614,7 +1615,12 @@ def _medium(
         )
     region = regions[0]
     material = model.materials[region]
-    what = _unsupported_medium(material, normal)
+    if isinstance(material, Material) and _is_law_tuple(material.eps_r):
+        # the order table reads one law per frequency; a law per principal axis
+        # has no single wave number for an order
+        what = "a permittivity law per principal axis"
+    else:
+        what = _unsupported_medium(material, normal)
     if what == _PER_ELEMENT:
         raise NotImplementedError(
             f"{lead}: region {region!r} behind it has {what}. In this version of "

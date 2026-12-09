@@ -33,7 +33,13 @@ import numpy as np
 import scipy.constants
 
 from gfem._checks import is_traced
-from gfem._materials import PROPERTIES, Material, MaterialField, PermittivityLaw
+from gfem._materials import (
+    PROPERTIES,
+    Material,
+    MaterialField,
+    PermittivityLaw,
+    _is_law_tuple,
+)
 from gfem._mode_overlap import (
     _COLUMNS,
     _cached_columns,
@@ -374,6 +380,13 @@ def _region_permittivity(
     r""":math:`\mathrm{Re}\,\varepsilon_r` of a region's elements at each frequency."""
     if isinstance(material, Material):
         eps = material.eps_r
+        if _is_law_tuple(eps):
+            raise NotImplementedError(
+                f"{owner}: region {region!r} of wave port {port!r}'s section "
+                "holds a permittivity law per principal axis, which the Kerr "
+                "overlap does not read in this version. Give the region a scalar "
+                "law, or constant principal values."
+            )
         if isinstance(eps, PermittivityLaw):
             return jnp.real(eps(jnp.asarray(frequency)))[:, None] * jnp.ones(len(pos))
         return jnp.full((len(frequency), len(pos)), float(np.real(eps)))

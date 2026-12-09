@@ -36,6 +36,7 @@ from gfem import _mpi
 from gfem._adjoint.measure import measure
 from gfem._boundaries import Conductor, Impedance
 from gfem._checks import is_traced
+from gfem._engine.input_kinds import law_axis
 from gfem._field_kernels import (
     Role,
     RoleKernel,
@@ -59,6 +60,11 @@ __all__ = ["FREQUENCY_REASON", "heated_regions", "loss_matrices"]
 FREQUENCY_REASON = (
     "the frequency is a fixed input of the driven solve, so the heat it "
     "dissipates has no derivative with respect to it"
+)
+#: Why the parameters of a permittivity law per principal axis have no gradient.
+TENSOR_LAW_REASON = (
+    "the loss of a permittivity law per principal axis has no derivative in "
+    "this version of gfem"
 )
 #: The outputs: real and imaginary parts of the tetrahedra's and the
 #: triangles' matrices.
@@ -171,6 +177,11 @@ def _model_role(kind: tuple, model: Model, heated: np.ndarray) -> Role:
         )
     else:
         described, read = "model." + ".".join(str(k) for k in kind), False
+    if read and kind[0] == "law" and law_axis(kind) is not None:
+        # the cotangent of a law per principal axis needs the field's moment
+        # (a 3 x 3 contraction), where the explicit term here reads a scalar
+        # integral per element
+        return Role("read", TENSOR_LAW_REASON, described, kind)
     if read:
         return Role("read", None, described, kind)
     return Role("unread", None, described)
