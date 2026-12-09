@@ -260,6 +260,19 @@ def _solve_cache(cache: str | os.PathLike | None) -> SolveCache | None:
     return SolveCache(cache)
 
 
+def _checked_options(model: Any, options: Any) -> SolverOptions:
+    """``options`` (default if ``None``) after the type checks of `_solve`."""
+    if not isinstance(model, Model):
+        raise TypeError(f"solve needs a gfem.Model, got {type(model).__name__}.")
+    if options is None:
+        return SolverOptions()
+    if not isinstance(options, SolverOptions):
+        raise TypeError(
+            f"options must be a gfem.SolverOptions, got {type(options).__name__}."
+        )
+    return options
+
+
 def _solve(
     model: Model,
     problem: Any,
@@ -286,14 +299,7 @@ def _solve(
     ``cache`` is left holding what happened (`SolveCache.report`), for
     `gfem.Job.run`'s run record.
     """
-    if not isinstance(model, Model):
-        raise TypeError(f"solve needs a gfem.Model, got {type(model).__name__}.")
-    if options is None:
-        options = SolverOptions()
-    elif not isinstance(options, SolverOptions):
-        raise TypeError(
-            f"options must be a gfem.SolverOptions, got {type(options).__name__}."
-        )
+    options = _checked_options(model, options)
     from gfem import _split
 
     if _split.is_split_model(model):
@@ -307,26 +313,8 @@ def _solve(
             adjoint_loads=adjoint_loads,
             cache=cache,
         )
-    return _solve_whole(
-        model,
-        problem,
-        options=options,
-        comm=comm,
-        adjoint_loads=adjoint_loads,
-        cache=cache,
-    )
-
-
-def _solve_whole(
-    model: Model,
-    problem: Any,
-    *,
-    options: SolverOptions,
-    comm: Any,
-    adjoint_loads: AdjointLoads | Sequence[DualRequest] | None,
-    cache: SolveCache | None,
-) -> tuple[Any, dict[Any, Any] | None]:
-    """`_solve` of a model whose planes all have a wall (no split plane)."""
+    # a model whose planes all have a wall: below, in this frame, so that
+    # warnings keep pointing at the caller of `solve`
     # a launcher's ranks count as several processes: with comm=None the
     # resolved communicator (None on one process) stands in, so the 2D refusal
     # also fires under mpiexec or srun. A given comm= is passed as it is, so

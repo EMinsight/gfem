@@ -2248,7 +2248,7 @@ class DrivenRule:
                     corrections=[
                         AffineTerm(c.vectors, c.correction_coefficients)
                         for c in system.surfaces
-                        if isinstance(c, PortSurfaceCoupling) and c.ports
+                        if isinstance(c, PortSurfaceCoupling) and c.vectors.shape[1] > 0
                     ],
                     adjoint_loads=_adaptive_loads(
                         ports, None if self.reciprocal else sources, size

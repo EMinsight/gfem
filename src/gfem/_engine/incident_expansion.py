@@ -119,7 +119,7 @@ class IncidentExpansion:
                 raise NotImplementedError(
                     "An adaptive incident load reads wave port surfaces only."
                 )
-            if not coupling.ports:
+            if coupling.vectors.shape[1] == 0:  # a Robin-only surface
                 continue
             term = AffineTerm(coupling.vectors, coupling.correction_coefficients)
             projected = term.project(self.vectors).reshape(-1, m, n)
