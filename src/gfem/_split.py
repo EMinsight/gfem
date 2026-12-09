@@ -500,9 +500,11 @@ def copies(model: Model) -> tuple[Copy, ...]:
     out: list[Copy] = []
     for port in model.ports:
         out.append(Copy(port.name, port.name, ()))
-        out += [
-            Copy(name, port.name, g) for name, g in _symmetry.port_images(model, port)
-        ]
+        if isinstance(port, WavePort | LumpedPort):  # others are refused earlier
+            out += [
+                Copy(name, port.name, g)
+                for name, g in _symmetry.port_images(model, port)
+            ]
     return tuple(out)
 
 
@@ -592,7 +594,11 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
     grid = tuple(float(f) for f in np.asarray(problem.frequency, float).ravel())
     order = sectors(model)
     models = {chi: _sector(model, chi) for chi in order}
-    cut = {p.name: _symmetry.port_cuts(model, p) for p in model.ports}
+    cut = {
+        p.name: _symmetry.port_cuts(model, p)
+        for p in model.ports
+        if isinstance(p, WavePort | LumpedPort)
+    }
     home: dict[str, tuple[Chi, int]] = {}
     lead_of: dict[str, tuple[Chi, Any]] = {}
     for surface, group in wave_port_surfaces(model.ports).items():
@@ -956,7 +962,7 @@ def _combined(
         ports=names,
         excited=excited,
     )
-    modes, offsets = _port_records(model, problem, plan, where)
+    modes, offsets = _port_records(model, plan, where)
     return dataclasses.replace(
         out,
         s=s,
@@ -1002,7 +1008,7 @@ def _port_waves(problem: Any, plan: PortPlan, results: dict[Chi, Any], nf: int) 
 
 
 def _port_records(
-    model: Model, problem: Any, plan: PortPlan, where: Any
+    model: Model, plan: PortPlan, where: Any
 ) -> tuple[dict[str, Any], tuple[tuple[str, Any], ...]]:
     """The wave ports' ``port_modes`` (full rank, walls) and ``offsets``.
 
@@ -1016,7 +1022,6 @@ def _port_records(
     declared = split_planes(model)
     plan_mode = {p.name: getattr(p, "mode", 0) for p in model.ports}
     ports = {p.name: p for p in model.ports}
-    h_polarization = model.mesh.dim == 2 and problem.polarization == "Hz"
     modes = {}
     offsets = []
     for copy_ in plan.copies:
@@ -1036,10 +1041,7 @@ def _port_records(
             record = dataclasses.replace(record, mode=plan_mode[port.name], walls=walls)
         else:
             image = image_wave_port(
-                port,
-                copy_.name,
-                [declared[i] for i in copy_.planes],
-                h_polarization=h_polarization,
+                port, copy_.name, [declared[i] for i in copy_.planes]
             )
             record = dataclasses.replace(
                 modes[port.name],
@@ -1069,34 +1071,32 @@ def image_wave_port(
     port: WavePort,
     name: str,
     planes: Sequence[_symmetry.SymmetryPlane],
-    *,
-    h_polarization: bool = False,
 ) -> WavePort:
     r"""The wave port that is the image of ``port`` through the reflections ``planes``.
 
-    The image mode is :math:`R\,u(Rx)` for the electric field and
-    :math:`-R\,u(Rx)` for :math:`B` and :math:`H_z`, so the image of a mode
-    read along an arrow reads along the reflected arrow: the ``polarity``
-    point is :math:`Rp` and its direction :math:`R\,d` (negated for the
-    :math:`H_z` of a 2D line port, whose arrow reads :math:`E_z` otherwise),
-    and the ``voltage_path`` is :math:`R\,\mathrm{path}` with its point order
-    kept. The voltage of the image is then the port's own, which makes S
-    invariant under the device's symmetry. Surface, ``mode``, ``offset``,
+    The image of a mode read along an arrow reads along the reflected arrow:
+    the ``polarity`` point is :math:`Rp` and its direction :math:`R\,d`, and
+    the ``voltage_path`` is :math:`R\,\mathrm{path}` with its point order
+    kept. The arrow of a 2D line port (normal to the plane, ``'+z'`` or
+    ``'-z'``) is not turned by :math:`R`, for :math:`E_z` and :math:`H_z`
+    alike: the recombined S of the sectors is that of the full device with
+    the same ``'+z'`` on the image (measured on a slab, both polarizations).
+    The voltage of the image is then the port's own, which makes S invariant
+    under the device's symmetry. Surface, ``mode``, ``offset``,
     ``pec_edges`` and ``allow_evanescent`` are the meshed port's.
 
     Args:
         port: The meshed port.
         name: The image's name (`gfem._symmetry.port_images`).
         planes: The split planes the image is reflected through.
-        h_polarization: Whether the model is a 2D mesh solved for :math:`H_z`.
     """
     polarity = port.polarity
     if polarity is not None:
         point, direction = polarity
-        turned = _reflected(direction, planes, point=False)
-        if h_polarization:
-            turned = tuple(-v for v in _reflected(direction, planes, point=False))
-        polarity = (_reflected(point, planes, point=True), turned)
+        polarity = (
+            _reflected(point, planes, point=True),
+            _reflected(direction, planes, point=False),
+        )
     path = port.voltage_path
     if path is not None:
         path = tuple(_reflected(q, planes, point=True) for q in path)

@@ -310,12 +310,10 @@ def _slab_model(mesh, planes, ports):
     )
 
 
-def _line_port(name, surface, x, polarization, *, flip=False, mode=1):
-    # the fundamental mode of the symmetric slab has the field's sign at the
-    # axis: positive Ez, and Hz positive too at p1. The image of Hz is the
-    # negative of its reflection, so the mirrored port's arrow reads -z.
-    sign = "-z" if flip and polarization == "Hz" else "+z"
-    return gfem.WavePort(name, surface, mode=mode, polarity=((x, 0.0), sign))
+def _line_port(name, surface, x, mode=1):
+    # the solved field (Ez or Hz) is positive at the axis on both ends: the
+    # arrow of the image is the port's own, for either polarization
+    return gfem.WavePort(name, surface, mode=mode, polarity=((x, 0.0), "+z"))
 
 
 @pytest.mark.parametrize("polarization", ["Ez", "Hz"])
@@ -355,15 +353,15 @@ def test_v10_the_slab_image_port_is_the_far_port_of_the_mirrored_slab(
             full,
             (),
             [
-                _line_port("p1", "port1", 0.0, polarization),
-                _line_port("p2", "port2", x_far, polarization, flip=True),
+                _line_port("p1", "port1", 0.0),
+                _line_port("p2", "port2", x_far),
             ],
         ),
         problem,
         options=options,
     )
     result = gfem.solve(
-        _slab_model(half, planes, [_line_port("p1", "port1", 0.0, polarization)]),
+        _slab_model(half, planes, [_line_port("p1", "port1", 0.0)]),
         problem,
         options=options,
     )
@@ -375,12 +373,11 @@ def test_v10_the_slab_image_port_is_the_far_port_of_the_mirrored_slab(
     )
     # transmission through a slab guide is not trivially zero
     assert np.max(np.abs(np.asarray(reference.s.values)[:, 1, 0])) > 0.1
-    # the image's arrow: the point is mirrored through the plane, and the
-    # direction reads Ez unchanged, Hz negated
+    # the image's arrow: the point is mirrored through the plane, the
+    # direction (normal to the plane) is kept
     point, direction = result.port_modes["p1~x"].polarity
     np.testing.assert_allclose(point, (x_far, 0.0), rtol=1e-9, atol=1e-15)
-    want_z = -1.0 if polarization == "Hz" else 1.0
-    np.testing.assert_allclose(direction, (0.0, 0.0, want_z), atol=1e-12)
+    np.testing.assert_allclose(direction, (0.0, 0.0, 1.0), atol=1e-12)
     if quarter:
         # the slab's odd mode is even in x-and-y's other sector: the lead's
         # Robin term is borrowed by the sector without the port

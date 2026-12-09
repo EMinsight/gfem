@@ -550,11 +550,17 @@ def test_a_cut_lumped_port_is_excited_in_the_sector_that_keeps_its_voltage(
     assert _symmetry.lumped_character(model, model.ports[0]) == chi
 
 
-def test_a_lumped_port_off_the_split_plane_waits_for_its_image(tmp_path):
+def test_a_lumped_port_off_the_split_plane_keeps_its_voltage_in_every_sector(
+    tmp_path,
+):
+    # the plane x = 0 lies off the port (x > 1): the port is imaged, and both
+    # sectors keep its voltage, so the character is +1 on that plane
     mesh = _gap_mesh(tmp_path, near=lambda c: c[0] > 1.0)
     model = _port_model(mesh, BOTH_X, _lumped("y"))
-    with pytest.raises(NotImplementedError, match=r"LumpedPort 'p1' is not cut by"):
-        _symmetry.check_split_ports(model)
+    _symmetry.check_split_ports(model)
+    assert _symmetry.port_cuts(model, model.ports[0]) == (False,)
+    assert _symmetry.lumped_character(model, model.ports[0]) == (1,)
+    assert _symmetry.port_images(model, model.ports[0]) == (("p1~x", (0,)),)
 
 
 def test_an_oblique_direction_across_a_split_plane_is_refused(tmp_path):
@@ -909,12 +915,109 @@ def test_excite_is_validated_against_the_full_port_list(plate_half):
         gfem.solve(model, problem, options=OPTIONS)
 
 
-def test_a_wave_port_off_the_split_plane_is_refused_with_the_remedy(tmp_path):
+def test_a_wave_port_off_the_split_plane_is_listed_with_its_image(tmp_path):
     # the side strip lies on x = -W / 2, off the plane x = 0
     side = plate_mesh(tmp_path / "side.msh", half_x=True, side=True)
     model = split_plate_model(side, (BOTH_X,), side=True)
-    with pytest.raises(NotImplementedError, match=r"WavePort 'out' does not meet"):
-        gfem.solve(model, gfem.Driven(PLATE_F, excite=("p1",)), options=OPTIONS)
+    names = [c.name for c in _split.copies(model)]
+    assert names == ["p1", "p2", "out", "out~x"]
+    problem = gfem.Driven(PLATE_F, excite=("p1", "nope"))
+    with pytest.raises(ValueError, match=r"excite names port 'nope'.*'out~x'"):
+        gfem.solve(model, problem, options=OPTIONS)
+
+
+def _corner_model(tmp_path, planes, **port_kwargs):
+    """A port on the face x = 2 over y, z > 1: no plane at 0 cuts it."""
+    mesh = box_mesh(
+        tmp_path / "corner.msh",
+        x=(0.0, 1.0, 2.0),
+        y=(0.0, 1.0, 2.0),
+        z=(0.0, 1.0, 2.0),
+        surface=lambda c: "out" if c[0] > 1.9 and c[1] > 1 and c[2] > 1 else "",
+    )
+    return _model(mesh, planes, ports=[gfem.WavePort("p", "out", **port_kwargs)])
+
+
+def test_the_images_of_a_port_come_in_the_order_x_y_z_xy_xz_yz_xyz(tmp_path):
+    model = _corner_model(tmp_path, (BOTH_X, BOTH_Y, BOTH_Z))
+    port = model.ports[0]
+    assert _symmetry.port_cuts(model, port) == (False, False, False)
+    images = _symmetry.port_images(model, port)
+    assert [n for n, _ in images] == [
+        f"p~{a}" for a in ("x", "y", "z", "xy", "xz", "yz", "xyz")
+    ]
+    assert [g for _, g in images] == [
+        (0,),
+        (1,),
+        (2,),
+        (0, 1),
+        (0, 2),
+        (1, 2),
+        (0, 1, 2),
+    ]
+    # the copies are the meshed port, then its images: 8 for |G/H| = 8
+    assert [c.name for c in _split.copies(model)] == ["p"] + [n for n, _ in images]
+
+
+def test_a_port_with_no_split_plane_has_no_image(tmp_path):
+    model = _corner_model(tmp_path, ())
+    assert _symmetry.port_images(model, model.ports[0]) == ()
+
+
+def test_a_port_named_like_an_image_is_refused_at_build(tmp_path):
+    mesh = box_mesh(
+        tmp_path / "two.msh",
+        x=(0.0, 1.0, 2.0),
+        surface=lambda c: (
+            "out" if c[0] > 1.9 else "p" if abs(c[2]) < 1e-9 and c[0] < 1 else ""
+        ),
+    )
+    with pytest.raises(ValueError, match=r"image port 'p~x'.*port 'p~x'"):
+        _model(
+            mesh,
+            (BOTH_X,),
+            ports=[gfem.WavePort("p", "out"), gfem.WavePort("p~x", "p")],
+        )
+
+
+def test_a_kept_modes_port_with_an_image_is_not_implemented(tmp_path):
+    base = _corner_model(tmp_path, (BOTH_X,))
+    ports = gfem.WavePort.kept_modes("sec", "out", 1)
+    model = _model(base.mesh, (BOTH_X,), ports=list(ports))
+    with pytest.raises(NotImplementedError, match=r"kept_modes.*imaged"):
+        _symmetry.check_split_ports(model)
+
+
+def test_a_port_beside_a_split_plane_is_not_cut_by_it(tmp_path):
+    # no plane cuts the corner port, so a sector section of it is not folded
+    base = _corner_model(tmp_path, (BOTH_X, BOTH_Y))
+    assert _symmetry.cutting(base, "out") == ()
+    assert _symmetry.port_cuts(base, base.ports[0]) == (False, False)
+
+
+def test_image_polarity_reflects_the_point_and_the_direction():
+    plane = _symmetry.SymmetryPlane("z", "both", position=2.0)
+    port = gfem.WavePort(
+        "p",
+        "s",
+        polarity=((0.1, 0.2, 0.3), (0.0, 1.0, 1.0)),
+        voltage_path=((0.0, 0.0, 0.5), (0.0, 1.0, 0.5)),
+    )
+    image = _split.image_wave_port(port, "p~z", [plane])
+    point, direction = image.polarity
+    np.testing.assert_allclose(point, (0.1, 0.2, 3.7), rtol=1e-15)
+    np.testing.assert_allclose(direction, (0.0, 1.0, -1.0), rtol=1e-15)
+    np.testing.assert_allclose(
+        image.voltage_path, ((0.0, 0.0, 3.5), (0.0, 1.0, 3.5)), rtol=1e-15
+    )
+    assert image.name == "p~z"
+    assert image.surface == "s"
+    # a 2D line port's arrow is normal to the plane: R does not turn it
+    line = gfem.WavePort("p", "s", polarity=((0.0, 0.0), "+z"))
+    flat = _symmetry.SymmetryPlane("x", "both", position=1.0)
+    ez = _split.image_wave_port(line, "p~x", [flat])
+    assert tuple(ez.polarity[1]) == (0.0, 0.0, 1.0)
+    assert ez.polarity[0][0] == 2.0
 
 
 def test_keep_fields_stays_refused_with_wave_ports(plate_half):
