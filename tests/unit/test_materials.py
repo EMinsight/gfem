@@ -40,7 +40,9 @@ def test_material_defaults_are_vacuum_and_thermal_properties_are_reserved():
     ],
 )
 def test_material_rejects_active_media(kwargs, word):
-    with pytest.raises(ValueError, match="passive") as err:
+    # a permittivity or permeability <= 0 is a range limit, a loss < 0 is active
+    match = "must be > 0" if word in ("eps_r", "mu_r") else "not passive"
+    with pytest.raises(ValueError, match=match) as err:
         gfem.Material(**kwargs)
     assert word in str(err.value)
 
@@ -614,9 +616,9 @@ def test_material_field_values_are_float64_one_per_element():
 
 
 def test_material_field_rejects_active_concrete_values():
-    with pytest.raises(ValueError, match="passive"):
+    with pytest.raises(ValueError, match="real part > 0"):
         gfem.MaterialField(eps_r=jnp.array([1.0, -1.0]))
-    with pytest.raises(ValueError, match="passive"):
+    with pytest.raises(ValueError, match="not passive"):
         # e^{+iwt}: a lossy permittivity has a negative imaginary part
         gfem.MaterialField(eps_r=jnp.array([4.0 + 0.1j]))
     assert gfem.MaterialField(eps_r=jnp.array([4.0 - 0.1j])).eps_r.dtype == (
@@ -750,11 +752,11 @@ def test_material_field_shape_rules_with_and_without_axes():
 
 
 def test_material_field_passivity_is_checked_per_principal_value():
-    with pytest.raises(ValueError, match="passive"):
+    with pytest.raises(ValueError, match="real part > 0"):
         gfem.MaterialField(eps_r=jnp.array([[2.0, 3.0, -1.0]]), axes=TILTED)
     with pytest.raises(ValueError, match="passive"):
         gfem.MaterialField(conductivity=jnp.array([0.0, -1.0, 0.0]), axes=TILTED)
-    with pytest.raises(ValueError, match="negative imaginary part"):
+    with pytest.raises(ValueError, match="a gain"):
         gfem.MaterialField(eps_r=jnp.array([2.0, 3.0 + 0.1j, 4.0]), axes=TILTED)
     lossy = gfem.MaterialField(eps_r=jnp.array([2.0, 3.0 - 0.1j, 4.0]), axes=TILTED)
     assert lossy.eps_r.dtype == jnp.complex128
