@@ -323,10 +323,11 @@ def test_guard_row_passes_a_plain_model(plain, call):
     assert "symmetry planes" not in str(info.value)
 
 
-def test_the_row_count_is_every_guard_row_of_the_inventory():
-    # rows 5 and 6 have two entry points each (4), rows 43-65 one name each
-    # (23) and row 66 two (heat_flow, heat_flow_per_length); row 15 is
-    # cad_morph, below
+def test_the_row_count_is_every_guarded_reader_entry_point():
+    # the thermal and the carrier couplings have two entry points each (4),
+    # the field readers from multipoles to electromagnetic_heating one name
+    # each (23) and the heat flow readers two (heat_flow,
+    # heat_flow_per_length); cad_morph is tested below
     names = {name for name, *_ in ROWS}
     assert len(names) == len(ROWS) == 4 + 23 + 2
 
@@ -379,7 +380,7 @@ def test_refuse_planes_names_every_plane_once(tmp_path):
     )
 
 
-# --- row 15 ----------------------------------------------------------------------
+# --- cad_morph ----------------------------------------------------------------------
 
 
 def test_cad_morph_refuses_a_model_with_planes():
@@ -401,7 +402,7 @@ def test_cad_morph_refuses_a_model_with_planes():
     assert REMEDY in str(info.value)
 
 
-# --- upstream rows: 7, 13, 67-70 ------------------------------------------------------
+# --- upstream refusals: periodic cells, Floquet ports, other physics -----------
 
 
 @pytest.fixture(scope="module")
@@ -421,14 +422,14 @@ def cell_mesh(tmp_path_factory):
 
 
 @pytest.mark.parametrize(
-    ("rows", "boundaries", "ports"),
+    ("readers", "boundaries", "ports"),
     [
         # bloch_wave_vector, propagating_orders, band_diagram, wave_vector_path,
         # BandDiagram.e_field start from a periodic cell
-        ("7, 13", [gfem.Periodic(("left", "right"))], []),
+        ("the periodic-cell readers", [gfem.Periodic(("left", "right"))], []),
         # the diffraction functions start from a Floquet-port model
         (
-            "69, 70",
+            "the diffraction readers",
             [],
             [gfem.FloquetPort("top_te", "top", polarization="TE")],
         ),
@@ -436,7 +437,7 @@ def cell_mesh(tmp_path_factory):
     ids=["periodic", "floquet"],
 )
 def test_periodic_and_floquet_models_refuse_planes_at_build(
-    cell_mesh, rows, boundaries, ports
+    cell_mesh, readers, boundaries, ports
 ):
     with pytest.raises(NotImplementedError, match="symmetry plane y = 0 m") as info:
         gfem.Model(
@@ -446,14 +447,14 @@ def test_periodic_and_floquet_models_refuse_planes_at_build(
             boundaries=boundaries,
             ports=ports,
         )
-    assert REMEDY in str(info.value), rows
+    assert REMEDY in str(info.value), readers
 
 
 _PROBLEMS = [
-    # row 67
+    # the conduction and piezoelectric problems
     gfem.DCConduction(terminals={"top": "top"}),
     gfem.Piezoelectric(1e9, terminals={"top": "top"}),
-    # row 68
+    # the other single-physics problems
     gfem.Electrostatic(terminals={"top": "top"}),
     gfem.SteadyThermal(),
     gfem.TransientThermal(duration=1.0, steps=2),
