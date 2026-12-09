@@ -196,9 +196,7 @@ def _sector_solve(model, sources, frequency=F):
 
 
 def test_robin_the_pec_sector_borrows_the_tem_gamma_0_and_the_sectors_add_up(plates):
-    plan = _split.plan_ports(
-        plates["split"], gfem.Driven(F, excite=()), options=OPTIONS
-    )
+    plan = _split.plan_ports(plates["split"], gfem.Driven(F), options=OPTIONS)
     # both ports are the TEM mode of the even sector; the odd one holds none and
     # borrows each surface's lead
     assert {k: v[0] for k, v in plan.home.items()} == {"p1": (1,), "p2": (1,)}
@@ -360,9 +358,8 @@ def _assert_full_plate(result, reference, label):
     [
         ("half", (BOTH_X,), {"x": "PMC"}),
         ("quarter", (BOTH_X, PLATE_Y), {"x": "PMC", "y": "PEC"}),
-        ("quarter", (BOTH_X, PLATE_PEC_Y), {"x": "PMC"}),
     ],
-    ids=["x", "x-and-y", "x-and-fixed-y"],
+    ids=["x", "x-and-y"],
 )
 def test_v3_cut_wave_ports_s_waves_and_power_equal_the_full_plate(
     cut_plates, mesh, planes, walls
@@ -381,7 +378,55 @@ def test_v3_cut_wave_ports_s_waves_and_power_equal_the_full_plate(
     assert all(dict(m.walls) == {} for m in cut_plates["reference"].port_modes.values())
 
 
-def test_v3_excite_subsets_serve_one_column_per_excited_port(cut_plates):
+def test_v3_mixed_plate_split_x_and_fixed_y_reads_the_full_plate_with_the_image(
+    cut_plates, tmp_path
+):
+    # a fixed PEC plane stands for the device with the source and its mirror
+    # image, so the full reference carries the dipole and its image at
+    # D - y with the normal moment reversed; S does not read the sources, the
+    # waves and the emitted power are the two columns' sum
+    x, y, z = PLATE_POINT
+    image = gfem.ElectricDipole(
+        "d_image",
+        position=(x, PLATE_D - y, z),
+        moment=(PLATE_MOMENT[0], -PLATE_MOMENT[1], PLATE_MOMENT[2]),
+    )
+    full = plate_mesh(tmp_path / "full.msh")
+    reference = gfem.solve(
+        split_plate_model(full, (), dipole=image.position),
+        gfem.Driven(F, sources=[cut_plates["dipole"], image]),
+        options=OPTIONS,
+    )
+    model = split_plate_model(
+        cut_plates["quarter"], (BOTH_X, PLATE_PEC_Y), dipole=PLATE_POINT
+    )
+    result = gfem.solve(
+        model, gfem.Driven(F, sources=[cut_plates["dipole"]]), options=OPTIONS
+    )
+    waves = np.asarray(reference.port_waves).sum(axis=2, keepdims=True)
+    power = np.asarray(reference.emitted_power["d"]) + np.asarray(
+        reference.emitted_power["d_image"]
+    )
+    for name, got, want in (
+        ("S", result.s.values, reference.s.values),
+        ("port waves", result.port_waves, waves),
+        ("emitted power", result.emitted_power["d"], power),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(got),
+            np.asarray(want),
+            rtol=RTOL,
+            atol=RTOL * np.max(np.abs(np.asarray(want))),
+            err_msg=f"mixed {name}: max relative discrepancy "
+            f"{_discrepancy(got, want):.2e}",
+        )
+    assert {n: dict(m.walls) for n, m in result.port_modes.items()} == {
+        "p1": {"x": "PMC"},
+        "p2": {"x": "PMC"},
+    }
+
+
+def test_v3_plate_excite_subsets_serve_one_column_per_excited_port(cut_plates):
     model = split_plate_model(cut_plates["half"], (BOTH_X,), dipole=PLATE_POINT)
     reference = cut_plates["reference"]
     result = gfem.solve(
@@ -400,7 +445,7 @@ def test_v3_excite_subsets_serve_one_column_per_excited_port(cut_plates):
     )
 
 
-def test_v3_the_skipped_mode_warning_is_given_once_on_the_full_ranks(cut_plates):
+def test_v3_plate_skipped_mode_warning_is_given_once_on_the_full_ranks(cut_plates):
     ports = [gfem.WavePort("p1", "port1", mode=2), gfem.WavePort("p2", "port2")]
     model = gfem.Model(
         cut_plates["half"],
@@ -410,7 +455,11 @@ def test_v3_the_skipped_mode_warning_is_given_once_on_the_full_ranks(cut_plates)
         symmetry_planes=(BOTH_X,),
     )
     with pytest.warns(gfem.SkippedPortModeWarning, match="skips mode 1") as caught:
-        gfem.solve(model, gfem.Driven(F[1], excite=("p2",)), options=OPTIONS)
+        result = gfem.solve(model, gfem.Driven(F[1], excite=("p2",)), options=OPTIONS)
+    # mode 2 of the full port is the lowest odd mode: the PEC sector's first
+    assert result.port_modes["p1"].mode == 2
+    assert dict(result.port_modes["p1"].walls) == {"x": "PEC"}
+    assert dict(result.port_modes["p2"].walls) == {"x": "PMC"}
     skipped = [w for w in caught if issubclass(w.category, gfem.SkippedPortModeWarning)]
     # one warning, on the user's line: the sectors give none
     assert len(skipped) == 1
@@ -460,7 +509,7 @@ def test_v8_adaptive_split_matches_uniform_and_reports_the_union_of_samples(
     assert uniform.sweep.sampled_frequencies == GRID
 
 
-def test_v8_given_samples_are_replayed_by_every_sector(cut_plates):
+def test_v8_adaptive_plate_given_samples_are_replayed_by_every_sector(cut_plates):
     model = split_plate_model(cut_plates["half"], (BOTH_X,), dipole=PLATE_POINT)
     sources = [cut_plates["dipole"]]
     samples = (GRID[0], GRID[4], GRID[-1])
