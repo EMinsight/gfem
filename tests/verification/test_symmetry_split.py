@@ -383,9 +383,11 @@ def test_v3_mixed_plate_split_x_and_fixed_y_reads_the_full_plate_with_the_image(
 ):
     # a fixed PEC plane stands for the device with the source and its image
     # through a PEC wall: at D - y, the normal moment kept and the tangential
-    # ones reversed (the field is odd, as the wall's tangential E is zero); S
-    # does not read the sources, the waves and the emitted power are the two
-    # columns' sum
+    # ones reversed (the field is odd, as the wall's tangential E is zero). S
+    # does not read the sources and the waves of the two columns add. The
+    # emitted power is not compared: each column of the reference is its own
+    # solve, so the cross term between the dipole and its image is not in it
+    # (the power of the plain split is checked by the other V3 cases).
     x, y, z = PLATE_POINT
     image = gfem.ElectricDipole(
         "d_image",
@@ -405,13 +407,9 @@ def test_v3_mixed_plate_split_x_and_fixed_y_reads_the_full_plate_with_the_image(
         model, gfem.Driven(F, sources=[cut_plates["dipole"]]), options=OPTIONS
     )
     waves = np.asarray(reference.port_waves).sum(axis=2, keepdims=True)
-    power = np.asarray(reference.emitted_power["d"]) + np.asarray(
-        reference.emitted_power["d_image"]
-    )
     for name, got, want in (
         ("S", result.s.values, reference.s.values),
         ("port waves", result.port_waves, waves),
-        ("emitted power", result.emitted_power["d"], power),
     ):
         np.testing.assert_allclose(
             np.asarray(got),
