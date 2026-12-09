@@ -246,14 +246,25 @@ def principal_permittivity(
     ``(n, 3)`` values and ``(n, 3, 3)`` axes (rows ``a_k``) for the
     tetrahedra of ``regions`` (`anisotropic_regions`), in their material's
     `axes` order (the coordinate axes when ``None``); zero elsewhere, so
-    ``sum_k values[:, k] a_k a_k^T`` is ``Re eps_r`` on those tetrahedra.
+    ``sum_k values[:, k] a_k a_k^T`` is ``Re eps_r`` on those tetrahedra
+    (eps_inf of a permittivity law entry, as `gfem._engine.eigen.real_eps`
+    holds there).
     """
     mesh = model.mesh
     values = np.zeros((len(mesh.volume_elements), 3))
     axes = np.zeros((len(mesh.volume_elements), 3, 3))
     for region in regions:
         material = model.materials[region]
-        if isinstance(material, Material):
+        if isinstance(material, Material) and _is_law_tuple(material.eps_r):
+            # a law entry holds its eps_inf, as the mass piece does: the mode
+            # energy weighs it with the entry's energy permittivity
+            value = np.array(
+                [
+                    float(e.eps_inf) if isinstance(e, PermittivityLaw) else float(e)
+                    for e in material.eps_r
+                ]
+            )
+        elif isinstance(material, Material):
             value = np.real(np.asarray(material.eps_r, complex))
         else:
             value = np.real(np.asarray(field_principal_values(material, "eps_r")))
