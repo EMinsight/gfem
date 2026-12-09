@@ -282,8 +282,15 @@ def test_a_transient_loop_takes_its_t0_operator_from_the_pool(brick, records):
     assert [d[-1] for d in designs] == ["held"] * 3
     gfem.release_memory()
     plain = _transient(brick, NO_POOL)
+    # the pooled T0 solve runs on a refactorized handle, the plain one on a
+    # fresh factorization: rslab's numeric factorizations of equal values may
+    # differ in the last bits, so not bitwise. The
+    # difference is a few u of the largest entry (u = 1.1e-16; seen at 1e-15
+    # relative); the tolerance is 1e-12 of it, a conditioning margin of about
+    # 10^3 over that on this few-hundred-DOF brick.
     for a, b in zip(pooled, plain, strict=True):
-        assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
+        for x, y in zip(a, b, strict=True):
+            np.testing.assert_allclose(x, y, rtol=0, atol=1e-12 * np.abs(y).max())
 
 
 def test_the_gate_stays_closed_for_a_stepping_handle_above_the_floor(
