@@ -79,7 +79,8 @@ def test_sources_off_plane_split_power_equals_the_full_box(
     model = source_box_model(mesh, planes)
     got = _power(model, _dipole())
     assert full_power[0] > 0.0
-    # measured relative discrepancy recorded on the first run of this test
+    # passes at RTOL; the harness reports only pass/fail, so the margin below
+    # 1e-8 is not measured, only the derivation above
     np.testing.assert_allclose(
         got, full_power, rtol=RTOL, atol=RTOL * np.max(np.abs(full_power))
     )
