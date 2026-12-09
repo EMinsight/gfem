@@ -115,7 +115,11 @@ def test_a_lossless_law_tuple_mode_is_the_frozen_tensors_at_its_frequency(mesh):
     assert abs(got - f) < 1e-12 * f
     # the energies of a lossless mode weigh the axes with eps_W, not with the
     # frozen eps: only the totals of the shares agree
-    assert abs(sum(result.bulk_participation.values()).real[0] - 1.0) < 1e-10
+    # (the shares are per-region sums of one energy array over its total, so
+    # they add to 1 up to summation order: at most n_tet * eps = a few 1e-14
+    # on this few-hundred-tetrahedron mesh, bounded here by 1e-13; the solve
+    # residual does not enter, the same mode amplitude scales every share)
+    assert abs(sum(result.bulk_participation.values()).real[0] - 1.0) < 1e-13
 
 
 def test_equal_lossy_laws_on_oblique_axes_give_the_scalar_laws_mode(mesh):

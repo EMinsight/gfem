@@ -639,6 +639,19 @@ def law_axis_scale(
     return out
 
 
+def tensor_law_tetrahedra(model: Model) -> np.ndarray:
+    """``(n,)`` bool (gfem order): the tetrahedra holding a tensor of laws.
+
+    The membership is structural (a law axis is there), whatever the factors
+    of `law_axis_scale` happen to be.
+    """
+    out = np.zeros(len(model.mesh.tetrahedra), bool)
+    for lr in dispersion.law_regions(model):
+        if lr.axis is not None:
+            out[model.mesh.elements(lr.region)] = True
+    return out
+
+
 def scale_per_tetrahedron(model: Model, factors: dict[str, float]) -> np.ndarray:
     """`law_scale`'s ``factors`` per tetrahedron (gfem order), 1 elsewhere."""
     mesh = model.mesh

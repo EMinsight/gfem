@@ -276,10 +276,11 @@ class PortSection:
         )
 
     def eps_at(self, frequency: float) -> tuple[np.ndarray, np.ndarray]:
-        """``(eps_tt, eps_nn)`` with each law's permittivity at ``frequency`` (Hz).
+        r"""``(eps_tt, eps_nn)`` with each law's permittivity at ``frequency`` (Hz).
 
-        eps_inf + chi(omega) on the law triangles (isotropic; chi along its
-        axis only, for a law per axis), the stored values elsewhere.
+        :math:`\varepsilon_\infty + \chi(\omega)` on the law triangles
+        (isotropic; $\chi$ along its axis only, for a law per axis), the stored
+        values elsewhere.
         Non-finite on a lossless pole (`check_frequencies`).
         """
         if not self.laws:
@@ -1021,8 +1022,8 @@ def _laws(model: Model, tets: np.ndarray, frame: np.ndarray, port: WavePort):
     (``None`` for an isotropic law).
 
     Raises:
-        ValueError: A law per axis with no principal axis along the port
-            normal.
+        ValueError: A law axis neither along the port normal nor in the port
+            plane.
     """
     mesh = model.mesh
     names = mesh._region_names()  # noqa: SLF001
@@ -1051,11 +1052,29 @@ def _laws(model: Model, tets: np.ndarray, frame: np.ndarray, port: WavePort):
                     if material.axes is None
                     else np.asarray(material.axes, float)[k]
                 )
-                tt, nn = _in_frame(np.outer(a, a), frame, port, region, "eps_r")
+                local = frame @ np.outer(a, a) @ frame.T
+                # a unit projector: its largest entry is at least 1/3, so the
+                # same 1e-9 relative cut as `_in_frame` reads as absolute
+                if np.abs(local[:2, 2]).max() > 1e-9:
+                    raise ValueError(_oblique_law_axis(port, region, k))
+                tt, nn = local[:2, :2], local[2, 2]
                 laws.append((region, entry))
                 axes.append(k)
                 blocks.append((tt, float(nn)))
     return tuple(laws), index, tuple(axes), tuple(blocks)
+
+
+def _oblique_law_axis(port: WavePort, region: str, k: int) -> str:
+    """The refusal of a law axis that is neither along the normal nor in the plane."""
+    return (
+        f"WavePort {port.name!r}: region {region!r}, axis {k} holds a "
+        "permittivity law but lies neither along the port normal nor in the "
+        "port plane (tangential-normal coupling). Each principal axis holding "
+        "a law must lie along the port normal or in the port plane: a law "
+        "parameter of one oblique axis breaks the block structure of the port "
+        "mode problem. Equal laws (the ordinary axes of a uniaxial crystal) do "
+        "not lift this: choose `axes` with one of them along the port normal."
+    )
 
 
 def _permittivity(material: Material) -> tuple[np.ndarray, str]:
@@ -1069,11 +1088,11 @@ def _permittivity(material: Material) -> tuple[np.ndarray, str]:
         return float(eps_r.eps_inf) * np.eye(3, dtype=complex), "eps_r"
     if _is_law_tuple(eps_r):
         # eps_inf of a law entry, the number of a constant one, along each axis
-        values = tuple(
-            float(e.eps_inf) if isinstance(e, PermittivityLaw) else float(e)
-            for e in eps_r
-        )
-        return principal_tensor(values, material.axes).astype(complex), "eps_r"
+        from gfem._engine.dispersion import principal_eps_inf  # lazy: engine
+
+        return principal_tensor(principal_eps_inf(material), material.axes).astype(
+            complex
+        ), "eps_r"
     # tan_delta alone can make the lossy permittivity a tensor
     return lossy_permittivity(material), "tan_delta" if np.ndim(eps_r) == 0 else "eps_r"
 

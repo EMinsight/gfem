@@ -734,7 +734,7 @@ def owned(cot: SectionCotangents, section: PortSection) -> SectionCotangents:
     out = dataclasses.replace(cot)
     index = section.law_index
     if index is not None and len(section.laws):
-        # number entries of a law tuple are static aux data, not pytree
+        # number entries of a tuple of laws are static aux data, not pytree
         # leaves: no eps cotangent of theirs is needed either
         rows = np.asarray(index) >= 0
         out.eps_tt = np.where(rows[:, None, None], 0.0, cot.eps_tt)

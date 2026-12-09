@@ -140,6 +140,7 @@ from gfem._engine.eigen import (
     principal_energy,
     projector,
     scale_per_tetrahedron,
+    tensor_law_tetrahedra,
 )
 from gfem._engine.fields import dof_shape, fe_space, one_process_dofs, rank_piece
 from gfem._engine.input_kinds import input_role
@@ -1164,7 +1165,7 @@ class EigenmodeRule:
                     # permittivity: the region's energy is their sum, not the
                     # eps_inf tensor's form times one factor
                     per_axis *= axis_factor
-                    tensor = np.any(axis_factor != 1.0, axis=1)
+                    tensor = tensor_law_tetrahedra(model)
                     per_tet[tensor] = per_axis[tensor].sum(axis=1)
             volume, regions, axes = self._volume_energies(mesh, per_tet, per_axis)
             # the full device's energy: the meshed volume and sheets count their
