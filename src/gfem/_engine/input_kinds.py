@@ -27,11 +27,37 @@ __all__ = [
     "is_background_kind",
     "is_port_offset",
     "is_thermal_value",
+    "law_axis",
+    "law_kind_key",
+    "law_parameter",
 ]
 
 #: The input kinds of a model's background stack planes.
 BACKGROUND_INTERFACES_KIND = ("model", "background", "interfaces")
 BACKGROUND_GROUND_KIND = ("model", "background", "ground")
+
+
+def law_axis(kind: tuple) -> int | None:
+    """The principal axis of a ``"law"`` kind of a tensor of laws, else ``None``.
+
+    The kind of a law's parameter is ``("law", region, *parameter)``, and of
+    a tensor of laws ``("law", region, ("axis", k), *parameter)``: the axis
+    slot sits after the region, which stays ``kind[1]``.
+    """
+    slot = kind[2] if len(kind) > 2 else None
+    if isinstance(slot, tuple) and slot[0] == "axis":
+        return int(slot[1])
+    return None
+
+
+def law_parameter(kind: tuple) -> tuple:
+    """The parameter of a ``"law"`` kind: ``("eps_inf",)`` or ``(index, name)``."""
+    return tuple(kind[2:]) if law_axis(kind) is None else tuple(kind[3:])
+
+
+def law_kind_key(kind: tuple) -> tuple[str, int | None]:
+    """``(region, axis)`` of a ``"law"`` kind, as `LawRegion.key` gives it."""
+    return (kind[1], law_axis(kind))
 
 
 def is_background_kind(kind: tuple) -> bool:

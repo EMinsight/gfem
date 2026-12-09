@@ -50,7 +50,9 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _is_law_tuple,
     inside_fitted_range,
+    principal_tensor,
     refractive_index,
 )
 from gfem._text import hertz, hertz_band
@@ -93,33 +95,93 @@ _TWO_PI = 2 * math.pi
 
 @dataclasses.dataclass(frozen=True)
 class LawRegion:
-    """A region whose material has a permittivity law.
+    r"""A region (and principal axis) whose material has a permittivity law.
+
+    A `Material` whose ``eps_r`` is one law gives one entry, ``axis`` and
+    ``projector`` ``None``. One whose ``eps_r`` is three principal values
+    (laws or numbers) gives one entry per axis holding a law, in axis order
+    (an entry per axis, never one per distinct law, so each is its own
+    gradient key): the law's susceptibility acts along that axis only, with
+    the projector :math:`a_k a_k^\mathsf{T}` in the global frame.
 
     Attributes:
         region: The volume region.
-        law: Its law.
+        law: Its law (that of the axis, for a tensor).
         mask: Its tetrahedra on the solve domain, a boolean per gfem
             tetrahedron.
+        axis: The principal axis ``k`` holding ``law``; ``None`` for the one
+            law of an isotropic region.
+        projector: :math:`a_k a_k^\mathsf{T}`, ``(3, 3)``, in the global
+            frame; ``None`` for the one law of an isotropic region.
     """
 
     region: str
     law: PermittivityLaw
     mask: np.ndarray = dataclasses.field(compare=False)
+    axis: int | None = None
+    projector: np.ndarray | None = dataclasses.field(default=None, compare=False)
+
+    @property
+    def key(self) -> tuple[str, int | None]:
+        """``(region, axis)``: what a gradient kind, a term and a piece match on."""
+        return (self.region, self.axis)
+
+    @property
+    def where(self) -> str:
+        """``region 'ln'``, or ``region 'ln', axis 2``: how a message names it."""
+        if self.axis is None:
+            return f"region {self.region!r}"
+        return f"region {self.region!r}, axis {self.axis}"
+
+
+def tensor_laws(material: Any) -> bool:
+    """Whether ``material`` has a permittivity law per principal axis."""
+    return isinstance(material, Material) and _is_law_tuple(material.eps_r)
+
+
+def _projector(material: Material, k: int) -> np.ndarray:
+    r""":math:`a_k a_k^\mathsf{T}` of ``material``'s principal axis ``k``."""
+    a = np.eye(3)[k] if material.axes is None else np.asarray(material.axes, float)[k]
+    return np.outer(a, a)
 
 
 def law_regions(model: Model) -> tuple[LawRegion, ...]:
-    """The model's law regions, in ``model.materials`` order."""
+    """The model's law regions, in ``model.materials`` order.
+
+    One entry per law, and per axis holding a law for a tensor of laws
+    (`LawRegion`).
+    """
     mesh = model.mesh
     active = model._domain.active  # noqa: SLF001
     out = []
     for region, material in model.materials.items():
-        if isinstance(material, Material) and isinstance(
-            material.eps_r, PermittivityLaw
-        ):
-            mask = np.zeros(len(mesh.volume_elements), bool)
-            mask[mesh.elements(region)] = True
-            out.append(LawRegion(region, material.eps_r, mask & active))
+        if not isinstance(material, Material):
+            continue
+        scalar = isinstance(material.eps_r, PermittivityLaw)
+        if not scalar and not tensor_laws(material):
+            continue
+        mask = np.zeros(len(mesh.volume_elements), bool)
+        mask[mesh.elements(region)] = True
+        mask &= active
+        if scalar:
+            out.append(LawRegion(region, material.eps_r, mask))
+            continue
+        out.extend(
+            LawRegion(region, entry, mask, k, _projector(material, k))
+            for k, entry in enumerate(material.eps_r)  # ty: ignore[invalid-argument-type]
+            if isinstance(entry, PermittivityLaw)
+        )
     return tuple(out)
+
+
+def principal_eps_inf(material: Material) -> np.ndarray:
+    """eps_inf of a law entry, or the number, per principal axis, ``(3,)``."""
+    return np.array(
+        [
+            float(e.eps_inf) if isinstance(e, PermittivityLaw) else float(e)
+            for e in material.eps_r  # ty: ignore[not-iterable]
+        ]
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -281,33 +343,57 @@ def blend_parts(br: BlendRegion) -> list[BlendPart]:
 
 
 def high_frequency_eps(model: Model) -> np.ndarray:
-    """`gfem._engine.coefficients.lossy_eps` with eps_inf on the law regions.
+    r"""`gfem._engine.coefficients.lossy_eps` with eps_inf on the law regions.
 
     The value of the shared mass piece: a law's frequency
     dependence is its susceptibility piece. A law blend's region holds its
-    eps_inf limit (`blend_mass`).
+    eps_inf limit (`blend_mass`). A tensor of laws holds
+    :math:`\sum_k v_k a_k a_k^\mathsf{T}`, with :math:`v_k` the eps_inf of a
+    law entry or the number of a constant one.
     """
     eps = lossy_eps(model, law=0.0)
-    values = [(lr.mask, float(lr.law.eps_inf)) for lr in law_regions(model)]
+    values = [
+        (lr.mask, float(lr.law.eps_inf)) for lr in law_regions(model) if lr.axis is None
+    ]
     values += [(br.mask, blend_mass(br)[0][br.mask]) for br in blend_regions(model)]
     for mask, value in values:
         if eps.ndim == 1:
             eps[mask] = value
         else:
             eps[mask] = np.multiply.outer(value, np.eye(3))
+    for mask, material in _tensor_materials(model):
+        eps[mask] = principal_tensor(principal_eps_inf(material), material.axes)
     return eps
+
+
+def _tensor_materials(model: Model) -> list[tuple[np.ndarray, Material]]:
+    """``(mask, material)`` of each region holding a tensor of laws."""
+    mesh = model.mesh
+    active = model._domain.active  # noqa: SLF001
+    out = []
+    for region, material in model.materials.items():
+        if isinstance(material, Material) and _is_law_tuple(material.eps_r):
+            mask = np.zeros(len(mesh.volume_elements), bool)
+            mask[mesh.elements(region)] = True
+            out.append((mask & active, material))
+    return out
 
 
 def eps_at(model: Model, omega: complex) -> np.ndarray:
     """The complex relative permittivity per tetrahedron at ``omega`` (rad/s).
 
     ``eps_r (1 - i tan_delta)`` off the law regions (`lossy_eps`'s shape),
-    eps_inf + chi(omega) on them, and a law blend's permittivity at that
-    frequency on its region. The conductivity is not included. ``omega``
+    eps_inf + chi(omega) on them (``(n, 3, 3)``, a susceptibility per
+    principal axis, for a tensor of laws), and a law blend's permittivity at
+    that frequency on its region. The conductivity is not included. ``omega``
     may be complex (the analytic continuation).
     """
     eps = high_frequency_eps(model).astype(complex)
-    chis = [(lr.mask, susceptibility(lr.law, omega)) for lr in law_regions(model)]
+    chis = [
+        (lr.mask, susceptibility(lr.law, omega))
+        for lr in law_regions(model)
+        if lr.axis is None
+    ]
     for br in blend_regions(model):
         chi = sum((p.c * p.chi(omega) for p in blend_parts(br)), np.zeros(len(br.rho)))
         chis.append((br.mask, chi[br.mask]))
@@ -316,6 +402,10 @@ def eps_at(model: Model, omega: complex) -> np.ndarray:
             eps[mask] += chi
         else:
             eps[mask] += np.multiply.outer(chi, np.eye(3))
+    for lr in law_regions(model):
+        if lr.projector is not None:
+            # the axis's susceptibility acts along that axis only
+            eps[lr.mask] += susceptibility(lr.law, omega) * lr.projector
     return eps
 
 
@@ -337,19 +427,27 @@ def check_static(model: Model) -> None:
     """
     refuse_blends(model, "the Electrostatic problem", static=True)
     for region, material in model.materials.items():
-        if not (
-            isinstance(material, Material)
-            and isinstance(material.eps_r, PermittivityLaw)
-        ):
+        if not isinstance(material, Material):
             continue
-        if any(isinstance(t, Drude) for t in material.eps_r.terms):
-            name = material.name or region
-            raise ValueError(
-                f"Material {name!r} (region {region!r}) has a Drude term, and a "
-                "Drude metal has no static permittivity: it conducts at zero "
-                "frequency. In an electrostatic model, make it a terminal or a "
-                "PEC surface."
-            )
+        if isinstance(material.eps_r, PermittivityLaw):
+            laws = [(material.eps_r, "")]
+        elif _is_law_tuple(material.eps_r):
+            laws = [
+                (e, f", axis {k}")
+                for k, e in enumerate(material.eps_r)
+                if isinstance(e, PermittivityLaw)
+            ]
+        else:
+            continue
+        for law, axis in laws:
+            if any(isinstance(t, Drude) for t in law.terms):
+                name = material.name or region
+                raise ValueError(
+                    f"Material {name!r} (region {region!r}{axis}) has a Drude "
+                    "term, and a Drude metal has no static permittivity: it "
+                    "conducts at zero frequency. In an electrostatic model, make "
+                    "it a terminal or a PEC surface."
+                )
 
 
 #: The remedy of every refusal of a law blend.
@@ -411,13 +509,32 @@ def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
     )
 
 
+def static_principal(material: Material) -> np.ndarray:
+    """The real static permittivity per principal axis of a tensor of laws, ``(3,)``.
+
+    ``law_k(0)`` of a law entry, the number of a constant one: a constant
+    `Material` set to these values reads the same to the bit.
+
+    Raises:
+        ValueError: An entry has a Drude term (`check_static`).
+    """
+    return np.array(
+        [
+            float(np.real(complex(e(0.0)))) if isinstance(e, PermittivityLaw) else e
+            for e in material.eps_r  # ty: ignore[not-iterable]
+        ]
+    )
+
+
 def static_eps(model: Model) -> np.ndarray:
     """The real static permittivity per tetrahedron, ``(n,)``.
 
     `gfem._engine.coefficients.element_values`'s real ``eps_r`` off the law
     regions; ``law(0)`` on them, eps_inf + the strengths of the Lorentz,
     Debye and Djordjevic-Sarkar terms, evaluated by the law itself so a
-    constant `Material` set to ``law(0)`` reads the same value to the bit.
+    constant `Material` set to ``law(0)`` reads the same value to the bit. A
+    tensor of laws has no one value: its tetrahedra hold a placeholder
+    (`static_principal` gives its principal values).
 
     Raises:
         ValueError: A law has a Drude term (`check_static`).
@@ -708,6 +825,8 @@ def resonance_seeds(model: Model, frequencies: Sequence[float]) -> list[int]:
         if isinstance(material, Material):
             if isinstance(material.eps_r, PermittivityLaw):
                 laws.append(material.eps_r)
+            elif _is_law_tuple(material.eps_r):
+                laws.extend(e for e in material.eps_r if isinstance(e, PermittivityLaw))
         elif isinstance(material, MaterialField) and material.blend_ends is not None:
             laws.extend(
                 end
@@ -791,13 +910,15 @@ def _check_law_frequencies(
                         f"Driven frequency {f:g} Hz lies on the resonance of "
                         f"law.terms[{index}] ({type(term).__name__}, damping = "
                         f"{float(getattr(term, 'damping', 0.0)):g} Hz) of the "
-                        f"permittivity law of region {lr.region!r}: its "
+                        f"permittivity law of {lr.where}: its "
                         "permittivity is infinite there. Give the term a damping, "
                         "or leave this frequency out."
                     )
             surfaces = behind.get(lr.region, ())
             if not surfaces:
                 continue
+            if lr.axis is not None:
+                raise _tensor_absorbing(lr, surfaces[0])
             value = float(lr.law.eps_inf) + susceptibility(lr.law, 2 * math.pi * f).real
             if not value > 0:
                 raise ValueError(
@@ -808,6 +929,29 @@ def _check_law_frequencies(
                     "metal with a dielectric or air layer and put the boundary "
                     "there."
                 )
+
+
+def _tensor_absorbing(lr: LawRegion, surface: str) -> ValueError:
+    """The refusal of an `Absorbing` face on a region with a law per axis."""
+    return ValueError(
+        f"The Absorbing surface {surface!r} lies on region {lr.region!r}, whose "
+        "eps_r holds a permittivity law per principal axis: the face's "
+        "admittance is not affine in frequency for a tensor. Put a constant "
+        "isotropic layer between the region and the boundary."
+    )
+
+
+def refuse_tensor_absorbing(model: Model) -> None:
+    """Raise for an `Absorbing` face on a region holding a law per principal axis.
+
+    Raises:
+        ValueError: An absorbing surface has a face on such a region.
+    """
+    regions = [lr for lr in law_regions(model) if lr.axis is not None]
+    behind = absorbing_surfaces(model, regions)
+    for lr in regions:
+        if lr.region in behind:
+            raise _tensor_absorbing(lr, behind[lr.region][0])
 
 
 def _fitted_laws(
@@ -829,7 +973,13 @@ def _fitted_laws(
             continue
         if isinstance(material, Material):
             name = f" ({material.name})" if material.name else ""
-            found.append((region, f"region {region!r}{name}", material.eps_r))
+            if _is_law_tuple(material.eps_r):
+                found.extend(
+                    (f"{region}:axis {k}", f"region {region!r}{name}, axis {k}", e)
+                    for k, e in enumerate(material.eps_r)
+                )
+            else:
+                found.append((region, f"region {region!r}{name}", material.eps_r))
         elif isinstance(material, MaterialField) and material.blend_ends is not None:
             ends = material.blend_ends
             for which, end in (("void", ends.void), ("solid", ends.solid)):
@@ -1068,7 +1218,7 @@ def check_band(model: Model, frequency: float, what: str) -> None:
             shown = f"{eps:.3g}" if cmath.isfinite(eps) else "infinite"
             raise ValueError(
                 f"Eigenmode's {what} {hertz(frequency)} lies in the unresolved band "
-                f"of region {lr.region!r}: its permittivity law gives eps = {shown} "
+                f"of {lr.where}: its permittivity law gives eps = {shown} "
                 f"there, near {nearest_term(lr.law, frequency)}, and k0 Re "
                 f"sqrt(eps) h_max = {value:.3g} > pi (h_max = {h * 1e3:.3g} mm, the "
                 "region's longest edge): its wavelength is shorter than two "
@@ -1130,7 +1280,7 @@ def check_energy(
             raise _mpi.agreed(
                 ValueError(
                     f"The {what} {hertz(frequency)} has {name} = {value:.3g} <= 0 "
-                    f"in region {lr.region!r}, near "
+                    f"in {lr.where}, near "
                     f"{nearest_term(lr.law, frequency)}: {_LOSS_DOMINATES}, {remedy}"
                 )
             )
@@ -1184,7 +1334,7 @@ def check_estimator_frequencies(model: Model, frequencies: Iterable[float]) -> N
             # relative to eps_inf: a computed zero is a rounding residual
             if abs(eps) <= _ZERO * max(1.0, abs(float(lr.law.eps_inf))):
                 raise ValueError(
-                    f"The permittivity law of region {lr.region!r} gives |eps| = 0 "
+                    f"The permittivity law of {lr.where} gives |eps| = 0 "
                     f"at {f / 1e9:g} GHz ({f:g} Hz): the flux recovery of the "
                     "error estimate has no weight there. Leave this frequency out "
                     "of the estimated sweep, or estimate at a nearby one."
