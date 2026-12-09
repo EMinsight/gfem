@@ -201,10 +201,11 @@ def test_pardiso_comes_before_rslab(built, monkeypatch):
     assert isinstance(handle._factors, direct.PardisoFactors)
 
 
+@pytest.mark.usefixtures("ngsolve_threads")
 def test_the_solver_follows_the_task_managers_thread_count(built):
     op, space = _operator(built, "complex_symmetric")
     B = _loads(space.ndof, True)
-    saved_ngs, saved_rslab = ngs.GetNumThreads(), rs.threads()
+    saved_rslab = rs.threads()
     try:
         ngs.SetNumThreads(3)
         with ngs.TaskManager():
@@ -222,22 +223,18 @@ def test_the_solver_follows_the_task_managers_thread_count(built):
         inside.refactorize(_operator(built, "complex_symmetric", shift=2j)[0])
         assert rs.threads() == 3
     finally:
-        ngs.SetNumThreads(saved_ngs)
         rs.set_threads(saved_rslab)
 
 
+@pytest.mark.usefixtures("ngsolve_threads")
 def test_threaded_and_serial_solves_agree_to_round_off(built):
     # threaded solves sum in a run-dependent order: round-off, not bitwise
     op, space = _operator(built, "complex_symmetric")
     B = _loads(space.ndof, True)
-    saved = ngs.GetNumThreads()
-    try:
-        ngs.SetNumThreads(3)
-        with ngs.TaskManager():
-            threaded = _handle(op, "complex_symmetric")
-        serial = _handle(op, "complex_symmetric")
-    finally:
-        ngs.SetNumThreads(saved)
+    ngs.SetNumThreads(3)
+    with ngs.TaskManager():
+        threaded = _handle(op, "complex_symmetric")
+    serial = _handle(op, "complex_symmetric")
     X, Y = threaded.solve(B), serial.solve(B)
     tol = _tolerance(serial, space.ndof)
     assert np.linalg.norm(X - Y) <= tol * np.linalg.norm(Y)
@@ -267,3 +264,64 @@ def test_an_all_free_operator_is_factored_without_projecting_it():
     # margin of 100 (the matrix is well conditioned: shift of modulus 2.2)
     residual = np.abs(A @ X - B).max()
     assert residual <= 100 * U * np.abs(A).sum(axis=1).max() * np.abs(X).max()
+
+
+@pytest.mark.parametrize("kind", ["real", "general"])
+def test_the_bytes_count_what_stays_resident_after_a_release(built, kind):
+    op, _space = _operator(built, kind)
+    handle = _handle(op, kind)
+    solver = handle._solver
+    symbolic = int(solver._gfem_symbolic.heap_bytes)
+    # the free-DOF block the inverse copies (the operator has fixed DOFs)
+    inner = direct.host_bytes(solver.GetInnerMatrix())
+    assert symbolic > 0
+    assert inner > 0
+    assert handle.factor_bytes == int(solver._gfem_numeric.heap_bytes)
+    factors = handle._factors
+    assert factors.nbytes == handle.factor_bytes + symbolic + inner
+    handle.release_factors()
+    assert handle.factor_bytes == 0
+    assert factors.nbytes == symbolic + inner
+
+
+def test_a_failing_factorization_leaves_no_stale_factor(built):
+    op, _space = _operator(built, "real")
+    handle = _handle(op, "real")
+    solver = handle._solver
+    assert solver._gfem_numeric is not None
+
+    class Failing:
+        def factor(self, _matrix):
+            raise RuntimeError("numerically rank-deficient")
+
+    solver._gfem_symbolic = Failing()
+    with pytest.raises(RuntimeError, match="rank-deficient"):
+        solver.Factor()
+    assert solver._gfem_numeric is None
+
+
+def test_rslab_logs_go_to_the_gfem_logger_not_stderr(caplog, capfd):
+    import scipy.sparse as sp
+
+    from gfem._linalg.superlu import SparseFactor
+
+    # rslab's default level (warning) is silent on a healthy factorization, so
+    # ask it for debug messages to see where they go
+    rs.set_log_level("debug")
+    try:
+        with caplog.at_level("DEBUG", logger="gfem.rslab"):
+            SparseFactor(sp.csr_array(np.diag([1.0, 2.0, 3.0])))
+    finally:
+        rs.set_log_level("warning")
+    assert any(r.name == "gfem.rslab" for r in caplog.records)
+    assert capfd.readouterr().err == ""
+
+
+def test_the_thread_count_is_written_only_when_it_differs(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rs, "set_threads", calls.append)
+    monkeypatch.setattr(rs, "threads", lambda: 3)
+    rslab.set_threads(3)
+    assert calls == []
+    rslab.set_threads(2)
+    assert calls == [2]

@@ -1,15 +1,15 @@
 r"""rslab's direct factorization as an NGSolve inverse type (the ``rslab`` extra).
 
-rslab is a supernodal multifrontal LDL^T / LU factorization with a nested
-dissection ordering, in a pure wheel set (macOS arm64, Linux aarch64 and
-Windows included). Without MKL it is gfem's ``direct`` backend: it factors
+rslab is a supernodal multifrontal :math:`\mathrm{LDL}^T` / LU factorization
+with a nested dissection ordering, in compiled wheels for the supported
+platforms. Without MKL it is gfem's ``direct`` backend: it factors
 the 3D curl-curl matrices several times faster than NGSolve's sparse Cholesky
 in a fraction of its memory, and a general operator orders of magnitude faster
 than UMFPACK. MKL PARDISO stays first where it is installed
 (`gfem._linalg.pardiso`).
 
 gfem registers two NGSolve inverse types (`SYMMETRIC`, for :math:`A^T = A`,
-LDL^T; `GENERAL`, LU), so a direct handle keeps one path:
+:math:`\mathrm{LDL}^T`; `GENERAL`, LU), so a direct handle keeps one path:
 ``matrix.Inverse(freedofs, inverse=name)``, ``Update()`` refactorizes, and
 ``.T`` is the transposed solve. NGSolve does not tell a Python inverse
 whether its matrix is symmetric, so the operator's symmetry is the name that
@@ -17,7 +17,7 @@ was asked for. ``Analyze`` runs rslab's symbolic analysis of the free-DOF
 matrix once; every ``Factor`` runs the numeric factorization on that plan (the
 values change, the pattern does not).
 
-The LDL^T analysis reads the values too: a row whose diagonal fails
+The :math:`\mathrm{LDL}^T` analysis reads the values too: a row whose diagonal fails
 Bunch-Kaufman's 1x1 test against its largest off-diagonal entry,
 :math:`|a_{zz}| < \alpha \max_j |a_{zj}|`, is paired with that entry's
 column, and the pair is ordered as one vertex and pivoted in one supernode.
@@ -29,18 +29,21 @@ give equal bits.
 
 rslab's default is a cap of 4 threads. A handle runs on the thread count of
 the TaskManager it was analysed in (at least 1), set with
-``rslab.set_threads`` before every rslab call: the setting is process-wide,
-and another handle or library may have changed it since.
+``rslab.set_threads`` before every rslab call (written only where it differs:
+the setting is process-wide, and another handle or library may have changed
+it since). rslab's log messages go to the ``gfem.rslab`` logger (`route_logs`).
 
 `RslabFactors` is the handle's `Factors` adapter: the model ratio and floor
 come from the factor's nonzeros (as sparse Cholesky's from ``nze``, which a
-Python inverse lacks), the bytes from the factor's heap, and `release` drops
-the numeric factor and keeps the analysis.
+Python inverse lacks), the bytes from the heaps of the numeric factor, of the
+analysis and of the inverse's free-DOF matrix copy, and `release` drops the
+numeric factor and keeps the other two.
 """
 
 from __future__ import annotations
 
 import functools
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -49,13 +52,25 @@ import numpy as np
 import scipy.sparse as sp
 
 from gfem._linalg import Symmetry
-from gfem._linalg.base import equals_its_transpose
+from gfem._linalg.base import equals_its_transpose, host_bytes
 from gfem._linalg.factor_reuse import CHOLESKY_FLOOR_NONZEROS, cholesky_ratio
 
-#: The inverse name of gfem's rslab LDL^T (:math:`A^T = A`).
+#: The inverse name of gfem's rslab :math:`\mathrm{LDL}^T` (:math:`A^T = A`).
 SYMMETRIC = "gfem_rslab"
 #: The inverse name of gfem's rslab LU, for a general operator.
 GENERAL = "gfem_rslab_general"
+
+
+_LOG = logging.getLogger("gfem.rslab")
+
+#: rslab's lowercase level names on the standard logging levels.
+_LEVELS = {
+    "trace": logging.DEBUG,
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+}
 
 
 @functools.cache
@@ -66,6 +81,33 @@ def rslab_available() -> bool:
     except ImportError:
         return False
     return True
+
+
+@functools.cache
+def route_logs() -> None:
+    """Send rslab's log messages to the ``gfem.rslab`` logger, once.
+
+    rslab writes to stderr by default; its messages then follow gfem's logging
+    configuration (`gfem.log`), and a user who enabled none sees nothing raw.
+    """
+    import rslab
+
+    def sink(level: str, message: str) -> None:
+        _LOG.log(_LEVELS.get(level.lower(), logging.WARNING), "%s", message)
+
+    rslab.set_log_sink(sink)
+
+
+def set_threads(count: int) -> None:
+    """Set rslab's thread count to ``count`` if it is not that already.
+
+    The setting is process-wide and costs more than a small solve, so it is
+    written only when it differs.
+    """
+    import rslab
+
+    if rslab.threads() != count:
+        rslab.set_threads(count)
 
 
 def rslab_inverse(symmetry: Symmetry, *, is_complex: bool) -> str | None:
@@ -88,6 +130,8 @@ def _register() -> None:
     """Register gfem's rslab inverse types with NGSolve, once."""
     import rslab
 
+    route_logs()
+
     class GfemRslab(ngs.la.SparseFactorizationInterface):
         """rslab's analysis and factorization of the free-DOF matrix."""
 
@@ -106,16 +150,20 @@ def _register() -> None:
 
         def Analyze(self) -> None:  # noqa: N802 - NGSolve's name
             self._gfem_threads = max(1, ngs.GetNumThreads())
-            rslab.set_threads(self._gfem_threads)
+            set_threads(self._gfem_threads)
             self._gfem_symbolic = rslab.analyze(self._csr(), path=self.path)
             self._gfem_numeric = None
 
         def Factor(self) -> None:  # noqa: N802 - NGSolve's name
-            rslab.set_threads(self._gfem_threads)
+            set_threads(self._gfem_threads)
+            # the old numeric factor goes first: it must not stay resident while
+            # the new one is built, and a failing factorization must not leave
+            # it solving the old values
+            self._gfem_numeric = None
             self._gfem_numeric = self._gfem_symbolic.factor(self._csr())
 
         def Solve(self, b: Any, sol: Any) -> None:  # noqa: N802 - NGSolve's name
-            rslab.set_threads(self._gfem_threads)
+            set_threads(self._gfem_threads)
             sol.FV().NumPy()[:] = self._gfem_numeric.solve(b.FV().NumPy())
 
         def SolveTrans(self, b: Any, sol: Any) -> None:  # noqa: N802 - NGSolve's name
@@ -123,11 +171,11 @@ def _register() -> None:
                 # A^T = A
                 self.Solve(b, sol)
                 return
-            rslab.set_threads(self._gfem_threads)
+            set_threads(self._gfem_threads)
             sol.FV().NumPy()[:] = self._gfem_numeric.solve_transpose(b.FV().NumPy())
 
     class GfemRslabLdlt(GfemRslab):
-        """LDL^T, for :math:`A^T = A`: reads the lower triangle."""
+        r""":math:`\mathrm{LDL}^T`, for :math:`A^T = A`: reads the lower triangle."""
 
         path = "ldlt"
 
@@ -151,11 +199,17 @@ class RslabFactors:
     Holds no lock: its handle calls it under its own.
     """
 
-    def __init__(self, inverse: Any, free: int, *, refine: bool = False) -> None:
-        """Hold ``inverse``, factored on ``free`` DOFs.
+    def __init__(
+        self, inverse: Any, free: int, *, refine: bool = False, owns_inner: bool = False
+    ) -> None:
+        r"""Hold ``inverse``, factored on ``free`` DOFs.
 
         ``refine`` marks factors whose solves a direct handle refines
-        (`gfem._linalg.direct.refine_column`): the LDL^T ones.
+        (`gfem._linalg.direct.refine_column`): the :math:`\mathrm{LDL}^T` ones.
+        ``owns_inner`` says the inverse holds its own copy of the free-DOF
+        matrix (a matrix with constrained DOFs; with every DOF free it is the
+        matrix itself, already counted by its owner), which stays resident
+        after `release`.
         """
         #: The inverse a solve applies.
         self.inverse = inverse
@@ -164,6 +218,7 @@ class RslabFactors:
         #: until `new_values` factorizes again.
         self.released = False
         self._free = free
+        self._owns_inner = owns_inner
         self._nonzeros = float(inverse._gfem_symbolic.factor_nnz)  # noqa: SLF001
 
     def model_ratio(self) -> float:
@@ -187,11 +242,14 @@ class RslabFactors:
 
     @property
     def nbytes(self) -> int:
-        """Host memory of the numeric factor (its heap), in bytes; 0 released."""
-        numeric = self.inverse._gfem_numeric  # noqa: SLF001
-        return 0 if numeric is None else int(numeric.heap_bytes)
+        """Host memory held, in bytes: numeric heap, analysis heap, inner matrix."""
+        resident = int(self.inverse._gfem_symbolic.heap_bytes)  # noqa: SLF001
+        if self._owns_inner:
+            resident += host_bytes(self.inverse.GetInnerMatrix())
+        return resident + self.factor_bytes
 
     @property
     def factor_bytes(self) -> int:
-        """The bytes of `nbytes` that `release` frees: all of them."""
-        return self.nbytes
+        """The numeric factor's heap, in bytes: what `release` frees; 0 released."""
+        numeric = self.inverse._gfem_numeric  # noqa: SLF001
+        return 0 if numeric is None else int(numeric.heap_bytes)

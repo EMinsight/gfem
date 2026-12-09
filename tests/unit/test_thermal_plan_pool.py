@@ -20,8 +20,8 @@ import gfem
 from gfem._engine import cache
 from gfem._linalg.direct import DirectHandle, UpdateFactors
 from gfem._linalg.factor_reuse import AmortizedRule
-from gfem._linalg.pardiso import PardisoFactors
-from gfem._linalg.rslab import RslabFactors
+from gfem._linalg.pardiso import PardisoFactors, pardiso_available
+from gfem._linalg.rslab import RslabFactors, rslab_available
 
 LOGGER = "gfem.solver"
 W, D = 2.0, 1.0
@@ -298,9 +298,17 @@ def test_a_transient_loop_takes_its_t0_operator_from_the_pool(brick, records):
     # differ by at most twice their sum: 2 * 17 * 2 kappa u = 4.9e-11 of the largest
     # entry (seen: 1e-15).
     tolerance = 2 * 17 * 2 * 6.5e3 * 2.0**-53
+    # PARDISO's and the sparse Cholesky's runs are the same operations either way:
+    # bitwise, as before rslab
+    rslab_is_the_backend = rslab_available() and not pardiso_available()
     for a, b in zip(pooled, plain, strict=True):
         for x, y in zip(a, b, strict=True):
-            np.testing.assert_allclose(x, y, rtol=0, atol=tolerance * np.abs(y).max())
+            if rslab_is_the_backend:
+                np.testing.assert_allclose(
+                    x, y, rtol=0, atol=tolerance * np.abs(y).max()
+                )
+            else:
+                assert np.array_equal(x, y)
 
 
 def test_the_gate_stays_closed_for_a_stepping_handle_above_the_floor(
