@@ -4,7 +4,7 @@
 
 Free-space scattering:
 
-- **Symmetry planes.** `gfem.SymmetryPlane(axis, wall, position=)` declares up to three mirror planes on a `gfem.Model` (`symmetry_planes=`): the mesh holds one side, the plane carries a PEC or PMC wall (region `symmetry_x`, `symmetry_y` or `symmetry_z`), and gfem checks the symmetry. `gfem.Driven`, `gfem.Eigenmode` and `gfem.PortMode` report the full device's S, powers, energies, cross sections, optical force, far field, emitted power and Purcell factor, and fields unfold in `Field.at`, `gfem.sample`, the plots and export (`unfold=True`, cell data `image`). Other problems refuse planes: `model.replace(symmetry_planes=())` ({doc}`../recipes/cross-sections`).
+- **Symmetry planes.** `gfem.SymmetryPlane` and `Model(symmetry_planes=...)` mesh one side of a mirror-symmetric device; outputs are the full device's and fields unfold on export ({doc}`../recipes/cross-sections`).
 - **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, `source_fields=False`) and gradients by their current, position and the mesh nodes ({doc}`../recipes/line-and-surface-currents`).
 - **Incident fields: reciprocity, parameters, files.** An incident field's port waves come by reciprocity under `source_fields=False`; `gfem.IncidentField(..., parameters=...)` carries numbers `jax.grad` traces; `IncidentField.tabulate` saves it as a `gfem.TabulatedIncidentField` that jobs, result bundles and the solve cache accept ({doc}`../recipes/incident-fields`).
 
