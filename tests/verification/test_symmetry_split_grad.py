@@ -1,6 +1,6 @@
-"""Gradients through a split solve against the full mirrored device.
+r"""Gradients through a split solve against the full mirrored device.
 
-The loss is the transmission $|S[p1{\\sim}z, p1]|^2$ of a plate cut at its middle
+The loss is the transmission $|S[p1{\sim}z, p1]|^2$ of a plate cut at its middle
 by a "both" plane, as a function of the block's relative permittivity (scaled by
 one number, the design variable). The meshed port is imaged by the plane, so no
 plane cuts a port surface and no sector borrows a port coefficient. The full
