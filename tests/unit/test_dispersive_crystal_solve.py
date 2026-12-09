@@ -1,8 +1,9 @@
-"""Driven and electrostatic solves, and their gradients, on a dispersive crystal.
+"""Driven and electrostatic solves, energies and gradients on a dispersive crystal.
 
 `eps_r` is three principal values (laws or numbers) along `axes`. The mass
 piece holds the per-axis eps_inf tensor, and each law entry is its own
-susceptibility piece with the coefficient mask times a_k a_k^T. The line is a
+susceptibility piece with the coefficient mask times a_k a_k^T. The electric
+energy weighs each axis with its own entry's Brillouin weight. The line is a
 3 x 2 x 1 mm parallel-plate line with lumped ports at both ends; its 1 mm
 "core" (x in [1, 2]) holds the crystal.
 """
@@ -215,26 +216,189 @@ def test_the_gradient_pytree_has_an_entry_for_each_law_entry(mesh):
     assert float(material.eps_r[0].eps_inf) != float(material.eps_r[2].eps_inf)
 
 
-def test_the_node_gradient_of_a_law_tuple_model_matches_differences(mesh):
+def _face_move(mesh, x):
+    """1 mm along +x on the nodes of the grid plane at ``x`` mm, 0 elsewhere.
+
+    The core's faces are grid planes: moving one resizes the crystal, a
+    first-order change of the answer. (The strip has no node inside, so a
+    move that keeps every outer face put moves no node at all.)
+    """
     nodes = np.asarray(mesh.nodes, float)
-    lo, hi = nodes.min(axis=0), nodes.max(axis=0)
-    u = (nodes - lo) / (hi - lo)
-    # a bump that is exactly zero on every outer face (u = 0 and u = 1), so
-    # the port faces stay put
-    bump = np.prod(4 * u * (1 - u), axis=1)
-    shift = jnp.asarray(bump[:, None] * np.array([0.3, 0.2, 0.1]))
+    face = np.isclose(nodes[:, 0], x * 1e-3, rtol=0, atol=1e-12)
+    assert face.sum() == 4
+    return jnp.asarray(np.where(face[:, None], np.array([1e-3, 0.0, 0.0]), 0.0))
+
+
+def _moved(mesh, shift, t):
     treedef = jax.tree_util.tree_structure(mesh)
-    x0 = jnp.asarray(mesh.nodes)
+    return jax.tree_util.tree_unflatten(treedef, [jnp.asarray(mesh.nodes) + t * shift])
+
+
+def test_the_node_gradient_of_a_law_tuple_model_matches_differences(mesh):
+    # the core's face at x = 2 mm moves by t mm: the crystal widens
+    shift = _face_move(mesh, 2.0)
     model0 = _model(mesh, gfem.Material(eps_r=(SELLMEIER[0], LOSSY, 9.0), axes=AXES))
 
     def objective(t):
-        moved = jax.tree_util.tree_unflatten(treedef, [x0 + t * shift])
-        result = _solve(model0.replace(mesh=moved))
+        result = _solve(model0.replace(mesh=_moved(mesh, shift, t)))
         return jnp.sum(jnp.abs(result.s.values[:, 1, 0]) ** 2)
 
-    # the node moves are at most 0.3 mm on a 1 mm cell: the response is smooth
-    # on a scale of ~0.5 (truncation h^4 J'''''/30 below 1e-8 at h = 5e-3)
-    assert_gradient_matches(objective, 0.0, [np.ones(())], step=5e-3)
+    j0 = float(objective(0.0))
+    grad = float(jax.grad(objective)(0.0))
+    step = 2e-2
+    # |S21|^2 is of order 1 (0.84) with a slope of 0.052 per mm of widening.
+    # Round-off: separate direct solves differ by up to ~1e-12 relative
+    # (thread counts, summation order), so a difference holds up to
+    # 1.5e-12 |J| / h of noise, 6e-11 at h = 0.02: the gradient must stand
+    # far above it, or the check below compares noise with noise
+    noise = 1.5e-12 * abs(j0) / step
+    assert abs(grad) > 1e6 * noise
+    # truncation h^4 J'''''/30, measured relative to the gradient: 9.8e-7 at
+    # h = 0.1, 6.0e-8 at 0.05, 1.5e-9 at 0.02 (the h^4 law); at h = 0.02 it
+    # and the round-off (1.2e-9 relative) sit near 1e-9, far below the 1e-6
+    # gate
+    assert_gradient_matches(objective, 0.0, [np.ones(())], step=step)
+
+
+# --- electric energy ------------------------------------------------------------------
+
+
+def _field(model):
+    problem = gfem.Driven(frequency=[FREQUENCY], excite="p1", keep_fields=True)
+    return gfem.solve(model, problem, options=OPTIONS).e_field(FREQUENCY)
+
+
+def _tilted():
+    """Rows of Rz(0.5) Ry(0.6) Rx(0.7): each axis has a z part of 0.5 or more.
+
+    The line's field is mostly along z, and `AXES`' second axis lies in the
+    xy plane: the energy along it is ~1e-5 of the others' (measured), so it
+    would check nothing.
+    """
+    rx = np.array(
+        [[1, 0, 0], [0, np.cos(0.7), -np.sin(0.7)], [0, np.sin(0.7), np.cos(0.7)]]
+    )
+    m = np.asarray(_rotation(0.5, 0.6)).T @ rx
+    return tuple(tuple(float(x) for x in row) for row in m.T)
+
+
+TILTED = _tilted()
+
+
+@pytest.fixture(scope="module")
+def field(mesh):
+    """A field of the line, read below in models that differ in the core only."""
+    return _field(_model(mesh, gfem.Material(eps_r=LOSSY)))
+
+
+def _energy(field, mesh, core):
+    return gfem.electric_energy(field, model=_model(mesh, core))
+
+
+def _brillouin(law):
+    r"""Re d(omega eps)/d omega of a lossless one-pole law at `FREQUENCY`, by hand.
+
+    :math:`\varepsilon = \varepsilon_\infty + \Delta f_0^2 / (f_0^2 - f^2)` and
+    :math:`f \varepsilon' = 2 \Delta f^2 f_0^2 / (f_0^2 - f^2)^2`.
+    """
+    (term,) = law.terms
+    assert term.damping == 0
+    f, f0, delta = FREQUENCY, term.resonance_frequency, term.delta_eps
+    gap = f0**2 - f**2
+    return law.eps_inf + delta * f0**2 / gap + 2 * delta * f**2 * f0**2 / gap**2
+
+
+def _axis_energies(field, mesh):
+    """The core's |a_k . E|^2 energies, from constant crystals along `TILTED`.
+
+    The energy is linear in the principal values: raising axis k from 1 to 2
+    adds that axis's energy.
+    """
+    one = float(_energy(field, mesh, gfem.Material(eps_r=1.0))["core"])
+    out = []
+    for k in range(3):
+        values = [1.0, 1.0, 1.0]
+        values[k] = 2.0
+        core = gfem.Material(eps_r=tuple(values), axes=TILTED, name=f"axis {k}")
+        out.append(float(_energy(field, mesh, core)["core"]) - one)
+    return np.array(out)
+
+
+def test_the_energy_of_equal_laws_on_oblique_axes_is_the_scalar_law_s(mesh, field):
+    scalar = _energy(field, mesh, gfem.Material(eps_r=LOSSY))
+    tensor = _energy(
+        field, mesh, gfem.Material(eps_r=(LOSSY, LOSSY, LOSSY), axes=TILTED)
+    )
+    assert float(scalar["core"]) > 0
+    # Round-off of one region's energy: its tetrahedra (6 in the core, 12
+    # around) of ~15 quadrature points each sum positive terms, ~(15 + n)
+    # eps = 5e-15 relative; the three projectors sum to the identity to a few
+    # eps. The gate 1e-13 is 20x that (measured 4.4e-16 core, 0 dielectric,
+    # whose scalar and tensor coefficients are different float operations)
+    np.testing.assert_allclose(tensor["core"], scalar["core"], rtol=1e-13)
+    np.testing.assert_allclose(tensor["dielectric"], scalar["dielectric"], rtol=1e-13)
+
+
+def test_the_energy_of_a_crystal_sums_each_axis_s_brillouin_weight(mesh, field):
+    entries = (SELLMEIER[0], 9.0, SELLMEIER[2])
+    got = _energy(field, mesh, gfem.Material(eps_r=entries, axes=TILTED))
+    axes = _axis_energies(field, mesh)
+    weights = np.array([_brillouin(SELLMEIER[0]), 9.0, _brillouin(SELLMEIER[2])])
+    # distinct weights: one factor of the eps_inf tensor cannot give this sum
+    assert np.ptp(weights) > 1
+    # each axis energy (0.28 to 0.40 of the eps = 1 energy) is a difference
+    # of two energies 4.5x it at most, each 5e-15 relative off (above): ~5e-14
+    # each, ~1e-13 in the weighted sum; the gate 1e-12 is 10x that (measured
+    # 6.7e-16). The dielectric as in the test above
+    np.testing.assert_allclose(got["core"], weights @ axes, rtol=1e-12)
+    plain = _energy(field, mesh, gfem.Material(eps_r=1.0))
+    np.testing.assert_allclose(got["dielectric"], plain["dielectric"], rtol=1e-13)
+
+
+def test_the_energy_gradient_reaches_each_axis_s_law(mesh, field):
+    model = _model(mesh, gfem.Material(eps_r=(SELLMEIER[0], 9.0, LOSSY), axes=TILTED))
+    grads = jax.grad(lambda m: gfem.electric_energy(field, model=m)["core"])(model)
+    entries = grads.materials["core"].eps_r
+    axes = _axis_energies(field, mesh)
+    # Re d(omega eps)/d omega moves one for one with eps_inf: the derivative
+    # is the axis's energy, up to the round-off of _axis_energies'
+    # differences (5e-14, above; measured 6.7e-16)
+    np.testing.assert_allclose(float(entries[0].eps_inf), axes[0], rtol=1e-12)
+    np.testing.assert_allclose(float(entries[2].eps_inf), axes[2], rtol=1e-12)
+
+
+def test_the_crystal_energy_is_quadratic_in_the_field(mesh, field):
+    model = _model(mesh, gfem.Material(eps_r=(SELLMEIER[0], 9.0, LOSSY), axes=TILTED))
+
+    def energy(scale):
+        scaled = dataclasses.replace(field, coefficients=scale * field.coefficients)
+        return gfem.electric_energy(scaled, model=model)["core"]
+
+    # an exact identity of the field cotangent: the cotangent applies each
+    # part's form (a matrix-free product) where the energy integrates element
+    # by element, two float paths each ~5e-15 relative off (above)
+    np.testing.assert_allclose(
+        float(jax.grad(energy)(1.0)), 2 * float(energy(1.0)), rtol=1e-12
+    )
+
+
+def test_the_node_gradient_of_a_crystal_s_energy_matches_differences(mesh):
+    shift = _face_move(mesh, 2.0)
+    model0 = _model(mesh, gfem.Material(eps_r=(SELLMEIER[0], LOSSY, 9.0), axes=TILTED))
+    scale = float(gfem.electric_energy(_field(model0), model=model0)["core"])
+
+    def objective(t):
+        model = model0.replace(mesh=_moved(mesh, shift, t))
+        return gfem.electric_energy(_field(model), model=model)["core"] / scale
+
+    grad = float(jax.grad(objective)(0.0))
+    step = 2e-2
+    # the core's energy over its value at t = 0: order 1, slope 0.84. Noise
+    # 1.5e-12 / h as in the S-parameter node test above. Truncation,
+    # measured relative to the gradient: 1.8e-6 at h = 0.1, 1.2e-7 at 0.05,
+    # 3.0e-9 at 0.02 (the h^4 law), far below the 1e-6 gate at h = 0.02
+    assert abs(grad) > 1e6 * 1.5e-12 / step
+    assert_gradient_matches(objective, 0.0, [np.ones(())], step=step)
 
 
 # --- electrostatic -------------------------------------------------------------------
