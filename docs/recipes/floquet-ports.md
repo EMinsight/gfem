@@ -77,7 +77,7 @@ Order $(m, n)$ has in-plane wave vector
 $\boldsymbol{\kappa} = \mathbf{k}_t + m \mathbf{b}_1 + n \mathbf{b}_2$, with
 $\mathbf{b}_i$ the reciprocal vectors of the face's pairs.
 {py:meth}`gfem.Model.propagating_orders` lists the orders behind a face before
-you declare any port:
+any port:
 
 ```python
 grating = gfem.Model(
@@ -151,9 +151,12 @@ plt.show()
   `propagating` and angles ({py:obj}`gfem.DiffractionOrderResult`).
 - A propagating order with no port is absorbed but missing from S:
   {py:obj}`gfem.UnrequestedOrderWarning` names it.
-- Evanescent orders need no port: gfem keeps those reaching the face with over
-  `SolverOptions.floquet_order_tolerance` (1e-4) of their amplitude;
-  {py:obj}`gfem.FloquetOrderCapWarning` names the remedy.
+- Evanescent orders need no port: gfem models those returning above
+  `SolverOptions.floquet_order_tolerance` (1e-4), fewer the farther the face
+  sits. For the propagating orders alone put it at
+  $d \ge \ln(1/\mathrm{tol})/(2\alpha_1)$ ({ref}`why <floquet-face-distance>`).
+  Read the count in `result.modelled_orders` or the INFO line under
+  `gfem.log.enable()`; {py:obj}`gfem.FloquetOrderCapWarning` names the remedy.
 
 ## Oblique incidence and a fixed angle across a band
 
@@ -328,13 +331,11 @@ k_te = uniaxial.bloch_wave_vector(
 - **Power balance.** For a lossless cell the efficiencies of every propagating
   order on both faces add up to 1 per excited column;
   `gfem.diffraction.power_balance` refuses an undeclared order.
-- **Reciprocity.** A reversed wave takes order $(m, n)$ to $(-m, -n)$:
-  $S_{p\leftarrow q}(\mathbf{k}) = \sigma_p \sigma_q S_{-q\leftarrow -p}(-\mathbf{k})$,
-  with $\sigma = -1$ for an order with $\boldsymbol{\kappa} \neq 0$, else $+1$, and
-  $-p$ the port of the opposite order on the same face. The plain transpose
-  does not hold ({doc}`metagrating tutorial <../tutorials/metagrating>`).
-- **Moving a face.** Moving an open face and growing `offset` by the same
-  distance leaves S unchanged.
+- **Reciprocity.** The signed form holds, not the plain transpose
+  ({doc}`../plane-waves-and-floquet-orders`):
+  $S_{p\leftarrow q}(\mathbf{k}) = \sigma_p \sigma_q S_{-q\leftarrow -p}(-\mathbf{k})$.
+- **Moving a face.** Moving an open face and growing `offset` equally leaves
+  S unchanged.
 
 ## Limits
 
@@ -343,7 +344,9 @@ k_te = uniaxial.bloch_wave_vector(
   (`Background`) or not; anything else raises `NotImplementedError`.
   `effective_medium` and `cell_response` refuse all but a plain medium
   (`cell_response` reads lossless layers).
-- **Two pairs.** Model a 1D grating as a thin cell, paired along the lines too.
+- **Two pairs.** Model a 1D grating as the slab `gfem.Mesh.from_gmsh_cross_section`
+  reads, its `front` and `back` faces paired too; conical incidence is the wave
+  vector's component along the slab.
 - **Which problems.** The uniform driven sweep, on `direct` or `bddc_gmres`,
   and `Eigenmode` ({doc}`../modes-and-ports`); the adaptive sweep, PETSc, GPU,
   MPI and refinement raise.

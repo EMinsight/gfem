@@ -40,7 +40,9 @@ def test_material_defaults_are_vacuum_and_thermal_properties_are_reserved():
     ],
 )
 def test_material_rejects_active_media(kwargs, word):
-    with pytest.raises(ValueError, match="passive") as err:
+    # a permittivity or permeability <= 0 is a range limit, a loss < 0 is active
+    match = "must be > 0" if word in ("eps_r", "mu_r") else "not passive"
+    with pytest.raises(ValueError, match=match) as err:
         gfem.Material(**kwargs)
     assert word in str(err.value)
 
@@ -394,6 +396,12 @@ def test_a_degenerate_eigenspace_takes_the_projected_coordinate_axes():
         np.testing.assert_allclose(m.axes, expected, atol=1e-12)
 
 
+_METAL = (
+    "A permittivity with a real part <= 0 (a metal or plasma below its plasma "
+    "frequency) depends on frequency"
+)
+
+
 def _message(**kwargs):
     with pytest.raises(ValueError) as err:
         gfem.Material(**kwargs)
@@ -461,20 +469,98 @@ def test_a_material_s_matrices_share_one_set_of_principal_axes():
     np.testing.assert_allclose(_tensor(m.conductivity, m.axes), sigma, atol=1e-12)
 
 
+def test_a_constant_metal_is_refused_with_the_law_that_replaces_it():
+    metal = (
+        _METAL + ": give it as a law, e.g. eps_r=gfem.PermittivityLaw.drude("
+        "{v}, frequency=f), which equals {v} at the frequency f (Hz)."
+    )
+    assert _message(eps_r=-20, name="gold") == (
+        "Material 'gold': eps_r=-20 but a constant eps_r must be > 0. "
+        + metal.format(v="-20")
+    )
+    assert _message(eps_r=-20 - 1.5j, name="gold") == (
+        "Material 'gold': eps_r=(-20-1.5j) but a constant eps_r must be real "
+        "and > 0. " + metal.format(v="(-20-1.5j)")
+    )
+    assert _message(mu_r=-1.0) == (
+        "Material: mu_r=-1.0 but a constant mu_r must be > 0; a negative "
+        "permeability is not supported."
+    )
+    assert _message(mu_r=(1.0, -1.0, 2.0)) == (
+        "Material: mu_r has principal value -1.0 (along axis 2) but every "
+        "principal value of a constant mu_r must be > 0; a negative "
+        "permeability is not supported."
+    )
+    assert _message(tan_delta=-0.1) == (
+        "Material is not passive: tan_delta=-0.1 but tan_delta must be >= 0. "
+        "A passive medium has losses (tan_delta, conductivity) >= 0."
+    )
+    with pytest.raises(ValueError) as err:
+        gfem.MaterialField(eps_r=np.array([-20 - 1.5j]))
+    assert str(err.value) == (
+        "MaterialField: eps_r=(-20-1.5j) but a MaterialField eps_r must have a "
+        "real part > 0. " + _METAL + ": give the metal's region a Material "
+        "with eps_r=gfem.PermittivityLaw.drude((-20-1.5j), frequency=f), which "
+        "equals (-20-1.5j) at the frequency f (Hz), or blend it into a design "
+        'with gfem.MaterialField.interpolate(density, void, solid, scheme="index").'
+    )
+    with pytest.raises(ValueError) as err:
+        gfem.MaterialField(eps_r=np.array([3 + 0.3j]))
+    assert str(err.value) == (
+        "MaterialField is not passive: eps_r=(3+0.3j) has a positive imaginary "
+        "part, a gain; under e^{+iωt} a lossy eps_r has Im eps_r <= 0 (see "
+        "gfem.conventions)."
+    )
+    with pytest.raises(ValueError) as err:
+        gfem.MaterialField(mu_r=np.array([-1.0]))
+    assert str(err.value) == (
+        "MaterialField: mu_r=-1.0 but a MaterialField mu_r must have a real "
+        "part > 0; a negative permeability is not supported."
+    )
+
+
+def test_a_gain_is_a_gain_whatever_its_real_part():
+    # Im > 0 gets the gain text even beside Re <= 0, so the drude remedy is
+    # never offered for a value that drude itself refuses.
+    gain = (
+        "{o} is not passive: eps_r=(-20+1.5j) has a positive imaginary part, "
+        "a gain; under e^{{+iωt}} a lossy eps_r has Im eps_r <= 0 (see "
+        "gfem.conventions)."
+    )
+    assert _message(eps_r=-20 + 1.5j) == gain.format(o="Material")
+    assert _message(eps_r=-20 + 1.5j, name="gold") == gain.format(o="Material 'gold'")
+    with pytest.raises(ValueError) as err:
+        gfem.MaterialField(eps_r=np.array([-20 + 1.5j]))
+    assert str(err.value) == gain.format(o="MaterialField")
+
+
+def test_the_remedy_the_refusal_names_runs():
+    text = _message(eps_r=-20)
+    snippet = text.split("e.g. ")[1].split(", which")[0]  # eps_r=gfem....drude(...)
+    f = 2e14
+    m = gfem.Material(
+        **eval(  # noqa: S307 - the snippet is the library's own message
+            f"dict({snippet.replace('frequency=f', f'frequency={f}')})"
+        )
+    )
+    # one-term closed form is exact to a few ulp of |eps| = 20
+    assert complex(m.eps_r(f)) == pytest.approx(-20, abs=1e-12)
+
+
 def test_passivity_is_checked_per_principal_value():
     assert _message(conductivity=(1.0, -1.0, 0.0), name="x") == (
         "Material 'x' is not passive: conductivity has principal value -1.0 "
         "(along axis 2) but every principal value of conductivity must be >= 0. "
-        "A passive medium has eps_r > 0, mu_r > 0 and losses (tan_delta, "
-        "conductivity) >= 0."
+        "A passive medium has losses (tan_delta, conductivity) >= 0."
     )
     axes = np.array([[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
     # the eigenvector of -1 lies closest to x, so it is axis 1, signed +x
     assert _message(eps_r=axes.T @ np.diag([2.0, -1.0, 3.0]) @ axes) == (
-        "Material is not passive: eps_r has principal value -1.0 (along axis "
-        "(0.8, -0.6, 0.0)) but every principal value of eps_r must be > 0. A "
-        "passive medium has eps_r > 0, mu_r > 0 and losses (tan_delta, "
-        "conductivity) >= 0."
+        "Material: eps_r has principal value -1.0 (along axis (0.8, -0.6, 0.0)) "
+        "but every principal value of a constant eps_r must be > 0. "
+        + _METAL
+        + " and is given as a gfem.PermittivityLaw, which is isotropic: "
+        "anisotropic metals and hyperbolic media are not supported."
     )
     wire = gfem.Material(conductivity=(0.0, 0.0, 1.0))  # conducts along z only
     assert wire.conductivity == (0.0, 0.0, 1.0)
@@ -545,9 +631,9 @@ def test_material_field_values_are_float64_one_per_element():
 
 
 def test_material_field_rejects_active_concrete_values():
-    with pytest.raises(ValueError, match="passive"):
+    with pytest.raises(ValueError, match="real part > 0"):
         gfem.MaterialField(eps_r=jnp.array([1.0, -1.0]))
-    with pytest.raises(ValueError, match="passive"):
+    with pytest.raises(ValueError, match="not passive"):
         # e^{+iwt}: a lossy permittivity has a negative imaginary part
         gfem.MaterialField(eps_r=jnp.array([4.0 + 0.1j]))
     assert gfem.MaterialField(eps_r=jnp.array([4.0 - 0.1j])).eps_r.dtype == (
@@ -681,11 +767,11 @@ def test_material_field_shape_rules_with_and_without_axes():
 
 
 def test_material_field_passivity_is_checked_per_principal_value():
-    with pytest.raises(ValueError, match="passive"):
+    with pytest.raises(ValueError, match="real part > 0"):
         gfem.MaterialField(eps_r=jnp.array([[2.0, 3.0, -1.0]]), axes=TILTED)
     with pytest.raises(ValueError, match="passive"):
         gfem.MaterialField(conductivity=jnp.array([0.0, -1.0, 0.0]), axes=TILTED)
-    with pytest.raises(ValueError, match="negative imaginary part"):
+    with pytest.raises(ValueError, match="a gain"):
         gfem.MaterialField(eps_r=jnp.array([2.0, 3.0 + 0.1j, 4.0]), axes=TILTED)
     lossy = gfem.MaterialField(eps_r=jnp.array([2.0, 3.0 - 0.1j, 4.0]), axes=TILTED)
     assert lossy.eps_r.dtype == jnp.complex128
@@ -861,10 +947,10 @@ def _one(n, value, rest=3.0):
 _BAD_TRACED = {
     "eps_r nan, direct": ("eps_r", "must be finite", np.nan, "direct"),
     "eps_r nan, auto": ("eps_r", "must be finite", np.nan, "auto"),
-    "eps_r negative": ("eps_r", "is not passive", -2.0, "direct"),
-    "eps_r zero": ("eps_r", "is not passive", 0.0, "direct"),
+    "eps_r negative": ("eps_r", "must have a real part > 0", -2.0, "direct"),
+    "eps_r zero": ("eps_r", "must have a real part > 0", 0.0, "direct"),
     "eps_r gain": ("eps_r", "is not passive", 3.0, "direct"),
-    "mu_r negative": ("mu_r", "is not passive", -1.0, "direct"),
+    "mu_r negative": ("mu_r", "must have a real part > 0", -1.0, "direct"),
     "tan_delta negative": ("tan_delta", "is not passive", -0.1, "direct"),
     "conductivity negative": ("conductivity", "is not passive", -1.0, "direct"),
     "conductivity inf": ("conductivity", "must be finite", np.inf, "direct"),
@@ -913,7 +999,9 @@ def test_a_traced_negative_permittivity_behind_an_absorbing_wall_raises(
     p[behind] = -2.0
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
-        with pytest.raises(Exception, match=r"is not passive.*region 'dielectric'"):
+        with pytest.raises(
+            Exception, match=r"must have a real part > 0.*region 'dielectric'"
+        ):
             _traced_value_and_grad(model, lambda p: gfem.MaterialField(eps_r=p), p)
 
 

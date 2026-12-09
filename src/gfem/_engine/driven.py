@@ -1506,6 +1506,9 @@ class DrivenRule:
         orders = _floquet_prepass(
             model, problem, self.options, self._order_grid(), self.excite
         )
+        if not (self._k_traced or self._medium_traced or self._planes_traced):
+            # a table that follows a traced value is built from placeholders
+            _floquet.log_modelled_orders(orders, self.options.floquet_order_tolerance)
         if self._plane_values_traced and not any(
             t.face.stack is not None for t in orders.values()
         ):

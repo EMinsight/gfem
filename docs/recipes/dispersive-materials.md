@@ -1,14 +1,13 @@
 # Dispersive materials
 
-Give a region a permittivity that follows Drude, Lorentz, Debye or
-Djordjevic-Sarkar terms, solve over a band, and differentiate through it. A
+Give a region a permittivity of Drude, Lorentz, Debye or
+Djordjevic-Sarkar terms, sweep a band and differentiate. A
 {term}`dispersive material` is a {py:obj}`gfem.Material` whose `eps_r` is a
-{term}`permittivity law`; every frequency of a sweep sees the law's own value.
+{term}`permittivity law`; each sweep frequency sees the law's own value.
 
 ## Write a law
 
-A law is a high-frequency permittivity `eps_inf` plus one or more
-{term}`dispersion terms <dispersion term>`. Every frequency is in Hz:
+A law is a high-frequency permittivity `eps_inf` plus one or more {term}`dispersion terms <dispersion term>`. Frequencies are in Hz:
 
 ```python
 import numpy as np
@@ -63,6 +62,10 @@ static = crystal.eps_r(0.0)  # the static permittivity, eps_inf + delta_eps
   {py:obj}`PermittivityLaw.djordjevic_sarkar <gfem.PermittivityLaw.djordjevic_sarkar>`
   fits `eps_inf` and one term to a permittivity and a loss tangent at one
   frequency.
+- **A metal at one frequency.**
+  {py:obj}`PermittivityLaw.drude <gfem.PermittivityLaw.drude>` equals `eps` at
+  `f`, then follows a Drude metal; tabulated $n, k$ give
+  $\varepsilon = (n - ik)^2$ under $e^{+i\omega t}$.
 - **A published fit.** Optics papers use $e^{-i\omega t}$, gfem
   $e^{+i\omega t}$: read `−i γ` as `+i γ` ({py:obj}`gfem.conventions`). Convert
   eV as $f = E / h$ and a relaxation time as $f = 1 / (2\pi \tau)$.
@@ -74,8 +77,8 @@ static = crystal.eps_r(0.0)  # the static permittivity, eps_inf + delta_eps
 ## Take a law from cited data
 
 A silicon nitride guide in oxide, with gold electrodes. Each
-{term}`library material` in {py:mod}`gfem.materials` returns a plain
-{py:obj}`gfem.Material` built from one cited source:
+{term}`library material` in {py:mod}`gfem.materials` is a plain
+{py:obj}`gfem.Material` from one cited source:
 
 ```python
 from scipy.constants import c
@@ -93,7 +96,7 @@ oxide_1550 = materials.silica(frequency=c / 1.55e-6)  # a constant, at 1.55 µm
 - **The fitted range.** A law holds over its {term}`fitted range`; a solve
   outside it warns `gfem.FittedRangeWarning` and runs on.
 - **No static or RF values.** Silica's law gives $\varepsilon_r(0) = 3.00$,
-  silicon nitride's 265: for electrostatic or RF models give a constant from
+  silicon nitride's 265: for electrostatic or RF models use a constant from
   your process.
 - **A constant at one frequency.** `frequency=` gives
   $\mathrm{Re}\,\varepsilon_r$ there, for the electro-optic and thermo-optic
@@ -104,7 +107,7 @@ oxide_1550 = materials.silica(frequency=c / 1.55e-6)  # a constant, at 1.55 µm
 
 ## A board over a wide band
 
-A microstrip filter on FR-4, swept from 1 to 20 GHz with the adaptive sweep.
+A microstrip filter on FR-4, swept from 1 to 20 GHz adaptively.
 `microstrip.msh` holds the substrate, a design region and a lumped port at each
 end:
 
@@ -137,7 +140,7 @@ n = len(mesh.elements("design"))
 value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 2.0))
 ```
 
-- The adaptive sweep needs no setting for a law or a blend
+- The adaptive sweep needs no setting for a law or blend
   ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, such
   as one of a library or fitted metal law or a blend's end, costs samples.
 - A grid frequency exactly on a lossless resonance raises `ValueError`.
@@ -164,7 +167,7 @@ blended = model.with_material("design", field)
   adaptive sweeps. It raises on other problems, behind an `Absorbing` face and
   on a wave port's face.
 
-The tutorial {doc}`../tutorials/metal-bend` optimizes a gold bend this way.
+{doc}`../tutorials/metal-bend` optimizes a gold bend this way.
 
 ## Which problems take a law
 
@@ -206,12 +209,12 @@ def loss(x):
 grad = jax.grad(loss)(jnp.array([4.0, 1.0]))  # by the strength and by f0 / f_ref
 ```
 
-- The derivative by a frequency comes per hertz, about 1e-11 against order-one
+- A frequency derivative is per hertz, about 1e-11 against order-one
   strengths: scale by `f_ref` or write `jnp.exp(log_f)`.
 - Driven S, kept fields, eigenfrequency and Q differentiate by the law, on both
   sweeps.
 
-What raises (the full list is on {doc}`../capabilities`):
+What raises ({doc}`../capabilities` lists all):
 
 - An eigenmode's participations, `q_port` and field by a law's numbers, and a
   periodic eigenmode by a law's numbers, raise `gfem.NonDifferentiableError`:
@@ -220,9 +223,8 @@ What raises (the full list is on {doc}`../capabilities`):
 
 ## Check your results
 
-- **Against a constant material.** At one frequency where
-  $\operatorname{Re} \varepsilon > 0$ a law region solves as a constant set to
-  the law's value there:
+- **Against a constant material.** Where $\operatorname{Re} \varepsilon > 0$, a
+  law region solves at one frequency as a constant set to the law's value there:
 
   ```python
   f0 = 5e9
@@ -246,15 +248,15 @@ How gfem itself is checked: {doc}`../verification`.
 - **Measured n and k.** Fit them with {py:obj}`gfem.fit_permittivity`
   ({doc}`fit-measured-data`).
 - **Outside the {term}`fitted range`** a solve warns `gfem.FittedRangeWarning`
-  with an accuracy nothing states.
+  with no stated accuracy.
 - **Eigenmodes near a resonance.** Where a lossy region's {term}`modal overlap`
   is above about 10 the first pass stops after 100 restarts and raises
   `gfem.EigenmodeConvergenceError` naming the region and term: move the
   target or find resonances from a `gfem.Driven` sweep.
 - **Crowded lossless branches.** A solve can return a mode one step farther
   than a nearer one: ask for more modes.
-- **The skin depth** is tens of nanometres at optical frequencies: refine at
-  the metal walls.
+- **The skin depth** is tens of nanometres at optical frequencies: refine at the
+  metal walls.
 - **A law may fill a perfectly matched layer** ({doc}`perfectly-matched-layer`); its stretch stays tuned to the vacuum wavenumber at the reference frequency, so a layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$.
 
 ## Next

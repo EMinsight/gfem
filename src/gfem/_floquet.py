@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import logging
 import math
 import warnings
 from collections.abc import Iterable, Sequence
@@ -1549,9 +1550,9 @@ def _rim_pairs(
             f"{lead}: its rim lies on one periodic pair ({pairs[min(met)].label}) "
             f"and on {listed}. In this version of gfem a Floquet port needs a cell "
             "periodic along both directions of its face: pair the two walls with "
-            "gfem.Periodic as well, keep the cell one element thick across them, "
-            "and give the wave vector no component along that pair. A 1D grating "
-            "is modelled this way."
+            "gfem.Periodic as well; one element across them is enough. A 1D "
+            "grating is modelled this way: read its section with "
+            "gfem.Mesh.from_gmsh_cross_section and pair 'front' with 'back'."
         )
     if lone or len(met) != 2:
         lone = lone or rim
@@ -2159,6 +2160,9 @@ def _distance(
     return float(np.abs((x[scatter] - origin) @ normal).min())
 
 
+_SOLVER_LOG = logging.getLogger("gfem.solver")
+
+
 # --- the order table -------------------------------------------------------------
 
 
@@ -2467,6 +2471,32 @@ def warn_order_cap(
                 + remedy
             ),
             stacklevel=3,
+        )
+
+
+def log_modelled_orders(table: dict[str, SurfaceOrders], tolerance: float) -> None:
+    r"""One INFO record per Floquet surface: how many orders it models, at what cost.
+
+    Each (order, polarization) is one rank-one correction and one solve column
+    per frequency, so :math:`2n` columns for the ``n`` orders of the table. The
+    record gives the face's distance :math:`d` from the nearest structure and
+    ``tolerance``, the two inputs of the truncation rule
+    :math:`e^{-2|\gamma|d} > \mathrm{tol}`. Silent unless ``gfem.solver`` is
+    enabled for INFO; called by the parent only, before assembly.
+    """
+    if not _SOLVER_LOG.isEnabledFor(logging.INFO):
+        return
+    for surface, surface_orders in table.items():
+        n = len(surface_orders.orders)
+        _SOLVER_LOG.info(
+            "Floquet surface %r: %d diffraction orders modelled (%d rank-one "
+            "corrections, one solve column each per frequency), %.3g m from the "
+            "nearest structure at floquet_order_tolerance=%g",
+            surface,
+            n,
+            2 * n,
+            surface_orders.face.distance,
+            tolerance,
         )
 
 

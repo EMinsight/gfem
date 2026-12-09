@@ -151,13 +151,16 @@ def _log(span: Span, seconds: float) -> None:
     at = "" if frequency is None else f" at {frequency / 1e9:g} GHz"
     of = "" if attrs["problem"] is None else f"{attrs['problem']} "
     on = "" if current.ranks == 1 else f" on rank {current.rank}"
+    ndof = attrs.get("ndof")
+    size = "" if ndof is None else f", {ndof} DOFs"
     LOGGER.info(
-        "%s%s%s%s: %.3g s",
+        "%s%s%s%s: %.3g s%s",
         of,
         span.phase,
         at,
         on,
         seconds,
+        size,
         extra={
             **attrs,
             "phase": span.phase,

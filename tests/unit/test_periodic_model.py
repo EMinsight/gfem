@@ -6,12 +6,14 @@ periodic pair each.
 """
 
 import json
+import warnings
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import periodic_cases as pc
 import pytest
+import scipy.constants as const
 import structured_meshes as sm
 
 import gfem
@@ -305,14 +307,79 @@ def test_triangulations_must_match(tmp_path):
         _model(mesh, [_x_pair()])
 
 
-def test_no_element_touches_both_surfaces(tmp_path):
-    mesh = _cell(tmp_path, _box(cells=(1, 3, 1)))
-    with pytest.raises(
-        ValueError,
-        match=r"18 elements touch both 'x_min' and 'x_max'; a periodic cell needs "
-        "at least two elements across each period",
-    ):
-        _model(mesh, [_x_pair()])
+# A lamellar grating (um): substrate, a ridge in a groove layer, air on top. The cell
+# is periodic in x and y; its y period is `ay`, `ny` Kuhn layers thick.
+_GRATING_AX, _GRATING_AY = pc.F2_A
+_RIDGE = pc.F2_RIDGE
+
+
+def _grating(tmp_path, ny, ay):
+    ax, d, h = _GRATING_AX, pc.F2_D, pc.F2_H
+    x = np.unique(
+        np.round(np.concatenate([np.linspace(0, ax, 5), np.linspace(*_RIDGE, 3)]), 9)
+    )
+    z = np.linspace(0, 2 * d + h, 7)
+
+    def volume(c):
+        if c[2] < d:
+            return "sub"
+        if c[2] < d + h:
+            return "ridge" if _RIDGE[0] < c[0] < _RIDGE[1] else "groove"
+        return "air"
+
+    cell = sm.periodic_cell((x, np.linspace(0, ay, ny + 1), z), volume, paired="xy")
+    path = sm.write_msh22(tmp_path / f"grating{ny}.msh", cell)
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def _grating_s(mesh):
+    """S of the grating at 20 degrees, 30 degrees azimuth: a wave vector along y too."""
+    ports = [
+        gfem.FloquetPort(f"{side}{o}_{pol}", surface, order=(o, 0), polarization=pol)
+        for side, surface in (("R", "z_max"), ("T", "z_min"))
+        for o in (-1, 0, 1)
+        for pol in ("TE", "TM")
+    ]
+    model = gfem.Model(
+        mesh,
+        materials={
+            "sub": gfem.Material(eps_r=2.25),
+            "ridge": gfem.Material(eps_r=4.0),
+            "groove": gfem.Material(),
+            "air": gfem.Material(),
+        },
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("y_min", "y_max")),
+        ],
+        ports=ports,
+    )
+    frequency = const.c / 1e-6
+    k = model.bloch_wave_vector(
+        "z_max", frequency, theta=np.radians(20), phi=np.radians(30)
+    )
+    problem = gfem.Driven([frequency], excite=["R0_TE", "R0_TM"], wave_vector=k)
+    options = gfem.SolverOptions(order=1, linear_solver="direct")
+    with warnings.catch_warnings():
+        # the coarse first-order face mesh cannot resolve the orders past the cap
+        warnings.simplefilter("ignore", gfem.errors.FloquetOrderCapWarning)
+        result = gfem.solve(model, problem, options=options)
+    return np.asarray(result.s.values)[0]
+
+
+def test_one_element_across_a_pair_equals_the_two_layer_cell(tmp_path):
+    # One Kuhn layer at period a/2 against two at period a, with a wave vector
+    # along the pair. The two-layer problem is invariant under the half-period
+    # shift, so its unique solution is the periodic extension of the one-layer
+    # solution, and S agrees up to the solver's round-off. The two assemblies
+    # differ only in summation order: per-entry round-off of a few u
+    # (u = 2.2e-16), grown by the direct solve's conditioning (about 10 u
+    # measured on the entries of S); 1e-12 is about 4500 u. A wrong identified
+    # space would move S at the discretization error, 1e-3 and above.
+    one = _grating_s(_grating(tmp_path, 1, _GRATING_AY / 2))
+    two = _grating_s(_grating(tmp_path, 2, _GRATING_AY))
+    assert np.abs(two).max() > 0.1
+    np.testing.assert_allclose(one, two, rtol=0, atol=1e-12)
 
 
 def test_both_sides_border_the_same_solve_domain(tmp_path):
@@ -543,3 +610,105 @@ def test_periodic_cell_refuses_mirror_on_a_paired_axis():
         _box(cells=(4, 4, 1), mirror=(False, True, False))
     nodes, *_ = _box(cells=(4, 4, 1), paired="xz", mirror=(False, True, False))
     assert len(nodes) == 5 * 5 * 2
+
+
+# --- the documented 1D-grating path: a section read as a slab ----------------------
+
+
+def _grating_section(path):
+    """A gmsh 2.2 section of the lamellar grating in um, triangles only, no gmsh.
+
+    Every cell splits along the same diagonal, so the left and right lines match
+    node for node. Areas sub, ridge, groove and air; lines left, right, bottom, top.
+    """
+    xs = np.round(np.linspace(0, _GRATING_AX, 5), 9)
+    ys = np.linspace(0, 0.9, 7)
+    ny = len(ys)
+    names = {1: "sub", 2: "ridge", 3: "groove", 4: "air"}
+    lines = {5: "left", 6: "right", 7: "bottom", 8: "top"}
+
+    def node(i, j):
+        return 1 + i * ny + j
+
+    elements = []
+    for i in range(len(xs) - 1):
+        for j in range(ny - 1):
+            xm, ym = 0.5 * (xs[i] + xs[i + 1]), 0.5 * (ys[j] + ys[j + 1])
+            if ym < 0.3:
+                tag = 1
+            elif ym < 0.6:
+                tag = 2 if _RIDGE[0] < xm < _RIDGE[1] else 3
+            else:
+                tag = 4
+            a, b, c, d = node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)
+            elements += [(2, tag, (a, b, c)), (2, tag, (a, c, d))]
+    for j in range(ny - 1):
+        elements.append((1, 5, (node(0, j), node(0, j + 1))))
+        elements.append((1, 6, (node(len(xs) - 1, j), node(len(xs) - 1, j + 1))))
+    for i in range(len(xs) - 1):
+        elements.append((1, 7, (node(i, 0), node(i + 1, 0))))
+        elements.append((1, 8, (node(i, ny - 1), node(i + 1, ny - 1))))
+    text = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$PhysicalNames"]
+    text += [str(len(names) + len(lines))]
+    text += [f'2 {t} "{n}"' for t, n in names.items()]
+    text += [f'1 {t} "{n}"' for t, n in lines.items()]
+    text += ["$EndPhysicalNames", "$Nodes", str(len(xs) * ny)]
+    text += [
+        f"{node(i, j)} {float(x)!r} {float(y)!r} 0"
+        for i, x in enumerate(xs)
+        for j, y in enumerate(ys)
+    ]
+    text += ["$EndNodes", "$Elements", str(len(elements))]
+    for e, (dim, tag, conn) in enumerate(elements, start=1):
+        text.append(
+            f"{e} {2 if dim == 2 else 1} 2 {tag} {tag} " + " ".join(map(str, conn))
+        )
+    text += ["$EndElements", ""]
+    path.write_text("\n".join(text))
+    return path
+
+
+def test_a_section_slab_with_floquet_ports_conserves_power(tmp_path):
+    # A pipeline smoke test of the documented path: a section read as a slab (one
+    # element thick), its walls and its front and back faces paired, Floquet ports
+    # on top and bottom, on the F2 grating. Lossless, so the propagating orders
+    # carry all the power: the sum of |S|^2 over the ports (evanescent ones carry
+    # none) is 1 up to the discretization defect of this coarse mesh (elements of
+    # 0.15 to 0.3 um, order 2), a deterministic 5.4e-3 measured, so atol is 1e-2.
+    # Power balance cannot see a self-consistent wrong constraint (a wrong
+    # identified space can still conserve power); the one-element against
+    # two-layer test at 1e-12 guards the space.
+    mesh = gfem.Mesh.from_gmsh_cross_section(
+        _grating_section(tmp_path / "grating.msh"), length_unit="um"
+    )
+    ports = [
+        gfem.FloquetPort(f"{side}{o}_{pol}", surface, order=(o, 0), polarization=pol)
+        for side, surface in (("R", "top"), ("T", "bottom"))
+        for o in (-1, 0, 1)
+        for pol in ("TE", "TM")
+    ]
+    model = gfem.Model(
+        mesh,
+        materials={
+            "sub": gfem.Material(eps_r=2.25),
+            "ridge": gfem.Material(eps_r=pc.F2_EPS_RIDGE),
+            "groove": gfem.Material(),
+            "air": gfem.Material(),
+        },
+        boundaries=[
+            gfem.Periodic(("left", "right")),
+            gfem.Periodic(("front", "back")),
+        ],
+        ports=ports,
+    )
+    frequency = const.c / 1e-6
+    # conical incidence: the wave vector component along the slab (z)
+    k = model.bloch_wave_vector(
+        "top", frequency, theta=np.radians(20), phi=np.radians(90)
+    )
+    problem = gfem.Driven([frequency], excite=["R0_TE", "R0_TM"], wave_vector=k)
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    s = np.asarray(gfem.solve(model, problem, options=options).s.values)[0]
+    assert abs(k[2]) > 0.1 * max(map(abs, k))
+    power = (np.abs(s) ** 2).sum(axis=0)
+    np.testing.assert_allclose(power, 1.0, rtol=0, atol=1e-2)
