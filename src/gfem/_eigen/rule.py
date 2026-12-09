@@ -134,6 +134,7 @@ from gfem._engine.eigen import (
     eigen_ports,
     element_energy,
     floquet_eigen_ports,
+    law_axis_scale,
     law_scale,
     layer_energy,
     principal_energy,
@@ -991,9 +992,12 @@ class EigenmodeRule:
             region = max(overlaps, key=lambda r: overlaps[r])
             if overlaps[region] >= _CROWDED:
                 eps_r = self._materials[region].eps_r
+                has_law = isinstance(eps_r, PermittivityLaw) or dispersion.tensor_laws(
+                    self._materials[region]
+                )
                 term = (
-                    f" ({dispersion.nearest_term(eps_r, target)})"
-                    if isinstance(eps_r, PermittivityLaw)
+                    f" ({dispersion.nearest_law_term(eps_r, target)})"
+                    if has_law
                     else ""
                 )
                 return (
@@ -1141,6 +1145,7 @@ class EigenmodeRule:
                 0.5 * const.epsilon_0 * scale * np.real(density(x))
             )
             per_tet *= self._law_factor(model, mode.k, scale)
+            axis_factor = self._law_axis_factor(model, mode.k, scale)
             volts = {name: complex(layout.pair(v, x)) for name, v in voltage.items()}
             capacitors = sum(
                 0.5 * data.port.rlc[2] * abs(volts[name]) ** 2
@@ -1154,6 +1159,13 @@ class EigenmodeRule:
                 per_axis[built.cell_order] = (
                     0.5 * const.epsilon_0 * scale * np.real(split(x))
                 )
+                if axis_factor is not None:
+                    # a tensor of laws weighs each axis with its own energy
+                    # permittivity: the region's energy is their sum, not the
+                    # eps_inf tensor's form times one factor
+                    per_axis *= axis_factor
+                    tensor = np.any(axis_factor != 1.0, axis=1)
+                    per_tet[tensor] = per_axis[tensor].sum(axis=1)
             volume, regions, axes = self._volume_energies(mesh, per_tet, per_axis)
             # the full device's energy: the meshed volume and sheets count their
             # images, the port capacitors (a full port's C at its full V) once.
@@ -1344,6 +1356,19 @@ class EigenmodeRule:
             return 1.0
         omega = k.real * const.c / scale
         return scale_per_tetrahedron(model, law_scale(model, omega, energy_eps))
+
+    def _law_axis_factor(
+        self, model: Model, k: complex, scale: float
+    ) -> np.ndarray | None:
+        """The mode energy's factor per tetrahedron and principal axis, ``(n, 3)``.
+
+        eps_W,k / eps_inf,k of each law entry of a tensor of laws, 1 on a
+        constant entry and elsewhere; ``None`` without a tensor of laws.
+        """
+        if not self._laws:
+            return None
+        omega = k.real * const.c / scale
+        return law_axis_scale(model, omega, energy_eps)
 
     def _sheet_shares(
         self, op: DrivenOperator, solve: np.ndarray, omega: np.ndarray
@@ -2162,6 +2187,17 @@ def _modal_overlap(
     if isinstance(material.eps_r, PermittivityLaw):
         law = material.eps_r
         eps = complex(law.eps_inf) + dispersion.susceptibility(law, omega)
+    elif dispersion.tensor_laws(material):
+        # the mean over the principal values: a law's value, or a number's
+        # with its loss tangent
+        tan = np.broadcast_to(np.asarray(material.tan_delta, dtype=float), (3,))
+        values = [
+            complex(e.eps_inf) + dispersion.susceptibility(e, omega)
+            if isinstance(e, PermittivityLaw)
+            else float(e) * (1 - 1j * tan[k])
+            for k, e in enumerate(material.eps_r)  # ty: ignore[invalid-argument-type]
+        ]
+        eps = complex(np.mean(values))
     else:
         # a scalar eps_r may sit beside three principal loss tangents
         eps_r, tan = np.broadcast_arrays(

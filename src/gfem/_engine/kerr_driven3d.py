@@ -61,9 +61,10 @@ from gfem._engine.kerr_driven import (
     _per_element,
     _real_permittivity,
     refuse_unsolvable,
+    tensor_law_refusal,
 )
 from gfem._engine.volume_loads import _Rule, _Tables, _tables
-from gfem._materials import Material, MaterialField
+from gfem._materials import Material, MaterialField, _is_law_tuple
 from gfem.kerr import _birefringent
 from gfem.problems import Driven, KerrDriven
 
@@ -378,6 +379,8 @@ def kerr_law(model: Model, frequency: float, cells: np.ndarray, built: Any, n_q:
             )
         elements = mesh.elements(region)
         size = len(elements)
+        if _is_law_tuple(material.eps_r):
+            raise NotImplementedError(tensor_law_refusal(region))
         n2 = material.nonlinear_index
         beta = material.two_photon_absorption
         n2_values = np.zeros(size) if n2 is None else _per_element(n2, size)

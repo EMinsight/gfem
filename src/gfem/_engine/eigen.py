@@ -89,6 +89,7 @@ __all__ = [
     "element_energy",
     "energy_parts",
     "floquet_eigen_ports",
+    "law_axis_scale",
     "law_scale",
     "layer_energy",
     "matvec",
@@ -605,12 +606,37 @@ def law_scale(
     times ``|x|^2`` per element: the factor turns that into ``weight`` times
     ``|x|^2`` (`gfem._engine.dispersion.energy_eps` for the mode energy,
     `gfem._engine.dispersion.brillouin_eps` for `gfem.electric_energy`).
-    Empty without a law.
+    Empty without a law. An entry of a tensor of laws has no one factor
+    (`law_axis_scale` gives its per-axis one) and is left out.
     """
     return {
         lr.region: weight(lr.law, omega) / float(lr.law.eps_inf)
         for lr in dispersion.law_regions(model)
+        if lr.axis is None
     }
+
+
+def law_axis_scale(
+    model: Model, omega: float, weight: Callable[[PermittivityLaw, float], float]
+) -> np.ndarray | None:
+    """``weight(law_k, omega) / eps_inf_k`` per tetrahedron and principal axis.
+
+    ``(n, 3)`` (gfem order), 1 where a tetrahedron is not in a tensor of laws
+    and for a constant entry (whose weight is its number, eps_inf there);
+    ``None`` without a tensor of laws. An energy of such a region is the
+    sum over its axes of this factor times the axis's eps_inf form
+    (`principal_energy`): a tensor weight is no scalar factor of the
+    eps_inf tensor.
+    """
+    entries = [lr for lr in dispersion.law_regions(model) if lr.axis is not None]
+    if not entries:
+        return None
+    out = np.ones((len(model.mesh.tetrahedra), 3))
+    for lr in entries:
+        out[model.mesh.elements(lr.region), lr.axis] = weight(lr.law, omega) / float(
+            lr.law.eps_inf
+        )
+    return out
 
 
 def scale_per_tetrahedron(model: Model, factors: dict[str, float]) -> np.ndarray:
