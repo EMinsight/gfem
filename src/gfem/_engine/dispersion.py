@@ -83,10 +83,12 @@ __all__ = [
     "law_regions",
     "nearest_term",
     "refuse_blends",
+    "refuse_tensor_laws",
     "resonance_seeds",
     "static_eps",
     "susceptibility",
     "susceptibility_taylor",
+    "tensor_law_message",
     "warn_fitted_range",
 ]
 
@@ -929,6 +931,31 @@ def _check_law_frequencies(
                     "metal with a dielectric or air layer and put the boundary "
                     "there."
                 )
+
+
+def tensor_law_message(lr: LawRegion, where: str) -> str:
+    """Why ``where`` does not read a region holding a law per principal axis."""
+    return (
+        f"Region {lr.region!r} holds a permittivity law per principal axis, "
+        f"which {where} does not support in this version of gfem. Give the "
+        "region constant principal values (the permittivity at the frequency "
+        "of interest), or a scalar law."
+    )
+
+
+def refuse_tensor_laws(model: Model, where: str) -> None:
+    """Raise if a region holds a permittivity law per principal axis.
+
+    For the entry points that read a law as one scalar (the estimators, the
+    Kerr solve, the heat source of a loss): ``where`` names the caller.
+
+    Raises:
+        NotImplementedError: A region's eps_r is three principal values with
+            a law among them.
+    """
+    for lr in law_regions(model):
+        if lr.axis is not None:
+            raise NotImplementedError(tensor_law_message(lr, where))
 
 
 def _tensor_absorbing(lr: LawRegion, surface: str) -> ValueError:

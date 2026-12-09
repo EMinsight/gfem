@@ -42,6 +42,7 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _is_law_tuple,
 )
 from gfem._pytree import readonly
 from gfem.errors import NonDifferentiableError
@@ -293,7 +294,8 @@ def _check_concrete(model: Model) -> None:
     leaves += [
         (f"materials[{region!r}] permittivity law", value.eps_r)
         for region, value in model.materials.items()
-        if isinstance(value, Material) and isinstance(value.eps_r, PermittivityLaw)
+        if isinstance(value, Material)
+        and (isinstance(value.eps_r, PermittivityLaw) or _is_law_tuple(value.eps_r))
     ]
     leaves += [
         (f"the fill of the {type(b).__name__} on {b.surface!r}", b.fill)

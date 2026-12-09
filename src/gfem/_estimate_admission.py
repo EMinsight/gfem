@@ -293,10 +293,17 @@ def _check_q_floor(
 
 
 def _refuse_blends(model: Model, where: str) -> None:
-    """Raise for a law blend: the estimators do not read one."""
+    """Raise for a law blend or a law per axis: the estimators read neither."""
     from gfem._engine import dispersion
 
     dispersion.refuse_blends(model, where)
+    for lr in dispersion.law_regions(model):
+        if lr.axis is not None:
+            # the estimators weigh a law region by one scalar eps_inf and read
+            # its loss as one law: neither holds for a law per principal axis
+            raise MeshRefinementUnsupportedError(
+                "dispersive crystal", dispersion.tensor_law_message(lr, where)
+            )
 
 
 def _check_estimator(estimator: Any) -> None:
