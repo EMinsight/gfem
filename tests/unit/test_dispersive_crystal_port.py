@@ -9,6 +9,7 @@ the laws' values there.
 """
 
 import dataclasses
+import json
 from pathlib import Path
 
 import anisotropy
@@ -259,3 +260,35 @@ def test_an_absorbing_edge_beside_the_crystal_is_refused(mesh):
             ),
             gfem.PortMode("p1", F),
         )
+
+
+def test_a_crystal_port_section_survives_a_result_file(mesh):
+    # a section saved in a result file reads back with its principal axes, so
+    # a loaded mode field evaluates the same per-axis laws
+    from gfem import _codec, job  # noqa: F401  (job registers the codecs)
+    from gfem._port_section import port_section
+
+    model = _model(mesh, _tuple(ORDINARY, EXTRAORDINARY), X_CUT)
+    section = port_section(model, model.ports[0])
+    context = _codec.Context(Path())
+    encoder = _codec.Encoder(context)
+    doc = json.loads(json.dumps(encoder.encode(section), allow_nan=False))
+    back = _codec.Decoder(context, encoder.arrays).decode(doc)
+    assert back.law_axes == section.law_axes != ()
+    # the same stored arrays and law evaluation on both: equal operation by
+    # operation, so bit for bit
+    for got, want in zip(back.eps_at(F), section.eps_at(F), strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_an_isotropic_port_section_is_written_without_the_crystal_fields(mesh):
+    # an isotropic section's file and solve key stay as older versions wrote
+    from gfem import _codec, job  # noqa: F401  (job registers the codecs)
+    from gfem._port_section import port_section
+
+    model = _model(mesh, ORDINARY, None)
+    doc = _codec.Encoder(_codec.Context(Path())).encode(
+        port_section(model, model.ports[0])
+    )
+    assert "law_axes" not in json.dumps(doc)
+    assert "law_blocks" not in json.dumps(doc)

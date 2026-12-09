@@ -631,6 +631,7 @@ def port_section(
         model, port, tets, frame
     )
     laws, law_index, law_axes, law_blocks = _laws(model, tets, frame, port)
+    crystal = any(axis is not None for axis in law_axes)
     edges = _edges(
         model,
         port,
@@ -673,8 +674,10 @@ def port_section(
         impedance_fill=imp_fill,
         laws=laws,
         law_index=law_index if laws else None,
-        law_axes=law_axes,
-        law_blocks=law_blocks,
+        # empty unless a law has an axis: a section of isotropic laws is
+        # written and keyed as before
+        law_axes=law_axes if crystal else (),
+        law_blocks=law_blocks if crystal else (),
         absorbing_law=absorbing_law if laws else None,
         stretch=None if layer is None else stretch,
         layer=layer,
