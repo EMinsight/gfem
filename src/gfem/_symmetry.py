@@ -788,6 +788,29 @@ def hull_faces_on_planes(model: Model, faces: np.ndarray) -> np.ndarray:
     return on
 
 
+def plane_share(model: Model, points: Any) -> np.ndarray:
+    """The share of a source point that lies in the meshed part, ``2**-k``.
+
+    A point within a plane's ``tol`` of ``k`` of the planes carries ``2**-k`` of
+    its weight, as the half model's weak form is half of the full one for
+    symmetric test functions and a point on the boundary counts once. A point
+    off every plane has share 1 (its images are implicit in the reduced space).
+
+    Args:
+        model: The model with the planes.
+        points: ``(n, 3)`` positions, in m.
+
+    Returns:
+        ``(n,)`` shares, all 1 without planes.
+    """
+    points = np.asarray(points, float).reshape(-1, 3)
+    on = np.zeros(len(points), dtype=int)
+    for plane, info in _infos(model):
+        k = _AXES.index(plane.axis)
+        on += np.abs(points[:, k] - plane.position) <= info.tol
+    return 0.5**on
+
+
 def check_source(source: Any, model: Model) -> None:
     r"""The checks of a problem's source against the planes (before assembly).
 
@@ -1165,7 +1188,7 @@ def mean_weights(carried: Sided, quantity: str, *, vector: bool) -> np.ndarray:
     """
     planes = tuple(p for p, _ in carried)
     weight = np.ones(3 if vector else ())
-    for i, plane in enumerate(planes):
+    for i in range(len(planes)):
         image = np.zeros((1, len(planes)), dtype=bool)
         image[0, i] = True
         flip = image_signs(planes, image, quantity, vector=vector)[0]

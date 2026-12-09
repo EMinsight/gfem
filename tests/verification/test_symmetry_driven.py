@@ -249,7 +249,9 @@ def test_a_cut_plates_power_flow_is_the_full_plates(lossy_plates, cut, which):
     full_model, full = lossy_plates["full"]
     model, result = lossy_plates[cut]
     for side in ("block", lambda c: c[:, 2] < L / 2):
-        want = float(gfem.power_flow(full.e_field(F[which], "p1"), side, model=full_model))
+        want = float(
+            gfem.power_flow(full.e_field(F[which], "p1"), side, model=full_model)
+        )
         got = float(gfem.power_flow(result.e_field(F[which], "p1"), side, model=model))
         assert abs(want) > 1e-4  # a fraction of the 1 W the lossy block eats
         # measured: 5e-14 relative
@@ -293,7 +295,9 @@ def test_the_dissipated_power_sums_to_what_the_ports_do_not_return(
     def balance(res, mdl):
         total = sum(
             float(v)
-            for v in gfem.dissipated_power(res.e_field(F[which], "p1"), model=mdl).values()
+            for v in gfem.dissipated_power(
+                res.e_field(F[which], "p1"), model=mdl
+            ).values()
         )
         s = np.asarray(res.s.values)[which, :, 0]
         return total, 1.0 - float(np.sum(np.abs(s) ** 2))
@@ -326,7 +330,7 @@ def test_a_cut_plates_electric_energy_is_the_full_plates(lossy_plates, cut, whic
 
 @pytest.mark.parametrize("cut", ["half", "quarter"])
 def test_the_region_mean_of_a_cut_field_is_the_full_plates_projected(lossy_plates, cut):
-    full_model, full = lossy_plates["full"]
+    _, full = lossy_plates["full"]
     _, result = lossy_plates[cut]
     want = np.asarray(gfem.region_mean(full.e_field(F[0], "p1"), "block"))
     got = np.asarray(gfem.region_mean(result.e_field(F[0], "p1"), "block"))
@@ -342,9 +346,7 @@ def test_the_region_mean_of_a_cut_field_is_the_full_plates_projected(lossy_plate
     # the mean over the union of the images, not of the meshed part
     full_b = np.asarray(gfem.region_mean(full.e_field(F[0], "p1").b(), "block"))
     cut_b = np.asarray(gfem.region_mean(result.e_field(F[0], "p1").b(), "block"))
-    np.testing.assert_allclose(
-        cut_b, full_b, rtol=0, atol=RTOL * np.abs(full_b).max()
-    )
+    np.testing.assert_allclose(cut_b, full_b, rtol=0, atol=RTOL * np.abs(full_b).max())
 
 
 @pytest.mark.parametrize(
@@ -384,6 +386,7 @@ def test_a_half_slabs_outputs_are_the_full_slabs(tmp_path, polarization, wall):
         read = result.h_field if polarization == "Hz" else result.e_field
         kept[name] = (model, read(frequency, "p1"))
     (full_model, full), (model, half) = kept["full"], kept["half"]
+
     # one discrete problem solved twice: the conditioning bound, as above
     # a slice of the line, more than one element from either port (um centroids
     # are in m)
@@ -409,3 +412,123 @@ def test_a_half_slabs_outputs_are_the_full_slabs(tmp_path, polarization, wall):
     means = np.asarray(gfem.element_mean(half, "core"))
     assert means.shape == (len(model.mesh.elements("core")),)
     assert means.shape[0] < len(full_model.mesh.elements("core"))
+
+
+# --- V6: a source on the planes --------------------------------------------------
+
+from symmetry_cases import (  # noqa: E402
+    BOX_F,
+    BOX_SOURCE_Z,
+    source_box_mesh,
+    source_box_model,
+    source_box_planes,
+)
+
+# The quarter box is the full box's meshed part (the cells are its mirror
+# images), so a source on the axis of both planes loads a quarter of itself
+# and its field and emitted power are the full box's.
+# On the axis of both planes: a z dipole (tangential to PMC planes), and a z
+# line current across the air.
+AXIS = (0.0, 0.0, BOX_SOURCE_Z * 1e-6)
+SOURCES = (
+    gfem.ElectricDipole("dipole", position=AXIS, moment=(0.0, 0.0, 1e-15)),
+    gfem.LineCurrent(
+        "line",
+        start=(0.0, 0.0, 0.5e-6),
+        end=(0.0, 0.0, 1.1e-6),
+        current=1e-3,
+    ),
+)
+
+
+@pytest.fixture(scope="module")
+def boxes(tmp_path_factory):
+    """Full and quarter source box, models and driven results."""
+    folder = tmp_path_factory.mktemp("boxes")
+    out = {}
+    for name, half_x, half_y in (("full", False, False), ("quarter", True, True)):
+        mesh = source_box_mesh(folder / f"{name}.msh", half_x=half_x, half_y=half_y)
+        model = source_box_model(mesh, source_box_planes(half_x=half_x, half_y=half_y))
+        result = gfem.solve(
+            model,
+            gfem.Driven([BOX_F], sources=SOURCES, keep_fields=True),
+            options=gfem.SolverOptions(order=2, linear_solver="direct"),
+        )
+        out[name] = (model, result)
+    return out
+
+
+def test_a_source_on_two_planes_loads_a_quarter_of_itself(boxes):
+    from gfem._engine.dipoles import point_loads
+    from gfem._engine.driven import driven_operator
+    from gfem._engine.probe import Layout
+
+    def shares(model):
+        op = driven_operator(model, 2)
+        layout = Layout(support=("air", "pml"), excluded=(), space="hcurl", order=2)
+        loads = point_loads(model, list(SOURCES), layout, op.space, (BOX_F,))
+        return loads
+
+    full = shares(boxes["full"][0])
+    quarter = shares(boxes["quarter"][0])
+    # a meshed share of exactly 2^-k: a power of two scales a float exactly
+    assert full.share[0] == 1.0
+    # the dipole is the first column's only point; the line's points sum to 1/4
+    assert quarter.share[0] == 0.25
+    assert quarter.share[1:].sum() == pytest.approx(0.25, rel=0, abs=1e-12)
+    assert full.share[1:].sum() == pytest.approx(1.0, rel=0, abs=1e-12)
+
+
+@pytest.mark.parametrize("name", ["dipole", "line"])
+def test_emitted_power_of_a_source_on_two_planes_is_the_full_boxs(boxes, name):
+    _, full = boxes["full"]
+    _, quarter = boxes["quarter"]
+    want = float(np.asarray(full.emitted_power[name])[0])
+    got = float(np.asarray(quarter.emitted_power[name])[0])
+    assert want > 0.0
+    # measured: 2e-14 relative (dipole), 1e-15 (line); the bound is the
+    # conditioning one
+    np.testing.assert_allclose(got, want, rtol=RTOL)
+
+
+@pytest.mark.parametrize("name", ["dipole", "line"])
+def test_the_field_of_a_source_on_two_planes_is_the_full_boxs(boxes, name):
+    _, full = boxes["full"]
+    _, quarter = boxes["quarter"]
+    rng = np.random.default_rng(5)
+    # points in all four quadrants of the air, off the planes
+    points = rng.uniform((-0.5e-6, -0.5e-6, 0.5e-6), (0.5e-6, 0.5e-6, 1.1e-6), (40, 3))
+    want = np.asarray(full.e_field(BOX_F, name).at(points))
+    got = np.asarray(quarter.e_field(BOX_F, name).at(points))
+    # measured: 1.2e-14 of the largest |E|
+    np.testing.assert_allclose(got, want, rtol=0, atol=RTOL * np.abs(want).max())
+
+
+def test_the_gradient_of_a_line_currents_power_is_the_full_boxs(boxes):
+    # P is quadratic in the current, so dP/dI = 2 P / I, the same for the full
+    # and the quarter box: an independent value for both. The solve adds one
+    # transposed solve; 1e-7 is the bound of the other gradient checks above.
+    amplitude = 1e-3
+
+    def power(model, current):
+        line = gfem.LineCurrent(
+            "line", start=(0.0, 0.0, 0.5e-6), end=(0.0, 0.0, 1.1e-6), current=current
+        )
+        result = gfem.solve(
+            model,
+            gfem.Driven([BOX_F], sources=[line]),
+            options=gfem.SolverOptions(order=2, linear_solver="direct"),
+        )
+        return result.emitted_power["line"][0]
+
+    values = {}
+    for name in ("full", "quarter"):
+        model = boxes[name][0]
+        value, slope = jax.value_and_grad(lambda i, m=model: power(m, i))(
+            jnp.asarray(amplitude)
+        )
+        np.testing.assert_allclose(
+            float(slope), 2 * float(value) / amplitude, rtol=1e-7
+        )
+        values[name] = (float(value), float(slope))
+    np.testing.assert_allclose(values["quarter"], values["full"], rtol=1e-7)

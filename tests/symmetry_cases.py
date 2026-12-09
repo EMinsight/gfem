@@ -207,3 +207,71 @@ def line_eigen_model(mesh, planes=(), *, impedance=None) -> gfem.Model:
         ports=ports,
         symmetry_planes=planes,
     )
+
+
+# --- V6: a source on the planes of a free-space box -----------------------------
+
+#: The free-space box's cell size, the half width of the air, the layer's
+#: thickness and the air's height, um (a vacuum wavelength of 1 um).
+BOX_H, BOX_AIR, BOX_PML, BOX_Z = 0.2, 0.6, 0.4, 0.8
+#: The box's source height above its floor and the vacuum frequency, um and Hz.
+BOX_SOURCE_Z = 0.7
+BOX_F = 299792458.0 / 1e-6
+
+
+def source_box_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem.Mesh:
+    """Air in a perfectly matched layer, full or cut at ``x = 0`` and ``y = 0``.
+
+    The box spans ``|x|, |y| <= BOX_AIR + BOX_PML`` and
+    ``0 <= z <= BOX_Z + 2 * BOX_PML`` (a layer of two cells on every side:
+    ``pml``; ``air`` inside). Every face on the outer side is ``outer``; the
+    cut faces carry no name. The cut meshes are the exact upper part of the full
+    one (mirror-symmetric cells). Coordinates are in um.
+    """
+    half = BOX_AIR + BOX_PML
+    height = BOX_Z + 2 * BOX_PML
+    n = round(2 * half / BOX_H)
+    x = np.linspace(-half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1)
+    y = np.linspace(-half, 0.0 if half_y else half, n // 2 + 1 if half_y else n + 1)
+    z = np.linspace(0.0, height, round(height / BOX_H) + 1)
+
+    def volume(c):
+        inside = abs(c[0]) < BOX_AIR and abs(c[1]) < BOX_AIR
+        return "air" if inside and BOX_PML < c[2] < BOX_PML + BOX_Z else "pml"
+
+    def surface(c):
+        on = (
+            abs(abs(c[0]) - half) < 1e-9,
+            abs(abs(c[1]) - half) < 1e-9,
+            abs(c[2]) < 1e-9,
+            abs(c[2] - height) < 1e-9,
+        )
+        return "outer" if any(on) else ""
+
+    mesh = sm.structured(
+        (x, y, z), volume, surface, mirror=(not half_x, not half_y, False)
+    )
+    sm.write_msh22(path, mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def source_box_model(mesh, planes=()) -> gfem.Model:
+    """The source box's model: vacuum, a layer, PEC outside, optional planes."""
+    air = gfem.Material()
+    return gfem.Model(
+        mesh,
+        materials={"air": air, "pml": air},
+        boundaries=[gfem.PEC("outer")],
+        pml=gfem.PML("pml"),
+        symmetry_planes=planes,
+    )
+
+
+def source_box_planes(*, half_x: bool = False, half_y: bool = False) -> tuple:
+    """PMC planes at ``x = 0`` and ``y = 0``: what a ``z`` moment on the axis keeps."""
+    planes = []
+    if half_x:
+        planes.append(gfem.SymmetryPlane("x", "PMC"))
+    if half_y:
+        planes.append(gfem.SymmetryPlane("y", "PMC"))
+    return tuple(planes)

@@ -112,9 +112,7 @@ def test_a_declared_half_model_reports_the_full_cross_sections(
     # round-off only.
     half, _ = fsc.sphere(tmp_path / "half.msh", half=True)
     source = next(s for s in fsc.SOURCES if s.name == name)
-    model = fsc.model(
-        half, fsc.LOSSY, mirror=wall if named else None, declared=wall
-    )
+    model = fsc.model(half, fsc.LOSSY, mirror=wall if named else None, declared=wall)
     xs = _cross_sections(model, (source,))
     np.testing.assert_allclose(_values(xs[name]), _values(lossy[name]), rtol=1e-10)
 
