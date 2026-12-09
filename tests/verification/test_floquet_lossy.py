@@ -191,8 +191,8 @@ def test_reflected_transmitted_and_dissipated_power_add_to_one(solved, theta, ph
 #: loss keeps Im k^2 < 0. At normal incidence the power across the interface
 #: is 0.01758.
 EPS_METAL = -9.8 - 0.3j
-#: A metal enters through a law, since a constant permittivity with a negative
-#: real part is not passive for `MaterialField`. A Drude term with plasma
+#: A metal enters through a law, since a constant permittivity with a real
+#: part <= 0 is refused by `MaterialField`. A Drude term with plasma
 #: frequency 1e15 Hz and damping 1e13 Hz is -10.11 - 0.37 i at 1 um.
 METAL_LAW = gfem.PermittivityLaw(
     terms=(gfem.Drude(plasma_frequency=1e15, damping=1e13),)

@@ -575,14 +575,87 @@ def _frame_rotation(source: Any, target: Any) -> np.ndarray:
     return b @ a.T
 
 
+_METAL = (
+    "A permittivity with a real part <= 0 (a metal or plasma below its plasma "
+    "frequency) depends on frequency"
+)
+_LOSSES = "A passive medium has losses (tan_delta, conductivity) >= 0."
+
+
+def _drude_remedy(value: Any) -> str:
+    return (
+        f"eps_r=gfem.PermittivityLaw.drude({value}, frequency=f), which equals "
+        f"{value} at the frequency f (Hz)"
+    )
+
+
+def _mu_error(owner: str, value: Any, axis: str | None, field: bool) -> ValueError:
+    end = "; a negative permeability is not supported."
+    if axis is not None:
+        return ValueError(
+            f"{owner}: mu_r has principal value {value} (along axis {axis}) "
+            f"but every principal value of a constant mu_r must be > 0{end}"
+        )
+    if field:
+        return ValueError(
+            f"{owner}: mu_r={value} but a MaterialField mu_r must have a "
+            f"real part > 0{end}"
+        )
+    return ValueError(f"{owner}: mu_r={value} but a constant mu_r must be > 0{end}")
+
+
+def _eps_error(owner: str, value: Any, axis: str | None, field: bool) -> ValueError:
+    if axis is not None:
+        return ValueError(
+            f"{owner}: eps_r has principal value {value} (along axis {axis}) "
+            "but every principal value of a constant eps_r must be > 0. "
+            f"{_METAL} and is given as a gfem.PermittivityLaw, which is "
+            "isotropic: anisotropic metals and hyperbolic media are not "
+            "supported."
+        )
+    if field:
+        return ValueError(
+            f"{owner}: eps_r={value} but a MaterialField eps_r must have a "
+            f"real part > 0. {_METAL}: give the metal's region a Material "
+            f"with {_drude_remedy(value)}, or blend it into a design with "
+            'gfem.MaterialField.interpolate(density, void, solid, scheme="index").'
+        )
+    need = "real and > 0" if np.iscomplexobj(value) else "> 0"
+    return ValueError(
+        f"{owner}: eps_r={value} but a constant eps_r must be {need}. "
+        f"{_METAL}: give it as a law, e.g. {_drude_remedy(value)}."
+    )
+
+
 def _bound_error(
-    prop: _Property, owner: str, value: Any, axis: str | None = None
+    prop: _Property,
+    owner: str,
+    value: Any,
+    axis: str | None = None,
+    *,
+    gain: bool = False,
 ) -> ValueError:
-    """The passivity error; ``axis`` names a principal axis for a tensor value."""
+    """The range error; ``axis`` names a principal axis for a tensor value.
+
+    A constant ``eps_r`` or ``mu_r`` with a real part <= 0 is a range limit of
+    constant materials, not a passivity failure (a lossless metal is passive);
+    ``gain`` is a positive imaginary part of a ``MaterialField`` value.
+    """
     bound = "> 0" if prop.strict else ">= 0"
     if prop.physics != "em" or prop.name in _NONLINEAR:
         unit = "" if prop.unit == "1" else f" {prop.unit}"
         return ValueError(f"{owner}: {prop.name} must be {bound}{unit}, got {value}.")
+    field = owner.startswith("MaterialField")
+    if gain:
+        return ValueError(
+            f"{owner} is not passive: {prop.name}={value} has a positive "
+            f"imaginary part, a gain; under e^{{+iωt}} a lossy {prop.name} has "
+            f"Im {prop.name} <= 0 (see gfem.conventions)."
+        )
+    if prop.name == "mu_r":
+        return _mu_error(owner, value, axis, field)
+    if prop.name == "eps_r":
+        return _eps_error(owner, value, axis, field)
     if axis is None:
         what = f"{prop.name}={value} but {prop.name} must be {bound}"
     else:
@@ -590,10 +663,7 @@ def _bound_error(
             f"{prop.name} has principal value {value} (along axis {axis}) but "
             f"every principal value of {prop.name} must be {bound}"
         )
-    return ValueError(
-        f"{owner} is not passive: {what}. A passive medium has eps_r > 0, "
-        "mu_r > 0 and losses (tan_delta, conductivity) >= 0."
-    )
+    return ValueError(f"{owner} is not passive: {what}. {_LOSSES}")
 
 
 def _short(x: float) -> str:
@@ -671,6 +741,14 @@ def _material_value(prop: _Property, value: Any, owner: str) -> Any:
             f"but Material values are fixed constants. {_TRACED_REMEDY}"
         )
     arr = np.asarray(value)
+    if (
+        np.iscomplexobj(arr)
+        and prop.name == "eps_r"
+        and arr.ndim == 0
+        and np.isfinite(arr)
+        and arr.real <= 0
+    ):
+        raise _bound_error(prop, owner, complex(arr))
     if np.iscomplexobj(arr):
         remedy = {
             "eps_r": "; give dielectric loss with tan_delta or conductivity, or a "
@@ -1272,6 +1350,72 @@ class PermittivityLaw:
             ),
         )
 
+    @classmethod
+    def drude(cls, eps_r: complex, *, frequency: float) -> PermittivityLaw:
+        r"""A one-term metal law equal to a permittivity at one frequency.
+
+        Returns :math:`\varepsilon_\infty = 1` plus one `Drude` term such that
+        the law equals ``eps_r`` at ``frequency``. With
+        :math:`\varepsilon = \varepsilon' + i\varepsilon''` under
+        :math:`e^{+i\omega t}` (a tabulated :math:`n, k` is
+        :math:`\varepsilon = (n - ik)^2`), the term has
+
+        .. math::
+
+            f_p = f\,\frac{|1 - \varepsilon|}{\sqrt{1 - \varepsilon'}},
+            \qquad
+            \frac{\gamma}{2\pi} = -f\,\frac{\varepsilon''}{1 - \varepsilon'},
+
+        so the law is passive (:math:`\gamma \ge 0`) whenever
+        :math:`\varepsilon'' \le 0`. Away from ``frequency`` the law follows a
+        free-electron metal, not the constant: use it where one frequency
+        matters, and a fitted law for a band.
+
+        Example:
+            Gold-like :math:`\varepsilon = -20 - 1.5i` at 200 THz::
+
+                eps = gfem.PermittivityLaw.drude(-20 - 1.5j, frequency=2e14)
+                material = gfem.Material(eps_r=eps)
+
+        Args:
+            eps_r: The permittivity at ``frequency``: a real or complex number
+                with a real part < 1 and an imaginary part <= 0.
+            frequency: Where ``eps_r`` holds, Hz.
+
+        Raises:
+            ValueError: ``eps_r`` is not a finite number, has a real part
+                >= 1 (a dielectric is a constant ``eps_r``) or a positive
+                imaginary part, or ``frequency`` is not > 0.
+        """
+        owner = "PermittivityLaw.drude"
+        arr = np.asarray(eps_r)
+        if arr.dtype.kind not in "iufc" or arr.ndim != 0 or not np.isfinite(arr):
+            raise ValueError(f"{owner}: eps_r must be a finite number, got {eps_r!r}.")
+        eps = complex(arr)
+        f = _law_number(owner, "frequency", frequency, ">", "Hz")
+        if eps.real >= 1:
+            raise ValueError(
+                f"{owner}: eps_r={eps_r} has a real part >= 1, which one Drude "
+                "term over eps_inf = 1 does not reach; a dielectric is a "
+                "constant eps_r=<number>."
+            )
+        if eps.imag > 0:
+            raise ValueError(
+                f"{owner}: eps_r={eps_r} has a positive imaginary part, a gain; "
+                "under e^{+iωt} a lossy eps_r has Im eps_r <= 0 (a value under "
+                "e^{-iωt} is its complex conjugate, see gfem.conventions)."
+            )
+        a = 1.0 - eps.real
+        return cls(
+            eps_inf=1.0,
+            terms=(
+                Drude(
+                    plasma_frequency=f * abs(1.0 - eps) / float(np.sqrt(a)),
+                    damping=-f * eps.imag / a + 0.0,
+                ),
+            ),
+        )
+
 
 for _cls in _TERMS:
     register_fields(_cls, tuple(f.name for f in dataclasses.fields(_cls)))
@@ -1551,8 +1695,9 @@ class Material:
         name: A free-form label (for example ``"silicon"``), shown in reprs.
 
     Raises:
-        ValueError: The medium is not passive (a principal value of eps_r or
-            mu_r <= 0, or of a loss < 0), a value is not finite, `axes` is
+        ValueError: A principal value of eps_r or mu_r is <= 0 (a metal is a
+            `PermittivityLaw`, see `PermittivityLaw.drude`), the medium is not
+            passive (a loss < 0, or a gain), a value is not finite, `axes` is
             not orthonormal, a matrix is not symmetric (gyrotropic tensors are
             not supported), a matrix is given with `axes` or beside three
             principal values, or the matrices do not share principal axes;
@@ -2038,17 +2183,20 @@ def _check_field_values(prop: _Property, arr: np.ndarray) -> None:
         return
     real = arr.real
     bad = (real <= 0) if prop.strict else (real < 0)
+    gain = np.zeros_like(bad)
     if np.iscomplexobj(arr):
-        bad = bad | (arr.imag > 0)  # e^{+iωt}: a lossy medium has Im <= 0
+        gain = arr.imag > 0  # e^{+iωt}: a lossy medium has Im <= 0
+    bad = bad | gain
     if bad.any():
-        first = arr.reshape(-1)[int(np.flatnonzero(bad.reshape(-1))[0])]
-        err = _bound_error(prop, "MaterialField", first)
-        if np.iscomplexobj(arr):
-            raise ValueError(
-                f"{err} Under e^{{+iωt}} a lossy {prop.name} has a negative "
-                "imaginary part."
-            )
-        raise err
+        k = int(np.flatnonzero(bad.reshape(-1))[0])
+        first = arr.reshape(-1)[k]
+        # a real part out of range is reported first; a gain only beside a good one
+        raise _bound_error(
+            prop,
+            "MaterialField",
+            first,
+            gain=bool(gain.reshape(-1)[k] and real.reshape(-1)[k] > 0),
+        )
 
 
 def _field_eo_tensor(value: Any) -> jax.Array | None:
@@ -2608,7 +2756,9 @@ class MaterialField:
             ``None``.
 
     Raises:
-        ValueError: A value is not passive or finite, a tensor property's
+        ValueError: A value is not passive (a loss < 0 or a gain) or its
+            real part is <= 0 for eps_r or mu_r (a metal is a law, see
+            `PermittivityLaw.drude`), or is not finite, a tensor property's
             shape does not fit `axes` (a 2-D array needs `axes`; with `axes`
             the last dimension is 3), the per-element sizes differ, or
             `axes` is not orthonormal; an `electro_optic_tensor` that is not

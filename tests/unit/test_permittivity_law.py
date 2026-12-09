@@ -218,6 +218,51 @@ def test_djordjevic_sarkar_refuses_a_fit_with_nonpositive_eps_inf():
         gfem.PermittivityLaw.djordjevic_sarkar(4.3, 0.0, frequency=1e9)
 
 
+@pytest.mark.parametrize("eps", [-20, -20 - 1.5j, 0, 0.5])
+def test_drude_matches_a_permittivity_at_one_frequency(eps):
+    f = 2e14
+    law = gfem.PermittivityLaw.drude(eps, frequency=f)
+    # Round-off: fp^2 = f^2 |1-eps|^2 / (1-Re eps) and the evaluation
+    # 1 - fp^2 / (f (f - i g)) each carry a few relative ulps (2.2e-16) of
+    # |1 - eps| <= 21.1, so a few ulps of 21 is about 1e-14; 1e-13 leaves 10x.
+    assert abs(complex(law(f)) - eps) < 1e-13
+    assert law.eps_inf == 1.0
+    assert len(law.terms) == 1
+    assert isinstance(law.terms[0], gfem.Drude)
+    if eps == -20 - 1.5j:
+        # 1-eps = 21 + 1.5j -> fp/f = |21+1.5j| / sqrt(21), g/f = 1.5 / 21 = 1/14
+        assert law.terms[0].plasma_frequency / f == pytest.approx(4.5943, abs=5e-5)
+        assert law.terms[0].plasma_frequency / f == pytest.approx(
+            abs(21 + 1.5j) / 21**0.5, rel=1e-12
+        )
+        assert law.terms[0].damping / f == pytest.approx(1 / 14, rel=1e-12)
+
+
+def test_drude_refuses_a_dielectric_a_gain_and_a_bad_frequency():
+    drude = gfem.PermittivityLaw.drude
+    with pytest.raises(ValueError) as err:
+        drude(float("nan"), frequency=1e14)
+    assert str(err.value) == (
+        "PermittivityLaw.drude: eps_r must be a finite number, got nan."
+    )
+    with pytest.raises(ValueError) as err:
+        drude(2.0, frequency=1e14)
+    assert str(err.value) == (
+        "PermittivityLaw.drude: eps_r=2.0 has a real part >= 1, which one Drude "
+        "term over eps_inf = 1 does not reach; a dielectric is a constant "
+        "eps_r=<number>."
+    )
+    with pytest.raises(ValueError) as err:
+        drude(-20 + 1.5j, frequency=1e14)
+    assert str(err.value) == (
+        "PermittivityLaw.drude: eps_r=(-20+1.5j) has a positive imaginary part, "
+        "a gain; under e^{+iωt} a lossy eps_r has Im eps_r <= 0 (a value under "
+        "e^{-iωt} is its complex conjugate, see gfem.conventions)."
+    )
+    with pytest.raises(ValueError, match="frequency"):
+        drude(-20, frequency=0)
+
+
 # --- on a Material -------------------------------------------------------------------
 
 

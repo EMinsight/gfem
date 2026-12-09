@@ -63,6 +63,10 @@ static = crystal.eps_r(0.0)  # the static permittivity, eps_inf + delta_eps
   {py:obj}`PermittivityLaw.djordjevic_sarkar <gfem.PermittivityLaw.djordjevic_sarkar>`
   fits `eps_inf` and one term to a permittivity and a loss tangent at one
   frequency.
+- **A metal at one frequency.**
+  {py:obj}`PermittivityLaw.drude <gfem.PermittivityLaw.drude>` gives a law equal
+  to `eps` at `f`. It takes tabulated $n, k$ as $\varepsilon = (n - ik)^2$ under
+  $e^{+i\omega t}$, and away from `f` it follows a Drude metal.
 - **A published fit.** Optics papers use $e^{-i\omega t}$, gfem
   $e^{+i\omega t}$: read `−i γ` as `+i γ` ({py:obj}`gfem.conventions`). Convert
   eV as $f = E / h$ and a relaxation time as $f = 1 / (2\pi \tau)$.
