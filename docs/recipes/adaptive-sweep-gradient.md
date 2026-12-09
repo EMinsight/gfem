@@ -129,6 +129,12 @@ The call is the same: `sweep="adaptive"`, then `samples=` for gradients. The
 kept Hz fields are in `result.h_fields`. A line port's mode is swept per
 frequency, as a surface port's is. A 2D model takes no incident field.
 
+A 2D solve is cheap, so the forward sweep gains less than in 3D; the
+gradient gains most, with one adjoint per sample rather than per frequency.
+A broad band on a domain many wavelengths across can need more samples than
+the default `adaptive_max_samples`: if `result.sweep.converged` is false,
+raise it or sweep uniformly.
+
 ## Check your results
 
 - Compare the gradient with a central difference of an objective read at one
