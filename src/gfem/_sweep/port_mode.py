@@ -2788,11 +2788,11 @@ def _polarity_rule(
     section = space.section
     local, dist = section.to_local(np.asarray([point], float))
     where = f"WavePort {name!r}: the polarity point {_numbers(point)} m"
-    sign = 1.0
+    sign, turned = 1.0, np.asarray(direction, float)
     if section.symmetry_planes and not isinstance(section, LineSection):
         # a point of the full device: read the field where the mesh has it
-        point, direction, sign = _folded_polarity(section, where, point, direction)
-        local, dist = section.to_local(np.asarray([point], float))
+        folded, turned, sign = _folded_polarity(section, where, point, direction)
+        local, dist = section.to_local(np.asarray([folded], float))
     if abs(float(dist[0])) > 1e-5 * section.diameter:
         line = "line" if isinstance(section, LineSection) else "plane"
         raise ValueError(
@@ -2817,7 +2817,7 @@ def _polarity_rule(
             "field is not physical. Give a point in the physical part of the port "
             "face."
         )
-    weights = sign * (section.frame[:2] @ np.asarray(direction, float))
+    weights = sign * (section.frame[:2] @ turned)
     if np.linalg.norm(weights) < _NORMAL_ARROW:
         raise ValueError(
             f"WavePort {name!r}: the polarity direction {_numbers(direction)} is "
@@ -2863,7 +2863,7 @@ def _folded_polarity(
             raise ValueError(
                 f"{where} lies on the {plane.wall} symmetry plane {plane.axis} = "
                 f"{plane.position:.6g} m, where the electric field is "
-                f"{kept_what}, but the direction {_numbers(tuple(map(float, direction)))} has none "
+                f"{kept_what}, but the direction {_numbers(tuple(direction))} has none "
                 "of it. Give a direction that keeps the component the plane lets "
                 "through, or a "
                 "point off the plane."
