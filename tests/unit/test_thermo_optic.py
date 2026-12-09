@@ -7,6 +7,8 @@ solve, so it is exactly linear in the rise and in dn/dT; the
 re-solve checks live in tests/verification/test_thermo_optic.py.
 """
 
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -824,3 +826,41 @@ def test_traced_nodes_on_a_lossy_section_raise(mesh, steady):
         match=r"lossy section.*not available.*stop_gradient",
     ):
         jax.grad(phase)(jnp.asarray(mesh.nodes))
+
+
+def test_a_lithium_niobate_law_core_shifts_as_the_frozen_core(mesh, steady):
+    from gfem import materials
+
+    axes = ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+
+    def run(ln):
+        core = dataclasses.replace(ln, thermal_conductivity=5.6)
+        model = _model(mesh, {**_materials(None, DN_OX), "core": core})
+        return gfem.thermo_optic_shift(
+            model, steady.rise, port="p", frequency=FREQUENCY
+        )
+
+    frozen = run(materials.lithium_niobate(frequency=FREQUENCY, axes=axes))
+    law = run(materials.lithium_niobate(axes=axes))
+    # the laws' values at f equal the frozen principal values to 1e-14, so the
+    # two shifts are two port-mode solves of tensors equal to round-off: direct
+    # solves differ by about 1e-12 relative; any law counts lossy, so the law's
+    # result is complex with an imaginary part of round-off size
+    np.testing.assert_allclose(np.real(law.n_eff), frozen.n_eff, rtol=1e-11)
+    np.testing.assert_allclose(np.real(law.delta_n_eff), frozen.delta_n_eff, rtol=1e-11)
+    assert abs(np.imag(law.delta_n_eff)) <= 1e-12 * abs(float(frozen.delta_n_eff))
+    assert abs(np.imag(law.n_eff)) <= 1e-12 * float(frozen.n_eff)
+
+
+def test_a_law_tensor_on_a_coefficient_region_raises(mesh, steady):
+    from gfem import materials
+
+    axes = ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    clad = dataclasses.replace(
+        materials.lithium_niobate(axes=axes),
+        thermal_conductivity=1.38,
+        thermo_optic_coefficient=DN_OX,
+    )
+    model = _model(mesh, {**_materials(), "clad": clad})
+    with pytest.raises(NotImplementedError, match="anisotropic"):
+        gfem.thermo_optic_shift(model, steady.rise, port="p", frequency=FREQUENCY)

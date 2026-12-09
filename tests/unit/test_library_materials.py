@@ -334,9 +334,7 @@ def test_lithium_niobate_on_the_given_axes():
         assert record[0].filename == __file__
 
 
-def test_lithium_niobate_needs_frequency_and_right_handed_axes():
-    with pytest.raises(TypeError):
-        materials.lithium_niobate(axes=X_CUT)
+def test_lithium_niobate_needs_axes_and_right_handed_axes():
     with pytest.raises(TypeError):
         materials.lithium_niobate(frequency=F_1550)
     with pytest.raises(TypeError):
@@ -433,4 +431,65 @@ def test_the_library_feeds_the_electro_optic_shift(tmp_path):
     np.testing.assert_allclose(library.n_eff, by_hand.n_eff, rtol=1e-12)
     np.testing.assert_allclose(
         library.delta_n_eff_per_volt, by_hand.delta_n_eff_per_volt, rtol=1e-12
+    )
+
+
+def test_lithium_niobate_without_frequency_is_one_law_per_axis():
+    ln = materials.lithium_niobate(axes=X_CUT)
+    constant = materials.lithium_niobate(frequency=F_1550, axes=X_CUT)
+    assert len(ln.eps_r) == 3
+    assert all(isinstance(law, gfem.PermittivityLaw) for law in ln.eps_r)
+    assert ln.eps_r[0] is not ln.eps_r[2]
+    assert ln.axes == X_CUT
+    assert ln.name == constant.name
+    assert ln.electro_optic_tensor == constant.electro_optic_tensor
+    for law in ln.eps_r:
+        np.testing.assert_allclose(law.frequency_range, (59.96e12, 749.5e12), rtol=1e-3)
+    # each law's value at f is the frozen principal value: the same Sellmeier
+    # sum evaluated by the same code, so equal to round-off of a few terms
+    for law, value in zip(ln.eps_r, constant.eps_r, strict=True):
+        assert complex(law(F_1550)).imag == 0
+        np.testing.assert_allclose(complex(law(F_1550)).real, value, rtol=1e-14)
+
+
+def test_the_dispersive_library_feeds_the_electro_optic_shift(tmp_path):
+    mesh = eo.layered_slab(tmp_path / "slab.msh", factor=2.0)
+    drive = gfem.Electrostatic(terminals={"r": ["right"]}, ground=["left"])
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    static = gfem.Model(
+        mesh,
+        materials={
+            "film": materials.lithium_niobate_static(axes=X_CUT),
+            "below": gfem.Material(eps_r=3.9),
+            "above": gfem.Material(eps_r=3.9),
+        },
+    )
+    potential = gfem.solve(static, drive, options=options).potential["r"]
+
+    def shift(ln, oxide):
+        optical = gfem.Model(
+            mesh,
+            materials={"below": oxide, "film": ln, "above": oxide},
+            boundaries=[gfem.PEC("left"), gfem.PEC("right")],
+            ports=[gfem.WavePort("p", "front")],
+        )
+        return gfem.electro_optic_shift(optical, potential, port="p", frequency=F_1550)
+
+    frozen = shift(
+        materials.lithium_niobate(frequency=F_1550, axes=X_CUT),
+        materials.silica(frequency=F_1550),
+    )
+    law = shift(
+        materials.lithium_niobate(axes=X_CUT), materials.silica(frequency=F_1550)
+    )
+    assert abs(float(frozen.delta_n_eff_per_volt)) > 0
+    # the laws' values at f are the frozen principal values to 1e-14 (above),
+    # so the two shifts are two port-mode solves of tensors equal to round-off:
+    # direct solves of a few thousand dofs differ by about 1e-12 relative
+    np.testing.assert_allclose(law.n_eff, frozen.n_eff, rtol=1e-11)
+    np.testing.assert_allclose(
+        np.real(law.delta_n_eff_per_volt), frozen.delta_n_eff_per_volt, rtol=1e-11
+    )
+    assert abs(np.imag(law.delta_n_eff_per_volt)) <= 1e-12 * abs(
+        float(frozen.delta_n_eff_per_volt)
     )

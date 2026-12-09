@@ -1477,6 +1477,12 @@ Dispersive material
   A {term}`material` whose permittivity depends on frequency through a
   {term}`permittivity law`. See {doc}`recipes/dispersive-materials`.
 
+Dispersive crystal
+  An {term}`anisotropic material` whose principal permittivities follow their
+  own {term}`permittivity laws <permittivity law>`, or constants, along its
+  principal axes, as lithium niobate's ordinary and extraordinary indices. See
+  {doc}`recipes/anisotropic-materials`.
+
 Permittivity law
   A relative permittivity that depends on frequency: a high-frequency
   permittivity $\varepsilon_\infty$ plus a sum of {term}`dispersion terms <dispersion term>`
@@ -1494,8 +1500,8 @@ Energy permittivity
 Library material
   A {term}`material` gfem ships ready-made in `gfem.materials`, built from
   the parameters of one cited published source and accurate over its
-  {term}`fitted range`. Lithium niobate is built at one frequency on your
-  principal axes, and its static permittivity is a separate library
+  {term}`fitted range`. Lithium niobate is a {term}`dispersive crystal` on your
+  principal axes (or a constant at one frequency), and its static permittivity is a separate library
   material. See {doc}`recipes/dispersive-materials`.
 
 Permittivity fit
