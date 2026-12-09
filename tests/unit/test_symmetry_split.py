@@ -511,17 +511,145 @@ def test_kept_fields_on_a_split_model_are_refused_for_now(one):
         _solve(one, sources=[_dipole(OFF)], keep_fields=True)
 
 
-def test_lumped_ports_on_a_split_model_are_refused_at_the_solve_not_the_build(
-    tmp_path,
-):
-    named = box_mesh(tmp_path / "port.msh", surface=_at("z", name="p"))
-    model = _model(
-        named,
-        BOTH_X,
-        ports=[gfem.LumpedPort("p1", "p", direction="+x", resistance=50.0)],
+# --- cut lumped ports ----------------------------------------------------------
+
+
+def _gap_mesh(tmp_path, *, name="gap", near=lambda c: c[0] < 1.0):
+    """The unit box; ``port`` the faces of z = 0 that ``near`` accepts."""
+    return box_mesh(
+        tmp_path / f"{name}.msh",
+        surface=lambda c: "port" if abs(c[2]) < 1e-9 and near(c) else "",
     )
-    with pytest.raises(NotImplementedError, match=r"LumpedPort 'p1'.*split"):
-        _solve(model)
+
+
+def _port_model(mesh, planes, port):
+    return _model(mesh, planes, ports=[port])
+
+
+def _lumped(direction, surface="port"):
+    return gfem.LumpedPort("p1", surface, direction=direction, resistance=50.0)
+
+
+@pytest.mark.parametrize(
+    ("planes", "direction", "chi"),
+    [
+        (BOTH_X, "y", (1,)),  # in the plane x = 0: PMC keeps the voltage
+        (BOTH_X, "x", (-1,)),  # along the normal: PEC keeps it
+        (BOTH_X, "-x", (-1,)),
+        (BOTH_Y, "x", (1,)),
+        (BOTH_Y, "y", (-1,)),
+        ((BOTH_X, BOTH_Y), "x", (-1, 1)),
+        ((BOTH_X, BOTH_Y), "y", (1, -1)),
+    ],
+)
+def test_a_cut_lumped_port_is_excited_in_the_sector_that_keeps_its_voltage(
+    tmp_path, planes, direction, chi
+):
+    model = _port_model(_gap_mesh(tmp_path), planes, _lumped(direction))
+    _symmetry.check_split_ports(model)
+    assert _symmetry.lumped_character(model, model.ports[0]) == chi
+
+
+def test_a_lumped_port_off_the_split_plane_waits_for_its_image(tmp_path):
+    mesh = _gap_mesh(tmp_path, near=lambda c: c[0] > 1.0)
+    model = _port_model(mesh, BOTH_X, _lumped("y"))
+    with pytest.raises(NotImplementedError, match=r"LumpedPort 'p1' is not cut by"):
+        _symmetry.check_split_ports(model)
+
+
+def test_an_oblique_direction_across_a_split_plane_is_refused(tmp_path):
+    model = _port_model(_gap_mesh(tmp_path), BOTH_X, _lumped((0.5, 1.0, 0.0)))
+    with pytest.raises(ValueError, match=r"neither in the plane nor along"):
+        _symmetry.check_split_ports(model)
+
+
+def test_a_lumped_port_tilted_from_the_split_plane_is_refused(tmp_path):
+    import structured_meshes as sm
+
+    nodes, *rest = sm.structured(
+        (np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0]), np.array([0.0, 1.0])),
+        lambda _: "box",
+        lambda c: "port" if abs(c[2]) < 1e-9 and c[0] < 1 else "",
+    )
+    nodes = nodes.copy()
+    # z -> z + 0.2 x tilts the element 11 degrees off the plane's tangent
+    nodes[:, 2] += 0.2 * nodes[:, 0]
+    path = tmp_path / "tilt.msh"
+    sm.write_msh22(path, (nodes, *rest))
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="m")
+    with pytest.raises(ValueError, match="tilted"):
+        _symmetry.check_split_ports(_port_model(mesh, BOTH_X, _lumped("y")))
+
+
+def test_a_port_mixing_cut_and_off_plane_elements_is_refused(tmp_path):
+    mesh = box_mesh(
+        tmp_path / "two.msh",
+        surface=lambda c: (
+            "near"
+            if abs(c[2]) < 1e-9 and c[0] < 1.0
+            else "far"
+            if abs(c[2] - 1.0) < 1e-9 and c[0] > 1.0
+            else ""
+        ),
+    )
+    port = gfem.LumpedPort("p1", ("near", "far"), direction=("y", "y"))
+    with pytest.raises(ValueError, match=r"cuts and others it does not"):
+        _symmetry.check_split_ports(_port_model(mesh, BOTH_X, port))
+
+
+def test_elements_of_different_parity_across_a_split_plane_are_refused(tmp_path):
+    mesh = box_mesh(
+        tmp_path / "two.msh",
+        surface=lambda c: (
+            "a"
+            if abs(c[2]) < 1e-9 and c[0] < 1.0
+            else "b"
+            if abs(c[2] - 1.0) < 1e-9 and c[0] < 1.0
+            else ""
+        ),
+    )
+    port = gfem.LumpedPort("p1", ("a", "b"), direction=("y", "x"))
+    with pytest.raises(ValueError, match=r"different directions"):
+        _symmetry.check_split_ports(_port_model(mesh, BOTH_X, port))
+
+
+def test_a_wave_port_surface_cut_in_part_is_refused(tmp_path):
+    # two pieces of one surface: the first meets x = 0, the second does not
+    mesh = box_mesh(
+        tmp_path / "pieces.msh",
+        x=(0.0, 1.0, 2.0, 3.0),
+        surface=lambda c: (
+            "port" if abs(c[2]) < 1e-9 and (c[0] < 1.0 or c[0] > 2.0) else ""
+        ),
+    )
+    model = _model(mesh, BOTH_X, ports=[gfem.WavePort("p1", "port")])
+    with pytest.raises(ValueError, match=r"cut by .* in some pieces only"):
+        _symmetry.check_split_ports(model)
+
+
+def test_lumped_extent_follows_the_geometry_under_either_sector_wall(tmp_path):
+    # the same cut element, direction in the plane (spread) or along its
+    # normal (stretch), whichever wall the sector gives the plane
+    mesh = _gap_mesh(tmp_path)
+    for direction, want in (("y", (1, 2, 1)), ("x", (1, 1, 2))):
+        for chi in ((1,), (-1,)):
+            sector = _split._sector(_model(mesh, BOTH_X), chi)
+            got = _symmetry.lumped_extent(sector, "port", _unit(direction))
+            assert got == want, (direction, chi, got)
+
+
+def test_lumped_extent_counts_only_the_fixed_planes_off_the_element(tmp_path):
+    # the element (on z = 0) is cut by the split plane x = 0 and does not
+    # touch the fixed plane z = 1: one fixed plane off it, two images
+    mesh = _gap_mesh(tmp_path)
+    fixed = gfem.SymmetryPlane("z", "PMC", position=1.0)
+    split = _model(mesh, (BOTH_X, fixed))
+    sector = _split._sector(split, (-1,))
+    assert _symmetry.lumped_extent(sector, "port", _unit("x")) == (2, 1, 2)
+
+
+def _unit(direction):
+    return {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0)}[direction]
 
 
 def test_the_remedies_of_the_wrong_wall_name_the_split(mesh):

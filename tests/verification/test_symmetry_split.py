@@ -19,9 +19,13 @@ import numpy as np
 import pytest
 from symmetry_cases import (
     BOX_F,
+    LINE_H,
+    LINE_W,
     PLATE_POINT,
     F,
     interior_point,
+    line_eigen_mesh,
+    line_eigen_model,
     plate_materials,
     plate_mesh,
     source_box_mesh,
@@ -533,3 +537,81 @@ def test_v8_adaptive_plate_given_samples_are_replayed_by_every_sector(cut_plates
     # the same operations on the same samples: only round-off of the reduced
     # solves (condition number below 1e4, so about 1e-12) can differ
     assert _discrepancy(again.s.values, first.s.values) <= RTOL
+
+
+# --- V4: lumped ports cut by split planes -----------------------------------------
+
+LINE_Y = gfem.SymmetryPlane("y", "both", position=LINE_W / 2 * 1e-3)
+LINE_Z = gfem.SymmetryPlane("z", "both", position=LINE_H / 2 * 1e-3)
+#: A generic point of the driven line (m): in no face of the structured mesh,
+#: diagonals included, in the meshed lower quarter (y < W / 2, z < H / 2).
+LINE_POINT = (3.37e-3, 0.43e-3, 0.21e-3)
+LINE_FREQUENCIES = [7e9, 8e9]
+
+
+@pytest.fixture(scope="module")
+def lines(tmp_path_factory):
+    """The driven eigen line, full, and its half and quarter cut at the middle."""
+    folder = tmp_path_factory.mktemp("lumped_line")
+    out = {
+        name: line_eigen_mesh(folder / f"{name}.msh", ends=True, **kwargs)
+        for name, kwargs in (
+            ("full", {}),
+            ("half", {"half": True}),
+            ("quarter", {"quarter": True}),
+        )
+    }
+    for mesh in out.values():
+        interior_point(mesh, LINE_POINT)
+    return out
+
+
+def _line_solve(model):
+    # the dipole along z drives the TEM mode of the line; ports p1 and p2 are
+    # excited in turn, so S, z_ref, the port waves of the dipole and its
+    # emitted power all read the resistive ends
+    dipole = gfem.ElectricDipole("d", position=LINE_POINT, moment=(0.0, 0.0, 1e-12))
+    return gfem.solve(
+        model,
+        gfem.Driven(LINE_FREQUENCIES, sources=[dipole]),
+        options=OPTIONS,
+    )
+
+
+@pytest.mark.parametrize(
+    ("mesh", "planes", "n_sectors"),
+    [("half", (LINE_Y,), 2), ("quarter", (LINE_Y, LINE_Z), 4)],
+    ids=["y-both", "y-and-z-both"],
+)
+def test_v4_cut_lumped_ports_s_waves_and_power_equal_the_full_line(
+    lines, mesh, planes, n_sectors
+):
+    # Both ends are lumped ports along +z: the plane y = W / 2 contains the
+    # direction (a PMC sector keeps the voltage, the PEC sector holds the
+    # port as a passive sheet) and the plane z = H / 2 is crossed by it (the
+    # PEC sector keeps the voltage). Round-off: a direct solve of condition
+    # number kappa ~ 1e3 differs between the split and the full mesh by about
+    # kappa * eps ~ 2e-13, and the sector sums add a few more; RTOL = 1e-8
+    # leaves a margin of 1e4 over that.
+    reference = _line_solve(line_eigen_model(lines["full"], impedance=100.0))
+    result = _line_solve(line_eigen_model(lines[mesh], planes, impedance=100.0))
+    assert len(_split.sectors(line_eigen_model(lines[mesh], planes))) == n_sectors
+    assert result.s.ports == reference.s.ports == ("p1", "p2")
+    assert result.s.excited == reference.s.excited == ("p1", "p2")
+    for name, got, want in (
+        ("S", result.s.values, reference.s.values),
+        ("z_ref", result.s.z_ref, reference.s.z_ref),
+        ("port waves", result.port_waves, reference.port_waves),
+        ("emitted power", result.emitted_power["d"], reference.emitted_power["d"]),
+    ):
+        np.testing.assert_allclose(
+            np.asarray(got),
+            np.asarray(want),
+            rtol=RTOL,
+            atol=RTOL * np.max(np.abs(np.asarray(want))),
+            err_msg=f"{mesh} {name}: max relative discrepancy "
+            f"{_discrepancy(got, want):.2e}",
+        )
+    # the line transmits and the dipole drives the ports: nothing compared is zero
+    assert np.max(np.abs(np.asarray(reference.s.values))) > 0.01
+    assert np.max(np.abs(np.asarray(reference.port_waves))) > 0.0

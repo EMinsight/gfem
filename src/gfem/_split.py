@@ -36,6 +36,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gfem import _symmetry
+from gfem._boundaries import LumpedPort, WavePort
 from gfem._checks import is_traced
 from gfem._symmetry import is_split
 
@@ -551,11 +552,18 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
         lead = lead_port(group)
         chi, rank = home[lead.name]
         lead_of[surface] = (chi, dataclasses.replace(lead, mode=rank))
+    # a cut lumped port is excited in the one sector whose parity keeps its
+    # voltage; the other sectors keep its sheet, passive
+    for port in model.ports:
+        if isinstance(port, LumpedPort):
+            home[port.name] = (_symmetry.lumped_character(model, port), 0)
     ports: dict[Chi, tuple[Any, ...]] = {
         chi: tuple(
-            dataclasses.replace(p, mode=home[p.name][1])
+            p
+            if isinstance(p, LumpedPort)
+            else dataclasses.replace(p, mode=home[p.name][1])
             for p in model.ports
-            if home[p.name][0] == chi
+            if isinstance(p, LumpedPort) or home[p.name][0] == chi
         )
         for chi in order
     }
@@ -620,10 +628,14 @@ def _loads(
         mine = tuple(n for n in excited if plan.home[n][0] == chi)
         if sources or mine:
             solved.append((chi, sources, mine))
-        elif plan.ports[chi]:
-            # nothing to feed, but the sector's ports still owe their reference
-            # impedance and mode: one column of its own, never read as S
-            solved.append((chi, sources, (plan.ports[chi][0].name,)))
+        else:
+            own = [p for p in plan.ports[chi] if plan.home[p.name][0] == chi]
+            if own:
+                # nothing to feed, but the sector's ports still owe their
+                # reference impedance and mode: one column of its own, never
+                # read as S (a passive sheet owes nothing: the sector is left
+                # out when it holds no port of its own)
+                solved.append((chi, sources, (own[0].name,)))
     if not solved:
         solved = [(sectors(model)[0], (), () if plan is not None else None)]
     return solved
@@ -647,17 +659,17 @@ def solve_split(
     are orthogonal and commute with the operator, so the sectors have no cross
     terms).
 
-    With wave ports that every split plane cuts, each port is the mode of one
-    sector (`plan_ports`), so the full device's scattering matrix is block
-    diagonal over the sectors: :math:`S_{kl}` is the sector's own
+    With wave ports and lumped ports that every split plane cuts, each port is
+    the mode (or the voltage) of one sector (`plan_ports`), so the full
+    device's scattering matrix is block diagonal over the sectors: :math:`S_{kl}` is the sector's own
     :math:`S^{(s)}_{kl}` where ports :math:`k` and :math:`l` share sector
     :math:`s`, and zero otherwise; the wave at port :math:`k` for a source is
     that of the sector holding :math:`k`.
 
     Raises:
         NotImplementedError: A problem other than `Driven`, ``adjoint_loads``,
-            ``keep_fields``, a lumped port, a wave port a split plane does not
-            cut, an incident field or a surface current in a split plane.
+            ``keep_fields``, a wave port or a lumped port a split plane does
+            not cut, an incident field or a surface current in a split plane.
         ValueError: A source lies beyond a split plane, or ``excite`` names a
             port the model lacks.
         PortModeError: As `plan_ports`.
@@ -862,6 +874,8 @@ def _port_records(
     modes = {}
     offsets = []
     for port in model.ports:
+        if not isinstance(port, WavePort):  # a lumped port has no mode or offset
+            continue
         result = where(port.name)[0]
         walls = {
             axis: "PMC" if sign > 0 else "PEC"

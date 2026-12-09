@@ -1128,37 +1128,145 @@ def _check_ports(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
             _check_lumped(model, port, plane, info)
 
 
+def _pieces(model: Model, surface: str) -> np.ndarray:
+    """The connected piece (by shared node) each face of ``surface`` belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    topology = model.mesh._topology  # noqa: SLF001
+    faces = np.asarray(topology.surface_elements)[model.mesh.elements(surface)]
+    faces = faces[:, : topology.dim]
+    _, local = np.unique(faces, return_inverse=True)
+    local = local.reshape(faces.shape)
+    count = int(local.max()) + 1
+    # every node of a face is linked to the face's first node
+    rows = np.repeat(local[:, :1], faces.shape[1], axis=1).ravel()
+    graph = coo_matrix((np.ones(rows.size), (rows, local.ravel())), (count, count))
+    _, label = connected_components(graph, directed=False)
+    return label[local[:, 0]]
+
+
+def _check_cut_wave_port(
+    model: Model, port: WavePort, plane: SymmetryPlane, info: _PlaneFaces
+) -> None:
+    where = describe(plane, model.mesh)
+    cut, tilt = _cuts(model, port.surface, plane, info)
+    meets = cut & (tilt <= REL_TOL)
+    if not meets.any():
+        raise NotImplementedError(
+            f"WavePort {port.name!r} does not meet {where}: in the full device "
+            "its image would be a second port, which a split plane does not "
+            "support in this gfem version. Declare only planes that cut every "
+            "wave port (mesh the device across the plane), or solve the full "
+            "model (model.replace(symmetry_planes=()))."
+        )
+    piece = _pieces(model, port.surface)
+    if not np.isin(piece, piece[meets]).all():
+        raise ValueError(
+            f"WavePort {port.name!r}: its surface {port.surface!r} is cut by "
+            f"{where} in some pieces only. The even and odd modes of a port "
+            "are those of the whole surface: give each piece its own port, or "
+            "mesh the device across the plane everywhere the port reaches."
+        )
+
+
+def lumped_character(model: Model, port: LumpedPort) -> tuple[int, ...]:
+    r"""The sector that excites a lumped port: its character on the split planes.
+
+    A cut element is compatible with the sector whose parity keeps its voltage:
+    PMC (``+1``) where the direction :math:`\mathbf d` lies in the plane, PEC
+    (``-1``) where it runs along the plane's normal. In the other sectors the
+    port stays a passive sheet.
+
+    Returns:
+        One sign per split plane, in the planes' order.
+
+    Raises:
+        NotImplementedError: A split plane does not cut the port (its image
+            would be a second port).
+        ValueError: A plane cuts some elements and not others, an element is
+            tilted from the plane or its direction is neither in the plane nor
+            along its normal, or the elements disagree on the parity.
+    """
+    chi = []
+    for plane, info in split_infos(model):
+        where = describe(plane, model.mesh)
+        n = _unit(plane)
+        cuts = [_cuts(model, surface, plane, info) for surface, _ in port.elements]
+        if not any(c.any() for c, _ in cuts):
+            raise NotImplementedError(
+                f"LumpedPort {port.name!r} is not cut by {where}: in the full "
+                "device its image would be a second port, which a split plane "
+                "does not support in this gfem version. Put the plane across "
+                "the port, or solve the full model "
+                "(model.replace(symmetry_planes=()))."
+            )
+        if not all(c.any() for c, _ in cuts):
+            raise ValueError(
+                f"LumpedPort {port.name!r} has elements that {where} cuts and "
+                "others it does not: one port cannot be both a cut port and "
+                "an off-plane one with its image. Split the port in two, one "
+                "per kind."
+            )
+        signs = set()
+        for (surface, direction), (cut, tilt) in zip(port.elements, cuts, strict=True):
+            if (tilt[cut] > REL_TOL).any():
+                raise ValueError(
+                    f"LumpedPort {port.name!r} element {surface!r} is cut by "
+                    f"{where} but tilted from it: its normal makes "
+                    f"{float(tilt[cut].max()):.3g} with the plane's tangent, so "
+                    "the image of the element would bend. Make the element "
+                    "perpendicular to the plane, or mesh the whole device."
+                )
+            d = np.asarray(direction, float)
+            along = float(d @ n) * n
+            size = COMPONENT_TOL * np.linalg.norm(d)
+            if np.linalg.norm(d - along) <= size:
+                signs.add(-1)
+            elif np.linalg.norm(along) <= size:
+                signs.add(1)
+            else:
+                raise ValueError(
+                    f"LumpedPort {port.name!r} element {surface!r} is cut by "
+                    f"{where} with direction {tuple(float(v) for v in d)!r}: it "
+                    "is neither in the plane nor along its normal, so no "
+                    "parity keeps the port voltage. Use a direction in the "
+                    "plane or along its normal."
+                )
+        if len(signs) > 1:
+            raise ValueError(
+                f"LumpedPort {port.name!r} has elements across {where} of "
+                "different directions (in the plane and along its normal): no "
+                "one parity keeps the voltage of all. Split the port in two."
+            )
+        chi.append(signs.pop())
+    return tuple(chi)
+
+
 def check_split_ports(model: Model) -> None:
     """Refuse the ports a split solve cannot carry yet.
 
     Raises:
-        NotImplementedError: A lumped port, or a wave port that a split plane
-            does not cut (its image would be a second port).
+        NotImplementedError: A floquet port, or a wave port or a lumped port
+            that a split plane does not cut (its image would be a second port).
+        ValueError: A wave port's surface is cut in part, or a lumped port's
+            elements are (`lumped_character`).
     """
     for port in model.ports:
-        if not isinstance(port, WavePort):
+        if not isinstance(port, WavePort | LumpedPort):
             raise NotImplementedError(
                 f"{type(port).__name__} {port.name!r} on a model with a split "
                 "symmetry plane is not supported in this gfem version: only "
-                "wave ports are (a lumped port's elements a split plane cuts "
-                "come in a later version). Declare the plane's wall, PEC or "
-                "PMC, to solve one sector, or solve without the plane."
+                "wave ports and lumped ports are. Declare the plane's wall, "
+                "PEC or PMC, to solve one sector, or solve without the plane."
             )
+    for port in model.ports:
+        if isinstance(port, LumpedPort):
+            lumped_character(model, port)
     for plane, info in split_infos(model):
         for port in model.ports:
-            if not isinstance(port, WavePort):
-                continue
-            cut, tilt = _cuts(model, port.surface, plane, info)
-            if not (cut & (tilt <= REL_TOL)).any():
-                raise NotImplementedError(
-                    f"WavePort {port.name!r} does not meet "
-                    f"{describe(plane, model.mesh)}: in the full device its "
-                    "image would be a second port, which a split plane does "
-                    "not support in this gfem version. Declare only planes "
-                    "that cut every wave port (mesh the device across the "
-                    "plane), or solve the full model "
-                    "(model.replace(symmetry_planes=()))."
-                )
+            if isinstance(port, WavePort):
+                _check_cut_wave_port(model, port, plane, info)
 
 
 def _check_lumped(
@@ -1203,22 +1311,30 @@ def lumped_extent(model: Model, surface: str, direction: Any) -> tuple[int, int,
     """How a lumped port element's meshed part stands for the full device's.
 
     Returns ``(images, spread, stretch)``: the number of full-device elements
-    the meshed element stands for, ``2 ** (n - c)`` with ``c`` the planes
-    cutting it; the factor its width grows by (each PMC plane cutting it
-    doubles it, the plane running along the excitation); the factor its length
-    grows by (each PEC plane cutting it doubles it, the plane bisecting the gap).
+    the meshed element stands for, ``2 ** (n - c)`` with ``n`` the fixed planes
+    and ``c`` those cutting it; the factor its width grows by (each plane
+    cutting it with the direction in the plane doubles it); the factor its
+    length grows by (each plane cutting it with the direction along its normal
+    doubles it). The geometry decides, whatever the wall: a wall that cancels
+    the port's voltage is refused before.
+
+    A plane that was declared split counts in ``spread`` and ``stretch`` but
+    not in ``n`` or ``c``: the element it cuts is the sector's own, and an
+    element it does not cut is an image port, a separate port.
     """
-    n_cut = a = b = 0
+    declared = model._split or model.symmetry_planes  # noqa: SLF001
+    fixed = sum(1 for p in declared if not is_split(p))
+    fixed_cut = a = b = 0
     d = np.asarray(direction, float)
-    for plane, info in _infos(model):
+    for was, (plane, info) in zip(declared, _infos(model), strict=True):
         if not _cuts(model, surface, plane, info)[0].any():
             continue
-        n_cut += 1
-        if is_pec(plane) and abs(d @ _unit(plane)) > 0.5 * np.linalg.norm(d):
+        fixed_cut += not is_split(was)
+        if abs(d @ _unit(plane)) > 0.5 * np.linalg.norm(d):
             b += 1
         else:
             a += 1
-    return 2 ** (len(model.symmetry_planes) - n_cut), 2**a, 2**b
+    return 2 ** (fixed - fixed_cut), 2**a, 2**b
 
 
 # --- the planes a field carries, and the unfold --------------------------------
