@@ -107,6 +107,7 @@ An extra goes in brackets after `gfem` in the same install line:
 
 | Extra | What it adds | Platforms |
 | --- | --- | --- |
+| `rslab` | A faster CPU direct solver (rslab, MIT) for `linear_solver="direct"` and the 2D port mode solve, with the same results. Picked after MKL PARDISO and before NGSolve's sparse Cholesky and UMFPACK, so it is the fast path where MKL is absent. | Linux, macOS, Windows (x86_64, arm64) |
 | `mkl` | A faster CPU direct solver (Intel MKL PARDISO) for `linear_solver="direct"`, with the same results. Intel's licence forbids hosted (SaaS) use: read {doc}`project/licence` before you install it. | Linux x86_64, Windows x86_64 |
 | `cuda12` | The direct solver on an NVIDIA GPU (cuDSS); see {doc}`recipes/gpu-direct-solver`. Use `cuda13` instead for CUDA 13; install one of the two, not both. | Linux x86_64, Windows x86_64 |
 | `xarray` | Results as xarray datasets (`.to_xarray()`). | all |

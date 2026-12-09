@@ -23,8 +23,14 @@ OSI-licensed: only the optional extras below pull proprietary vendor wheels.
   is, in a service that gives third parties access to it. Read it (installed
   as `LICENSE.txt` in the `intel_openmp` distribution) before installing
   `gfem[mkl]`, and leave the extra out of hosted deployments; without it,
-  `linear_solver="direct"` uses NGSolve's sparse Cholesky and gives the same
-  results, more slowly.
+  `linear_solver="direct"` uses rslab if `gfem[rslab]` is installed, else
+  NGSolve's sparse Cholesky or UMFPACK, and gives the same results, more
+  slowly.
+- `rslab` pulls rslab (MIT), a multifrontal direct solver with pip wheels for
+  Linux, macOS and Windows on x86_64 and arm64. It carries no hosted-use
+  restriction. `linear_solver="direct"` picks it after MKL PARDISO and before
+  NGSolve's sparse Cholesky and UMFPACK; the 2D port mode solve uses it too
+  when installed.
 
 - `mpi` pulls mpi4py (BSD-3-Clause). It brings no MPI library: Open MPI comes from
   the machine, and is not gfem's to ship. PyPI's `openmpi` wheel is not part of
