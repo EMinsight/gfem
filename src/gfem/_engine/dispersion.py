@@ -372,8 +372,9 @@ def _tensor_materials(model: Model) -> list[tuple[np.ndarray, Material]]:
     """``(mask, material)`` of each region holding a tensor of laws."""
     out: dict[str, tuple[np.ndarray, Material]] = {}
     for lr in law_regions(model):
-        if lr.axis is not None:
-            out.setdefault(lr.region, (lr.mask, model.materials[lr.region]))  # ty: ignore[invalid-assignment]
+        material = model.materials[lr.region]
+        if lr.axis is not None and isinstance(material, Material):
+            out.setdefault(lr.region, (lr.mask, material))
     return list(out.values())
 
 
