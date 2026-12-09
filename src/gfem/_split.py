@@ -604,9 +604,11 @@ def _loads(
 ) -> list[tuple[Chi, tuple[Any, ...], tuple[str, ...] | None]]:
     """The sectors to solve: ``(character, sources, excited ports)``.
 
-    A sector with nothing to excite and no source is left out. If none is
-    left, the first sector stands in, so that the solve raises what it
-    raises for a problem with nothing to solve.
+    A sector with nothing to excite, no source and no port is left out. One
+    that holds ports and has nothing to excite is solved with its first port
+    fed, only to read its ports' reference impedance and mode: that column
+    is not in S. If none is left, the first sector stands in, so that the
+    solve raises what it raises for a problem with nothing to solve.
     """
     solved: list[tuple[Chi, tuple[Any, ...], tuple[str, ...] | None]] = []
     for chi in sectors(model):
@@ -618,6 +620,10 @@ def _loads(
         mine = tuple(n for n in excited if plan.home[n][0] == chi)
         if sources or mine:
             solved.append((chi, sources, mine))
+        elif plan.ports[chi]:
+            # nothing to feed, but the sector's ports still owe their reference
+            # impedance and mode: one column of its own, never read as S
+            solved.append((chi, sources, (plan.ports[chi][0].name,)))
     if not solved:
         solved = [(sectors(model)[0], (), () if plan is not None else None)]
     return solved
@@ -774,9 +780,7 @@ def _combined(
     impedances, the port waves, the port modes (at their full ranks, with the
     walls of their sector) and the offsets are read from the sector that holds
     each port: static indexing of the sectors' arrays, so they differentiate.
-    A port whose sector was not solved (it had nothing to excite and no source)
-    has zero rows and columns in S, a NaN ``z_ref`` and no entry in
-    ``port_modes``.
+    Ports of different sectors do not couple: their entries of S are zero.
     """
     out = _added(list(results.values()), problem)
     if plan is None:
@@ -785,31 +789,26 @@ def _combined(
     first = next(iter(results.values()))
     nf = len(first.s.frequency)
 
-    def where(name: str) -> tuple[Any, int] | None:
+    def where(name: str) -> tuple[Any, int]:
         """The solved sector result of a port and the port's row there."""
-        result = results.get(plan.home[name][0])
-        return None if result is None else (result, result.s.ports.index(name))
+        result = results[plan.home[name][0]]
+        return result, result.s.ports.index(name)
 
     values = first.s.values
     zero = jnp.zeros((nf,), values.dtype)
     rows = []
     for k in names:
-        mine = where(k)
+        result, i = where(k)
         cells = []
         for column in excited:
-            if mine is None or plan.home[column][0] != plan.home[k][0]:
+            if plan.home[column][0] != plan.home[k][0]:
                 cells.append(zero)
                 continue
-            result, i = mine
             cells.append(result.s.values[:, i, result.s.excited.index(column)])
         rows.append(
             jnp.stack(cells, axis=-1) if cells else jnp.zeros((nf, 0), values.dtype)
         )
-    nan = jnp.full((nf,), jnp.nan)
-    z_ref = jnp.stack(
-        [nan if (w := where(k)) is None else w[0].s.z_ref[:, w[1]] for k in names],
-        axis=1,
-    )
+    z_ref = jnp.stack([where(k)[0].s.z_ref[:, where(k)[1]] for k in names], axis=1)
     s = dataclasses.replace(
         first.s,
         values=jnp.stack(rows, axis=1),
@@ -841,18 +840,15 @@ def _port_waves(
     zero = jnp.zeros((nf,), held[0].dtype)
     columns = []
     for k in names:
-        mine = where(k)
+        result, i = where(k)
         cells = []
         for source in problem.sources:
-            if (
-                mine is None
-                or mine[0].port_waves is None
-                or source.name not in mine[0].sources
-            ):
+            if result.port_waves is None or source.name not in result.sources:
                 cells.append(zero)
             else:
-                j = list(mine[0].sources).index(source.name)
-                cells.append(mine[0].port_waves[:, mine[1], j])
+                cells.append(
+                    result.port_waves[:, i, list(result.sources).index(source.name)]
+                )
         columns.append(jnp.stack(cells, axis=-1))
     return jnp.stack(columns, axis=1)
 
@@ -866,15 +862,13 @@ def _port_records(
     modes = {}
     offsets = []
     for port in model.ports:
-        mine = where(port.name)
-        if mine is None:
-            continue
+        result = where(port.name)[0]
         walls = {
             axis: "PMC" if sign > 0 else "PEC"
             for axis, sign in zip(axes, plan.home[port.name][0], strict=True)
         }
         modes[port.name] = dataclasses.replace(
-            mine[0].port_modes[port.name], mode=plan_mode[port.name], walls=walls
+            result.port_modes[port.name], mode=plan_mode[port.name], walls=walls
         )
-        offsets.append((port.name, dict(mine[0].offsets)[port.name]))
+        offsets.append((port.name, dict(result.offsets)[port.name]))
     return modes, tuple(offsets)

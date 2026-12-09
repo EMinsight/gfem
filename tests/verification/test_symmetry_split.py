@@ -381,15 +381,16 @@ def test_v3_cut_wave_ports_s_waves_and_power_equal_the_full_plate(
 def test_v3_mixed_plate_split_x_and_fixed_y_reads_the_full_plate_with_the_image(
     cut_plates, tmp_path
 ):
-    # a fixed PEC plane stands for the device with the source and its mirror
-    # image, so the full reference carries the dipole and its image at
-    # D - y with the normal moment reversed; S does not read the sources, the
-    # waves and the emitted power are the two columns' sum
+    # a fixed PEC plane stands for the device with the source and its image
+    # through a PEC wall: at D - y, the normal moment kept and the tangential
+    # ones reversed (the field is odd, as the wall's tangential E is zero); S
+    # does not read the sources, the waves and the emitted power are the two
+    # columns' sum
     x, y, z = PLATE_POINT
     image = gfem.ElectricDipole(
         "d_image",
         position=(x, PLATE_D - y, z),
-        moment=(PLATE_MOMENT[0], -PLATE_MOMENT[1], PLATE_MOMENT[2]),
+        moment=(-PLATE_MOMENT[0], PLATE_MOMENT[1], -PLATE_MOMENT[2]),
     )
     full = plate_mesh(tmp_path / "full.msh")
     reference = gfem.solve(
