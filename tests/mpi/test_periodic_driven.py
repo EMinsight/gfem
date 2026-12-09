@@ -297,7 +297,7 @@ def test_forced_paths_match_one_process_and_are_recorded(start, swap, solver, tm
 # --- one element across the pair ---------------------------------------------------
 
 
-def _one_element_s(directory):
+def _one_element_s(directory, solver):
     """S of a strip periodic in x, one element across the pair, two y-face ports.
 
     The mesh is a cell of 1 x 6 x 2 elements whose x pair has every element
@@ -327,15 +327,16 @@ def _one_element_s(directory):
     )
     k = (0.3 * np.pi / (3.0 * pc.MM), 0.0, 0.0)
     problem = gfem.Driven([5e9], wave_vector=k)
-    result = gfem.solve(model, problem, options=_options("direct"))
+    result = gfem.solve(model, problem, options=_options(solver))
     return np.asarray(result.s.values)
 
 
+@pytest.mark.parametrize("solver", [DIRECT, "bddc_gmres"])
 @pytest.mark.parametrize("ranks", [2, 3])
-def test_one_element_across_the_pair_matches_one_process(ranks, tmp_path):
-    want = _one_element_s(tmp_path)
+def test_one_element_across_the_pair_matches_one_process(ranks, solver, tmp_path):
+    want = _one_element_s(tmp_path, solver)
     # a floor, not a measured value: it only guards against an all-zero S, for
     # which the relative comparison below would pass vacuously
     assert np.abs(want).max() > 1e-3
-    got = on_ranks(_one_element_s, tmp_path, ranks=ranks, limit=600)[0]
-    assert _rel(got, want) < GATES["direct"]
+    got = on_ranks(_one_element_s, tmp_path, solver, ranks=ranks, limit=600)[0]
+    assert _rel(got, want) < GATES[solver]
