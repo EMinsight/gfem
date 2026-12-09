@@ -14,8 +14,10 @@ measured value is in the assertion message), and 1e-7 leaves five orders. The
 central difference of step h has truncation error h^2 |f'''| / 6 and round-off
 error eps_s |f| / h, where eps_s is the relative accuracy of one solve
 (kappa * eps, measured below as the scatter of the split and the full values);
-their sum is smallest at h* = (3 eps_s |f| / |f'''|)^(1/3). The measured f''' and
-eps_s are printed by the test and quoted next to ``STEP``.
+their sum is smallest at h* = (3 eps_s |f| / |f'''|)^(1/3). Measured: f = 0.998,
+f' = -0.01518, |f'''| = 7.4e-4, split minus full gradient 9e-16, so with
+eps_s = 1e-12 h* = 1.6e-3, and ``STEP`` = 4e-3 gives truncation 2e-9 (1.3e-7
+of |f'|) and round-off 2.5e-10 (1.6e-8 of |f'|), both far below 1e-5.
 """
 
 import dataclasses
@@ -43,7 +45,7 @@ POLARITY_POINT = (-0.137 * W, 0.41 * D)
 #: Split against full gradients: two operation sequences, kappa * eps ~ 1e-12
 #: per solve, so 1e-7 is five orders above round-off (measured below).
 GRAD_RTOL = 1e-7
-#: Central difference step on the scale factor (spec step h = 4e-3).
+#: Central difference step on the scale factor, near h* (module docstring).
 STEP = 4e-3
 #: FD against the adjoint gradient. Truncation h^2 |f'''| / 6 and round-off
 #: eps_s |f| / h are both far below 1e-5 |f'|, see the test's message.
