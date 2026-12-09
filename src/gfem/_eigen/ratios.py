@@ -9,6 +9,9 @@ mode ``(k, u)``: quadratic forms of ``u`` over the electric energy
         + sum_sheets 1/2 eps0 scale u^H A_C u
 
 (``V_p = l_p^T u`` the port voltage, ``A_C`` a capacitive sheet's C piece),
+the full device's across symmetry planes: the meshed volume and sheets
+count ``images`` times (``2^n`` for ``n`` planes), the ports' ``C |V|^2 / 2``
+once (a full port's C at its full V),
 and ``Re k``. On a permittivity law region ``Re(eps_r)`` is the
 energy permittivity eps_W at the mode's ``Re omega``: the region's
 form is built on eps_inf (`gfem._engine.eigen.real_eps`) and scaled by
@@ -169,8 +172,12 @@ class Ratios:
         self.waves = dict(waves or {})
         self.pair = pair if pair is not None else (lambda a, b: a.T @ b)
         self.cluster_rtol = cluster_rtol
-        #: J per file-unit integral of ``Re(eps_r) |u|^2``.
-        self.unit = 0.5 * const.epsilon_0 * built.scale
+        #: The meshed part's images in the full device: the energies and
+        #: sheet forms below are the full device's, ``images`` times the
+        #: meshed part's (the port capacitors are the full port's already).
+        self.images = 2 ** len(model.symmetry_planes)
+        #: J per file-unit integral of ``Re(eps_r) |u|^2``, over the images.
+        self.unit = self.images * 0.5 * const.epsilon_0 * built.scale
         #: rad/s per unit of ``k``.
         self.per_k = const.c / built.scale
         self.parts, self.axis_parts = energy_parts(model, op, regions, anisotropic)
@@ -185,7 +192,7 @@ class Ratios:
         self.capacitors = sheet_capacitors(op)
         self.inductors = sheet_inductors(op, kinetic)
         #: The L pieces' form per unit of ``1 / (2 mu0 scale)``.
-        self.per_form = 1 / (2 * const.mu_0 * built.scale)
+        self.per_form = self.images / (2 * const.mu_0 * built.scale)
 
     def apply(self, piece: int, u: np.ndarray) -> np.ndarray:
         """``A u`` of ``op``'s piece ``piece``."""

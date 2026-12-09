@@ -84,7 +84,9 @@ class PMC:
     """Perfect magnetic conductor (symmetry plane) on a surface: n x H = 0.
 
     Exterior surfaces that no boundary condition or port names get this
-    condition by default in electromagnetic problems.
+    condition by default in electromagnetic problems. A wall on a mirror
+    surface reports the meshed part only; declare the plane with
+    `gfem.SymmetryPlane` for the full device's outputs.
 
     Attributes:
         surface: The surface region's name.
@@ -769,6 +771,10 @@ class LumpedPort:
 
     A traced inductance or capacitance is checked when the solve runs, where a
     non-finite or non-positive one raises `ValueError`.
+
+    R, L, C and the port voltage are the full port's when the model has symmetry
+    planes: a port cut by a plane is the full device's port, so a half port
+    takes the full R, not half of it.
     """
 
     name: str

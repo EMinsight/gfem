@@ -103,7 +103,7 @@ from gfem.mesh import (
     _topology_arrays,
     _topology_from_arrays,
 )
-from gfem.model import EnclosedBy, Model
+from gfem.model import EnclosedBy, Model, SymmetryPlane
 from gfem.options import SolverOptions
 from gfem.problems import (
     Bend,
@@ -760,11 +760,12 @@ def _model_args(model: Model, _: _codec.Context) -> dict[str, Any]:
     return {
         "mesh": model.mesh,
         "materials": dict(model.materials),
-        "boundaries": model.boundaries,
+        "boundaries": model._user_boundaries,  # noqa: SLF001
         "ports": model.ports,
         "excluded": _excluded_args(model),
         "pml": model.pml,
         "background": model.background,
+        "symmetry_planes": model.symmetry_planes,
     }
 
 
@@ -933,10 +934,20 @@ _codec.register(
     Model,
     to_args=_model_args,
     from_args=_model_from_args,
-    names=("mesh", "materials", "boundaries", "ports", "excluded", "pml", "background"),
-    # written only when set: a model without a layer encodes as before
-    omitted={"pml": None, "background": None},
+    names=(
+        "mesh",
+        "materials",
+        "boundaries",
+        "ports",
+        "excluded",
+        "pml",
+        "background",
+        "symmetry_planes",
+    ),
+    # written only when set: a model without a layer or a plane encodes as before
+    omitted={"pml": None, "background": None, "symmetry_planes": ()},
 )
+_codec.register(SymmetryPlane)
 _codec.register(
     _Excluded,
     tag="Excluded",
@@ -1057,6 +1068,8 @@ _codec.register(
         "_lattice": (),
         "_point_sources": (),
         "_scattered": False,
+        # the model's symmetry planes, with the side the mesh keeps
+        "_symmetry_planes": (),
     },
 )
 _codec.register(
@@ -1071,6 +1084,7 @@ _codec.register(
         "_point_sources": (),
         # present under a JAX transformation only
         "_carrier": (),
+        "_symmetry_planes": (),
     },
 )
 # a blend's fixed ends (MaterialField.blend_ends); a layer density's grid and
@@ -1233,7 +1247,7 @@ _codec.register(ElectrostaticResult, omitted={"_thickness": None})
 # a bend only when set, so a straight section is written as before
 _codec.register(
     PortSection,
-    omitted={"bend": None},
+    omitted={"bend": None, "symmetry_planes": ()},
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0
     names=[f.name for f in dataclasses.fields(PortSection) if f.init] + ["sigma"],
@@ -1320,5 +1334,6 @@ _codec.register(
     # straight port's field is written as before
     omitted={"polarization": None, "bend": None},
 )
-_codec.register(LineSection)
+# the planes that cut a line port only when there are some
+_codec.register(LineSection, omitted={"symmetry_planes": ()})
 _codec.register(Job, from_args=_job_from_args, names=("model", "problem", "options"))

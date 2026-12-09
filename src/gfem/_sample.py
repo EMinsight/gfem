@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from gfem import _symmetry
 from gfem._checks import is_traced
 from gfem._field import Field, FieldMap, ReducedFields
 from gfem.results import PortModeField, PortModeResult
@@ -409,7 +410,13 @@ def _read_field(field: Field, points: np.ndarray) -> tuple[np.ndarray, bool]:
     from gfem import _probe
 
     vector = _probe.COMPONENTS[field.space] == 3
-    mask = np.asarray(_probe.engine().covered(field.mesh, _probe.layout(field), points))
+    # a point of the far side of a symmetry plane is read at its mirror image
+    carried = field._symmetry_planes  # noqa: SLF001
+    where = points
+    if carried:
+        planes = tuple(plane for plane, _ in carried)
+        where, _ = _symmetry.fold(planes, tuple(side for _, side in carried), points)
+    mask = np.asarray(_probe.engine().covered(field.mesh, _probe.layout(field), where))
     tail = (3,) if vector else ()
     out = np.full((len(points), *tail), np.nan, complex if field.is_complex else float)
     if mask.any():
@@ -421,8 +428,8 @@ def _read_mode(
     field: PortModeField, row: int, points: np.ndarray
 ) -> tuple[np.ndarray, bool]:
     """Values of frequency ``row`` of a mode profile, NaN off its section."""
-    local = field._local(points)  # noqa: SLF001
     space = field._space  # noqa: SLF001
+    local = field._local(field._folded(points)[0])  # noqa: SLF001
     line = points.shape[1] == 2
     if line:
         found = np.array([space.mesh(float(t)).nr >= 0 for t in local], bool)

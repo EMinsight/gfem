@@ -58,6 +58,7 @@ def requested_power_shares(
     *,
     scale: float,
     pair: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    images: int = 1,
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""``(n_surfaces, n)`` the shares :math:`\eta_s` and :math:`Q / q_s`.
 
@@ -68,6 +69,9 @@ def requested_power_shares(
         ks: Their wavenumbers, per file unit.
         scale: The mesh length scale, m per file unit.
         pair: The layout's pairing of load columns and a state.
+        images: The reflections of the declared symmetry planes: the face
+            integrals of the meshed part count ``images`` times in the full
+            device, whose 1 J the modes hold.
 
     Returns:
         :math:`\eta_s` (NaN where the surface absorbs no power from the mode)
@@ -89,7 +93,10 @@ def requested_power_shares(
                     continue
                 share[i, j] = float(np.sum(every[list(term.columns)])) / total
                 loss[i, j] = (
-                    quality_factor(k * per_k) * total / ((k * per_k).real * MODE_ENERGY)
+                    quality_factor(k * per_k)
+                    * total
+                    * images
+                    / ((k * per_k).real * MODE_ENERGY)
                 )
             continue
         face = assemble(space, [(1.0, port.piece)])
@@ -100,8 +107,10 @@ def requested_power_shares(
                 value.c @ pair(term.vectors, xj)
             )
             omega = k * per_k
-            absorbed = float(np.vdot(xj, bx).imag) / (
-                2 * omega.real * const.mu_0 * scale
+            absorbed = (
+                images
+                * float(np.vdot(xj, bx).imag)
+                / (2 * omega.real * const.mu_0 * scale)
             )
             if not absorbed > 0:
                 continue

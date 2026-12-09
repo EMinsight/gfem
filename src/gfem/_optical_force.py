@@ -198,9 +198,14 @@ class _OpticalForceKernel(RoleKernel):
         where, stress, model, e = self._host(values)
         omega = float(np.asarray(values["omega"]).real)
         force, torque = of.evaluate(stress, model, where, e, omega)
+        force = np.where(where.valid[:3], force, np.nan)
+        torque = np.where(where.valid[3:], torque, np.nan)
+        # the full body's values: a component the planes cancel is exactly 0,
+        # whatever the meshed part's sliding rule says of it
+        f_scale, t_scale = of.parity_scales(model)
         return {
-            "force": np.where(where.valid[:3], force, np.nan),
-            "torque": np.where(where.valid[3:], torque, np.nan),
+            "force": np.where(f_scale == 0, 0.0, f_scale * force),
+            "torque": np.where(t_scale == 0, 0.0, t_scale * torque),
             "centroid": where.centroid,
         }
 
@@ -214,8 +219,11 @@ class _OpticalForceKernel(RoleKernel):
         where, stress, model, e = self._host(values)
         omega = float(np.asarray(values["omega"]).real)
         zero = np.zeros(3)
-        force = np.asarray(cotangents.get("force", zero), float)
-        torque = np.asarray(cotangents.get("torque", zero), float)
+        f_scale, t_scale = of.parity_scales(model)
+        # the output is linear in the meshed part's: the cotangent carries the
+        # same factors, and a cancelled component none
+        force = f_scale * np.asarray(cotangents.get("force", zero), float)
+        torque = t_scale * np.asarray(cotangents.get("torque", zero), float)
         grad_e, grad_omega = of.pullback(
             stress, model, where, e, omega=omega, force=force, torque=torque
         )

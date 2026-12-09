@@ -131,6 +131,8 @@ class FaceForms:
             is the Robin term's) among its modes.
         excited: Per mode, its column among the solve's, or ``-1``.
         free_t: The Nédélec DOF of each tangential free DOF.
+        images: The copies that make the full port (the section's); the
+            pairing is the full port's, the coupling forms the meshed face's.
     """
 
     coupling: sp.csr_matrix
@@ -141,6 +143,7 @@ class FaceForms:
     lead: int
     excited: Sequence[int]
     free_t: np.ndarray
+    images: int = 1
 
     @classmethod
     def of(
@@ -168,6 +171,7 @@ class FaceForms:
             lead=lead,
             excited=list(excited),
             free_t=free_t,
+            images=space.section.images,
         )
 
     def embed(self, trace: np.ndarray) -> np.ndarray:
@@ -234,7 +238,7 @@ def pullback_row(  # noqa: PLR0915
     a, u, weights = row.adjoint, row.solution, row.weights
     lead = forms.lead
     gam0 = gam[lead]
-    pairing = -0.5j * scale / (row.omega * MU0)
+    pairing = -0.5j * scale * forms.images / (row.omega * MU0)
     path = ~np.isnan(modes.voltage)
 
     x = np.where(tang[:, None], field * gam[None, :], field)

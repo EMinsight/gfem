@@ -19,6 +19,7 @@ from gfem._engine.solve_request import SolveRequest
 from gfem._materials import MaterialField
 from gfem._periodic import check_nodes
 from gfem._pml import check_layer_nodes
+from gfem._symmetry import check_moved as check_moved_planes
 from gfem.errors import LinearSolverConvergenceError
 from gfem.model import _PHYSICS_NAMES, Model
 from gfem.options import SolverOptions
@@ -412,9 +413,11 @@ def _check_moved_mesh(model: Model, problem: Any) -> None:
     """Refuse a moved mesh that breaks a rule the solve relies on.
 
     It must keep its periodic pairs, keep its physical elements off the layer's
-    stretch and keep the elements of gated features straight.
+    stretch, keep the elements of gated features straight and keep the nodes on
+    a symmetry plane in it, on its side.
     """
     check_nodes(model.mesh.nodes, model._periodic)  # noqa: SLF001
+    check_moved_planes(model)
     check_layer_nodes(model, problem)
     check_moved(model)
 

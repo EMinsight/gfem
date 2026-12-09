@@ -87,7 +87,7 @@ import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
 
-from gfem import _mpi, _petsc, _timing
+from gfem import _mpi, _petsc, _symmetry, _timing
 from gfem._adjoint.solve_vjp import adjoint_tolerance
 from gfem._boundaries import (
     FloquetPort,
@@ -409,6 +409,10 @@ class EigenmodeRule:
         self._materials = dict(model.materials)
         self._periodic_surfaces = pair_names(model._periodic)  # noqa: SLF001
         self._excluded = model._domain.excluded  # noqa: SLF001
+        self._symmetry_planes = _symmetry.sided(model)
+        #: The reflections of the declared planes: the meshed part is 1 / this
+        #: of the full device.
+        self._images = 2 ** len(self._symmetry_planes)
         #: Why the node coordinates cannot be differentiated, or None.
         self.nodes_unsupported = terms.absorbing_shape_unsupported(model)
         #: What the wave ports' modes read, which the design must stay off.
@@ -520,7 +524,13 @@ class EigenmodeRule:
                 )
                 ks = [m.k for m in modes]
                 share, loss = requested_power_shares(
-                    ports, op.space, x, ks, scale=built.scale, pair=_layout(op).pair
+                    ports,
+                    op.space,
+                    x,
+                    ks,
+                    scale=built.scale,
+                    pair=_layout(op).pair,
+                    images=self._images,
                 )
                 outputs["share"] = share
                 self._warn_modes(found, built.scale)
@@ -1145,14 +1155,20 @@ class EigenmodeRule:
                     0.5 * const.epsilon_0 * scale * np.real(split(x))
                 )
             volume, regions, axes = self._volume_energies(mesh, per_tet, per_axis)
+            # the full device's energy: the meshed volume and sheets count their
+            # images, the port capacitors (a full port's C at its full V) once.
             # + 0.0 without a capacitive sheet leaves the sum bit-identical
-            energy = volume + capacitors + (0.0 if sheets is None else sheets(x))
+            energy = (
+                self._images * volume
+                + capacitors
+                + (0.0 if sheets is None else self._images * sheets(x))
+            )
             amplitude = math.sqrt(MODE_ENERGY / energy)
             solve[:, j] = x * amplitude
             for r in range(len(self.physical)):
-                bulk[r, j] = regions[r] / energy
+                bulk[r, j] = self._images * regions[r] / energy
             for r in range(len(self.anisotropic)):
-                principal[r, j] = axes[r] / energy
+                principal[r, j] = self._images * axes[r] / energy
             w = omega[j].real
             for p, name in enumerate(self.resistive):
                 resistance = ports[name].port.rlc[0]
@@ -1220,6 +1236,8 @@ class EigenmodeRule:
                 w = (k * per_k).real
                 for p, wave in enumerate(term.ports):
                     row = rows.setdefault(wave.name, np.zeros(len(ks)))
+                    # the port's outgoing power is the full device's (from the
+                    # modal amplitude), as is MODE_ENERGY: no image factor
                     row[j] = w * MODE_ENERGY / power[p] if power[p] > 0 else math.inf
         for i, name in enumerate(self.coupled):
             out[i] = rows[name]
@@ -1342,8 +1360,17 @@ class EigenmodeRule:
             applied = op.apply(piece, solve)
             for j in range(len(omega)):
                 form = float(np.real(layout.pair(applied[:, j], np.conj(solve[:, j]))))
-                out[s, j] = form / (
-                    2 * const.mu_0 * op.built.scale * omega[j].real ** 2 * MODE_ENERGY
+                # the form is the meshed part's; the images hold the rest
+                out[s, j] = (
+                    self._images
+                    * form
+                    / (
+                        2
+                        * const.mu_0
+                        * op.built.scale
+                        * omega[j].real ** 2
+                        * MODE_ENERGY
+                    )
                 )
         return out
 
@@ -2074,6 +2101,7 @@ class EigenmodeRule:
                 _excluded=self._excluded,
                 _comm=_mpi.static_comm(self.comm),
                 _reference_frequency=self._reference_frequency,
+                _symmetry_planes=self._symmetry_planes,
             )
             for j in range(self.problem.n_modes)
         ]

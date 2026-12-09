@@ -88,6 +88,13 @@ from gfem._multipoles import (
 )
 from gfem._purcell import purcell_factor
 from gfem._pytree import register_fields
+from gfem._symmetry import (
+    describe,
+    layout,
+    mean_weights,
+    refuse_planes,
+    sorted_planes,
+)
 from gfem._truncation import truncation
 from gfem.conventions import MODE_ENERGY
 from gfem.errors import MeshRefinementUnsupportedError, NonDifferentiableError
@@ -334,6 +341,7 @@ def interface_participation(
                 "the loss tangent": np.nan if tan_delta is None else tan_delta,
             },
         )
+    _refuse_surfaces_in_planes(field, surfaces)
     layer = () if modes.pml is None else modes.pml.regions
     geometry = _surface_geometry(field, surfaces, layer)
     curved.refuse_surface(
@@ -354,9 +362,35 @@ def interface_participation(
         thickness=jnp.asarray(thickness, float),
         eps_l=jnp.asarray(eps_r, float),
     )
-    participation = energy / MODE_ENERGY
+    # the layer lies on the meshed part and on its images; the mode holds
+    # MODE_ENERGY in the full device
+    images = 2 ** len(field._symmetry_planes)  # noqa: SLF001
+    participation = images * energy / MODE_ENERGY
     inverse_q = None if tan_delta is None else participation * jnp.asarray(tan_delta)
     return InterfaceParticipation(participation, inverse_q)
+
+
+def _refuse_surfaces_in_planes(field: Any, surfaces: tuple[str, ...]) -> None:
+    """Refuse a surface lying entirely in a symmetry plane.
+
+    The layer of such a surface is counted once in the full device, but the
+    images of the meshed part would count it ``2**k`` times.
+    """
+    planes = sorted_planes(tuple(p for p, _ in field._symmetry_planes))  # noqa: SLF001
+    if not planes:
+        return
+    mesh = field.mesh
+    found = layout(mesh._topology, planes)  # noqa: SLF001
+    for plane, info in zip(planes, found.planes, strict=True):
+        for name, on, total in info.named:
+            if name in surfaces and on == total:
+                raise ValueError(
+                    f"interface_participation on {name!r}: the surface lies in "
+                    f"{describe(plane, mesh)}, so the full device holds it once "
+                    "while the images of the meshed part would count it twice. "
+                    "Measure a surface off the plane, or solve the whole device "
+                    "(model.replace(symmetry_planes=()))."
+                )
 
 
 class _SurfaceGeometry:
@@ -533,6 +567,19 @@ def _positive(value: Any, name: str, *, strict: bool) -> None:
     if (x <= 0) if strict else (x < 0):
         bound = "> 0" if strict else ">= 0"
         raise ValueError(f"{name} must be {bound}, got {value!r}.")
+
+
+def _images(subject: Any) -> int:
+    """The meshed part's images in the full device: ``2**n`` for ``n`` planes.
+
+    ``subject`` is a Field or a Model. A power, an energy or a cross section
+    integrated over the meshed part is this factor short of the full device's,
+    since the images carry the same value; a constant, so gradients pass.
+    """
+    planes = getattr(subject, "_symmetry_planes", None)
+    if planes is None:
+        planes = getattr(subject, "symmetry_planes", ())
+    return 2 ** len(planes)
 
 
 def _sq(x: jax.Array) -> jax.Array:
@@ -998,6 +1045,10 @@ def power_flow(
     which balances no load. The scattered part (``part="scattered"``) needs
     no correction.
 
+    With symmetry planes (`gfem.SymmetryPlane`) the value is the full
+    device's: the meshed part's value times :math:`2^n` for :math:`n` planes,
+    the images carrying the same power.
+
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same side and model, each pairs its own elements'
     terms with its piece of the field, and every rank gets the same number.
@@ -1070,12 +1121,13 @@ def power_flow(
     incident = field._incident is not None  # noqa: SLF001
     # across ranks the kernel's collective host call checks the ranks agree
     ranked = field._communicator is not None  # noqa: SLF001
+    images = _images(field)
     if not (incident or ranked or is_traced(field) or is_traced(model)):
         engine = importlib.import_module("gfem._engine.power_flow")
-        return jnp.asarray(engine.power_flow(field, names, model), dtype=float)
+        return images * jnp.asarray(engine.power_flow(field, names, model), dtype=float)
     from gfem._power_flow import power_flow as traced_power_flow
 
-    return traced_power_flow(field, names, model)
+    return images * traced_power_flow(field, names, model)
 
 
 def _recorded_power_flow(
@@ -1221,6 +1273,19 @@ def optical_force(
 
     The torque is taken about ``origin``, by default the body's volume
     centroid.
+
+    On a model with declared symmetry planes (`gfem.SymmetryPlane`) the force
+    and torque are the full body's: the body is the meshed part and its
+    images. With :math:`n` planes, a force component along no plane normal
+    is :math:`2^n` times the meshed part's, and one along a plane normal is
+    exactly 0 (not NaN). The torque, a pseudovector, keeps for :math:`n = 1`
+    its component along the normal (twice the meshed part's) and has exactly
+    0 for the tangential ones; for :math:`n \ge 2` all three are exactly 0
+    about a point on the planes. The default origin is the full body's
+    centroid, the meshed centroid projected on the planes; any other
+    ``origin`` shifts the torque by :math:`(c - o) \times F` with the full
+    force, as on the whole device. The planes are no walls of the body, so
+    it slides along them without NaN.
 
     The force and torque are differentiable in the field's coefficients and
     frequency, hence in the body's material and in any design of the solve
@@ -1414,6 +1479,10 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     solved frequencies; the field's frequency and the node coordinates
     raise.
 
+    With symmetry planes (`gfem.SymmetryPlane`) the value is the full
+    device's: the meshed part's value times :math:`2^n` for :math:`n` planes,
+    the images carrying the same power.
+
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same model, each integrates its own elements, and every
     rank gets the same values.
@@ -1456,12 +1525,13 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
     matrices = loss_matrices([field], model)
     tets = matrices["tetrahedra_re"][:, 0, 0]
     faces = matrices["triangles_re"][:, 0, 0]
+    images = _images(field)
     out = {
-        region: jnp.sum(tets[elements])
+        region: images * jnp.sum(tets[elements])
         for region, elements in heated_regions(field, model).items()
     }
     for name in sheets:
-        out[name] = jnp.sum(faces[mesh.elements(name)])
+        out[name] = images * jnp.sum(faces[mesh.elements(name)])
     return out
 
 
@@ -1491,7 +1561,11 @@ def _dissipated_power_2d(field: Field, model: Model) -> dict[str, jax.Array]:
     heat2d = importlib.import_module("gfem._heat2d")
     regions = heated_regions(field, model)
     heat2d.check_magnetic_loss(model, regions)
-    return heat2d.absorbed(field, model, regions)
+    images = _images(field)
+    return {
+        name: images * value
+        for name, value in heat2d.absorbed(field, model, regions).items()
+    }
 
 
 def check_heat_field(field: Any, model: Any, who: str) -> None:
@@ -1633,7 +1707,13 @@ def heat_flow(
         TypeError: ``side`` is a predicate and the node coordinates are
             computed inside `jax.jit` or `jax.vmap` (name the regions, or
             call outside `jax.jit`).
+        NotImplementedError: A model with symmetry planes is refused.
     """
+    refuse_planes(
+        model,
+        "gfem.heat_flow",
+        "thermal problems with symmetry planes",
+    )
     names = _heat_side(result, side, model, "heat_flow")
     if result.temperature.mesh.section_thickness is not None:
         raise ValueError(
@@ -1672,7 +1752,13 @@ def heat_flow_per_length(
         gfem.DistributedUnsupportedError: As for `heat_flow`.
         MeshRefinementUnsupportedError: Called inside a refined objective.
         NonDifferentiableError: As for `heat_flow`.
+        NotImplementedError: A model with symmetry planes is refused.
     """
+    refuse_planes(
+        model,
+        "gfem.heat_flow_per_length",
+        "thermal problems with symmetry planes",
+    )
     names = _heat_side(result, side, model, "heat_flow_per_length")
     thickness = result.temperature.mesh.section_thickness
     if thickness is None:
@@ -1857,9 +1943,12 @@ def cross_sections(
     wave alone; the scattered power is what the scattered field carries to
     the truncation, into every layer. Every layer must be lossless.
 
-    A model reduced by :math:`n` mirror planes (walls the incident field
-    satisfies) reports the meshed part, :math:`2^{-n}` of the full model's
-    cross sections: gfem cannot tell a symmetry plane from a physical wall.
+    With symmetry planes (`gfem.SymmetryPlane`) the cross sections are the
+    full device's: the meshed part's power times :math:`2^n` for :math:`n`
+    planes, over the same incident intensity. A model cut by a plain wall
+    (a `gfem.PEC` or `gfem.PMC` on a mirror surface, no declared plane)
+    reports the meshed part, :math:`2^{-n}` of the full cross sections: gfem
+    cannot tell such a wall from a physical one.
 
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same cross sections.
@@ -1967,8 +2056,9 @@ def cross_sections(
         )
         absorbed.append(out["absorption"])
         scattered.append(out["scattering"])
-    absorption = jnp.stack(absorbed) / i0
-    scattering = jnp.stack(scattered) / i0
+    images = _images(model)
+    absorption = images * jnp.stack(absorbed) / i0
+    scattering = images * jnp.stack(scattered) / i0
     return CrossSections(
         frequency=np.asarray(frequencies, float),
         extinction=absorption + scattering,
@@ -2074,6 +2164,14 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     small region has an error estimate (`gfem.QuantityEstimator`), a
     point value has none.
 
+    With symmetry planes (`gfem.SymmetryPlane`) the mean is the full
+    device's over the regions and their images: the components the planes
+    make odd vanish, exactly 0.0, and the others are the meshed part's mean.
+    A PMC plane with normal :math:`i` leaves :math:`E_i` zero and the tangential
+    components; a PEC plane the opposite; a magnetic field :math:`B` the
+    reverse of :math:`E`. On a 2D model a PMC plane keeps :math:`E_z` and zeroes
+    :math:`H_z`, a PEC plane the opposite.
+
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same regions, each integrates its own elements, and every
     rank gets the same mean.
@@ -2105,9 +2203,16 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     if recorder is not None:
         return _recorded_region_mean(recorder, field, names)
     kernel = _MeanKernel(field, names)
-    return measure(
+    mean = measure(
         kernel, {"coefficients": field.coefficients, "nodes": field.mesh.nodes}
     )["mean"]
+    carried = field._symmetry_planes  # noqa: SLF001
+    if not carried:
+        return mean
+    # the mean over the regions and their images keeps the components the
+    # planes leave even; the others are exactly zero, not round-off
+    weights = mean_weights(carried, field.quantity, vector=mean.ndim > 0)
+    return mean * weights
 
 
 def strain(displacement: Any, points: Any) -> jax.Array:
@@ -2354,6 +2459,10 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
     matched layer (`gfem.PML`) the means are of the stretched field, not a
     physical one.
 
+    The means are per meshed element: with symmetry planes
+    (`gfem.SymmetryPlane`) the images of an element are not listed, so the
+    length is that of ``mesh.elements(region)``.
+
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same regions, each integrates its own elements, and every
     rank gets the same means.
@@ -2544,6 +2653,10 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
     sweep's field error in between; the coordinates of that field are not
     differentiable.
 
+    With symmetry planes (`gfem.SymmetryPlane`) the value is the full
+    device's: the meshed part's value times :math:`2^n` for :math:`n` planes,
+    the images carrying the same energy.
+
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same model, each integrates its own elements, and every
     rank gets the same values.
@@ -2606,8 +2719,9 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             static="an electrostatic result has its energy per region in result.energy",
         )
     energy = importlib.import_module("gfem._energy")
+    images = _images(field)
     return {
-        region: jnp.asarray(value, dtype=float)
+        region: images * jnp.asarray(value, dtype=float)
         for region, value in energy.electric_energy(field, model).items()
     }
 

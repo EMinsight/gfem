@@ -54,7 +54,7 @@ import scipy.constants
 import scipy.linalg
 from jax.interpreters import partial_eval
 
-from gfem import _mpi, _pml, _progress
+from gfem import _mpi, _pml, _progress, _symmetry
 from gfem._boundaries import (
     FloquetPort,
     Polarity,
@@ -99,6 +99,7 @@ from gfem._linalg.superlu import (
 )
 from gfem._line_section import LineSection, line_elements, line_section
 from gfem._port_section import (
+    PLANE_RTOL,
     PortSection,
     anisotropic_absorbing,
     outer_edges_conduct,
@@ -201,6 +202,10 @@ _POLARITY_GUARD = 1e-2
 # A polarity direction whose in-plane part is below this is normal to the
 # port plane: it reads no field, refused before the sweep.
 _NORMAL_ARROW = 1e-6
+# A polarity direction on a symmetry plane keeps at least this fraction of its
+# norm in the component the plane's wall lets through: a unit direction's
+# products round off at 1e-16, so a rounded angle passes.
+_POLARITY_PLANE_TOL = 1e-9
 # The per-mode fields of a `PortModeSweep` that only a sweep asked for its
 # modes' dispersion carries.
 _DISPERSION_FIELDS = ("n_g", "beta_2", "beta_3")
@@ -2783,6 +2788,11 @@ def _polarity_rule(
     section = space.section
     local, dist = section.to_local(np.asarray([point], float))
     where = f"WavePort {name!r}: the polarity point {_numbers(point)} m"
+    sign, turned = 1.0, np.asarray(direction, float)
+    if section.symmetry_planes and not isinstance(section, LineSection):
+        # a point of the full device: read the field where the mesh has it
+        folded, turned, sign = _folded_polarity(section, where, point, direction)
+        local, dist = section.to_local(np.asarray([folded], float))
     if abs(float(dist[0])) > 1e-5 * section.diameter:
         line = "line" if isinstance(section, LineSection) else "plane"
         raise ValueError(
@@ -2807,7 +2817,7 @@ def _polarity_rule(
             "field is not physical. Give a point in the physical part of the port "
             "face."
         )
-    weights = section.frame[:2] @ np.asarray(direction, float)
+    weights = sign * (section.frame[:2] @ turned)
     if np.linalg.norm(weights) < _NORMAL_ARROW:
         raise ValueError(
             f"WavePort {name!r}: the polarity direction {_numbers(direction)} is "
@@ -2816,6 +2826,64 @@ def _polarity_rule(
             "plane, along the mode's field at the point."
         )
     return local, weights
+
+
+def _folded_polarity(
+    section: PortSection, where: str, point: Any, direction: Any
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """A polarity of the full device as the meshed part reads it.
+
+    The point is reflected onto the meshed side through the planes it lies
+    beyond, the direction with it, and the sign is the parity of :math:`E` in
+    that image. A point on a plane reads only the component of :math:`E` the
+    wall keeps: along the normal on a PEC plane, in the plane on a PMC plane.
+
+    Raises:
+        ValueError: A point on a plane with a direction that keeps none of
+            that component.
+    """
+    planes = tuple(plane for plane, _ in section.symmetry_planes)
+    sides = tuple(side for _, side in section.symmetry_planes)
+    point = np.asarray(point, float)
+    direction = np.asarray(direction, float)
+    # as the section's own plane test: a node error over the section's size
+    tol = PLANE_RTOL * section.diameter * section.scale
+    for plane in planes:
+        k = "xyz".index(plane.axis)
+        if abs(point[k] - plane.position) > tol:
+            continue
+        normal = direction[k]
+        kept = (
+            abs(normal) if plane.wall == "PEC" else math.hypot(*np.delete(direction, k))
+        )
+        kept_what = (
+            "along the normal only" if plane.wall == "PEC" else "tangential only"
+        )
+        if kept <= _POLARITY_PLANE_TOL * np.linalg.norm(direction):
+            raise ValueError(
+                f"{where} lies on the {plane.wall} symmetry plane {plane.axis} = "
+                f"{plane.position:.6g} m, where the electric field is "
+                f"{kept_what}, but the direction {_numbers(tuple(direction))} has none "
+                "of it. Give a direction that keeps the component the plane lets "
+                "through, or a "
+                "point off the plane."
+            )
+    folded = point.copy()
+    flat = point.copy()
+    for plane in planes:
+        k = "xyz".index(plane.axis)
+        if abs(point[k] - plane.position) <= tol:
+            flat[k] = plane.position  # on the plane: in no image
+    _, image = _symmetry.fold(planes, sides, flat)
+    image = np.asarray(image)
+    turned = direction.copy()
+    for flag, plane in zip(image, planes, strict=True):
+        if flag:
+            k = "xyz".index(plane.axis)
+            folded[k] = 2 * plane.position - folded[k]
+            turned[k] = -turned[k]
+    sign = float(_symmetry.image_signs(planes, image, "E", vector=False))
+    return folded, turned, sign
 
 
 def _polarity_functionals(

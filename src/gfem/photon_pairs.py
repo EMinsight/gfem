@@ -38,6 +38,7 @@ from gfem import _photon_pairs as pp
 from gfem._checks import is_traced
 from gfem._mode_overlap import _NODES, _vector, refuse_bend
 from gfem._pytree import readonly, register_fields
+from gfem._symmetry import refuse_planes
 from gfem.errors import (
     HighGainWarning,
     NonDifferentiableError,
@@ -1043,6 +1044,7 @@ def spdc(
 
     Raises:
         NotImplementedError: A line port (a 2D mesh); a bent mode (`gfem.Bend`).
+            A model with symmetry planes is refused.
         ValueError: ``points < 3``; an arm has fewer than 4 rows; the pump
             rows miss the sum of the band centres; one mode's signal and
             idler rows partly overlap; otherwise as
@@ -1052,6 +1054,11 @@ def spdc(
         NonDifferentiableError: The node coordinates of ``model``, or of a
             mode's solve, are traced by `jax.grad`.
     """
+    refuse_planes(
+        (model, pump, signal, idler),
+        "gfem.spdc",
+        "nonlinear overlaps with symmetry planes",
+    )
     refuse_bend("gfem.spdc", pump, signal, idler)
     return _build("spdc", model, pump, signal, idler, points=points)
 
@@ -1083,6 +1090,7 @@ def sfwm(
 
     Raises:
         NotImplementedError: A line port (a 2D mesh); a bent mode (`gfem.Bend`).
+            A model with symmetry planes is refused.
         ValueError: ``points < 3``; an arm has fewer than 4 rows; the pump
             rows miss the half-sum of the band centres; one mode's signal and
             idler rows partly overlap; otherwise as
@@ -1092,5 +1100,10 @@ def sfwm(
         NonDifferentiableError: The node coordinates of ``model``, or of a
             mode's solve, are traced by `jax.grad`.
     """
+    refuse_planes(
+        (model, pump, signal, idler),
+        "gfem.sfwm",
+        "nonlinear overlaps with symmetry planes",
+    )
     refuse_bend("gfem.sfwm", pump, signal, idler)
     return _build("sfwm", model, pump, signal, idler, points=points)

@@ -1,10 +1,9 @@
 # Result files and exports
 
-Take a result out of Python: hand S to a circuit simulator as a Touchstone
-file, label it for analysis with xarray, hand it to scikit-rf, open a field in
-ParaView, and write the whole run as a {term}`job` file that solves again on
-another machine and leaves a {term}`result bundle` to read back. The device is
-the line of {doc}`solve-a-device`.
+Take a result out of Python: S as a Touchstone file, an xarray dataset or a
+scikit-rf network, a field in ParaView, and the whole run as a {term}`job`
+file that solves again on another machine and leaves a {term}`result bundle`
+to read back. The device is the line of {doc}`solve-a-device`.
 
 | To | Write |
 | --- | --- |
@@ -15,7 +14,7 @@ the line of {doc}`solve-a-device`.
 
 ## A result to save
 
-Solve the line over a band and keep the electric field at 5 GHz.
+Solve the line over a band, keeping the field at 5 GHz.
 
 ```python
 import json
@@ -42,8 +41,8 @@ result = gfem.solve(model, problem)
 s = result.s
 ```
 
-`keep_fields=5e9` keeps the field at that frequency for every excited port;
-without it a result holds S only. `keep_fields=True` keeps every frequency.
+`keep_fields=5e9` keeps the field at that frequency for every excited port,
+`keep_fields=True` at every frequency; without it a result holds S only.
 
 ## S to a Touchstone file
 
@@ -66,9 +65,8 @@ True
 
 - The file is Touchstone 1.1, frequency in Hz, S as real and imaginary parts;
   the name ends in `.s<n>p`, and every port must have been excited.
-- Without `z0` it is labelled with the ports' own reference, `s.z_ref`: 62.79 Ω
-  here, never silently 50 Ω. `z0=50.0` writes `s.renormalize(50.0)`, the same
-  network referred to 50 Ω.
+- Without `z0` it carries the ports' own reference, `s.z_ref`: 62.79 Ω here,
+  never silently 50 Ω. `z0=50.0` writes `s.renormalize(50.0)`.
 
 ## S to xarray
 
@@ -96,8 +94,8 @@ Hz ohm
 
 ## S to scikit-rf
 
-`s.to_skrf()` gives a [scikit-rf](https://scikit-rf.org) network of the same S
-on the ports' own references (the `skrf` extra, `pip install "gfem[skrf]"`).
+`s.to_skrf()` gives a [scikit-rf](https://scikit-rf.org) network of S on the
+ports' own references (the `skrf` extra, `pip install "gfem[skrf]"`).
 
 ```python
 nw = s.to_skrf(name="line")
@@ -113,11 +111,11 @@ True
 
 - The network holds pseudo-waves (`s_def="pseudo"`), so S and the references
   pass unchanged; its ABCD matrix (`nw.a`) assumes power waves, so renormalize
-  to a real reference first. It is not differentiable.
+  first. It is not differentiable.
 
 ## Fields to ParaView or PyVista
 
-A kept field is read by frequency and excited port, and written to a VTU file.
+A kept field is read by frequency and excited port.
 
 ```python
 e = result.e_field(5e9, "p1")  # the field at 5 GHz, port 1 fed with 1 W
@@ -137,6 +135,11 @@ print(list(grid.point_data))
   written as real and imaginary parts of the peak phasor: at time $t$ it is
   `E_real` $\cos\omega t$ − `E_imag` $\sin\omega t$.
 - Each order-$p$ tetrahedron is cut into $p^3$ cells: 8 times more here.
+- A field of a model with {py:obj}`gfem.SymmetryPlane` planes is written
+  unfolded (`unfold=True` by default): the full device, the field signed as
+  its own, the cell data `image` marking the mirrored copies (0 is the solved
+  part). Pass `unfold=False` for the solved part alone. The normal $E$ on a
+  PMC plane shows a jump between the two sides, a discretization error.
 
 Read values with `at`. Beyond the ceramic the field is $|S_{21}| \sqrt{2 P Z} / h$
 with $P$ = 1 W:
@@ -156,13 +159,12 @@ print(np.linalg.norm(abs(e.b().at(point))) * 299792458.0)  # c |B|, V/m
 
 - `at` takes one point `(3,)` or many `(n, 3)`. `e.b()` is the magnetic flux
   density in T, one {term}`element order` lower than E, so c|B| agrees with |E|
-  here to about 1e-4. For power through a surface use
+  here to about 1e-4. For power through a surface, use
   {py:obj}`gfem.power_flow`.
 
 ## A run as a file
 
-A {term}`job` is the model, problem and solver options in one file to copy to
-a cluster.
+A {term}`job` is the model, problem and solver options in one file.
 
 ```python
 job = gfem.Job(model, problem)
@@ -175,8 +177,8 @@ print(json.loads(Path("job.json").read_text())["job"]["model"]["mesh"])
 ```
 
 The job refers to the mesh file by path (relative when the mesh lies in its
-directory: copy the two together) and sha256; a changed mesh file is refused.
-A mesh with no file, and the job's arrays, go in `job.npz`.
+directory: copy the two together) and sha256; a changed file is refused. A mesh
+with no file, and the job's arrays, go in `job.npz`.
 
 Solve the job from the command line, on this machine or another:
 
@@ -206,16 +208,16 @@ print(sorted(run))
 - `result/` is a {term}`result bundle`: `result.json` holds the labels and
   `result.npz` the arrays; {py:obj}`gfem.load_result` takes the directory and
   returns the type the solve returned. A kept field refers to the mesh by path
-  and sha256 (here its absolute path, since the mesh is outside `result/`).
+  and sha256 (absolute here, the mesh being outside `result/`).
 - `gfem.Job.from_json("job.json").run(out="result")` does the same from Python.
   `--device cpu` or `cuda` overrides the job's device
-  ({doc}`gpu-direct-solver`). The command exits with 0 on success, 1 when the
-  job cannot be read or solved, 2 for a command-line error.
+  ({doc}`gpu-direct-solver`). The command exits 0 on success, 1 when the job
+  cannot be read or solved, 2 for a command-line error.
 
 ## Solve once, read it back
 
-Name a directory with `cache=` and gfem keeps each finished result there; the
-same call again reads it back instead of solving.
+Name a directory with `cache=`: gfem keeps each finished result there, and the
+same call again reads it back.
 
 ```python
 import logging
@@ -255,14 +257,14 @@ hit 4c0b6f1e9d27a8530f62c1d9b4e7a03f5c8d21e6b9f0a47c3d5e8b1f2a6c904e
 - The entry is found by a hash of the mesh, materials, problem, solver options
   (not `threads`, `frequency_workers`, `retain_memory` or `device`) and the
   versions of gfem and its solvers: change any and the call solves again. A
-  result read back has the same type and values, with its fields on your
+  result read back has the same type and values, its fields on your
   `model.mesh` ({py:obj}`gfem.Job.run`).
 - A solve under `jax.grad`, `jax.jit` or `jax.vmap`, one that raises, or one
   with an input the cache cannot file (a {py:obj}`gfem.IncidentField`; a
-  {py:obj}`gfem.TabulatedIncidentField` is data and is cached) stores
-  nothing ({py:obj}`gfem.SolveCacheWarning`).
+  {py:obj}`gfem.TabulatedIncidentField` is cached) stores nothing
+  ({py:obj}`gfem.SolveCacheWarning`).
 - Past 10 GiB the least recently used entries go (`max_bytes` in
-  `solves/solve-cache.json`); to solve again, drop `cache=`. On a cluster use a shared filesystem
+  `solves/solve-cache.json`). On a cluster use a shared filesystem
   ({doc}`distributed-solve`).
 
 ## When a sweep stops
@@ -276,19 +278,19 @@ where.
 - `gfem.load_result("result/partial.json")` returns a {py:obj}`gfem.DrivenResult`
   over the solved frequencies; `gfem.load_result("result")` refuses it. Its
   `run` entry holds `unsolved` (Hz): solve those with
-  `gfem.SolverOptions(linear_solver="direct")`.
+  `linear_solver="direct"`.
 
 ## Check your results
 
 - `gfem.load_result` and `np.loadtxt` give the solve's S back, as above.
 - Compare one value of the `.s2p` file in your circuit simulator with
-  `s["p2", "p1"]`, at the reference on its `#` line.
+  `s["p2", "p1"]`, at the `#` line's reference.
 
 ## Limits
 
 - A Touchstone 1.1 file has one real reference per port: when `s.z_ref` differ
   or one is complex, pass `z0=`. With no port reference (wave ports without a
-  `voltage_path`), `z0=` is a nominal label; a mix cannot be written.
+  `voltage_path`), `z0=` is a nominal label; a mix is refused.
 - A {py:obj}`gfem.IncidentField` is not saved (its function is code) and
   raises `TypeError`; use a `PlaneWave` or `GaussianBeam`, or save its
   `IncidentField.tabulate(model, frequency)` ({doc}`custom-incident-fields`).

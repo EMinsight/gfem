@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gfem import _mpi
+from gfem import _mpi, _symmetry
 from gfem._checks import is_traced
 from gfem._probe import field_at
 from gfem._pytree import register_fields
@@ -48,6 +48,14 @@ class Field:
     reference impedance, so time-averaged densities carry a factor 1/2
     (:math:`w_e = \mathrm{Re}(E \cdot D^*) / 4`). An
     eigenmode field has an arbitrary normalization.
+
+    On a model with symmetry planes (`gfem.SymmetryPlane`) the field is the
+    full device's: the 1 W is incident on the full port, an eigenmode field
+    stores 1 J in the full device, and `at` (and `gfem.sample`) read a point
+    on the far side of a plane as the mirror image of the meshed side, with
+    the sign of the plane's wall (the image of an electric field is odd
+    across a PEC plane and even across a PMC plane, the magnetic flux density
+    the reverse).
 
     `jax.grad` reaches a field's ``coefficients``, the mesh node coordinates
     and ``omega``; the rest is fixed.
@@ -114,6 +122,11 @@ class Field:
     #: The scattered part of an incident-field column (the kept field minus
     #: the incident part), which no measurement of the total field may read.
     _scattered: bool = False
+    #: The model's symmetry planes, each with the side the mesh keeps
+    #: (`gfem._symmetry.Sided`): the point readers reflect a point of the far
+    #: side into the mesh and sign the value, so the field reads as the full
+    #: device's. Static and hashable, not a pytree child.
+    _symmetry_planes: tuple = ()
 
     def __post_init__(self) -> None:
         """Check the descriptor against the mesh."""
@@ -136,6 +149,7 @@ class Field:
                     f"Field support {region!r} is not a volume region of the mesh."
                 )
         object.__setattr__(self, "support", support)
+        _symmetry.check_quantity(self._symmetry_planes, self.quantity)
         coefficients = jnp.asarray(self.coefficients)
         if coefficients.ndim != 1:
             raise ValueError(
@@ -278,8 +292,8 @@ class Field:
             recorder.point(self)
         return field_at(self, points)
 
-    def to_meshio(self) -> meshio.Mesh:
-        """The field sampled for visualization, as a `meshio.Mesh`.
+    def to_meshio(self, *, unfold: bool = True) -> meshio.Mesh:
+        r"""The field sampled for visualization, as a `meshio.Mesh`.
 
         Every tetrahedron of the support is cut into ``order**3`` (at least
         one) sub-tetrahedra (on a 2D mesh, every triangle into ``order**2``
@@ -292,6 +306,21 @@ class Field:
         the parent tetrahedron; mask a perfectly matched layer's regions
         (`gfem.PML`) by ``region``, since the field there is not physical.
 
+        Args:
+            unfold: For a field of a model with symmetry planes
+                (`gfem.SymmetryPlane`), append the :math:`2^n - 1` mirrored
+                copies of the sub-elements so that the file shows the full
+                device (reflected points, cells reordered to keep positive
+                volumes, point data signed as the full device's field, ``region``
+                and ``entity`` copied). The integer cell data ``image`` is the
+                bitmask of the copy: bit :math:`i` is set when it is reflected
+                across the :math:`i`-th plane in the order x, y, z, and 0 is the
+                solved part. Nodes on a plane are duplicated, not merged, so the
+                normal :math:`E` on a PMC plane shows its jump between the two
+                sides (a discretization error: read the field off the plane).
+                ``False`` keeps the solved part alone, without ``image``. No
+                effect without planes.
+
         Raises:
             TypeError: The field holds JAX tracers: export concrete values,
                 outside `jax.jit` / `jax.grad`.
@@ -299,13 +328,18 @@ class Field:
         """
         self._refuse_export()
         self._check_concrete("to_meshio")
-        return _meshio_mesh(_engine().sample(self))
+        return _meshio_mesh(self._sampled(unfold))
 
-    def to_vtu(self, path: str | Path) -> None:
+    def to_vtu(self, path: str | Path, *, unfold: bool = True) -> None:
         """Write the field to a VTU file for ParaView (see `to_meshio`).
 
         Across ranks this is collective: rank 0 gathers the samples and writes the
         one file, the same as one process's but for round-off.
+
+        Args:
+            path: The file to write.
+            unfold: As for `to_meshio`: append the mirrored copies across the
+                model's symmetry planes.
 
         Raises:
             TypeError: The field holds JAX tracers: export concrete values,
@@ -314,7 +348,7 @@ class Field:
         """
         comm = self._communicator
         if comm is None:
-            self.to_meshio().write(Path(path), file_format="vtu")
+            self.to_meshio(unfold=unfold).write(Path(path), file_format="vtu")
             return
         self._check_concrete("to_vtu")
         with _mpi.section(comm):
@@ -324,7 +358,7 @@ class Field:
                 "Field.to_vtu",
                 {"the shape of a piece": shape, "the path": str(path)},
             )
-            sampled = _engine().sample(self)
+            sampled = self._sampled(unfold)
 
             def write() -> dict[str, np.ndarray]:
                 _meshio_mesh(sampled).write(Path(path), file_format="vtu")
@@ -332,10 +366,14 @@ class Field:
 
             _mpi.on_root(comm, write, results=(OSError, ValueError))
 
-    def to_pyvista(self) -> Any:
+    def to_pyvista(self, *, unfold: bool = True) -> Any:
         """The field as a ``pyvista.UnstructuredGrid`` (see `to_meshio`).
 
         Needs the optional ``plot`` extra: ``pip install "gfem[plot]"``.
+
+        Args:
+            unfold: As for `to_meshio`: append the mirrored copies across the
+                model's symmetry planes.
 
         Raises:
             gfem.DistributedUnsupportedError: The field is a piece across ranks.
@@ -347,7 +385,15 @@ class Field:
             raise ImportError(
                 'to_pyvista needs pyvista: pip install "gfem[plot]".'
             ) from None
-        return pyvista.from_meshio(self.to_meshio())
+        return pyvista.from_meshio(self.to_meshio(unfold=unfold))
+
+    def _sampled(self, unfold: bool) -> Any:
+        """The engine's sample, with the images of the symmetry planes if ``unfold``."""
+        sampled = _engine().sample(self)
+        if not unfold:
+            return sampled
+        planes = _symmetry.sorted_planes(tuple(p for p, _ in self._symmetry_planes))
+        return _symmetry.unfold_sample(sampled, planes, self.quantity)
 
     def _gathered(self) -> Field:
         """A piece as a one-process field: whole on rank 0, empty elsewhere.
@@ -374,10 +420,14 @@ class Field:
     def __repr__(self) -> str:
         kind = "complex" if self.is_complex else "real"
         omega = "" if self.omega is None else ", time-harmonic"
+        planes = "".join(
+            f", {plane.wall} symmetry plane {plane.axis}={plane.position:g} m"
+            for plane, _ in self._symmetry_planes
+        )
         return (
             f"Field({self.quantity} in {self.unit}, {self.space} order "
             f"{self.order}, {kind}{omega}, {self.coefficients.shape[0]} "
-            f"coefficients, support={list(self.support)})"
+            f"coefficients, support={list(self.support)}{planes})"
         )
 
 
@@ -449,9 +499,12 @@ class ReducedFields(Sequence[Field]):
     #: JAX transformation only (``()`` otherwise), added to each field's
     #: coefficients so its cotangent reaches the solve whole.
     _carrier: Any = ()
+    #: The model's symmetry planes with their kept sides (`Field`).
+    _symmetry_planes: tuple = ()
 
     def __post_init__(self) -> None:
         """Hold the arrays as JAX arrays with matching shapes."""
+        _symmetry.check_quantity(self._symmetry_planes, self.quantity)
         basis = jnp.asarray(self.basis)
         coordinates = jnp.asarray(self.coordinates)
         omega = jnp.asarray(self.omega)
@@ -504,6 +557,7 @@ class ReducedFields(Sequence[Field]):
             _lattice=self._lattice,
             _point_sources=self._point_sources[k] if self._point_sources else (),
             _incident=self._incident[k] if self._incident else None,
+            _symmetry_planes=self._symmetry_planes,
         )
 
     def __iter__(self) -> Iterator[Field]:

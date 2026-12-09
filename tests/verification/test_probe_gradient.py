@@ -74,4 +74,16 @@ def test_probe_under_jit_matches_eager(line):
         result = gfem.solve(_model(line, eps), problem)
         return result.e_field(25e9).at(POINTS)
 
-    np.testing.assert_allclose(jax.jit(probe)(eps), probe(eps), rtol=1e-12)
+    # The two calls are two solves, and a threaded solve sums in a run-dependent
+    # order: repeated eager solves of this line differ by about 1e-14 of the
+    # coefficients' norm (about 50 eps). A probed component is a linear
+    # combination of the coefficients, so its round-off scales with the field's
+    # largest value, not its own: a component 300 times smaller than the
+    # largest (here 25 against 8.5e3 V/m) sees a relative error near 1e-12.
+    # Compare against the largest value, at 1e-12 of it, about 100 times the
+    # measured spread; a jit path doing different arithmetic would be off by
+    # far more.
+    eager = probe(eps)
+    np.testing.assert_allclose(
+        jax.jit(probe)(eps), eager, rtol=1e-12, atol=1e-12 * np.abs(eager).max()
+    )

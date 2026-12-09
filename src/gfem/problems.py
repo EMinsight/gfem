@@ -1902,10 +1902,25 @@ def check_problem(problem: Any, model: Any) -> None:
 
     Raises:
         ValueError: See `_check_polarization` and `_check_model_sources`.
-        NotImplementedError: See `_check_model_sources`.
+        NotImplementedError: See `_check_model_sources`; a model with
+            symmetry planes and a problem other than `Driven`, `Eigenmode`
+            or `PortMode`.
     """
+    _check_symmetry_planes(problem, model)
     _check_polarization(problem, model.mesh.dim)
     _check_model_sources(problem, model)
+
+
+def _check_symmetry_planes(problem: Any, model: Any) -> None:
+    """Only the electromagnetic problems honour the model's symmetry planes."""
+    if not model.symmetry_planes or isinstance(problem, (Driven, Eigenmode, PortMode)):
+        return
+    name = type(problem).__name__
+    raise NotImplementedError(
+        f"{name} does not honour the model's symmetry planes: only Driven, "
+        f"Eigenmode and PortMode do. Solve {name} on the plain model, "
+        "model.replace(symmetry_planes=())."
+    )
 
 
 def _check_model_sources(problem: Any, model: Any) -> None:
@@ -1929,6 +1944,11 @@ def _check_model_sources(problem: Any, model: Any) -> None:
                 f"{source.name!r} names both a port of the model and a source "
                 f"({kind}): a name labels one column. Rename the source."
             )
+        if model.symmetry_planes:
+            # _symmetry reaches _pml, which imports this module
+            from gfem._symmetry import check_source
+
+            check_source(source, model)
         if isinstance(source, POLARIZATION):
             _check_polarization_mesh(source, model)
             _check_polarization_lattice(source, problem, model)

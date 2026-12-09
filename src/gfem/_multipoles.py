@@ -45,6 +45,7 @@ from gfem._field_kernels import engine
 from gfem._power_flow import concrete_field
 from gfem._pytree import readonly, register_fields
 from gfem._sources import INCIDENT
+from gfem._symmetry import refuse_planes
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
@@ -633,7 +634,10 @@ def _check_walls(model: Model, entry: str = "multipoles") -> None:
     for item in (*model.boundaries, *model.ports):
         for name in surfaces_of(item):
             named.setdefault(name, type(item).__name__)
+    derived = set(model._derived_walls)  # noqa: SLF001
     for row in np.flatnonzero(rows):
+        if derived.intersection(faces.surfaces[row]):
+            continue  # a declared symmetry plane, not a physical wall
         on = [named[s] for s in faces.surfaces[row] if s in named]
         kind = on[0] if on else "PMC"
         if kind in ("PEC", "PMC"):
@@ -900,10 +904,16 @@ def multipoles(
             layer or a wave port.
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
             or PMC wall beside the physical region.
+            A model with symmetry planes is refused.
         NonDifferentiableError: ``origin`` or ``intensity`` is traced; a design
             reaches the truncation layer; the node coordinates are traced on a
             result of a distributed solve.
     """
+    refuse_planes(
+        (result, model),
+        "gfem.multipoles",
+        "multipoles with symmetry planes",
+    )
     from gfem.measurements import _intensity
 
     _check_types(result, model, "multipoles")
@@ -1097,8 +1107,14 @@ def current_moments(
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
             or PMC wall beside the physical region; a surface current or a
             permeability contrast in the scatterer.
+            A model with symmetry planes is refused.
         NonDifferentiableError: ``result``, ``model`` or ``origin`` is traced.
     """
+    refuse_planes(
+        (result, model),
+        "gfem.current_moments",
+        "current moments with symmetry planes",
+    )
     _check_types(result, model, "current_moments")
     if is_traced(result) or is_traced(model):
         raise NonDifferentiableError(

@@ -198,7 +198,7 @@ def transfer_design(model: Model, fine: Mesh, refinement: Refinement) -> Model:
         )
         if isinstance(b, (Conductor, Impedance)) and b.fill is not None
         else b
-        for b in model.boundaries
+        for b in model._user_boundaries  # noqa: SLF001
     )
     return Model(
         fine,
@@ -208,6 +208,7 @@ def transfer_design(model: Model, fine: Mesh, refinement: Refinement) -> Model:
         excluded=model.excluded,
         pml=model.pml,
         background=model.background,
+        symmetry_planes=model.symmetry_planes,
     )
 
 

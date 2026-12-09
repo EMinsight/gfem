@@ -1,0 +1,33 @@
+"""A half model with a declared symmetry plane solves like the full device."""
+
+import numpy as np
+import pytest
+from symmetry_cases import F, plate_mesh, plate_model, plate_planes
+
+import gfem
+
+OPTIONS = gfem.SolverOptions(order=2)
+
+
+def _s(tmp_path, half_x, half_y):
+    mesh = plate_mesh(tmp_path / "plate.msh", half_x=half_x, half_y=half_y)
+    planes = plate_planes(half_x=half_x, half_y=half_y)
+    model = plate_model(mesh, planes)
+    result = gfem.solve(model, gfem.Driven(F), options=OPTIONS)
+    return model, np.asarray(result.s.values)
+
+
+@pytest.mark.parametrize(
+    ("half_x", "half_y"), [(True, False), (True, True)], ids=["half", "quarter"]
+)
+def test_a_cut_plate_solves_like_the_full_plate(tmp_path, half_x, half_y):
+    _, full = _s(tmp_path, False, False)
+    model, s = _s(tmp_path, half_x, half_y)
+    assert np.isfinite(s).all()
+    assert "symmetry_x" in model.mesh.surfaces
+    assert "symmetry_x" not in model.default_pmc
+    # the same discrete problem up to the unknowns of the cut: the solves differ
+    # by round-off amplified by the conditioning, kappa * eps = 1e6 * 2.2e-16 =
+    # 2e-10 at most for these few-hundred-DOF meshes; 1e-8 is 50 times that
+    # (measured: below 1e-12)
+    np.testing.assert_allclose(s, full, rtol=1e-8, atol=1e-8 * np.abs(full).max())

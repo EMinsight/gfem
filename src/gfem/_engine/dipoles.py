@@ -184,6 +184,9 @@ class PointLoads:
         unit: ``(n, 3)`` real, the moment per unit amplitude of each current:
             :math:`r_1 - r_0` (a line), :math:`A` repeated (a patch).
         layout: The DOF layout of the loads (``DISTRIBUTED`` columns).
+        images: The meshed part's images in the full device, ``2**n`` for ``n``
+            symmetry planes: the emitted power is the full device's, the
+            source and its images together.
     """
 
     names: tuple[str, ...]
@@ -203,6 +206,7 @@ class PointLoads:
     line: np.ndarray
     unit: np.ndarray
     layout: DofLayout = ONE_PROCESS
+    images: int = 1
 
     def _column_points(self, k: int) -> slice:
         """The slice of `located` holding column ``k``'s points."""
@@ -607,12 +611,14 @@ class PointLoads:
 
     def power_scale(self, omega: float) -> float:
         r"""Emitted power per :math:`-\operatorname{Im}(b^H x)`, in W."""
-        return 1.0 / (2 * omega * const.mu_0 * self.scale)
+        return self.images / (2 * omega * const.mu_0 * self.scale)
 
     def emitted_power(self, omega: float, x: np.ndarray) -> np.ndarray:
-        r"""``(n,)`` W: :math:`-\operatorname{Im}(b_k^H x_k) / (2\omega\mu_0 L)`.
+        r"""``(n,)`` W: :math:`2^n\,(-\operatorname{Im}(b_k^H x_k)) / (2\omega\mu_0 L)`.
 
-        ``x`` ``(N, n)`` holds the dipoles' solutions, column k dipole k's.
+        ``x`` ``(N, n)`` holds the dipoles' solutions, column k dipole k's. The
+        factor :math:`2^n` for :math:`n` symmetry planes counts the source and
+        its images: the pairing is the meshed share's.
         """
         b = self.rhs(omega)
         pairs = np.asarray(self.layout.pair(np.conj(b), x))
@@ -741,7 +747,22 @@ def _place(
     bary = np.concatenate([parts[k][1] for k in order])
     share = np.concatenate([parts[k][2] for k in order])
     owner = np.concatenate([np.full(len(parts[k][0]), k) for k in order])
-    return Located(tets, bary), owner, share
+    located = Located(tets, bary)
+    if model.symmetry_planes:
+        from gfem._symmetry import plane_share
+
+        # a point on k planes loads 2^-k of itself: the half model's weak form
+        # is half of the full one, and the point lies on its boundary
+        share = share * plane_share(model, _positions(model.mesh, located))
+    return located, owner, share
+
+
+def _positions(mesh: Mesh, located: Located) -> np.ndarray:
+    """``(n, 3)`` the positions (m) of located points."""
+    corners = np.asarray(mesh._topology.volume_elements)[located.tetrahedra]  # noqa: SLF001
+    return np.einsum(
+        "pi,pij->pj", located.barycentric, np.asarray(mesh.nodes, float)[corners]
+    )
 
 
 def _check_dipoles(
@@ -1076,8 +1097,11 @@ def _check_current(
     source: _Current, model: Any, layout: Layout, frequency: Sequence[float]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One current's points and shares, after the region refusals."""
+    from gfem._symmetry import check_current as check_current_planes
+
     mesh = model.mesh
     check_current_values(source)
+    check_current_planes(source, model)
     located, share = current_points(mesh, layout, source)
     names = mesh._region_names()  # noqa: SLF001
     tags = mesh._topology.volume_tags  # noqa: SLF001
@@ -1187,6 +1211,7 @@ def _boundary_faces(model: Any, layout: Layout) -> dict[tuple[int, ...], str]:
     included), and every face of the solve domain's boundary.
     """
     from gfem._engine.probe import in_support
+    from gfem._symmetry import hull_faces_on_planes
 
     mesh = model.mesh
     out: dict[tuple[int, ...], str] = {}
@@ -1196,12 +1221,20 @@ def _boundary_faces(model: Any, layout: Layout) -> dict[tuple[int, ...], str]:
     unique, counts = np.unique(faces, axis=0, return_counts=True)
     for f in unique[counts == 1]:
         out[tuple(int(v) for v in f)] = "boundary of the solve domain"
+    # the faces on a symmetry plane are not a boundary: the dipole sees its image
+    if model.symmetry_planes:
+        on_plane = hull_faces_on_planes(model, np.array(list(out), dtype=int))
+        for key, plane in zip(list(out), on_plane, strict=True):
+            if plane:
+                del out[key]
     triangles = np.sort(np.asarray(mesh.triangles), axis=1)
     for item in (*model.boundaries, *model.ports):
         kind = _kind(item)
         if kind is None:
             continue
         for surface in surfaces_of(item):
+            if surface in model._derived_walls:  # noqa: SLF001
+                continue
             what = f"{kind} face {surface!r}"
             if isinstance(item, (LumpedPort, WavePort, FloquetPort)):
                 what = f"{kind} face {item.name!r} (surface {surface!r})"
@@ -1339,6 +1372,12 @@ def point_loads(
         np.concatenate([r[1].tetrahedra for r in rim] or [np.zeros(0, np.int64)]),
         np.concatenate([r[1].barycentric for r in rim] or [np.zeros((0, 4))]),
     )
+    rim_weight = np.concatenate([r[2] for r in rim] or [np.zeros(0, complex)])
+    if model.symmetry_planes and len(rim_weight):
+        from gfem._symmetry import plane_share
+
+        # the boundary terms of a current on a plane are halved with the load
+        rim_weight = rim_weight * plane_share(model, _positions(model.mesh, rim_points))
     corners = np.asarray(model.mesh._topology.volume_elements)[located.tetrahedra]  # noqa: SLF001
     at = np.einsum(
         "pi,pij->pj", located.barycentric, np.asarray(model.mesh.nodes, float)[corners]
@@ -1353,6 +1392,7 @@ def point_loads(
         or [np.zeros(0)]
     )
     return PointLoads(
+        images=2 ** len(model.symmetry_planes),
         names=tuple(s.name for s in sources),
         param=param,
         rim_param=rim_param,
@@ -1368,7 +1408,7 @@ def point_loads(
         first_point=np.searchsorted(owner, np.arange(len(sources))),
         share=share,
         rim=rim_points,
-        rim_weight=np.concatenate([r[2] for r in rim] or [np.zeros(0, complex)]),
+        rim_weight=rim_weight,
         rim_owner=np.concatenate(
             [np.full(len(r[2]), r[0], np.int64) for r in rim] or [np.zeros(0, np.int64)]
         ),

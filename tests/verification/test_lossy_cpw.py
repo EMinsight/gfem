@@ -384,3 +384,80 @@ def _z_pi(mode):
         (0.0, 6.7 * UM, 0.0),
     ]
     return np.asarray(gfem.characteristic_impedance(mode, current_path=loop)) / 2
+
+
+# --- the PMC plane declared instead of meshed as a wall -------------------------------
+#
+# With ``symmetry_planes`` the mode carries 1 W on the full line: the same 2D
+# problem as the half model, its field scaled by one exact factor, so the
+# half model's Z_PV is twice the declared one's. A loop round the whole
+# signal, closed across the plane, reads twice the half loop's current at the
+# power of the full line.
+
+
+def _declared_model(mesh):
+    return gfem.Model(
+        mesh,
+        materials=MATERIALS,
+        boundaries=[gfem.PEC("box")],
+        ports=_ports(line=False),
+        symmetry_planes=gfem.SymmetryPlane("x", "PMC"),
+    )
+
+
+@pytest.fixture(scope="module")
+def declared_mode(workdir):
+    mesh = tc.section(workdir / "declared.msh", _rects(FINE, 1.0), 30.0, EDGES)
+    return gfem.solve(_declared_model(mesh), gfem.PortMode("p1", GHZ), options=OPTIONS)
+
+
+def _full_loop():
+    """The loop of `_z_pi` closed across the plane: the whole signal's."""
+    return [
+        (-8.0 * UM, 1.7 * UM, 0.0),
+        (8.0 * UM, 1.7 * UM, 0.0),
+        (8.0 * UM, 6.7 * UM, 0.0),
+        (-8.0 * UM, 6.7 * UM, 0.0),
+        (-8.0 * UM, 1.7 * UM, 0.0),
+    ]
+
+
+def test_the_declared_plane_gives_the_halved_z_pv_of_the_meshed_wall(
+    section_mode, declared_mode
+):
+    # the same eigenproblem and the same path (off the plane): the declared
+    # Z_PV is |V|^2 / (2 P) with V scaled by 1/sqrt(2) and P = 1 W, an exact
+    # factor 1/2 (round-off of the 2D solve, 1e-12, with margin over the
+    # kappa eps ~ 1e-13 measured below)
+    undeclared = np.asarray(section_mode.Z_PV)
+    declared = np.asarray(declared_mode.Z_PV)
+    np.testing.assert_allclose(declared, undeclared / 2, rtol=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(declared_mode.gamma), np.asarray(section_mode.gamma), rtol=1e-12
+    )
+
+
+def test_the_declared_full_loop_gives_the_half_loops_z_pi(section_mode, declared_mode):
+    # Z_PI of the full loop at 1 W on the full port equals the half loop's
+    # over the half port's power, halved (the existing `_z_pi`). The full
+    # loop's left half reads the mirror values of its right half with the
+    # same Gauss pieces, so both sides integrate the same numbers; what
+    # remains is the round-off of two 2D mode solves of the same problem (the
+    # propagation constant and Z_PV agree to 1e-12 above) through the
+    # field's derivative, amplified by the section's conditioning:
+    # 1e-10 leaves two orders of margin over that.
+    full = np.asarray(
+        gfem.characteristic_impedance(declared_mode, current_path=_full_loop())
+    )
+    np.testing.assert_allclose(full, _z_pi(section_mode), rtol=1e-10)
+
+
+def test_a_half_loop_on_the_declared_model_is_refused(declared_mode):
+    half = [
+        (0.0, 1.7 * UM, 0.0),
+        (8.0 * UM, 1.7 * UM, 0.0),
+        (8.0 * UM, 6.7 * UM, 0.0),
+        (0.0, 6.7 * UM, 0.0),
+    ]
+    with pytest.raises(ValueError, match="extend it across the plane"):
+        gfem.characteristic_impedance(declared_mode, current_path=half)

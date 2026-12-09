@@ -47,6 +47,7 @@ from gfem._mode_overlap import (
 )
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
+from gfem._symmetry import refuse_planes
 from gfem.results import PortModeResult
 
 if TYPE_CHECKING:
@@ -701,6 +702,7 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
             permittivity; a section with both a birefringent region and a
             `Material.nonlinear_anisotropy`; an Hz line port; a bent mode
             (`gfem.Bend`) in a birefringent or anisotropic Kerr material.
+            A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field.
         NonDifferentiableError: The node coordinates are traced by `jax.grad`
@@ -708,6 +710,11 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
             those of a mode's solve are not, or the reverse.
         TypeError: The node coordinates are traced by `jax.jit`.
     """
+    refuse_planes(
+        (model, mode),
+        "gfem.kerr_nonlinearity",
+        "nonlinear overlaps with symmetry planes",
+    )
     owner = "gfem.kerr_nonlinearity"
     if not isinstance(mode, PortModeResult):
         raise TypeError(
@@ -860,6 +867,7 @@ def free_carriers(
             a `gfem.Material` with a tensor property other than ``eps_r``, or
             a density blend without a per-element permittivity; an Hz line
             port; a bent mode (`gfem.Bend`).
+            A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field; ``regions`` is not names.
         NonDifferentiableError: The node coordinates are traced by `jax.grad`
@@ -867,6 +875,11 @@ def free_carriers(
             those of a mode's solve are not, or the reverse.
         TypeError: The node coordinates are traced by `jax.jit`.
     """
+    refuse_planes(
+        (model, mode),
+        "gfem.free_carriers",
+        "nonlinear overlaps with symmetry planes",
+    )
     owner = "gfem.free_carriers"
     refuse_bend(owner, mode)
     if not isinstance(mode, PortModeResult):
@@ -959,6 +972,7 @@ def kerr_coupling(
             section geometries or bends (a straight and a bent mode); no
             element outside a perfectly matched layer carries a Kerr property.
         NotImplementedError: As `kerr_nonlinearity`.
+            A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
         NonDifferentiableError: The node coordinates are traced by `jax.grad`
@@ -966,6 +980,11 @@ def kerr_coupling(
             those of a mode's solve are not, or the reverse.
         TypeError: The node coordinates are traced by `jax.jit`.
     """
+    refuse_planes(
+        (model, modes),
+        "gfem.kerr_coupling",
+        "nonlinear overlaps with symmetry planes",
+    )
     waves = _waves(
         model,
         modes,

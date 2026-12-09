@@ -48,6 +48,7 @@ from gfem._optical_shift import (
     _wave_port,
 )
 from gfem._pytree import readonly, register_fields
+from gfem._symmetry import refuse_planes
 from gfem.electro_optic import _permittivity, _tensor
 from gfem.errors import NonDifferentiableError
 
@@ -750,10 +751,16 @@ def acousto_optic_shift(
         NotImplementedError: The model is on a 2D mesh (a 2D `gfem.PortMode`
             is a line mode), a region with a tensor is a density blend with a
             permittivity-law end, or ``mode`` is a bent result.
+            A model with symmetry planes is refused.
         NonDifferentiableError: Under `jax.grad`, an ``eps_r`` or ``mu_r``
             with a ``mode`` result solved outside the differentiated function,
             or, on a lossy section, traced node coordinates or ``mu_r``.
     """
+    refuse_planes(
+        (model, mode),
+        "gfem.acousto_optic_shift",
+        "acousto-optics with symmetry planes",
+    )
     refuse_entry(getattr(model, "mesh", None), _OWNER)
     _check_model(model, _OWNER)
     name, kept = _check_acoustic(acoustic, terminal)

@@ -23,6 +23,8 @@ def write_slab(
     length: float = 0.2,
     n_x: int = 2,
     split_core: bool = False,
+    mirror: bool = False,
+    half: bool = False,
 ) -> Path:
     """A slab of thickness ``thick`` ("core") in "clad" to ``clear`` beyond each face.
 
@@ -32,14 +34,24 @@ def write_slab(
     columns along $x$; with ``split_core`` the core is three regions,
     "core_left", "core_mid" and "core_right": the first and last quarter of the
     columns and the half between.
+
+    With ``mirror`` the diagonals above $y = 0$ are the reflections of those below,
+    so the mesh is invariant under $y \\to -y$. With ``half`` only the part
+    $y \\le 0$ is written (the line $y = 0$ has no name, and "outer" is $y = -Y$
+    only).
     """
-    half = thick / 2
-    n_core = max(1, int(np.ceil(half / h_core - 1e-9)))
+    core_half = thick / 2
+    n_core = max(1, int(np.ceil(core_half / h_core - 1e-9)))
     n_clad = max(1, int(np.ceil(clear / h_clad - 1e-9)))
     up = np.concatenate(
-        [np.linspace(0, half, n_core + 1), half + np.linspace(0, clear, n_clad + 1)[1:]]
+        [
+            np.linspace(0, core_half, n_core + 1),
+            core_half + np.linspace(0, clear, n_clad + 1)[1:],
+        ]
     )
     ys = np.concatenate([-up[::-1], up[1:]])
+    if half:
+        ys = ys[ys <= 1e-12 * ys.max()]
     xs = np.linspace(0, length, n_x + 1)
     if n_x == 2:
         xs = np.array([0.0, length / 2, length])
@@ -52,18 +64,22 @@ def write_slab(
     elements = []
     for i in range(len(xs) - 1):
         for j in range(ny - 1):
-            tag = 1 if abs(0.5 * (ys[j] + ys[j + 1])) < half else 2
+            tag = 1 if abs(0.5 * (ys[j] + ys[j + 1])) < core_half else 2
             if split_core and tag == 1:
                 # left, middle and right quarters-half-quarters of the core
                 tag = 6 if i < n_x // 4 else 7 if i >= n_x - n_x // 4 else 8
             a, b, c, d = node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)
-            elements += [(2, tag, (a, b, c)), (2, tag, (a, c, d))]
+            if mirror and ys[j] + ys[j + 1] > 0:
+                elements += [(2, tag, (a, b, d)), (2, tag, (b, c, d))]
+            else:
+                elements += [(2, tag, (a, b, c)), (2, tag, (a, c, d))]
     for j in range(ny - 1):
         elements.append((1, 4, (node(0, j), node(0, j + 1))))
         elements.append((1, 5, (node(len(xs) - 1, j + 1), node(len(xs) - 1, j))))
     for i in range(len(xs) - 1):
         elements.append((1, 3, (node(i + 1, 0), node(i, 0))))
-        elements.append((1, 3, (node(i, ny - 1), node(i + 1, ny - 1))))
+        if not half:
+            elements.append((1, 3, (node(i, ny - 1), node(i + 1, ny - 1))))
     text = [
         "$MeshFormat",
         "2.2 0 8",

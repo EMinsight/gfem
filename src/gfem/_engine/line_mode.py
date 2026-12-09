@@ -153,7 +153,10 @@ class LineModeSpace:
         self.section = section
         self.order = order
         self.polarization = polarization
-        essential, self.quantity, self.unit, self._vacuum = _POLARIZATION[polarization]
+        essential, self.quantity, self.unit, vacuum = _POLARIZATION[polarization]
+        # Every power and pairing divides by it: dividing by the section's
+        # images makes them the full line's, `images` times the meshed ones.
+        self._vacuum = vacuum if section.images == 1 else vacuum / section.images
         self.mesh, self.element_segment = _build_mesh(section, essential)
         with serial_spaces():
             self.space = ngs.H1(

@@ -16,7 +16,7 @@ import numpy as np
 import scipy.constants
 from numpy.typing import ArrayLike
 
-from gfem import _objective
+from gfem import _objective, _symmetry
 from gfem._adjoint.result_build import result_build_factor
 from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
@@ -1091,11 +1091,12 @@ class PortModeField:
     r"""The field of a port mode on its cross-section, over frequency.
 
     Peak phasor of the mode carrying 1 W time-averaged power through the
-    port (1 W/m through a line port of a 2D mesh), propagating into the solve
-    domain as :math:`e^{-\gamma s}`, :math:`s` the distance along the inward
-    port normal. Fields follow :math:`e^{+i\omega t}`. Under the port's
-    ``polarity`` the field at its point along its direction is real and
-    positive at every frequency.
+    port (1 W/m through a line port of a 2D mesh; on the full port when the
+    model declares symmetry planes, the field being the full port's),
+    propagating into the solve domain as :math:`e^{-\gamma s}`, :math:`s` the
+    distance along the inward port normal. Fields follow
+    :math:`e^{+i\omega t}`. Under the port's ``polarity`` the field at its
+    point along its direction is real and positive at every frequency.
 
     Under `jax.grad` the values `at` returns differentiate with respect to
     the section's material, law, sheet and `Impedance` inputs (see
@@ -1302,20 +1303,44 @@ class PortModeField:
                     f"points on line port {self._port!r} must be (x, y) pairs in m, "
                     f"got shape {p.shape}."
                 )
+            p, signs = self._folded(p)
             columns = self._space.evaluate(self._basis.T, self._local(p))
             u = self._coords @ columns
+            if signs is not None:
+                u = u * signs
             return jnp.asarray(u[:, 0] if single else u)
         if p.shape[-1] != 3:
             raise ValueError(f"points must be 3-vectors in m, got shape {p.shape}.")
+        p, signs = self._folded(p)
         local = self._local(p)
         columns = self._space.evaluate(self._basis.T, local)
         e = np.einsum("fk,kpc->fpc", self._coords, columns)
         if self._bend is None:
             e = e @ self._section.frame
+            if signs is not None:
+                e = e * signs
             return jnp.asarray(e[:, 0] if single else e)
         e = jnp.asarray(e) * self._unstretch(p)[None, :, :]
         e = e @ jnp.asarray(self._section.frame)
+        if signs is not None:
+            e = e * signs
         return e[:, 0] if single else e
+
+    def _folded(self, p: np.ndarray, section: Any = None) -> tuple[np.ndarray, Any]:
+        """``p`` on the meshed side of the section's planes, and the signs to apply.
+
+        The signs (``None`` without planes) turn a reading at the folded points
+        into the full port's value at ``p``.
+        """
+        section = self._section if section is None else section
+        carried = section.symmetry_planes
+        if not carried:
+            return p, None
+        planes = tuple(plane for plane, _ in carried)
+        folded, image = _symmetry.fold(planes, tuple(side for _, side in carried), p)
+        vector = len(section.normal) == 3
+        signs = _symmetry.image_signs(planes, image, self.quantity, vector=vector)
+        return folded, signs
 
     def _at_vector(self, points: Any) -> jax.Array:
         """`at` on the traced DOF vector: host-built columns times the vector."""
@@ -1332,6 +1357,7 @@ class PortModeField:
                     f"points on line port {self._port!r} must be (x, y) pairs in m, "
                     f"got shape {p.shape}."
                 )
+            p, signs = self._folded(p, section)
             local = _local_points(section, p)
             dofs, weights = space.point_columns(local)
             picked = jnp.asarray(self._vector)[:, dofs]
@@ -1346,9 +1372,12 @@ class PortModeField:
                     picked=picked,
                     motion=motion,
                 )
+            if signs is not None:
+                u = u * signs
             return u[:, 0] if single else u
         if p.shape[-1] != 3:
             raise ValueError(f"points must be 3-vectors in m, got shape {p.shape}.")
+        p, signs = self._folded(p, section)
         local = _local_points(section, p)
         dofs, weights = space.point_columns(local)
         picked = jnp.asarray(self._vector)[:, dofs]
@@ -1367,6 +1396,8 @@ class PortModeField:
         if self._bend is not None:
             e = e * self._unstretch(p)[None, :, :]
         e = e @ jnp.asarray(section.frame)
+        if signs is not None:
+            e = e * signs
         return e[:, 0] if single else e
 
     def _unstretch(self, p: np.ndarray) -> jax.Array:
@@ -1537,7 +1568,8 @@ class PortModeResult:
             solved exactly (shared by the wave ports of a shared port
             surface); elsewhere it comes from the reduced port mode model.
         e_field: The mode's electric field, normalized to 1 W (1 W/m for a
-            line port of a 2D mesh) through the section outside any
+            line port of a 2D mesh) through the full section (the meshed part
+            and its images across declared symmetry planes) outside any
             perfectly matched layer (S does not depend on it); a traced field
             inside `jax.grad`, `jax.jit` or `jax.vmap` (read it with
             `PortModeField.at`); ``None`` on a driven result computed there,
@@ -2917,7 +2949,17 @@ class DrivenResult:
         emitted_power: The time-averaged power each point dipole or
             polarization source gives the field, W, ``(n_freq,)``, by source
             name (`gfem.conventions`, Point dipoles). Empty without them, or
-            with ``Driven(source_fields=False)``.
+            with ``Driven(source_fields=False)``. With symmetry planes
+            (`gfem.SymmetryPlane`) it is the full device's: the source and
+            its images together (:math:`2^n` times the meshed pairing for
+            :math:`n` planes, a source on a plane loading :math:`2^{-k}` of
+            itself on the :math:`k` planes through it).
+            A dipole on a plane is loaded as the mirror-symmetric average of
+            the elements on the two sides of it, so it can differ from a full
+            mesh that places the same point in one element: the components of
+            the load normal to the plane jump across element faces, and that
+            element's antisymmetric part radiates too. The difference is a
+            discretization error that vanishes with refinement.
         modelled_orders: ``(surface, orders)`` of each Floquet surface: the
             diffraction orders that the solve modelled behind it, sorted as
             `gfem.Model.propagating_orders` sorts them. Behind an absorbing
@@ -3694,7 +3736,10 @@ class EigenmodeResult:
             lumped capacitors' :math:`C |V|^2 / 2` and the capacitive sheets'
             :math:`\frac{1}{2} \int w C_s |E_t|^2 \, dS` (the total
             time-averaged energy of a lossless mode), and its phase makes
-            :math:`\int D \cdot E \, dV` real and positive.
+            :math:`\int D \cdot E \, dV` real and positive. On a model with
+            symmetry planes (`gfem.SymmetryPlane`) the 1 J is the full
+            device's: the meshed part holds :math:`2^{-n}` J for :math:`n`
+            planes, its images the rest.
         materials: The model's materials the modes were solved with, by
             volume region (`Material` or `MaterialField`). Measurements
             that need the media around a surface read them
