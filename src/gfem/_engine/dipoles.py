@@ -1222,10 +1222,11 @@ def _boundary_faces(model: Any, layout: Layout) -> dict[tuple[int, ...], str]:
     for f in unique[counts == 1]:
         out[tuple(int(v) for v in f)] = "boundary of the solve domain"
     # the faces on a symmetry plane are not a boundary: the dipole sees its image
-    on_plane = hull_faces_on_planes(model, np.array(list(out), dtype=int))
-    for key, plane in zip(list(out), on_plane, strict=True):
-        if plane:
-            del out[key]
+    if model.symmetry_planes:
+        on_plane = hull_faces_on_planes(model, np.array(list(out), dtype=int))
+        for key, plane in zip(list(out), on_plane, strict=True):
+            if plane:
+                del out[key]
     triangles = np.sort(np.asarray(mesh.triangles), axis=1)
     for item in (*model.boundaries, *model.ports):
         kind = _kind(item)

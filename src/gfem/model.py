@@ -1084,6 +1084,16 @@ class Model:
         if "boundaries" not in changes:
             # the walls of the planes are derived again
             args["boundaries"] = self._user_boundaries
+        elif self._derived_walls:
+            # walls derived for the planes that come back (model.boundaries
+            # passed again) stay derived, not user items: they are derived
+            # again, and dropping the planes later drops them too
+            derived = self.boundaries[len(self.boundaries) - len(self._derived_walls) :]
+            args["boundaries"] = tuple(
+                b
+                for b in _as_tuple(changes["boundaries"], "boundaries")
+                if b not in derived
+            )
         if "excluded" not in changes:
             args["excluded"] = dict(zip(_PHYSICS, self._excluded_by, strict=True))
         same_domain = (

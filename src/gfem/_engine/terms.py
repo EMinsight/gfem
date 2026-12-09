@@ -1813,7 +1813,11 @@ def excitation_per_voltage(resistance: float) -> float:
 
     Each element's excitation weight is ``2 eta0 sqrt(2 R) / (R n width)``
     and its voltage weight ``1 / (n width)``: the excitation vector is the
-    voltage vector times ``2 eta0 sqrt(2 / R)``.
+    voltage vector times ``2 eta0 sqrt(2 / R)``. This holds only where every
+    element's images, stretch and spread factors are 1 (no symmetry plane
+    through the port, no stretched layer, no spread): they scale the voltage
+    weight alone, so ``b`` and ``l`` are then no longer parallel with this
+    fixed factor.
     """
     return 2.0 * ETA0 * math.sqrt(2.0 / resistance)
 
@@ -1826,10 +1830,14 @@ def port_vectors(
     Returns ``(b, l)``: the right-hand side of 1 W incident power is
     ``i k0 b`` (incident voltage sqrt(2 R) on every element), and the port
     voltage of a field with coefficients ``x`` is ``l @ x``, the mean over
-    the elements of ``(1 / width) ∫ d . E``. Without a Bloch phase the two
-    are parallel, ``b = excitation_per_voltage(R) * l``, which makes S
-    reciprocal and lets the port solutions serve as their own adjoints; with
-    one, ``b`` is parallel to ``conj(l)`` and S(k)^T = S(-k).
+    the elements of ``(1 / width) ∫ d . E``, each element weighted by its
+    ``images * stretch * spread``. Without a Bloch phase, symmetry plane,
+    stretched layer or spread, the two are parallel,
+    ``b = excitation_per_voltage(R) * l``, which makes S reciprocal and lets
+    the port solutions serve as their own adjoints; with a Bloch phase, ``b``
+    is parallel to ``conj(l)`` and S(k)^T = S(-k). Otherwise the element
+    weights of ``l`` differ from those of ``b`` and no fixed factor relates
+    them.
 
     On a periodic space NGSolve assembles a linear form as Pᴴ l₀ (test
     functions take the conjugate Bloch phase), the right load; a functional
