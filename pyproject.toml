@@ -68,6 +68,9 @@ log = ["rich>=14.2"]
 mkl = [
   "mkl>=2026.2; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
 ]
+# rslab, a multifrontal LDL^T / LU direct solver, for the CPU direct solver where
+# MKL is absent. MIT; pure wheels for Linux, macOS arm64 and Windows.
+rslab = ["rslab>=2.0,<3"]
 # mpi4py for distributed solves. Brings no MPI library: load Open MPI's module or
 # package, the only MPI that gives right numbers with NGSolve's wheel. Linux x86_64
 # only, like the MPI PETSc stack. Capped: NGSolve's wrapper reaches into mpi4py.
