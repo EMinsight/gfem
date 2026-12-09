@@ -242,6 +242,11 @@ spec(
     {"lc": {"inductance": 1e-9, "capacitance": 1e-12}},
 )
 spec(gfem.Periodic, {"surfaces": ("bottom", "top")})
+spec(
+    gfem.SymmetryPlane,
+    {"axis": "x", "wall": "PEC"},
+    {"position": {"position": 0.5}},
+)
 spec(gfem.Ohmic, {"surface": "top"})
 spec(
     gfem.Schottky,
@@ -673,6 +678,12 @@ extra(
     "pml",
     lambda w: w.with_pml(w.model(), gfem.PML(("oxide",))),
     new=True,
+)
+# the tetrahedron lies on x >= 0, so the plane x = 0 cuts its face
+extra(
+    gfem.Model,
+    "symmetry_plane",
+    lambda w: w.model(symmetry_planes=gfem.SymmetryPlane("x", "PMC")),
 )
 extra(gfem.Model, "background", lambda w: w.model(background=gfem.Material(eps_r=1.5)))
 extra(
@@ -1445,7 +1456,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 93
+    assert len(registered) == 94
 
 
 # Per class, the arguments left out of its encoding at their default.
@@ -1508,7 +1519,7 @@ OMITTED = {
     "IncidentPart": ("layers", "is_incident"),
     "ElectrostaticResult": ("_thickness",),
     "PortSection": ("bend",),
-    "Model": ("pml", "background"),
+    "Model": ("pml", "background", "symmetry_planes"),
     "MechanicalEigenmode": ("pml", "target_quality_factor"),
     "PortModeField": ("polarization", "bend"),
 }
