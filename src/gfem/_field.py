@@ -226,6 +226,54 @@ class Field:
             _incident=None,
         )
 
+    def e(self) -> Field:
+        r"""The electric field of an electric potential.
+
+        :math:`E = -\nabla V`, exact on the discrete field: :math:`E` lives in
+        :math:`H(\mathrm{curl})` of the potential's order, which contains the
+        gradients of its :math:`H^1` space. Read it with `at` or `gfem.sample`,
+        which give NaN in the volumes the model excludes from the solve (inside
+        metal). Differentiable with respect to the coefficients, and its
+        readings (`at`) with respect to the mesh node coordinates and the
+        points, as those of an :math:`H(\mathrm{curl})` field.
+
+        Returns:
+            A `Field` with quantity ``"E"`` in volts per metre, on the
+            potential's support, with no angular frequency.
+
+        Raises:
+            ValueError: The field is not an electric potential (quantity
+                ``"V"`` in H1).
+
+        Examples:
+            The static field of an electrostatic terminal at 1 V::
+
+                potential = gfem.solve(model, drive).potential["signal"]
+                e_s = potential.e().at(points)  # (n, 3), V/m
+        """
+        if self.quantity != "V" or self.space != "h1":
+            raise ValueError(
+                "e() is defined for electric potentials (quantity 'V' in H1); this "
+                f"field is {self.quantity!r} in {self.space!r}."
+            )
+        comm = self._communicator
+        with _mpi.section(comm):
+            shape = np.asarray(self.coefficients.shape)
+            _mpi.check_call(comm, "Field.e", {"the shape of a piece": shape})
+            rows, cols, values, size = _engine().gradient_matrix(self)
+        gradient = jax.ops.segment_sum(
+            values * self.coefficients[cols], rows, num_segments=size
+        )
+        return dataclasses.replace(
+            self,
+            coefficients=-gradient,
+            quantity="E",
+            unit="V/m",
+            space="hcurl",
+            order=self.order,
+            _incident=None,
+        )
+
     def at(self, points: Any) -> jax.Array:
         r"""The field's values at points, in SI units.
 
