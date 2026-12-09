@@ -154,6 +154,8 @@ def check_truncation_layer(
         if not isinstance(item, _SCATTERER_SURFACES):
             continue
         for surface in surfaces_of(item):
+            if surface in model._derived_walls:  # noqa: SLF001
+                continue  # a declared symmetry plane is no sheet
             nb = neighbours[mesh.elements(surface)]
             beside = (nb >= 0) & where.layer[np.maximum(nb, 0)]
             # an exterior wall (one element beside it) is a symmetry plane

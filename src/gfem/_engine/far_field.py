@@ -27,6 +27,13 @@ A ground plane, a flat exterior face that is PEC or PMC wherever :math:`L`
 meets it, adds the mirrored plane wave to :math:`w`, so that :math:`w` meets
 the wall's condition (image theory) and the wall adds no surface term.
 
+The declared symmetry planes of a model (`gfem.SymmetryPlane`) are such walls
+for the meshed part only: the device continues on their far side. The test
+field is then summed over the :math:`2^n` reflections :math:`g` of the planes
+(and the ground plane, which joins them) with the sign :math:`\sigma_g` of
+the product of their walls (:math:`-1` PEC, :math:`+1` PMC), and the integral
+over the meshed layer is the full device's amplitude in every direction.
+
 On straight-sided elements a field of fixed coefficients moves with the
 nodes covariantly (:math:`E = J^{-T}\hat E`, :math:`\nabla\times E =
 J\hat\nabla\times\hat E/\det J`), so the amplitude is a closed-form
@@ -87,6 +94,7 @@ __all__ = [
     "LayerWalls",
     "amplitudes",
     "check_enclosed",
+    "declared_planes",
     "directions",
     "exterior_layer",
     "jacobians",
@@ -137,6 +145,9 @@ class Layer:
         ground: The ground plane, or ``None``. Over a stack it only
             serves to refuse directions below it: the stack's own field
             already meets the wall.
+        planes: The model's declared symmetry planes (`declared_planes`),
+            each a `Ground` whose images complete the test field; empty for
+            a model without planes.
         stack: The layered background, or ``None`` on a homogeneous one
             (one layer, with or without a ground plane): then the plane
             wave test field is the one of that medium.
@@ -152,6 +163,7 @@ class Layer:
     ground: Ground | None
     stack: Background | None = None
     layer_of: np.ndarray | None = None
+    planes: tuple[Ground, ...] = ()
 
     @property
     def index(self) -> float:
@@ -270,25 +282,77 @@ def amplitudes(
     rhat: np.ndarray,
     k: float,
     ground: Ground | None,
+    planes: tuple[Ground, ...] = (),
 ) -> Any:
     r"""The vector :math:`4\pi` times the far-field amplitude, ``(n_dir, 3)``.
 
     Its components along :math:`\hat\theta` and :math:`\hat\phi` are
     :math:`4\pi F_\theta` and :math:`4\pi F_\phi`. A `jax.numpy` function of
     the layer's corner coordinates ``(n_tets, 4, 3)`` (m) and the field's
-    reference values (`reference_values`).
+    reference values (`reference_values`). ``planes`` are the declared
+    symmetry planes: with them the test field is summed over the reflections
+    of the planes and the ground plane (`reflections`).
     """
     x, a, b = _moments(corners, e_ref, c_ref, chi=chi, bary=bary, weights=weights)
+    group = (
+        reflections((*planes, *(() if ground is None else (ground,)))) if planes else []
+    )
     out = []
     for start in range(0, len(rhat), _CHUNK):
         r = rhat[start : start + _CHUNK]
         v = _sum(x, a, b, r, k=k, shift=None)
-        if ground is not None:
+        if ground is not None and not planes:
             mirror = np.eye(3) - 2 * np.outer(ground.normal, ground.normal)
             image = _sum(x, a, b, r @ mirror, k=k, shift=(ground.point, r))
             v = v + ground.sign * image @ mirror
+        for mirror, offset, sign in group:
+            # the image of the test field is sign * R w(R (x - t)): the plane
+            # wave arriving from R r, its phase referred through t
+            r_image = r @ mirror
+            image = _sum(x, a, b, r_image, k=k, shift=None)
+            image = image * jnp.exp(-1j * k * (r_image @ offset))[:, None]
+            v = v + sign * image @ mirror
         out.append(v)
     return jnp.concatenate(out)
+
+
+def declared_planes(model: Model) -> tuple[Ground, ...]:
+    """The model's declared symmetry planes as walls: ``sign`` -1 PEC, +1 PMC."""
+    axes = "xyz"
+    out = []
+    for plane in model.symmetry_planes:
+        normal = np.zeros(3)
+        normal[axes.index(plane.axis)] = 1.0
+        point = normal * float(plane.position)
+        out.append(
+            Ground(
+                point=point,
+                normal=normal,
+                sign=-1 if plane.wall == "PEC" else 1,
+                kind=plane.wall,
+            )
+        )
+    return tuple(out)
+
+
+def reflections(walls: tuple[Ground, ...]) -> list[tuple[np.ndarray, np.ndarray, int]]:
+    r"""The non-identity reflections of the group of ``walls``, as ``(R, t, sigma)``.
+
+    The :math:`2^m - 1` products of the walls' reflections :math:`x \mapsto Rx
+    + t` (the walls' normals are orthogonal, so they commute and :math:`R` is
+    symmetric), each with the sign :math:`\sigma` of the product of its
+    walls' signs. ``[]`` for no wall.
+    """
+    group: list[tuple[np.ndarray, np.ndarray, int]] = [(np.eye(3), np.zeros(3), 1)]
+    for wall in walls:
+        n = wall.normal
+        mirror = np.eye(3) - 2 * np.outer(n, n)
+        shift = 2 * (n @ wall.point) * n
+        group += [
+            (mirror @ rot, mirror @ off + shift, wall.sign * sign)
+            for rot, off, sign in group
+        ]
+    return group[1:]
 
 
 def stack_amplitudes(
@@ -460,6 +524,7 @@ def exterior_layer(
             "side=None for the layer touching the truncation."
         )
     stacked = len(background.layers) > 1
+    _check_stack_planes(model, stacked=stacked)
     if stacked:
         eps_r, mu_r, layer_of = _stack_medium(model, background, regions, varies)
     else:
@@ -469,6 +534,8 @@ def exterior_layer(
     ground = _ground(model, chi, varies, pml, nodes)
     if stacked:
         ground = _stack_ground(ground, background, nodes)
+    planes = declared_planes(model)
+    _check_ground_group(ground, planes)
     return Layer(
         chi=chi,
         tetrahedra=np.flatnonzero(varies),
@@ -478,7 +545,33 @@ def exterior_layer(
         ground=ground,
         stack=background if stacked else None,
         layer_of=layer_of,
+        planes=planes,
     )
+
+
+def _check_stack_planes(model: Model, *, stacked: bool) -> None:
+    """Raise for symmetry planes over a layered background (no image sum there)."""
+    if stacked and model.symmetry_planes:
+        raise NotImplementedError(
+            "far_field over a layered background does not support symmetry "
+            "planes in this gfem version (the stack's test field has no image "
+            "sum): mesh the whole device and solve without planes "
+            "(model.replace(symmetry_planes=()))."
+        )
+
+
+def _check_ground_group(ground: Ground | None, planes: tuple[Ground, ...]) -> None:
+    """Raise unless the ground and the planes' reflections close into a finite group."""
+    if ground is None:
+        return
+    for plane in planes:
+        if abs(plane.normal @ ground.normal) > _FLAT:
+            raise NotImplementedError(
+                f"far_field with the {ground.kind} ground plane (normal "
+                f"{tuple(np.round(ground.normal, 12))}) and a {plane.kind} "
+                "symmetry plane that is not perpendicular to it: their "
+                "reflections do not close into a finite group of images."
+            )
 
 
 def _medium(
@@ -742,6 +835,12 @@ def layer_walls(
     for item in (*model.boundaries, *model.ports):
         for name in surfaces_of(item):
             named.setdefault(name, type(item).__name__)
+    # a declared symmetry plane is no physical wall: its faces are the cut
+    derived = set(model._derived_walls)  # noqa: SLF001
+    if derived:
+        for row in np.flatnonzero(rows):
+            if derived.intersection(faces.surfaces[row]):
+                rows[row] = False
     picked = np.flatnonzero(rows)
     kinds = []
     for row in picked:

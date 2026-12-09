@@ -20,6 +20,7 @@ import scipy.constants as const
 from gfem._checks import require_fixed_frequency
 from gfem._materials import PermittivityLaw
 from gfem._sources import CURRENTS, DIPOLES, MagneticDipole
+from gfem._symmetry import describe, planes_off
 
 if TYPE_CHECKING:
     from gfem.model import Model
@@ -64,6 +65,11 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
     :math:`\rho_0 = \omega^2 n / (\pi^2 c^3)` (`gfem.conventions`, Point
     dipoles).
 
+    With symmetry planes the emitted power is the full device's (the dipole
+    and its images), so the factor is that of a dipole on every plane, the
+    same as the full model's; a dipole off a plane stands for several
+    emitters whose interference is no single emitter's, and is refused.
+
     Differentiable through the emitted power: :math:`P_0` is a constant of
     the design (the material at the dipole is a fixed `gfem.Material`).
 
@@ -90,7 +96,9 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
             not a source).
         ValueError: ``name`` is an incident-field source, which has no
             emitted power, or a dipole of a ``Driven(source_fields=False)``
-            solve, whose own field was not solved.
+            solve, whose own field was not solved; or, on a model with
+            symmetry planes (`gfem.SymmetryPlane`), a dipole that is off one of
+            them (the message names the planes).
     """
     require_fixed_frequency(result.s.frequency, "purcell_factor")
     sources = result.sources
@@ -119,6 +127,16 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
     result._refuse_unsolved_source(  # noqa: SLF001
         name, "so it has no emitted power and no Purcell factor", remedy="them"
     )
+    off = planes_off(model, source.position)
+    if off:
+        planes = " and ".join(describe(p, model.mesh) for p in off)
+        raise ValueError(
+            f"The dipole {name!r} is off {planes}: with the planes it stands "
+            "for an array of dipoles (itself and its images), whose emitted "
+            "power is no single emitter's, so it has no Purcell factor. Put "
+            "the dipole on every plane, or solve the full device "
+            "(model.replace(symmetry_planes=()))."
+        )
     material = model.materials[_region(model, source)]
     omega = 2 * math.pi * np.asarray(result.frequency)
     eps = material.eps_r
