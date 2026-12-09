@@ -250,12 +250,36 @@ def test_the_modelled_set_is_the_rule_and_the_union_over_the_grid():
     assert {(0, 0), (-1, 0)} <= set(_modelled(F0, kt, distance=math.inf).orders)
 
 
+def _assert_lattice_margin(f, kt, cases):
+    """Every lattice point is at least 1e-12 (relative) from every bound of ``cases``.
+
+    A point enters when kappa^2 < k^2 + alpha_max^2, alpha_max = ln(1/tol) / (2 d)
+    (and for the halved distance with sqrt(tol), alpha_max is the same). The sum
+    kappa^2 - bound carries a few ulp, 1e-15 relative; 1e-12 leaves 1e3 of them.
+    """
+    k2 = (2 * np.pi * f / const.c) ** 2
+    margin = math.inf
+    for d, tol in cases:
+        bound = k2 + (math.log(1 / tol) / (2 * d)) ** 2
+        for m in range(-40, 41):
+            for n in range(-40, 41):
+                kappa2 = (kt[0] + 2 * np.pi * m / AX) ** 2 + (
+                    kt[1] + 2 * np.pi * n / AY
+                ) ** 2
+                margin = min(margin, abs(kappa2 - bound) / bound)
+    assert margin > 1e-12
+
+
 def test_distance_and_tolerance_trade_through_the_decay_rate_alone():
     # The rule reads exp(-2 alpha d) > tol, that is alpha < ln(1/tol) / (2 d): a
     # face at d/2 with tolerance sqrt(tol) has the same alpha_max, so the set is
     # the same. The two bounds differ by round-off only (a lattice point within
-    # 1e-15 relative of the bound), and the lattice below has none that close.
+    # 1e-15 relative of the bound), so a lattice point closer than that would flip
+    # membership with the platform's libm ulps: the lattice margin is asserted.
     kt = (0.3 * K0, 0.1 * K0, 0.0)
+    _assert_lattice_margin(
+        F0, kt, ((0.2 * UM, 1e-4), (0.15 * UM, 1e-6), (0.5 * UM, 1e-3))
+    )
     for d, tol in ((0.2 * UM, 1e-4), (0.15 * UM, 1e-6), (0.5 * UM, 1e-3)):
         assert set(_modelled(F0, kt, d, tol).orders) == set(
             _modelled(F0, kt, d / 2, math.sqrt(tol)).orders
@@ -266,7 +290,7 @@ def test_distance_and_tolerance_trade_through_the_decay_rate_alone():
     )
 
 
-def test_a_thin_pad_models_more_orders_on_the_square_lattice_of_the_recipe():
+def test_a_thin_face_distance_models_more_orders_on_the_square_lattice_of_the_recipe():
     # P = 0.7 um square cell, lambda = 1.55 um, glass (n = 1.45) behind the
     # face, tol = 1e-4, normal incidence. Counts are exact integers of the rule
     # (no float comparison); the lattice points are far from the bound.

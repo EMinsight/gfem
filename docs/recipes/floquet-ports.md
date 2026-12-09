@@ -352,21 +352,21 @@ the cost does.
   face is close.
 - **Trade.** $d$ and $\mathrm{tol}$ enter only through $\alpha_{\max}$: a face
   at $d/2$ with tolerance $\sqrt{\mathrm{tol}}$ models the same orders as one
-  at $d$ with $\mathrm{tol}$. Doubling the pad is worth squaring the tolerance.
+  at $d$ with $\mathrm{tol}$. Doubling the face distance is worth squaring the tolerance.
 - **Choosing $d$.** If $\alpha_1$ is the smallest decay rate among the
   non-propagating orders, a face at
   $d \ge \ln(1/\mathrm{tol})/(2\alpha_1)$ models the propagating orders alone.
-  A thicker pad adds a few mesh DOFs but removes columns, which cost far more.
+  A larger $d$ removes columns.
 - **Cap.** The mesh of the face resolves orders up to its order cap. If the
   rule keeps orders past it, {py:obj}`gfem.FloquetOrderCapWarning` says so and
-  how far to move the face. gfem never warns about a large count: a thin pad
+  how far to move the face. gfem never warns about a large count: a small $d$
   is accurate, only slower, and some geometries need it.
 
 Worked example: a square cell of period $P = 0.7\ \mu\mathrm{m}$ at
 $\lambda = 1.55\ \mu\mathrm{m}$, normal incidence, $\mathrm{tol} = 10^{-4}$,
 air above and glass ($n = 1.45$) below. The first non-propagating orders have
 $\alpha_1 = 8.0\times10^{6}\ \mathrm{m^{-1}}$ in air and
-$6.8\times10^{6}\ \mathrm{m^{-1}}$ in glass, so the pad that leaves only the
+$6.8\times10^{6}\ \mathrm{m^{-1}}$ in glass, so the face distance that leaves only the
 specular order is $d \ge 0.58\ \mu\mathrm{m}$ (air) and
 $0.68\ \mu\mathrm{m}$ (glass). The modelled orders per face are the same on
 both:
@@ -376,11 +376,10 @@ both:
 | orders per face | 37 | 9 | 5 | 1 |
 | solve columns per frequency | 74 | 18 | 10 | 2 |
 
-In a measured stack on this cell (a 1 $\mu$m tall structure, one pad on each
-side), 0.15 $\mu$m pads solved in 4.9 s and 0.5 $\mu$m pads in 0.92 s, both
-at an error of about $10^{-3}$, while the thicker pads added 6 % of the
-unknowns (52k to 55k). Timings vary between machines; the ratio of the
-columns does not.
+Measured on this cell with a 1 $\mu$m tall structure, $d = 0.15\ \mu$m
+solved in 4.93 s and $d = 0.5\ \mu$m in 0.92 s for the same error ($9.1\times10^{-4}$
+against $9.8\times10^{-4}$), at $37\times2$ against $5\times2$ orders per face.
+Timings vary between machines; the ratio of the columns does not.
 
 To read the count after a solve, take the length of the face's orders in
 `result.modelled_orders`, or watch it while the solve runs with

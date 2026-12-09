@@ -2478,7 +2478,7 @@ def log_modelled_orders(table: dict[str, SurfaceOrders], tolerance: float) -> No
     r"""One INFO record per Floquet surface: how many orders it models, at what cost.
 
     Each (order, polarization) is one rank-one correction and one solve column
-    per frequency, so ``2 n`` columns for the ``n`` orders of the table. The
+    per frequency, so :math:`2n` columns for the ``n`` orders of the table. The
     record gives the face's distance :math:`d` from the nearest structure and
     ``tolerance``, the two inputs of the truncation rule
     :math:`e^{-2|\gamma|d} > \mathrm{tol}`. Silent unless ``gfem.solver`` is

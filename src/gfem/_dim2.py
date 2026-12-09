@@ -35,8 +35,8 @@ if TYPE_CHECKING:
 
 SLAB = "read the section as a slab with gfem.Mesh.from_gmsh_cross_section"
 _GRATING = (
-    "A 1D grating is modelled as a slab: pair its two walls with gfem.Periodic, "
-    "pair its end faces with gfem.Periodic(('front', 'back')), give a conical "
+    "A 1D grating is modelled as a slab: pair its two walls with gfem.Periodic "
+    "and its end faces with gfem.Periodic(('front', 'back')), give a conical "
     "incidence as the wave vector's z component, and "
     f"{SLAB}. A native 2D periodic cell is not in this version of gfem."
 )

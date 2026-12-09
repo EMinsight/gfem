@@ -309,12 +309,12 @@ def test_triangulations_must_match(tmp_path):
 
 # A lamellar grating (um): substrate, a ridge in a groove layer, air on top. The cell
 # is periodic in x and y; its y period is `ay`, `ny` Kuhn layers thick.
-_GRATING_AX, _GRATING_AY = 1.2, 0.4
-_RIDGE = (0.3, 0.9)
+_GRATING_AX, _GRATING_AY = pc.F2_A
+_RIDGE = pc.F2_RIDGE
 
 
 def _grating(tmp_path, ny, ay):
-    ax, d, h = _GRATING_AX, 0.3, 0.3
+    ax, d, h = _GRATING_AX, pc.F2_D, pc.F2_H
     x = np.unique(
         np.round(np.concatenate([np.linspace(0, ax, 5), np.linspace(*_RIDGE, 3)]), 9)
     )
@@ -361,7 +361,8 @@ def _grating_s(mesh):
     problem = gfem.Driven([frequency], excite=["R0_TE", "R0_TM"], wave_vector=k)
     options = gfem.SolverOptions(order=1, linear_solver="direct")
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        # the coarse first-order face mesh cannot resolve the orders past the cap
+        warnings.simplefilter("ignore", gfem.errors.FloquetOrderCapWarning)
         result = gfem.solve(model, problem, options=options)
     return np.asarray(result.s.values)[0]
 
@@ -668,12 +669,15 @@ def _grating_section(path):
 
 
 def test_a_section_slab_with_floquet_ports_conserves_power(tmp_path):
-    # The documented path: a section read as a slab (one element thick), its walls
-    # and its front and back faces paired, Floquet ports on top and bottom. Lossless,
-    # so the propagating orders carry all the power: the sum of |S|^2 over the ports
-    # (evanescent ones carry none) is 1 up to the discretization error of this
-    # coarse mesh (elements of 0.15 to 0.3 um, order 2), 5.4e-3 measured. The bound
-    # is 2e-2, 4 times that; a space that mispaired the faces would leak O(1).
+    # A pipeline smoke test of the documented path: a section read as a slab (one
+    # element thick), its walls and its front and back faces paired, Floquet ports
+    # on top and bottom, on the F2 grating. Lossless, so the propagating orders
+    # carry all the power: the sum of |S|^2 over the ports (evanescent ones carry
+    # none) is 1 up to the discretization defect of this coarse mesh (elements of
+    # 0.15 to 0.3 um, order 2), a deterministic 5.4e-3 measured, so atol is 1e-2.
+    # Power balance cannot see a self-consistent wrong constraint (a wrong
+    # identified space can still conserve power); the one-element against
+    # two-layer test at 1e-12 guards the space.
     mesh = gfem.Mesh.from_gmsh_cross_section(
         _grating_section(tmp_path / "grating.msh"), length_unit="um"
     )
@@ -687,7 +691,7 @@ def test_a_section_slab_with_floquet_ports_conserves_power(tmp_path):
         mesh,
         materials={
             "sub": gfem.Material(eps_r=2.25),
-            "ridge": gfem.Material(eps_r=4.0),
+            "ridge": gfem.Material(eps_r=pc.F2_EPS_RIDGE),
             "groove": gfem.Material(),
             "air": gfem.Material(),
         },
@@ -704,9 +708,7 @@ def test_a_section_slab_with_floquet_ports_conserves_power(tmp_path):
     )
     problem = gfem.Driven([frequency], excite=["R0_TE", "R0_TM"], wave_vector=k)
     options = gfem.SolverOptions(order=2, linear_solver="direct")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        s = np.asarray(gfem.solve(model, problem, options=options).s.values)[0]
+    s = np.asarray(gfem.solve(model, problem, options=options).s.values)[0]
     assert abs(k[2]) > 0.1 * max(map(abs, k))
     power = (np.abs(s) ** 2).sum(axis=0)
-    np.testing.assert_allclose(power, 1.0, rtol=0, atol=2e-2)
+    np.testing.assert_allclose(power, 1.0, rtol=0, atol=1e-2)

@@ -272,6 +272,7 @@ def test_drude_on_a_traced_eps_r_names_the_remedy_and_a_traced_frequency_runs():
     text = str(err.value)
     assert text.startswith("PermittivityLaw.drude: eps_r is computed inside jax.")
     assert "PermittivityLaw(eps_inf=1, terms=[Drude(" in text
+
     # a traced frequency is differentiated through, in closed form:
     # f_p = f |1 - eps| / sqrt(1 - eps') is linear in f, so d f_p / d f is the ratio
     def plasma(f):

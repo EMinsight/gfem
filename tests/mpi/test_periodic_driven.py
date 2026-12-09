@@ -334,6 +334,8 @@ def _one_element_s(directory):
 @pytest.mark.parametrize("ranks", [2, 3])
 def test_one_element_across_the_pair_matches_one_process(ranks, tmp_path):
     want = _one_element_s(tmp_path)
+    # a floor, not a measured value: it only guards against an all-zero S, for
+    # which the relative comparison below would pass vacuously
     assert np.abs(want).max() > 1e-3
     got = on_ranks(_one_element_s, tmp_path, ranks=ranks, limit=600)[0]
     assert _rel(got, want) < GATES["direct"]
