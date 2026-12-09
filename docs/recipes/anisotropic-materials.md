@@ -206,7 +206,7 @@ ln = gfem.materials.lithium_niobate(axes=axes)
   `gfem.interface_participation` is isotropic; its neighbours may be
   anisotropic ({doc}`measurements`).
 - **One law with `axes`** raises `ValueError`: give three laws
-  ({ref}`dispersive-crystals`).
+  ({ref}`dispersive-crystals`, {doc}`dispersive-materials`).
 - **No rotation helper.** Build the axes from Euler angles or a crystal cut with
   numpy or scipy.
 
