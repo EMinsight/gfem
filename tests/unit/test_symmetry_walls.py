@@ -481,3 +481,39 @@ def test_a_curved_mid_node_across_the_plane_is_on_the_far_side(bare):
         ValueError, match="both sides of the PMC symmetry plane x = 0 m"
     ):
         _model(bent, PMC_X)
+
+
+# --- replace(boundaries=...) keeps the walls of the planes derived -------------
+
+
+@pytest.fixture(scope="module")
+def half_box(tmp_path_factory):
+    from symmetry_cases import source_box_mesh, source_box_model, source_box_planes
+
+    mesh = source_box_mesh(tmp_path_factory.mktemp("walls") / "m.msh", half_x=True)
+    return source_box_model(mesh, source_box_planes(half_x=True))
+
+
+def test_passing_the_boundaries_back_keeps_the_derived_walls(half_box):
+    m = half_box
+    assert m._derived_walls
+    again = m.replace(boundaries=m.boundaries)
+    assert again._derived_walls == m._derived_walls
+    assert again._user_boundaries == m._user_boundaries
+    assert again.boundaries == m.boundaries
+
+
+def test_passing_more_boundaries_keeps_the_derived_walls(half_box):
+    m = half_box
+    extra = gfem.FixedTemperature("outer", temperature=300.0)
+    more = m.replace(boundaries=(*m.boundaries, extra))
+    assert more._derived_walls == m._derived_walls
+    assert more._user_boundaries == (*m._user_boundaries, extra)
+
+
+def test_dropping_the_planes_after_passing_the_boundaries_drops_the_wall(half_box):
+    m = half_box
+    plain = m.replace(boundaries=m.boundaries).replace(symmetry_planes=())
+    assert plain._derived_walls == ()
+    assert plain.boundaries == m._user_boundaries
+    assert not any(b.surface.startswith("symmetry_") for b in plain.boundaries)

@@ -772,3 +772,29 @@ def test_impedance_a_polarity_on_a_plane_needs_the_component_the_wall_keeps(
         options=OPTIONS,
     )
     assert np.asarray(mode.solved).all()
+
+
+def test_a_dipole_on_the_plane_solves_after_the_boundaries_are_passed_again(
+    tmp_path,
+):
+    # the walls derived for the plane stay derived through
+    # replace(boundaries=...), so the solve is the same problem: the two
+    # models build the same operator, and their results differ by at most
+    # round-off times conditioning (RTOL, 50 times kappa * eps).
+    mesh = source_box_mesh(tmp_path / "half.msh", half_x=True)
+    model = source_box_model(mesh, source_box_planes(half_x=True))
+    again = model.replace(boundaries=model.boundaries)
+    driven = gfem.Driven([BOX_F], sources=SOURCES[:1])
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    want = float(
+        np.asarray(gfem.solve(model, driven, options=options).emitted_power["dipole"])[
+            0
+        ]
+    )
+    got = float(
+        np.asarray(gfem.solve(again, driven, options=options).emitted_power["dipole"])[
+            0
+        ]
+    )
+    assert want > 0.0
+    np.testing.assert_allclose(got, want, rtol=RTOL)
