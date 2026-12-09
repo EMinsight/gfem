@@ -94,8 +94,8 @@ def pairing(mesh: Mesh, first: str, second: str) -> Pairing:
     """The node pairs of ``first`` and ``second``, matched by translation.
 
     Checks, in order: equal node counts, parallel planes (planar surfaces),
-    every node matched within the tolerance, identical triangulations, and
-    no element touching both surfaces. Cached per mesh topology.
+    every node matched within the tolerance, and identical triangulations.
+    Cached per mesh topology.
 
     Raises:
         ValueError: The surfaces do not form a periodic pair; the message
@@ -160,15 +160,6 @@ def _pair(mesh: Mesh, first: str, second: str) -> Pairing:
             f"{max(missing, abs(len(ts) - len(tf)))} triangles of {second!r} have no "
             f"translated twin on {first!r}; the two surface meshes must be "
             "identical up to the translation (gmsh setPeriodic)."
-        )
-    on_f = np.isin(mesh.tetrahedra, f).any(axis=1)
-    on_s = np.isin(mesh.tetrahedra, s).any(axis=1)
-    both = int((on_f & on_s).sum())
-    if both:
-        raise ValueError(
-            f"{label}: {both} elements touch both {first!r} and {second!r}; a "
-            "periodic cell needs at least two elements across each period. "
-            "Refine the mesh along a."
         )
     return Pairing(
         first=first,

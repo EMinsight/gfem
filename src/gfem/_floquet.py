@@ -1550,9 +1550,9 @@ def _rim_pairs(
             f"{lead}: its rim lies on one periodic pair ({pairs[min(met)].label}) "
             f"and on {listed}. In this version of gfem a Floquet port needs a cell "
             "periodic along both directions of its face: pair the two walls with "
-            "gfem.Periodic as well, keep the cell one element thick across them, "
-            "and give the wave vector no component along that pair. A 1D grating "
-            "is modelled this way."
+            "gfem.Periodic as well; one element across them is enough. A 1D "
+            "grating is modelled this way: read its section with "
+            "gfem.Mesh.from_gmsh_cross_section and pair 'front' with 'back'."
         )
     if lone or len(met) != 2:
         lone = lone or rim

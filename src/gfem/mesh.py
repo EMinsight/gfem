@@ -708,9 +708,11 @@ class Mesh:
         section's plane) and ``back`` (one thickness along +z). Elements
         outside any physical group, points and other lines are ignored.
 
-        The thickness is a numerical choice: a z-invariant problem's solution
-        does not depend on it, and quantities per unit length divide the slab's
-        totals by `section_thickness`.
+        The thickness is a numerical choice: it leaves the continuous
+        z-invariant problem unchanged, but the discrete solution moves with it
+        at truncation level. Quantities per unit length divide the slab's
+        totals by `section_thickness`. One element across the slab is a valid
+        period for `gfem.Periodic` on ``front`` and ``back``.
 
         Above one rank this is collective, as `from_gmsh` is.
 

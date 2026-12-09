@@ -419,7 +419,9 @@ Under `timing=True`, the `discretize` line also gives the DOF count.
   (`Background`) or not; anything else raises `NotImplementedError`.
   `effective_medium` and `cell_response` refuse all but a plain medium
   (`cell_response` reads lossless layers).
-- **Two pairs.** Model a 1D grating as a thin cell, paired along the lines too.
+- **Two pairs.** Model a 1D grating as the slab `gfem.Mesh.from_gmsh_cross_section`
+  reads, its `front` and `back` faces paired too; conical incidence is the wave
+  vector's component along the slab.
 - **Which problems.** The uniform driven sweep, on `direct` or `bddc_gmres`,
   and `Eigenmode` ({doc}`../modes-and-ports`); the adaptive sweep, PETSc, GPU,
   MPI and refinement raise.

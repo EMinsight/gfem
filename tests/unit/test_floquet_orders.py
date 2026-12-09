@@ -632,9 +632,9 @@ def test_a_rim_on_one_pair_and_walls_is_not_implemented(mesh):
         match=r"FloquetPort 'R' on surface 'z_max': its rim lies on one periodic "
         r"pair \(Periodic\(\('x_min', 'x_max'\)\)\) and on 'y_max', 'y_min'\. In this "
         r"version of gfem a Floquet port needs a cell periodic along both directions "
-        r"of its face: pair the two walls with gfem\.Periodic as well, keep the cell "
-        r"one element thick across them, and give the wave vector no component along "
-        r"that pair\. A 1D grating is modelled this way\.",
+        r"of its face: pair the two walls with gfem\.Periodic as well; one element "
+        r"across them is enough\. A 1D grating is modelled this way: read its section "
+        r"with gfem\.Mesh\.from_gmsh_cross_section and pair 'front' with 'back'\.",
     ):
         _model(mesh, boundaries=_pairs("x"))
 

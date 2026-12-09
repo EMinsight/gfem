@@ -18,6 +18,7 @@ import mpi_cases
 import numpy as np
 import periodic_cases as pc
 import pytest
+import structured_meshes as sm
 from ranks import on_ranks
 
 import gfem
@@ -291,3 +292,48 @@ def test_forced_paths_match_one_process_and_are_recorded(start, swap, solver, tm
     if swap:
         assert swapped == (True,)
     assert same == 4  # the plain mesh has the paired one's local tets, in order
+
+
+# --- one element across the pair ---------------------------------------------------
+
+
+def _one_element_s(directory):
+    """S of a strip periodic in x, one element across the pair, two y-face ports.
+
+    The mesh is a cell of 1 x 6 x 2 elements whose x pair has every element
+    touching both of its surfaces. It is small enough for any rank count, and a
+    partition search that miscounted the twins of such elements would move S.
+    """
+    path = Path(directory) / "one.msh"
+    if not path.exists():  # pytest's one process writes it; ranks only read it
+        edges = tuple(
+            np.linspace(0.0, s, n + 1)
+            for s, n in zip((3.0, 6.0, 1.0), (1, 6, 2), strict=True)
+        )
+        sm.write_msh22(path, sm.periodic_cell(edges))
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="mm")
+    model = gfem.Model(
+        mesh,
+        materials={"cell": gfem.Material(eps_r=4.0)},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.PEC("z_min"),
+            gfem.PEC("z_max"),
+        ],
+        ports=[
+            gfem.LumpedPort("p1", "y_min", "+z", impedance=50.0),
+            gfem.LumpedPort("p2", "y_max", "+z", impedance=50.0),
+        ],
+    )
+    k = (0.3 * np.pi / (3.0 * pc.MM), 0.0, 0.0)
+    problem = gfem.Driven([5e9], wave_vector=k)
+    result = gfem.solve(model, problem, options=_options("direct"))
+    return np.asarray(result.s.values)
+
+
+@pytest.mark.parametrize("ranks", [2, 3])
+def test_one_element_across_the_pair_matches_one_process(ranks, tmp_path):
+    want = _one_element_s(tmp_path)
+    assert np.abs(want).max() > 1e-3
+    got = on_ranks(_one_element_s, tmp_path, ranks=ranks, limit=600)[0]
+    assert _rel(got, want) < GATES["direct"]
