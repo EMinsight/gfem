@@ -24,10 +24,9 @@ OSI-licensed: only the optional extras below pull proprietary vendor wheels.
   as `LICENSE.txt` in the `intel_openmp` distribution) before installing
   `gfem[mkl]`, and leave the extra out of hosted deployments; without it,
   `linear_solver="direct"` uses rslab if `gfem[rslab]` is installed, else
-  NGSolve's sparse Cholesky or UMFPACK, and gives the same results, more
-  slowly.
+  NGSolve's sparse Cholesky or UMFPACK, and gives the same results.
 - `rslab` pulls rslab (MIT), a multifrontal direct solver with pip wheels for
-  Linux, macOS and Windows on x86_64 and arm64. It carries no hosted-use
+  Linux x86_64, macOS arm64 and Windows x86_64. It carries no hosted-use
   restriction. `linear_solver="direct"` picks it after MKL PARDISO and before
   NGSolve's sparse Cholesky and UMFPACK; the 2D port mode solve uses it too
   when installed.

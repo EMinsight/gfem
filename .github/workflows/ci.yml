@@ -278,6 +278,10 @@ jobs:
         assert rslab.rslab_available(), 'rslab not found';
         assert not pardiso.pardiso_available(), 'MKL present: rslab not exercised';
         assert rslab.rslab_inverse('hermitian', is_complex=False) is not None, 'no rslab inverse';
+        import scipy.sparse as sp;
+        from gfem._linalg.direct import DirectHandle;
+        h = DirectHandle.from_scipy(sp.diags([2.0, 3.0, 4.0]).tocsr());
+        assert isinstance(h._factors, rslab.RslabFactors), 'a direct handle did not pick rslab';
         print('rslab', md.version('rslab'), ': live')"
     - name: rslab tests
       run: uv run pytest -v -rs tests/unit/test_linalg_rslab.py
