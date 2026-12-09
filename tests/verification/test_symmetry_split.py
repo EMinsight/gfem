@@ -32,8 +32,8 @@ OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct")
 BOTH_X = gfem.SymmetryPlane("x", "both")
 BOTH_Y = gfem.SymmetryPlane("y", "both")
 #: A generic interior point (m): in no face of the structured mesh, diagonals
-#: included, in the meshed quadrant x, y > 0.
-POINT = (0.137e-6, 0.213e-6, 0.337e-6)
+#: included, in the meshed quadrant x, y < 0 and in the air.
+POINT = (-0.137e-6, -0.213e-6, 0.737e-6)
 MOMENT = (1e-15, 2e-15, 3e-15)
 
 

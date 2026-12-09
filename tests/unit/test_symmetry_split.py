@@ -363,11 +363,11 @@ def test_a_line_in_the_plane_is_loaded_in_the_pmc_sector_only(one):
 def test_a_line_off_or_touching_the_plane_carries_half_its_current(one, ends, chi):
     line = gfem.LineCurrent("i", current=2.0 - 1.0j, **ends)
     got = _projected(one, line, chi)
-    assert got.current == 1.0 - 0.5j
-    assert got.start == line.start
-    assert got.end == line.end
+    assert complex(got.current) == 1.0 - 0.5j
+    np.testing.assert_array_equal(got.start, line.start)
+    np.testing.assert_array_equal(got.end, line.end)
     assert got.name == "i"
-    assert line.current == 2.0 - 1.0j  # the user's source is untouched
+    assert complex(line.current) == 2.0 - 1.0j  # the user's source is untouched
 
 
 def test_a_surface_current_off_the_plane_carries_half_its_density(one):
@@ -442,7 +442,9 @@ def test_a_source_beyond_the_plane_names_the_mirror_remedy(one, source):
     assert "lies outside the mesh" in str(info.value)
 
 
-def test_a_current_with_traced_positions_is_refused(one):
+def test_a_current_with_staged_positions_is_refused(one):
+    # under jax.grad the values are readable (a constant of the derivative);
+    # jax.jit stages them, so there is no value to test against the plane
     def run(x):
         line = gfem.LineCurrent(
             "i", start=(x, 0.2, 0.4), end=(0.3, 0.7, 0.4), current=1.0
@@ -450,8 +452,8 @@ def test_a_current_with_traced_positions_is_refused(one):
         _split.check_sources(one, [line])
         return x
 
-    with pytest.raises(NotImplementedError, match="positions computed inside"):
-        jax.grad(run)(0.1)
+    with pytest.raises(NotImplementedError, match="positions staged by"):
+        jax.jit(run)(0.1)
 
 
 def test_a_polarization_source_keeps_its_refusal(one):

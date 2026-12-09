@@ -286,7 +286,7 @@ def check_sources(model: Model, sources: Sequence[Any]) -> None:
             except TypeError:
                 raise NotImplementedError(
                     f"{type(source).__name__} {source.name!r} has positions "
-                    "computed inside jax.grad, jax.jit or jax.vmap: whether it "
+                    "staged by jax.jit or jax.vmap: whether it "
                     "lies in a split symmetry plane cannot be read from them. "
                     "Pass concrete positions (the current may be traced)."
                 ) from None
