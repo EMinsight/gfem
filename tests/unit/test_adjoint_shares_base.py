@@ -149,7 +149,16 @@ def test_an_entry_too_big_with_its_base_is_kept_without_it(path, counts, solver)
         for k, v in disc.shared().items()
         if k not in shares
     }
-    budget = cache.ENTRIES.nbytes - pooled - sum(kept.values()) - base.nbytes // 2
+    # The floor: the entry without its base, the pooled plans freed. The
+    # budget sits above it by half of what a pooled base keeps once its factors
+    # are released (its matrix; all of it where release frees nothing, as
+    # sparse Cholesky's). Releasing factors (rslab, PARDISO) then cannot fit
+    # the cache with the plan still pooled, which would let the backward take
+    # it instead of preparing a handle: the plan goes, and the base is kept
+    # without.
+    resident = base.nbytes - getattr(base, "factor_bytes", 0)
+    floor = cache.ENTRIES.nbytes - pooled - sum(kept.values()) - base.nbytes
+    budget = floor + resident // 2
     cache.ENTRIES.clear()
 
     counts.prepared = {"forward": 0, "backward": 0}
