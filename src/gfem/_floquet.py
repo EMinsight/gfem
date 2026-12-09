@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import logging
 import math
 import warnings
 from collections.abc import Iterable, Sequence
@@ -2159,6 +2160,9 @@ def _distance(
     return float(np.abs((x[scatter] - origin) @ normal).min())
 
 
+_SOLVER_LOG = logging.getLogger("gfem.solver")
+
+
 # --- the order table -------------------------------------------------------------
 
 
@@ -2467,6 +2471,32 @@ def warn_order_cap(
                 + remedy
             ),
             stacklevel=3,
+        )
+
+
+def log_modelled_orders(table: dict[str, SurfaceOrders], tolerance: float) -> None:
+    r"""One INFO record per Floquet surface: how many orders it models, at what cost.
+
+    Each (order, polarization) is one rank-one correction and one solve column
+    per frequency, so ``2 n`` columns for the ``n`` orders of the table. The
+    record gives the face's distance :math:`d` from the nearest structure and
+    ``tolerance``, the two inputs of the truncation rule
+    :math:`e^{-2|\gamma|d} > \mathrm{tol}`. Silent unless ``gfem.solver`` is
+    enabled for INFO; called by the parent only, before assembly.
+    """
+    if not _SOLVER_LOG.isEnabledFor(logging.INFO):
+        return
+    for surface, surface_orders in table.items():
+        n = len(surface_orders.orders)
+        _SOLVER_LOG.info(
+            "Floquet surface %r: %d diffraction orders modelled (%d rank-one "
+            "corrections, one solve column each per frequency), %.3g m from the "
+            "nearest structure at floquet_order_tolerance=%g",
+            surface,
+            n,
+            2 * n,
+            surface_orders.face.distance,
+            tolerance,
         )
 
 

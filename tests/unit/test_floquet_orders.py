@@ -250,6 +250,53 @@ def test_the_modelled_set_is_the_rule_and_the_union_over_the_grid():
     assert {(0, 0), (-1, 0)} <= set(_modelled(F0, kt, distance=math.inf).orders)
 
 
+def test_distance_and_tolerance_trade_through_the_decay_rate_alone():
+    # The rule reads exp(-2 alpha d) > tol, that is alpha < ln(1/tol) / (2 d): a
+    # face at d/2 with tolerance sqrt(tol) has the same alpha_max, so the set is
+    # the same. The two bounds differ by round-off only (a lattice point within
+    # 1e-15 relative of the bound), and the lattice below has none that close.
+    kt = (0.3 * K0, 0.1 * K0, 0.0)
+    for d, tol in ((0.2 * UM, 1e-4), (0.15 * UM, 1e-6), (0.5 * UM, 1e-3)):
+        assert set(_modelled(F0, kt, d, tol).orders) == set(
+            _modelled(F0, kt, d / 2, math.sqrt(tol)).orders
+        )
+    # and the trade is not trivial: halving d alone keeps more orders
+    assert len(_modelled(F0, kt, 0.1 * UM).orders) > len(
+        _modelled(F0, kt, 0.2 * UM).orders
+    )
+
+
+def test_a_thin_pad_models_more_orders_on_the_square_lattice_of_the_recipe():
+    # P = 0.7 um square cell, lambda = 1.55 um, glass (n = 1.45) behind the
+    # face, tol = 1e-4, normal incidence. Counts are exact integers of the rule
+    # (no float comparison); the lattice points are far from the bound.
+    p, lam, tol = 0.7 * UM, 1.55 * UM, 1e-4
+    face = fl.FloquetFace(
+        surface="top",
+        region="glass",
+        eps_r=1.45**2,
+        mu_r=1.0,
+        normal=np.array([0.0, 0.0, 1.0]),
+        origin=np.zeros(3),
+        a1=np.array([p, 0.0, 0.0]),
+        a2=np.array([0.0, p, 0.0]),
+        pairs=(),  # ty: ignore[invalid-argument-type]
+        area=p * p,
+        h_face=0.1 * UM,
+        distance=0.15 * UM,
+    )
+    f = const.c / lam
+
+    def count(distance):
+        face_d = dataclasses.replace(face, distance=distance)
+        return len(
+            fl.modelled_orders(face_d, f, None, tolerance=tol, cap=(40, 40)).orders
+        )
+
+    assert count(0.15 * UM) == 37
+    assert count(0.5 * UM) == 5
+
+
 def test_the_modelled_set_is_symmetric_at_normal_incidence_and_mirrors_under_minus_k():
     plain = set(_modelled([F0, 1.2 * F0], None).orders)
     assert plain == {(-m, -n) for m, n in plain}

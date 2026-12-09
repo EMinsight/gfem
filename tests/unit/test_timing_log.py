@@ -81,6 +81,10 @@ def _check_driven(records, solver):
     _check_every_record(logged, "driven")
     (discretize,) = records("discretize")
     assert discretize.ndof == LINE_DOFS
+    assert discretize.getMessage().endswith(f", {LINE_DOFS} DOFs")
+    assert not [
+        r for r in logged if r.phase != "discretize" and "DOFs" in r.getMessage()
+    ]
     assert discretize.frequency is None
     for f in F:
         at = [r for r in logged if r.frequency == pytest.approx(f)]
@@ -138,6 +142,7 @@ def test_an_eigenmode_search_logs_its_setups_and_one_solve(tmp_path, records):
     assert {r.phase for r in logged} == set(PHASES)
     (discretize,) = records("discretize")
     assert discretize.ndof == EIGEN_DOFS
+    assert f"{EIGEN_DOFS} DOFs" in discretize.getMessage()
     (solve,) = records("solve")
     assert solve.iterations == ()
     for r in logged:

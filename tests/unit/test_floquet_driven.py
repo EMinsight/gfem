@@ -9,6 +9,7 @@ against `direct`.
 """
 
 import dataclasses
+import logging
 import math
 import warnings
 
@@ -59,6 +60,42 @@ def test_f1_reports_the_diffraction_order_of_each_floquet_port(f1_result):
         np.testing.assert_array_equal(order.theta, [0.0])
         np.testing.assert_array_equal(order.phi, [0.0])
     assert set(f1_result.diffraction_orders) == {"R_TE", "R_TM", "T_TE", "T_TM"}
+
+
+def _solver_records(caplog):
+    return [
+        r
+        for r in caplog.records
+        if r.name == "gfem.solver" and "Floquet" in r.getMessage()
+    ]
+
+
+def test_the_solve_logs_one_info_record_per_floquet_surface(f1_mesh, caplog):
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    problem = gfem.Driven([pc.F1_FREQUENCY], excite=["R_TE", "R_TM"])
+    result = gfem.solve(pc.f1(f1_mesh), problem, options=P2)
+    records = _solver_records(caplog)
+    modelled = dict(result.modelled_orders)
+    assert len(records) == len(modelled) == 2
+    for surface, orders in modelled.items():
+        (record,) = [r for r in records if f"surface {surface!r}" in r.getMessage()]
+        assert record.levelno == logging.INFO
+        text = record.getMessage()
+        assert f"{len(orders)} diffraction orders modelled" in text
+        assert f"{2 * len(orders)} rank-one corrections" in text
+        assert f"floquet_order_tolerance={P2.floquet_order_tolerance:g}" in text
+
+
+def test_a_traced_wave_vector_logs_no_floquet_record(f1_mesh, caplog):
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    model = pc.f1(f1_mesh)
+
+    def s(k):
+        problem = gfem.Driven([pc.F1_FREQUENCY], excite=["R_TE", "R_TM"], wave_vector=k)
+        return gfem.solve(model, problem, options=P2).s.values
+
+    jax.jit(s)(jnp.zeros(3))
+    assert not _solver_records(caplog)
 
 
 def test_the_diffraction_orders_round_trip_through_a_result_bundle(f1_mesh, tmp_path):
