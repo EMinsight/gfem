@@ -323,9 +323,13 @@ def test_symmetry_accepts_an_oblique_axis_when_the_entries_are_the_same_law(box)
 def test_symmetry_reads_a_law_tuple_with_traced_entries_conservatively(box):
     # a traced law compares as distinct: the oblique tensor is refused
     def build(delta):
-        # two separate objects: only the same object compares equal when traced
+        # two separate tracers: Python's identity shortcut makes laws holding
+        # the very same tracer compare equal (whether the law keeps the
+        # object depends on the jax version), so the second entry holds a
+        # distinct tracer of the same value, which cannot be compared
         m = gfem.Material(
-            eps_r=(_law(delta_eps=delta), _law(delta_eps=delta), L_E), axes=OBLIQUE
+            eps_r=(_law(delta_eps=delta), _law(delta_eps=delta + 0.0), L_E),
+            axes=OBLIQUE,
         )
         return _model(box, m).mesh.nodes.sum()
 
