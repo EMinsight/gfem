@@ -279,6 +279,17 @@ def far_field(
     far field is that of the sources and their images, in the half-space
     above the plane only.
 
+    With declared symmetry planes (`gfem.SymmetryPlane`) the field of the
+    meshed part continues on the far side of each plane. The test field is
+    summed over the :math:`2^n` reflections of the :math:`n` planes (and of
+    a ground plane, which joins them), each image reflected as a vector and
+    weighted by :math:`\sigma_g`, the product of its planes' signs
+    (:math:`-1` for a PEC plane, :math:`+1` for a PMC one). The amplitude
+    is then the full device's in every direction (the planes do not limit
+    the half-space), and :math:`P_\mathrm{rad}` is :math:`2^n` times the
+    meshed part's flux, so the directivity, gain and efficiency are the full
+    device's.
+
     Over a background with several layers (a lossless half-space, a finite
     stack, a stack over a PEC ground plane declared as
     ``Background(ground=...)``) the test field :math:`w` is the stack's own
@@ -348,7 +359,9 @@ def far_field(
             at its height (the message names the region, the layer and its
             :math:`z` range), or a horizontal PEC face under the stack that
             ``Background(ground=...)`` does not declare.
-        NotImplementedError: A lossy background or a lossy layer of a
+        NotImplementedError: Symmetry planes over a layered background
+            (mesh the whole device); a ground plane that is not perpendicular
+            to a declared plane; a lossy background or a lossy layer of a
             layered one; over a layered background, a flat PMC wall or a flat PEC
             wall that is not the stack's ground plane; ``name`` is a
             `gfem.PolarizationSource`.
@@ -432,6 +445,7 @@ def far_field(
     rhat, that, phat = ff.directions(theta_b.reshape(-1), phi_b.reshape(-1))
     # the angles ride with the basis: the stack's waves are solved by them
     basis = (rhat, that, phat, theta_b.reshape(-1), phi_b.reshape(-1))
+    # a declared plane is no wall of the device: every direction is allowed
     if layer.ground is not None:
         _check_half_space(rhat, layer.ground)
     amplitude = []
@@ -451,7 +465,9 @@ def far_field(
         phi=phi_b,
         e_theta=amp[..., 0].reshape(shape),
         e_phi=amp[..., 1].reshape(shape),
-        radiated_power=jnp.stack(power),
+        # the meshed part's flux is 2^-n of the full device's (the images
+        # radiate the same power)
+        radiated_power=2 ** len(model.symmetry_planes) * jnp.stack(power),
         accepted_power=accepted,
         incident_power=offered,
         incident_amplitude=e0,
@@ -656,6 +672,7 @@ class _FarFieldKernel(RoleKernel):
                 rhat=rhat,
                 k=k,
                 ground=layer.ground,
+                planes=layer.planes,
             )
             v = v / (4 * math.pi)
             return jnp.stack(

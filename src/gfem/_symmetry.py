@@ -811,6 +811,16 @@ def plane_share(model: Model, points: Any) -> np.ndarray:
     return 0.5**on
 
 
+def planes_off(model: Model, point: Any) -> tuple[SymmetryPlane, ...]:
+    """The model's planes that ``point`` (m) is farther from than their ``tol``."""
+    point = np.asarray(point, float).reshape(3)
+    return tuple(
+        plane
+        for plane, info in _infos(model)
+        if abs(point[_AXES.index(plane.axis)] - plane.position) > info.tol
+    )
+
+
 def check_source(source: Any, model: Model) -> None:
     r"""The checks of a problem's source against the planes (before assembly).
 

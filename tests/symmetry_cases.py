@@ -275,3 +275,59 @@ def source_box_planes(*, half_x: bool = False, half_y: bool = False) -> tuple:
     if half_y:
         planes.append(gfem.SymmetryPlane("y", "PMC"))
     return tuple(planes)
+
+
+# --- V9, V10: the radiation of a source in a free-space box -----------------------
+
+
+def radiation_box_mesh(
+    path, *, half_x: bool = False, half_y: bool = False, ground: bool = False
+) -> gfem.Mesh:
+    """The source box (`source_box_mesh`), optionally over a ground plane.
+
+    With ``ground`` the air reaches the floor ``z = 0`` (named ``ground``) and
+    the layer lines the sides and the top only. Cut meshes are the exact upper
+    part of the full one, as for `source_box_mesh`. Coordinates are in um.
+    """
+    half = BOX_AIR + BOX_PML
+    height = BOX_Z + 2 * BOX_PML
+    n = round(2 * half / BOX_H)
+    x = np.linspace(-half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1)
+    y = np.linspace(-half, 0.0 if half_y else half, n // 2 + 1 if half_y else n + 1)
+    z = np.linspace(0.0, height, round(height / BOX_H) + 1)
+    floor = 0.0 if ground else BOX_PML
+
+    def volume(c):
+        inside = abs(c[0]) < BOX_AIR and abs(c[1]) < BOX_AIR
+        return "air" if inside and floor < c[2] < BOX_PML + BOX_Z else "pml"
+
+    def surface(c):
+        if ground and abs(c[2]) < 1e-9:
+            return "ground"
+        on = (
+            abs(abs(c[0]) - half) < 1e-9,
+            abs(abs(c[1]) - half) < 1e-9,
+            abs(c[2]) < 1e-9,
+            abs(c[2] - height) < 1e-9,
+        )
+        return "outer" if any(on) else ""
+
+    mesh = sm.structured(
+        (x, y, z), volume, surface, mirror=(not half_x, not half_y, False)
+    )
+    sm.write_msh22(path, mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def radiation_box_model(mesh, planes=()) -> gfem.Model:
+    """The radiation box's model: vacuum background, a layer, PEC outside."""
+    air = gfem.Material()
+    walls = [gfem.PEC(n) for n in ("outer", "ground") if n in mesh.surfaces]
+    return gfem.Model(
+        mesh,
+        materials={"air": air, "pml": air},
+        boundaries=walls,
+        pml=gfem.PML("pml"),
+        background=air,
+        symmetry_planes=planes,
+    )

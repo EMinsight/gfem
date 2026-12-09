@@ -634,7 +634,10 @@ def _check_walls(model: Model, entry: str = "multipoles") -> None:
     for item in (*model.boundaries, *model.ports):
         for name in surfaces_of(item):
             named.setdefault(name, type(item).__name__)
+    derived = set(model._derived_walls)  # noqa: SLF001
     for row in np.flatnonzero(rows):
+        if derived.intersection(faces.surfaces[row]):
+            continue  # a declared symmetry plane, not a physical wall
         on = [named[s] for s in faces.surfaces[row] if s in named]
         kind = on[0] if on else "PMC"
         if kind in ("PEC", "PMC"):
