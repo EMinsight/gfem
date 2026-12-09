@@ -170,7 +170,18 @@ How gfem itself is checked: {doc}`../verification`.
 - **Mirror half models.** On a {term}`mirror half model` the ranks count only
   the modes the symmetry plane admits: a plane through the strip's
   mid-height admits only one of TE0 and TM0, so requesting both needs the full
-  stack.
+  stack. Declare the plane with `symmetry_planes=gfem.SymmetryPlane(...)`
+  on the {py:obj}`gfem.Model` and the port carries 1 W on the full port, so S
+  and the port waves are the full device's. Every declared plane must cut each
+  wave port (an edge on the plane, the port normal parallel to it); a port
+  the plane does not cut is refused.
+  A `voltage_path`, `current_path` or `polarity` point is given for the full
+  device: a path may run across a plane into the image, and is folded onto the
+  meshed side with the parity sign. $Z_{PV}$, `z_ref` and
+  {py:obj}`gfem.characteristic_impedance` are the full port's. A path that ends
+  on a plane without lying in it is refused: start it on the conductor's edge
+  off the plane, or extend it across. A path lying in a plane that zeroes it (a
+  voltage path in a PEC plane, a current path in a PMC plane) is refused.
 - **Lossy port lines.** Give every wave port a `voltage_path`, or none: on a
   lossy line the two kinds of waves differ and S is symmetric only between
   ports of one kind, to round-off with alike meshed faces and otherwise to the

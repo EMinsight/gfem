@@ -432,6 +432,20 @@ Observation, not a check: the moving boundary of E2 is 7 % under the published
 bar on every mesh and for either wavenumber. The figure read explains 3 % of
 it; the rest is not attributed.
 
+## Symmetry planes
+
+A half or quarter model with declared planes against the full device
+({doc}`recipes/cross-sections`).
+
+| Case | Compared with | Test | Runs |
+|---|---|---|---|
+| Parallel-plate line with a dielectric block between two wave ports, full, half and quarter: S, port modes, fields, gradient of $S_{21}$ in the block permittivity, 2D slab in both polarizations | The full plate, no rescaling | {gfem-test}`tests/verification/test_symmetry_driven.py` | Every change |
+| Same plate, lossy block: power flow, dissipated power, electric energy, region mean; a dipole or line current on two planes | The full plate or box; dissipated power sums to what S does not return | {gfem-test}`tests/verification/test_symmetry_driven.py` | Every change |
+| Lossy sphere cut by a declared plane, wall named or derived | Cross sections of the full sphere, and of the full mesh | {gfem-test}`tests/verification/test_free_space_mie.py` | Every change |
+| Rectangular line eigenmodes, full, half and quarter, in mm: $\omega$, 1 J in the full device, participations, planes found within the tolerance on a mm mesh | The full line, and the closed-form roots | {gfem-test}`tests/verification/test_symmetry_eigen.py` | Every change |
+| Same line closed by lumped resistors: $\omega$, $Q$, $Q_\mathrm{port}$, driven S, gradients of the energy ratios | The full line, and the closed-form roots | {gfem-test}`tests/verification/test_symmetry_eigen.py` | Every change |
+| Optical force and torque, far field, radiated and emitted power, Purcell factor of cut boxes and spheres | The full ones; force along a plane normal exactly 0 | {gfem-test}`tests/verification/test_symmetry_force.py`, {gfem-test}`tests/verification/test_symmetry_radiation.py` | Every change |
+
 ## Free space
 
 Incident fields, dipoles and what is measured from them, at element order 3
