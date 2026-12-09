@@ -25,6 +25,7 @@ identity; the mirror-blended bend holds it too.
 
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -162,3 +163,91 @@ def test_a_blended_bend_dissipates_what_power_flow_says_enters_it(bend):
     entering = -float(gfem.power_flow(field, "design", model=blended))
     assert entering > 1e-3
     assert float(lost["design"]) == pytest.approx(entering, rel=1e-12)
+
+
+# --- the adaptive sweep on the 2D bend -----------------------------------------------
+
+#: 21 wavelengths, 1.45-1.65 um: the gold's law region seeds the greedy.
+BAND_2D = tuple(c / (w * um) for w in np.linspace(1.45, 1.65, 21))
+
+
+def _band_s21(model, grid, density, problem):
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(density), CLADDING, GOLD, scheme="index"
+    )
+    result = gfem.solve(model.with_material("design", field), problem, options=OPTIONS)
+    return result
+
+
+def test_adaptive_sweep_on_the_2d_bend_matches_the_uniform_sweep(bend_2d):
+    # The greedy stops when its error estimate of the reduced model is below
+    # adaptive_tolerance; S is a bounded functional of the field (|S21| <= 1
+    # on this passive bend), so it differs from the uniform solve by a small
+    # multiple of that tolerance: a factor 10 for the conditioning of the
+    # functional, as on the 3D line.
+    model, grid, mirror, _ = bend_2d
+    density = jnp.asarray(mirror)
+    uniform = _band_s21(
+        model,
+        grid,
+        density,
+        gfem.Driven(frequency=BAND_2D, excite="p1", polarization="Ez"),
+    )
+    adaptive = _band_s21(
+        model,
+        grid,
+        density,
+        gfem.Driven(
+            frequency=BAND_2D, excite="p1", polarization="Ez", sweep="adaptive"
+        ),
+    )
+    info = adaptive.sweep
+    assert info.kind == "adaptive"
+    assert info.converged
+    assert len(info.sampled_frequencies) < len(BAND_2D)
+    diff = jnp.abs(adaptive.s["p2", "p1"] - uniform.s["p2", "p1"]).max()
+    assert float(diff) <= 10 * OPTIONS.adaptive_tolerance
+
+
+def test_band_gradient_at_sample_rows_equals_the_uniform_one_on_the_2d_bend(bend_2d):
+    model, grid, mirror, _ = bend_2d
+    noise = 0.05 * np.random.default_rng(0).standard_normal(mirror.shape)
+    start = jnp.asarray(np.clip(mirror + noise, 0.0, 1.0))
+    greedy = _band_s21(
+        model,
+        grid,
+        start,
+        gfem.Driven(
+            frequency=BAND_2D, excite="p1", polarization="Ez", sweep="adaptive"
+        ),
+    )
+    samples = greedy.sweep.sampled_frequencies
+    rows = [BAND_2D.index(f) for f in samples]
+    frozen = gfem.Driven(
+        frequency=BAND_2D,
+        excite="p1",
+        polarization="Ez",
+        sweep="adaptive",
+        samples=samples,
+    )
+    uniform = gfem.Driven(frequency=samples, excite="p1", polarization="Ez")
+
+    def missed(problem, index):
+        def objective(rho):
+            result = _band_s21(model, grid, rho, problem)
+            return jnp.mean(1 - jnp.abs(result.s["p2", "p1"][index]) ** 2)
+
+        return objective
+
+    grad = jax.grad(missed(frozen, jnp.asarray(rows)))(start)
+    full = jax.grad(missed(uniform, jnp.arange(len(rows))))(start)
+    # At a sample the full solution lies in the reduced basis, so S and its
+    # gradient are the uniform ones. The basis drops the part of a snapshot
+    # whose norm after orthogonalization is below DROP = 1e-10 of its own
+    # (_sweep.adaptive): the 7 snapshots of this 14 % band are nearly
+    # collinear, so the full solution lies in the span to about 1e-10 and
+    # the gradient, first order in that error (S is second order: it agrees
+    # to 1e-14), to 1e-10 times the conditioning of the gradient in the
+    # field, about 1e2 on the gold-loaded bend: 1e-8. Measured 8e-9; the gate
+    # keeps a factor 10 of margin over it.
+    assert float(jnp.linalg.norm(grad - full) / jnp.linalg.norm(full)) <= 1e-7

@@ -4887,10 +4887,12 @@ class DrivenRule:
             return ()
         return tuple(_sliced(parts.get(label), f) for f, label in kept)
 
-    def _adaptive_result(
-        self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
-    ) -> DrivenResult:
-        """`result` of an adaptive sweep: basis-backed fields, `SweepInfo`."""
+    def _adaptive_sweep_info(self, out: SweepOutputs) -> SweepInfo:
+        """The `SweepInfo` of an adaptive sweep's outputs.
+
+        Under a JAX transformation only the frozen sample set is known: the
+        diagnostics (errors, convergence, basis size) are then ``None``.
+        """
         frequencies = self.problem.frequency
         # Under a JAX transformation only the frozen sample set is known.
         info = out.sweep
@@ -4903,7 +4905,7 @@ class DrivenRule:
             }
             info = frozen
         sampled = set(info["samples"])
-        sweep = SweepInfo(
+        return SweepInfo(
             kind="adaptive",
             solved=tuple(i in sampled for i in range(len(frequencies))),
             sampled_frequencies=tuple(frequencies[i] for i in info["samples"]),
@@ -4914,6 +4916,13 @@ class DrivenRule:
             iterations=None if out.iterations is None else tuple(out.iterations),
             preconditioner_reused=None if out.reused is None else tuple(out.reused),
         )
+
+    def _adaptive_result(
+        self, out: SweepOutputs, kept: list[tuple[float, str]], model: Model
+    ) -> DrivenResult:
+        """`result` of an adaptive sweep: basis-backed fields, `SweepInfo`."""
+        frequencies = self.problem.frequency
+        sweep = self._adaptive_sweep_info(out)
         e_fields: ReducedFields | tuple = ()
         if kept and out.reduced is not None:
             # NumPy arrays, which ReducedFields takes as they are

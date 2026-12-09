@@ -48,8 +48,13 @@ read, as on a 3D model, from the electric field across each port, along the
 in-plane part of :math:`(1, 1, 1)` as a 3D port's mode is phased: in Ez that
 field is :math:`E_z`, in Hz the tangential :math:`E_t`, whose reflected wave
 has the opposite sign of its :math:`H_z`, so a line port's Hz S is minus its
-:math:`H_z` S, signed by the port's orientation (`hz_signs`). Each port's S
+:math:`H_z` S, signed by the port's orientation (`hz_signs`). each port's S
 equals that of the slab it is the cross-section of.
+
+The adaptive sweep (``sweep="adaptive"``) runs on this same operator and
+these ports: its reduced model holds the solutions at the sampled
+frequencies, and its S and kept fields carry the same port signs as the
+uniform sweep's.
 """
 
 from __future__ import annotations
@@ -104,7 +109,13 @@ from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem.model import Model
 from gfem.options import SolverOptions
 from gfem.problems import _POLARIZATIONS, Driven, Polarization
-from gfem.results import DrivenResult, Field, NetworkParameters, SweepInfo
+from gfem.results import (
+    DrivenResult,
+    Field,
+    NetworkParameters,
+    ReducedFields,
+    SweepInfo,
+)
 
 __all__ = ["Driven2DRule", "driven2d_operator", "hz_signs"]
 
@@ -115,8 +126,11 @@ _UNGAUGED = GaugeChoice(on=False, reason="a 2D model's scalar field")
 class Driven2DRule(DrivenRule):
     """Host-side forward of a `Driven` problem on a 2D `Model`.
 
-    The uniform sweep of `DrivenRule` on the scalar operator of the
-    problem's polarization (`driven2d_operator`), without MPI ranks; its
+    The uniform and the adaptive sweeps of `DrivenRule` on the scalar
+    operator of the problem's polarization (`driven2d_operator`), without MPI
+    ranks. The adaptive sweep runs the same reduced-basis machinery on this
+    operator and its line ports (greedy, or frozen samples under a JAX
+    transformation) and keeps basis-backed fields. The uniform sweep's
     frequencies may be split over frequency workers.
     """
 
@@ -184,7 +198,7 @@ class Driven2DRule(DrivenRule):
         names = model.port_names
         self._init_columns(names, problem)
         self.kept = tuple(problem.frequency.index(f) for f in problem.kept_frequencies)
-        self.adaptive = False
+        self.adaptive = problem.sweep == "adaptive"
         mesh, active = model.mesh, model._domain.active  # noqa: SLF001
         self.regions = tuple(r for r in mesh.volumes if active[mesh.elements(r)].any())
         self.wave_ports = tuple(p.name for p in model.ports if isinstance(p, WavePort))
@@ -306,7 +320,78 @@ class Driven2DRule(DrivenRule):
 
         ``model`` is the solved one: the result reads the ports' offsets from it.
         """
-        return self._uniform_result(SweepOutputs.read(outputs), model)
+        out = SweepOutputs.read(outputs)
+        if self.adaptive:
+            return self._adaptive_result_2d(out, model)
+        return self._uniform_result(out, model)
+
+    def _signed_s(self, values: Any) -> jax.Array:
+        r"""S as the result holds it.
+
+        In Hz :math:`-\sigma_i S_{ij} \sigma_j` with :math:`\sigma` the port
+        signs (`signs`); in Ez as solved.
+        """
+        s = jnp.asarray(values)
+        if self.polarization != "Hz":
+            return s
+        signs = np.asarray(self.signs, float)
+        columns = [self.port_names.index(p) for p in self.excite]
+        return -s * signs[None, :, None] * signs[None, None, columns]
+
+    def _adaptive_result_2d(self, out: SweepOutputs, model: Model) -> DrivenResult:
+        r"""`result` of the adaptive sweep: the reduced model's S and kept fields.
+
+        The kept fields are basis-backed (`ReducedFields`). Field :math:`k`
+        takes its port's sign (`signs`) on its coordinates and on its
+        cotangent carrier: the uniform sweep multiplies the traced
+        coefficients by the sign, so the cotangent of a sign-sensitive
+        measurement reaches the solve with that sign here too.
+        """
+        frequencies = self.problem.frequency
+        kept = [(frequencies[n], p) for n in self.kept for p in self.excite]
+        hz = self.polarization == "Hz"
+        fields: ReducedFields | tuple = ()
+        if kept and out.reduced is not None:
+            # NumPy arrays, which ReducedFields takes as they are
+            reduced: Any = out.reduced
+            basis, coordinates = reduced
+            signs = np.asarray(self.signs, float)
+            by_field = np.array([signs[self.port_names.index(p)] for _, p in kept])
+            # the carrier is read from a traced solve only
+            carrier = out.carrier if is_traced(out.carrier) else ()
+            if is_traced(carrier):
+                carrier = carrier * by_field[None, :]
+            fields = ReducedFields(
+                basis=basis,
+                coordinates=coordinates * by_field[:, None],
+                omega=jnp.asarray([2 * math.pi * f for f, _ in kept]),
+                mesh=self._mesh,
+                quantity=self.polarization,
+                unit="A/m" if hz else "V/m",
+                space="h1",
+                order=self.options.order,
+                support=self.regions,
+                _excluded=self._excluded,
+                _carrier=carrier,
+                _symmetry_planes=self._symmetry_planes,
+            )
+        result = DrivenResult(
+            s=NetworkParameters(
+                values=self._signed_s(out.s),
+                z_ref=jnp.asarray(out.z_ref),
+                frequency=frequencies,
+                ports=self.port_names,
+                excited=tuple(self.excite),
+            ),
+            e_fields=() if hz else fields,
+            h_fields=fields if hz else (),
+            polarization=self.problem.polarization,
+            kept=tuple(kept),
+            sweep=self._adaptive_sweep_info(out),
+            port_modes=self._port_modes(out),
+            offsets=port_offsets(model),
+        )
+        return result._build_offsets()  # noqa: SLF001
 
     def _uniform_result(self, out: SweepOutputs, model: Model) -> DrivenResult:
         """`result` of the uniform sweep over the grid indices ``out.rows``.
@@ -321,10 +406,6 @@ class Driven2DRule(DrivenRule):
         ]
         hz = self.polarization == "Hz"
         signs = np.asarray(self.signs, float)
-        columns = [self.port_names.index(p) for p in self.excite]
-        s = jnp.asarray(out.s)
-        if hz:
-            s = -s * signs[None, :, None] * signs[None, None, columns]
         fields = []
         coefficients: Any = out.e_field
         if coefficients is not None:
@@ -347,7 +428,7 @@ class Driven2DRule(DrivenRule):
                 )
         result = DrivenResult(
             s=NetworkParameters(
-                values=s,
+                values=self._signed_s(out.s),
                 z_ref=jnp.asarray(out.z_ref),
                 frequency=frequencies,
                 ports=self.port_names,

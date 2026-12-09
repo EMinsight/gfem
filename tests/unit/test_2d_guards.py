@@ -174,11 +174,6 @@ SOLVE_ITEMS = {
         {},
         rf"wave_vector.*normal incidence.*{SLAB}",
     ),
-    "adaptive sweep": (
-        lambda: gfem.Driven(np.linspace(F, 2 * F, 30), sweep="adaptive"),
-        {},
-        r'adaptive sweep.*sweep="uniform"',
-    ),
     "comm": (lambda: gfem.Driven(F), {"comm": object()}, r"one process"),
     "BDDC": (
         lambda: gfem.Driven(F),
