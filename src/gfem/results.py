@@ -2206,11 +2206,48 @@ class NetworkParameters:
         network.port_names = list(sub.ports)
         return network
 
-    def _renamed(self, names: Mapping[str, str]) -> NetworkParameters:
+    def renamed(self, names: Mapping[str, str]) -> NetworkParameters:
         """The same network with the ports in ``names`` (old to new) renamed.
 
-        Rows, columns and ``z_ref`` are untouched; only the labels change.
+        Rows, columns and ``z_ref`` are untouched; only the labels of `ports`
+        and `excited` change. The image ports a split symmetry plane adds
+        (``"out~x"``) are not circuit port names: rename them here, or map
+        them with ``ports=`` in `to_sdict`.
+
+        Example:
+            Name the image of ``out`` as the mirrored port of the full device::
+
+                net = result.s.renamed({"out~x": "out_m"})
+                net.ports  # ('p1', 'p2', 'out', 'out_m')
+
+        Args:
+            names: Old port name to new name; ports not listed keep theirs.
+
+        Returns:
+            A new network; this one is not modified.
+
+        Raises:
+            ValueError: A key is not a port of this network, a new name is not
+                a string, or two ports end up with the same name.
         """
+        unknown = [p for p in names if p not in self.ports]
+        if unknown:
+            raise ValueError(
+                f"renamed: no port {unknown[0]!r}; the ports are "
+                f"{', '.join(map(repr, self.ports))}."
+            )
+        bad = [n for n in names.values() if not isinstance(n, str) or not n]
+        if bad:
+            raise ValueError(
+                f"renamed: a port name is a non-empty string, got {bad[0]!r}."
+            )
+        after = [names.get(p, p) for p in self.ports]
+        if len(set(after)) != len(after):
+            clash = sorted({p for p in after if after.count(p) > 1})
+            raise ValueError(
+                f"renamed: two ports would be named {clash[0]!r}; the new names "
+                "must differ from each other and from the ports kept."
+            )
         return dataclasses.replace(
             self,
             ports=tuple(names.get(p, p) for p in self.ports),

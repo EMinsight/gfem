@@ -479,21 +479,83 @@ def merge_modes(
 
 
 @dataclasses.dataclass(frozen=True)
-class PortPlan:
-    """Where each wave port of a split model lives, and what its sectors hold.
+class Copy:
+    """A port of the full device: a meshed port or an image of one.
 
     Attributes:
-        home: Per port name, ``(character, rank)``: the sector that carries the
-            port's mode and the mode's rank among that sector's modes.
-        ports: Per character, the sector's wave ports (the split model's, in
-            its order, with the sector's ranks).
+        name: The name in S, ``excite`` and ``port_modes``: the meshed port's,
+            or ``f"{port}~{axes}"`` for an image (`gfem._symmetry.port_images`).
+        port: The meshed port the copy is of.
+        planes: The reflections that make the copy, as indices among the split
+            planes: empty for the meshed port.
+    """
+
+    name: str
+    port: str
+    planes: tuple[int, ...]
+
+
+def copies(model: Model) -> tuple[Copy, ...]:
+    """The ports of the full device, each meshed port followed by its images."""
+    out: list[Copy] = []
+    for port in model.ports:
+        out.append(Copy(port.name, port.name, ()))
+        out += [
+            Copy(name, port.name, g) for name, g in _symmetry.port_images(model, port)
+        ]
+    return tuple(out)
+
+
+def parity(chi: Chi, planes: Sequence[int]) -> int:
+    r"""The character :math:`\chi(g)` of reflections ``planes`` in sector ``chi``."""
+    return int(np.prod([chi[i] for i in planes], dtype=int))
+
+
+@dataclasses.dataclass(frozen=True)
+class PortPlan:
+    """Where each port of a split model lives, and what its sectors hold.
+
+    A port a split plane cuts lives in the sectors whose wall on that plane is
+    the parity of its mode. A port the plane does not cut lives in both: its
+    image is a separate port, and the two sectors differ only in how the wall
+    ties the port to its image. ``home`` names one of those sectors, the one
+    with PMC walls on the planes that do not cut the port.
+
+    Attributes:
+        home: Per meshed port name, ``(character, rank)``: a sector that
+            carries the port's mode (PMC on the planes that do not cut it) and
+            the mode's rank among that sector's modes (0 for a lumped port).
+        cut: Per meshed port name, whether each split plane cuts it
+            (`gfem._symmetry.port_cuts`).
+        ports: Per character, the sector's ports (the split model's, in its
+            order): the wave ports that live in the sector with the sector's
+            ranks, and every lumped port (a sheet that stays passive where its
+            voltage has the other parity).
         leads: Per character, the Robin leads the sector borrows from other
             sectors (`Model._robin_leads`).
+        copies: The ports of the full device (`copies`).
     """
 
     home: dict[str, tuple[Chi, int]]
+    cut: dict[str, tuple[bool, ...]]
     ports: dict[Chi, tuple[Any, ...]]
     leads: dict[Chi, tuple]
+    copies: tuple[Copy, ...] = ()
+
+    def compatible(self, name: str, chi: Chi) -> bool:
+        """Whether meshed port ``name`` lives in sector ``chi``.
+
+        It does when the sector's wall agrees with the port's mode on every
+        split plane that cuts the port.
+        """
+        home = self.home[name][0]
+        return all(
+            c == h for c, h, cut in zip(chi, home, self.cut[name], strict=True) if cut
+        )
+
+    def orbit(self, name: str) -> int:
+        r"""The number of copies of meshed port ``name``: :math:`|G/H|`."""
+        return 2 ** sum(not c for c in self.cut[name])
 
 
 def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPlan:
@@ -530,13 +592,22 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
     grid = tuple(float(f) for f in np.asarray(problem.frequency, float).ravel())
     order = sectors(model)
     models = {chi: _sector(model, chi) for chi in order}
+    cut = {p.name: _symmetry.port_cuts(model, p) for p in model.ports}
     home: dict[str, tuple[Chi, int]] = {}
     lead_of: dict[str, tuple[Chi, Any]] = {}
     for surface, group in wave_port_surfaces(model.ports).items():
         wanted = max(p.mode for p in group)
+        mask = cut[group[0].name]
+        # sectors that differ only on planes that do not cut the surface see
+        # the same port section: the one with PMC there stands for them all
+        reps = [
+            chi
+            for chi in order
+            if all(c or sign == 1 for c, sign in zip(mask, chi, strict=True))
+        ]
         lists = []
         shifts = []
-        for chi in order:
+        for chi in reps:
             sector = models[chi]
             section = port_section(sector, lead_port(group), _pml.stretch(sector, grid))
             space = mode_space(section, options.order, problem.polarization)
@@ -548,34 +619,40 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
         merged = merge_modes(lists, wanted, shift=shifts[0], surface=surface)
         for port in group:
             sector, rank = merged[port.mode - 1]
-            home[port.name] = (order[sector], rank)
+            home[port.name] = (reps[sector], rank)
         lead = lead_port(group)
         chi, rank = home[lead.name]
         lead_of[surface] = (chi, dataclasses.replace(lead, mode=rank))
     # a cut lumped port is excited in the one sector whose parity keeps its
-    # voltage; the other sectors keep its sheet, passive
+    # voltage on the planes that cut it; the other sectors keep its sheet,
+    # passive
     for port in model.ports:
         if isinstance(port, LumpedPort):
             home[port.name] = (_symmetry.lumped_character(model, port), 0)
+    plan = PortPlan(home, cut, {}, {}, copies(model))
     ports: dict[Chi, tuple[Any, ...]] = {
         chi: tuple(
             p
             if isinstance(p, LumpedPort)
             else dataclasses.replace(p, mode=home[p.name][1])
             for p in model.ports
-            if isinstance(p, LumpedPort) or home[p.name][0] == chi
+            if isinstance(p, LumpedPort) or plan.compatible(p.name, chi)
         )
         for chi in order
+    }
+    surface_lead = {
+        surface: lead_port(group).name
+        for surface, group in wave_port_surfaces(model.ports).items()
     }
     leads = {
         chi: tuple(
             (surface, lead, lead_chi)
             for surface, (lead_chi, lead) in lead_of.items()
-            if lead_chi != chi
+            if not plan.compatible(surface_lead[surface], chi)
         )
         for chi in order
     }
-    return PortPlan(home, ports, leads)
+    return dataclasses.replace(plan, ports=ports, leads=leads)
 
 
 # --- the solve -----------------------------------------------------------------
@@ -586,13 +663,14 @@ def _planned(
 ) -> tuple[PortPlan | None, tuple[str, ...]]:
     """The port plan and the full excited list; ``(None, ())`` without ports.
 
-    Validates ``excite`` against the full port list and warns the skipped
-    modes once, on the full ranks (the sectors have ranks of their own).
+    Validates ``excite`` against the full port list (the meshed ports and
+    their images) and warns the skipped modes once, on the full ranks (the
+    sectors have ranks of their own).
     """
     if not model.ports:
         return None, ()
     _symmetry.check_split_ports(model)
-    names = model.port_names
+    names = tuple(c.name for c in copies(model))
     excited = names if problem.excite is None else tuple(problem.excite)
     for name in excited:
         if name not in names:
@@ -612,24 +690,34 @@ def _loads(
 ) -> list[tuple[Chi, tuple[Any, ...], tuple[str, ...] | None]]:
     """The sectors to solve: ``(character, sources, excited ports)``.
 
-    A sector with nothing to excite, no source and no port is left out. One
+    A sector excites the meshed ports of the excited orbits that live in it
+    (`PortPlan.compatible`). A sector with nothing to excite, no source and no
+    port is left out. One
     that holds ports and has nothing to excite is solved with its first port
     fed, only to read its ports' reference impedance and mode: that column
     is not in S. If none is left, the first sector stands in, so that the
     solve raises what it raises for a problem with nothing to solve.
     """
     solved: list[tuple[Chi, tuple[Any, ...], tuple[str, ...] | None]] = []
+    # one sector column serves every copy of its orbit
+    wanted = (
+        ()
+        if plan is None
+        else tuple(
+            dict.fromkeys({c.name: c.port for c in plan.copies}[n] for n in excited)
+        )
+    )
     for chi in sectors(model):
         sources = project_sources(model, problem.sources, chi)
         if plan is None:
             if sources:
                 solved.append((chi, sources, None))
             continue
-        mine = tuple(n for n in excited if plan.home[n][0] == chi)
+        mine = tuple(n for n in wanted if plan.compatible(n, chi))
         if sources or mine:
             solved.append((chi, sources, mine))
         else:
-            own = [p for p in plan.ports[chi] if plan.home[p.name][0] == chi]
+            own = [p for p in plan.ports[chi] if plan.compatible(p.name, chi)]
             if own:
                 # nothing to feed, but the sector's ports still owe their
                 # reference impedance and mode: one column of its own, never
@@ -659,18 +747,28 @@ def solve_split(
     are orthogonal and commute with the operator, so the sectors have no cross
     terms).
 
-    With wave ports and lumped ports that every split plane cuts, each port is
-    the mode (or the voltage) of one sector (`plan_ports`), so the full
-    device's scattering matrix is block diagonal over the sectors:
-    :math:`S_{kl}` is the sector's own :math:`S^{(s)}_{kl}` where ports
-    :math:`k` and :math:`l` share sector :math:`s`, and zero otherwise; the
-    wave at port :math:`k` for a source is that of the sector holding
-    :math:`k`.
+    With ports, each port is the mode (or the voltage) of the sectors whose
+    walls agree with its parity on the split planes that cut it
+    (`PortPlan.compatible`), and a port a split plane does not cut is imaged
+    by it: its copies are ports of the full device of their own
+    (`gfem._symmetry.port_images`). The scattering matrix of the full device
+    is rebuilt from the sectors' (`_combined`):
+
+    .. math::
+
+        S[(k,g),(l,h)] = \frac{1}{|G/H_l|}
+        \sum_{s \in C_k \cap C_l} \chi_s(g)\,\chi_s(h)\,S^{(s)}[k,l],
+
+    :math:`G` the group of the split planes, :math:`H_l` those that cut port
+    :math:`l`, :math:`C_k` the sectors port :math:`k` lives in and
+    :math:`\chi_s(g)` the sector's character on the reflections :math:`g`; the
+    wave at port :math:`(k,g)` for a source is
+    :math:`\sum_{s \in C_k} \chi_s(g)\, b^{(s)}_k`.
 
     Raises:
         NotImplementedError: A problem other than `Driven`, ``adjoint_loads``,
-            ``keep_fields``, a wave port or a lumped port a split plane does
-            not cut, an incident field or a surface current in a split plane.
+            ``keep_fields``, an image of a ``WavePort.kept_modes`` port, an
+            incident field or a surface current in a split plane.
         ValueError: A source lies beyond a split plane, or ``excite`` names a
             port the model lacks.
         PortModeError: As `plan_ports`.
@@ -791,37 +889,66 @@ def _combined(
 
     Without ports the sectors only add (`_added`). With them, S, the reference
     impedances, the port waves, the port modes (at their full ranks, with the
-    walls of their sector) and the offsets are read from the sector that holds
-    each port: static indexing of the sectors' arrays, so they differentiate.
-    Ports of different sectors do not couple: their entries of S are zero.
+    walls of their sector) and the offsets are rebuilt for every port of the
+    full device, the meshed ports and their images (`recombined`): static
+    indexing and linear combinations of the sectors' arrays, so they
+    differentiate.
     """
     out = _added(list(results.values()), problem)
     if plan is None:
         return out
-    names = model.port_names
+    names = tuple(c.name for c in plan.copies)
     first = next(iter(results.values()))
     nf = len(first.s.frequency)
 
     def where(name: str) -> tuple[Any, int]:
-        """The solved sector result of a port and the port's row there."""
+        """The solved sector result of a meshed port and the port's row there."""
         result = results[plan.home[name][0]]
         return result, result.s.ports.index(name)
 
     values = first.s.values
+    by_name = {c.name: c for c in plan.copies}
     zero = jnp.zeros((nf,), values.dtype)
     rows = []
     for k in names:
-        result, i = where(k)
+        row = by_name[k]
         cells = []
         for column in excited:
-            if plan.home[column][0] != plan.home[k][0]:
-                cells.append(zero)
-                continue
-            cells.append(result.s.values[:, i, result.s.excited.index(column)])
+            col = by_name[column]
+            total = None
+            # the orbit of the column drives every copy of it: the sectors
+            # that hold both ports add, each weighted by the two copies'
+            # characters and shared among the |G/H_l| copies
+            for chi, result in results.items():
+                if not (
+                    plan.compatible(row.port, chi) and plan.compatible(col.port, chi)
+                ):
+                    continue
+                weight = (
+                    parity(chi, row.planes)
+                    * parity(chi, col.planes)
+                    / plan.orbit(col.port)
+                )
+                term = (
+                    weight
+                    * result.s.values[
+                        :,
+                        result.s.ports.index(row.port),
+                        result.s.excited.index(col.port),
+                    ]
+                )
+                total = term if total is None else total + term
+            cells.append(zero if total is None else total)
         rows.append(
             jnp.stack(cells, axis=-1) if cells else jnp.zeros((nf, 0), values.dtype)
         )
-    z_ref = jnp.stack([where(k)[0].s.z_ref[:, where(k)[1]] for k in names], axis=1)
+    z_ref = jnp.stack(
+        [
+            where(by_name[k].port)[0].s.z_ref[:, where(by_name[k].port)[1]]
+            for k in names
+        ],
+        axis=1,
+    )
     s = dataclasses.replace(
         first.s,
         values=jnp.stack(rows, axis=1),
@@ -829,61 +956,148 @@ def _combined(
         ports=names,
         excited=excited,
     )
-    modes, offsets = _port_records(model, plan, where)
+    modes, offsets = _port_records(model, problem, plan, where)
     return dataclasses.replace(
         out,
         s=s,
-        port_waves=_port_waves(problem, names, results, where, nf),
+        port_waves=_port_waves(problem, plan, results, nf),
         port_modes=modes,
         offsets=offsets,
     )
 
 
-def _port_waves(
-    problem: Any, names: tuple[str, ...], results: dict[Chi, Any], where: Any, nf: int
-) -> Any:
-    """The port waves ``(n_freq, n_ports, n_sources)`` of the sectors, or ``None``.
+def _port_waves(problem: Any, plan: PortPlan, results: dict[Chi, Any], nf: int) -> Any:
+    r"""The port waves ``(n_freq, n_ports, n_sources)`` of the sectors, or ``None``.
 
-    The wave at a port for a source is the one of the sector holding the port;
-    zero where the source has no part in that sector.
+    :math:`b[(k,g),j] = \sum_{s \in C_k} \chi_s(g)\, b^{(s)}[k,j]`: the sectors
+    that hold the port add, each with the character of the copy's reflections;
+    a source has no part (zero) in a sector that does not carry it.
     """
     held = [r.port_waves for r in results.values() if r.port_waves is not None]
     if not problem.sources or not held:
         return None
     zero = jnp.zeros((nf,), held[0].dtype)
     columns = []
-    for k in names:
-        result, i = where(k)
+    for copy_ in plan.copies:
         cells = []
         for source in problem.sources:
-            if result.port_waves is None or source.name not in result.sources:
-                cells.append(zero)
-            else:
-                cells.append(
-                    result.port_waves[:, i, list(result.sources).index(source.name)]
-                )
+            total = None
+            for chi, result in results.items():
+                if (
+                    not plan.compatible(copy_.port, chi)
+                    or result.port_waves is None
+                    or source.name not in result.sources
+                ):
+                    continue
+                wave = result.port_waves[
+                    :,
+                    result.s.ports.index(copy_.port),
+                    list(result.sources).index(source.name),
+                ]
+                term = parity(chi, copy_.planes) * wave
+                total = term if total is None else total + term
+            cells.append(zero if total is None else total)
         columns.append(jnp.stack(cells, axis=-1))
     return jnp.stack(columns, axis=1)
 
 
 def _port_records(
-    model: Model, plan: PortPlan, where: Any
+    model: Model, problem: Any, plan: PortPlan, where: Any
 ) -> tuple[dict[str, Any], tuple[tuple[str, Any], ...]]:
-    """The wave ports' ``port_modes`` (full rank, sector walls) and ``offsets``."""
+    """The wave ports' ``port_modes`` (full rank, walls) and ``offsets``.
+
+    A meshed port's walls are those of its mode on the split planes that cut
+    it. Each image repeats the meshed port's record under its own name, with
+    the polarity reflected (`image_wave_port`): the mode, its propagation
+    constant and its offset are the reflection's. Its mode fields are ``None``
+    (a driven result holds none).
+    """
     axes = [p.axis for p in split_planes(model)]
+    declared = split_planes(model)
     plan_mode = {p.name: getattr(p, "mode", 0) for p in model.ports}
+    ports = {p.name: p for p in model.ports}
+    h_polarization = model.mesh.dim == 2 and problem.polarization == "Hz"
     modes = {}
     offsets = []
-    for port in model.ports:
+    for copy_ in plan.copies:
+        port = ports[copy_.port]
         if not isinstance(port, WavePort):  # a lumped port has no mode or offset
             continue
         result = where(port.name)[0]
-        walls = {
-            axis: "PMC" if sign > 0 else "PEC"
-            for axis, sign in zip(axes, plan.home[port.name][0], strict=True)
-        }
-        modes[port.name] = dataclasses.replace(
-            result.port_modes[port.name], mode=plan_mode[port.name], walls=walls
-        )
-        offsets.append((port.name, dict(result.offsets)[port.name]))
+        record = result.port_modes[port.name]
+        if not copy_.planes:
+            walls = {
+                axis: "PMC" if sign > 0 else "PEC"
+                for axis, sign, cut in zip(
+                    axes, plan.home[port.name][0], plan.cut[port.name], strict=True
+                )
+                if cut
+            }
+            record = dataclasses.replace(record, mode=plan_mode[port.name], walls=walls)
+        else:
+            image = image_wave_port(
+                port,
+                copy_.name,
+                [declared[i] for i in copy_.planes],
+                h_polarization=h_polarization,
+            )
+            record = dataclasses.replace(
+                modes[port.name],
+                port=copy_.name,
+                polarity=image.polarity,
+                e_field=None,
+                h_field=None,
+            )
+        modes[copy_.name] = record
+        offsets.append((copy_.name, dict(result.offsets)[port.name]))
     return modes, tuple(offsets)
+
+
+def _reflected(
+    values: Sequence[float], planes: Sequence[_symmetry.SymmetryPlane], *, point: bool
+) -> tuple[float, ...]:
+    """``values`` (a point, or a direction) reflected through ``planes``."""
+    out = [float(v) for v in values]
+    for plane in planes:
+        k = _AXES.index(plane.axis)
+        if k < len(out):
+            out[k] = 2 * plane.position - out[k] if point else -out[k]
+    return tuple(out)
+
+
+def image_wave_port(
+    port: WavePort,
+    name: str,
+    planes: Sequence[_symmetry.SymmetryPlane],
+    *,
+    h_polarization: bool = False,
+) -> WavePort:
+    r"""The wave port that is the image of ``port`` through the reflections ``planes``.
+
+    The image mode is :math:`R\,u(Rx)` for the electric field and
+    :math:`-R\,u(Rx)` for :math:`B` and :math:`H_z`, so the image of a mode
+    read along an arrow reads along the reflected arrow: the ``polarity``
+    point is :math:`Rp` and its direction :math:`R\,d` (negated for the
+    :math:`H_z` of a 2D line port, whose arrow reads :math:`E_z` otherwise),
+    and the ``voltage_path`` is :math:`R\,\mathrm{path}` with its point order
+    kept. The voltage of the image is then the port's own, which makes S
+    invariant under the device's symmetry. Surface, ``mode``, ``offset``,
+    ``pec_edges`` and ``allow_evanescent`` are the meshed port's.
+
+    Args:
+        port: The meshed port.
+        name: The image's name (`gfem._symmetry.port_images`).
+        planes: The split planes the image is reflected through.
+        h_polarization: Whether the model is a 2D mesh solved for :math:`H_z`.
+    """
+    polarity = port.polarity
+    if polarity is not None:
+        point, direction = polarity
+        turned = _reflected(direction, planes, point=False)
+        if h_polarization:
+            turned = tuple(-v for v in _reflected(direction, planes, point=False))
+        polarity = (_reflected(point, planes, point=True), turned)
+    path = port.voltage_path
+    if path is not None:
+        path = tuple(_reflected(q, planes, point=True) for q in path)
+    return dataclasses.replace(port, name=name, polarity=polarity, voltage_path=path)

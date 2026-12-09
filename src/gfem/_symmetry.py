@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 import weakref
 from pathlib import Path
@@ -614,6 +615,7 @@ def check_model(model: Model) -> None:
         _check_tensors(model, plane)
         if not is_split(plane):  # a split plane's ports are sector rules
             _check_ports(model, plane, info)
+    check_image_names(model)
 
 
 def _refuse_periodic(model: Model) -> None:
@@ -1149,25 +1151,109 @@ def _pieces(model: Model, surface: str) -> np.ndarray:
 def _check_cut_wave_port(
     model: Model, port: WavePort, plane: SymmetryPlane, info: _PlaneFaces
 ) -> None:
+    """Refuse a wave port a split plane cuts in part, lies in or meets obliquely.
+
+    A port the plane does not touch is fine: its image is a separate port.
+    """
     where = describe(plane, model.mesh)
     cut, tilt = _cuts(model, port.surface, plane, info)
     meets = cut & (tilt <= REL_TOL)
     if not meets.any():
-        raise NotImplementedError(
-            f"WavePort {port.name!r} does not meet {where}: in the full device "
-            "its image would be a second port, which a split plane does not "
-            "support in this gfem version. Declare only planes that cut every "
-            "wave port (mesh the device across the plane), or solve the full "
-            "model (model.replace(symmetry_planes=()))."
-        )
+        if _lies_in(model, port.surface, plane, info):
+            raise ValueError(
+                f"WavePort {port.name!r} lies in {where}: a port is a face of "
+                "the device, and a split plane runs through its interior. Move "
+                "the plane off the port, or the port off the plane."
+            )
+        if cut.any():
+            raise ValueError(
+                f"WavePort {port.name!r} meets {where} along an edge but is "
+                f"tilted from it: its normal makes {float(tilt[cut].max()):.3g} "
+                "with the plane's tangent, so the image of the face would bend. "
+                "Make the port face perpendicular to the plane, or mesh the "
+                "whole device."
+            )
+        return
     piece = _pieces(model, port.surface)
     if not np.isin(piece, piece[meets]).all():
         raise ValueError(
             f"WavePort {port.name!r}: its surface {port.surface!r} is cut by "
             f"{where} in some pieces only. The even and odd modes of a port "
             "are those of the whole surface: give each piece its own port, or "
-            "mesh the device across the plane everywhere the port reaches."
+            "mesh the device across the plane."
         )
+
+
+def port_cuts(model: Model, port: WavePort | LumpedPort) -> tuple[bool, ...]:
+    """Whether each split plane of ``model`` cuts ``port``, in the planes' order.
+
+    A wave port is cut by a plane that meets its face along an edge (`_cuts`);
+    a lumped port by one that cuts every element of it. A port a split plane
+    does not cut is imaged by it: its full-device copy is a separate port
+    (`port_images`). A port some of whose elements are cut and others not is
+    taken as uncut here and refused by `check_split_ports`.
+    """
+    out = []
+    for plane, info in split_infos(model):
+        if isinstance(port, LumpedPort):
+            cuts = [
+                _cuts(model, surface, plane, info)[0].any()
+                for surface, _ in port.elements
+            ]
+            out.append(bool(all(cuts)))
+        else:
+            cut, tilt = _cuts(model, port.surface, plane, info)
+            out.append(bool((cut & (tilt <= REL_TOL)).any()))
+    return tuple(out)
+
+
+def port_images(
+    model: Model, port: WavePort | LumpedPort
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """The images of ``port`` through the split planes that do not cut it.
+
+    Returns ``(name, planes)`` per image: the name ``f"{port.name}~{axes}"``
+    with the axes of the reflections in the order x, y, z, and the indices of
+    those planes among the model's split planes. The images come in the order
+    x, y, z, xy, xz, yz, xyz. A port every split plane cuts has none.
+    """
+    planes = split_infos(model)
+    free = [i for i, cut in enumerate(port_cuts(model, port)) if not cut]
+    return tuple(
+        (f"{port.name}~{''.join(planes[i][0].axis for i in g)}", g)
+        for size in range(1, len(free) + 1)
+        for g in itertools.combinations(free, size)
+    )
+
+
+def check_image_names(model: Model) -> None:
+    """Refuse a port named like the image of another (``out`` and ``out~x``).
+
+    Only a user name with a ``"~"`` can collide, so a model without one is not
+    read.
+
+    Raises:
+        ValueError: Two ports of the full device (meshed ports and images)
+            share a name.
+    """
+    if not any("~" in p.name for p in model.ports):
+        return
+    seen = {p.name: f"port {p.name!r}" for p in model.ports}
+    for port in model.ports:
+        if not isinstance(port, WavePort | LumpedPort):
+            continue
+        for name, g in port_images(model, port):
+            if name in seen:
+                axes = ", ".join(
+                    describe(split_infos(model)[i][0], model.mesh) for i in g
+                )
+                raise ValueError(
+                    f"{type(port).__name__} {port.name!r} has an image port "
+                    f"{name!r} (its reflection through {axes}), and {seen[name]} "
+                    "has that name already. Rename the port: a split plane "
+                    'names the images of an off-plane port "<name>~<axes>".'
+                )
+            seen[name] = f"the image of {port.name!r}"
 
 
 def lumped_character(model: Model, port: LumpedPort) -> tuple[int, ...]:
@@ -1178,12 +1264,14 @@ def lumped_character(model: Model, port: LumpedPort) -> tuple[int, ...]:
     (``-1``) where it runs along the plane's normal. In the other sectors the
     port stays a passive sheet.
 
+    A plane that does not cut the port has no parity to keep: the port is
+    compatible with both sectors there, and its entry is ``+1``. Which planes
+    cut it is `port_cuts`.
+
     Returns:
         One sign per split plane, in the planes' order.
 
     Raises:
-        NotImplementedError: A split plane does not cut the port (its image
-            would be a second port).
         ValueError: A plane cuts some elements and not others, an element is
             tilted from the plane or its direction is neither in the plane nor
             along its normal, or the elements disagree on the parity.
@@ -1194,13 +1282,8 @@ def lumped_character(model: Model, port: LumpedPort) -> tuple[int, ...]:
         n = _unit(plane)
         cuts = [_cuts(model, surface, plane, info) for surface, _ in port.elements]
         if not any(c.any() for c, _ in cuts):
-            raise NotImplementedError(
-                f"LumpedPort {port.name!r} is not cut by {where}: in the full "
-                "device its image would be a second port, which a split plane "
-                "does not support in this gfem version. Put the plane across "
-                "the port, or solve the full model "
-                "(model.replace(symmetry_planes=()))."
-            )
+            chi.append(1)  # off the plane: an image port, any parity of its own
+            continue
         if not all(c.any() for c, _ in cuts):
             raise ValueError(
                 f"LumpedPort {port.name!r} has elements that {where} cuts and "
@@ -1247,10 +1330,12 @@ def check_split_ports(model: Model) -> None:
     """Refuse the ports a split solve cannot carry yet.
 
     Raises:
-        NotImplementedError: A floquet port, or a wave port or a lumped port
-            that a split plane does not cut (its image would be a second port).
-        ValueError: A wave port's surface is cut in part, or a lumped port's
-            elements are (`lumped_character`).
+        NotImplementedError: A floquet port, or the image of a
+            ``WavePort.kept_modes`` port (a cascade section).
+        ValueError: A wave port's surface is cut in part, lies in a split
+            plane or is tilted from it, or a lumped port's elements are cut in
+            part or have no parity (`lumped_character`); two ports of the full
+            device share a name (`check_image_names`).
     """
     for port in model.ports:
         if not isinstance(port, WavePort | LumpedPort):
@@ -1267,6 +1352,16 @@ def check_split_ports(model: Model) -> None:
         for port in model.ports:
             if isinstance(port, WavePort):
                 _check_cut_wave_port(model, port, plane, info)
+    for port in model.ports:
+        if isinstance(port, WavePort) and "@" in port.name and port_images(model, port):
+            raise NotImplementedError(
+                f"WavePort {port.name!r} (kept_modes) is imaged by a split "
+                "symmetry plane that does not cut it: the images of the ports "
+                "of a mode cascade's section are not supported in this gfem "
+                "version. Put the plane across the section, or solve the "
+                "full model (model.replace(symmetry_planes=()))."
+            )
+    check_image_names(model)
 
 
 def _check_lumped(
@@ -1359,18 +1454,24 @@ def sided(model: Model) -> Sided:
     )
 
 
-def cutting(carried: Sided, normal: Any) -> Sided:
-    """The planes of ``carried`` that cut a section with inward normal ``normal``.
+def cutting(model: Model, surface: str) -> Sided:
+    """The planes of ``model`` that cut ``surface``, each with the side the mesh keeps.
 
-    A plane cuts the section when its normal is not along the port's, so that
-    the section holds points on both sides of it.
+    A plane cuts a port's face when it meets it along an edge (`_cuts`): the
+    meshed face is then one part of a full face whose other parts are its
+    images. A plane the face lies beside, or one whose normal runs along the
+    port's, leaves the face whole: the port is then a copy of its own, and
+    for a split plane the images are separate ports.
     """
-    normal = np.asarray(normal, float)
-    return tuple(
-        (plane, side)
-        for plane, side in carried
-        if abs(normal[_AXES.index(plane.axis)]) < math.sqrt(0.5)
-    )
+    if not model.symmetry_planes:
+        return ()
+    found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+    carried = []
+    for plane, info in zip(model.symmetry_planes, found.planes, strict=True):
+        cut, tilt = _cuts(model, surface, plane, info)
+        if (cut & (tilt <= REL_TOL)).any():
+            carried.append((plane, info.sigma))
+    return tuple(carried)
 
 
 def check_quantity(carried: Sided, quantity: str) -> None:
