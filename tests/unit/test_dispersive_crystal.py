@@ -313,11 +313,16 @@ def test_symmetry_refuses_an_oblique_axis_with_distinct_entries(box):
         _model(box, mixed)
 
 
-def test_symmetry_accepts_an_oblique_axis_when_the_entries_are_the_same_law(box):
-    # equal concrete laws are one principal value: the tensor is isotropic in
-    # the plane, so no xy coupling remains
+def test_symmetry_refuses_an_oblique_axis_even_when_the_entries_are_the_same_law(box):
+    # each law axis carries its own parameter: the oblique projectors a_0 a_0^T
+    # and a_1 a_1^T are mirror images of each other, not invariant, so a
+    # per-axis gradient on the half model would be wrong; align an axis
     m = gfem.Material(eps_r=(L_O, L_O, L_E), axes=OBLIQUE)
-    assert _model(box, m).symmetry_planes == (PMC_X,)
+    with pytest.raises(ValueError, match="lies along the plane's normal or in the"):
+        _model(box, m)
+    # equal numbers still group: the tensor is isotropic in the plane
+    n = gfem.Material(eps_r=(4.0, 4.0, L_E), axes=OBLIQUE)
+    assert _model(box, n).symmetry_planes == (PMC_X,)
 
 
 def test_symmetry_reads_a_law_tuple_with_traced_entries_conservatively(box):

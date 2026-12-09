@@ -84,7 +84,6 @@ __all__ = [
     "nearest_law_term",
     "nearest_term",
     "refuse_blends",
-    "refuse_tensor_laws",
     "resonance_seeds",
     "static_eps",
     "susceptibility",
@@ -371,25 +370,22 @@ def high_frequency_eps(model: Model) -> np.ndarray:
 
 def _tensor_materials(model: Model) -> list[tuple[np.ndarray, Material]]:
     """``(mask, material)`` of each region holding a tensor of laws."""
-    mesh = model.mesh
-    active = model._domain.active  # noqa: SLF001
-    out = []
-    for region, material in model.materials.items():
-        if isinstance(material, Material) and _is_law_tuple(material.eps_r):
-            mask = np.zeros(len(mesh.volume_elements), bool)
-            mask[mesh.elements(region)] = True
-            out.append((mask & active, material))
-    return out
+    out: dict[str, tuple[np.ndarray, Material]] = {}
+    for lr in law_regions(model):
+        material = model.materials[lr.region]
+        if lr.axis is not None and isinstance(material, Material):
+            out.setdefault(lr.region, (lr.mask, material))
+    return list(out.values())
 
 
 def eps_at(model: Model, omega: complex) -> np.ndarray:
-    """The complex relative permittivity per tetrahedron at ``omega`` (rad/s).
+    r"""The complex relative permittivity per tetrahedron at ``omega`` (rad/s).
 
     ``eps_r (1 - i tan_delta)`` off the law regions (`lossy_eps`'s shape),
-    eps_inf + chi(omega) on them (``(n, 3, 3)``, a susceptibility per
-    principal axis, for a tensor of laws), and a law blend's permittivity at
-    that frequency on its region. The conductivity is not included. ``omega``
-    may be complex (the analytic continuation).
+    :math:`\varepsilon_\infty + \chi(\omega)` on them (``(n, 3, 3)``, a
+    susceptibility per principal axis, for a tensor of laws), and a law
+    blend's permittivity at that frequency on its region. The conductivity is
+    not included. ``omega`` may be complex (the analytic continuation).
     """
     eps = high_frequency_eps(model).astype(complex)
     chis = [
@@ -513,9 +509,9 @@ def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
 
 
 def static_principal(material: Material) -> np.ndarray:
-    """The real static permittivity per principal axis of a tensor of laws, ``(3,)``.
+    r"""The real static permittivity per principal axis of a tensor of laws, ``(3,)``.
 
-    ``law_k(0)`` of a law entry, the number of a constant one: a constant
+    :math:`\varepsilon_k(0)` of a law entry, the number of a constant one: a constant
     `Material` set to these values reads the same to the bit.
 
     Raises:
@@ -942,21 +938,6 @@ def tensor_law_message(lr: LawRegion, where: str) -> str:
         "region constant principal values (the permittivity at the frequency "
         "of interest), or a scalar law."
     )
-
-
-def refuse_tensor_laws(model: Model, where: str) -> None:
-    """Raise if a region holds a permittivity law per principal axis.
-
-    For the entry points that read a law as one scalar (the estimators, the
-    Kerr solve, the heat source of a loss): ``where`` names the caller.
-
-    Raises:
-        NotImplementedError: A region's eps_r is three principal values with
-            a law among them.
-    """
-    for lr in law_regions(model):
-        if lr.axis is not None:
-            raise NotImplementedError(tensor_law_message(lr, where))
 
 
 def _tensor_absorbing(lr: LawRegion, surface: str) -> ValueError:

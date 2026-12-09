@@ -168,11 +168,6 @@ def test_the_gradient_reaches_eps_inf_of_each_axis(mesh, cut, axis):
     )
 
 
-# the TE10 mode reads eps_yy only: a law along the normal (axis 2 of the z-cut)
-# has zero gradient there, which a difference cannot check (both are round-off)
-AXIS_CUT = [(a, c) for c in CUTS for a in (0, 2) if (a, c) != (2, "z-cut")]
-
-
 @pytest.mark.parametrize(("axis", "cut"), AXIS_CUT)
 def test_the_gradient_reaches_a_term_parameter_of_each_axis(mesh, cut, axis):
     base = (ORDINARY, ORDINARY, EXTRAORDINARY)
@@ -229,6 +224,17 @@ def test_an_axis_in_the_port_plane_only_is_refused(mesh):
     with pytest.raises(ValueError, match=r"no principal axis along the port normal"):
         gfem.solve(
             _model(mesh, _tuple(ORDINARY, EXTRAORDINARY), tilted),
+            gfem.PortMode("p1", F),
+        )
+
+
+def test_equal_laws_on_oblique_axes_are_refused_with_the_remedy(mesh):
+    # the two ordinary axes (1 and 2) are turned 45 degrees about x: neither
+    # lies along the port normal z nor in the port plane, equal laws or not
+    oblique = anisotropy.turned(0, 45.0)
+    with pytest.raises(ValueError, match=r"axis 1 holds .*one of them along the port"):
+        gfem.solve(
+            _model(mesh, (EXTRAORDINARY, ORDINARY, ORDINARY), oblique),
             gfem.PortMode("p1", F),
         )
 

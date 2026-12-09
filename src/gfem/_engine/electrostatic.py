@@ -766,7 +766,7 @@ class ElectrostaticRule:
         return out
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:  # noqa: ARG002
-        """The electrostatic form ``int Re(eps_r) grad u . grad v``, as a `Term`.
+        r"""The electrostatic form ``int Re(eps_r) grad u . grad v``, as a `Term`.
 
         The pairs' weight ``eps0`` and the length power 1 make it SI. Its
         coefficient reads ``r = Re(eps_r)``, so ``dc/dr = 1``, and along
@@ -779,7 +779,7 @@ class ElectrostaticRule:
         the law pass: the static permittivity eps_inf + sum of the strengths
         is linear in them, so each one's form is the region's
         ``grad u . grad v`` (its coefficient 1 there, 0 elsewhere; for a law
-        of one principal axis, the projector a_k a_k^T there).
+        of one principal axis, the projector :math:`a_k a_k^\mathsf{T}` there).
         """
         _, built, _ = self._space(model)
         laws = [

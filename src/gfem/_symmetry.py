@@ -673,15 +673,19 @@ def _material_coupling(material: Material, n: int):
 def _entry_placeholders(entries: tuple) -> tuple[float, float, float]:
     """One stand-in number per principal entry of a tensor of laws.
 
-    The mirror check only asks which principal values are equal. Entries that
-    compare equal (the same number, or equal concrete laws) get the same
-    value, any other pair a distinct one; a law that cannot be compared
-    (traced parameters) counts as distinct, the conservative reading.
+    The mirror check only asks which principal values are equal. Numbers that
+    compare equal get the same value, any other pair a distinct one. A law
+    entry is always distinct, even beside an equal law: each law axis then has
+    to lie along the plane's normal or in the plane, so every axis projector
+    is its own mirror image and a per-axis law gradient on the half model is
+    the full model's.
     """
     distinct: list[Any] = []
     out = []
     for entry in entries:
         for k, seen in enumerate(distinct):
+            if isinstance(entry, PermittivityLaw) or isinstance(seen, PermittivityLaw):
+                continue
             try:
                 same = bool(entry == seen)
             except Exception:  # noqa: BLE001 (an array-valued or traced ==)
