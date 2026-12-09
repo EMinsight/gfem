@@ -235,3 +235,156 @@ def test_purcell_factor_of_a_dipole_off_a_plane_names_the_plane(boxes):
     model, result = boxes["free", "mixed"]
     with pytest.raises(ValueError, match=r"symmetry plane x = 0.*symmetry plane y = 0"):
         gfem.purcell_factor(result, "gen", model=model)
+
+
+# --- a dipole on the planes, against the symmetric split of the full box ------------
+
+# The Nedelec components of a dipole's load normal to a face (or to the faces
+# meeting at an edge) jump across it, so a point on a plane sits on element
+# boundaries and a full mesh that places it in one element gets the load of
+# that element: the part symmetric under the planes plus an antisymmetric part
+# that also radiates, an O(h) discretization artifact. The cut model loads the
+# symmetric part only. The reference below is therefore the full box with the
+# dipole split into 2^k copies of weight 2^-k at the mirror images of one point
+# a distance delta inside the element the cut model uses: the antisymmetric
+# parts cancel and each copy sits inside one element.
+#
+# Tolerance. The load of the point at delta from the plane differs from that
+# on the plane by delta/h times a polynomial slope (basis values are
+# polynomial in an element). A scan of offsets up to 3 delta gave emitted-power
+# errors of 5e-7 to 1.5e-6 at delta = 1e-6 h; the offset used here measures
+# 1.4e-7 to 4.6e-7 (emitted power) and 3.6e-7 (far field), and the bound is
+# 5e-6. Delta cannot go much lower: at 1e-9 h the point is within the
+# locator's tolerance of the face and lands in an arbitrary element again.
+# kappa * eps = 2e-10 is negligible against it.
+SPLIT_DELTA = 1e-6
+SPLIT_RTOL = 5e-6
+CASES = {
+    # name: (moment, planes cut along the axes (x, y), the cut meshes' halves)
+    "axis": ((0.0, 1e-15, 0.0), (("x", "PMC"), ("y", "PEC"))),
+    "normal": ((1e-15, 0.0, 0.0), (("x", "PEC"),)),
+}
+
+
+def _split(model, name, moment, planes):
+    """The 2^k weighted copies of the dipole on the planes, off them by delta."""
+    from gfem._engine.probe import Layout, locate
+
+    mesh = model.mesh
+    point = np.array([0.0, 0.0, Z])
+    layout = Layout(support=tuple(mesh.volumes), excluded=(), space="hcurl", order=1)
+    tet = int(locate(mesh, layout, point[None]).tetrahedra[0])
+    corners = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)[tet]]
+    inward = corners.mean(axis=0) - point
+    edge = float(np.abs(inward).max()) * 2  # a cell edge's scale, m
+    inside = point + SPLIT_DELTA * edge * inward / np.linalg.norm(inward)
+    axes = [{"x": 0, "y": 1}[p.axis] for p in planes]
+    walls = [p.wall for p in planes]
+    copies = []
+    for flips in np.ndindex(*(2,) * len(planes)):
+        position = inside.copy()
+        sign, factor = 1.0, np.ones(3)
+        for flip, axis, wall in zip(flips, axes, walls, strict=True):
+            if flip:
+                position[axis] *= -1
+                factor[axis] = -1.0
+                sign *= 1.0 if wall == "PMC" else -1.0
+        copies.append(
+            gfem.ElectricDipole(
+                f"{name}{len(copies)}",
+                position=tuple(position),
+                moment=tuple(sign * factor * np.asarray(moment)),
+            )
+        )
+    return copies, 0.5 ** len(planes)
+
+
+@pytest.fixture(scope="module")
+def splits(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("split")
+    full_model = radiation_box_model(radiation_box_mesh(folder / "full.msh"))
+    out = {}
+    for key, (moment, spec) in CASES.items():
+        planes = tuple(gfem.SymmetryPlane(a, w) for a, w in spec)
+        mesh = radiation_box_mesh(
+            folder / f"{key}.msh",
+            half_x=any(p.axis == "x" for p in planes),
+            half_y=any(p.axis == "y" for p in planes),
+        )
+        cut = radiation_box_model(mesh, planes)
+        dipole = gfem.ElectricDipole("d", position=(0.0, 0.0, Z), moment=moment)
+        copies, weight = _split(cut, "c", moment, planes)
+        out[key] = (
+            cut,
+            _solve(cut, [dipole]),
+            copies,
+            weight,
+            _solve(full_model, copies),
+            full_model,
+            dipole,
+        )
+    return out
+
+
+def _reference_power(full, copies, weight):
+    """The emitted power of the weighted copies together, W.
+
+    The power is a sum over pairs of copies of the field of one at the
+    position of the other; the factor to watts is read off the diagonal.
+    """
+    cross = np.array(
+        [
+            [
+                np.imag(
+                    np.vdot(
+                        np.array(a.moment),
+                        np.asarray(
+                            full.e_field(BOX_F, b.name).at(np.array([a.position]))
+                        ).reshape(-1, 3)[0],
+                    )
+                )
+                for b in copies
+            ]
+            for a in copies
+        ]
+    )
+    scale = [
+        float(full.emitted_power[c.name][0]) / cross[i, i] for i, c in enumerate(copies)
+    ]
+    # one constant converts the pairing to watts: omega / 2 up to the sign
+    # convention, equal on every diagonal entry to round-off
+    np.testing.assert_allclose(scale, scale[0], rtol=1e-12)
+    return scale[0] * weight**2 * cross.sum()
+
+
+@pytest.mark.parametrize("key", list(CASES))
+def test_emitted_power_of_a_dipole_on_the_planes_is_the_symmetric_split(splits, key):
+    _, result, copies, weight, full, _, _ = splits[key]
+    want = _reference_power(full, copies, weight)
+    got = float(np.asarray(result.emitted_power["d"])[0])
+    assert want > 0.0
+    np.testing.assert_allclose(got, want, rtol=SPLIT_RTOL)
+
+
+def test_purcell_factor_of_a_dipole_on_the_planes_is_the_symmetric_splits(splits):
+    from gfem._purcell import bulk_power
+
+    cut, result, copies, weight, full, _, dipole = splits["axis"]
+    want = _reference_power(full, copies, weight) / float(
+        bulk_power(dipole, 2 * np.pi * BOX_F)
+    )
+    got = float(np.asarray(gfem.purcell_factor(result, "d", model=cut))[0])
+    np.testing.assert_allclose(got, want, rtol=SPLIT_RTOL)
+
+
+@pytest.mark.parametrize("key", list(CASES))
+def test_far_field_of_a_dipole_on_the_planes_is_the_symmetric_splits(splits, key):
+    cut, result, copies, weight, full, full_model, _ = splits[key]
+    want = weight * sum(
+        _amplitude(_fields(full, full_model, c.name, THETA, PHI)) for c in copies
+    )
+    got = _amplitude(_fields(result, cut, "d", THETA, PHI))
+    assert np.abs(want).max() > 0.0
+    np.testing.assert_allclose(
+        got, want, rtol=SPLIT_RTOL, atol=SPLIT_RTOL * np.abs(want).max()
+    )

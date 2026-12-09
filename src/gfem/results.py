@@ -2954,6 +2954,12 @@ class DrivenResult:
             its images together (:math:`2^n` times the meshed pairing for
             :math:`n` planes, a source on a plane loading :math:`2^{-k}` of
             itself on the :math:`k` planes through it).
+            A dipole on a plane is loaded as the mirror-symmetric average of
+            the elements on the two sides of it, so it can differ from a full
+            mesh that places the same point in one element: the components of
+            the load normal to the plane jump across element faces, and that
+            element's antisymmetric part radiates too. The difference is a
+            discretization error that vanishes with refinement.
         modelled_orders: ``(surface, orders)`` of each Floquet surface: the
             diffraction orders that the solve modelled behind it, sorted as
             `gfem.Model.propagating_orders` sorts them. Behind an absorbing
