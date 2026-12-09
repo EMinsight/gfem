@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 import scipy.constants
 
+from gfem import _symmetry
 from gfem._engine.line_mode import ModeSpace
 from gfem._engine.port_mode import PortModeSpace
 from gfem._port_section import PLANE_RTOL, PortSection
@@ -88,14 +89,24 @@ def path_rule(
     what: str = "voltage_path",
     subject: str = "WavePort",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Plane points and weights (local direction x length, m) of a path.
+    r"""Plane points and weights (local direction x length, m) of a path.
 
     ``name`` is the wave port the path belongs to, ``what`` the path's name
     and ``subject`` what reads it, for messages.
 
+    A path is a path of the full device. On a section cut by symmetry planes
+    its parts in the images are read where the meshed part has them: the path
+    is split where it crosses a plane, each piece is reflected onto the meshed
+    side, and its weights carry the parity of the field it reads,
+    :math:`\int_\text{image} E\cdot dl = \sigma_g \int_{g\,\text{seg}} E\cdot dl`
+    for a voltage path and :math:`\sigma_g \det R_g` instead of :math:`\sigma_g`
+    for a current path (``what == "current_path"``).
+
     Raises:
         ValueError: The path leaves the port plane, has points outside the
-            port section or passes through a perfectly matched layer.
+            port section or passes through a perfectly matched layer, an
+            end of it lies on a symmetry plane that does not contain all of
+            it, or it lies in a plane whose wall makes it read zero.
     """
     path = np.asarray(path, float)
     _local, dist = section.to_local(path)
@@ -104,18 +115,97 @@ def path_rule(
             f"WavePort {name!r}: {what} leaves the port plane; "
             "give points (m) on the port surface."
         )
+    quantity = "B" if what == "current_path" else "E"
     x, w = _GAUSS
     pts, wts = [], []
-    for p, q in itertools.pairwise(path):
+    for p, q, sign in _pieces(
+        section, path, name=name, what=what, subject=subject, quantity=quantity
+    ):
         d_local = section.frame @ (q - p)
         for k in range(_PIECES):
             s = (k + (x + 1) / 2) / _PIECES
             pts.append(section.to_local(p + np.outer(s, q - p))[0])
-            wts.append(np.outer(w / (2 * _PIECES), d_local))
+            wts.append(sign * np.outer(w / (2 * _PIECES), d_local))
     pts = np.concatenate(pts)
     refuse_outside_path(section, pts, name, what, subject)
     refuse_layer_path(section, pts, name, what, subject)
     return pts, np.concatenate(wts)
+
+
+def _pieces(
+    section: PortSection,
+    path: np.ndarray,
+    *,
+    name: str,
+    what: str,
+    subject: str,
+    quantity: str,
+) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """The pieces ``(start, end, sign)`` of a path folded onto the meshed side.
+
+    Without symmetry planes the segments of ``path``, signed 1. With planes,
+    each segment is cut where it crosses a plane and every piece is reflected
+    through the planes it lies beyond (`gfem._symmetry.fold`); the sign is the
+    parity of ``quantity`` in that image.
+    """
+    segments = list(itertools.pairwise(path))
+    carried = section.symmetry_planes
+    if not carried:
+        return [(p, q, 1.0) for p, q in segments]
+    planes = tuple(plane for plane, _ in carried)
+    sides = tuple(side for _, side in carried)
+    axes = ["xyz".index(plane.axis) for plane in planes]
+    # the tolerance of the section's own plane test (a node error of the mesh
+    # over the section's size, in m)
+    tol = PLANE_RTOL * section.diameter * section.scale
+    _refuse_plane_ends(
+        planes, axes, path, tol=tol, name=name, what=what, subject=subject
+    )
+    pieces = []
+    for p, q in segments:
+        cuts = {0.0, 1.0}
+        for plane, k in zip(planes, axes, strict=True):
+            if abs(q[k] - p[k]) > tol:
+                t = (plane.position - p[k]) / (q[k] - p[k])
+                if 0.0 < t < 1.0:
+                    cuts.add(t)
+        for t0, t1 in itertools.pairwise(sorted(cuts)):
+            a, b = p + t0 * (q - p), p + t1 * (q - p)
+            mid = (a + b) / 2
+            for plane, k in zip(planes, axes, strict=True):
+                if abs(mid[k] - plane.position) <= tol:
+                    mid[k] = plane.position  # on the plane: in no image
+            _, image = _symmetry.fold(planes, sides, mid)
+            image = np.asarray(image)
+            for flag, k, plane in zip(image, axes, planes, strict=True):
+                if flag:
+                    a[k] = 2 * plane.position - a[k]
+                    b[k] = 2 * plane.position - b[k]
+            sign = float(_symmetry.image_signs(planes, image, quantity, vector=False))
+            pieces.append((a, b, sign))
+    return pieces
+
+
+def _refuse_plane_ends(planes, axes, path, *, tol, name, what, subject) -> None:
+    """Refuse a path that is half of a full-device path, or reads zero."""
+    for plane, k in zip(planes, axes, strict=True):
+        where = f"the {plane.wall} symmetry plane {plane.axis} = {plane.position:.6g} m"
+        on = np.abs(path[:, k] - plane.position) <= tol
+        if on.all():
+            if (plane.wall, what) in (("PEC", "voltage_path"), ("PMC", "current_path")):
+                field = "electric" if what == "voltage_path" else "magnetic"
+                raise ValueError(
+                    f"{subject}: {what} on port {name!r} lies in {where}, "
+                    f"where the tangential {field} field is zero: its "
+                    "integral reads nothing. Move the path off the plane."
+                )
+        elif on[0] or on[-1]:
+            raise ValueError(
+                f"{subject}: {what} on port {name!r} ends on {where}: it is half "
+                "of a path of the full device, and its impedance would be off by "
+                "the number of images. Start the path on the conductor's edge off "
+                "the plane, or extend it across the plane."
+            )
 
 
 #: Barycentric slack of a path point at the rim of the port section.
