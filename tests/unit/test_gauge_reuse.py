@@ -74,6 +74,7 @@ def backend(request, monkeypatch):
     """The direct handle's factorization: PARDISO, or the fallback without MKL."""
     if request.param == "sparsecholesky":
         monkeypatch.setattr(direct, "pardiso_inverse", lambda *_, **__: None)
+        monkeypatch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
     return request.param
 
 

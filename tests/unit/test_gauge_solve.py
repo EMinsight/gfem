@@ -103,6 +103,7 @@ def gauged_s(line, request):
     with pytest.MonkeyPatch.context() as patch:
         if request.param == "sparsecholesky":
             patch.setattr(direct, "pardiso_inverse", lambda *_, **__: None)
+            patch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
         return np.asarray(_solve(line, problem, gauged=True).s.values)
 
 

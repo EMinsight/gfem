@@ -246,3 +246,24 @@ def test_threaded_and_serial_solves_agree_to_round_off(built):
 def test_without_rslab_the_inverse_name_is_none(monkeypatch):
     monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     assert rslab.rslab_inverse("general", is_complex=True) is None
+
+
+def test_an_all_free_operator_is_factored_without_projecting_it():
+    # every DOF free: NGSolve factors the matrix itself (no free-DOF mask)
+    mesh = ngs.Mesh(ngs.unit_cube.GenerateMesh(maxh=0.6))
+    space = ngs.H1(mesh, order=2, complex=True)
+    u, v = space.TnT()
+    form = ngs.BilinearForm(space, symmetric=True)
+    form += (ngs.grad(u) * ngs.grad(v) + (1 - 2j) * u * v) * quadrature.dx(2)
+    form.Assemble()
+    free = space.FreeDofs()
+    assert free.NumSet() == space.ndof
+    handle = direct.DirectHandle(form.mat, free, "complex_symmetric", is_complex=True)
+    assert isinstance(handle._factors, rslab.RslabFactors)
+    B = _loads(space.ndof, True)
+    X = handle.solve(B)
+    A = form.mat.ToDense().NumPy()
+    # backward error of a refined solve: a few u per entry-sum, with a growth
+    # margin of 100 (the matrix is well conditioned: shift of modulus 2.2)
+    residual = np.abs(A @ X - B).max()
+    assert residual <= 100 * U * np.abs(A).sum(axis=1).max() * np.abs(X).max()

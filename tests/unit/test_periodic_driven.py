@@ -27,7 +27,7 @@ from gradient_cases import s_functional
 
 import gfem
 from gfem._engine import cache
-from gfem._linalg import pardiso
+from gfem._linalg import pardiso, rslab
 
 MM = 1e-3
 
@@ -283,6 +283,7 @@ def test_bloch_backends_agree(c1_mesh, monkeypatch):
     mkl = _bloch_s(model, pc.C1_K)
     bddc = _bloch_s(model, pc.C1_K, "bddc_gmres", tolerance=BLOCH_BDDC_TOL)
     monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+    monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     assert pardiso.pardiso_inverse("general", is_complex=True) is None
     umfpack = _bloch_s(model, pc.C1_K)
     assert np.abs(mkl - mkl.T).max() > 0.5  # a Bloch S: not symmetric

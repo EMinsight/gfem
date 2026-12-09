@@ -20,6 +20,7 @@ from gfem._engine import cache
 from gfem._linalg.direct import DirectHandle, UpdateFactors
 from gfem._linalg.factor_reuse import AmortizedRule
 from gfem._linalg.pardiso import PardisoFactors
+from gfem._linalg.rslab import RslabFactors
 
 LOGGER = "gfem.solver"
 W, D = 2.0, 1.0
@@ -288,7 +289,7 @@ def test_a_transient_loop_takes_its_t0_operator_from_the_pool(brick, records):
 def test_the_gate_stays_closed_for_a_stepping_handle_above_the_floor(
     brick, records, monkeypatch
 ):
-    for factors in (UpdateFactors, PardisoFactors):
+    for factors in (UpdateFactors, PardisoFactors, RslabFactors):
         monkeypatch.setattr(factors, "above_floor", lambda _: True)
     _transient(brick, DIRECT)
     actions = [r.action for r in records("transient thermal", "forward")]
