@@ -88,6 +88,7 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _mpi, _petsc, _timing
+from gfem._adjoint.solve_vjp import adjoint_tolerance
 from gfem._boundaries import (
     FloquetPort,
     Impedance,
@@ -96,7 +97,7 @@ from gfem._boundaries import (
     wave_port_surfaces,
 )
 from gfem._eigen import arpack, slepc, velocity
-from gfem._eigen.adjoint import deflated_solve, reshift_offset
+from gfem._eigen.adjoint import adjoint_stop, deflated_solve, reshift_offset
 from gfem._eigen.kept import KeptOperator
 from gfem._eigen.operator import EigenOperator
 from gfem._eigen.ratios import (
@@ -687,7 +688,16 @@ class EigenmodeRule:
             unit = np.zeros(len(self.physical))
             unit[self.physical.index(region)] = 1.0
             load = ratios.load(u, k, {"bulk": unit}, mode=mode)
-            solved = deflated_solve(eop, u, None, -load.w, k=k, gap=gap, mode=mode)
+            solved = deflated_solve(
+                eop,
+                u,
+                None,
+                -load.w,
+                k=k,
+                gap=gap,
+                mode=mode,
+                stop=adjoint_stop(adjoint_tolerance(self.options)),
+            )
             weights = {
                 r: load.energy[energy_name(r)]
                 for r in self.physical
@@ -1777,6 +1787,7 @@ class EigenmodeRule:
                     load,
                     (kj, float(gap[j]), j),
                     bloch=bloch,
+                    stop=adjoint_stop(adjoint_tolerance(self.options)),
                 )
                 pairs.append(
                     op.pair(
@@ -2226,6 +2237,7 @@ def _mode_adjoint(
     where: tuple[complex, float, int],
     *,
     bloch: bool,
+    stop: float,
 ) -> np.ndarray:
     r"""The adjoint vector :math:`\lambda` of one mode's load.
 
@@ -2239,16 +2251,19 @@ def _mode_adjoint(
     the :math:`\kappa` term and :math:`\lambda_0^T t` the gauge's remainder
     (zero when :math:`T` is symmetric), :math:`t = T'(k) x`,
     :math:`y^T t` is ``yt``. ``vectors`` is ``(x, y, yt)``, ``where`` the
-    mode's ``(k, gap, index)``.
+    mode's ``(k, gap, index)``, ``stop`` the solve's Arnoldi stop
+    (`adjoint_stop`).
     """
     u, y, yt = vectors
     k, gap, mode = where
     if bloch:
         solved = deflated_solve(
-            eop, y, u, -load.w, k=k, gap=gap, mode=mode, transpose=True
+            eop, y, u, -load.w, k=k, gap=gap, mode=mode, stop=stop, transpose=True
         )
     else:
-        solved = deflated_solve(eop, u, None, -load.w, k=k, gap=gap, mode=mode)
+        solved = deflated_solve(
+            eop, u, None, -load.w, k=k, gap=gap, mode=mode, stop=stop
+        )
     lam0 = solved.z
     t = eop.derivative(k, u)
     return lam0 - (load.kappa + lam0 @ t) * y / yt
