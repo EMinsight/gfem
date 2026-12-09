@@ -248,8 +248,10 @@ reflects it:
   contact`.
 - An exterior wall must be satisfied by the incident field: a
   {py:obj}`gfem.PEC` wall where its $E$ is normal, a magnetic wall (the default)
-  where its $H$ is normal. Such a wall is a symmetry plane: a model cut by $n$
-  of them reports $2^{-n}$ of the full model's cross sections and powers.
+  where its $H$ is normal. Such a wall is a symmetry plane: declare it with
+  `symmetry_planes=gfem.SymmetryPlane(...)` and a model cut by $n$ of them
+  reports the full device's cross sections and powers. A plain wall that is
+  not declared reports $2^{-n}$ of them, the meshed part.
 - Ports read the scattered field and must lie outside the incident field.
 
 Each rule is checked before factorization and names the face and the remedy.

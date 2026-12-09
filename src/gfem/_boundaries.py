@@ -84,7 +84,9 @@ class PMC:
     """Perfect magnetic conductor (symmetry plane) on a surface: n x H = 0.
 
     Exterior surfaces that no boundary condition or port names get this
-    condition by default in electromagnetic problems.
+    condition by default in electromagnetic problems. A wall on a mirror
+    surface reports the meshed part only; declare the plane with
+    `gfem.SymmetryPlane` for the full device's outputs.
 
     Attributes:
         surface: The surface region's name.

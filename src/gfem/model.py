@@ -358,12 +358,20 @@ class Model:
             electromagnetic `Driven`, `Eigenmode` and `PortMode` solves
             treat the plane as a PEC or PMC wall. Every other problem
             refuses a model with planes (``model.replace(symmetry_planes=())``
-            gives the plain model). Stored as a tuple sorted by axis.
+            gives the plain model). Stored as a tuple sorted by axis. The
+            plane's faces become the surface region ``symmetry_x``,
+            ``symmetry_y`` or ``symmetry_z`` with a derived PEC or PMC wall
+            (so ``model.mesh`` is an augmented copy of the mesh), and the
+            full device must equal its own image: a mesh node on the far
+            side, a material tensor, a truncation layer or a background
+            stack that the plane does not map onto itself is refused here,
+            and a source or port at the solve, naming the region.
 
     Raises:
         RegionNotFoundError: A name is not a region of the mesh.
         ValueError: The model is physically inconsistent (a volume without a
-            material, two conditions of one physics on one surface (except
+            material, a symmetry plane that the device does not respect, two
+            conditions of one physics on one surface (except
             several wave ports, one mode each), an absorbing boundary or a
             `Convection` on an interior surface, two touching
             `FixedTemperature` surfaces with different values, ...), an

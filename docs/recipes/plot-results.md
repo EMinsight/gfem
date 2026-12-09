@@ -68,6 +68,10 @@ print(int(np.isnan(cut.values).sum()), "points outside the mesh")
   `imshow(plane.values, origin="lower", extent=plane.extent)` needs no
   transpose. A fixed coordinate is a 0-d array; `plane.quantity` is `"Ez"` and
   `plane.unit` is `"V/m"`.
+- On a model with {py:obj}`gfem.SymmetryPlane` planes the sample covers the
+  full device: a point on the far side of a plane reads the meshed side's
+  field reflected, with the sign of the plane's wall. `gfem.plot.field3d` and
+  `arrows3d` draw the unfolded field the same way.
 - The value is NaN where the field is not defined (outside the mesh, in an
   excluded volume, off a port's section); plots leave those points blank.
 - `component="x"`, `"y"` or `"z"` keeps one component, `"magnitude"` gives the

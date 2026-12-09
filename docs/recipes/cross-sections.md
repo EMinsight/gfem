@@ -267,11 +267,30 @@ total field ({doc}`incident-fields`): `-power_flow(result.e_field(f, "te"),
 
 ## Symmetry-reduced models
 
-A model cut by a wall the incident field satisfies (a {py:obj}`gfem.PEC`
-plane where its $E$ is normal, a magnetic one where its $H$ is) is half a
-mirror-symmetric model, and {py:obj}`gfem.cross_sections` reports the
-meshed half: multiply by $2^n$ for $n$ planes. gfem cannot tell a symmetry
-plane from a physical wall, so it does not scale.
+A scatterer and an incident field that a plane maps onto themselves need
+half the mesh. Mesh one side and declare the plane with
+`symmetry_planes=gfem.SymmetryPlane("y", "PMC")` in {py:obj}`gfem.Model`
+(up to three, one per axis, at `position=` in m); gfem places the wall on the
+plane.
+
+The wall is the one the incident field satisfies on the plane: `"PEC"` where
+its $E$ is normal to the plane, `"PMC"` where its $E$ is tangential (its $H$
+normal). gfem checks the symmetry of the mesh, the materials, the truncation
+layer and the source, and refuses with the offending region named when the
+full device is not its own mirror image. {py:obj}`gfem.cross_sections`,
+{py:obj}`gfem.power_flow`, {py:obj}`gfem.dissipated_power` and
+{py:obj}`gfem.electric_energy` then report the full device: the meshed part
+and its $2^n - 1$ images for $n$ planes, over the same incident intensity. A
+sphere meshed on $y \ge 0$ with a PMC plane gives the cross sections of the
+whole sphere.
+
+A plain {py:obj}`gfem.PEC` or {py:obj}`gfem.PMC` on a mirror surface, with no
+declared plane, still reports the meshed part, $2^{-n}$ of the full cross
+sections: gfem cannot tell such a wall from a physical one.
+Only {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode` and
+{py:obj}`gfem.PortMode` honour planes; other problems, and
+{py:obj}`gfem.multipoles`, refuse a model that declares them
+(`model.replace(symmetry_planes=())` gives the plain model).
 
 ## Gradients
 

@@ -137,6 +137,16 @@ print(list(grid.point_data))
   written as real and imaginary parts of the peak phasor: at time $t$ it is
   `E_real` $\cos\omega t$ − `E_imag` $\sin\omega t$.
 - Each order-$p$ tetrahedron is cut into $p^3$ cells: 8 times more here.
+- A field of a model with {py:obj}`gfem.SymmetryPlane` planes is written
+  unfolded: `unfold=True`, the default of `to_vtu`, `to_meshio` and
+  `to_pyvista`, appends the $2^n - 1$ mirrored copies, so the file shows the
+  full device with the field signed as the full device's. The cell data
+  `image` is the bitmask of the copy (bit $i$ set for a reflection across the
+  $i$-th plane in the order $x$, $y$, $z$; 0 is the solved part). Filter
+  `image == 0` for the solved part, or pass `unfold=False` for it alone.
+  Nodes on a plane are duplicated, so the normal $E$ on a PMC plane shows its
+  jump between the two sides, a discretization error: read the field off the
+  plane.
 
 Read values with `at`. Beyond the ceramic the field is $|S_{21}| \sqrt{2 P Z} / h$
 with $P$ = 1 W:
