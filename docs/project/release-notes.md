@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- **Adaptive sweep on 2D models.** `gfem.Driven(sweep="adaptive")` and its frozen-sample gradients (`samples=`) run on a 2D model ({doc}`../recipes/adaptive-sweep-gradient`).
-
 Free-space scattering:
 
 - **Symmetry planes.** `gfem.SymmetryPlane` and `Model(symmetry_planes=...)` mesh one side of a mirror-symmetric device; outputs are the full device's and fields unfold on export ({doc}`../recipes/cross-sections`).
@@ -66,6 +64,7 @@ Get started:
 
 Integrated photonics:
 
+- **Adaptive sweep on 2D models.** `gfem.Driven(sweep="adaptive")` and its frozen-sample gradients (`samples=`) run on a 2D model ({doc}`../recipes/adaptive-sweep-gradient`).
 - **2D power and loss.** `gfem.power_flow`, `gfem.dissipated_power`, `gfem.electric_energy`, `gfem.region_mean` and `gfem.element_mean` accept 2D fields, per metre along z ({doc}`../recipes/2d-models`).
 - **Lossy sections.** The electro-optic, thermo-optic, route-phase and acousto-optic shifts accept metal electrodes, heaters and lossy claddings near the mode and return complex shifts, with node and `mu_r` gradients raising there ({doc}`../recipes/electro-optic-phase`).
 - **Lossy sections, continued.** The plasma dispersion shift and the forward optomechanical overlap and coupling accept a lossy section, and every shift above accepts a lossy coupling region; Brillouin gain and the backward pair on a lossy section raise ({doc}`../recipes/depletion-phase-shifter`).

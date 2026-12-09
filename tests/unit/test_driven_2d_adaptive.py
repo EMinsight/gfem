@@ -39,6 +39,10 @@ SOLVE = 1e-11
 #: The same through an adjoint solve and the sum over elements: two more
 #: factors, 10 for the second solve and 10 for the cancellation of the sum.
 GRADIENT = 1e-9
+#: Rows read off the samples (the greedy may sample some of them), and the
+#: fields kept: those and the last grid point, always a sample.
+PROBES = (6, 17, 29, 36)
+KEPT = [GRID[i] for i in PROBES] + [GRID[-1]]
 POINTS = np.array([[x, y] for x in (5e-3, 20e-3, 35e-3) for y in (1e-3, 4e-3)])
 PHASE = 0.3
 
@@ -81,22 +85,25 @@ class Case:
         self.mesh, self.layer, self.polarization = mesh, layer, polarization
         self.hz = polarization == "Hz"
         self.rho = jnp.asarray(np.random.default_rng(0).uniform(0.2, 0.8, layer.shape))
-        self.samples = gfem.solve(
-            self.model(self.rho), self.problem(sweep="adaptive"), options=OPTIONS
-        ).sweep.sampled_frequencies
-        sampled = set(self.samples)
-        self.off = [i for i in (6, 17, 29, 36) if GRID[i] not in sampled]
-        self.sample_rows = [GRID.index(f) for f in self.samples]
-        kept = [GRID[i] for i in self.off] + [GRID[self.sample_rows[2]]]
-        self.kept = kept
-        self.uniform = gfem.solve(
-            self.model(self.rho), self.problem(keep_fields=kept), options=OPTIONS
-        )
+        self.kept = KEPT
+        # the greedy sweep keeps the probe rows itself: its reduced model is
+        # the one the frozen re-solve of its samples would build
         self.adaptive = gfem.solve(
             self.model(self.rho),
-            self.problem(sweep="adaptive", samples=self.samples, keep_fields=kept),
+            self.problem(sweep="adaptive", keep_fields=KEPT),
             options=OPTIONS,
         )
+        self.samples = self.adaptive.sweep.sampled_frequencies
+        self.uniform = gfem.solve(
+            self.model(self.rho), self.problem(keep_fields=KEPT), options=OPTIONS
+        )
+        sampled = set(self.samples)
+        self.off = [i for i in PROBES if GRID[i] not in sampled]
+        self.sample_rows = [GRID.index(f) for f in self.samples]
+        # the checks below loop over these: none may be vacuous
+        assert len(self.off) >= 2
+        assert len(self.samples) >= 3
+        assert GRID[-1] in sampled  # the greedy's endpoints come first
         # the reduced model's field error at each off-sample row: the worst
         # relative coefficient error over the two excited ports
         self.error = {
@@ -109,6 +116,9 @@ class Case:
             )
             for i in self.off
         }
+        #: a sample row, then two rows between samples
+        self.rows = [self.sample_rows[2], *self.off[:2]]
+        self._jacobians = {}
 
     def model(self, rho):
         return gfem.Model(
@@ -129,6 +139,29 @@ class Case:
 
     def frozen(self, **kwargs):
         return self.problem(sweep="adaptive", samples=self.samples, **kwargs)
+
+    def uniform_problem(self, **kwargs):
+        """The uniform reference, over the whole grid and read at its rows.
+
+        A wave port's mode between the grid's ends comes from the port mode
+        sweep's reduced model, accurate to ``SolverOptions.port_mode_tolerance``
+        and dependent on the grid; sweeping the same grid as the adaptive
+        problem gives both the same modes, so a difference is the frozen
+        basis's alone.
+        """
+        return self.problem(**kwargs)
+
+    def jacobian(self, adaptive):
+        """Gradients of `_functional` at ``rows``, one per row, solved once."""
+        if adaptive not in self._jacobians:
+            problem = self.frozen() if adaptive else self.uniform_problem()
+
+            def objective(rho):
+                s = gfem.solve(self.model(rho), problem, options=OPTIONS).s.values
+                return jnp.stack([_functional(s[i]) for i in self.rows])
+
+            self._jacobians[adaptive] = jax.jacrev(objective)(self.rho)
+        return self._jacobians[adaptive]
 
 
 @pytest.fixture(scope="module", params=["Ez", "Hz"])
@@ -153,16 +186,11 @@ def _functional(s):
 
 def _row_objective(case, rows, adaptive):
     """The S functional summed over the grid ``rows``."""
-    # the uniform reference solves only the rows it is read at
-    problem = case.frozen()
-    if not adaptive:
-        problem = gfem.Driven(
-            frequency=[GRID[i] for i in rows], polarization=case.polarization
-        )
+    problem = case.frozen() if adaptive else case.uniform_problem()
 
     def objective(rho):
         s = gfem.solve(case.model(rho), problem, options=OPTIONS).s.values
-        return sum(_functional(s[k if not adaptive else i]) for k, i in enumerate(rows))
+        return sum(_functional(s[i]) for i in rows)
 
     return objective
 
@@ -171,14 +199,16 @@ def _row_objective(case, rows, adaptive):
 
 
 def test_adaptive_s_matches_the_uniform_sweep(case):
-    # The reduced model is held to the greedy's own tolerance on the field;
-    # S is a bounded linear functional of it (|S| <= 1 on a passive line, port
-    # modes of unit norm), so S differs by at most a small multiple of
-    # adaptive_tolerance: a factor 10 for the conditioning of the functional.
+    # The greedy holds the field's relative error e to adaptive_tolerance. S is
+    # a bilinear functional of the field and its adjoint, stationary at the
+    # exact pair, so its error is second order in e (Driven.sweep documents
+    # this; the 3D gate is tolerance squared too): e^2 times a constant of the
+    # order of |S| <= 1 on a passive line. The gate takes a factor 10 for that
+    # constant, far above the 1e-11 round-off floor of a direct solve.
     diff = np.abs(
         np.asarray(case.adaptive.s.values) - np.asarray(case.uniform.s.values)
     ).max()
-    assert diff <= 10 * ADAPTIVE_TOLERANCE
+    assert diff <= 10 * ADAPTIVE_TOLERANCE**2
     assert case.adaptive.s.frequency == case.uniform.s.frequency
     assert case.adaptive.s.ports == case.uniform.s.ports
 
@@ -192,6 +222,8 @@ def test_sweep_info_reports_what_was_solved(case):
     assert 3 <= len(info.sampled_frequencies) < len(GRID) // 2
     assert sum(info.solved) == len(info.sampled_frequencies)
     assert len(info.solved) == len(GRID)
+    # at most 4 basis vectors per sample: real and imaginary part of the
+    # solution, for each of the two excitations
     assert 0 < info.basis_size <= 4 * len(info.sampled_frequencies)
     assert len(info.sample_errors) == len(info.sampled_frequencies)
     assert "adaptive" in repr(case.adaptive)
@@ -216,7 +248,7 @@ def test_kept_fields_are_reduced_fields_of_the_polarization(case):
 
 
 def test_a_kept_field_at_a_sample_equals_the_uniform_one(case):
-    f = GRID[case.sample_rows[2]]
+    f = GRID[-1]
     for port in ("p1", "p2"):
         got = case.field(case.adaptive, f, port)
         ref = case.field(case.uniform, f, port)
@@ -237,11 +269,14 @@ def test_a_kept_field_at_a_sample_equals_the_uniform_one(case):
 
 
 def test_a_kept_field_off_a_sample_is_within_the_measured_error(case):
-    # The measured field error e (the Case fixture) bounds the error of a
-    # point value up to the field's peak against its point value: a factor 10.
-    assert case.off, "the greedy sampled every probe row"
+    # The greedy stops when its error estimate at the sampled frequencies
+    # stays under adaptive_tolerance for adaptive_memory samples in a row; once
+    # converged that estimate bounds the error between samples, so the
+    # measured field error e (the Case fixture) is at most a factor 10 above
+    # it. e bounds a point value's error up to the field's peak against that
+    # point value: another factor 10.
     for i in case.off:
-        assert 0 < case.error[i] < 1e-1
+        assert 0 < case.error[i] <= 10 * ADAPTIVE_TOLERANCE
         for port in ("p1", "p2"):
             got = case.field(case.adaptive, GRID[i], port)
             ref = case.field(case.uniform, GRID[i], port)
@@ -256,9 +291,7 @@ def test_a_kept_field_off_a_sample_is_within_the_measured_error(case):
 def test_the_gradient_at_a_sample_equals_the_uniform_one(case):
     # At a sample the full solution lies in the reduced basis: the two
     # gradients are the same adjoint of the same matrix, to round-off.
-    row = case.sample_rows[2]
-    grad = jax.grad(_row_objective(case, [row], True))(case.rho)
-    full = jax.grad(_row_objective(case, [row], False))(case.rho)
+    grad, full = case.jacobian(True)[0], case.jacobian(False)[0]
     assert _relative(grad, full) <= GRADIENT
 
 
@@ -284,8 +317,7 @@ def test_a_port_face_design_differentiates_like_the_uniform_sweep(case):
         problem = case.frozen()
         k = row
         if not adaptive:
-            problem = gfem.Driven(frequency=[GRID[row]], polarization=case.polarization)
-            k = 0
+            problem = case.uniform_problem()
 
         def f(e):
             s = gfem.solve(_feed_model(case, e), problem, options=OPTIONS).s.values
@@ -302,26 +334,34 @@ def test_a_port_face_design_differentiates_like_the_uniform_sweep(case):
 
 
 def test_the_gradient_between_samples_follows_the_field_error(case):
-    for i in case.off[:2]:
-        grad = jax.grad(_row_objective(case, [i], True))(case.rho)
-        full = jax.grad(_row_objective(case, [i], False))(case.rho)
+    adaptive, full = case.jacobian(True), case.jacobian(False)
+    for k, i in enumerate(case.rows[1:], start=1):
         # each gradient is the full solve's with the reduced solution in
         # place of the solution: off by about e kappa, kappa >= 1 the
         # conditioning of the gradient in the field; 10 e as in 3D.
-        assert _relative(grad, full) <= 10 * case.error[i]
+        assert _relative(adaptive[k], full[k]) <= 10 * case.error[i]
 
 
-def test_a_finite_difference_of_the_frozen_objective_follows_the_gradient(case):
+def test_a_finite_difference_of_the_frozen_objective_follows_the_gradient(ez_case):
+    # The Hz sign enters only through the port reads, which the carrier test
+    # below and the gradient tests above cover; the difference is run in Ez.
+    #
     # The frozen-sample objective J(rho) solves a basis that moves with rho;
     # the adaptive gradient holds the basis fixed. They differ by the basis'
     # motion, of the order of the field error e times |grad J|, plus the
     # fourth-order difference's own error: truncation h^4 J^(5) / 30 and
     # round-off 1.5 delta / h with delta = SOLVE |J|.
+    case = ez_case
     rows = case.off[:1]
     objective = _row_objective(case, rows, True)
     grad = jax.grad(objective)(case.rho)
-    full = jax.grad(_row_objective(case, rows, False))(case.rho)
+    full = case.jacobian(False)[1]
     d = unit_directions(np.random.default_rng(3), case.rho.shape, 1)[0]
+    # h balances the two: J varies on a scale L >= 1 along the unit direction d
+    # (the permittivity moves by 5 per unit of density, spread over the
+    # pixels), so J^(5) ~ |J| / L^5 and truncation = round-off at
+    # h^5 = 45 SOLVE L^5, h = 1.4e-2 L; 2e-2 is within a factor 2 of it, and
+    # a larger L only lowers the truncation
     h = 2e-2
     fd = derivative(objective, case.rho, d, h)
     # truncation: the difference at 2h has 16 times the error of that at h,
@@ -355,7 +395,7 @@ def test_an_hz_field_takes_its_ports_sign_on_the_cotangent_too(hz_case):
         problem = (
             case.frozen(keep_fields=[f])
             if adaptive
-            else gfem.Driven(frequency=[f], polarization="Hz", keep_fields=[f])
+            else case.uniform_problem(keep_fields=[f])
         )
 
         def j(rho):
@@ -379,7 +419,9 @@ def test_an_hz_field_takes_its_ports_sign_on_the_cotangent_too(hz_case):
 # --- transformations ----------------------------------------------------------------
 
 
-def test_a_jitted_frozen_objective_equals_the_eager_one(case):
+def test_a_jitted_frozen_objective_equals_the_eager_one(ez_case):
+    # the transformation does not depend on the polarization: Ez only
+    case = ez_case
     objective = _row_objective(case, case.off + case.sample_rows[:2], True)
     eager = float(objective(case.rho))
     jitted = float(jax.jit(objective)(case.rho))
@@ -388,7 +430,9 @@ def test_a_jitted_frozen_objective_equals_the_eager_one(case):
     assert jitted == pytest.approx(eager, rel=SOLVE)
 
 
-def test_a_greedy_sweep_cannot_be_differentiated(case):
+def test_a_greedy_sweep_cannot_be_differentiated(ez_case):
+    # the refusal is the sweep's, not the polarization's: Ez only
+    case = ez_case
     problem = case.problem(sweep="adaptive")
 
     def objective(rho):
@@ -397,6 +441,26 @@ def test_a_greedy_sweep_cannot_be_differentiated(case):
 
     with pytest.raises(NotImplementedError, match="frozen sample set"):
         jax.grad(objective)(case.rho)
+
+
+def test_a_field_measurement_differentiates_under_vmap(ez_case):
+    case = ez_case
+    f = GRID[case.sample_rows[2]]
+    problem = case.frozen(keep_fields=[f])
+
+    def objective(rho):
+        result = gfem.solve(case.model(rho), problem, options=OPTIONS)
+        return jnp.sum(jnp.abs(result.e_field(f, "p1").coefficients) ** 2)
+
+    batch = jnp.stack([case.rho, 0.9 * case.rho])
+    together = np.asarray(jax.vmap(jax.grad(objective))(batch))
+    for member, got in zip(batch, together, strict=True):
+        alone = np.asarray(jax.grad(objective)(member))
+        assert np.abs(alone).max() > 0
+        # the same solves, one per member (a sequential host call): only the
+        # summation order of a direct solve differs, a few thousand ulp of a
+        # system conditioned to a few 1e3, below the adjoint's GRADIENT bound
+        assert np.linalg.norm(got - alone) <= GRADIENT * np.linalg.norm(alone)
 
 
 # --- the result file ------------------------------------------------------------------

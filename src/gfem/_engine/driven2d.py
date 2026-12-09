@@ -48,7 +48,7 @@ read, as on a 3D model, from the electric field across each port, along the
 in-plane part of :math:`(1, 1, 1)` as a 3D port's mode is phased: in Ez that
 field is :math:`E_z`, in Hz the tangential :math:`E_t`, whose reflected wave
 has the opposite sign of its :math:`H_z`, so a line port's Hz S is minus its
-:math:`H_z` S, signed by the port's orientation (`hz_signs`). each port's S
+:math:`H_z` S, signed by the port's orientation (`hz_signs`). Each port's S
 equals that of the slab it is the cross-section of.
 
 The adaptive sweep (``sweep="adaptive"``) runs on this same operator and

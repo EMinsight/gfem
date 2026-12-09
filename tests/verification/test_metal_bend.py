@@ -171,7 +171,7 @@ def test_a_blended_bend_dissipates_what_power_flow_says_enters_it(bend):
 BAND_2D = tuple(c / (w * um) for w in np.linspace(1.45, 1.65, 21))
 
 
-def _band_s21(model, grid, density, problem):
+def _band_result(model, grid, density, problem):
     field = gfem.MaterialField.interpolate(
         grid.to_elements(density), CLADDING, GOLD, scheme="index"
     )
@@ -181,19 +181,20 @@ def _band_s21(model, grid, density, problem):
 
 def test_adaptive_sweep_on_the_2d_bend_matches_the_uniform_sweep(bend_2d):
     # The greedy stops when its error estimate of the reduced model is below
-    # adaptive_tolerance; S is a bounded functional of the field (|S21| <= 1
-    # on this passive bend), so it differs from the uniform solve by a small
-    # multiple of that tolerance: a factor 10 for the conditioning of the
-    # functional, as on the 3D line.
+    # adaptive_tolerance (1e-3, relative, of the field). S is a bilinear
+    # functional of the field and its adjoint, so its error is second order
+    # in the field's (as in 3D, where the gate is tolerance squared): e^2 times
+    # a constant of the order of |S21| <= 1 on this passive bend, and the gate
+    # takes a factor 10 for that constant, as on the 2D line.
     model, grid, mirror, _ = bend_2d
     density = jnp.asarray(mirror)
-    uniform = _band_s21(
+    uniform = _band_result(
         model,
         grid,
         density,
         gfem.Driven(frequency=BAND_2D, excite="p1", polarization="Ez"),
     )
-    adaptive = _band_s21(
+    adaptive = _band_result(
         model,
         grid,
         density,
@@ -206,14 +207,14 @@ def test_adaptive_sweep_on_the_2d_bend_matches_the_uniform_sweep(bend_2d):
     assert info.converged
     assert len(info.sampled_frequencies) < len(BAND_2D)
     diff = jnp.abs(adaptive.s["p2", "p1"] - uniform.s["p2", "p1"]).max()
-    assert float(diff) <= 10 * OPTIONS.adaptive_tolerance
+    assert float(diff) <= 10 * OPTIONS.adaptive_tolerance**2
 
 
 def test_band_gradient_at_sample_rows_equals_the_uniform_one_on_the_2d_bend(bend_2d):
     model, grid, mirror, _ = bend_2d
     noise = 0.05 * np.random.default_rng(0).standard_normal(mirror.shape)
     start = jnp.asarray(np.clip(mirror + noise, 0.0, 1.0))
-    greedy = _band_s21(
+    greedy = _band_result(
         model,
         grid,
         start,
@@ -240,7 +241,7 @@ def test_band_gradient_at_sample_rows_equals_the_uniform_one_on_the_2d_bend(bend
 
     def missed(problem):
         def objective(rho):
-            result = _band_s21(model, grid, rho, problem)
+            result = _band_result(model, grid, rho, problem)
             return jnp.mean(1 - jnp.abs(result.s["p2", "p1"][rows]) ** 2)
 
         return objective
