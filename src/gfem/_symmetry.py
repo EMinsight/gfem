@@ -29,6 +29,7 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _is_law_tuple,
     lossy_permittivity,
     principal_tensor,
 )
@@ -652,7 +653,14 @@ def _material_coupling(material: Material, n: int):
         "permeability": principal_tensor(material.mu_r, material.axes),
         "conductivity": principal_tensor(material.conductivity, material.axes),
     }
-    if not isinstance(material.eps_r, PermittivityLaw):
+    if _is_law_tuple(material.eps_r):
+        tensors = {
+            "permittivity": principal_tensor(
+                _entry_placeholders(material.eps_r), material.axes
+            ),
+            **tensors,
+        }
+    elif not isinstance(material.eps_r, PermittivityLaw):
         tensors = {"permittivity": lossy_permittivity(material), **tensors}
     for name, tensor in tensors.items():
         bound = _TENSOR_TOL * np.linalg.norm(tensor)
@@ -660,6 +668,31 @@ def _material_coupling(material: Material, n: int):
             if t != n and abs(tensor[n, t]) > bound:
                 return name, tuple(sorted((n, t)))
     return None
+
+
+def _entry_placeholders(entries: tuple) -> tuple[float, float, float]:
+    """One stand-in number per principal entry of a tensor of laws.
+
+    The mirror check only asks which principal values are equal. Entries that
+    compare equal (the same number, or equal concrete laws) get the same
+    value, any other pair a distinct one; a law that cannot be compared
+    (traced parameters) counts as distinct, the conservative reading.
+    """
+    distinct: list[Any] = []
+    out = []
+    for entry in entries:
+        for k, seen in enumerate(distinct):
+            try:
+                same = bool(entry == seen)
+            except Exception:  # noqa: BLE001 (an array-valued or traced ==)
+                same = False
+            if same:
+                out.append(float(k + 2))
+                break
+        else:
+            distinct.append(entry)
+            out.append(float(len(distinct) + 1))
+    return out[0], out[1], out[2]
 
 
 def _field_coupling(field: MaterialField, n: int):

@@ -7,7 +7,7 @@ import functools
 import itertools
 import warnings
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 import jax
 import jax.numpy as jnp
@@ -508,12 +508,20 @@ def _photoelastic_law_message(owner: str) -> str:
         f"{owner}: a photoelastic_tensor needs a constant eps_r, but eps_r is a "
         "PermittivityLaw, which takes no axes, so the frame of the tensor would "
         "be lost. Give the optical permittivity at the wavelength as a constant "
-        "eps_r, with axes."
+        "eps_r, with axes, or give eps_r as three laws, one per principal axis, "
+        "with axes."
     )
 
 
-def _solid_law_message(owner: str, tensor: str) -> str:
+def _solid_law_message(owner: str, tensor: str, tuple_of_laws: bool = False) -> str:
     """Why a stiffness or piezoelectric tensor cannot sit beside a permittivity law."""
+    if tuple_of_laws:
+        return (
+            f"{owner}: a {tensor} sits beside laws in eps_r, but a solid reads "
+            "the static permittivity as a constant eps_r. Give the acoustic "
+            "problem its own Material with a constant eps_r, and the optical "
+            "one the laws."
+        )
     return (
         f"{owner}: a {tensor} is given in the frame of axes, but eps_r is a "
         "PermittivityLaw, which takes no axes. Give the static permittivity a "
@@ -722,7 +730,10 @@ def _refuse_law_value(prop: _Property, value: Any, owner: str) -> None:
             "susceptibility rather than a permittivity. Give "
             f"eps_r=gfem.PermittivityLaw(eps_inf=..., terms=[{value!r}])."
         )
-    raise ValueError(f"{owner}: {_ANISOTROPIC_LAW}.")
+    raise ValueError(
+        f"{owner}: a permittivity law is not a constant value. Give "
+        "gfem.Material(eps_r=<law>) (or three laws along `axes`) to a region."
+    )
 
 
 def _material_value(prop: _Property, value: Any, owner: str) -> Any:
@@ -1453,9 +1464,10 @@ def inside_fitted_range(frequency_range: tuple[float, float], frequency: float) 
     return lo * (1 - FITTED_EDGE) <= frequency <= hi * (1 + FITTED_EDGE)
 
 
-_ANISOTROPIC_LAW = (
-    "anisotropic dispersive materials are not supported: a permittivity law "
-    "is isotropic, beside one scalar mu_r and conductivity and no axes"
+_LAW_AXES = (
+    "a scalar permittivity law is isotropic, so `axes` means nothing: give "
+    "eps_r as three laws or numbers, one per principal axis, to use axes, or "
+    "leave axes as None"
 )
 
 
@@ -1504,15 +1516,57 @@ def _is_law(value: Any) -> bool:
     return isinstance(value, (tuple, list)) and any(_is_law(v) for v in value)
 
 
+def _is_law_tuple(value: Any) -> TypeGuard[tuple[Any, Any, Any]]:
+    """Whether ``value`` is a sequence of principal values holding a law."""
+    return isinstance(value, (tuple, list)) and _is_law(value)
+
+
+def _law_entries(value: Any, owner: str) -> tuple[Any, ...]:
+    """The checked principal entries of a tensor of laws: laws and floats."""
+    if len(value) != 3:
+        raise ValueError(
+            f"{owner}: eps_r holding a permittivity law takes three principal "
+            f"values (laws or numbers, along `axes`), got {len(value)}."
+        )
+    entries = []
+    for k, entry in enumerate(value):
+        if isinstance(entry, PermittivityLaw):
+            entries.append(entry)
+        elif isinstance(entry, _DispersionTerm):
+            raise TypeError(
+                f"{owner}: eps_r[{k}] is a bare {type(entry).__name__} term, a "
+                "susceptibility rather than a permittivity. Give "
+                f"gfem.PermittivityLaw(eps_inf=..., terms=[{entry!r}]) there."
+            )
+        elif isinstance(entry, (tuple, list, np.ndarray)):
+            raise ValueError(  # noqa: TRY004
+                f"{owner}: eps_r is a matrix holding a permittivity law, but a "
+                "law has no off-diagonal entries. Give the three principal "
+                "values (laws or numbers) along `axes`."
+            )
+        else:
+            entries.append(_material_value(PROPERTIES[0], entry, owner))
+    return tuple(entries)
+
+
 def _law_material_values(material: Material, owner: str) -> dict[str, Any]:
-    """The checked values of a `Material` whose ``eps_r`` is a law."""
-    if material.axes is not None:
-        raise ValueError(f"{owner}: {_ANISOTROPIC_LAW}; leave axes as None.")
-    values: dict[str, Any] = {"eps_r": material.eps_r}
+    """The checked values of a `Material` whose ``eps_r`` is a law or laws."""
+    tensor_of_laws = _is_law_tuple(material.eps_r)
+    if tensor_of_laws:
+        values: dict[str, Any] = {"eps_r": _law_entries(material.eps_r, owner)}
+    else:
+        if material.axes is not None:
+            raise ValueError(f"{owner}: {_LAW_AXES}.")
+        values = {"eps_r": material.eps_r}
     for p in PROPERTIES[1:]:
         value = _material_value(p, getattr(material, p.name), owner)
         if p.may_be_tensor and isinstance(value, (tuple, np.ndarray)):
-            raise ValueError(f"{owner}: {_ANISOTROPIC_LAW}; {p.name} is a tensor.")
+            raise ValueError(
+                f"{owner}: {p.name} must be one value beside a permittivity "
+                "law: a per-axis mu_r or conductivity is not supported with "
+                "one. Give one value, or solve the magnetic or conducting "
+                "part without the law."
+            )
         values[p.name] = value
     if values["tan_delta"] != 0:
         raise ValueError(
@@ -1523,6 +1577,37 @@ def _law_material_values(material: Material, owner: str) -> dict[str, Any]:
             "Lorentz damping term."
         )
     return values
+
+
+def _init_law(
+    material: Material, owner: str, tensor: Any, photoelastic: Any, solid: str | None
+) -> None:
+    """Check and store a `Material` whose ``eps_r`` is a law or a tensor of laws."""
+    if isinstance(material.eps_r, PermittivityLaw):
+        if tensor is not None:
+            raise ValueError(_eo_law_message(owner))
+        if photoelastic is not None:
+            raise ValueError(_photoelastic_law_message(owner))
+        if solid is not None:
+            raise ValueError(_solid_law_message(owner, solid))
+    elif solid is not None:
+        raise ValueError(_solid_law_message(owner, solid, tuple_of_laws=True))
+    for name, value in _law_material_values(material, owner).items():
+        object.__setattr__(material, name, value)
+    if material.axes is not None:
+        axes = _axes(material.axes, owner)
+        for crystal in (
+            "electro_optic_tensor",
+            "photoelastic_tensor",
+            "second_order_nonlinear_tensor",
+        ):
+            if getattr(material, crystal) is not None:
+                _check_right_handed(axes, owner, crystal)
+                break
+        object.__setattr__(material, "axes", axes)
+    _check_raman(material, owner)
+    _check_mobility(material, owner)
+    _check_anisotropy(material, owner)
 
 
 @_renamed_density
@@ -1549,6 +1634,16 @@ class Material:
     (\varepsilon_0 \omega)]`, isotropic, with `tan_delta`
     0 (the law carries the dielectric loss), one `mu_r` and one
     `conductivity`, and no `axes`.
+
+    A dispersive crystal gives `eps_r` as three principal values along
+    `axes` (the global frame if ``None``), each a `PermittivityLaw` or a
+    positive number, for example ``(law_o, law_o, law_e)``; at least one is
+    a law. A tuple of laws stays anisotropic even when its laws are equal
+    (the isotropic form is the one law). An `electro_optic_tensor` or a
+    `photoelastic_tensor` may sit beside it, in the frame of `axes`; the
+    material is refused with a matrix holding a law, a bare term entry, a
+    nonzero `tan_delta`, a tensor `mu_r` or `conductivity`, a `stiffness`,
+    `piezoelectric_tensor` or `nonlinear_anisotropy`.
 
     Anisotropic values are real symmetric tensors that share one set of
     principal axes; non-symmetric (gyrotropic) tensors are not supported. A
@@ -1706,7 +1801,8 @@ class Material:
             (an odd-rank tensor changes sign under a reflection) and `eps_r`
             is the crystal's optical permittivity. A `PermittivityLaw` is
             accepted (the tensor is then in the global frame, since a law
-            takes no `axes`). Read by `gfem.three_wave_coupling` and
+            takes no `axes`), as is a tuple of laws (the frame of `axes`).
+            Read by `gfem.three_wave_coupling` and
             `gfem.second_harmonic` only, never by a solve. ``None``: no
             second-order nonlinearity.
         name: A free-form label (for example ``"silicon"``), shown in reprs.
@@ -1719,7 +1815,9 @@ class Material:
             not supported), a matrix is given with `axes` or beside three
             principal values, or the matrices do not share principal axes;
             beside a `PermittivityLaw`, a nonzero `tan_delta`, `axes`, or a
-            tensor `mu_r` or `conductivity`; a law or term as `mu_r` (only
+            tensor `mu_r` or `conductivity`; a tuple of laws that is not
+            three entries, holds a matrix or a bare term, or sits beside a
+            `stiffness`; a law or term as `mu_r` (only
             eps_r depends on frequency); a thermal property <= 0; a
             thermal property, `thermo_optic_coefficient` or `nonlinear_index`
             that is not one real number; a `two_photon_absorption` < 0; a
@@ -1767,7 +1865,9 @@ class Material:
             differentiable: the law is a pytree.
     """
 
-    eps_r: float | tuple[float, float, float] | PermittivityLaw = 1.0
+    eps_r: (
+        float | tuple[float, float, float] | PermittivityLaw | tuple[Any, Any, Any]
+    ) = 1.0
     mu_r: float | tuple[float, float, float] = 1.0
     tan_delta: float | tuple[float, float, float] = 0.0
     conductivity: float | tuple[float, float, float] = 0.0
@@ -1828,18 +1928,8 @@ class Material:
         )
         # a piezoelectric tensor comes with a stiffness, which names the frame
         solid = None if stiffness is None else "stiffness"
-        if isinstance(self.eps_r, PermittivityLaw):
-            if tensor is not None:
-                raise ValueError(_eo_law_message(owner))
-            if photoelastic is not None:
-                raise ValueError(_photoelastic_law_message(owner))
-            if solid is not None:
-                raise ValueError(_solid_law_message(owner, solid))
-            for name, value in _law_material_values(self, owner).items():
-                object.__setattr__(self, name, value)
-            _check_raman(self, owner)
-            _check_mobility(self, owner)
-            _check_anisotropy(self, owner)
+        if isinstance(self.eps_r, PermittivityLaw) or _is_law_tuple(self.eps_r):
+            _init_law(self, owner, tensor, photoelastic, solid)
             return
         values = {
             p.name: _material_value(p, getattr(self, p.name), owner) for p in PROPERTIES
@@ -1929,6 +2019,13 @@ def _check_anisotropy(material: Material, owner: str) -> None:
             "would be lost. Give the optical permittivity at the wavelength as a "
             "constant eps_r, with axes."
         )
+    if _is_law_tuple(material.eps_r):
+        raise ValueError(
+            f"{owner}: nonlinear_anisotropy is the cubic form, for a crystal "
+            "that is optically isotropic, but eps_r holds a permittivity law "
+            "per principal axis. Give the optical permittivity at the "
+            "wavelength as one constant eps_r, with axes."
+        )
     if not material.isotropic:
         raise ValueError(
             f"{owner}: nonlinear_anisotropy is the cubic form, for a crystal "
@@ -2013,7 +2110,8 @@ def _eo_law_message(owner: str) -> str:
         f"{owner}: an electro_optic_tensor needs a constant eps_r, but "
         "eps_r is a PermittivityLaw, which takes no axes, so the frame "
         "of the tensor would be lost. Give the optical permittivity "
-        "at the wavelength as a constant eps_r, with axes."
+        "at the wavelength as a constant eps_r, with axes, or give eps_r as "
+        "three laws, one per principal axis, with axes."
     )
 
 
@@ -2080,14 +2178,22 @@ def _check_crystal_frame(
 
 
 def _flatten_material_with_keys(m: Material) -> tuple[tuple, tuple]:
-    """A law material's only child is its law; a constant material has none.
+    """A law material's only child is its law (or its tuple of laws).
 
     A constant material's every field is static aux data, as when `Material`
-    was registered static, so existing models keep their leaves.
+    was registered static, so existing models keep their leaves. A tensor of
+    laws is one child, the tuple of its entries with ``None`` (no leaf) where
+    an entry is a number: the numbers sit in the aux data, and each law's
+    leaves are keyed ``eps_r[k]``.
     """
     if isinstance(m.eps_r, PermittivityLaw):
         kids = ((jax.tree_util.GetAttrKey("eps_r"), m.eps_r),)
         return kids, (True, *(getattr(m, n) for n in _MATERIAL_STATICS))
+    if _is_law_tuple(m.eps_r):
+        laws = tuple(e if isinstance(e, PermittivityLaw) else None for e in m.eps_r)
+        numbers = tuple(None if isinstance(e, PermittivityLaw) else e for e in m.eps_r)
+        kids = ((jax.tree_util.GetAttrKey("eps_r"), laws),)
+        return kids, (numbers, *(getattr(m, n) for n in _MATERIAL_STATICS))
     return (), (False, *(getattr(m, n) for n in _MATERIAL_FIELDS))
 
 
@@ -2099,12 +2205,18 @@ def _flatten_material(m: Material) -> tuple[tuple, tuple]:
 def _unflatten_material(aux: tuple, kids: Any) -> Material:
     m = object.__new__(Material)
     has_law, *statics = aux
-    names = _MATERIAL_STATICS if has_law else _MATERIAL_FIELDS
+    names = _MATERIAL_STATICS if has_law is not False else _MATERIAL_FIELDS
     for n, v in zip(names, statics, strict=True):
         object.__setattr__(m, n, v)
-    if has_law:
+    if has_law is True:
         (law,) = kids
         object.__setattr__(m, "eps_r", law)
+    elif has_law is not False:
+        (laws,) = kids
+        entries = tuple(
+            n if law is None else law for law, n in zip(laws, has_law, strict=True)
+        )
+        object.__setattr__(m, "eps_r", entries)
     return m
 
 
@@ -2276,10 +2388,8 @@ def check_field_values(materials: Mapping[str, Any]) -> None:
             named; the same for a permittivity law's parameters.
     """
     for region, material in materials.items():
-        if isinstance(material, Material) and isinstance(
-            material.eps_r, PermittivityLaw
-        ):
-            _check_law(region, material.eps_r)
+        if isinstance(material, Material):
+            _check_laws(region, material.eps_r)
         if not isinstance(material, MaterialField):
             continue
         for name in (*PROPERTY_NAMES, *_FIELD_TENSORS, "blend"):
@@ -2305,19 +2415,31 @@ def check_field_values(materials: Mapping[str, Any]) -> None:
                 ) from None
 
 
-def _check_law(region: str, law: PermittivityLaw) -> None:
+def _check_laws(region: str, eps_r: Any) -> None:
+    """`_check_law` on a permittivity law, or on each law of a tensor of laws."""
+    if isinstance(eps_r, PermittivityLaw):
+        _check_law(region, eps_r)
+    elif _is_law_tuple(eps_r):
+        for k, entry in enumerate(eps_r):
+            if isinstance(entry, PermittivityLaw):
+                _check_law(region, entry, k)
+
+
+def _check_law(region: str, law: PermittivityLaw, axis: int | None = None) -> None:
     """Rerun a law's construction checks on its concrete values.
 
     A law built under a JAX transformation skipped them: each term and the
     law are rebuilt with `dataclasses.replace`, and the constructor's error
-    is raised with the region named.
+    is raised with the region named (and the principal axis ``axis`` of a
+    tensor of laws).
     """
+    where = f"region {region!r}" if axis is None else f"region {region!r}, axis {axis}"
     try:
         terms = [dataclasses.replace(t) for t in law.terms]
         dataclasses.replace(law, terms=terms)
     except ValueError as err:
         raise ValueError(
-            f"{err} (region {region!r}; the permittivity law was computed under "
+            f"{err} ({where}; the permittivity law was computed under "
             "a JAX transformation, so it is checked at solve time. Keep its "
             "parameters in range, e.g. through a positive parametrization.)"
         ) from None
