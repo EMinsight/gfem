@@ -48,11 +48,11 @@ for _ in range(20):
 ```
 
 - With the samples frozen the objective is a smooth function of the design.
-  If the samples were chosen again at every iteration, a small design step
-  could change them. The objective would then jump by about the sweep
-  tolerance, which confuses line searches.
-- Under `jax.grad`, `jax.jit` or `jax.vmap`, `result.sweep` gives the frozen
-  `sampled_frequencies` and the `solved` mask. `sample_errors`, `converged`
+  Samples chosen again at every iteration could change with a small design
+  step and make the objective jump by about the sweep tolerance, which
+  confuses line searches.
+- Under a transform, `result.sweep` gives the frozen `sampled_frequencies` and
+  the `solved` mask. `sample_errors`, `converged`
   and `basis_size` are `None`, since they are known only after the solve; read
   them from the solve outside the gradient.
 
@@ -81,24 +81,20 @@ for _ in range(20):
   the sample frequencies. For a tighter gradient between samples, re-sample
   with a tight tolerance (next section).
 
-The backward pass (the part of `jax.grad` that runs after the solve) solves
-no full-size system and keeps no solver. It solves one small reduced adjoint
-per frequency, then a few element-wise integrals: at most one per basis vector
-and material term, however many frequencies the grid has. Each port that is
-not excited adds one right-hand side per sample to
-the sweep, which keeps the gradient exact at the samples. An adaptive sweep
-with `Driven(excite=...)` therefore solves as many right-hand sides per
-sample as one that excites every port; these run in every adaptive solve,
-under `jax.grad` or not, so a value does not depend on whether its gradient
-is taken.
+The backward pass solves no full-size system and keeps no solver. It solves
+one small reduced adjoint per frequency, then a few element-wise integrals: at
+most one per basis vector and material term, however many frequencies the grid
+has. Each port that is not excited adds one right-hand side per sample to the
+sweep, which keeps the gradient exact at the samples. These run in every
+adaptive solve, under `jax.grad` or not, so a value does not depend on whether
+its gradient is taken.
 
 A design at a wave port's face (the material of a region that touches it) moves
 the port's mode too. The backward then also differentiates each row's mode
 exactly, on the traces of the reduced solution and adjoint, for every row whose
 outputs have a cotangent; it holds the basis and the samples like the rest, so
-the gradient is exact at the samples. The mode's 2D factors are built during the
-backward and freed after it. It adds, at each frequency whose output the
-objective reads, a small 2D solve per port mode on that face; on a long
+the gradient is exact at the samples. It adds, at each frequency whose output
+the objective reads, a small 2D solve per port mode on that face; on a long
 broadband grid this can cost as much as a few full factorizations.
 
 ## Re-sample with a tight tolerance
@@ -125,15 +121,10 @@ problem = gfem.Driven(
 
 ## On a 2D model
 
-The call is the same: `sweep="adaptive"`, then `samples=` for gradients. The
-kept Hz fields are in `result.h_fields`. A line port's mode is swept per
-frequency, as a surface port's is. A 2D model takes no incident field.
-
-A 2D solve is cheap, so the forward sweep gains less than in 3D; the
-gradient gains most, with one adjoint per sample rather than per frequency.
-A broad band on a domain many wavelengths across can need more samples than
-the default `adaptive_max_samples`: if `result.sweep.converged` is false,
-raise it or sweep uniformly.
+The same calls work; kept Hz fields are in `result.h_fields`. A 2D solve is
+cheap, so the gain is mostly in the gradient. A broad band on a domain many
+wavelengths across can need more samples than `adaptive_max_samples`: if
+`result.sweep.converged` is false, raise it or sweep uniformly.
 
 ## Check your results
 
