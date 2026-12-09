@@ -1084,9 +1084,7 @@ class Model:
             args["boundaries"] = tuple(
                 b
                 for b in _as_tuple(changes["boundaries"], "boundaries")
-                if not any(
-                    type(b) is type(w) and b.surface == w.surface for w in derived
-                )
+                if b not in derived
             )
         if "excluded" not in changes:
             args["excluded"] = dict(zip(_PHYSICS, self._excluded_by, strict=True))
