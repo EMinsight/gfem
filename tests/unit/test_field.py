@@ -149,6 +149,89 @@ def test_potential_has_no_magnetic_field(cap):
         cap.potential["top"].b()
 
 
+def _centre_column(stack, z_um):
+    """Points on the stack's vertical axis at heights ``z_um``, in m."""
+    nodes = np.asarray(stack.mesh.nodes)
+    x, y = (nodes[:, :2].min(axis=0) + nodes[:, :2].max(axis=0)) / 2
+    return np.column_stack([np.full(len(z_um), x), np.full(len(z_um), y), z_um * 1e-6])
+
+
+def test_e_is_minus_the_gradient_of_the_potential_in_volts_per_metre(cap, stack):
+    v = cap.potential["top"]
+    e = v.e()
+    assert (e.quantity, e.unit, e.space, e.order) == ("E", "V/m", "hcurl", 2)
+    assert e.support == v.support
+    assert e.omega is None
+    # 1 V across the 0.25 um nitride, nothing in the oxide below it
+    values = np.asarray(e.at(_centre_column(stack, np.array([0.2, 0.4, 0.6, 0.7]))))
+    expected = np.zeros((4, 3))
+    expected[2:, 2] = -1 / 0.25e-6
+    np.testing.assert_allclose(values, expected, atol=1e-6 / 0.25e-6)
+
+
+@pytest.mark.parametrize("order", [1, 2, 3])
+def test_e_is_exact_on_the_discrete_potential(stack, order):
+    # A generic potential of each order against its gradient read at points.
+    from gfem._probe import gradient_at
+
+    cap = gfem.solve(
+        stack,
+        gfem.Electrostatic(terminals={"top": "top"}, ground="bottom"),
+        options=gfem.SolverOptions(order=order),
+    )
+    v = cap.potential["top"]
+    rng = np.random.default_rng(order)
+    v = _like(v, coefficients=rng.standard_normal(v.coefficients.shape))
+    points = _centre_column(stack, np.array([0.13, 0.31, 0.57, 0.66]))
+    points[:, :2] += rng.uniform(-0.4e-6, 0.4e-6, (4, 2))
+    np.testing.assert_allclose(
+        v.e().at(points), -np.asarray(gradient_at(v, points)), rtol=1e-9, atol=1e-6
+    )
+
+
+def test_e_is_differentiable_and_jittable(cap):
+    v = cap.potential["top"]
+    eager = v.e().coefficients
+    jitted = jax.jit(lambda f: f.e().coefficients)(v)
+    np.testing.assert_allclose(jitted, eager, rtol=1e-14)
+
+    def energy(scale):
+        e = _like(v, coefficients=scale * v.coefficients).e()
+        return (e.coefficients**2).sum()
+
+    # quadratic in the potential
+    np.testing.assert_allclose(jax.grad(energy)(1.5), 2 * energy(1.5) / 1.5, rtol=1e-12)
+
+
+def test_e_reads_nan_inside_excluded_metal():
+    mesh = gfem.Mesh.from_gmsh(DATA / "two_box_msh41.msh")
+    model = gfem.Model(
+        mesh,
+        materials={"sub": gfem.Material(eps_r=11.7), "air": gfem.Material()},
+        excluded=(gfem.enclosed_by("metal_xy", "metal_z"),),
+    )
+    problem = gfem.Electrostatic(
+        terminals={"metal": ["metal_xy", "metal_z"]}, ground="sub__None"
+    )
+    v = gfem.solve(model, problem, options=gfem.SolverOptions(order=1)).potential[
+        "metal"
+    ]
+    e = v.e()
+    assert e.support == v.support
+    # a plane through the metal block, which lies between z = 0.4 and 0.6 um
+    grid = np.linspace(0.0, 2e-6, 11)[1:-1]
+    e_sample = gfem.sample(e, x=grid, y=grid, z=0.5e-6, component="magnitude")
+    v_sample = gfem.sample(v, x=grid, y=grid, z=0.5e-6)
+    metal = np.isnan(np.asarray(v_sample.values))
+    assert 0 < metal.sum() < metal.size
+    np.testing.assert_array_equal(np.isnan(np.asarray(e_sample.values)), metal)
+
+
+def test_only_a_potential_has_an_electric_field(e_field):
+    with pytest.raises(ValueError, match="quantity 'V' in H1"):
+        e_field.e()
+
+
 def test_export_under_jit_raises_with_the_remedy(cap):
     v = cap.potential["top"]
     with pytest.raises(TypeError, match="outside the transformed"):

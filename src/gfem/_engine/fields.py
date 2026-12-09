@@ -725,10 +725,10 @@ def _gather_sample(
     return tets[in_order], {k: ordered(v) for k, v in gathered.items()}
 
 
-# --- curl ------------------------------------------------------------------------
+# --- curl and gradient -------------------------------------------------------------
 
-_CURLS: collections.OrderedDict[tuple, tuple] = collections.OrderedDict()
-_MAX_CURLS = 4
+_DERIVATIVES: collections.OrderedDict[tuple, tuple] = collections.OrderedDict()
+_MAX_DERIVATIVES = 4
 
 
 def curl_matrix(field: Field) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
@@ -747,6 +747,28 @@ def curl_matrix(field: Field) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
     Returns:
         ``(rows, cols, values, n_rows)`` of the sparse matrix.
     """
+    return _derivative_matrix(field, "hcurl", "hdiv", max(field.order - 1, 0), ngs.curl)
+
+
+def gradient_matrix(field: Field) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """The map from H1 coefficients to the H(curl) coefficients of the gradient.
+
+    Exact: first-kind Nédélec of order ``p`` (``type1``, whose orders 0 and 1
+    are both the lowest) contains the gradient of H1 of order ``p``. The gradient
+    transforms with the covariant Piola map, as H(curl) does, so for affine
+    elements the map depends only on the mesh topology, as `curl_matrix` does;
+    the same holds across ranks.
+
+    Returns:
+        ``(rows, cols, values, n_rows)`` of the sparse matrix.
+    """
+    return _derivative_matrix(field, "h1", "hcurl", field.order, ngs.grad)
+
+
+def _derivative_matrix(
+    field: Field, space: str, target: str, order: int, derivative: Any
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """The sparse map of ``derivative`` from the field's space into ``target``."""
     mesh = field.mesh
     topology = mesh._topology  # noqa: SLF001
     comm = field._communicator  # noqa: SLF001
@@ -755,28 +777,28 @@ def curl_matrix(field: Field) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
         field.support,
         field._excluded,  # noqa: SLF001
         field.order,
+        space,
         _mpi.comm_key(comm),
     )
-    found = _CURLS.get(key)
+    found = _DERIVATIVES.get(key)
     if found is not None and found[0] is topology:
-        _CURLS.move_to_end(key)
+        _DERIVATIVES.move_to_end(key)
         return found[1]
     still = Mesh(mesh.imported_nodes, topology)
     support, excluded = field.support, field._excluded  # noqa: SLF001
-    order = max(field.order - 1, 0)
-    _, hcurl, _ = fe_space(still, support, excluded, "hcurl", field.order, comm=comm)
-    width = dof_shape(still, support, excluded, "hcurl", field.order, comm=comm)[0]
-    _check_size(field, hcurl, width)
-    _, hdiv, _ = fe_space(still, support, excluded, "hdiv", order, comm=comm)
+    _, source, _ = fe_space(still, support, excluded, space, field.order, comm=comm)
+    width = dof_shape(still, support, excluded, space, field.order, comm=comm)[0]
+    _check_size(field, source, width)
+    _, image, _ = fe_space(still, support, excluded, target, order, comm=comm)
     op = ngs.ConvertOperator(
-        spacea=hcurl, spaceb=hdiv, trial_proxy=ngs.curl(hcurl.TrialFunction())
+        spacea=source, spaceb=image, trial_proxy=derivative(source.TrialFunction())
     )
     rows, cols, values = (op if comm is None else op.local_mat).COO()
     rows = np.asarray(rows, dtype=np.int64)
     cols = np.asarray(cols, dtype=np.int64)
     values = np.asarray(values, dtype=float)
     if comm is not None:
-        values = values * _holders(hdiv)[rows]
+        values = values * _holders(image)[rows]
         if rows.size == 0:
             # A rank with no entry would read no coefficient and no cotangent, and
             # under jit JAX drops a callback whose outputs go unread on that rank
@@ -787,11 +809,11 @@ def curl_matrix(field: Field) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
         rows,
         cols,
         values,
-        dof_shape(still, support, excluded, "hdiv", order, comm=comm)[0],
+        dof_shape(still, support, excluded, target, order, comm=comm)[0],
     )
-    _CURLS[key] = (topology, matrix)
-    while len(_CURLS) > _MAX_CURLS:
-        _CURLS.popitem(last=False)
+    _DERIVATIVES[key] = (topology, matrix)
+    while len(_DERIVATIVES) > _MAX_DERIVATIVES:
+        _DERIVATIVES.popitem(last=False)
     return matrix
 
 

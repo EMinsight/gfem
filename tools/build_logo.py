@@ -72,8 +72,8 @@ GROUND = "#ffffff"
 OG_SIZE = (1280, 640)
 OG_SAFE_WIDTH = 1100  # inside the 1222 px a 1.91:1 crop keeps
 OG_HEADLINE = (
-    "Gradients of full-wave FEM results with respect to your geometry and materials, "
-    "in Python."
+    "Gradients of full-wave FEM results with respect to geometry and materials, "
+    "coupled to the heat, charge and strain that tune them."
 )
 
 
@@ -267,13 +267,16 @@ class Typesetter:
             x += pos.x_advance
         return pen.getCommands()
 
-    def balance(self, text):
-        """Split ``text`` into the two lines whose longer line is shortest."""
+    def balance(self, text, n=2):
+        """Split ``text`` into the ``n`` lines whose longest line is shortest."""
         words = text.split()
+        if n == 1:
+            return [text]
         splits = [
-            (" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))
+            [" ".join(words[:i]), *self.balance(" ".join(words[i:]), n - 1)]
+            for i in range(1, len(words) - n + 2)
         ]
-        return min(splits, key=lambda ab: max(self.width(ab[0]), self.width(ab[1])))
+        return min(splits, key=lambda lines: max(map(self.width, lines)))
 
 
 # --- svg and png ------------------------------------------------------------
@@ -388,11 +391,14 @@ def social_card(lockup_body, lockup_view, text_font):
     """Return the 1280 x 640 social card SVG: light lockup over the headline."""
     W, H = OG_SIZE
     ts = Typesetter(text_font)
-    lines = ts.balance(OG_HEADLINE)
     size = 40  # headline px
     k_text = size / ts.upem
-    widest = max(ts.width(line) for line in lines) * k_text
-    if widest > OG_SAFE_WIDTH:
+    for n in (2, 3):  # the fewest balanced lines that fit
+        lines = ts.balance(OG_HEADLINE, n)
+        widest = max(ts.width(line) for line in lines) * k_text
+        if widest <= OG_SAFE_WIDTH:
+            break
+    else:
         raise SystemExit(f"headline is {widest:.0f} px wide, over {OG_SAFE_WIDTH}")
     lead = 1.35 * size
     lockup_h = 132  # px

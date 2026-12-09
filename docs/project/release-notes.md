@@ -23,6 +23,9 @@ Periodic surfaces:
 
 Results and files:
 
+- **Static electric field from a potential.** `gfem.Field.e` gives the electric
+  field of an electrostatic potential, exact on the mesh, NaN inside excluded
+  metal, and traceable by `jax.grad` and `jax.jit` ({doc}`../tutorials/modulator`).
 - **Behaviour change: one length unit per plane.** `gfem.plot.field` and
   `gfem.plot.arrows` label both axes of a plane with one SI prefix, the one the
   larger extent asks for, where each axis had chosen its own ({doc}`../recipes/plot-results`).
