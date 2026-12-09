@@ -98,6 +98,7 @@ tutorials/meta-atom
 recipes/incident-fields
 recipes/custom-incident-fields
 recipes/cross-sections
+recipes/symmetry-split
 recipes/multipoles
 recipes/point-dipoles
 recipes/line-and-surface-currents

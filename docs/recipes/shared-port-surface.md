@@ -171,22 +171,12 @@ How gfem itself is checked: {doc}`../verification`.
   the plane with `symmetry_planes=gfem.SymmetryPlane(...)` on the
   {py:obj}`gfem.Model`: the port carries 1 W on the full port, so S, the port
   waves, $Z_{PV}$, `z_ref` and {py:obj}`gfem.characteristic_impedance` are the
-  full device's. A plane with a fixed wall (`"PEC"` or `"PMC"`) must cut each
-  wave port (an edge on it, the port normal parallel to it), or the port is
-  refused. A `"both"` plane splits the device into parity sectors
-  ({doc}`cross-sections`) and takes any wave or lumped port: one it cuts is
-  solved per sector, and `PortModeResult.walls` gives the wall of each plane
-  that cuts it. A port the plane does not cut gets an *image port*, the
-  full device's port on the other side, named `"<port>~<axes>"` (`"out~x"`).
-  Each copy carries 1 W on its own face, `excite` accepts the name, and S has
-  a row and column for it. {py:obj}`gfem.NetworkParameters.renamed` renames
-  it, as in `s.renamed({"out~x": "out_m"})`. A port you name like an image is
-  refused, and so is an image of a port with `kept_modes`. In 2D the image
-  keeps the port's $+z$ arrow. A `voltage_path`,
+  full device's. A `"PEC"` or `"PMC"` plane must cut each wave port (an edge on it,
+  the port normal parallel to it), or it is refused; a `"both"` plane takes any
+  ({doc}`symmetry-split`). A `voltage_path`,
   `current_path` or `polarity` point is given for the full device: a path may
   run across a plane into the image and is folded onto the meshed side with the
-  parity sign. A path that ends on a plane without lying in it is refused: start it
-  off the plane, or extend it across. So is a path lying in a plane that zeroes
+  parity sign. One ending on a plane without lying in it is refused. So is a path lying in a plane that zeroes
   it (a voltage path in a PEC plane, a current path in a PMC plane).
 - **Lossy port lines.** Give every wave port a `voltage_path`, or none: on a
   lossy line the two kinds of waves differ and S is symmetric only between

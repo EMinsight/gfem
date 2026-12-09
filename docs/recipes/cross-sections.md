@@ -266,29 +266,15 @@ the mesh: mesh one side and declare the plane with
 `symmetry_planes=gfem.SymmetryPlane("y", "PMC")` in {py:obj}`gfem.Model`
 (up to three, one per axis). The wall is the one the incident field satisfies
 on the plane: `"PEC"` where its $E$ is normal to it, `"PMC"` where its $E$ is
-tangential. gfem checks the symmetry and refuses, naming the region, when the
-device is not its own mirror image.
+tangential. gfem refuses, naming the region, a device that is not its own mirror image.
 
 {py:obj}`gfem.cross_sections`, {py:obj}`gfem.power_flow`,
 {py:obj}`gfem.dissipated_power` and {py:obj}`gfem.electric_energy` then
 report the full device: a sphere meshed on $y \ge 0$ gives the whole sphere's
 cross sections. A plain {py:obj}`gfem.PEC` or {py:obj}`gfem.PMC` on a mirror
-surface is not recognized and gives $2^{-n}$ of them. Only
+surface gives $2^{-n}$ of them. Wall `"both"` splits the device ({doc}`symmetry-split`). Only
 {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode` and {py:obj}`gfem.PortMode`
 take planes; other problems and {py:obj}`gfem.multipoles` refuse them.
-
-`gfem.SymmetryPlane("y", "both")` splits the device instead: it picks no
-parity, so any drive is allowed, even one that breaks the symmetry. A
-{py:obj}`gfem.Driven` solve runs one solve per parity sector, $2^m$ for $m$
-split planes, each on $1/2^m$ of the volume, and adds them, so S, the port
-waves, `emitted_power`, `port_modes` and `offsets` are the full device's, on
-every Driven path (3D and 2D, uniform and adaptive). Sources are dipoles, line
-currents and surface currents; an incident field or a
-{py:obj}`gfem.PolarizationSource` is refused. The fields are not kept
-(`keep_fields` is refused), and {py:obj}`gfem.Eigenmode` and
-{py:obj}`gfem.PortMode` refuse a split plane. Some split solves refuse traced
-inputs under {py:obj}`jax.grad`; the error says which. Ports are described in
-{doc}`shared-port-surface`.
 
 ## Gradients
 

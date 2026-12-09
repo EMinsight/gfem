@@ -258,11 +258,10 @@ Symmetry plane
   {doc}`recipes/cross-sections`.
 
 Split plane
-  A symmetry plane declared with wall `"both"`: the {term}`model` solves each
-  parity sector on the cut mesh and adds them, so a drive that breaks the
-  symmetry is allowed and every output is the full device's. A port the plane
-  does not cut gets an image port, named `<port>~<axes>`, with its own row and
-  column of S and 1 W on its own face. See {doc}`recipes/cross-sections`.
+  A symmetry plane with wall `"both"`: each parity sector is solved on the cut
+  mesh and the sectors are added, so any drive gives the full device's
+  outputs. An uncut port gets an image port, `<port>~<axes>`. See
+  {doc}`recipes/symmetry-split`.
 
 Unfolded field
   The full device's field rebuilt from a model with symmetry planes by
