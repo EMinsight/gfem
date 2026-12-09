@@ -212,11 +212,6 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
             "A 2D model is solved at normal incidence: leave wave_vector out. "
             f"For oblique or conical incidence, {SLAB}.",
         )
-    if getattr(problem, "sweep", None) == "adaptive":
-        raise _refusal(
-            'The adaptive sweep (sweep="adaptive")',
-            'Solve every frequency with sweep="uniform".',
-        )
     if _moved(model.mesh) and not getattr(problem, "_moves_nodes_2d", False):
         raise _refusal("A mesh whose nodes moved from the imported ones", _GEOMETRY)
     name = type(problem).__name__

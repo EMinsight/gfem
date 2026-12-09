@@ -238,7 +238,7 @@ def solve(
             ``result`` holds the frequencies it solved, ``unsolved`` the
             rest.
         NotImplementedError: On a 2D mesh, an input with no 2D path (the
-            problem type, ``wave_vector``, the adaptive sweep, ``comm``, an
+            problem type, ``wave_vector``, ``comm``, an
             iterative solver, a GPU, moved nodes); the message names the
             remedy.
     """

@@ -25,6 +25,7 @@ identity; the mirror-blended bend holds it too.
 
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -162,3 +163,98 @@ def test_a_blended_bend_dissipates_what_power_flow_says_enters_it(bend):
     entering = -float(gfem.power_flow(field, "design", model=blended))
     assert entering > 1e-3
     assert float(lost["design"]) == pytest.approx(entering, rel=1e-12)
+
+
+# --- the adaptive sweep on the 2D bend -----------------------------------------------
+
+#: 21 wavelengths, 1.45-1.65 um: the gold's law region seeds the greedy.
+BAND_2D = tuple(c / (w * um) for w in np.linspace(1.45, 1.65, 21))
+
+
+def _band_result(model, grid, density, problem):
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(density), CLADDING, GOLD, scheme="index"
+    )
+    result = gfem.solve(model.with_material("design", field), problem, options=OPTIONS)
+    return result
+
+
+def test_adaptive_sweep_on_the_2d_bend_matches_the_uniform_sweep(bend_2d):
+    # The greedy stops when its error estimate of the reduced model is below
+    # adaptive_tolerance (1e-3, relative, of the field). S is a bilinear
+    # functional of the field and its adjoint, so its error is second order
+    # in the field's (as in 3D, where the gate is tolerance squared): e^2 times
+    # a constant of the order of |S21| <= 1 on this passive bend, and the gate
+    # takes a factor 10 for that constant, as on the 2D line.
+    model, grid, mirror, _ = bend_2d
+    density = jnp.asarray(mirror)
+    uniform = _band_result(
+        model,
+        grid,
+        density,
+        gfem.Driven(frequency=BAND_2D, excite="p1", polarization="Ez"),
+    )
+    adaptive = _band_result(
+        model,
+        grid,
+        density,
+        gfem.Driven(
+            frequency=BAND_2D, excite="p1", polarization="Ez", sweep="adaptive"
+        ),
+    )
+    info = adaptive.sweep
+    assert info.kind == "adaptive"
+    assert info.converged
+    assert len(info.sampled_frequencies) < len(BAND_2D)
+    diff = jnp.abs(adaptive.s["p2", "p1"] - uniform.s["p2", "p1"]).max()
+    assert float(diff) <= 10 * OPTIONS.adaptive_tolerance**2
+
+
+def test_band_gradient_at_sample_rows_equals_the_uniform_one_on_the_2d_bend(bend_2d):
+    model, grid, mirror, _ = bend_2d
+    noise = 0.05 * np.random.default_rng(0).standard_normal(mirror.shape)
+    start = jnp.asarray(np.clip(mirror + noise, 0.0, 1.0))
+    greedy = _band_result(
+        model,
+        grid,
+        start,
+        gfem.Driven(
+            frequency=BAND_2D, excite="p1", polarization="Ez", sweep="adaptive"
+        ),
+    )
+    samples = greedy.sweep.sampled_frequencies
+    rows = jnp.asarray([BAND_2D.index(f) for f in samples])
+    frozen = gfem.Driven(
+        frequency=BAND_2D,
+        excite="p1",
+        polarization="Ez",
+        sweep="adaptive",
+        samples=samples,
+    )
+    # the reference sweeps the same grid: a wave port's mode between the
+    # grid's ends comes from the port mode sweep's reduced model, accurate to
+    # SolverOptions.port_mode_tolerance (1e-6 backward error), and that model
+    # depends on the grid. A uniform sweep of the samples alone reads modes
+    # that differ from these by up to 4e-8 in S at the inner samples, which
+    # is no error of the frozen basis.
+    uniform = gfem.Driven(frequency=BAND_2D, excite="p1", polarization="Ez")
+
+    def missed(problem):
+        def objective(rho):
+            result = _band_result(model, grid, rho, problem)
+            return jnp.mean(1 - jnp.abs(result.s["p2", "p1"][rows]) ** 2)
+
+        return objective
+
+    grad = jax.grad(missed(frozen))(start)
+    full = jax.grad(missed(uniform))(start)
+    # At a sample the full solution and the adjoint of S21 lie in the reduced
+    # basis, so both gradients pair the same two fields through the same
+    # matrix and differ by round-off. At every sample the reduced solution
+    # reproduces the full direct solve to 6e-15 relative (the reduced
+    # matrix's condition number is below 20, the full solve's forward error
+    # near 4e-15), the adjoint likewise, and the gradient is first order in
+    # both: about 1e-14. The sum over the elements of each pixel can cancel a
+    # factor 10^2 of that, as on the 2D line, and the gate keeps a factor 10
+    # of margin: 1e-11. Measured 8e-15.
+    assert float(jnp.linalg.norm(grad - full) / jnp.linalg.norm(full)) <= 1e-11

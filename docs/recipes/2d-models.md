@@ -180,12 +180,14 @@ most often the slab:
 - lumped ports, conductor and impedance surfaces, sheet designs;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
-- the adaptive sweep (use `sweep="uniform"`), iterative and GPU solvers,
-  multi-process solves;
+- iterative and GPU solvers, multi-process solves;
 - participations, characteristic impedance, optical force and the heating
   coupling to thermal problems (slab only);
 - mesh refinement, error estimates, moved nodes (change the mesh in gmsh;
   {doc}`piezoelectric-gradient` takes node maps).
+
+`sweep="adaptive"` works on a 2D model, with `samples=` for gradients; see
+{doc}`adaptive-sweep-gradient`.
 
 ## Next
 

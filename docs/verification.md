@@ -137,9 +137,11 @@ model>` ({doc}`recipes/2d-models`).
 | Guide modes on a line port at three wavelengths, Ez and Hz | Symmetric slab guide's closed form | {gfem-test}`tests/verification/test_2d_line_port_modes.py` | Every change |
 | Bend with a uniform design square | The same plane posed as a slab; $\sqrt h$ field scaling | {gfem-test}`tests/verification/test_2d_models.py` | Every change |
 | Gradients by material fields | Central differences; second-order Taylor remainder | {gfem-test}`tests/unit/test_2d_gradients.py` | Every change |
+| Adaptive sweep on a 2D mesh, Ez and Hz | Uniform sweep: S, kept fields, gradients at the samples and between them (field error), Hz port signs on the cotangent | {gfem-test}`tests/unit/test_driven_2d_adaptive.py` | Every change |
 | Gradients by layer-grid pixels at orders 2 and 3 | Central differences | {gfem-test}`tests/unit/test_2d_layer_gradients.py` | Every change |
 | Design reaching a line port, Ez and Hz, lossless and lossy | Finite differences; closed form for a uniform line | {gfem-test}`tests/verification/test_line_port_gradient.py` | Every change |
 | Metal bend through gold's law and the index blend | Finite differences on the 2D model and the slab | {gfem-test}`tests/verification/test_metal_bend.py` | Every change |
+| Adaptive sweep on the metal bend through gold's law | Uniform sweep: S21 over the band; gradient at the sample rows | {gfem-test}`tests/verification/test_metal_bend.py` | Every change |
 | 45° gold mirror, tutorial mesh at order 3 | The 2D model on finer cells, frozen; same gradient direction as the slab | {gfem-test}`tests/reference/test_metal_bend_fine.py` | Before release |
 
 ## Kerr nonlinearity
