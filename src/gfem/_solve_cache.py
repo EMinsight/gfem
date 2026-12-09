@@ -82,7 +82,10 @@ _PLACEMENT = {
 
 
 def solve_key(
-    model: Any, problem: Any, options: SolverOptions
+    model: Any,
+    problem: Any,
+    options: SolverOptions,
+    part: tuple[int, ...] | None = None,
 ) -> tuple[str, dict[str, str | None]]:
     """The solve key of a solve, and the environment it includes.
 
@@ -90,6 +93,9 @@ def solve_key(
         model: The model.
         problem: The problem.
         options: The solver options.
+        part: The character of one sector of a split model: the key of that
+            sector's solve is the split model's key and ``part``. ``None``
+            for an ordinary solve, whose key then has no ``part`` item.
 
     Returns:
         ``(key, env)``: the sha256 as 64 hex characters, and the environment
@@ -107,6 +113,8 @@ def solve_key(
         "env": env,
         "job": _canonical(encoder.encode(job)),
     }
+    if part is not None:
+        doc["part"] = list(part)
     text = json.dumps(doc, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     h = hashlib.sha256(text.encode("ascii"))
     for path in sorted(encoder.arrays):
@@ -719,6 +727,42 @@ class SolveCache:
         self._kept_on = 0
         self._doc: dict[str, Any] | None = None
         self._arrays: dict[str, np.ndarray] = {}
+        self._keyed: tuple[Any, tuple[int, ...]] | None = None
+
+    def sector(self, model: Any, chi: tuple[int, ...]) -> SolveCache:
+        """The cache of one sector of the split ``model``, in the same directory.
+
+        A sector's own model holds private records that the codec does not
+        write, so its entry is keyed by the split model's key and the
+        character ``chi``; the solve of the sector model stores and reads
+        under it.
+        """
+        child = SolveCache(self.directory)
+        child._keyed = (model, chi)
+        return child
+
+    def absorb(
+        self, children: Sequence[SolveCache], model: Any, problem: Any, options: Any
+    ) -> None:
+        """Take the outcome of a split solve's sector caches as this call's.
+
+        A hit only when every sector hit; a bypass when any sector bypassed;
+        a miss otherwise. The key is the split model's own (without a
+        character), and ``solved`` the first sector's solving run.
+        """
+        if not children:
+            return
+        states = {c.status for c in children}
+        if "bypass" in states or None in states:
+            self.status = "bypass"
+            return
+        self.status = "hit" if states == {"hit"} else "miss"
+        if self.status == "hit":
+            self.solved = children[0].solved
+        try:
+            self.key = solve_key(model, problem, options)[0]
+        except _codec.UnencodableError:
+            self.key = None
 
     def report(self) -> dict[str, Any]:
         """The ``cache`` item of a run record: status, key, solving run on a hit."""
@@ -832,7 +876,8 @@ class SolveCache:
             )
             return None
         try:  # first: an input the key cannot encode leaves the directory alone
-            key, self._env = solve_key(model, problem, options)
+            keyed, part = (model, None) if self._keyed is None else self._keyed
+            key, self._env = solve_key(keyed, problem, options, part=part)
         except _codec.UnencodableError as err:
             self._bypass(f"cannot key on {err.path}")
             warnings.warn(

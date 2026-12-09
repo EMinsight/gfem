@@ -2854,10 +2854,12 @@ def _folded_polarity(
             continue
         normal = direction[k]
         kept = (
-            abs(normal) if plane.wall == "PEC" else math.hypot(*np.delete(direction, k))
+            abs(normal)
+            if _symmetry.is_pec(plane)
+            else math.hypot(*np.delete(direction, k))
         )
         kept_what = (
-            "along the normal only" if plane.wall == "PEC" else "tangential only"
+            "along the normal only" if _symmetry.is_pec(plane) else "tangential only"
         )
         if kept <= _POLARITY_PLANE_TOL * np.linalg.norm(direction):
             raise ValueError(

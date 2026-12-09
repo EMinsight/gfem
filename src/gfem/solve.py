@@ -294,6 +294,39 @@ def _solve(
         raise TypeError(
             f"options must be a gfem.SolverOptions, got {type(options).__name__}."
         )
+    from gfem import _split
+
+    if _split.is_split_model(model):
+        # every sector is an ordinary solve of its own: the checks, the cache
+        # lookup and the rule run there
+        return _split.solve_split(
+            model,
+            problem,
+            options=options,
+            comm=comm,
+            adjoint_loads=adjoint_loads,
+            cache=cache,
+        )
+    return _solve_whole(
+        model,
+        problem,
+        options=options,
+        comm=comm,
+        adjoint_loads=adjoint_loads,
+        cache=cache,
+    )
+
+
+def _solve_whole(
+    model: Model,
+    problem: Any,
+    *,
+    options: SolverOptions,
+    comm: Any,
+    adjoint_loads: AdjointLoads | Sequence[DualRequest] | None,
+    cache: SolveCache | None,
+) -> tuple[Any, dict[Any, Any] | None]:
+    """`_solve` of a model whose planes all have a wall (no split plane)."""
     # a launcher's ranks count as several processes: with comm=None the
     # resolved communicator (None on one process) stands in, so the 2D refusal
     # also fires under mpiexec or srun. A given comm= is passed as it is, so

@@ -86,6 +86,7 @@ from gfem._symmetry import (
     check_model,
     derive_walls,
     sorted_planes,
+    split_surfaces,
 )
 from gfem.errors import NonDifferentiableError, RegionNotFoundError
 from gfem.mesh import Mesh
@@ -356,7 +357,10 @@ class Model:
         symmetry_planes: One `SymmetryPlane`, or several (at most one per
             axis): mirror planes of the device. The mesh holds one side;
             electromagnetic `Driven`, `Eigenmode` and `PortMode` solves
-            treat the plane as a PEC or PMC wall. Every other problem
+            treat the plane as a PEC or PMC wall; a plane declared with
+            ``wall="both"`` is split: a `Driven` solve runs every parity
+            sector and adds the answers (the full device's, under any
+            source). Every other problem
             refuses a model with planes (``model.replace(symmetry_planes=())``
             gives the plain model). Stored as a tuple sorted by axis. The
             plane's faces become the surface region ``symmetry_x``,
@@ -410,6 +414,11 @@ class Model:
     _periodic: tuple[Pairing, ...]
     symmetry_planes: tuple[SymmetryPlane, ...]
     _derived_walls: tuple[str, ...]
+    #: A sector model's private records (`gfem._split`), empty on every other
+    #: model: the planes as declared, with the split ones (``"both"``), and the
+    #: wave-port Robin leads borrowed from other sectors.
+    _split: tuple[SymmetryPlane, ...] = ()
+    _robin_leads: tuple = ()
 
     def __init__(
         self,
@@ -807,6 +816,9 @@ class Model:
             if physics_of(item) == physics
             for s in surfaces_of(item)
         }
+        if physics == "em":
+            # a split plane's faces get their wall in each sector
+            named |= split_surfaces(self)
         domain = self._domain_of(physics)
         return tuple(
             s for s in self.mesh.surfaces if s not in named and domain.exterior(s)
@@ -1243,6 +1255,8 @@ class Model:
             self._layers,
             self.symmetry_planes,
             self._derived_walls,
+            self._split,
+            self._robin_leads,
         )
         return children, aux
 
@@ -1254,7 +1268,18 @@ class Model:
     @classmethod
     def tree_unflatten(cls, aux, children) -> Model:
         """JAX pytree protocol (no validation: the structure is unchanged)."""
-        order, excluded_by, domains, periodic, pml, layers, planes, walls = aux
+        (
+            order,
+            excluded_by,
+            domains,
+            periodic,
+            pml,
+            layers,
+            planes,
+            walls,
+            split,
+            leads,
+        ) = aux
         mesh, materials, boundaries, ports, background = children
         new = object.__new__(cls)
         set_ = object.__setattr__
@@ -1272,6 +1297,8 @@ class Model:
         set_(new, "background", background)
         set_(new, "symmetry_planes", planes)
         set_(new, "_derived_walls", walls)
+        set_(new, "_split", split)
+        set_(new, "_robin_leads", leads)
         return new
 
     def __setattr__(self, name: str, value: Any) -> None:

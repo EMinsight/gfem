@@ -342,3 +342,31 @@ def radiation_box_model(mesh, planes=()) -> gfem.Model:
         background=air,
         symmetry_planes=planes,
     )
+
+
+# --- generic points --------------------------------------------------------------
+
+
+def interior_point(mesh, point, *, margin: float = 1e-3) -> int:
+    """The tetrahedron that holds ``point`` strictly inside, asserted unique.
+
+    ``point`` (m) must lie in no face of any tetrahedron, the diagonal faces of
+    a structured mesh included: every barycentric coordinate of the one cell
+    that holds it is at least ``margin``, and no other cell holds it even on its
+    closure. A source there is loaded in one cell, so a split solve and a solve
+    of the full mirrored mesh load the same discrete cell.
+
+    Returns:
+        The index of the tetrahedron.
+    """
+    nodes = np.asarray(mesh.imported_nodes, float)
+    corners = nodes[np.asarray(mesh.tetrahedra)]  # (n, 4, 3)
+    # barycentric coordinates: solve [v1-v0, v2-v0, v3-v0] w = p - v0
+    edges = (corners[:, 1:] - corners[:, :1]).transpose(0, 2, 1)
+    w = np.linalg.solve(edges, (np.asarray(point, float) - corners[:, 0])[..., None])
+    bary = np.concatenate([1.0 - w.sum(axis=1), w[..., 0]], axis=1)
+    closure = np.flatnonzero(bary.min(axis=1) >= -1e-12)
+    assert len(closure) == 1, f"{point!r} lies on a face: {len(closure)} cells hold it"
+    (cell,) = closure
+    assert bary[cell].min() >= margin, f"{point!r} is within {margin} of a face"
+    return int(cell)

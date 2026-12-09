@@ -77,6 +77,7 @@ from gfem._engine.incident import (
 )
 from gfem._engine.sides import selection
 from gfem._materials import MaterialField
+from gfem._symmetry import is_pec
 from gfem._transfer_matrix import PartialWaves, number
 from gfem._truncation import truncation
 from gfem.errors import NonDifferentiableError
@@ -328,7 +329,7 @@ def declared_planes(model: Model) -> tuple[Ground, ...]:
             Ground(
                 point=point,
                 normal=normal,
-                sign=-1 if plane.wall == "PEC" else 1,
+                sign=-1 if is_pec(plane) else 1,
                 kind=plane.wall,
             )
         )
