@@ -379,6 +379,8 @@ def test_v10_the_slab_image_port_is_the_far_port_of_the_mirrored_slab(
     np.testing.assert_allclose(point, (x_far, 0.0), rtol=1e-9, atol=1e-15)
     np.testing.assert_allclose(direction, (0.0, 0.0, 1.0), atol=1e-12)
     if quarter:
-        # the slab's odd mode is even in x-and-y's other sector: the lead's
-        # Robin term is borrowed by the sector without the port
-        assert dict(result.port_modes["p1"].walls) == {"y": "PMC"}
+        # the fundamental mode is even in y: Ez even is a PMC wall, Hz even is
+        # a PEC wall (the electric wall keeps the H field's normal derivative
+        # zero), so the meshed port lives in that y sector
+        wall = "PMC" if polarization == "Ez" else "PEC"
+        assert dict(result.port_modes["p1"].walls) == {"y": wall}

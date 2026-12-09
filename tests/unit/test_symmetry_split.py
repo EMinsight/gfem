@@ -981,9 +981,29 @@ def test_a_port_named_like_an_image_is_refused_at_build(tmp_path):
 
 
 def test_a_kept_modes_port_with_an_image_is_not_implemented(tmp_path):
-    base = _corner_model(tmp_path, (BOTH_X,))
-    ports = gfem.WavePort.kept_modes("sec", "out", 1)
-    model = _model(base.mesh, (BOTH_X,), ports=list(ports))
+    from slab2d import write_slab
+
+    mesh = gfem.Mesh.from_gmsh(
+        write_slab(
+            tmp_path / "half.msh",
+            0.4,
+            0.6,
+            h_core=0.1,
+            h_clad=0.3,
+            length=0.8,
+            n_x=4,
+            mirror_x=True,
+            half_x=True,
+        ),
+        length_unit="um",
+    )
+    plane = gfem.SymmetryPlane("x", "both", position=0.4e-6)
+    model = gfem.Model(
+        mesh,
+        materials={"core": gfem.Material(eps_r=12.0), "clad": gfem.Material(eps_r=2.1)},
+        ports=list(gfem.WavePort.kept_modes("sec", "port1", 1)),
+        symmetry_planes=(plane,),
+    )
     with pytest.raises(NotImplementedError, match=r"kept_modes.*imaged"):
         _symmetry.check_split_ports(model)
 
@@ -997,20 +1017,19 @@ def test_a_port_beside_a_split_plane_is_not_cut_by_it(tmp_path):
 
 def test_image_polarity_reflects_the_point_and_the_direction():
     plane = _symmetry.SymmetryPlane("z", "both", position=2.0)
-    port = gfem.WavePort(
-        "p",
-        "s",
-        polarity=((0.1, 0.2, 0.3), (0.0, 1.0, 1.0)),
-        voltage_path=((0.0, 0.0, 0.5), (0.0, 1.0, 0.5)),
-    )
+    port = gfem.WavePort("p", "s", polarity=((0.1, 0.2, 0.3), (0.0, 1.0, 1.0)))
     image = _split.image_wave_port(port, "p~z", [plane])
     point, direction = image.polarity
     np.testing.assert_allclose(point, (0.1, 0.2, 3.7), rtol=1e-15)
     np.testing.assert_allclose(direction, (0.0, 1.0, -1.0), rtol=1e-15)
-    np.testing.assert_allclose(
-        image.voltage_path, ((0.0, 0.0, 3.5), (0.0, 1.0, 3.5)), rtol=1e-15
-    )
     assert image.name == "p~z"
+    # a voltage path is reflected point by point, its order kept (the points
+    # are one subtraction from the plane: exact to one rounding)
+    path = gfem.WavePort("p", "s", voltage_path=((0.0, 0.0, 0.5), (0.0, 1.0, 0.25)))
+    reflected = _split.image_wave_port(path, "p~z", [plane]).voltage_path
+    np.testing.assert_allclose(
+        reflected, ((0.0, 0.0, 3.5), (0.0, 1.0, 3.75)), rtol=1e-15
+    )
     assert image.surface == "s"
     # a 2D line port's arrow is normal to the plane: R does not turn it
     line = gfem.WavePort("p", "s", polarity=((0.0, 0.0), "+z"))
