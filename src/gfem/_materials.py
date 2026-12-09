@@ -634,18 +634,19 @@ def _bound_error(
     axis: str | None = None,
     *,
     gain: bool = False,
+    field: bool = False,
 ) -> ValueError:
     """The range error; ``axis`` names a principal axis for a tensor value.
 
     A constant ``eps_r`` or ``mu_r`` with a real part <= 0 is a range limit of
     constant materials, not a passivity failure (a lossless metal is passive);
-    ``gain`` is a positive imaginary part of a ``MaterialField`` value.
+    ``gain`` is a positive imaginary part of a complex value, and ``field`` says
+    the value belongs to a ``MaterialField`` (whose remedies differ).
     """
     bound = "> 0" if prop.strict else ">= 0"
     if prop.physics != "em" or prop.name in _NONLINEAR:
         unit = "" if prop.unit == "1" else f" {prop.unit}"
         return ValueError(f"{owner}: {prop.name} must be {bound}{unit}, got {value}.")
-    field = owner.startswith("MaterialField")
     if gain:
         return ValueError(
             f"{owner} is not passive: {prop.name}={value} has a positive "
@@ -748,7 +749,9 @@ def _material_value(prop: _Property, value: Any, owner: str) -> Any:
         and np.isfinite(arr)
         and arr.real <= 0
     ):
-        raise _bound_error(prop, owner, complex(arr))
+        # Im > 0 is a gain whatever the real part, so the metal remedy (a law
+        # that refuses a gain) is never offered for it
+        raise _bound_error(prop, owner, complex(arr), gain=bool(arr.imag > 0))
     if np.iscomplexobj(arr):
         remedy = {
             "eps_r": "; give dielectric loss with tan_delta or conductivity, or a "
@@ -1378,16 +1381,29 @@ class PermittivityLaw:
                 material = gfem.Material(eps_r=eps)
 
         Args:
-            eps_r: The permittivity at ``frequency``: a real or complex number
-                with a real part < 1 and an imaginary part <= 0.
-            frequency: Where ``eps_r`` holds, Hz.
+            eps_r: The permittivity at ``frequency``: a concrete real or complex
+                number (not traced) with a real part < 1 and an imaginary part
+                <= 0.
+            frequency: Where ``eps_r`` holds, Hz; it may be traced.
 
         Raises:
+            NonDifferentiableError: ``eps_r`` is computed inside ``jax.grad``,
+                ``jax.jit`` or ``jax.vmap``; build the `Drude` term from a
+                traced plasma frequency and damping instead.
             ValueError: ``eps_r`` is not a finite number, has a real part
                 >= 1 (a dielectric is a constant ``eps_r``) or a positive
                 imaginary part, or ``frequency`` is not > 0.
         """
         owner = "PermittivityLaw.drude"
+        if is_traced(eps_r):
+            raise NonDifferentiableError(
+                f"{owner}: eps_r is computed inside jax.grad, jax.jit or "
+                "jax.vmap, but it must be a concrete number. To differentiate "
+                "through the metal, build gfem.PermittivityLaw(eps_inf=1, "
+                "terms=[Drude(plasma_frequency=..., damping=...)]) from a "
+                "traced plasma frequency and damping; a traced frequency is "
+                "supported here."
+            )
         arr = np.asarray(eps_r)
         if arr.dtype.kind not in "iufc" or arr.ndim != 0 or not np.isfinite(arr):
             raise ValueError(f"{owner}: eps_r must be a finite number, got {eps_r!r}.")
@@ -1397,7 +1413,7 @@ class PermittivityLaw:
             raise ValueError(
                 f"{owner}: eps_r={eps_r} has a real part >= 1, which one Drude "
                 "term over eps_inf = 1 does not reach; a dielectric is a "
-                "constant eps_r=<number>."
+                "constant eps_r=<number>, with its loss given as tan_delta."
             )
         if eps.imag > 0:
             raise ValueError(
@@ -1411,6 +1427,7 @@ class PermittivityLaw:
             terms=(
                 Drude(
                     plasma_frequency=f * abs(1.0 - eps) / float(np.sqrt(a)),
+                    # + 0.0 turns a signed zero (-0.0 from eps.imag = 0) into +0.0
                     damping=-f * eps.imag / a + 0.0,
                 ),
             ),
@@ -2190,12 +2207,10 @@ def _check_field_values(prop: _Property, arr: np.ndarray) -> None:
     if bad.any():
         k = int(np.flatnonzero(bad.reshape(-1))[0])
         first = arr.reshape(-1)[k]
-        # a real part out of range is reported first; a gain only beside a good one
+        # a gain is reported as one whatever its real part, so the metal remedy
+        # (a law that refuses a gain) is never offered for it
         raise _bound_error(
-            prop,
-            "MaterialField",
-            first,
-            gain=bool(gain.reshape(-1)[k] and real.reshape(-1)[k] > 0),
+            prop, "MaterialField", first, gain=bool(gain.reshape(-1)[k]), field=True
         )
 
 

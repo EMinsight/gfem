@@ -519,6 +519,21 @@ def test_a_constant_metal_is_refused_with_the_law_that_replaces_it():
     )
 
 
+def test_a_gain_is_a_gain_whatever_its_real_part():
+    # Im > 0 gets the gain text even beside Re <= 0, so the drude remedy is
+    # never offered for a value that drude itself refuses.
+    gain = (
+        "{o} is not passive: eps_r=(-20+1.5j) has a positive imaginary part, "
+        "a gain; under e^{{+iωt}} a lossy eps_r has Im eps_r <= 0 (see "
+        "gfem.conventions)."
+    )
+    assert _message(eps_r=-20 + 1.5j) == gain.format(o="Material")
+    assert _message(eps_r=-20 + 1.5j, name="gold") == gain.format(o="Material 'gold'")
+    with pytest.raises(ValueError) as err:
+        gfem.MaterialField(eps_r=np.array([-20 + 1.5j]))
+    assert str(err.value) == gain.format(o="MaterialField")
+
+
 def test_the_remedy_the_refusal_names_runs():
     text = _message(eps_r=-20)
     snippet = text.split("e.g. ")[1].split(", which")[0]  # eps_r=gfem....drude(...)

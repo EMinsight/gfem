@@ -250,7 +250,7 @@ def test_drude_refuses_a_dielectric_a_gain_and_a_bad_frequency():
     assert str(err.value) == (
         "PermittivityLaw.drude: eps_r=2.0 has a real part >= 1, which one Drude "
         "term over eps_inf = 1 does not reach; a dielectric is a constant "
-        "eps_r=<number>."
+        "eps_r=<number>, with its loss given as tan_delta."
     )
     with pytest.raises(ValueError) as err:
         drude(-20 + 1.5j, frequency=1e14)
@@ -261,6 +261,24 @@ def test_drude_refuses_a_dielectric_a_gain_and_a_bad_frequency():
     )
     with pytest.raises(ValueError, match="frequency"):
         drude(-20, frequency=0)
+
+
+def test_drude_on_a_traced_eps_r_names_the_remedy_and_a_traced_frequency_runs():
+    def real_part(eps):
+        return gfem.PermittivityLaw.drude(eps, frequency=2e14).terms[0].damping
+
+    with pytest.raises(gfem.NonDifferentiableError) as err:
+        jax.grad(real_part)(-20.0)
+    text = str(err.value)
+    assert text.startswith("PermittivityLaw.drude: eps_r is computed inside jax.")
+    assert "PermittivityLaw(eps_inf=1, terms=[Drude(" in text
+    # a traced frequency is differentiated through, in closed form:
+    # f_p = f |1 - eps| / sqrt(1 - eps') is linear in f, so d f_p / d f is the ratio
+    def plasma(f):
+        return gfem.PermittivityLaw.drude(-20.0, frequency=f).terms[0].plasma_frequency
+
+    d = float(jax.grad(plasma)(2e14))
+    assert d == pytest.approx(21.0 / 21.0**0.5, rel=1e-12)  # relative 1e-12: a few ulp
 
 
 # --- on a Material -------------------------------------------------------------------
