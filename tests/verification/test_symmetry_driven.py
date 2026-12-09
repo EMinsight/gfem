@@ -22,8 +22,10 @@ import pytest
 from slab2d import write_slab
 from symmetry_cases import (
     EPS_BLOCK,
+    D,
     F,
     L,
+    W,
     plate_materials,
     plate_mesh,
     plate_model,
@@ -532,3 +534,241 @@ def test_the_gradient_of_a_line_currents_power_is_the_full_boxs(boxes):
         )
         values[name] = (float(value), float(slope))
     np.testing.assert_allclose(values["quarter"], values["full"], rtol=1e-7)
+
+
+# --- paths and impedances of the full device (section kept apart) ---------------------
+#
+# A voltage or current path is a path of the full device. In the half and the
+# quarter model its parts beyond a plane are read through the mirror image, so
+# Z_PV, z_ref and characteristic_impedance equal the full plate's.
+#
+# Tolerance. The cut and the full mode problems are the same discrete problem
+# up to round-off: kappa * eps ~ 1e-10 at most for these meshes, and 1e-8 is 50
+# times that (the measured differences are 1e-14 to 1e-12; each check names
+# its own). The paths are integrated by the same Gauss rule piece by piece
+# (a path crossing a plane is cut there), and the TEM field is polynomial of
+# degree 1 along them, so the rule is exact to round-off.
+
+#: Where the voltage path crosses the plates, in the part every model meshes
+#: (x < 0) and in the part only the full plate meshes (x > 0, the image of the
+#: x = 0 plane).
+_PATH_X = (-10e-6, 10e-6)
+
+
+def _path_ports(x):
+    voltage = ((x, 0.0, 0.0), (x, D, 0.0))
+    return [gfem.WavePort("p1", "port1", voltage_path=voltage)]
+
+
+def _path_model(mesh, planes, x):
+    return gfem.Model(
+        mesh,
+        materials=plate_materials(),
+        boundaries=[gfem.PEC("plates")],
+        ports=_path_ports(x),
+        symmetry_planes=planes,
+    )
+
+
+@pytest.fixture(scope="module")
+def plate_meshes(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("path_plates")
+    return {
+        name: plate_mesh(folder / f"{name}.msh", half_x=hx, half_y=hy)
+        for name, hx, hy in (("full", False, False), *CUTS)
+    }
+
+
+def _mode(meshes, name, x):
+    hx, hy = {"full": (False, False), "half": (True, False), "quarter": (True, True)}[
+        name
+    ]
+    model = _path_model(meshes[name], plate_planes(half_x=hx, half_y=hy), x)
+    return gfem.solve(model, gfem.PortMode("p1", F), options=OPTIONS), model
+
+
+@pytest.mark.parametrize("cut", ["half", "quarter"])
+@pytest.mark.parametrize("x", _PATH_X)
+def test_impedance_z_pv_and_z_ref_of_a_cut_plate_are_the_full_plates(
+    plate_meshes, cut, x
+):
+    full, _ = _mode(plate_meshes, "full", x)
+    mode, _ = _mode(plate_meshes, cut, x)
+    z_full = np.asarray(full.Z_PV)
+    assert np.isfinite(z_full).all()
+    assert (z_full.real > 0).all()
+    np.testing.assert_allclose(np.asarray(mode.Z_PV), z_full, rtol=RTOL)
+
+
+@pytest.mark.parametrize("cut", ["half", "quarter"])
+def test_impedance_z_ref_of_a_cut_plates_driven_ports_is_the_full_plates(
+    plate_meshes, cut
+):
+    """``z_ref`` is $|V|^2 / 2$ at 1 W on the full port, along the full path."""
+
+    def z_ref(name, hx, hy):
+        ports = [
+            gfem.WavePort(
+                f"p{k}",
+                f"port{k}",
+                voltage_path=((10e-6, 0.0, (k - 1) * L), (10e-6, D, (k - 1) * L)),
+            )
+            for k in (1, 2)
+        ]
+        model = gfem.Model(
+            plate_meshes[name],
+            materials=plate_materials(),
+            boundaries=[gfem.PEC("plates")],
+            ports=ports,
+            symmetry_planes=plate_planes(half_x=hx, half_y=hy),
+        )
+        result = gfem.solve(model, gfem.Driven(F, excite="p1"), options=OPTIONS)
+        return np.asarray(result.s.z_ref), np.asarray(result.port_modes["p1"].Z_PV)
+
+    want_ref, want_z = z_ref("full", False, False)
+    got_ref, got_z = z_ref(cut, True, cut == "quarter")
+    assert np.isfinite(want_ref).all()
+    # measured: 1e-13 relative
+    np.testing.assert_allclose(got_ref, want_ref, rtol=RTOL)
+    np.testing.assert_allclose(got_z, want_z, rtol=RTOL)
+
+
+@pytest.mark.parametrize("cut", ["half", "quarter"])
+@pytest.mark.parametrize("x", _PATH_X)
+def test_impedance_characteristic_impedance_with_full_paths_is_the_full_plates(
+    plate_meshes, cut, x
+):
+    full, _ = _mode(plate_meshes, "full", x)
+    mode, _ = _mode(plate_meshes, cut, x)
+    volts = ((x, 0.0, 0.0), (x, D, 0.0))
+    # a current path along the plates' width at a height in each half of the gap
+    # (open ends: the natural side faces); the quarter model reads the upper
+    # one through the PEC plane's image
+    for y in (D / 4, 3 * D / 4):
+        amps = ((-W / 2, y, 0.0), (W / 2, y, 0.0))
+        for kwargs in (
+            {"voltage_path": volts},
+            {"current_path": amps},
+            {"voltage_path": volts, "current_path": amps},
+        ):
+            want = np.asarray(gfem.characteristic_impedance(full, **kwargs))
+            got = np.asarray(gfem.characteristic_impedance(mode, **kwargs))
+            assert np.isfinite(want).all()
+            np.testing.assert_allclose(got, want, rtol=RTOL)
+    # the declared voltage path and the measurement agree
+    np.testing.assert_allclose(
+        np.asarray(gfem.characteristic_impedance(mode, volts)),
+        np.asarray(mode.Z_PV),
+        rtol=RTOL,
+    )
+
+
+def test_impedance_a_path_ending_on_a_plane_is_refused_with_the_remedy(plate_meshes):
+    mode, _ = _mode(plate_meshes, "quarter", _PATH_X[0])
+    for path in (
+        ((_PATH_X[0], 0.0, 0.0), (_PATH_X[0], D / 2, 0.0)),  # ends on the PEC plane
+        ((0.0, 0.0, 0.0), (0.0, D / 2, 0.0)),  # lies in the PMC plane x = 0, then ends
+        ((0.0, 1e-6, 0.0), (_PATH_X[1], 1e-6, 0.0)),  # starts on the PMC plane
+    ):
+        with pytest.raises(ValueError, match="extend it across the plane") as caught:
+            gfem.characteristic_impedance(mode, path)
+        assert "symmetry plane" in str(caught.value)
+        assert "conductor's edge off the plane" in str(caught.value)
+
+
+def test_impedance_a_path_in_a_plane_that_zeroes_it_is_refused(plate_meshes):
+    mode, _ = _mode(plate_meshes, "quarter", _PATH_X[0])
+    # a voltage path in the PEC plane y = D / 2 reads zero
+    with pytest.raises(ValueError, match="PEC symmetry plane y = 5e-06 m"):
+        gfem.characteristic_impedance(mode, ((-W / 2, D / 2, 0.0), (W / 2, D / 2, 0.0)))
+    # a current path in the PMC plane x = 0 reads zero
+    with pytest.raises(ValueError, match="PMC symmetry plane x = 0 m"):
+        gfem.characteristic_impedance(
+            mode, current_path=((0.0, 1e-6, 0.0), (0.0, 4e-6, 0.0))
+        )
+    # a path in a plane that does not zero it is read: a current path in the
+    # PEC plane, a voltage path in the PMC plane
+    for kwargs in (
+        {"current_path": ((-W / 2, D / 2, 0.0), (W / 2, D / 2, 0.0))},
+        {"voltage_path": ((0.0, 1e-6, 0.0), (0.0, 4e-6, 0.0))},
+    ):
+        assert np.isfinite(
+            np.asarray(gfem.characteristic_impedance(mode, **kwargs))
+        ).all()
+
+
+def test_impedance_a_declared_path_ending_on_a_plane_is_refused_at_the_solve(
+    plate_meshes,
+):
+    model = _path_model(
+        plate_meshes["quarter"], plate_planes(half_x=True, half_y=True), _PATH_X[0]
+    )
+    bad = dataclasses.replace(
+        model.ports[0], voltage_path=((_PATH_X[0], 0.0, 0.0), (_PATH_X[0], D / 2, 0.0))
+    )
+    with pytest.raises(ValueError, match="extend it across the plane"):
+        gfem.solve(model.replace(ports=[bad]), gfem.PortMode("p1", F), options=OPTIONS)
+
+
+@pytest.mark.parametrize("cut", ["half", "quarter"])
+def test_impedance_a_polarity_point_in_an_image_reads_the_full_plates_sign(
+    plate_meshes, cut
+):
+    hx, hy = (True, cut == "quarter")
+    planes = plate_planes(half_x=hx, half_y=hy)
+
+    def sign_of(mesh, planes, point):
+        model = gfem.Model(
+            mesh,
+            materials=plate_materials(),
+            boundaries=[gfem.PEC("plates")],
+            ports=[gfem.WavePort("p1", "port1", polarity=(point, (0.0, 1.0, 0.0)))],
+            symmetry_planes=planes,
+        )
+        mode = gfem.solve(model, gfem.PortMode("p1", F), options=OPTIONS)
+        return mode.e_field.at(np.array([[-10e-6, 2e-6, 0.0]]))[:, 0, 1]
+
+    # the field at (-10, 2) um along +y: the polarity gauge makes it positive
+    # real. Points in the images of the planes (x > 0, y > D / 2) mean the same.
+    inside = sign_of(plate_meshes[cut], planes, (-10e-6, 2e-6, 0.0))
+    image = sign_of(plate_meshes[cut], planes, (10e-6, 2e-6, 0.0))
+    np.testing.assert_allclose(np.asarray(image), np.asarray(inside), rtol=RTOL)
+    if hy:
+        above = sign_of(plate_meshes[cut], planes, (-10e-6, D - 2e-6, 0.0))
+        np.testing.assert_allclose(np.asarray(above), np.asarray(inside), rtol=RTOL)
+
+
+def test_impedance_a_polarity_on_a_plane_needs_the_component_the_wall_keeps(
+    plate_meshes,
+):
+    planes = plate_planes(half_x=True, half_y=True)
+
+    def model(point, direction):
+        return gfem.Model(
+            plate_meshes["quarter"],
+            materials=plate_materials(),
+            boundaries=[gfem.PEC("plates")],
+            ports=[gfem.WavePort("p1", "port1", polarity=(point, direction))],
+            symmetry_planes=planes,
+        )
+
+    # on the PMC plane x = 0 the field has no x component
+    with pytest.raises(ValueError, match="PMC symmetry plane x = 0 m"):
+        gfem.solve(
+            model((0.0, 2e-6, 0.0), (1.0, 0.0, 0.0)),
+            gfem.PortMode("p1", F),
+            options=OPTIONS,
+        )
+    # on the PEC plane y = D / 2 the field is along y only
+    with pytest.raises(ValueError, match="PEC symmetry plane y = 5e-06 m"):
+        gfem.solve(
+            model((-10e-6, D / 2, 0.0), (1.0, 0.0, 0.0)),
+            gfem.PortMode("p1", F),
+            options=OPTIONS,
+        )
+    mode = gfem.solve(
+        model((-10e-6, D / 2, 0.0), (0.0, 1.0, 0.0)),
+        gfem.PortMode("p1", F),
+        options=OPTIONS,
+    )
+    assert np.asarray(mode.solved).all()
