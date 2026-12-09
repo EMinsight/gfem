@@ -277,6 +277,19 @@ surface is not recognized and gives $2^{-n}$ of them. Only
 {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode` and {py:obj}`gfem.PortMode`
 take planes; other problems and {py:obj}`gfem.multipoles` refuse them.
 
+`gfem.SymmetryPlane("y", "both")` splits the device instead: it picks no
+parity, so any drive is allowed, even one that breaks the symmetry. A
+{py:obj}`gfem.Driven` solve runs one solve per parity sector, $2^m$ for $m$
+split planes, each on $1/2^m$ of the volume, and adds them, so S, the port
+waves, `emitted_power`, `port_modes` and `offsets` are the full device's, on
+every Driven path (3D and 2D, uniform and adaptive). Sources are dipoles, line
+currents and surface currents; an incident field or a
+{py:obj}`gfem.PolarizationSource` is refused. The fields are not kept
+(`keep_fields` is refused), and {py:obj}`gfem.Eigenmode` and
+{py:obj}`gfem.PortMode` refuse a split plane. Some split solves refuse traced
+inputs under {py:obj}`jax.grad`; the error says which. Ports are described in
+{doc}`shared-port-surface`.
+
 ## Gradients
 
 Under {py:obj}`jax.grad`, a {py:obj}`gfem.MaterialField` in the scatterer gets

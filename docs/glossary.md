@@ -257,6 +257,13 @@ Symmetry plane
   even across the plane) or PEC (odd). The model meshes one side. See
   {doc}`recipes/cross-sections`.
 
+Split plane
+  A symmetry plane declared with wall `"both"`: the {term}`model` solves each
+  parity sector on the cut mesh and adds them, so a drive that breaks the
+  symmetry is allowed and every output is the full device's. A port the plane
+  does not cut gets an image port, named `<port>~<axes>`, with its own row and
+  column of S and 1 W on its own face. See {doc}`recipes/cross-sections`.
+
 Unfolded field
   The full device's field rebuilt from a model with symmetry planes by
   reflecting across each plane with the wall's sign: $E$ even across a PMC
