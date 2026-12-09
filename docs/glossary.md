@@ -246,18 +246,16 @@ Dispersion parameter
 
 Mirror half model
   A {term}`model` cut on a symmetry plane of the stack and design, with a PMC or
-  PEC on the plane chosen by the parity of the wanted mode; it solves half the
-  volume for the same S-matrix. Declare the plane with `gfem.SymmetryPlane`:
-  gfem places the wall, checks the symmetry and reports the full device's
-  outputs. See {doc}`recipes/shared-port-surface`.
+  PEC wall chosen by the parity of the wanted mode; it solves half the volume
+  for the same S-matrix. Declare it with `gfem.SymmetryPlane`. See
+  {doc}`recipes/shared-port-surface`.
 
 Symmetry plane
   An axis-aligned plane that a device, its materials, sources and ports map
   onto themselves under reflection, declared on a {term}`model` with
-  `gfem.SymmetryPlane(axis, wall, position=)`. The wall is the condition the
-  wanted fields satisfy on it: PMC (tangential $E$ even across the plane) or
-  PEC (tangential $E$ odd). The model meshes one side of each of up to three
-  planes. See {doc}`recipes/cross-sections`.
+  `gfem.SymmetryPlane(axis, wall, position=)`. The wall is PMC (tangential $E$
+  even across the plane) or PEC (odd). The model meshes one side. See
+  {doc}`recipes/cross-sections`.
 
 Unfolded field
   The full device's field rebuilt from a model with symmetry planes by

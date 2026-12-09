@@ -2,7 +2,7 @@
 
 Get one S-matrix with a row and a column for each guided mode at each end of
 a polarization rotator, a mode converter or a taper.
-`S["out_TM0", "in_TE0"]`, for example, is the fraction of the TE0 wave
+`S["out_TM0", "in_TE0"]` is the fraction of the TE0 wave
 launched at the input that leaves as TM0. Several {py:obj}`gfem.WavePort`s on
 one surface, one `mode` each, form a {term}`shared port surface`: one
 boundary that absorbs and launches each {term}`requested mode`.
@@ -101,29 +101,27 @@ the saved job.
   port. A `voltage_path` fixes that mode's sign and gives its `z_ref`; without
   one the sign comes from the mesh, so `|S|` and powers are unaffected but the
   phase of a cross-mode entry does not compare between meshes. Give a
-  `voltage_path` or a `polarity` (one arrow per port) to compare phases.
+  `voltage_path` or a `polarity` (one arrow per port) to compare them.
 - **`mode` is a rank, not a polarization.** It is the mode's rank at the
-  lowest frequency of the solve, 1 being the largest effective index. Check
-  which rank is TM0 before naming a port after it (here TE0 is rank 1, TM0
-  rank 2):
+  lowest frequency, 1 being the largest effective index. Check the rank of TM0
+  before naming a port after it (here TE0 is rank 1, TM0 rank 2):
 
   ```python
   tm0 = gfem.solve(model, gfem.PortMode("in_TM0", f0))
   tm0.n_eff  # the TM-like strip mode has the lower index
   ```
 
-  or look at `tm0.e_field`, which points mostly normal to the wafer for a
-  {term}`TM-like mode`.
+  or see `tm0.e_field`, mostly normal to the wafer for a {term}`TM-like mode`.
 - **Driven fields.** A kept field is the field for 1 W incident in one
-  requested mode, with every other port terminated and the other modes of the
-  excited surface absorbed.
+  requested mode, every other port terminated and the surface's other modes
+  absorbed.
 
 ## Differentiate a conversion
 
 In a straight strip whose stack is symmetric about its mid-plane, TE0 and TM0
-do not couple, so `S["out_TM0", "in_TE0"]` is zero; a device that breaks that
-symmetry converts one into the other. Make the device a `gfem.MaterialField`
-on a region kept off both port faces and maximize the conversion:
+do not couple, so `S["out_TM0", "in_TE0"]` is zero; breaking that symmetry
+converts one into the other. Make the device a `gfem.MaterialField` on a
+region kept off both port faces and maximize the conversion:
 
 ```python
 import jax
@@ -144,9 +142,9 @@ value, grad = jax.value_and_grad(conversion_loss)(jnp.full(n, 1.444**2))
 ```
 
 The cost rule of {doc}`s-parameter-gradient` applies per mode: with every port
-excited (the default) a lossless port line needs no extra solve, and with
-`Driven(excite=["in_TE0"])` reading the `out_TM0` row costs one adjoint solve
-per frequency ({doc}`adaptive-sweep-gradient` for adaptive sweeps).
+excited (the default) a lossless port line needs no extra solve; with
+`Driven(excite=["in_TE0"])` the `out_TM0` row costs one adjoint solve per
+frequency ({doc}`adaptive-sweep-gradient` for adaptive sweeps).
 
 ## Check your results
 
@@ -168,27 +166,25 @@ How gfem itself is checked: {doc}`../verification`.
   highest requested one and left out warns with
   {py:obj}`gfem.SkippedPortModeWarning`.
 - **Mirror half models.** On a {term}`mirror half model` the ranks count only
-  the modes the symmetry plane admits: a plane through the strip's
-  mid-height admits only one of TE0 and TM0, so requesting both needs the full
-  stack. Declare the plane with `symmetry_planes=gfem.SymmetryPlane(...)`
-  on the {py:obj}`gfem.Model` and the port carries 1 W on the full port, so S
-  and the port waves are the full device's. Every declared plane must cut each
-  wave port (an edge on the plane, the port normal parallel to it); a port
-  the plane does not cut is refused.
-  A `voltage_path`, `current_path` or `polarity` point is given for the full
-  device: a path may run across a plane into the image, and is folded onto the
-  meshed side with the parity sign. $Z_{PV}$, `z_ref` and
-  {py:obj}`gfem.characteristic_impedance` are the full port's. A path that ends
-  on a plane without lying in it is refused: start it on the conductor's edge
-  off the plane, or extend it across. A path lying in a plane that zeroes it (a
-  voltage path in a PEC plane, a current path in a PMC plane) is refused.
+  the modes the plane admits: a plane through the strip's mid-height admits
+  only one of TE0 and TM0, so requesting both needs the full stack. Declare
+  the plane with `symmetry_planes=gfem.SymmetryPlane(...)` on the
+  {py:obj}`gfem.Model`: the port carries 1 W on the full port, so S, the port
+  waves, $Z_{PV}$, `z_ref` and {py:obj}`gfem.characteristic_impedance` are the
+  full device's. Every plane must cut each wave port (an edge on it, the port
+  normal parallel to it), or the port is refused. A `voltage_path`,
+  `current_path` or `polarity` point is given for the full device: a path may
+  run across a plane into the image and is folded onto the meshed side with the
+  parity sign. A path that ends on a plane without lying in it is refused: start it
+  off the plane, or extend it across. So is a path lying in a plane that zeroes
+  it (a voltage path in a PEC plane, a current path in a PMC plane).
 - **Lossy port lines.** Give every wave port a `voltage_path`, or none: on a
   lossy line the two kinds of waves differ and S is symmetric only between
   ports of one kind, to round-off with alike meshed faces and otherwise to the
   discretization error of the two modes' normalizations (about $10^{-5}$ on a
   coarse lossy microstrip).
 - **Degenerate, crossing and cut-off modes** raise {py:obj}`gfem.PortModeError`
-  naming the port and surface. For degenerate modes (TE10 and TE01 of a square
+  naming the port. For degenerate modes (TE10 and TE01 of a square
   guide) use a {term}`mirror half model` or break the symmetry with
   `WavePort(pec_edges=...)`; for a crossing or a mode below cutoff in the band,
   narrow the band. A clean crossing is followed and warns with
