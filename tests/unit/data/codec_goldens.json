@@ -120,6 +120,26 @@
    },
    "value_key": "aa128cde26b22e0b0e751bcaed975bdc146d0765011c8f4694df2e74472c199b"
   },
+  "SymmetryPlane": {
+   "tag": "SymmetryPlane",
+   "file": "{\"$type\": \"SymmetryPlane\", \"axis\": \"x\", \"wall\": \"PEC\", \"position\": 0.0}",
+   "key": "{\"$type\":\"SymmetryPlane\",\"axis\":\"x\",\"wall\":\"PEC\",\"position\":0.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "7a11d7119b4539b696e9987a12762a9b5041ff43286bac3c19816b820e2aa6b8"
+  },
+  "SymmetryPlane+position": {
+   "tag": "SymmetryPlane",
+   "file": "{\"$type\": \"SymmetryPlane\", \"axis\": \"x\", \"wall\": \"PEC\", \"position\": 0.5}",
+   "key": "{\"$type\":\"SymmetryPlane\",\"axis\":\"x\",\"wall\":\"PEC\",\"position\":0.5}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "2ea0220f79d025790c3d534d5b389a65b31e8867166a492001a82ad2602799b7"
+  },
   "Ohmic": {
    "tag": "Ohmic",
    "file": "{\"$type\": \"Ohmic\", \"surface\": \"top\"}",
@@ -7409,6 +7429,16 @@
     "key": {}
    },
    "value_key": "88e30150e894df0690178ae3e5f9d50db7a050837aa7205b8ce0f0225a8cf7d5"
+  },
+  "Model+symmetry_plane": {
+   "tag": "Model",
+   "file": "{\"$type\": \"Model\", \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"materials\": {\"oxide\": {\"$type\": \"Material\", \"eps_r\": 4.0, \"mu_r\": 1.0, \"tan_delta\": 0.0, \"conductivity\": 0.0, \"axes\": null, \"thermal_conductivity\": null, \"mass_density\": null, \"specific_heat\": null, \"thermo_optic_coefficient\": null, \"name\": null}}, \"boundaries\": [], \"ports\": [], \"excluded\": [], \"symmetry_planes\": [{\"$type\": \"SymmetryPlane\", \"axis\": \"x\", \"wall\": \"PMC\", \"position\": 0.0}]}",
+   "key": "{\"$type\":\"Model\",\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"materials\":{\"oxide\":{\"$type\":\"Material\",\"eps_r\":4.0,\"mu_r\":1.0,\"tan_delta\":0.0,\"conductivity\":0.0,\"axes\":null,\"thermal_conductivity\":null,\"mass_density\":null,\"specific_heat\":null,\"thermo_optic_coefficient\":null,\"name\":null}},\"boundaries\":[],\"ports\":[],\"excluded\":[],\"symmetry_planes\":[{\"$type\":\"SymmetryPlane\",\"axis\":\"x\",\"wall\":\"PMC\",\"position\":0.0}]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "d27b6911f40e70349b1b0d905bec63d5f4b39c1d4d369eece3098397d965e190"
   },
   "Model+background": {
    "tag": "Model",
