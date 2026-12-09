@@ -243,11 +243,18 @@ def sphere(
 
 
 def model(
-    mesh: gfem.Mesh, material: gfem.Material | None, *, mirror: str | None = None
+    mesh: gfem.Mesh,
+    material: gfem.Material | None,
+    *,
+    mirror: str | None = None,
+    declared: str | None = None,
 ) -> gfem.Model:
     """The sphere's model: ``material`` inside it, or a PEC sphere for ``None``.
 
-    ``mirror`` is the half model's wall at y = 0: ``"PEC"`` or ``"PMC"``.
+    ``mirror`` is the half model's wall at y = 0: ``"PEC"`` or ``"PMC"``, a
+    boundary item on the surface "mirror" (the model then reports the meshed
+    half). ``declared`` is the same wall as a `gfem.SymmetryPlane` at y = 0
+    (the model reports the full sphere); give both to name the wall too.
     """
     air = gfem.Material()
     materials = {"air": air, "pml": air}
@@ -269,6 +276,9 @@ def model(
         excluded=excluded,
         pml=gfem.PML("pml"),
         background=air,
+        symmetry_planes=(
+            (gfem.SymmetryPlane("y", declared),) if declared is not None else ()
+        ),
     )
 
 

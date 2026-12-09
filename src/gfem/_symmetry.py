@@ -788,6 +788,29 @@ def hull_faces_on_planes(model: Model, faces: np.ndarray) -> np.ndarray:
     return on
 
 
+def plane_share(model: Model, points: Any) -> np.ndarray:
+    """The share of a source point that lies in the meshed part, ``2**-k``.
+
+    A point within a plane's ``tol`` of ``k`` of the planes carries ``2**-k`` of
+    its weight, as the half model's weak form is half of the full one for
+    symmetric test functions and a point on the boundary counts once. A point
+    off every plane has share 1 (its images are implicit in the reduced space).
+
+    Args:
+        model: The model with the planes.
+        points: ``(n, 3)`` positions, in m.
+
+    Returns:
+        ``(n,)`` shares, all 1 without planes.
+    """
+    points = np.asarray(points, float).reshape(-1, 3)
+    on = np.zeros(len(points), dtype=int)
+    for plane, info in _infos(model):
+        k = _AXES.index(plane.axis)
+        on += np.abs(points[:, k] - plane.position) <= info.tol
+    return 0.5**on
+
+
 def check_source(source: Any, model: Model) -> None:
     r"""The checks of a problem's source against the planes (before assembly).
 
@@ -1143,6 +1166,34 @@ def image_signs(
         else:
             sign = sign * xp.where(image[..., i], base, 1.0)
     return sign
+
+
+def mean_weights(carried: Sided, quantity: str, *, vector: bool) -> np.ndarray:
+    r"""Which components of a mean over the meshed part survive the images.
+
+    The full device's mean of a field over a region and its images is
+    :math:`\frac{1}{2^n}\sum_g \sigma_g R_g \bar v` for the meshed mean
+    :math:`\bar v`. For one plane the sum is :math:`\bar v_j (1 + f_j)/2`
+    with :math:`f_j` the image factor of component :math:`j` (`image_signs`),
+    so a component survives (weight 1) when every plane leaves it unchanged
+    in its image and cancels (weight 0) when one of them flips its sign.
+
+    Args:
+        carried: The planes with their kept sides (`sided`).
+        quantity: ``"E"``, ``"B"``, ``"Ez"`` or ``"Hz"``.
+        vector: Whether the field has three components.
+
+    Returns:
+        ``(3,)`` weights for a vector, a 0-d weight for a scalar, each 0.0 or 1.0.
+    """
+    planes = tuple(p for p, _ in carried)
+    weight = np.ones(3 if vector else ())
+    for i in range(len(planes)):
+        image = np.zeros((1, len(planes)), dtype=bool)
+        image[0, i] = True
+        flip = image_signs(planes, image, quantity, vector=vector)[0]
+        weight = weight * (flip > 0)
+    return weight
 
 
 def unfolded(carried: Sided, quantity: str, points: Any, read: Any, *, vector: bool):

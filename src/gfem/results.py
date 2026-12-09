@@ -2949,7 +2949,11 @@ class DrivenResult:
         emitted_power: The time-averaged power each point dipole or
             polarization source gives the field, W, ``(n_freq,)``, by source
             name (`gfem.conventions`, Point dipoles). Empty without them, or
-            with ``Driven(source_fields=False)``.
+            with ``Driven(source_fields=False)``. With symmetry planes
+            (`gfem.SymmetryPlane`) it is the full device's: the source and
+            its images together (:math:`2^n` times the meshed pairing for
+            :math:`n` planes, a source on a plane loading :math:`2^{-k}` of
+            itself on the :math:`k` planes through it).
         modelled_orders: ``(surface, orders)`` of each Floquet surface: the
             diffraction orders that the solve modelled behind it, sorted as
             `gfem.Model.propagating_orders` sorts them. Behind an absorbing
