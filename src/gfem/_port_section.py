@@ -1043,7 +1043,7 @@ def _laws(model: Model, tets: np.ndarray, frame: np.ndarray, port: WavePort):
             blocks.append(None)
         elif _is_law_tuple(material.eps_r):
             index[region_of == rtag] = len(laws)
-            for k, entry in enumerate(material.eps_r):  # ty: ignore[invalid-argument-type]
+            for k, entry in enumerate(material.eps_r):
                 if not isinstance(entry, PermittivityLaw):
                     continue
                 a = (
@@ -1069,10 +1069,10 @@ def _permittivity(material: Material) -> tuple[np.ndarray, str]:
         return float(eps_r.eps_inf) * np.eye(3, dtype=complex), "eps_r"
     if _is_law_tuple(eps_r):
         # eps_inf of a law entry, the number of a constant one, along each axis
-        values = [
+        values = tuple(
             float(e.eps_inf) if isinstance(e, PermittivityLaw) else float(e)
-            for e in eps_r  # ty: ignore[not-iterable]
-        ]
+            for e in eps_r
+        )
         return principal_tensor(values, material.axes).astype(complex), "eps_r"
     # tan_delta alone can make the lossy permittivity a tensor
     return lossy_permittivity(material), "tan_delta" if np.ndim(eps_r) == 0 else "eps_r"
