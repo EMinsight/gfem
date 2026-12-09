@@ -175,7 +175,9 @@ A law with `frequency_range=None` never warns, as one written by hand.
 
 - **Drude and Lorentz terms only.** For a board's datasheet value use
   {py:obj}`PermittivityLaw.djordjevic_sarkar <gfem.PermittivityLaw.djordjevic_sarkar>`.
-- **Isotropic.** For a crystal, give constant principal values at one frequency.
+- **One law per fit.** For a crystal fit each principal axis's table, then
+  give the three laws as `eps_r` ({doc}`anisotropic-materials`):
+  `gfem.Material(eps_r=(fit_o.law, fit_o.law, fit_e.law), axes=axes)`.
 - **Not differentiable.** An input traced by `jax.grad` or `jax.jit` raises
   `gfem.NonDifferentiableError`: fit outside the transformation, then the law's
   numbers differentiate.

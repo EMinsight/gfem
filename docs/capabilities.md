@@ -116,7 +116,7 @@ feature also runs in 2D.
 |---|---|---|---|---|
 | Boundaries | {py:obj}`gfem.PEC`, {py:obj}`gfem.PMC`, {py:obj}`gfem.Absorbing`, {py:obj}`gfem.Conductor`, {py:obj}`gfem.Impedance`, {py:obj}`gfem.Periodic` | No | Matrix (impedance values) | {doc}`recipes/periodic-cell` |
 | Materials, material and sheet fields | {py:obj}`gfem.Material`, {py:obj}`gfem.MaterialField`, {py:obj}`gfem.SheetField` | No | Matrix | {doc}`recipes/sheet-design` |
-| Anisotropic materials | {py:obj}`gfem.Material` | No | Matrix (principal values) | {doc}`recipes/anisotropic-materials` |
+| Anisotropic materials, dispersive crystals | {py:obj}`gfem.Material` | No | Matrix (principal values, law parameters) | {doc}`recipes/anisotropic-materials` |
 | Dispersive materials | {py:obj}`gfem.PermittivityLaw` | No | Matrix (law parameters) | {doc}`recipes/dispersive-materials` |
 | Material library and fit | {py:mod}`gfem.materials`, {py:obj}`gfem.fit_permittivity` | n/a | n/a | {doc}`recipes/fit-measured-data` |
 | Symmetry planes: full-device outputs, unfolded fields; refused by other problems and by `gfem.multipoles` | {py:obj}`gfem.SymmetryPlane`, `Model(symmetry_planes=)` with {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode`, {py:obj}`gfem.PortMode` | No; a `z` plane needs 3D | Yes, not the plane position | {doc}`recipes/cross-sections` |
@@ -202,7 +202,7 @@ returning a wrong value:
 | **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses line ports and a traced `mu_r`. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
 | **Group index and dispersion** | `PortMode` results only; not differentiable | {doc}`recipes/waveguide-dispersion` |
 | **2D models** | Normal incidence, one polarization; uniform driven sweep and piezo/mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
-| **Dispersive materials** | Isotropic laws only; a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
+| **Dispersive materials** | One law, or three along the principal axes of a crystal (2D, Kerr, blends and refinement raise); a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process; on periodic models no lumped value or wave-port `q_port` | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
 | **Kerr driven problems** | $E_z$ on 2D models or the vector field on 3D ones (ungauged), one excited port and one frequency, direct solver on the CPU, one process; no periodic or Floquet models; a nonlinear region must not touch a wave port; continuous wave, no heating or free carriers | {doc}`recipes/kerr-ring-bistability` |

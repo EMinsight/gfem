@@ -306,8 +306,9 @@ zero dispersion at 417 nm, 631 nm
   clearance there.
 - **Loss.** On a lossy or leaky section $n_g$ is complex, and its real part
   is no longer the speed of the stored energy.
-- **Materials.** Only the permittivity disperses; a magnetic or anisotropic
-  material keeps its constant value ({doc}`dispersive-materials`).
+- **Materials.** Only the permittivity disperses; a magnetic material keeps
+  its constant value. A dispersive crystal disperses along each principal
+  axis ({doc}`anisotropic-materials`).
 
 ## Next
 

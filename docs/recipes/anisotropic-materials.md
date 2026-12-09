@@ -168,6 +168,36 @@ grad = jax.grad(loss)(jnp.full(n, 0.5))  # (n,), one value per element
 - A solve with loss tangents gives the 1/Q of the principal participations
   weighted by them, to first order in 1/Q ({doc}`../verification`).
 
+(dispersive-crystals)=
+
+## Dispersive crystals
+
+A {term}`dispersive crystal` gives `eps_r` as three values along `axes`, each a
+{py:obj}`gfem.PermittivityLaw` or a positive number, at least one a law. An
+hBN-like film, hand-written: a lossy Lorentz resonance in the plane, a
+constant along the c axis (z).
+
+```python
+in_plane = gfem.PermittivityLaw(
+    eps_inf=4.87,
+    terms=[gfem.Lorentz(delta_eps=1.85, resonance_frequency=41.1e12, damping=0.15e12)],
+)
+hbn = gfem.Material(eps_r=(in_plane, in_plane, 2.95), name="hBN-like")
+```
+
+The library's lithium niobate has ordinary and extraordinary laws;
+`frequency=` gives a constant ({py:obj}`gfem.materials.lithium_niobate`):
+
+```python
+axes = ((0, 1, 0), (0, 0, 1), (1, 0, 0))  # x-cut: extraordinary axis across
+ln = gfem.materials.lithium_niobate(axes=axes)
+```
+
+- Driven, eigenmode, port-mode and electrostatic solves read each axis's value, with gradients by every law's numbers.
+- Equal laws stay anisotropic.
+- It raises, naming the region: a 2D model, a Kerr region, a blend, mesh
+  refinement, a dipole, a `Background` layer, a Floquet port's medium.
+
 ## Limits
 
 - **Shape gradients** raise `gfem.NonDifferentiableError` when an absorbing
@@ -175,9 +205,8 @@ grad = jax.grad(loss)(jnp.full(n, 0.5))  # (n,), one value per element
 - **Interface participation.** The thin layer of
   `gfem.interface_participation` is isotropic; its neighbours may be
   anisotropic ({doc}`measurements`).
-- **Dispersion is isotropic only.** A permittivity law on an anisotropic
-  material raises `ValueError`; solve each band with its own constant values
-  ({doc}`dispersive-materials`).
+- **One law with `axes`** raises `ValueError`: give three laws
+  ({ref}`dispersive-crystals`).
 - **No rotation helper.** Build the axes from Euler angles or a crystal cut with
   numpy or scipy.
 
