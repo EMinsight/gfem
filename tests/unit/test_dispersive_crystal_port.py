@@ -221,7 +221,7 @@ def test_the_fitted_range_warning_names_the_region_and_axis(mesh):
 
 def test_an_axis_in_the_port_plane_only_is_refused(mesh):
     tilted = anisotropy.turned(1, 20.0)
-    with pytest.raises(ValueError, match=r"neither along the port normal nor in"):
+    with pytest.raises(ValueError, match=r"no principal axis along the port normal"):
         gfem.solve(
             _model(mesh, _tuple(ORDINARY, EXTRAORDINARY), tilted),
             gfem.PortMode("p1", F),
