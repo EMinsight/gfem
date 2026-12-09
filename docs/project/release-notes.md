@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Adaptive sweep on 2D models.** `gfem.Driven(sweep="adaptive")` and its frozen-sample gradients (`samples=`) run on a 2D model ({doc}`../recipes/adaptive-sweep-gradient`).
+
 Free-space scattering:
 
 - **Symmetry planes.** `gfem.SymmetryPlane` and `Model(symmetry_planes=...)` mesh one side of a mirror-symmetric device; outputs are the full device's and fields unfold on export ({doc}`../recipes/cross-sections`).

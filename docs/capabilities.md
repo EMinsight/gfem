@@ -13,7 +13,7 @@ feature also runs in 2D.
 
 | Problem | Result | 2D | 3D | Gradient | Page |
 |---|---|---|---|---|---|
-| {py:obj}`gfem.Driven` | S-parameters and fields over a uniform or adaptive sweep | Uniform sweep, one polarization | Yes | Matrix | {doc}`recipes/frequency-sweep` |
+| {py:obj}`gfem.Driven` | S-parameters and fields over a uniform or adaptive sweep | Uniform or adaptive sweep, one polarization | Yes | Matrix | {doc}`recipes/frequency-sweep` |
 | {py:obj}`gfem.Eigenmode` | Resonant frequencies and Q nearest a target | No | Yes | Matrix | {doc}`recipes/eigenmode-gradient` |
 | {py:obj}`gfem.KerrDriven` | Self-consistent port waves and fields at each incident power: up and down ramps, turning points | $E_z$ on a 2D model, the vector $E$ on a 3D one (ungauged, no MPI), one port | No | Partial: not the middle branch or turning points | {doc}`recipes/kerr-ring-bistability` |
 | {py:obj}`gfem.Electrostatic` | Maxwell capacitance matrix | No | Yes | Matrix | {doc}`recipes/capacitance-gradient` |

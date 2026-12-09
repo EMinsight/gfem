@@ -123,6 +123,12 @@ problem = gfem.Driven(
   gradient accurate between samples too.
 - Check `fresh.sweep.converged` before freezing its samples.
 
+## On a 2D model
+
+The call is the same: `sweep="adaptive"`, then `samples=` for gradients. The
+kept Hz fields are in `result.h_fields`. A line port's mode is swept per
+frequency, as a surface port's is. A 2D model takes no incident field.
+
 ## Check your results
 
 - Compare the gradient with a central difference of an objective read at one
