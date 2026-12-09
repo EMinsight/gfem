@@ -23,18 +23,39 @@ F = (1.5e12, 2.0e12)
 _UM = 1e6
 
 
-def plate_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem.Mesh:
-    """The plate line, full or cut at ``x = 0`` and at ``y = D / 2``.
+def plate_mesh(
+    path,
+    *,
+    half_x: bool = False,
+    half_y: bool = False,
+    half_z: bool = False,
+    mirror_z: bool = False,
+    side: bool = False,
+) -> gfem.Mesh:
+    """The plate line, full or cut at ``x = 0``, ``y = D / 2`` and ``z = L / 2``.
 
     PEC ``plates`` at ``y = 0`` and ``y = D``, ports ``port1`` and ``port2`` at
     ``z = 0`` and ``z = L``, a ``block`` for ``|x| < W / 4`` and
     ``L / 3 < z < 2 L / 3``, ``fill`` elsewhere. The open sides and the
     cut faces carry no name. Coordinates are in um.
+
+    Args:
+        path: The gmsh file to write.
+        half_x: Keep ``x <= 0``.
+        half_y: Keep ``y <= D / 2``.
+        half_z: Keep ``z <= L / 2`` (so no ``port2``).
+        mirror_z: On a full-length mesh, make the cells of ``z > L / 2`` the
+            mirror images of those below (the node at ``z = L / 2`` is the
+            fourth of seven): the reference of the cases that cut at
+            ``z = L / 2``, whose half is `half_z`.
+        side: Name the strip ``x = -W / 2``, ``L / 2 < z < 5 L / 6`` (nodes 3
+            to 5) ``"side"`` and, on a mesh that holds ``x > 0``, its mirror at
+            ``x = +W / 2`` ``"side_m"``. ``port2`` is untouched.
     """
     w, d, length = W * _UM, D * _UM, L * _UM
     x = np.linspace(-w / 2, 0.0 if half_x else w / 2, 3 if half_x else 5)
     y = np.linspace(0.0, d / 2 if half_y else d, 2 if half_y else 3)
-    z = np.linspace(0.0, length, 7)
+    z = np.linspace(0.0, length / 2 if half_z else length, 4 if half_z else 7)
 
     def volume(c):
         in_block = abs(c[0]) < w / 4 and length / 3 < c[2] < 2 * length / 3
@@ -47,10 +68,18 @@ def plate_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem.Mesh
             return "port1"
         if abs(c[2] - length) < 1e-9:
             return "port2"
+        if side and length / 2 + 1e-9 < c[2] < 5 * length / 6:
+            if abs(c[0] + w / 2) < 1e-9:
+                return "side"
+            if not half_x and abs(c[0] - w / 2) < 1e-9:
+                return "side_m"
         return ""
 
     mesh = sm.structured(
-        (x, y, z), volume, surface, mirror=(not half_x, not half_y, False)
+        (x, y, z),
+        volume,
+        surface,
+        mirror=(not half_x, not half_y, mirror_z and not half_z),
     )
     sm.write_msh22(path, mesh)
     return gfem.Mesh.from_gmsh(path, length_unit="um")
@@ -87,6 +116,49 @@ def plate_model(mesh, planes=(), *, lossy: bool = False) -> gfem.Model:
         materials=plate_materials(lossy=lossy),
         boundaries=[gfem.PEC("plates")],
         ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+        symmetry_planes=planes,
+    )
+
+
+#: A generic point of the plate (m): in no face of the structured mesh,
+#: diagonals included, in the meshed side of x and in the air.
+PLATE_POINT = (-0.137 * W, 0.41 * D, 0.29 * L)
+
+
+def split_plate_model(
+    mesh, planes=(), *, side: bool = False, dipole=None, ports: bool = True
+) -> gfem.Model:
+    """The plate line of any of its meshes, for a split or its full twin.
+
+    The twin of a split model is the same call on the mirrored full mesh with
+    no planes. The ports are ``p1`` and ``p2`` (wave ports on ``port1`` and
+    ``port2``; ``ports=False`` leaves them out, the model of a sector that has
+    none of its own), and with ``side`` a wave port ``out`` on ``side`` and, on
+    a mesh that holds ``x > 0``, ``out_m`` on ``side_m``.
+
+    Args:
+        mesh: A `plate_mesh`.
+        planes: The symmetry planes.
+        side: Add the side ports.
+        dipole: A point (m) the test will load: asserted to lie strictly
+            inside one cell of ``mesh`` (`interior_point`), so that the split
+            and the full solves load the same discrete cell.
+        ports: Keep the wave ports of the end faces.
+    """
+    if dipole is not None:
+        interior_point(mesh, dipole)
+    wave = []
+    if ports:
+        wave += [gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")]
+    if side:
+        wave.append(gfem.WavePort("out", "side"))
+        if "side_m" in mesh.surfaces:
+            wave.append(gfem.WavePort("out_m", "side_m"))
+    return gfem.Model(
+        mesh,
+        materials=plate_materials(),
+        boundaries=[gfem.PEC("plates")],
+        ports=wave,
         symmetry_planes=planes,
     )
 

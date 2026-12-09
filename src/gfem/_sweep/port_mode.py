@@ -129,6 +129,7 @@ from gfem.problems import Bend, PortMode
 from gfem.results import PortModeField, PortModeResult
 
 __all__ = [
+    "GHOST_GAMMA",
     "PortModeEntry",
     "PortModeRule",
     "PortModeSweep",
@@ -195,6 +196,9 @@ _DERIVATIVE_RTOL = EIGS_TOLERANCE
 _NEW_DIRECTION = 1e-12
 # The fields of a `PortModeSweep` that differ between the modes of one surface.
 _PER_MODE = ("gamma", "residual", "floor", "coords", "voltage", "power")
+#: The array of a ghost lead's ``gamma`` per output frequency, beside a
+#: surface's `swept_once` arrays (`rows_of` slices it with the grid).
+GHOST_GAMMA = "ghost_gamma"
 # A polarity point's field below this fraction of the port's peak fixes no
 # sign: the exact node of an odd mode reads about 1e-3 on a coarse mesh, a
 # point 10 nm off it about 7e-2.
@@ -1213,7 +1217,10 @@ def rows_of(
     for name in _PER_MODE + _DISPERSION_FIELDS:
         if name in arrays:
             out[name] = arrays[name][:, rows]
-    out["solved"] = arrays["solved"][rows]
+    if "solved" in arrays:  # not on a surface that only has a ghost lead
+        out["solved"] = arrays["solved"][rows]
+    if GHOST_GAMMA in arrays:
+        out[GHOST_GAMMA] = arrays[GHOST_GAMMA][rows]
     return out
 
 

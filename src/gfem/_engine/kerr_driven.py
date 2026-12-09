@@ -578,7 +578,7 @@ def export_driven(
     full = sp.csr_array(
         (np.asarray(v), (np.asarray(r), np.asarray(c))), shape=(space.ndof, space.ndof)
     )
-    if system.surfaces:
+    if system.corrected:
         term = system.corrections(omega)
         left = term.left[free]
         coefficients = np.asarray(term.coefficients)

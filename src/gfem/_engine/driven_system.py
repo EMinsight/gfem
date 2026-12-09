@@ -364,6 +364,26 @@ class FloquetKey(NamedTuple):
         return cls(tolerance, grid, wave_vector, wave_vector_frequency, media)
 
 
+def _robin_sections(model: Model, stretch: Stretch | None) -> tuple:
+    """What a sector's borrowed Robin leads read: the lead's section on its own sector.
+
+    Per borrowed surface, its character, the lead's section key on the lead's
+    sector (the ghost sweep's section) and on this sector (the surface's Robin
+    coefficients and, in 2D, its weights).
+    """
+    from gfem import _split
+
+    return tuple(
+        (
+            surface,
+            chi,
+            port_section_key(_split.sibling(model, chi), lead, stretch),
+            port_section_key(model, lead, stretch),
+        )
+        for surface, lead, chi in model._robin_leads  # noqa: SLF001
+    )
+
+
 def ports_key(ports: Sequence[Port]) -> tuple:
     """An exact key of ``ports`` at zero offsets.
 
@@ -425,6 +445,8 @@ class KeptPorts:
             port_section_key(model, lead_port(group), stretch)
             for group in wave_port_surfaces(model.ports).values()
         )
+        if model._robin_leads:  # noqa: SLF001
+            sections += _robin_sections(model, stretch)
         key = (
             id(op.space),
             op.order,

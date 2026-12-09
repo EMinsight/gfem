@@ -19,9 +19,13 @@ import numpy as np
 import pytest
 from symmetry_cases import (
     BOX_F,
+    PLATE_POINT,
+    F,
     interior_point,
+    plate_mesh,
     source_box_mesh,
     source_box_model,
+    split_plate_model,
 )
 
 import gfem
@@ -139,3 +143,120 @@ def test_a_split_job_hits_its_cache_only_when_every_sector_hits(meshes, tmp_path
     np.testing.assert_array_equal(
         np.asarray(b.emitted_power["d"]), np.asarray(a.emitted_power["d"])
     )
+
+
+# --- wave ports under a split: the Robin term at the lead's gamma_0 -----------
+#
+# The plate's TEM mode is even in x, so a split at x = 0 puts both ports in the
+# PMC sector and leaves the PEC sector with the two port surfaces and no port.
+# In the full plate those surfaces keep the Robin term of the TEM mode's
+# gamma_0 for every field, the odd one included (it is the modal correction W,
+# built from the requested TEM mode, that is absent for the odd field), so the
+# PEC sector must carry that term at the TEM gamma_0: the PMC sector's lead,
+# whose sweep the PEC sector recomputes. Tolerance: the two sides solve the
+# same discrete problem (direct solves, condition number about 1e3 to 1e4 on
+# these 6-cell plates), so rtol = 1e-8 as above; measured about 1e-14.
+
+PLATE_MOMENT = (1e-15, 2e-15, 3e-15)
+#: The lead of both port surfaces, the TEM mode (rank 1) of the PMC sector.
+TEM_LEADS = tuple(
+    (surface, gfem.WavePort(name, surface), (1,))
+    for name, surface in (("p1", "port1"), ("p2", "port2"))
+)
+
+
+@pytest.fixture(scope="module")
+def plates(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("split_plate")
+    half = plate_mesh(folder / "half.msh", half_x=True)
+    full = plate_mesh(folder / "full.msh")
+    dipole = gfem.ElectricDipole("d", position=PLATE_POINT, moment=PLATE_MOMENT)
+    reference = gfem.solve(
+        split_plate_model(full, (), dipole=PLATE_POINT),
+        gfem.Driven(F, sources=[dipole], excite=()),
+        options=OPTIONS,
+    )
+    split = split_plate_model(half, (BOTH_X,))
+    portless = split_plate_model(half, (BOTH_X,), ports=False)
+    sources = {
+        chi: _split.project_sources(split, [dipole], chi) for chi in ((1,), (-1,))
+    }
+    return {
+        "reference": reference,
+        "split": split,
+        "portless": portless,
+        "sources": sources,
+    }
+
+
+def _sector_solve(model, sources, frequency=F):
+    problem = gfem.Driven(frequency, sources=sources, excite=())
+    return gfem.solve(model, problem, options=OPTIONS)
+
+
+def test_robin_the_pec_sector_borrows_the_tem_gamma_0_and_the_sectors_add_up(plates):
+    pmc = _split._sector(plates["split"], (1,))
+    pec = _split._sector(plates["portless"], (-1,), robin_leads=TEM_LEADS)
+    # the Robin-only surfaces are covered, not bare exterior
+    assert "port1" not in pec.default_pmc
+    assert "port2" not in pec.default_pmc
+    even = _sector_solve(pmc, plates["sources"][(1,)])
+    odd = _sector_solve(pec, plates["sources"][(-1,)])
+    reference = plates["reference"]
+    # the PEC sector has no port: its waves are the odd field's projection on
+    # the even TEM mode, zero by parity, so the PMC sector's waves are the sum
+    assert odd.port_waves is None
+    waves = np.asarray(even.port_waves)
+    expected = np.asarray(reference.port_waves)
+    wave_error = np.max(np.abs(waves - expected)) / np.max(np.abs(expected))
+    np.testing.assert_allclose(
+        waves,
+        expected,
+        rtol=RTOL,
+        atol=RTOL * np.max(np.abs(expected)),
+        err_msg=f"port waves, measured max relative discrepancy {wave_error:.2e}",
+    )
+    power = np.asarray(even.emitted_power["d"]) + np.asarray(odd.emitted_power["d"])
+    full_power = np.asarray(reference.emitted_power["d"], float)
+    power_error = np.max(np.abs(power / full_power - 1))
+    np.testing.assert_allclose(
+        power,
+        full_power,
+        rtol=RTOL,
+        err_msg=f"emitted power, measured max relative discrepancy {power_error:.2e}",
+    )
+    # both sectors radiate: the odd part is not a rounding-size term
+    assert np.all(np.asarray(odd.emitted_power["d"]) > 1e-3 * full_power)
+
+
+def test_robin_negative_controls_the_borrowed_gamma_0_matters(plates):
+    # Without the Robin term the two port surfaces are natural (PMC) walls, which
+    # reflect the odd field completely; with the PEC sector's own lowest mode as
+    # lead the term has a different gamma_0 (that of the lowest odd mode, which
+    # propagates at 2 THz only, so one frequency) and the unrequested odd modes
+    # reflect differently from the full plate. Each differs from the full plate
+    # by about a third to a half of the power, far above 1e-4; the borrowed one
+    # agrees to the round-off above.
+    even = _sector_solve(_split._sector(plates["split"], (1,)), plates["sources"][(1,)])
+    full_power = np.asarray(plates["reference"].emitted_power["d"], float)
+    bare = _sector_solve(
+        _split._sector(plates["portless"], (-1,)), plates["sources"][(-1,)]
+    )
+    bare_error = np.abs(
+        (np.asarray(even.emitted_power["d"]) + np.asarray(bare.emitted_power["d"]))
+        / full_power
+        - 1
+    )
+    assert np.all(bare_error > 1e-4), f"no Robin term: relative error {bare_error}"
+    own_leads = tuple((s, p, (-1,)) for s, p, _ in TEM_LEADS)
+    own = _sector_solve(
+        _split._sector(plates["portless"], (-1,), robin_leads=own_leads),
+        plates["sources"][(-1,)],
+        F[1:],
+    )
+    own_error = np.abs(
+        (np.asarray(even.emitted_power["d"])[1:] + np.asarray(own.emitted_power["d"]))
+        / full_power[1:]
+        - 1
+    )
+    assert np.all(own_error > 1e-4), f"the sector's own gamma_0: error {own_error}"

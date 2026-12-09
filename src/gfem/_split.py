@@ -116,15 +116,52 @@ def _sector(model: Model, chi: Chi, *, robin_leads: tuple = ()) -> Model:
     return found
 
 
+def sibling(sector: Model, chi: Chi) -> Model:
+    """The model of sector ``chi`` of the split model that ``sector`` belongs to.
+
+    Built from the sector model itself (a sector keeps the declared planes,
+    and no reference back to its split model), with the same mesh, ports and
+    materials: only the walls on the split planes differ. A borrowing
+    sector's ghost lead sweeps its port section on it. Its Robin leads are
+    empty, and it is memoized per ``(sector, chi)`` like `_sector`.
+
+    Args:
+        sector: A sector model (`_sector`).
+        chi: The character of the sector wanted.
+
+    Raises:
+        ValueError: ``sector`` is not a sector model, or ``chi`` does not give
+            one sign per split plane.
+    """
+    if not sector._split:  # noqa: SLF001
+        raise ValueError(
+            "a sibling sector needs a sector model (one with split planes)."
+        )
+    count = sum(1 for p in sector._split if is_split(p))  # noqa: SLF001
+    if len(chi) != count or any(c not in (1, -1) for c in chi):
+        raise ValueError(
+            f"a character is one sign, +1 (PMC) or -1 (PEC), per split plane: "
+            f"this model has {count}, got {chi!r}."
+        )
+    memo = _SECTORS.setdefault(sector, {})
+    key = ("sibling", tuple(chi))
+    found = memo.get(key)
+    if found is None:
+        found = memo[key] = _build(sector, tuple(chi), ())
+    return found
+
+
 def _build(model: Model, chi: Chi, robin_leads: tuple) -> Model:
     from gfem.model import Model
 
     signs = iter(chi)
+    # a sector model keeps the planes as declared, a split model has them
+    declared = model._split or model.symmetry_planes  # noqa: SLF001
     planes = tuple(
         dataclasses.replace(p, wall="PMC" if next(signs) > 0 else "PEC")
         if is_split(p)
         else p
-        for p in model.symmetry_planes
+        for p in declared
     )
     user = model._user_boundaries  # noqa: SLF001
     walls = _symmetry.derive_walls(model.mesh, planes, user, model.ports)
@@ -134,7 +171,7 @@ def _build(model: Model, chi: Chi, robin_leads: tuple) -> Model:
     set_(new, "symmetry_planes", planes)
     set_(new, "boundaries", (*user, *walls))
     set_(new, "_derived_walls", tuple(w.surface for w in walls))
-    set_(new, "_split", model.symmetry_planes)
+    set_(new, "_split", declared)
     set_(new, "_robin_leads", robin_leads)
     return new
 

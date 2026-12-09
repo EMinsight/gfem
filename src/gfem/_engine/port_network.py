@@ -387,7 +387,8 @@ class PortNetwork:
             rows[lumped, range(len(lumped))] = 1.0 / np.sqrt(2 * r)
             voltage = np.stack([v[1] for v in vectors], axis=1)
             outputs.append(AffineTerm(voltage, lambda _, rows=rows: rows))
-        for surface in surfaces:
+        # a Robin-only surface (no ports) has no wave to feed or read
+        for surface in (s for s in surfaces if s.ports):
             m2 = surface.vectors.shape[1]
             fed = [
                 (c, columns.index(c.index)) for c in surface.ports if c.index in columns

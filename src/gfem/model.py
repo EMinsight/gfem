@@ -819,6 +819,8 @@ class Model:
         if physics == "em":
             # a split plane's faces get their wall in each sector
             named |= split_surfaces(self)
+            # a surface that only carries a borrowed Robin term is covered
+            named |= {surface for surface, _, _ in self._robin_leads}
         domain = self._domain_of(physics)
         return tuple(
             s for s in self.mesh.surfaces if s not in named and domain.exterior(s)

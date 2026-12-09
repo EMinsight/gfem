@@ -19,7 +19,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from symmetry_cases import box_mesh, interior_point, plate_mesh
+from symmetry_cases import (
+    box_mesh,
+    interior_point,
+    plate_mesh,
+    split_plate_model,
+)
 
 import gfem
 from gfem import _solve_cache, _split, _symmetry
@@ -585,3 +590,62 @@ def test_a_generic_point_lies_strictly_inside_one_cell(tmp_path):
     for bad in ((-w / 2, 0.0, 0.0), (-w / 4, d / 2, length / 2), (-w / 4, d / 2, 0.0)):
         with pytest.raises(AssertionError):
             interior_point(plate, bad)
+
+
+# --- the Robin lead across sectors ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def plate_half(tmp_path_factory):
+    return plate_mesh(tmp_path_factory.mktemp("lead") / "half.msh", half_x=True)
+
+
+LEAD = ("port1", gfem.WavePort("p1", "port1"), (1,))
+
+
+def test_a_surface_that_only_carries_a_borrowed_robin_term_is_covered(plate_half):
+    model = split_plate_model(plate_half, (BOTH_X,), ports=False)
+    bare = _split._sector(model, (-1,))
+    assert {"port1", "port2"} <= set(bare.default_pmc)
+    borrowing = _split._sector(model, (-1,), robin_leads=(LEAD,))
+    assert "port1" not in borrowing.default_pmc
+    assert "port2" in borrowing.default_pmc
+    # the leads are a record of the sector, not of the model it came from
+    assert model.default_pmc == bare.default_pmc
+
+
+def test_the_sibling_of_a_sector_has_the_other_walls_and_no_leads(plate_half):
+    model = split_plate_model(plate_half, (BOTH_X,), ports=False)
+    odd = _split._sector(model, (-1,), robin_leads=(LEAD,))
+    even = _split.sibling(odd, (1,))
+    assert even.symmetry_planes == _split._sector(model, (1,)).symmetry_planes
+    assert even._split == model.symmetry_planes
+    assert even._robin_leads == ()
+    assert even.mesh is odd.mesh
+    assert _split.sibling(odd, (1,)) is even
+    # a sector is its own sibling's sibling: the walls follow the character only
+    assert _split.sibling(even, (-1,)).symmetry_planes == odd.symmetry_planes
+    with pytest.raises(ValueError, match="one sign"):
+        _split.sibling(odd, (1, 1))
+    with pytest.raises(ValueError, match="needs a sector model"):
+        _split.sibling(model, (1,))
+
+
+def test_the_ghost_gamma_is_sliced_with_the_grid_and_a_robin_only_surface_has_no_rows():
+    from gfem._sweep.port_mode import GHOST_GAMMA, rows_of
+
+    gamma = np.arange(5.0) + 0j
+    rows = rows_of({GHOST_GAMMA: gamma}, [1, 3])
+    np.testing.assert_array_equal(rows[GHOST_GAMMA], gamma[[1, 3]])
+
+
+def test_the_plate_mesh_names_the_side_strips_and_cuts_at_half_length(tmp_path):
+    full = plate_mesh(tmp_path / "full.msh", mirror_z=True, side=True)
+    assert {"side", "side_m", "port1", "port2"} <= set(full.surfaces)
+    half = plate_mesh(tmp_path / "half.msh", half_x=True, half_z=True, side=True)
+    assert "port2" not in half.surfaces
+    assert "side_m" not in half.surfaces
+    nodes = np.asarray(half.imported_nodes, float)
+    assert nodes[:, 2].max() == pytest.approx(10e-6, rel=1e-12)  # m: L / 2
+    plain = plate_mesh(tmp_path / "plain.msh", half_x=True)
+    assert "side" not in plain.surfaces
