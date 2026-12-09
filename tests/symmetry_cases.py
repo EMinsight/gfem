@@ -9,6 +9,7 @@ quarter model is the exact reduced part of the full one.
 from __future__ import annotations
 
 import numpy as np
+import scipy.constants
 import structured_meshes as sm
 
 import gfem
@@ -216,7 +217,7 @@ def line_eigen_model(mesh, planes=(), *, impedance=None) -> gfem.Model:
 BOX_H, BOX_AIR, BOX_PML, BOX_Z = 0.2, 0.6, 0.4, 0.8
 #: The box's source height above its floor and the vacuum frequency, um and Hz.
 BOX_SOURCE_Z = 0.7
-BOX_F = 299792458.0 / 1e-6
+BOX_F = scipy.constants.c / 1e-6
 
 
 def source_box_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem.Mesh:
@@ -281,9 +282,17 @@ def source_box_planes(*, half_x: bool = False, half_y: bool = False) -> tuple:
 
 
 def radiation_box_mesh(
-    path, *, half_x: bool = False, half_y: bool = False, ground: bool = False
+    path,
+    *,
+    half_x: bool = False,
+    half_y: bool = False,
+    ground: bool = False,
+    shift_x: float = 0.0,
 ) -> gfem.Mesh:
     """The source box (`source_box_mesh`), optionally over a ground plane.
+
+    ``shift_x`` (um) moves the box along ``x``, so that its mirror plane is
+    ``x = shift_x``.
 
     With ``ground`` the air reaches the floor ``z = 0`` (named ``ground``) and
     the layer lines the sides and the top only. Cut meshes are the exact upper
@@ -292,20 +301,22 @@ def radiation_box_mesh(
     half = BOX_AIR + BOX_PML
     height = BOX_Z + 2 * BOX_PML
     n = round(2 * half / BOX_H)
-    x = np.linspace(-half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1)
+    x = shift_x + np.linspace(
+        -half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1
+    )
     y = np.linspace(-half, 0.0 if half_y else half, n // 2 + 1 if half_y else n + 1)
     z = np.linspace(0.0, height, round(height / BOX_H) + 1)
     floor = 0.0 if ground else BOX_PML
 
     def volume(c):
-        inside = abs(c[0]) < BOX_AIR and abs(c[1]) < BOX_AIR
+        inside = abs(c[0] - shift_x) < BOX_AIR and abs(c[1]) < BOX_AIR
         return "air" if inside and floor < c[2] < BOX_PML + BOX_Z else "pml"
 
     def surface(c):
         if ground and abs(c[2]) < 1e-9:
             return "ground"
         on = (
-            abs(abs(c[0]) - half) < 1e-9,
+            abs(abs(c[0] - shift_x) - half) < 1e-9,
             abs(abs(c[1]) - half) < 1e-9,
             abs(c[2]) < 1e-9,
             abs(c[2] - height) < 1e-9,

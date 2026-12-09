@@ -388,3 +388,48 @@ def test_far_field_of_a_dipole_on_the_planes_is_the_symmetric_splits(splits, key
     np.testing.assert_allclose(
         got, want, rtol=SPLIT_RTOL, atol=SPLIT_RTOL * np.abs(want).max()
     )
+
+
+# --- a plane away from the origin ------------------------------------------------
+
+#: The plane's position, um: a multiple of the cell size, so the box stays on its
+#: grid.
+OFFSET = 0.4
+
+
+def test_far_field_of_a_cut_box_with_a_plane_off_the_origin_is_the_full_boxs(
+    tmp_path,
+):
+    # the far field is referred to the origin, so the image of the test field
+    # across x = OFFSET carries the phase of the 2 * OFFSET shift; a cut box
+    # whose plane is at 0 cannot tell
+    x0 = OFFSET * 1e-6
+    plane = (gfem.SymmetryPlane("x", "PMC", position=x0),)
+    on = gfem.ElectricDipole("on", position=(x0, 0.0, Z), moment=(0.0, 0.0, 1e-15))
+    # off the plane (meshed side x <= x0) with every moment component, and its
+    # image: a PMC plane keeps the tangential (y, z) moment and flips x
+    p = np.array([0.4e-15, 0.7e-15, 1.1e-15])
+    r = np.array([x0 - 0.27e-6, -0.13e-6, 0.71e-6])
+    gen = gfem.ElectricDipole("gen", position=tuple(r), moment=tuple(p))
+    image = gfem.ElectricDipole(
+        "image",
+        position=(2 * x0 - r[0], r[1], r[2]),
+        moment=(-p[0], p[1], p[2]),
+    )
+    full_model = radiation_box_model(
+        radiation_box_mesh(tmp_path / "full.msh", shift_x=OFFSET)
+    )
+    cut_model = radiation_box_model(
+        radiation_box_mesh(tmp_path / "cut.msh", half_x=True, shift_x=OFFSET), plane
+    )
+    full = _solve(full_model, [on, gen, image])
+    cut = _solve(cut_model, [on, gen])
+    for name, partners in (("on", ("on",)), ("gen", ("gen", "image"))):
+        want = sum(
+            _amplitude(_fields(full, full_model, other, THETA, PHI))
+            for other in partners
+        )
+        got = _amplitude(_fields(cut, cut_model, name, THETA, PHI))
+        # the bound of the planes at the origin (module docstring); measured
+        # 1.3e-15 of the largest amplitude
+        _compare(got, want)
