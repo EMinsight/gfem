@@ -88,7 +88,13 @@ from gfem._multipoles import (
 )
 from gfem._purcell import purcell_factor
 from gfem._pytree import register_fields
-from gfem._symmetry import mean_weights, refuse_planes
+from gfem._symmetry import (
+    describe,
+    layout,
+    mean_weights,
+    refuse_planes,
+    sorted_planes,
+)
 from gfem._truncation import truncation
 from gfem.conventions import MODE_ENERGY
 from gfem.errors import MeshRefinementUnsupportedError, NonDifferentiableError
@@ -335,6 +341,7 @@ def interface_participation(
                 "the loss tangent": np.nan if tan_delta is None else tan_delta,
             },
         )
+    _refuse_surfaces_in_planes(field, surfaces)
     layer = () if modes.pml is None else modes.pml.regions
     geometry = _surface_geometry(field, surfaces, layer)
     curved.refuse_surface(
@@ -361,6 +368,29 @@ def interface_participation(
     participation = images * energy / MODE_ENERGY
     inverse_q = None if tan_delta is None else participation * jnp.asarray(tan_delta)
     return InterfaceParticipation(participation, inverse_q)
+
+
+def _refuse_surfaces_in_planes(field: Any, surfaces: tuple[str, ...]) -> None:
+    """Refuse a surface lying entirely in a symmetry plane.
+
+    The layer of such a surface is counted once in the full device, but the
+    images of the meshed part would count it ``2**k`` times.
+    """
+    planes = sorted_planes(tuple(p for p, _ in field._symmetry_planes))  # noqa: SLF001
+    if not planes:
+        return
+    mesh = field.mesh
+    found = layout(mesh._topology, planes)  # noqa: SLF001
+    for plane, info in zip(planes, found.planes, strict=True):
+        for name, on, total in info.named:
+            if name in surfaces and on == total:
+                raise ValueError(
+                    f"interface_participation on {name!r}: the surface lies in "
+                    f"{describe(plane, mesh)}, so the full device holds it once "
+                    "while the images of the meshed part would count it twice. "
+                    "Measure a surface off the plane, or solve the whole device "
+                    "(model.replace(symmetry_planes=()))."
+                )
 
 
 class _SurfaceGeometry:
