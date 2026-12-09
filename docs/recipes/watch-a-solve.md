@@ -81,7 +81,7 @@ again = gfem.solve(model, gfem.Driven(frequency=5e9, excite="p1"))
 ```text
 14:02:32.295 INFO  solver linear_solver='auto' chose 'direct' for this driven problem: 24,074 unknowns, est. 1.1 GiB factorization <= 8.0 GiB budget (half of 16 GiB)
 14:02:32.297 INFO  solver Driven: tree-cotree gauge off (k0*h_min = 0.052 >= 1e-05 at the lowest frequency)
-14:02:32.462 INFO  timing driven discretize: 0.159 s
+14:02:32.462 INFO  timing driven discretize: 0.159 s, 24074 DOFs
 14:02:33.370 INFO  timing driven assemble at 5 GHz: 0.871 s
 14:02:33.832 INFO  timing driven setup at 5 GHz: 0.469 s
 14:02:33.852 INFO  timing driven solve at 5 GHz: 0.0196 s

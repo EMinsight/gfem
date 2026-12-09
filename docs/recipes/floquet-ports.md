@@ -151,8 +151,10 @@ plt.show()
   `propagating` and angles ({py:obj}`gfem.DiffractionOrderResult`).
 - A propagating order with no port is absorbed but missing from S:
   {py:obj}`gfem.UnrequestedOrderWarning` names it.
-- Evanescent orders need no port: gfem keeps those reaching the face with over
-  `SolverOptions.floquet_order_tolerance` (1e-4) of their amplitude;
+- Evanescent orders need no port: gfem models those whose round trip
+  $e^{-2|\gamma|d}$ to the face and back exceeds
+  `SolverOptions.floquet_order_tolerance` (1e-4), $d$ being the face's distance
+  from the nearest structure ({ref}`how far the faces sit <floquet-face-distance>`);
   {py:obj}`gfem.FloquetOrderCapWarning` names the remedy.
 
 ## Oblique incidence and a fixed angle across a band
@@ -322,6 +324,80 @@ k_te = uniaxial.bloch_wave_vector(
   lies in.
 - TE and TM see different indices in a uniaxial medium: `bloch_wave_vector`
   needs `polarization=`.
+
+(floquet-face-distance)=
+## How far the faces sit
+
+An evanescent order of decay rate $\alpha=|\gamma|$ along the normal leaves the
+structure, reaches the face and returns as $e^{-2\alpha d}$, with $d$ the
+face's distance from the nearest structure. gfem models the order when
+$e^{-2\alpha d} > \mathrm{tol}$, with $\mathrm{tol}$ =
+`SolverOptions.floquet_order_tolerance`. With $\boldsymbol{\kappa}_{mn}$ the
+in-plane wave vector of order $(m, n)$ this is
+
+$$
+|\boldsymbol{\kappa}_{mn}|^2 < \operatorname{Re} k^2 + \alpha_{\max}^2,
+\qquad
+\alpha_{\max} = \frac{\ln(1/\mathrm{tol})}{2d}.
+$$
+
+Every propagating order is modelled whatever $d$. What the rule drops couples
+back by at most $\mathrm{tol}$, so the accuracy does not depend on $d$: only
+the cost does.
+
+- **Cost.** Each modelled order and polarization is one rank-one correction
+  and one solve column per frequency, so a face with $n$ modelled orders costs
+  about $2n$ columns. The count grows as $n \approx A(\operatorname{Re} k^2 +
+  \alpha_{\max}^2)/(4\pi)$ for a cell of area $A$: it rises as $1/d^2$ when the
+  face is close.
+- **Trade.** $d$ and $\mathrm{tol}$ enter only through $\alpha_{\max}$: a face
+  at $d/2$ with tolerance $\sqrt{\mathrm{tol}}$ models the same orders as one
+  at $d$ with $\mathrm{tol}$. Doubling the pad is worth squaring the tolerance.
+- **Choosing $d$.** If $\alpha_1$ is the smallest decay rate among the
+  non-propagating orders, a face at
+  $d \ge \ln(1/\mathrm{tol})/(2\alpha_1)$ models the propagating orders alone.
+  A thicker pad adds a few mesh DOFs but removes columns, which cost far more.
+- **Cap.** The mesh of the face resolves orders up to its order cap. If the
+  rule keeps orders past it, {py:obj}`gfem.FloquetOrderCapWarning` says so and
+  how far to move the face. gfem never warns about a large count: a thin pad
+  is accurate, only slower, and some geometries need it.
+
+Worked example: a square cell of period $P = 0.7\ \mu\mathrm{m}$ at
+$\lambda = 1.55\ \mu\mathrm{m}$, normal incidence, $\mathrm{tol} = 10^{-4}$,
+air above and glass ($n = 1.45$) below. The first non-propagating orders have
+$\alpha_1 = 8.0\times10^{6}\ \mathrm{m^{-1}}$ in air and
+$6.8\times10^{6}\ \mathrm{m^{-1}}$ in glass, so the pad that leaves only the
+specular order is $d \ge 0.58\ \mu\mathrm{m}$ (air) and
+$0.68\ \mu\mathrm{m}$ (glass). The modelled orders per face are the same on
+both:
+
+| $d$ ($\mu$m) | 0.15 | 0.3 | 0.5 | 0.7 |
+|---|---|---|---|---|
+| orders per face | 37 | 9 | 5 | 1 |
+| solve columns per frequency | 74 | 18 | 10 | 2 |
+
+In a measured stack on this cell (a 1 $\mu$m tall structure, one pad on each
+side), 0.15 $\mu$m pads solved in 4.9 s and 0.5 $\mu$m pads in 0.92 s, both
+at an error of about $10^{-3}$, while the thicker pads added 6 % of the
+unknowns (52k to 55k). Timings vary between machines; the ratio of the
+columns does not.
+
+To read the count after a solve, take the length of the face's orders in
+`result.modelled_orders`, or watch it while the solve runs with
+`gfem.log.enable()`:
+
+```python
+orders = dict(result.modelled_orders)["top"]  # ((m, n), ...) modelled on "top"
+n_columns = 2 * len(orders)  # solve columns per frequency
+```
+
+```text
+INFO  solver Floquet surface 'top': 37 diffraction orders modelled (74 rank-one corrections, one solve column each per frequency), 1.5e-07 m from the nearest structure at floquet_order_tolerance=0.0001
+```
+
+The record appears once per Floquet surface, before assembly, and not when the
+wave vector, the half-space medium or the planes of a background are traced.
+Under `timing=True`, the `discretize` line also gives the DOF count.
 
 ## Check your results
 

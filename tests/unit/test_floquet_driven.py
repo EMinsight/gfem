@@ -63,10 +63,11 @@ def test_f1_reports_the_diffraction_order_of_each_floquet_port(f1_result):
 
 
 def _solver_records(caplog):
+    """The per-surface records of the orders a solve models (not the gauge line)."""
     return [
         r
         for r in caplog.records
-        if r.name == "gfem.solver" and "Floquet" in r.getMessage()
+        if r.name == "gfem.solver" and "diffraction orders modelled" in r.getMessage()
     ]
 
 
