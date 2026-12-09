@@ -222,7 +222,7 @@ def test_band_gradient_at_sample_rows_equals_the_uniform_one_on_the_2d_bend(bend
         ),
     )
     samples = greedy.sweep.sampled_frequencies
-    rows = [BAND_2D.index(f) for f in samples]
+    rows = jnp.asarray([BAND_2D.index(f) for f in samples])
     frozen = gfem.Driven(
         frequency=BAND_2D,
         excite="p1",
@@ -230,24 +230,30 @@ def test_band_gradient_at_sample_rows_equals_the_uniform_one_on_the_2d_bend(bend
         sweep="adaptive",
         samples=samples,
     )
-    uniform = gfem.Driven(frequency=samples, excite="p1", polarization="Ez")
+    # the reference sweeps the same grid: a wave port's mode between the
+    # grid's ends comes from the port mode sweep's reduced model, accurate to
+    # SolverOptions.port_mode_tolerance (1e-6 backward error), and that model
+    # depends on the grid. A uniform sweep of the samples alone reads modes
+    # that differ from these by up to 4e-8 in S at the inner samples, which
+    # is no error of the frozen basis.
+    uniform = gfem.Driven(frequency=BAND_2D, excite="p1", polarization="Ez")
 
-    def missed(problem, index):
+    def missed(problem):
         def objective(rho):
             result = _band_s21(model, grid, rho, problem)
-            return jnp.mean(1 - jnp.abs(result.s["p2", "p1"][index]) ** 2)
+            return jnp.mean(1 - jnp.abs(result.s["p2", "p1"][rows]) ** 2)
 
         return objective
 
-    grad = jax.grad(missed(frozen, jnp.asarray(rows)))(start)
-    full = jax.grad(missed(uniform, jnp.arange(len(rows))))(start)
-    # At a sample the full solution lies in the reduced basis, so S and its
-    # gradient are the uniform ones. The basis drops the part of a snapshot
-    # whose norm after orthogonalization is below DROP = 1e-10 of its own
-    # (_sweep.adaptive): the 7 snapshots of this 14 % band are nearly
-    # collinear, so the full solution lies in the span to about 1e-10 and
-    # the gradient, first order in that error (S is second order: it agrees
-    # to 1e-14), to 1e-10 times the conditioning of the gradient in the
-    # field, about 1e2 on the gold-loaded bend: 1e-8. Measured 8e-9; the gate
-    # keeps a factor 10 of margin over it.
-    assert float(jnp.linalg.norm(grad - full) / jnp.linalg.norm(full)) <= 1e-7
+    grad = jax.grad(missed(frozen))(start)
+    full = jax.grad(missed(uniform))(start)
+    # At a sample the full solution and the adjoint of S21 lie in the reduced
+    # basis, so both gradients pair the same two fields through the same
+    # matrix and differ by round-off. At every sample the reduced solution
+    # reproduces the full direct solve to 6e-15 relative (the reduced
+    # matrix's condition number is below 20, the full solve's forward error
+    # near 4e-15), the adjoint likewise, and the gradient is first order in
+    # both: about 1e-14. The sum over the elements of each pixel can cancel a
+    # factor 10^2 of that, as on the 2D line, and the gate keeps a factor 10
+    # of margin: 1e-11. Measured 8e-15.
+    assert float(jnp.linalg.norm(grad - full) / jnp.linalg.norm(full)) <= 1e-11
