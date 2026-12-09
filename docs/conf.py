@@ -140,8 +140,8 @@ copybutton_selector = "div.highlight pre"
 # the Sphinx logo on the card and warn on an SVG logo, which fails -W.
 ogp_image = "_static/logo/gfem-og.png"
 ogp_image_alt = (
-    "gfem: gradients of full-wave FEM results with respect to your geometry "
-    "and materials, in Python"
+    "gfem: gradients of full-wave FEM results with respect to geometry and "
+    "materials, coupled to the heat, charge and strain that tune them"
 )
 ogp_social_cards = {"enable": False}
 ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary_large_image">']
