@@ -439,11 +439,17 @@ def test_the_declared_plane_gives_the_halved_z_pv_of_the_meshed_wall(
 
 def test_the_declared_full_loop_gives_the_half_loops_z_pi(section_mode, declared_mode):
     # Z_PI of the full loop at 1 W on the full port equals the half loop's
-    # over the half port's power, halved (the existing `_z_pi`)
+    # over the half port's power, halved (the existing `_z_pi`). The full
+    # loop's left half reads the mirror values of its right half with the
+    # same Gauss pieces, so both sides integrate the same numbers; what
+    # remains is the round-off of two 2D mode solves of the same problem (the
+    # propagation constant and Z_PV agree to 1e-12 above) through the
+    # field's derivative, amplified by the section's conditioning:
+    # 1e-10 leaves two orders of margin over that.
     full = np.asarray(
         gfem.characteristic_impedance(declared_mode, current_path=_full_loop())
     )
-    np.testing.assert_allclose(full, _z_pi(section_mode), rtol=1e-6)
+    np.testing.assert_allclose(full, _z_pi(section_mode), rtol=1e-10)
 
 
 def test_a_half_loop_on_the_declared_model_is_refused(declared_mode):
