@@ -17,6 +17,16 @@ was asked for. ``Analyze`` runs rslab's symbolic analysis of the free-DOF
 matrix once; every ``Factor`` runs the numeric factorization on that plan (the
 values change, the pattern does not).
 
+The LDL^T analysis reads the values too: a row whose diagonal fails
+Bunch-Kaufman's 1x1 test against its largest off-diagonal entry,
+:math:`|a_{zz}| < \alpha \max_j |a_{zj}|`, is paired with that entry's
+column, and the pair is ordered as one vertex and pivoted in one supernode.
+A refactorization keeps its analysis's pairs: where the new values move a
+row's largest entry to another column, it eliminates in another grouping
+than an analysis of those values would, and the two agree to round-off, not
+to the last bit. Equal values factored on one analysis at one thread count
+give equal bits.
+
 rslab's default is a cap of 4 threads. A handle runs on the thread count of
 the TaskManager it was analysed in (at least 1), set with
 ``rslab.set_threads`` before every rslab call: the setting is process-wide,

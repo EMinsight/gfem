@@ -4,7 +4,8 @@ A serial CPU direct solve of a steady or transient thermal problem, or of a
 DC conduction problem, refactorizes a pooled handle of the same operator
 instead of planning again, as a driven solve does. A design that leaves the
 operator unchanged (a heat-source amount, the drive) solves on the held
-factors. ``retain_memory=0`` keeps nothing pooled and gives the same bits.
+factors. ``retain_memory=0`` keeps nothing pooled and gives the same bits, but
+for rslab's LDL^T, whose analysis reads the values (the transient test).
 """
 
 import logging
@@ -282,15 +283,24 @@ def test_a_transient_loop_takes_its_t0_operator_from_the_pool(brick, records):
     assert [d[-1] for d in designs] == ["held"] * 3
     gfem.release_memory()
     plain = _transient(brick, NO_POOL)
-    # the pooled T0 solve runs on a refactorized handle, the plain one on a
-    # fresh factorization: rslab's numeric factorizations of equal values may
-    # differ in the last bits, so not bitwise. The
-    # difference is a few u of the largest entry (u = 1.1e-16; seen at 1e-15
-    # relative); the tolerance is 1e-12 of it, a conditioning margin of about
-    # 10^3 over that on this few-hundred-DOF brick.
+    # Not bitwise with rslab. Its LDL^T analysis pairs each row whose diagonal fails
+    # Bunch-Kaufman's 1x1 test (|a_zz| < alpha max_j |a_zj|) with the column of its
+    # largest off-diagonal entry, read from the values it analyses, and pivots the pair
+    # in one supernode. The pooled stepping handle refactorizes designs 2 and 3 on
+    # design 1's analysis, the plain run analyses each design's values: here a row's
+    # largest entry moves to another column with the clad conductivity, so the two runs
+    # eliminate in other groupings (the T0 operator keeps its pairs, and its solves
+    # agree bitwise; sparse Cholesky, which orders by the pattern alone, agrees bitwise
+    # on every operator). Each solve has a backward error omega <= 2u (u = 2^-53, the
+    # refinement floor), so its field is within 2 kappa u of the exact one, kappa <=
+    # 6.5e3 the infinity-norm condition number of these operators. A design's gradient
+    # chains 17 solves (the steps' forward and adjoint ones, the T0 pair) and two runs
+    # differ by at most twice their sum: 2 * 17 * 2 kappa u = 4.9e-11 of the largest
+    # entry (seen: 1e-15).
+    tolerance = 2 * 17 * 2 * 6.5e3 * 2.0**-53
     for a, b in zip(pooled, plain, strict=True):
         for x, y in zip(a, b, strict=True):
-            np.testing.assert_allclose(x, y, rtol=0, atol=1e-12 * np.abs(y).max())
+            np.testing.assert_allclose(x, y, rtol=0, atol=tolerance * np.abs(y).max())
 
 
 def test_the_gate_stays_closed_for_a_stepping_handle_above_the_floor(
