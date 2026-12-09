@@ -47,6 +47,7 @@ from gfem._engine.sides import SideSpec, selection
 from gfem._engine.terms import _bits
 from gfem._materials import Material, _is_law
 from gfem._periodic import tie_classes
+from gfem._symmetry import hull_faces_on_planes
 
 if TYPE_CHECKING:
     from gfem._field import Field
@@ -148,7 +149,7 @@ def shell(field: Field, body: SideSpec, model: Model) -> Shell:
     _check_surfaces(model, nodes, around, tets)
     _check_point_sources(field, around)
     x = np.asarray(mesh.nodes)
-    centroid = _centroid(x, tets[selected])
+    centroid = _on_planes(model, _centroid(x, tets[selected]))
     valid = _valid_motions(
         model,
         support=support,
@@ -160,6 +161,39 @@ def shell(field: Field, body: SideSpec, model: Model) -> Shell:
         centroid=centroid,
     )
     return Shell(selected, nodes, around, centroid, valid)
+
+
+def _on_planes(model: Model, point: np.ndarray) -> np.ndarray:
+    """``point`` projected on the declared symmetry planes.
+
+    The full body's centroid lies on every plane (its images balance across
+    it), and so does the centre the meshed part's torque is taken about.
+    """
+    point = np.array(point, float)
+    for plane in model.symmetry_planes:
+        point["xyz".index(plane.axis)] = plane.position
+    return point
+
+
+def parity_scales(model: Model) -> tuple[np.ndarray, np.ndarray]:
+    """The factors that turn the meshed part's force and torque into the body's.
+
+    A force component along no plane normal is added by each of the
+    :math:`2^n` images; a component along a normal cancels. The torque, a
+    pseudovector, keeps its component along the normal of a single plane and
+    loses the others; with two planes or more every component cancels.
+
+    Returns:
+        The force and torque factors, each ``(3,)``; 0 for a component that
+        is exactly zero by symmetry, all ones without planes.
+    """
+    normals = {"xyz".index(p.axis) for p in model.symmetry_planes}
+    n = len(model.symmetry_planes)
+    force = np.array([0.0 if i in normals else 2.0**n for i in range(3)])
+    if n == 0:
+        return force, np.ones(3)
+    torque = np.array([2.0 if n == 1 and i in normals else 0.0 for i in range(3)])
+    return force, torque
 
 
 def _check_incident(field: Field) -> None:
@@ -348,6 +382,9 @@ def _valid_motions(
         if isinstance(boundary, PEC | PMC):
             named = np.sort(_surface_triangles(model, boundary.surface), axis=1)
             wall |= _isin_rows(faces, named)
+    # a symmetry plane is no wall of the body: its images lie across it, so
+    # the body slides along it freely (the parity rule sets what cancels)
+    wall &= ~hull_faces_on_planes(model, faces)
     on_body = np.zeros(len(x), bool)
     on_body[nodes] = True
     held = on_body[faces]

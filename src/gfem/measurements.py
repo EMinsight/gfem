@@ -1244,6 +1244,19 @@ def optical_force(
     The torque is taken about ``origin``, by default the body's volume
     centroid.
 
+    On a model with declared symmetry planes (`gfem.SymmetryPlane`) the force
+    and torque are the full body's: the body is the meshed part and its
+    images. With :math:`n` planes, a force component along no plane normal
+    is :math:`2^n` times the meshed part's, and one along a plane normal is
+    exactly 0 (not NaN). The torque, a pseudovector, keeps for :math:`n = 1`
+    its component along the normal (twice the meshed part's) and has exactly
+    0 for the tangential ones; for :math:`n \ge 2` all three are exactly 0
+    about a point on the planes. The default origin is the full body's
+    centroid, the meshed centroid projected on the planes; any other
+    ``origin`` shifts the torque by :math:`(c - o) \times F` with the full
+    force, as on the whole device. The planes are no walls of the body, so
+    it slides along them without NaN.
+
     The force and torque are differentiable in the field's coefficients and
     frequency, hence in the body's material and in any design of the solve
     that reaches the field (an eigenmode's frequency moves with the design).
