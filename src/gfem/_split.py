@@ -560,7 +560,9 @@ class PortPlan:
         return 2 ** sum(not c for c in self.cut[name])
 
 
-def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPlan:
+def plan_ports(
+    model: Model, problem: Any, *, options: SolverOptions, comm: Any = None
+) -> PortPlan:
     """Rank the modes of every wave port surface of a split model over its sectors.
 
     Per surface, each sector solves the port mode problem once at the lowest
@@ -573,6 +575,9 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
         model: The split model, its ports at full ranks.
         problem: The `Driven` problem: its frequencies and polarization.
         options: The solver options (element order of the port mode problem).
+        comm: The solve's communicator. On several ranks rank 0 merges the
+            candidates and broadcasts the ranks (or its error), so that a
+            near tie cannot be broken two ways by two ranks' round-off.
 
     Raises:
         NotImplementedError: A traced frequency.
@@ -622,7 +627,7 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
             )
             lists.append((lam, n_propagating))
             shifts.append(shift)
-        merged = merge_modes(lists, wanted, shift=shifts[0], surface=surface)
+        merged = _merged_on_root(lists, wanted, shifts[0], surface, comm)
         for port in group:
             sector, rank = merged[port.mode - 1]
             home[port.name] = (reps[sector], rank)
@@ -664,6 +669,24 @@ def plan_ports(model: Model, problem: Any, *, options: SolverOptions) -> PortPla
 # --- the solve -----------------------------------------------------------------
 
 
+def _merged_on_root(
+    lists: Sequence[tuple[Any, int]], count: int, shift: float, surface: str, comm: Any
+) -> tuple[tuple[int, int], ...]:
+    """`merge_modes` on rank 0 of ``comm``, its answer or its error on every rank."""
+    if comm is None or comm.size == 1:
+        return merge_modes(lists, count, shift=shift, surface=surface)
+    answer: Any = None
+    if comm.rank == 0:
+        try:
+            answer = merge_modes(lists, count, shift=shift, surface=surface)
+        except Exception as error:  # noqa: BLE001 - re-raised on every rank
+            answer = error
+    answer = comm.bcast(answer, root=0)
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
+
+
 def _planned(
     model: Model, problem: Any, options: SolverOptions, comm: Any
 ) -> tuple[PortPlan | None, tuple[str, ...]]:
@@ -684,7 +707,7 @@ def _planned(
                 f"Driven.excite names port {name!r}, but the model's ports are "
                 f"{', '.join(map(repr, names))}."
             )
-    plan = plan_ports(model, problem, options=options)
+    plan = plan_ports(model, problem, options=options, comm=comm)
     from gfem._engine.driven import _check_skipped_port_modes
 
     _check_skipped_port_modes(model, stacklevel=5, comm=comm)
@@ -794,6 +817,15 @@ def solve_split(
         )
     check_sources(model, problem.sources)
     plan, excited = _planned(model, problem, options, comm)
+    if plan is not None and any(plan.leads.values()) and is_traced(model):
+        raise NotImplementedError(
+            "gradients through a borrowed port coefficient: a sector that does "
+            "not hold a port surface's lead mode keeps the surface's Robin term "
+            "at the lead's propagation constant, which a traced material or "
+            "mesh coordinate would change without the gradient following. "
+            "Declare the plane's wall to solve one sector, or place the split "
+            "planes so that no plane cuts a wave port."
+        )
     solved = _loads(model, problem, plan, excited)
     children: list[SolveCache] = []
     results = {}
