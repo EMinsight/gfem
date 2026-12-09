@@ -8,12 +8,12 @@ are 1e4-1e5 unknowns, so this needs neither the solver-handle registry nor
 a GPU.
 
 `factor_sparse` picks the backend. With the ``rslab`` extra installed
-(`gfem._linalg.rslab.rslab_available`), rslab factors: LDL^T when the matrix
-equals its transpose exactly (`symmetric_assembly`), LU otherwise. Without
-it, SciPy SuperLU with partial pivoting factors. rslab runs on NGSolve's
-thread count, as gfem's ``direct`` backend does, so a solve is reproducible
-at a fixed count; the two backends agree to round-off times the conditioning,
-not bitwise.
+(`gfem._linalg.rslab.rslab_available`), rslab factors:
+:math:`\mathrm{LDL}^T` when the matrix is symmetric to round-off
+(`symmetrized`), LU otherwise. Without it, SciPy SuperLU with partial
+pivoting factors. rslab runs on NGSolve's thread count, as gfem's ``direct``
+backend does, so a solve is reproducible at a fixed count; the two backends
+agree to round-off times the conditioning, not bitwise.
 """
 
 from __future__ import annotations
@@ -29,15 +29,43 @@ import scipy.sparse.linalg as spla
 EIGS_TOLERANCE = 1e-10
 
 
-def symmetric_assembly(matrix: sp.spmatrix | sp.sparray) -> bool:
-    r"""Whether ``matrix`` equals its transpose entry for entry.
+#: The relative asymmetry :math:`c\,u` that `symmetrized` still calls round-off,
+#: with :math:`u = 2^{-53}` the unit round-off and :math:`c = 8`. Assembling a
+#: symmetric form rounds each mirrored pair of entries independently: the
+#: element contributions of :math:`a_{ij}` and :math:`a_{ji}` are summed in
+#: different orders, and the pencil's :math:`a - \sigma b` rounds the two sums,
+#: the product :math:`\sigma b` and the difference once more, each within
+#: :math:`u` of the entry. A mirrored pair then differs by a few :math:`u`
+#: of the entry, at most 4 roundings on each side, hence :math:`c = 8`; a
+#: real asymmetry (a nonreciprocal operator) is orders of magnitude
+#: larger.
+SYMMETRY_ROUNDOFF = 8 * 2.0**-53
 
-    A structural test, not a tolerance: a symmetric assembly writes bit-equal
-    mirrored entries, so :math:`A^T = A` holds exactly, as rslab's LDL^T
-    (which reads the lower triangle only) requires.
+
+def symmetrized(matrix: sp.spmatrix | sp.sparray) -> sp.csr_array | None:
+    r"""The symmetric part of ``matrix`` if it is symmetric to round-off, else ``None``.
+
+    :math:`K` counts as symmetric when
+    :math:`\max|K - K^T| \le c\,u\max|K|` (`SYMMETRY_ROUNDOFF`): a pencil
+    :math:`A - \sigma B` of symmetric forms is never bit-exactly symmetric, as
+    its mirrored entries are rounded independently. The result is
+    :math:`(K + K^T)/2`, which :math:`\mathrm{LDL}^T` (reading the lower
+    triangle) factors; its solve's backward error against :math:`K` is that
+    same few :math:`u`. A matrix that is exactly symmetric is returned as is.
     """
     csr = sp.csr_array(matrix)
-    return (csr != csr.T).nnz == 0
+    diff = csr - csr.T
+    if diff.nnz == 0 or not np.any(diff.data):
+        return csr
+    scale = float(abs(csr).max())
+    if float(abs(diff).max()) > SYMMETRY_ROUNDOFF * scale:
+        return None
+    return sp.csr_array((csr + csr.T) * 0.5)
+
+
+def symmetric_assembly(matrix: sp.spmatrix | sp.sparray) -> bool:
+    r"""Whether ``matrix`` is symmetric to round-off (`symmetrized`)."""
+    return symmetrized(matrix) is not None
 
 
 class SparseFactor:
@@ -51,7 +79,8 @@ class SparseFactor:
         """Factor ``matrix`` (rslab when installed, else SuperLU).
 
         Raises:
-            RuntimeError: The matrix is exactly singular.
+            RuntimeError: rslab finds the matrix numerically rank-deficient, or
+                SuperLU finds it exactly singular.
         """
         from gfem._linalg.rslab import rslab_available
 
@@ -63,9 +92,15 @@ class SparseFactor:
             import ngsolve as ngs
             import rslab
 
+            from gfem._linalg.rslab import route_logs, set_threads
+
+            route_logs()
+            self._set_threads = set_threads
             self._threads = max(1, ngs.GetNumThreads())
-            rslab.set_threads(self._threads)
-            self._rslab = (rslab.ldlt if symmetric_assembly(csr) else rslab.lu)(csr)
+            set_threads(self._threads)
+            # symmetric to round-off: LDL^T on the symmetric part; else LU
+            sym = symmetrized(csr)
+            self._rslab = rslab.lu(csr) if sym is None else rslab.ldlt(sym)
         else:
             self._superlu = spla.splu(sp.csc_matrix(csr))
 
@@ -78,9 +113,7 @@ class SparseFactor:
         # r in the factor's dtype
         if self._superlu is not None:
             return self._superlu.solve(r)
-        import rslab
-
-        rslab.set_threads(self._threads)
+        self._set_threads(self._threads)
         if r.ndim == 1:
             return self._rslab.solve(r)
         return self._rslab.solve_many(np.ascontiguousarray(r))
