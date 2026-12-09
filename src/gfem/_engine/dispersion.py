@@ -81,6 +81,7 @@ __all__ = [
     "has_loss",
     "high_frequency_eps",
     "law_regions",
+    "nearest_law_term",
     "nearest_term",
     "refuse_blends",
     "resonance_seeds",
@@ -1156,6 +1157,11 @@ def nearest_term(law: PermittivityLaw, frequency: float) -> str:
     frequency, a Djordjevic-Sarkar term's corners): ``"law.terms[0]
     (Lorentz, resonance 25 GHz)"``.
     """
+    return _nearest(law, frequency)[1]
+
+
+def _nearest(law: PermittivityLaw, frequency: float) -> tuple[float, str]:
+    """``(distance, text)`` of `nearest_term`: the distance in Hz (inf: no term)."""
     best = None
     for index, term in enumerate(law.terms):
         for name in _CORNERS[type(term)]:
@@ -1164,9 +1170,26 @@ def nearest_term(law: PermittivityLaw, frequency: float) -> str:
             if best is None or distance < best[0]:
                 best = (distance, index, term, name, value)
     if best is None:  # pragma: no cover - a law has terms
-        return "its high-frequency permittivity"
-    _, index, term, name, value = best
-    return f"law.terms[{index}] ({type(term).__name__}, {_NAMES[name]} {hertz(value)})"
+        return math.inf, "its high-frequency permittivity"
+    distance, index, term, name, value = best
+    text = f"law.terms[{index}] ({type(term).__name__}, {_NAMES[name]} {hertz(value)})"
+    return distance, text
+
+
+def nearest_law_term(eps_r: Any, frequency: float) -> str:
+    """`nearest_term` of a law, or of the nearest entry of a tensor of laws.
+
+    The entry is named by its axis: ``"axis 2: law.terms[0] (...)"``.
+    """
+    if isinstance(eps_r, PermittivityLaw):
+        return nearest_term(eps_r, frequency)
+    found = [
+        (*_nearest(e, frequency), k)
+        for k, e in enumerate(eps_r)
+        if isinstance(e, PermittivityLaw)
+    ]
+    _, text, axis = min(found, key=lambda t: t[0])
+    return f"axis {axis}: {text}"
 
 
 def _longest_edges(model: Model, regions: Iterable[LawRegion]) -> dict[str, float]:
