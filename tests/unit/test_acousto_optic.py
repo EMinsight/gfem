@@ -552,6 +552,31 @@ def test_a_lossy_film_gives_a_complex_shift(coarse, acoustic, loss):
     assert np.asarray(shift.n_eff).imag < 0
 
 
+def test_a_dispersive_film_shifts_as_the_frozen_film(coarse, acoustic):
+    from gfem import materials
+
+    def run(ln):
+        film = dataclasses.replace(ln, photoelastic_tensor=P_LN)
+        return _shift(_optical(coarse, film), acoustic)
+
+    frozen = run(materials.lithium_niobate(frequency=FREQUENCY, axes=X_CUT))
+    law = run(materials.lithium_niobate(axes=X_CUT))
+    # the laws' values at f equal the frozen principal values to 1e-14, so the
+    # two shifts are two port-mode solves of tensors equal to round-off: direct
+    # solves differ by about 1e-12 relative. The law counts lossy, so its
+    # outputs are complex with imaginary parts of round-off size.
+    scale = np.max(np.abs(np.asarray(frozen.delta_n_eff_per_volt)))
+    assert scale > 0
+    np.testing.assert_allclose(np.real(law.n_eff), frozen.n_eff, rtol=1e-11)
+    for name in (
+        "delta_n_eff_per_volt",
+        "photoelastic_per_volt",
+        "electro_optic_per_volt",
+    ):
+        got, want = np.asarray(getattr(law, name)), np.asarray(getattr(frozen, name))
+        assert np.max(np.abs(got - want)) <= 1e-11 * scale, name
+
+
 def test_a_point_outside_the_mechanical_domain_or_the_potential_raises_naming_it(
     acoustic_mesh, model
 ):

@@ -19,7 +19,7 @@ import numpy as np
 import scipy.constants
 
 from gfem._checks import is_traced
-from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._materials import Material, MaterialField, PermittivityLaw, _is_law_tuple
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
@@ -76,7 +76,7 @@ def _field_values(material: MaterialField, name: str, pos: np.ndarray) -> Any:
 def _lossy(material: Material | MaterialField, pos: np.ndarray) -> str | None:
     """Which loss a region's material has on elements ``pos``, or ``None``."""
     if isinstance(material, Material):
-        if isinstance(material.eps_r, PermittivityLaw):
+        if isinstance(material.eps_r, PermittivityLaw) or _is_law_tuple(material.eps_r):
             return "a permittivity law"
         eps = None if is_traced(material.eps_r) else np.asarray(material.eps_r, complex)
         tan, sigma = (
@@ -351,7 +351,16 @@ def _complex_principal(
     omega = 2 * math.pi * frequency
     if isinstance(material, Material):
         eps = material.eps_r
-        eps = eps(frequency) if isinstance(eps, PermittivityLaw) else eps
+        if isinstance(eps, PermittivityLaw):
+            eps = eps(frequency)
+        elif _is_law_tuple(eps):
+            # a law per principal axis: each at ``frequency``, as the port mode
+            eps = jnp.stack(
+                [
+                    jnp.asarray(e(frequency) if isinstance(e, PermittivityLaw) else e)
+                    for e in eps
+                ]
+            )
         eps = jnp.asarray(1.0 if eps is None else eps)
         tan = jnp.real(
             jnp.asarray(0.0 if material.tan_delta is None else material.tan_delta)
