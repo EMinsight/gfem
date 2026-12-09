@@ -663,8 +663,9 @@ def solve_split(
     the mode (or the voltage) of one sector (`plan_ports`), so the full
     device's scattering matrix is block diagonal over the sectors:
     :math:`S_{kl}` is the sector's own :math:`S^{(s)}_{kl}` where ports
-    :math:`k` and :math:`l` share sector :math:`s`, and zero otherwise; the wave at port :math:`k` for a source is
-    that of the sector holding :math:`k`.
+    :math:`k` and :math:`l` share sector :math:`s`, and zero otherwise; the
+    wave at port :math:`k` for a source is that of the sector holding
+    :math:`k`.
 
     Raises:
         NotImplementedError: A problem other than `Driven`, ``adjoint_loads``,
