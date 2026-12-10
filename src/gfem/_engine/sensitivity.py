@@ -177,6 +177,8 @@ from gfem._engine.input_kinds import (
     is_background_kind,
     is_port_offset,
     is_thermal_value,
+    law_kind_key,
+    law_parameter,
 )
 from gfem._engine.runtime import serial_spaces
 from gfem._engine.stretch import StretchMetric
@@ -316,8 +318,10 @@ class Term:
             value ``p`` (the lumped pass's terms), ``(kind, slope)``: the
             value's input kind and ``dc / dp = slope c``. ``None`` otherwise.
         law: For a piece of a permittivity law (its θ moves with the law's
-            parameters), the law's region: the law pass reads its weights
-            under `law_key`. ``None`` otherwise.
+            parameters), the law's ``(region, axis)`` key
+            (`gfem._engine.dispersion.LawRegion.key`; the axis is ``None``
+            for an isotropic law): the law pass reads its weights under
+            `law_key`. ``None`` otherwise.
         points: For a volume term whose coefficient lives on the quadrature
             points of a layer grid's region (`gfem._engine.points`), that
             region: its derivatives are per point of the region, and the
@@ -354,7 +358,7 @@ class Term:
     derivatives: Mapping[str, Derivative] = dataclasses.field(default_factory=dict)
     sheet: tuple[int, float] | None = None
     lumped: tuple[tuple, float] | None = None
-    law: str | None = None
+    law: tuple[str, int | None] | None = None
     points: str | None = None
     stretch: StretchMetric | None = None
     elements: Any = None
@@ -1351,10 +1355,12 @@ def _law_pass(
     built = discretization(model.mesh, model._periodic, comm).built  # noqa: SLF001
     out: dict[Hashable, np.ndarray] = {k: np.asarray(0j) for k in kinds}
     for term in terms:
-        mine = [k for k in kinds if k[1] == term.law]
-        if term.law is None or not mine:
+        if term.law is None:
             continue
-        keys = {k: law_key(term.name, tuple(k[2:])) for k in mine}
+        mine = [k for k in kinds if law_kind_key(k) == term.law]
+        if not mine:
+            continue
+        keys = {k: law_key(term.name, law_parameter(k)) for k in mine}
         integrand = INTEGRANDS[term.kind]
         for pair in pairs:
             if not any(key in pair.weights for key in keys.values()):
@@ -1373,15 +1379,14 @@ def _law_integral(
 ) -> complex:
     """``int c_t sum_k a(left_k, right_k)``: one law term on one pair, this rank's."""
     c = term.coefficient
-    if len(c.dims) == 2 and term.kind in ("value", "curl"):
-        # a layer's stretched law is a 3x3 coefficient: contract the full
-        # form (C u) . v, not a scalar times the bare integrand
-        cf = _pair_integrand(
-            (lambda u, v: (c * u) * v)
-            if term.kind == "value"
-            else (lambda u, v: (c * ngs.curl(u)) * ngs.curl(v)),
-            pair,
-        )
+    if len(c.dims) == 2 and term.kind in ("value", "curl", "gradient"):
+        # a layer's stretched law, or a law along one principal axis, is a
+        # 3x3 coefficient: contract the full form (C u) . v, not a scalar
+        # times the bare integrand
+        operator = {"value": lambda u: u, "curl": ngs.curl, "gradient": ngs.grad}[
+            term.kind
+        ]
+        cf = _pair_integrand(lambda u, v: (c * operator(u)) * operator(v), pair)
     else:
         cf = c * _pair_integrand(integrand, pair)
     if term.owner is None:

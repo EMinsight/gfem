@@ -34,6 +34,7 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _is_law_tuple,
     field_principal_values,
     lossy_permittivity,
     principal_tensor,
@@ -240,19 +241,29 @@ def anisotropic_regions(model: Model, regions: tuple[str, ...]) -> tuple[str, ..
 def principal_permittivity(
     model: Model, regions: tuple[str, ...]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Real principal ``eps_r`` and principal axes per tetrahedron.
+    r"""Real principal ``eps_r`` and principal axes per tetrahedron.
 
     ``(n, 3)`` values and ``(n, 3, 3)`` axes (rows ``a_k``) for the
     tetrahedra of ``regions`` (`anisotropic_regions`), in their material's
     `axes` order (the coordinate axes when ``None``); zero elsewhere, so
-    ``sum_k values[:, k] a_k a_k^T`` is ``Re eps_r`` on those tetrahedra.
+    :math:`\sum_k v_k a_k a_k^\mathsf{T}`, with :math:`v_k` the ``values[:, k]``,
+    is ``Re eps_r`` on those tetrahedra
+    (eps_inf of a permittivity law entry, as `gfem._engine.eigen.real_eps`
+    holds there).
     """
     mesh = model.mesh
     values = np.zeros((len(mesh.volume_elements), 3))
     axes = np.zeros((len(mesh.volume_elements), 3, 3))
     for region in regions:
         material = model.materials[region]
-        if isinstance(material, Material):
+        if isinstance(material, Material) and _is_law_tuple(material.eps_r):
+            # a law entry holds its eps_inf, as the mass piece does: the mode
+            # energy weighs it with the entry's energy permittivity
+            # lazy: dispersion imports this module
+            from gfem._engine.dispersion import principal_eps_inf
+
+            value = principal_eps_inf(material)
+        elif isinstance(material, Material):
             value = np.real(np.asarray(material.eps_r, complex))
         else:
             value = np.real(np.asarray(field_principal_values(material, "eps_r")))
@@ -282,11 +293,15 @@ def permittivity(model: Model, built: EngineMesh) -> ngs.CoefficientFunction:
     (`gfem._engine.dispersion.static_eps`; a Drude term raises).
     """
     # imported here: dispersion imports this module
-    from gfem._engine.dispersion import static_eps
+    from gfem._engine.dispersion import static_eps, static_principal
 
     scalar = static_eps(model)
     anisotropic = {
-        r: _tensor(m)
+        r: (
+            principal_tensor(static_principal(m), m.axes)
+            if _is_law_tuple(m.eps_r)
+            else _tensor(m)
+        )
         for r, m in model.materials.items()
         if isinstance(m, Material) and not m.isotropic
     }
@@ -365,7 +380,11 @@ def lossy_eps(model: Model, *, law: float | None = None) -> np.ndarray:
         1.0 - 1j * element_values(model, "tan_delta", per_axis=0.0).real
     )
     anisotropic = {
-        r: lossy_permittivity(m)
+        r: (
+            _law_placeholder(r, law)
+            if _is_law_tuple(m.eps_r)
+            else lossy_permittivity(m)
+        )
         for r, m in model.materials.items()
         if isinstance(m, Material) and not m.isotropic
     }
@@ -377,6 +396,22 @@ def lossy_eps(model: Model, *, law: float | None = None) -> np.ndarray:
     if not anisotropic and not fields:
         return scalar
     return _with_tensors(scalar, model, anisotropic, fields)
+
+
+def _law_placeholder(region: str, law: float | None) -> np.ndarray:
+    """The tensor of a region of laws per axis for a reader that fixes no frequency.
+
+    ``law`` times the identity, a placeholder `gfem._engine.dispersion`
+    replaces with the principal eps_inf tensor.
+    """
+    if law is None:
+        raise NotImplementedError(
+            f"The material of region {region!r} has a permittivity law per "
+            "principal axis (a dispersive crystal), and this reader of eps_r "
+            "takes no frequency, so it cannot read one (internal: read it "
+            "through gfem._engine.dispersion: high_frequency_eps or eps_at)."
+        )
+    return law * np.eye(3)
 
 
 def coefficient(built: EngineMesh, values: np.ndarray) -> ngs.CoefficientFunction:

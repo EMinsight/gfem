@@ -44,8 +44,13 @@ from gfem._adjoint import adjoint_tolerance
 from gfem._boundaries import PEC, Conductor, sheet_of, surfaces_of
 from gfem._engine import quadrature
 from gfem._engine.cache import Entry, discretization
-from gfem._engine.coefficients import p0, permittivity
-from gfem._engine.dispersion import check_static, law_regions, warn_fitted_range
+from gfem._engine.coefficients import coefficient, p0, permittivity
+from gfem._engine.dispersion import (
+    LawRegion,
+    check_static,
+    law_regions,
+    warn_fitted_range,
+)
 from gfem._engine.domain import (
     domain_key,
     em_region,
@@ -761,7 +766,7 @@ class ElectrostaticRule:
         return out
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:  # noqa: ARG002
-        """The electrostatic form ``int Re(eps_r) grad u . grad v``, as a `Term`.
+        r"""The electrostatic form ``int Re(eps_r) grad u . grad v``, as a `Term`.
 
         The pairs' weight ``eps0`` and the length power 1 make it SI. Its
         coefficient reads ``r = Re(eps_r)``, so ``dc/dr = 1``, and along
@@ -773,16 +778,17 @@ class ElectrostaticRule:
         Each law region adds a term of its own (`_law_term`), read only by
         the law pass: the static permittivity eps_inf + sum of the strengths
         is linear in them, so each one's form is the region's
-        ``grad u . grad v`` (its coefficient 1 there, 0 elsewhere).
+        ``grad u . grad v`` (its coefficient 1 there, 0 elsewhere; for a law
+        of one principal axis, the projector :math:`a_k a_k^\mathsf{T}` there).
         """
         _, built, _ = self._space(model)
         laws = [
             Term(
-                _law_term(lr.region),
+                _law_term(lr),
                 "gradient",
-                coefficient=p0(built, lr.mask.astype(float)),
+                coefficient=_law_coefficient(built, lr),
                 length_power=1,
-                law=lr.region,
+                law=lr.key,
             )
             for lr in law_regions(model)
         ]
@@ -813,7 +819,7 @@ class ElectrostaticRule:
         eps0 = scipy.constants.epsilon_0
         weights = {"grad_grad": eps0}
         for lr in law_regions(model):
-            name = _law_term(lr.region)
+            name = _law_term(lr)
             weights[law_key(name, ("eps_inf",))] = eps0
             for index in range(len(lr.law.terms)):
                 weights[law_key(name, (index, "delta_eps"))] = eps0
@@ -897,9 +903,18 @@ _STATIC_PARAMETERS = frozenset({"eps_inf", "delta_eps"})
 _UNREAD = frozenset({"background", "port offset", "thermal value", "boundary", "port"})
 
 
-def _law_term(region: str) -> str:
-    """The name of the law pass's term of law region ``region``."""
-    return f"grad_grad static {region}"
+def _law_term(lr: LawRegion) -> str:
+    """The name of the law pass's term of law region ``lr`` (and axis)."""
+    where = lr.region if lr.axis is None else f"{lr.region} axis {lr.axis}"
+    return f"grad_grad static {where}"
+
+
+def _law_coefficient(built: Any, lr: LawRegion) -> Any:
+    """The indicator of a law region, times its projector for a tensor of laws."""
+    values = lr.mask.astype(float)
+    if lr.projector is None:
+        return p0(built, values)
+    return coefficient(built, values[:, None, None] * lr.projector)
 
 
 def _check_surface(model: Model, name: str, role: str) -> None:

@@ -8,14 +8,15 @@ specimen, the accuracy and what goes wrong outside its fitted range.
 
 - The optical dielectrics (`silicon`, `silica`, `silicon_nitride`) are
   lossless permittivity laws. With ``frequency=`` they give the constant
-  :math:`\mathrm{Re}\,\varepsilon_r` at that frequency instead, which the
-  electro-optic and thermo-optic shifts need, as they refuse laws.
+  :math:`\mathrm{Re}\,\varepsilon_r` at that frequency instead, for a caller
+  that wants plain numbers.
 - The metals (`gold`, `copper`, `aluminium`) are Drude plus Lorentz laws;
   gfem has no constant metal, so they take no frequency.
-- Lithium niobate is anisotropic and laws are isotropic, so
-  `lithium_niobate` is built at one frequency on the principal axes given,
-  with its clamped electro-optic tensor, and `lithium_niobate_static` is
-  its static permittivity for the electrostatic model.
+- Lithium niobate is anisotropic: `lithium_niobate` is one law per principal
+  axis on the axes given (or, with ``frequency=``, the constant at that
+  frequency), with its clamped electro-optic tensor, and
+  `lithium_niobate_static` is its static permittivity for the electrostatic
+  model.
 - `silicon_static` is the electrical silicon of a drift-diffusion model: its
   static permittivity, carrier density, mobility and recombination.
 
@@ -109,7 +110,8 @@ Sources:
      - D. E. Zelmon et al. 1997 (indices); E. H. Turner 1966
        (electro-optic tensor)
      - congruent crystal, 21 °C; clamped tensor at 633 nm
-     - the sources' formulas and coefficients, verbatim, at one frequency
+     - the sources' formulas and coefficients, verbatim: one law per principal
+       axis, or the constant at one ``frequency=``
      - 0.4-5 µm (59.96-749.5 THz)
      - none quoted here (see the entry)
      - 10.1364/JOSAB.14.003319, 10.1063/1.1754449
@@ -424,7 +426,7 @@ def silicon(*, frequency: float | None = None) -> Material:
         A `gfem.Material` named ``"silicon (Li 1980)"``.
 
     Raises:
-        ValueError: ``frequency`` is not one finite real number > 0 (an
+        ValueError: ``frequency`` is given and is not one finite real number > 0 (an
             array: call once per frequency).
         NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`: it is a fixed number.
@@ -470,7 +472,7 @@ def silica(*, frequency: float | None = None) -> Material:
         A `gfem.Material` named ``"silica (Malitson 1965)"``.
 
     Raises:
-        ValueError: ``frequency`` is not one finite real number > 0 (an
+        ValueError: ``frequency`` is given and is not one finite real number > 0 (an
             array: call once per frequency).
         NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`: it is a fixed number.
@@ -518,7 +520,7 @@ def silicon_nitride(*, frequency: float | None = None) -> Material:
         A `gfem.Material` named ``"silicon nitride (Luke 2015)"``.
 
     Raises:
-        ValueError: ``frequency`` is not one finite real number > 0 (an
+        ValueError: ``frequency`` is given and is not one finite real number > 0 (an
             array: call once per frequency).
         NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`: it is a fixed number.
@@ -632,8 +634,8 @@ def _tensor_3m(r13: float, r22: float, r33: float, r51: float) -> tuple:
     )
 
 
-def lithium_niobate(*, frequency: float, axes: Any) -> Material:
-    r"""Congruent lithium niobate at one frequency, with its electro-optic tensor.
+def lithium_niobate(*, frequency: float | None = None, axes: Any) -> Material:
+    r"""Congruent lithium niobate with its electro-optic tensor.
 
     The principal values are :math:`(n_o^2, n_o^2, n_e^2)` along the
     crystal's x, y and z (z the optic axis), from the congruent ordinary and
@@ -654,14 +656,25 @@ def lithium_niobate(*, frequency: float, axes: Any) -> Material:
     :math:`3.8 \pm 0.3` pm/V (Abarkan et al., arXiv:0808.2802), against
     Turner's 3.4.
 
-    Laws are isotropic, so the material is a constant at ``frequency``.
-    Fitted range of the index formulas: 0.4-5 µm (59.96-749.5 THz); a
-    ``frequency`` outside it warns `gfem.FittedRangeWarning` at the call.
+    Without ``frequency`` the material is dispersive: ``eps_r`` is three
+    `gfem.PermittivityLaw`, the ordinary one along x and y and the
+    extraordinary one along z, each lossless with the fitted range below, and
+    the electro-optic tensor is unchanged. A solve then reads each axis's law
+    at its own frequency, and the electro-optic shift equals that of the
+    constant material at the same frequency. With ``frequency`` the material
+    is the constant at that frequency, the form a caller that wants plain
+    numbers (a thermo-optic or photoelastic coefficient region, a saved
+    constant) takes.
+    Fitted range of the index formulas: 0.4-5 µm (59.96-749.5 THz), the laws'
+    ``frequency_range``; a solve that reads a law outside it, or a
+    ``frequency`` outside it, warns `gfem.FittedRangeWarning` (at the call
+    for a ``frequency``).
     The formulas' static values, 17.5 and 13.5, are not the crystal's static
     permittivity: the electrostatic model takes `lithium_niobate_static`.
 
     Args:
-        frequency: The frequency in Hz the indices are taken at.
+        frequency: ``None`` (the default) keeps the dispersive laws; a
+            frequency in Hz gives the constant principal values there.
         axes: The crystal's x, y and z as three rows in the model frame, the
             material's principal axes and the frame of its electro-optic
             tensor; right-handed. For a section in :math:`(x, y)` with the
@@ -674,7 +687,7 @@ def lithium_niobate(*, frequency: float, axes: Any) -> Material:
         1966)"``.
 
     Raises:
-        ValueError: ``frequency`` is not one finite real number > 0 (an
+        ValueError: ``frequency`` is given and is not one finite real number > 0 (an
             array: call once per frequency), or ``axes`` are not orthonormal
             and right-handed.
         NonDifferentiableError: ``frequency`` is computed inside `jax.grad`,
@@ -685,6 +698,13 @@ def lithium_niobate(*, frequency: float, axes: Any) -> Material:
             is still returned.
     """
     owner = "lithium_niobate"
+    if frequency is None:
+        return Material(
+            eps_r=(_ZELMON_O.law(), _ZELMON_O.law(), _ZELMON_E.law()),
+            axes=axes,
+            electro_optic_tensor=_tensor_3m(**_TURNER),
+            name=_LITHIUM_NIOBATE_TAG,
+        )
     f = _frequency(frequency, owner)
     _warn_outside(_ZELMON_O, _LITHIUM_NIOBATE_TAG, f, owner, stacklevel=3)
     n_o2, n_e2 = _real_value(_ZELMON_O, f), _real_value(_ZELMON_E, f)

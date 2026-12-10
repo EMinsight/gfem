@@ -452,15 +452,26 @@ class PortModeSpace:
         absorbing_law = self.section.absorbing_law
         for g, (_, law) in enumerate(self.section.laws):
             slot = 3 + len(extra)
-            inside = _p0(self.mesh, (np.asarray(index) == g).astype(float))
-            # a layer's or a bend's metric scales the susceptibility as it
-            # scales eps (`_coefficients`); a straight, unlayered section's
-            # law sees none
-            tt, nn = (
-                (inside * c["law_tt"], inside * c["law_nn"])
-                if "law_tt" in c
-                else (inside, inside)
-            )
+            inside = _p0(self.mesh, self.section.law_rows(g).astype(float))
+            block = self.section.law_blocks[g] if self.section.law_blocks else None
+            if block is None:
+                # a layer's or a bend's metric scales the susceptibility as it
+                # scales eps (`_coefficients`); a straight, unlayered section's
+                # law sees none
+                tt, nn = (
+                    (inside * c["law_tt"], inside * c["law_nn"])
+                    if "law_tt" in c
+                    else (inside, inside)
+                )
+            else:
+                # a law along one principal axis: the projector's blocks in the
+                # port frame, under the same metric ($Q P Q$ as $Q\varepsilon Q$)
+                p_tt = ngs.CF(tuple(float(v) for v in block[0].ravel()), dims=(2, 2))
+                if "law_q" in c:
+                    tt = inside * ((c["law_hw"] * c["law_q"]) * p_tt * c["law_q"])
+                    nn = inside * (c["law_nn"] * block[1])
+                else:
+                    tt, nn = inside * p_tt, inside * block[1]
             items += [
                 FormItem(slot, "A", "value_t", tt, "dx", ("law", g)),
                 FormItem(slot, "B", "value_n", nn, "dx", ("law", g)),
@@ -1218,6 +1229,8 @@ def _coefficients(
     # the metric of a law's susceptibility, the same as of eps: the
     # congruence of an isotropic coefficient is $(\Lambda_{tt}, \Lambda_{nn})$
     out["law_tt"], out["law_nn"] = hw * (q * q), w_h
+    # a law along one principal axis has the projector between the two Q
+    out["law_q"], out["law_hw"] = q, hw
     # n x H of the stretched medium: with $Ra = a\times n$, the section's
     # $R^\mathsf{T}(\mu'_{tt})^{-1}R$, $\mu'_{tt} = h w\,Q\mu_{tt}Q$, is
     # $(w/h)\,Q\,\nu_{tt}Q$ in the rotated $\nu_{tt}$ the section stores

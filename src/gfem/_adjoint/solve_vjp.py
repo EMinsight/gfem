@@ -133,8 +133,15 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:
         # a permittivity law's leaf (eps_r.eps_inf, or a term's parameter
         # eps_r.terms[i].<name>) is a "law" kind: region, then "eps_inf", or
         # the term's index and the parameter's name
-        law = names[4:] if names[3:4] == ("terms",) else names[3:]
-        return ("law", names[1], *law) if law else ("material", names[1], names[2])
+        # a tensor of laws adds the principal axis (eps_r[k]...): an
+        # ("axis", k) slot after the region
+        slot = names[3:4]
+        axis = (("axis", slot[0]),) if slot and isinstance(slot[0], int) else ()
+        rest = names[3 + len(axis) :]
+        law = rest[1:] if rest[:1] == ("terms",) else rest
+        return (
+            ("law", names[1], *axis, *law) if law else ("material", names[1], names[2])
+        )
     if names[0] == "boundaries":
         return ("boundary", *names[1:])
     if names[0] == "ports":
@@ -154,14 +161,23 @@ def _hidden_names() -> dict[tuple, str]:
 
 
 def _describe(kind: tuple) -> str:  # noqa: PLR0911
+    # imported here: input_kinds imports gfem._boundaries, which imports this module
+    from gfem._engine.input_kinds import law_axis, law_parameter
+
     hidden = _hidden_names()
     if kind in hidden:
         return hidden[kind]
     if kind[0] == "nodes":
         return "the mesh node coordinates (model.mesh.nodes)"
     if kind[0] in ("material", "law"):
-        rest = "".join(f"[{k}]" if isinstance(k, int) else f".{k}" for k in kind[2:])
-        law = ".eps_r" + (".terms" if len(kind) > 3 else "") if kind[0] == "law" else ""
+        tail = kind[2:]
+        law = ""
+        if kind[0] == "law":
+            axis = law_axis(kind)
+            law = ".eps_r" if axis is None else f".eps_r[{axis}]"
+            tail = tuple(law_parameter(kind))
+            law += ".terms" if len(tail) > 1 else ""
+        rest = "".join(f"[{k}]" if isinstance(k, int) else f".{k}" for k in tail)
         return f"model.materials[{kind[1]!r}]{law}{rest}"
     if kind[0] == "problem":
         return f"problem{kind[1]}"

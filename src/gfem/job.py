@@ -1244,10 +1244,11 @@ _codec.register(
 # a cross-section's slab thickness only when set, so a 3D result is written as
 # before
 _codec.register(ElectrostaticResult, omitted={"_thickness": None})
-# a bend only when set, so a straight section is written as before
+# a bend and the principal axes of a crystal's laws only when set, so a
+# straight section of isotropic laws is written as before
 _codec.register(
     PortSection,
-    omitted={"bend": None, "symmetry_planes": ()},
+    omitted={"bend": None, "symmetry_planes": (), "law_axes": (), "law_blocks": ()},
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0
     names=[f.name for f in dataclasses.fields(PortSection) if f.init] + ["sigma"],

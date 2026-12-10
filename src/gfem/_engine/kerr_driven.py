@@ -67,7 +67,7 @@ from gfem._engine.sensitivity import (
 from gfem._floquet import floquet_ports_in
 from gfem._linalg import factorize
 from gfem._linalg.base import free_mask
-from gfem._materials import MaterialField, PermittivityLaw
+from gfem._materials import MaterialField, PermittivityLaw, _is_law_tuple
 from gfem.errors import KerrConvergenceError, NonDifferentiableError
 from gfem.options import SolverOptions
 from gfem.problems import Driven, KerrDriven
@@ -371,6 +371,8 @@ def _per_element(value: Any, count: int) -> np.ndarray:
 def _real_permittivity(material: Any, count: int, frequency: float, region: str):
     r""":math:`\mathrm{Re}\,\varepsilon_r` of a region at ``frequency``, per element."""
     eps = material.eps_r
+    if _is_law_tuple(eps):
+        raise NotImplementedError(tensor_law_refusal(region))
     if isinstance(eps, PermittivityLaw):
         return np.full(
             count, float(np.real(np.asarray(eps(np.asarray([frequency])))[0]))
@@ -387,6 +389,17 @@ def _real_permittivity(material: Any, count: int, frequency: float, region: str)
             "constant gfem.Material."
         )
     return _per_element(np.real(np.asarray(eps)), count)
+
+
+def tensor_law_refusal(region: str) -> str:
+    """Why a Kerr region cannot hold a permittivity law per principal axis."""
+    return (
+        f"Region {region!r} carries a Kerr property and holds a permittivity law "
+        "per principal axis: the Kerr coefficient needs its index at the "
+        "frequency, which this version of gfem reads from one law or from "
+        "constant principal values. Give the region constant principal values "
+        "(the permittivity at the frequency of interest) or a scalar law."
+    )
 
 
 def kerr_coefficients(model: Model, frequency: float) -> np.ndarray:

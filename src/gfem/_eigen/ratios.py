@@ -64,7 +64,7 @@ import dataclasses
 import functools
 import math
 from collections.abc import Callable, Mapping
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import scipy.constants as const
@@ -89,6 +89,24 @@ def energy_name(region: str, axis: int | None = None) -> str:
     if axis is None:
         return f"{_ENERGY} {region}"
     return f"{_ENERGY} {region} axis {axis}"
+
+
+def _add_region(
+    terms: dict[str, Any], region: str, mode: _Mode, r: int, weight: float
+) -> None:
+    """Add region ``r``'s energy term at ``weight`` times its energy factor.
+
+    A region's one term at its factor, or each axis term of a tensor of laws
+    at the axis's own factor.
+    """
+    factors = mode.axis_factor[r]
+    if factors is None:
+        name = energy_name(region)
+        terms[name] = terms.get(name, 0.0) + weight * mode.factor[r]
+        return
+    for j, f in enumerate(factors):
+        name = energy_name(region, j)
+        terms[name] = terms.get(name, 0.0) + weight * f
 
 
 def sheet_capacitors(op: DrivenOperator) -> list[int]:
@@ -183,8 +201,21 @@ class Ratios:
         self.parts, self.axis_parts = energy_parts(model, op, regions, anisotropic)
         #: The permittivity law of each law region among ``regions``: their
         #: parts hold eps_inf, scaled to eps_W per mode (`_Mode`).
-        laws = {lr.region: lr.law for lr in dispersion.law_regions(model)}
+        regions_laws = dispersion.law_regions(model)
+        laws = {lr.region: lr.law for lr in regions_laws if lr.axis is None}
         self.laws = [laws.get(region) for region in regions]
+        #: A tensor of laws' regions: each axis's law (``None`` for a constant
+        #: entry), and the region's place among ``anisotropic``. Their parts
+        #: hold eps_inf per axis; each axis's energy takes its own eps_W.
+        by_axis: dict[str, list] = {}
+        for lr in regions_laws:
+            if lr.axis is not None:
+                by_axis.setdefault(lr.region, [None, None, None])[lr.axis] = lr.law
+        self.axis_laws = [by_axis.get(region) for region in regions]
+        self.axis_place = [
+            anisotropic.index(region) if region in by_axis else None
+            for region in regions
+        ]
         self._op = op
         self.rlc = {data.port.name: data.port.rlc for data in op.ports}
         #: The capacitive sheets' C pieces and the ``kinetic`` sheets' L
@@ -353,6 +384,20 @@ class _Mode:
         self.factor = np.ones(len(forms))
         self.slope = np.zeros(len(forms))
         omega = k.real * ratios.per_k
+        #: The principal axes' parts on the mode, and their energies.
+        self.axis_applied: list[list[np.ndarray]] = [[] for _ in ratios.anisotropic]
+        self.axis_energy = np.zeros((len(ratios.anisotropic), 3))
+        #: Each principal axis's factor to its energy weight (1 off a tensor
+        #: of laws) and its energy's derivative in Re k.
+        self.axis_weight = np.ones((len(ratios.anisotropic), 3))
+        self.axis_slope = np.zeros((len(ratios.anisotropic), 3))
+        #: A tensor of laws' region: its axes' factors (1 on a constant
+        #: entry), else ``None``. Its energy is the sum over the axes of the
+        #: factor times the axis's eps_inf energy: no one factor scales the
+        #: region's part.
+        self.axis_factor: list[Any] = [None] * len(forms)
+        if any(laws is not None for laws in ratios.axis_laws):
+            self.apply_axes(ratios)
         for r, law in enumerate(ratios.laws):
             if law is not None:
                 eps_inf = float(law.eps_inf)
@@ -365,6 +410,29 @@ class _Mode:
                     / eps_inf
                 )
         self.region_energy = ratios.unit * self.factor * forms
+        for r, laws in enumerate(ratios.axis_laws):
+            if laws is None:
+                continue
+            a = ratios.axis_place[r]
+            factor = np.ones(3)
+            for j, law in enumerate(laws):
+                if law is not None:
+                    eps_inf = float(law.eps_inf)
+                    factor[j] = dispersion.energy_eps(law, omega) / eps_inf
+                    self.axis_slope[a, j] = (
+                        self.axis_energy[a, j]
+                        * dispersion.d_energy_eps(law, omega)
+                        * ratios.per_k
+                        / eps_inf
+                    )
+            self.axis_factor[r] = factor
+            self.axis_weight[a] = factor
+            self.slope[r] = self.axis_slope[a].sum()
+            self.axis_energy[a] *= factor
+            self.region_energy[r] = self.axis_energy[a].sum()
+        #: Each region part applied with its energy weight: ``factor`` times
+        #: the part, or the axes' parts at their factors.
+        self.weighted = [self._weigh(ratios, r) for r in range(len(forms))]
         self.capacitors = {
             name: rlc[2] for name, rlc in ratios.rlc.items() if rlc[2] is not None
         }
@@ -388,14 +456,23 @@ class _Mode:
             + sum(self.sheet_energy)
         )
         self.omega = k.real * ratios.per_k
-        self.axis_applied: list[list[np.ndarray]] = [[] for _ in ratios.anisotropic]
-        self.axis_energy = np.zeros((len(ratios.anisotropic), 3))
+
+    def _weigh(self, ratios: Ratios, r: int) -> np.ndarray:
+        """Region ``r``'s part applied to the mode, at its energy weight."""
+        factors = self.axis_factor[r]
+        if factors is None:
+            return self.factor[r] * self.region_applied[r]
+        axes = self.axis_applied[ratios.axis_place[r]]  # ty: ignore[invalid-argument-type]
+        return sum(
+            (f * x for f, x in zip(factors, axes, strict=True)),
+            np.zeros_like(self.region_applied[r]),
+        )
 
     def apply_axes(self, ratios: Ratios) -> None:
         """The principal axes' parts on the mode, and their energies."""
         for r, parts in enumerate(ratios.axis_parts):
             self.axis_applied[r] = [part.apply(self.u) for part in parts]
-            self.axis_energy[r] = [
+            self.axis_energy[r] = self.axis_weight[r] * [
                 ratios.unit * float(np.real(np.conj(self.u) @ a))
                 for a in self.axis_applied[r]
             ]
@@ -498,18 +575,20 @@ class _Partials:
             w += self.w
         weights = {}
         whole = self.region + self.energy
-        for region, applied, c, s in zip(
-            ratios.regions, mode.region_applied, whole, mode.factor, strict=True
-        ):
+        for r, (region, c) in enumerate(zip(ratios.regions, whole, strict=True)):
             if c:
-                w += c * s * ratios.unit * np.conj(applied)
-                weights[energy_name(region)] = c * s * ratios.unit
+                w += c * ratios.unit * np.conj(mode.weighted[r])
+                _add_region(weights, region, mode, r, c * ratios.unit)
         # a law region's energy depends on Re k through eps_W
         kappa = self.kappa + 0.5 * float(whole @ mode.slope)
         for (r, a), c in np.ndenumerate(self.axis):
             if c:
-                w += c * ratios.unit * np.conj(mode.axis_applied[r][a])
-                weights[energy_name(ratios.anisotropic[r], a)] = c * ratios.unit
+                scale = ratios.unit * mode.axis_weight[r, a]
+                w += c * scale * np.conj(mode.axis_applied[r][a])
+                name = energy_name(ratios.anisotropic[r], a)
+                weights[name] = weights.get(name, 0.0) + c * scale
+                # a tensor of laws' axis energy depends on Re k through eps_W
+                kappa += 0.5 * c * mode.axis_slope[r, a]
         # the energy's sheet terms, and the sheets' L forms
         sheets = [
             (piece, applied, self.energy * ratios.unit)
@@ -579,7 +658,7 @@ def _normalized(
     # capacitive sheets); W weighs a law region with eps_W, B with eps_inf
     w_u = ratios.unit * np.conj(
         sum(
-            (s * a for s, a in zip(mode.factor, mode.region_applied, strict=True)),
+            mode.weighted,
             np.zeros_like(u, dtype=complex),
         )
     )
@@ -593,11 +672,10 @@ def _normalized(
         name = ratios.piece_name(piece)
         energy[name] = energy.get(name, 0.0) + mu1 * ratios.unit
     phase = {}
-    for region, s in zip(ratios.regions, mode.factor, strict=True):
-        name = energy_name(region)
-        energy[name] = energy.get(name, 0.0) + mu1 * s * ratios.unit
+    for r, region in enumerate(ratios.regions):
+        _add_region(energy, region, mode, r, mu1 * ratios.unit)
         if gauge == "energy":
-            phase[name] = -1j * mu2
+            phase[energy_name(region)] = -1j * mu2
     # mu1 u^H (dW/dC) u: a capacitive port's term of the energy
     lumped = dict(load.lumped)
     for name in mode.capacitors:

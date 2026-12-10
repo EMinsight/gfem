@@ -632,7 +632,11 @@ def law_cotangents(
     r"""The gradient by each permittivity-law parameter of the section.
 
     By input kind ``("law", region, "eps_inf")`` and ``("law", region,
-    term_index, name)``: the susceptibility piece's
+    term_index, name)``, with the axis slot ``("axis", k)`` after the region
+    for a law per principal axis (:math:`\varepsilon_\infty` of axis ``k``
+    enters the section's permittivity through :math:`a_k a_k^\mathsf{T}`, so
+    its cotangent contracts the section's blocks with the projector's): the
+    susceptibility piece's
     :math:`\theta = -k_0^2\chi(\omega)` moves with the term parameters, the
     permittivity of the law's triangles and of the admittance
     :math:`ik_0\sqrt{\operatorname{Re}\varepsilon/\mu}` of its absorbing
@@ -641,10 +645,12 @@ def law_cotangents(
     """
     out: dict[tuple, float] = {}
     k0 = omega * section.scale / scipy.constants.c
-    index = None if section.law_index is None else np.asarray(section.law_index)
     for g, (region, law) in enumerate(section.laws):
         d = d_eps(law, omega)
-        rows = index == g
+        rows = section.law_rows(g)
+        axis = section.law_axes[g] if section.law_axes else None
+        block = section.law_blocks[g] if section.law_blocks else None
+        where = (region,) if axis is None else (region, ("axis", axis))
         chi_bar = cot.law[g]
         absorbing = cot.absorbing_law.get(g)
         eps_re = float(law.eps_inf) + _chi_real(law, omega)
@@ -652,17 +658,23 @@ def law_cotangents(
         slope_abs = 0.0 if absorbing is None else 1j * k0 / (2 * np.sqrt(eps_re * mu))
         for key, value in d.items():
             if key == ("eps_inf",):
-                direct = (
-                    cot.eps_tt[rows][:, 0, 0].sum()
-                    + cot.eps_tt[rows][:, 1, 1].sum()
-                    + cot.eps_nn[rows].sum()
-                )
+                if block is None:
+                    direct = (
+                        cot.eps_tt[rows][:, 0, 0].sum()
+                        + cot.eps_tt[rows][:, 1, 1].sum()
+                        + cot.eps_nn[rows].sum()
+                    )
+                else:
+                    direct = (
+                        np.einsum("eij,ij->", cot.eps_tt[rows], block[0])
+                        + block[1] * cot.eps_nn[rows].sum()
+                    )
                 total = direct + (0 if absorbing is None else absorbing * slope_abs)
             else:
                 total = chi_bar * (-(k0**2)) * value
                 if absorbing is not None:
                     total += absorbing * slope_abs * value.real
-            out[("law", region, *key)] = float(np.real(total))
+            out[("law", *where, *key)] = float(np.real(total))
     return out
 
 
@@ -722,6 +734,8 @@ def owned(cot: SectionCotangents, section: PortSection) -> SectionCotangents:
     out = dataclasses.replace(cot)
     index = section.law_index
     if index is not None and len(section.laws):
+        # number entries of a tuple of laws are static aux data, not pytree
+        # leaves: no eps cotangent of theirs is needed either
         rows = np.asarray(index) >= 0
         out.eps_tt = np.where(rows[:, None, None], 0.0, cot.eps_tt)
         out.eps_nn = np.where(rows, 0.0, cot.eps_nn)

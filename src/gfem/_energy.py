@@ -10,7 +10,11 @@ parameter; JAX multiplies a law region by its Brillouin weight
 :math:`b = \mathrm{Re}\,[\varepsilon(f) + f \varepsilon'(f)]` at the field's
 real frequency :math:`f = \mathrm{Re}(\omega) / 2\pi`, computed from the law
 itself. The law's parameters and a mode field's complex :math:`\omega` then
-differentiate exactly.
+differentiate exactly. A region with a permittivity law per principal axis
+:math:`a_k` has no one weight: the kernel gives its three integrals
+:math:`\frac{1}{4} \varepsilon_0 \int_r |a_k \cdot E|^2\, dV` apart, and JAX
+weighs each with its entry's Brillouin weight, or with the real part of a
+number entry, and sums them.
 
 The inputs are the field's coefficients, node coordinates and ``omega`` and
 the model's leaves:
@@ -50,7 +54,7 @@ from gfem._field_kernels import (
     padded_piece,
     rebuild,
 )
-from gfem._materials import PermittivityLaw
+from gfem._materials import PermittivityLaw, _is_law_tuple
 
 if TYPE_CHECKING:
     from gfem._field import Field
@@ -95,7 +99,12 @@ def electric_energy(field: Field, model: Model) -> dict[str, jax.Array]:
         law = getattr(material, "eps_r", None)
         if isinstance(law, PermittivityLaw):
             laws[region] = law
-    if laws and not is_traced((model, field.omega)):
+    tensors: dict[str, tuple[Any, Any, Any]] = {}
+    for region, material in model.materials.items():
+        entries = getattr(material, "eps_r", None)
+        if region in names and _is_law_tuple(entries):
+            tensors[region] = entries
+    if (laws or tensors) and not is_traced((model, field.omega)):
         # a concrete frequency and model: raise here, not from the callback
         engine("dispersion").check_energy(
             model,
@@ -112,7 +121,7 @@ def electric_energy(field: Field, model: Model) -> dict[str, jax.Array]:
         lambda name: _field_role(name, field),
     )
     model_def, _ = model_inputs(
-        model, inputs, roles, lambda kind: _model_role(kind, laws)
+        model, inputs, roles, lambda kind: _model_role(kind, {*laws, *tensors})
     )
     kernel = _EnergyKernel(
         comm=field._communicator,  # noqa: SLF001
@@ -121,17 +130,31 @@ def electric_energy(field: Field, model: Model) -> dict[str, jax.Array]:
         model_def=model_def,
         support=support,
         regions=names,
+        tensors=tuple(r for r in names if r in tensors),
         order=field.order,
     )
     omega = jnp.asarray(field.omega)
-    unit_weighted = measure(kernel, inputs)["energy"]
+    measured = measure(kernel, inputs)
+    unit_weighted = measured["energy"]
     out = {}
     for i, region in enumerate(names):
         value = unit_weighted[i]
         if region in laws:
             value = value * brillouin_weight(laws[region], omega)
         out[region] = value
+    for j, region in enumerate(kernel.tensors):
+        # each principal axis with its own weight: the eps_inf tensor's
+        # form times one factor would be wrong for distinct entries
+        weights = jnp.stack([_entry_weight(x, omega) for x in tensors[region]])
+        out[region] = weights @ measured["axes"][j]
     return out
+
+
+def _entry_weight(entry: Any, omega: jax.Array) -> jax.Array:
+    """An entry's energy weight: its Brillouin weight, or a number's real part."""
+    if isinstance(entry, PermittivityLaw):
+        return brillouin_weight(entry, omega)
+    return jnp.real(jnp.asarray(entry))
 
 
 def _electric_energy_2d(field: Field, model: Model) -> dict[str, jax.Array]:
@@ -211,8 +234,12 @@ def _field_role(name: str, field: Field) -> Role:
     return field_role(name, field, omega="", nodes=None)
 
 
-def _model_role(kind: tuple, laws: dict[str, PermittivityLaw]) -> Role:
-    """The role of a model leaf, by its `input_kind`."""
+def _model_role(kind: tuple, laws: set[str]) -> Role:
+    """The role of a model leaf, by its `input_kind`.
+
+    ``laws``: the regions whose ``eps_r`` JAX weighs (a law, or a tuple of
+    laws and numbers); the kernel reads no permittivity there.
+    """
     if kind[0] == "nodes":
         return Role("read", None, "the mesh node coordinates (model.mesh.nodes)", kind)
     if kind[0] == "material" and kind[2] == "eps_r" and kind[1] not in laws:
@@ -224,8 +251,10 @@ class _EnergyKernel(RoleKernel):
     r"""The regions' unit-weight energies and their pullback.
 
     The forward gives the energy of each region (J, :math:`w = 1` on a law
-    region); the backward the field's coefficient cotangent (field term) and
-    the read model leaves' (explicit term).
+    region, 0 on a region of ``tensors``) and, for each region of
+    ``tensors`` (a law per principal axis), its three axis energies at weight
+    1; the backward the field's coefficient cotangent (field term) and the
+    read model leaves' (explicit term).
 
     Under ranks (``comm``) a collective host call: the coefficients are a
     rank's piece, each rank integrates its own elements, the energies and the
@@ -245,6 +274,7 @@ class _EnergyKernel(RoleKernel):
         model_def: tuple[Any, tuple[str, ...]],
         support: np.ndarray,
         regions: tuple[str, ...],
+        tensors: tuple[str, ...],
         order: int,
     ) -> None:
         self.comm = comm
@@ -254,9 +284,14 @@ class _EnergyKernel(RoleKernel):
         self.support = support
         self.regions = regions
         self.order = order
+        self.tensors = tensors
         self.output_specs = {
             "energy": jax.ShapeDtypeStruct((len(regions),), jnp.float64)
         }
+        if tensors:
+            self.output_specs["axes"] = jax.ShapeDtypeStruct(
+                (len(tensors), 3), jnp.float64
+            )
         # the parts of the last design state
         self._cached: tuple[bytes, Any] | None = None
 
@@ -288,7 +323,10 @@ class _EnergyKernel(RoleKernel):
             engine("dispersion").check_energy(
                 model, omega / (2 * math.pi), "field at", brillouin=True
             )
-        return {"energy": parts.energies(e)}
+        out = {"energy": parts.energies(e)}
+        if self.tensors:
+            out["axes"] = parts.axis_energies(e)
+        return out
 
     def backward(
         self,
@@ -298,11 +336,23 @@ class _EnergyKernel(RoleKernel):
     ) -> dict[str, np.ndarray]:
         parts, e, (model, _) = self._host(values)
         sens = engine("sensitivity")
-        ct = np.real(np.asarray(cotangents["energy"], dtype=float))
+        # an output without a cotangent (a symbolic zero) is not passed
+        ct = np.real(
+            np.asarray(cotangents.get("energy", np.zeros(len(self.regions))), float)
+        )
+        ct_axes = np.real(
+            np.asarray(cotangents.get("axes", np.zeros((len(self.tensors), 3))), float)
+        )
+        # every part with its cotangent: the regions', then each axis's
+        weighted = list(zip(ct, parts.parts, strict=True)) + [
+            (c, part)
+            for row, axes in zip(ct_axes, parts.axis_parts, strict=True)
+            for c, part in zip(row, axes, strict=True)
+        ]
         out: dict[str, np.ndarray] = {}
         if "coefficients" in wanted:
             g = np.zeros(e.shape, complex)
-            for c, part in zip(ct, parts.parts, strict=True):
+            for c, part in weighted:
                 if c:
                     g += 2 * c * parts.unit * part.apply(np.conj(e))
             out["coefficients"] = padded_piece(g, np.shape(values["coefficients"]))
@@ -317,18 +367,22 @@ class _EnergyKernel(RoleKernel):
         if nodes:
             kinds[("nodes",)] = nodes[0]
         if kinds:
-            names = [f"energy {r}" for r in self.regions]
-            # a law region's weight 1 has no material derivative: its term
-            # moves with the nodes only
+            names = [f"energy {r}" for r in self.regions] + [
+                f"energy {r} axis {k}" for r in self.tensors for k in range(3)
+            ]
+            # a law region's weight 1, and an axis's, has no material
+            # derivative: its term moves with the nodes only
             terms = [
                 sens.energy_term(n, p.coefficient, p.elements)
-                for n, p in zip(names, parts.parts, strict=True)
+                for n, (_, p) in zip(names, weighted, strict=True)
             ]
             pair = sens.FieldPair(
                 space=parts.op.space,
                 left=np.conj(e)[:, None],
                 right=e[:, None],
-                weights={n: parts.unit * c for n, c in zip(names, ct, strict=True)},
+                weights={
+                    n: parts.unit * c for n, (c, _) in zip(names, weighted, strict=True)
+                },
                 order=parts.op.order,
                 domain=engine("domain").em_region(model, parts.op.built),
             )

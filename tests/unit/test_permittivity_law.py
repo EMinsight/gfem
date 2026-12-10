@@ -305,22 +305,17 @@ def test_a_material_takes_a_law_as_eps_r_beside_a_scalar_conductivity():
         (
             {"eps_r": GOLD_LAW, "axes": np.eye(3)},
             ValueError,
-            "anisotropic dispersive materials are not supported",
-        ),
-        (
-            {"eps_r": (GOLD_LAW, GOLD_LAW, GOLD_LAW)},
-            ValueError,
-            "anisotropic dispersive materials are not supported",
+            "scalar permittivity law is isotropic",
         ),
         (
             {"eps_r": GOLD_LAW, "mu_r": (1.0, 2.0, 3.0)},
             ValueError,
-            "anisotropic dispersive materials are not supported",
+            "mu_r must be one value beside a permittivity law",
         ),
         (
             {"eps_r": GOLD_LAW, "conductivity": np.diag([1.0, 2.0, 3.0])},
             ValueError,
-            "anisotropic dispersive materials are not supported",
+            "conductivity must be one value beside a permittivity law",
         ),
         ({"mu_r": GOLD_LAW}, ValueError, "only eps_r"),
         ({"mu_r": GOLD}, ValueError, "only eps_r"),

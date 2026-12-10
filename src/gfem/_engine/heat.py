@@ -62,6 +62,7 @@ from gfem._engine import quadrature
 from gfem._engine.coefficients import coefficient, element_tensors, p0, surface_p0
 from gfem._engine.domain import boundary_region
 from gfem._engine.driven import DrivenOperator, driven_operator, operator_terms
+from gfem._engine.input_kinds import law_kind_key, law_parameter
 from gfem._engine.sensitivity import Integrated, _surface_tests, sensitivity
 from gfem._engine.terms import sheet_fill
 
@@ -359,9 +360,9 @@ class Losses:
         """
         total = 0j
         for piece in self.op.pieces:
-            if piece.law is None or piece.law[0] != kind[1]:
+            if piece.law is None or piece.law[0] != law_kind_key(kind):
                 continue
-            slope = piece.law[1](self.omega).get(tuple(kind[2:]))
+            slope = piece.law[1](self.omega).get(law_parameter(kind))
             if slope is not None and piece.values is not None:
                 total += -1j * complex(slope) * np.sum(piece.values * tau)
         return np.asarray(total)

@@ -66,13 +66,13 @@ static = crystal.eps_r(0.0)  # the static permittivity, eps_inf + delta_eps
   {py:obj}`PermittivityLaw.drude <gfem.PermittivityLaw.drude>` equals `eps` at
   `f`, then follows a Drude metal; tabulated $n, k$ give
   $\varepsilon = (n - ik)^2$ under $e^{+i\omega t}$.
-- **A published fit.** Optics papers use $e^{-i\omega t}$, gfem
+- **A published fit.** Papers use $e^{-i\omega t}$, gfem
   $e^{+i\omega t}$: read `−i γ` as `+i γ` ({py:obj}`gfem.conventions`). Convert
   eV as $f = E / h$ and a relaxation time as $f = 1 / (2\pi \tau)$.
 - **Loss beside a law.** `conductivity` adds to it; a nonzero `tan_delta`
   raises `ValueError`.
-- **Isotropic only** ({doc}`anisotropic-materials`): `axes` or a tensor `mu_r`
-  or `conductivity` beside a law raises `ValueError`.
+- **A crystal** ({doc}`anisotropic-materials`): three laws along `axes`. One
+  law with `axes`, or a tensor `mu_r` or `conductivity`, raises `ValueError`.
 
 ## Take a law from cited data
 
@@ -92,7 +92,7 @@ oxide_1550 = materials.silica(frequency=c / 1.55e-6)  # a constant, at 1.55 µm
 ```
 
 - **Sources.** The {py:mod}`gfem.materials` page lists each source, specimen,
-  accuracy and range. Cite the paper.
+  accuracy and range.
 - **The fitted range.** A law holds over its {term}`fitted range`; a solve
   outside it warns `gfem.FittedRangeWarning` and runs on.
 - **No static or RF values.** Silica's law gives $\varepsilon_r(0) = 3.00$,
@@ -103,7 +103,7 @@ oxide_1550 = materials.silica(frequency=c / 1.55e-6)  # a constant, at 1.55 µm
   shifts; it carries no fitted range.
 - **Lithium niobate.** {py:obj}`gfem.materials.lithium_niobate` and
   {py:obj}`gfem.materials.lithium_niobate_static` ({doc}`electro-optic-phase`).
-- **Your own data.** {py:obj}`gfem.fit_permittivity` ({doc}`fit-measured-data`).
+- **Your data.** {py:obj}`gfem.fit_permittivity` ({doc}`fit-measured-data`).
 
 ## A board over a wide band
 
@@ -143,7 +143,7 @@ value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 2.0))
 - The adaptive sweep needs no setting for a law or blend
   ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, such
   as one of a library or fitted metal law or a blend's end, costs samples.
-- A grid frequency exactly on a lossless resonance raises `ValueError`.
+- A grid frequency on a lossless resonance raises `ValueError`.
 
 ## Metals in a topology optimization
 
@@ -161,8 +161,7 @@ blended = model.with_material("design", field)
   $\operatorname{Re} \varepsilon \approx -2 \varepsilon_d$, where a grey
   element is a lossless plasmonic resonator; `scheme="index"` blends
   $n - i\kappa$, so a grey element absorbs.
-- **Start from a binary design**: at density 0.5 everywhere the gradient
-  vanishes.
+- **Start from a binary design**: at density 0.5 everywhere the gradient vanishes.
 - **Driven problem only.** A blend with a law end takes the uniform and
   adaptive sweeps. It raises on other problems, behind an `Absorbing` face and
   on a wave port's face.

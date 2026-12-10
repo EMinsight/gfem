@@ -47,6 +47,8 @@ oxide_static, oxide = gfem.Material(eps_r=3.9), gfem.Material(eps_r=1.444**2)
 ```
 
 - An element without a tensor adds nothing to the shift.
+- Written as three `eps_r` laws, the optical material also disperses along each
+  axis ({doc}`anisotropic-materials`).
 - {py:obj}`gfem.materials.lithium_niobate` and
   {py:obj}`gfem.materials.lithium_niobate_static` build the two materials from
   cited sources with the clamped tensor, as the tutorial does; the coefficients

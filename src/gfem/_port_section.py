@@ -35,6 +35,7 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _is_law_tuple,
     field_principal_values,
     lossy_permittivity,
     principal_tensor,
@@ -78,7 +79,7 @@ class SectionBend:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class PortSection:
-    """A wave port's planar cross-section, ready for the port mode problem.
+    r"""A wave port's planar cross-section, ready for the port mode problem.
 
     Coordinates are local to the port plane, in the mesh file's length unit
     (``scale`` metres). The local frame ``(u, v, n)`` is right-handed and
@@ -122,9 +123,17 @@ class PortSection:
             3D surface along each impedance edge (1 for a boundary without
             one), or ``None`` when no edge's boundary has a sheet field.
         laws: ``(region, law)`` per region of the section whose eps_r is a
-            `gfem.PermittivityLaw`; empty without one.
-        law_index: ``(n_tri,)`` each triangle's index in ``laws``, -1 off
-            them; ``None`` without laws.
+            `gfem.PermittivityLaw`, and per principal axis holding a law of a
+            region whose eps_r is a law per axis (in axis order); empty
+            without one.
+        law_index: ``(n_tri,)`` each triangle's index in ``laws`` (that of the
+            region's first entry), -1 off them; ``None`` without laws.
+        law_axes: The principal axis of each of ``laws``, ``None`` for the one
+            law of an isotropic region; empty without laws.
+        law_blocks: Per entry of ``laws``, ``None`` for an isotropic law, else
+            the ``(tt, nn)`` blocks, ``(2, 2)`` and a float, of the projector
+            :math:`a_k a_k^\mathsf{T}` in the port frame (block-diagonal: an
+            axis lies along the normal); empty without laws.
         absorbing_law: ``(n,)`` the index in ``laws`` of the triangle beside
             each absorbing edge, -1 off them; ``None`` without laws.
         stretch: The perfectly matched layer's stretch of the solve the
@@ -167,6 +176,8 @@ class PortSection:
     impedance_fill: np.ndarray | None = None
     laws: tuple[tuple[str, PermittivityLaw], ...] = ()
     law_index: np.ndarray | None = None
+    law_axes: tuple[int | None, ...] = ()
+    law_blocks: tuple[tuple[np.ndarray, float] | None, ...] = ()
     absorbing_law: np.ndarray | None = None
     stretch: Stretch | None = None
     layer: np.ndarray | None = None
@@ -265,20 +276,29 @@ class PortSection:
         )
 
     def eps_at(self, frequency: float) -> tuple[np.ndarray, np.ndarray]:
-        """``(eps_tt, eps_nn)`` with each law's permittivity at ``frequency`` (Hz).
+        r"""``(eps_tt, eps_nn)`` with each law's permittivity at ``frequency`` (Hz).
 
-        eps_inf + chi(omega) on the law triangles (isotropic), the stored
-        values elsewhere. Non-finite on a lossless pole (`check_frequencies`).
+        :math:`\varepsilon_\infty + \chi(\omega)` on the law triangles
+        (isotropic; $\chi$ along its axis only, for a law per axis), the stored
+        values elsewhere.
+        Non-finite on a lossless pole (`check_frequencies`).
         """
         if not self.laws:
             return self.eps_tt, self.eps_nn
         eps_tt, eps_nn = self.eps_tt.copy(), self.eps_nn.copy()
-        index = np.asarray(self.law_index)
         for g, chi in enumerate(self.susceptibilities(frequency)):
-            rows = index == g
-            eps_tt[rows] += chi * np.eye(2)
-            eps_nn[rows] += chi
+            rows = self.law_rows(g)
+            block = self.law_blocks[g] if self.law_blocks else None
+            tt, nn = (np.eye(2), 1.0) if block is None else block
+            eps_tt[rows] += chi * tt
+            eps_nn[rows] += chi * nn
         return eps_tt, eps_nn
+
+    def law_rows(self, g: int) -> np.ndarray:
+        """``(n_tri,)`` the triangles of entry ``g`` of ``laws`` (its whole region)."""
+        region = self.laws[g][0]
+        first = next(i for i, (r, _) in enumerate(self.laws) if r == region)
+        return np.asarray(self.law_index) == first
 
     def susceptibilities(self, frequency: float) -> list[complex]:
         """The susceptibility chi of each of ``laws`` at ``frequency`` (Hz)."""
@@ -296,7 +316,13 @@ class PortSection:
             ValueError: A frequency lies on a lossless pole of a law, or a
                 law region has Re eps <= 0 there (a metal in the section).
         """
-        check_law_frequencies(self.port, self.laws, self.susceptibilities, frequencies)
+        check_law_frequencies(
+            self.port,
+            self.laws,
+            self.susceptibilities,
+            frequencies,
+            axes=self.law_axes or None,
+        )
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Plane coordinates ``(n, 2)`` and normal distances of global points (m)."""
@@ -308,7 +334,9 @@ class PortSection:
         return (self.origin + np.asarray(local, float) @ self.frame[:2]) * self.scale
 
 
-def check_law_frequencies(port: WavePort, laws, susceptibilities, frequencies) -> None:
+def check_law_frequencies(
+    port: WavePort, laws, susceptibilities, frequencies, axes=None
+) -> None:
     """Raise where a law of a port's section cannot be solved.
 
     Static: reads the laws and the frequencies only, before any solve.
@@ -318,26 +346,31 @@ def check_law_frequencies(port: WavePort, laws, susceptibilities, frequencies) -
         laws: The section's ``(region, law)`` pairs.
         susceptibilities: ``frequency -> [chi of each law]``.
         frequencies: Hz.
+        axes: The principal axis of each law (``None`` for an isotropic one),
+            named in the messages; ``None`` for no axes.
 
     Raises:
         ValueError: A frequency lies on a lossless pole of a law, or a
             law region has Re eps <= 0 there (a metal in the section).
     """
+    axes = axes or (None,) * len(laws)
     for f in frequencies:
-        for (region, law), chi in zip(laws, susceptibilities(float(f)), strict=True):
+        entries = zip(laws, axes, susceptibilities(float(f)), strict=True)
+        for (region, law), axis, chi in entries:
             name = port.name
+            where = f"region {region!r}" + ("" if axis is None else f", axis {axis}")
             if not np.isfinite(chi):
                 raise ValueError(
                     f"WavePort {name!r}: frequency {hertz(f)} lies on a "
-                    f"lossless pole of the permittivity law of region "
-                    f"{region!r} in the port's cross-section: its permittivity "
+                    f"lossless pole of the permittivity law of {where} "
+                    "in the port's cross-section: its permittivity "
                     "is infinite there. Give the term a damping, or leave "
                     "this frequency out."
                 )
             eps = float(law.eps_inf) + chi.real
             if eps <= 0:
                 raise ValueError(
-                    f"WavePort {name!r}: region {region!r} has Re eps = "
+                    f"WavePort {name!r}: {where} has Re eps = "
                     f"{eps:.3g} at {hertz(f)} in the port's cross-section; a "
                     "port mode with a metal (Re eps <= 0) in its cross-section "
                     "is not supported. Move the port plane so that its "
@@ -597,7 +630,8 @@ def port_section(
     eps_tt, eps_nn, nu_tt, nu_nn, sigma_tt, sigma_nn, isotropic = _materials(
         model, port, tets, frame
     )
-    laws, law_index = _laws(model, tets)
+    laws, law_index, law_axes, law_blocks = _laws(model, tets, frame, port)
+    crystal = any(axis is not None for axis in law_axes)
     edges = _edges(
         model,
         port,
@@ -608,6 +642,7 @@ def port_section(
         isotropic=isotropic,
         law_index=law_index,
         laws=laws,
+        law_axes=law_axes,
     )
     pec, absorbing, admittance, impedance, absorbing_law = edges
     imp_edges, imp_group, imp_terms, imp_fill = impedance
@@ -639,6 +674,10 @@ def port_section(
         impedance_fill=imp_fill,
         laws=laws,
         law_index=law_index if laws else None,
+        # empty unless a law has an axis: a section of isotropic laws is
+        # written and keyed as before
+        law_axes=law_axes if crystal else (),
+        law_blocks=law_blocks if crystal else (),
         absorbing_law=absorbing_law if laws else None,
         stretch=None if layer is None else stretch,
         layer=layer,
@@ -976,26 +1015,69 @@ def _materials(model: Model, port: WavePort, tets: np.ndarray, frame: np.ndarray
     return eps_tt, eps_nn, nu_tt, nu_nn, sigma_tt, sigma_nn, isotropic
 
 
-def _laws(model: Model, tets: np.ndarray):
+def _laws(model: Model, tets: np.ndarray, frame: np.ndarray, port: WavePort):
     """The section's laws, ``((region, law), ...)``, and each triangle's index.
 
     ``tets`` are the volume elements behind the triangles; the index is -1
-    off the law regions.
+    off the law regions, and that of the region's first entry on them. A
+    region whose eps_r is a law per principal axis gives one entry per axis
+    holding a law. Also the axis and the port-frame blocks of each entry
+    (``None`` for an isotropic law).
+
+    Raises:
+        ValueError: A law axis neither along the port normal nor in the port
+            plane.
     """
     mesh = model.mesh
     names = mesh._region_names()  # noqa: SLF001
     laws: list[tuple[str, PermittivityLaw]] = []
+    axes: list[int | None] = []
+    blocks: list[tuple[np.ndarray, float] | None] = []
     index = np.full(len(tets), -1, np.int64)
     region_of = mesh.tetrahedron_tags[tets]
     for rtag in np.unique(region_of):
         region = names[int(rtag)]
         material = model.materials[region]
-        if isinstance(material, Material) and isinstance(
-            material.eps_r, PermittivityLaw
-        ):
+        if not isinstance(material, Material):
+            continue
+        if isinstance(material.eps_r, PermittivityLaw):
             index[region_of == rtag] = len(laws)
             laws.append((region, material.eps_r))
-    return tuple(laws), index
+            axes.append(None)
+            blocks.append(None)
+        elif _is_law_tuple(material.eps_r):
+            index[region_of == rtag] = len(laws)
+            for k, entry in enumerate(material.eps_r):
+                if not isinstance(entry, PermittivityLaw):
+                    continue
+                a = (
+                    np.eye(3)[k]
+                    if material.axes is None
+                    else np.asarray(material.axes, float)[k]
+                )
+                local = frame @ np.outer(a, a) @ frame.T
+                # a unit projector: its largest entry is at least 1/3, so the
+                # same 1e-9 relative cut as `_in_frame` reads as absolute
+                if np.abs(local[:2, 2]).max() > 1e-9:
+                    raise ValueError(_oblique_law_axis(port, region, k))
+                tt, nn = local[:2, :2], local[2, 2]
+                laws.append((region, entry))
+                axes.append(k)
+                blocks.append((tt, float(nn)))
+    return tuple(laws), index, tuple(axes), tuple(blocks)
+
+
+def _oblique_law_axis(port: WavePort, region: str, k: int) -> str:
+    """The refusal of a law axis that is neither along the normal nor in the plane."""
+    return (
+        f"WavePort {port.name!r}: region {region!r}, axis {k} holds a "
+        "permittivity law but lies neither along the port normal nor in the "
+        "port plane (tangential-normal coupling). Each principal axis holding "
+        "a law must lie along the port normal or in the port plane: a law "
+        "parameter of one oblique axis breaks the block structure of the port "
+        "mode problem. Equal laws (the ordinary axes of a uniaxial crystal) do "
+        "not lift this: choose `axes` with one of them along the port normal."
+    )
 
 
 def _permittivity(material: Material) -> tuple[np.ndarray, str]:
@@ -1007,6 +1089,13 @@ def _permittivity(material: Material) -> tuple[np.ndarray, str]:
     eps_r = material.eps_r
     if isinstance(eps_r, PermittivityLaw):
         return float(eps_r.eps_inf) * np.eye(3, dtype=complex), "eps_r"
+    if _is_law_tuple(eps_r):
+        # eps_inf of a law entry, the number of a constant one, along each axis
+        from gfem._engine.dispersion import principal_eps_inf  # lazy: engine
+
+        return principal_tensor(principal_eps_inf(material), material.axes).astype(
+            complex
+        ), "eps_r"
     # tan_delta alone can make the lossy permittivity a tensor
     return lossy_permittivity(material), "tan_delta" if np.ndim(eps_r) == 0 else "eps_r"
 
@@ -1140,7 +1229,9 @@ def _surfaces_on_edges(
     return [found.get(int(e), {}) for e in p_ids]
 
 
-def _edges(model, port, tris, used, *, points, tensors, isotropic, law_index, laws):
+def _edges(
+    model, port, tris, used, *, points, tensors, isotropic, law_index, laws, law_axes
+):
     """Perfect-conductor, absorbing and impedance edges of the cross-section.
 
     An edge on several surfaces takes the first of: perfect conductor,
@@ -1196,6 +1287,15 @@ def _edges(model, port, tris, used, *, points, tensors, isotropic, law_index, la
             )
             names.append(name)
             g = law_index[k // 3]
+            if g >= 0 and law_axes[g] is not None:
+                raise ValueError(
+                    f"WavePort {port.name!r}: the absorbing surface {name!r} "
+                    f"meets region {laws[g][0]!r}, whose eps_r holds a "
+                    "permittivity law per principal axis, along the port's "
+                    "cross-section: the face's admittance is not affine in "
+                    "frequency for a tensor. Put a constant isotropic layer "
+                    "between the region and the boundary."
+                )
             if g >= 0 and "absorbing2" in absorbing_types:
                 raise NotImplementedError(
                     f"WavePort {port.name!r}: the second-order absorbing surface "

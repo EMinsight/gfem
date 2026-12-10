@@ -251,8 +251,9 @@ class Piece:
             placeholder; which frequencies are valid is checked before
             assembly (`gfem._engine.dispersion.check_frequencies`).
         law: For a permittivity law's piece (its susceptibility piece and its
-            absorbing face pieces), ``(region, d_theta_dp)``: the law's
-            region and dθ/dp(ω) by each law parameter, keyed as
+            absorbing face pieces), ``(key, d_theta_dp)``: the law's
+            ``(region, axis)`` key (`gfem._engine.dispersion.LawRegion.key`)
+            and dθ/dp(ω) by each law parameter, keyed as
             `gfem._engine.dispersion.d_eps` (the law pass);
             ``None`` otherwise.
         points: For a piece of a layer grid's region of a 2D mesh, whose
@@ -303,9 +304,9 @@ class Piece:
     lumped: LumpedValue | None = dataclasses.field(default=None, compare=False)
     stretch: StretchMetric | None = dataclasses.field(default=None, compare=False)
     probe: complex = _PROBE
-    law: tuple[str, Callable[[complex], dict[tuple, complex]]] | None = (
-        dataclasses.field(default=None, compare=False)
-    )
+    law: (
+        tuple[tuple[str, int | None], Callable[[complex], dict[tuple, complex]]] | None
+    ) = dataclasses.field(default=None, compare=False)
     points: str | None = None
     shape: Literal["surface"] | None = dataclasses.field(default=None, compare=False)
 
@@ -634,6 +635,9 @@ def susceptibility_pieces(
     out = []
     for lr in dispersion.law_regions(model):
         values = lr.mask.astype(float)
+        if lr.projector is not None:
+            # a law of one principal axis acts along it: mask times a_k a_k^T
+            values = values[:, None, None] * lr.projector
         cf = coefficient(built, values)
         region_metric = metric if _meets_layer(stretch, lr.mask) else None
         if region_metric is not None:
@@ -657,7 +661,7 @@ def susceptibility_pieces(
 
         out.append(
             Piece(
-                f"susceptibility {lr.region}",
+                f"susceptibility {_law_name(lr)}",
                 theta,
                 lambda u, v, cf=cf: (cf * u) * v * dx,
                 kind="value",
@@ -669,10 +673,15 @@ def susceptibility_pieces(
                 ),
                 d_theta=d_theta,
                 probe=_LAW_PROBE,
-                law=(lr.region, by_parameter),
+                law=(lr.key, by_parameter),
             )
         )
     return out
+
+
+def _law_name(lr: dispersion.LawRegion) -> str:
+    """A law entry's piece name: its region, then ``axis k`` for a tensor of laws."""
+    return lr.region if lr.axis is None else f"{lr.region} axis {lr.axis}"
 
 
 def blend_pieces(
@@ -1089,6 +1098,7 @@ def check_absorbing(model: Model, *, dispersive: bool = False) -> None:
             a permittivity law's region behind a face (an absorbing boundary
             on a dispersive region).
     """
+    dispersion.refuse_tensor_absorbing(model)
     if not dispersive:
         for region, surfaces in dispersion.absorbing_surfaces(model).items():
             raise NotImplementedError(
@@ -1245,7 +1255,7 @@ def _law_absorbing_pieces(
                 d_theta=d_theta,
                 owner=np.where(lf, first_owner, -1),
                 probe=_LAW_PROBE,
-                law=(lr.region, by_parameter),
+                law=(lr.key, by_parameter),
             )
         )
         curl = lf & on_second
@@ -1282,7 +1292,7 @@ def _law_absorbing_pieces(
                 d_theta=d_theta2,
                 owner=np.where(curl, second_owner, -1),
                 probe=_LAW_PROBE,
-                law=(lr.region, by_parameter2),
+                law=(lr.key, by_parameter2),
             )
         )
     return out
