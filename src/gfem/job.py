@@ -1241,9 +1241,9 @@ _codec.register(
     from_args=_incident_field_from_args,
     names=("name", "function", "parameters"),
 )
-# a cross-section's slab thickness only when set, so a 3D result is written as
-# before
-_codec.register(ElectrostaticResult, omitted={"_thickness": None})
+# a cross-section's slab thickness and a 2D mesh's flag only when set, so a 3D
+# result is written as before
+_codec.register(ElectrostaticResult, omitted={"_thickness": None, "_section": False})
 # a bend and the principal axes of a crystal's laws only when set, so a
 # straight section of isotropic laws is written as before
 _codec.register(

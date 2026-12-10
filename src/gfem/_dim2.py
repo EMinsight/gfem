@@ -168,7 +168,6 @@ def refuse_model(
 #: of a line port (every wave port of a 2D model is one).
 _PROBLEMS = {
     "Eigenmode": f"For its modes, {SLAB}.",
-    "Electrostatic": f"For its capacitances, {SLAB}.",
     "DCConduction": f"DC conduction on a cross-section runs on the slab: {SLAB}.",
     "SteadyThermal": _THERMAL,
     "TransientThermal": _THERMAL,

@@ -224,6 +224,11 @@ class Electrostatic:
     (``tan_delta``, ``conductivity``, a negative imaginary ``eps_r``) and
     ``mu_r`` do not enter the electrostatic problem.
 
+    On a 2D mesh the terminals and the ground are lines, a conductor is a
+    hole in the mesh or an excluded area bounded by its terminal line, and
+    the capacitance is per metre along z (F/m, energies in J/m). Naming an
+    area as a terminal raises.
+
     Example:
         The capacitance of a trace made of two surfaces, against ground::
 

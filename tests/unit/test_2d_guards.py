@@ -153,11 +153,6 @@ F = 1e9
 
 SOLVE_ITEMS = {
     "eigenmode": (lambda: gfem.Eigenmode(F), {}, rf"Eigenmode.*{SLAB}"),
-    "electrostatic": (
-        lambda: gfem.Electrostatic(["ab"]),
-        {},
-        rf"Electrostatic.*{SLAB}",
-    ),
     "DC conduction": (
         lambda: gfem.DCConduction(["ab"]),
         {},

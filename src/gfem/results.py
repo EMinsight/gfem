@@ -100,18 +100,23 @@ class ElectrostaticResult:
     stands for (`gfem.Mesh.section_thickness`): read
     `capacitance_per_length` rather than `capacitance`.
 
+    On a 2D mesh the values are per metre along z: `capacitance` is in F/m
+    and `energy` in J/m, under the same names, and `capacitance_per_length`
+    is `capacitance`. `potential` stays in volts.
+
     Attributes:
-        capacitance: The Maxwell capacitance matrix in farads, shape
+        capacitance: The Maxwell capacitance matrix in farads (F/m on a 2D
+            mesh), shape
             ``(n_terminals, n_terminals)``, rows and columns in `terminals`
             order: ``capacitance[i, j]`` is the charge on terminal ``i`` in
             excitation ``j``. The diagonal is positive and the off-diagonal
             entries are negative or zero.
         terminals: The terminal names (static labels).
-        energy: Electric energy in joules stored in each volume region of
-            the solve domain, by region name: an ``(n_terminals,)`` array,
-            entry ``i`` for excitation ``i`` at 1 V. Excluded volumes are
-            left out. Summed over the regions, excitation ``i`` stores
-            ``capacitance[i, i] / 2``. Differentiable with respect to
+        energy: Electric energy in joules (J/m on a 2D mesh) stored in each
+            volume region of the solve domain, by region name: an
+            ``(n_terminals,)`` array, entry ``i`` for excitation ``i`` at 1 V.
+            Excluded volumes are left out. Summed over the regions,
+            excitation ``i`` stores ``capacitance[i, i] / 2``. Differentiable with respect to
             ``eps_r`` and the mesh nodes, at the cost of one adjoint solve
             for all terminals together.
         potential: The potential of each terminal's solve, a `Field` by
@@ -131,6 +136,8 @@ class ElectrostaticResult:
     _fixed: tuple[str, ...] = ()
     #: The slab thickness in m of a cross-section mesh, else ``None``.
     _thickness: float | None = None
+    #: Whether the mesh is 2D, its values per metre along z.
+    _section: bool = False
 
     def __post_init__(self) -> None:
         """Hold the potentials as a read-only, ordered mapping."""
@@ -174,11 +181,13 @@ class ElectrostaticResult:
         """`capacitance` per unit length along a cross-section, in F/m.
 
         Electrodes of length L have the Maxwell matrix
-        ``capacitance_per_length * L``.
+        ``capacitance_per_length * L``. On a 2D mesh it is `capacitance`.
 
         Raises:
-            ValueError: The result was not solved on a cross-section mesh.
+            ValueError: The result was solved on a 3D mesh.
         """
+        if self._section:
+            return self.capacitance
         if self._thickness is None:
             raise _not_a_section(
                 "ElectrostaticResult", "capacitance_per_length", "capacitance"
@@ -196,10 +205,11 @@ class ElectrostaticResult:
     def to_xarray(self) -> xarray.Dataset:
         """The capacitance matrix and region energies as an `xarray.Dataset`.
 
-        ``capacitance`` (F, the slab's on a cross-section) has dimensions
-        ``("terminal", "excitation")``, both labelled by `terminals`, and so
-        has ``capacitance_per_length`` (F/m) on a cross-section; ``energy``
-        (J), when present, has ``("region", "excitation")``. Needs the
+        ``capacitance`` (F, the slab's on a cross-section; F/m on a 2D mesh)
+        has dimensions ``("terminal", "excitation")``, both labelled by
+        `terminals`, and so has ``capacitance_per_length`` (F/m) on a
+        cross-section or a 2D mesh; ``energy`` (J, or J/m on a 2D mesh), when
+        present, has ``("region", "excitation")``. Needs the
         ``xarray`` extra: ``pip install "gfem[xarray]"``.
 
         Raises:
@@ -207,10 +217,15 @@ class ElectrostaticResult:
             TypeError: The result holds JAX tracers.
         """
         xr = _xarray(self)
+        per_metre = self._section
         data = {
-            "capacitance": _variable(("terminal", "excitation"), self.capacitance, "F")
+            "capacitance": _variable(
+                ("terminal", "excitation"),
+                self.capacitance,
+                "F/m" if per_metre else "F",
+            )
         }
-        if self._thickness is not None:
+        if per_metre or self._thickness is not None:
             data["capacitance_per_length"] = _variable(
                 ("terminal", "excitation"), self.capacitance_per_length, "F/m"
             )
@@ -220,7 +235,9 @@ class ElectrostaticResult:
         }
         if self.energy:
             data["energy"] = _variable(
-                ("region", "excitation"), list(self.energy.values()), "J"
+                ("region", "excitation"),
+                list(self.energy.values()),
+                "J/m" if per_metre else "J",
             )
             coords["region"] = list(self.energy)
         return xr.Dataset(data, coords=coords)
@@ -239,6 +256,9 @@ class ElectrostaticResult:
             )
 
         head = f"ElectrostaticResult(terminals={list(self.terminals)}, "
+        if self._section:
+            # pF/m from F/m
+            return f"{head}capacitance per length in pF/m:\n{rows(c * 1e-3)})"
         if self._thickness is None:
             return f"{head}capacitance in fF:\n{rows(c)})"
         # pF/m from fF: 1e-3 for the unit, over the thickness in m
