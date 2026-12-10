@@ -276,3 +276,86 @@ def test_a_piece_across_ranks_is_refused(stack):
     with pytest.raises(gfem.DistributedUnsupportedError) as caught:
         piece.recovered()
     assert caught.value.feature == "field_recovery"
+
+
+# 7. gfem.sample ------------------------------------------------------------------
+
+
+def test_sample_of_a_recovered_h1_field_equals_the_sample_of_the_field(mesh2d):
+    field = _scalar2d(mesh2d)
+    x = np.linspace(-1.0, 5.0, 13) * UM  # past both x ends: NaN there
+    y = np.linspace(0.2, 2.8, 7) * UM
+    smooth = gfem.sample(field.recovered(), x=x, y=y)
+    direct = gfem.sample(field, x=x, y=y)
+    assert smooth.values.shape == (7, 13)
+    assert smooth.dims == ("y", "x")
+    assert (smooth.quantity, smooth.unit) == ("Ez", "V/m")
+    # the NaN mask is the field's: the same points are off the support
+    np.testing.assert_array_equal(np.isnan(smooth.values), np.isnan(direct.values))
+    assert np.isnan(smooth.values[:, 0]).all()
+    assert np.isfinite(smooth.values[:, 3:10]).all()
+    # exact P2 data is in the recovery space (the identity test above): the two
+    # reads differ by the projection's round-off, cond < 1e3 times eps on
+    # values of at most |(1 - 2j) * 30| ~ 70, so under 1e3 * 2.3e-16 * 70 ~ 2e-11
+    np.testing.assert_allclose(smooth.values, direct.values, rtol=0, atol=1e-9)
+
+
+def test_sample_of_a_recovered_scalar_options(mesh2d):
+    recovered = _scalar2d(mesh2d).recovered()
+    x = np.linspace(0.3, 3.7, 9) * UM
+    y = np.linspace(0.3, 2.7, 5) * UM
+    peak = gfem.sample(recovered, x=x, y=y, phase="peak")
+    k = int(np.argmax(np.abs(peak.values)))
+    big = peak.values.reshape(-1)[k]
+    # the peak entry is real and positive by construction: a product by a
+    # unit phasor, imaginary part under eps times the modulus
+    assert big.real > 0
+    assert abs(big.imag) <= 4 * np.finfo(float).eps * abs(big)
+    magnitude = gfem.sample(recovered, x=x, y=y, component="magnitude")
+    assert magnitude.quantity == "|Ez|"
+    assert not np.iscomplexobj(magnitude.values)
+    # abs of the same values: the same operation on the same inputs
+    plain = gfem.sample(recovered, x=x, y=y)
+    np.testing.assert_array_equal(magnitude.values, np.abs(plain.values))
+
+
+def test_sample_of_a_recovered_vector_plane_and_line(stack):
+    recovered = _smooth_hcurl(stack).recovered()
+    x = np.linspace(0.2, 3.8, 6) * UM
+    y = np.linspace(0.2, 2.8, 4) * UM
+    plane = gfem.sample(recovered, x=x, y=y, z=0.3 * UM)
+    assert plane.values.shape == (4, 6, 3)
+    assert plane.dims == ("y", "x")
+    line = gfem.sample(recovered, x=x, y=1.0 * UM, z=0.3 * UM, component="z")
+    assert line.values.shape == (6,)
+    assert line.quantity == "Ez"
+    # the same points through at: one reader, so the same values
+    xx, yy = np.meshgrid(x, y)
+    pts = np.stack([xx.ravel(), yy.ravel(), np.full(xx.size, 0.3 * UM)], axis=1)
+    np.testing.assert_array_equal(
+        plane.values.reshape(-1, 3), np.asarray(recovered.at(pts))
+    )
+    magnitude = gfem.sample(recovered, x=x, y=y, z=0.3 * UM, component="magnitude")
+    assert magnitude.quantity == "|E|"
+    # |F| = sqrt(sum F_i^2) of the same values, recomputed here: a few ulp
+    np.testing.assert_allclose(
+        magnitude.values,
+        np.linalg.norm(plane.values, axis=-1),
+        rtol=4 * np.finfo(float).eps,
+        atol=0,
+    )
+
+
+def test_sample_of_a_recovered_vector_is_nan_off_the_support(stack):
+    recovered = _smooth_hcurl(stack).recovered()
+    x = np.linspace(-1.0, 5.0, 7) * UM  # the plate spans 0 to 4 um
+    s = gfem.sample(recovered, x=x, y=1.0 * UM, z=0.3 * UM, component="magnitude")
+    inside = (x >= 0) & (x <= 4 * UM)
+    assert np.isnan(s.values[~inside]).all()
+    assert np.isfinite(s.values[inside]).all()
+
+
+def test_sample_of_a_recovered_field_refuses_a_frequency(mesh2d):
+    recovered = _scalar2d(mesh2d).recovered()
+    with pytest.raises(ValueError, match="frequency"):
+        gfem.sample(recovered, x=np.array([0.5, 1.0]) * UM, y=UM, frequency=1e9)

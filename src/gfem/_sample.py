@@ -1,8 +1,9 @@
 """A solved field read on an axis-aligned line or plane, as numpy arrays.
 
-`sample` turns a `gfem.Field` (or the mode profile of a `gfem.PortModeResult`)
-into a `FieldSample`: values with their coordinates, NaN where the field is not
-defined, ready for ``imshow`` or ``plot`` without reshaping or transposing.
+`sample` turns a `gfem.Field`, a `gfem.RecoveredField` (or the mode profile of a
+`gfem.PortModeResult`) into a `FieldSample`: values with their coordinates, NaN
+where the field is not defined, ready for ``imshow`` or ``plot`` without
+reshaping or transposing.
 Numpy and gfem internals only: nothing here imports matplotlib.
 """
 
@@ -17,6 +18,7 @@ import numpy as np
 from gfem import _symmetry
 from gfem._checks import is_traced
 from gfem._field import Field, FieldMap, ReducedFields
+from gfem._recovery import RecoveredField
 from gfem.results import PortModeField, PortModeResult
 
 if TYPE_CHECKING:
@@ -157,7 +159,7 @@ class FieldSample:
 
 
 def sample(
-    field: Field | PortModeResult,
+    field: Field | RecoveredField | PortModeResult,
     *,
     x: ArrayLike | float,
     y: ArrayLike | float,
@@ -170,8 +172,9 @@ def sample(
 
     Each of ``x``, ``y``, ``z`` is a number (that coordinate is fixed) or a 1D
     array of at least two finite, strictly monotonic values (it varies). One array
-    gives a line, two a plane. The field is read as `Field.at` reads it, on the
-    points the field is defined at; the others are NaN, so that plots mask them.
+    gives a line, two a plane. The field is read as `Field.at` reads it (a
+    `gfem.RecoveredField` as `RecoveredField.at` does), on the points the field
+    is defined at; the others are NaN, so that plots mask them.
     Oblique lines and planes are not sampled: build the points and call `Field.at`.
 
     A point of the mesh's boundary counts as in the mesh, as for `Field.at`.
@@ -179,7 +182,9 @@ def sample(
     as `Field.at` documents. Collective under ranks, as `Field.at` is.
 
     Args:
-        field: A `gfem.Field` of a 3D or 2D mesh, or a `gfem.PortModeResult`
+        field: A `gfem.Field` of a 3D or 2D mesh, a `gfem.RecoveredField` (the
+            smoothed field of `Field.recovered`; its jumps between regions are
+            kept, and so is NaN off the support), or a `gfem.PortModeResult`
             whose mode profile is read (``e_field``, or ``h_field`` for an Hz
             line port).
         x: :math:`x` coordinate(s), m.
@@ -212,8 +217,9 @@ def sample(
             monotonic values,
             ``z`` missing on a 3D mesh or given on a 2D one, an unknown
             ``component`` or ``phase``, a component of a scalar field, ``phase``
-            with the magnitude, ``frequency`` with a `Field` or not among the
-            result's, a point off a port's plane, a mode result without a field.
+            with the magnitude, ``frequency`` with a `Field` or a
+            `gfem.RecoveredField`, or not among the result's, a point off a
+            port's plane, a mode result without a field.
         TypeError: ``field`` is a `gfem.PortModeField` (pass the
             `gfem.PortModeResult` that holds it), a ``FieldMap`` (pick a
             label) or ``ReducedFields`` (index a field), or anything holds
@@ -229,7 +235,12 @@ def sample(
     _check_options(component, phase)
     mode_field, row = _mode_target(field, frequency)
     target: Any = field if mode_field is None else mode_field
-    flat_dim = len(mode_field.normal) if mode_field is not None else target.mesh.dim
+    if mode_field is not None:
+        flat_dim = len(mode_field.normal)
+    else:
+        flat_dim = (
+            target.field if isinstance(target, RecoveredField) else target
+        ).mesh.dim
     coords, dims = _grid_axes(x, y, z, flat_dim)
     grid = _grid(coords, dims, flat_dim)
     if mode_field is None:
@@ -286,14 +297,14 @@ def _mode_target(
             "sample() reads one field, not a sequence of fields: index one, "
             "for example fields[0]."
         )
-    if isinstance(field, Field):
+    if isinstance(field, Field | RecoveredField):
         if frequency is not None:
             raise ValueError(
                 "frequency= picks a row of a PortModeResult; a field is at one "
                 "frequency, pick it from the result (for example "
                 "DrivenResult.e_field(frequency))."
             )
-        if is_traced(field):
+        if is_traced(field.field if isinstance(field, RecoveredField) else field):
             raise TypeError(_TRACED)
         return None, 0
     if not isinstance(field, PortModeResult):
@@ -405,20 +416,29 @@ def _grid(coords: dict[str, Any], dims: tuple[str, ...], dim: int) -> np.ndarray
     return np.stack([full[a].reshape(-1) for a in axes], axis=1)
 
 
-def _read_field(field: Field, points: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Values at ``points`` of a field, NaN where it is not defined."""
+def _read_field(
+    field: Field | RecoveredField, points: np.ndarray
+) -> tuple[np.ndarray, bool]:
+    """Values at ``points`` of a field, NaN where it is not defined.
+
+    A recovered field is defined where the field it smooths is: the mask and the
+    symmetry planes are the source's, and the values are the recovered ones.
+    """
     from gfem import _probe
 
-    vector = _probe.COMPONENTS[field.space] == 3
+    source = field.field if isinstance(field, RecoveredField) else field
+    vector = _probe.COMPONENTS[source.space] == 3
     # a point of the far side of a symmetry plane is read at its mirror image
-    carried = field._symmetry_planes  # noqa: SLF001
+    carried = source._symmetry_planes  # noqa: SLF001
     where = points
     if carried:
         planes = tuple(plane for plane, _ in carried)
         where, _ = _symmetry.fold(planes, tuple(side for _, side in carried), points)
-    mask = np.asarray(_probe.engine().covered(field.mesh, _probe.layout(field), where))
+    mask = np.asarray(
+        _probe.engine().covered(source.mesh, _probe.layout(source), where)
+    )
     tail = (3,) if vector else ()
-    out = np.full((len(points), *tail), np.nan, complex if field.is_complex else float)
+    out = np.full((len(points), *tail), np.nan, complex if source.is_complex else float)
     if mask.any():
         out[mask] = np.asarray(field.at(points[mask]))
     return out, vector

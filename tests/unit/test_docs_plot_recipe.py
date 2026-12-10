@@ -145,6 +145,25 @@ def test_arrows_are_the_in_plane_vectors_every_stride(ns):
     assert quiver.U.shape == (4 * 23,)
 
 
+def test_the_recovered_cut_follows_the_solved_one_and_the_indicator_is_small(ns):
+    smooth, solved = ns["smooth_cut"], ns["solved_cut"]
+    assert isinstance(ns["smooth"], gfem.RecoveredField)
+    assert smooth.values.shape == solved.values.shape == (321,)
+    assert smooth.quantity == "|E|"
+    assert not np.isnan(smooth.values).any()
+    # the indicator is the relative L2 distance of the two fields, all components
+    # together; the page's field is a smooth wave, so it is far below one
+    # (observed 5e-4; the bound 1e-2 is a margin, not a derived limit)
+    assert 0.0 <= ns["smooth"].error_indicator < 1e-2
+    # the cut is dominated by Ez, which both fields carry to the discretization
+    # error: the relative distance of the cuts is of the indicator's size, not
+    # of order one (observed 1.4e-4; the bound 1e-3 leaves a factor 7)
+    gap = np.linalg.norm(smooth.values - solved.values) / np.linalg.norm(solved.values)
+    assert gap < 1e-3
+    assert ns["smooth_image"].get_array().shape == ns["smooth_plane"].values.shape
+    assert ns["smooth_line"].get_label() == "recovered"
+
+
 def test_the_spectrum_has_a_line_per_pair_and_a_legend(ns, workdir):
     left, right = ns["left"], ns["right"]
     assert len(left.lines) == 4

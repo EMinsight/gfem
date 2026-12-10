@@ -134,6 +134,44 @@ fig.savefig("ez.png")
 - Tick labels are scaled to nm, µm, mm or m; the data stay in metres.
 - Extra keywords go to `imshow`, `plot` or `quiver`.
 
+## Smooth maps that keep interface jumps
+
+The solved field is piecewise polynomial, with steps from one element to the
+next that are discretization error, and a map shows them as blocks.
+`interpolation="bilinear"` in `gfem.plot.field` smooths the picture only, and
+it rounds off the jump a field really has at an interface between two
+materials. `Field.recovered()` smooths the field itself, inside each volume
+region and never across two, so a physical jump stays. Read it with
+`gfem.sample`, with the same options, and draw it as any sample.
+
+```python
+smooth = e.recovered()
+print(f"error indicator: {smooth.error_indicator:.1e}")
+
+along = np.linspace(0.0, 0.04, 321)
+solved_cut = gfem.sample(e, x=along, y=3e-3, z=0.5e-3, component="magnitude")
+smooth_cut = gfem.sample(smooth, x=along, y=3e-3, z=0.5e-3, component="magnitude")
+smooth_plane = gfem.sample(smooth, x=x, y=y, z=0.5e-3, component="magnitude")
+
+fig, (left, right) = plt.subplots(2, layout="constrained")
+solved_line = gfem.plot.field(solved_cut, ax=left, label="solved")
+smooth_line = gfem.plot.field(smooth_cut, ax=left, label="recovered")
+left.legend()
+smooth_image = gfem.plot.field(smooth_plane, ax=right)
+fig.savefig("e-recovered.png")
+```
+
+- `smooth.error_indicator` is $\|F^\ast - F_h\|/\|F_h\|$, the relative $L^2$
+  distance between the recovered and the solved field over the whole support,
+  all components together: a size for what smoothing changed, not a bound on
+  the error of the solve.
+- At the interface between the air feed and the ceramic, $\varepsilon_r E_n$ is
+  continuous, so the normal component $E_n$ jumps by the permittivity ratio.
+  The recovered field keeps that jump: a point on the interface sits where it
+  jumps, so sample a hair to one side to choose the side to read.
+- It reads the field's regions, not its materials: two regions of one material
+  keep a small jump between them. A metal edge stays softened, not corrected.
+
 ## A spectrum
 
 ```python

@@ -251,8 +251,9 @@ def field(
     draw inside the style context that made the figure. Coordinates stay in
     metres; only the tick labels are scaled (nm, µm, mm, m), and an empty axis
     label is filled in. A ``Field`` is not drawn: sample it first with
-    `gfem.sample`. Only ``ax``'s artist, colour bar, empty labels, tick
-    formatters and (on an image) the grid are touched; ``rcParams`` never.
+    `gfem.sample`, which also reads a `gfem.RecoveredField`. Only ``ax``'s artist,
+    colour bar, empty labels, tick formatters and (on an image) the grid are
+    touched; ``rcParams`` never.
 
     Args:
         sample: A scalar sample (one component, or a scalar field).
@@ -266,7 +267,11 @@ def field(
             y label carries the quantity).
         **kwargs: Passed to ``imshow`` (plane) or ``plot`` (line), overriding
             gfem's defaults (``cmap``, ``vmin``, ``vmax``, ``norm``,
-            ``interpolation``, ``color``...).
+            ``interpolation``, ``color``...). ``interpolation="bilinear"`` smooths
+            the picture only, and it rounds off the jumps a field has at an
+            interface between two materials; the default stays ``"nearest"``,
+            which shows the solved field as it is. To smooth the field itself
+            and keep those jumps, sample `Field.recovered`.
 
     Returns:
         The `matplotlib.image.AxesImage` of a plane (its colour bar is
