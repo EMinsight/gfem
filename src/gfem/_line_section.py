@@ -62,8 +62,8 @@ class LineSection:
         cells: ``(n_seg,)`` the area element (a row of
             `gfem.Mesh.volume_elements`) behind each segment, the owner of its
             material values.
-        symmetry_planes: The model's symmetry planes that cut the line (their
-            normals are not along ``normal``), each with the side the mesh
+        symmetry_planes: The model's symmetry planes that cut the line (they
+            meet it at an end of a segment), each with the side the mesh
             keeps; ``()`` without. The line is the meshed part of the full
             line, whose images number ``images``.
     """
@@ -274,7 +274,7 @@ def line_section(
         laws=laws,
         law_index=law_index if laws else None,
         cells=cells,
-        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), normal),
+        symmetry_planes=_symmetry.cutting(model, port.surface),
     )
 
 

@@ -5,6 +5,7 @@
 Free-space scattering:
 
 - **Symmetry planes.** `gfem.SymmetryPlane` and `Model(symmetry_planes=...)` mesh one side of a mirror-symmetric device; outputs are the full device's and fields unfold on export ({doc}`../recipes/cross-sections`).
+- **Split symmetry planes.** `SymmetryPlane(axis, "both")` solves the parity sectors of a device and adds them: any `Driven` drive gets the full S, port waves and emitted power, with image ports ({doc}`../recipes/symmetry-split`).
 - **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, `source_fields=False`) and gradients by their current, position and the mesh nodes ({doc}`../recipes/line-and-surface-currents`).
 - **Incident fields: reciprocity, parameters, files.** An incident field's port waves come by reciprocity under `source_fields=False`; `gfem.IncidentField(..., parameters=...)` carries numbers `jax.grad` traces; `IncidentField.tabulate` saves it as a `gfem.TabulatedIncidentField` that jobs, result bundles and the solve cache accept ({doc}`../recipes/incident-fields`).
 

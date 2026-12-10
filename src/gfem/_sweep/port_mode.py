@@ -129,9 +129,11 @@ from gfem.problems import Bend, PortMode
 from gfem.results import PortModeField, PortModeResult
 
 __all__ = [
+    "GHOST_GAMMA",
     "PortModeEntry",
     "PortModeRule",
     "PortModeSweep",
+    "lowest_modes",
     "port_mode_sweep",
     "rows_of",
     "sweeps_on",
@@ -159,7 +161,9 @@ _DEGENERATE = 1e-8
 _DEGENERATE_REMEDY = (
     "Select one polarization with a symmetry plane through the guide's axis "
     "(a mirror half model), or break the cross-section's symmetry with a "
-    "WavePort(pec_edges=...) wall."
+    'WavePort(pec_edges=...) wall. A plane declared with wall="both" splits the '
+    "polarizations into parity sectors and ranks them in sector order (the PMC "
+    "one first; see PortModeResult.walls)."
 )
 # A surface impedance on the port's edges (the internal inductance of a
 # conductor, an inductive sheet) slows the mode beyond the bulk wavenumber;
@@ -195,6 +199,9 @@ _DERIVATIVE_RTOL = EIGS_TOLERANCE
 _NEW_DIRECTION = 1e-12
 # The fields of a `PortModeSweep` that differ between the modes of one surface.
 _PER_MODE = ("gamma", "residual", "floor", "coords", "voltage", "power")
+#: The array of a ghost lead's ``gamma`` per output frequency, beside a
+#: surface's `swept_once` arrays (`rows_of` slices it with the grid).
+GHOST_GAMMA = "ghost_gamma"
 # A polarity point's field below this fraction of the port's peak fixes no
 # sign: the exact node of an odd mode reads about 1e-3 on a coarse mesh, a
 # point 10 nm off it about 7e-2.
@@ -1213,7 +1220,10 @@ def rows_of(
     for name in _PER_MODE + _DISPERSION_FIELDS:
         if name in arrays:
             out[name] = arrays[name][:, rows]
-    out["solved"] = arrays["solved"][rows]
+    if "solved" in arrays:  # not on a surface that only has a ghost lead
+        out["solved"] = arrays["solved"][rows]
+    if GHOST_GAMMA in arrays:
+        out[GHOST_GAMMA] = arrays[GHOST_GAMMA][rows]
     return out
 
 
@@ -2668,6 +2678,36 @@ def propagating_modes(space: ModeSpace, frequency: float, mode: int) -> int:
     return min(len(sweep.candidates_at(0).lam), mode)
 
 
+def lowest_modes(
+    space: ModeSpace, frequency: float, count: int, *, ports: Sequence[WavePort] = ()
+) -> tuple[np.ndarray, int, float]:
+    r"""The candidates of one exact solve at ``frequency``, in rank order.
+
+    The first exact solve of a port mode sweep, which a sweep ranks its modes
+    by: what a split plane's sectors list before their modes are merged into
+    the full port's ranks.
+
+    Args:
+        space: The discrete port mode problem (of one sector's section).
+        frequency: Hz.
+        count: How many modes the caller reads at most (the solve lists at
+            least that many, or all there are).
+        ports: The wave ports on the surface; only whether one keeps its mode
+            below cutoff is read.
+
+    Returns:
+        ``(lam, n_propagating, shift)``: the eigenvalues :math:`\lambda`
+        (:math:`\gamma^2` per local unit squared) of the candidates, best rank
+        first (the propagating ones, then the evanescent ones of a port that
+        keeps them); how many of them propagate; and the shift :math:`\sigma`
+        the rank key :math:`\mathrm{Re}\,1/(\lambda-\sigma)` reads.
+    """
+    sweep = _Greedy(space, np.array([float(frequency)]), [count], 1.0, list(ports))
+    cand = sweep.candidates_at(0)
+    n_propagating = sweep._n_propagating(cand, 0)  # noqa: SLF001
+    return np.asarray(cand.lam), n_propagating, float(sweep.shift[0])
+
+
 def _branch_gamma(lam: Any) -> Any:
     r"""The propagation constant :math:`\gamma` with :math:`\gamma^2 = \lambda`.
 
@@ -2854,10 +2894,12 @@ def _folded_polarity(
             continue
         normal = direction[k]
         kept = (
-            abs(normal) if plane.wall == "PEC" else math.hypot(*np.delete(direction, k))
+            abs(normal)
+            if _symmetry.is_pec(plane)
+            else math.hypot(*np.delete(direction, k))
         )
         kept_what = (
-            "along the normal only" if plane.wall == "PEC" else "tangential only"
+            "along the normal only" if _symmetry.is_pec(plane) else "tangential only"
         )
         if kept <= _POLARITY_PLANE_TOL * np.linalg.norm(direction):
             raise ValueError(

@@ -1131,6 +1131,7 @@ _codec.register(
         "bend": None,
         "allow_evanescent": False,
         "polarity": None,
+        "walls": {},
     },
 )
 _codec.register(

@@ -2248,7 +2248,7 @@ class DrivenRule:
                     corrections=[
                         AffineTerm(c.vectors, c.correction_coefficients)
                         for c in system.surfaces
-                        if isinstance(c, PortSurfaceCoupling)
+                        if isinstance(c, PortSurfaceCoupling) and c.vectors.shape[1] > 0
                     ],
                     adjoint_loads=_adaptive_loads(
                         ports, None if self.reciprocal else sources, size
@@ -5343,12 +5343,16 @@ def _check_skipped_port_modes(
     A rank below the surface's highest requested ``mode`` propagates
     wherever that mode does (the port mode sweep raises otherwise), so the
     check needs no numerics. Ranks count the modes the surface's port mode
-    problem admits: on a symmetry plane, those of the plane's parity.
+    problem admits: on a symmetry plane, those of the plane's parity. A sector
+    of a split plane has ranks of its own, not the full port's: it stays
+    silent, and the split solve warns once, on the full ranks.
 
     Args:
         model: The model and its wave ports.
         stacklevel: Passed on to `warnings.warn`, counted from the caller.
     """
+    if model._split:  # noqa: SLF001
+        return
     for surface, ports in wave_port_surfaces(model.ports).items():
         requested = {p.mode for p in ports}
         skipped = [k for k in range(1, max(requested)) if k not in requested]

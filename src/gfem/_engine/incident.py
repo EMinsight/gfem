@@ -1034,7 +1034,7 @@ class IncidentColumns:
         y = np.zeros_like(lam)
         for k, piece in enumerate(op.pieces):
             y += complex(piece.theta(omega)) * op.apply(k, lam)
-        if self.system.surfaces:
+        if self.system.corrected:
             term = self.system.corrections(omega).transposed()
             right = term.left if term.right is None else term.right
             y += term.left @ (term.coefficients @ self.layout.pair(right, lam))
@@ -1244,7 +1244,7 @@ class IncidentColumns:
         b = np.zeros_like(w)
         for k, piece in enumerate(op.pieces):
             b += complex(piece.theta(omega)) * op.apply(k, w)
-        if self.system.surfaces:
+        if self.system.corrected:
             term = self.system.corrections(omega)
             right = term.left if term.right is None else term.right
             b += term.left @ (term.coefficients @ self.layout.pair(right, w))

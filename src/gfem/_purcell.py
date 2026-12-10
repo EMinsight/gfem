@@ -20,7 +20,7 @@ import scipy.constants as const
 from gfem._checks import require_fixed_frequency
 from gfem._materials import PermittivityLaw
 from gfem._sources import CURRENTS, DIPOLES, MagneticDipole
-from gfem._symmetry import describe, planes_off
+from gfem._symmetry import describe, is_split, planes_off
 
 if TYPE_CHECKING:
     from gfem.model import Model
@@ -127,7 +127,9 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
     result._refuse_unsolved_source(  # noqa: SLF001
         name, "so it has no emitted power and no Purcell factor", remedy="them"
     )
-    off = planes_off(model, source.position)
+    # a split plane's sectors add up to the single dipole's power: only the
+    # declared walls turn the dipole into an array of images
+    off = tuple(p for p in planes_off(model, source.position) if not is_split(p))
     if off:
         planes = " and ".join(describe(p, model.mesh) for p in off)
         raise ValueError(
