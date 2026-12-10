@@ -13,12 +13,16 @@ from ranks import on_ranks
 from symmetry_cases import F, plate_mesh, split_plate_model
 
 import gfem
+from gfem import _petsc
 
 #: Relative to the largest entry of the one-process S: the rank gate of the
 #: other launched solves (a direct solve per sector differs only by the
 #: distributed sums' order, round-off times conditioning, far below it).
 S_GATE = 1e-9
 BOTH_X = gfem.SymmetryPlane("x", "both")
+
+#: A direct solve above one rank needs the MPI PETSc stack.
+pytestmark = pytest.mark.skipif(not _petsc.has_mpi(), reason="needs the MPI stack")
 
 
 def _tee(directory):
