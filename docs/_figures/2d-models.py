@@ -4,7 +4,7 @@ FIGURES = {
     "2d-models": {
         "height": 3.2,
         "alt": (
-            "The real part of E_z for the bend, drawn on the triangles of its mesh as a "
+            "The real part of E_z of the bend, drawn on the triangles of its mesh as a "
             "smooth map in V/m: a standing pattern of red and blue lobes at the left "
             "port and curved wavefronts spreading to the right across the plane"
         ),

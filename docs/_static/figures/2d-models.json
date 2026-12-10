@@ -5,7 +5,7 @@
   600,
   307
  ],
- "alt": "The real part of E_z for the bend, drawn on the triangles of its mesh as a smooth map in V/m: a standing pattern of red and blue lobes at the left port and curved wavefronts spreading to the right across the plane",
+ "alt": "The real part of E_z of the bend, drawn on the triangles of its mesh as a smooth map in V/m: a standing pattern of red and blue lobes at the left port and curved wavefronts spreading to the right across the plane",
  "axes": [
   {
    "x": "x (\u00b5m)",
@@ -42,16 +42,16 @@
  "fields": [
   {
    "kind": "signed",
-   "vmin": -37658.213136298866,
-   "vmax": 37658.213136298866,
+   "vmin": -37658.21313629887,
+   "vmax": 37658.21313629887,
    "norm": "linear",
-   "data_max": 37658.213136298866,
+   "data_max": 37658.21313629887,
    "complex": true,
    "decades_span": null,
    "floor": null,
    "label": "Re Ez (V/m)",
-   "drawn_vmin": -37658.213136298866,
-   "drawn_vmax": 37658.213136298866
+   "drawn_vmin": -37658.21313629887,
+   "drawn_vmax": 37658.21313629887
   }
  ],
  "vectors": [],
@@ -59,7 +59,7 @@
  "sources": {
   "code": "e819b9fcfd6cffdbcfad184d26fcc8ca6237ae3a41be1f22e95ec6e50b8ed20b",
   "draw": null,
-  "script": "c072c4568dac038f5a6df8b6b4116105e21115317b47052ee743eb6c9a62a884",
+  "script": "494f686e58d757c4c97f54ff5715dd2da3dc291547a6fd719f374fe043a31dae",
   "files": {
    "docs/tutorials/data/bend2d.msh": "ecd5e22643b61ec7a7ec5a689e917ddc14ee3a6985f1c55fa7546b5da86fd157"
   }
