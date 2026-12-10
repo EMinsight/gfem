@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     import meshio
 
     from gfem._incident import IncidentPart
+    from gfem._recovery import RecoveredField
 
 __all__ = ["SPACES", "Field", "FieldMap", "ReducedFields"]
 
@@ -273,6 +274,62 @@ class Field:
             order=self.order,
             _incident=None,
         )
+
+    def recovered(self) -> RecoveredField:
+        r"""The field smoothed inside each volume region.
+
+        The solved field :math:`F_h` of order :math:`p` is piecewise polynomial,
+        with jumps between elements that are the discretization error (the
+        tangential or normal continuity of an :math:`H(\mathrm{curl})` or
+        :math:`H(\mathrm{div})` field leaves the other components free to
+        jump). Each volume region of the support gets its own continuous
+        polynomial space of order :math:`q = \max(p, 1)`, and each Cartesian
+        component of :math:`F_h`, real and imaginary part, is projected into
+        it by a global :math:`L^2` projection,
+
+        .. math::
+
+            \int_{\Omega_r} F^\ast\, v \,\mathrm{d}x
+            = \int_{\Omega_r} F_h\, v \,\mathrm{d}x
+            \quad\forall v \in H^1_q(\Omega_r).
+
+        What survives: the jumps between regions, such as the normal electric
+        field at a dielectric interface, where :math:`\varepsilon E_n` is
+        continuous and :math:`E_n` is not, because no space spans two regions.
+        What averages out: the jumps between elements of one region. Two
+        regions of one material keep a jump of the size of the discretization
+        error between them. At a singular corner (a metal edge) the true field
+        diverges and the recovered one is softened locally, not corrected.
+        Inside a perfectly matched layer (`gfem.PML`) the values are those of
+        the stretched field, not physical ones.
+
+        The result's ``error_indicator`` is
+        :math:`\|F^\ast - F_h\|_{L^2} / \|F_h\|_{L^2}` over the support, all
+        components together: an indicator, not a bound on the error of
+        :math:`F_h`. Read the result with `RecoveredField.at`, or hand it to
+        `gfem.sample`.
+
+        Returns:
+            A `RecoveredField` of order :math:`q`.
+
+        Raises:
+            TypeError: The field holds JAX tracers: recover outside
+                `jax.jit`, `jax.grad` and `jax.vmap`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+
+        Examples:
+            Smooth the electric field of a solved potential::
+
+                e_s = potential.e().recovered()
+                values = e_s.at(points)  # (n, 3), V/m
+                print(e_s.error_indicator)
+        """
+        self._check_concrete("recovered")
+        if self._comm is not None:
+            _mpi.refuse_feature("field_export")
+        from gfem._recovery import recovered
+
+        return recovered(self)
 
     def at(self, points: Any) -> jax.Array:
         r"""The field's values at points, in SI units.

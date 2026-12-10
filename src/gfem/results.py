@@ -22,6 +22,7 @@ from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
 from gfem._field import Field, FieldMap, ReducedFields
 from gfem._pytree import NamedValues, float_view, readonly, register_fields
+from gfem._recovery import RecoveredField
 from gfem._sources import CURRENTS, DIPOLES, INCIDENT, Source
 from gfem._text import hertz, hertz_band
 from gfem.errors import NonDifferentiableError
@@ -52,6 +53,7 @@ __all__ = [
     "PiezoelectricResult",
     "PortModeField",
     "PortModeResult",
+    "RecoveredField",
     "ReducedFields",
     "SteadyThermalResult",
     "SweepInfo",
