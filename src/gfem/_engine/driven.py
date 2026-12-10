@@ -4772,13 +4772,11 @@ class DrivenRule:
             },
         }
 
-    def _point_sources(
-        self, label: str
-    ) -> tuple[tuple[str, tuple[float, float, float]], ...]:
+    def _point_sources(self, label: str) -> tuple[tuple[str, tuple[float, ...]], ...]:
         """The point dipole whose load solves column ``label``, if it is one."""
         from gfem._engine.dipoles import source_positions
 
-        out: list[tuple[str, tuple[float, float, float]]] = []
+        out: list[tuple[str, tuple[float, ...]]] = []
         for d in self.dipoles:
             if d.name != label:
                 continue

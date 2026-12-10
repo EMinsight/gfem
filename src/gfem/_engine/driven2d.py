@@ -64,7 +64,7 @@ import functools
 import hashlib
 import math
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -111,7 +111,7 @@ from gfem._linalg import ResolvedLinearSolver
 from gfem._linalg.pieces import KeptParts
 from gfem._line_section import line_section
 from gfem._materials import Material, MaterialField, PermittivityLaw
-from gfem._sources import INCIDENT
+from gfem._sources import DIPOLES, INCIDENT
 from gfem.model import Model
 from gfem.options import SolverOptions
 from gfem.problems import _POLARIZATIONS, Driven, Polarization
@@ -256,9 +256,9 @@ class Driven2DRule(DrivenRule):
     ) -> None:
         """The excited ports, the incident sources and the attributes shared code reads.
 
-        A 2D `Driven` takes plane waves and incident fields as sources (its
-        other sources are refused when it is built), solved after the excited
-        ports, each as a column of its own.
+        A 2D `Driven` takes plane waves, incident fields and line dipoles as
+        sources (its other sources are refused when it is built), solved after
+        the excited ports, each as a column of its own.
 
         Raises:
             ValueError: ``problem.excite`` names a port the model lacks; the
@@ -276,14 +276,28 @@ class Driven2DRule(DrivenRule):
         self.sources = problem.sources
         self.incident = tuple(s for s in problem.sources if isinstance(s, INCIDENT))
         self.reciprocal = False
-        self.emitting = ()
+        self.dipoles = tuple(s for s in problem.sources if isinstance(s, DIPOLES))
+        self.emitting = self.dipoles
         self.polarized = ()
-        self.dipoles = ()
         self.columns = (*self.excite, *(s.name for s in problem.sources))
         check_incident_model_2d(model, self.incident)
         #: A 2D model has no perfectly matched layer, so no kept field's
         #: incident part is dropped in one.
         self.layers = ()
+
+    def _check_dipoles(self, model: Model) -> None:
+        """The line dipoles' position refusals, before any assembly."""
+        if self.dipoles and not is_traced(
+            (model.mesh.nodes, list(model.materials.values()), self.problem.frequency)
+        ):
+            from gfem._engine.dipoles2d import check_positions
+
+            check_positions(
+                model,
+                cast("Sequence[Any]", self.dipoles),
+                self._field_layout(),
+                self.problem.frequency,
+            )
 
     def _field_layout(self) -> Any:
         """The kept fields' probe layout: H1 of the solve order."""
@@ -479,6 +493,7 @@ class Driven2DRule(DrivenRule):
                         _excluded=self._excluded,
                         _comm=_mpi.static_comm(self.comm),
                         _incident=incident.get(label),
+                        _point_sources=self._point_sources(label),
                         _symmetry_planes=self._symmetry_planes,
                     )
                 )

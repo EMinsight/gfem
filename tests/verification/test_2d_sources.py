@@ -13,9 +13,12 @@ the same triangles.
 
 import math
 
+import dipole2d_cases
 import numpy as np
 import pytest
+import slab2d
 import source2d_cases
+from scipy import special
 from scipy.constants import c, mu_0
 
 import gfem
@@ -163,3 +166,264 @@ def test_slab_port_waves_equal_the_2d_port_waves(solved):
     # measured at slab order 3: Ez 1e-4, Hz 1.7e-3 (1.3e-3 at slab order 4, whose
     # 7 GB the test does not pay); a wrong sign of the Hz rows would give 2
     assert error <= 2e-3
+
+
+# --- line dipoles ---------------------------------------------------------------------
+#
+# A homogeneous disk (`dipole2d_cases`) of radius 2.4 um, 3.6 wavelengths in
+# eps_r = 2.25, truncated by a second-order absorbing circle. The field of a
+# line dipole is a Hankel function of kr (Hankel2 of the outgoing wave under
+# exp(+i omega t)); the four rows are the four moments of one z-uniform source.
+
+LINE_LAMBDA = 1.0e-6  # m: vacuum wavelength
+LINE_F = c / LINE_LAMBDA
+LINE_OMEGA = 2 * math.pi * LINE_F
+LINE_RADIUS = 3.6  # um
+LINE_SIZE = 0.03  # um: 22 elements per wavelength in eps_r = 2.25
+LINE_AT = (0.05e-6, 0.03e-6)  # off every node of the mesh
+# per row: polarization, electric (else magnetic) moment, its moment per length
+# (p' in C, m' in A m), a complex in-plane one for the in-plane rows
+LINE_ROWS = {
+    "Ez-z": ("Ez", True, (0, 0, 1e-18)),
+    "Hz-in-plane": ("Hz", True, (6e-19, 8e-19j, 0)),
+    "Hz-z": ("Hz", False, (0, 0, 1e-12)),
+    "Ez-in-plane": ("Ez", False, (6e-13, 8e-13j, 0)),
+}
+LINE_CASES = [(row, 1.0) for row in LINE_ROWS] + [
+    ("Ez-z", 2.0),
+    ("Ez-in-plane", 2.0),
+]
+
+
+def _line_dipole(row):
+    polarization, electric, moment = LINE_ROWS[row]
+    cls = gfem.ElectricDipole if electric else gfem.MagneticDipole
+    return polarization, electric, moment, cls("d", position=LINE_AT, moment=moment)
+
+
+def _line_solve(row, mu_r, *, size=LINE_SIZE, radius=LINE_RADIUS, order=2):
+    polarization, _, _, dipole = _line_dipole(row)
+    mesh = gfem.Mesh.from_gmsh(dipole2d_cases.disk(radius, size), length_unit="um")
+    model = gfem.Model(
+        mesh,
+        materials={"disk": gfem.Material(eps_r=2.25, mu_r=mu_r)},
+        boundaries=[gfem.Absorbing("outer", order=2)],
+    )
+    problem = gfem.Driven(
+        LINE_F, excite=(), sources=dipole, polarization=polarization, keep_fields=True
+    )
+    options = gfem.SolverOptions(order=order, linear_solver="direct")
+    return model, gfem.solve(model, problem, options=options)
+
+
+def _line_bulk_power(row, mu_r):
+    r"""The four $P'_0$ in the unbounded medium, W/m."""
+    _, electric, moment, _ = _line_dipole(row)
+    m = np.asarray(moment)
+    along = abs(m[2]) ** 2
+    plane = np.vdot(m[:2], m[:2]).real
+    if electric:
+        return mu_0 * mu_r * LINE_OMEGA**3 * (along / 8 + plane / 16)
+    return 2.25 * mu_0 * LINE_OMEGA**3 * (along / 8 + plane / 16) / c**2
+
+
+def _line_hankel_field(row, mu_r, xy):
+    """The outgoing Hankel field of the dipole at points ``xy`` (m)."""
+    _, _, moment, _ = _line_dipole(row)
+    m = np.asarray(moment)
+    k = math.sqrt(2.25 * mu_r) * LINE_OMEGA / c
+    dx, dy = xy[:, 0] - LINE_AT[0], xy[:, 1] - LINE_AT[1]
+    rho = np.hypot(dx, dy)
+    cross = (dx * m[1] - dy * m[0]) / rho  # (rho_hat x m)_z
+    h0, h1 = special.hankel2(0, k * rho), special.hankel2(1, k * rho)
+    if row == "Ez-z":
+        return -1j * LINE_OMEGA**2 * mu_0 * mu_r / 4 * m[2] * h0
+    if row == "Hz-in-plane":
+        return -LINE_OMEGA * k / 4 * h1 * cross
+    if row == "Hz-z":
+        return -1j * k**2 / (4 * mu_r) * m[2] * h0
+    return LINE_OMEGA * k * mu_0 / 4 * h1 * cross
+
+
+def _annulus(n=300):
+    """Random points of lambda/2 < rho < 1.5 lambda about the dipole, m."""
+    wavelength = LINE_LAMBDA / math.sqrt(2.25)
+    rng = np.random.default_rng(1)
+    rho = rng.uniform(wavelength / 2, 1.5 * wavelength, n)
+    theta = rng.uniform(0, 2 * math.pi, n)
+    return np.column_stack(
+        [LINE_AT[0] + rho * np.cos(theta), LINE_AT[1] + rho * np.sin(theta)]
+    )
+
+
+@pytest.mark.parametrize(("row", "mu_r"), LINE_CASES)
+def test_line_dipole_matches_the_hankel_field(row, mu_r):
+    model, result = _line_solve(row, mu_r)
+    polarization = LINE_ROWS[row][0]
+    power = float(np.asarray(result.emitted_power["d"])[0])
+    bulk = _line_bulk_power(row, mu_r)
+    xy = _annulus()
+    field = (
+        result.e_field(LINE_F, "d")
+        if polarization == "Ez"
+        else result.h_field(LINE_F, "d")
+    )
+    got = np.asarray(field.at(xy)).ravel()
+    want = _line_hankel_field(row, mu_r, xy)
+    error = np.linalg.norm(got - want) / np.linalg.norm(want)
+    factor = float(np.asarray(gfem.purcell_factor(result, "d", model=model))[0])
+    # P' and F against 1: the second-order absorbing circle of a cylindrical
+    # wave reflects ~1e-2 of it, with a sign that turns with the radius (a sweep
+    # of R from 1.8 to 5 um gives P'/P'_0 - 1 between -2e-2 and 2e-2, no
+    # decay); this radius sits at a small value of that oscillation. Measured
+    # here at h = 0.03 um, order 2: |P'/P'_0 - 1| <= 5.1e-3 over the six cases
+    # (the in-plane rows the largest: their gradient reading adds 2e-3 at this
+    # size). A wrong sign or factor of a load is a change of order 1.
+    assert power == pytest.approx(bulk, rel=1e-2)
+    assert factor == pytest.approx(1.0, abs=1e-2)
+    # the factor is the emitted power over this bulk power, to round-off
+    assert factor == pytest.approx(power / bulk, rel=1e-12)
+    # the same reflection sets the field's relative L2 error: measured at most
+    # 1.1e-2 here, 1.5e-2 at R = 2.4 um as h -> 0
+    assert error <= 2e-2
+
+
+# the sizes of the h-refinements, per row: the z rows converge at order 2; the
+# in-plane rows read the P_k gradient at a point, which at order 2 jitters with
+# the mesh (changes 7e-3 then 1.4e-2 on sizes 0.16, 0.08, 0.04 um), so they
+# are refined at order 3
+LINE_REFINEMENTS = [
+    ("Ez-z", 2, (0.12, 0.06, 0.03)),
+    ("Hz-in-plane", 3, (0.2, 0.1, 0.05)),
+]
+
+
+@pytest.mark.parametrize(("row", "order", "sizes"), LINE_REFINEMENTS)
+def test_line_dipole_power_converges(row, order, sizes):
+    power = [
+        float(
+            np.asarray(
+                _line_solve(row, 1.0, size=h, radius=2.4, order=order)[1].emitted_power[
+                    "d"
+                ]
+            )[0]
+        )
+        for h in sizes
+    ]
+    coarse, fine = abs(power[1] - power[0]), abs(power[2] - power[1])
+    # measured: the change falls by 35 (Ez z, order 2) and 23 (Hz in-plane,
+    # order 3) per halving of h; 4 is the factor of a second-order scheme
+    assert fine <= coarse / 4
+
+
+# A closed straight guide of two line ports (a 16 um long strip of vacuum, PEC
+# walls) with one propagating mode: Ez needs 2 pi / W > k > pi / W (W = 0.82 um),
+# Hz (a constant mode) needs pi / W > k (W = 0.45 um). The dipole is 3.5 um
+# from the first port, where the evanescent modes are 1e-9 of the guided one.
+GUIDE_THICKNESS = {"Ez": 0.72, "Hz": 0.35}
+GUIDE_LENGTH = 16.0  # um
+GUIDE_AT = (3.5e-6, 0.03e-6)
+GUIDE_CUT = 12e-6  # m: the side x < 12 um holds the dipole, the lossy region, port1
+TAN = 0.05
+
+
+@pytest.fixture(scope="module")
+def guides(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("guide")
+    return {
+        pol: gfem.Mesh.from_gmsh(
+            slab2d.write_slab(
+                directory / f"{pol}.msh",
+                thick=thick,
+                clear=0.05,
+                h_core=0.05,
+                h_clad=0.05,
+                length=GUIDE_LENGTH,
+                n_x=int(10 * GUIDE_LENGTH),
+                split_core=True,
+            ),
+            length_unit="um",
+        )
+        for pol, thick in GUIDE_THICKNESS.items()
+    }
+
+
+def _guide(mesh, tan):
+    """Vacuum, with loss ``tan`` in the middle half (``core_mid``)."""
+    lossless = gfem.Material()
+    return gfem.Model(
+        mesh,
+        materials={
+            "core_left": lossless,
+            "core_mid": gfem.Material(tan_delta=tan),
+            "core_right": lossless,
+            "clad": lossless,
+        },
+        boundaries=[gfem.PEC("outer")],
+        ports=[
+            gfem.WavePort("p1", "port1", pec_edges=("outer",)),
+            gfem.WavePort("p2", "port2", pec_edges=("outer",)),
+        ],
+    )
+
+
+def _guide_balance(mesh, row, tan):
+    """Emitted power, port powers, losses and the side's flow of a dipole in a guide."""
+    polarization, electric, moment, _ = _line_dipole(row)
+    cls = gfem.ElectricDipole if electric else gfem.MagneticDipole
+    dipole = cls("d", position=GUIDE_AT, moment=moment)
+    model = _guide(mesh, tan)
+    problem = gfem.Driven(
+        LINE_F, excite=(), sources=dipole, polarization=polarization, keep_fields=True
+    )
+    result = gfem.solve(
+        model, problem, options=gfem.SolverOptions(order=2, linear_solver="direct")
+    )
+    field = (
+        result.e_field(LINE_F, "d")
+        if polarization == "Ez"
+        else result.h_field(LINE_F, "d")
+    )
+    flow = float(
+        gfem.power_flow(field, lambda cent: cent[:, 0] < GUIDE_CUT, model=model)
+    )
+    loss = sum(float(v) for v in gfem.dissipated_power(field, model=model).values())
+    emitted = float(np.asarray(result.emitted_power["d"])[0])
+    b = np.asarray(result.port_waves)[0, :, 0]
+    return emitted, np.abs(b) ** 2, loss, flow, model
+
+
+def _port_deficit(mesh, polarization):
+    """:math:`|1 - |S_{11}|^2 - |S_{21}|^2|` of the lossless guide fed at port 1."""
+    result = gfem.solve(
+        _guide(mesh, 0.0),
+        gfem.Driven(LINE_F, excite="p1", polarization=polarization),
+        options=gfem.SolverOptions(order=2, linear_solver="direct"),
+    )
+    s = np.asarray(result.s.values)[0, :, 0]
+    return abs(1 - np.sum(np.abs(s) ** 2))
+
+
+@pytest.mark.parametrize("row", list(LINE_ROWS))
+def test_line_dipole_power_balance(guides, row):
+    polarization = LINE_ROWS[row][0]
+    mesh = guides[polarization]
+    # The emitted power is -Im(b^H x) / (2 omega mu_0) with A x = b and A complex
+    # symmetric with real stiffness and mass, so Im(b^H x) = -Im(x^H A x): the
+    # power the ports' Robin terms and the losses take, to the direct solve's
+    # round-off. What is not exact is the port's own reading: b is the field's
+    # projection on the port mode, the Robin term absorbs its whole field, and
+    # the two differ by the mode solver's discretization, which the port-driven
+    # solve of the same guide shows as 1 - |S11|^2 - |S21|^2 (5.6e-8 in Ez,
+    # 8.7e-8 in Hz, not 1e-8: it does not change with the guide's length or the
+    # port mode tolerance). The balances below hold to that deficit (measured
+    # half of it: 2.8e-8 and 4.4e-8 of the emitted power).
+    deficit = _port_deficit(mesh, polarization)
+    emitted, waves, _, _, _ = _guide_balance(mesh, row, 0.0)
+    assert abs(waves.sum() - emitted) <= deficit * emitted
+    emitted, waves, loss, flow, _ = _guide_balance(mesh, row, TAN)
+    assert loss > 0.05 * emitted  # the lossy middle half takes a share
+    # the side x < 12 um holds the dipole, the loss and port 1
+    assert abs(flow + loss + waves[0] - emitted) <= deficit * emitted
+    # beyond the side the guide is lossless: what leaves it is port 2's power
+    assert abs(flow - waves[1]) <= deficit * emitted

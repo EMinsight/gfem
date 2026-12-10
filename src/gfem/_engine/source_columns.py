@@ -100,9 +100,22 @@ def _incident(
 
 
 def _dipoles(context: ColumnContext, sources: Sequence[Any]) -> PointLoads:
+    op = context.system.operator
+    if context.polarization is not None:
+        from gfem._engine.dipoles2d import line_loads
+
+        return line_loads(
+            context.model,
+            sources,
+            context.field_layout,
+            op.space,
+            context.frequencies,
+            context.polarization,
+            dof_layout=op.layout,
+            comm=context.comm,
+        )
     from gfem._engine.dipoles import point_loads
 
-    op = context.system.operator
     if context.comm is not None and op.expansion is not None:
         first = sources[0]
         raise NotImplementedError(

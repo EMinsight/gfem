@@ -1453,6 +1453,15 @@ def _check_sources(problem: Driven) -> None:
     if problem.polarization is not None:
         check_sources_2d(problem)
         return
+    for source in sources:
+        if isinstance(source, DIPOLES) and len(source.position) == 2:
+            raise ValueError(
+                f"The {type(source).__name__} {source.name!r} has a 2-coordinate "
+                f"position {source.position!r}: that is a z-uniform line dipole "
+                "of a 2D model, whose moment is per unit length. On a 3D model "
+                "give position=(x, y, z) and a moment in C·m (electric) or A·m² "
+                "(magnetic), or solve a 2D model with polarization=."
+            )
     polarized = [s for s in sources if isinstance(s, POLARIZATION)]
     if polarized:
         _check_polarization_sources(problem, polarized)

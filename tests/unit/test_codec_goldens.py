@@ -294,6 +294,7 @@ spec(
 spec(
     gfem.ElectricDipole,
     {"name": "ed", "position": (0.0, 0.0, 1.0), "moment": (0.0, 0.0, 1.0)},
+    {"line": {"position": (0.5, 1.0)}},
 )
 spec(
     gfem.MagneticDipole,

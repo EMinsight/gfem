@@ -190,6 +190,24 @@ def _point(value: Any, what: str) -> tuple[float, float, float]:
     return _vector(value, what, dtype=float, unit="coordinates")
 
 
+def _position(value: Any, what: str) -> tuple[float, ...]:
+    r"""A dipole's position: 2 coordinates (a line dipole, per unit length) or 3."""
+    _check_traced(value, what)
+    try:
+        arr = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        arr = np.empty(0)
+    if arr.shape not in ((2,), (3,)):
+        raise ValueError(
+            f"{what} must be 3 coordinates (a point dipole of a 3D model) or 2 "
+            f"(a z-uniform line dipole of a 2D model, whose moment is per unit "
+            f"length), got {value!r}."
+        )
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{what} must be finite coordinates, got {value!r}.")
+    return tuple(float(x) for x in arr)
+
+
 def _moment(value: Any, what: str) -> tuple[complex, complex, complex]:
     return _vector(value, what, dtype=complex, unit="components")
 
@@ -1215,7 +1233,7 @@ class _PointDipole:
     """A point source's name, position and moment (see the two dipoles)."""
 
     name: str
-    position: tuple[float, float, float]
+    position: tuple[float, ...]
     moment: tuple[complex, complex, complex]
 
     def __init__(
@@ -1226,7 +1244,7 @@ class _PointDipole:
         _set(
             self,
             name=_name(name, owner),
-            position=_point(position, f"{owner}.position"),
+            position=_position(position, f"{owner}.position"),
             moment=_moment(moment, f"{owner}.moment"),
         )
 
@@ -1246,16 +1264,22 @@ class ElectricDipole(_PointDipole):
     antenna current moment :math:`Il` (A·m) is :math:`p = Il/(i\omega)`
     (`gfem.conventions`, Point dipoles).
 
+    A 2-coordinate ``position`` makes it a z-uniform line dipole of a 2D model,
+    whose moment is per unit length, :math:`p'` in C (`gfem.conventions`, Line
+    dipoles on a 2D model).
+
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
-        position: :math:`r_0`, m, model coordinates.
-        moment: :math:`p`, 3 complex components, C·m: orientation and
-            magnitude.
+        position: :math:`r_0`, m, model coordinates: 3 on a 3D model, 2
+            :math:`(x, y)` on a 2D one.
+        moment: :math:`p`, 3 complex components, C·m (C·m/m on a 2D model):
+            orientation and magnitude.
 
     Raises:
         TypeError: ``name`` is not a non-empty string.
-        ValueError: ``position`` or ``moment`` is not 3 finite values.
+        ValueError: ``position`` is not 2 or 3 finite values, or ``moment`` is
+            not 3.
         NonDifferentiableError: A parameter is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; source parameters are fixed values.
     """
@@ -1270,16 +1294,22 @@ class MagneticDipole(_PointDipole):
     :math:`e^{+i\omega t}`, with :math:`m` the same at every frequency
     (`gfem.conventions`, Point dipoles).
 
+    A 2-coordinate ``position`` makes it a z-uniform line dipole of a 2D model,
+    whose moment is per unit length, :math:`m'` in A·m (`gfem.conventions`,
+    Line dipoles on a 2D model).
+
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
-        position: :math:`r_0`, m, model coordinates.
-        moment: :math:`m`, 3 complex components, A·m²: orientation and
-            magnitude.
+        position: :math:`r_0`, m, model coordinates: 3 on a 3D model, 2
+            :math:`(x, y)` on a 2D one.
+        moment: :math:`m`, 3 complex components, A·m² (A·m²/m on a 2D model):
+            orientation and magnitude.
 
     Raises:
         TypeError: ``name`` is not a non-empty string.
-        ValueError: ``position`` or ``moment`` is not 3 finite values.
+        ValueError: ``position`` is not 2 or 3 finite values, or ``moment`` is
+            not 3.
         NonDifferentiableError: A parameter is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; source parameters are fixed values.
     """
@@ -1803,6 +1833,46 @@ def _refuse_polarization_2d(source: PlaneWave, solved: str) -> None:
     )
 
 
+def check_dipole_2d(source: ElectricDipole | MagneticDipole, solved: str) -> None:
+    r"""Raise unless ``source`` is a line dipole of the polarization ``solved``.
+
+    Ez takes :math:`p'_z` and the in-plane :math:`m'`, Hz takes :math:`m'_z`
+    and the in-plane :math:`p'`.
+
+    Raises:
+        ValueError: The position has 3 coordinates, or a nonzero moment
+            component belongs to the other polarization.
+    """
+    name = f"The {type(source).__name__} {source.name!r}"
+    if len(source.position) != 2:
+        raise ValueError(
+            f"{name} has a 3-coordinate position {source.position!r}: on a 2D "
+            "model a dipole is a z-uniform line dipole, so give position=(x, y) "
+            "and a moment per unit length (C for an ElectricDipole, A·m for a "
+            "MagneticDipole). For a point dipole in C·m, solve a 3D model."
+        )
+    electric = isinstance(source, ElectricDipole)
+    mx, my, mz = source.moment
+    # the in-plane components of an electric moment drive Hz, its z one Ez; a
+    # magnetic moment is the reverse
+    own_z = electric == (solved == "Ez")
+    wrong = (mz != 0) if not own_z else (mx != 0 or my != 0)
+    if not wrong:
+        return
+    kind = "electric" if electric else "magnetic"
+    prime = "p'" if electric else "m'"
+    names = "z component" if not own_z else "in-plane (x, y) components"
+    other = "Hz" if solved == "Ez" else "Ez"
+    raise ValueError(
+        f"The {kind} moment {prime} of {name[4:]} has a nonzero {names}, which "
+        f"drives {other}, but the problem solves {solved}. A line dipole's "
+        f"{prime} of this kind belongs to the other polarization: zero it, or "
+        "split the dipole into its Ez and Hz parts, each with its own "
+        f"Driven(polarization=...); a general line dipole is the sum of an Ez "
+        "solve and an Hz solve. Moment components are per unit length."
+    )
+
+
 def check_sources_2d(problem: Any) -> None:
     """The refusals of a 2D `gfem.Driven` problem's sources that it alone shows.
 
@@ -1841,11 +1911,7 @@ def check_sources_2d(problem: Any) -> None:
                 )
             _refuse_polarization_2d(source, solved)
         if isinstance(source, (ElectricDipole, MagneticDipole)):
-            raise NotImplementedError(
-                f"{name} is not available on a 2D model {_VERSION_2D}: a point "
-                "dipole has no z-uniform field. Use a PlaneWave or an "
-                "IncidentField, or solve a slab model one element thick."
-            )
+            check_dipole_2d(source, solved)
         if isinstance(source, CURRENTS):
             raise NotImplementedError(
                 f"{name} is a current along a line or over a surface of a 3D model: "
