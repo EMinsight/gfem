@@ -353,7 +353,7 @@ def _entry_keys():
     root = Path(gfem.__file__).parent
     keys, dynamic = set(), set()
     for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         module = None
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
