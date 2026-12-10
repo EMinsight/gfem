@@ -176,13 +176,18 @@ def test_interface_jump_is_drawn_sharp(mesh):
     drawn = np.asarray(artist.get_array())
     on_interface = np.abs(points[:, 0] - 2 * UM) < 1e-9 * UM
     # the step is piecewise constant on elements: exact up to the L2 projection
-    # round-off, a few eps of values of size 3
-    values = np.unique(np.round(drawn[on_interface], 9))
-    np.testing.assert_allclose(values, [1.0, 3.0], rtol=0, atol=1e-9)
-    # both values at one and the same y on the interface (no averaging)
+    # round-off, a few hundred eps of the largest value (a 2-point Gauss-like
+    # mass solve on O(1) numbers), so 1000 eps max|F| bounds it
+    tol = 1000 * EPS * float(np.max(np.abs(drawn)))
+    low = np.abs(drawn - 1.0) < tol
+    high = np.abs(drawn - 3.0) < tol
+    assert np.all((low | high)[on_interface])
+    # both values at one and the same y on the interface (no averaging); the
+    # position tolerance is that of the mesh nodes (1e-9 of a micrometre)
     y0 = points[on_interface][0, 1]
     here = on_interface & (np.abs(points[:, 1] - y0) < 1e-9 * UM)
-    assert len(np.unique(np.round(drawn[here], 9))) == 2
+    assert np.any(low[here])
+    assert np.any(high[here])
 
 
 # 4. recovered field
@@ -198,13 +203,16 @@ def test_recovered_values_at_interior_points_are_recovered_at(mesh):
     inside = np.tile(_interior(n), len(points) // len(ref))
     drawn = np.asarray(artist.get_array())[inside]
     at = np.real(np.asarray(recovered.at(points[inside, :2])))
-    np.testing.assert_allclose(drawn, at, rtol=0, atol=_atol(at) + 1e-9 * np.max(at))
+    # the same recovered polynomial evaluated at a lattice point and at a located
+    # physical point: round-off of the basis, with the point location adding a
+    # few eps of the micrometre mapping; 4 times the single-evaluation bound
+    np.testing.assert_allclose(drawn, at, rtol=0, atol=4 * _atol(at))
 
 
 # 5. complex signed, loop, kinds, log
 
 
-def test_complex_signed_frame_zero_and_loop(mesh):
+def test_complex_signed_frame_zero_and_loop(mesh, tmp_path):
     field = _field(mesh)
     ax = plt.figure().subplots()
     phase = 0.7
@@ -212,18 +220,22 @@ def test_complex_signed_frame_zero_and_loop(mesh):
     values = np.asarray(artist.get_array())
     points = field._sampled(True, 4)[0]
     full = np.asarray(field.at(points[:, :2]))
-    # same polynomial, evaluated two ways: round-off only
+    # same polynomial, evaluated two ways: round-off only; the rotation adds a
+    # product and a sum, so 4 times the single-evaluation bound
+    atol = 4 * _atol(full)
     np.testing.assert_allclose(
-        values, np.real(full * np.exp(1j * phase)), rtol=0, atol=_atol(full) * 4
+        values, np.real(full * np.exp(1j * phase)), rtol=0, atol=atol
     )
-    animation = gfem.plot.loop(artist, frames=4)
-    assert animation is not None
-    first = np.asarray(artist.get_array()).copy()
-    # frame 0 of the loop is the static figure
-    animation._init_draw()
-    animation._func(0)
+    frames = 4
+    animation = gfem.plot.loop(artist, frames=frames)
+    # saving runs every frame through the public API: the artist ends on the last
+    animation.save(tmp_path / "loop.gif", writer="pillow")
+    last = phase + 2 * np.pi * (frames - 1) / frames
     np.testing.assert_allclose(
-        np.asarray(artist.get_array()), first, rtol=0, atol=_atol(full) * 4
+        np.asarray(artist.get_array()),
+        np.real(full * np.exp(1j * last)),
+        rtol=0,
+        atol=atol,
     )
 
 
@@ -383,3 +395,47 @@ def test_a_symmetry_plane_doubles_the_triangles(mesh):
     half = len(values) // 2
     # a scalar under a PMC plane is copied times exactly 1.0
     np.testing.assert_array_equal(values[:half], values[half:])
+
+
+# 10. review fixes
+
+
+def test_phase_map_draws_weak_points_as_nan(mesh):
+    field = _field(mesh)
+    artist = gfem.plot.field(field, ax=plt.figure().subplots(), kind="phase")
+    drawn = np.asarray(artist.get_array(), dtype=float)
+    points = field._sampled(True, 4)[0]
+    full = np.abs(np.asarray(field.at(points[:, :2])))
+    # the quadratic vanishes on a curve: some lattice point is weak, and every
+    # point that is far under the floor (a factor 10, far above round-off) is NaN
+    weak = full < 1e-3 * np.max(full) / 10
+    assert np.any(weak)
+    assert np.all(np.isnan(drawn[weak]))
+    assert np.all(np.isfinite(drawn[full > 1e-2 * np.max(full)]))
+
+
+def test_loop_accepts_a_field_on_its_mesh(mesh, tmp_path):
+    artist = gfem.plot.field(_field(mesh), ax=plt.figure().subplots())
+    animation = gfem.plot.loop(artist, frames=2)
+    animation.save(tmp_path / "a.gif", writer="pillow")
+
+
+def test_sample_keyword_guard_accepts_array_regions(mesh):
+    sample = _sample(_field(mesh))
+    with pytest.raises(ValueError, match="already chose its component and points"):
+        gfem.plot.field(sample, ax=plt.figure().subplots(), regions=np.array(["a"]))
+
+
+def test_scalar_with_component_z_says_drop_component(mesh):
+    with pytest.raises(ValueError, match="drop component"):
+        gfem.plot.field(_field(mesh), ax=plt.figure().subplots(), component="z")
+
+
+def test_3d_recovered_field_is_not_pointed_to_field3d():
+    fake = gfem.RecoveredField.__new__(gfem.RecoveredField)
+    inner = gfem.Field.__new__(gfem.Field)
+    object.__setattr__(inner, "mesh", type("M", (), {"dim": 3})())
+    object.__setattr__(fake, "field", inner)
+    with pytest.raises(TypeError, match=r"gfem\.sample") as caught:
+        gfem.plot.field(fake, ax=plt.figure().subplots())
+    assert "field3d" not in str(caught.value)
