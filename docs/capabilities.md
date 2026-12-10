@@ -118,7 +118,7 @@ feature also runs in 2D.
 | Materials, material and sheet fields | {py:obj}`gfem.Material`, {py:obj}`gfem.MaterialField`, {py:obj}`gfem.SheetField` | No | Matrix | {doc}`recipes/sheet-design` |
 | Anisotropic materials, dispersive crystals | {py:obj}`gfem.Material` | No | Matrix (principal values, law parameters) | {doc}`recipes/anisotropic-materials` |
 | Dispersive materials | {py:obj}`gfem.PermittivityLaw` | No | Matrix (law parameters) | {doc}`recipes/dispersive-materials` |
-| Dispersive permeability: a scalar `mu_r` law in 3D driven and eigenmode solves | {py:obj}`gfem.PermeabilityLaw` | Yes | Driven outputs and eigenfrequency, Q by law parameters; driven by nodes; mode fields raise | {doc}`recipes/dispersive-materials` |
+| Dispersive permeability: a scalar `mu_r` law in 3D driven and eigenmode solves | {py:obj}`gfem.PermeabilityLaw` | Yes | Driven outputs and eigenfrequency, Q by law parameters; driven by nodes; mode fields raise | {doc}`recipes/dispersive-permeability` |
 | Material library and fit | {py:mod}`gfem.materials`, {py:obj}`gfem.fit_permittivity` | n/a | n/a | {doc}`recipes/fit-measured-data` |
 | Symmetry planes: full-device outputs, unfolded fields; wall `"both"` splits parity sectors for any `Driven` drive, with image ports and no kept fields; refused by other problems and by `gfem.multipoles` | {py:obj}`gfem.SymmetryPlane`, `Model(symmetry_planes=)` with {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode`, {py:obj}`gfem.PortMode` | No; a `z` plane needs 3D | Yes, not the plane position | {doc}`recipes/cross-sections` |
 | Perfectly matched layer | {py:obj}`gfem.PML` | Yes; also 2D sections in mechanical modes | Yes, not layer parameters | {doc}`recipes/perfectly-matched-layer` |

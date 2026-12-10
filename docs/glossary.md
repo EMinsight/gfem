@@ -1504,7 +1504,7 @@ Permeability law
   A relative permeability that depends on frequency: a high-frequency
   permeability $\mu_\infty$ plus a sum of {term}`dispersion terms <dispersion term>`
   (`gfem.PermeabilityLaw`), given as a `Material`'s scalar `mu_r`, as for a
-  ferrite or a split-ring medium. See {doc}`recipes/dispersive-materials`.
+  ferrite or a split-ring medium. See {doc}`recipes/dispersive-permeability`.
 
 Dispersion term
   One Drude, Lorentz, Debye or Djordjevic-Sarkar contribution to a
