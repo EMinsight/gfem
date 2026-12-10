@@ -1448,15 +1448,21 @@ PML mode
 
 2D model
   A {term}`model` whose mesh is a plane of triangles: neither the structure
-  nor the field varies along z, the normal to the plane, and a driven solve
+  nor the field varies along z, the normal to the plane, and a driven or eigenmode solve
   computes one {term}`polarization <Ez polarization>`. Its powers and fields
   are per metre along z. See {doc}`recipes/2d-models`.
 
 Hz polarization
 Ez polarization
   The field component normal to the plane of a {term}`2D model`, the unknown of
-  its driven solve (`Driven(polarization=...)`): Ez has E normal to the plane
+  its driven or eigenmode solve (`Driven(polarization=...)`): Ez has E normal to the plane
   and H in it, Hz the reverse. See {doc}`recipes/2d-models`.
+
+Absorbing-wall root
+  A heavily damped root (Q of order 1) of an eigenmode solve closed by an
+  absorbing boundary, carried by a wave the boundary absorbs exactly: its
+  frequency follows the mesh, not the device, so it is no resonance. It is kept
+  and documented, not filtered. See {doc}`recipes/2d-models`.
 
 Line port
   A {term}`wave port` on a straight exterior line of a {term}`2D model`, fed by

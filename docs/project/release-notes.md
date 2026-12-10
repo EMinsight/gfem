@@ -15,6 +15,7 @@ Materials:
 
 Eigenmode solves:
 
+- **2D eigenmodes and capacitance.** `gfem.Eigenmode(polarization=...)` and `gfem.Electrostatic` solve a 2D model: mode fields in `h_fields` for Hz, 1 J/m per mode, capacitance in F/m ({doc}`../recipes/2d-models`).
 - **Wave ports under a Bloch wave vector.** `gfem.Eigenmode(wave_vector=...)` takes a `gfem.WavePort` on a periodic cell and returns the resonance, `q_port` and the requested power share, with gradients of the frequency, Q and the mode fields ({doc}`../modes-and-ports`).
 - **Floquet ports in an eigenmode.** `gfem.Eigenmode` on a periodic cell with `gfem.FloquetPort` faces returns its leaky resonances, normal or oblique, with `q_port` per port and frequency gradients ({doc}`../modes-and-ports`).
 

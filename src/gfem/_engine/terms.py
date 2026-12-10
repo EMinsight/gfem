@@ -1077,7 +1077,8 @@ def _tensors(values: np.ndarray) -> np.ndarray:
 def _anisotropic_faces(model: Model, surface: str) -> bool:
     """Whether an anisotropic element is behind a face of ``surface``."""
     mesh = model.mesh
-    owner = face_owner(model)[mesh.triangle_tags == mesh.region(surface).tag]
+    tags = mesh._topology.surface_tags  # noqa: SLF001 - either dimension
+    owner = face_owner(model)[tags == mesh.region(surface).tag]
     return bool(anisotropic_elements(model)[owner[owner >= 0]].any())
 
 
