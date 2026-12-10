@@ -31,6 +31,7 @@ from gfem._materials import (  # noqa: E402
     PermittivityLaw,
 )
 from gfem._raman_spectrum import RamanSpectrum  # noqa: E402
+from gfem._recovery import RecoveredField  # noqa: E402
 from gfem._sample import FieldSample, sample  # noqa: E402
 from gfem._sources import LineCurrent, PolarizationSource, SurfaceCurrent  # noqa: E402
 from gfem._tolerance import ToleranceReport, tolerance_report  # noqa: E402
@@ -375,6 +376,7 @@ __all__ = [
     "RamanSpectrum",
     "RationalFitNotConvergedWarning",
     "RationalModel",
+    "RecoveredField",
     "RefinementCycle",
     "Region",
     "RegionNotFoundError",
