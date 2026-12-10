@@ -1022,9 +1022,10 @@ def test_image_polarity_reflects_the_point_and_the_direction():
     point, direction = image.polarity
     np.testing.assert_allclose(point, (0.1, 0.2, 3.7), rtol=1e-15)
     # the port keeps the arrow as a unit vector: 1/sqrt(2) = 0.7071067811865476,
-    # equal to a rounding of either side
+    # equal to a rounding of either side; 1e-15 is about 6 ulp (an ulp of 0.707
+    # is 1.1e-16), the room for the sqrt and division roundings of a component
     np.testing.assert_allclose(
-        direction, (0.0, 1 / np.sqrt(2), -1 / np.sqrt(2)), rtol=4e-16
+        direction, (0.0, 1 / np.sqrt(2), -1 / np.sqrt(2)), rtol=1e-15
     )
     assert image.name == "p~z"
     # a voltage path is reflected point by point, its order kept (the points
@@ -1050,3 +1051,31 @@ def test_keep_fields_stays_refused_with_wave_ports(plate_half):
         NotImplementedError, match="keep_fields on a model with a split"
     ):
         gfem.solve(model, problem, options=OPTIONS)
+
+
+def test_a_failing_sector_solve_leaves_no_partial_result_and_names_the_sector(
+    plate_half, monkeypatch
+):
+    import importlib
+
+    from gfem.errors import LinearSolverConvergenceError
+
+    model = split_plate_model(plate_half, (BOTH_X,), ports=False)
+    partial = object()
+
+    def failing(*_args, **_kwargs):
+        raise LinearSolverConvergenceError("no convergence", result=partial)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(importlib.import_module("gfem.solve"), "_solve", failing)
+    with pytest.raises(LinearSolverConvergenceError) as caught:
+        _split.solve_split(
+            model,
+            gfem.Driven(PLATE_F[:1]),
+            options=gfem.SolverOptions(order=1, linear_solver="direct"),
+            comm=None,
+            adjoint_loads=None,
+            cache=None,
+        )
+    # the sector's partial result is not the device's
+    assert caught.value.result is None
+    assert any("sector" in n and "(1,)" in n for n in caught.value.__notes__)

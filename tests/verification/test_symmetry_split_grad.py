@@ -9,15 +9,18 @@ port ``p2`` is the image.
 
 Tolerances. A gradient is one more solve with the transposed operator of each
 sector: the split and the full gradient are two operation sequences on the same
-discrete problem, so they differ by kappa * eps of about 1e-12 per solve (the
-measured value is in the assertion message), and 1e-7 leaves five orders. The
-central difference of step h has truncation error h^2 |f'''| / 6 and round-off
-error eps_s |f| / h, where eps_s is the relative accuracy of one solve
-(kappa * eps, measured below as the scatter of the split and the full values);
-their sum is smallest at h* = (3 eps_s |f| / |f'''|)^(1/3). Measured: f = 0.998,
-f' = -0.01518, |f'''| = 7.4e-4, split minus full gradient 9e-16, so with
-eps_s = 1e-12 h* = 1.6e-3, and ``STEP`` = 4e-3 gives truncation 2e-9 (1.3e-7
-of |f'|) and round-off 2.5e-10 (1.6e-8 of |f'|), both far below 1e-5.
+discrete problem, so they differ by $\kappa\epsilon$ of about $10^{-12}$ per
+solve (the measured value is in the assertion message), and $10^{-7}$ leaves
+five orders. The central difference of step $h$ has truncation error
+$h^2 |f'''| / 6$ and round-off error $\epsilon_s |f| / h$, where $\epsilon_s$ is
+the relative accuracy of one solve ($\kappa\epsilon$, measured below as the
+scatter of the split and the full values); their sum is smallest at
+$h^* = (3 \epsilon_s |f| / |f'''|)^{1/3}$. Measured: $f = 0.998$,
+$f' = -0.01518$, $|f'''| = 7.4\times10^{-4}$, split minus full gradient
+$9\times10^{-16}$, so with $\epsilon_s = 10^{-12}$ $h^* = 1.6\times10^{-3}$, and
+``STEP`` $= 4\times10^{-3}$ gives truncation $2\times10^{-9}$ ($1.3\times10^{-7}$
+of $|f'|$) and round-off $2.5\times10^{-10}$ ($1.6\times10^{-8}$ of $|f'|$),
+both far below $10^{-5}$.
 """
 
 import dataclasses
@@ -146,3 +149,12 @@ def test_a_gradient_through_a_borrowed_port_coefficient_is_refused(tmp_path):
     model = split_plate_model(half, (BOTH_X,), side=True)
     with pytest.raises(NotImplementedError, match="borrowed port coefficient"):
         jax.grad(_loss(model))(jnp.asarray(1.0))
+
+
+def test_a_traced_model_with_a_cut_port_is_refused_under_jit_before_any_host_value(
+    tmp_path,
+):
+    half = plate_mesh(tmp_path / "half.msh", half_x=True, side=True)
+    model = split_plate_model(half, (BOTH_X,), side=True)
+    with pytest.raises(NotImplementedError, match="borrowed port coefficient"):
+        jax.jit(_loss(model))(jnp.asarray(1.0))

@@ -1,4 +1,4 @@
-"""Image ports of split symmetry planes against the full mirrored device.
+r"""Image ports of split symmetry planes against the full mirrored device.
 
 A wave port a split plane does not cut is imaged by it: the meshed port and its
 reflections are ports of the full device, named ``<port>~<axes>``. The split
@@ -6,15 +6,15 @@ solve rebuilds S from the sector solves, and the reference is the full device
 meshed by mirroring the half cell by cell, so both sides solve the same
 discrete problem by different operation sequences.
 
-Tolerance. Direct solves of condition number kappa below about 1e4 on these
-small meshes differ by kappa * eps of about 1e-12 per entry between two
+Tolerance. Direct solves of condition number $\kappa$ below about $10^4$ on these
+small meshes differ by $\kappa\epsilon$ of about $10^{-12}$ per entry between two
 operation sequences, and a recombined entry adds at most 8 terms of weight at
 most 1: ``RTOL = 1e-8`` leaves a margin of four orders. The measured
 discrepancy is quoted by every assertion. Identities between numbers one
 solve produced (a recombined entry against the sector's own entry, the
 symmetry invariance) add the same floats in another order: 1e-12. Reciprocity
-compares two different solves (a row and a column of S), so it gets the
-conditioning bound 1e-10, not the exact one.
+compares two different solves (a row and a column of $S$), so it gets the
+conditioning bound $10^{-10}$, not the exact one.
 """
 
 import numpy as np

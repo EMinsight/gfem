@@ -616,3 +616,24 @@ def test_v4_cut_lumped_ports_s_waves_and_power_equal_the_full_line(
     # the line transmits and the dipole drives the ports: nothing compared is zero
     assert np.max(np.abs(np.asarray(reference.s.values))) > 0.01
     assert np.max(np.abs(np.asarray(reference.port_waves))) > 0.0
+
+
+def test_purcell_factor_of_an_off_plane_dipole_on_split_planes_is_the_full_boxs(
+    meshes,
+):
+    # the split result's emitted power is the single dipole's, so the Purcell
+    # factor divides it by the same bulk power as the full box's. Both are
+    # the quotient of the two powers of the test above (agreeing to RTOL) by
+    # one and the same float, so they agree to RTOL.
+    full_model = source_box_model(meshes["full"])
+    full = gfem.solve(
+        full_model, gfem.Driven([BOX_F], sources=[_dipole()]), options=OPTIONS
+    )
+    model = source_box_model(meshes["quarter"], (BOTH_X, BOTH_Y))
+    result = gfem.solve(
+        model, gfem.Driven([BOX_F], sources=[_dipole()]), options=OPTIONS
+    )
+    want = np.asarray(gfem.purcell_factor(full, "d", model=full_model))
+    got = np.asarray(gfem.purcell_factor(result, "d", model=model))
+    assert want[0] > 0.0
+    np.testing.assert_allclose(got, want, rtol=RTOL, atol=RTOL * np.max(np.abs(want)))

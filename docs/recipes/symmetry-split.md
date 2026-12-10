@@ -25,13 +25,13 @@ which.
 ## Ports
 
 A wave port or a lumped port that a split plane cuts is solved per sector, and
-`PortModeResult.walls` gives the wall of each plane that cuts it.
+{py:obj}`gfem.PortModeResult` (``walls``) gives the wall of each plane that cuts it.
 
 A port the plane does not cut has a mirror copy on the other side. gfem adds
 it as an *image port*, named `"<port>~<axes>"`: `"out~x"` for a port `out`
 mirrored by $x$, `"out~xz"` by $x$ and $z$. S has a row and column for it,
 each copy carries 1 W on its own face, and `excite` accepts the name.
-`NetworkParameters.renamed` renames it:
+{py:obj}`gfem.NetworkParameters.renamed` renames it:
 
 ```python
 s = result.s.renamed({"out~x": "out_m"})

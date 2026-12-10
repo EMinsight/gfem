@@ -1,4 +1,4 @@
-"""Driven solves of cut models equal the full device's, with no rescaling.
+r"""Driven solves of cut models equal the full device's, with no rescaling.
 
 A port mode carries 1 W on the full port, so a half or quarter model's S,
 modes and fields are the full plate's. The full, half and quarter plates share
@@ -6,11 +6,12 @@ the cells of the full mesh's lower part (`symmetry_cases`), so the cut solves
 are the same discrete problem as the full one.
 
 Tolerances. The cut and the full solve differ by round-off amplified by the
-conditioning, kappa * eps = 1e6 * 2.2e-16 = 2e-10 at most for these
-few-hundred-DOF meshes. 1e-8 of the largest value is 50 times that (measured
-values are noted at each check). A gradient is one more solve with the
-transposed operator, and its measured spread is 7e-14 (the slope is -0.017), so
-1e-7 is far above round-off yet well below any factor-of-2^(n/2) error.
+conditioning, $\kappa\epsilon = 10^6 \times 2.2\times10^{-16} = 2\times10^{-10}$
+at most for these few-hundred-DOF meshes. $10^{-8}$ of the largest value is 50
+times that (measured values are noted at each check). A gradient is one more
+solve with the transposed operator, and its measured spread is
+$7\times10^{-14}$ (the slope is $-0.017$), so $10^{-7}$ is far above round-off
+yet well below any factor-of-$2^{n/2}$ error.
 """
 
 import dataclasses

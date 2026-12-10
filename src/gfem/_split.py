@@ -29,7 +29,7 @@ import copy
 import dataclasses
 import itertools
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
@@ -39,6 +39,7 @@ from gfem import _symmetry
 from gfem._boundaries import LumpedPort, WavePort
 from gfem._checks import is_traced
 from gfem._symmetry import is_split
+from gfem.errors import LinearSolverConvergenceError
 
 if TYPE_CHECKING:
     from gfem._solve_cache import SolveCache
@@ -616,18 +617,24 @@ def plan_ports(
             for chi in order
             if all(c or sign == 1 for c, sign in zip(mask, chi, strict=True))
         ]
-        lists = []
-        shifts = []
-        for chi in reps:
-            sector = models[chi]
-            section = port_section(sector, lead_port(group), _pml.stretch(sector, grid))
-            space = mode_space(section, options.order, problem.polarization)
-            lam, n_propagating, shift = lowest_modes(
-                space, min(grid), wanted, ports=list(group)
-            )
-            lists.append((lam, n_propagating))
-            shifts.append(shift)
-        merged = _merged_on_root(lists, wanted, shifts[0], surface, comm)
+
+        def lowest(group=group, reps=reps, wanted=wanted):
+            lists = []
+            shifts = []
+            for chi in reps:
+                sector = models[chi]
+                section = port_section(
+                    sector, lead_port(group), _pml.stretch(sector, grid)
+                )
+                space = mode_space(section, options.order, problem.polarization)
+                lam, n_propagating, shift = lowest_modes(
+                    space, min(grid), wanted, ports=list(group)
+                )
+                lists.append((lam, n_propagating))
+                shifts.append(shift)
+            return lists, shifts[0]
+
+        merged = _merged_on_root(lowest, wanted, surface, comm)
         for port in group:
             sector, rank = merged[port.mode - 1]
             home[port.name] = (reps[sector], rank)
@@ -670,15 +677,28 @@ def plan_ports(
 
 
 def _merged_on_root(
-    lists: Sequence[tuple[Any, int]], count: int, shift: float, surface: str, comm: Any
+    lowest: Callable[[], tuple[Sequence[tuple[Any, int]], float]],
+    count: int,
+    surface: str,
+    comm: Any,
 ) -> tuple[tuple[int, int], ...]:
-    """`merge_modes` on rank 0 of ``comm``, its answer or its error on every rank."""
-    if comm is None or comm.size == 1:
+    """`merge_modes` of ``lowest()``'s lists on rank 0, its answer or error everywhere.
+
+    The port eigenproblems (``lowest``) run on rank 0 only, inside the same
+    guard as the merge, so an error there reaches every rank instead of
+    leaving the others waiting in the broadcast.
+    """
+
+    def merged():
+        lists, shift = lowest()
         return merge_modes(lists, count, shift=shift, surface=surface)
+
+    if comm is None or comm.size == 1:
+        return merged()
     answer: Any = None
     if comm.rank == 0:
         try:
-            answer = merge_modes(lists, count, shift=shift, surface=surface)
+            answer = merged()
         except Exception as error:  # noqa: BLE001 - re-raised on every rank
             answer = error
     answer = comm.bcast(answer, root=0)
@@ -816,8 +836,11 @@ def solve_split(
             "one sector."
         )
     check_sources(model, problem.sources)
-    plan, excited = _planned(model, problem, options, comm)
-    if plan is not None and any(plan.leads.values()) and is_traced(model):
+    if is_traced(model) and any(
+        any(_symmetry.port_cuts(model, p))
+        for p in model.ports
+        if isinstance(p, WavePort)
+    ):
         raise NotImplementedError(
             "gradients through a borrowed port coefficient: a sector that does "
             "not hold a port surface's lead mode keeps the surface's Robin term "
@@ -826,6 +849,7 @@ def solve_split(
             "Declare the plane's wall to solve one sector, or place the split "
             "planes so that no plane cuts a wave port."
         )
+    plan, excited = _planned(model, problem, options, comm)
     solved = _loads(model, problem, plan, excited)
     children: list[SolveCache] = []
     results = {}
@@ -839,7 +863,16 @@ def solve_split(
             )
             part = dataclasses.replace(problem, sources=sources, excite=mine)
         child = None if cache is None else cache.sector(model, chi)
-        results[chi] = _solve(sector, part, options=options, comm=comm, cache=child)[0]
+        try:
+            results[chi] = _solve(
+                sector, part, options=options, comm=comm, cache=child
+            )[0]
+        except LinearSolverConvergenceError as err:
+            # the error's result is the sector's, not the device's: a job would
+            # save it as the device's partial result
+            err.result = None
+            err.add_note(f"The sector of parity character {chi} did not converge.")
+            raise
         if child is not None:
             children.append(child)
     if cache is not None:
