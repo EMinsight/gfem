@@ -198,7 +198,9 @@ def test_no_tracking_warning_without_a_crossing(slab_mesh):
 DEGENERATE_REMEDY = (
     "Select one polarization with a symmetry plane through the guide's axis "
     "(a mirror half model), or break the cross-section's symmetry with a "
-    "WavePort(pec_edges=...) wall."
+    'WavePort(pec_edges=...) wall. A plane declared with wall="both" splits the '
+    "polarizations into parity sectors and ranks them in sector order (the PMC "
+    "one first; see PortModeResult.walls)."
 )
 
 

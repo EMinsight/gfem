@@ -192,7 +192,7 @@ def _refuse_plane_ends(planes, axes, path, *, tol, name, what, subject) -> None:
         where = f"the {plane.wall} symmetry plane {plane.axis} = {plane.position:.6g} m"
         on = np.abs(path[:, k] - plane.position) <= tol
         if on.all():
-            if (plane.wall, what) in (("PEC", "voltage_path"), ("PMC", "current_path")):
+            if what == ("voltage_path" if _symmetry.is_pec(plane) else "current_path"):
                 field = "electric" if what == "voltage_path" else "magnetic"
                 raise ValueError(
                     f"{subject}: {what} on port {name!r} lies in {where}, "

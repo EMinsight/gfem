@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 import weakref
 from pathlib import Path
@@ -63,7 +64,7 @@ def _length(value: float, mesh: Mesh) -> str:
 
 
 _AXES = ("x", "y", "z")
-_WALLS = ("PEC", "PMC")
+_WALLS = ("PEC", "PMC", "both")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -79,9 +80,24 @@ class SymmetryPlane:
     magnetic field even. A ``"PMC"`` plane is the opposite, with :math:`E`
     even (parity :math:`+1`: :math:`\hat n\times H = 0`).
 
+    A ``"both"`` plane picks no parity: the device is symmetric, but the drive
+    need not be. Every field splits as :math:`E = E_+ + E_-` into its even and
+    odd parts, :math:`E_\pm = \tfrac12(E \pm R\,E\circ R)`, and each part
+    solves on the meshed side with its own wall, PMC for :math:`E_+` and PEC
+    for :math:`E_-`. With :math:`m` such planes the :math:`2^m` sectors are all
+    solved, each under the part of the drive of its parity
+    :math:`P_s = \prod_i (1 + \chi_{s,i} g_i)/2`, and added: the answer is the
+    full device's under any drive, at the cost of :math:`2^m` solves on
+    :math:`1/2^m` of the volume. A source lying in the plane loads each sector
+    with the part of its moment that sector can carry; a source off the plane
+    loads each with half of itself per split plane, the other half being its
+    image. Split and fixed planes can be mixed on one model (the characters run
+    over the split planes only), and only `gfem.Driven` is solved on a model
+    with a split plane.
+
     Attributes:
         axis: ``"x"``, ``"y"`` or ``"z"``, the axis of the plane's normal.
-        wall: ``"PEC"`` or ``"PMC"``, required.
+        wall: ``"PEC"``, ``"PMC"`` or ``"both"``, required.
         position: Where the plane cuts its axis, in m (a fixed finite
             number, not differentiated).
 
@@ -89,7 +105,8 @@ class SymmetryPlane:
         TypeError: ``axis`` or ``wall`` is not a string, or ``position`` is
             not a number or is traced by JAX.
         ValueError: ``axis`` is not ``"x"``, ``"y"`` or ``"z"``, ``wall`` is
-            not ``"PEC"`` or ``"PMC"``, or ``position`` is not finite.
+            not ``"PEC"``, ``"PMC"`` or ``"both"``, or ``position`` is not
+            finite.
 
     Example:
         A half model, the mesh covering :math:`y \ge 0` of a device that is
@@ -173,11 +190,35 @@ def sorted_planes(planes: tuple[SymmetryPlane, ...]) -> tuple[SymmetryPlane, ...
 
 
 def describe(plane: SymmetryPlane, mesh: Mesh) -> str:
-    """The plane as messages name it: ``the PMC symmetry plane y = 0 um``."""
-    return (
-        f"the {plane.wall} symmetry plane {plane.axis} = "
-        f"{_length(plane.position, mesh)}"
-    )
+    """The plane as messages name it: ``the PMC symmetry plane y = 0 um``.
+
+    A split plane is ``the "both" symmetry plane y = 0 um``.
+    """
+    wall = '"both"' if is_split(plane) else plane.wall
+    return f"the {wall} symmetry plane {plane.axis} = {_length(plane.position, mesh)}"
+
+
+def is_split(plane: SymmetryPlane) -> bool:
+    """Whether ``plane`` is a split plane (``wall="both"``): every sector is solved."""
+    return plane.wall == "both"
+
+
+def is_pec(plane: SymmetryPlane) -> bool:
+    """Whether ``plane`` is a PEC wall (else a PMC one).
+
+    Every wall-dependent branch asks here, so that a split plane, which has
+    no wall, never falls on the PMC side of an ``else``.
+
+    Raises:
+        RuntimeError: ``plane`` is a split plane: only a sector model, whose
+            planes have concrete walls, reaches a wall-dependent code path.
+    """
+    if is_split(plane):
+        raise RuntimeError(
+            f"a split plane reached a wall-dependent code path: {plane!r} has "
+            "no wall; only a sector model (concrete walls) is solved or read."
+        )
+    return plane.wall == "PEC"
 
 
 def region_name(plane: SymmetryPlane) -> str:
@@ -447,13 +488,16 @@ def derive_walls(
 ) -> tuple[PEC | PMC, ...]:
     """The wall items to append after the user's: one per plane surface without one.
 
-    ``mesh`` is the augmented mesh. Only electromagnetic items count.
+    ``mesh`` is the augmented mesh. Only electromagnetic items count. A split
+    plane gets no wall (each sector gives it one), but its surfaces are
+    checked as a PEC and a PMC plane both would.
 
     Raises:
         ValueError: A surface on a plane carries another electromagnetic item,
             a sheet on a PEC plane, or part of it lies on a PEC plane with no
-            item.
-        NotImplementedError: A sheet lies in a PMC plane.
+            item; a surface on a split plane carries an electromagnetic item,
+            or has part of it on the plane with no item.
+        NotImplementedError: A sheet lies in a PMC or a split plane.
     """
     if not planes:
         return ()
@@ -461,15 +505,18 @@ def derive_walls(
     items = [i for i in (*boundaries, *ports) if physics_of(i) == "em"]
     derived: list[PEC | PMC] = []
     for plane, info in zip(planes, found.planes, strict=True):
-        wall = PEC if plane.wall == "PEC" else PMC
+        split = is_split(plane)
+        wall = None if split else (PEC if is_pec(plane) else PMC)
         for surface, on, total in info.named:
             here = [i for i in items if surface in surfaces_of(i)]
             _check_plane_items(mesh, plane, wall, surface, here)
-            if any(isinstance(i, wall) for i in here):
+            if wall is not None and any(isinstance(i, wall) for i in here):
                 continue
-            if on == total:
+            if on == total and wall is not None:
                 derived.append(wall(surface))
-            elif wall is PEC:
+            elif on != total and wall in (PEC, None):
+                # a sector with a PEC wall would leave the faces on the plane
+                # open: the split refuses what its PEC sector would
                 raise ValueError(
                     f"Surface {surface!r} lies partly on {describe(plane, mesh)} "
                     f"({on} of its {total} faces) and has no boundary condition, "
@@ -484,11 +531,12 @@ def _check_plane_items(mesh, plane, wall, surface, here) -> None:
     where = f"{describe(plane, mesh)}"
     for item in here:
         if isinstance(item, (Conductor, Impedance)):
-            if wall is PMC:
+            if wall is not PEC:
                 raise NotImplementedError(
                     f"{type(item).__name__} on {surface!r} lies in {where}: a "
-                    "sheet in a PMC symmetry plane is not supported in this gfem "
-                    "version. Mesh the whole device and solve without planes "
+                    f"sheet in a {'split' if wall is None else 'PMC'} symmetry "
+                    "plane is not supported in this gfem version. Mesh the whole "
+                    "device and solve without planes "
                     "(model.replace(symmetry_planes=()))."
                 )
             raise ValueError(  # noqa: TRY004
@@ -496,6 +544,13 @@ def _check_plane_items(mesh, plane, wall, surface, here) -> None:
                 "a PEC wall that shorts the sheet. Move the sheet off the plane, "
                 "or declare a PMC plane."
             )
+    if wall is None and here:
+        raise ValueError(
+            f"{here[0]!r} sits on surface {surface!r}, which lies on {where}: "
+            "the plane is a PEC wall in one sector and a PMC wall in the "
+            "other, so no boundary condition of the surface holds in both. "
+            "Take the surface off the plane, or name another one."
+        )
     for item in here:
         if not isinstance(item, wall):
             raise ValueError(  # noqa: TRY004
@@ -515,6 +570,18 @@ def plane_surfaces(model: Model) -> dict[str, str]:
         for surface, on, total in info.named:
             if on == total:
                 out.setdefault(surface, describe(plane, model.mesh))
+    return out
+
+
+def split_surfaces(model: Model) -> set[str]:
+    """The surfaces lying wholly on a split plane of ``model``."""
+    out: set[str] = set()
+    if not any(is_split(p) for p in model.symmetry_planes):
+        return out
+    found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+    for plane, info in zip(model.symmetry_planes, found.planes, strict=True):
+        if is_split(plane):
+            out.update(s for s, on, total in info.named if on == total)
     return out
 
 
@@ -546,7 +613,9 @@ def check_model(model: Model) -> None:
         _check_pml(model, plane, info)
         _check_stack(model, plane, info)
         _check_tensors(model, plane)
-        _check_ports(model, plane, info)
+        if not is_split(plane):  # a split plane's ports are sector rules
+            _check_ports(model, plane, info)
+    check_image_names(model)
 
 
 def _refuse_periodic(model: Model) -> None:
@@ -795,7 +864,7 @@ def _surfaces_of_nodes(topology, on: np.ndarray, moved: np.ndarray) -> str:
 #: A cancelled component is at most this share of the vector's norm: unit-size
 #: products round off at 1e-16, so a rounded angle passes while a real
 #: component (1e-8 of the norm and up) is caught.
-_COMPONENT_TOL = 1e-9
+COMPONENT_TOL = 1e-9
 
 
 def _unit(plane: SymmetryPlane, dim: int = 3) -> np.ndarray:
@@ -807,6 +876,11 @@ def _unit(plane: SymmetryPlane, dim: int = 3) -> np.ndarray:
 def _infos(model: Model) -> tuple[tuple[SymmetryPlane, _PlaneFaces], ...]:
     found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
     return tuple(zip(model.symmetry_planes, found.planes, strict=True))
+
+
+def split_infos(model: Model) -> tuple[tuple[SymmetryPlane, _PlaneFaces], ...]:
+    """The split planes of ``model`` with what the mesh holds on each."""
+    return tuple((p, i) for p, i in _infos(model) if is_split(p))
 
 
 def hull_faces_on_planes(model: Model, faces: np.ndarray) -> np.ndarray:
@@ -886,18 +960,19 @@ def check_source(source: Any, model: Model) -> None:
     moment = np.asarray(source.moment, complex)
     for plane, info in _infos(model):
         k = _AXES.index(plane.axis)
-        if abs(position[k] - plane.position) > info.tol:
+        # a split plane projects the moment instead (`gfem._split`)
+        if is_split(plane) or abs(position[k] - plane.position) > info.tol:
             continue
         # the electric moment keeps its normal part on a PEC wall and its
         # tangential part on a PMC wall; the magnetic moment the opposite
-        keeps_normal = (plane.wall == "PEC") != magnetic
+        keeps_normal = is_pec(plane) != magnetic
         lost = moment.copy()
         if keeps_normal:
             lost[k] = 0.0
         else:
             lost = np.zeros(3, complex)
             lost[k] = moment[k]
-        if np.linalg.norm(lost) <= _COMPONENT_TOL * np.linalg.norm(moment):
+        if np.linalg.norm(lost) <= COMPONENT_TOL * np.linalg.norm(moment):
             continue
         part = "tangential" if keeps_normal else "normal"
         unit = "A m^2" if magnetic else "C m"
@@ -908,7 +983,8 @@ def check_source(source: Any, model: Model) -> None:
             f"{describe(plane, model.mesh)} but has a {part} moment "
             f"{tuple(moment.tolist())!r} {unit}: its image cancels the {part} "
             f"part of {kind} moment on a {plane.wall} wall. Turn the moment "
-            f"{remedy}, choose the other wall, or move the dipole off the plane."
+            f'{remedy}, choose the other wall or wall="both" (the sector split '
+            "takes any moment), or move the dipole off the plane."
         )
 
 
@@ -928,38 +1004,22 @@ def check_current(source: Any, model: Model) -> None:
 
     if not model.symmetry_planes:
         return
-    msg = "A symmetry plane check reads the current's values, which are staged"
     try:
-        if isinstance(source, LineCurrent):
-            ends = np.stack([host_values(v, msg) for v in (source.start, source.end)])
-            corner, flat = ends, None
-        else:
-            corner = host_values(source.corner, msg)[None]
-            a, b = (np.asarray(v, float) for v in source.sides)
-            cross = np.cross(a, b)
-            flat = cross / float(np.linalg.norm(cross))
+        corner, flat = current_geometry(source)
     except TypeError:
         return
 
-    def lying(plane: SymmetryPlane, info: _PlaneFaces) -> bool:
-        if not _within(corner, plane, info):
-            return False
-        if flat is None:
-            return True
-        n = _unit(plane)
-        # the patch's normal is along the plane's normal to REL_TOL
-        return float(np.linalg.norm(flat - (flat @ n) * n)) <= REL_TOL
-
     name = f"{type(source).__name__} {source.name!r}"
     for plane, info in _infos(model):
-        if not lying(plane, info):
+        # a split plane projects the current instead (`gfem._split`)
+        if is_split(plane) or not current_in_plane(corner, flat, plane, info):
             continue
         where = describe(plane, model.mesh)
-        if plane.wall == "PEC":
+        if is_pec(plane):
             raise ValueError(
                 f"{name} lies in {where}: a current along a PEC plane is "
                 "shorted by its image. Move it off the plane, or declare a PMC "
-                "plane."
+                'plane or wall="both".'
             )
         if not isinstance(source, LineCurrent):
             raise NotImplementedError(
@@ -968,6 +1028,45 @@ def check_current(source: Any, model: Model) -> None:
                 "plane, or solve the full model "
                 "(model.replace(symmetry_planes=()))."
             )
+
+
+def current_geometry(source: Any) -> tuple[np.ndarray, np.ndarray | None]:
+    """A line or surface current's points on the host and a patch's unit normal.
+
+    Returns:
+        ``(points, normal)``: a line's two endpoints, ``(2, 3)``, with
+        ``normal=None``; a patch's corner, ``(1, 3)``, and its unit normal.
+
+    Raises:
+        TypeError: A position is traced, so its values are not on the host.
+    """
+    from gfem._sources import LineCurrent
+
+    msg = "A symmetry plane check reads the current's values, which are staged"
+    if isinstance(source, LineCurrent):
+        ends = np.stack([host_values(v, msg) for v in (source.start, source.end)])
+        return ends, None
+    corner = host_values(source.corner, msg)[None]
+    a, b = (np.asarray(v, float) for v in source.sides)
+    cross = np.cross(a, b)
+    return corner, cross / float(np.linalg.norm(cross))
+
+
+def current_in_plane(
+    corner: np.ndarray, flat: np.ndarray | None, plane: SymmetryPlane, info: _PlaneFaces
+) -> bool:
+    """Whether a current (`current_geometry`) lies in ``plane``.
+
+    A line lies in it when both endpoints are within ``tol``; a patch when its
+    corner is and its normal is along the plane's to `REL_TOL`.
+    """
+    if not _within(corner, plane, info):
+        return False
+    if flat is None:
+        return True
+    n = _unit(plane)
+    # the patch's normal is along the plane's normal to REL_TOL
+    return float(np.linalg.norm(flat - (flat @ n) * n)) <= REL_TOL
 
 
 def _within(points: np.ndarray, plane: SymmetryPlane, info: _PlaneFaces) -> bool:
@@ -1023,11 +1122,246 @@ def _check_ports(model: Model, plane: SymmetryPlane, info: _PlaneFaces) -> None:
                     f"{describe(plane, model.mesh)}: in the full device its "
                     "image would be a second port, and the even and odd parts "
                     "of S are not supported yet. Declare only planes that cut "
-                    "every wave port (mesh the device across the plane), or "
-                    "solve the full model (model.replace(symmetry_planes=()))."
+                    "every wave port (mesh the device across the plane), declare "
+                    'the plane with wall="both", or solve the full model '
+                    "(model.replace(symmetry_planes=()))."
                 )
         elif isinstance(port, LumpedPort):
             _check_lumped(model, port, plane, info)
+
+
+def _pieces(model: Model, surface: str) -> np.ndarray:
+    """The connected piece (by shared node) each face of ``surface`` belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    topology = model.mesh._topology  # noqa: SLF001
+    faces = np.asarray(topology.surface_elements)[model.mesh.elements(surface)]
+    faces = faces[:, : topology.dim]
+    _, local = np.unique(faces, return_inverse=True)
+    local = local.reshape(faces.shape)
+    count = int(local.max()) + 1
+    # every node of a face is linked to the face's first node
+    rows = np.repeat(local[:, :1], faces.shape[1], axis=1).ravel()
+    graph = coo_matrix((np.ones(rows.size), (rows, local.ravel())), (count, count))
+    _, label = connected_components(graph, directed=False)
+    return label[local[:, 0]]
+
+
+def _check_cut_wave_port(
+    model: Model, port: WavePort, plane: SymmetryPlane, info: _PlaneFaces
+) -> None:
+    """Refuse a wave port a split plane cuts in part, lies in or meets obliquely.
+
+    A port the plane does not touch is fine: its image is a separate port.
+    """
+    where = describe(plane, model.mesh)
+    cut, tilt = _cuts(model, port.surface, plane, info)
+    meets = cut & (tilt <= REL_TOL)
+    if not meets.any():
+        if _lies_in(model, port.surface, plane, info):
+            raise ValueError(
+                f"WavePort {port.name!r} lies in {where}: a port is a face of "
+                "the device, and a split plane runs through its interior. Move "
+                "the plane off the port, or the port off the plane."
+            )
+        if cut.any():
+            raise ValueError(
+                f"WavePort {port.name!r} meets {where} along an edge but is "
+                f"tilted from it: its normal makes {float(tilt[cut].max()):.3g} "
+                "with the plane's tangent, so the image of the face would bend. "
+                "Make the port face perpendicular to the plane, or mesh the "
+                "whole device."
+            )
+        return
+    piece = _pieces(model, port.surface)
+    if not np.isin(piece, piece[meets]).all():
+        raise ValueError(
+            f"WavePort {port.name!r}: its surface {port.surface!r} is cut by "
+            f"{where} in some pieces only. The even and odd modes of a port "
+            "are those of the whole surface: give each piece its own port, or "
+            "mesh the device across the plane."
+        )
+
+
+def port_cuts(model: Model, port: WavePort | LumpedPort) -> tuple[bool, ...]:
+    """Whether each split plane of ``model`` cuts ``port``, in the planes' order.
+
+    A wave port is cut by a plane that meets its face along an edge (`_cuts`);
+    a lumped port by one that cuts every element of it. A port a split plane
+    does not cut is imaged by it: its full-device copy is a separate port
+    (`port_images`). A port some of whose elements are cut and others not is
+    taken as uncut here and refused by `check_split_ports`.
+    """
+    out = []
+    for plane, info in split_infos(model):
+        if isinstance(port, LumpedPort):
+            cuts = [
+                _cuts(model, surface, plane, info)[0].any()
+                for surface, _ in port.elements
+            ]
+            out.append(bool(all(cuts)))
+        else:
+            cut, tilt = _cuts(model, port.surface, plane, info)
+            out.append(bool((cut & (tilt <= REL_TOL)).any()))
+    return tuple(out)
+
+
+def port_images(
+    model: Model, port: WavePort | LumpedPort
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """The images of ``port`` through the split planes that do not cut it.
+
+    Returns ``(name, planes)`` per image: the name ``f"{port.name}~{axes}"``
+    with the axes of the reflections in the order x, y, z, and the indices of
+    those planes among the model's split planes. The images come in the order
+    x, y, z, xy, xz, yz, xyz. A port every split plane cuts has none.
+    """
+    planes = split_infos(model)
+    free = [i for i, cut in enumerate(port_cuts(model, port)) if not cut]
+    return tuple(
+        (f"{port.name}~{''.join(planes[i][0].axis for i in g)}", g)
+        for size in range(1, len(free) + 1)
+        for g in itertools.combinations(free, size)
+    )
+
+
+def check_image_names(model: Model) -> None:
+    """Refuse a port named like the image of another (``out`` and ``out~x``).
+
+    Only a user name with a ``"~"`` can collide, so a model without one is not
+    read.
+
+    Raises:
+        ValueError: Two ports of the full device (meshed ports and images)
+            share a name.
+    """
+    if not any("~" in p.name for p in model.ports):
+        return
+    seen = {p.name: f"port {p.name!r}" for p in model.ports}
+    for port in model.ports:
+        if not isinstance(port, WavePort | LumpedPort):
+            continue
+        for name, g in port_images(model, port):
+            if name in seen:
+                axes = ", ".join(
+                    describe(split_infos(model)[i][0], model.mesh) for i in g
+                )
+                raise ValueError(
+                    f"{type(port).__name__} {port.name!r} has an image port "
+                    f"{name!r} (its reflection through {axes}), and {seen[name]} "
+                    "has that name already. Rename the port: a split plane "
+                    'names the images of an off-plane port "<name>~<axes>".'
+                )
+            seen[name] = f"the image of {port.name!r}"
+
+
+def lumped_character(model: Model, port: LumpedPort) -> tuple[int, ...]:
+    r"""The sector that excites a lumped port: its character on the split planes.
+
+    A cut element is compatible with the sector whose parity keeps its voltage:
+    PMC (``+1``) where the direction :math:`\mathbf d` lies in the plane, PEC
+    (``-1``) where it runs along the plane's normal. In the other sectors the
+    port stays a passive sheet.
+
+    A plane that does not cut the port has no parity to keep: the port is
+    compatible with both sectors there, and its entry is ``+1``. Which planes
+    cut it is `port_cuts`.
+
+    Returns:
+        One sign per split plane, in the planes' order.
+
+    Raises:
+        ValueError: A plane cuts some elements and not others, an element is
+            tilted from the plane or its direction is neither in the plane nor
+            along its normal, or the elements disagree on the parity.
+    """
+    chi = []
+    for plane, info in split_infos(model):
+        where = describe(plane, model.mesh)
+        n = _unit(plane)
+        cuts = [_cuts(model, surface, plane, info) for surface, _ in port.elements]
+        if not any(c.any() for c, _ in cuts):
+            chi.append(1)  # off the plane: an image port, any parity of its own
+            continue
+        if not all(c.any() for c, _ in cuts):
+            raise ValueError(
+                f"LumpedPort {port.name!r} has elements that {where} cuts and "
+                "others it does not: one port cannot be both a cut port and "
+                "an off-plane one with its image. Split the port in two, one "
+                "per kind."
+            )
+        signs = set()
+        for (surface, direction), (cut, tilt) in zip(port.elements, cuts, strict=True):
+            if (tilt[cut] > REL_TOL).any():
+                raise ValueError(
+                    f"LumpedPort {port.name!r} element {surface!r} is cut by "
+                    f"{where} but tilted from it: its normal makes "
+                    f"{float(tilt[cut].max()):.3g} with the plane's tangent, so "
+                    "the image of the element would bend. Make the element "
+                    "perpendicular to the plane, or mesh the whole device."
+                )
+            d = np.asarray(direction, float)
+            along = float(d @ n) * n
+            size = COMPONENT_TOL * np.linalg.norm(d)
+            if np.linalg.norm(d - along) <= size:
+                signs.add(-1)
+            elif np.linalg.norm(along) <= size:
+                signs.add(1)
+            else:
+                raise ValueError(
+                    f"LumpedPort {port.name!r} element {surface!r} is cut by "
+                    f"{where} with direction {tuple(float(v) for v in d)!r}: it "
+                    "is neither in the plane nor along its normal, so no "
+                    "parity keeps the port voltage. Use a direction in the "
+                    "plane or along its normal."
+                )
+        if len(signs) > 1:
+            raise ValueError(
+                f"LumpedPort {port.name!r} has elements across {where} of "
+                "different directions (in the plane and along its normal): no "
+                "one parity keeps the voltage of all. Split the port in two."
+            )
+        chi.append(signs.pop())
+    return tuple(chi)
+
+
+def check_split_ports(model: Model) -> None:
+    """Refuse the ports a split solve cannot carry yet.
+
+    Raises:
+        NotImplementedError: A floquet port, or the image of a
+            ``WavePort.kept_modes`` port (a cascade section).
+        ValueError: A wave port's surface is cut in part, lies in a split
+            plane or is tilted from it, or a lumped port's elements are cut in
+            part or have no parity (`lumped_character`); two ports of the full
+            device share a name (`check_image_names`).
+    """
+    for port in model.ports:
+        if not isinstance(port, WavePort | LumpedPort):
+            raise NotImplementedError(
+                f"{type(port).__name__} {port.name!r} on a model with a split "
+                "symmetry plane is not supported in this gfem version: only "
+                "wave ports and lumped ports are. Declare the plane's wall, "
+                "PEC or PMC, to solve one sector, or solve without the plane."
+            )
+    for port in model.ports:
+        if isinstance(port, LumpedPort):
+            lumped_character(model, port)
+    for plane, info in split_infos(model):
+        for port in model.ports:
+            if isinstance(port, WavePort):
+                _check_cut_wave_port(model, port, plane, info)
+    for port in model.ports:
+        if isinstance(port, WavePort) and "@" in port.name and port_images(model, port):
+            raise NotImplementedError(
+                f"WavePort {port.name!r} (kept_modes) is imaged by a split "
+                "symmetry plane that does not cut it: the images of the ports "
+                "of a mode cascade's section are not supported in this gfem "
+                "version. Put the plane across the section, or solve the "
+                "full model (model.replace(symmetry_planes=()))."
+            )
+    check_image_names(model)
 
 
 def _check_lumped(
@@ -1038,7 +1372,7 @@ def _check_lumped(
     for surface, direction in port.elements:
         cut, tilt = _cuts(model, surface, plane, info)
         if not cut.any():
-            if plane.wall == "PEC" and not _lies_in(model, surface, plane, info):
+            if is_pec(plane) and not _lies_in(model, surface, plane, info):
                 raise ValueError(
                     f"LumpedPort {port.name!r} element {surface!r} is off "
                     f"{where}: its image there has the field's voltage with "
@@ -1057,9 +1391,9 @@ def _check_lumped(
             )
         d = np.asarray(direction, float)
         along = float(d @ n)
-        lost = d - along * n if plane.wall == "PEC" else along * n
-        if np.linalg.norm(lost) > _COMPONENT_TOL * np.linalg.norm(d):
-            how = "along the plane's normal" if plane.wall == "PEC" else "in the plane"
+        lost = d - along * n if is_pec(plane) else along * n
+        if np.linalg.norm(lost) > COMPONENT_TOL * np.linalg.norm(d):
+            how = "along the plane's normal" if is_pec(plane) else "in the plane"
             raise ValueError(
                 f"LumpedPort {port.name!r} element {surface!r} is cut by {where} "
                 f"with direction {tuple(float(v) for v in d)!r}: its field is "
@@ -1072,22 +1406,30 @@ def lumped_extent(model: Model, surface: str, direction: Any) -> tuple[int, int,
     """How a lumped port element's meshed part stands for the full device's.
 
     Returns ``(images, spread, stretch)``: the number of full-device elements
-    the meshed element stands for, ``2 ** (n - c)`` with ``c`` the planes
-    cutting it; the factor its width grows by (each PMC plane cutting it
-    doubles it, the plane running along the excitation); the factor its length
-    grows by (each PEC plane cutting it doubles it, the plane bisecting the gap).
+    the meshed element stands for, ``2 ** (n - c)`` with ``n`` the fixed planes
+    and ``c`` those cutting it; the factor its width grows by (each plane
+    cutting it with the direction in the plane doubles it); the factor its
+    length grows by (each plane cutting it with the direction along its normal
+    doubles it). The geometry decides, whatever the wall: a wall that cancels
+    the port's voltage is refused before.
+
+    A plane that was declared split counts in ``spread`` and ``stretch`` but
+    not in ``n`` or ``c``: the element it cuts is the sector's own, and an
+    element it does not cut is an image port, a separate port.
     """
-    n_cut = a = b = 0
+    declared = model._split or model.symmetry_planes  # noqa: SLF001
+    fixed = sum(1 for p in declared if not is_split(p))
+    fixed_cut = a = b = 0
     d = np.asarray(direction, float)
-    for plane, info in _infos(model):
+    for was, (plane, info) in zip(declared, _infos(model), strict=True):
         if not _cuts(model, surface, plane, info)[0].any():
             continue
-        n_cut += 1
-        if plane.wall == "PEC" and abs(d @ _unit(plane)) > 0.5 * np.linalg.norm(d):
+        fixed_cut += not is_split(was)
+        if abs(d @ _unit(plane)) > 0.5 * np.linalg.norm(d):
             b += 1
         else:
             a += 1
-    return 2 ** (len(model.symmetry_planes) - n_cut), 2**a, 2**b
+    return 2 ** (fixed - fixed_cut), 2**a, 2**b
 
 
 # --- the planes a field carries, and the unfold --------------------------------
@@ -1112,18 +1454,24 @@ def sided(model: Model) -> Sided:
     )
 
 
-def cutting(carried: Sided, normal: Any) -> Sided:
-    """The planes of ``carried`` that cut a section with inward normal ``normal``.
+def cutting(model: Model, surface: str) -> Sided:
+    """The planes of ``model`` that cut ``surface``, each with the side the mesh keeps.
 
-    A plane cuts the section when its normal is not along the port's, so that
-    the section holds points on both sides of it.
+    A plane cuts a port's face when it meets it along an edge (`_cuts`): the
+    meshed face is then one part of a full face whose other parts are its
+    images. A plane the face lies beside, or one whose normal runs along the
+    port's, leaves the face whole: the port is then a copy of its own, and
+    for a split plane the images are separate ports.
     """
-    normal = np.asarray(normal, float)
-    return tuple(
-        (plane, side)
-        for plane, side in carried
-        if abs(normal[_AXES.index(plane.axis)]) < math.sqrt(0.5)
-    )
+    if not model.symmetry_planes:
+        return ()
+    found = layout(model.mesh._topology, model.symmetry_planes)  # noqa: SLF001
+    carried = []
+    for plane, info in zip(model.symmetry_planes, found.planes, strict=True):
+        cut, tilt = _cuts(model, surface, plane, info)
+        if (cut & (tilt <= REL_TOL)).any():
+            carried.append((plane, info.sigma))
+    return tuple(carried)
 
 
 def check_quantity(carried: Sided, quantity: str) -> None:
@@ -1205,7 +1553,7 @@ def image_signs(
     shape = image.shape[:-1]
     sign = xp.ones((*shape, 3) if vector else shape)
     for i, plane in enumerate(planes):
-        base = float(parity * (-1 if plane.wall == "PEC" else 1))
+        base = float(parity * (-1 if is_pec(plane) else 1))
         if vector:
             factor = np.full(3, base)
             factor[_AXES.index(plane.axis)] = -base
@@ -1369,6 +1717,27 @@ def _own_planes(subject: Any) -> list[tuple[SymmetryPlane, str]]:
 
 def _key(plane: SymmetryPlane) -> tuple[str, str, float]:
     return plane.axis, plane.wall, plane.position
+
+
+def refuse_split(subject: Any, who: str, follow_up: str) -> None:
+    """Refuse ``subject`` when it carries a split plane (``wall="both"``).
+
+    ``subject`` is anything `refuse_planes` reads.
+
+    Raises:
+        NotImplementedError: ``subject`` carries a split plane; the message
+            names ``who``, the plane and ``follow_up``.
+    """
+    found: dict = {}
+    _carried(subject, found, set())
+    split = [text for (_, wall, _), text in found.items() if wall == "both"]
+    if split:
+        raise NotImplementedError(
+            f"{who} on a model with a split symmetry plane ({', '.join(split)}) "
+            f"is not supported in this gfem version ({follow_up}). Declare the "
+            "plane's wall, PEC or PMC, to solve one sector, or solve without the "
+            "plane."
+        )
 
 
 def refuse_planes(subject: Any, who: str, follow_up: str) -> None:

@@ -1609,6 +1609,14 @@ class PortModeResult:
             (`gfem.WavePort`). Where it is below cutoff :math:`\mathrm{Re}\,\gamma > 0`
             and ``n_g``, ``beta_2``, ``beta_3`` and ``D`` are NaN.
         polarity: The port's polarity arrow (`gfem.WavePort`), or ``None``.
+        walls: The wall the mode satisfies on each split symmetry plane that
+            cuts the port (`gfem.SymmetryPlane` with ``wall="both"``), by
+            plane axis, e.g. ``{"x": "PMC"}`` for a mode whose electric
+            field is tangential to the plane there; ``{}`` without a split
+            plane. On a split model ``mode`` is the rank among all the modes
+            of the full port, and exactly degenerate modes of different
+            parities are ranked in sector order (PMC before PEC, the first
+            split plane most significant).
     """
 
     port: str
@@ -1627,6 +1635,7 @@ class PortModeResult:
     bend: Bend | None = None
     allow_evanescent: bool = False
     polarity: Polarity | None = None
+    walls: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
     @property
     def n_eff(self) -> jax.Array:
@@ -2197,11 +2206,48 @@ class NetworkParameters:
         network.port_names = list(sub.ports)
         return network
 
-    def _renamed(self, names: Mapping[str, str]) -> NetworkParameters:
+    def renamed(self, names: Mapping[str, str]) -> NetworkParameters:
         """The same network with the ports in ``names`` (old to new) renamed.
 
-        Rows, columns and ``z_ref`` are untouched; only the labels change.
+        Rows, columns and ``z_ref`` are untouched; only the labels of `ports`
+        and `excited` change. The image ports a split symmetry plane adds
+        (``"out~x"``) are not circuit port names: rename them here, or map
+        them with ``ports=`` in `to_sdict`.
+
+        Example:
+            Name the image of ``out`` as the mirrored port of the full device::
+
+                net = result.s.renamed({"out~x": "out_m"})
+                net.ports  # ('p1', 'p2', 'out', 'out_m')
+
+        Args:
+            names: Old port name to new name; ports not listed keep theirs.
+
+        Returns:
+            A new network; this one is not modified.
+
+        Raises:
+            ValueError: A key is not a port of this network, a new name is not
+                a string, or two ports end up with the same name.
         """
+        unknown = [p for p in names if p not in self.ports]
+        if unknown:
+            raise ValueError(
+                f"renamed: no port {unknown[0]!r}; the ports are "
+                f"{', '.join(map(repr, self.ports))}."
+            )
+        bad = [n for n in names.values() if not isinstance(n, str) or not n]
+        if bad:
+            raise ValueError(
+                f"renamed: a port name is a non-empty string, got {bad[0]!r}."
+            )
+        after = [names.get(p, p) for p in self.ports]
+        if len(set(after)) != len(after):
+            clash = sorted({p for p in after if after.count(p) > 1})
+            raise ValueError(
+                f"renamed: two ports would be named {clash[0]!r}; the new names "
+                "must differ from each other and from the ports kept."
+            )
         return dataclasses.replace(
             self,
             ports=tuple(names.get(p, p) for p in self.ports),

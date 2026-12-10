@@ -145,9 +145,10 @@ class PortSection:
             ``None`` too).
         bend: The bend the section serves, or ``None``.
         symmetry_planes: The model's symmetry planes that cut the section
-            (their normals are not along ``normal``), each with the side the
-            mesh keeps; ``()`` without. The section is the meshed part of the
-            full section, whose images number ``images``.
+            (they meet its face along an edge), each with the side the mesh
+            keeps; ``()`` without. The section is the meshed part of the
+            full section, whose images number ``images``. A plane that does
+            not cut it leaves the port a whole face of its own.
     """
 
     port: WavePort
@@ -535,7 +536,7 @@ def port_geometry(model: Model, port: WavePort) -> PortSection:
         absorbing_edges=pairs[1],
         absorbing_admittance=np.ones((len(pairs[1]), 2)),
         faces=plane.sel,
-        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), plane.frame[2]),
+        symmetry_planes=_symmetry.cutting(model, port.surface),
     )
 
 
@@ -682,7 +683,7 @@ def port_section(
         stretch=None if layer is None else stretch,
         layer=layer,
         bend=None if bend is None else _section_bend(bend, port, plane),
-        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), plane.frame[2]),
+        symmetry_planes=_symmetry.cutting(model, port.surface),
     )
     if bend is not None:
         names = mesh._region_names()  # noqa: SLF001

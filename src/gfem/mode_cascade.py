@@ -436,7 +436,7 @@ def _renamed(block: Block, stems: Mapping[str, str], i: int) -> Block:
         )
     return dataclasses.replace(
         block,
-        s=block.s._renamed(names),  # noqa: SLF001
+        s=block.s.renamed(names),
         port_modes={
             names.get(p, p): dataclasses.replace(m, port=names.get(p, p))
             for p, m in block.port_modes.items()

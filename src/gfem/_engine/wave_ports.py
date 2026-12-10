@@ -50,6 +50,17 @@ The wave ports of one surface share its Robin term, its vectors and its
 modal correction (`PortSurfaceCoupling`); the excitation and the S
 functional are each port's own (`WavePortCoupling`).
 
+A sector model of a split symmetry plane (`gfem._split`) keeps the Robin term
+of a surface at the ``gamma_0`` of the *full* device's lead port, whichever
+sector that port belongs to: a surface with no wave port of the sector's own
+parity is a Robin-only coupling (the Robin term, no vectors, no correction and
+no S row), and a surface whose own lowest port is not the full lead takes the
+lead's ``gamma_0`` for its Robin term and its scalar block while the
+modal correction stays built on the sector's own modes. The lead's ``gamma`` is
+recomputed here, by a port mode sweep of the lead on the lead sector's own
+section (the "ghost lead", `Model._robin_leads`), so that sector solves stay
+independent of one another.
+
 Under ranks the sweep and the arrays read off its basis run once on rank 0 and
 are broadcast, so every coupling below holds replicated values. Only ``vectors``
 is a rank's own: a load column, each value shared by the ranks that write it.
@@ -81,7 +92,13 @@ from gfem._linalg.layout import ONE_PROCESS, DofLayout
 from gfem._line_section import LineSection
 from gfem._pml import Stretch
 from gfem._port_section import PortSection, port_section
-from gfem._sweep.port_mode import PortModeSweep, rows_of, sweeps_on, swept_once
+from gfem._sweep.port_mode import (
+    GHOST_GAMMA,
+    PortModeSweep,
+    rows_of,
+    sweeps_on,
+    swept_once,
+)
 from gfem._text import hertz
 from gfem.errors import PortModeError
 from gfem.model import Model
@@ -250,6 +267,15 @@ class PortSurfaceCoupling:
             port.
         trace: The face trace maps that built ``vectors`` from the 2D
             columns, kept so a pass over the face reads the same maps.
+        gamma0: ``(n_freq,)`` the Robin ``gamma_0`` per file unit, when it is
+            not the lead port's own (a ghost lead, below); ``None`` reads the
+            lead port's. The modal correction's scalar block takes it too.
+        ghost: Whether ``gamma0`` is the ghost lead's, that is, borrowed from
+            the lead of another sector: such a coupling has no gradient pass
+            of its ``gamma_0`` yet.
+
+    A coupling with no ports is a Robin-only surface: its ``piece`` alone,
+    ``vectors`` with no column and no correction.
     """
 
     piece: terms.Piece
@@ -258,6 +284,8 @@ class PortSurfaceCoupling:
     ports: tuple[WavePortCoupling, ...]
     extra: tuple[terms.Piece, ...] = ()
     trace: FaceTrace | None = None
+    gamma0: np.ndarray | None = None
+    ghost: bool = False
 
     @property
     def pieces(self) -> tuple[terms.Piece, ...]:
@@ -265,6 +293,8 @@ class PortSurfaceCoupling:
         return (self.piece, *self.extra)
 
     def __post_init__(self) -> None:
+        if not self.ports:
+            return
         for k in range(len(self.lead.omegas)):
             _, r_sym, g = self._blocks(k)
             for name, block in (("reaction", r_sym), ("Gram", g)):
@@ -278,10 +308,17 @@ class PortSurfaceCoupling:
         return next(c for c in self.ports if c.port is lead)
 
     def _blocks(self, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """``P``, ``R_sym`` and ``gamma_0 G`` at output frequency ``k``."""
+        """``P``, ``R_sym`` and ``gamma_0 G`` at output frequency ``k``.
+
+        ``gamma_0`` is the surface's Robin coefficient (`gamma0`, else the
+        lead's own), the scalar space the lead's own: its tangential
+        coordinates are in this sector's basis.
+        """
         lead = self.lead
         m, n = self.reaction.shape[1], len(self.ports)
-        gamma0 = lead.sweep.gamma[k] * lead.scale
+        gamma0 = (
+            lead.sweep.gamma[k] * lead.scale if self.gamma0 is None else self.gamma0[k]
+        )
         full = np.stack([c.phi[k] for c in self.ports], axis=1)
         tangential = np.stack([c.sweep.coords[k, :m] for c in self.ports], axis=1)
         scalar = lead.sweep.space.scalar(tangential, gamma0, lead.omegas[k])
@@ -316,6 +353,8 @@ class PortSurfaceCoupling:
             R_s)``, the unconjugated reactions). Both blocks are regular:
             the coupling raises `PortModeError` when built otherwise.
         """
+        if not self.ports:
+            return np.zeros((0, 0), complex), np.zeros((0, 0), complex)
         p, r_sym, g = self._blocks(_at(self.lead.omegas, omega))
         n = len(self.ports)
         d = np.zeros((2 * n, 2 * n), complex)
@@ -360,13 +399,26 @@ class SweptSurface:
         modes: The surface's discrete port mode problem.
         sweeps: Each port's mode over the grid.
         arrays: `gfem._sweep.port_mode.swept_once`'s arrays, with the
-            columns read off the basis (``r``, ``reaction``).
+            columns read off the basis (``r``, ``reaction``) and, on a surface
+            with a ghost lead, its ``ghost_gamma``.
+        lead: The ghost lead: the full device's lead port of the surface when
+            another sector holds it (`Model._robin_leads`); ``None`` when the
+            surface's own lowest port leads.
+
+    A surface with no wave port of the sector has no ``ports``, ``sweeps`` and
+    (in 3D) ``modes``: it carries the Robin term alone.
     """
 
     ports: tuple[WavePort, ...]
-    modes: ModeSpace
+    modes: ModeSpace | None
     sweeps: list[PortModeSweep]
     arrays: dict[str, np.ndarray]
+    lead: WavePort | None = None
+
+    @property
+    def gamma0(self) -> np.ndarray | None:
+        """``(n_freq,)`` the ghost lead's ``gamma`` per file unit; else ``None``."""
+        return self.arrays.get(GHOST_GAMMA)
 
     def rows(self, rows: np.ndarray) -> dict[str, np.ndarray]:
         """The arrays at the grid indices ``rows``: plain data that pickles."""
@@ -403,16 +455,23 @@ def port_mode_sweeps(
 
     Returns:
         One per surface with wave ports, in the order of each surface's
-        first wave port.
+        first wave port, then one per surface that only carries a ghost lead's
+        Robin term (`Model._robin_leads`). A surface with wave ports whose
+        lead is another sector's carries the ghost lead's ``gamma`` beside its
+        own sweep.
 
     Raises:
         PortModeError: As `gfem._sweep.port_mode.port_mode_sweep`.
     """
-    groups = list(wave_port_surfaces(model.ports).values())
-    if handed is not None and len(handed) != len(groups):  # pragma: no cover
-        raise ValueError(
-            f"{len(handed)} handed port mode sweeps for {len(groups)} wave port "
-            "surfaces."
+    own = wave_port_surfaces(model.ports)
+    borrowed = {surface: (lead, chi) for surface, lead, chi in model._robin_leads}  # noqa: SLF001
+    groups = list(own.values())
+    # a surface with no wave port of this sector carries the Robin term alone
+    robin_only = [s for s in borrowed if s not in own]
+    if handed is not None and len(handed) != len(groups) + len(robin_only):
+        raise ValueError(  # pragma: no cover
+            f"{len(handed)} handed port mode sweeps for "
+            f"{len(groups) + len(robin_only)} wave port surfaces."
         )
     out = []
     for k, group in enumerate(groups):
@@ -431,8 +490,87 @@ def port_mode_sweeps(
                 ports=list(group),
                 derived=modes.port_columns,
             )
-        out.append(SweptSurface(tuple(group), modes, sweeps, arrays))
+        ghost = borrowed.get(group[0].surface)
+        if ghost is not None:
+            arrays = _with_ghost(
+                arrays,
+                model,
+                *ghost,
+                order=order,
+                frequency=frequency,
+                tolerance=tolerance,
+                comm=comm,
+                handed=handed is not None,
+                polarization=polarization,
+                stretch=stretch,
+            )
+        out.append(
+            SweptSurface(
+                tuple(group), modes, sweeps, arrays, None if ghost is None else ghost[0]
+            )
+        )
+    for i, surface in enumerate(robin_only):
+        lead, chi = borrowed[surface]
+        arrays = _with_ghost(
+            handed[len(groups) + i] if handed is not None else {},
+            model,
+            lead,
+            chi,
+            order=order,
+            frequency=frequency,
+            tolerance=tolerance,
+            comm=comm,
+            handed=handed is not None,
+            polarization=polarization,
+            stretch=stretch,
+        )
+        # only a line's Robin weights read the sector's own section
+        modes = None
+        if model.mesh.dim == 2:
+            modes = mode_space(port_section(model, lead, stretch), order, polarization)
+        out.append(SweptSurface((), modes, [], arrays, lead))
     return out
+
+
+def _with_ghost(
+    arrays: dict[str, np.ndarray],
+    model: Model,
+    lead: WavePort,
+    chi: tuple[int, ...],
+    *,
+    order: int,
+    frequency: tuple[float, ...],
+    tolerance: float,
+    comm: Any,
+    handed: bool,
+    polarization: Polarization | None,
+    stretch: Stretch | None,
+) -> dict[str, np.ndarray]:
+    r"""``arrays`` with the ghost lead's :math:`\gamma` per file unit added.
+
+    The lead's port mode sweep on the section of the lead's own sector ``chi``
+    (`gfem._split.sibling`), the one mode ``lead.mode``: a sector holding no
+    wave port of the lead's parity, or not its lowest, takes only this
+    :math:`\gamma` as the Robin coefficient of the surface (no :math:`W`, no
+    excitation, no S row). With ``handed`` the array is already in ``arrays``
+    (a frequency worker's rows of its parent's sweep). The sweep runs once, on
+    rank 0 (`swept_once`).
+    """
+    if handed:
+        return arrays
+    from gfem import _split
+
+    section = port_section(_split.sibling(model, chi), lead, stretch)
+    modes = mode_space(section, order, polarization)
+    sweeps, _ = swept_once(
+        comm,
+        modes,
+        frequency,
+        [lead.mode],
+        tolerance=tolerance,
+        ports=[lead],
+    )
+    return {**arrays, GHOST_GAMMA: sweeps[0].gamma * section.scale}
 
 
 def wave_port_couplings(
@@ -486,12 +624,27 @@ def wave_port_couplings(
         stretch=stretch,
     )
     for surface in surfaces:
+        if not surface.ports:
+            out.append(
+                _robin_only(
+                    model,
+                    built,
+                    space,
+                    surface,
+                    omegas=omegas,
+                    order=order,
+                    stretch=stretch,
+                )
+            )
+            continue
         group, modes, sweeps, columns = (
             surface.ports,
             surface.modes,
             surface.sweeps,
             surface.arrays,
         )
+        if modes is None:  # pragma: no cover - a surface with ports has its space
+            raise ValueError("a wave port surface needs its port mode problem.")
         lead = lead_port(group)
         section = modes.section
         r, reaction = columns["r"], columns["reaction"]
@@ -522,8 +675,14 @@ def wave_port_couplings(
                 )
             )
         # gamma_0, not i beta_0: with W's -gamma_0 M E G⁻¹ Eᵀ M the two impose
-        # exactly h on the modes, lossy or not
-        gamma0 = next(c for c in ports if c.port is lead).sweep.gamma * scale
+        # exactly h on the modes, lossy or not; the full lead's when another
+        # sector holds it
+        ghost = surface.gamma0
+        gamma0 = (
+            next(c for c in ports if c.port is lead).sweep.gamma * scale
+            if ghost is None
+            else ghost
+        )
         if isinstance(modes, LineModeSpace):
             piece, *extra = line_robin_pieces(
                 built, order, modes, port=lead.name, gamma0=gamma0, omegas=omegas
@@ -536,6 +695,8 @@ def wave_port_couplings(
                     tuple(ports),
                     extra=tuple(extra),
                     trace=trace,
+                    gamma0=gamma0,
+                    ghost=ghost is not None,
                 )
             )
             continue
@@ -549,9 +710,59 @@ def wave_port_couplings(
             stretch=section.stretch,
         )
         out.append(
-            PortSurfaceCoupling(piece, vectors, reaction, tuple(ports), trace=trace)
+            PortSurfaceCoupling(
+                piece,
+                vectors,
+                reaction,
+                tuple(ports),
+                trace=trace,
+                gamma0=gamma0,
+                ghost=ghost is not None,
+            )
         )
     return out
+
+
+def _robin_only(
+    model: Model,
+    built: EngineMesh,
+    space: ngs.FESpace,
+    surface: SweptSurface,
+    *,
+    omegas: np.ndarray,
+    order: int,
+    stretch: Stretch | None,
+) -> PortSurfaceCoupling:
+    r"""The coupling of a surface that carries the Robin term :math:`\gamma_0` alone.
+
+    No wave port of this sector sits on it: the surface keeps the term it has
+    in the full device, at the ghost lead's :math:`\gamma_0`, and nothing else
+    (no vectors, no correction, no S row). On a 2D mesh the weights of the
+    term are those of this sector's own line (`line_robin_pieces`).
+    """
+    lead = surface.lead
+    gamma0 = surface.gamma0
+    if lead is None or gamma0 is None:  # pragma: no cover - port_mode_sweeps sets both
+        raise ValueError("a Robin-only surface needs its ghost lead's sweep.")
+    vectors = np.zeros((space.ndof, 0), complex)
+    reaction = np.zeros((0, 0), complex)
+    if isinstance(surface.modes, LineModeSpace):
+        piece, *extra = line_robin_pieces(
+            built, order, surface.modes, port=lead.name, gamma0=gamma0, omegas=omegas
+        )
+        return PortSurfaceCoupling(
+            piece, vectors, reaction, (), extra=tuple(extra), gamma0=gamma0, ghost=True
+        )
+    piece = terms.wave_port_piece(
+        model,
+        built,
+        order,
+        port=lead.name,
+        surface=lead.surface,
+        theta=terms.Tabulated(omegas, gamma0),
+        stretch=stretch,
+    )
+    return PortSurfaceCoupling(piece, vectors, reaction, (), gamma0=gamma0, ghost=True)
 
 
 def face_trace(

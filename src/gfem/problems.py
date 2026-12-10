@@ -1912,13 +1912,30 @@ def check_problem(problem: Any, model: Any) -> None:
 
 
 def _check_symmetry_planes(problem: Any, model: Any) -> None:
-    """Only the electromagnetic problems honour the model's symmetry planes."""
-    if not model.symmetry_planes or isinstance(problem, (Driven, Eigenmode, PortMode)):
+    """Only the electromagnetic problems honour the model's symmetry planes.
+
+    A split plane (``wall="both"``) is solved by `Driven` alone.
+    """
+    if not model.symmetry_planes or isinstance(problem, Driven):
         return
     name = type(problem).__name__
+    # _symmetry reaches _pml, which imports this module
+    from gfem._symmetry import is_split
+
+    split = any(is_split(p) for p in model.symmetry_planes)
+    if isinstance(problem, (Eigenmode, PortMode)):
+        if not split:
+            return
+        raise NotImplementedError(
+            f'{name} on a model with a split ("both") symmetry plane: modes '
+            "are already of one parity, so the split adds nothing to a mode "
+            "solve. Declare the plane's wall, PEC or PMC, solve each, and "
+            "merge the modes."
+        )
+    note = ' A split plane, wall="both", is solved by Driven alone.' if split else ""
     raise NotImplementedError(
         f"{name} does not honour the model's symmetry planes: only Driven, "
-        f"Eigenmode and PortMode do. Solve {name} on the plain model, "
+        f"Eigenmode and PortMode do.{note} Solve {name} on the plain model, "
         "model.replace(symmetry_planes=())."
     )
 

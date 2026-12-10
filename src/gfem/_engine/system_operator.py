@@ -286,6 +286,8 @@ class SystemOperator:
             its ``vectors`` and either a wave port's ``correction(ω)`` or its
             own ``term(ω)`` (a `LowRankTerm`), and may give a
             ``transposed()`` coupling for the transposed system.
+        corrected: The couplings with a modal correction: ``surfaces`` without
+            the Robin-only ones (no vectors), which add their piece alone.
     """
 
     def __init__(
@@ -327,6 +329,8 @@ class SystemOperator:
             )
         self.operator = operator
         self.surfaces = list(surfaces)
+        # a Robin-only surface (no vectors) adds its piece, never a correction
+        self.corrected = [c for c in self.surfaces if c.vectors.shape[1] > 0]
         self._linear = linear
         self._width = width
         self._adjoint_tolerance = adjoint_tolerance
@@ -667,7 +671,7 @@ class SystemOperator:
         `PortSurfaceCoupling.correction`), with ``V = U``; a coupling with its
         own ``term`` gives that.
         """
-        return LowRankTerm.concatenate([_term(c, omega) for c in self.surfaces])
+        return LowRankTerm.concatenate([_term(c, omega) for c in self.corrected])
 
     def _system_handle(self, base: Handle, omega: float, *, borrow: bool) -> Handle:
         """A handle of ``A(ω) + W(ω)`` from a handle ``base`` of ``A(ω)``.
@@ -690,7 +694,7 @@ class SystemOperator:
                 residual=functools.partial(pieces.residual, self._weights(omega)),
                 borrow=borrow,
             )
-        if not self.surfaces:
+        if not self.corrected:
             return base
         term = self.corrections(omega)
         if isinstance(base, KrylovHandle) and _in_the_operator(base, term):

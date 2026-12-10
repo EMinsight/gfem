@@ -812,6 +812,9 @@ def refine_mesh(
     if not isinstance(model, Model):
         raise TypeError(f"refine_mesh needs a gfem.Model, got {type(model).__name__}.")
     refuse_entry(model.mesh, "refine_mesh")
+    from gfem._symmetry import refuse_split
+
+    refuse_split(model, "refine_mesh", "a follow-up")
     if options is None:
         options = SolverOptions()
     elif not isinstance(options, SolverOptions):

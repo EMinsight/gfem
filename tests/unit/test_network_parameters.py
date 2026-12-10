@@ -332,3 +332,48 @@ def test_conventions_module_states_the_conventions():
         assert phrase in doc, phrase
     assert gfem.conventions.INCIDENT_POWER == 1.0
     assert gfem.conventions.TIME_DEPENDENCE == "exp(+iωt)"
+
+
+# --- renamed: the image ports of a split plane get circuit names --------------
+
+
+def _imaged():
+    values = np.array([[[0.1, 0.8], [0.8, 0.1]]]) + 0j
+    return _net(values, 50.0, ports=("p1", "p1~z"), excited=("p1", "p1~z"), frequency=F)
+
+
+def test_renamed_relabels_ports_and_excited_and_keeps_the_numbers():
+    net = _imaged()
+    out = net.renamed({"p1~z": "p2"})
+    assert out.ports == ("p1", "p2")
+    assert out.excited == ("p1", "p2")
+    # labels only: the same arrays, not recomputed
+    assert out.values is net.values
+    assert out.z_ref is net.z_ref
+    assert net.ports == ("p1", "p1~z")  # the original is not modified
+
+
+def test_renamed_refuses_an_unknown_port_a_clash_and_a_bad_name():
+    net = _imaged()
+    with pytest.raises(ValueError, match=r"no port 'nope'.*'p1', 'p1~z'"):
+        net.renamed({"nope": "x"})
+    with pytest.raises(ValueError, match=r"two ports would be named 'p1'"):
+        net.renamed({"p1~z": "p1"})
+    with pytest.raises(ValueError, match="non-empty string"):
+        net.renamed({"p1~z": 2})
+
+
+def test_a_sax_circuit_names_an_image_port_with_ports_or_after_renamed():
+    net = _imaged()
+    by_map = net.to_sdict(circuit="optical", ports={"p1": "o1", "p1~z": "o2"})
+    by_name = net.renamed({"p1~z": "o2", "p1": "o1"}).to_sdict(circuit="optical")
+    assert (
+        set(by_map)
+        == set(by_name)
+        == {(a, b) for a in ("o1", "o2") for b in ("o1", "o2")}
+    )
+    # the same entries: one conjugation of the same numbers, no arithmetic
+    for key in by_map:
+        np.testing.assert_array_equal(np.asarray(by_map[key]), np.asarray(by_name[key]))
+    with pytest.raises(ValueError, match="identifier"):
+        net.to_sdict(circuit="optical")

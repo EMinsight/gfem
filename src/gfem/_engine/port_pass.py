@@ -440,7 +440,7 @@ class PortPass:
         self.faces: list[_Face] = []
         self.lines: list[_Line] = []
         for surface in system.surfaces:
-            if not isinstance(surface, PortSurfaceCoupling):
+            if not isinstance(surface, PortSurfaceCoupling) or not surface.ports:
                 continue
             space = surface.ports[0].sweep.space
             names = [c.port.name for c in surface.ports]

@@ -685,6 +685,11 @@ extra(
     "symmetry_plane",
     lambda w: w.model(symmetry_planes=gfem.SymmetryPlane("x", "PMC")),
 )
+extra(
+    gfem.Model,
+    "symmetry_plane_both",
+    lambda w: w.model(symmetry_planes=gfem.SymmetryPlane("z", "both")),
+)
 extra(gfem.Model, "background", lambda w: w.model(background=gfem.Material(eps_r=1.5)))
 extra(
     gfem.Model,
