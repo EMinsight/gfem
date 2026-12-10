@@ -62,6 +62,22 @@ ez = result.e_field(f0, excite="p1")  # E_z in V/m for 1 W/m incident
 values = ez.at(np.array([[0.0, 0.0], [-2e-6, 0.0]]))  # (m, 2) points, m
 ```
 
+Draw $E_z$ on its mesh; a `Field.recovered()` draws the same way:
+
+```python
+import matplotlib.pyplot as plt
+
+import gfem.plot
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+image = gfem.plot.field(ez, ax=ax)
+fig.savefig("bend-ez.png")
+```
+
+:::{recipe-figure} 2d-models
+:::
+
 - `ez.at` takes $(x, y)$ points and returns one complex value per point.
 - With `polarization="Hz"` the field is $H_z$ in A/m: read it with
   `result.h_field(f0, excite="p1")`. The other component raises `ValueError`
