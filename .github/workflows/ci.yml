@@ -56,7 +56,9 @@ jobs:
     # be computed (no passed run yet, a force push), take every job.
     name: change scope
     if: inputs.tests == ''
-    runs-on: ubuntu-latest
+    # ubuntu-24.04, not ubuntu-latest: the 26.04 image has no libglu1-mesa for gmsh.
+    # Matrix labels stay "ubuntu-latest" so required check names do not change.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read  # the last passed push run
@@ -98,7 +100,7 @@ jobs:
     # report on every run: a scope that does not need this entry gates its
     # steps instead. A failed scope job leaves the scope empty: every step runs.
     if: ${{ !cancelled() && inputs.tests == '' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     env:
       RUN_TIER: ${{ needs.changes.outputs.scope != 'none' && (needs.changes.outputs.scope != 'docs' || (matrix.os == 'ubuntu-latest' && matrix.python == '3.12')) }}
       # a docs change runs the slow tests too: most of them check the recipes
@@ -158,7 +160,7 @@ jobs:
     # with and without MKL.
     name: verification (ubuntu, py3.12${{ matrix.extra && ', mkl' || '' }}, shard ${{ matrix.shard }}/8)
     if: inputs.tests == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +203,7 @@ jobs:
     name: unit (${{ matrix.os }}, py3.12, mkl)
     needs: changes
     if: ${{ !cancelled() && inputs.tests == '' && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -245,7 +247,7 @@ jobs:
     name: netlists in circuit simulators (ubuntu, py3.12)
     needs: changes
     if: ${{ !cancelled() && inputs.tests == '' && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v6
@@ -339,7 +341,7 @@ jobs:
   tutorials:
     name: tutorial notebooks (ubuntu, py3.13)
     if: inputs.tests == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v6
@@ -384,7 +386,7 @@ jobs:
     name: unit, lowest direct dependencies (ubuntu, py3.12)
     needs: changes
     if: ${{ !cancelled() && inputs.tests == '' && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       GFEM_REQUIRE_RENDERING: "1"
     steps:
@@ -413,7 +415,7 @@ jobs:
     name: unit, newest SAX as pip resolves it (ubuntu, py3.12)
     needs: changes
     if: ${{ !cancelled() && inputs.tests == '' && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v6
@@ -438,7 +440,7 @@ jobs:
   build:
     name: build wheel and sdist
     if: inputs.tests == ''
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v6
@@ -458,7 +460,7 @@ jobs:
   licence-gate:
     name: licence gate (${{ matrix.os }}, py${{ matrix.python }}, ${{ matrix.extra || 'base' }})
     needs: build
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -549,7 +551,7 @@ jobs:
     # structured_meshes from tools/.
     name: wheel smoke (${{ matrix.os }}, py${{ matrix.python }})
     needs: build
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -581,7 +583,7 @@ jobs:
   targeted:
     name: targeted (${{ inputs.os }}, py${{ inputs.python }})
     if: inputs.tests != ''
-    runs-on: ${{ inputs.os }}
+    runs-on: ${{ inputs.os == 'ubuntu-latest' && 'ubuntu-24.04' || inputs.os }}
     defaults:
       run:
         shell: bash
