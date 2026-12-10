@@ -415,3 +415,61 @@ def test_a_gradient_beside_a_mu_law_region_reaches_an_unread_constant_mu(mesh):
         return jnp.abs(s[0, 1, 0]) ** 2
 
     assert np.isfinite(float(jax.grad(objective)(1.0)))
+
+
+def _inside(c, lo, hi):
+    return bool(((c > lo) & (c < hi)).all())
+
+
+def _scatterer(c):
+    if _inside(c, 0.25, 0.5):
+        return "scat"
+    if _inside(c, 0.25, 0.75):
+        return "box"
+    return "air" if _inside(c, 0, 1) else "pml"
+
+
+def test_a_plane_wave_on_a_lossless_law_scatterer_equals_the_frozen_constant(
+    tmp_path,
+):
+    # the scattered-field source reads the scatterer's permeability: a lossless
+    # law must give the same cross section as a constant mu_r frozen at F
+    import pml_cases as pc
+
+    path = pc.box(
+        tmp_path / "s.msh",
+        ("-x", "+x", "-y", "+y", "-z", "+z"),
+        thickness=0.25,
+        cells=4,
+        volume=_scatterer,
+    )
+    mesh = gfem.Mesh.from_gmsh(path)
+    f = pc.F0
+    law = gfem.PermeabilityLaw(
+        mu_inf=1.2,
+        terms=[gfem.Lorentz(delta_eps=0.8, resonance_frequency=3 * f, damping=0.0)],
+    )
+    air = gfem.Material()
+    wave = gfem.PlaneWave("te", theta=0.4, phi=0.3, polarization="TE")
+
+    def scattering(scat):
+        model = gfem.Model(
+            mesh,
+            materials={"air": air, "box": air, "pml": air, "scat": scat},
+            pml=gfem.PML("pml"),
+            background=air,
+        )
+        problem = gfem.Driven(f, sources=wave, keep_fields=True)
+        result = gfem.solve(
+            model, problem, options=gfem.SolverOptions(order=2, linear_solver="direct")
+        )
+        return gfem.cross_sections(result, "te", model=model).scattering
+
+    frozen = float(np.real(law(f)))
+    # same matrix up to the order of summation of two curl pieces (1/mu_inf plus
+    # theta vs 1/mu): measured 1e-15 relative; 1e-10 leaves room for any BLAS
+    np.testing.assert_allclose(
+        scattering(gfem.Material(eps_r=2.0, mu_r=law)),
+        scattering(gfem.Material(eps_r=2.0, mu_r=frozen)),
+        rtol=1e-10,
+    )
