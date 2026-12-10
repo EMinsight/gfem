@@ -1,8 +1,7 @@
 # Plot fields and spectra
 
-Read a solved field on a line or a plane as arrays, draw it with matplotlib in
-gfem's colours, plot S against frequency, draw it in 3D, and save the field
-oscillating over one period as a GIF. The device is the line of {doc}`solve-a-device`.
+Sample a solved field on a line or a plane, draw it in gfem's colours, plot S
+against frequency, draw it in 3D and animate it over one period. The device is the line of {doc}`solve-a-device`.
 
 ```bash
 pip install "gfem[plot]"
@@ -136,13 +135,9 @@ fig.savefig("ez.png")
 
 ## Smooth maps that keep interface jumps
 
-The solved field is piecewise polynomial, with steps from one element to the
-next that are discretization error, and a map shows them as blocks.
-`interpolation="bilinear"` in `gfem.plot.field` smooths the picture only, and
-it rounds off the jump a field really has at an interface between two
-materials. `Field.recovered()` smooths the field itself, inside each volume
-region and never across two, so a physical jump stays. Read it with
-`gfem.sample`, with the same options, and draw it as any sample.
+`Field.recovered()` smooths the field inside each volume region, never across
+two, so interface jumps stay (`interpolation="bilinear"` smooths only the
+picture). Its `error_indicator`, $\|F^\ast - F_h\|/\|F_h\|$, sizes the change.
 
 ```python
 smooth = e.recovered()
@@ -160,17 +155,6 @@ left.legend()
 smooth_image = gfem.plot.field(smooth_plane, ax=right)
 fig.savefig("e-recovered.png")
 ```
-
-- `smooth.error_indicator` is $\|F^\ast - F_h\|/\|F_h\|$, the relative $L^2$
-  distance between the recovered and the solved field over the whole support,
-  all components together: a size for what smoothing changed, not a bound on
-  the error of the solve.
-- At the interface between the air feed and the ceramic, $\varepsilon_r E_n$ is
-  continuous, so the normal component $E_n$ jumps by the permittivity ratio.
-  The recovered field keeps that jump: a point on the interface sits where it
-  jumps, so sample a hair to one side to choose the side to read.
-- It reads the field's regions, not its materials: two regions of one material
-  keep a small jump between them. A metal edge stays softened, not corrected.
 
 ## A spectrum
 
@@ -233,10 +217,9 @@ the outer surface of the regions, or, with one of `x`, `y`, `z`, the cut plane
 through them. `gfem.plot.arrows3d` draws the vector
 $\mathrm{Re}(\mathbf{F} e^{i\phi})$ on a cut plane, one arrow per grid point,
 with a scale fixed so no instant of a period overshoots. Both follow the
-plotter's ink for their colour ramp, so `gfem.plot.theme("light")` or
-`gfem.plot.theme("dark")` on the plotter is the whole style; nothing global
-changes. `loop` takes the scene actors and `save` writes one period, a GIF or,
-with another suffix, a movie.
+plotter's ink, so `gfem.plot.theme("dark")` on the plotter is the whole style.
+`loop` takes the scene actors and `save` writes one period, a GIF or, with
+another suffix, a movie.
 
 ```python
 import pyvista as pv
@@ -267,8 +250,7 @@ A light and a dark version are two plotters, one per theme.
 
 - Planes and lines parallel to the axes only. For an oblique cut build the
   points and call `Field.at`.
-- 3D scenes draw on a PyVista plotter and show a cut plane or the outer
-  surface, not a volume.
+- 3D scenes show a cut plane or the outer surface, not a volume.
 - A traced value (under `jax.jit` or `jax.grad`) cannot be sampled: a figure
   needs numbers.
 
