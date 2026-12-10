@@ -1112,11 +1112,11 @@ class IncidentColumns:
                 raise ValueError(
                     f"The incident field {source.name!r} does not repeat across "
                     "the cell's periodic pairs with the solve's Bloch phase: its "
-                    "moments on paired faces differ by "
-                    f"{residual[k] / size[k]:.1e} of its peak at {frequency:g} Hz "
+                    "relative residual off the Bloch-periodic "
+                    f"space is {residual[k] / size[k]:.1e} at {frequency:g} Hz "
                     f"(above {QUASI_PERIODIC_TOL:g}). Give a field with "
-                    "$w(x + a) = e^{-ik\\cdot a} w(x)$ for each pair translation "
-                    "a and the Driven's wave_vector."
+                    "w(x + a) = exp(-i k.a) w(x) for each pair translation a "
+                    "and the Driven's wave_vector."
                 )
         return restricted
 

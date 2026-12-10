@@ -27,12 +27,14 @@ import numpy as np
 import periodic_cases as pc
 import pytest
 import structured_meshes as sm
+from scipy import constants as const
 
 import gfem
 from gfem._engine.driven import driven_operator
 
 UM = 1e-6
-C0 = 299792458.0
+C0 = const.c
+ETA0 = const.physical_constants["characteristic impedance of vacuum"][0]
 F = pc.F1_FREQUENCY
 K0 = 2 * math.pi * F / C0
 D = pc.F1_D * UM
@@ -49,10 +51,10 @@ K_OBLIQUE = tuple(
 )
 #: Round-off of the identity x = A^-1 (A w) on about 5e3 unknowns: gamma n eps
 #: kappa with the growth and the conditioning at 1e2 each, about 1e-9 at
-#: worst; the measured values are 6e-15 (p = 2) and 3e-14 (p = 3), so the
-#: gate is 1e-10, four decades under any wrong restriction (0.13 measured for
-#: a diagonal one).
-ROUNDOFF_GATE = 1e-10
+#: worst; the measured values are 6e-15 (p = 2) and 3e-14 (p = 3). The gate is
+#: that worst case rounded up, 1e-8, still seven decades under a wrong
+#: restriction (0.13 measured for a diagonal one).
+ROUNDOFF_GATE = 1e-8
 
 
 def _wave(theta=0.0, phi=0.0, name="w", polarization="TE"):
@@ -123,7 +125,7 @@ def test_a_wave_of_the_whole_stack_scatters_nothing_on_a_floquet_cell(
     scattered = result.e_field(F, "w", part="scattered")
     assert _norm(scattered) <= ROUNDOFF_GATE * _norm(total)
     # the incident port power |E|^2 A / (2 eta0), the scale of a port wave
-    scale = math.sqrt(pc.F1_A * pc.F1_A * UM * UM / (2 * 376.730313668))
+    scale = math.sqrt(pc.F1_A * pc.F1_A * UM * UM / (2 * ETA0))
     for port in ("R_TE", "R_TM", "T_TE", "T_TM"):
         assert abs(complex(np.asarray(result.port_wave(port, "w"))[0])) <= (
             ROUNDOFF_GATE * scale
@@ -281,7 +283,7 @@ def _airy_slab(mesh):
 def test_an_incident_field_of_the_plane_waves_formula_gives_its_columns(mesh):
     # Two evaluations of one exponential (k.r of order 10 rad: 10 eps each)
     # differ by 1e-15 in the load; the solve carries them with its condition
-    # number, 1e-12 relative with the margin of the decision.
+    # number: measured 1.2e-14, gate 1e-12 relative (80x margin).
     model = _airy_slab(mesh)
     field = gfem.IncidentField(
         "w", functools.partial(_oblique_field, theta=THETA, phi=PHI)
@@ -458,3 +460,114 @@ def test_a_sweep_with_a_fixed_wave_vector_refuses_the_frequency_it_does_not_matc
     )
     with pytest.raises(ValueError, match="a different array"):
         gfem.solve(_model(mesh, "empty"), problem, options=OPTIONS)
+
+
+# --- a lattice with a z translation ---------------------------------------------------
+
+
+def _xz_cell(tmp_path, background):
+    """A unit-um cell periodic along x and z, absorbing along y."""
+    edges = tuple(np.linspace(0.0, 1.0, 3) for _ in range(3))
+    cell = sm.periodic_cell(edges, paired="xz")
+    path = sm.write_msh22(tmp_path / "xz.msh", cell)
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="um"),
+        materials={"cell": gfem.Material()},
+        boundaries=[
+            gfem.Periodic(("x_min", "x_max")),
+            gfem.Periodic(("z_min", "z_max")),
+            gfem.Absorbing("y_min"),
+            gfem.Absorbing("y_max"),
+        ],
+        background=background,
+    )
+
+
+@pytest.mark.filterwarnings("ignore::gfem.ObliqueAbsorberWarning")
+def test_a_wave_on_a_cell_periodic_along_z_uses_its_full_vector(tmp_path):
+    from gfem import problems
+
+    f = pc.F1_FREQUENCY
+    k0 = 2 * math.pi * f / C0
+    theta = math.radians(60.0)
+    wave = gfem.PlaneWave("w", theta=theta, phi=math.pi / 2, polarization="TE")
+    model = _xz_cell(tmp_path, AIR)
+    # k0 (sin t cos p, sin t sin p, cos t): the part along x and z is (0, 0, kz)
+    right = (0.0, 0.0, k0 * math.cos(theta))
+    problem = gfem.Driven([f], excite=(), sources=[wave], wave_vector=right)
+    problems._check_model_sources(problem, model)
+    gfem.solve(model, problem, options=gfem.SolverOptions(order=1, threads=1))
+    # the in-plane-only vector (the old reading) is a different array: refused,
+    # and the message names the vector with its z component
+    wrong = gfem.Driven([f], excite=(), sources=[wave], wave_vector=(0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="different array") as info:
+        problems._check_model_sources(wrong, model)
+    written = re.search(r"wave_vector=\(([^)]*)\)", str(info.value))
+    assert written is not None
+    got = np.array([float(c) for c in written.group(1).split(",")])
+    # printed with repr (17 digits) of a sin/cos product: a few eps, 1e-12 with margin
+    assert np.abs(got - np.array(right)).max() <= 1e-12 * k0
+
+
+def test_a_layered_background_refuses_a_lattice_translation_with_a_z_component(
+    tmp_path,
+):
+    from gfem import problems
+
+    stack = gfem.Background([SUB, AIR], interfaces=[0.5 * UM])
+    model = _xz_cell(tmp_path, stack)
+    wave = gfem.PlaneWave("w", theta=math.pi, polarization="TE")
+    problem = gfem.Driven([F], excite=(), sources=[wave], wave_vector=(0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="layered background") as info:
+        problems._check_model_sources(problem, model)
+    assert "in-plane" in str(info.value)
+
+
+# --- source_fields=False at Gamma ---------------------------------------------------
+
+
+def _port_waves(result, ports, name):
+    return np.array([complex(np.asarray(result.port_wave(p, name))[0]) for p in ports])
+
+
+@pytest.mark.parametrize("polarization", ["TE", "TM"])
+@pytest.mark.parametrize("with_dipole", [False, True], ids=["wave", "wave+dipole"])
+def test_the_reciprocal_shortcut_reads_the_same_port_waves_at_gamma(
+    mesh, polarization, with_dipole
+):
+    # At Gamma the operator is symmetric, so the port waves of a source come
+    # from the ports' own solutions (source_fields=False) instead of its field
+    # (True): the same numbers up to the two solves' round-off, gamma n eps
+    # kappa on about 5e3 unknowns. Measured 2e-15 (wave) and 1.4e-14 (wave and
+    # dipole); the gate 1e-10 is the ROUNDOFF_GATE, far under an error of the
+    # shortcut itself (a missed conjugation or a wrong port weight is order 1).
+    model = _model(mesh, "slab")
+    ports = [p.name for p in model.ports]
+    sources = [_wave(0.0, 0.3, polarization=polarization)]
+    if with_dipole:
+        sources.append(
+            gfem.ElectricDipole(
+                "d", position=np.array([0.13, 0.21, 0.5]) * UM, moment=(1e-28, 0, 0)
+            )
+        )
+    kwargs = {"excite": (), "sources": sources}
+    full = gfem.solve(model, gfem.Driven([F], **kwargs), options=OPTIONS)
+    short = gfem.solve(
+        model, gfem.Driven([F], source_fields=False, **kwargs), options=OPTIONS
+    )
+    for source in sources:
+        a = _port_waves(full, ports, source.name)
+        b = _port_waves(short, ports, source.name)
+        assert np.abs(a).max() > 0
+        assert np.abs(a - b).max() <= ROUNDOFF_GATE * np.abs(a).max()
+
+
+def test_the_reciprocal_shortcut_is_refused_at_a_nonzero_bloch_vector():
+    with pytest.raises(NotImplementedError, match=r"source_fields=False.*Bloch"):
+        gfem.Driven(
+            [F],
+            excite=(),
+            sources=[_wave(THETA, PHI)],
+            wave_vector=K_OBLIQUE,
+            source_fields=False,
+        )

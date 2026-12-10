@@ -1117,8 +1117,8 @@ def _check_current(
             raise
         # a source across a seam lies in no single copy of the cell
         raise ValueError(
-            f"{err} On a periodic cell, shift the cell so the whole source lies "
-            "inside it."
+            f"{err} If the source crosses a periodic face, shift the cell so the "
+            "whole source lies inside it."
         ) from None
     names = mesh._region_names()  # noqa: SLF001
     tags = mesh._topology.volume_tags  # noqa: SLF001

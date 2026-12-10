@@ -1,9 +1,9 @@
-"""Point dipoles and currents on a periodic cell: Gamma, a Bloch vector, fixed angle.
+r"""Point dipoles and currents on a periodic cell: Gamma, a Bloch vector, fixed angle.
 
 The cell is a homogeneous air box, one period ``a = 1 um`` in x and y, with
 (0, 0) TE and TM Floquet ports on ``z_min`` and ``z_max`` and ``lambda = 2.5 a``
 (only the (0, 0) order propagates). An array element at lattice vector
-:math:`R` carries the moment :math:`p\\,e^{-i k\\cdot R}`.
+:math:`R` carries the moment :math:`p\,e^{-i k\cdot R}`.
 
 Tolerances. Two direct solves of ``n`` of about 2.5e3 unknowns whose arithmetic is
 equal in exact arithmetic agree to ``gamma n eps kappa``; ``ROUNDOFF`` allows
@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.constants import c
 
 import gfem
 from gfem import _floquet
@@ -28,8 +29,8 @@ from gfem import _floquet
 UM = 1e-6
 A = 1.0  # um, the period in x and y
 CELLS = 3  # hexahedra per period
-F = 299792458.0 / (2.5 * A * UM)
-K0 = 2 * np.pi * F / 299792458.0
+F = c / (2.5 * A * UM)
+K0 = 2 * np.pi * F / c
 KX = 0.2 * K0  # Bloch wave number along x, rad/m
 P0 = 1e-28  # C m
 N_DOF = 2.5e3
@@ -272,11 +273,17 @@ def test_a_fixed_angle_sweep_carries_the_sources_to_every_frequency(cell):
         options=OPTIONS,
     )
     ports = [p.name for p in cell.ports]
+    per_frequency = np.array([[KX * f / F, 0.0, 0.0] for f in frequencies])
     for i, f in enumerate(frequencies):
         kf = KX * f / F
         # both grids model the same orders, or the comparison is moot
-        a = _floquet.order_table(cell, [f], np.array([kf, 0.0, 0.0]), OPTIONS)
-        assert {s: t.truncation.orders for s, t in a.items()}
+        k = np.array([kf, 0.0, 0.0])
+        parent = _floquet.order_table(
+            cell, frequencies, per_frequency, OPTIONS, sources=(d,)
+        )
+        alone = _floquet.order_table(cell, [f], k, OPTIONS, sources=(d,))
+        for surface, row in alone.items():
+            assert set(row.truncation.orders) == set(parent[surface].truncation.orders)
         single = gfem.solve(
             cell,
             gfem.Driven([f], excite=(), sources=[d], wave_vector=(kf, 0.0, 0.0)),
@@ -340,9 +347,13 @@ def test_a_source_position_sets_the_truncation_distance_of_a_floquet_face(cell):
         sides=((0.3e-6, 0.0, 0.0), (0.0, 0.0, 0.5e-6)),
         density=(1.0, 0.0, 0.0),
     )
-    # one subtraction of coordinates scaled from um (a few roundings of a
-    # relative eps/2 each, on values of order one): 16 eps covers them
-    rtol = 16 * np.finfo(float).eps
+    # The distance is one subtraction of coordinates scaled from um, each
+    # carrying a few roundings (the unit scale, the plane's place, the
+    # source's) of eps/2 on operands up to 1.3 um; it is a difference of
+    # operands 1e1 times the smallest distance, so the error is absolute, not
+    # relative to the result: 64 eps times 1.3e-6 m. The largest measured
+    # error is 5.2e-21 m (18 eps on the operand scale).
+    atol = 64 * np.finfo(float).eps * 1.3e-6
     for sources, expected in (
         ((), None),
         ((dipole,), {"z_max": 1.05e-6, "z_min": 0.95e-6}),
@@ -354,7 +365,9 @@ def test_a_source_position_sets_the_truncation_distance_of_a_floquet_face(cell):
             if expected is None:
                 assert order.face.distance == np.inf
             else:
-                assert order.face.distance == pytest.approx(expected[surface], rel=rtol)
+                assert order.face.distance == pytest.approx(
+                    expected[surface], rel=0, abs=atol
+                )
 
 
 # --- 7. the refusals ---------------------------------------------------------------

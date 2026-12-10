@@ -37,6 +37,16 @@ def bulk_power(
     :math:`\mu_0\mu_r n\,\omega^4|p|^2/(12\pi c)` for an electric dipole,
     :math:`\mu_0\varepsilon_r n\,\omega^4|m|^2/(12\pi c^3)` for a magnetic
     one, :math:`n = \sqrt{\varepsilon_r\mu_r}`.
+
+    Args:
+        dipole: A `gfem.ElectricDipole` or `gfem.MagneticDipole`; its moment
+            is in C m or A m^2.
+        omega: The angular frequency, rad/s.
+        eps_r: The relative permittivity of the medium, dimensionless.
+        mu_r: The relative permeability of the medium, dimensionless.
+
+    Returns:
+        The radiated power, W.
     """
     moment = np.asarray(dipole.moment, complex)
     size = float(np.vdot(moment, moment).real)

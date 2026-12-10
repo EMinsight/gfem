@@ -1,21 +1,21 @@
-"""A dipole array on a Bloch cell against the closed-form lattice sum.
+r"""A dipole array on a Bloch cell against the closed-form lattice sum.
 
 The cell is homogeneous air, a rectangle ``ax x ay`` with Floquet ports for every
 propagating order and both polarizations on ``z_min`` and ``z_max``, an oblique
 Bloch vector, and one electric dipole. The sum of the dipole's images phased
-:math:`e^{-i k_B\\cdot R}` is a sum of current sheets, one per order
-:math:`\\kappa = k_B + m b_1 + n b_2`. Each sheet radiates a plane wave of that
+:math:`e^{-i k_B\cdot R}` is a sum of current sheets, one per order
+:math:`\kappa = k_B + m b_1 + n b_2`. Each sheet radiates a plane wave of that
 order into each half-space, and the power per cell is
 
 .. math::
 
-    P^{\\pm}_{\\rm TE} = \\frac{\\omega^3 \\mu |p\\cdot\\hat s|^2}{8 A \\beta},
-    \\qquad
-    P^{\\pm}_{\\rm TM} = \\frac{\\omega^3 \\mu
-    |\\beta\\, p\\cdot\\hat\\kappa - |\\kappa|\\, p\\cdot\\hat n|^2}{8 A \\beta k^2},
+    P^{\pm}_{\rm TE} = \frac{\omega^3 \mu |p\cdot\hat s|^2}{8 A \beta},
+    \qquad
+    P^{\pm}_{\rm TM} = \frac{\omega^3 \mu
+    |\beta\, p\cdot\hat\kappa - |\kappa|\, p\cdot\hat n|^2}{8 A \beta k^2},
 
-with :math:`\\hat s = \\hat e_3\\times\\hat\\kappa`, :math:`\\hat n` the outward
-normal of the half-space, :math:`\\beta = \\sqrt{k^2-|\\kappa|^2}` and :math:`A`
+with :math:`\hat s = \hat e_3\times\hat\kappa`, :math:`\hat n` the outward
+normal of the half-space, :math:`\beta = \sqrt{k^2-|\kappa|^2}` and :math:`A`
 the cell area. An order's port wave has :math:`|b|^2` equal to it, and the
 emitted power is the sum over propagating orders, both sides, both polarizations.
 
@@ -55,10 +55,10 @@ POSITION = np.array([0.35, 0.27, 1.0]) * UM
 #     5      3     1.9e-3  1.1e-3  1.9e-3
 #     8      3     7.5e-4  7.7e-4  7.8e-4
 # (order 2 stalls at 2e-2 from 5 cells on: the dipole load, not the waves, sets
-# the error there.) The gate is five times the finest solve's error rounded up,
-# 1e-2; a wrong factor of the sum (a missing side, a swapped polarization, a
-# half-cell power) moves the result by tens of percent. The refinement must also
-# cut the error by 5: it is 27 here.
+# the error there.) The gate is five times the 5-cell solve's error (the
+# 8-cell row is not solved here) rounded up, 1e-2; a wrong factor of the sum
+# (a missing side, a swapped polarization, a half-cell power) moves the result
+# by tens of percent. The refinement must also cut the error by 5: it is 27 here.
 GATE = 1e-2
 REFINEMENT = 5.0
 

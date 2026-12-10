@@ -2102,7 +2102,7 @@ def _check_incident_lattice(source: Any, problem: Any, model: Any) -> None:
             f"The {kind} on a model with periodic pairs: a beam does not repeat "
             "with a Bloch phase, so the cell would solve a different field. Use "
             "a gfem.PlaneWave, a gfem.IncidentField that repeats as "
-            "$w(x+a)=e^{-ik\\cdot a}w(x)$, or a model without gfem.Periodic pairs."
+            "w(x + a) = exp(-i k.a) w(x), or a model without gfem.Periodic pairs."
         )
     if is_traced(problem.wave_vector):
         raise NonDifferentiableError(
@@ -2116,6 +2116,13 @@ def _check_incident_lattice(source: Any, problem: Any, model: Any) -> None:
     if background is None or traced_planes(background):
         return
     lattice = np.asarray(model.periodic_translations, float).reshape(-1, 3)
+    if len(background.layers) > 1 and np.abs(lattice[:, 2]).max() > 0:
+        raise ValueError(
+            f"The PlaneWave {source.name!r} on a layered background: a lattice "
+            "translation with a z component is not supported, because a "
+            "layered background is periodic only in-plane (along x and y). "
+            "Use a homogeneous background, or pair only the x and y faces."
+        )
     k_ref = (
         np.zeros(3) if problem.wave_vector is None else np.asarray(problem.wave_vector)
     )
@@ -2143,17 +2150,25 @@ def _check_incident_lattice(source: Any, problem: Any, model: Any) -> None:
 
 
 def _plane_wave_bloch(source: Any, background: Any, frequency: float) -> np.ndarray:
-    """The in-plane wave vector (rad/m) of a plane wave in its incidence layer."""
+    r"""The Bloch wave vector (rad/m) of a plane wave in its incidence layer.
+
+    In a layered background only the in-plane part is periodic, so the z
+    component is zero; in a homogeneous background it is the full vector
+    :math:`k\hat k`.
+    """
     from gfem._transfer_matrix import incidence_layer, layer_constants
 
     eps, mu = layer_constants(background, frequency)
     j = incidence_layer(background, source.theta) if len(eps) > 1 else 0
     k = 2 * math.pi * frequency / const.c * np.sqrt(eps[j] * mu[j]).real
-    return (
-        k
-        * math.sin(source.theta)
-        * np.array([math.cos(source.phi), math.sin(source.phi), 0.0])
+    khat = np.array(
+        [
+            math.sin(source.theta) * math.cos(source.phi),
+            math.sin(source.theta) * math.sin(source.phi),
+            math.cos(source.theta) if len(eps) == 1 else 0.0,
+        ]
     )
+    return k * khat
 
 
 def _check_reciprocal_ports(model: Any) -> None:
