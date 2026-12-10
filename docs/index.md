@@ -98,7 +98,6 @@ tutorials/meta-atom
 recipes/incident-fields
 recipes/custom-incident-fields
 recipes/cross-sections
-recipes/symmetry-split
 recipes/multipoles
 recipes/point-dipoles
 recipes/line-and-surface-currents
@@ -195,6 +194,7 @@ recipes/watch-a-solve
 recipes/frequency-sweep
 recipes/adaptive-sweep-gradient
 recipes/large-driven-model
+recipes/symmetry-split
 recipes/gpu-direct-solver
 recipes/petsc-slepc
 recipes/distributed-solve
