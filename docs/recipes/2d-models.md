@@ -78,7 +78,7 @@ fig.savefig("bend-ez.png")
 :::{recipe-figure} 2d-models
 :::
 
-- `ez.at` takes $(x, y)$ points and returns one complex value per point.
+- `ez.at` takes $(x, y)$ points and returns one complex value each.
 - With `polarization="Hz"` the field is $H_z$ in A/m: read it with
   `result.h_field(f0, excite="p1")`. The other component raises `ValueError`
   naming the right one.
@@ -98,22 +98,20 @@ print(mode.n_eff)  # the effective index of the port's fundamental mode
 - A port line is straight and on the outside of the mesh.
 - `pec_edges` makes the ends of a port line conducting. In Hz such a line must
   be a `PEC`, `Absorbing` or port line: on the default PMC the solve raises.
-- A line port carries 1 W/m and needs no reference impedance: a `voltage_path`
-  raises and the mode's $Z_{PV}$ is NaN.
+- A line port carries 1 W/m and needs no reference impedance: `voltage_path`
+  raises and $Z_{PV}$ is NaN.
 - Lumped ports raise: feed a line with a line port, as the
   {doc}`topology tutorial <../tutorials/topology>` does.
 
 ## Per metre along z
 
-Each excited port is fed 1 W/m of mode power. S is a ratio of powers, the same
-as a slab's; a field is the field for 1 W/m, so a slab of thickness $h$ fed
-1 W relates to it by $E^{\mathrm{2D}} = \sqrt{h}\,E^{\mathrm{slab}}$
+Each excited port is fed 1 W/m. S is a ratio of powers, the same as a slab's;
+a slab of thickness $h$ fed 1 W has $E^{\mathrm{2D}} = \sqrt{h}\,E^{\mathrm{slab}}$
 ({py:obj}`gfem.conventions`, "2D models").
 
 ## Power and loss
 
-Measurements on a 2D field are per metre along z: power in W/m, energy in J/m,
-and region means are area means.
+Measurements on a 2D field are per metre along z: W/m, J/m, and area means.
 
 ```python
 x0 = -2e-6  # m, a cut across the input arm
@@ -121,7 +119,32 @@ p_in = gfem.power_flow(ez, lambda c: c[:, 0] < x0, model=bend)  # W/m
 p_abs = gfem.dissipated_power(ez, model=bend)  # W/m
 ```
 
-In a lossless model the absorbed power is zero up to round-off.
+A lossless model absorbs zero power up to round-off.
+
+## Eigenmodes
+
+{py:obj}`gfem.Eigenmode` on a 2D model needs a polarization and returns the
+resonances of the section:
+
+```python
+problem = gfem.Eigenmode(target=8e9, n_modes=2, polarization="Hz")  # Hz
+result = gfem.solve(cavity, problem)
+hz = result.h_field(0)  # H_z in A/m; Ez modes are read with e_field
+```
+
+Each mode carries 1 J/m of electric energy. An `Absorbing` wall can add a
+damped root of order $Q \sim 1$ whose frequency follows the mesh: it is no
+resonance.
+
+## Capacitance per metre
+
+{py:obj}`gfem.Electrostatic` on a 2D model gives the Maxwell matrix per metre
+along z:
+
+```python
+problem = gfem.Electrostatic(["top"], ground="bottom")
+c_per_m = gfem.solve(model, problem).capacitance[0, 0]  # F/m
+```
 
 ## Conductors in each polarization
 
@@ -144,8 +167,7 @@ An exterior line no boundary names is a PMC.
 ## Absorbing boundaries
 
 {py:obj}`gfem.Absorbing` works in both polarizations at first or second order;
-the second absorbs oblique waves better. A slab in Hz has no such gain, so a
-2D model in Hz is the better-closed problem.
+the second absorbs oblique waves better. A slab in Hz has no such gain.
 
 ## Designs and gradients
 
@@ -164,8 +186,8 @@ def material(rho):
     return gfem.MaterialField.interpolate(density, cladding, gold, scheme="index")
 ```
 
-- The solve samples the pixels' bilinear interpolation inside each triangle,
-  so a material edge between pixels is not rounded to whole triangles.
+- The solve samples the pixels' bilinear interpolation inside each triangle:
+  a material edge is not rounded to whole triangles.
 - `grid.to_elements(rho)` is bound to the grid, not one value per triangle:
   `np.asarray` of it raises. Plot `rho` on `grid.x` and `grid.y` with the 0.5
   contour as the material edge.
@@ -180,20 +202,20 @@ def material(rho):
 
 - **Port mode.** `PortMode(...).n_eff` matches the symmetric slab guide's
   closed form, as in the {doc}`bend tutorial <../tutorials/bend>`.
-- **Power balance.** Lossless: $|S_{11}|^2 + |S_{21}|^2 \le 1$, $S_{12} = S_{21}$.
-- **Element order.** `gfem.SolverOptions(order=3)` again; the change in S bounds
-  the discretization error.
-- **Slab.** In Ez the same plane as a slab gives the same S; in Hz expect a few
-  $10^{-3}$ ({doc}`../verification`).
+- **Power balance.** $|S_{11}|^2 + |S_{21}|^2 \le 1$, $S_{12} = S_{21}$.
+- **Element order.** Solve at `order=3`; the change in S bounds the error.
+- **Slab.** Ez gives the same S as a slab; Hz differs by a few $10^{-3}$.
 
 ## Limits
 
 A 2D model raises `NotImplementedError` for these, naming the alternative,
 most often the slab:
 
-- eigenmode, electrostatic, DC conduction and thermal problems;
+- DC conduction and thermal problems;
 - oblique incidence (`wave_vector=`), periodic pairs, Floquet ports;
 - lumped ports, conductor and impedance surfaces, sheet designs;
+- line wave ports in eigenmode solves; in them also permittivity laws,
+  second-order `Absorbing` lines, symmetry planes and mode-field gradients;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;

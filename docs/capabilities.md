@@ -14,9 +14,9 @@ feature also runs in 2D.
 | Problem | Result | 2D | 3D | Gradient | Page |
 |---|---|---|---|---|---|
 | {py:obj}`gfem.Driven` | S-parameters and fields over a uniform or adaptive sweep | Uniform or adaptive sweep, one polarization | Yes | Matrix | {doc}`recipes/frequency-sweep` |
-| {py:obj}`gfem.Eigenmode` | Resonant frequencies and Q nearest a target | No | Yes | Matrix | {doc}`recipes/eigenmode-gradient` |
+| {py:obj}`gfem.Eigenmode` | Resonant frequencies and Q nearest a target | One polarization; no line wave ports | Yes | Matrix | {doc}`recipes/eigenmode-gradient` |
 | {py:obj}`gfem.KerrDriven` | Self-consistent port waves and fields at each incident power: up and down ramps, turning points | $E_z$ on a 2D model, the vector $E$ on a 3D one (ungauged, no MPI), one port | No | Partial: not the middle branch or turning points | {doc}`recipes/kerr-ring-bistability` |
-| {py:obj}`gfem.Electrostatic` | Maxwell capacitance matrix | No | Yes | Matrix | {doc}`recipes/capacitance-gradient` |
+| {py:obj}`gfem.Electrostatic` | Maxwell capacitance matrix | Yes, F/m | Yes | Matrix | {doc}`recipes/capacitance-gradient` |
 | {py:obj}`gfem.DriftDiffusion` | Carriers, potential and terminal currents at DC bias; capacitance, conductance and admittance per length | Cross-section | n/a | Matrix | {doc}`recipes/depletion-phase-shifter` |
 | {py:obj}`gfem.PortMode` | $n_\mathrm{eff}$, $Z_{PV}$, group index, dispersion | Cross-section | n/a | Matrix; group index raises | {doc}`recipes/waveguide-dispersion` |
 | {py:func}`gfem.band_diagram` | Bands and {term}`band group velocity` | No | Yes | Band frequencies only | {doc}`recipes/periodic-cell` |
@@ -201,7 +201,7 @@ returning a wrong value:
 | **Designs at wave ports** | Renormalize S where a port meets a fixed line; eigenmode solves raise {py:obj}`gfem.PortGeometryError` | {doc}`recipes/port-mode-gradient` |
 | **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses line ports and a traced `mu_r`. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
 | **Group index and dispersion** | `PortMode` results only; not differentiable | {doc}`recipes/waveguide-dispersion` |
-| **2D models** | Normal incidence, one polarization; uniform driven sweep and piezo/mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
+| **2D models** | Normal incidence, one polarization; driven, eigenmode (no line wave ports), electrostatic, piezo and mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
 | **Dispersive materials** | One law, or three along the principal axes of a crystal (2D, Kerr, blends and refinement raise); a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process; on periodic models no lumped value or wave-port `q_port` | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
