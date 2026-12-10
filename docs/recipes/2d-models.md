@@ -168,6 +168,32 @@ An exterior line no boundary names is a PMC.
 {py:obj}`gfem.Absorbing` works in both polarizations at first or second order;
 the second absorbs oblique waves better.
 
+## Sources
+
+A scatterer in a homogeneous background, lit by a plane wave and a line
+dipole, needs an `Absorbing` line all round and no port:
+
+```python
+scatterer = gfem.Model(
+    mesh,
+    materials={"core": cladding, "cladding": cladding, "design": core},
+    boundaries=[gfem.Absorbing(n, order=2) for n in ("outer", "port1", "port2")],
+    background=cladding,
+)
+wave = gfem.PlaneWave("w", theta=np.pi / 2, phi=0.0, polarization="TM")
+dipole = gfem.ElectricDipole("d", position=(0.5e-6, 0.5e-6), moment=(0, 0, 1e-20))
+lit = gfem.Driven(
+    f0, excite=(), polarization="Ez", sources=[wave, dipole], keep_fields=True
+)
+result = gfem.solve(scatterer, lit)
+sca = result.e_field(f0, "w", part="scattered")  # E_z, V/m
+xs = gfem.cross_sections(result, "w", model=scatterer)  # widths, m
+p_line = result.emitted_power["d"]  # W/m
+```
+
+- `"TM"` is Ez with $E_z = -E_0$; `"TE"` is Hz. Moments are per metre along z.
+- See {doc}`incident-fields`, {doc}`point-dipoles` and {doc}`cross-sections`.
+
 ## Designs and gradients
 
 A design is written as on a 3D model ({doc}`robust-optimization`):
@@ -207,19 +233,20 @@ def material(rho):
 
 ## Limits
 
-A 2D model raises `NotImplementedError` for these, naming the alternative,
-most often the slab:
+A 2D model raises `NotImplementedError` for these, naming the alternative
+(most often the slab):
 
 - DC conduction and thermal problems;
-- oblique incidence (`wave_vector=`), periodic pairs, Floquet ports;
+- oblique incidence (`wave_vector=`), conical incidence, layered backgrounds,
+  periodic pairs, Floquet ports;
 - lumped ports, conductor and impedance surfaces, sheet designs;
 - line wave ports in eigenmode solves, and Hz mode-field gradients with a
   permittivity law or conductivity in the model;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;
-- participations, characteristic impedance, optical force and the heating
-  coupling to thermal problems (slab only);
+- participations, characteristic impedance, far fields, multipoles, optical
+  force and the heating coupling to thermal problems (slab only);
 - mesh refinement, error estimates, moved nodes (change the mesh in gmsh;
   {doc}`piezoelectric-gradient` takes node maps).
 

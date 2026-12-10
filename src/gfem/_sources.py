@@ -240,6 +240,12 @@ class PlaneWave:
     stack), :math:`\theta > \pi/2` down; a wave arriving 30° off the normal
     from above is ``theta=np.pi - np.radians(30)``.
 
+    On a 2D model (``Driven(polarization="Ez"|"Hz")``) the wave travels in
+    the plane: ``theta`` must be :math:`\pi/2` and ``phi`` is its direction.
+    ``"TM"`` is :math:`E_z = -E_0` and ``"TE"`` is :math:`H_z = E_0/\eta`,
+    with :math:`E_0` still in V/m; ``"RCP"``, ``"LCP"`` and a Jones pair that
+    mixes both are refused.
+
     Example:
         A wave travelling along +z with E along +x::
 
@@ -807,8 +813,11 @@ class IncidentField:
 
     The field must be a solution of Maxwell's equations in the background
     stack (``Model(background=...)``) at that frequency: gfem does not check
-    it. Its node-coordinate gradient (``jax.grad`` by ``mesh.nodes``)
-    differences the function at the concrete parameters: a fourth-order
+    it. On a 2D model it must also be uniform along :math:`z`, also unchecked:
+    the solve reads :math:`E_z` (``"Ez"``) or, through :math:`E`,
+    :math:`H_z` (``"Hz"``) at :math:`z = 0`. Its node-coordinate gradient
+    (``jax.grad`` by ``mesh.nodes``) differences the function at the concrete
+    parameters: a fourth-order
     central difference of step :math:`10^{-3}/k_{\max}` along each axis (12
     calls on the moment points), :math:`k_{\max}` the largest wavenumber of
     the background stack, so the function must be smooth at that scale.

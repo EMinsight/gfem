@@ -1958,6 +1958,10 @@ def cross_sections(
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same cross sections.
 
+    On a 2D model (``Ez`` or ``Hz``) the powers are per metre along
+    :math:`z`, W/m, over the intensity in W/m², so each cross section is a
+    width in m.
+
     Differentiable through the field: inside `jax.grad` the cross sections
     of a material design in the scatterer (a `gfem.MaterialField`) carry
     its gradient; the measurement reads no scatterer material, so no

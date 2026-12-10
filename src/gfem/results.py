@@ -3015,7 +3015,8 @@ class DrivenResult:
             into the port, in W. Read one with `port_wave`. Differentiable
             like S. ``None`` without sources or without ports.
         emitted_power: The time-averaged power each point dipole or
-            polarization source gives the field, W, ``(n_freq,)``, by source
+            polarization source gives the field, W (W/m for a line dipole
+            of a 2D model), ``(n_freq,)``, by source
             name (`gfem.conventions`, Point dipoles). Empty without them, or
             with ``Driven(source_fields=False)``. With symmetry planes
             (`gfem.SymmetryPlane`) it is the full device's: the source and
