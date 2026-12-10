@@ -102,6 +102,7 @@ recipes/symmetry-split
 recipes/multipoles
 recipes/point-dipoles
 recipes/line-and-surface-currents
+recipes/sources-on-a-periodic-cell
 ```
 
 ```{toctree}

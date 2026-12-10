@@ -282,3 +282,5 @@ Each rule is checked before factorization and names the face and the remedy.
   {py:obj}`gfem.IncidentField` is differenced there. Cross sections and
   multipoles still need background elements between a design and the
   truncation. Stack plane heights need a uniform sweep.
+
+A plane wave also lights a periodic cell: {doc}`sources-on-a-periodic-cell`.

@@ -256,8 +256,8 @@ class FixedAngleChildren:
         rule = self.rules.get(n)
         if rule is not None:
             return rule
-        # the child below drops the sources: a polarization source drives one
-        # frequency, so a sweep (several frequencies) never holds one
+        # a polarization source drives one frequency, so a sweep (several
+        # frequencies) never holds one; the other sources go to each child
         if any(isinstance(s, PolarizationSource) for s in parent.problem.sources):
             raise NotImplementedError(  # pragma: no cover - checked by Driven
                 "a fixed-angle sweep cannot take a PolarizationSource."
@@ -267,6 +267,8 @@ class FixedAngleChildren:
             [f],
             excite=tuple(parent.excite),
             keep_fields=n in parent.kept,
+            sources=parent.problem.sources,
+            source_fields=parent.problem.source_fields,
             wave_vector=parent.problem.wave_vector,
             wave_vector_frequency=parent.problem.wave_vector_frequency,
         )
@@ -353,7 +355,10 @@ class FixedAngleChildren:
 
         parent = self.parent
         solution = entry.fields["solution"]
-        width = len(parent.excite)
+        # a frequency's columns: the excited ports', then the sources'
+        width = len(parent.excite) + (
+            0 if not parent.problem.source_fields else len(parent.problem.sources)
+        )
         ct_e = cotangents.get("e_field")
         per_frequency = {
             name: np.asarray(cotangents[name])

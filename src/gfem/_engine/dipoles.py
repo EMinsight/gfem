@@ -104,6 +104,7 @@ from gfem._boundaries import (
     FloquetPort,
     Impedance,
     LumpedPort,
+    Periodic,
     WavePort,
     surfaces_of,
 )
@@ -801,6 +802,13 @@ def _check_dipoles(
                 "has no emitted power there. Move it into the physical region."
             )
         face = _on_face(mesh, holders, points[k], faces)
+        if face is not None and face.startswith("periodic face"):
+            raise ValueError(
+                f"{_label(source)} lies on the {face}, the seam of a gfem.Periodic "
+                "pair: its load would sit on one side of the seam. Shift the cell "
+                "(move the pair's faces) so the dipole lies inside it, or move the "
+                "dipole off the face."
+            )
         if face is not None:
             raise ValueError(
                 f"{_label(source)} lies on the {face}; a dipole needs a position "
@@ -1102,7 +1110,16 @@ def _check_current(
     mesh = model.mesh
     check_current_values(source)
     check_current_planes(source, model)
-    located, share = current_points(mesh, layout, source)
+    try:
+        located, share = current_points(mesh, layout, source)
+    except ValueError as err:
+        if not model.periodic_translations:
+            raise
+        # a source across a seam lies in no single copy of the cell
+        raise ValueError(
+            f"{err} If the source crosses a periodic face, shift the cell so the "
+            "whole source lies inside it."
+        ) from None
     names = mesh._region_names()  # noqa: SLF001
     tags = mesh._topology.volume_tags  # noqa: SLF001
     pml = set(model.pml.regions) if model.pml is not None else set()
@@ -1253,6 +1270,7 @@ def _kind(item: Any) -> str | None:
         LumpedPort: "lumped port",
         WavePort: "wave port",
         FloquetPort: "Floquet port",
+        Periodic: "periodic",
     }
     for cls, name in kinds.items():
         if isinstance(item, cls):
@@ -1329,8 +1347,22 @@ def point_loads(
     *,
     dof_layout: DofLayout | None = None,
     comm: Any = None,
+    expansion: Any = None,
 ) -> PointLoads:
-    """The sources' `PointLoads` on ``space`` (the fields' space, ``layout``).
+    r"""The sources' `PointLoads` on ``space`` (the fields' space, ``layout``).
+
+    On a periodic cell (``expansion`` given) the points read the unpaired
+    space, where the probes number their DOFs, and the load is carried to the
+    solve space by :math:`\mathsf{P}^H` of the Bloch-phased expansion
+    :math:`\mathsf{P}`: the test functions of the phased space are
+    :math:`\overline{\mathsf{P}}y`, not :math:`\mathsf{P}y`, as for
+    `gfem._engine.volume_loads`. An array element at the lattice vector
+    :math:`R` then carries the moment :math:`p\,e^{-i k\cdot R}`. Truncating
+    the unpaired numbering instead would read other DOFs.
+
+    Args:
+        expansion: The solve operator's `Expansion`, or ``None`` off a periodic
+            cell.
 
     Raises:
         ValueError: See `check_positions`.
@@ -1362,7 +1394,11 @@ def point_loads(
     )
     vectors = (points @ assign).tocsr()
     free = free_mask(space.FreeDofs(), space.ndof)
-    vectors = (scipy.sparse.diags(free.astype(float)) @ vectors[: space.ndof]).tocsc()
+    if expansion is None:
+        vectors = vectors[: space.ndof]
+    else:
+        vectors = scipy.sparse.csr_matrix(expansion.matrix).conj().T @ vectors
+    vectors = (scipy.sparse.diags(free.astype(float)) @ vectors).tocsc()
     rim = [
         (k, *current_rim(model.mesh, layout, s, comm))
         for k, s in enumerate(sources)
