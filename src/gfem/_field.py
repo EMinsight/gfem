@@ -492,9 +492,13 @@ class Field:
             ) from None
         return pyvista.from_meshio(self.to_meshio(unfold=unfold))
 
-    def _sampled(self, unfold: bool) -> Any:
-        """The engine's sample, with the images of the symmetry planes if ``unfold``."""
-        sampled = _engine().sample(self)
+    def _sampled(self, unfold: bool, subdivisions: int | None = None) -> Any:
+        """The engine's sample, with the images of the symmetry planes if ``unfold``.
+
+        ``subdivisions`` is the number of cuts of each element edge (None: the
+        exporter's rule).
+        """
+        sampled = _engine().sample(self, subdivisions)
         if not unfold:
             return sampled
         planes = _symmetry.sorted_planes(tuple(p for p, _ in self._symmetry_planes))

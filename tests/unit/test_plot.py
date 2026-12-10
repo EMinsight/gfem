@@ -608,16 +608,12 @@ def test_field_and_arrows_reject_non_samples():
         def __init__(self):
             pass
 
-    assert _message(lambda: gfem.plot.field(FakeField()), TypeError) == (
-        "gfem.plot.field draws a FieldSample; sample the field first: "
-        "gfem.sample(field, x=..., y=..., z=...)"
-    )
     assert _message(lambda: gfem.plot.arrows(FakeField()), TypeError) == (
         "gfem.plot.arrows draws a FieldSample; sample the field first: "
         "gfem.sample(field, x=..., y=..., z=...)"
     )
     assert _message(lambda: gfem.plot.field(np.ones(3)), TypeError) == (
-        "gfem.plot.field draws a FieldSample, not ndarray"
+        "gfem.plot.field draws a FieldSample, a Field or a RecoveredField, not ndarray"
     )
 
 

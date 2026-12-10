@@ -19,6 +19,7 @@ from gfem.plot._scene import SCENES, glyphs_at
 
 if TYPE_CHECKING:
     import pyvista
+    from matplotlib.collections import TriMesh
     from matplotlib.image import AxesImage
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
@@ -65,7 +66,9 @@ class _Loop(FuncAnimation):
 
 @overload
 def loop(
-    *artists: AxesImage | Line2D | Quiver, frames: int = 32, interval: float = 62.5
+    *artists: AxesImage | Line2D | Quiver | TriMesh,
+    frames: int = 32,
+    interval: float = 62.5,
 ) -> FuncAnimation: ...
 @overload
 def loop(
@@ -96,10 +99,11 @@ def loop(
     or a movie with ``save``. Colour limits and arrow scale stay fixed.
 
     Args:
-        *artists: Artists returned by `gfem.plot.field` (a signed complex map or
-            curve) or `gfem.plot.arrows` (a complex sample); or actors returned
-            by `gfem.plot.field3d` (a complex signed field) or
-            `gfem.plot.arrows3d` (a complex field), never both kinds.
+        *artists: Artists returned by `gfem.plot.field` (a signed complex map, a
+            map of a field on its mesh, or a curve) or `gfem.plot.arrows` (a
+            complex sample); or actors returned by `gfem.plot.field3d` (a complex
+            signed field) or `gfem.plot.arrows3d` (a complex field), never both
+            kinds.
         frames: Frames per period, at least 2.
         interval: Milliseconds between frames; the default 62.5 is 16 frames
             per second, a 2 s period with 32 frames.

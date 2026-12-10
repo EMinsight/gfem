@@ -1,0 +1,67 @@
+{
+ "figure": "2d-models",
+ "format": "png",
+ "size_px": [
+  600,
+  307
+ ],
+ "alt": "The real part of E_z of the bend, drawn on the triangles of its mesh as a smooth map in V/m: a standing pattern of red and blue lobes at the left port and curved wavefronts spreading to the right across the plane",
+ "axes": [
+  {
+   "x": "x (\u00b5m)",
+   "y": "y (\u00b5m)"
+  },
+  {
+   "x": null,
+   "y": "Re Ez (V/m)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96"
+  ],
+  "dark": [
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [
+   "gfem_signed"
+  ],
+  "dark": [
+   "gfem_signed_dark"
+  ]
+ },
+ "fields": [
+  {
+   "kind": "signed",
+   "vmin": -37658.21313629887,
+   "vmax": 37658.21313629887,
+   "norm": "linear",
+   "data_max": 37658.21313629887,
+   "complex": true,
+   "decades_span": null,
+   "floor": null,
+   "label": "Re Ez (V/m)",
+   "drawn_vmin": -37658.21313629887,
+   "drawn_vmax": 37658.21313629887
+  }
+ ],
+ "vectors": [],
+ "media": [],
+ "sources": {
+  "code": "e819b9fcfd6cffdbcfad184d26fcc8ca6237ae3a41be1f22e95ec6e50b8ed20b",
+  "draw": null,
+  "script": "494f686e58d757c4c97f54ff5715dd2da3dc291547a6fd719f374fe043a31dae",
+  "files": {
+   "docs/tutorials/data/bend2d.msh": "ecd5e22643b61ec7a7ec5a689e917ddc14ee3a6985f1c55fa7546b5da86fd157"
+  }
+ }
+}

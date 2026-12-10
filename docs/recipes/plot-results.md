@@ -1,7 +1,7 @@
 # Plot fields and spectra
 
-Sample a solved field on a line or a plane, draw it in gfem's colours, plot S
-against frequency, draw it in 3D and animate it over one period. The device is the line of {doc}`solve-a-device`.
+Sample a solved field on a line or a plane, draw it, plot S against frequency,
+in 3D, and animate it over one period. The device is the line of {doc}`solve-a-device`.
 
 ```bash
 pip install "gfem[plot]"
@@ -10,6 +10,7 @@ pip install "gfem[plot]"
 | To | Write |
 | --- | --- |
 | a plane or line of a field | `gfem.sample(e, x=..., y=..., z=...)` |
+| a 2D mesh's field | `gfem.plot.field(ez, ax=ax)` |
 | a map, a curve | `gfem.plot.field(sample, ax=ax)` |
 | in-plane vectors | `gfem.plot.arrows(sample, ax=ax)` |
 | S against frequency | `gfem.plot.spectrum(s, ax=ax)` |
@@ -189,7 +190,7 @@ colour.
 
 `gfem.plot.loop` animates artists drawn from a complex sample over one period,
 $\mathrm{Re}(F e^{i(\phi_0 + 2\pi k/n)})$ for $k < n$ frames, at fixed limits.
-Frame 0 is the static figure and 32 frames is the default.
+Frame 0 is the static figure; 32 frames is the default.
 
 ```python
 fig, ax = plt.subplots(layout="constrained")

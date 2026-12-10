@@ -28,6 +28,9 @@ Example::
         gfem.plot.spectrum(result.s, ax=bottom, wavelength=True)
     gfem.plot.loop(image).save("ey.mp4")
 
+A `gfem.Field` or `gfem.RecoveredField` of a 2D mesh is drawn on its mesh by
+``field`` itself, with ``component=``, ``regions=`` and ``subdivisions=``.
+
 A field is also drawn in 3D on a pyvista plotter, its outer surface or a cut plane
 with `field3d`, arrows on a plane with `arrows3d`, in the light or dark scene
 theme of `theme`; `loop` saves a scene over one period as a GIF or movie::

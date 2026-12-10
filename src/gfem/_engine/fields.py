@@ -620,14 +620,22 @@ def _orient(points: np.ndarray, cells: np.ndarray) -> np.ndarray:
 
 
 def sample(
-    field: Field,
+    field: Field, subdivisions: int | None = None
 ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]] | None:
-    """The field at the vertices of its support's tetrahedra cut ``order`` times.
+    r"""The field at the vertices of its support's tetrahedra cut ``order`` times.
 
     On a 2D mesh, of its support's triangles, the points at z = 0.
 
     Across ranks this is collective: each rank samples its own tetrahedra, and rank 0
     gets them in one process's order, the others ``None``.
+
+    A vector field of a 2D mesh is read as its two in-plane components and a zero
+    third column.
+
+    Args:
+        field: The field to sample.
+        subdivisions: Cuts :math:`n` of each element edge; ``None`` is
+            :math:`\max(p, 2 \text{ if curved else } 1)` for order :math:`p`.
 
     Returns:
         ``(points (N, 3) in m, cells (M, dim + 1), point_data, cell_data)``;
@@ -645,7 +653,11 @@ def sample(
             mesh, field.support, excluded, field.space, field.order, comm=comm
         )[0]
     _check_size(field, fes, width)
-    n = max(field.order, 2 if mesh.curved else 1)
+    n = (
+        max(field.order, 2 if mesh.curved else 1)
+        if subdivisions is None
+        else subdivisions
+    )
     flat = mesh.dim == 2
     ref, sub = _triangle_lattice(n) if flat else _lattice(n)
     rule = ngs.IntegrationRule([tuple(p) for p in ref], [0.0] * len(ref))
@@ -665,7 +677,7 @@ def sample(
 
     coefficients = np.asarray(field.coefficients)[: fes.ndof]
     factor = built.scale ** LENGTH_POWER[field.space]
-    components = 3 if field.space in ("hcurl", "hdiv") else 1
+    components = mesh.dim if field.space in ("hcurl", "hdiv") else 1
     parts = (
         {f"{field.quantity}_real": coefficients.real}
         | {f"{field.quantity}_imag": coefficients.imag}
@@ -677,7 +689,11 @@ def sample(
     for name, values in parts.items():
         gf.vec.FV().NumPy()[:] = values
         sampled = np.asarray(gf(mips)).reshape(-1, components) * factor
-        point_data[name] = sampled[:, 0] if components == 1 else sampled
+        if components == 1:
+            point_data[name] = sampled[:, 0]
+        else:
+            # a 2D mesh's vector has no z component
+            point_data[name] = np.pad(sampled, ((0, 0), (0, 3 - components)))
     if comm is not None:
         gathered = _gather_sample(comm, mesh, tet, {"points": xyz, **point_data})
         if gathered is None:

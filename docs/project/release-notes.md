@@ -27,6 +27,7 @@ Periodic surfaces:
 
 Results and files:
 
+- **Fields on a 2D mesh.** `gfem.plot.field` draws a `Field` or `Field.recovered()` of a 2D model on its mesh, interface jumps kept ({doc}`../recipes/2d-models`).
 - **Static electric field from a potential.** `gfem.Field.e` gives the electric
   field of an electrostatic potential, exact on the mesh, NaN inside excluded
   metal, and traceable by `jax.grad` and `jax.jit` ({doc}`../tutorials/modulator`).
