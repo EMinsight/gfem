@@ -1110,8 +1110,16 @@ def _check_law_frequencies(
 _MU_ZERO = 1000 * np.finfo(float).eps
 
 
-def _check_mu_frequencies(frequencies: list[float], regions: list[MuLawRegion]) -> None:
-    """`check_frequencies` on the concrete permeability-law regions ``regions``."""
+def _check_mu_frequencies(
+    frequencies: list[float],
+    regions: list[MuLawRegion],
+    what: str = "Driven frequency",
+) -> None:
+    """`check_frequencies` on the concrete permeability-law regions ``regions``.
+
+    ``what`` names the frequency in the messages (a driven frequency, or an
+    eigenmode's target or mode).
+    """
     for f in frequencies:
         for mlr in regions:
             law = mlr.law
@@ -1125,7 +1133,7 @@ def _check_mu_frequencies(frequencies: list[float], regions: list[MuLawRegion]) 
                     finite = False
                 if not finite:
                     raise ValueError(
-                        f"Driven frequency {f:g} Hz lies on the resonance of "
+                        f"{what} {f:g} Hz lies on the resonance of "
                         f"law.terms[{index}] ({type(term).__name__}, damping = "
                         f"{float(getattr(term, 'damping', 0.0)):g} Hz) of the "
                         f"permeability law of {mlr.where}: its "
@@ -1137,7 +1145,7 @@ def _check_mu_frequencies(frequencies: list[float], regions: list[MuLawRegion]) 
             mu = float(law.mu_inf) + chi
             if abs(mu) <= _MU_ZERO * scale:
                 raise ValueError(
-                    f"Driven frequency {f:g} Hz is a zero of the permeability "
+                    f"{what} {f:g} Hz is a zero of the permeability "
                     f"law of {mlr.where} (mu = {mu:.3g}): its inverse, the "
                     "curl-curl coefficient, is infinite there. Give the law a "
                     "damping (a lossy law has no zero on the real axis), or "
@@ -1469,6 +1477,12 @@ def check_band(model: Model, frequency: float, what: str) -> None:
     regions = law_regions(model)
     omega = _TWO_PI * frequency
     k0 = omega / 299792458.0
+    # a zero of a lossless permeability law makes its inverse infinite
+    _check_mu_frequencies(
+        [frequency],
+        [m for m in mu_law_regions(model) if not is_traced(m.law)],
+        f"Eigenmode's {what}",
+    )
     _check_mu_band(model, frequency, what)
     for lr in regions:
         h = _longest_edges(model, [lr]).get(lr.region)

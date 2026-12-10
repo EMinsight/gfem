@@ -29,6 +29,7 @@ from gfem._materials import (
     _TENSOR_TOL,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     _is_law_tuple,
     lossy_permittivity,
@@ -718,8 +719,10 @@ def _material_coupling(material: Material, n: int):
     """The first tensor of ``material`` with a $T_{nt}$ term: ``(name, (n, t))``."""
     if material.axes is None:
         return None
+    # a permeability law is a scalar, isotropic: it never couples
+    mu_r = 1.0 if isinstance(material.mu_r, PermeabilityLaw) else material.mu_r
     tensors = {
-        "permeability": principal_tensor(material.mu_r, material.axes),
+        "permeability": principal_tensor(mu_r, material.axes),
         "conductivity": principal_tensor(material.conductivity, material.axes),
     }
     if _is_law_tuple(material.eps_r):

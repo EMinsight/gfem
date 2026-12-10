@@ -210,7 +210,9 @@ def element_axes(model: Model) -> np.ndarray:
     return out
 
 
-def principal_values(model: Model, name: str) -> np.ndarray:
+def principal_values(
+    model: Model, name: str, *, mu_law: float | None = None
+) -> np.ndarray:
     """Property ``name`` per tetrahedron and principal axis, ``(n, 3)``.
 
     The values of the `MaterialField` with `axes` each tetrahedron lies in,
@@ -219,9 +221,10 @@ def principal_values(model: Model, name: str) -> np.ndarray:
     with principal values of ``name`` or a permittivity law
     (`element_values`): a placeholder for a reader of the fields'
     tetrahedra only. A region holding a permeability law is refused for
-    ``name="mu_r"``, never given the placeholder.
+    ``name="mu_r"``, unless the caller passes ``mu_law``, the placeholder
+    `element_values` gives a permeability law's tetrahedra.
     """
-    scalar = element_values(model, name, per_axis=1.0, law=1.0)
+    scalar = element_values(model, name, per_axis=1.0, law=1.0, mu_law=mu_law)
     fields = _per_axis_fields(model)
     values = {r: np.asarray(field_principal_values(f, name)) for r, f in fields.items()}
     dtype = np.result_type(scalar, *values.values())

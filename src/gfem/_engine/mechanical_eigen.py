@@ -422,6 +422,11 @@ class MechanicalEigenmodeRule:
                 "a permittivity law's parameters are not design inputs of a "
                 "MechanicalEigenmode solve"
             )
+        if kind[0] == "mu_law":
+            return (
+                "a permeability law's parameters are not design inputs of a "
+                "MechanicalEigenmode solve"
+            )
         return None
 
     def nondifferentiable_output(self, name: str) -> str:

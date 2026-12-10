@@ -1119,7 +1119,7 @@ def absorbing_coefficients(
     e = np.real(
         element_values(model, "eps_r", per_axis=1.0, law=1.0) * (1.0 - 1j * tan)
     )
-    m = np.real(element_values(model, "mu_r", per_axis=1.0))
+    m = np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))
     values = np.stack([_absorbing(e, m, 1), _absorbing(e, m, 2)], axis=1)
     out = np.zeros((len(owner), 2))
     ok = owner >= 0
@@ -1135,7 +1135,7 @@ def absorbing_coefficients(
     if not tensor.any():
         return first, curl
     eps = _tensors(np.real(dispersion.high_frequency_eps(model)))
-    mu = _tensors(np.real(element_tensors(model, "mu_r")))
+    mu = _tensors(np.real(element_tensors(model, "mu_r", mu_law=1.0)))
     normals = _face_normals(mesh)
     y = first[:, None, None] * np.eye(3)
     for surface in surfaces:
@@ -1299,7 +1299,9 @@ def _law_absorbing_pieces(
     """
     surfaces, second, owner = absorbing
     scale = built.scale
-    m = np.real(element_values(model, "mu_r", per_axis=1.0))[np.maximum(owner, 0)]
+    m = np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))[
+        np.maximum(owner, 0)
+    ]
     first_owner = _owned(model, surfaces, owner, faces)
     mesh = model.mesh
     on_second = np.isin(mesh.triangle_tags, [mesh.region(s).tag for s in second])
@@ -1463,7 +1465,7 @@ def absorbing_derivatives(
         e = np.real(
             element_values(model, "eps_r", per_axis=1.0, law=1.0) * _loss(model)
         )
-        return e, np.real(element_values(model, "mu_r", per_axis=1.0))
+        return e, np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))
 
     def by_e() -> np.ndarray:
         e, m = em()
@@ -1518,7 +1520,7 @@ def _absorbing_axis_derivatives(
         eps = principal_values(model, "eps_r")
         tan = np.real(principal_values(model, "tan_delta"))
         e = np.real(eps * (1.0 - 1j * tan))[behind]
-        m = np.real(principal_values(model, "mu_r"))[behind]
+        m = np.real(principal_values(model, "mu_r", mu_law=1.0))[behind]
         by_e, by_m = anisotropy.admittance_derivatives(
             e,
             m,
@@ -1837,7 +1839,7 @@ def wave_port_coefficients(model: Model, surface: str) -> np.ndarray:
     mesh = model.mesh
     owner = face_owner(model)
     on = mesh.triangle_tags == mesh.region(surface).tag
-    mu = element_tensors(model, "mu_r")
+    mu = element_tensors(model, "mu_r", mu_law=1.0)
     tensor = on & (owner >= 0) & anisotropic_elements(model)[np.maximum(owner, 0)]
     scalar = mu if mu.ndim == 1 else mu[:, 0, 0]
     values = np.zeros(len(owner), np.result_type(mu, float))
