@@ -205,6 +205,7 @@ USER_TERMS = (
     "Loss budget",
     "Dispersive material",
     "Permittivity law",
+    "Permeability law",
     "Dispersion term",
     "Static permittivity",
     "Energy permittivity",

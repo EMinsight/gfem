@@ -1500,6 +1500,12 @@ Permittivity law
   permittivity $\varepsilon_\infty$ plus a sum of {term}`dispersion terms <dispersion term>`
   (`gfem.PermittivityLaw`), given as a `Material`'s `eps_r`. See {doc}`recipes/fit-measured-data`.
 
+Permeability law
+  A relative permeability that depends on frequency: a high-frequency
+  permeability $\mu_\infty$ plus a sum of {term}`dispersion terms <dispersion term>`
+  (`gfem.PermeabilityLaw`), given as a `Material`'s scalar `mu_r`, as for a
+  ferrite or a split-ring medium. See {doc}`recipes/dispersive-materials`.
+
 Dispersion term
   One Drude, Lorentz, Debye or Djordjevic-Sarkar contribution to a
   {term}`permittivity law`, passive by its own parameter bounds. See {doc}`recipes/dispersive-materials`.
