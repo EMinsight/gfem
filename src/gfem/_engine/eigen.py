@@ -49,6 +49,7 @@ from gfem._engine.cache import discretization
 from gfem._engine.coefficients import (
     coefficient,
     element_tensors,
+    element_values,
     principal_permittivity,
 )
 from gfem._engine.domain import (
@@ -88,6 +89,7 @@ __all__ = [
     "eigen_ports",
     "element_energy",
     "energy_parts",
+    "energy_parts_hz",
     "floquet_eigen_ports",
     "law_axis_scale",
     "law_scale",
@@ -631,7 +633,7 @@ def law_axis_scale(
     entries = [lr for lr in dispersion.law_regions(model) if lr.axis is not None]
     if not entries:
         return None
-    out = np.ones((len(model.mesh.tetrahedra), 3))
+    out = np.ones((len(model.mesh.volume_elements), 3))
     for lr in entries:
         out[model.mesh.elements(lr.region), lr.axis] = weight(lr.law, omega) / float(
             lr.law.eps_inf
@@ -645,7 +647,7 @@ def tensor_law_tetrahedra(model: Model) -> np.ndarray:
     The membership is structural (a law axis is there), whatever the factors
     of `law_axis_scale` happen to be.
     """
-    out = np.zeros(len(model.mesh.tetrahedra), bool)
+    out = np.zeros(len(model.mesh.volume_elements), bool)
     for lr in dispersion.law_regions(model):
         if lr.axis is not None:
             out[model.mesh.elements(lr.region)] = True
@@ -655,7 +657,7 @@ def tensor_law_tetrahedra(model: Model) -> np.ndarray:
 def scale_per_tetrahedron(model: Model, factors: dict[str, float]) -> np.ndarray:
     """`law_scale`'s ``factors`` per tetrahedron (gfem order), 1 elsewhere."""
     mesh = model.mesh
-    out = np.ones(len(mesh.tetrahedra))
+    out = np.ones(len(mesh.volume_elements))
     for region, factor in factors.items():
         out[mesh.elements(region)] = factor
     return out
@@ -980,13 +982,17 @@ class EnergyPart:
         self._op = op
         self._form: ngs.BilinearForm | None = None
 
+    def _integrand(self, u: Any, v: Any) -> Any:
+        """The form's integrand on the test and trial functions."""
+        return (self.coefficient * u) * v
+
     def apply(self, x: np.ndarray) -> np.ndarray:
         """``A x`` of the part's form (file units), matrix-free."""
         space = self._op.space
         if self._form is None:
             u, v = space.TnT()
             form = ngs.BilinearForm(space, symmetric=True, nonassemble=True)
-            form += (self.coefficient * u) * v * quadrature.dx(self._op.order)
+            form += self._integrand(u, v) * quadrature.dx(self._op.order)
             self._form = form
         source = ngs.GridFunction(space).vec
         target = source.CreateVector()
@@ -995,6 +1001,75 @@ class EnergyPart:
         (self._op.layout or ONE_PROCESS).mark_state(source)
         self._form.Apply(source, target)
         return target.FV().NumPy().copy()
+
+
+class GradientEnergyPart(EnergyPart):
+    r"""One part of a 2D Hz electric energy: :math:`\int C\,\nabla u\cdot\nabla v`.
+
+    The electric field of an :math:`H_z` mode is
+    :math:`\nabla H_z\times\hat z/(\mathrm i\omega\varepsilon_0\varepsilon)`, so
+    its energy is a gradient form of :math:`\operatorname{Re}\varepsilon_c /
+    |\varepsilon_c|^2` (a loss tangent included, no conductivity) over
+    :math:`2\varepsilon_0\omega^2`. ``values`` is that ratio on the part's
+    triangles, zero elsewhere; the factor of :math:`\omega` is the caller's.
+
+    Attributes:
+        slope: :math:`\mathrm d C/\mathrm d\operatorname{Re}\varepsilon_r` per
+            triangle (gfem order), zero off the part.
+    """
+
+    def __init__(
+        self,
+        op: DrivenOperator,
+        values: np.ndarray,
+        elements: np.ndarray,
+        slope: np.ndarray,
+    ) -> None:
+        super().__init__(op, values, elements)
+        self.slope = slope
+
+    def _integrand(self, u: Any, v: Any) -> Any:
+        return (self.coefficient * ngs.grad(u)) * ngs.grad(v)
+
+
+def energy_parts_hz(
+    model: Model, op: DrivenOperator, regions: tuple[str, ...]
+) -> tuple[list[EnergyPart], list[EnergyPart]]:
+    r"""The 2D Hz mode energy's gradient parts per region, and its phase parts.
+
+    The electric energy of an :math:`H_z` mode is
+    :math:`\sum_r \int_r C\,|\nabla H_z|^2/(2\varepsilon_0\omega^2)` with
+    :math:`C = \operatorname{Re}\varepsilon_c/|\varepsilon_c|^2 =
+    1/(\varepsilon_r(1 + \tan^2\delta))` (`GradientEnergyPart`); the phase
+    rule of the mode is the form :math:`\int\operatorname{Re}\mu_r\,u v`
+    (`EnergyPart`), which has no permittivity in it.
+    """
+    mesh = model.mesh
+    # The factor reads the real permittivity and the loss tangent only. A law
+    # region's weight is eps_W / |eps(omega)|^2, not what the law=1.0
+    # placeholder gives, and an imaginary eps_r changes |eps_c|: the 2D rule
+    # refuses the mode-field gradients of both. The omega gradient of such a
+    # model still builds these parts and reads them under a zero cotangent,
+    # so no assertion can stand here.
+    eps = np.real(element_values(model, "eps_r", law=1.0))
+    tan = np.real(element_values(model, "tan_delta"))
+    mu = np.real(element_values(model, "mu_r"))
+    ratio = 1.0 / (eps * (1.0 + tan**2))
+    slope = -ratio / eps
+    energy, phase = [], []
+    for region in regions:
+        inside = np.zeros(len(mesh.volume_elements), dtype=bool)
+        inside[mesh.elements(region)] = True
+        energy.append(
+            GradientEnergyPart(
+                op,
+                np.where(inside, ratio, 0.0),
+                inside,
+                np.where(inside, slope, 0.0),
+            )
+        )
+        phase.append(EnergyPart(op, np.where(inside, mu, 0.0), inside))
+    return energy, phase
 
 
 def energy_parts(
@@ -1015,7 +1090,7 @@ def energy_parts(
     eps = real_eps(model)
 
     def members(region: str) -> np.ndarray:
-        inside = np.zeros(len(mesh.tetrahedra), dtype=bool)
+        inside = np.zeros(len(mesh.volume_elements), dtype=bool)
         inside[mesh.elements(region)] = True
         return inside
 

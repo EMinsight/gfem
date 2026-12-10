@@ -100,20 +100,25 @@ class ElectrostaticResult:
     stands for (`gfem.Mesh.section_thickness`): read
     `capacitance_per_length` rather than `capacitance`.
 
+    On a 2D mesh the values are per metre along z: `capacitance` is in F/m
+    and `energy` in J/m, under the same names, and `capacitance_per_length`
+    is `capacitance`. `potential` stays in volts.
+
     Attributes:
-        capacitance: The Maxwell capacitance matrix in farads, shape
+        capacitance: The Maxwell capacitance matrix in farads (F/m on a 2D
+            mesh), shape
             ``(n_terminals, n_terminals)``, rows and columns in `terminals`
             order: ``capacitance[i, j]`` is the charge on terminal ``i`` in
             excitation ``j``. The diagonal is positive and the off-diagonal
             entries are negative or zero.
         terminals: The terminal names (static labels).
-        energy: Electric energy in joules stored in each volume region of
-            the solve domain, by region name: an ``(n_terminals,)`` array,
-            entry ``i`` for excitation ``i`` at 1 V. Excluded volumes are
-            left out. Summed over the regions, excitation ``i`` stores
-            ``capacitance[i, i] / 2``. Differentiable with respect to
-            ``eps_r`` and the mesh nodes, at the cost of one adjoint solve
-            for all terminals together.
+        energy: Electric energy in joules (J/m on a 2D mesh) stored in each
+            volume region of the solve domain, by region name: an
+            ``(n_terminals,)`` array, entry ``i`` for excitation ``i`` at 1 V.
+            Excluded volumes are left out. Summed over the regions,
+            excitation ``i`` stores ``capacitance[i, i] / 2``. Differentiable
+            with respect to ``eps_r`` and the mesh nodes, at the cost of one
+            adjoint solve for all terminals together.
         potential: The potential of each terminal's solve, a `Field` by
             terminal name (in `terminals` order): 1 V on that terminal, 0 V on
             every other terminal and the ground. Quantity ``"V"``, in volts,
@@ -131,6 +136,8 @@ class ElectrostaticResult:
     _fixed: tuple[str, ...] = ()
     #: The slab thickness in m of a cross-section mesh, else ``None``.
     _thickness: float | None = None
+    #: Whether the mesh is 2D, its values per metre along z.
+    _section: bool = False
 
     def __post_init__(self) -> None:
         """Hold the potentials as a read-only, ordered mapping."""
@@ -174,11 +181,13 @@ class ElectrostaticResult:
         """`capacitance` per unit length along a cross-section, in F/m.
 
         Electrodes of length L have the Maxwell matrix
-        ``capacitance_per_length * L``.
+        ``capacitance_per_length * L``. On a 2D mesh it is `capacitance`.
 
         Raises:
-            ValueError: The result was not solved on a cross-section mesh.
+            ValueError: The result was solved on a 3D mesh.
         """
+        if self._section:
+            return self.capacitance
         if self._thickness is None:
             raise _not_a_section(
                 "ElectrostaticResult", "capacitance_per_length", "capacitance"
@@ -196,10 +205,11 @@ class ElectrostaticResult:
     def to_xarray(self) -> xarray.Dataset:
         """The capacitance matrix and region energies as an `xarray.Dataset`.
 
-        ``capacitance`` (F, the slab's on a cross-section) has dimensions
-        ``("terminal", "excitation")``, both labelled by `terminals`, and so
-        has ``capacitance_per_length`` (F/m) on a cross-section; ``energy``
-        (J), when present, has ``("region", "excitation")``. Needs the
+        ``capacitance`` (F, the slab's on a cross-section; F/m on a 2D mesh)
+        has dimensions ``("terminal", "excitation")``, both labelled by
+        `terminals`, and so has ``capacitance_per_length`` (F/m) on a
+        cross-section or a 2D mesh; ``energy`` (J, or J/m on a 2D mesh), when
+        present, has ``("region", "excitation")``. Needs the
         ``xarray`` extra: ``pip install "gfem[xarray]"``.
 
         Raises:
@@ -207,10 +217,15 @@ class ElectrostaticResult:
             TypeError: The result holds JAX tracers.
         """
         xr = _xarray(self)
+        per_metre = self._section
         data = {
-            "capacitance": _variable(("terminal", "excitation"), self.capacitance, "F")
+            "capacitance": _variable(
+                ("terminal", "excitation"),
+                self.capacitance,
+                "F/m" if per_metre else "F",
+            )
         }
-        if self._thickness is not None:
+        if per_metre or self._thickness is not None:
             data["capacitance_per_length"] = _variable(
                 ("terminal", "excitation"), self.capacitance_per_length, "F/m"
             )
@@ -220,7 +235,9 @@ class ElectrostaticResult:
         }
         if self.energy:
             data["energy"] = _variable(
-                ("region", "excitation"), list(self.energy.values()), "J"
+                ("region", "excitation"),
+                list(self.energy.values()),
+                "J/m" if per_metre else "J",
             )
             coords["region"] = list(self.energy)
         return xr.Dataset(data, coords=coords)
@@ -239,6 +256,9 @@ class ElectrostaticResult:
             )
 
         head = f"ElectrostaticResult(terminals={list(self.terminals)}, "
+        if self._section:
+            # pF/m from F/m
+            return f"{head}capacitance per length in pF/m:\n{rows(c * 1e-3)})"
         if self._thickness is None:
             return f"{head}capacitance in fF:\n{rows(c)})"
         # pF/m from fF: 1e-3 for the unit, over the thickness in m
@@ -3787,7 +3807,10 @@ class EigenmodeResult:
             :math:`\int D \cdot E \, dV` real and positive. On a model with
             symmetry planes (`gfem.SymmetryPlane`) the 1 J is the full
             device's: the meshed part holds :math:`2^{-n}` J for :math:`n`
-            planes, its images the rest.
+            planes, its images the rest. On a 2D mesh a mode of the Ez
+            polarization is the scalar :math:`E_z` instead, quantity
+            ``"Ez"``, in V/m, in H1 of the solve order (see below), and
+            `h_fields` is empty.
         materials: The model's materials the modes were solved with, by
             volume region (`Material` or `MaterialField`). Measurements
             that need the media around a surface read them
@@ -3833,6 +3856,27 @@ class EigenmodeResult:
             Not differentiable: a gradient through it raises
             `gfem.NonDifferentiableError`. The group index is
             :math:`c / |v_g|`.
+        h_fields: The mode fields of a 2D mesh's Hz solve
+            (``Eigenmode(polarization="Hz")``), one `Field` per mode:
+            quantity ``"Hz"``, peak phasors in A/m, in H1 of the solve order
+            over the solve domain, each with its mode's complex ``omega``;
+            `e_fields` is then empty. Empty otherwise. Read them with
+            `h_field`.
+        polarization: The field normal to the plane that a 2D mesh's solve
+            computed, ``"Ez"`` or ``"Hz"``; ``None`` for a 3D mesh. A static
+            label.
+
+    On a 2D mesh (a mesh of dimension 2, `gfem.conventions`) the modes are
+    those of a structure uniform along :math:`z`, and each stores 1 J per
+    metre along :math:`z`, the time-averaged total energy per length
+    (:math:`2 W_e`). Of the participations only `bulk_participation` has
+    entries: the share of the electric energy in each area, so that
+    :math:`1/Q \approx \sum_r p_r \tan\delta_r`; `q_port`, `participation`,
+    `principal_participation`, `sheet_participation` and
+    `requested_power_share` are empty and `v_g` is ``None``. Under a
+    first-order `Absorbing` line the result keeps every root the solve
+    finds, the heavily damped ones that are not resonances of the cavity
+    included: filter on `q`.
     """
 
     omega: jax.Array
@@ -3853,10 +3897,18 @@ class EigenmodeResult:
     requested_power_share: dict[str, jax.Array] = dataclasses.field(
         default_factory=dict
     )
+    h_fields: tuple[Field, ...] = ()
+    polarization: str | None = None
 
     def __post_init__(self) -> None:
         """Hold fields, materials and pairs as tuples and dict; label simple modes."""
         object.__setattr__(self, "e_fields", tuple(self.e_fields))
+        object.__setattr__(self, "h_fields", tuple(self.h_fields))
+        if len(self.e_fields) and len(self.h_fields):
+            raise ValueError(
+                "An eigenmode result keeps e_fields or h_fields (an Hz solve of a "
+                "2D mesh), not both."
+            )
         object.__setattr__(self, "materials", dict(self.materials))
         pairs = tuple((str(a), str(b)) for a, b in self.periodic_surfaces)
         object.__setattr__(self, "periodic_surfaces", pairs)
@@ -3869,6 +3921,7 @@ class EigenmodeResult:
         return dataclasses.replace(
             self,
             e_fields=tuple(field._gathered() for field in self.e_fields),  # noqa: SLF001
+            h_fields=tuple(field._gathered() for field in self.h_fields),  # noqa: SLF001
         )
 
     @property
@@ -3898,13 +3951,39 @@ class EigenmodeResult:
 
         Raises:
             IndexError: No such mode.
+            ValueError: The result is an Hz solve of a 2D mesh (read `h_field`).
         """
+        if self.polarization == "Hz":
+            raise ValueError(
+                "This result solved the Hz polarization of a 2D mesh: its mode "
+                "fields are Hz, read result.h_field(mode)."
+            )
+        self._check_mode(mode)
+        return self.e_fields[mode]
+
+    def h_field(self, mode: int) -> Field:
+        """The magnetic field Hz of mode ``mode`` of a 2D mesh's Hz solve.
+
+        Raises:
+            IndexError: No such mode.
+            ValueError: The result is not an Hz solve (read `e_field`).
+        """
+        if self.polarization != "Hz":
+            solved = (
+                "the Ez polarization of a 2D mesh: its mode fields are Ez"
+                if self.polarization == "Ez"
+                else "a 3D mesh: h_field reads the Hz polarization of a 2D mesh"
+            )
+            raise ValueError(f"This result solved {solved}; read result.e_field(mode).")
+        self._check_mode(mode)
+        return self.h_fields[mode]
+
+    def _check_mode(self, mode: int) -> None:
         if not -self.n_modes <= mode < self.n_modes:
             raise IndexError(
                 f"Mode {mode} does not exist: this result has {self.n_modes} "
                 "mode(s), numbered from 0."
             )
-        return self.e_fields[mode]
 
     def to_xarray(self) -> xarray.Dataset:
         """The modes' scalar outputs as an `xarray.Dataset`.
@@ -4007,6 +4086,7 @@ register_fields(
         "sheet_participation",
         "v_g",
         "requested_power_share",
+        "h_fields",
     ),
 )
 

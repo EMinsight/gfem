@@ -303,11 +303,9 @@ def terminal_lifting(
         ``(ndof,)``, a state column.
     """
     mesh = model.mesh
-    tags = [mesh.region(s).tag for s in surfaces]
-    local = built.facet_order[
-        np.isin(np.asarray(mesh.triangle_tags)[built.facet_order], tags)
-    ]
-    nodes = np.unique(np.asarray(mesh.triangles)[local])
+    rows = np.concatenate([mesh.elements(s) for s in surfaces])
+    local = built.facet_order[np.isin(built.facet_order, rows)]
+    nodes = np.unique(np.asarray(mesh.surface_elements)[local])
     vertex = np.full(len(mesh.imported_nodes), -1, dtype=np.int64)
     vertex[built.node_order] = np.arange(len(built.node_order))
     mask = np.zeros(space.ndof, dtype=bool)
@@ -430,7 +428,7 @@ class ElectrostaticRule:
         #: Surfaces at a fixed potential: the terminals and the ground.
         self.fixed = tuple(sorted(in_terminal.union(self.ground)))
         mesh, active = model.mesh, model._domain.active  # noqa: SLF001
-        #: Volume regions with tetrahedra in the solve domain, mesh order.
+        #: Volume regions with elements in the solve domain, mesh order.
         self.regions = tuple(r for r in mesh.volumes if active[mesh.elements(r)].any())
         # The potentials live on the mesh as given (traced or not).
         self._mesh = model.mesh
@@ -451,10 +449,11 @@ class ElectrostaticRule:
                 their adjoints land in its ``adjoints`` by key.
 
         Returns:
-            ``{"capacitance": (n, n) array in F, "energy": (len(regions), n)
-            array in J, "potential": (ndof, n) array in V, one column per
-            terminal}``, and the cache entry (``fields["potential"]``, the
-            prepared operator in a `KeptHandle`) or ``None``.
+            ``{"capacitance": (n, n) array in F (F/m on a 2D mesh), "energy":
+            (len(regions), n) array in J (J/m), "potential": (ndof, n) array
+            in V, one column per terminal}``, and the cache entry
+            (``fields["potential"]``, the prepared operator in a `KeptHandle`)
+            or ``None``.
 
         Raises:
             ValueError: Part of the solve domain touches no terminal or
@@ -477,7 +476,7 @@ class ElectrostaticRule:
                 handle, problem="electrostatic", direction="forward", iterations=its
             )
             phi += lift
-            scale = scipy.constants.epsilon_0 * built.scale
+            scale = scipy.constants.epsilon_0 * _length(built, model)
             # a load paired with a state: a rank sum, agreed
             c = handle.layout.pair(handle.apply(phi), phi) * scale
             energy = (
@@ -501,11 +500,13 @@ class ElectrostaticRule:
             handle.free()
         if not np.isfinite(c).all():
             # read from the agreed capacitance: every rank raises it
+            flat = model.mesh.dim == 2
             raise _mpi.agreed(
                 ValueError(
                     "The electrostatic potential is undetermined: some part of the "
                     "solve domain touches no terminal and no ground. Add a ground "
-                    "surface there, or exclude that volume."
+                    f"{'line' if flat else 'surface'} there, or exclude that "
+                    f"{'area' if flat else 'volume'}."
                 )
             )
         entry = None
@@ -697,7 +698,7 @@ class ElectrostaticRule:
                 if pairs:
                     # the adjoint solve reads the free DOFs only
                     through[~free_mask(space.FreeDofs(), space.ndof)] = 0.0
-                    through *= eps0 * built.scale
+                    through *= eps0 * _length(built, model)
                     load = through if load is None else load + through
             if load is None:
                 if entry.handle is not None:
@@ -720,7 +721,7 @@ class ElectrostaticRule:
                     iterations=its,
                     reused=kept,
                 )
-                adjoint /= eps0 * built.scale
+                adjoint /= eps0 * _length(built, model)
                 left.append(-adjoint)
                 right.append(phi)
             if left:
@@ -787,7 +788,7 @@ class ElectrostaticRule:
                 _law_term(lr),
                 "gradient",
                 coefficient=_law_coefficient(built, lr),
-                length_power=1,
+                length_power=model.mesh.dim - 2,
                 law=lr.key,
             )
             for lr in law_regions(model)
@@ -798,7 +799,7 @@ class ElectrostaticRule:
                 "grad_grad",
                 "gradient",
                 coefficient=permittivity(model, built),
-                length_power=1,
+                length_power=model.mesh.dim - 2,
                 derivatives={
                     "eps_r": Derivative(
                         1.0,
@@ -855,6 +856,7 @@ class ElectrostaticRule:
             potential=potential,
             _fixed=self.fixed,
             _thickness=self._mesh.section_thickness,
+            _section=self._mesh.dim == 2,
         )
 
     def _region_energies(
@@ -870,8 +872,9 @@ class ElectrostaticRule:
         """``phi_i^T K_r phi_i``, shape ``(len(self.regions), n_terminals)``.
 
         One element pass per terminal (a P0 linear form on the pinned rule),
-        summed per region over its active tetrahedra. Under ranks each rank
-        sums its own tetrahedra, zero elsewhere, and the sums are rank-summed.
+        summed per region over its active volume elements (tetrahedra or
+        triangles). Under ranks each rank sums its own elements, zero
+        elsewhere, and the sums are rank-summed.
         """
         order = self.options.order
         mesh = model.mesh
@@ -881,7 +884,7 @@ class ElectrostaticRule:
         grad = ngs.grad(gf)
         form = ngs.LinearForm(p0)
         form += (eps * grad) * grad * q * quadrature.dx(order)
-        per_tet = np.zeros((len(mesh.tetrahedra), phi.shape[1]))
+        per_tet = np.zeros((len(mesh.volume_elements), phi.shape[1]))
         for i in range(phi.shape[1]):
             gf.vec.FV().NumPy()[:] = phi[:, i]
             layout.mark_state(gf.vec)
@@ -918,24 +921,30 @@ def _law_coefficient(built: Any, lr: LawRegion) -> Any:
 
 
 def _check_surface(model: Model, name: str, role: str) -> None:
+    flat = model.mesh.dim == 2
     check_surface(
         model.mesh,
         name,
         f"Electrostatic {role}",
-        " Give the surfaces of the conductor's shell instead.",
+        (
+            " Give the lines of the conductor's boundary instead."
+            if flat
+            else " Give the surfaces of the conductor's shell instead."
+        ),
     )
     if not model._domain.touches(name):  # noqa: SLF001
         raise ValueError(
             f"Electrostatic {role} surface {name!r} does not border the solve "
-            "domain (it lies inside excluded volumes). Name a surface of the "
-            "domain, or exclude fewer volumes."
+            f"domain (it lies inside excluded {'areas' if flat else 'volumes'}). "
+            f"Name a {'line' if flat else 'surface'} of the domain, or exclude "
+            f"fewer {'areas' if flat else 'volumes'}."
         )
 
 
 def _nodes(model: Model, surfaces: tuple[str, ...]) -> np.ndarray:
     mesh = model.mesh
-    tags = [mesh.region(s).tag for s in surfaces]
-    return np.unique(mesh.triangles[np.isin(mesh.triangle_tags, tags)])
+    rows = np.concatenate([mesh.elements(s) for s in surfaces])
+    return np.unique(np.asarray(mesh.surface_elements)[rows])
 
 
 def _check_apart(
@@ -956,3 +965,12 @@ def _check_apart(
                     "nodes), so they are one conductor at one potential. Merge "
                     "them into one terminal, or separate them in the geometry."
                 )
+
+
+def _length(built: Any, model: Model) -> float:
+    r"""The mesh length unit in metres to the power ``dim - 2``.
+
+    $\int\varepsilon\nabla u\cdot\nabla v$ over a 2D mesh does not depend on
+    its unit, and over a 3D mesh it scales as one length.
+    """
+    return built.scale ** (model.mesh.dim - 2)

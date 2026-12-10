@@ -224,6 +224,11 @@ class Electrostatic:
     (``tan_delta``, ``conductivity``, a negative imaginary ``eps_r``) and
     ``mu_r`` do not enter the electrostatic problem.
 
+    On a 2D mesh the terminals and the ground are lines, a conductor is a
+    hole in the mesh or an excluded area bounded by its terminal line, and
+    the capacitance is per metre along z (F/m, energies in J/m). Naming an
+    area as a terminal raises.
+
     Example:
         The capacitance of a trace made of two surfaces, against ground::
 
@@ -2109,7 +2114,7 @@ def _check_polarization(problem: Any, dim: int) -> None:
         ValueError: No polarization on a 2D mesh, or one on a 3D mesh, for a
             driven or port mode problem.
     """
-    if not isinstance(problem, (Driven, PortMode, KerrDriven)):
+    if not isinstance(problem, (Driven, PortMode, KerrDriven, Eigenmode)):
         return
     owner = type(problem).__name__
     if dim == 2 and problem.polarization is None:
@@ -2304,6 +2309,28 @@ class Eigenmode:
     Near an opening the bound modes of the closed orders crowd the leaky
     ones: raise ``n_modes`` to reach a broad resonance above it.
 
+    On a 2D mesh (`gfem.conventions`, 2D models) the modes of one
+    polarization are solved: the field normal to the plane, :math:`E_z` (Ez,
+    the default PMC lines natural, `gfem.PEC` lines fixed) or :math:`H_z` (Hz,
+    the reverse), in H1 of the solve order. Each mode stores 1 J per metre
+    along :math:`z` (2 :math:`W_e`, the full device's under symmetry planes),
+    the Ez field in V/m is read with `gfem.EigenmodeResult.e_field` and the
+    Hz field in A/m with `gfem.EigenmodeResult.h_field`. A 2D model supports
+    `gfem.PEC`, `gfem.PMC`, ``excluded=``, ``tan_delta``, ``conductivity``,
+    `gfem.PermittivityLaw` regions, `Absorbing` lines of both orders and
+    symmetry planes (a half section holds the full section's modes of the
+    plane's parity); it refuses line wave ports, ``wave_vector`` and the
+    PETSc and SLEPc solvers. The eigenfrequencies, the ratios and the mode
+    fields differentiate with respect to `gfem.MaterialField` values; in Hz
+    the ratios and the fields take the permittivity alone and no
+    conductivity or law in the model (the frequency enters the energy
+    there), and neither differentiates by a law's parameters. A mode whose Q
+    a first-order `Absorbing` wall sets is returned, not filtered: an open
+    wall also has heavily damped roots (Q of order 1) that are discrete
+    roots of a perfectly absorbed wave, not resonances of the cavity; filter
+    them on ``result.q``. The floating constant of a closed Hz cavity (a
+    ``k = 0`` root) is not a mode and is never returned.
+
     Example:
         The two modes nearest 5 GHz::
 
@@ -2321,11 +2348,19 @@ class Eigenmode:
             pair. Any vector, (0, 0, 0) included, declares a Bloch solve:
             a lossless, undamped cell gives real ``omega``, and each mode's
             phase makes its largest coefficient real and positive.
+        polarization: On a 2D mesh, the field normal to the plane that the
+            solve computes: ``"Ez"`` (read with ``EigenmodeResult.e_field``)
+            or ``"Hz"`` (read with ``EigenmodeResult.h_field``). Required
+            there, since a perfect conductor is a different boundary
+            condition for each. ``None`` (the default) on a 3D mesh, whose
+            solve holds both.
 
     Raises:
         ValueError: ``target`` is not a finite positive number,
-            ``n_modes`` is not an integer >= 1, or ``wave_vector`` is not a
-            finite 3-vector.
+            ``n_modes`` is not an integer >= 1, ``wave_vector`` is not a
+            finite 3-vector, or ``polarization`` is not ``"Ez"``, ``"Hz"`` or
+            ``None``. `gfem.solve` also raises it for no ``polarization`` on a
+            2D mesh and for one on a 3D mesh.
         NonDifferentiableError: ``target`` or ``wave_vector`` is computed
             inside `jax.grad`, `jax.jit` or `jax.vmap` from their arguments;
             pass a fixed value.
@@ -2375,7 +2410,10 @@ class Eigenmode:
     target: float
     n_modes: int
     wave_vector: tuple[float, float, float] | None = None
+    polarization: Polarization | None = None
     _rule: ClassVar[str] = "gfem._eigen.rule:EigenmodeRule"
+    #: The rule on a 2D mesh: the scalar field normal to the plane.
+    _rule_2d: ClassVar[str] = "gfem._eigen.rule2d:Eigenmode2DRule"
 
     def __init__(
         self,
@@ -2383,9 +2421,11 @@ class Eigenmode:
         *,
         n_modes: int = 1,
         wave_vector: Sequence[float] | None = None,
+        polarization: Polarization | None = None,
     ) -> None:
         """Validate and normalize (see the class docstring)."""
         check_fixed(target, "Eigenmode.target must be a fixed number")
+        _polarization(polarization, "Eigenmode")
         try:
             value = float(target)
         except (TypeError, ValueError):
@@ -2405,6 +2445,7 @@ class Eigenmode:
         object.__setattr__(self, "target", value)
         object.__setattr__(self, "n_modes", int(n_modes))
         object.__setattr__(self, "wave_vector", _wave_vector(wave_vector, "Eigenmode"))
+        object.__setattr__(self, "polarization", polarization)
 
 
 jax.tree_util.register_static(Eigenmode)

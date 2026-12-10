@@ -400,6 +400,30 @@ the same and the fields relate by
 
     E^{\mathrm{2D}} = \sqrt{h}\, E^{\mathrm{slab}}.
 
+An eigenmode of a 2D model (``Eigenmode(polarization=...)``) is normalized
+to 1 J per metre along :math:`z`, the time-averaged total energy per length,
+twice the time-averaged electric energy per length,
+:math:`E_\mathrm{elec} = 2 W_e`, the full device's under symmetry planes. In Ez
+
+.. math::
+
+    E_\mathrm{elec} = \tfrac{1}{2}\varepsilon_0 \int \operatorname{Re}\varepsilon_r\,
+    |E_z|^2\,dA,
+
+and in Hz the electric field is :math:`\mathbf{E} = \nabla H_z \times
+\hat z / (i\omega\varepsilon_0\varepsilon_c)`, so
+
+.. math::
+
+    E_\mathrm{elec} = \int \frac{\operatorname{Re}\varepsilon_c}
+    {2\,\omega^2\varepsilon_0\,|\varepsilon_c|^2}\,|\nabla H_z|^2\,dA,
+
+with :math:`\varepsilon_c` the complex permittivity and :math:`\omega` taken
+at the mode's :math:`\operatorname{Re}\omega`. The phase makes
+:math:`\int \operatorname{Re}\varepsilon_r\,E_z^2\,dA` (Ez) or
+:math:`\int \operatorname{Re}\mu_r\,H_z^2\,dA` (Hz) real and positive, and
+then the largest coefficient real and positive.
+
 Quantum metrics
 ---------------
 `gfem.quantum.dressed_modes` puts one junction's cosine on the solved

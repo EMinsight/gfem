@@ -142,6 +142,8 @@ model>` ({doc}`recipes/2d-models`).
 | Design reaching a line port, Ez and Hz, lossless and lossy | Finite differences; closed form for a uniform line | {gfem-test}`tests/verification/test_line_port_gradient.py` | Every change |
 | Metal bend through gold's law and the index blend | Finite differences on the 2D model and the slab | {gfem-test}`tests/verification/test_metal_bend.py` | Every change |
 | Adaptive sweep on the metal bend through gold's law | Uniform sweep: S21 over the band; gradient at the sample rows | {gfem-test}`tests/verification/test_metal_bend.py` | Every change |
+| PEC rectangle's modes, Ez and Hz; uniform loss tangent; half-lossy Q; first-order absorbing wall | Closed-form cavity frequencies and $h^{2p}$ convergence; $1/(2\sin(\arctan(t)/2))$; bulk participations; the 1D root | {gfem-test}`tests/verification/test_2d_eigenmode.py` | Every change |
+| Two-layer plate and coax capacitance per metre | Series closed form; coax logarithm; layer energies | {gfem-test}`tests/verification/test_2d_electrostatic.py` | Every change |
 | 45° gold mirror, tutorial mesh at order 3 | The 2D model on finer cells, frozen; same gradient direction as the slab | {gfem-test}`tests/reference/test_metal_bend_fine.py` | Before release |
 
 ## Kerr nonlinearity

@@ -1233,6 +1233,9 @@ def aligned(result: Any, modes: Mapping[int, int]) -> Any:
     changes["e_fields"] = (
         tuple(result.e_fields[i] for i in order) if result.e_fields else ()
     )
+    changes["h_fields"] = (
+        tuple(result.h_fields[i] for i in order) if result.h_fields else ()
+    )
     return dataclasses.replace(result, **changes)
 
 
