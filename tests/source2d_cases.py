@@ -166,3 +166,66 @@ def write_circle(directory):
 def disk_in_circle():
     """The path of the disk-in-a-circle mesh (a circular outer line)."""
     return write_circle(_directory())
+
+
+#: The width of the design strip of `disk_strip_ports`, micrometres.
+STRIP = 0.6
+
+
+def write_strip(directory):
+    r"""Mesh the ported square with a design strip on port 1 into ``directory``.
+
+    The :math:`10 \times 4` um ported square of `write`, with the strip
+    :math:`-5 \le x \le -5 + 0.6`, :math:`|y| \le 1` um as area ``design``
+    (its left side is part of the line ``port1``; it keeps off the absorbing
+    lines, which an incident field refuses to meet a scatterer on), the disk
+    and the rest of the air as ``disk`` and ``air``. Returns the ``.msh`` path.
+    """
+    import gmsh
+
+    half_x = 2.5 * HALF
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", SIZE)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", SIZE)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+        gmsh.model.add("disk_strip")
+        occ = gmsh.model.occ
+        square = occ.addRectangle(-half_x, -HALF, 0, 2 * half_x, 2 * HALF)
+        disk = occ.addDisk(0, 0, 0, RADIUS, RADIUS)
+        strip = occ.addRectangle(-half_x, -HALF / 2, 0, STRIP, HALF)
+        occ.fragment([(2, square)], [(2, disk), (2, strip)])
+        occ.synchronize()
+        groups = {"disk": [], "design": [], "air": []}
+        for _, tag in gmsh.model.getEntities(2):
+            x0, y0, _, x1, y1, _ = gmsh.model.getBoundingBox(2, tag)
+            if x1 < -half_x + STRIP + PAD:
+                groups["design"].append(tag)
+            elif max(abs(x0), abs(x1), abs(y0), abs(y1)) < HALF - PAD:
+                groups["disk"].append(tag)
+            else:
+                groups["air"].append(tag)
+        lines = {"outer": [], "port1": [], "port2": []}
+        for _, tag in gmsh.model.getEntities(1):
+            x0, y0, _, x1, y1, _ = gmsh.model.getBoundingBox(1, tag)
+            if x1 - x0 < PAD and abs(x0) > half_x - PAD:
+                lines["port1" if x0 < 0 else "port2"].append(tag)
+            elif max(abs(y0), abs(y1)) > HALF - PAD and y1 - y0 < PAD:
+                lines["outer"].append(tag)
+        for name, tags in {**groups, **lines}.items():
+            dim = 2 if name in groups else 1
+            gmsh.model.addPhysicalGroup(dim, tags, name=name)
+        gmsh.model.mesh.generate(2)
+        path = Path(directory) / "disk_strip.msh"
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+@functools.cache
+def disk_strip_ports():
+    """The path of the ported mesh with a design strip at port 1."""
+    return write_strip(_directory())

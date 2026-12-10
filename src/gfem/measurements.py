@@ -90,6 +90,7 @@ from gfem._multipoles import (
 )
 from gfem._purcell import bulk_power, purcell_factor
 from gfem._pytree import register_fields
+from gfem._sources import GaussianBeam
 from gfem._symmetry import (
     describe,
     layout,
@@ -2037,7 +2038,7 @@ def cross_sections(
         )
     xs = importlib.import_module("gfem._engine.cross_sections")
     xs.check_lossless(background)
-    i0 = _intensity(wave, intensity, frequencies, background)
+    i0 = _intensity(wave, intensity, frequencies, background, plane=model.mesh.dim == 2)
     absorbed, scattered = [], []
     for f in frequencies:
         field = (
@@ -2112,8 +2113,13 @@ def _intensity(
     frequencies: Sequence[float],
     background: Any,
     entry: str = "cross_sections",
+    *,
+    plane: bool = False,
 ) -> np.ndarray:
     """The intensity of ``source`` per kept frequency, W/m² (see `cross_sections`).
+
+    ``plane`` is a 2D model: a Gaussian beam's focal intensity is then the
+    2D beam's (it carries W/m), not the 3D beam's.
 
     Raises:
         ValueError: Missing for an `gfem.IncidentField`, given for another
@@ -2122,7 +2128,18 @@ def _intensity(
     from gfem import _incident
 
     n = len(frequencies)
-    own = _incident.intensity(source, background, frequencies)
+    if plane and isinstance(source, GaussianBeam):
+        from gfem import _beam, _beam2d
+
+        eta = _beam.impedance(source, background)
+        own = np.array(
+            [
+                _beam2d.focal_field(source, background, f) ** 2 / (2 * eta)
+                for f in frequencies
+            ]
+        )
+    else:
+        own = _incident.intensity(source, background, frequencies)
     if own is None:
         if intensity is None:
             raise ValueError(

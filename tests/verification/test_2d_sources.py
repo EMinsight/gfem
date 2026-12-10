@@ -560,3 +560,34 @@ def test_cylinder_widths(solved, material):
         assert abs(got[2]) <= 1e-10 * got[0]
     else:
         assert got[2] == pytest.approx(want[2], rel=1e-2)
+
+
+@pytest.mark.parametrize("solved", ["Ez", "Hz"])
+def test_a_wide_beam_gives_the_plane_wave_widths(solved):
+    model, plane = _cylinder(solved, "lossless")
+    # kw0 = 20: the waist is 6 wavelengths wide against the 0.6 um cylinder, so
+    # the beam is a plane wave over the scatterer up to a relative
+    # (k a / k w0)^2 = 5.6e-3, and the widths, divided by the beam's own focal
+    # intensity (the 2D beam's, W/m^2), are the plane wave's
+    beam = gfem.GaussianBeam(
+        "w",
+        waist=20 / (2 * math.pi * F_CYLINDER / c),
+        theta=math.pi / 2,
+        phi=0.0,
+        polarization="TM" if solved == "Ez" else "TE",
+    )
+    result = gfem.solve(
+        model,
+        gfem.Driven(
+            F_CYLINDER, excite=(), sources=beam, polarization=solved, keep_fields=True
+        ),
+        options=gfem.SolverOptions(order=2, **DIRECT),
+    )
+    got = gfem.cross_sections(result, "w", model=model)
+    want = gfem.cross_sections(plane, "w", model=model)
+    for name in ("scattering", "extinction"):
+        g = float(np.asarray(getattr(got, name))[0])
+        w = float(np.asarray(getattr(want, name))[0])
+        # measured -0.41 % (Ez) and -0.38 % (Hz), the size of the beam's
+        # fall-off over the cylinder, (k a / k w0)^2 = 5.6e-3; gate 1e-2
+        assert g == pytest.approx(w, rel=1e-2)

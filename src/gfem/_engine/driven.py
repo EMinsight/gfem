@@ -4407,7 +4407,8 @@ class DrivenRule:
                 and the node coordinates are not wanted.
         """
         background = model.background
-        if background is None:
+        if background is None or model.mesh.dim == 2:
+            # a 2D model has no stack planes (its background is one medium)
             return
         on = planes_on_faces(
             model,

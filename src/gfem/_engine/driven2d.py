@@ -63,6 +63,7 @@ import cmath
 import functools
 import hashlib
 import math
+import re
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -104,7 +105,7 @@ from gfem._engine.incident2d import (
     h1_interpolant,
 )
 from gfem._engine.port_mode import admittance
-from gfem._engine.sensitivity import Derivative
+from gfem._engine.sensitivity import Derivative, is_parameter_leaf
 from gfem._engine.sweep_outputs import SweepOutputs
 from gfem._engine.system_operator import FixedPieces
 from gfem._linalg import ResolvedLinearSolver
@@ -361,8 +362,19 @@ class Driven2DRule(DrivenRule):
         field's conductivity is differentiated at its only admitted value,
         zero.
         Every other input (node coordinates, law parameters, boundary and
-        port values) is not.
+        port values, and the parameters of an `gfem.IncidentField`) is not; the
+        source columns (plane wave, beam, line dipole) are differentiated by
+        the material fields they read through.
         """
+        if is_parameter_leaf(kind):
+            # the leaf's own pattern holds one source index
+            (index,) = re.findall(r"\[(\d+)\]", str(kind[1]))[:1]
+            name = self.problem.sources[int(index)].name
+            return (
+                f"the IncidentField {name!r} has traced parameters: a 2D model "
+                "differentiates material field values only in this version. "
+                "Pass concrete parameters, or solve a 3D model"
+            )
         if kind[0] != "material":
             return _NO_GRADIENTS
         if (
@@ -537,7 +549,8 @@ class Driven2DRule(DrivenRule):
 #: Why a 2D model's other inputs cannot be differentiated in this version.
 _NO_GRADIENTS = (
     "gradients of a 2D model are available in this version with respect to "
-    "material field values only"
+    "material field values only, for the port columns and the source "
+    "columns (plane wave, beam, line dipole) alike"
 )
 #: Why an Hz solve cannot be differentiated by a frequency-dependent field.
 _HZ_FREQUENCY_DEPENDENT = (
