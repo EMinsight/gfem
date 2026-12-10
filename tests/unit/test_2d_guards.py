@@ -152,7 +152,21 @@ def test_a_2d_port_mode_solve_of_an_anisotropic_material_refuses_by_name(mesh, i
 F = 1e9
 
 SOLVE_ITEMS = {
-    "eigenmode": (lambda: gfem.Eigenmode(F), {}, rf"Eigenmode.*{SLAB}"),
+    "eigenmode wave_vector": (
+        lambda: gfem.Eigenmode(F, polarization="Ez", wave_vector=(1.0, 0.0, 0.0)),
+        {},
+        rf"wave_vector.*{SLAB}",
+    ),
+    "eigenmode petsc": (
+        lambda: gfem.Eigenmode(F, polarization="Ez"),
+        {"options": gfem.SolverOptions(linear_solver="petsc")},
+        r"'petsc'.*linear_solver=\"direct\".*eigen_solver=\"arpack\"",
+    ),
+    "eigenmode slepc": (
+        lambda: gfem.Eigenmode(F, polarization="Ez"),
+        {"options": gfem.SolverOptions(eigen_solver="slepc")},
+        r"'slepc'.*linear_solver=\"direct\".*eigen_solver=\"arpack\"",
+    ),
     "DC conduction": (
         lambda: gfem.DCConduction(["ab"]),
         {},
@@ -187,6 +201,19 @@ SOLVE_ITEMS = {
 def test_a_solve_on_a_2d_mesh_refuses_by_name(model, item):
     problem, kwargs, remedy = SOLVE_ITEMS[item]
     _raises(remedy, lambda: gfem.solve(model, problem(), **kwargs))
+
+
+def test_a_2d_eigenmode_refuses_a_line_wave_port(mesh):
+    model = gfem.Model(
+        mesh,
+        materials=materials(),
+        ports=(gfem.WavePort("p", "outer"),),
+    )
+    problem = gfem.Eigenmode(F, polarization="Ez")
+    _raises(
+        r"WavePort.*gfem\.Absorbing.*Driven\(polarization",
+        lambda: gfem.solve(model, problem),
+    )
 
 
 def test_a_solve_on_moved_2d_nodes_refuses_by_name(mesh):
