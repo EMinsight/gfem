@@ -192,6 +192,7 @@ ENTRIES: dict[str, tuple[str, str | None]] = {
     "electric_energy": (ACCEPTED, None),
     "electro_optic_shift": (GATED, "point_read"),
     "electromagnetic_heating": (GATED, "heat_input"),
+    "bulk_power": (ACCEPTED, None),
     "element_mean": (ACCEPTED, None),
     "enclosed_by": (ACCEPTED, None),
     "error_estimate": (ACCEPTED, None),

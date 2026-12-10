@@ -48,7 +48,7 @@ from jax.custom_derivatives import SymbolicZero
 
 from gfem._background import Background, lossless, traced_planes
 from gfem._boundaries import Absorbing, FloquetPort, Periodic, surfaces_of
-from gfem._checks import host_zero, is_traced
+from gfem._checks import host_values, host_zero, is_traced
 from gfem._domain import physics_of
 from gfem._floquet_exterior import (
     ExteriorScalars,
@@ -1198,7 +1198,11 @@ def _vec(x: Iterable[float]) -> str:
 
 
 def floquet_face(
-    model: Model, surface: str, lead: str, pairs: Sequence[Pairing] | None = None
+    model: Model,
+    surface: str,
+    lead: str,
+    pairs: Sequence[Pairing] | None = None,
+    sources: Sequence[Any] = (),
 ) -> FloquetFace:
     """Check ``surface`` as a Floquet surface of ``model`` and measure it.
 
@@ -1217,6 +1221,9 @@ def floquet_face(
             'top'``.
         pairs: The model's pairings in ``boundaries`` order; read from the
             model when ``None``.
+        sources: The problem's sources: a point dipole, the ends of a line
+            current and the corners of a surface current count as scatterers
+            for the face's `FloquetFace.distance`.
 
     Raises:
         ValueError: No pair, or a pair translating along the normal.
@@ -1281,7 +1288,10 @@ def floquet_face(
         pairs=(p1, p2),
         area=area,
         h_face=float(np.linalg.norm(nodes[e[:, 0]] - nodes[e[:, 1]], axis=1).max()),
-        distance=_distance(model, region, origin, normal, surface),
+        distance=min(
+            _distance(model, region, origin, normal, surface),
+            _source_distance(sources, origin, normal),
+        ),
         stack=stack,
     )
 
@@ -2166,6 +2176,34 @@ def _distance(
     return float(np.abs((x[scatter] - origin) @ normal).min())
 
 
+def _source_distance(
+    sources: Sequence[Any], origin: np.ndarray, normal: np.ndarray
+) -> float:
+    """The smallest distance, m, along ``normal`` from the face to a source's points.
+
+    A point dipole is one point, a line current its two ends and a surface
+    current its four corners: the distance along a normal of an affine curve or
+    patch is extremal at a vertex. A source scatters into evanescent orders as a
+    structure does, whatever the medium around it.
+    """
+    points = []
+    for s in sources:
+        if hasattr(s, "position"):
+            points.append(s.position)
+        elif hasattr(s, "start"):
+            points += [s.start, s.end]
+        elif hasattr(s, "corner"):
+            a, b = s.sides
+            c = host_values(s.corner, _SOURCE_POINT)
+            points += [c, c + np.asarray(a, float), c + np.asarray(b, float)]
+            points.append(c + np.asarray(a, float) + np.asarray(b, float))
+    if not points:
+        return math.inf
+    x = np.array([host_values(p, _SOURCE_POINT) for p in points], float)
+    return float(np.abs((x - origin) @ normal).min())
+
+
+_SOURCE_POINT = "a source's position must have a value (not be staged by jax.jit)"
 _SOLVER_LOG = logging.getLogger("gfem.solver")
 
 
@@ -2240,7 +2278,11 @@ class SurfaceOrders:
 
 
 def order_table(
-    model: Model, frequency: Any, wave_vector: Any, options: SolverOptions
+    model: Model,
+    frequency: Any,
+    wave_vector: Any,
+    options: SolverOptions,
+    sources: Sequence[Any] = (),
 ) -> dict[str, SurfaceOrders]:
     """The order table of every Floquet surface of ``model``, by surface.
 
@@ -2252,12 +2294,13 @@ def order_table(
         frequency: The sweep's frequencies, Hz.
         wave_vector: ``None``, one 3-vector or one per frequency, rad/m.
         options: Read for ``order`` and ``floquet_order_tolerance``.
+        sources: The problem's sources (`floquet_face`).
     """
     f = np.atleast_1d(np.asarray(frequency, float))
     out: dict[str, SurfaceOrders] = {}
     for surface, ports in floquet_surfaces(model.ports).items():
         lead = surface_lead(surface, ports)
-        face = floquet_face(model, surface, lead)
+        face = floquet_face(model, surface, lead, sources=sources)
         if face.may_absorb or face.stack is not None:
             check_passive(face, f, lead)
         truncation = modelled_orders(

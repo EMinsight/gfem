@@ -69,6 +69,7 @@ OWN_DATA = {
     "recipes/s-parameter-gradient": {"filter.msh"},
     "recipes/save-and-export": {"job.json", "result.json"},
     "recipes/shared-port-surface": {"strip.msh"},
+    "recipes/sources-on-a-periodic-cell": {"dipole_cell.msh", "rod_cell.msh"},
 }
 
 #: Own meshes that share a registered name without being that file: the

@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.constants as const
 
+from gfem._background import traced_planes
 from gfem._boundaries import LumpedPort, _direction, _temperature
 from gfem._checks import (
     NonDifferentiableError,
@@ -1414,6 +1416,13 @@ def _refuse_adaptive_current_gradients(problem: Driven) -> None:
             )
 
 
+def _nonzero_bloch(wave_vector: Any) -> bool:
+    """Whether a Bloch wave vector is not the Gamma point (a traced one may be)."""
+    if is_traced(wave_vector):
+        return True
+    return any(float(c) != 0.0 for c in np.asarray(wave_vector, float))
+
+
 def _check_sources(problem: Driven) -> None:
     """The refusals of ``sources`` that the problem alone shows."""
     sources = problem.sources
@@ -1443,13 +1452,16 @@ def _check_sources(problem: Driven) -> None:
     polarized = [s for s in sources if isinstance(s, POLARIZATION)]
     if polarized:
         _check_polarization_sources(problem, polarized)
-    if problem.wave_vector is not None and any(
-        not isinstance(s, POLARIZATION) for s in sources
+    if (
+        problem.wave_vector is not None
+        and not problem.source_fields
+        and any(not isinstance(s, POLARIZATION) for s in sources)
+        and _nonzero_bloch(problem.wave_vector)
     ):
         raise NotImplementedError(
-            "Driven.sources with a Bloch wave_vector: incident fields and dipoles "
-            "on a periodic cell are not supported. For a plane wave on a "
-            "periodic cell, use a gfem.FloquetPort."
+            "Driven(source_fields=False) reads port waves by reciprocity, which "
+            "needs a complex symmetric operator, and a Bloch wave_vector makes it "
+            "general. Solve with source_fields=True (the default)."
         )
     if problem.polarization is not None:
         raise NotImplementedError(
@@ -1743,20 +1755,31 @@ class Driven:
             vector its pumps imply (the message gives the one to write), when
             its frequency is not the one of ``frequency`` (one source, one
             frequency), and when the model's mesh has another number of
-            volume elements than the pumps'.
+            volume elements than the pumps'. `gfem.solve` raises it for a
+            dipole on a periodic face (the seam of a `gfem.Periodic` pair) and
+            for a current that crosses one: shift the cell so the source lies
+            inside it. On a periodic cell, an incident field needs a
+            `gfem.PlaneWave` whose in-plane wave vector is the Bloch
+            ``wave_vector`` (the message gives the one to write) or a
+            `gfem.IncidentField` that repeats with that phase (checked
+            numerically), a `gfem.FloquetPort`, `gfem.PML` or `gfem.Absorbing`
+            truncation, and no scatterer on a Floquet face.
             With ``frequency_workers`` above 1, it raises it before spawning any
             worker for a `gfem.IncidentField` whose function a spawned
             worker cannot load (a lambda, a closure, or a function of a
             notebook or REPL).
-        NotImplementedError: incident fields or dipoles with a ``wave_vector``,
-            or ``sources`` with a 2D ``polarization``, a polarization source
+        NotImplementedError: any source
+            with ``source_fields=False`` and a nonzero Bloch ``wave_vector``
+            (reciprocity needs a complex symmetric operator), or ``sources``
+            with a 2D ``polarization``, a polarization source
             with ``sweep="adaptive"``, a polarization source with
             ``source_fields=False``, an incident field with ``source_fields=False``
             on an adaptive sweep. `gfem.solve` raises
             it for ``wave_vector`` with ``sweep="adaptive"`` or a GPU
-            ``device``; solve a uniform sweep on the CPU; for
-            incident fields and dipoles on a model with a `gfem.Periodic`
-            pair; and for a
+            ``device``; solve a uniform sweep on the CPU; for a beam
+            (`gfem.GaussianBeam`, `gfem.LaguerreGaussianBeam`,
+            `gfem.BesselBeam`) on a model with a `gfem.Periodic` pair, which
+            does not repeat with a Bloch phase; and for a
             `gfem.GaussianBeam` in a layered or a lossy background or a
             `gfem.PlaneWave` from a lossy layer.
         NonDifferentiableError: ``samples``, ``keep_fields`` (other than
@@ -1953,8 +1976,9 @@ def _check_model_sources(problem: Any, model: Any) -> None:
             incident field has no background stack, or a polarization source
             does not fit the model's mesh, lattice and Bloch vector
             (`_check_polarization_mesh`, `_check_polarization_lattice`).
-        NotImplementedError: An incident field or a dipole on a model with a
-            periodic pair.
+        NotImplementedError: A beam on a model with a periodic pair.
+        NonDifferentiableError: An incident field on a periodic cell and a
+            traced wave vector.
     """
     if not isinstance(problem, Driven) or not problem.sources:
         return
@@ -1974,12 +1998,8 @@ def _check_model_sources(problem: Any, model: Any) -> None:
         if isinstance(source, POLARIZATION):
             _check_polarization_mesh(source, model)
             _check_polarization_lattice(source, problem, model)
-        elif model.periodic_translations:
-            raise NotImplementedError(
-                f"The {kind} on a model with periodic pairs: incident fields and "
-                "dipoles on a periodic cell are not supported. For a plane wave "
-                "on a periodic cell, use a gfem.FloquetPort."
-            )
+        elif isinstance(source, INCIDENT) and model.periodic_translations:
+            _check_incident_lattice(source, problem, model)
         if isinstance(source, INCIDENT) and model.background is None:
             raise ValueError(
                 f"The {kind} is an incident field, the solution of a background "
@@ -2073,6 +2093,104 @@ def _check_polarization_lattice(source: Any, problem: Any, model: Any) -> None:
             f"wave_vector=({written})) (or that vector at the frequency "
             "that wave_vector_frequency names)."
         )
+
+
+#: The incident beams: a beam does not repeat with a Bloch phase.
+_BEAMS = (GaussianBeam, LaguerreGaussianBeam, BesselBeam)
+
+
+def _check_incident_lattice(source: Any, problem: Any, model: Any) -> None:
+    r"""Raise unless an incident field repeats across the cell with the solve's phase.
+
+    The cell holds one period of an array, so the scattered-field load
+    :math:`A_\mathrm{bg}\chi\Pi w` is the array's only if :math:`w(\mathbf x +
+    \mathbf a) = e^{-i\mathbf k\cdot\mathbf a}w(\mathbf x)` for each pair
+    translation :math:`\mathbf a` and the solve's Bloch vector :math:`\mathbf
+    k`. A `gfem.PlaneWave` has the in-plane wave vector
+    :math:`\mathbf k_\mathrm{inc}` of its incidence layer, checked here at each
+    frequency of the problem; a `gfem.IncidentField` is checked numerically
+    when its load is built (`gfem._engine.incident.QUASI_PERIODIC_TOL`).
+
+    Raises:
+        NotImplementedError: The source is a beam.
+        ValueError: A plane wave's in-plane wave vector is not the solve's
+            modulo the reciprocal lattice (the message gives the one to
+            write).
+        NonDifferentiableError: The wave vector is traced by JAX.
+    """
+    kind = f"{type(source).__name__} {source.name!r}"
+    if isinstance(source, _BEAMS):
+        raise NotImplementedError(
+            f"The {kind} on a model with periodic pairs: a beam does not repeat "
+            "with a Bloch phase, so the cell would solve a different field. Use "
+            "a gfem.PlaneWave, a gfem.IncidentField that repeats as "
+            "w(x + a) = exp(-i k.a) w(x), or a model without gfem.Periodic pairs."
+        )
+    if is_traced(problem.wave_vector):
+        raise NonDifferentiableError(
+            "Driven: an incident field on a periodic cell fixes the Bloch wave "
+            "vector to its own, so wave_vector cannot be traced by JAX here; pass "
+            "that concrete vector."
+        )
+    if not isinstance(source, PlaneWave) or is_traced(problem.frequency):
+        return
+    background = model.background
+    if background is None or traced_planes(background):
+        return
+    lattice = np.asarray(model.periodic_translations, float).reshape(-1, 3)
+    if len(background.layers) > 1 and np.abs(lattice[:, 2]).max() > 0:
+        raise ValueError(
+            f"The PlaneWave {source.name!r} on a layered background: a lattice "
+            "translation with a z component is not supported, because a "
+            "layered background is periodic only in-plane (along x and y). "
+            "Use a homogeneous background, or pair only the x and y faces."
+        )
+    k_ref = (
+        np.zeros(3) if problem.wave_vector is None else np.asarray(problem.wave_vector)
+    )
+    for f in problem.frequency:
+        k = k_ref
+        if problem.wave_vector_frequency is not None:
+            k = k * (f / problem.wave_vector_frequency)
+        incident = _plane_wave_bloch(source, background, f)
+        phase = lattice @ (incident - k)
+        if np.abs((phase + np.pi) % (2 * np.pi) - np.pi).max() > 1e-9:
+            # the part of k_inc along the pairs' translations: the vector the
+            # cell can hold
+            span = lattice.T @ np.linalg.solve(lattice @ lattice.T, lattice @ incident)
+            written = ", ".join(f"{c!r}" for c in span.tolist())
+            solved = ", ".join(f"{c!r}" for c in k.tolist())
+            raise ValueError(
+                f"The PlaneWave {source.name!r} repeats across the cell with the "
+                f"Bloch wave vector ({written}) rad/m (its in-plane wave vector "
+                f"in the background), but the Driven solves ({solved}) rad/m at "
+                f"{f:g} Hz: a different array. Write gfem.Driven(..., "
+                f"wave_vector=({written})), or Model.bloch_wave_vector(surface, "
+                "frequency, theta=..., phi=...) (that vector at the frequency "
+                "wave_vector_frequency names)."
+            )
+
+
+def _plane_wave_bloch(source: Any, background: Any, frequency: float) -> np.ndarray:
+    r"""The Bloch wave vector (rad/m) of a plane wave in its incidence layer.
+
+    In a layered background only the in-plane part is periodic, so the z
+    component is zero; in a homogeneous background it is the full vector
+    :math:`k\hat k`.
+    """
+    from gfem._transfer_matrix import incidence_layer, layer_constants
+
+    eps, mu = layer_constants(background, frequency)
+    j = incidence_layer(background, source.theta) if len(eps) > 1 else 0
+    k = 2 * math.pi * frequency / const.c * np.sqrt(eps[j] * mu[j]).real
+    khat = np.array(
+        [
+            math.sin(source.theta) * math.cos(source.phi),
+            math.sin(source.theta) * math.sin(source.phi),
+            math.cos(source.theta) if len(eps) == 1 else 0.0,
+        ]
+    )
+    return k * khat
 
 
 def _check_reciprocal_ports(model: Any) -> None:

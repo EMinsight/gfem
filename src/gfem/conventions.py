@@ -922,7 +922,10 @@ phasors, the same at every frequency. An antenna current moment :math:`Il`
   positive for a dipole that radiates or drives a lossy medium; gfem pairs
   the dipole's load with the discrete solution, which is finite although the
   exact field at :math:`r_0` is not. Its real counterpart, the
-  self-reaction, has no limit and is never reported.
+  self-reaction, has no limit and is never reported. On a Bloch cell
+  (`gfem.Periodic` pairs) the dipole stands for the array of its images
+  phased :math:`e^{-i k_B \cdot R}`, and :math:`P` is the power per cell,
+  the sum of the Floquet orders' powers (a port's :math:`|b|^2`).
 - Bulk power: the emitted power of the same dipole in the unbounded,
   lossless material at :math:`r_0`, with :math:`n = \sqrt{\varepsilon_r
   \mu_r}` and :math:`c` the speed of light in vacuum,
@@ -934,7 +937,9 @@ phasors, the same at every frequency. An antenna current moment :math:`Il`
 
 - Purcell factor: :math:`F = P / P_0`. In a non-magnetic medium the partial
   local density of states along :math:`p` is :math:`\rho_p = \rho_0 F`, with
-  :math:`\rho_0 = \omega^2 n / (\pi^2 c^3)`.
+  :math:`\rho_0 = \omega^2 n / (\pi^2 c^3)`. On a Bloch cell
+  :math:`P / P_0` is the array factor, not a Purcell factor (no density of
+  states): its average over the Brillouin zone is the single emitter's.
 
 Line and surface currents
 -------------------------

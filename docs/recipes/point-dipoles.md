@@ -262,3 +262,6 @@ wavelength thick. Refining around the dipole alone does not help.
   and surface currents ({doc}`line-and-surface-currents`) and incident fields (an incident field on an adaptive sweep raises
   `NotImplementedError`), and the model needs a port with a defined wave;
   `excite=()` takes no `keep_fields`.
+
+On a periodic cell a dipole is an array of them:
+{doc}`sources-on-a-periodic-cell`.
