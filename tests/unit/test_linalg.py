@@ -24,6 +24,7 @@ from gfem._linalg import (
     low_rank_update,
     pardiso,
     prepare,
+    rslab,
 )
 from gfem._linalg.gmres import Gmres
 from gfem._linalg.krylov_update import KrylovUpdate, LowRank
@@ -306,6 +307,7 @@ def test_direct_factors_a_general_operator_by_lu(built, monkeypatch, mkl):
         pytest.skip("needs the mkl extra")
     if not mkl:
         monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+        monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     op, space = _advection(built)
     handle = prepare(op, symmetry="general", kind="direct")
     free = np.array(list(space.FreeDofs()))
@@ -330,6 +332,7 @@ def test_direct_solves_the_transpose_of_a_general_operator(built, monkeypatch, m
         pytest.skip("needs the mkl extra")
     if not mkl:
         monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+        monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     op, space = _advection(built)
     handle = prepare(op, symmetry="general", kind="direct")
     free = np.array(list(space.FreeDofs()))
@@ -366,6 +369,7 @@ def test_direct_factors_a_complex_hermitian_operator_by_lu(built, monkeypatch, m
         pytest.skip("needs the mkl extra")
     if not mkl:
         monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+        monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     op, space = _hermitian(built)
     handle = prepare(op, symmetry="hermitian", kind="direct")
     free = np.array(list(space.FreeDofs()))
@@ -408,6 +412,7 @@ def test_bddc_factors_a_general_coarse_problem_by_lu(built, monkeypatch, mkl):
         pytest.skip("needs the mkl extra")
     if not mkl:
         monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+        monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     expected = "gfem_pardiso_general" if mkl else "umfpack"
     for threads, columns in [(1, 1), (16, 16), (112, 6)]:
         chosen = bddc._coarse_inverse(
@@ -1034,7 +1039,9 @@ def test_direct_factorizes_a_scipy_spd_matrix():
     B = rng.standard_normal((n, 2))
     np.testing.assert_allclose(A @ handle.solve(B), B, atol=1e-12)
     # the direct backend's factorization (tests/unit/test_linalg_mkl.py)
-    assert type(handle._inverse).__name__.startswith(("SparseCholesky", "GfemPardiso"))
+    assert type(handle._inverse).__name__.startswith(
+        ("SparseCholesky", "GfemPardiso", "GfemRslab")
+    )
     with pytest.raises(ValueError, match="square"):
         factorize(sp.eye(3, 4))
 

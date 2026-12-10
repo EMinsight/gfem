@@ -21,6 +21,7 @@ Each optional extra goes in brackets after `gfem`:
 
 ```bash
 pip install "gfem[mkl]"     # a faster CPU direct solver, MKL PARDISO (Linux x86_64, Windows); read the licence first
+pip install "gfem[rslab]"   # a faster CPU direct solver where MKL is absent, rslab (MIT; Linux, macOS, Windows)
 pip install "gfem[cuda12]"  # the direct solver on an NVIDIA GPU, cuDSS (Linux x86_64, Windows); cuda13 for CUDA 13
 pip install "gfem[xarray]"  # results as xarray datasets (.to_xarray())
 pip install "gfem[plot]"    # 2D plots, 3D scenes and loops, offline scene export (gfem.plot, .to_pyvista())

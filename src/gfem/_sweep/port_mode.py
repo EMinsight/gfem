@@ -3,14 +3,14 @@
 A wave port's mode over the whole output grid comes from a small reduced
 model instead of one exact solve per frequency:
 
-1. **Exact solves** factor the shifted 2D pencil with SuperLU and run ARPACK
-   shift-invert at ``sigma = -1.1 (n_max k0)^2``. At the lowest frequency
-   the requested mode is picked in rank order: converged, propagating
-   Ritz pairs below the largest bulk wavenumber (the formulation's spurious
-   modes sit above it), by decreasing ``Re 1 / (lam - sigma)``. On a
-   section that cuts a perfectly matched layer, PML modes (layer energy
-   share above 1/2) are dropped too, and the request widens until enough
-   candidates remain.
+1. **Exact solves** factor the shifted 2D pencil (rslab when installed, else
+   SuperLU) and run ARPACK shift-invert at ``sigma = -1.1 (n_max k0)^2``. At
+   the lowest frequency the requested mode is picked in rank order:
+   converged, propagating Ritz pairs below the largest bulk wavenumber (the
+   formulation's spurious modes sit above it), by decreasing
+   ``Re 1 / (lam - sigma)``. On a section that cuts a perfectly matched
+   layer, PML modes (layer energy share above 1/2) are dropped too, and the
+   request widens until enough candidates remain.
 2. **Reduced solves** are Rayleigh-Ritz on the affine pencil projected onto
    a real orthonormal basis of the real and imaginary parts of every exact
    mode.
@@ -363,8 +363,9 @@ class PortModeRule:
         is the one sweep rank 0 ran.
 
         The options' ``device``, ``linear_solver`` and ``eigen_solver`` are
-        ignored: the 2D port mode problem always runs SuperLU and SciPy on
-        the CPU, as it does inside a driven solve.
+        ignored: the 2D port mode problem always runs on the CPU, with rslab
+        (when installed) or SuperLU and SciPy, as it does inside a driven
+        solve.
 
         Raises:
             ValueError: ``problem.port`` is not a wave port of the model.

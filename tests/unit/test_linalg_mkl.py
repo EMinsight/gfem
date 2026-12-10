@@ -23,7 +23,7 @@ import gfem
 from gfem._engine import quadrature
 from gfem._engine.mesh import to_ngsolve
 from gfem._engine.runtime import task_manager
-from gfem._linalg import Operator, direct, pardiso, prepare
+from gfem._linalg import Operator, direct, pardiso, prepare, rslab
 from gfem._linalg.base import host_bytes
 
 
@@ -71,7 +71,8 @@ def test_direct_is_pardiso_with_parallel_metis_exactly_when_mkl_is_installed(
     handle = prepare(op, symmetry=symmetry, kind="direct")
     inverse = handle._inverse
     if not MKL:
-        assert type(inverse).__name__.startswith("SparseCholesky")
+        # sparse Cholesky, or rslab's LDL^T when the rslab extra is installed
+        assert type(inverse).__name__.startswith(("SparseCholesky", "GfemRslab"))
         return
     from ngsolve.solvers import mkl_pardiso
 
@@ -128,6 +129,7 @@ def test_an_unknown_ngsolve_pardiso_wrapper_falls_back_to_sparse_cholesky(
     monkeypatch.setitem(sys.modules, "ngsolve.solvers.mkl_pardiso", wrapper)
     monkeypatch.setattr(ngs.solvers, "mkl_pardiso", wrapper, raising=False)
     assert not direct.pardiso_available()
+    monkeypatch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
     op, _ = _laplace(built)
     handle = prepare(op, symmetry="hermitian", kind="direct")
     assert type(handle._inverse).__name__.startswith("SparseCholesky")
@@ -526,6 +528,7 @@ def test_sparse_cholesky_factors_keep_everything_on_release(built, monkeypatch):
     # NGSolve's sparse Cholesky has no call that frees its factors and keeps
     # its ordering: release keeps them, and the handle still solves
     monkeypatch.setattr(direct, "pardiso_inverse", lambda *_, **__: None)
+    monkeypatch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
     handle, space = _complex_symmetric(built, 1 - 2j)
     B = np.ones(space.ndof, complex)
     before, held = handle.solve(B), handle.nbytes
@@ -663,6 +666,7 @@ def test_bddc_coarse_problem_is_factored_by_gfem_flagged_pardiso(  # noqa: PLR09
     # the same iterations and solution as a sparse Cholesky coarse problem
     # (UMFPACK's LU when A^T != A)
     monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+    monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     ref_handle, ref, ref_its = _bddc_solve(built, complex_valued, symmetry)
     reference = "sparsecholesky" if symmetric else "umfpack"
     assert ref_handle._preconditioner.flags.ToDict()["inverse"] == reference
@@ -722,6 +726,7 @@ def test_bddc_coarse_problem_without_mkl_is_sparse_cholesky_or_umfpack(
     built, monkeypatch, symmetry, inverse
 ):
     monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+    monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     assert pardiso.pardiso_inverse(symmetry, is_complex=True) is None
     op, _ = _laplace(built, complex_valued=True, shift=1 - 2j)
     handle = prepare(op, symmetry=symmetry, kind="bddc_gmres")
@@ -1198,6 +1203,7 @@ def test_pardiso_s_matches_sparse_cholesky(line, monkeypatch):
     problem = gfem.Driven(frequency=(3e9, 5e9, 7e9))
     s = np.asarray(gfem.solve(line, problem, options=DIRECT).s.values)
     monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+    monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     ref = np.asarray(gfem.solve(line, problem, options=DIRECT).s.values)
     np.testing.assert_allclose(s, ref, rtol=0, atol=1e-10)
 
@@ -1207,6 +1213,7 @@ def test_pardiso_eigenmodes_match_sparse_cholesky(line, monkeypatch):
     problem = gfem.Eigenmode(target=8e9, n_modes=2)
     result = gfem.solve(line, problem, options=DIRECT)
     monkeypatch.setattr(pardiso, "pardiso_available", lambda: False)
+    monkeypatch.setattr(rslab, "rslab_available", lambda: False)
     ref = gfem.solve(line, problem, options=DIRECT)
     np.testing.assert_allclose(result.omega, ref.omega, rtol=1e-10)
     np.testing.assert_allclose(result.q, ref.q, rtol=1e-8)

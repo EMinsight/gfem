@@ -90,7 +90,7 @@ def _probes(case, seed=0):
     return cplx(*shape), cplx(shape[0]), cplx(shape[0])
 
 
-def _check(case, *, volts=None, polarity=None, h=1e-6):
+def _check(case, *, volts=None, polarity=None, h=1e-4):
     a, b, c = probes = _probes(case)
     kw = {"volts": volts, "polarity": polarity}
     base = normalize_rows(case.fields, case.mass, case.y, case.gamma, case.omega, **kw)
@@ -123,7 +123,15 @@ def _check(case, *, volts=None, polarity=None, h=1e-6):
             norm.voltage[:] = 0
         return _objective(norm, probes)
 
-    fd = (value(h) - value(-h)) / (2 * h)
+    # Richardson on the central difference: (4 D(h) - D(2h)) / 3 cancels the
+    # O(h^2) term, which reaches ~1e-5 relative at h = 1e-4 and ~1e-9 at 1e-6
+    # (the eigenbasis, so the functional's curvature, depends on the port
+    # solver). Left: the O(h^4) term, ~(1e-5)^2 relative, and round-off
+    # ~u |f| / h ~ 1e-12 relative; both far below the 1e-9 checks.
+    def central(step):
+        return (value(step) - value(-step)) / (2 * step)
+
+    fd = (4 * central(h) - central(2 * h)) / 3
     got = float(np.real(np.sum(cot.y * dy) + np.sum(cot.gamma * dg)))
     # the normalization does not see the eigenvector's scale
     scale = np.abs(cot.y).max() * np.abs(case.y).max()

@@ -140,6 +140,7 @@ def test_a_column_past_its_cap_refactorizes_and_gives_the_exact_gradient(
 def test_sparse_cholesky_reuses_factors_within_the_tolerance(line, monkeypatch):
     # the factorization without the mkl extra
     monkeypatch.setattr(direct, "pardiso_inverse", lambda *_, **__: None)
+    monkeypatch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
     values, designs = _designs(line)
     keep_nothing = dataclasses.replace(OPTIONS, retain_memory=0)
     exact, _ = _run(
