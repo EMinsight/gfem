@@ -70,24 +70,30 @@ def _flux(beam, s0, *, n=2001):
     e, h = _beam2d.fields(beam, AIR, points, F)
     # S . x-hat = (1/2) Re(E x H*)_x
     sx = 0.5 * np.real(e[:, 1] * np.conj(h[:, 2]) - e[:, 2] * np.conj(h[:, 1]))
-    return np.sum(sx) * (t[1] - t[0])
+    # the step from the window, not t[1] - t[0]: that difference of two numbers
+    # of size half loses their rounding, eps half, against h = 2 half/(n - 1),
+    # so it errs by up to eps (n - 1)/2 = 2.2e-13 relative at n = 2001
+    return np.sum(sx) * (2 * half / (n - 1))
 
 
 @pytest.mark.parametrize("polarization", ["TM", "TE"])
 @pytest.mark.parametrize("s0", [0.0, 3 * LAM, -10 * LAM])
 def test_a_beam_carries_1_w_per_m_through_a_line_across_it(polarization, s0):
-    power = _flux(_beam(10.0, polarization=polarization), s0)
+    kw0 = 10.0
+    power = _flux(_beam(kw0, polarization=polarization), s0)
     # The window (8 w, field e^-64 at its ends) and the grid (0.013 lambda, against
-    # a band limit of 2 k) leave neither truncation nor aliasing. The closed form
-    # errs by about eps a = 5.5e-15 (a = 50) per factor of E and H, and that error
-    # is coherent over runs of neighbouring samples (the rounded argument of
-    # e^(|Im X| - a) is shared), so the sum does not average it out. Measured
-    # |P' - 1| on this grid: 9e-14, 1e-14 and 4e-14 at the three lines; on other
-    # grids (1001 to 8001 points, windows of 8 w to 14 w) it moves between 1e-14
-    # and 1.7e-13, so the ticket's 1e-13 is not stable. The scatter is about ten
-    # times eps a and its cause is not derived here. The gate is 3e-13: the
-    # largest measured value with a factor of 1.7.
-    assert abs(power - 1.0) <= 3e-13
+    # a band limit of 2 k) leave neither truncation nor aliasing: the same sum of
+    # the fields evaluated to 40 digits gives 1 to 4e-17. What remains is the
+    # closed form's round-off: the Bessel functions at |X| ~ a = (k w0)^2/2 = 50
+    # are conditioned like e^(|Im X|), so a rounded X costs eps a of the field,
+    # coherent along the line. Measured against 40 digits, E_z and H_y both err
+    # by 0.5 to 0.93 eps a of their peak (no extra loss in the gradient), so the
+    # product E H* errs by at most 2 eps a; the sum adds log2(n) eps/2 = 1e-15.
+    # Measured |P' - 1|: 3e-15 to 1e-14 on grids of 401 to 8001 points at the
+    # three lines. The gate 3 eps a = 3.3e-14 adds one eps a for the constant
+    # of the Bessel routine's own error.
+    a = kw0**2 / 2
+    assert abs(power - 1.0) <= 3 * EPS * a
 
 
 @pytest.mark.parametrize("kw0", [0.01, 0.2, 1, 3])
