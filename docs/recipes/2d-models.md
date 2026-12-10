@@ -214,8 +214,8 @@ most often the slab:
 - DC conduction and thermal problems;
 - oblique incidence (`wave_vector=`), periodic pairs, Floquet ports;
 - lumped ports, conductor and impedance surfaces, sheet designs;
-- line wave ports in eigenmode solves; in them also permittivity laws,
-  second-order `Absorbing` lines, symmetry planes and mode-field gradients;
+- line wave ports in eigenmode solves, and Hz mode-field gradients with a
+  permittivity law or conductivity in the model;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;
