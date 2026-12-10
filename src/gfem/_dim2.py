@@ -167,7 +167,6 @@ def refuse_model(
 #: Problem types with no 2D solve, by class name. A `PortMode` solves the mode
 #: of a line port (every wave port of a 2D model is one).
 _PROBLEMS = {
-    "Eigenmode": f"For its modes, {SLAB}.",
     "DCConduction": f"DC conduction on a cross-section runs on the slab: {SLAB}.",
     "SteadyThermal": _THERMAL,
     "TransientThermal": _THERMAL,
@@ -198,21 +197,36 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
         )
     from gfem._linalg import KRYLOV_KINDS  # loads NGSolve, which `import gfem` defers
 
+    eigenmode = type(problem).__name__ == "Eigenmode"
     if options.linear_solver in KRYLOV_KINDS:
         raise _refusal(
             f"linear_solver={options.linear_solver!r}",
-            'Use linear_solver="direct", "auto" or "petsc".',
+            # a 2D eigenmode solve refuses petsc too
+            'Use linear_solver="direct" or "auto".'
+            if eigenmode
+            else 'Use linear_solver="direct", "auto" or "petsc".',
         )
     if options.device != "cpu":
         raise _refusal(f"device={options.device!r}", 'Solve on device="cpu".')
     if getattr(problem, "wave_vector", None) is not None:
         raise _refusal(
             "A wave vector (wave_vector=)",
-            "A 2D model is solved at normal incidence: leave wave_vector out. "
+            _BANDS
+            if eigenmode
+            else "A 2D model is solved at normal incidence: leave wave_vector out. "
             f"For oblique or conical incidence, {SLAB}.",
         )
     if _moved(model.mesh) and not getattr(problem, "_moves_nodes_2d", False):
         raise _refusal("A mesh whose nodes moved from the imported ones", _GEOMETRY)
+    if eigenmode and (
+        options.linear_solver == "petsc" or options.eigen_solver == "slepc"
+    ):
+        raise _refusal(
+            "linear_solver='petsc'"
+            if options.linear_solver == "petsc"
+            else "eigen_solver='slepc'",
+            'Use linear_solver="direct" and eigen_solver="arpack" (or "auto").',
+        )
     name = type(problem).__name__
     if name in _PROBLEMS:
         raise _refusal(f"A {name} problem", _PROBLEMS[name])

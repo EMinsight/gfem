@@ -79,8 +79,9 @@ import cmath
 import dataclasses
 import functools
 import math
+import weakref
 from collections.abc import Callable, Sequence
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 import jax
 import jax.numpy as jnp
@@ -127,7 +128,6 @@ from gfem._engine.driven import (
     owned_dofs,
 )
 from gfem._engine.eigen import (
-    DivFreeProjector,
     EigenPort,
     FloquetTerm,
     eigen_operator,
@@ -282,6 +282,26 @@ class ParticipationDual:
 _UNREAD = frozenset({"port offset", "background", "thermal value"})
 
 
+class ModeProjector(Protocol):
+    """The projection that keeps a null space out of the search.
+
+    The divergence-free projector of a 3D solve, or the floating constants of
+    a 2D one.
+    """
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        """``x`` without its null-space part."""
+        ...
+
+    def energy(self, x: np.ndarray) -> np.ndarray:
+        """The load of the phase form of ``x``."""
+        ...
+
+    def free(self) -> None:
+        """Release what the projector holds."""
+        ...
+
+
 class EigenmodeRule:
     """Host-side forward of an `Eigenmode` problem on a `Model`."""
 
@@ -302,6 +322,8 @@ class EigenmodeRule:
     #: `nondifferentiable_output` takes the wanted input kinds and may
     #: return ``None`` (`gfem._adjoint.solve_vjp`).
     input_aware = True
+    #: The mode field's finite element space: H(curl) on a tetrahedral mesh.
+    field_space = "hcurl"
 
     def __init__(
         self,
@@ -416,14 +438,60 @@ class EigenmodeRule:
         #: of the full device.
         self._images = 2 ** len(self._symmetry_planes)
         #: Why the node coordinates cannot be differentiated, or None.
-        self.nodes_unsupported = terms.absorbing_shape_unsupported(model)
+        self.nodes_unsupported = self._nodes_unsupported(model)
         #: What the wave ports' modes read, which the design must stay off.
-        self.port_design = PortDesign.of(model)
+        self.port_design = self._port_design(model)
         #: The last backward's explicit terms in the lumped ports' values.
         self._explicit: dict[tuple, float] = {}
         #: Whether a region holds a permittivity law: only then can a
         #: converged pair be a longitudinal mode (`ModeSearch._longitudinal`).
         self._laws = bool(dispersion.law_regions(model))
+        #: The energy density of each operator (`_element_energy`).
+        self._density: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+
+    # --- the hooks of a rule on another mesh dimension -----------------------------
+
+    def _nodes_unsupported(self, model: Model) -> str | None:
+        """Why the node coordinates cannot be differentiated, or ``None``."""
+        return terms.absorbing_shape_unsupported(model)
+
+    def _port_design(self, model: Model) -> PortDesign:
+        """What the wave ports' modes read, which the design must stay off."""
+        return PortDesign.of(model)
+
+    def _driven_operator(self, model: Model, stretch: Stretch | None) -> DrivenOperator:
+        """The driven operator whose pieces make ``T(k)``."""
+        return driven_operator(
+            model,
+            self.options.order,
+            wave_vector=self.problem.wave_vector,
+            comm=self.comm,
+            stretch=stretch,
+        )
+
+    def _projector(
+        self, model: Model, op: DrivenOperator, stretch: Stretch | None
+    ) -> ModeProjector:
+        """The projection that keeps the null space of ``T(0)`` out of the search."""
+        return projector(model, op, self.problem.wave_vector, stretch)
+
+    def _element_energy(
+        self, model: Model, op: DrivenOperator, x: np.ndarray, k: complex
+    ) -> np.ndarray:
+        """The electric energy of ``x`` per element (gfem order), in J, at ``k``.
+
+        The law factor of the mode's energy permittivity included.
+        """
+        density = self._density.get(op)
+        if density is None:
+            density = self._density[op] = element_energy(model, op)
+        scale = op.built.scale
+        per_tet = np.zeros(len(model.mesh.tetrahedra))
+        per_tet[op.built.cell_order] = (
+            0.5 * const.epsilon_0 * scale * np.real(density(x))
+        )
+        per_tet *= self._law_factor(model, k, scale)
+        return per_tet
 
     # --- forward -----------------------------------------------------------------
 
@@ -464,7 +532,6 @@ class EigenmodeRule:
         """
         request = SolveRequest() if request is None else request
         opts = self.options
-        order = opts.order
         comm = self.comm
         # before any assembly: a target in a law's unresolved band
         with _mpi.raised_together(ValueError):
@@ -476,13 +543,7 @@ class EigenmodeRule:
         with task_manager(opts.threads, comm):
             stretch = self._stretch(model, warn=True)
             with _timing.phase("discretize") as span:
-                op = driven_operator(
-                    model,
-                    order,
-                    wave_vector=self.problem.wave_vector,
-                    comm=comm,
-                    stretch=stretch,
-                )
+                op = self._driven_operator(model, stretch)
                 built = op.built
                 sigma = terms.wavenumber(2 * math.pi * self.problem.target, built.scale)
                 eop, ports = self._shifted(model, op, sigma, stretch)
@@ -491,7 +552,7 @@ class EigenmodeRule:
             entry = None
             try:
                 eop.factorize()  # before the projector's setup
-                divfree = projector(model, op, self.problem.wave_vector, stretch)
+                divfree = self._projector(model, op, stretch)
                 # the whole search is one solve: its shift solves are internal
                 with (
                     _timing.phase("solve", iterations=()),
@@ -1104,7 +1165,7 @@ class EigenmodeRule:
         self,
         model: Model,
         op,
-        divfree: DivFreeProjector,
+        divfree: ModeProjector,
         modes: list[Refined],
     ) -> tuple[dict[str, object], np.ndarray]:
         """The outputs, and the modes scaled to them on the solve space.
@@ -1126,7 +1187,6 @@ class EigenmodeRule:
             for name, data in ports.items()
         }
         mesh = model.mesh
-        density = element_energy(model, op)
         sheets = _sheet_energy(op)
         split = (
             principal_energy(model, op, self.anisotropic) if self.anisotropic else None
@@ -1141,11 +1201,7 @@ class EigenmodeRule:
         for j, mode in enumerate(modes):
             x = self._phase(mode.x, op, divfree, numbers)
             # electric energy per element (gfem order) at this amplitude
-            per_tet = np.zeros(len(mesh.tetrahedra))
-            per_tet[built.cell_order] = (
-                0.5 * const.epsilon_0 * scale * np.real(density(x))
-            )
-            per_tet *= self._law_factor(model, mode.k, scale)
+            per_tet = self._element_energy(model, op, x, mode.k)
             axis_factor = self._law_axis_factor(model, mode.k, scale)
             volts = {name: complex(layout.pair(v, x)) for name, v in voltage.items()}
             capacitors = sum(
@@ -1210,7 +1266,7 @@ class EigenmodeRule:
         self,
         model: Model,
         op: DrivenOperator,
-        divfree: DivFreeProjector,
+        divfree: ModeProjector,
         modes: list[Refined],
         ports: Sequence[EigenPort],
     ) -> tuple[dict[str, object], np.ndarray]:
@@ -1260,7 +1316,7 @@ class EigenmodeRule:
         self,
         x: np.ndarray,
         op: DrivenOperator,
-        divfree: DivFreeProjector,
+        divfree: ModeProjector,
         numbers: np.ndarray | None,
     ) -> np.ndarray:
         r"""``x`` with the phase and sign of the mode convention (`gfem.conventions`).
@@ -1301,9 +1357,16 @@ class EigenmodeRule:
             return ONE_PROCESS
         still = _at_imported_nodes(self._mesh)
         regions, excluded, order = self.regions, self._excluded, self.options.order
-        _, space, _ = fe_space(still, regions, excluded, "hcurl", order, comm=self.comm)
+        _, space, _ = fe_space(
+            still, regions, excluded, self.field_space, order, comm=self.comm
+        )
         disc = discretization(still, (), self.comm)
-        key = (("field", tuple(regions), tuple(excluded)), "hcurl", order, "layout")
+        key = (
+            ("field", tuple(regions), tuple(excluded)),
+            self.field_space,
+            order,
+            "layout",
+        )
         return disc.space(key, lambda: RankLayout(space, self.comm))
 
     def _volume_energies(
@@ -1341,7 +1404,7 @@ class EigenmodeRule:
             model.mesh,
             self.regions,
             self._excluded,
-            "hcurl",
+            self.field_space,
             self.options.order,
             comm=self.comm,
         )[0]
@@ -1410,7 +1473,11 @@ class EigenmodeRule:
             still = _at_imported_nodes(mesh)
             with task_manager(self.options.threads):
                 _, space, _ = fe_space(
-                    still, self.regions, self._excluded, "hcurl", self.options.order
+                    still,
+                    self.regions,
+                    self._excluded,
+                    self.field_space,
+                    self.options.order,
                 )
             rows = space.ndof
         else:
@@ -1981,13 +2048,7 @@ class EigenmodeRule:
             is discretization(model.mesh, model._periodic, self.comm).built  # noqa: SLF001
         ):
             return last[1]
-        op = driven_operator(
-            model,
-            self.options.order,
-            wave_vector=self.problem.wave_vector,
-            comm=self.comm,
-            stretch=self._stretch(model),
-        )
+        op = self._driven_operator(model, self._stretch(model))
         self._last_driven = (model, op)
         return op
 
@@ -2120,7 +2181,7 @@ class EigenmodeRule:
                 mesh=self._mesh,
                 quantity="E",
                 unit="V/m",
-                space="hcurl",
+                space=self.field_space,
                 order=self.options.order,
                 support=self.regions,
                 omega=omega[j],
@@ -2211,10 +2272,18 @@ def _modal_overlap(
         return 0.0
     if eps.real <= 0:
         return 0.0
+    k0 = omega / const.c
+    if mesh.dim == 2:
+        # the 2D Weyl density of a cavity's modes: A k0^2 / (4 pi) per unit
+        # k0, so the overlap is A k0^2 |Im eps| / (2 pi)
+        corners = np.asarray(mesh.nodes, dtype=float)[
+            mesh.volume_elements[mesh.elements(region)]
+        ]
+        area = float(np.abs(np.linalg.det(corners[:, 1:] - corners[:, :1])).sum()) / 2
+        return area * k0**2 * abs(eps.imag) / (2 * math.pi)
     nodes = np.asarray(mesh.nodes, dtype=float)[mesh.tetrahedra[mesh.elements(region)]]
     edges = nodes[:, 1:] - nodes[:, :1]
     volume = float(np.abs(np.linalg.det(edges)).sum()) / 6
-    k0 = omega / const.c
     return volume * k0**3 * abs(eps.imag) * math.sqrt(eps.real) / math.pi**2
 
 

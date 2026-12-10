@@ -1038,7 +1038,6 @@ for _cls in (
     LumpedPort,
     NetworkParameters,
     SweepInfo,
-    Eigenmode,
     InterfaceParticipation,
     DCConductionResult,
     SteadyThermalResult,
@@ -1049,7 +1048,12 @@ for _cls in (
     _codec.register(_cls)
 # a layer and a group velocity only when set, so a result without them is
 # written as before
-_codec.register(EigenmodeResult, omitted={"pml": None, "v_g": None})
+_codec.register(
+    EigenmodeResult,
+    omitted={"pml": None, "v_g": None, "h_fields": (), "polarization": None},
+)
+# a polarization only when set, so a 3D eigenmode problem is written as before
+_codec.register(Eigenmode, omitted={"polarization": None})
 # a polarity only when set, so a port without one is written as before
 _codec.register(WavePort, omitted={"polarity": None, "allow_evanescent": False})
 # the flag only when set, so a Floquet port without it is written as before

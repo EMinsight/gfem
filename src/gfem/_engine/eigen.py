@@ -631,7 +631,7 @@ def law_axis_scale(
     entries = [lr for lr in dispersion.law_regions(model) if lr.axis is not None]
     if not entries:
         return None
-    out = np.ones((len(model.mesh.tetrahedra), 3))
+    out = np.ones((len(model.mesh.volume_elements), 3))
     for lr in entries:
         out[model.mesh.elements(lr.region), lr.axis] = weight(lr.law, omega) / float(
             lr.law.eps_inf
@@ -645,7 +645,7 @@ def tensor_law_tetrahedra(model: Model) -> np.ndarray:
     The membership is structural (a law axis is there), whatever the factors
     of `law_axis_scale` happen to be.
     """
-    out = np.zeros(len(model.mesh.tetrahedra), bool)
+    out = np.zeros(len(model.mesh.volume_elements), bool)
     for lr in dispersion.law_regions(model):
         if lr.axis is not None:
             out[model.mesh.elements(lr.region)] = True
@@ -655,7 +655,7 @@ def tensor_law_tetrahedra(model: Model) -> np.ndarray:
 def scale_per_tetrahedron(model: Model, factors: dict[str, float]) -> np.ndarray:
     """`law_scale`'s ``factors`` per tetrahedron (gfem order), 1 elsewhere."""
     mesh = model.mesh
-    out = np.ones(len(mesh.tetrahedra))
+    out = np.ones(len(mesh.volume_elements))
     for region, factor in factors.items():
         out[mesh.elements(region)] = factor
     return out
@@ -1015,7 +1015,7 @@ def energy_parts(
     eps = real_eps(model)
 
     def members(region: str) -> np.ndarray:
-        inside = np.zeros(len(mesh.tetrahedra), dtype=bool)
+        inside = np.zeros(len(mesh.volume_elements), dtype=bool)
         inside[mesh.elements(region)] = True
         return inside
 
