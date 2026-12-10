@@ -243,8 +243,7 @@ How gfem itself is checked: {doc}`../verification`.
 
 ## Limits
 
-- **Permeability.** A permittivity law as `mu_r` raises `TypeError`;
-  {doc}`dispersive-permeability` has the permeability law.
+- **Permeability.** {doc}`dispersive-permeability`: `mu_r` takes a permeability law, not this one.
 - **Measured n and k.** Fit them with {py:obj}`gfem.fit_permittivity`
   ({doc}`fit-measured-data`).
 - **Outside the {term}`fitted range`** a solve warns `gfem.FittedRangeWarning`
