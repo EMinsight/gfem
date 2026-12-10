@@ -1,5 +1,6 @@
 r"""Incident fields on a 2D model: the H1 interpolant, exactness and refusals."""
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from scipy.constants import c, mu_0
 import gfem
 from gfem._engine.fields import fe_space
 from gfem._engine.incident2d import (
+    check_contact_2d,
     check_incident_model_2d,
     h1_interpolant,
     incident_coefficients_2d,
@@ -168,6 +170,54 @@ def test_hz_scattered_part_is_the_interpolant_residual(mesh):
     # the same reader and interpolant, so only the solve's residual remains
     scale = np.abs(incident).max()
     assert np.abs(np.asarray(field.coefficients) - incident).max() <= 1e-9 * scale
+
+
+@pytest.mark.parametrize("solved", ["Ez", "Hz"])
+def test_a_beam_on_an_empty_domain_is_exact_and_carries_1_w_per_m(mesh, solved):
+    polarization = "TM" if solved == "Ez" else "TE"
+    # waist 0.5 um (k w0 = 2.1), along +x
+    beam = gfem.GaussianBeam(
+        "w", waist=0.5 * UM, theta=math.pi / 2, polarization=polarization
+    )
+    result = _solve(_model(mesh), solved, beam)
+    field = result.e_field(F, "w") if solved == "Ez" else result.h_field(F, "w")
+    incident = incident_coefficients_2d(field, field._incident)
+    # no scatterer: what is left of the scattered part is the direct solve's
+    # residual, a backward error of order eps times a growth factor times a
+    # condition number below 1e6 on this box (gate 1e-9); measured 3e-15 for Ez
+    # and 4e-15 for Hz
+    scattered = np.abs(np.asarray(field.coefficients) - incident).max()
+    assert scattered <= 1e-9 * np.abs(incident).max()
+    # the total field's flux through the line x = 0 across the beam, for order 2 at
+    # a mesh size of 0.2 um (lambda / 7.5): the interpolation error of the field's
+    # flux, measured 5.4e-4 on both polarizations; the ticket's 1e-2 keeps a
+    # factor of 18. The line is 8 w0 wide, so the beam outside it is e^-32 of its power
+    plain = dataclasses.replace(field, _incident=None)
+    power = float(gfem.power_flow(plain, lambda c: c[:, 0] < 0, model=_model(mesh)))
+    assert abs(power - 1.0) <= 1e-2
+
+
+@pytest.mark.parametrize(
+    ("polarization", "wall", "gist"),
+    [
+        ("TM", gfem.PMC, r"eta \|n x H_inc\|"),
+        ("TE", gfem.PMC, r"eta \|n x H_inc\|"),
+        ("TM", gfem.PEC, r"\|n x E_inc\|"),
+        ("TE", gfem.PEC, r"\|n x E_inc\|"),
+    ],
+)
+def test_a_beam_across_a_wall_is_refused_by_its_in_plane_field(
+    mesh, polarization, wall, gist
+):
+    # the beam crosses the walls x = +-2 um at about half its peak: the contact
+    # check reads its in-plane field from the gradient, and the ratio is far
+    # above the 1e-6 gate whichever polarization the wall reads
+    beam = gfem.GaussianBeam(
+        "w", waist=1.0 * UM, theta=math.pi / 2, polarization=polarization
+    )
+    model = _model(mesh, boundaries=[wall("outer")])
+    with pytest.raises(ValueError, match=gist):
+        check_contact_2d(model, [beam], [F])
 
 
 # --- refusals ----------------------------------------------------------------------

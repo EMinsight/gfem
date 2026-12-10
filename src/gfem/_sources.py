@@ -331,6 +331,12 @@ class GaussianBeam:
     least 0.2 at every solved frequency, where the 1 W normalization is
     exact to round-off; `gfem.solve` refuses anything else.
 
+    On a 2D model the beam is its in-plane counterpart: the same weight over
+    the propagating plane waves of the plane, carrying 1 W/m, with
+    ``theta`` = :math:`\pi/2`, a focus at :math:`z = 0`, TM on an ``"Ez"``
+    problem (:math:`E_z = -E_0` at the focus) and TE on an ``"Hz"`` one
+    (:math:`\eta H_z = E_0`). There is no floor on :math:`k w_0` in 2D.
+
     Example:
         A beam of waist 3 µm coming down 10° off the normal, focused on
         the surface::
@@ -402,6 +408,12 @@ class GaussianBeam:
         :math:`\sqrt{4\eta/(\pi w_0^2)}` for 1 W in the paraxial limit,
         less for a tight waist.
 
+        On a 2D model the beam carries 1 W/m and the value is the peak of
+        its out-of-plane field, :math:`|E_z|` (TM) or :math:`\eta|H_z|`
+        (TE), V/m: about :math:`\sqrt{2\eta/(w_0\sqrt{\pi/2})}` in the
+        paraxial limit. There is no floor on :math:`k w_0` in 2D (its
+        normalization does not cancel).
+
         Args:
             frequency: Hz.
             model: The model the beam lights, whose background
@@ -409,25 +421,32 @@ class GaussianBeam:
 
         Raises:
             TypeError: ``model`` is not a `gfem.Model`.
-            ValueError: The model has no background, or :math:`k w_0 < 0.2`,
-                too tight to normalize.
+            ValueError: The model has no background, or (3D) :math:`k w_0 <
+                0.2`, too tight to normalize.
             NotImplementedError: A layered or lossy background.
         """
-        from gfem import _beam
+        from gfem import _beam, _beam2d
 
-        return _beam.focal_field(self, _background(model, self.name), frequency)
+        background = _background(model, self.name)
+        if model.mesh.dim == 2:
+            return _beam2d.focal_field(self, background, frequency)
+        return _beam.focal_field(self, background, frequency)
 
     def focal_intensity(self, frequency: float, *, model: Any) -> float:
         r"""The focal intensity :math:`I_0 = |E(r_f)|^2/(2\eta)`, W/m².
 
         The intensity `gfem.cross_sections` divides a beam's powers by;
-        :math:`\eta` is the background's wave impedance. Arguments and
-        errors as for `focal_field`.
+        :math:`\eta` is the background's wave impedance. On a 2D model the
+        beam carries W/m, so this is in W/m² (power per length over
+        length). Arguments and errors as for `focal_field`.
         """
-        from gfem import _beam
+        from gfem import _beam, _beam2d
 
         background = _background(model, self.name)
-        peak = _beam.focal_field(self, background, frequency)
+        if model.mesh.dim == 2:
+            peak = _beam2d.focal_field(self, background, frequency)
+        else:
+            peak = _beam.focal_field(self, background, frequency)
         return peak**2 / (2 * _beam.impedance(self, background))
 
     def __repr__(self) -> str:
@@ -584,8 +603,8 @@ class LaguerreGaussianBeam:
 
         Raises:
             TypeError: ``model`` is not a `gfem.Model`.
-            ValueError: The model has no background, or :math:`k w_0 < 0.2`,
-                too tight to normalize.
+            ValueError: The model has no background, or (3D) :math:`k w_0 <
+                0.2`, too tight to normalize.
             NotImplementedError: A layered or lossy background.
         """
         from gfem import _vortex
@@ -1796,7 +1815,7 @@ register_fields(IncidentField, ("parameters",))
 _VERSION_2D = "in this version"
 
 
-def _refuse_polarization_2d(source: PlaneWave, solved: str) -> None:
+def _refuse_polarization_2d(source: PlaneWave | GaussianBeam, solved: str) -> None:
     r"""Raise unless ``source``'s polarization is the one a 2D solve reads.
 
     TM is :math:`E_z` (:math:`\hat\theta = -\hat z` at :math:`\theta =
@@ -1813,9 +1832,10 @@ def _refuse_polarization_2d(source: PlaneWave, solved: str) -> None:
         else f"the Jones pair {tuple(source.polarization)}"
     )
     own = "TM" if solved == "Ez" else "TE"
+    kind = type(source).__name__
     if a_tm != 0 and a_te != 0:
         raise NotImplementedError(
-            f"The PlaneWave {source.name!r} has polarization {given}, which mixes "
+            f"The {kind} {source.name!r} has polarization {given}, which mixes "
             "TM (E along z) and TE (H along z): a 2D model solves one of them. "
             f"Give polarization={own!r} for {solved}, and solve the other part "
             "with its own Driven(polarization=...)."
@@ -1826,7 +1846,7 @@ def _refuse_polarization_2d(source: PlaneWave, solved: str) -> None:
         else ("'TE' (H along +z)", "Ez", "TM (E along -z)")
     )
     raise NotImplementedError(
-        f"The PlaneWave {source.name!r} is {said}, but the problem solves "
+        f"The {kind} {source.name!r} is {said}, but the problem solves "
         f"{solved}: an in-plane wave on an {solved} model is polarization="
         f"{mine}; solve its {'TE' if solved == 'Ez' else 'TM'} part with "
         f"Driven(polarization={theirs!r})."
@@ -1876,8 +1896,9 @@ def check_dipole_2d(source: ElectricDipole | MagneticDipole, solved: str) -> Non
 def check_sources_2d(problem: Any) -> None:
     """The refusals of a 2D `gfem.Driven` problem's sources that it alone shows.
 
-    A 2D model takes `gfem.PlaneWave` (in-plane, of its polarization) and
-    `gfem.IncidentField` sources; each other kind has its own message.
+    A 2D model takes `gfem.PlaneWave` and `gfem.GaussianBeam` (in-plane, of
+    its polarization) and `gfem.IncidentField` sources; each other kind has
+    its own message.
 
     Raises:
         NotImplementedError: A source or option a 2D model does not take
@@ -1897,10 +1918,10 @@ def check_sources_2d(problem: Any) -> None:
                 "on a 2D model, solve the IncidentField it was tabulated from."
             )
         if isinstance(source, GaussianBeam):
-            raise NotImplementedError(
-                f"{name} is not available on a 2D model {_VERSION_2D}: use a "
-                "PlaneWave or an IncidentField, or solve a 3D model."
-            )
+            from gfem import _beam2d
+
+            _beam2d.check_plane(source)
+            _refuse_polarization_2d(source, solved)
         if isinstance(source, PlaneWave):
             if not math.isclose(source.theta, math.pi / 2, rel_tol=0, abs_tol=1e-12):
                 raise NotImplementedError(

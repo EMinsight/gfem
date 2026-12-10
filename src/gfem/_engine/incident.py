@@ -804,13 +804,22 @@ def _vertices(model: Model) -> np.ndarray:
     ]
 
 
-def _ratio(check: _Check, source: Incident, background: Background, f: float) -> float:
+def _ratio(
+    check: _Check,
+    source: Incident,
+    background: Background,
+    f: float,
+    *,
+    electric: Any = _incident.values,
+    magnetic: Any = _incident.magnetic,
+) -> float:
+    """The peak of the check's quantity, read with ``electric`` and ``magnetic``."""
     pts = check.points.reshape(-1, 3)
     if check.magnetic:
         eta = _incident.impedance_at(background, pts)[:, None]
-        field = eta * _incident.magnetic(source, background, pts, f)
+        field = eta * magnetic(source, background, pts, f)
     else:
-        field = _incident.values(source, background, pts, f)
+        field = electric(source, background, pts, f)
     field = field.reshape(check.points.shape)
     if check.normals is not None:
         field = np.cross(check.normals[:, None, :], field)

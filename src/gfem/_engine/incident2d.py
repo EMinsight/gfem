@@ -27,7 +27,7 @@ import ngsolve as ngs
 import numpy as np
 import scipy.sparse as sp
 
-from gfem import _incident
+from gfem import _beam2d, _incident
 from gfem._background import Background
 from gfem._boundaries import Absorbing, surfaces_of
 from gfem._checks import is_traced
@@ -47,7 +47,7 @@ from gfem._engine.moments import _first_holders, _monomials, _Parts, _rule
 from gfem._incident import Incident, IncidentPart, layered
 from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS
-from gfem._sources import IncidentField
+from gfem._sources import GaussianBeam, IncidentField
 from gfem.mesh import Mesh
 from gfem.model import Model
 
@@ -315,11 +315,35 @@ def _component(
     :math:`H_z`, of the 3D field the source describes.
     """
     points = np.asarray(points, float)
+    if isinstance(source, GaussianBeam):
+        return _beam2d.scalar(source, background, points, frequency, polarization)
     padded = np.zeros((len(points), 3))
     padded[:, :2] = points
     if polarization == "Hz":
         return _incident.magnetic(source, background, padded, frequency)[:, 2]
     return _incident.values(source, background, padded, frequency)[:, 2]
+
+
+def _electric(
+    source: Incident, background: Background, points: np.ndarray, frequency: float
+) -> np.ndarray:
+    """The electric field of ``source`` at ``(n, 3)`` points (:math:`z = 0`), V/m.
+
+    A `gfem.GaussianBeam` is the beam of the plane (`gfem._beam2d.fields`);
+    any other source is read as in 3D.
+    """
+    if isinstance(source, GaussianBeam):
+        return _beam2d.fields(source, background, points[:, :2], frequency)[0]
+    return _incident.values(source, background, points, frequency)
+
+
+def _magnetic(
+    source: Incident, background: Background, points: np.ndarray, frequency: float
+) -> np.ndarray:
+    """The magnetic field of ``source`` at ``(n, 3)`` points, A/m (see `_electric`)."""
+    if isinstance(source, GaussianBeam):
+        return _beam2d.fields(source, background, points[:, :2], frequency)[1]
+    return _incident.magnetic(source, background, points, frequency)
 
 
 # --- columns -------------------------------------------------------------------------
@@ -623,6 +647,8 @@ def check_contact_2d(
     if not sources or background is None:
         return
     for source in sources:
+        if isinstance(source, GaussianBeam):
+            continue  # a 2D beam has no waist floor (its power does not cancel)
         for f in frequencies:
             _incident.check_frequency(source, background, f)
     checks = _line_checks(model, background)
@@ -638,11 +664,21 @@ def check_contact_2d(
     peak_points[:, :2] = nodes[used]
     for source in sources:
         for f in frequencies:
-            peak = np.abs(_incident.values(source, background, peak_points, f)).max()
+            peak = np.abs(_electric(source, background, peak_points, f)).max()
             if peak == 0:
                 continue
             for check in checks:
-                ratio = _ratio(check, source, background, f) / peak
+                ratio = (
+                    _ratio(
+                        check,
+                        source,
+                        background,
+                        f,
+                        electric=_electric,
+                        magnetic=_magnetic,
+                    )
+                    / peak
+                )
                 if ratio > CONTACT:
                     raise ValueError(
                         f"The {_label(source)} {check.what} is {ratio:.1e} of its "
