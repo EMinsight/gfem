@@ -48,6 +48,8 @@ class ColumnContext:
             (`gfem._engine.probe.Layout`: support, exclusions, space,
             order), where a point source is located.
         comm: The communicator of a distributed solve, or ``None``.
+        wave_vector: The solve's Bloch wave vector, rad/m, or ``None``.
+        swept: Whether the Bloch spaces are a fixed-angle sweep's.
     """
 
     model: Model
@@ -57,6 +59,8 @@ class ColumnContext:
     frequencies: tuple[float, ...]
     field_layout: Any = None
     comm: Any = None
+    wave_vector: Any = None
+    swept: bool = False
 
 
 #: ``context, sources -> (omega -> (N, len(sources)) loads)``.
@@ -75,6 +79,8 @@ def _incident(
         order=context.order,
         stretch=context.stretch,
         comm=context.comm,
+        wave_vector=context.wave_vector,
+        swept=context.swept,
     )
 
 

@@ -96,6 +96,7 @@ import ngsolve as ngs
 import numpy as np
 import scipy.constants
 import scipy.sparse
+import scipy.sparse.linalg
 
 from gfem import _floquet, _mpi, _pml, _progress, _symmetry, _timing
 from gfem._adjoint import adjoint_tolerance
@@ -334,6 +335,30 @@ class Expansion:
         ``matrix`` (`gfem._engine.cache.TEMPLATE_TOL`).
         """
         return None if self.lattice is None else self.lattice()
+
+    @functools.cached_property
+    def _gram_lu(self) -> Any:
+        """The sparse LU of the Gram matrix of P, complex."""
+        gram = (self.matrix.conj().T @ self.matrix).tocsc().astype(complex)
+        return scipy.sparse.linalg.splu(gram)
+
+    def restrict(self, w: np.ndarray) -> np.ndarray:
+        r"""The solve-space coefficients of an unpaired field, :math:`R w`.
+
+        :math:`R = (P^\mathsf{H}P)^{-1}P^\mathsf{H}` is the least-squares left
+        inverse of :math:`P`: :math:`RP = I`, and :math:`PRw = w` for a
+        field :math:`w` of the Bloch space. Rows of :math:`P` hold up to two
+        entries (the face DOFs of high order), so :math:`P^\mathsf{H}P` is
+        block diagonal with blocks of at most :math:`2\times 2`, and neither
+        picking one row of each pair nor scaling by its diagonal inverts
+        :math:`P`.
+
+        Args:
+            w: ``(P rows,)`` or ``(P rows, m)``.
+        """
+        w = np.asarray(w)
+        rhs = np.asarray(self.matrix.conj().T @ w, complex)
+        return self._gram_lu.solve(rhs)
 
     @functools.cached_property
     def field(self) -> scipy.sparse.csr_matrix:
@@ -1993,6 +2018,8 @@ class DrivenRule:
                     frequencies=tuple(self.problem.frequency),
                     field_layout=self._field_layout(),
                     comm=self.comm,
+                    wave_vector=self.wave_vector,
+                    swept=self.swept_spaces,
                 ),
             )
 
@@ -2565,6 +2592,12 @@ class DrivenRule:
                 "with an incident field under MPI ranks in this version: no case "
                 "verifies its adjoint across ranks. Run the gradient on one "
                 "process, or solve with source_fields=True (the default)."
+            )
+        if self._lattice and self.incident:
+            return (
+                f"the incident field {self.incident[0].name!r} on a periodic cell: "
+                "its load is not differentiated in this version; wrap the inputs "
+                "in jax.lax.stop_gradient"
             )
         return self._input_unsupported(kind)
 

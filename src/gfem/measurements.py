@@ -1984,7 +1984,7 @@ def cross_sections(
             conductor reaches the truncation layer; the truncation layer
             reaches a wave port; the model has no background.
         NotImplementedError: A lossy background, or a lossy layer of a
-            layered one.
+            layered one; a model with periodic pairs (an infinite array).
         NonDifferentiableError: While `jax.grad` traces it: a material design
             with an element in the truncation layer.
     """
@@ -2007,6 +2007,13 @@ def cross_sections(
             f"cross_sections: {source!r} is a {kind} column; cross sections are "
             "measured for an incident field (gfem.PlaneWave, gfem.GaussianBeam, "
             "gfem.LaguerreGaussianBeam, gfem.BesselBeam, gfem.IncidentField)."
+        )
+    if model.periodic_translations:
+        raise NotImplementedError(
+            f"cross_sections of the incident field {source!r} on a periodic cell: "
+            "the cell holds one period of an infinite array, so its extinction "
+            "and scattering are per period of the array, not of one scatterer. "
+            "Read the Floquet port waves of the scattered field for the orders."
         )
     wave = result.sources[source]
     result._refuse_unsolved_source(  # noqa: SLF001

@@ -92,6 +92,7 @@ from gfem._boundaries import (
     PEC,
     Absorbing,
     Conductor,
+    FloquetPort,
     Impedance,
     LumpedPort,
     surfaces_of,
@@ -440,10 +441,12 @@ def check_incident_model(model: Model, sources: Sequence[Incident]) -> None:
         check_stack(model, background)
     first = _name(sources[0])
     absorbing = any(isinstance(b, Absorbing) for b in model.boundaries)
-    if model.pml is None and not absorbing:
+    floquet = any(isinstance(p, FloquetPort) for p in model.ports)
+    if model.pml is None and not absorbing and not floquet:
         raise ValueError(
-            f"The {first} needs a radiating truncation: the model has no PML layer "
-            "and no Absorbing face. A closed model takes dipole sources only."
+            f"The {first} needs a radiating truncation: the model has no PML layer, "
+            "no Absorbing face and no Floquet port. A closed model takes dipole "
+            "sources only."
         )
     domain = model._domain  # noqa: SLF001
     for item in (*model.boundaries, *model.ports):
@@ -735,6 +738,7 @@ def check_contact(
     for source in sources:
         for f in frequencies:
             _incident.check_frequency(source, background, f)
+    _check_floquet_faces(model, background, sources)
     checks = _checks(model, background)
     if not checks:
         return
@@ -752,6 +756,39 @@ def check_contact(
                         f"in the physical region, above {CONTACT:.0e}. "
                         f"{check.remedy}"
                     )
+
+
+def _check_floquet_faces(
+    model: Model, background: Background, sources: Sequence[Incident]
+) -> None:
+    """Raise where a scatterer owns a face of a Floquet surface.
+
+    The scattered field leaves a Floquet port in the medium behind it, which
+    is the background's layer there: a scatterer on the face would radiate
+    into a medium the port does not describe.
+
+    Raises:
+        ValueError: Naming the surface and the region.
+    """
+    surfaces = {
+        s for p in model.ports if isinstance(p, FloquetPort) for s in surfaces_of(p)
+    }
+    if not surfaces:
+        return
+    faces = Faces.of(model)
+    scatterer = scatterer_elements(model, background)
+    owner = region_of(model.mesh, scatterer_regions(model, background))
+    for row, names in enumerate(faces.surfaces):
+        for name in sorted(surfaces.intersection(names)):
+            tet = int(faces.tets[row, 0])
+            if scatterer[tet]:
+                raise ValueError(
+                    f"The {_name(sources[0])} meets a scatterer on the Floquet "
+                    f"surface {name!r} (region {owner[tet]!r}): the scattered "
+                    "field leaves through that face in the background stack's "
+                    "medium. Put that layer in Model(background=...), or keep the "
+                    "scatterer off the face."
+                )
 
 
 def _vertices(model: Model) -> np.ndarray:
@@ -954,6 +991,16 @@ def _robin(coupling: Any) -> tuple[Any, ...]:
     return (coupling.piece,) if pieces is None else tuple(pieces)
 
 
+#: Relative quasi-periodicity residual above which an incident field is refused
+#: on a periodic cell. Paired nodes match within 1e-6 of the shortest edge
+#: (`gfem._periodic.REL_TOL`), which shifts a field that resolves its wave by
+#: at most k h 1e-6, about 1e-6; a real phase error of dphi gives a residual
+#: of about dphi, and round-off gives 1e-14: 1e-5 sits a decade above the
+#: first, and a phase error under it moves the array less than the
+#: discretization does.
+QUASI_PERIODIC_TOL = 1e-5
+
+
 class IncidentColumns:
     r"""The right-hand sides :math:`A_\mathrm{bg}(\chi\Pi w)` of incident sources.
 
@@ -970,8 +1017,13 @@ class IncidentColumns:
         order: int,
         stretch: Stretch | None,
         comm: Any = None,
+        wave_vector: Any = None,
+        swept: bool = False,
     ) -> None:
         """Prepare the loads (`check_contact` has run on the model).
+
+        ``wave_vector`` and ``swept`` are the solve's: the background operator
+        lives on the same Bloch space.
 
         Under ``comm`` each rank builds its own rows: the interpolant is a
         state every holder of a DOF agrees on, and the background operator
@@ -989,9 +1041,21 @@ class IncidentColumns:
             model, order, elements=_physical(model), comm=comm
         )
         op = system.operator
+        if comm is not None and op.expansion is not None:
+            raise NotImplementedError(
+                "An incident field on a periodic cell across MPI ranks is not "
+                "supported: solve it on one process."
+            )
         self.layout = ONE_PROCESS if op.layout is None else op.layout
         bg_model = background_model(model, background)
-        bg = driven_operator(bg_model, order, stretch=stretch, comm=comm)
+        bg = driven_operator(
+            bg_model,
+            order,
+            wave_vector=wave_vector,
+            swept=swept,
+            stretch=stretch,
+            comm=comm,
+        )
         if bg.space is not op.space:  # pragma: no cover - same key by construction
             raise RuntimeError("The background operator is not on the solve space.")
         self.bg_model, self.bg = bg_model, bg
@@ -999,6 +1063,8 @@ class IncidentColumns:
         self.operator = dataclasses.replace(bg, pieces=[*bg.pieces, *robin], fixed=None)
         self.system = system
         self.free = free_mask(op.space.FreeDofs(), op.space.ndof)
+        #: The solve space's expansion to the unpaired space (periodic cell).
+        self.expansion = op.expansion
         self._last: tuple[float, np.ndarray] | None = None
 
     def coefficients(self, omega: float) -> np.ndarray:
@@ -1018,8 +1084,41 @@ class IncidentColumns:
             ],
             axis=1,
         )
+        if self.expansion is not None:
+            w = self._restricted(w, f)
         self._last = (omega, w)
         return w
+
+    def _restricted(self, w: np.ndarray, frequency: float) -> np.ndarray:
+        r"""The interpolant on the periodic solve space, :math:`R w_u`.
+
+        The interpolant lives on the unpaired space; :math:`R w_u` is its
+        field when it repeats across the pairs with the solve's Bloch phase,
+        and then :math:`P R w_u = w_u`. The relative residual
+        :math:`\lVert w_u - PRw_u\rVert / \lVert w_u\rVert` of each source is
+        checked against `QUASI_PERIODIC_TOL`.
+
+        Raises:
+            ValueError: A source does not repeat across the pairs.
+        """
+        expansion = self.expansion
+        assert expansion is not None  # noqa: S101 - the caller's guard
+        restricted = expansion.restrict(w)
+        reach = np.asarray(expansion.matrix @ restricted)
+        size = np.linalg.norm(w, axis=0)
+        residual = np.linalg.norm(w - reach, axis=0)
+        for k, source in enumerate(self.sources):
+            if residual[k] > QUASI_PERIODIC_TOL * size[k]:
+                raise ValueError(
+                    f"The incident field {source.name!r} does not repeat across "
+                    "the cell's periodic pairs with the solve's Bloch phase: its "
+                    "moments on paired faces differ by "
+                    f"{residual[k] / size[k]:.1e} of its peak at {frequency:g} Hz "
+                    f"(above {QUASI_PERIODIC_TOL:g}). Give a field with "
+                    "$w(x + a) = e^{-ik\\cdot a} w(x)$ for each pair translation "
+                    "a and the Driven's wave_vector."
+                )
+        return restricted
 
     def transposed(self, omega: float, adjoint: np.ndarray) -> np.ndarray:
         r""":math:`A_\mathrm{bg}^\mathsf{T}\lambda` at ω, ``(N, n_sources)``.
@@ -1278,10 +1377,19 @@ def incident_columns(
     order: int,
     stretch: Stretch | None,
     comm: Any = None,
+    wave_vector: Any = None,
+    swept: bool = False,
 ) -> Callable[[float], np.ndarray]:
     """The loads of ``sources`` as a function of ω (see `IncidentColumns`)."""
     return IncidentColumns(
-        model, system, sources, order=order, stretch=stretch, comm=comm
+        model,
+        system,
+        sources,
+        order=order,
+        stretch=stretch,
+        comm=comm,
+        wave_vector=wave_vector,
+        swept=swept,
     )
 
 

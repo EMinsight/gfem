@@ -467,9 +467,3 @@ def test_adaptive_sweeps_with_a_bloch_vector_stay_refused(cell):
         NotImplementedError, match=re.compile("adaptive", re.IGNORECASE)
     ):
         gfem.solve(cell, problem, options=OPTIONS)
-
-
-def test_an_incident_field_on_a_periodic_cell_stays_refused(cell):
-    wave = gfem.PlaneWave("w", theta=0.0, polarization="TE")
-    with pytest.raises(NotImplementedError, match="periodic"):
-        gfem.solve(cell, _driven([wave], None), options=OPTIONS)
