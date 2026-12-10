@@ -2641,6 +2641,22 @@ def check_field_values(materials: Mapping[str, Any]) -> None:
                 ) from None
 
 
+def _refuse_mu_law_ends(owner: str, ends: dict[str, Material]) -> None:
+    """Raise `TypeError` for a material whose ``mu_r`` is a permeability law.
+
+    A field holds numbers per element: a law's value at a frequency is none.
+    """
+    for name, material in ends.items():
+        if isinstance(material.mu_r, PermeabilityLaw):
+            raise TypeError(
+                f"{owner}: the {name} material's mu_r is a PermeabilityLaw (a "
+                "permeability that depends on the frequency), which a "
+                "MaterialField has no value for. Assign the Material itself to "
+                "the region, or give mu_r as the number at the frequency of "
+                "interest."
+            )
+
+
 def _check_laws(region: str, eps_r: Any) -> None:
     """`_check_law` on a permittivity law, or on each law of a tensor of laws."""
     if isinstance(eps_r, PermittivityLaw):
@@ -3468,6 +3484,7 @@ class MaterialField:
             penalty: The SIMP / RAMP penalty.
 
         Raises:
+            TypeError: An end's mu_r is a `PermeabilityLaw`.
             ValueError: Unknown scheme, two materials whose tensors have
                 different principal axes, or an anisotropic end under
                 ``"index"`` or beside a law; an end whose eps_r is a law per
@@ -3482,6 +3499,7 @@ class MaterialField:
                 `Material` region instead.
         """
         _refuse_tensor_laws("MaterialField.interpolate", {"void": void, "solid": solid})
+        _refuse_mu_law_ends("MaterialField.interpolate", {"void": void, "solid": solid})
         _check_kerr_ends(void, solid)
         _refuse_unblendable(void, solid)
         if scheme not in _ALL_SCHEMES:
@@ -3637,6 +3655,7 @@ class MaterialField:
             material: The material.
 
         Raises:
+            TypeError: The material's mu_r is a `PermeabilityLaw`.
             ValueError: The material's eps_r is a law per principal axis, or it
                 has a ``nonlinear_anisotropy`` or a
                 ``raman_spectrum`` or a ``mobility``, which a field does not
@@ -3644,6 +3663,9 @@ class MaterialField:
                 differentiable mobility.
         """
         _refuse_tensor_laws(
+            f"MaterialField.uniform (region {region!r})", {"given": material}
+        )
+        _refuse_mu_law_ends(
             f"MaterialField.uniform (region {region!r})", {"given": material}
         )
         for dropped in ("nonlinear_anisotropy", "raman_spectrum", "mobility"):

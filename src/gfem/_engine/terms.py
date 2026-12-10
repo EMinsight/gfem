@@ -85,6 +85,7 @@ from gfem._engine.coefficients import (
     element_axes,
     element_tensors,
     element_values,
+    mu_law_message,
     per_axis_elements,
     principal_values,
     surface_coefficient,
@@ -1097,9 +1098,16 @@ def check_absorbing(model: Model, *, dispersive: bool = False) -> None:
             anisotropic element behind a face (`anisotropic_elements`);
             without ``dispersive``, an `Absorbing` surface has an element of
             a permittivity law's region behind a face (an absorbing boundary
-            on a dispersive region).
+            on a dispersive region); an `Absorbing` surface has a face on a
+            permeability-law region.
     """
     dispersion.refuse_tensor_absorbing(model)
+    # the admittance and the second-order term read mu_r as a number
+    for region, surfaces in dispersion.absorbing_surfaces(
+        model,
+        dispersion.mu_law_regions(model),  # ty: ignore[invalid-argument-type]
+    ).items():
+        raise NotImplementedError(mu_law_message(f"Absorbing {surfaces[0]!r}", region))
     if not dispersive:
         for region, surfaces in dispersion.absorbing_surfaces(model).items():
             raise NotImplementedError(

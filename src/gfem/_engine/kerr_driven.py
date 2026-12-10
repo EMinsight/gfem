@@ -54,6 +54,7 @@ from gfem._boundaries import WavePort
 from gfem._checks import is_traced
 from gfem._engine import points
 from gfem._engine.cache import Entry, discretization
+from gfem._engine.dispersion import refuse_mu_laws
 from gfem._engine.domain import em_region
 from gfem._engine.driven import DrivenRule, operator_terms
 from gfem._engine.driven2d import Driven2DRule
@@ -1457,8 +1458,8 @@ def refuse_unsolvable(
     """The refusals the 2D and 3D Kerr rules share, before anything is assembled.
 
     Raises:
-        NotImplementedError: A periodic pair, a Floquet port, a wave port
-            with a de-embedding offset or an MPI communicator.
+        NotImplementedError: A periodic pair, a Floquet port, a permeability
+            law, a wave port with a de-embedding offset or an MPI communicator.
         NonDifferentiableError: A wave port's offset is traced.
         ValueError: ``excite`` is not a port, no region is nonlinear, a
             nonlinear region touches a port face, ``linear_solver`` is not
@@ -1469,6 +1470,7 @@ def refuse_unsolvable(
             "KerrDriven on a periodic cell (gfem.Periodic pairs or a "
             "gfem.FloquetPort) comes later."
         )
+    refuse_mu_laws(model, "KerrDriven")
     if comm is not None:
         raise NotImplementedError(
             "KerrDriven does not run across MPI ranks: its Newton Jacobian is "

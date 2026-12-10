@@ -114,9 +114,13 @@ def check_magnetic_loss(model: Model, regions: dict[str, np.ndarray]) -> None:
     """Raise if a region has a complex ``mu_r``: magnetic loss is not heat here.
 
     Raises:
-        NotImplementedError: Naming the region.
+        NotImplementedError: Naming the region (also for a permeability law).
     """
+    from gfem._engine.coefficients import refuse_mu_law
+
     for region in regions:
+        # a law has a value at a frequency only, and a heat source has none
+        refuse_mu_law(model.materials.get(region), "The heat source", region)
         mu = getattr(model.materials.get(region), "mu_r", None)
         read = None if mu is None else _value(mu)
         if read is not None and np.iscomplexobj(read) and np.any(read.imag != 0):

@@ -285,6 +285,7 @@ def _region_names(model: Model) -> dict[int, str]:
 
 def _materials(model: Model, port: WavePort, cells: np.ndarray):
     """Per-segment ``(eps, mu, sigma)`` from the area elements behind them."""
+    from gfem._engine.coefficients import refuse_mu_law
     from gfem._port_section import _field, _permittivity
 
     mesh = model.mesh
@@ -298,6 +299,7 @@ def _materials(model: Model, port: WavePort, cells: np.ndarray):
         region = names[int(rtag)]
         rows = np.flatnonzero(region_of == rtag)
         material = model.materials[region]
+        refuse_mu_law(material, f"WavePort {port.name!r}'s line section", region)
         if isinstance(material, Material):
             eps[rows] = _permittivity(material)[0][0, 0]
             mu[rows] = complex(np.asarray(material.mu_r, complex))

@@ -19,7 +19,13 @@ import numpy as np
 import scipy.constants
 
 from gfem._checks import is_traced
-from gfem._materials import Material, MaterialField, PermittivityLaw, _is_law_tuple
+from gfem._materials import (
+    Material,
+    MaterialField,
+    PermeabilityLaw,
+    PermittivityLaw,
+    _is_law_tuple,
+)
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
@@ -76,8 +82,16 @@ def _field_values(material: MaterialField, name: str, pos: np.ndarray) -> Any:
 def _lossy(material: Material | MaterialField, pos: np.ndarray) -> str | None:
     """Which loss a region's material has on elements ``pos``, or ``None``."""
     if isinstance(material, Material):
-        if isinstance(material.eps_r, PermittivityLaw) or _is_law_tuple(material.eps_r):
-            return "a permittivity law"
+        law = (
+            "a permittivity law"
+            if isinstance(material.eps_r, PermittivityLaw)
+            or _is_law_tuple(material.eps_r)
+            else "a permeability law (mu_r)"
+            if isinstance(material.mu_r, PermeabilityLaw)
+            else None
+        )
+        if law is not None:
+            return law
         eps = None if is_traced(material.eps_r) else np.asarray(material.eps_r, complex)
         tan, sigma = (
             None if is_traced(v) else v
@@ -115,9 +129,13 @@ def _section_lossy(model: Model, tets: np.ndarray) -> bool:
     A complex ``eps_r``, a ``tan_delta`` or ``conductivity`` other than 0, a
     permittivity law, or one of these traced.
     """
+    from gfem._engine.coefficients import refuse_mu_law
+
     mesh = model.mesh
     for region, at in _region_rows(mesh, tets).items():
         material = model.materials[region]
+        # the shift reads one permeability per element, with no frequency
+        refuse_mu_law(material, "A first-order shift of a section", region)
         pos = np.searchsorted(mesh.elements(region), tets[at])
         if _lossy(material, pos) is not None or _traced_loss(material) is not None:
             return True

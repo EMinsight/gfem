@@ -73,6 +73,19 @@ def mu_law_message(what: str, region: str) -> str:
     )
 
 
+def refuse_mu_law(material: object, what: str, region: str) -> None:
+    """Raise if ``material`` (the one of ``region``) has a permeability law.
+
+    The per-material form of the model-wide refusal, for a reader that holds one
+    region's material and not the model.
+
+    Raises:
+        NotImplementedError: ``material`` is a `Material` with a `PermeabilityLaw`.
+    """
+    if isinstance(material, Material) and isinstance(material.mu_r, PermeabilityLaw):
+        raise NotImplementedError(mu_law_message(what, region))
+
+
 def element_values(
     model: Model,
     name: str,

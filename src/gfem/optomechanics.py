@@ -31,6 +31,7 @@ import scipy.constants
 
 from gfem._checks import host_values, host_zero, is_staging, is_traced
 from gfem._dim2 import refuse_entry
+from gfem._engine.coefficients import refuse_mu_law
 from gfem._materials import Material
 from gfem._optical_shift import (
     _check_model,
@@ -651,6 +652,7 @@ def _check_nonmagnetic(model: Model, setup: _Setup, port: str, caller: _Caller) 
     for region, rows in _region_rows(model.mesh, setup.tets).items():
         material = model.materials[region]
         pos = np.searchsorted(model.mesh.elements(region), setup.tets[rows])
+        refuse_mu_law(material, caller.owner, region)
         if isinstance(material, Material):
             mu = np.asarray(material.mu_r)
         else:

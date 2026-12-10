@@ -60,6 +60,7 @@ from gfem import _mpi, _pml
 from gfem._boundaries import Conductor, Impedance
 from gfem._engine import quadrature
 from gfem._engine.coefficients import coefficient, element_tensors, p0, surface_p0
+from gfem._engine.dispersion import refuse_mu_laws
 from gfem._engine.domain import boundary_region
 from gfem._engine.driven import DrivenOperator, driven_operator, operator_terms
 from gfem._engine.input_kinds import law_kind_key, law_parameter
@@ -110,6 +111,7 @@ def check_magnetic_loss(model: Model, heat: np.ndarray) -> None:
     Raises:
         NotImplementedError: Naming the region.
     """
+    refuse_mu_laws(model, "The heat source")
     mu = element_tensors(model, "mu_r")
     lossy = np.abs(np.imag(mu)).reshape(len(mu), -1).max(axis=1) > 0
     lossy &= heat
