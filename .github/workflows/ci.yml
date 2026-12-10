@@ -31,6 +31,13 @@ on:
       extras:
         description: "the targeted job's uv sync flags, e.g. --extra mkl"
         default: "--extra viz"
+      # Hosted arm64 macOS runners are scarce (5 concurrent jobs per account,
+      # and machines that often fail to start): a full run off main leaves
+      # macOS out unless asked, e.g. gh workflow run CI --ref BRANCH -f macos=true
+      macos:
+        description: "full run off main: include the macOS jobs"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -113,6 +120,8 @@ jobs:
         # macos-latest is arm64; Intel macOS is unsupported (no jaxlib wheel).
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.12", "3.14"]
+        # scarce macOS runners: macOS runs nightly, on main, and on request
+        exclude: ${{ fromJSON((github.event_name == 'schedule' || github.ref == 'refs/heads/main' || inputs.macos) && '[]' || '[{"os":"macos-latest"}]') }}
     steps:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v6
@@ -468,9 +477,10 @@ jobs:
         python: ["3.12", "3.14"]
         extra: [""]
         # Hosted arm64 macOS runners are scarce (5 concurrent jobs per account,
-        # and machines that often fail to start), so outside the nightly run
-        # macOS gets only the base install on Python 3.12.
-        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || '[{"os":"macos-latest","python":"3.14"}]') }}
+        # and machines that often fail to start): nightly runs every macOS
+        # entry, runs on main or with -f macos=true only the base install on
+        # Python 3.12, other runs none.
+        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || (github.ref == 'refs/heads/main' || inputs.macos) && '[{"os":"macos-latest","python":"3.14"}]' || '[{"os":"macos-latest"}]') }}
         # CUDA extras exist only on Linux x86_64 and Windows; on macOS the extra
         # installs nothing and a GPU request says so. MKL wheels exist only for
         # Linux x86_64 and Windows, the MPI extra only for Linux x86_64 (both
@@ -557,8 +567,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.12", "3.14"]
-        # scarce arm64 macOS runners: macOS on Python 3.14 runs nightly only
-        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || '[{"os":"macos-latest","python":"3.14"}]') }}
+        # scarce arm64 macOS runners: Python 3.14 nightly only; off main, macOS
+        # only with -f macos=true
+        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || (github.ref == 'refs/heads/main' || inputs.macos) && '[{"os":"macos-latest","python":"3.14"}]' || '[{"os":"macos-latest"}]') }}
     defaults:
       run:
         shell: bash
