@@ -97,6 +97,7 @@ def _check_component(source: Field, component: str | None) -> None:
 
 
 def _check(
+    obj: Any,
     source: Field,
     *,
     kind: str | None,
@@ -104,7 +105,6 @@ def _check(
     component: str | None,
     regions: Any,
     subdivisions: Any,
-    order: int,
     kwargs: dict[str, Any],
 ) -> tuple[list[str], int, str, str, bool]:
     """Every check that needs no data, in the documented order.
@@ -129,7 +129,7 @@ def _check(
         raise TypeError(msg)
     _check_component(source, component)
     names = _regions(source, regions)
-    n = _subdivisions(subdivisions, source, order)
+    n = _subdivisions(subdivisions, source, obj.order)
     if "shading" in kwargs:
         msg = (
             "shading= is not a keyword of a field on its mesh (it is Gouraud-shaded "
@@ -164,13 +164,13 @@ def mesh_field(
     """Draw ``obj`` (see `gfem.plot.field`)."""
     source = obj.field if isinstance(obj, gfem.RecoveredField) else obj
     names, n, quantity, drawn_kind, is_complex = _check(
+        obj,
         source,
         kind=kind,
         phase=phase,
         component=component,
         regions=regions,
         subdivisions=subdivisions,
-        order=obj.order,
         kwargs=kwargs,
     )
     points, cells, data, cell_data = obj._sampled(True, n)  # noqa: SLF001
