@@ -2299,10 +2299,16 @@ class Eigenmode:
     along :math:`z` (2 :math:`W_e`, the full device's under symmetry planes),
     the Ez field in V/m is read with `gfem.EigenmodeResult.e_field` and the
     Hz field in A/m with `gfem.EigenmodeResult.h_field`. A 2D model supports
-    `gfem.PEC`, `gfem.PMC`, ``excluded=``, ``tan_delta``, ``conductivity`` and
-    first-order `Absorbing` lines; it refuses line wave ports,
-    ``wave_vector`` and the PETSc and SLEPc solvers. A mode whose Q a
-    first-order `Absorbing` wall sets is returned, not filtered: an open
+    `gfem.PEC`, `gfem.PMC`, ``excluded=``, ``tan_delta``, ``conductivity``,
+    `gfem.PermittivityLaw` regions, `Absorbing` lines of both orders and
+    symmetry planes (a half section holds the full section's modes of the
+    plane's parity); it refuses line wave ports, ``wave_vector`` and the
+    PETSc and SLEPc solvers. The eigenfrequencies, the ratios and the mode
+    fields differentiate with respect to `gfem.MaterialField` values; in Hz
+    the ratios and the fields take the permittivity alone and no
+    conductivity or law in the model (the frequency enters the energy
+    there), and neither differentiates by a law's parameters. A mode whose Q
+    a first-order `Absorbing` wall sets is returned, not filtered: an open
     wall also has heavily damped roots (Q of order 1) that are discrete
     roots of a perfectly absorbed wave, not resonances of the cavity; filter
     them on ``result.q``. The floating constant of a closed Hz cavity (a

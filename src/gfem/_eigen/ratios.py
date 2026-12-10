@@ -71,9 +71,9 @@ import scipy.constants as const
 
 from gfem._engine import dispersion, terms
 from gfem._engine.driven import DrivenOperator
-from gfem._engine.eigen import energy_parts
+from gfem._engine.eigen import energy_parts, energy_parts_hz
 from gfem._engine.port_term import PortTerm
-from gfem._engine.sensitivity import Term, energy_term
+from gfem._engine.sensitivity import Derivative, Term, energy_term
 from gfem._sign import largest_entry
 from gfem.errors import NonDifferentiableError
 from gfem.model import Model
@@ -171,8 +171,15 @@ class Ratios:
         waves: Mapping[str, tuple[PortTerm, int]] | None = None,
         pair: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
         cluster_rtol: float = 0.0,
+        polarization: Literal["Ez", "Hz"] | None = None,
     ) -> None:
         """The forms on ``op``; ``q_port`` rows follow ``coupled``.
+
+        ``polarization`` is that of a 2D mesh's scalar mode (``None``: a 3D
+        mode). In Ez the energy is the 3D one on the scalar field, in J per
+        metre (``scale ** 2`` per file-unit area). In Hz it is a gradient form
+        over ``2 eps0 omega^2`` (`unit_at`), and the phase rule is the
+        ``Re(mu_r)`` mass, no longer the energy's regions.
 
         ``coupled`` (default ``resistive``): the ports with a coupling Q, in
         model order; ``waves`` maps each wave port among them to its
@@ -194,11 +201,27 @@ class Ratios:
         #: sheet forms below are the full device's, ``images`` times the
         #: meshed part's (the port capacitors are the full port's already).
         self.images = 2 ** len(model.symmetry_planes)
-        #: J per file-unit integral of ``Re(eps_r) |u|^2``, over the images.
-        self.unit = self.images * 0.5 * const.epsilon_0 * built.scale
+        self.polarization = polarization
+        #: J per file-unit integral of ``Re(eps_r) |u|^2``, over the images
+        #: (a 2D mode's per metre of ``z``: the area is ``scale ** 2``). In Hz,
+        #: J per file-unit integral of ``Re(eps_c) / |eps_c|^2 |grad u|^2``
+        #: and ``omega^2``: see `unit_at`.
+        if polarization is None:
+            self.unit = self.images * 0.5 * const.epsilon_0 * built.scale
+        elif polarization == "Ez":
+            self.unit = self.images * 0.5 * const.epsilon_0 * built.scale**2
+        else:
+            self.unit = self.images / (2 * const.epsilon_0)
         #: rad/s per unit of ``k``.
         self.per_k = const.c / built.scale
-        self.parts, self.axis_parts = energy_parts(model, op, regions, anisotropic)
+        #: The phase rule's parts per region (Hz: the ``Re(mu_r)`` mass), or
+        #: ``None``: the energy's parts, whose permittivity the phase rule shares.
+        self.phase_parts: list | None = None
+        if polarization == "Hz":
+            self.parts, self.phase_parts = energy_parts_hz(model, op, regions)
+            self.axis_parts = []
+        else:
+            self.parts, self.axis_parts = energy_parts(model, op, regions, anisotropic)
         #: The permittivity law of each law region among ``regions``: their
         #: parts hold eps_inf, scaled to eps_W per mode (`_Mode`).
         regions_laws = dispersion.law_regions(model)
@@ -225,6 +248,16 @@ class Ratios:
         #: The L pieces' form per unit of ``1 / (2 mu0 scale)``.
         self.per_form = self.images / (2 * const.mu_0 * built.scale)
 
+    def unit_at(self, k: complex) -> float:
+        """The energy's unit of the form integrals at the mode ``k``.
+
+        `unit` in 3D and Ez; in Hz it divides by ``omega^2`` at ``Re omega``,
+        the electric field being the gradient over ``i omega eps0 eps``.
+        """
+        if self.polarization != "Hz":
+            return self.unit
+        return self.unit / (k.real * self.per_k) ** 2
+
     def apply(self, piece: int, u: np.ndarray) -> np.ndarray:
         """``A u`` of ``op``'s piece ``piece``."""
         return self._op.apply(piece, u)
@@ -244,6 +277,24 @@ class Ratios:
 
     def terms(self) -> list[Term]:
         """The explicit energy terms, one per region and per principal axis."""
+        if self.polarization == "Hz":
+            # the gradient form's coefficient Re(eps_c) / |eps_c|^2 moves with
+            # Re(eps_r) only (the loss tangent and the permeability are no
+            # input of an Hz mode-field gradient, `Eigenmode2DRule`)
+            return [
+                Term(
+                    energy_name(region),
+                    "gradient",
+                    coefficient=part.coefficient,
+                    derivatives={
+                        "eps_r": Derivative(
+                            lambda slope=part.slope: slope,  # ty: ignore[unresolved-attribute]
+                            holomorphic=False,
+                        )
+                    },
+                )
+                for region, part in zip(self.regions, self.parts, strict=True)
+            ]
         out = [
             energy_term(energy_name(region), part.coefficient, part.elements)
             for region, part in zip(self.regions, self.parts, strict=True)
@@ -376,8 +427,16 @@ class _Mode:
     def __init__(self, ratios: Ratios, u: np.ndarray, k: complex) -> None:
         self.u = u
         self.k = k
+        #: The energy's unit at this mode (`Ratios.unit_at`).
+        self.unit = ratios.unit_at(k)
         self.volts = ratios.voltages(u)
         self.region_applied = [part.apply(u) for part in ratios.parts]
+        #: The phase rule's form on the mode: the energy's regions, or Hz's mass.
+        self.phase_applied = (
+            self.region_applied
+            if ratios.phase_parts is None
+            else [part.apply(u) for part in ratios.phase_parts]
+        )
         forms = np.array([float(np.real(np.conj(u) @ a)) for a in self.region_applied])
         #: Each region part's factor to its energy weight (eps_W / eps_inf on
         #: a law region, 1 elsewhere), and its energy's derivative in Re k.
@@ -403,13 +462,16 @@ class _Mode:
                 eps_inf = float(law.eps_inf)
                 self.factor[r] = dispersion.energy_eps(law, omega) / eps_inf
                 self.slope[r] = (
-                    ratios.unit
+                    self.unit
                     * forms[r]
                     * dispersion.d_energy_eps(law, omega)
                     * ratios.per_k
                     / eps_inf
                 )
-        self.region_energy = ratios.unit * self.factor * forms
+        self.region_energy = self.unit * self.factor * forms
+        if ratios.polarization == "Hz":
+            # the 1 / omega^2 of the Hz energy's unit
+            self.slope = self.slope - 2 * self.region_energy / k.real
         for r, laws in enumerate(ratios.axis_laws):
             if laws is None:
                 continue
@@ -439,7 +501,7 @@ class _Mode:
         #: The capacitive sheets' C pieces on the mode, and their energies.
         self.sheet_applied = [ratios.apply(piece, u) for piece in ratios.capacitors]
         self.sheet_energy = [
-            ratios.unit * float(np.real(np.conj(u) @ a)) for a in self.sheet_applied
+            self.unit * float(np.real(np.conj(u) @ a)) for a in self.sheet_applied
         ]
         #: The kinetic sheets' L pieces on the mode, and their forms.
         self.inductor_applied = [ratios.apply(piece, u) for piece in ratios.inductors]
@@ -473,7 +535,7 @@ class _Mode:
         for r, parts in enumerate(ratios.axis_parts):
             self.axis_applied[r] = [part.apply(self.u) for part in parts]
             self.axis_energy[r] = self.axis_weight[r] * [
-                ratios.unit * float(np.real(np.conj(self.u) @ a))
+                self.unit * float(np.real(np.conj(self.u) @ a))
                 for a in self.axis_applied[r]
             ]
 
@@ -577,13 +639,13 @@ class _Partials:
         whole = self.region + self.energy
         for r, (region, c) in enumerate(zip(ratios.regions, whole, strict=True)):
             if c:
-                w += c * ratios.unit * np.conj(mode.weighted[r])
-                _add_region(weights, region, mode, r, c * ratios.unit)
+                w += c * mode.unit * np.conj(mode.weighted[r])
+                _add_region(weights, region, mode, r, c * mode.unit)
         # a law region's energy depends on Re k through eps_W
         kappa = self.kappa + 0.5 * float(whole @ mode.slope)
         for (r, a), c in np.ndenumerate(self.axis):
             if c:
-                scale = ratios.unit * mode.axis_weight[r, a]
+                scale = mode.unit * mode.axis_weight[r, a]
                 w += c * scale * np.conj(mode.axis_applied[r][a])
                 name = energy_name(ratios.anisotropic[r], a)
                 weights[name] = weights.get(name, 0.0) + c * scale
@@ -591,7 +653,7 @@ class _Partials:
                 kappa += 0.5 * c * mode.axis_slope[r, a]
         # the energy's sheet terms, and the sheets' L forms
         sheets = [
-            (piece, applied, self.energy * ratios.unit)
+            (piece, applied, self.energy * mode.unit)
             for piece, applied in zip(
                 ratios.capacitors, mode.sheet_applied, strict=True
             )
@@ -652,11 +714,11 @@ def _normalized(
         multiplier[i] = 1.0
         mu2 = s.imag / float(np.real(u[i]))
     else:
-        multiplier = sum(mode.region_applied, np.zeros_like(u, dtype=complex))
+        multiplier = sum(mode.phase_applied, np.zeros_like(u, dtype=complex))
         mu2 = s.imag / float(np.real(u @ multiplier))
     # conj(W u): the energy's Wirtinger partial (volume, port capacitors and
     # capacitive sheets); W weighs a law region with eps_W, B with eps_inf
-    w_u = ratios.unit * np.conj(
+    w_u = mode.unit * np.conj(
         sum(
             mode.weighted,
             np.zeros_like(u, dtype=complex),
@@ -665,16 +727,16 @@ def _normalized(
     for name, c in mode.capacitors.items():
         w_u = w_u + 0.5 * c * np.conj(mode.volts[name]) * ratios.voltage[name]
     for applied in mode.sheet_applied:
-        w_u = w_u + ratios.unit * np.conj(applied)
+        w_u = w_u + mode.unit * np.conj(applied)
     w = w + mu1 * w_u - 1j * mu2 * multiplier
     energy = dict(load.energy)
     for piece in ratios.capacitors:
         name = ratios.piece_name(piece)
-        energy[name] = energy.get(name, 0.0) + mu1 * ratios.unit
+        energy[name] = energy.get(name, 0.0) + mu1 * mode.unit
     phase = {}
     for r, region in enumerate(ratios.regions):
-        _add_region(energy, region, mode, r, mu1 * ratios.unit)
-        if gauge == "energy":
+        _add_region(energy, region, mode, r, mu1 * mode.unit)
+        if gauge == "energy" and ratios.phase_parts is None:
             phase[energy_name(region)] = -1j * mu2
     # mu1 u^H (dW/dC) u: a capacitive port's term of the energy
     lumped = dict(load.lumped)

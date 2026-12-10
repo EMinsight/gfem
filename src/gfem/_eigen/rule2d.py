@@ -39,6 +39,7 @@ from scipy.sparse.csgraph import connected_components
 
 from gfem._boundaries import Absorbing, WavePort
 from gfem._dim2 import _named, _refusal, refuse_anisotropic
+from gfem._eigen.ratios import Ratios
 from gfem._eigen.rule import _MODE_FIELD, EigenmodeRule
 from gfem._engine import dispersion, points, quadrature
 from gfem._engine.coefficients import coefficient, element_values
@@ -52,6 +53,7 @@ from gfem._engine.driven2d import (
     driven2d_operator,
 )
 from gfem._engine.eigen import element_energy, matvec, real_eps
+from gfem._materials import MaterialField
 from gfem._pml import Stretch
 from gfem.model import Model
 from gfem.options import SolverOptions
@@ -60,11 +62,26 @@ from gfem.results import EigenmodeResult
 
 __all__ = ["Eigenmode2DRule", "FloatingConstants"]
 
+#: The material leaves an Hz mode-field gradient does not read: the energy
+#: weight depends on the loss tangent, and the phase rule on the permeability.
+_HZ_OTHER_LEAVES = frozenset({"tan_delta", "conductivity", "mu_r"})
 _PORT_REMEDY = (
     "Close the line with gfem.Absorbing for the resonance's Q, or sweep "
     "gfem.Driven(polarization=...) across the band and read the resonance "
     "from result.s.fit_rational().poles."
 )
+
+
+def _conductive(model: Model) -> bool:
+    """Whether a material of ``model`` has a conductivity (structurally)."""
+    for material in model.materials.values():
+        sigma = getattr(material, "conductivity", None)
+        if isinstance(material, MaterialField):
+            if sigma is not None:
+                return True
+        elif sigma:
+            return True
+    return False
 
 
 class FloatingConstants:
@@ -183,6 +200,7 @@ class Eigenmode2DRule(EigenmodeRule):
     """
 
     field_space = "h1"
+    longitudinal_modes = False
 
     def __init__(
         self,
@@ -197,9 +215,8 @@ class Eigenmode2DRule(EigenmodeRule):
         Raises:
             ValueError: A natural condition on an interior line.
             NotImplementedError: A line wave port, an anisotropic material,
-                an Hz material field whose permittivity depends on the
-                frequency, a permittivity law, a second-order `Absorbing`
-                line or symmetry planes.
+                or an Hz material field whose permittivity depends on the
+                frequency.
         """
         if not isinstance(problem, Eigenmode):
             raise TypeError(f"Expected gfem.Eigenmode, got {problem!r}.")
@@ -214,7 +231,11 @@ class Eigenmode2DRule(EigenmodeRule):
                 raise _refusal(f"A line {_named(port)}", _PORT_REMEDY)
         _check_lines(model, polarization)
         _check_materials(model, polarization)
-        self._placeholders(model)
+        #: Whether a law or a conductivity makes the energy weight depend on
+        #: the frequency (a mode-field gradient in Hz needs it constant).
+        self._frequency_weighted = bool(dispersion.law_regions(model)) or _conductive(
+            model
+        )
         #: The layer grids of two constant ends, whose pixels Hz differentiates.
         self._constant_grids = frozenset(
             r
@@ -223,32 +244,10 @@ class Eigenmode2DRule(EigenmodeRule):
         )
         super().__init__(model, problem, options, comm=comm)
 
-    def _placeholders(self, model: Model) -> None:
-        """Refuse what the 2D eigenmode solve does not take yet.
-
-        Raises:
-            NotImplementedError: A permittivity law, a second-order
-                `Absorbing` line, or symmetry planes.
-        """
-        if dispersion.law_regions(model):
-            raise NotImplementedError(
-                f"A permittivity law on a 2D eigenmode solve in {self.polarization} "
-                "is not available: give the region a constant eps_r (its value at "
-                "the target), or read the section as a slab with "
-                "gfem.Mesh.from_gmsh_cross_section."
-            )
-        if any(isinstance(b, Absorbing) and b.order == 2 for b in model.boundaries):
-            raise NotImplementedError(
-                "A second-order Absorbing line on a 2D eigenmode solve is not "
-                "available: use Absorbing(..., order=1), or gfem.Driven."
-            )
-        if model.symmetry_planes:
-            raise NotImplementedError(
-                "Symmetry planes on a 2D eigenmode solve are not available: "
-                "model.replace(symmetry_planes=()) and mesh the full section."
-            )
-
     # --- the hooks of the 3D rule -----------------------------------------------
+
+    def _ratios(self, model: Model, op: DrivenOperator, **kwargs: Any) -> Ratios:
+        return Ratios(model, op, polarization=self.polarization, **kwargs)  # ty: ignore[invalid-argument-type]
 
     def _nodes_unsupported(self, model: Model) -> str | None:
         del model
@@ -292,11 +291,21 @@ class Eigenmode2DRule(EigenmodeRule):
         if density is None:
             density = self._density[op] = _gradient_density(op)
         omega = k.real * const.c / scale
-        eps = element_values(model, "eps_r").real
+        eps = element_values(model, "eps_r", law=1.0).real
         tan = element_values(model, "tan_delta").real
         sigma = element_values(model, "conductivity").real
         epsc = eps * (1 - 1j * tan) - 1j * sigma / (omega * const.epsilon_0)
-        weight = epsc.real / np.abs(epsc) ** 2 / (2 * omega**2 * const.epsilon_0)
+        numerator = epsc.real.copy()
+        for lr in dispersion.law_regions(model):
+            # a law region reads its permittivity at the mode: the energy
+            # weight is the Brillouin one, eps_W, over |eps|^2
+            elements = model.mesh.elements(lr.region)
+            law_eps = complex(
+                float(lr.law.eps_inf) + dispersion.susceptibility(lr.law, omega)
+            )
+            epsc[elements] = law_eps - 1j * sigma[elements] / (omega * const.epsilon_0)
+            numerator[elements] = dispersion.energy_eps(lr.law, omega)
+        weight = numerator / np.abs(epsc) ** 2 / (2 * omega**2 * const.epsilon_0)
         out[op.built.cell_order] = np.real(density(x))
         return out * weight
 
@@ -324,19 +333,50 @@ class Eigenmode2DRule(EigenmodeRule):
     ) -> str | None:
         """Why a cotangent on output ``name`` cannot be pulled back, or ``None``.
 
-        The eigenfrequencies differentiate; the mode fields and the ratios
-        do not yet on a 2D mesh.
+        The eigenfrequencies differentiate with respect to the material field
+        values. The mode fields and the ratios do too, in Ez by the
+        permittivity (and the leaves that give the energy no derivative), in Hz
+        by the permittivity alone and without a conductivity or a permittivity
+        law, which make the energy's weight depend on the frequency.
         """
         if name in _MODE_FIELD:
-            public = _MODE_FIELD[name]
-            if name == "e_field" and self.polarization == "Hz":
-                public = "h_fields (the normalized mode fields)"
-            return (
-                f"gfem cannot differentiate the eigenmode output {public!r} on a "
-                "2D mesh; differentiate omega (frequency, q). Wrap it in "
-                "jax.lax.stop_gradient to use its value without its derivative."
-            )
+            why = self._field_refusal(kinds)
+            if why is not None:
+                public = _MODE_FIELD[name]
+                if name == "e_field" and self.polarization == "Hz":
+                    public = "h_fields (the normalized mode fields)"
+                return (
+                    f"gfem cannot differentiate the eigenmode output {public!r} "
+                    f"{why}. Differentiate omega (frequency, q), or wrap it in "
+                    "jax.lax.stop_gradient to use its value without its derivative."
+                )
         return super().nondifferentiable_output(name, kinds)
+
+    def _field_refusal(self, kinds: frozenset[tuple] | set[tuple]) -> str | None:
+        """Why the mode fields of this 2D solve have no gradient by ``kinds``."""
+        blend = sorted(k for k in kinds if k[0] == "material" and k[2] == "blend")
+        if blend:
+            return (
+                f"with respect to the blend density of model.materials[{blend[0][1]!r}]"
+                " on a 2D mesh"
+            )
+        if self.polarization != "Hz":
+            return None
+        if self._frequency_weighted:
+            return (
+                "of a 2D Hz model with a conductivity or a permittivity law: the "
+                "energy weight of a mode there depends on the frequency, and its "
+                "gradient is not available"
+            )
+        other = sorted(
+            k for k in kinds if k[0] == "material" and k[2] in _HZ_OTHER_LEAVES
+        )
+        if other:
+            return (
+                f"of a 2D Hz model with respect to model.materials[{other[0][1]!r}]."
+                f"{other[0][2]}: only the permittivity eps_r is available there"
+            )
+        return None
 
     def result(self, outputs: dict) -> EigenmodeResult:
         """The public result: Ez modes in ``e_fields``, Hz modes in ``h_fields``."""

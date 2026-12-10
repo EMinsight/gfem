@@ -324,6 +324,10 @@ class EigenmodeRule:
     input_aware = True
     #: The mode field's finite element space: H(curl) on a tetrahedral mesh.
     field_space = "hcurl"
+    #: Whether a zero of a law's permittivity holds a longitudinal (gradient)
+    #: mode the search must drop: the H(curl) space has gradients, the scalar
+    #: space of a 2D mesh has none.
+    longitudinal_modes = True
 
     def __init__(
         self,
@@ -474,6 +478,10 @@ class EigenmodeRule:
     ) -> ModeProjector:
         """The projection that keeps the null space of ``T(0)`` out of the search."""
         return projector(model, op, self.problem.wave_vector, stretch)
+
+    def _ratios(self, model: Model, op: DrivenOperator, **kwargs: Any) -> Ratios:
+        """The ratio forms of the mode fields' adjoint (`gfem._eigen.ratios.Ratios`)."""
+        return Ratios(model, op, **kwargs)
 
     def _element_energy(
         self, model: Model, op: DrivenOperator, x: np.ndarray, k: complex
@@ -745,7 +753,7 @@ class EigenmodeRule:
         solve space at any scale (the ratios are invariant). The load's
         volume weights go with it, for the dual flux's equilibration.
         """
-        ratios = Ratios(
+        ratios = self._ratios(
             model,
             op,
             regions=self.physical,
@@ -1032,7 +1040,7 @@ class EigenmodeRule:
             eigen_tolerance=opts.eigen_tolerance,
             max_refine_iterations=opts.max_refine_iterations,
             cluster_rtol=opts.cluster_rtol,
-            laws=self._laws,
+            laws=self._laws and self.longitudinal_modes,
             eigen_solver=solver,
             crowding=self._crowding,
         )
@@ -1871,7 +1879,7 @@ class EigenmodeRule:
         try:
             # every mode's guard before any form is built
             left, gram = self._left_vectors(eop, fields, wanted, per_k, bloch=bloch)
-            ratios = Ratios(
+            ratios = self._ratios(
                 model,
                 op,
                 regions=self.physical,
@@ -2074,7 +2082,7 @@ class EigenmodeRule:
                 moved (with an ``omega`` or a mode-field cotangent alike).
         """
         op = self.driven(model)
-        ratios = Ratios(
+        ratios = self._ratios(
             model,
             op,
             regions=self.physical,
