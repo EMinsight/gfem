@@ -132,9 +132,8 @@ result = gfem.solve(cavity, problem)
 hz = result.h_field(0)  # H_z in A/m; Ez modes are read with e_field
 ```
 
-Each mode carries 1 J/m of total energy (`gfem.electric_energy` reads 0.5 J/m). An `Absorbing` wall can add a
-damped root of order $Q \sim 1$ whose frequency follows the mesh: it is no
-resonance.
+Each mode carries 1 J/m of total energy. An `Absorbing` wall can add a
+root with $Q \sim 1$ whose frequency follows the mesh: no resonance.
 
 ## Capacitance per metre
 
@@ -167,7 +166,7 @@ An exterior line no boundary names is a PMC.
 ## Absorbing boundaries
 
 {py:obj}`gfem.Absorbing` works in both polarizations at first or second order;
-the second absorbs oblique waves better. A slab in Hz has no such gain.
+the second absorbs oblique waves better.
 
 ## Designs and gradients
 
