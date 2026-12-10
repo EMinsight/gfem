@@ -140,7 +140,9 @@ def test_a_split_job_hits_its_cache_only_when_every_sector_hits(meshes, tmp_path
     runs = {}
     for name in ("first", "second"):
         job.run(tmp_path / name, cache=cache)
-        runs[name] = json.loads((tmp_path / name / "result.json").read_text())["run"]
+        runs[name] = json.loads(
+            (tmp_path / name / "result.json").read_text(encoding="utf-8")
+        )["run"]
     assert runs["first"]["cache"]["status"] == "miss"
     assert runs["second"]["cache"]["status"] == "hit"
     a = gfem.load_result(tmp_path / "first")

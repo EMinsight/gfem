@@ -114,7 +114,7 @@ def test_the_split_guard_finds_no_raw_wall_comparison():
     comparison = re.compile(r"\.wall\s*[!=]=|\bwall\s*[!=]=\s*[\"']P")
     found = []
     for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         lines = text.splitlines()
         skipped = set()
         if path.name == "_symmetry.py":
