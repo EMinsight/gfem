@@ -292,13 +292,32 @@ def test_a_failing_factorization_leaves_no_stale_factor(built):
 
     class Failing:
         def factor(self, _matrix, **_settings):
-            # rank deficiency is accepted (force_accept): fail as memory does
-            raise MemoryError("factor allocation failed")
+            raise RuntimeError("factor allocation failed")
 
     solver._gfem_symbolic = Failing()
-    with pytest.raises(MemoryError, match="allocation"):
+    with pytest.raises(RuntimeError, match="allocation"):
         solver.Factor()
     assert solver._gfem_numeric is None
+
+
+def test_only_a_rank_deficient_factorization_keeps_its_round_off_pivots(built):
+    # a regular operator factors with rslab's pivoting; only one rslab finds
+    # rank-deficient is factored again with its round-off pivots accepted
+    op, _space = _operator(built, "real")
+    solver = _handle(op, "real")._solver
+    calls = []
+
+    class Singular:
+        def factor(self, _matrix, **settings):
+            calls.append(settings)
+            if not settings.get("force_accept"):
+                raise RuntimeError("matrix is numerically rank-deficient")
+            return "accepted"
+
+    solver._gfem_symbolic = Singular()
+    solver.Factor()
+    assert calls == [{}, {"force_accept": True}]
+    assert solver._gfem_numeric == "accepted"
 
 
 def test_rslab_logs_go_to_the_gfem_logger_not_stderr(caplog, capfd):
