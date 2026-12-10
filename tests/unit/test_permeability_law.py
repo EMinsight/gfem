@@ -12,6 +12,7 @@ import structured_meshes as sm
 import gfem
 from gfem import _codec
 from gfem._engine import coefficients, dispersion
+from gfem._materials import check_field_values
 
 RING = gfem.Lorentz(delta_eps=0.5, resonance_frequency=10e9, damping=0.5e9)
 LAW = gfem.PermeabilityLaw(mu_inf=1.2, terms=[RING])
@@ -73,7 +74,7 @@ def test_the_permittivity_law_keeps_its_messages_and_repr():
         gfem.PermittivityLaw(terms=[])
     assert repr(EPS_LAW).startswith("PermittivityLaw(eps_inf=2.0, terms=(Lorentz(")
     assert repr(LAW).startswith("PermeabilityLaw(mu_inf=1.2, terms=(Lorentz(")
-    assert LAW != gfem.PermittivityLaw(eps_inf=1.2, terms=[RING])
+    assert gfem.PermittivityLaw(eps_inf=1.2, terms=[RING]) != LAW
 
 
 def test_the_law_keeps_its_fitted_range_under_replace():
@@ -253,8 +254,6 @@ def test_a_mu_law_built_under_a_transformation_skips_the_check():
 
 
 def test_the_concrete_check_reruns_on_a_mu_law():
-    from gfem._materials import check_field_values  # noqa: PLC0415
-
     bad = jax.tree.map(lambda x: x, LAW)
     object.__setattr__(bad, "mu_inf", -1.0)
     material = gfem.Material(eps_r=2.0, mu_r=LAW)

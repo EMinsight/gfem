@@ -1678,6 +1678,26 @@
    },
    "value_key": "28af197c0bd1047af923960f183505b6cc06919e73d497c227d5fd38430951d9"
   },
+  "PermeabilityLaw": {
+   "tag": "PermeabilityLaw",
+   "file": "{\"$type\": \"PermeabilityLaw\", \"mu_inf\": 2.0, \"terms\": [{\"$type\": \"Drude\", \"plasma_frequency\": 2000000000000000.0, \"damping\": 10000000000000.0}, {\"$type\": \"Lorentz\", \"delta_eps\": 1.5, \"resonance_frequency\": 300000000000000.0, \"damping\": 1000000000000.0}]}",
+   "key": "{\"$type\":\"PermeabilityLaw\",\"mu_inf\":2.0,\"terms\":[{\"$type\":\"Drude\",\"plasma_frequency\":2000000000000000.0,\"damping\":10000000000000.0},{\"$type\":\"Lorentz\",\"delta_eps\":1.5,\"resonance_frequency\":300000000000000.0,\"damping\":1000000000000.0}]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "7cd1a7bdb7173cb6e27e596a3d0b6ae0e9f8304278bd5a3f17ff1eea84e4d891"
+  },
+  "PermeabilityLaw+range": {
+   "tag": "PermeabilityLaw",
+   "file": "{\"$type\": \"PermeabilityLaw\", \"mu_inf\": 2.0, \"terms\": [{\"$type\": \"Drude\", \"plasma_frequency\": 2000000000000000.0, \"damping\": 10000000000000.0}, {\"$type\": \"Lorentz\", \"delta_eps\": 1.5, \"resonance_frequency\": 300000000000000.0, \"damping\": 1000000000000.0}], \"frequency_range\": [1000000000.0, 10000000000.0]}",
+   "key": "{\"$type\":\"PermeabilityLaw\",\"mu_inf\":2.0,\"terms\":[{\"$type\":\"Drude\",\"plasma_frequency\":2000000000000000.0,\"damping\":10000000000000.0},{\"$type\":\"Lorentz\",\"delta_eps\":1.5,\"resonance_frequency\":300000000000000.0,\"damping\":1000000000000.0}],\"frequency_range\":[1000000000.0,10000000000.0]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "f293c607e6a479d945708d0683f5fd1da741df55ea95255ab03e23bcfcb232f4"
+  },
   "Mobility": {
    "tag": "Mobility",
    "file": "{\"$type\": \"Mobility\", \"mu_max\": [0.14, 0.045], \"mu_min1\": [0.0, 0.0], \"mu_min2\": [0.0, 0.0], \"mu_1\": [0.0, 0.0], \"p_c\": [0.0, 0.0], \"c_r\": [1e+23, 1e+23], \"c_s\": [1e+26, 1e+26], \"alpha\": [1.0, 1.0], \"beta\": [2.0, 2.0], \"saturation_velocity\": null, \"saturation_exponent\": [1.109, 1.213]}",
