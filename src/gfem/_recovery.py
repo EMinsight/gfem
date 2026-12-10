@@ -52,6 +52,10 @@ class RecoveredField:
     def _vector(self) -> bool:
         return COMPONENTS[self.field.space] == 3
 
+    def _sampled(self, unfold: bool, subdivisions: int) -> Any:
+        """The engine's sample of the recovered field (see `Field._sampled`)."""
+        return _sampled(self, unfold, subdivisions)
+
     def at(self, points: Any) -> jax.Array:
         r"""The recovered field's values at points, in SI units.
 
@@ -104,6 +108,41 @@ class RecoveredField:
         if signs is not None:
             values = values * signs
         return values[0] if single else values
+
+
+def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int) -> Any:
+    """What `Field._sampled` gives for the solved field, for a recovered one.
+
+    Each component field is sampled with the same cuts (same support, so the same
+    points); their values are stacked into the quantity's components, a vector
+    zero-padded to three columns, and unfolded with the source quantity.
+    """
+    from gfem._engine import fields as engine
+
+    source = recovered.field
+    parts = [engine.sample(c, subdivisions) for c in recovered._components]  # noqa: SLF001
+    # None only on a rank that holds nothing; recovery refuses under ranks
+    parts = [part for part in parts if part is not None]
+    points, cells, _, cell_data = parts[0]
+    for other in parts[1:]:
+        np.testing.assert_array_equal(other[0], points)
+    suffixes = ("_real", "_imag") if source.is_complex else ("",)
+    point_data = {}
+    for suffix in suffixes:
+        columns = [
+            data[f"{c.quantity}{suffix}"]
+            for c, (_, _, data, _) in zip(recovered._components, parts, strict=True)  # noqa: SLF001
+        ]
+        if recovered._vector:  # noqa: SLF001
+            columns += [np.zeros_like(columns[0])] * (3 - len(columns))
+            point_data[f"{source.quantity}{suffix}"] = np.stack(columns, axis=-1)
+        else:
+            point_data[f"{source.quantity}{suffix}"] = columns[0]
+    sampled = (points, cells, point_data, cell_data)
+    if not unfold:
+        return sampled
+    planes = _symmetry.sorted_planes(tuple(p for p, _ in source._symmetry_planes))  # noqa: SLF001
+    return _symmetry.unfold_sample(sampled, planes, source.quantity)
 
 
 def recovered(field: Field) -> RecoveredField:

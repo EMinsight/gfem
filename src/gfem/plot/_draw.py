@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -20,6 +20,7 @@ from gfem.plot._rules import KIND_RULES, limits, phase_map
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
+    from matplotlib.collections import TriMesh
     from matplotlib.image import AxesImage
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
@@ -76,6 +77,11 @@ def _need_sample(sample: Any, name: str) -> None:
         msg = (
             f"gfem.plot.{name} draws a FieldSample; sample the field first: "
             "gfem.sample(field, x=..., y=..., z=...)"
+        )
+    elif name == "field":
+        msg = (
+            "gfem.plot.field draws a FieldSample, a Field or a RecoveredField, "
+            f"not {type(sample).__name__}"
         )
     else:
         msg = f"gfem.plot.{name} draws a FieldSample, not {type(sample).__name__}"
@@ -222,7 +228,7 @@ def _check_field(
 
 
 def field(
-    sample: gfem.FieldSample,
+    sample: gfem.FieldSample | Field | gfem.RecoveredField,
     *,
     ax: Axes | None = None,
     kind: Literal["signed", "magnitude", "phase", "temperature", "sensitivity"]
@@ -230,11 +236,23 @@ def field(
     log: bool = False,
     phase: float = 0.0,
     colorbar: bool = True,
+    component: Literal["x", "y", "magnitude"] | None = None,
+    regions: str | Sequence[str] | None = None,
+    subdivisions: int | None = None,
     **kwargs: Any,
-) -> AxesImage | Line2D:
-    r"""Draw a scalar `gfem.FieldSample`: an image on a plane, a curve on a line.
+) -> AxesImage | Line2D | TriMesh:
+    r"""Draw a scalar map: a `gfem.FieldSample` or a field of a 2D mesh on its mesh.
 
-    The quantity kind is inferred from the sample unless ``kind`` is given:
+    A sample is drawn as an image on a plane, a curve on a line. A `gfem.Field` or
+    `gfem.RecoveredField` of a 2D mesh is drawn on its mesh: each triangle is cut
+    into :math:`n^2` sub-triangles on the lattice :math:`(i, j)/n`, the field is
+    evaluated exactly at the lattice points of each element, and the colours are
+    interpolated linearly inside each sub-triangle (Gouraud shading). Elements
+    share no vertex, so a jump between two elements (the normal field at a
+    material interface) is drawn sharp, and a recovered field is smooth inside a
+    region and jumps between regions. The axes get an equal aspect.
+
+    The quantity kind is inferred from the data unless ``kind`` is given:
 
     - complex values: ``"signed"``, drawn as
       :math:`\mathrm{Re}(F e^{i\phi})` with limits
@@ -250,39 +268,82 @@ def field(
     their ``_dark`` siblings when the text colour of the active style is light:
     draw inside the style context that made the figure. Coordinates stay in
     metres; only the tick labels are scaled (nm, µm, mm, m), and an empty axis
-    label is filled in. A ``Field`` is not drawn: sample it first with
-    `gfem.sample`, which also reads a `gfem.RecoveredField`. Only ``ax``'s artist,
-    colour bar, empty labels, tick formatters and (on an image) the grid are
-    touched; ``rcParams`` never.
+    label is filled in. A field of a 3D mesh is not drawn here: sample a plane
+    with `gfem.sample`, or draw its surface or a cut with `gfem.plot.field3d`.
+    Only ``ax``'s artist, colour bar, empty labels, tick formatters, aspect and
+    grid are touched; ``rcParams`` never.
 
     Args:
-        sample: A scalar sample (one component, or a scalar field).
+        sample: A scalar sample (one component, or a scalar field), or a
+            `gfem.Field` or `gfem.RecoveredField` of a 2D mesh.
         ax: The axes; ``None`` is ``matplotlib.pyplot.gca()``.
         kind: The quantity kind, ``None`` to infer it.
         log: A logarithmic scale for a magnitude or sensitivity, from three
             decades below the maximum; refused when the data do not span them.
         phase: The instant :math:`\phi = \omega t` (rad, under
-            :math:`e^{+i\omega t}`) of a signed complex sample.
-        colorbar: Draw a colour bar on a plane (no effect on a line, whose
-            y label carries the quantity).
-        **kwargs: Passed to ``imshow`` (plane) or ``plot`` (line), overriding
-            gfem's defaults (``cmap``, ``vmin``, ``vmax``, ``norm``,
-            ``interpolation``, ``color``...). ``interpolation="bilinear"`` smooths
-            the picture only, and it rounds off the jumps a field has at an
-            interface between two materials; the default stays ``"nearest"``,
-            which shows the solved field as it is. To smooth the field itself
-            and keep those jumps, sample `Field.recovered`.
+            :math:`e^{+i\omega t}`) of a signed complex field.
+        colorbar: Draw a colour bar on a plane or a mesh (no effect on a line,
+            whose y label carries the quantity).
+        component: For a vector field on its mesh: ``"x"``, ``"y"`` or
+            ``"magnitude"`` (the in-plane :math:`z` component is zero). Required
+            for a vector field, refused for a scalar one and for a sample (which
+            has already chosen its component).
+        regions: For a field on its mesh: the region name or names to draw, among
+            the field's support; ``None`` is the whole support. Refused for a
+            sample.
+        subdivisions: For a field on its mesh: the number :math:`n` of cuts of
+            each element edge, an int :math:`\ge 1`; ``None`` is
+            :math:`2\max(p, 1)` for a field of order :math:`p` (at least 2 on a
+            curved mesh). Refused for a sample.
+        **kwargs: Passed to ``imshow`` (plane), ``plot`` (line) or ``tripcolor``
+            (mesh), overriding gfem's defaults (``cmap``, ``vmin``, ``vmax``,
+            ``norm``, ``interpolation``, ``color``...); ``shading`` is refused on
+            a mesh. ``interpolation="bilinear"`` smooths a plane's picture only,
+            and it rounds off the jumps a field has at an interface between two
+            materials; the default stays ``"nearest"``, which shows the solved
+            field as it is. To smooth the field itself and keep those jumps,
+            draw `Field.recovered`.
 
     Returns:
         The `matplotlib.image.AxesImage` of a plane (its colour bar is
-        ``image.colorbar``), the `matplotlib.lines.Line2D` of a line.
+        ``image.colorbar``), the `matplotlib.lines.Line2D` of a line, the
+        `matplotlib.collections.TriMesh` of a field on its mesh.
 
     Raises:
-        TypeError: ``sample`` is not a `gfem.FieldSample`.
-        ValueError: A vector sample, an unknown or unsuitable ``kind``, a
-            ``phase`` the sample or kind cannot take, nothing to draw, or a
-            ``log`` scale the data do not span.
+        TypeError: ``sample`` is neither a `gfem.FieldSample` nor a field, or a
+            field of a 3D mesh or traced by JAX.
+        gfem.DistributedUnsupportedError: A field that is one rank's piece.
+        gfem.RegionNotFoundError: A name in ``regions`` is not a region of the mesh.
+        ValueError: A vector sample, a vector field without ``component`` (or a
+            scalar one with it, or ``"z"``), ``component``, ``regions`` or
+            ``subdivisions`` with a sample, a region outside the support,
+            ``subdivisions`` not an int :math:`\ge 1`, ``shading=`` on a mesh,
+            an unknown or unsuitable ``kind``, a ``phase`` the data or kind
+            cannot take, nothing to draw, or a ``log`` scale the data do not
+            span.
     """
+    if isinstance(sample, (Field, gfem.RecoveredField)):
+        from gfem.plot._mesh import mesh_field
+
+        return mesh_field(
+            sample,
+            ax=ax,
+            kind=kind,
+            log=log,
+            phase=phase,
+            colorbar=colorbar,
+            component=component,
+            regions=regions,
+            subdivisions=subdivisions,
+            kwargs=kwargs,
+        )
+    if (component, regions, subdivisions) != (None, None, None):
+        _need_sample(sample, "field")
+        msg = (
+            "component, regions and subdivisions are for a field on its mesh; a "
+            "FieldSample already chose its component and points"
+        )
+        raise ValueError(msg)
     drawn_kind, found = _check_field(sample, kind, log, phase)
     ax = _axes(ax)
     label = _label(sample, drawn_kind)
@@ -321,6 +382,23 @@ def field(
     return artist
 
 
+def _scale_options(found: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The colour scale of a map: limits or a log norm, unless ``norm`` is given.
+
+    A caller's ``vmin`` / ``vmax`` bound a log scale (and are taken out of
+    ``kwargs``); the rule's fill the rest.
+    """
+    if "norm" in kwargs:
+        return {}
+    if found["norm"] == "log":
+        return {
+            "norm": LogNorm(
+                kwargs.pop("vmin", found["vmin"]), kwargs.pop("vmax", found["vmax"])
+            )
+        }
+    return {"vmin": found["vmin"], "vmax": found["vmax"]}
+
+
 def _image(
     ax: Axes,
     sample: gfem.FieldSample,
@@ -332,23 +410,12 @@ def _image(
     colorbar: bool,
     kwargs: dict[str, Any],
 ) -> AxesImage:
-    if "norm" in kwargs:
-        scale: dict[str, Any] = {}
-    elif found["norm"] == "log":
-        # A caller's vmin/vmax bound the log scale; the rule's fill the rest.
-        scale = {
-            "norm": LogNorm(
-                kwargs.pop("vmin", found["vmin"]), kwargs.pop("vmax", found["vmax"])
-            )
-        }
-    else:
-        scale = {"vmin": found["vmin"], "vmax": found["vmax"]}
     options: dict[str, Any] = {
         "cmap": ramp_name(kind),
         "origin": "lower",
         "extent": sample.extent,
         "interpolation": "nearest",
-        **scale,
+        **_scale_options(found, kwargs),
         **kwargs,
     }
     image = ax.imshow(shown, **options)
