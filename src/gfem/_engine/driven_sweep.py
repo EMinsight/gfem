@@ -623,7 +623,7 @@ class SweepSplit:
         Run once by the parent, which hands each block its rows. Empty without
         wave ports.
         """
-        if not self.wave_ports and not model._robin_leads:  # noqa: SLF001
+        if not self.wave_ports and not getattr(model, "_robin_leads", ()):
             return []
         frequencies = self.frequency
         with task_manager(self.options.threads):
