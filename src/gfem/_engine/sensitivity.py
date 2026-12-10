@@ -358,7 +358,7 @@ class Term:
     derivatives: Mapping[str, Derivative] = dataclasses.field(default_factory=dict)
     sheet: tuple[int, float] | None = None
     lumped: tuple[tuple, float] | None = None
-    law: tuple[str, int | None] | None = None
+    law: tuple[str, int | None] | str | None = None
     points: str | None = None
     stretch: StretchMetric | None = None
     elements: Any = None
@@ -837,11 +837,12 @@ def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911
         if kind[2] in PROPERTIES.get(form, frozenset()):
             return None
         return f"the {form} forms of this version do not differentiate {kind[2]}"
-    if kind[0] == "law":
+    if kind[0] in ("law", "mu_law"):
         if form in LAW_FORMS:
             return None
+        noun = "permittivity" if kind[0] == "law" else "permeability"
         return (
-            "gradients with respect to a permittivity law's parameters are not "
+            f"gradients with respect to a {noun} law's parameters are not "
             "available in this version of gfem"
         )
     if kind[0] == "nodes":
@@ -1843,7 +1844,7 @@ def sensitivity(  # noqa: PLR0912
             out[kind] = np.asarray(
                 _lumped_pass(model, pairs, kind, lumped_terms, comm)  # ty: ignore[invalid-argument-type]
             )
-    laws = [k for k in wants if k[0] == "law"]  # ty: ignore[not-subscriptable]
+    laws = [k for k in wants if k[0] in ("law", "mu_law")]  # ty: ignore[not-subscriptable]
     if laws:
         out |= _law_pass(model, pairs, laws, operator, comm)  # ty: ignore[invalid-argument-type]
     if ("nodes",) in wants:

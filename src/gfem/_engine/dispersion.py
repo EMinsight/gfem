@@ -40,7 +40,12 @@ import numpy as np
 from gfem import _mpi
 from gfem._boundaries import Absorbing
 from gfem._checks import is_traced
-from gfem._engine.coefficients import element_values, lossy_eps, mu_law_message
+from gfem._engine.coefficients import (
+    element_tensors,
+    element_values,
+    lossy_eps,
+    mu_law_message,
+)
 from gfem._materials import (
     Blend,
     Debye,
@@ -77,12 +82,15 @@ __all__ = [
     "check_static",
     "d_energy_eps",
     "d_eps",
+    "d_mu",
     "d_susceptibility",
     "energy_eps",
     "eps_at",
     "has_loss",
     "high_frequency_eps",
+    "high_frequency_mu",
     "law_regions",
+    "mu_at",
     "mu_law_regions",
     "nearest_law_term",
     "nearest_term",
@@ -243,6 +251,44 @@ def refuse_mu_laws(model: Model, what: str) -> None:
             material.mu_r, PermeabilityLaw
         ):
             raise NotImplementedError(mu_law_message(what, region))
+
+
+def mu_at(law: PermeabilityLaw, omega: complex) -> complex:
+    """mu(omega) = mu_inf + chi(omega) of a permeability law, ``omega`` in rad/s.
+
+    The law's terms are those of a permittivity law (`susceptibility`).
+    Non-finite (never raising) on a lossless pole.
+    """
+    return float(law.mu_inf) + susceptibility(law, omega)
+
+
+def d_mu(law: PermeabilityLaw, omega: complex) -> dict[tuple, complex]:
+    """D mu / dp at ``omega`` (rad/s) by each parameter of ``law``.
+
+    Keyed in the order of the law's leaves: ``("mu_inf",)`` (d mu / d mu_inf
+    = 1), then ``(i, name)`` for parameter ``name`` of ``law.terms[i]``, per
+    Hz for a frequency: `d_eps` with the high-frequency key renamed.
+    """
+    return {
+        (("mu_inf",) if key == ("eps_inf",) else key): value
+        for key, value in d_eps(law, omega).items()
+    }
+
+
+def high_frequency_mu(model: Model) -> np.ndarray:
+    r"""``element_tensors(model, "mu_r")`` with mu_inf on the permeability-law regions.
+
+    The value of the shared curl-curl piece (as its inverse :math:`1/\mu`):
+    a law's frequency dependence is its curl piece, which adds
+    :math:`1/\mu(\omega) - 1/\mu_\infty`.
+    """
+    mu = element_tensors(model, "mu_r", mu_law=1.0)
+    mesh = model.mesh
+    for mlr in mu_law_regions(model):
+        elements = mesh.elements(mlr.region)
+        value = float(mlr.law.mu_inf)
+        mu[elements] = value if mu.ndim == 1 else value * np.eye(3)
+    return mu
 
 
 def principal_eps_inf(material: Material) -> np.ndarray:
@@ -693,7 +739,9 @@ def _by_parameter(term: object, f: complex) -> dict[str, complex]:
     raise TypeError(f"Unknown dispersion term {term!r}.")  # pragma: no cover
 
 
-def d_eps(law: PermittivityLaw, omega: complex) -> dict[tuple, complex]:
+def d_eps(
+    law: PermittivityLaw | PermeabilityLaw, omega: complex
+) -> dict[tuple, complex]:
     """D eps / dp at ``omega`` (rad/s) by each parameter of ``law``.
 
     Keyed in the order of the law's leaves: ``("eps_inf",)`` (d eps / d
@@ -715,14 +763,16 @@ def d_eps(law: PermittivityLaw, omega: complex) -> dict[tuple, complex]:
     return out
 
 
-def _terms(law: PermittivityLaw, omega: complex) -> list[tuple[complex, complex]]:
+def _terms(
+    law: PermittivityLaw | PermeabilityLaw, omega: complex
+) -> list[tuple[complex, complex]]:
     """``(chi, d chi / d f)`` of each term of ``law`` at ``omega`` (rad/s)."""
     f = omega / _TWO_PI
     with np.errstate(all="ignore"):
         return [_term(t, f) for t in law.terms]
 
 
-def susceptibility(law: PermittivityLaw, omega: complex) -> complex:
+def susceptibility(law: PermittivityLaw | PermeabilityLaw, omega: complex) -> complex:
     """chi(omega) = eps(omega) - eps_inf, summed over the law's terms.
 
     Non-finite (never raising) on a lossless pole: `check_frequencies` keeps
@@ -734,7 +784,7 @@ def susceptibility(law: PermittivityLaw, omega: complex) -> complex:
         return complex(math.inf, math.nan)
 
 
-def d_susceptibility(law: PermittivityLaw, omega: complex) -> complex:
+def d_susceptibility(law: PermittivityLaw | PermeabilityLaw, omega: complex) -> complex:
     """The slope d chi / d omega, analytic in omega."""
     try:
         return complex(sum(d for _, d in _terms(law, omega))) / _TWO_PI
@@ -876,7 +926,8 @@ def brillouin_eps(law: PermittivityLaw, omega: float) -> float:
 def resonance_seeds(model: Model, frequencies: Sequence[float]) -> list[int]:
     """Indices into ``frequencies`` the adaptive greedy solves first.
 
-    For each `Lorentz` term of each law region and each law end of a density
+    For each `Lorentz` term of each law region (a permeability law's too) and
+    each law end of a density
     blend (void, then solid; an end's resonance shapes its own piece and,
     under ``"index"``, the cross piece), in ``model.materials`` and term
     order, whose resonance frequency lies strictly inside the grid's
@@ -888,9 +939,11 @@ def resonance_seeds(model: Model, frequencies: Sequence[float]) -> list[int]:
     """
     grid = np.asarray(frequencies, dtype=float)
     seeds: dict[int, None] = {}
-    laws: list[PermittivityLaw] = []
+    laws: list[PermittivityLaw | PermeabilityLaw] = []
     for material in model.materials.values():
         if isinstance(material, Material):
+            if isinstance(material.mu_r, PermeabilityLaw):
+                laws.append(material.mu_r)
             if isinstance(material.eps_r, PermittivityLaw):
                 laws.append(material.eps_r)
             elif _is_law_tuple(material.eps_r):
@@ -941,7 +994,9 @@ def check_frequencies(
 
     Raises:
         ValueError: A frequency lies exactly on the resonance of a lossless
-            term (its permittivity is infinite there); with ``absorbing``,
+            term (its permittivity is infinite there), or the permeability
+            of a permeability law is zero within round-off (its inverse is
+            the curl-curl coefficient); with ``absorbing``,
             Re eps <= 0 at a frequency on a law region behind an absorbing
             face.
     """
@@ -950,6 +1005,9 @@ def check_frequencies(
     # a traced law is checked on the host, on its concrete values
     regions = [lr for lr in law_regions(model) if not is_traced(lr.law)]
     _check_law_frequencies(model, frequencies, regions, absorbing=absorbing)
+    _check_mu_frequencies(
+        frequencies, [m for m in mu_law_regions(model) if not is_traced(m.law)]
+    )
     if reader is not None:
         warn_fitted_range(model, frequencies, reader, comm=comm)
 
@@ -999,6 +1057,48 @@ def _check_law_frequencies(
                 )
 
 
+#: A permeability is zero within round-off when |mu| <= this times the sum of
+#: the magnitudes of mu_inf and its terms: the sum of n terms carries an error
+#: of about n eps of that sum (eps = 2.2e-16), and 1000 eps = 2.2e-13 leaves
+#: room for a dozen terms and the Hz-to-rad/s conversion.
+_MU_ZERO = 1000 * np.finfo(float).eps
+
+
+def _check_mu_frequencies(frequencies: list[float], regions: list[MuLawRegion]) -> None:
+    """`check_frequencies` on the concrete permeability-law regions ``regions``."""
+    for f in frequencies:
+        for mlr in regions:
+            law = mlr.law
+            scale = float(law.mu_inf)
+            chi = 0j
+            for index, term in enumerate(law.terms):
+                try:
+                    value, _ = _term(term, complex(f))
+                    finite = cmath.isfinite(value)
+                except ZeroDivisionError:
+                    finite = False
+                if not finite:
+                    raise ValueError(
+                        f"Driven frequency {f:g} Hz lies on the resonance of "
+                        f"law.terms[{index}] ({type(term).__name__}, damping = "
+                        f"{float(getattr(term, 'damping', 0.0)):g} Hz) of the "
+                        f"permeability law of {mlr.where}: its "
+                        "permeability is infinite there. Give the term a damping, "
+                        "or leave this frequency out."
+                    )
+                chi += value
+                scale += abs(value)
+            mu = float(law.mu_inf) + chi
+            if abs(mu) <= _MU_ZERO * scale:
+                raise ValueError(
+                    f"Driven frequency {f:g} Hz is a zero of the permeability "
+                    f"law of {mlr.where} (mu = {mu:.3g}): its inverse, the "
+                    "curl-curl coefficient, is infinite there. Give the law a "
+                    "damping (a lossy law has no zero on the real axis), or "
+                    "leave this frequency out."
+                )
+
+
 def tensor_law_message(lr: LawRegion, where: str) -> str:
     """Why ``where`` does not read a region holding a law per principal axis."""
     return (
@@ -1033,14 +1133,17 @@ def refuse_tensor_absorbing(model: Model) -> None:
 
 
 def _fitted_laws(
-    model: Model, regions: Collection[str] | None
-) -> list[tuple[str, str, PermittivityLaw, tuple[float, float]]]:
+    model: Model, regions: Collection[str] | None, *, mu: bool = True
+) -> list[tuple[str, str, PermittivityLaw | PermeabilityLaw, tuple[float, float]]]:
     """``(key, label, law, range)`` of each law of ``model`` with a fitted range.
 
     The law regions in ``model.materials`` order, a blend's law ends in
     place of its region; ``regions`` keeps those regions only. A region with
     no element in the solve domain (excluded from electromagnetic solves,
-    kept for another physics) is never read, as in `law_regions`.
+    kept for another physics) is never read, as in `law_regions`. A
+    permeability law is listed after its region's permittivity, keyed
+    ``region:mu_r`` and labelled with ``mu_r``, unless ``mu`` is false (the
+    static solve reads no permeability).
     """
     mesh, active = model.mesh, model._domain.active  # noqa: SLF001
     found: list[tuple[str, str, object]] = []
@@ -1058,6 +1161,10 @@ def _fitted_laws(
                 )
             else:
                 found.append((region, f"region {region!r}{name}", material.eps_r))
+            if mu:
+                found.append(
+                    (f"{region}:mu_r", f"region {region!r}{name}, mu_r", material.mu_r)
+                )
         elif isinstance(material, MaterialField) and material.blend_ends is not None:
             ends = material.blend_ends
             for which, end in (("void", ends.void), ("solid", ends.solid)):
@@ -1066,8 +1173,13 @@ def _fitted_laws(
     return [
         (key, label, law, law.frequency_range)
         for key, label, law in found
-        if isinstance(law, PermittivityLaw) and law.frequency_range is not None
+        if isinstance(law, PermittivityLaw | PermeabilityLaw)
+        and law.frequency_range is not None
     ]
+
+
+def _law_noun(law: PermittivityLaw | PermeabilityLaw) -> str:
+    return "permeability" if isinstance(law, PermeabilityLaw) else "permittivity"
 
 
 def warn_fitted_range(
@@ -1111,7 +1223,7 @@ def warn_fitted_range(
     freqs = [float(f) for f in frequencies]
     lines = []
     keys = set()
-    for key, label, law, (lo, hi) in _fitted_laws(model, regions):
+    for key, label, law, (lo, hi) in _fitted_laws(model, regions, mu=not static):
         if key in skip:
             continue
         outside = [f for f in freqs if not inside_fitted_range((lo, hi), f)]
@@ -1139,7 +1251,8 @@ def warn_fitted_range(
             else:
                 remedy = "Narrow the frequencies or fit data that cover them"
         lines.append(
-            f"{label}: its permittivity law was fitted over {hertz_band(lo, hi, 4)}, "
+            f"{label}: its {_law_noun(law)} law was fitted over "
+            f"{hertz_band(lo, hi, 4)}, "
             f"and this {what} reads it at {where}. The law stays passive there, "
             f"but its accuracy is unknown. {remedy}, or clear the range with "
             "dataclasses.replace(law, frequency_range=None) once checked."
