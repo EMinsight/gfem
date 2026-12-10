@@ -47,7 +47,9 @@ from gfem._boundaries import (
 )
 from gfem._checks import is_traced
 from gfem._engine import power_flow as pf
+from gfem._engine import power_flow2d
 from gfem._engine.driven import driven_operator
+from gfem._engine.driven2d import driven2d_operator
 from gfem._engine.incident import (
     background_model,
     incident_coefficients,
@@ -149,7 +151,11 @@ def check_truncation_layer(
             "Absorbing face), which must be background: a body reaching the "
             f"truncation has no {outcome}. {remedy}"
         )
-    neighbours = mesh.triangle_neighbours
+    neighbours = (
+        mesh._topology.surface_neighbours  # noqa: SLF001
+        if mesh.dim == 2
+        else mesh.triangle_neighbours
+    )
     for item in (*model.boundaries, *model.ports):
         if not isinstance(item, _SCATTERER_SURFACES):
             continue
@@ -186,6 +192,9 @@ def check_side(
         ValueError: Naming the port.
     """
     mesh = model.mesh
+    if mesh.dim == 2:
+        _check_side_2d(model, where, who, remedy)
+        return
     keys = pf.edge_keys(where.tie, mesh.tetrahedra, np.array(_TET_EDGES))
     closure = np.unique(keys[where.inside])
     for port in model.ports:
@@ -195,6 +204,30 @@ def check_side(
             tris = mesh.triangles[mesh.elements(name)]
             edges = pf.edge_keys(where.tie, tris, pf.TRI_EDGES)
             if np.isin(edges, closure).any():
+                raise ValueError(
+                    f"{who}: the side reaches wave port {port.name!r}'s surface "
+                    f"{name!r}, where an incident field's load holds the port's "
+                    f"terms. {remedy}"
+                )
+
+
+def _check_side_2d(model: Model, where: Surface, who: str, remedy: str) -> None:
+    """`check_side` on a 2D mesh: H1 couples through a shared vertex.
+
+    The closure is the vertices of the side's triangles; a line port's segment
+    with a vertex in it is reached.
+
+    Raises:
+        ValueError: Naming the port.
+    """
+    mesh = model.mesh
+    closure = np.unique(mesh.volume_elements[where.inside])
+    segments = mesh._topology.surface_elements  # noqa: SLF001
+    for port in model.ports:
+        if not isinstance(port, WavePort):
+            continue
+        for name in surfaces_of(port):
+            if np.isin(segments[mesh.elements(name)], closure).any():
                 raise ValueError(
                     f"{who}: the side reaches wave port {port.name!r}'s surface "
                     f"{name!r}, where an incident field's load holds the port's "
@@ -315,13 +348,16 @@ def reading(
     omega = float(np.real(np.asarray(field.omega)))
     comm = field._communicator  # noqa: SLF001
     bg_model = background_model(model, part.background)
-    bg = driven_operator(
-        bg_model,
-        field.order,
-        paired=False,
-        comm=comm,
-        stretch=stretch,
-    )
+    if where.polarization is not None:
+        bg = driven2d_operator(bg_model, field.order, where.polarization)
+    else:
+        bg = driven_operator(
+            bg_model,
+            field.order,
+            paired=False,
+            comm=comm,
+            stretch=stretch,
+        )
     w = pf.local_coefficients(np.asarray(incident_coefficients(field, part)), bg, comm)
     b = np.zeros_like(w, dtype=complex)
     for k, piece in enumerate(bg.pieces):
@@ -329,7 +365,10 @@ def reading(
             b += complex(piece.theta(omega)) * bg.apply(k, w)
     b[~free_mask(bg.space.FreeDofs(), bg.space.ndof)] = 0
     free = free_mask(bg.space.FreeDofs(), bg.space.ndof)
-    mask = pf.dofs(bg, where.tie, where.inside, where.inside) & free
+    if where.polarization is not None:
+        mask = power_flow2d.dofs(bg, where.inside) & free
+    else:
+        mask = pf.dofs(bg, where.tie, where.inside, where.inside) & free
     return IncidentReading(
         incident=w,
         pairing=np.where(mask, b, 0.0),

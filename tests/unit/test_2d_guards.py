@@ -329,3 +329,70 @@ def test_a_driven_solve_on_a_2d_mesh_needs_a_polarization(mesh):
     )
     with pytest.raises(ValueError, match=r'Driven\(polarization="Ez"\).*"Hz"'):
         gfem.solve(model, gfem.Driven(F))
+
+
+# --- the table of refused entries ------------------------------------------------
+
+#: Keys that reach ``refuse_entry`` through a variable of the caller, not a
+#: module constant: the call sites' names, with the keys they pass checked by
+#: the ``_ENTRIES`` loop below.
+DYNAMIC = {"who", "entry", "caller.owner"}
+
+
+def _entry_keys():
+    """The keys of every ``refuse_entry``/``entry_refusal`` call of ``src/gfem``.
+
+    Returns:
+        ``(keys, dynamic)``: the string keys, resolved through the module's
+        constants (``_PATH``, ``_OWNER``), and the arguments that are neither.
+    """
+    import ast
+    import importlib
+    from pathlib import Path
+
+    root = Path(gfem.__file__).parent
+    keys, dynamic = set(), set()
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        module = None
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                continue
+            index = {"refuse_entry": 1, "entry_refusal": 0}.get(node.func.id)
+            if index is None or len(node.args) <= index:
+                continue
+            arg = node.args[index]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                keys.add(arg.value)
+            elif isinstance(arg, ast.Name) and arg.id.strip("_").isupper():
+                if module is None:
+                    name = ".".join(path.relative_to(root.parent).with_suffix("").parts)
+                    module = importlib.import_module(name)
+                keys.add(getattr(module, arg.id))
+            else:
+                dynamic.add(ast.unparse(arg))
+    return keys, dynamic
+
+
+def test_every_refused_entry_has_a_row():
+    from gfem._dim2 import _ENTRIES, entry_refusal
+
+    keys, dynamic = _entry_keys()
+    assert keys, "the grep found no refused entry"
+    # the arguments the grep cannot resolve are the callers' variables that
+    # the table loop below covers; a new one must be listed
+    assert dynamic <= DYNAMIC, dynamic - DYNAMIC
+    for key in sorted(keys | set(_ENTRIES)):
+        assert isinstance(entry_refusal(key), NotImplementedError), key
+
+
+@pytest.mark.parametrize("entry", ["far_field", "beam_coupling"])
+def test_far_field_and_beam_coupling_on_a_2d_result_are_not_implemented(model, entry):
+    # a 2D result's model reaches the entry guard before any field is read
+    result = object.__new__(gfem.DrivenResult)
+    calls = {
+        "far_field": lambda: gfem.far_field(result, "w", [0.0], [0.0], model=model),
+        "beam_coupling": lambda: gfem.beam_coupling(result, "w", None, model=model),
+    }
+    with pytest.raises(NotImplementedError, match=rf"gfem\.{entry}.*2D mesh"):
+        calls[entry]()

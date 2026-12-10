@@ -76,10 +76,10 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Incident fields | {py:obj}`gfem.PlaneWave`, {py:obj}`gfem.GaussianBeam`, {py:obj}`gfem.LaguerreGaussianBeam`, {py:obj}`gfem.BesselBeam`, {py:obj}`gfem.IncidentField`, {py:obj}`gfem.TabulatedIncidentField` | Yes | Matrix | {doc}`recipes/incident-fields`, {doc}`recipes/custom-incident-fields` |
-| Point dipoles | {py:obj}`gfem.ElectricDipole`, {py:obj}`gfem.MagneticDipole` | Yes | Matrix | {doc}`recipes/point-dipoles` |
+| Incident fields | {py:obj}`gfem.PlaneWave`, {py:obj}`gfem.GaussianBeam`, {py:obj}`gfem.LaguerreGaussianBeam`, {py:obj}`gfem.BesselBeam`, {py:obj}`gfem.IncidentField`, {py:obj}`gfem.TabulatedIncidentField` | No; on a 2D model PlaneWave, GaussianBeam and IncidentField | Matrix | {doc}`recipes/incident-fields`, {doc}`recipes/custom-incident-fields` |
+| Point dipoles | {py:obj}`gfem.ElectricDipole`, {py:obj}`gfem.MagneticDipole` | No; on a 2D model line dipoles | Matrix | {doc}`recipes/point-dipoles` |
 | Line and surface currents | {py:obj}`gfem.LineCurrent`, {py:obj}`gfem.SurfaceCurrent` | Yes | Matrix | {doc}`recipes/line-and-surface-currents` |
-| Cross sections | {py:obj}`gfem.cross_sections`, {py:obj}`gfem.purcell_factor` | Yes | Yes | {doc}`recipes/cross-sections` |
+| Cross sections | {py:obj}`gfem.cross_sections`, {py:obj}`gfem.purcell_factor` | No; on a 2D model widths in m | Yes | {doc}`recipes/cross-sections` |
 | Far field | {py:obj}`gfem.far_field`, {py:obj}`gfem.beam_coupling` | Yes | Yes | {doc}`recipes/far-field` |
 | Multipoles | {py:obj}`gfem.multipoles`, {py:obj}`gfem.current_moments` | Yes | Partial: multipoles | {doc}`recipes/multipoles` |
 | Optical force | {py:obj}`gfem.optical_force` | Yes | Yes | {doc}`recipes/optical-force`, {doc}`recipes/vortex-beam-torque` |
@@ -193,7 +193,7 @@ returning a wrong value:
 | **Periodic surfaces** | No gradient in `angle_sweep`'s angles; power balance needs a port per propagating order; `effective_medium` and `cell_response` refuse an absorbing, layered (`cell_response` reads lossless layers) or transverse-isotropic half-space medium, `angle_sweep` a transverse-isotropic one; aperture fields at normal incidence | {doc}`recipes/diffraction-efficiency` |
 | **Perfectly matched layers** | Box shells only, over any background; no error estimates; refuses `"bddc_gmres"` | {doc}`recipes/perfectly-matched-layer` |
 | **Curved meshes** | 3D, second order, one process. On curved elements, wave ports, lumped ports, Floquet ports, periodic pairs, perfectly matched layers, sheet frames, point reads, incident fields, multipoles, current moments, cross sections, beam coupling, heat inputs, far field and interface participation raise {py:obj}`gfem.CurvedMeshUnsupportedError`, and differentiate along motions that keep their elements straight; optical force raises on any curved mesh | {doc}`recipes/prepare-a-mesh` |
-| **Free space** | 3D only; needs a perfectly matched layer, absorbing faces or Floquet ports; on a periodic cell, plane waves, dipoles and currents, not beams, gradients through incident fields or `purcell_factor` | {doc}`recipes/incident-fields` |
+| **Free space** | Needs a perfectly matched layer, absorbing faces (an `Absorbing` line on 2D) or Floquet ports; on a periodic cell, plane waves, dipoles and currents, not beams, gradients through incident fields or `purcell_factor` | {doc}`recipes/incident-fields` |
 | **Multipoles** | Incident-field columns, homogeneous lossless background; `current_moments` is not differentiable | {doc}`recipes/multipoles` |
 | **Unrequested port modes** | A propagating mode no port requests is partly reflected, not converted | {doc}`modes-and-ports` |
 | **Eigenmodes with wave ports** | One process; a target below a port mode's cutoff raises; Q above about 2 only | {doc}`modes-and-ports` |
@@ -202,7 +202,7 @@ returning a wrong value:
 | **Designs at wave ports** | Renormalize S where a port meets a fixed line; eigenmode solves raise {py:obj}`gfem.PortGeometryError` | {doc}`recipes/port-mode-gradient` |
 | **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses line ports and a traced `mu_r`. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
 | **Group index and dispersion** | `PortMode` results only; not differentiable | {doc}`recipes/waveguide-dispersion` |
-| **2D models** | Normal incidence, one polarization; driven, eigenmode (no line wave ports), electrostatic, piezo and mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
+| **2D models** | One polarization; driven, eigenmode (no line wave ports), electrostatic, piezo and mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
 | **Dispersive permeability** | A scalar `mu_r` law in 3D driven and eigenmode solves. Raises: port modes and wave ports with a law region on the face, 2D, Floquet faces, `Absorbing` faces on the region, estimators and refinement, Kerr, first-order shifts, Purcell in the region, background layers, `MaterialField` and blends, a law per axis | {doc}`recipes/dispersive-materials` |
 | **Dispersive materials** | One law, or three along the principal axes of a crystal (2D, Kerr, blends and refinement raise); a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process; on periodic models no lumped value or wave-port `q_port` | {doc}`recipes/eigenmode-gradient` |

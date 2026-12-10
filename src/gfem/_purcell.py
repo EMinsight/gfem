@@ -32,23 +32,27 @@ __all__ = ["bulk_power", "purcell_factor"]
 def bulk_power(
     dipole: Any, omega: Any, *, eps_r: Any = 1.0, mu_r: float = 1.0
 ) -> jax.Array:
-    r"""The power of ``dipole`` in an unbounded lossless medium, W.
+    r"""The power of ``dipole`` in an unbounded lossless medium, W (W/m if a line).
 
     :math:`\mu_0\mu_r n\,\omega^4|p|^2/(12\pi c)` for an electric dipole,
     :math:`\mu_0\varepsilon_r n\,\omega^4|m|^2/(12\pi c^3)` for a magnetic
-    one, :math:`n = \sqrt{\varepsilon_r\mu_r}`.
+    one, :math:`n = \sqrt{\varepsilon_r\mu_r}`. A line dipole (a 2-coordinate
+    position, moment per unit length) has the four powers of
+    `gfem.conventions` (Line dipoles on a 2D model).
 
     Args:
         dipole: A `gfem.ElectricDipole` or `gfem.MagneticDipole`; its moment
-            is in C m or A m^2.
+            is in C m or A m^2 (C or A m per unit length for a line dipole).
         omega: The angular frequency, rad/s.
         eps_r: The relative permittivity of the medium, dimensionless.
         mu_r: The relative permeability of the medium, dimensionless.
 
     Returns:
-        The radiated power, W.
+        The radiated power, W (W/m for a line dipole).
     """
     moment = np.asarray(dipole.moment, complex)
+    if len(dipole.position) == 2:
+        return _line_power(dipole, omega, eps_r, mu_r, moment)
     size = float(np.vdot(moment, moment).real)
     n = jnp.sqrt(eps_r * mu_r)
     c = const.c
@@ -57,12 +61,35 @@ def bulk_power(
     return const.mu_0 * mu_r * n * omega**4 * size / (12 * math.pi * c)
 
 
+def _line_power(
+    dipole: Any, omega: Any, eps_r: Any, mu_r: float, moment: np.ndarray
+) -> jax.Array:
+    r"""The power per unit length of a line dipole in an unbounded medium, W/m.
+
+    :math:`\mu_0\mu_r\omega^3|p'_z|^2/8` and
+    :math:`\mu_0\mu_r\omega^3|p'_\parallel|^2/16` (electric),
+    :math:`\mu_0\varepsilon_r\omega^3|m'_z|^2/(8c^2)` and
+    :math:`\mu_0\varepsilon_r\omega^3|m'_\parallel|^2/(16c^2)` (magnetic): a
+    moment along :math:`z` radiates twice the power of an in-plane one.
+    """
+    along = abs(complex(moment[2])) ** 2
+    plane = float(np.vdot(moment[:2], moment[:2]).real)
+    weight = along / 8 + plane / 16
+    omega3 = omega**3
+    if isinstance(dipole, MagneticDipole):
+        return const.mu_0 * eps_r * omega3 * weight / const.c**2
+    return const.mu_0 * mu_r * omega3 * weight * jnp.ones_like(eps_r)
+
+
 def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Array:
     r"""The Purcell factor of a point dipole: :math:`F = P / P_0`, ``(n_freq,)``.
 
     :math:`P` is the dipole's emitted power (``result.emitted_power``) and
     :math:`P_0` the power of the same dipole in the unbounded material at its
-    position, lossless and isotropic there (the solve refuses any other):
+    position, lossless and isotropic there (the solve refuses any other); on a
+    2D model a line dipole (:math:`p'`, :math:`m'` per unit length) has the
+    powers per unit length of `gfem.conventions` (Line dipoles on a 2D
+    model), in W/m, and the same factor:
 
     .. math::
 
@@ -154,7 +181,11 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
         )
     # a split plane's sectors add up to the single dipole's power: only the
     # declared walls turn the dipole into an array of images
-    off = tuple(p for p in planes_off(model, source.position) if not is_split(p))
+    off = (
+        ()
+        if len(source.position) == 2
+        else tuple(p for p in planes_off(model, source.position) if not is_split(p))
+    )
     if off:
         planes = " and ".join(describe(p, model.mesh) for p in off)
         raise ValueError(
@@ -190,7 +221,7 @@ def _region(model: Model, source: Any) -> str:
     layout = Layout(
         support=tuple(mesh.volumes),
         excluded=tuple(model._domain.excluded),  # noqa: SLF001
-        space="hcurl",
+        space="h1" if mesh.dim == 2 else "hcurl",
         order=1,
     )
     located = locate(mesh, layout, np.array([source.position], float))

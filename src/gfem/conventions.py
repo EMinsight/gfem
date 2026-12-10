@@ -947,6 +947,53 @@ phasors, the same at every frequency. An antenna current moment :math:`Il`
   :math:`P / P_0` is the array factor, not a Purcell factor (no density of
   states): its average over the Brillouin zone is the single emitter's.
 
+Line dipoles on a 2D model
+--------------------------
+On a 2D model a `gfem.ElectricDipole` or `gfem.MagneticDipole` takes a
+2-coordinate ``position=(x, y)`` and is :math:`z`-uniform: its moment is per
+unit length, :math:`p'` (C) or :math:`m'` (A·m). Under :math:`e^{+i\omega t}`
+the currents per unit length are
+
+.. math::
+
+    J = i\omega p'\, \delta(r - r_0), \qquad
+    M = i\omega\mu_0 m'\, \delta(r - r_0),
+
+with :math:`r_0` in the plane, and :math:`p' = I/(i\omega)` for a line current
+:math:`I` (A). An ``Ez`` model takes :math:`p'_z` and the in-plane
+:math:`m'`, an ``Hz`` model :math:`m'_z` and the in-plane :math:`p'`; the
+components of the other polarization are refused, as is any dipole on a model
+with symmetry planes.
+
+- Emitted power per unit length, in W/m, with no length factor,
+
+  .. math::
+
+      P' = -\frac{1}{2\omega\mu_0}\operatorname{Im}\left(b^H x\right)
+      \;(\text{Ez}), \qquad
+      P' = -\frac{1}{2\omega\varepsilon_0}\operatorname{Im}\left(b^H x\right)
+      \;(\text{Hz}),
+
+  with :math:`b` the load and :math:`x` the solution. It equals the power
+  through the ports, the outflow through any closed side and the loss, by
+  the discrete identity :math:`\operatorname{Im}(b^H x) =
+  -\operatorname{Im}(x^H A x)`.
+- Bulk power per unit length: in the unbounded lossless material at
+  :math:`r_0`, with :math:`c` the speed of light in vacuum,
+
+  .. math::
+
+      P_0 = \frac{\mu_0 \mu_r \omega^3 |p'_z|^2}{8}, \quad
+      \frac{\mu_0 \mu_r \omega^3 |p'_\parallel|^2}{16}, \quad
+      \frac{\mu_0 \varepsilon_r \omega^3 |m'_z|^2}{8 c^2}, \quad
+      \frac{\mu_0 \varepsilon_r \omega^3 |m'_\parallel|^2}{16 c^2},
+
+  for an electric moment along :math:`z`, an electric moment in the plane, a
+  magnetic moment along :math:`z` and a magnetic moment in the plane.
+- Fields: the exact field is the Hankel form :math:`H_0^{(2)}(k\rho)`, with
+  :math:`k = n\omega/c`, :math:`n = \sqrt{\varepsilon_r\mu_r}`, and its
+  derivative for an in-plane moment. The Purcell factor is :math:`F = P'/P_0`.
+
 Line and surface currents
 -------------------------
 A `gfem.LineCurrent` from :math:`r_0` to :math:`r_1` of current :math:`I` (A)

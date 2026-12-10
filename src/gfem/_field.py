@@ -119,7 +119,7 @@ class Field:
     #: The point dipoles whose load solved this field, ``(name, position in
     #: m)`` each: a reader of the discrete equations' residual
     #: (`gfem.power_flow`) must keep its element layer off them.
-    _point_sources: tuple[tuple[str, tuple[float, float, float]], ...] = ()
+    _point_sources: tuple[tuple[str, tuple[float, ...]], ...] = ()
     #: The scattered part of an incident-field column (the kept field minus
     #: the incident part), which no measurement of the total field may read.
     _scattered: bool = False
@@ -598,7 +598,7 @@ class ReducedFields(Sequence[Field]):
     _wave_vector: tuple[float, float, float] | None = None
     _lattice: tuple[tuple[float, float, float], ...] = ()
     #: Per field, the point dipoles whose load solved it (`Field`).
-    _point_sources: tuple[tuple[tuple[str, tuple[float, float, float]], ...], ...] = ()
+    _point_sources: tuple[tuple[tuple[str, tuple[float, ...]], ...], ...] = ()
     #: Per field, its incident part (`Field`), or ``None`` for a field without
     #: one; ``()`` when no field has one. The part holds the source, so a
     #: field's incident and scattered parts are rebuilt exactly at its

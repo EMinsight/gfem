@@ -301,6 +301,7 @@ def _surface_2d(
     """`surface_of` on a 2D mesh (`gfem._engine.power_flow2d`)."""
     layer, rim, faces = power_flow2d.sets(model.mesh, inside, support)
     power_flow2d.check_ports(model, faces)
+    _check_point_sources(field, layer)
     return Surface(
         tie=np.arange(len(model.mesh.nodes)),
         inside=inside,

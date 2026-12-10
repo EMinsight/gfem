@@ -330,6 +330,16 @@
    },
    "value_key": "92ba7109248c03d16b03adf9a5e727445a890b0197365f644b0a623c1dfd00cc"
   },
+  "ElectricDipole+line": {
+   "tag": "ElectricDipole",
+   "file": "{\"$type\": \"ElectricDipole\", \"name\": \"ed\", \"position\": [0.5, 1.0], \"moment\": [{\"$complex\": [0.0, 0.0]}, {\"$complex\": [0.0, 0.0]}, {\"$complex\": [1.0, 0.0]}]}",
+   "key": "{\"$type\":\"ElectricDipole\",\"name\":\"ed\",\"position\":[0.5,1.0],\"moment\":[{\"$complex\":[0.0,0.0]},{\"$complex\":[0.0,0.0]},{\"$complex\":[1.0,0.0]}]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "1f4defecb44a452bea5400f2c40a9ec85094a9263424f2e4ed1d47c486c7dcc2"
+  },
   "MagneticDipole": {
    "tag": "MagneticDipole",
    "file": "{\"$type\": \"MagneticDipole\", \"name\": \"md\", \"position\": [0.0, 0.0, 1.0], \"moment\": [{\"$complex\": [0.0, 0.0]}, {\"$complex\": [1.0, 0.0]}, {\"$complex\": [0.0, 0.0]}]}",

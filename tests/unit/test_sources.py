@@ -499,8 +499,9 @@ def test_dipoles_keep_position_and_moment():
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"position": (0, 0)}, "position must be 3 coordinates"),
-        ({"position": (0, 0, math.nan)}, "position must be 3 finite coordinates"),
+        ({"position": (0,)}, "position must be 3 coordinates"),
+        ({"position": (0, 0, 0, 0)}, "position must be 3 coordinates"),
+        ({"position": (0, 0, math.nan)}, "position must be finite coordinates"),
         ({"moment": (1, 0)}, "moment must be 3 components"),
         ({"moment": (1, 0, math.inf)}, "moment must be 3 finite components"),
     ],
@@ -591,8 +592,14 @@ def test_the_adaptive_sweep_takes_dipoles():
     assert problem.sources == (DIPOLE,)
 
 
-def test_sources_refuse_a_2d_polarization():
-    with pytest.raises(NotImplementedError, match=r"sources.*3D.*2D"):
+def test_a_2d_problem_takes_an_in_plane_plane_wave():
+    wave = gfem.PlaneWave("x", theta=np.pi / 2, polarization="TM")
+    assert gfem.Driven(5e9, sources=wave, polarization="Ez").sources == (wave,)
+
+
+def test_a_2d_problem_refuses_a_point_dipole():
+    # a dipole of three coordinates has no z-uniform field on a 2D model
+    with pytest.raises(ValueError, match=r"3-coordinate position.*position=\(x, y\)"):
         gfem.Driven(5e9, sources=DIPOLE, polarization="Ez")
 
 

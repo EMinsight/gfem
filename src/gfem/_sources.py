@@ -190,6 +190,24 @@ def _point(value: Any, what: str) -> tuple[float, float, float]:
     return _vector(value, what, dtype=float, unit="coordinates")
 
 
+def _position(value: Any, what: str) -> tuple[float, ...]:
+    r"""A dipole's position: 2 coordinates (a line dipole, per unit length) or 3."""
+    _check_traced(value, what)
+    try:
+        arr = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        arr = np.empty(0)
+    if arr.shape not in ((2,), (3,)):
+        raise ValueError(
+            f"{what} must be 3 coordinates (a point dipole of a 3D model) or 2 "
+            f"(a z-uniform line dipole of a 2D model, whose moment is per unit "
+            f"length), got {value!r}."
+        )
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{what} must be finite coordinates, got {value!r}.")
+    return tuple(float(x) for x in arr)
+
+
 def _moment(value: Any, what: str) -> tuple[complex, complex, complex]:
     return _vector(value, what, dtype=complex, unit="components")
 
@@ -221,6 +239,12 @@ class PlaneWave:
     of propagation: :math:`\theta < \pi/2` travels up (from the bottom of the
     stack), :math:`\theta > \pi/2` down; a wave arriving 30° off the normal
     from above is ``theta=np.pi - np.radians(30)``.
+
+    On a 2D model (``Driven(polarization="Ez"|"Hz")``) the wave travels in
+    the plane: ``theta`` must be :math:`\pi/2` and ``phi`` is its direction.
+    ``"TM"`` is :math:`E_z = -E_0` and ``"TE"`` is :math:`H_z = E_0/\eta`,
+    with :math:`E_0` still in V/m; ``"RCP"``, ``"LCP"`` and a Jones pair that
+    mixes both are refused.
 
     Example:
         A wave travelling along +z with E along +x::
@@ -313,6 +337,12 @@ class GaussianBeam:
     least 0.2 at every solved frequency, where the 1 W normalization is
     exact to round-off; `gfem.solve` refuses anything else.
 
+    On a 2D model the beam is its in-plane counterpart: the same weight over
+    the propagating plane waves of the plane, carrying 1 W/m, with
+    ``theta`` = :math:`\pi/2`, a focus at :math:`z = 0`, TM on an ``"Ez"``
+    problem (:math:`E_z = -E_0` at the focus) and TE on an ``"Hz"`` one
+    (:math:`\eta H_z = E_0`). There is no floor on :math:`k w_0` in 2D.
+
     Example:
         A beam of waist 3 µm coming down 10° off the normal, focused on
         the surface::
@@ -384,6 +414,12 @@ class GaussianBeam:
         :math:`\sqrt{4\eta/(\pi w_0^2)}` for 1 W in the paraxial limit,
         less for a tight waist.
 
+        On a 2D model the beam carries 1 W/m and the value is the peak of
+        its out-of-plane field, :math:`|E_z|` (TM) or :math:`\eta|H_z|`
+        (TE), V/m: about :math:`\sqrt{2\eta/(w_0\sqrt{\pi/2})}` in the
+        paraxial limit. There is no floor on :math:`k w_0` in 2D (its
+        normalization does not cancel).
+
         Args:
             frequency: Hz.
             model: The model the beam lights, whose background
@@ -391,25 +427,32 @@ class GaussianBeam:
 
         Raises:
             TypeError: ``model`` is not a `gfem.Model`.
-            ValueError: The model has no background, or :math:`k w_0 < 0.2`,
-                too tight to normalize.
+            ValueError: The model has no background, or (3D) :math:`k w_0 <
+                0.2`, too tight to normalize.
             NotImplementedError: A layered or lossy background.
         """
-        from gfem import _beam
+        from gfem import _beam, _beam2d
 
-        return _beam.focal_field(self, _background(model, self.name), frequency)
+        background = _background(model, self.name)
+        if model.mesh.dim == 2:
+            return _beam2d.focal_field(self, background, frequency)
+        return _beam.focal_field(self, background, frequency)
 
     def focal_intensity(self, frequency: float, *, model: Any) -> float:
         r"""The focal intensity :math:`I_0 = |E(r_f)|^2/(2\eta)`, W/m².
 
         The intensity `gfem.cross_sections` divides a beam's powers by;
-        :math:`\eta` is the background's wave impedance. Arguments and
-        errors as for `focal_field`.
+        :math:`\eta` is the background's wave impedance. On a 2D model the
+        beam carries W/m, so this is in W/m² (power per length over
+        length). Arguments and errors as for `focal_field`.
         """
-        from gfem import _beam
+        from gfem import _beam, _beam2d
 
         background = _background(model, self.name)
-        peak = _beam.focal_field(self, background, frequency)
+        if model.mesh.dim == 2:
+            peak = _beam2d.focal_field(self, background, frequency)
+        else:
+            peak = _beam.focal_field(self, background, frequency)
         return peak**2 / (2 * _beam.impedance(self, background))
 
     def __repr__(self) -> str:
@@ -566,8 +609,8 @@ class LaguerreGaussianBeam:
 
         Raises:
             TypeError: ``model`` is not a `gfem.Model`.
-            ValueError: The model has no background, or :math:`k w_0 < 0.2`,
-                too tight to normalize.
+            ValueError: The model has no background, or (3D) :math:`k w_0 <
+                0.2`, too tight to normalize.
             NotImplementedError: A layered or lossy background.
         """
         from gfem import _vortex
@@ -770,8 +813,11 @@ class IncidentField:
 
     The field must be a solution of Maxwell's equations in the background
     stack (``Model(background=...)``) at that frequency: gfem does not check
-    it. Its node-coordinate gradient (``jax.grad`` by ``mesh.nodes``)
-    differences the function at the concrete parameters: a fourth-order
+    it. On a 2D model it must also be uniform along :math:`z`, also unchecked:
+    the solve reads :math:`E_z` (``"Ez"``) or, through :math:`E`,
+    :math:`H_z` (``"Hz"``) at :math:`z = 0`. Its node-coordinate gradient
+    (``jax.grad`` by ``mesh.nodes``) differences the function at the concrete
+    parameters: a fourth-order
     central difference of step :math:`10^{-3}/k_{\max}` along each axis (12
     calls on the moment points), :math:`k_{\max}` the largest wavenumber of
     the background stack, so the function must be smooth at that scale.
@@ -903,8 +949,10 @@ class IncidentField:
                 `jax.jit` or `jax.vmap`: a table is sampled at concrete
                 values.
         """
+        from gfem._dim2 import refuse_entry
         from gfem._engine.incident import tabulate
 
+        refuse_entry(getattr(model, "mesh", None), "IncidentField.tabulate")
         return tabulate(self, model, frequency, order=order, sweep=sweep)
 
     def __repr__(self) -> str:
@@ -1213,7 +1261,7 @@ class _PointDipole:
     """A point source's name, position and moment (see the two dipoles)."""
 
     name: str
-    position: tuple[float, float, float]
+    position: tuple[float, ...]
     moment: tuple[complex, complex, complex]
 
     def __init__(
@@ -1224,7 +1272,7 @@ class _PointDipole:
         _set(
             self,
             name=_name(name, owner),
-            position=_point(position, f"{owner}.position"),
+            position=_position(position, f"{owner}.position"),
             moment=_moment(moment, f"{owner}.moment"),
         )
 
@@ -1244,16 +1292,22 @@ class ElectricDipole(_PointDipole):
     antenna current moment :math:`Il` (A·m) is :math:`p = Il/(i\omega)`
     (`gfem.conventions`, Point dipoles).
 
+    A 2-coordinate ``position`` makes it a z-uniform line dipole of a 2D model,
+    whose moment is per unit length, :math:`p'` in C (`gfem.conventions`, Line
+    dipoles on a 2D model).
+
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
-        position: :math:`r_0`, m, model coordinates.
-        moment: :math:`p`, 3 complex components, C·m: orientation and
-            magnitude.
+        position: :math:`r_0`, m, model coordinates: 3 on a 3D model, 2
+            :math:`(x, y)` on a 2D one.
+        moment: :math:`p`, 3 complex components, C·m (C·m/m on a 2D model):
+            orientation and magnitude.
 
     Raises:
         TypeError: ``name`` is not a non-empty string.
-        ValueError: ``position`` or ``moment`` is not 3 finite values.
+        ValueError: ``position`` is not 2 or 3 finite values, or ``moment`` is
+            not 3.
         NonDifferentiableError: A parameter is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; source parameters are fixed values.
     """
@@ -1268,16 +1322,22 @@ class MagneticDipole(_PointDipole):
     :math:`e^{+i\omega t}`, with :math:`m` the same at every frequency
     (`gfem.conventions`, Point dipoles).
 
+    A 2-coordinate ``position`` makes it a z-uniform line dipole of a 2D model,
+    whose moment is per unit length, :math:`m'` in A·m (`gfem.conventions`,
+    Line dipoles on a 2D model).
+
     Args:
         name: The label of its column and of its kept fields; unique among
             the problem's sources and the model's ports.
-        position: :math:`r_0`, m, model coordinates.
-        moment: :math:`m`, 3 complex components, A·m²: orientation and
-            magnitude.
+        position: :math:`r_0`, m, model coordinates: 3 on a 3D model, 2
+            :math:`(x, y)` on a 2D one.
+        moment: :math:`m`, 3 complex components, A·m² (A·m²/m on a 2D model):
+            orientation and magnitude.
 
     Raises:
         TypeError: ``name`` is not a non-empty string.
-        ValueError: ``position`` or ``moment`` is not 3 finite values.
+        ValueError: ``position`` is not 2 or 3 finite values, or ``moment`` is
+            not 3.
         NonDifferentiableError: A parameter is computed inside `jax.grad`,
             `jax.jit` or `jax.vmap`; source parameters are fixed values.
     """
@@ -1757,3 +1817,154 @@ for _cls in (
     jax.tree_util.register_static(_cls)
 
 register_fields(IncidentField, ("parameters",))
+
+
+# --- sources of a 2D model -----------------------------------------------------------
+
+_VERSION_2D = "in this version"
+
+
+def _refuse_polarization_2d(source: PlaneWave | GaussianBeam, solved: str) -> None:
+    r"""Raise unless ``source``'s polarization is the one a 2D solve reads.
+
+    TM is :math:`E_z` (:math:`\hat\theta = -\hat z` at :math:`\theta =
+    \pi/2`) and TE is :math:`H_z`; a Jones pair is taken when the other
+    component is exactly zero.
+    """
+    a_tm, a_te = jones(source.polarization)
+    other = a_te if solved == "Ez" else a_tm
+    if other == 0:
+        return
+    given = (
+        source.polarization
+        if isinstance(source.polarization, str)
+        else f"the Jones pair {tuple(source.polarization)}"
+    )
+    own = "TM" if solved == "Ez" else "TE"
+    kind = type(source).__name__
+    if a_tm != 0 and a_te != 0:
+        raise NotImplementedError(
+            f"The {kind} {source.name!r} has polarization {given}, which mixes "
+            "TM (E along z) and TE (H along z): a 2D model solves one of them. "
+            f"Give polarization={own!r} for {solved}, and solve the other part "
+            "with its own Driven(polarization=...)."
+        )
+    mine, theirs, said = (
+        ("'TM' (E along -z)", "Hz", "TE (E in the plane)")
+        if solved == "Ez"
+        else ("'TE' (H along +z)", "Ez", "TM (E along -z)")
+    )
+    raise NotImplementedError(
+        f"The {kind} {source.name!r} is {said}, but the problem solves "
+        f"{solved}: an in-plane wave on an {solved} model is polarization="
+        f"{mine}; solve its {'TE' if solved == 'Ez' else 'TM'} part with "
+        f"Driven(polarization={theirs!r})."
+    )
+
+
+def check_dipole_2d(source: ElectricDipole | MagneticDipole, solved: str) -> None:
+    r"""Raise unless ``source`` is a line dipole of the polarization ``solved``.
+
+    Ez takes :math:`p'_z` and the in-plane :math:`m'`, Hz takes :math:`m'_z`
+    and the in-plane :math:`p'`.
+
+    Raises:
+        ValueError: The position has 3 coordinates, or a nonzero moment
+            component belongs to the other polarization.
+    """
+    name = f"The {type(source).__name__} {source.name!r}"
+    if len(source.position) != 2:
+        raise ValueError(
+            f"{name} has a 3-coordinate position {source.position!r}: on a 2D "
+            "model a dipole is a z-uniform line dipole, so give position=(x, y) "
+            "and a moment per unit length (C for an ElectricDipole, A·m for a "
+            "MagneticDipole). For a point dipole in C·m, solve a 3D model."
+        )
+    electric = isinstance(source, ElectricDipole)
+    mx, my, mz = source.moment
+    # the in-plane components of an electric moment drive Hz, its z one Ez; a
+    # magnetic moment is the reverse
+    own_z = electric == (solved == "Ez")
+    wrong = (mz != 0) if not own_z else (mx != 0 or my != 0)
+    if not wrong:
+        return
+    kind = "electric" if electric else "magnetic"
+    prime = "p'" if electric else "m'"
+    names = "z component" if not own_z else "in-plane (x, y) components"
+    other = "Hz" if solved == "Ez" else "Ez"
+    raise ValueError(
+        f"The {kind} moment {prime} of {name[4:]} has a nonzero {names}, which "
+        f"drives {other}, but the problem solves {solved}. A line dipole's "
+        f"{prime} of this kind belongs to the other polarization: zero it, or "
+        "split the dipole into its Ez and Hz parts, each with its own "
+        f"Driven(polarization=...); a general line dipole is the sum of an Ez "
+        "solve and an Hz solve. Moment components are per unit length."
+    )
+
+
+def check_sources_2d(problem: Any) -> None:
+    """The refusals of a 2D `gfem.Driven` problem's sources that it alone shows.
+
+    A 2D model takes `gfem.PlaneWave` and `gfem.GaussianBeam` (in-plane, of
+    its polarization) and `gfem.IncidentField` sources; each other kind has
+    its own message.
+
+    Raises:
+        NotImplementedError: A source or option a 2D model does not take
+            (see the messages, each with its remedy).
+    """
+    solved = problem.polarization
+    for source in problem.sources:
+        name = f"The {type(source).__name__} {source.name!r}"
+        if isinstance(source, (LaguerreGaussianBeam, BesselBeam)):
+            raise NotImplementedError(
+                f"A {type(source).__name__} is a 3D beam; on a 2D model use a "
+                "GaussianBeam or a PlaneWave, or solve a 3D model."
+            )
+        if isinstance(source, TabulatedIncidentField):
+            raise NotImplementedError(
+                f"{name} holds values at the moment points of a tetrahedral mesh: "
+                "on a 2D model, solve the IncidentField it was tabulated from."
+            )
+        if isinstance(source, GaussianBeam):
+            from gfem import _beam2d
+
+            _beam2d.check_plane(source)
+            _refuse_polarization_2d(source, solved)
+        if isinstance(source, PlaneWave):
+            if not math.isclose(source.theta, math.pi / 2, rel_tol=0, abs_tol=1e-12):
+                raise NotImplementedError(
+                    f"{name} has theta={source.theta:g}: a 2D model's fields "
+                    "travel in its plane, so theta must be pi/2, with phi the "
+                    "in-plane direction. Conical incidence couples Ez and Hz and "
+                    "is not available on a 2D model; solve a 3D model."
+                )
+            _refuse_polarization_2d(source, solved)
+        if isinstance(source, (ElectricDipole, MagneticDipole)):
+            check_dipole_2d(source, solved)
+        if isinstance(source, CURRENTS):
+            raise NotImplementedError(
+                f"{name} is a current along a line or over a surface of a 3D model: "
+                "on a 2D model a source is a current along z, an "
+                "ElectricDipole(position=(x, y)) whose moment per length is "
+                "p'_z = I/(i omega) for a current I in A. Use it, or solve a "
+                "slab model one element thick."
+            )
+        if isinstance(source, PolarizationSource):
+            raise NotImplementedError(
+                f"{name} on a 2D model: a PolarizationSource drives a 3D "
+                "nonlinear solve; on a 2D model solve a slab model one element "
+                "thick."
+            )
+    if not problem.source_fields:
+        raise NotImplementedError(
+            "Driven(source_fields=False) is not available on a 2D model "
+            f"{_VERSION_2D}: each 2D source solves its own field. Leave "
+            "source_fields=True (the default)."
+        )
+    if problem.sweep == "adaptive":
+        raise NotImplementedError(
+            f"The adaptive sweep takes no source on a 2D model {_VERSION_2D}: its "
+            "reduced model carries the excited ports' columns only. Use "
+            "sweep='uniform'."
+        )

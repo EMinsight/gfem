@@ -232,11 +232,17 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
         raise _refusal(f"A {name} problem", _PROBLEMS[name])
 
 
+_HARMONICS = (
+    "The cylindrical-harmonic split of a 2D scatterer is not in this version: "
+    "read its extinction, absorption and scattering widths with "
+    "gfem.cross_sections, or pose the scatterer on a 3D mesh."
+)
+
 #: Public entries with no 2D path, by name, and their remedies.
 _ENTRIES = {
-    "optical_force": "A 2D model has no body to push: pose the bodies on a 3D "
-    "mesh, or read the force per length between two guides from the gradient "
-    "of a port mode's effective index in their separation.",
+    "optical_force": "The force per length on a 2D body is not in this version: "
+    "pose the body on a 3D mesh, or read the force between two guides from the "
+    "gradient of a port mode's effective index in their separation.",
     "electromagnetic_heating": "Pose the driven solve on the slab from "
     "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on, "
     "and give incident_power_per_length=.",
@@ -255,10 +261,16 @@ _ENTRIES = {
     "helmholtz_filter(grid, radius=...).",
     "wave_vector_path": _BANDS,
     "band_diagram": _BANDS,
-    "multipoles": "A 2D model takes no incident field: pose the scatterer on a "
-    "3D mesh.",
-    "current_moments": "A 2D model takes no incident field: pose the scatterer "
-    "on a 3D mesh.",
+    "multipoles": _HARMONICS,
+    "current_moments": _HARMONICS,
+    "far_field": "A 2D far field (scattering width per angle) is not in this "
+    "version: gfem.cross_sections gives the total widths; for a pattern, sample "
+    "the scattered part (result.e_field(f, source, part='scattered') or "
+    "h_field) on a circle a few wavelengths out with gfem.sample.",
+    "beam_coupling": "Beam coupling on a 2D model is not in this version: pose "
+    "the device on a 3D mesh, or couple through a line port (port_waves).",
+    "IncidentField.tabulate": "A table holds moment points of a tetrahedral "
+    "mesh: solve the IncidentField it was tabulated from.",
 }
 
 

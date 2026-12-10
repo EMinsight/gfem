@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from gfem._engine.volume_loads import VolumeLoads
     from gfem._pml import Stretch
     from gfem.model import Model
+    from gfem.problems import Polarization
 
 __all__ = ["COLUMN_KINDS", "ColumnContext", "SourceColumns", "real_up_to_phase"]
 
@@ -50,6 +51,8 @@ class ColumnContext:
         comm: The communicator of a distributed solve, or ``None``.
         wave_vector: The solve's Bloch wave vector, rad/m, or ``None``.
         swept: Whether the Bloch spaces are a fixed-angle sweep's.
+        polarization: ``"Ez"`` or ``"Hz"`` on a 2D model, whose scalar
+            unknown the incident columns read; ``None`` on a 3D one.
     """
 
     model: Model
@@ -61,6 +64,7 @@ class ColumnContext:
     comm: Any = None
     wave_vector: Any = None
     swept: bool = False
+    polarization: Polarization | None = None
 
 
 #: ``context, sources -> (omega -> (N, len(sources)) loads)``.
@@ -70,6 +74,17 @@ ColumnBuilder = Callable[[ColumnContext, Sequence[Any]], Callable[[float], np.nd
 def _incident(
     context: ColumnContext, sources: Sequence[Any]
 ) -> Callable[[float], np.ndarray]:
+    if context.polarization is not None:
+        from gfem._engine.incident2d import IncidentColumns2D
+
+        return IncidentColumns2D(
+            context.model,
+            context.system,
+            sources,
+            order=context.order,
+            polarization=context.polarization,
+            layout=context.field_layout,
+        )
     from gfem._engine.incident import incident_columns
 
     return incident_columns(
@@ -85,9 +100,22 @@ def _incident(
 
 
 def _dipoles(context: ColumnContext, sources: Sequence[Any]) -> PointLoads:
+    op = context.system.operator
+    if context.polarization is not None:
+        from gfem._engine.dipoles2d import line_loads
+
+        return line_loads(
+            context.model,
+            sources,
+            context.field_layout,
+            op.space,
+            context.frequencies,
+            context.polarization,
+            dof_layout=op.layout,
+            comm=context.comm,
+        )
     from gfem._engine.dipoles import point_loads
 
-    op = context.system.operator
     if context.comm is not None and op.expansion is not None:
         first = sources[0]
         raise NotImplementedError(
