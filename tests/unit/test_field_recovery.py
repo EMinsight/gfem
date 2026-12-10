@@ -8,6 +8,7 @@ discretization error and a jump of its normal component across element faces.
 """
 
 import dataclasses
+from pathlib import Path
 
 import jax
 import ngsolve as ngs
@@ -275,7 +276,7 @@ def test_a_piece_across_ranks_is_refused(stack):
     )
     with pytest.raises(gfem.DistributedUnsupportedError) as caught:
         piece.recovered()
-    assert caught.value.feature == "field_recovery"
+    assert caught.value.feature == "field_export"
 
 
 # 7. gfem.sample ------------------------------------------------------------------
@@ -359,3 +360,29 @@ def test_sample_of_a_recovered_field_refuses_a_frequency(mesh2d):
     recovered = _scalar2d(mesh2d).recovered()
     with pytest.raises(ValueError, match="frequency"):
         gfem.sample(recovered, x=np.array([0.5, 1.0]) * UM, y=UM, frequency=1e9)
+
+
+def test_recovering_an_h1_field_on_a_curved_mesh_returns_it():
+    # second-order (curved) tetrahedra: the copy into the component space must
+    # stay exact where the Jacobian varies inside an element
+    mesh = gfem.Mesh.from_gmsh(
+        Path(__file__).parent / "data" / "octant_order2.msh", length_unit="m"
+    )
+    support = tuple(mesh.volumes)
+    _, space, _ = fe_space(mesh, support, (), "h1", 2)
+    rng = np.random.default_rng(3)
+    field = gfem.Field(
+        coefficients=rng.standard_normal(space.ndof),
+        mesh=mesh,
+        quantity="V",
+        unit="V",
+        space="h1",
+        order=2,
+        support=support,
+    )
+    recovered = field.recovered()
+    # The field lies in the recovery space, so only the round-off of the mass
+    # solves and quadrature remains: cond(M) of a curved hierarchical P2 mass
+    # matrix stays below ~1e4, times eps = 2.2e-16 gives ~2e-12 relative; 1e-10
+    # leaves a factor 50. A copy not exact on curved elements measured 5e-7 here.
+    assert recovered.error_indicator < 1e-10

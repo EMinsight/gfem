@@ -168,14 +168,9 @@ _REFUSALS = {
         f"refused above one rank: use linear_solver='direct' or order=2, {_COPIES}."
     ),
     "field_export": (
-        "A field across ranks is not sampled into one object, which would hold the "
-        "whole sampled mesh in one process: write one file with Field.to_vtu, read "
-        "values with Field.at, or solve with comm=MPI.COMM_SELF."
-    ),
-    "field_recovery": (
-        "A field across ranks is not recovered: its regions' smoothing needs the "
-        "whole field in one process. Solve with comm=MPI.COMM_SELF and recover "
-        "there, or read values with Field.at."
+        "A field across ranks is not sampled or recovered into one object, which "
+        "would hold the whole sampled mesh in one process: write one file with "
+        "Field.to_vtu, read values with Field.at, or solve with comm=MPI.COMM_SELF."
     ),
     "load_result_fields": (
         "load_result of a bundle with fields reads the mesh and holds whole columns "

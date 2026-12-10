@@ -72,7 +72,7 @@ def _axes(ax: Axes | None) -> Axes:
 def _need_sample(sample: Any, name: str) -> None:
     if isinstance(sample, gfem.FieldSample):
         return
-    if isinstance(sample, Field):
+    if isinstance(sample, (Field, gfem.RecoveredField)):
         msg = (
             f"gfem.plot.{name} draws a FieldSample; sample the field first: "
             "gfem.sample(field, x=..., y=..., z=...)"

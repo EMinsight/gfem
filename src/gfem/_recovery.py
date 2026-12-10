@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -44,14 +45,14 @@ class RecoveredField:
     quantity: str
     unit: str
     order: int
-    #: The scalar L2 fields of the Cartesian components, in x, y, z order.
-    _components: tuple[Field, ...] = ()
+    #: The scalar $L^2$ fields of the Cartesian components, in x, y, z order.
+    _components: tuple[Field, ...] = dataclasses.field(default=(), repr=False)
 
     @property
     def _vector(self) -> bool:
         return COMPONENTS[self.field.space] == 3
 
-    def at(self, points: Any) -> jnp.ndarray:
+    def at(self, points: Any) -> jax.Array:
         r"""The recovered field's values at points, in SI units.
 
         The rules of `Field.at` hold: the same points and shapes, and a point

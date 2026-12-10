@@ -1427,7 +1427,7 @@ REFUSAL_LABELS = {
         '`linear_solver="petsc"` with a `pc_type` that has no distributed form '
         "(`ilu`, `icc`, or `lu` or `cholesky` on a package other than MUMPS)"
     ),
-    "field_export": "`Field.to_meshio`, `Field.to_pyvista`",
+    "field_export": "`Field.to_meshio`, `Field.to_pyvista`, `Field.recovered`",
     "load_result_fields": "`load_result` of a bundle with fields",
     "error_estimate": "`error_estimate` of a result solved across ranks",
     "mesh_refinement": "`refine_mesh`",

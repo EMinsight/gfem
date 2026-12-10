@@ -326,7 +326,7 @@ class Field:
         """
         self._check_concrete("recovered")
         if self._comm is not None:
-            _mpi.refuse_feature("field_recovery")
+            _mpi.refuse_feature("field_export")
         from gfem._recovery import recovered
 
         return recovered(self)

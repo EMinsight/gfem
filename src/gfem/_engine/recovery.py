@@ -99,9 +99,13 @@ def recover(field: Field) -> tuple[np.ndarray, int, float]:
                 load.Assemble()
                 solved = ngs.GridFunction(smooth)
                 solved.vec.data = inverse * load.vec
-                # Set clears the DOFs of the other regions: add this region's
-                # (the elements, so the DOFs, of two regions are disjoint)
-                copy.Set(solved, definedon=region, bonus_intorder=2 * q)
+                # the elements, so the L2 DOFs, of two regions are disjoint: copy
+                # this region alone into a cleared vector and add it. The default
+                # integration rule keeps the copy exact on a curved element, where
+                # a higher-order right-hand side against the element mass matrix
+                # would not
+                copy.vec[:] = 0.0
+                copy.Set(solved, definedon=region)
                 out[part][k].vec.data += copy.vec
     error = norm = 0.0
     order = 2 * max(field.order, q)
