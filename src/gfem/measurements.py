@@ -1884,6 +1884,8 @@ class CrossSections:
     absorption: jax.Array
     scattering: jax.Array
     intensity: np.ndarray
+    # static: a 2D model's values are widths (m), a 3D model's areas (m²)
+    _width: bool = False
 
     def __repr__(self) -> str:
         try:
@@ -1893,8 +1895,9 @@ class CrossSections:
             ]
         except (TypeError, jax.errors.TracerArrayConversionError):
             return "CrossSections(traced)"
+        unit = "m" if self._width else "m²"
         rows = ", ".join(
-            f"{f:.6g} Hz: ext {e:.4g}, abs {a:.4g}, sca {c:.4g} m²"
+            f"{f:.6g} Hz: ext {e:.4g}, abs {a:.4g}, sca {c:.4g} {unit}"
             for f, e, a, c in zip(self.frequency, *values, strict=True)
         )
         return f"CrossSections({rows})"
@@ -1915,7 +1918,8 @@ def cross_sections(
     Read from one exact discrete power balance on the truncation layer (the
     physical elements touching the PML layer or an `gfem.Absorbing` face),
     with :math:`u` the solved total field, :math:`b` its load,
-    :math:`e_s` the scattered field and :math:`c = 2\omega\mu_0`:
+    :math:`e_s` the scattered field and :math:`c = 2\omega\mu_0` (an Hz model
+    uses :math:`c = 2\omega\varepsilon_0`):
 
     .. math::
 
@@ -2057,15 +2061,14 @@ def cross_sections(
             )
         pf = importlib.import_module("gfem._engine.power_flow")
         where = pf.surface_of(field, truncation(model).side, model)
-        refuse_layer = (
-            curved.refuse_triangles if model.mesh.dim == 2 else curved.refuse_tets
-        )
-        refuse_layer(
-            model.mesh,
-            "cross_sections",
-            where.layer,
-            "The truncation layer of gfem.cross_sections",
-        )
+        # a 2D mesh has no surface triangles for the guard to read
+        if model.mesh.dim != 2:
+            curved.refuse_tets(
+                model.mesh,
+                "cross_sections",
+                where.layer,
+                "The truncation layer of gfem.cross_sections",
+            )
         # a traced plane is matched with the mesh on the host, where both are
         # concrete (the kernel runs the same check there)
         planes = traced_planes(background)
@@ -2088,6 +2091,7 @@ def cross_sections(
         absorption=absorption,
         scattering=scattering,
         intensity=i0,
+        _width=model.mesh.dim == 2,
     )
 
 

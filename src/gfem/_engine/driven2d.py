@@ -220,6 +220,7 @@ class Driven2DRule(DrivenRule):
         self.nodes_unsupported = _NO_GRADIENTS
         self._mesh = model.mesh
         self._excluded = model._domain.excluded  # noqa: SLF001
+        self._check_dipoles(model)
         self._symmetry_planes = _symmetry.sided(model)
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
@@ -321,13 +322,14 @@ class Driven2DRule(DrivenRule):
             points = h1_interpolant(
                 self._mesh, layout.support, layout.excluded, layout.order
             ).points
-            check_components_2d(
-                sources,
-                background,
-                self.polarization,
-                self.problem.frequency[0],
-                points,
-            )
+            for frequency in self.problem.frequency:
+                check_components_2d(
+                    sources,
+                    background,
+                    self.polarization,
+                    frequency,
+                    points,
+                )
 
     def operator(self, model: Model) -> DrivenOperator:
         """The model's scalar driven operator; the last model's is kept.

@@ -103,16 +103,20 @@ def test_the_power_integral_equals_adaptive_quadrature(kw0):
     def weight(alpha):
         return (1 + np.cos(alpha)) ** 2 * np.exp(c * (np.cos(alpha) - 1))
 
-    forward = quad(weight, -np.pi / 2, np.pi / 2, epsabs=0, epsrel=2e-14, limit=500)[0]
+    forward = quad(weight, -np.pi / 2, np.pi / 2, epsabs=0, epsrel=1.2e-14, limit=500)[
+        0
+    ]
     backward = quad(
-        weight, np.pi / 2, 3 * np.pi / 2, epsabs=0, epsrel=2e-14, limit=500
+        weight, np.pi / 2, 3 * np.pi / 2, epsabs=0, epsrel=1.2e-14, limit=500
     )[0]
     want = forward - backward
-    # Gauss-Kronrod on an entire integrand reaches a few eps; nothing cancels
-    # (K(0) = 8, the backward share is below 0.09 of K), so the closed form and
-    # the quadrature meet at a few eps, measured 1e-16 to 9e-16; 1e-14 is the
-    # tolerance asked of quad itself (its floor is 50 eps = 1.1e-14; asked 2e-14)
-    assert abs(_beam2d.power_integral(c) / want - 1) <= 1e-14
+    # quad's smallest accepted epsrel is 50 eps = 1.1e-14; asked 1.2e-14 of each
+    # of the forward and backward integrals. The forward one is at most 1.09 K
+    # (the backward share is below 0.09 of K), so want = K carries at most
+    # 1.2e-14 (1.09 + 0.09) = 1.42e-14 relative error, and the closed form
+    # adds a few eps (4 eps = 9e-16): 1.5e-14 in all, gate 2e-14. Measured
+    # 1e-16 to 9e-16, quad's estimate being pessimistic on an entire integrand
+    assert abs(_beam2d.power_integral(c) / want - 1) <= 2e-14
 
 
 def test_the_focal_field_approaches_the_paraxial_one():
@@ -287,3 +291,10 @@ def test_focal_field_is_the_floorless_2d_value_and_still_refused_on_3d(
 def test_a_beam_a_2d_model_cannot_take_is_refused(kwargs, error, match):
     with pytest.raises(error, match=match):
         gfem.Driven(F, sources=_beam(3.0, **kwargs), polarization="Ez")
+
+
+@pytest.mark.parametrize("read", ["focal_field", "focal_intensity"])
+def test_the_focal_values_refuse_a_beam_out_of_the_plane(model_2d, read):
+    beam = _beam(3.0, theta=0.3)
+    with pytest.raises(NotImplementedError, match=r"theta=0\.3.*theta must be pi/2"):
+        getattr(beam, read)(F, model=model_2d)

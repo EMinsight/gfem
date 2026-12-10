@@ -91,6 +91,9 @@ def test_a_model_without_scatterer_has_no_cross_section(solved):
     sections = gfem.cross_sections(result, "w", model=model)
     # the power the plane wave carries through the square, W/m
     carried = float(sections.intensity[0]) * 2 * source2d_cases.HALF * 1e-6
+    # no scatterer: each power is the direct solve's residual, eps (2.2e-16)
+    # times a condition number below 1e6 on this box, about 2e-10 at worst,
+    # relative to the carried power; the gate 1e-9 keeps a factor of 5
     for name in ("extinction", "absorption", "scattering"):
         power = abs(float(np.asarray(getattr(sections, name))[0])) * float(
             sections.intensity[0]
@@ -99,6 +102,24 @@ def test_a_model_without_scatterer_has_no_cross_section(solved):
     scattered = _field(result, solved, part="scattered").coefficients
     total = _field(result, solved).coefficients
     assert float(jnp.abs(scattered).max()) <= 1e-9 * float(jnp.abs(total).max())
+
+
+def test_the_repr_names_a_width_on_a_2d_model():
+    model, result = _solved("Ez", LOSSY)
+    text = repr(gfem.cross_sections(result, "w", model=model))
+    assert text.endswith(" m)")
+    assert "m²" not in text
+
+
+def test_the_repr_names_an_area_on_a_3d_model():
+    sections = gfem.measurements.CrossSections(
+        frequency=np.array([1e9]),
+        extinction=jnp.array([3.0]),
+        absorption=jnp.array([1.0]),
+        scattering=jnp.array([2.0]),
+        intensity=np.array([1.0]),
+    )
+    assert repr(sections).endswith(" m²)")
 
 
 # --- refusals ---------------------------------------------------------------------
@@ -155,6 +176,9 @@ def test_exact_identities(solved):
     part = _field(result, solved, part="scattered")
     dissipated = float(gfem.dissipated_power(total, model=model)["disk"])
     assert absorbed > 0
+    # extinction is formed as absorption + scattering, then scaled: one sum of
+    # two positive terms (the case is lossy) is a few ulps, 4 eps = 9e-16
+    # with the two scalings; 1e-14 keeps a factor of 10
     assert float(np.asarray(sections.extinction)[0]) * intensity == pytest.approx(
         absorbed + scattered, rel=1e-14
     )

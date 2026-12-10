@@ -165,7 +165,13 @@ def impedance(source: GaussianBeam, background: Background) -> float:
 def focal_field(
     source: GaussianBeam, background: Background, frequency: float
 ) -> float:
-    """The peak out-of-plane field at the focus, V/m: :math:`E_0`."""
+    """The peak out-of-plane field at the focus, V/m: :math:`E_0`.
+
+    Raises:
+        NotImplementedError: As `check_plane`.
+        ValueError: As `check_plane`.
+    """
+    check_plane(source)
     k, eta = _beam._medium(source, background, frequency)  # noqa: SLF001
     return amplitude(k, eta, source.waist)[1]
 

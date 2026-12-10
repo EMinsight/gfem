@@ -148,7 +148,8 @@ def test_no_scatterer_is_exact(mesh, solved):
         got = np.asarray(total.at(vertices))
         # no scatterer: the scattered part is the direct solve's residual, a
         # backward error of order eps times a growth factor times a condition
-        # number, below 1e6 on this box (spec gate 1e-9); measured 6e-16
+        # number, below 1e6 on this box: at most eps * 1e6 = 2.2e-10, so the
+        # gate 1e-9 keeps a factor of 4; measured 6e-16
         scattered = np.asarray(result.e_field(F, "w", part="scattered").at(vertices))
         assert np.abs(scattered).max() <= 1e-9 * np.abs(want).max()
         # vertex values of the interpolant are the nodal values: exact
@@ -190,7 +191,7 @@ def test_a_beam_on_an_empty_domain_is_exact_and_carries_1_w_per_m(mesh, solved):
     assert scattered <= 1e-9 * np.abs(incident).max()
     # the total field's flux through the line x = 0 across the beam, for order 2 at
     # a mesh size of 0.2 um (lambda / 7.5): the interpolation error of the field's
-    # flux, measured 5.4e-4 on both polarizations; the ticket's 1e-2 keeps a
+    # flux, measured 5.4e-4 on both polarizations; the gate 1e-2 keeps a
     # factor of 18. The line is 8 w0 wide, so the beam outside it is e^-32 of its power
     plain = dataclasses.replace(field, _incident=None)
     power = float(gfem.power_flow(plain, lambda c: c[:, 0] < 0, model=_model(mesh)))
