@@ -1,6 +1,6 @@
 """Every reader that takes mu_r as a number refuses a `gfem.PermeabilityLaw`.
 
-Only the driven 3D problem reads a permeability law. Each other entry point
+Only 3D driven and eigenmode solves read a permeability law. Each other entry point
 raises `NotImplementedError` (`TypeError` for a `gfem.MaterialField`) that
 names the region and the permeability, instead of crashing on the law or
 reading its high-frequency value as the permeability.
@@ -82,6 +82,19 @@ def test_a_2d_driven_solve_refuses(tmp_path):
             gfem.Driven([40e9], excite=["p1"], polarization="Ez"),
             options=OPTIONS,
         )
+
+
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_a_2d_eigenmode_solve_refuses(tmp_path, polarization):
+    model = _line_model(tmp_path)
+    model = gfem.Model(
+        model.mesh,
+        materials=model.materials,
+        boundaries=[gfem.PEC("side"), gfem.PEC("port1"), gfem.PEC("port2")],
+    )
+    problem = gfem.Eigenmode(target=40e9, n_modes=1, polarization=polarization)
+    with pytest.raises(NotImplementedError, match=MENTIONS.format(region="core1")):
+        gfem.solve(model, problem, options=OPTIONS)
 
 
 def test_a_2d_line_port_section_refuses(tmp_path):

@@ -67,9 +67,9 @@ def mu_law_message(what: str, region: str) -> str:
     """The refusal text of ``what``, which reads a region's mu_r as a number."""
     return (
         f"{what} does not support a permeability law (region {region!r}); "
-        "the permeability depends on frequency, and only the driven 3D "
-        "problem reads it. Give mu_r as a number (the permeability at the "
-        "frequency of interest) for this solve."
+        "the permeability depends on frequency, and only 3D driven and "
+        "eigenmode solves read it. Give mu_r as a number (the permeability at "
+        "the frequency of interest) for this solve."
     )
 
 
