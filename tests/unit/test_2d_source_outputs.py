@@ -139,7 +139,7 @@ def test_a_port_column_has_no_parts_and_no_cross_sections(solved):
 # --- exact identities ---------------------------------------------------------------
 
 
-def _sides(model):
+def _sides():
     """Two sides holding the disk: the disk and the disk with a ring of air."""
     return "disk", lambda c: np.hypot(c[:, 0], c[:, 1]) < 1.2e-6
 
@@ -164,7 +164,7 @@ def test_exact_identities(solved):
     # a platform's other factorization (residual times the condition of the
     # system, about 1e3 at this size)
     assert dissipated == pytest.approx(absorbed, rel=1e-10)
-    for side in _sides(model):
+    for side in _sides():
         assert float(gfem.power_flow(total, side, model=model)) == pytest.approx(
             -absorbed, rel=1e-10
         )

@@ -11,6 +11,7 @@ the two solves differ by their discretizations only: H1 against Nedelec on
 the same triangles.
 """
 
+import functools
 import math
 
 import dipole2d_cases
@@ -20,6 +21,7 @@ import slab2d
 import source2d_cases
 from scipy import special
 from scipy.constants import c, mu_0
+from scipy.special import h2vp, hankel2, jv, jvp
 
 import gfem
 
@@ -427,3 +429,134 @@ def test_line_dipole_power_balance(guides, row):
     assert abs(flow + loss + waves[0] - emitted) <= deficit * emitted
     # beyond the side the guide is lossless: what leaves it is port 2's power
     assert abs(flow - waves[1]) <= deficit * emitted
+
+
+# --- the cylinder series ---------------------------------------------------------
+
+#: The size parameter k a of the cylinder and its index.
+X = 1.5
+#: The disk's radius, m, and the frequency at which k a = X.
+A = source2d_cases.RADIUS * 1e-6
+F_CYLINDER = c * X / A / (2 * math.pi)
+#: The series' terms, -30 to 30: 61 terms, whose last coefficient is below 1e-30
+#: at x = 1.5.
+N_TERMS = 30
+#: The widths of the series, k times sigma' (sca, ext, abs), by material and
+#: polarization: the table of the series with 61 terms.
+INDEX = {"lossless": 2.0, "lossy": 2.0 - 0.1j}
+
+
+def _series_coefficients(m, polarization):
+    r"""The scattered-field coefficients :math:`a_n` of a circular cylinder.
+
+    Under :math:`e^{+i\omega t}` the incident wave
+    :math:`e^{-ikx} = \sum_n (-i)^n J_n(kr)e^{in\varphi}` scatters into
+    :math:`\sum_n (-i)^n a_n H^{(2)}_n(kr)e^{in\varphi}`, with :math:`a_n` from
+    the continuity of the field and of :math:`\kappa\,\partial_r` across
+    :math:`r = a`, :math:`\kappa = 1` for :math:`E_z` and :math:`1/m^2` for
+    :math:`H_z`.
+    """
+    n = np.arange(-N_TERMS, N_TERMS + 1)
+    kappa = m if polarization == "Ez" else 1 / m
+    q = kappa * jvp(n, m * X) / jv(n, m * X)
+    return n, -(jvp(n, X) - q * jv(n, X)) / (h2vp(n, X) - q * hankel2(n, X))
+
+
+def _series_widths(m, polarization):
+    r""":math:`k\sigma'` of (scattering, extinction, absorption)."""
+    _, a = _series_coefficients(m, polarization)
+    scattering = 4 * np.sum(np.abs(a) ** 2)
+    extinction = -4 * np.sum(a.real)
+    return scattering, extinction, extinction - scattering
+
+
+@functools.cache
+def _cylinder(solved, material):
+    m = INDEX[material]
+    eps = m**2
+    disk = (
+        gfem.Material(eps_r=eps.real, tan_delta=-eps.imag / eps.real)
+        if np.imag(eps)
+        else gfem.Material(eps_r=eps.real)
+    )
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(source2d_cases.disk_in_circle(), "um"),
+        materials={"disk": disk, "air": AIR},
+        boundaries=[gfem.Absorbing("outer", order=2)],
+        background=AIR,
+    )
+    wave = gfem.PlaneWave(
+        "w",
+        theta=math.pi / 2,
+        phi=0.0,
+        polarization="TM" if solved == "Ez" else "TE",
+    )
+    result = gfem.solve(
+        model,
+        gfem.Driven(
+            F_CYLINDER,
+            excite=(),
+            sources=wave,
+            polarization=solved,
+            keep_fields=True,
+        ),
+        options=gfem.SolverOptions(order=2, **DIRECT),
+    )
+    return model, result
+
+
+@pytest.mark.parametrize("solved", ["Ez", "Hz"])
+@pytest.mark.parametrize("material", ["lossless", "lossy"])
+def test_cylinder_total_field(solved, material):
+    _, result = _cylinder(solved, material)
+    read = result.e_field if solved == "Ez" else result.h_field
+    theta = np.linspace(0, 2 * np.pi, 73)[:-1]
+    xy = 2 * A * np.column_stack([np.cos(theta), np.sin(theta)])
+    n, a = _series_coefficients(INDEX[material], solved)
+    x = X * 2
+    series = sum(
+        (-1j) ** int(k) * (jv(k, x) + ak * hankel2(k, x)) * np.exp(1j * k * theta)
+        for k, ak in zip(n, a, strict=True)
+    )
+    # the incident wave's complex amplitude (its polarization sign) from the
+    # incident part itself, against the series' unit wave e^{-ikx}
+    unit = np.exp(-1j * X * xy[:, 0] / A)
+    incident = np.asarray(read(F_CYLINDER, "w", part="incident").at(xy))
+    amplitude = np.vdot(unit, incident) / np.vdot(unit, unit)
+    # the incident part is the plane wave of unit E amplitude: |E_z| = 1, or
+    # |H_z| = 1 / eta_0; the interpolation of order 2 on 0.25 um elements
+    # makes the fit good to better than 1e-3
+    expected = 1.0 if solved == "Ez" else 1 / (mu_0 * c)
+    assert abs(abs(amplitude) - expected) <= 1e-3 * expected
+    got = np.asarray(read(F_CYLINDER, "w").at(xy)) / amplitude
+    error = np.abs(got - series).max() / np.abs(series).max()
+    # measured about 1 % (Ez 1.2 %, Hz 0.8 % to 1.0 %): the reflection of the
+    # curvature-blind absorbing line 4.8 wavelengths out (2.9 % at 2.2
+    # wavelengths); gate 3e-2
+    assert error <= 3e-2
+
+
+@pytest.mark.parametrize("solved", ["Ez", "Hz"])
+@pytest.mark.parametrize("material", ["lossless", "lossy"])
+def test_cylinder_widths(solved, material):
+    model, result = _cylinder(solved, material)
+    sections = gfem.cross_sections(result, "w", model=model)
+    got = np.array(
+        [
+            float(np.asarray(getattr(sections, name))[0]) * X / A
+            for name in ("scattering", "extinction", "absorption")
+        ]
+    )
+    want = np.array(_series_widths(INDEX[material], solved))
+    # the scattering and extinction widths: measured within 0.5 % of the
+    # series (the absorbing line's reflection, which falls as 1/R, see
+    # source2d_cases.CIRCLE, and the polygonal disk). The lossy absorption,
+    # a difference of the two, is 0.7 % (Ez) and 0.3 % (Hz) low. Gate 1e-2
+    # relative on each width.
+    assert got[:2] == pytest.approx(want[:2], rel=1e-2)
+    if material == "lossless":
+        # absorption of a lossless disk: the difference of two flux terms of
+        # the size of the scattering, round-off (measured 1e-15 relative)
+        assert abs(got[2]) <= 1e-10 * got[0]
+    else:
+        assert got[2] == pytest.approx(want[2], rel=1e-2)

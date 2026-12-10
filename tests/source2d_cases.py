@@ -93,14 +93,17 @@ def disk_in_square(*, ports=False):
     return write(_directory(), ports=ports)
 
 
-#: The outer circle of `disk_in_circle`: 5.5 um, 2.2 wavelengths at k a = 1.5
-#: (a wavelength is 2 pi a / 1.5 = 2.51 um), so the circular
-#: `gfem.Absorbing` line sits beyond 2 wavelengths.
-CIRCLE = 5.5
+#: The outer circle of `disk_in_circle`: 12 um, 4.8 wavelengths at k a = 1.5
+#: (a wavelength is 2 pi a / 1.5 = 2.51 um). The `gfem.Absorbing` line is
+#: curvature-blind, so it reflects the scattered wave by an amount that
+#: falls as 1/R: the widths of the disk are 2.3 % low at 5.5 um (2.2
+#: wavelengths), 1.6 % at 8 um and 0.5 % at 12 um (measured, order 1 and 2
+#: alike, and unchanged by the mesh size and the element order).
+CIRCLE = 12.0
 #: Mesh sizes of `disk_in_circle`, micrometres: the disk's circle (a straight
-#: facet's sagitta is 0.3 % of the radius) and the rest (about 10 elements of
-#: order 2 per free-space wavelength).
-SIZE_DISK, SIZE_AIR = 0.1, 0.25
+#: facet's sagitta is 0.09 % of the radius, and the polygon's area 0.1 %
+#: short) and the rest (10 elements per free-space wavelength).
+SIZE_DISK, SIZE_AIR = 0.05, 0.25
 
 
 def write_circle(directory):
@@ -136,11 +139,7 @@ def write_circle(directory):
         gmsh.model.addPhysicalGroup(2, outside, name="air")
         gmsh.model.addPhysicalGroup(1, lines, name="outer")
         # size field: fine on the disk's circle, growing to the air size
-        circle = [
-            t
-            for _, t in gmsh.model.getEntities(1)
-            if t not in lines
-        ]
+        circle = [t for _, t in gmsh.model.getEntities(1) if t not in lines]
         field = gmsh.model.mesh.field
         field.add("Distance", 1)
         field.setNumbers(1, "CurvesList", circle)

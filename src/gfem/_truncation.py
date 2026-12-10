@@ -89,6 +89,4 @@ def _truncation_2d(model: Model) -> Truncation:
             for surface in surfaces_of(item):
                 marked[np.unique(segments[mesh.elements(surface)])] = True
     touching = marked[cells].any(axis=1)
-    return Truncation(
-        marked=marked, layer=active & touching, side=active & ~touching
-    )
+    return Truncation(marked=marked, layer=active & touching, side=active & ~touching)

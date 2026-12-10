@@ -1868,11 +1868,12 @@ class CrossSections:
     Attributes:
         frequency: The kept frequencies of the source's column, Hz,
             ``(n_freq,)``.
-        extinction: The power removed from the incident field, m²,
+        extinction: The power removed from the incident field, m² (a width,
+            m, on a 2D model), ``(n_freq,)``.
+        absorption: The power the scatterer absorbs, m² (m on a 2D model),
             ``(n_freq,)``.
-        absorption: The power the scatterer absorbs, m², ``(n_freq,)``.
-        scattering: The power the scattered field carries out, m²,
-            ``(n_freq,)``.
+        scattering: The power the scattered field carries out, m² (m on a
+            2D model), ``(n_freq,)``.
         intensity: The intensity :math:`I` the powers are divided by, W/m²,
             ``(n_freq,)``.
     """

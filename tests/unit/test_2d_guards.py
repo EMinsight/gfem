@@ -364,9 +364,7 @@ def _entry_keys():
             arg = node.args[index]
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 keys.add(arg.value)
-            elif isinstance(arg, ast.Name) and arg.id.isupper() or (
-                isinstance(arg, ast.Name) and arg.id.startswith("_") and arg.id[1:].isupper()
-            ):
+            elif isinstance(arg, ast.Name) and arg.id.strip("_").isupper():
                 if module is None:
                     name = ".".join(path.relative_to(root.parent).with_suffix("").parts)
                     module = importlib.import_module(name)
@@ -392,8 +390,9 @@ def test_every_refused_entry_has_a_row():
 def test_far_field_and_beam_coupling_on_a_2d_result_are_not_implemented(model, entry):
     # a 2D result's model reaches the entry guard before any field is read
     result = object.__new__(gfem.DrivenResult)
+    calls = {
+        "far_field": lambda: gfem.far_field(result, "w", [0.0], [0.0], model=model),
+        "beam_coupling": lambda: gfem.beam_coupling(result, "w", None, model=model),
+    }
     with pytest.raises(NotImplementedError, match=rf"gfem\.{entry}.*2D mesh"):
-        if entry == "far_field":
-            gfem.far_field(result, "w", [0.0], [0.0], model=model)
-        else:
-            gfem.beam_coupling(result, "w", None, model=model)
+        calls[entry]()
