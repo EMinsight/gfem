@@ -3,11 +3,12 @@
 The fixture is a 20 mm x 10 mm PEC rectangle meshed with structured triangles
 (no gmsh run), solved at order 2. A 2D mode of polarization "Ez" is stored in
 `e_fields` (V/m) and one of "Hz" in `h_fields` (A/m); each carries 1 J/m of
-electric energy, twice the time-averaged electric energy that
-`gfem.electric_energy` reads.
+total energy, twice the time-averaged electric energy that
+`gfem.electric_energy` reads (0.5 J/m).
 """
 
 import math
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -133,13 +134,45 @@ def test_the_floating_constant_is_not_a_mode(mesh, case):
     # must return the Neumann modes, the first at f = c / (2 a)
     pol = case[:2]
     model = box(mesh, boundaries=() if pol == "Ez" else PEC)
-    problem = gfem.Eigenmode(target=1e9, n_modes=3, polarization=pol)
-    result = gfem.solve(model, problem, options=OPTIONS)
+    problem = gfem.Eigenmode(target=1e8, n_modes=3, polarization=pol)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.LowFrequencyWarning)
+        result = gfem.solve(model, problem, options=OPTIONS)
     f = np.sort(np.asarray(result.frequency))
     # the first Neumann mode of the rectangle, up to the order-2 error
     # (bound 2e-3, measured 1e-5)
     np.testing.assert_allclose(f[0], F_HZ10, rtol=2e-3)
     assert f[0] > 0.9 * F_HZ10
+
+
+def test_a_complex_permittivity_is_a_loss_tangent_in_hz(mesh):
+    # a MaterialField eps_r = 4 - 0.4j and eps_r = 4 with tan_delta = 0.1 are
+    # one material (eps_c = 4 (1 - 0.1j)): omega, the field peak, the bulk share and the
+    # normalized energy agree. The two operators differ by assembly round-off
+    # (~1e-15) amplified by the eigen solve's conditioning and the 1e-12
+    # eigen tolerance: 1e-9 relative with margin.
+    problem = gfem.Eigenmode(target=0.5 * TARGET["Hz"], n_modes=1, polarization="Hz")
+    n = len(mesh.elements("left"))
+    models = [
+        box(mesh, left=gfem.Material(eps_r=4.0, tan_delta=0.1)),
+        box(mesh, left=gfem.MaterialField(eps_r=jnp.full(n, 4.0 - 0.4j))),
+    ]
+    got = []
+    for model in models:
+        result = gfem.solve(model, problem, options=OPTIONS)
+        field = result.h_fields[0]
+        energy = gfem.electric_energy(field, model=model)
+        got.append(
+            (
+                complex(result.omega[0]),
+                float(np.max(np.abs(np.asarray(field.coefficients)))),
+                float(result.bulk_participation["left"][0]),
+                float(sum(jnp.asarray(v) for v in _regions(energy))),
+            )
+        )
+    np.testing.assert_allclose(got[1], got[0], rtol=1e-9)
+    # the energy convention holds with loss: 2 W_e = 1 J/m, W_e = 0.5
+    np.testing.assert_allclose(got[1][3], 0.5, rtol=1e-9)
 
 
 # --- gradients ----------------------------------------------------------------

@@ -132,7 +132,7 @@ result = gfem.solve(cavity, problem)
 hz = result.h_field(0)  # H_z in A/m; Ez modes are read with e_field
 ```
 
-Each mode carries 1 J/m of electric energy. An `Absorbing` wall can add a
+Each mode carries 1 J/m of total energy (`gfem.electric_energy` reads 0.5 J/m). An `Absorbing` wall can add a
 damped root of order $Q \sim 1$ whose frequency follows the mesh: it is no
 resonance.
 

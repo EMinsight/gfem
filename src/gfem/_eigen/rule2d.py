@@ -41,7 +41,7 @@ from gfem._boundaries import Absorbing, WavePort
 from gfem._dim2 import _named, _refusal, refuse_anisotropic
 from gfem._eigen.ratios import Ratios
 from gfem._eigen.rule import _MODE_FIELD, EigenmodeRule
-from gfem._engine import dispersion, points, quadrature
+from gfem._engine import dispersion, energy2d, points, quadrature
 from gfem._engine.coefficients import coefficient, element_values
 from gfem._engine.driven import DrivenOperator, PortDesign
 from gfem._engine.driven2d import (
@@ -72,6 +72,19 @@ _PORT_REMEDY = (
 )
 
 
+def _complex_eps(model: Model) -> bool:
+    """Whether a material of ``model`` has a permittivity with an imaginary part."""
+    for material in model.materials.values():
+        eps = getattr(material, "eps_r", None)
+        if (
+            eps is not None
+            and np.iscomplexobj(eps)
+            and (isinstance(material, MaterialField) or np.any(np.imag(eps) != 0))
+        ):
+            return True
+    return False
+
+
 def _conductive(model: Model) -> bool:
     """Whether a material of ``model`` has a conductivity (structurally)."""
     for material in model.materials.values():
@@ -85,7 +98,7 @@ def _conductive(model: Model) -> bool:
 
 
 class FloatingConstants:
-    r"""``x -> x - 1_c (1_c^T M x) / (1_c^T M 1_c)`` per floating component ``c``.
+    r""":math:`x \mapsto x - 1_c (1_c^T M x) / (1_c^T M 1_c)` per floating :math:`c`.
 
     A component of the solve domain's triangles (joined by shared vertices)
     floats when none of its vertices is a fixed DOF and none lies on an
@@ -177,7 +190,7 @@ class FloatingConstants:
 
 
 def _gradient_density(op: DrivenOperator):
-    """``x -> ∫ |grad u|^2`` per element of the engine mesh (file-unit free)."""
+    r""":math:`x \mapsto \int |\nabla u|^2` per element (file-unit free)."""
     built = op.built
     gf = ngs.GridFunction(op.space)
 
@@ -236,6 +249,9 @@ class Eigenmode2DRule(EigenmodeRule):
         self._frequency_weighted = bool(dispersion.law_regions(model)) or _conductive(
             model
         )
+        #: Whether a permittivity carries loss in its imaginary part: the
+        #: energy gradient reads only the real part.
+        self._complex_eps = _complex_eps(model)
         #: The layer grids of two constant ends, whose pixels Hz differentiates.
         self._constant_grids = frozenset(
             r
@@ -266,8 +282,19 @@ class Eigenmode2DRule(EigenmodeRule):
         del stretch
         return FloatingConstants(model, op, self.polarization)
 
+    def _energy_density(self, model: Model, op: DrivenOperator) -> Any:
+        """The density of the electric energy: Ez's permittivity form, Hz's gradient."""
+        if self.polarization == "Ez":
+            return element_energy(model, op)
+        return _gradient_density(op)
+
     def _element_energy(
-        self, model: Model, op: DrivenOperator, x: np.ndarray, k: complex
+        self,
+        model: Model,
+        op: DrivenOperator,
+        density: Any,
+        x: np.ndarray,
+        k: complex,
     ) -> np.ndarray:
         r"""The electric energy of ``x`` per triangle (gfem order), J/m, at ``k``.
 
@@ -275,37 +302,36 @@ class Eigenmode2DRule(EigenmodeRule):
         |E_z|^2`, the area in file units times :math:`s^2`. Hz:
         :math:`\operatorname{Re}\varepsilon_c/(2\omega^2\varepsilon_0
         |\varepsilon_c|^2) \int|\nabla H_z|^2` with :math:`\varepsilon_c` at
-        :math:`\omega = \operatorname{Re} k\,c/s` (the file unit cancels).
+        :math:`\omega = \operatorname{Re} k\,c/s` (the file unit cancels), and
+        the imaginary part of a complex :math:`\varepsilon_r` in it.
         """
         scale = op.built.scale
         n = len(model.mesh.volume_elements)
         out = np.zeros(n)
-        density = self._density.get(op)
         if self.polarization == "Ez":
-            if density is None:
-                density = self._density[op] = element_energy(model, op)
             out[op.built.cell_order] = (
                 0.5 * const.epsilon_0 * scale**2 * np.real(density(x))
             )
             return out * self._law_factor(model, k, scale)
-        if density is None:
-            density = self._density[op] = _gradient_density(op)
         omega = k.real * const.c / scale
-        eps = element_values(model, "eps_r", law=1.0).real
-        tan = element_values(model, "tan_delta").real
+        # the weight of the 2D energy kernel (the complex eps_c of the loss
+        # tangent, the conductivity and the imaginary eps_r), but for a law
+        # region, which reads its permittivity at the mode
+        epsc_weight = energy2d.weights(model, "Hz", omega)
         sigma = element_values(model, "conductivity").real
-        epsc = eps * (1 - 1j * tan) - 1j * sigma / (omega * const.epsilon_0)
-        numerator = epsc.real.copy()
+        weight = epsc_weight / (2 * omega**2 * const.epsilon_0)
         for lr in dispersion.law_regions(model):
-            # a law region reads its permittivity at the mode: the energy
-            # weight is the Brillouin one, eps_W, over |eps|^2
+            # the Brillouin energy permittivity eps_W over |eps|^2
             elements = model.mesh.elements(lr.region)
             law_eps = complex(
                 float(lr.law.eps_inf) + dispersion.susceptibility(lr.law, omega)
             )
-            epsc[elements] = law_eps - 1j * sigma[elements] / (omega * const.epsilon_0)
-            numerator[elements] = dispersion.energy_eps(lr.law, omega)
-        weight = numerator / np.abs(epsc) ** 2 / (2 * omega**2 * const.epsilon_0)
+            epsc = law_eps - 1j * sigma[elements] / (omega * const.epsilon_0)
+            weight[elements] = (
+                dispersion.energy_eps(lr.law, omega)
+                / np.abs(epsc) ** 2
+                / (2 * omega**2 * const.epsilon_0)
+            )
         out[op.built.cell_order] = np.real(density(x))
         return out * weight
 
@@ -367,6 +393,12 @@ class Eigenmode2DRule(EigenmodeRule):
                 "of a 2D Hz model with a conductivity or a permittivity law: the "
                 "energy weight of a mode there depends on the frequency, and its "
                 "gradient is not available"
+            )
+        if self._complex_eps:
+            return (
+                "of a 2D Hz model whose permittivity has an imaginary part: the "
+                "energy weight depends on it and its gradient is not available; "
+                "give the loss as tan_delta, the supported way, instead"
             )
         other = sorted(
             k for k in kinds if k[0] == "material" and k[2] in _HZ_OTHER_LEAVES

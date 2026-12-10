@@ -79,7 +79,6 @@ import cmath
 import dataclasses
 import functools
 import math
-import weakref
 from collections.abc import Callable, Sequence
 from typing import Any, Literal, Protocol, cast
 
@@ -450,8 +449,6 @@ class EigenmodeRule:
         #: Whether a region holds a permittivity law: only then can a
         #: converged pair be a longitudinal mode (`ModeSearch._longitudinal`).
         self._laws = bool(dispersion.law_regions(model))
-        #: The energy density of each operator (`_element_energy`).
-        self._density: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
 
     # --- the hooks of a rule on another mesh dimension -----------------------------
 
@@ -483,16 +480,22 @@ class EigenmodeRule:
         """The ratio forms of the mode fields' adjoint (`gfem._eigen.ratios.Ratios`)."""
         return Ratios(model, op, **kwargs)
 
+    def _energy_density(self, model: Model, op: DrivenOperator) -> Any:
+        """The energy density of the operator (`_element_energy`'s ``density``)."""
+        return element_energy(model, op)
+
     def _element_energy(
-        self, model: Model, op: DrivenOperator, x: np.ndarray, k: complex
+        self,
+        model: Model,
+        op: DrivenOperator,
+        density: Any,
+        x: np.ndarray,
+        k: complex,
     ) -> np.ndarray:
         """The electric energy of ``x`` per element (gfem order), in J, at ``k``.
 
         The law factor of the mode's energy permittivity included.
         """
-        density = self._density.get(op)
-        if density is None:
-            density = self._density[op] = element_energy(model, op)
         scale = op.built.scale
         per_tet = np.zeros(len(model.mesh.tetrahedra))
         per_tet[op.built.cell_order] = (
@@ -1206,10 +1209,11 @@ class EigenmodeRule:
         principal = np.zeros((len(self.anisotropic), n, 3))
         q_port = np.zeros((len(self.resistive), n))
         participation = np.zeros((len(self.inductive), n))
+        density = self._energy_density(model, op)
         for j, mode in enumerate(modes):
             x = self._phase(mode.x, op, divfree, numbers)
             # electric energy per element (gfem order) at this amplitude
-            per_tet = self._element_energy(model, op, x, mode.k)
+            per_tet = self._element_energy(model, op, density, x, mode.k)
             axis_factor = self._law_axis_factor(model, mode.k, scale)
             volts = {name: complex(layout.pair(v, x)) for name, v in voltage.items()}
             capacitors = sum(

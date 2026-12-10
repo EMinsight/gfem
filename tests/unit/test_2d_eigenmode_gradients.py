@@ -178,3 +178,23 @@ def test_an_hz_mode_field_gradient_refuses_the_permeability(mesh):
 
     with pytest.raises(gfem.NonDifferentiableError, match=r"only the permittivity"):
         jax.grad(objective)(jnp.ones(n))
+
+
+def test_an_hz_mode_field_gradient_refuses_a_complex_permittivity(mesh):
+    n = len(mesh.elements("left"))
+
+    def objective(eps):
+        # the loss in the imaginary part, which the energy gradient does not read
+        model = gfem.Model(
+            mesh,
+            materials={
+                "left": gfem.MaterialField(eps_r=eps * (1 - 0.1j)),
+                "right": gfem.Material(),
+            },
+            boundaries=PEC,
+        )
+        result = gfem.solve(model, problem("Hz"), options=OPTIONS)
+        return result.bulk_participation["left"][0]
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"tan_delta"):
+        jax.grad(objective)(jnp.full(n, 1.5))

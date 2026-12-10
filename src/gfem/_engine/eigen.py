@@ -1045,6 +1045,12 @@ def energy_parts_hz(
     (`EnergyPart`), which has no permittivity in it.
     """
     mesh = model.mesh
+    # The factor reads the real permittivity and the loss tangent only. A law
+    # region's weight is eps_W / |eps(omega)|^2, not what the law=1.0
+    # placeholder gives, and an imaginary eps_r changes |eps_c|: the 2D rule
+    # refuses the mode-field gradients of both. The omega gradient of such a
+    # model still builds these parts and reads them under a zero cotangent,
+    # so no assertion can stand here.
     eps = np.real(element_values(model, "eps_r", law=1.0))
     tan = np.real(element_values(model, "tan_delta"))
     mu = np.real(element_values(model, "mu_r"))

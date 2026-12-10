@@ -173,13 +173,13 @@ class Ratios:
         cluster_rtol: float = 0.0,
         polarization: Literal["Ez", "Hz"] | None = None,
     ) -> None:
-        """The forms on ``op``; ``q_port`` rows follow ``coupled``.
+        r"""The forms on ``op``; ``q_port`` rows follow ``coupled``.
 
         ``polarization`` is that of a 2D mesh's scalar mode (``None``: a 3D
         mode). In Ez the energy is the 3D one on the scalar field, in J per
-        metre (``scale ** 2`` per file-unit area). In Hz it is a gradient form
-        over ``2 eps0 omega^2`` (`unit_at`), and the phase rule is the
-        ``Re(mu_r)`` mass, no longer the energy's regions.
+        metre (:math:`s^2` per file-unit area). In Hz it is a gradient form
+        over :math:`2\varepsilon_0\omega^2` (`unit_at`), and the phase rule is
+        the :math:`\operatorname{Re}\mu_r` mass, no longer the energy's regions.
 
         ``coupled`` (default ``resistive``): the ports with a coupling Q, in
         model order; ``waves`` maps each wave port among them to its
@@ -202,10 +202,11 @@ class Ratios:
         #: meshed part's (the port capacitors are the full port's already).
         self.images = 2 ** len(model.symmetry_planes)
         self.polarization = polarization
-        #: J per file-unit integral of ``Re(eps_r) |u|^2``, over the images
-        #: (a 2D mode's per metre of ``z``: the area is ``scale ** 2``). In Hz,
-        #: J per file-unit integral of ``Re(eps_c) / |eps_c|^2 |grad u|^2``
-        #: and ``omega^2``: see `unit_at`.
+        #: J per file-unit integral of :math:`\operatorname{Re}\varepsilon_r
+        #: |u|^2`, over the images (a 2D mode's per metre of :math:`z`: the area
+        #: is :math:`s^2`). In Hz, J per file-unit integral of
+        #: :math:`\operatorname{Re}\varepsilon_c / |\varepsilon_c|^2
+        #: |\nabla u|^2` and :math:`\omega^2`: see `unit_at`.
         if polarization is None:
             self.unit = self.images * 0.5 * const.epsilon_0 * built.scale
         elif polarization == "Ez":
@@ -214,8 +215,9 @@ class Ratios:
             self.unit = self.images / (2 * const.epsilon_0)
         #: rad/s per unit of ``k``.
         self.per_k = const.c / built.scale
-        #: The phase rule's parts per region (Hz: the ``Re(mu_r)`` mass), or
-        #: ``None``: the energy's parts, whose permittivity the phase rule shares.
+        #: The phase rule's parts per region (Hz: the
+        #: :math:`\operatorname{Re}\mu_r` mass), or ``None``: the energy's parts,
+        #: whose permittivity the phase rule shares.
         self.phase_parts: list | None = None
         if polarization == "Hz":
             self.parts, self.phase_parts = energy_parts_hz(model, op, regions)
@@ -249,10 +251,11 @@ class Ratios:
         self.per_form = self.images / (2 * const.mu_0 * built.scale)
 
     def unit_at(self, k: complex) -> float:
-        """The energy's unit of the form integrals at the mode ``k``.
+        r"""The energy's unit of the form integrals at the mode ``k``.
 
-        `unit` in 3D and Ez; in Hz it divides by ``omega^2`` at ``Re omega``,
-        the electric field being the gradient over ``i omega eps0 eps``.
+        `unit` in 3D and Ez; in Hz it divides by :math:`\omega^2` at
+        :math:`\operatorname{Re}\omega`, the electric field being the gradient
+        over :math:`i\omega\varepsilon_0\varepsilon`.
         """
         if self.polarization != "Hz":
             return self.unit
