@@ -85,12 +85,14 @@ __all__ = [
     "d_mu",
     "d_susceptibility",
     "energy_eps",
+    "energy_nu",
     "eps_at",
     "has_loss",
     "high_frequency_eps",
     "high_frequency_mu",
     "law_regions",
     "mu_at",
+    "mu_energy_weight",
     "mu_law_regions",
     "nearest_law_term",
     "nearest_term",
@@ -910,6 +912,50 @@ def d_energy_eps(law: PermittivityLaw, omega: float) -> float:
     return float((1.5 * slope + 0.5 * curve).real) / omega
 
 
+def _inverse_mu(law: PermeabilityLaw, omega: float) -> tuple[complex, complex]:
+    """``(nu, d nu / d omega)`` with ``nu = 1 / mu`` at ``omega`` (rad/s).
+
+    Non-finite (never raising) on a lossless pole and at a zero of mu.
+    """
+    mu = mu_at(law, omega)
+    slope = d_susceptibility(law, omega)
+    with np.errstate(all="ignore"):
+        try:
+            return 1 / mu, -slope / mu**2
+        except ZeroDivisionError:
+            return complex(math.inf, math.nan), complex(math.inf, math.nan)
+
+
+def energy_nu(law: PermeabilityLaw, omega: float) -> float:
+    r"""The magnetic energy weight :math:`\mathrm{Re}[\nu - \omega\nu']`.
+
+    At ``omega`` (rad/s).
+
+    With :math:`\nu = 1/\mu`: the weight of :math:`|\nabla\times E|^2` in the
+    magnetic part of a mode's total energy,
+    :math:`\mathrm{d}(\omega\mu)/\mathrm{d}\omega\,|H|^2 \mu_0 =
+    (\nu - \omega\nu')\,|\nabla\times E|^2/(\omega^2\mu_0)`. Positive for a
+    lossless law; non-finite on a lossless pole.
+    """
+    nu, slope = _inverse_mu(law, omega)
+    return float((nu - omega * slope).real)
+
+
+def mu_energy_weight(law: PermeabilityLaw, omega: float) -> float:
+    r"""The weight :math:`\mathrm{Re}[-(\omega/2)\,\mathrm{d}\nu/\mathrm{d}\omega]`.
+
+    At ``omega`` (rad/s).
+
+    What the mode energy adds to its electric terms, per
+    :math:`|\nabla\times E|^2/k_0^2` of a permeability-law region
+    (:math:`\nu = 1/\mu`): the eigenpair identity :math:`\int\nu|\nabla\times
+    E|^2 = k_0^2\int\varepsilon|E|^2` turns the :math:`\nu` half of the
+    magnetic energy into the electric terms already counted.
+    """
+    _, slope = _inverse_mu(law, omega)
+    return float((-0.5 * omega * slope).real)
+
+
 def brillouin_eps(law: PermittivityLaw, omega: float) -> float:
     """The Brillouin electric weight Re d(omega eps)/d omega at ``omega`` (rad/s).
 
@@ -1339,7 +1385,7 @@ _NAMES = {
 }
 
 
-def nearest_term(law: PermittivityLaw, frequency: float) -> str:
+def nearest_term(law: PermittivityLaw | PermeabilityLaw, frequency: float) -> str:
     """The term of ``law`` nearest ``frequency`` (Hz), for messages.
 
     Nearness is measured to each term's own frequencies (a Lorentz term's
@@ -1350,7 +1396,9 @@ def nearest_term(law: PermittivityLaw, frequency: float) -> str:
     return _nearest(law, frequency)[1]
 
 
-def _nearest(law: PermittivityLaw, frequency: float) -> tuple[float, str]:
+def _nearest(
+    law: PermittivityLaw | PermeabilityLaw, frequency: float
+) -> tuple[float, str]:
     """``(distance, text)`` of `nearest_term`: the distance in Hz (inf: no term)."""
     best = None
     for index, term in enumerate(law.terms):
@@ -1382,7 +1430,9 @@ def nearest_law_term(eps_r: Any, frequency: float) -> str:
     return f"axis {axis}: {text}"
 
 
-def _longest_edges(model: Model, regions: Iterable[LawRegion]) -> dict[str, float]:
+def _longest_edges(
+    model: Model, regions: Iterable[LawRegion | MuLawRegion]
+) -> dict[str, float]:
     """The longest element edge (m) of each law region on the solve domain."""
     nodes = np.asarray(model.mesh.nodes, dtype=float)
     cells = np.asarray(model.mesh.volume_elements)
@@ -1417,10 +1467,9 @@ def check_band(model: Model, frequency: float, what: str) -> None:
         ValueError: ``frequency`` lies in a law region's band.
     """
     regions = law_regions(model)
-    if not regions:
-        return
     omega = _TWO_PI * frequency
     k0 = omega / 299792458.0
+    _check_mu_band(model, frequency, what)
     for lr in regions:
         h = _longest_edges(model, [lr]).get(lr.region)
         if h is None:
@@ -1434,6 +1483,63 @@ def check_band(model: Model, frequency: float, what: str) -> None:
                 f"of {lr.where}: its permittivity law gives eps = {shown} "
                 f"there, near {nearest_term(lr.law, frequency)}, and k0 Re "
                 f"sqrt(eps) h_max = {value:.3g} > pi (h_max = {h * 1e3:.3g} mm, the "
+                "region's longest edge): its wavelength is shorter than two "
+                "elements. The modes there crowd at the resonance, and which of "
+                "them the mesh holds depends on the mesh. Move Eigenmode.target "
+                "away from the resonance, or refine the mesh in the region."
+            )
+
+
+def _mean_eps(material: Any, omega: float) -> complex:
+    """The mean over the principal values of ``material``'s permittivity at ``omega``.
+
+    A law's value (eps_inf plus its susceptibility) or a number's.
+    """
+    eps_r = material.eps_r
+    if isinstance(eps_r, PermittivityLaw):
+        return complex(eps_r.eps_inf) + susceptibility(eps_r, omega)
+    if tensor_laws(material):
+        return complex(
+            np.mean(
+                [
+                    complex(e.eps_inf) + susceptibility(e, omega)
+                    if isinstance(e, PermittivityLaw)
+                    else float(e)
+                    for e in eps_r
+                ]
+            )
+        )
+    return complex(np.mean(np.asarray(eps_r, dtype=float)))
+
+
+def _check_mu_band(model: Model, frequency: float, what: str) -> None:
+    r"""`check_band` for the permeability-law regions: ``eps mu`` is the index.
+
+    A permeability-law region's index is :math:`\sqrt{\varepsilon\mu}`: ``eps``
+    its permittivity at ``frequency`` (the mean of its principal values, or
+    its law's value) times ``mu(frequency)``. Its message names the
+    permeability law.
+    """
+    regions = mu_law_regions(model)
+    if not regions:
+        return
+    omega = _TWO_PI * frequency
+    k0 = omega / 299792458.0
+    for lr in regions:
+        h = _longest_edges(model, [lr]).get(lr.region)
+        if h is None:
+            continue
+        mu = mu_at(lr.law, omega)
+        eps = _mean_eps(model.materials[lr.region], omega)
+        index = eps * mu
+        value = k0 * cmath.sqrt(index).real * h if cmath.isfinite(index) else math.inf
+        if value > BAND:
+            shown = f"{mu:.3g}" if cmath.isfinite(mu) else "infinite"
+            raise ValueError(
+                f"Eigenmode's {what} {hertz(frequency)} lies in the unresolved band "
+                f"of {lr.where}: its permeability law gives mu = {shown} "
+                f"there, near {nearest_term(lr.law, frequency)}, and k0 Re "
+                f"sqrt(eps mu) h_max = {value:.3g} > pi (h_max = {h * 1e3:.3g} mm, the "
                 "region's longest edge): its wavelength is shorter than two "
                 "elements. The modes there crowd at the resonance, and which of "
                 "them the mesh holds depends on the mesh. Move Eigenmode.target "
@@ -1479,6 +1585,23 @@ def check_energy(
     )
     keep = None if regions is None else set(regions)
     layer = set() if model.pml is None else set(model.pml.regions)
+    if not brillouin:
+        # the mode energy's magnetic term: a permeability-law region's weight
+        for mlr in mu_law_regions(model):
+            if (keep is not None and mlr.region not in keep) or mlr.region in layer:
+                continue
+            value = energy_nu(mlr.law, omega)
+            if not value > 0:
+                # the model and the frequency are replicated: every rank raises
+                raise _mpi.agreed(
+                    ValueError(
+                        f"The {what} {hertz(frequency)} has the magnetic energy "
+                        f"weight Re[nu - omega nu'] = {value:.3g} <= 0 (nu = 1/mu) "
+                        f"in {mlr.where}, near "
+                        f"{nearest_term(mlr.law, frequency)} of its permeability "
+                        f"law: {_LOSS_DOMINATES}, or move Eigenmode.target."
+                    )
+                )
     for lr in law_regions(model):
         if (keep is not None and lr.region not in keep) or lr.region in layer:
             continue

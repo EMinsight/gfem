@@ -85,6 +85,7 @@ __all__ = [
     "EigenPort",
     "FloquetTerm",
     "assemble",
+    "curl_energy",
     "eigen_operator",
     "eigen_ports",
     "element_energy",
@@ -944,6 +945,48 @@ def element_energy(
         layout.mark_state(gf.vec)
         values = ngs.Integrate(
             (eps * gf) * ngs.Conj(gf),
+            built.mesh,
+            order=2 * op.order,
+            element_wise=True,
+        )
+        return values.NumPy()
+
+    return density
+
+
+def curl_energy(
+    model: Model, op: DrivenOperator
+) -> Callable[[np.ndarray], np.ndarray] | None:
+    r"""``x -> \int |\nabla\times x|^2`` per element of the permeability-law regions.
+
+    ``None`` without a permeability law. The returned function takes a
+    coefficient vector of ``op.space`` and gives the integral over each
+    tetrahedron in the engine mesh's element order, zero off the law
+    regions and in a perfectly matched layer (the energies count the physical
+    regions only), in the mesh's file units, at quadrature order ``2 order``.
+    The mode energy weighs it per law region
+    (`gfem._engine.dispersion.mu_energy_weight`).
+    """
+    regions = dispersion.mu_law_regions(model)
+    if not regions:
+        return None
+    mask = np.zeros(len(model.mesh.volume_elements), bool)
+    for mlr in regions:
+        mask |= mlr.mask
+    layer = layer_tetrahedra(model.mesh, model.pml)
+    if layer is not None:
+        mask &= ~layer
+    built = op.built
+    indicator = coefficient(built, mask.astype(float))
+    gf = ngs.GridFunction(op.space)
+    layout = op.layout or ONE_PROCESS
+
+    def density(x: np.ndarray) -> np.ndarray:
+        gf.vec.FV().NumPy()[:] = x
+        layout.mark_state(gf.vec)
+        curl = ngs.curl(gf)
+        values = ngs.Integrate(
+            indicator * (curl * ngs.Conj(curl)),
             built.mesh,
             order=2 * op.order,
             element_wise=True,

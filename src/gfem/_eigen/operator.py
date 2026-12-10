@@ -164,6 +164,9 @@ class NonPolynomial:
         derivative: ``dθ/dk``.
         seed_order: How the seed freezes θ at the shift: ``1`` to first
             order, ``0`` at its value alone (no slope in the seed's damping).
+        curl: Whether ``A`` is a curl form (a permeability law's
+            ``1/μ(ω) - 1/μ_inf`` piece), which adds to the curl energy
+            `EigenOperator.curl_ratio` counts.
     """
 
     name: str
@@ -171,6 +174,7 @@ class NonPolynomial:
     value: Callable[[complex], complex]
     derivative: Callable[[complex], complex]
     seed_order: Literal[0, 1] = 1
+    curl: bool = False
 
     def linear(self, k: complex) -> tuple[complex, complex]:
         """``(c0, c1)`` with ``θ(z) ≈ c0 + c1 z`` to first order around ``k``."""
@@ -197,6 +201,7 @@ class NonPolynomial:
             lambda k: complex(piece.theta(k * per_k)),
             lambda k: complex(d_theta(k * per_k)) * per_k,
             seed_order,
+            piece.kind == "curl",
         )
 
 
@@ -612,14 +617,19 @@ class EigenOperator:
         """``|x^H K_c x| / (|k|^2 |x^H M x|)``: curl energy over electric energy.
 
         ``K_c`` is ``K`` without `law_constant` (the curl-curl and the
-        lumped inductances). A gradient field has none: at a zero of a
-        law's eps(omega) it is an eigenvector of ``T`` (a longitudinal
+        lumped inductances), plus each permeability law's curl piece
+        ``θ(k) A`` at ``k``: a law region's curl energy is that of its
+        ``1/μ(ω)``, not of its ``1/μ_inf``. A gradient field has none: at a
+        zero of a law's eps(omega) it is an eigenvector of ``T`` (a longitudinal
         mode), with a ratio at round-off (1e-15 / (k h)^2); a transverse
         mode's is of order one (0.55 to 15 measured).
         """
         kx, _, mx = self.parts(x)
         if self.law_constant is not None:
             kx = kx - self._matvec(self.law_constant, x)
+        for t in self.nonpolynomial:
+            if t.curl:
+                kx = kx + t.value(k) * self._matvec(t.matrix, x)
         # x^H A x: the load A x paired with the state conj(x)
         pair, xh = self.layout.pair, np.conj(x)
         electric = abs(k) ** 2 * abs(pair(mx, xh))

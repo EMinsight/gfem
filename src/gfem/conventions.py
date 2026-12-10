@@ -284,14 +284,20 @@ reads the energy permittivity
 the mode's real frequency, so that :math:`E_\mathrm{elec}` stays the total
 energy of a lossless mode (Brillouin); for a lossy law it is the weak-loss
 value. An eigenmode solve raises where that weight is not positive (loss
-dominates the law there). The phase below reads the law's ``eps_inf`` in
-:math:`D`. Each mode field is scaled to :math:`E_\mathrm{elec}` =
-`MODE_ENERGY` and phased so that :math:`\int D \cdot E \, dV` (no conjugate)
-is real and positive, which makes a lossless mode's field real; the
-remaining sign puts the largest coefficient's real part positive (among
-coefficients equal to the largest within a relative 1e-12, the lowest
-index). Participation ratios and coupling Q are ratios to
-:math:`E_\mathrm{elec}` and do not depend on this scale.
+dominates the law there). In a region with a `gfem.PermeabilityLaw`
+:math:`\mu_r(\omega)` (:math:`\nu = 1/\mu_r`) the energy adds
+:math:`\frac{1}{2}\varepsilon_0\,\mathrm{Re}[-(\omega/2)\,\nu']
+\int |\nabla\times E|^2 / k_0^2 \, dV`, the magnetic dispersion term;
+participation ratios and coupling Q read the total, and the region's
+electric participation does not count it. The solve raises where
+:math:`\mathrm{Re}[\nu - \omega\nu']` is not positive. The phase below reads
+the law's ``eps_inf`` in :math:`D`. Each mode field is scaled to
+:math:`E_\mathrm{elec}` = `MODE_ENERGY` and phased so that
+:math:`\int D \cdot E \, dV` (no conjugate) is real and positive, which
+makes a lossless mode's field real; the remaining sign puts the largest
+coefficient's real part positive (among coefficients equal to the largest
+within a relative 1e-12, the lowest index). Participation ratios and coupling
+Q are ratios to :math:`E_\mathrm{elec}` and do not depend on this scale.
 
 Bloch periodicity
 -----------------
