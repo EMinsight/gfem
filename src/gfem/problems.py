@@ -1409,6 +1409,13 @@ def _refuse_adaptive_current_gradients(problem: Driven) -> None:
             )
 
 
+def _nonzero_bloch(wave_vector: Any) -> bool:
+    """Whether a Bloch wave vector is not the Gamma point (a traced one may be)."""
+    if is_traced(wave_vector):
+        return True
+    return any(float(c) != 0.0 for c in np.asarray(wave_vector, float))
+
+
 def _check_sources(problem: Driven) -> None:
     """The refusals of ``sources`` that the problem alone shows."""
     sources = problem.sources
@@ -1439,12 +1446,23 @@ def _check_sources(problem: Driven) -> None:
     if polarized:
         _check_polarization_sources(problem, polarized)
     if problem.wave_vector is not None and any(
-        not isinstance(s, POLARIZATION) for s in sources
+        isinstance(s, INCIDENT) for s in sources
     ):
         raise NotImplementedError(
-            "Driven.sources with a Bloch wave_vector: incident fields and dipoles "
-            "on a periodic cell are not supported. For a plane wave on a "
-            "periodic cell, use a gfem.FloquetPort."
+            "Driven.sources with a Bloch wave_vector: incident fields on a "
+            "periodic cell are not supported. For a plane wave on a periodic "
+            "cell, use a gfem.FloquetPort."
+        )
+    if (
+        problem.wave_vector is not None
+        and not problem.source_fields
+        and any(not isinstance(s, POLARIZATION) for s in sources)
+        and _nonzero_bloch(problem.wave_vector)
+    ):
+        raise NotImplementedError(
+            "Driven(source_fields=False) reads port waves by reciprocity, which "
+            "needs a complex symmetric operator, and a Bloch wave_vector makes it "
+            "general. Solve with source_fields=True (the default)."
         )
     if problem.polarization is not None:
         raise NotImplementedError(
@@ -1738,19 +1756,24 @@ class Driven:
             vector its pumps imply (the message gives the one to write), when
             its frequency is not the one of ``frequency`` (one source, one
             frequency), and when the model's mesh has another number of
-            volume elements than the pumps'.
+            volume elements than the pumps'. `gfem.solve` raises it for a
+            dipole on a periodic face (the seam of a `gfem.Periodic` pair) and
+            for a current that crosses one: shift the cell so the source lies
+            inside it.
             With ``frequency_workers`` above 1, it raises it before spawning any
             worker for a `gfem.IncidentField` whose function a spawned
             worker cannot load (a lambda, a closure, or a function of a
             notebook or REPL).
-        NotImplementedError: incident fields or dipoles with a ``wave_vector``,
-            or ``sources`` with a 2D ``polarization``, a polarization source
+        NotImplementedError: incident fields with a ``wave_vector``, any source
+            with ``source_fields=False`` and a nonzero Bloch ``wave_vector``
+            (reciprocity needs a complex symmetric operator), or ``sources``
+            with a 2D ``polarization``, a polarization source
             with ``sweep="adaptive"``, a polarization source with
             ``source_fields=False``, an incident field with ``source_fields=False``
             on an adaptive sweep. `gfem.solve` raises
             it for ``wave_vector`` with ``sweep="adaptive"`` or a GPU
             ``device``; solve a uniform sweep on the CPU; for
-            incident fields and dipoles on a model with a `gfem.Periodic`
+            incident fields on a model with a `gfem.Periodic`
             pair; and for a
             `gfem.GaussianBeam` in a layered or a lossy background or a
             `gfem.PlaneWave` from a lossy layer.
@@ -1952,11 +1975,11 @@ def _check_model_sources(problem: Any, model: Any) -> None:
         if isinstance(source, POLARIZATION):
             _check_polarization_mesh(source, model)
             _check_polarization_lattice(source, problem, model)
-        elif model.periodic_translations:
+        elif isinstance(source, INCIDENT) and model.periodic_translations:
             raise NotImplementedError(
-                f"The {kind} on a model with periodic pairs: incident fields and "
-                "dipoles on a periodic cell are not supported. For a plane wave "
-                "on a periodic cell, use a gfem.FloquetPort."
+                f"The {kind} on a model with periodic pairs: incident fields on "
+                "a periodic cell are not supported. For a plane wave on a "
+                "periodic cell, use a gfem.FloquetPort."
             )
         if isinstance(source, INCIDENT) and model.background is None:
             raise ValueError(

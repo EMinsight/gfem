@@ -82,6 +82,13 @@ def _dipoles(context: ColumnContext, sources: Sequence[Any]) -> PointLoads:
     from gfem._engine.dipoles import point_loads
 
     op = context.system.operator
+    if context.comm is not None and op.expansion is not None:
+        first = sources[0]
+        raise NotImplementedError(
+            f"The {type(first).__name__} {first.name!r} on a periodic model under "
+            "MPI ranks: its load is folded onto the Bloch space on one process "
+            "only in this version. Solve it on one process."
+        )
     return point_loads(
         context.model,
         sources,
@@ -90,6 +97,7 @@ def _dipoles(context: ColumnContext, sources: Sequence[Any]) -> PointLoads:
         context.frequencies,
         dof_layout=op.layout,
         comm=context.comm,
+        expansion=op.expansion,
     )
 
 
@@ -115,7 +123,8 @@ COLUMN_KINDS: tuple[tuple[tuple[type, ...], ColumnBuilder], ...] = (
 def real_up_to_phase(moment: np.ndarray) -> bool:
     r"""Whether a moment is a real vector times one phase: :math:`\bar m \parallel m`.
 
-    Then a dipole's emitted power has the dipole's own solution as its
+    Then, for a complex symmetric operator (:math:`A^\mathsf{T} = A`, no Bloch
+    wave vector), a dipole's emitted power has the dipole's own solution as its
     adjoint.
     """
     m = np.asarray(moment, complex)
@@ -344,8 +353,10 @@ class SourceColumns:
         """``(N, q)``: the emitted powers' adjoint loads the solutions miss.
 
         A dipole whose moment is real up to one phase is its own adjoint (its
-        power's load is parallel to its own); a circular one's is the
-        conjugate load, which an adaptive sweep solves at each sample.
+        power's load is parallel to its own) when the operator is complex
+        symmetric, as on an adaptive sweep (a Bloch wave vector is refused
+        there); a circular one's is the conjugate load, which an adaptive sweep
+        solves at each sample.
         """
         found = self.dipoles
         if found is None:

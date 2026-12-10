@@ -425,8 +425,8 @@ class FloquetNodePass:
     de-embedding :math:`d_p`; :math:`e_q` and :math:`f_p` are complex for a kept
     port (a pseudo-wave), and the formulas read them as they are. The columns
     :math:`q` are the excited ports':
-    a periodic model takes no dipole and no incident field, and the node
-    coordinates are refused beside a polarization source, so no source column
+    a periodic model refuses the node coordinates beside a dipole, a current
+    or a polarization source, and takes no incident field, so no source column
     reaches this pass. Because
     :math:`\mathrm{Re}(\beta^\mathsf{T}\partial\bar v)
     =\mathrm{Re}(\bar\beta^\mathsf{T}\partial v)` the whole term is one
@@ -521,8 +521,8 @@ class FloquetNodePass:
         left = -np.asarray(pair.left)  # conj(P) Lambda, unpaired
         right = np.asarray(pair.right)  # P x, unpaired
         # no source column reaches the node pass: a periodic model refuses
-        # dipoles and incident fields, and the nodes are refused beside a
-        # polarization source; the S cotangent is the only reading
+        # incident fields, and the nodes are refused beside a dipole, a current
+        # or a polarization source; the S cotangent is the only reading
         ct_s = cotangents.get("s")
         d = ports.deembedding[n]
         w_s = None

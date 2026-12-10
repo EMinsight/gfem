@@ -997,10 +997,11 @@ def test_the_nodes_of_a_floquet_face_match_fourth_order_differences_on_f2(
     assert max(errors) < NODE_GATE, f"errors at h and h/2: {errors}"
 
 
-def test_a_dipole_column_on_a_floquet_cell_is_refused_by_name(f2_nodes_cell):
-    # The port waves of a Floquet row can hold a source column only if a source
-    # shares the periodic cell, which the forward refuses: the node cotangent
-    # of the port waves has no source columns to carry.
+def test_the_node_gradient_beside_a_dipole_on_a_floquet_cell_is_refused_by_name(
+    f2_nodes_cell,
+):
+    # The dipole column is read on the cell's unpaired space: the probes of the
+    # node coordinates would read the solve space's multipliers as unpaired ones.
     mesh, _ = f2_nodes_cell
     model = pc.floquet_gradient_model(
         mesh, pc.floquet_gradient_design(mesh, np.random.default_rng(30))
@@ -1010,10 +1011,19 @@ def test_a_dipole_column_on_a_floquet_cell_is_refused_by_name(f2_nodes_cell):
         "d", position=np.array([0.22, 0.13, 0.69]) * UM, moment=(1e-28, 0.0, 0.0)
     )
     problem = gfem.Driven(base.frequency, excite=(), sources=[dipole])
+
+    def objective(nodes):
+        moved = jax.tree_util.tree_unflatten(
+            jax.tree_util.tree_structure(mesh), [nodes]
+        )
+        result = gfem.solve(model.replace(mesh=moved), problem, options=SERIAL)
+        return result.emitted_power["d"][0]
+
     with pytest.raises(
-        NotImplementedError, match="dipoles on a periodic cell are not supported"
+        gfem.NonDifferentiableError,
+        match=r"node coordinates.*ElectricDipole 'd' on a periodic cell",
     ):
-        gfem.solve(model, problem, options=SERIAL)
+        jax.grad(objective)(jnp.asarray(mesh.imported_nodes))
 
 
 def test_an_exactly_grazing_order_refuses_a_node_gradient_by_name(f2_mesh):

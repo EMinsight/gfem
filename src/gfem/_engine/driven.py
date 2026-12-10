@@ -2587,8 +2587,33 @@ class DrivenRule:
             if reason is not None:
                 return reason
         if kind == ("nodes",):
-            return self.nodes_unsupported
-        return None
+            return self._periodic_source_unsupported(kind) or self.nodes_unsupported
+        return self._periodic_source_unsupported(kind)
+
+    def _periodic_source_unsupported(self, kind: tuple) -> str | None:
+        """Why ``kind`` is refused beside a point source on a periodic cell, or None.
+
+        The probes of the node coordinates and of a current's leaves read the
+        solve space's multipliers and fields as the unpaired space's, which
+        they are not on a periodic cell.
+        """
+        if not (self._lattice and self.dipoles):
+            return None
+        if kind == ("nodes",):
+            source = self.dipoles[0]
+        elif is_current_leaf(kind):
+            source = next(
+                (d for d in self.dipoles if isinstance(d, CURRENTS)), self.dipoles[0]
+            )
+        else:
+            return None
+        return (
+            "gradients with respect to the node coordinates (or a current's "
+            f"amplitude or position) are not available beside the "
+            f"{type(source).__name__} {source.name!r} on a periodic cell in this "
+            "version: its load is read on the cell's unpaired space. Wrap the "
+            "input in jax.lax.stop_gradient."
+        )
 
     def _adaptive_incident_unsupported(self, kind: tuple) -> str | None:
         r"""Why ``kind`` is refused on an adaptive sweep with an incident field.
@@ -2647,6 +2672,15 @@ class DrivenRule:
                 f"{what}under MPI ranks in this version: the entry-wise derivative "
                 "of the periodic expansion needs the Bloch phase template, which "
                 f"ranks do not build{remedy}"
+            )
+        if self.dipoles and self._lattice:
+            source = self.dipoles[0]
+            return (
+                "gradients with respect to the Bloch wave vector are not "
+                f"available beside the {type(source).__name__} {source.name!r} in "
+                "this version: its load is carried to the Bloch space by the "
+                "k-dependent periodic expansion. Wrap problem.wave_vector in "
+                "jax.lax.stop_gradient."
             )
         return None
 
@@ -3915,7 +3949,15 @@ class DrivenRule:
                 load[:, width:] += ports.functional(omega) @ ct
         if ct_p is not None and sources is not None:
             _power_adjoint(
-                sources, omega, ct_p[n], ports.layout, x, adjoint, load, width
+                sources,
+                omega,
+                ct_p[n],
+                ports.layout,
+                x,
+                adjoint,
+                load,
+                width,
+                ports.reciprocal,
             )
         return adjoint, load, undefined
 
@@ -5400,7 +5442,9 @@ def _floquet_prepass(
     each frequency's row reads its own k(f). Empty without
     Floquet ports.
     """
-    orders = _floquet.order_table(model, grid, wave_vectors(problem, grid), options)
+    orders = _floquet.order_table(
+        model, grid, wave_vectors(problem, grid), options, problem.sources
+    )
     if problem.wave_vector_frequency is not None:
         for port in _floquet.floquet_ports_in(model.ports):
             face = orders[port.surface].face if port.surface in orders else None
@@ -6258,14 +6302,17 @@ def _power_adjoint(  # noqa: PLR0917 - one frequency's columns, in place
     adjoint: np.ndarray,
     load: np.ndarray,
     width: int,
+    symmetric: bool,
 ) -> None:
-    """Fold an emitted power cotangent into ``adjoint`` and ``load``, in place.
+    r"""Fold an emitted power cotangent into ``adjoint`` and ``load``, in place.
 
     Its load on dipole k's column is parallel to the dipole's own load when
     the moment is real up to one phase: the adjoint is then the dipole's
-    solution scaled (the self-adjoint shortcut), no solve. Otherwise (a
-    circular moment) it is one more adjoint load. ``width`` is the excited
-    ports' columns, before the sources'.
+    solution scaled (the self-adjoint shortcut), no solve. That needs
+    :math:`A^\mathsf{T} = A` (``symmetric``): under a Bloch wave vector the
+    adjoint solves the transposed system, so every power cotangent is one more
+    adjoint load. Otherwise (a circular moment) it is one more adjoint load.
+    ``width`` is the excited ports' columns, before the sources'.
     """
     power = sources.power_loads(omega, ct)
     rhs = sources.rhs(omega)
@@ -6274,7 +6321,7 @@ def _power_adjoint(  # noqa: PLR0917 - one frequency's columns, in place
         if not _mpi.agree_any(layout.comm, flag=bool(power[:, k].any())):
             continue
         j = width + k
-        scale = parallel_scale(power[:, k], rhs[:, k], layout)
+        scale = parallel_scale(power[:, k], rhs[:, k], layout) if symmetric else None
         if scale is not None:
             adjoint[:, j] += scale * x[:, j]
         else:
