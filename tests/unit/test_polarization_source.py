@@ -733,15 +733,15 @@ class TestRefusals:
         with pytest.raises(NotImplementedError, match="source_fields"):
             gfem.Driven(shg.frequency, excite=(), sources=shg, source_fields=False)
 
-    def test_a_dipole_with_a_bloch_wave_vector_is_still_refused(self, shg):
+    def test_a_dipole_beside_it_takes_a_bloch_wave_vector(self, shg):
         dipole = gfem.ElectricDipole("d", position=(0, 0, 0), moment=(1e-30, 0, 0))
-        with pytest.raises(NotImplementedError, match="incident fields and dipoles"):
-            gfem.Driven(
-                shg.frequency,
-                excite=(),
-                sources=(shg, dipole),
-                wave_vector=(1e6, 0.0, 0.0),
-            )
+        problem = gfem.Driven(
+            shg.frequency,
+            excite=(),
+            sources=(shg, dipole),
+            wave_vector=(1e6, 0.0, 0.0),
+        )
+        assert problem.sources == (shg, dipole)
 
     def test_a_plain_source_refuses_a_bloch_wave_vector(self, mesh, shg):
         with pytest.raises(ValueError, match=r"Bloch wave vector \(0.0, 0.0, 0.0\)"):

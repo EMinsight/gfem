@@ -1058,6 +1058,10 @@ class DrivenRule:
     leaves (node coordinates, material values) and solves.
     """
 
+    #: The translations of the model's periodic pairs, m. Empty here so a rule
+    #: that never sets them (the 2D rule) reads as a cell without pairs.
+    _lattice: tuple = ()
+
     physics = "em"
     #: The Floquet surfaces behind each region whose medium enters the orders;
     #: a rule that builds none (the 2D rules) has none.
