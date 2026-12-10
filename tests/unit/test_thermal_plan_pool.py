@@ -4,7 +4,8 @@ A serial CPU direct solve of a steady or transient thermal problem, or of a
 DC conduction problem, refactorizes a pooled handle of the same operator
 instead of planning again, as a driven solve does. A design that leaves the
 operator unchanged (a heat-source amount, the drive) solves on the held
-factors. ``retain_memory=0`` keeps nothing pooled and gives the same bits.
+factors. ``retain_memory=0`` keeps nothing pooled and gives the same bits, but
+for rslab's LDL^T, whose analysis reads the values (`_agree`).
 """
 
 import logging
@@ -19,7 +20,8 @@ import gfem
 from gfem._engine import cache
 from gfem._linalg.direct import DirectHandle, UpdateFactors
 from gfem._linalg.factor_reuse import AmortizedRule
-from gfem._linalg.pardiso import PardisoFactors
+from gfem._linalg.pardiso import PardisoFactors, pardiso_available
+from gfem._linalg.rslab import RslabFactors, rslab_available
 
 LOGGER = "gfem.solver"
 W, D = 2.0, 1.0
@@ -30,6 +32,40 @@ DIRECT = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
 NO_POOL = gfem.SolverOptions(
     order=2, linear_solver="direct", retain_memory=0, threads=1
 )
+
+
+# Kappa bound of the brick's operators: the infinity-norm condition numbers
+# measured on the steady (8.3e3), DC (6.8e3) and transient (6.4e3) ones.
+KAPPA = 1e4
+
+
+def _agree(pooled, plain, *, solves):
+    """Pooled and plain runs agree: bitwise, or to round-off with rslab.
+
+    Not bitwise with rslab. Its LDL^T analysis pairs each row whose diagonal
+    fails Bunch-Kaufman's 1x1 test (|a_zz| < alpha max_j |a_zj|) with the column
+    of its largest off-diagonal entry, read from the values it analyses, and
+    pivots the pair in one supernode. The pooled handle refactorizes designs 2
+    and 3 on design 1's analysis, the plain run analyses each design's values:
+    where a row's largest entry moves to another column with the design, the
+    two runs eliminate in other groupings. Each solve has a backward error
+    omega <= 2u (u = 2^-53, the refinement floor), so its field is within
+    2 KAPPA u of the exact one; a design's value and gradient chain ``solves``
+    solves, and two runs differ by at most twice their sum:
+    2 * solves * 2 KAPPA u of the largest entry. PARDISO's and the sparse
+    Cholesky's runs are the same operations either way (their analysis reads
+    the pattern alone): bitwise.
+    """
+    tolerance = 2 * solves * 2 * KAPPA * 2.0**-53
+    rslab_is_the_backend = rslab_available() and not pardiso_available()
+    for a, b in zip(pooled, plain, strict=True):
+        for x, y in zip(a, b, strict=True):
+            if rslab_is_the_backend:
+                np.testing.assert_allclose(
+                    x, y, rtol=0, atol=tolerance * np.abs(y).max()
+                )
+            else:
+                assert np.array_equal(x, y)
 
 
 @pytest.fixture(scope="module")
@@ -114,9 +150,8 @@ def test_a_steady_design_loop_refactorizes_from_design_two_and_matches_no_pool(
     assert actions[1:] == ["refactorized"] * 2
     gfem.release_memory()
     plain = _loop(brick, NO_POOL)
-    for (v, g), (v0, g0) in zip(pooled, plain, strict=True):
-        assert np.array_equal(v, v0)
-        assert np.array_equal(g, g0)
+    # per design: the forward solve and its adjoint
+    _agree(pooled, plain, solves=2)
 
 
 def _source_loop(mesh, options, designs=3):
@@ -245,8 +280,8 @@ def test_a_dc_design_loop_refactorizes_and_an_unchanged_operator_is_held(
         assert forward == (expected or ["factorized", "held", "held"])
         gfem.release_memory()
         plain = _dc_loop(brick, NO_POOL, design=design)
-        for a, b in zip(pooled, plain, strict=True):
-            assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
+        # per design: the forward solve and its adjoint
+        _agree(pooled, plain, solves=2)
 
 
 # --- transient ----------------------------------------------------------------
@@ -281,14 +316,13 @@ def test_a_transient_loop_takes_its_t0_operator_from_the_pool(brick, records):
     assert [d[-1] for d in designs] == ["held"] * 3
     gfem.release_memory()
     plain = _transient(brick, NO_POOL)
-    for a, b in zip(pooled, plain, strict=True):
-        assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
+    _agree(pooled, plain, solves=17)
 
 
 def test_the_gate_stays_closed_for_a_stepping_handle_above_the_floor(
     brick, records, monkeypatch
 ):
-    for factors in (UpdateFactors, PardisoFactors):
+    for factors in (UpdateFactors, PardisoFactors, RslabFactors):
         monkeypatch.setattr(factors, "above_floor", lambda _: True)
     _transient(brick, DIRECT)
     actions = [r.action for r in records("transient thermal", "forward")]

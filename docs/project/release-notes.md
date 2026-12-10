@@ -9,6 +9,10 @@ Free-space scattering:
 - **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, `source_fields=False`) and gradients by their current, position and the mesh nodes ({doc}`../recipes/line-and-surface-currents`).
 - **Incident fields: reciprocity, parameters, files.** An incident field's port waves come by reciprocity under `source_fields=False`; `gfem.IncidentField(..., parameters=...)` carries numbers `jax.grad` traces; `IncidentField.tabulate` saves it as a `gfem.TabulatedIncidentField` that jobs, result bundles and the solve cache accept ({doc}`../recipes/incident-fields`).
 
+Direct solves:
+
+- **`gfem[rslab]`.** `pip install "gfem[rslab]"` gives a faster CPU direct solver, rslab (MIT, Linux, macOS, Windows), for `linear_solver="direct"` and the 2D port mode solve where MKL is absent; it is picked automatically ({doc}`../get-started`, {doc}`licence`).
+
 Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).

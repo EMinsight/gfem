@@ -40,6 +40,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 from gfem._engine.taylor import ORDER, Taylor
+from gfem._linalg.superlu import SparseFactor
 
 __all__ = [
     "ModeDerivative",
@@ -285,7 +286,7 @@ def gmres_on(factor: Preconditioner, rtol: float) -> Solve:
         if info == 0 and eta <= _DIRECT_SOLVE_RATIO * rtol:
             return x1, eta
         try:
-            z = spla.splu(sp.csc_matrix(t)).solve(rhs)
+            z = SparseFactor(t).solve(rhs)
         except RuntimeError:  # exactly singular: keep what GMRES gave
             return x1, eta
         x1 = _orthogonal(z, x, bx)

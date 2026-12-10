@@ -1551,6 +1551,7 @@ def test_direct_factors_keep_reciprocity_below_the_low_frequency_floor(
     the forward error, 3e-10."""
     if factors == "sparse cholesky":
         monkeypatch.setattr(direct_backend, "pardiso_inverse", lambda *_, **__: None)
+        monkeypatch.setattr(direct_backend, "rslab_inverse", lambda *_, **__: None)
     kh = (5e-7, 1e-3)
     f = [_f(k, mesh) for k in kh]
     options = gfem.SolverOptions(linear_solver="direct", gauge="none")

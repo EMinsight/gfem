@@ -8,7 +8,6 @@ verification tier.
 
 import dataclasses
 import math
-import types
 from pathlib import Path
 
 import anisotropy
@@ -1024,9 +1023,7 @@ def test_a_failed_adjoint_solve_raises_the_degenerate_mode_error(
         return 0 * rhs, 1
 
     monkeypatch.setattr(adjoint, "_gmres", stalled)
-    monkeypatch.setattr(
-        adjoint, "spla", types.SimpleNamespace(splu=lambda _a, **_k: Zero())
-    )
+    monkeypatch.setattr(adjoint, "SparseFactor", lambda _a: Zero())
 
     def objective(eps):
         model = plate(plate_mesh, _fill(plate_mesh, eps_r=eps))

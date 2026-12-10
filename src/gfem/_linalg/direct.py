@@ -3,12 +3,15 @@ r"""The ``direct`` backend: an LDL^T factorization on the CPU, LU when A^T != A.
 With the ``gfem[mkl]`` extra installed, NGSolve's MKL PARDISO factors with a
 METIS nested-dissection ordering and the symmetric matrix type; it fills
 about a third less than NGSolve's sparse Cholesky (minimum degree) and
-factors several times faster. Without it, NGSolve's sparse Cholesky. Both
-give the same answers to the direct solve's accuracy.
+factors several times faster. Without it, rslab's :math:`\mathrm{LDL}^T` when
+the ``rslab`` extra is installed (`gfem._linalg.rslab`), NGSolve's sparse Cholesky
+otherwise. All give the same answers to the direct solve's accuracy. A handle
+asked for sparse Cholesky (``cholesky=True``) always gets it.
 
 A general operator (a Bloch phase, A^T != A) or a complex Hermitian one is
 factored by LU: PARDISO's unsymmetric matrix type with the ``mkl`` extra,
-NGSolve's UMFPACK (built into the NGSolve wheels) without it. Sparse
+rslab's LU with the ``rslab`` extra, NGSolve's UMFPACK (built into the NGSolve
+wheels) without either. Sparse
 Cholesky is never given one: it factors A = L D L^T whatever the matrix,
 silently wrong when A^T != A. The same LU factors solve the transposed
 system A^T X = B (``solve(..., transpose=True)``).
@@ -49,7 +52,8 @@ matvec per column to read the block). PARDISO's symmetric matrix type
 pivots (Bunch-Kaufman) only inside a supernode, so its solves are refined
 the same way: on a tree-cotree gauged operator a column's backward error is
 about :math:`10^{-11}` with no perturbed pivot, and one step brings it to
-round-off. PARDISO's LU and UMFPACK solves are not refined.
+round-off. So are rslab's :math:`\mathrm{LDL}^T` solves. PARDISO's LU, rslab's
+LU and UMFPACK solves are not refined.
 
 Installing ``mkl`` switches NGSolve's process-wide default inverse to PARDISO
 (an LU with minimum degree), so every inverse gfem creates names its type.
@@ -90,6 +94,8 @@ from gfem._linalg.pardiso import (  # noqa: F401 (PARDISO_FLAGS, pardiso_availab
     pardiso_available,
     pardiso_inverse,
 )
+from gfem._linalg.rslab import SYMMETRIC as RSLAB_SYMMETRIC
+from gfem._linalg.rslab import RslabFactors, rslab_inverse
 
 #: NGSolve's sparse Cholesky: the factorization without MKL, also the BDDC
 #: coarse factorization's.
@@ -348,12 +354,13 @@ class UpdateFactors:
 class DirectHandle(PlannedHandle):
     r"""One factorization, reused for every right-hand side: LDL^T, or LU.
 
-    MKL PARDISO when the ``mkl`` extra is installed, NGSolve's sparse
-    Cholesky otherwise (see the module docstring), factor ``A = L D L^T``
+    MKL PARDISO when the ``mkl`` extra is installed, else rslab with the
+    ``rslab`` extra, else NGSolve's sparse Cholesky (see the module
+    docstring), factor ``A = L D L^T``
     when ``A^T = A``: a real symmetric operator (``"hermitian"`` on a real
     space) or a complex symmetric one. A general or a complex Hermitian
-    operator is factored by LU: PARDISO's unsymmetric type, or UMFPACK
-    without MKL (`GENERAL_INVERSE`); a transposed solve of a general operator
+    operator is factored by LU: PARDISO's unsymmetric type, rslab's LU, or
+    UMFPACK without either (`GENERAL_INVERSE`); a transposed solve of a general operator
     runs on the same factors.
 
     An operator with a piece sum (``Operator.piece_sum``) is summed, never
@@ -373,7 +380,7 @@ class DirectHandle(PlannedHandle):
     TaskManager it was factored in stays parallel, and one factored outside
     any TaskManager stays on one thread (`gfem._linalg.pardiso`).
 
-    `release_factors` drops PARDISO's factors and keeps its plan, for a
+    `release_factors` drops PARDISO's or rslab's factors and keeps their plan, for a
     handle held between solves (a plan pool); it refuses to solve or apply
     until `refactorize` factorizes new values. Sparse Cholesky and UMFPACK
     keep their factors.
@@ -398,7 +405,8 @@ class DirectHandle(PlannedHandle):
     column of the block is above `REFINEMENT_FLOOR` (rare on a
     well-conditioned matrix) every column is refined (`refine_column`), one
     step typical, a second rare. So is a solve on PARDISO's
-    symmetric factors; PARDISO's LU and UMFPACK solves are not refined.
+    symmetric factors, and on rslab's :math:`\mathrm{LDL}^T` ones; PARDISO's LU,
+    rslab's LU and UMFPACK solves are not refined.
 
     `last_action` and `last_reason` say what the last step did and why
     (`gfem._linalg.report`): ``factorized`` (a new plan, ``first``),
@@ -429,7 +437,7 @@ class DirectHandle(PlannedHandle):
         symmetric matrix always passes). ``tolerance`` is the prepared
         tolerance, read only by solves on reused factors. ``cholesky`` asks
         for NGSolve's sparse Cholesky of an operator equal to its transpose
-        even with the ``mkl`` extra installed: on a long strip section its
+        even with the ``mkl`` or ``rslab`` extra installed: on a long strip section its
         minimum degree ordering loses nothing to nested dissection and the
         factors take half the memory.
         """
@@ -466,16 +474,26 @@ class DirectHandle(PlannedHandle):
 
     def _factor(self, matrix: ngs.BaseMatrix, freedofs: ngs.BitArray | None) -> Factors:
         free = matrix.height if freedofs is None else freedofs.NumSet()
+        # a fast backend (PARDISO, then rslab) is allowed on a non-empty matrix
+        # (PARDISO refuses an empty one) unless sparse Cholesky was asked for
+        fast_allowed = free > 0 and not self._prefers_cholesky()
         # gfem's registered PARDISO type, which applies `PARDISO_FLAGS` and
-        # runs its calls (phases 12, 22 and 33) at OpenMP block time 0; never
-        # on an empty matrix, which PARDISO refuses
+        # runs its calls (phases 12, 22 and 33) at OpenMP block time 0
         pardiso = (
             pardiso_inverse(self.symmetry, is_complex=self._complex)
-            if free > 0 and not self._prefers_cholesky()
+            if fast_allowed
+            else None
+        )
+        # then rslab's (the ``rslab`` extra), registered the same way
+        rslab = (
+            rslab_inverse(self.symmetry, is_complex=self._complex)
+            if pardiso is None and fast_allowed
             else None
         )
         if pardiso is not None:
             inverse = pardiso
+        elif rslab is not None:
+            inverse = rslab
         elif equals_its_transpose(self.symmetry, is_complex=self._complex):
             inverse = INVERSE
         else:
@@ -486,6 +504,17 @@ class DirectHandle(PlannedHandle):
             solver = matrix.Inverse(inverse=inverse)
         else:
             solver = matrix.Inverse(freedofs, inverse=inverse)
+        if rslab is not None:
+            # LDL^T solves are refined as PARDISO's symmetric ones are
+            # (unrefined, a gauged solve's port waves are off at 1e-9); LU
+            # solves are not, as UMFPACK's
+            return RslabFactors(
+                solver,
+                free,
+                refine=inverse == RSLAB_SYMMETRIC,
+                # with constrained DOFs the inverse holds a copy of the free block
+                owns_inner=freedofs is not None and free != matrix.height,
+            )
         if pardiso is None:
             # only sparse Cholesky does not pivot; UMFPACK does
             return UpdateFactors(solver, free, refine=inverse == INVERSE)
@@ -554,7 +583,8 @@ class DirectHandle(PlannedHandle):
         """Drop the factors and keep the plan until the next `refactorize`.
 
         PARDISO releases L and U and keeps its ordering and symbolic
-        analysis; `solve`, `solve_counted` and `apply` then raise until
+        analysis, and rslab its numeric factor and keeps its symbolic analysis;
+        `solve`, `solve_counted` and `apply` then raise until
         `refactorize` factorizes new values. Sparse Cholesky and UMFPACK keep
         their factors. The pieces' pattern goes too, so a held handle does not
         keep its last operator's pieces alive: the next `refactorize` assembles

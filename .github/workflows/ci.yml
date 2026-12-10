@@ -249,6 +249,56 @@ jobs:
     - name: Unit tier
       run: uv run pytest -m "${{ env.UNIT_MARK }}" -rs
 
+  rslab:
+    # The rslab extra: rslab LDL^T / LU, the direct backend where MKL PARDISO
+    # is absent (Linux, macOS and Windows wheels).
+    # (no MKL here: DirectHandle must pick rslab)
+    name: unit (${{ matrix.os }}, py3.12, rslab)
+    needs: changes
+    if: ${{ !cancelled() && inputs.tests == '' && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # scarce arm64 macOS runners: the macOS leg runs nightly only
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v6
+    - uses: astral-sh/setup-uv@v6
+      with:
+        version: ${{ env.UV_VERSION }}
+        python-version: "3.12"
+        enable-cache: true
+        # its own cache: the unit job's key has no rslab wheels (setup-uv README)
+        cache-suffix: rslab
+    - name: System libraries for gmsh
+      if: runner.os == 'Linux'
+      # The PyPI gmsh wheel loads OpenGL and X11 libraries at import.
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libgl1 libgomp1
+    - name: Install
+      run: uv sync --locked --extra viz --extra rslab
+    - name: rslab is live
+      # The needs_rslab tests skip without the wheel: fail here instead of
+      # passing on skips. No MKL is installed, so the direct backend must be rslab.
+      run: >-
+        uv run python -c "import importlib.metadata as md;
+        from gfem._linalg import pardiso, rslab;
+        assert rslab.rslab_available(), 'rslab not found';
+        assert not pardiso.pardiso_available(), 'MKL present: rslab not exercised';
+        assert rslab.rslab_inverse('hermitian', is_complex=False) is not None, 'no rslab inverse';
+        import scipy.sparse as sp;
+        from gfem._linalg.direct import DirectHandle;
+        h = DirectHandle.from_scipy(sp.diags([2.0, 3.0, 4.0]).tocsr());
+        assert isinstance(h._factors, rslab.RslabFactors), 'a direct handle did not pick rslab';
+        print('rslab', md.version('rslab'), ': live')"
+    - name: rslab tests
+      run: uv run pytest -v -rs tests/unit/test_linalg_rslab.py
+    - name: Unit tier
+      run: uv run pytest -m "${{ env.UNIT_MARK }}" -rs
+
   netlist:
     # The netlist group: the exported SPICE and Verilog-A models run in ngspice
     # (sedes) and VACASK, Verilog-A compiled by openvaf-r (vacask-bin). Test
@@ -484,7 +534,8 @@ jobs:
         # CUDA extras exist only on Linux x86_64 and Windows; on macOS the extra
         # installs nothing and a GPU request says so. MKL wheels exist only for
         # Linux x86_64 and Windows, the MPI extra only for Linux x86_64 (both
-        # no-ops on macOS). klujax, which SAX pulls in, is native on all three.
+        # no-ops on macOS). rslab and klujax, which SAX pulls in, are native on all
+        # three.
         # The macOS entries run nightly only (scarce runners, see above).
         include: ${{ fromJSON(github.event_name == 'schedule' && '[
           {"os":"ubuntu-latest","python":"3.12","extra":"cuda12"},
@@ -495,6 +546,9 @@ jobs:
           {"os":"ubuntu-latest","python":"3.12","extra":"mkl"},
           {"os":"windows-latest","python":"3.12","extra":"mkl"},
           {"os":"macos-latest","python":"3.12","extra":"mkl"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"rslab"},
+          {"os":"macos-latest","python":"3.12","extra":"rslab"},
+          {"os":"windows-latest","python":"3.12","extra":"rslab"},
           {"os":"ubuntu-latest","python":"3.12","extra":"mpi"},
           {"os":"macos-latest","python":"3.12","extra":"mpi"},
           {"os":"ubuntu-latest","python":"3.12","extra":"sax"},
@@ -506,6 +560,8 @@ jobs:
           {"os":"windows-latest","python":"3.12","extra":"cuda13"},
           {"os":"ubuntu-latest","python":"3.12","extra":"mkl"},
           {"os":"windows-latest","python":"3.12","extra":"mkl"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"rslab"},
+          {"os":"windows-latest","python":"3.12","extra":"rslab"},
           {"os":"ubuntu-latest","python":"3.12","extra":"mpi"},
           {"os":"ubuntu-latest","python":"3.12","extra":"sax"},
           {"os":"windows-latest","python":"3.12","extra":"sax"}]') }}

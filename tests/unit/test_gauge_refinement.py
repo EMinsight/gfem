@@ -53,6 +53,7 @@ def backend(request, monkeypatch):
     cache.release_memory()  # no plan pooled by another backend
     if request.param == "sparsecholesky":
         monkeypatch.setattr(direct, "pardiso_inverse", lambda *_, **__: None)
+        monkeypatch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
     return request.param
 
 

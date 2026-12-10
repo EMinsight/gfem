@@ -272,6 +272,7 @@ def test_sparsecholesky_backward_matches_pardiso(line_mesh_dir, monkeypatch):
     # MKL: the forward polish and the adjoint iterate on its factors, and the
     # gradient of the ratios agrees with differences as on PARDISO's
     monkeypatch.setattr(direct, "pardiso_inverse", lambda *_, **__: None)
+    monkeypatch.setattr(direct, "rslab_inverse", lambda *_, **__: None)
     mesh = line_mesh_dir
     n = len(mesh.elements("dielectric"))
     eps = jnp.asarray(np.linspace(3.5, 4.5, n))

@@ -40,8 +40,8 @@ from typing import Protocol
 
 import numpy as np
 import scipy.sparse as sp
-import scipy.sparse.linalg as spla
 
+from gfem._linalg.superlu import SparseFactor
 from gfem.errors import PortModeError
 
 # GMRES target and the level accepted once the residual stops falling: at
@@ -59,10 +59,10 @@ _RESTART = 60
 
 
 class Factor(Protocol):
-    r"""A factorization of :math:`A - \sigma B` (`scipy.sparse.linalg.splu`)."""
+    r"""A factorization of :math:`A - \sigma B` (`SparseFactor`)."""
 
-    def solve(self, rhs: np.ndarray) -> np.ndarray:
-        """The solution of the factored system for ``rhs``."""
+    def solve(self, r: np.ndarray) -> np.ndarray:
+        """The solution of the factored system for ``r``."""
         ...
 
 
@@ -99,8 +99,8 @@ class AdjointSolve:
 
 
 def shift_invert_factor(a: sp.spmatrix, b: sp.spmatrix, sigma: complex) -> Factor:
-    r"""The sparse LU of :math:`A - \sigma B`."""
-    return spla.splu(sp.csc_matrix(a - sigma * b, dtype=complex))
+    r"""The sparse direct factor of :math:`A - \sigma B` (`SparseFactor`)."""
+    return SparseFactor(sp.csr_matrix(a - sigma * b, dtype=complex))
 
 
 def degenerate_error(who: str | None, residual: float) -> PortModeError:
@@ -172,7 +172,7 @@ def deflated_solve(
     if res <= limit:
         return AdjointSolve(w, res, iterations, False)
     if fallback:
-        w = pi_r(spla.splu(sp.csc_matrix(t, dtype=complex)).solve(rhs))
+        w = pi_r(SparseFactor(sp.csr_matrix(t, dtype=complex)).solve(rhs))
         res = residual(w)
         if res <= limit:
             return AdjointSolve(w, res, iterations, True)

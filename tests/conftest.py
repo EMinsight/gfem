@@ -19,8 +19,9 @@ A test that sets NGSolve's thread count, or enters its own `ngs.TaskManager()`, 
 the `ngsolve_threads` fixture, which then sets the count `threads=None` would use.
 
 A test marked ``bitwise`` compares direct solves to the last bit. PARDISO repeats
-its bits on any thread count; NGSolve's sparse Cholesky, the fallback without the
-mkl extra, only on one thread, so without PARDISO the test runs on one.
+its bits on any thread count; without the mkl extra, rslab repeats them only at one
+thread count and NGSolve's sparse Cholesky only on one thread, so without PARDISO
+the test runs on one.
 
 ``--shard i/n`` keeps the i-th (0-based) of n shards of the selected tests, so n CI
 jobs share a tier. Tests are dealt longest first to the least-loaded shard, by the
