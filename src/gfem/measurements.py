@@ -2039,7 +2039,11 @@ def cross_sections(
     i0 = _intensity(wave, intensity, frequencies, background)
     absorbed, scattered = [], []
     for f in frequencies:
-        field = result.e_field(f, source)
+        field = (
+            result.h_field(f, source)
+            if result.polarization == "Hz"
+            else result.e_field(f, source)
+        )
         if field._incident is None:  # noqa: SLF001
             raise ValueError(
                 f"The kept field of {source!r} carries no incident part: solve "
@@ -2047,7 +2051,10 @@ def cross_sections(
             )
         pf = importlib.import_module("gfem._engine.power_flow")
         where = pf.surface_of(field, truncation(model).side, model)
-        curved.refuse_tets(
+        refuse_layer = (
+            curved.refuse_triangles if model.mesh.dim == 2 else curved.refuse_tets
+        )
+        refuse_layer(
             model.mesh,
             "cross_sections",
             where.layer,

@@ -91,3 +91,79 @@ def _directory():
 def disk_in_square(*, ports=False):
     """The path of the disk-in-a-square mesh, with line ports when ``ports``."""
     return write(_directory(), ports=ports)
+
+
+#: The outer circle of `disk_in_circle`: 5.5 um, 2.2 wavelengths at k a = 1.5
+#: (a wavelength is 2 pi a / 1.5 = 2.51 um), so the circular
+#: `gfem.Absorbing` line sits beyond 2 wavelengths.
+CIRCLE = 5.5
+#: Mesh sizes of `disk_in_circle`, micrometres: the disk's circle (a straight
+#: facet's sagitta is 0.3 % of the radius) and the rest (about 10 elements of
+#: order 2 per free-space wavelength).
+SIZE_DISK, SIZE_AIR = 0.1, 0.25
+
+
+def write_circle(directory):
+    """Mesh the disk in a circle into ``directory``; return the ``.msh`` path.
+
+    Areas ``disk`` and ``air``, outer line ``outer``.
+    """
+    import gmsh
+
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", SIZE_DISK)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", SIZE_AIR)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+        gmsh.model.add("disk_circle")
+        occ = gmsh.model.occ
+        outer = occ.addDisk(0, 0, 0, CIRCLE, CIRCLE)
+        disk = occ.addDisk(0, 0, 0, RADIUS, RADIUS)
+        occ.fragment([(2, outer)], [(2, disk)])
+        occ.synchronize()
+        inside, outside, lines = [], [], []
+        for _, tag in gmsh.model.getEntities(2):
+            x0, y0, _, x1, y1, _ = gmsh.model.getBoundingBox(2, tag)
+            small = max(abs(x0), abs(x1), abs(y0), abs(y1)) < 2 * RADIUS
+            (inside if small else outside).append(tag)
+        for _, tag in gmsh.model.getEntities(1):
+            x0, y0, _, x1, y1, _ = gmsh.model.getBoundingBox(1, tag)
+            if max(abs(x0), abs(x1), abs(y0), abs(y1)) > CIRCLE - PAD:
+                lines.append(tag)
+        gmsh.model.addPhysicalGroup(2, inside, name="disk")
+        gmsh.model.addPhysicalGroup(2, outside, name="air")
+        gmsh.model.addPhysicalGroup(1, lines, name="outer")
+        # size field: fine on the disk's circle, growing to the air size
+        circle = [
+            t
+            for _, t in gmsh.model.getEntities(1)
+            if t not in lines
+        ]
+        field = gmsh.model.mesh.field
+        field.add("Distance", 1)
+        field.setNumbers(1, "CurvesList", circle)
+        field.setNumber(1, "Sampling", 100)
+        field.add("Threshold", 2)
+        field.setNumber(2, "InField", 1)
+        field.setNumber(2, "SizeMin", SIZE_DISK)
+        field.setNumber(2, "SizeMax", SIZE_AIR)
+        field.setNumber(2, "DistMin", 0.1)
+        field.setNumber(2, "DistMax", 0.8)
+        field.setAsBackgroundMesh(2)
+        gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+        gmsh.model.mesh.generate(2)
+        path = Path(directory) / "disk_circle.msh"
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+@functools.cache
+def disk_in_circle():
+    """The path of the disk-in-a-circle mesh (a circular outer line)."""
+    return write_circle(_directory())

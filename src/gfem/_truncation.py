@@ -53,6 +53,8 @@ class Truncation:
 def truncation(model: Model) -> Truncation:
     """The truncation of ``model`` (see `Truncation`)."""
     mesh = model.mesh
+    if mesh.dim == 2:
+        return _truncation_2d(model)
     tets = np.asarray(mesh.tetrahedra)
     active = np.asarray(model._domain.active)  # noqa: SLF001
     pml = _pml.layer_tetrahedra(mesh, model.pml)
@@ -68,4 +70,25 @@ def truncation(model: Model) -> Truncation:
     touching = marked[tets].any(axis=1)
     return Truncation(
         marked=marked, layer=physical & touching, side=physical & ~touching
+    )
+
+
+def _truncation_2d(model: Model) -> Truncation:
+    """`truncation` of a 2D model: the triangles and the `gfem.Absorbing` lines.
+
+    A 2D model has no perfectly matched layer, so a node is marked when it is
+    a vertex of an Absorbing line segment.
+    """
+    mesh = model.mesh
+    cells = np.asarray(mesh.volume_elements)
+    segments = np.asarray(mesh.surface_elements)
+    active = np.asarray(model._domain.active)  # noqa: SLF001
+    marked = np.zeros(len(mesh.imported_nodes), bool)
+    for item in model.boundaries:
+        if isinstance(item, Absorbing):
+            for surface in surfaces_of(item):
+                marked[np.unique(segments[mesh.elements(surface)])] = True
+    touching = marked[cells].any(axis=1)
+    return Truncation(
+        marked=marked, layer=active & touching, side=active & ~touching
     )

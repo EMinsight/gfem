@@ -3213,7 +3213,17 @@ class DrivenResult:
             self._refuse_unsolved_source(
                 excite, "so no field of it is kept", why="its field was not solved"
             )
-        field = self._kept_field(self.e_fields, frequency, excite)
+        return self._part_of(
+            self._kept_field(self.e_fields, frequency, excite), excite, part
+        )
+
+    def _part_of(self, field: Field, excite: str | None, part: str) -> Field:
+        """The ``part`` of a kept ``field`` of column ``excite``.
+
+        Raises:
+            ValueError: ``part`` is not ``"total"`` and the column has no
+                incident field (a port or a dipole).
+        """
         if part == "total":
             return field
         name = excite if excite is not None else self._excitations[0]
@@ -3267,23 +3277,39 @@ class DrivenResult:
                 f"for {remedy}."
             )
 
-    def h_field(self, frequency: float, excite: str | None = None) -> Field:
+    def h_field(
+        self,
+        frequency: float,
+        excite: str | None = None,
+        *,
+        part: Literal["total", "scattered", "incident"] = "total",
+    ) -> Field:
         """The kept Hz field of a 2D model's Hz solve at ``frequency``.
 
         Args:
             frequency: A kept frequency, Hz (matched to 1e-9 relative).
-            excite: The excited port; may be left out when one port was
-                excited.
+            excite: The excited port or the source; may be left out when one
+                of them was excited.
+            part: As in `e_field`: ``"total"``, the field (the default); for
+                an incident-field column also ``"scattered"`` or
+                ``"incident"``, which add to the total exactly.
 
         Raises:
             NonDifferentiableError: The result's frequencies are computed inside
                 `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency (pass a
                 concrete one to `gfem.Driven`), or index the kept fields by row.
             ValueError: The result is not an Hz solve (read `e_field`), no
-                field was kept at ``frequency``, or ``excite`` is needed.
-            KeyError: ``excite`` is not an excited port.
+                field was kept at ``frequency``, ``excite`` is needed, or
+                ``part`` is unknown or is not ``"total"`` for a port or a
+                dipole.
+            KeyError: ``excite`` is neither an excited port nor a source.
         """
         require_fixed_frequency(self.s.frequency, "DrivenResult.h_field")
+        if part not in _PARTS:
+            raise ValueError(
+                "DrivenResult.h_field: part must be 'total', 'scattered' or "
+                f"'incident', got {part!r}."
+            )
         if self.polarization != "Hz":
             solved = (
                 "the Ez polarization of a 2D model: its kept field is Ez"
@@ -3293,7 +3319,9 @@ class DrivenResult:
             raise ValueError(
                 f"This result solved {solved}; read result.e_field(frequency, excite)."
             )
-        return self._kept_field(self.h_fields, frequency, excite)
+        return self._part_of(
+            self._kept_field(self.h_fields, frequency, excite), excite, part
+        )
 
     def _kept_field(
         self, fields: Sequence[Field], frequency: float, excite: str | None
