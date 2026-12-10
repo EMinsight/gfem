@@ -40,7 +40,7 @@ import numpy as np
 from gfem import _mpi
 from gfem._boundaries import Absorbing
 from gfem._checks import is_traced
-from gfem._engine.coefficients import element_values, lossy_eps
+from gfem._engine.coefficients import element_values, lossy_eps, mu_law_message
 from gfem._materials import (
     Blend,
     Debye,
@@ -49,6 +49,7 @@ from gfem._materials import (
     Lorentz,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     _is_law_tuple,
     inside_fitted_range,
@@ -63,6 +64,7 @@ __all__ = [
     "BlendPart",
     "BlendRegion",
     "LawRegion",
+    "MuLawRegion",
     "absorbing_surfaces",
     "blend_mass",
     "blend_parts",
@@ -81,9 +83,11 @@ __all__ = [
     "has_loss",
     "high_frequency_eps",
     "law_regions",
+    "mu_law_regions",
     "nearest_law_term",
     "nearest_term",
     "refuse_blends",
+    "refuse_mu_laws",
     "resonance_seeds",
     "static_eps",
     "susceptibility",
@@ -174,6 +178,71 @@ def law_regions(model: Model) -> tuple[LawRegion, ...]:
             if isinstance(entry, PermittivityLaw)
         )
     return tuple(out)
+
+
+@dataclasses.dataclass(frozen=True)
+class MuLawRegion:
+    """A region whose `Material` has a permeability law.
+
+    Attributes:
+        region: The volume region.
+        law: Its `PermeabilityLaw` (scalar: one per region).
+        mask: Its tetrahedra on the solve domain, a boolean per gfem
+            tetrahedron.
+    """
+
+    region: str
+    law: PermeabilityLaw
+    mask: np.ndarray = dataclasses.field(compare=False)
+
+    @property
+    def key(self) -> str:
+        """The region: what a gradient kind, a term and a piece match on."""
+        return self.region
+
+    @property
+    def where(self) -> str:
+        """``region 'ln'``: how a message names it."""
+        return f"region {self.region!r}"
+
+
+def mu_law_regions(model: Model) -> tuple[MuLawRegion, ...]:
+    """The model's permeability-law regions, in ``model.materials`` order.
+
+    One entry per region whose `Material` has a `PermeabilityLaw` as
+    ``mu_r``; its mask is on the solve domain, as `law_regions` gives.
+    """
+    mesh = model.mesh
+    active = model._domain.active  # noqa: SLF001
+    out = []
+    for region, material in model.materials.items():
+        if not (
+            isinstance(material, Material)
+            and isinstance(material.mu_r, PermeabilityLaw)
+        ):
+            continue
+        mask = np.zeros(len(mesh.volume_elements), bool)
+        mask[mesh.elements(region)] = True
+        out.append(MuLawRegion(region, material.mu_r, mask & active))
+    return tuple(out)
+
+
+def refuse_mu_laws(model: Model, what: str) -> None:
+    """Raise if a region of ``model`` has a permeability law.
+
+    ``what`` names the caller in the message (``"the Eigenmode problem"``).
+    The first region in ``model.materials`` order is named, whether or not
+    its tetrahedra lie on the solve domain: a law elsewhere in the model is
+    still one the caller cannot honour.
+
+    Raises:
+        NotImplementedError: A region's material has a `PermeabilityLaw`.
+    """
+    for region, material in model.materials.items():
+        if isinstance(material, Material) and isinstance(
+            material.mu_r, PermeabilityLaw
+        ):
+            raise NotImplementedError(mu_law_message(what, region))
 
 
 def principal_eps_inf(material: Material) -> np.ndarray:

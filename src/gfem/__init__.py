@@ -28,6 +28,7 @@ from gfem._materials import (  # noqa: E402
     DjordjevicSarkar,
     Drude,
     Lorentz,
+    PermeabilityLaw,
     PermittivityLaw,
 )
 from gfem._raman_spectrum import RamanSpectrum  # noqa: E402
@@ -356,6 +357,7 @@ __all__ = [
     "OptomechanicalOverlap",
     "PassivityEnforcementError",
     "Periodic",
+    "PermeabilityLaw",
     "PermittivityFit",
     "PermittivityFitWarning",
     "PermittivityLaw",

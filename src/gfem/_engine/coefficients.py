@@ -33,6 +33,7 @@ from gfem._materials import (
     Blend,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     _is_law_tuple,
     field_principal_values,
@@ -62,6 +63,16 @@ __all__ = [
 _DEFAULTS = {p.name: p.default for p in PROPERTIES}
 
 
+def mu_law_message(what: str, region: str) -> str:
+    """The refusal text of ``what``, which reads a region's mu_r as a number."""
+    return (
+        f"{what} does not support a permeability law (region {region!r}); "
+        "the permeability depends on frequency, and only the driven 3D "
+        "problem reads it. Give mu_r as a number (the permeability at the "
+        "frequency of interest) for this solve."
+    )
+
+
 def element_values(
     model: Model,
     name: str,
@@ -89,7 +100,10 @@ def element_values(
     Raises:
         ValueError: A region holds ``name`` as principal values and
             ``per_axis`` is ``None``.
-        NotImplementedError: ``name`` is ``"eps_r"``, a region holds a
+        NotImplementedError: ``name`` is ``"mu_r"`` and a region holds a
+            permeability law (never a placeholder: a reader that takes no
+            frequency would solve with the wrong permeability); ``name`` is
+            ``"eps_r"``, a region holds a
             permittivity law and ``law`` is ``None``; a law blend names
             the uniform driven sweep, the only problem that reads it
             (`gfem._engine.dispersion.refuse_blends`).
@@ -108,6 +122,12 @@ def element_values(
             value = material.blend_ends
         if value is None:
             continue
+        if isinstance(value, PermeabilityLaw):
+            # never a placeholder: a mu_r read that takes no frequency would
+            # solve with a wrong permeability
+            raise NotImplementedError(
+                mu_law_message(f"a reader of {name} that takes no frequency", region)
+            )
         if isinstance(value, PermittivityLaw | Blend):
             if law is None and isinstance(value, Blend):
                 # imported here: dispersion imports this module
@@ -179,7 +199,8 @@ def principal_values(model: Model, name: str) -> np.ndarray:
     Elsewhere the element's one value three times, and 1 for a `Material`
     with principal values of ``name`` or a permittivity law
     (`element_values`): a placeholder for a reader of the fields'
-    tetrahedra only.
+    tetrahedra only. A region holding a permeability law is refused for
+    ``name="mu_r"``, never given the placeholder.
     """
     scalar = element_values(model, name, per_axis=1.0, law=1.0)
     fields = _per_axis_fields(model)

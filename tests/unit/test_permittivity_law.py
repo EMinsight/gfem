@@ -317,8 +317,8 @@ def test_a_material_takes_a_law_as_eps_r_beside_a_scalar_conductivity():
             ValueError,
             "conductivity must be one value beside a permittivity law",
         ),
-        ({"mu_r": GOLD_LAW}, ValueError, "only eps_r"),
-        ({"mu_r": GOLD}, ValueError, "only eps_r"),
+        ({"mu_r": GOLD_LAW}, TypeError, r"gfem\.PermeabilityLaw\(mu_inf=law\.eps_inf"),
+        ({"mu_r": GOLD}, TypeError, r"PermeabilityLaw\(mu_inf=\.\.\., terms=\["),
     ],
 )
 def test_unsupported_combinations_raise_with_a_remedy(kwargs, error, match):
