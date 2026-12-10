@@ -291,11 +291,12 @@ def test_a_failing_factorization_leaves_no_stale_factor(built):
     assert solver._gfem_numeric is not None
 
     class Failing:
-        def factor(self, _matrix):
-            raise RuntimeError("numerically rank-deficient")
+        def factor(self, _matrix, **_settings):
+            # rank deficiency is accepted (force_accept): fail as memory does
+            raise MemoryError("factor allocation failed")
 
     solver._gfem_symbolic = Failing()
-    with pytest.raises(RuntimeError, match="rank-deficient"):
+    with pytest.raises(MemoryError, match="allocation"):
         solver.Factor()
     assert solver._gfem_numeric is None
 

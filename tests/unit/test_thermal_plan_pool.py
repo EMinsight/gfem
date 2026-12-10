@@ -5,7 +5,7 @@ DC conduction problem, refactorizes a pooled handle of the same operator
 instead of planning again, as a driven solve does. A design that leaves the
 operator unchanged (a heat-source amount, the drive) solves on the held
 factors. ``retain_memory=0`` keeps nothing pooled and gives the same bits, but
-for rslab's LDL^T, whose analysis reads the values (the transient test).
+for rslab's LDL^T, whose analysis reads the values (`_agree`).
 """
 
 import logging
@@ -32,6 +32,40 @@ DIRECT = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
 NO_POOL = gfem.SolverOptions(
     order=2, linear_solver="direct", retain_memory=0, threads=1
 )
+
+
+# Kappa bound of the brick's operators: the infinity-norm condition numbers
+# measured on the steady (8.3e3), DC (6.8e3) and transient (6.4e3) ones.
+KAPPA = 1e4
+
+
+def _agree(pooled, plain, *, solves):
+    """Pooled and plain runs agree: bitwise, or to round-off with rslab.
+
+    Not bitwise with rslab. Its LDL^T analysis pairs each row whose diagonal
+    fails Bunch-Kaufman's 1x1 test (|a_zz| < alpha max_j |a_zj|) with the column
+    of its largest off-diagonal entry, read from the values it analyses, and
+    pivots the pair in one supernode. The pooled handle refactorizes designs 2
+    and 3 on design 1's analysis, the plain run analyses each design's values:
+    where a row's largest entry moves to another column with the design, the
+    two runs eliminate in other groupings. Each solve has a backward error
+    omega <= 2u (u = 2^-53, the refinement floor), so its field is within
+    2 KAPPA u of the exact one; a design's value and gradient chain ``solves``
+    solves, and two runs differ by at most twice their sum:
+    2 * solves * 2 KAPPA u of the largest entry. PARDISO's and the sparse
+    Cholesky's runs are the same operations either way (their analysis reads
+    the pattern alone): bitwise.
+    """
+    tolerance = 2 * solves * 2 * KAPPA * 2.0**-53
+    rslab_is_the_backend = rslab_available() and not pardiso_available()
+    for a, b in zip(pooled, plain, strict=True):
+        for x, y in zip(a, b, strict=True):
+            if rslab_is_the_backend:
+                np.testing.assert_allclose(
+                    x, y, rtol=0, atol=tolerance * np.abs(y).max()
+                )
+            else:
+                assert np.array_equal(x, y)
 
 
 @pytest.fixture(scope="module")
@@ -116,9 +150,8 @@ def test_a_steady_design_loop_refactorizes_from_design_two_and_matches_no_pool(
     assert actions[1:] == ["refactorized"] * 2
     gfem.release_memory()
     plain = _loop(brick, NO_POOL)
-    for (v, g), (v0, g0) in zip(pooled, plain, strict=True):
-        assert np.array_equal(v, v0)
-        assert np.array_equal(g, g0)
+    # per design: the forward solve and its adjoint
+    _agree(pooled, plain, solves=2)
 
 
 def _source_loop(mesh, options, designs=3):
@@ -247,8 +280,8 @@ def test_a_dc_design_loop_refactorizes_and_an_unchanged_operator_is_held(
         assert forward == (expected or ["factorized", "held", "held"])
         gfem.release_memory()
         plain = _dc_loop(brick, NO_POOL, design=design)
-        for a, b in zip(pooled, plain, strict=True):
-            assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
+        # per design: the forward solve and its adjoint
+        _agree(pooled, plain, solves=2)
 
 
 # --- transient ----------------------------------------------------------------
@@ -283,32 +316,7 @@ def test_a_transient_loop_takes_its_t0_operator_from_the_pool(brick, records):
     assert [d[-1] for d in designs] == ["held"] * 3
     gfem.release_memory()
     plain = _transient(brick, NO_POOL)
-    # Not bitwise with rslab. Its LDL^T analysis pairs each row whose diagonal fails
-    # Bunch-Kaufman's 1x1 test (|a_zz| < alpha max_j |a_zj|) with the column of its
-    # largest off-diagonal entry, read from the values it analyses, and pivots the pair
-    # in one supernode. The pooled stepping handle refactorizes designs 2 and 3 on
-    # design 1's analysis, the plain run analyses each design's values: here a row's
-    # largest entry moves to another column with the clad conductivity, so the two runs
-    # eliminate in other groupings (the T0 operator keeps its pairs, and its solves
-    # agree bitwise; sparse Cholesky, which orders by the pattern alone, agrees bitwise
-    # on every operator). Each solve has a backward error omega <= 2u (u = 2^-53, the
-    # refinement floor), so its field is within 2 kappa u of the exact one, kappa <=
-    # 6.5e3 the infinity-norm condition number of these operators. A design's gradient
-    # chains 17 solves (the steps' forward and adjoint ones, the T0 pair) and two runs
-    # differ by at most twice their sum: 2 * 17 * 2 kappa u = 4.9e-11 of the largest
-    # entry (seen: 1e-15).
-    tolerance = 2 * 17 * 2 * 6.5e3 * 2.0**-53
-    # PARDISO's and the sparse Cholesky's runs are the same operations either way:
-    # bitwise, as before rslab
-    rslab_is_the_backend = rslab_available() and not pardiso_available()
-    for a, b in zip(pooled, plain, strict=True):
-        for x, y in zip(a, b, strict=True):
-            if rslab_is_the_backend:
-                np.testing.assert_allclose(
-                    x, y, rtol=0, atol=tolerance * np.abs(y).max()
-                )
-            else:
-                assert np.array_equal(x, y)
+    _agree(pooled, plain, solves=17)
 
 
 def test_the_gate_stays_closed_for_a_stepping_handle_above_the_floor(

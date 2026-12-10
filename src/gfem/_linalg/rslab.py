@@ -160,7 +160,13 @@ def _register() -> None:
             # the new one is built, and a failing factorization must not leave
             # it solving the old values
             self._gfem_numeric = None
-            self._gfem_numeric = self._gfem_symbolic.factor(self._csr())
+            # a pivot at round-off (an operator singular to working precision,
+            # e.g. a zero permittivity) is accepted, not raised on, as sparse
+            # Cholesky, UMFPACK and PARDISO accept it: the solve's refinement and
+            # the caller's checks see the result, as on those backends
+            self._gfem_numeric = self._gfem_symbolic.factor(
+                self._csr(), force_accept=True
+            )
 
         def Solve(self, b: Any, sol: Any) -> None:  # noqa: N802 - NGSolve's name
             set_threads(self._gfem_threads)
