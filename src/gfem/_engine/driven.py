@@ -2024,6 +2024,7 @@ class DrivenRule:
                     comm=self.comm,
                     wave_vector=self.wave_vector,
                     swept=self.swept_spaces,
+                    polarization=self.problem.polarization,
                 ),
             )
 

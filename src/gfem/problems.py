@@ -46,6 +46,7 @@ from gfem._sources import (
     Source,
     SurfaceCurrent,
     TabulatedIncidentField,
+    check_sources_2d,
 )
 from gfem._text import hertz_band
 from gfem.semiconductor import Doping
@@ -1449,6 +1450,9 @@ def _check_sources(problem: Driven) -> None:
                 f"{name!r} names both an excited port and a source: a name labels "
                 "one column. Rename the source."
             )
+    if problem.polarization is not None:
+        check_sources_2d(problem)
+        return
     polarized = [s for s in sources if isinstance(s, POLARIZATION)]
     if polarized:
         _check_polarization_sources(problem, polarized)
@@ -1462,12 +1466,6 @@ def _check_sources(problem: Driven) -> None:
             "Driven(source_fields=False) reads port waves by reciprocity, which "
             "needs a complex symmetric operator, and a Bloch wave_vector makes it "
             "general. Solve with source_fields=True (the default)."
-        )
-    if problem.polarization is not None:
-        raise NotImplementedError(
-            "Driven.sources solve on a 3D mesh only; a 2D model (polarization="
-            f"{problem.polarization!r}) takes no sources. Solve a slab model, "
-            "one element thick, for a 2D-like geometry."
         )
     _refuse_adaptive_current_gradients(problem)
     incident = [s for s in sources if isinstance(s, INCIDENT)]

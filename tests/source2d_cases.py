@@ -1,0 +1,93 @@
+r"""Meshes of a disk in a square, for the sources of a 2D model.
+
+A dielectric disk of radius :math:`a = 0.6` um about the origin in a
+:math:`4 \times 4` um square (micrometres, the build's unit): areas ``disk``
+and ``air``, outer lines ``outer`` (the whole boundary, a lateral
+cross-section whose truncation is a `gfem.Absorbing` line). The ported
+variant is :math:`10 \times 4` um, so that a beam travelling along :math:`y`
+is negligible on its two straight line ports on the sides :math:`x = \pm 5`
+(``port1`` on the left, ``port2`` on the right); ``outer`` stays on the top
+and the bottom.
+
+Each mesh is written once per module run to a temporary directory and kept
+(``functools.cache``). gmsh is imported when a case is built, never at
+import, so collecting a test file needs no gmsh. ``General.NumThreads`` is 1
+and the size is the one the tests of the slab comparison were measured on.
+"""
+
+import functools
+import tempfile
+from pathlib import Path
+
+#: The disk's radius, the square's half side and the mesh size, micrometres.
+RADIUS, HALF, SIZE = 0.6, 2.0, 0.2
+#: The tolerance of the geometric tests of a line's place, micrometres: gmsh
+#: pads bounding boxes by 1e-7 um.
+PAD = 1e-6
+
+
+def _lines(ports):
+    """The boundary lines of the square by name: ``{name: [tags]}``."""
+    import gmsh
+
+    groups = {"outer": [], "port1": [], "port2": []}
+    for _, tag in gmsh.model.getEntities(1):
+        x0, y0, _, x1, y1, _ = gmsh.model.getBoundingBox(1, tag)
+        on_edge = max(abs(x0), abs(x1), abs(y0), abs(y1)) > HALF - PAD
+        if not on_edge:
+            continue  # the disk's circle
+        name = "outer"
+        if ports and x1 - x0 < PAD:
+            name = "port1" if x0 < 0 else "port2"
+        groups[name].append(tag)
+    return groups
+
+
+def write(directory, *, ports=False):
+    """Mesh the disk in the square into ``directory``; return the ``.msh`` path."""
+    import gmsh
+
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", SIZE)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", SIZE)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+        gmsh.model.add("disk")
+        occ = gmsh.model.occ
+        half_x = 2.5 * HALF if ports else HALF
+        square = occ.addRectangle(-half_x, -HALF, 0, 2 * half_x, 2 * HALF)
+        disk = occ.addDisk(0, 0, 0, RADIUS, RADIUS)
+        occ.fragment([(2, square)], [(2, disk)])
+        occ.synchronize()
+        inside, outside = [], []
+        for _, tag in gmsh.model.getEntities(2):
+            x0, y0, _, x1, y1, _ = gmsh.model.getBoundingBox(2, tag)
+            (
+                inside
+                if max(abs(x0), abs(x1), abs(y0), abs(y1)) < HALF - PAD
+                else outside
+            ).append(tag)
+        gmsh.model.addPhysicalGroup(2, inside, name="disk")
+        gmsh.model.addPhysicalGroup(2, outside, name="air")
+        for name, tags in _lines(ports).items():
+            if tags:
+                gmsh.model.addPhysicalGroup(1, tags, name=name)
+        gmsh.model.mesh.generate(2)
+        path = Path(directory) / ("disk_ports.msh" if ports else "disk.msh")
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+@functools.cache
+def _directory():
+    return tempfile.mkdtemp(prefix="source2d_")
+
+
+@functools.cache
+def disk_in_square(*, ports=False):
+    """The path of the disk-in-a-square mesh, with line ports when ``ports``."""
+    return write(_directory(), ports=ports)

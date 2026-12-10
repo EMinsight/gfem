@@ -903,8 +903,10 @@ class IncidentField:
                 `jax.jit` or `jax.vmap`: a table is sampled at concrete
                 values.
         """
+        from gfem._dim2 import refuse_entry
         from gfem._engine.incident import tabulate
 
+        refuse_entry(getattr(model, "mesh", None), "IncidentField.tabulate")
         return tabulate(self, model, frequency, order=order, sweep=sweep)
 
     def __repr__(self) -> str:
@@ -1757,3 +1759,116 @@ for _cls in (
     jax.tree_util.register_static(_cls)
 
 register_fields(IncidentField, ("parameters",))
+
+
+# --- sources of a 2D model -----------------------------------------------------------
+
+_VERSION_2D = "in this version"
+
+
+def _refuse_polarization_2d(source: PlaneWave, solved: str) -> None:
+    r"""Raise unless ``source``'s polarization is the one a 2D solve reads.
+
+    TM is :math:`E_z` (:math:`\hat\theta = -\hat z` at :math:`\theta =
+    \pi/2`) and TE is :math:`H_z`; a Jones pair is taken when the other
+    component is exactly zero.
+    """
+    a_tm, a_te = jones(source.polarization)
+    other = a_te if solved == "Ez" else a_tm
+    if other == 0:
+        return
+    given = (
+        source.polarization
+        if isinstance(source.polarization, str)
+        else f"the Jones pair {tuple(source.polarization)}"
+    )
+    own = "TM" if solved == "Ez" else "TE"
+    if a_tm != 0 and a_te != 0:
+        raise NotImplementedError(
+            f"The PlaneWave {source.name!r} has polarization {given}, which mixes "
+            "TM (E along z) and TE (H along z): a 2D model solves one of them. "
+            f"Give polarization={own!r} for {solved}, and solve the other part "
+            "with its own Driven(polarization=...)."
+        )
+    mine, theirs, said = (
+        ("'TM' (E along -z)", "Hz", "TE (E in the plane)")
+        if solved == "Ez"
+        else ("'TE' (H along +z)", "Ez", "TM (E along -z)")
+    )
+    raise NotImplementedError(
+        f"The PlaneWave {source.name!r} is {said}, but the problem solves "
+        f"{solved}: an in-plane wave on an {solved} model is polarization="
+        f"{mine}; solve its {'TE' if solved == 'Ez' else 'TM'} part with "
+        f"Driven(polarization={theirs!r})."
+    )
+
+
+def check_sources_2d(problem: Any) -> None:
+    """The refusals of a 2D `gfem.Driven` problem's sources that it alone shows.
+
+    A 2D model takes `gfem.PlaneWave` (in-plane, of its polarization) and
+    `gfem.IncidentField` sources; each other kind has its own message.
+
+    Raises:
+        NotImplementedError: A source or option a 2D model does not take
+            (see the messages, each with its remedy).
+    """
+    solved = problem.polarization
+    for source in problem.sources:
+        name = f"The {type(source).__name__} {source.name!r}"
+        if isinstance(source, (LaguerreGaussianBeam, BesselBeam)):
+            raise NotImplementedError(
+                f"A {type(source).__name__} is a 3D beam; on a 2D model use a "
+                "GaussianBeam or a PlaneWave, or solve a 3D model."
+            )
+        if isinstance(source, TabulatedIncidentField):
+            raise NotImplementedError(
+                f"{name} holds values at the moment points of a tetrahedral mesh: "
+                "on a 2D model, solve the IncidentField it was tabulated from."
+            )
+        if isinstance(source, GaussianBeam):
+            raise NotImplementedError(
+                f"{name} is not available on a 2D model {_VERSION_2D}: use a "
+                "PlaneWave or an IncidentField, or solve a 3D model."
+            )
+        if isinstance(source, PlaneWave):
+            if not math.isclose(source.theta, math.pi / 2, rel_tol=0, abs_tol=1e-12):
+                raise NotImplementedError(
+                    f"{name} has theta={source.theta:g}: a 2D model's fields "
+                    "travel in its plane, so theta must be pi/2, with phi the "
+                    "in-plane direction. Conical incidence couples Ez and Hz and "
+                    "is not available on a 2D model; solve a 3D model."
+                )
+            _refuse_polarization_2d(source, solved)
+        if isinstance(source, (ElectricDipole, MagneticDipole)):
+            raise NotImplementedError(
+                f"{name} is not available on a 2D model {_VERSION_2D}: a point "
+                "dipole has no z-uniform field. Use a PlaneWave or an "
+                "IncidentField, or solve a slab model one element thick."
+            )
+        if isinstance(source, CURRENTS):
+            raise NotImplementedError(
+                f"{name} is a current along a line or over a surface of a 3D model: "
+                "on a 2D model a source is a current along z, an "
+                "ElectricDipole(position=(x, y)) whose moment per length is "
+                "p'_z = I/(i omega) for a current I in A. Use it, or solve a "
+                "slab model one element thick."
+            )
+        if isinstance(source, PolarizationSource):
+            raise NotImplementedError(
+                f"{name} on a 2D model: a PolarizationSource drives a 3D "
+                "nonlinear solve; on a 2D model solve a slab model one element "
+                "thick."
+            )
+    if not problem.source_fields:
+        raise NotImplementedError(
+            "Driven(source_fields=False) is not available on a 2D model "
+            f"{_VERSION_2D}: each 2D source solves its own field. Leave "
+            "source_fields=True (the default)."
+        )
+    if problem.sweep == "adaptive":
+        raise NotImplementedError(
+            f"The adaptive sweep takes no source on a 2D model {_VERSION_2D}: its "
+            "reduced model carries the excited ports' columns only. Use "
+            "sweep='uniform'."
+        )

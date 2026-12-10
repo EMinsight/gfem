@@ -98,6 +98,11 @@ from gfem._engine.driven import (
 from gfem._engine.driven_system import DrivenSystemBuilder
 from gfem._engine.fields import dof_shape
 from gfem._engine.gauge import GaugeChoice
+from gfem._engine.incident2d import (
+    check_components_2d,
+    check_incident_model_2d,
+    h1_interpolant,
+)
 from gfem._engine.port_mode import admittance
 from gfem._engine.sensitivity import Derivative
 from gfem._engine.sweep_outputs import SweepOutputs
@@ -106,6 +111,7 @@ from gfem._linalg import ResolvedLinearSolver
 from gfem._linalg.pieces import KeptParts
 from gfem._line_section import line_section
 from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._sources import INCIDENT
 from gfem.model import Model
 from gfem.options import SolverOptions
 from gfem.problems import _POLARIZATIONS, Driven, Polarization
@@ -190,13 +196,14 @@ class Driven2DRule(DrivenRule):
         dispersion.check_frequencies(
             model, problem.frequency, reader="driven solve", comm=comm
         )
-        if not model.ports:
+        if not model.ports and not problem.sources:
             raise ValueError(
-                "The model has no ports, so a driven problem has nothing to "
-                "excite. Add a gfem.WavePort on a straight exterior line."
+                "The model has no ports and the problem no sources: add a "
+                "gfem.WavePort on a straight exterior line, or give "
+                "Driven(sources=...)."
             )
         names = model.port_names
-        self._init_columns(names, problem)
+        self._init_columns(model, names, problem)
         self.kept = tuple(problem.frequency.index(f) for f in problem.kept_frequencies)
         self.adaptive = problem.sweep == "adaptive"
         mesh, active = model.mesh, model._domain.active  # noqa: SLF001
@@ -244,14 +251,19 @@ class Driven2DRule(DrivenRule):
             polarization=self.polarization,
         )
 
-    def _init_columns(self, names: tuple[str, ...], problem: Driven) -> None:
-        """The excited ports, and the source attributes the shared code reads.
+    def _init_columns(
+        self, model: Model, names: tuple[str, ...], problem: Driven
+    ) -> None:
+        """The excited ports, the incident sources and the attributes shared code reads.
 
-        A 2D `Driven` refuses sources when it is built, so the source
-        attributes are empty and the solve's columns are the excited ports.
+        A 2D `Driven` takes plane waves and incident fields as sources (its
+        other sources are refused when it is built), solved after the excited
+        ports, each as a column of its own.
 
         Raises:
-            ValueError: ``problem.excite`` names a port the model lacks.
+            ValueError: ``problem.excite`` names a port the model lacks; the
+                model has no `gfem.Absorbing` line.
+            NotImplementedError: A layered background or symmetry planes.
         """
         self.port_names = names
         self.excite = names if problem.excite is None else problem.excite
@@ -261,14 +273,46 @@ class Driven2DRule(DrivenRule):
                     f"Driven.excite names port {name!r}, but the model's ports are "
                     f"{', '.join(map(repr, names))}."
                 )
-        self.sources = ()
-        self.incident = ()
-        self.dipoles = ()
+        self.sources = problem.sources
+        self.incident = tuple(s for s in problem.sources if isinstance(s, INCIDENT))
         self.reciprocal = False
         self.emitting = ()
         self.polarized = ()
-        self.columns = tuple(self.excite)
+        self.dipoles = ()
+        self.columns = (*self.excite, *(s.name for s in problem.sources))
+        check_incident_model_2d(model, self.incident)
+        #: A 2D model has no perfectly matched layer, so no kept field's
+        #: incident part is dropped in one.
         self.layers = ()
+
+    def _field_layout(self) -> Any:
+        """The kept fields' probe layout: H1 of the solve order."""
+        from gfem._engine.probe import Layout
+
+        return Layout(
+            support=self.regions,
+            excluded=tuple(self._excluded),
+            space="h1",
+            order=self.options.order,
+        )
+
+    def _check_forward(self, model: Model, *, keep: bool, request: Any) -> None:
+        """The checks every forward runs, and the components of incident fields."""
+        super()._check_forward(model, keep=keep, request=request)
+        sources = self._host_incident()
+        background = model.background
+        if sources and background is not None:
+            layout = self._field_layout()
+            points = h1_interpolant(
+                self._mesh, layout.support, layout.excluded, layout.order
+            ).points
+            check_components_2d(
+                sources,
+                background,
+                self.polarization,
+                self.problem.frequency[0],
+                points,
+            )
 
     def operator(self, model: Model) -> DrivenOperator:
         """The model's scalar driven operator; the last model's is kept.
@@ -394,23 +438,34 @@ class Driven2DRule(DrivenRule):
         return result._build_offsets()  # noqa: SLF001
 
     def _uniform_result(self, out: SweepOutputs, model: Model) -> DrivenResult:
-        """`result` of the uniform sweep over the grid indices ``out.rows``.
+        r"""`result` of the uniform sweep over the grid indices ``out.rows``.
 
-        S and the kept fields take each port's sign (`signs`): S as
-        ``-signs_i S_ij signs_j`` in Hz, a field of port j times its sign.
+        S and the kept fields of the ports take each port's sign (`signs`): S
+        as ``-signs_i S_ij signs_j`` in Hz, a field of port j times its sign.
+        A source's column is its physical field: sign :math:`+1`, with the
+        incident part its field is read against, and its port waves take the
+        row sign of S (:math:`-s_i` in Hz).
         """
         grid = self.problem.frequency
         frequencies = tuple(grid[i] for i in out.rows)
         kept = [
-            (grid[n], port) for n in self.kept if n in out.rows for port in self.excite
+            (grid[n], label)
+            for n in self.kept
+            if n in out.rows
+            for label in self.columns
         ]
         hz = self.polarization == "Hz"
         signs = np.asarray(self.signs, float)
+        incident = self._incident_by_name(model)
         fields = []
         coefficients: Any = out.e_field
         if coefficients is not None:
-            for k, (f, port) in enumerate(kept):
-                sign = signs[self.port_names.index(port)]
+            for k, (f, label) in enumerate(kept):
+                sign = (
+                    signs[self.port_names.index(label)]
+                    if label in self.port_names
+                    else 1.0
+                )
                 fields.append(
                     Field(
                         coefficients=coefficients[:, k] * sign,
@@ -423,6 +478,7 @@ class Driven2DRule(DrivenRule):
                         omega=jnp.asarray(2 * math.pi * f),
                         _excluded=self._excluded,
                         _comm=_mpi.static_comm(self.comm),
+                        _incident=incident.get(label),
                         _symmetry_planes=self._symmetry_planes,
                     )
                 )
@@ -445,8 +501,22 @@ class Driven2DRule(DrivenRule):
             ),
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
+            **self._signed_source_leaves(out),
         )
         return result._build_offsets()  # noqa: SLF001
+
+    def _signed_source_leaves(self, out: SweepOutputs) -> dict[str, Any]:
+        r"""The result's source leaves, the port waves with S's row signs.
+
+        In Hz row :math:`i` of a source's port waves is :math:`-s_i` times the
+        solved one, as S's rows are; in Ez they are as solved.
+        """
+        leaves = self._source_leaves(out)
+        waves = leaves["port_waves"]
+        if waves is not None and self.polarization == "Hz":
+            signs = np.asarray(self.signs, float)
+            leaves["port_waves"] = -jnp.asarray(waves) * signs[None, :, None]
+        return leaves
 
 
 #: Why a 2D model's other inputs cannot be differentiated in this version.

@@ -259,6 +259,8 @@ _ENTRIES = {
     "3D mesh.",
     "current_moments": "A 2D model takes no incident field: pose the scatterer "
     "on a 3D mesh.",
+    "IncidentField.tabulate": "A table holds moment points of a tetrahedral "
+    "mesh: solve the IncidentField it was tabulated from.",
 }
 
 

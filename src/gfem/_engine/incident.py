@@ -151,7 +151,7 @@ def layer_regions(model: Model) -> tuple[str, ...]:
 
 def _elements_of(mesh: Mesh, regions: Sequence[str]) -> np.ndarray:
     """One boolean per tetrahedron: in one of ``regions``."""
-    out = np.zeros(len(mesh.tetrahedra), bool)
+    out = np.zeros(len(mesh.volume_elements), bool)
     for region in regions:
         out[mesh.elements(region)] = True
     return out
@@ -219,7 +219,7 @@ def region_of(mesh: Mesh, regions: Sequence[str] | None = None) -> np.ndarray:
     Only the regions among ``regions`` are named; ``None`` names every
     volume region of the mesh.
     """
-    out = np.full(len(mesh.tetrahedra), "", object)
+    out = np.full(len(mesh.volume_elements), "", object)
     for region in mesh.volumes if regions is None else regions:
         if region in mesh.volumes:
             out[mesh.elements(region)] = region
@@ -244,7 +244,7 @@ def stack_layers(model: Model, background: Background) -> np.ndarray:
             :math:`z` extent.
     """
     mesh = model.mesh
-    tets = mesh.tetrahedra
+    tets = mesh.volume_elements
     if not len(background.interfaces):
         return np.zeros(len(tets), int)
     z = _heights(mesh)
@@ -301,7 +301,7 @@ def scatterer_elements(model: Model, background: Background) -> np.ndarray:
     """
     mesh = model.mesh
     layers = stack_layers(model, background)
-    out = np.zeros(len(mesh.tetrahedra), bool)
+    out = np.zeros(len(mesh.volume_elements), bool)
     for region, material in model.materials.items():
         if region not in mesh.volumes:
             continue
@@ -735,6 +735,11 @@ def check_contact(
     background = model.background
     if not sources or background is None:
         return
+    if model.mesh.dim == 2:
+        from gfem._engine.incident2d import check_contact_2d
+
+        check_contact_2d(model, sources, frequencies)
+        return
     for source in sources:
         for f in frequencies:
             _incident.check_frequency(source, background, f)
@@ -794,7 +799,9 @@ def _check_floquet_faces(
 def _vertices(model: Model) -> np.ndarray:
     """The vertices of the physical region (outside the layer), ``(n, 3)`` m."""
     mesh = model.mesh
-    return np.asarray(mesh.nodes, float)[np.unique(mesh.tetrahedra[_physical(model)])]
+    return np.asarray(mesh.nodes, float)[
+        np.unique(mesh.volume_elements[_physical(model)])
+    ]
 
 
 def _ratio(check: _Check, source: Incident, background: Background, f: float) -> float:
@@ -1078,10 +1085,7 @@ class IncidentColumns:
         f = omega / (2 * math.pi)
         points = self.interpolant.points
         w = np.stack(
-            [
-                self.interpolant(_incident.values(s, self.background, points, f))
-                for s in self.sources
-            ],
+            [self.interpolant(self._values(s, points, f)) for s in self.sources],
             axis=1,
         )
         if self.expansion is not None:
@@ -1119,6 +1123,10 @@ class IncidentColumns:
                     "and the Driven's wave_vector."
                 )
         return restricted
+
+    def _values(self, source: Incident, points: np.ndarray, f: float) -> np.ndarray:
+        """The values of ``source`` at the moment points: the field's ``(n, 3)``."""
+        return _incident.values(source, self.background, points, f)
 
     def transposed(self, omega: float, adjoint: np.ndarray) -> np.ndarray:
         r""":math:`A_\mathrm{bg}^\mathsf{T}\lambda` at ω, ``(N, n_sources)``.
@@ -1403,6 +1411,10 @@ def incident_coefficients(field: Field, part: IncidentPart) -> np.ndarray:
     from gfem._engine.moments import field_interpolant
 
     mesh = field.mesh
+    if mesh.dim == 2:
+        from gfem._engine.incident2d import incident_coefficients_2d
+
+        return incident_coefficients_2d(field, part)
     comm = field._communicator  # noqa: SLF001
     elements = ~_elements_of(mesh, part.layers)
     interpolant = field_interpolant(
