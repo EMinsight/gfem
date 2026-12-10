@@ -129,6 +129,7 @@ from gfem._engine.driven import (
 from gfem._engine.eigen import (
     EigenPort,
     FloquetTerm,
+    curl_energy,
     eigen_operator,
     eigen_ports,
     element_energy,
@@ -449,6 +450,10 @@ class EigenmodeRule:
         #: Whether a region holds a permittivity law: only then can a
         #: converged pair be a longitudinal mode (`ModeSearch._longitudinal`).
         self._laws = bool(dispersion.law_regions(model))
+        #: The first region with a permeability law, or None: the mode energy
+        #: then has a magnetic term the mode-field gradients do not carry.
+        mu_regions = dispersion.mu_law_regions(model)
+        self._mu_region = mu_regions[0].region if mu_regions else None
 
     # --- the hooks of a rule on another mesh dimension -----------------------------
 
@@ -1198,6 +1203,7 @@ class EigenmodeRule:
             for name, data in ports.items()
         }
         mesh = model.mesh
+        curl = curl_energy(model, op)
         sheets = _sheet_energy(op)
         split = (
             principal_energy(model, op, self.anisotropic) if self.anisotropic else None
@@ -1235,7 +1241,14 @@ class EigenmodeRule:
                     per_axis *= axis_factor
                     tensor = tensor_law_tetrahedra(model)
                     per_tet[tensor] = per_axis[tensor].sum(axis=1)
-            volume, regions, axes = self._volume_energies(mesh, per_tet, per_axis)
+            volume, regions, axes = self._volume_energies(
+                mesh,
+                per_tet,
+                per_axis,
+                self._magnetic_energy(
+                    model, mode.k, scale, curl=curl, x=x, built=built
+                ),
+            )
             # the full device's energy: the meshed volume and sheets count their
             # images, the port capacitors (a full port's C at its full V) once.
             # + 0.0 without a capacitive sheet leaves the sum bit-identical
@@ -1382,16 +1395,22 @@ class EigenmodeRule:
         return disc.space(key, lambda: RankLayout(space, self.comm))
 
     def _volume_energies(
-        self, mesh: Mesh, per_tet: np.ndarray, per_axis: np.ndarray | None
+        self,
+        mesh: Mesh,
+        per_tet: np.ndarray,
+        per_axis: np.ndarray | None,
+        magnetic: np.ndarray | None = None,
     ) -> tuple[float, list, list]:
         """The volume energy, each region's, and each anisotropic region's per axis.
 
         ``per_tet`` and ``per_axis`` hold this rank's tetrahedra (gfem order;
-        zero elsewhere). Under ranks the sums are rank sums of the local ones, one
+        zero elsewhere). ``magnetic`` (the same layout) is the permeability
+        laws' term, which belongs to the volume energy and to no region's
+        electric share. Under ranks the sums are rank sums of the local ones, one
         reduction of ``1 + n_regions + 3 n_anisotropic`` values, never of a whole
         array.
         """
-        volume = per_tet.sum()
+        volume = per_tet.sum() if magnetic is None else (per_tet + magnetic).sum()
         regions = [per_tet[mesh.elements(region)].sum() for region in self.physical]
         axes = []
         if per_axis is not None:
@@ -1432,6 +1451,38 @@ class EigenmodeRule:
             return 1.0
         omega = k.real * const.c / scale
         return scale_per_tetrahedron(model, law_scale(model, omega, energy_eps))
+
+    def _magnetic_energy(
+        self,
+        model: Model,
+        k: complex,
+        scale: float,
+        *,
+        curl: Callable[[np.ndarray], np.ndarray] | None,
+        x: np.ndarray,
+        built: Any,
+    ) -> np.ndarray | None:
+        r"""The mode energy's permeability-law term per tetrahedron (gfem order), J.
+
+        :math:`\frac12\varepsilon_0\,\mathrm{scale}\,
+        \mathrm{Re}[-(\omega/2)\nu']\int|\nabla\times E|^2/k_0^2` per tetrahedron
+        of a permeability-law region (``curl`` gives the engine-order integrals
+        of :math:`|\nabla\times E|^2` of the mode ``x``), with :math:`\omega` and
+        :math:`k_0` the mode's real parts, as the permittivity laws' weight
+        reads them. ``None`` without a permeability law (``curl`` is ``None``).
+        """
+        if curl is None:
+            return None
+        mesh = model.mesh
+        omega = k.real * const.c / scale
+        weight = np.zeros(len(mesh.tetrahedra))
+        for mlr in dispersion.mu_law_regions(model):
+            weight[mesh.elements(mlr.region)] = dispersion.mu_energy_weight(
+                mlr.law, omega
+            )
+        out = np.zeros(len(mesh.tetrahedra))
+        out[built.cell_order] = 0.5 * const.epsilon_0 * scale * np.real(curl(x))
+        return out * weight / k.real**2
 
     def _law_axis_factor(
         self, model: Model, k: complex, scale: float
@@ -1534,7 +1585,7 @@ class EigenmodeRule:
                 eigenfrequency holds the mode.
         """
         self.port_design.check(kind)
-        if kind[0] in ("material", "law") and kind[1] in self._half_spaces:
+        if kind[0] in ("material", "law", "mu_law") and kind[1] in self._half_spaces:
             return (
                 f"Eigenmode: the Floquet term reads the half-space region "
                 f"{kind[1]!r} behind Floquet face {self._half_spaces[kind[1]]!r}; "
@@ -1542,11 +1593,12 @@ class EigenmodeRule:
             )
         if kind == ("nodes",):
             return self.nodes_unsupported
-        if kind[0] == "law" and (
+        if kind[0] in ("law", "mu_law") and (
             self._periodic_surfaces or self.problem.wave_vector is not None
         ):
+            noun = "permittivity" if kind[0] == "law" else "permeability"
             return (
-                "gradients with respect to a permittivity law's parameters are not "
+                f"gradients with respect to a {noun} law's parameters are not "
                 "verified on a periodic eigenmode model in this version"
             )
         return None
@@ -1620,6 +1672,16 @@ class EigenmodeRule:
                 "law in this version. Differentiate the eigenfrequency or Q "
                 "(omega) instead, or wrap the value in jax.lax.stop_gradient to "
                 "use it without its derivative."
+            )
+        if why is None and refusal is None and self._mu_region is not None:
+            return (
+                f"{head} of a model with the permeability law of "
+                f"model.materials[{self._mu_region!r}]: the mode energy of a "
+                "permeability-law region has a magnetic term whose derivative is "
+                "not implemented, so the mode fields and the ratios have no "
+                "verified gradient in this version. Differentiate the "
+                "eigenfrequency or Q (omega) instead, or wrap the value in "
+                "jax.lax.stop_gradient to use it without its derivative."
             )
         if why is None and refusal is None:
             refusal = self._periodic_refusal(name, kinds)

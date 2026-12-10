@@ -1,7 +1,7 @@
 """The families of a differentiable input, and an input's role in a solve.
 
 An input kind is a tuple whose first entry names its owner: ``"material"``,
-``"law"``, ``"boundary"``, ``"port"``, ``"nodes"``, ``"model"`` or
+``"law"``, ``"mu_law"``, ``"boundary"``, ``"port"``, ``"nodes"``, ``"model"`` or
 ``"problem"``. A few kinds are finer than their owner and are families of
 their own: the specific family wins over the owner, so a wave or Floquet
 port's offset is a ``"port offset"`` and not a ``"port"``, a thermal boundary
@@ -51,12 +51,22 @@ def law_axis(kind: tuple) -> int | None:
 
 
 def law_parameter(kind: tuple) -> tuple:
-    """The parameter of a ``"law"`` kind: ``("eps_inf",)`` or ``(index, name)``."""
+    """The parameter of a ``"law"`` or ``"mu_law"`` kind.
+
+    ``("eps_inf",)`` (``("mu_inf",)`` for a permeability law) or ``(index, name)``.
+    """
     return tuple(kind[2:]) if law_axis(kind) is None else tuple(kind[3:])
 
 
-def law_kind_key(kind: tuple) -> tuple[str, int | None]:
-    """``(region, axis)`` of a ``"law"`` kind, as `LawRegion.key` gives it."""
+def law_kind_key(kind: tuple) -> tuple[str, int | None] | str:
+    """The key of a ``"law"`` or ``"mu_law"`` kind, as the law region gives it.
+
+    ``(region, axis)``, as `LawRegion.key` gives it, for a permittivity law;
+    the region, as `MuLawRegion.key` gives it, for a permeability law (a
+    scalar law has no axis).
+    """
+    if kind[0] == "mu_law":
+        return kind[1]
     return (kind[1], law_axis(kind))
 
 

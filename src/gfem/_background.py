@@ -16,7 +16,12 @@ import numpy as np
 
 from gfem._adjoint.solve_vjp import MODEL_VALUE_CHECKS
 from gfem._checks import is_traced, static_float
-from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._materials import (
+    Material,
+    MaterialField,
+    PermeabilityLaw,
+    PermittivityLaw,
+)
 from gfem._pytree import readonly, register_fields
 
 __all__ = [
@@ -45,6 +50,11 @@ def _layer(value: Any, k: int) -> Material:
         raise NotImplementedError(
             f"{head} has a permittivity law; the background stack's layers are "
             "constant. Give it the constant permittivity of the band."
+        )
+    if isinstance(value.mu_r, PermeabilityLaw):
+        raise NotImplementedError(
+            f"{head} has a permeability law (mu_r); the background stack's layers "
+            "are constant. Give it the constant permeability of the band."
         )
     if not value.isotropic:
         raise NotImplementedError(

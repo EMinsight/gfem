@@ -238,7 +238,7 @@ def _check_positive(model: Model, domain: _Conductors) -> None:
 #: The input families the conduction solve does not read (the background
 #: planes are read by incident fields alone).
 _UNREAD = frozenset(
-    {"background", "port offset", "thermal value", "law", "boundary", "port"}
+    {"background", "port offset", "thermal value", "law", "mu_law", "boundary", "port"}
 )
 
 

@@ -104,6 +104,8 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
             `jax.jit`, `jax.vmap` or `jax.grad`; close over the frequency.
         KeyError: ``name`` is not a point dipole of the result (a port, or
             not a source).
+        NotImplementedError: The dipole lies in a region whose ``mu_r`` is a
+            `gfem.PermeabilityLaw`.
         ValueError: ``name`` is an incident-field source, which has no
             emitted power, or a dipole of a ``Driven(source_fields=False)``
             solve, whose own field was not solved; or, on a model with
@@ -162,7 +164,12 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
             "the dipole on every plane, or solve the full device "
             "(model.replace(symmetry_planes=()))."
         )
-    material = model.materials[_region(model, source)]
+    from gfem._engine.coefficients import refuse_mu_law
+
+    region = _region(model, source)
+    material = model.materials[region]
+    # the bulk power reads mu at the dipole as one number per solve
+    refuse_mu_law(material, "gfem.purcell_factor", region)
     omega = 2 * math.pi * np.asarray(result.frequency)
     eps = material.eps_r
     if isinstance(eps, PermittivityLaw):  # real at the solve's frequencies

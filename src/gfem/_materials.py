@@ -7,7 +7,7 @@ import functools
 import itertools
 import warnings
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard
 
 import jax
 import jax.numpy as jnp
@@ -719,6 +719,8 @@ def _refuse_law_value(prop: _Property, value: Any, owner: str) -> None:
     """Raise if ``value``, a constant property's value, is a law or a term."""
     if not _is_law(value):
         return
+    if prop.name == "mu_r":
+        _refuse_mu_value(value, owner)
     if prop.name != "eps_r":
         raise ValueError(
             f"{owner}: {prop.name} cannot be a permittivity law or term; "
@@ -730,9 +732,52 @@ def _refuse_law_value(prop: _Property, value: Any, owner: str) -> None:
             "susceptibility rather than a permittivity. Give "
             f"eps_r=gfem.PermittivityLaw(eps_inf=..., terms=[{value!r}])."
         )
+    if isinstance(value, PermeabilityLaw):
+        raise TypeError(_wrong_law_message(owner, "eps_r", value))
     raise ValueError(
         f"{owner}: a permittivity law is not a constant value. Give "
         "gfem.Material(eps_r=<law>) (or three laws along `axes`) to a region."
+    )
+
+
+def _wrong_law_message(owner: str, prop: str, law: _DispersionLaw) -> str:
+    """The TypeError text for a law of the other kind given as ``prop``."""
+    if isinstance(law, PermittivityLaw):
+        return (
+            f"{owner}: {prop} is a PermittivityLaw, a permittivity; a "
+            "permeability law is a gfem.PermeabilityLaw. Give "
+            f"{prop}=gfem.PermeabilityLaw(mu_inf=law.eps_inf, terms=law.terms) "
+            "for this law."
+        )
+    return (
+        f"{owner}: {prop} is a PermeabilityLaw, a permeability; a permittivity "
+        "law is a gfem.PermittivityLaw. Give "
+        f"{prop}=gfem.PermittivityLaw(eps_inf=law.mu_inf, terms=law.terms) "
+        "for this law."
+    )
+
+
+def _refuse_mu_value(value: Any, owner: str) -> NoReturn:
+    """Raise for ``value`` as ``mu_r``: a law of another kind, a term or a tuple."""
+    if isinstance(value, PermittivityLaw):
+        raise TypeError(_wrong_law_message(owner, "mu_r", value))
+    if isinstance(value, _DispersionTerm):
+        raise TypeError(
+            f"{owner}: mu_r is a bare {type(value).__name__} term, a "
+            "susceptibility rather than a permeability. Give "
+            f"mu_r=gfem.PermeabilityLaw(mu_inf=..., terms=[{value!r}])."
+        )
+    if isinstance(value, PermeabilityLaw):
+        raise TypeError(
+            f"{owner}: a permeability law is not a constant value. Give "
+            "gfem.Material(mu_r=<law>) to a region."
+        )
+    holds = any(isinstance(v, PermeabilityLaw) for v in value)
+    raise ValueError(
+        f"{owner}: mu_r holds a "
+        f"{'permeability' if holds else 'permittivity'} law inside a "
+        "tuple or matrix; per-axis permeability laws are not supported; give "
+        "one law, mu_r=gfem.PermeabilityLaw(mu_inf=..., terms=[...])."
     )
 
 
@@ -956,7 +1001,9 @@ def _law_number(owner: str, name: str, value: Any, bound: str, unit: str) -> Any
     return x
 
 
-def _fitted_range(value: Any) -> tuple[float, float] | None:
+def _fitted_range(
+    value: Any, owner: str = "PermittivityLaw"
+) -> tuple[float, float] | None:
     r"""A checked fitted range: ``None``, or two floats in Hz.
 
     The two are :math:`(f_\mathrm{low}, f_\mathrm{high})` with
@@ -987,7 +1034,7 @@ def _fitted_range(value: Any) -> tuple[float, float] | None:
     lo, hi = numbers
     if not (np.isfinite(lo) and np.isfinite(hi) and 0 < lo < hi):
         raise ValueError(
-            f"PermittivityLaw: frequency_range=({lo!r}, {hi!r}) must be two "
+            f"{owner}: frequency_range=({lo!r}, {hi!r}) must be two "
             "finite frequencies in Hz with 0 < low < high."
         )
     return lo, hi
@@ -1199,8 +1246,60 @@ class DjordjevicSarkar(_DispersionTerm):
 _TERMS = (Drude, Lorentz, Debye, DjordjevicSarkar)
 
 
+class _DispersionLaw:
+    """The base of `PermittivityLaw` and `PermeabilityLaw`.
+
+    Shared: the high-frequency value plus terms, its checks and its call.
+
+    A subclass is a frozen keyword-only dataclass with the fields ``<high>``
+    (named by `_HIGH`), ``terms`` and ``frequency_range``; the pytree and
+    codec registrations are the subclass's own.
+    """
+
+    _HIGH: ClassVar[str]
+    #: "a permittivity": what a constant value of the law is, for a message.
+    _KIND: ClassVar[str]
+    #: ``eps_r``: the Material field holding a constant of this kind.
+    _FIELD: ClassVar[str]
+
+    terms: tuple[Drude | Lorentz | Debye | DjordjevicSarkar, ...]
+    frequency_range: tuple[float, float] | None
+
+    def _check_fields(self) -> None:
+        name = type(self).__name__
+        high = _law_number(name, self._HIGH, getattr(self, self._HIGH), ">", "")
+        object.__setattr__(self, self._HIGH, high)
+        try:
+            terms = tuple(self.terms)
+        except TypeError:
+            raise TypeError(
+                f"{name}: terms takes a list of terms, e.g. terms=[{self.terms!r}]."
+            ) from None
+        if not terms:
+            raise ValueError(
+                f"{name} needs at least one term; {self._KIND} that does not "
+                f"depend on frequency is {self._FIELD}=<number>."
+            )
+        for term in terms:
+            if not isinstance(term, _TERMS):
+                raise TypeError(
+                    f"{name}: each term must be a gfem.Drude, Lorentz, "
+                    f"Debye or DjordjevicSarkar, got {term!r}."
+                )
+        object.__setattr__(self, "terms", terms)
+        object.__setattr__(
+            self, "frequency_range", _fitted_range(self.frequency_range, name)
+        )
+
+    def _evaluate(self, frequency: Any) -> jax.Array:
+        f = jnp.asarray(frequency)
+        return getattr(self, self._HIGH) + sum(
+            (t(f) for t in self.terms), jnp.zeros(f.shape)
+        )
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True)
-class PermittivityLaw:
+class PermittivityLaw(_DispersionLaw):
     r"""A relative permittivity that depends on frequency: eps_inf plus terms.
 
     The value of `Material`'s ``eps_r`` for a dispersive material:
@@ -1261,33 +1360,16 @@ class PermittivityLaw:
             under a JAX transformation is refused: the range is static).
     """
 
+    _HIGH: ClassVar[str] = "eps_inf"
+    _KIND: ClassVar[str] = "a permittivity"
+    _FIELD: ClassVar[str] = "eps_r"
+
     eps_inf: float = 1.0
     terms: tuple[Drude | Lorentz | Debye | DjordjevicSarkar, ...]
     frequency_range: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
-        eps_inf = _law_number("PermittivityLaw", "eps_inf", self.eps_inf, ">", "")
-        object.__setattr__(self, "eps_inf", eps_inf)
-        try:
-            terms = tuple(self.terms)
-        except TypeError:
-            raise TypeError(
-                "PermittivityLaw: terms takes a list of terms, e.g. "
-                f"terms=[{self.terms!r}]."
-            ) from None
-        if not terms:
-            raise ValueError(
-                "PermittivityLaw needs at least one term; a permittivity that "
-                "does not depend on frequency is eps_r=<number>."
-            )
-        for term in terms:
-            if not isinstance(term, _TERMS):
-                raise TypeError(
-                    "PermittivityLaw: each term must be a gfem.Drude, Lorentz, "
-                    f"Debye or DjordjevicSarkar, got {term!r}."
-                )
-        object.__setattr__(self, "terms", terms)
-        object.__setattr__(self, "frequency_range", _fitted_range(self.frequency_range))
+        self._check_fields()
 
     def __call__(self, frequency: Any) -> jax.Array:
         """The complex relative permittivity at ``frequency``.
@@ -1303,8 +1385,7 @@ class PermittivityLaw:
             ValueError: A frequency is 0 and the law has a `Drude` term
                 (no static permittivity).
         """
-        f = jnp.asarray(frequency)
-        return self.eps_inf + sum((t(f) for t in self.terms), jnp.zeros(f.shape))
+        return self._evaluate(frequency)
 
     @classmethod
     def djordjevic_sarkar(
@@ -1449,6 +1530,91 @@ for _cls in _TERMS:
     register_fields(_cls, tuple(f.name for f in dataclasses.fields(_cls)))
 register_fields(PermittivityLaw, ("eps_inf", "terms"))
 
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class PermeabilityLaw(_DispersionLaw):
+    r"""A relative permeability that depends on frequency: mu_inf plus terms.
+
+    The value of `Material`'s ``mu_r`` for a dispersive magnetic material:
+
+    .. math::
+
+        \mu_r(f) = \mu_\infty + \sum \mathrm{term}(f)
+
+    with :math:`f` in Hz, under :math:`e^{+i\omega t}`, so a lossy law has
+    :math:`\mathrm{Im}\,\mu_r < 0`. It takes the same terms as
+    `PermittivityLaw` (`Drude`, `Lorentz`, `Debye`, `DjordjevicSarkar`), with
+    the same forms and passivity: a term's ``delta_eps`` is its strength in
+    the relative value it belongs to, here the permeability. Every term is
+    passive alone, so the law is passive at every real frequency.
+
+    A law is callable: ``law(f)`` is the complex relative permeability at
+    ``f`` (Hz, broadcast, complex accepted as the analytic continuation),
+    computed in `jax.numpy`. A law is a JAX pytree whose leaves are its
+    numbers, so `jax.grad` through a model reaches each parameter, in its
+    own units (per Hz for a frequency); in a `Material` its leaves are keyed
+    ``.mu_r``. The law is scalar: a permeability law per principal axis is
+    not supported.
+
+    Example:
+        A split-ring resonance, a Lorentz term on a background of 1::
+
+            ring = gfem.Material(
+                eps_r=2.0,
+                mu_r=gfem.PermeabilityLaw(
+                    mu_inf=1.0,
+                    terms=[
+                        gfem.Lorentz(
+                            delta_eps=0.5, resonance_frequency=10e9, damping=0.5e9
+                        )
+                    ],
+                ),
+            )
+
+    Attributes:
+        mu_inf: The high-frequency permeability, > 0.
+        terms: The dispersion terms, at least one, stored as a tuple.
+        frequency_range: The law's fitted range ``(low, high)`` in Hz, or
+            ``None`` (the default). Outside it the law stays passive but its
+            accuracy is unknown, so a solve that reads it there warns
+            `gfem.FittedRangeWarning` and runs on; ``law(f)`` itself stays
+            silent. It is static data, not a JAX leaf.
+
+    Raises:
+        ValueError: ``mu_inf`` is not a finite real number > 0, or ``terms``
+            is empty (a constant permeability is ``mu_r=<number>``), or
+            ``frequency_range`` is not finite with
+            :math:`0 < f_\mathrm{low} < f_\mathrm{high}`.
+        TypeError: An entry of ``terms`` is not a dispersion term, or
+            ``frequency_range`` is not two numbers.
+    """
+
+    _HIGH: ClassVar[str] = "mu_inf"
+    _KIND: ClassVar[str] = "a permeability"
+    _FIELD: ClassVar[str] = "mu_r"
+
+    mu_inf: float = 1.0
+    terms: tuple[Drude | Lorentz | Debye | DjordjevicSarkar, ...]
+    frequency_range: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        self._check_fields()
+
+    def __call__(self, frequency: Any) -> jax.Array:
+        """The complex relative permeability at ``frequency``.
+
+        Args:
+            frequency: Frequency in Hz: a number or an array (the result
+                broadcasts), real or complex (the analytic continuation).
+
+        Returns:
+            ``mu_inf + Σ term(frequency)``, complex128.
+        """
+        return self._evaluate(frequency)
+
+
+register_fields(PermeabilityLaw, ("mu_inf", "terms"))
+
 #: How close to an edge of a fitted range, relative, a frequency still counts
 #: as inside: it absorbs the rounding of a frequency computed as c / wavelength.
 #: There is no other margin, because each edge is the source's own.
@@ -1511,7 +1677,7 @@ def _no_density_attribute(self: Any) -> Any:
 
 def _is_law(value: Any) -> bool:
     """Whether ``value`` is a law or a term, or a sequence holding one."""
-    if isinstance(value, (PermittivityLaw, _DispersionTerm)):
+    if isinstance(value, (PermittivityLaw, PermeabilityLaw, _DispersionTerm)):
         return True
     return isinstance(value, (tuple, list)) and any(_is_law(v) for v in value)
 
@@ -1532,6 +1698,8 @@ def _law_entries(value: Any, owner: str) -> tuple[Any, ...]:
     for k, entry in enumerate(value):
         if isinstance(entry, PermittivityLaw):
             entries.append(entry)
+        elif isinstance(entry, PermeabilityLaw):
+            raise TypeError(_wrong_law_message(f"{owner}", f"eps_r[{k}]", entry))
         elif isinstance(entry, _DispersionTerm):
             raise TypeError(
                 f"{owner}: eps_r[{k}] is a bare {type(entry).__name__} term, a "
@@ -1559,6 +1727,9 @@ def _law_material_values(material: Material, owner: str) -> dict[str, Any]:
             raise ValueError(f"{owner}: {_LAW_AXES}.")
         values = {"eps_r": material.eps_r}
     for p in PROPERTIES[1:]:
+        if p.name == "mu_r" and isinstance(material.mu_r, PermeabilityLaw):
+            values["mu_r"] = material.mu_r
+            continue
         value = _material_value(p, getattr(material, p.name), owner)
         if p.may_be_tensor and isinstance(value, (tuple, np.ndarray)):
             raise ValueError(
@@ -1654,7 +1825,10 @@ class Material:
         eps_r: Relative permittivity: one value, three principal values
             along `axes`, a real symmetric 3x3 matrix in the global frame, or
             a `PermittivityLaw` (a dispersive material).
-        mu_r: Relative permeability, in the same forms as `eps_r`.
+        mu_r: Relative permeability, in the same forms as `eps_r` except a
+            law: a `PermeabilityLaw` (a dispersive magnetic material), one
+            scalar law, with any `eps_r`, `tan_delta` and `conductivity`
+            beside it.
         tan_delta: Dielectric loss tangent, >= 0, in the same forms as
             `eps_r` (an anisotropic material such as sapphire). Each principal
             value of the permittivity is then ``eps_r[k] (1 - i tan_delta[k])``.
@@ -1817,8 +1991,10 @@ class Material:
             beside a `PermittivityLaw`, a nonzero `tan_delta`, `axes`, or a
             tensor `mu_r` or `conductivity`; a tuple of laws that is not
             three entries, holds a matrix or a bare term, or sits beside a
-            `stiffness`; a law or term as `mu_r` (only
-            eps_r depends on frequency); a thermal property <= 0; a
+            `stiffness`; a `PermittivityLaw`, a bare term or a tuple or matrix
+            holding a law as `mu_r` (the permeability of a dispersive
+            material is a `PermeabilityLaw`, one law, not per axis); a
+            `PermeabilityLaw` as `eps_r`; a thermal property <= 0; a
             thermal property, `thermo_optic_coefficient` or `nonlinear_index`
             that is not one real number; a `two_photon_absorption` < 0; a
             semiconductor row that is not one real number, a density, lifetime
@@ -1931,8 +2107,14 @@ class Material:
         if isinstance(self.eps_r, PermittivityLaw) or _is_law_tuple(self.eps_r):
             _init_law(self, owner, tensor, photoelastic, solid)
             return
+        mu_law = self.mu_r if isinstance(self.mu_r, PermeabilityLaw) else None
+        # a permeability law is stored as is, beside the constant properties
+        # (which the frame checks below read): it stands in them as 1
         values = {
-            p.name: _material_value(p, getattr(self, p.name), owner) for p in PROPERTIES
+            p.name: 1.0
+            if p.name == "mu_r" and mu_law is not None
+            else _material_value(p, getattr(self, p.name), owner)
+            for p in PROPERTIES
         }
         crystal = (
             "electro_optic_tensor"
@@ -1957,6 +2139,8 @@ class Material:
         values, axes = _principal(values, self.axes, owner)
         for name, value in values.items():
             object.__setattr__(self, name, value)
+        if mu_law is not None:
+            object.__setattr__(self, "mu_r", mu_law)
         if axes is not None:
             object.__setattr__(self, "axes", _axes(axes, owner))
         _check_raman(self, owner)
@@ -2195,23 +2379,39 @@ def _check_crystal_frame(
 
 
 def _flatten_material_with_keys(m: Material) -> tuple[tuple, tuple]:
-    """A law material's only child is its law (or its tuple of laws).
+    """A law material's children are its laws (or its tuple of laws).
 
     A constant material's every field is static aux data, as when `Material`
     was registered static, so existing models keep their leaves. A tensor of
     laws is one child, the tuple of its entries with ``None`` (no leaf) where
     an entry is a number: the numbers sit in the aux data, and each law's
-    leaves are keyed ``eps_r[k]``.
+    leaves are keyed ``eps_r[k]``. A permeability law is a child ``mu_r``
+    after ``eps_r``; the aux then starts with ``("mu_r", <what eps_r gives>)``,
+    so a material without one keeps its aux and its leaves.
     """
+    kids: tuple[Any, ...] = ()
     if isinstance(m.eps_r, PermittivityLaw):
         kids = ((jax.tree_util.GetAttrKey("eps_r"), m.eps_r),)
-        return kids, (True, *(getattr(m, n) for n in _MATERIAL_STATICS))
-    if _is_law_tuple(m.eps_r):
+        eps_aux: Any = True
+    elif _is_law_tuple(m.eps_r):
         laws = tuple(e if isinstance(e, PermittivityLaw) else None for e in m.eps_r)
-        numbers = tuple(None if isinstance(e, PermittivityLaw) else e for e in m.eps_r)
+        eps_aux = tuple(None if isinstance(e, PermittivityLaw) else e for e in m.eps_r)
         kids = ((jax.tree_util.GetAttrKey("eps_r"), laws),)
-        return kids, (numbers, *(getattr(m, n) for n in _MATERIAL_STATICS))
-    return (), (False, *(getattr(m, n) for n in _MATERIAL_FIELDS))
+    else:
+        eps_aux = False
+    if isinstance(m.mu_r, PermeabilityLaw):
+        kids = (*kids, (jax.tree_util.GetAttrKey("mu_r"), m.mu_r))
+        static = _material_statics(eps_aux is not False, True)
+        return kids, (("mu_r", eps_aux), *(getattr(m, n) for n in static))
+    if eps_aux is False:
+        return (), (False, *(getattr(m, n) for n in _MATERIAL_FIELDS))
+    return kids, (eps_aux, *(getattr(m, n) for n in _MATERIAL_STATICS))
+
+
+def _material_statics(eps_law: bool, mu_law: bool) -> tuple[str, ...]:
+    """The `Material` fields that are aux data when the given ones are laws."""
+    dynamic = (*(("eps_r",) if eps_law else ()), *(("mu_r",) if mu_law else ()))
+    return tuple(n for n in _MATERIAL_FIELDS if n not in dynamic)
 
 
 def _flatten_material(m: Material) -> tuple[tuple, tuple]:
@@ -2222,9 +2422,16 @@ def _flatten_material(m: Material) -> tuple[tuple, tuple]:
 def _unflatten_material(aux: tuple, kids: Any) -> Material:
     m = object.__new__(Material)
     has_law, *statics = aux
-    names = _MATERIAL_STATICS if has_law is not False else _MATERIAL_FIELDS
+    mu_law = isinstance(has_law, tuple) and has_law[:1] == ("mu_r",)
+    if mu_law:
+        has_law = has_law[1]
+    names = _material_statics(has_law is not False, mu_law)
     for n, v in zip(names, statics, strict=True):
         object.__setattr__(m, n, v)
+    kids = tuple(kids)
+    if mu_law:
+        *kids, mu = kids
+        object.__setattr__(m, "mu_r", mu)
     if has_law is True:
         (law,) = kids
         object.__setattr__(m, "eps_r", law)
@@ -2407,6 +2614,8 @@ def check_field_values(materials: Mapping[str, Any]) -> None:
     for region, material in materials.items():
         if isinstance(material, Material):
             _check_laws(region, material.eps_r)
+            if isinstance(material.mu_r, PermeabilityLaw):
+                _check_law(region, material.mu_r)
         if not isinstance(material, MaterialField):
             continue
         for name in (*PROPERTY_NAMES, *_FIELD_TENSORS, "blend"):
@@ -2432,6 +2641,22 @@ def check_field_values(materials: Mapping[str, Any]) -> None:
                 ) from None
 
 
+def _refuse_mu_law_ends(owner: str, ends: dict[str, Material]) -> None:
+    """Raise `TypeError` for a material whose ``mu_r`` is a permeability law.
+
+    A field holds numbers per element: a law's value at a frequency is none.
+    """
+    for name, material in ends.items():
+        if isinstance(material.mu_r, PermeabilityLaw):
+            raise TypeError(
+                f"{owner}: the {name} material's mu_r is a PermeabilityLaw (a "
+                "permeability that depends on the frequency), which a "
+                "MaterialField has no value for. Assign the Material itself to "
+                "the region, or give mu_r as the number at the frequency of "
+                "interest."
+            )
+
+
 def _check_laws(region: str, eps_r: Any) -> None:
     """`_check_law` on a permittivity law, or on each law of a tensor of laws."""
     if isinstance(eps_r, PermittivityLaw):
@@ -2442,7 +2667,14 @@ def _check_laws(region: str, eps_r: Any) -> None:
                 _check_law(region, entry, k)
 
 
-def _check_law(region: str, law: PermittivityLaw, axis: int | None = None) -> None:
+def _law_noun(law: _DispersionLaw) -> str:
+    """``permittivity`` or ``permeability``, for a message."""
+    return "permeability" if isinstance(law, PermeabilityLaw) else "permittivity"
+
+
+def _check_law(
+    region: str, law: PermittivityLaw | PermeabilityLaw, axis: int | None = None
+) -> None:
     """Rerun a law's construction checks on its concrete values.
 
     A law built under a JAX transformation skipped them: each term and the
@@ -2456,7 +2688,7 @@ def _check_law(region: str, law: PermittivityLaw, axis: int | None = None) -> No
         dataclasses.replace(law, terms=terms)
     except ValueError as err:
         raise ValueError(
-            f"{err} ({where}; the permittivity law was computed under "
+            f"{err} ({where}; the {_law_noun(law)} law was computed under "
             "a JAX transformation, so it is checked at solve time. Keep its "
             "parameters in range, e.g. through a positive parametrization.)"
         ) from None
@@ -3252,6 +3484,7 @@ class MaterialField:
             penalty: The SIMP / RAMP penalty.
 
         Raises:
+            TypeError: An end's mu_r is a `PermeabilityLaw`.
             ValueError: Unknown scheme, two materials whose tensors have
                 different principal axes, or an anisotropic end under
                 ``"index"`` or beside a law; an end whose eps_r is a law per
@@ -3266,6 +3499,7 @@ class MaterialField:
                 `Material` region instead.
         """
         _refuse_tensor_laws("MaterialField.interpolate", {"void": void, "solid": solid})
+        _refuse_mu_law_ends("MaterialField.interpolate", {"void": void, "solid": solid})
         _check_kerr_ends(void, solid)
         _refuse_unblendable(void, solid)
         if scheme not in _ALL_SCHEMES:
@@ -3421,6 +3655,7 @@ class MaterialField:
             material: The material.
 
         Raises:
+            TypeError: The material's mu_r is a `PermeabilityLaw`.
             ValueError: The material's eps_r is a law per principal axis, or it
                 has a ``nonlinear_anisotropy`` or a
                 ``raman_spectrum`` or a ``mobility``, which a field does not
@@ -3428,6 +3663,9 @@ class MaterialField:
                 differentiable mobility.
         """
         _refuse_tensor_laws(
+            f"MaterialField.uniform (region {region!r})", {"given": material}
+        )
+        _refuse_mu_law_ends(
             f"MaterialField.uniform (region {region!r})", {"given": material}
         )
         for dropped in ("nonlinear_anisotropy", "raman_spectrum", "mobility"):

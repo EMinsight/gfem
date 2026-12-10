@@ -648,9 +648,14 @@ def _check_nonmagnetic(model: Model, setup: _Setup, port: str, caller: _Caller) 
     The magnetic moving-boundary term of a pair flips sign under the mirror
     that takes the pump to its counter-propagating twin, and is not assembled.
     """
+    # imported here: the coefficients module loads the engine, and importing
+    # gfem must not
+    from gfem._engine.coefficients import refuse_mu_law
+
     for region, rows in _region_rows(model.mesh, setup.tets).items():
         material = model.materials[region]
         pos = np.searchsorted(model.mesh.elements(region), setup.tets[rows])
+        refuse_mu_law(material, caller.owner, region)
         if isinstance(material, Material):
             mu = np.asarray(material.mu_r)
         else:

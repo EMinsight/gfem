@@ -331,6 +331,11 @@ class PiezoelectricRule:
                 "a permittivity law's parameters are not design inputs of a "
                 "Piezoelectric solve, which reads the law's static permittivity"
             )
+        if kind[0] == "mu_law":
+            return (
+                "a permeability law's parameters are not design inputs of a "
+                "Piezoelectric solve"
+            )
         return None
 
     def nondifferentiable_output(self, name: str) -> str:  # pragma: no cover

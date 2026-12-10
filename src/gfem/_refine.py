@@ -41,6 +41,7 @@ from gfem._materials import (
     PROPERTY_NAMES,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     _is_law_tuple,
 )
@@ -296,6 +297,11 @@ def _check_concrete(model: Model) -> None:
         for region, value in model.materials.items()
         if isinstance(value, Material)
         and (isinstance(value.eps_r, PermittivityLaw) or _is_law_tuple(value.eps_r))
+    ]
+    leaves += [
+        (f"materials[{region!r}] permeability law", value.mu_r)
+        for region, value in model.materials.items()
+        if isinstance(value, Material) and isinstance(value.mu_r, PermeabilityLaw)
     ]
     leaves += [
         (f"the fill of the {type(b).__name__} on {b.surface!r}", b.fill)

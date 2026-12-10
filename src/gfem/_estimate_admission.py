@@ -293,10 +293,16 @@ def _check_q_floor(
 
 
 def _refuse_blends(model: Model, where: str) -> None:
-    """Raise for a law blend or a law per axis: the estimators read neither."""
+    """Raise for a law blend, a law per axis or a permeability law: not read."""
     from gfem._engine import dispersion
+    from gfem._engine.coefficients import mu_law_message
 
     dispersion.refuse_blends(model, where)
+    for mu in dispersion.mu_law_regions(model):
+        # the estimators weigh each element by one mu, with no frequency
+        raise MeshRefinementUnsupportedError(
+            "permeability law", mu_law_message(where, mu.region)
+        )
     for lr in dispersion.law_regions(model):
         if lr.axis is not None:
             # the estimators weigh a law region by one scalar eps_inf and read

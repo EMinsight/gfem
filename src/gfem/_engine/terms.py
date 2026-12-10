@@ -85,6 +85,7 @@ from gfem._engine.coefficients import (
     element_axes,
     element_tensors,
     element_values,
+    mu_law_message,
     per_axis_elements,
     principal_values,
     surface_coefficient,
@@ -305,7 +306,11 @@ class Piece:
     stretch: StretchMetric | None = dataclasses.field(default=None, compare=False)
     probe: complex = _PROBE
     law: (
-        tuple[tuple[str, int | None], Callable[[complex], dict[tuple, complex]]] | None
+        tuple[
+            tuple[str, int | None] | str,
+            Callable[[complex], dict[tuple, complex]],
+        ]
+        | None
     ) = dataclasses.field(default=None, compare=False)
     points: str | None = None
     shape: Literal["surface"] | None = dataclasses.field(default=None, compare=False)
@@ -679,6 +684,76 @@ def susceptibility_pieces(
     return out
 
 
+def permeability_pieces(
+    model: Model,
+    built: EngineMesh,
+    order: int,
+    *,
+    elements: np.ndarray | None = None,
+    stretch: Stretch | None = None,
+) -> list[Piece]:
+    r"""One curl piece per permeability law region.
+
+    :math:`\theta(\omega) = 1/\mu(\omega) - 1/\mu_\infty`, with an analytic
+    :math:`d\theta/d\omega = -\mu'/\mu^2`; the coefficient is the region's
+    element indicator (its :math:`1/\mu_\infty` is in the curl-curl piece),
+    integrated against :math:`\nabla\times u \cdot \nabla\times v`. The piece
+    is probed at `_LAW_PROBE`. ``elements`` restricts the form as in
+    `pieces`. A layer's ``stretch`` gives the coefficient the same metric as
+    the curl-curl piece.
+
+    :math:`\theta` is infinite at a zero of :math:`\mu`:
+    `gfem._engine.dispersion.check_frequencies` keeps such a frequency out of
+    a sweep, and the probe is a complex frequency where :math:`\mu \ne 0`
+    for a lossy law and, for a lossless one, is not a zero but by accident.
+    """
+    scale = built.scale
+    metric = None if stretch is None else stretch_metric(stretch, "curl", scale)
+    tets = _bits(elements, built.cell_order, "tetrahedron", part=built.comm is not None)
+    dx = quadrature.dx(order, definedonelements=tets)
+
+    out = []
+    for mlr in dispersion.mu_law_regions(model):
+        values = mlr.mask.astype(float)
+        cf = coefficient(built, values)
+        region_metric = metric if _meets_layer(stretch, mlr.mask) else None
+        if region_metric is not None:
+            cf = region_metric.compose(cf)
+        law = mlr.law
+        mu_inf = float(law.mu_inf)
+
+        def theta(w: complex, law: Any = law, mu_inf: float = mu_inf) -> complex:
+            return 1 / dispersion.mu_at(law, w) - 1 / mu_inf
+
+        def d_theta(w: complex, law: Any = law) -> complex:
+            return -dispersion.d_susceptibility(law, w) / dispersion.mu_at(law, w) ** 2
+
+        def by_parameter(w: complex, law: Any = law) -> dict[tuple, complex]:
+            # the region's whole coefficient is 1/mu = 1/mu_inf + theta, and
+            # the curl-curl piece (1/mu_inf) has no law kind: this piece
+            # carries d(1/mu)/dp = -(dmu/dp)/mu^2 for every parameter,
+            # mu_inf included
+            mu = dispersion.mu_at(law, w)
+            return {p: -d / mu**2 for p, d in dispersion.d_mu(law, w).items()}
+
+        out.append(
+            Piece(
+                f"permeability {mlr.region}",
+                theta,
+                lambda u, v, cf=cf: (cf * ngs.curl(u)) * ngs.curl(v) * dx,
+                kind="curl",
+                coefficient=cf,
+                values=values,
+                stretch=region_metric,
+                frequency_class="nonpolynomial",
+                d_theta=d_theta,
+                probe=_LAW_PROBE,
+                law=(mlr.key, by_parameter),
+            )
+        )
+    return out
+
+
 def _law_name(lr: dispersion.LawRegion) -> str:
     """A law entry's piece name: its region, then ``axis k`` for a tensor of laws."""
     return lr.region if lr.axis is None else f"{lr.region} axis {lr.axis}"
@@ -879,7 +954,8 @@ def pieces(
     # derivatives by material property (lazy: a backward pass reads them)
     # a permittivity law keeps its eps_inf in the mass
     eps = dispersion.high_frequency_eps(model)
-    nu_values = _inverse(element_tensors(model, "mu_r"))
+    # a permeability law keeps its mu_inf here, as a permittivity law its eps_inf
+    nu_values = _inverse(dispersion.high_frequency_mu(model))
     nu = coefficient(built, nu_values)
     eps_cf = coefficient(built, eps)
     curl_metric = None if stretch is None else stretch_metric(stretch, "curl", scale)
@@ -898,7 +974,14 @@ def pieces(
             stretch=curl_metric,
             derivatives={
                 "mu_r": Derivative(
-                    lambda: -(element_values(model, "mu_r", per_axis=1.0) ** -2.0),
+                    # a law region has no mu_r leaf (its parameters are the
+                    # law's): the placeholder is never read there
+                    lambda: (
+                        -(
+                            element_values(model, "mu_r", per_axis=1.0, mu_law=1.0)
+                            ** -2.0
+                        )
+                    ),
                     holomorphic=True,
                     per_axis=Derivative(
                         lambda: -(principal_values(model, "mu_r") ** -2.0),
@@ -925,6 +1008,9 @@ def pieces(
         susceptibility_pieces(model, built, order, elements=elements, stretch=stretch)
     )
     out.extend(blend_pieces(model, built, order, elements=elements, stretch=stretch))
+    out.extend(
+        permeability_pieces(model, built, order, elements=elements, stretch=stretch)
+    )
     conductivity = conductivity_piece(
         model, built, order, elements=elements, stretch=stretch
     )
@@ -1033,7 +1119,7 @@ def absorbing_coefficients(
     e = np.real(
         element_values(model, "eps_r", per_axis=1.0, law=1.0) * (1.0 - 1j * tan)
     )
-    m = np.real(element_values(model, "mu_r", per_axis=1.0))
+    m = np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))
     values = np.stack([_absorbing(e, m, 1), _absorbing(e, m, 2)], axis=1)
     out = np.zeros((len(owner), 2))
     ok = owner >= 0
@@ -1049,7 +1135,7 @@ def absorbing_coefficients(
     if not tensor.any():
         return first, curl
     eps = _tensors(np.real(dispersion.high_frequency_eps(model)))
-    mu = _tensors(np.real(element_tensors(model, "mu_r")))
+    mu = _tensors(np.real(element_tensors(model, "mu_r", mu_law=1.0)))
     normals = _face_normals(mesh)
     y = first[:, None, None] * np.eye(3)
     for surface in surfaces:
@@ -1097,9 +1183,16 @@ def check_absorbing(model: Model, *, dispersive: bool = False) -> None:
             anisotropic element behind a face (`anisotropic_elements`);
             without ``dispersive``, an `Absorbing` surface has an element of
             a permittivity law's region behind a face (an absorbing boundary
-            on a dispersive region).
+            on a dispersive region); an `Absorbing` surface has a face on a
+            permeability-law region.
     """
     dispersion.refuse_tensor_absorbing(model)
+    # the admittance and the second-order term read mu_r as a number
+    for region, surfaces in dispersion.absorbing_surfaces(
+        model,
+        dispersion.mu_law_regions(model),  # ty: ignore[invalid-argument-type]
+    ).items():
+        raise NotImplementedError(mu_law_message(f"Absorbing {surfaces[0]!r}", region))
     if not dispersive:
         for region, surfaces in dispersion.absorbing_surfaces(model).items():
             raise NotImplementedError(
@@ -1206,7 +1299,9 @@ def _law_absorbing_pieces(
     """
     surfaces, second, owner = absorbing
     scale = built.scale
-    m = np.real(element_values(model, "mu_r", per_axis=1.0))[np.maximum(owner, 0)]
+    m = np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))[
+        np.maximum(owner, 0)
+    ]
     first_owner = _owned(model, surfaces, owner, faces)
     mesh = model.mesh
     on_second = np.isin(mesh.triangle_tags, [mesh.region(s).tag for s in second])
@@ -1370,7 +1465,7 @@ def absorbing_derivatives(
         e = np.real(
             element_values(model, "eps_r", per_axis=1.0, law=1.0) * _loss(model)
         )
-        return e, np.real(element_values(model, "mu_r", per_axis=1.0))
+        return e, np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))
 
     def by_e() -> np.ndarray:
         e, m = em()
@@ -1425,7 +1520,7 @@ def _absorbing_axis_derivatives(
         eps = principal_values(model, "eps_r")
         tan = np.real(principal_values(model, "tan_delta"))
         e = np.real(eps * (1.0 - 1j * tan))[behind]
-        m = np.real(principal_values(model, "mu_r"))[behind]
+        m = np.real(principal_values(model, "mu_r", mu_law=1.0))[behind]
         by_e, by_m = anisotropy.admittance_derivatives(
             e,
             m,
@@ -1744,7 +1839,7 @@ def wave_port_coefficients(model: Model, surface: str) -> np.ndarray:
     mesh = model.mesh
     owner = face_owner(model)
     on = mesh.triangle_tags == mesh.region(surface).tag
-    mu = element_tensors(model, "mu_r")
+    mu = element_tensors(model, "mu_r", mu_law=1.0)
     tensor = on & (owner >= 0) & anisotropic_elements(model)[np.maximum(owner, 0)]
     scalar = mu if mu.ndim == 1 else mu[:, 0, 0]
     values = np.zeros(len(owner), np.result_type(mu, float))

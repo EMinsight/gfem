@@ -403,7 +403,7 @@ class _Boundaries:
 
 #: The input families the thermal solve does not read (the background planes
 #: are read by incident fields alone).
-_UNREAD = frozenset({"background", "port offset", "law", "boundary", "port"})
+_UNREAD = frozenset({"background", "port offset", "law", "mu_law", "boundary", "port"})
 
 
 class ThermalRule:

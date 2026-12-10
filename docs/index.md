@@ -169,6 +169,7 @@ recipes/mesh-refinement
 recipes/perfectly-matched-layer
 recipes/anisotropic-materials
 recipes/dispersive-materials
+recipes/dispersive-permeability
 recipes/fit-measured-data
 ```
 

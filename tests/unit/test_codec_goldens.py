@@ -382,6 +382,11 @@ spec(
     {"range": {"frequency_range": (1e9, 1e10)}},
 )
 spec(
+    gfem.PermeabilityLaw,
+    {"mu_inf": 2.0, "terms": _TERMS[:2]},
+    {"range": {"frequency_range": (1e9, 1e10)}},
+)
+spec(
     gfem.Mobility,
     {"mu_max": (0.14, 0.045)},
     {"saturation": {"saturation_velocity": (1e5, 8e4)}},
@@ -1461,7 +1466,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 94
+    assert len(registered) == 95
 
 
 # Per class, the arguments left out of its encoding at their default.
@@ -1483,6 +1488,7 @@ OMITTED = {
     "Material": (*_MATERIAL_OMITTED, "raman_spectrum", "nonlinear_anisotropy"),
     "MaterialField": _MATERIAL_OMITTED,
     "PermittivityLaw": ("frequency_range",),
+    "PermeabilityLaw": ("frequency_range",),
     "WavePort": ("polarity", "allow_evanescent"),
     "Field": (
         "_reference_frequency",

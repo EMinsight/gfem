@@ -951,12 +951,16 @@ def outer_edges_conduct(section: PortSection) -> bool:
     )
 
 
-def _materials(model: Model, port: WavePort, tets: np.ndarray, frame: np.ndarray):
+def _materials(  # noqa: PLR0915 - one branch per kind of material
+    model: Model, port: WavePort, tets: np.ndarray, frame: np.ndarray
+):
     """Per-triangle material values in the port frame.
 
     Also whether each triangle's material is isotropic. A law triangle holds
     eps_inf.
     """
+    from gfem._engine.coefficients import refuse_mu_law
+
     mesh = model.mesh
     names = mesh._region_names()  # noqa: SLF001
     n = len(tets)
@@ -972,6 +976,8 @@ def _materials(model: Model, port: WavePort, tets: np.ndarray, frame: np.ndarray
         region = names[int(rtag)]
         rows = np.flatnonzero(region_of == rtag)
         material = model.materials[region]
+        # one place to lift: the section holds nu = 1/mu as numbers
+        refuse_mu_law(material, f"WavePort {port.name!r}'s section", region)
         if isinstance(material, Material):
             eps, eps_name = _permittivity(material)
             mu = principal_tensor(material.mu_r, material.axes).astype(complex)

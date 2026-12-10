@@ -121,7 +121,7 @@ def _name(key: Any) -> Any:
     return str(key)
 
 
-def input_kind(path: Sequence[Any], owner: str) -> tuple:
+def input_kind(path: Sequence[Any], owner: str) -> tuple:  # noqa: PLR0911
     """The kind of a model (``owner="model"``) or problem leaf from its path."""
     names = tuple(_name(k) for k in path)
     if owner == "problem":
@@ -135,6 +135,11 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:
         # the term's index and the parameter's name
         # a tensor of laws adds the principal axis (eps_r[k]...): an
         # ("axis", k) slot after the region
+        # a permeability law's leaf (mu_r.mu_inf, mu_r.terms[i].<name>) is
+        # a "mu_law" kind of its own family: region, then the same tail
+        if names[2:3] == ("mu_r",) and len(names) > 3:
+            rest = names[3:]
+            return ("mu_law", names[1], *(rest[1:] if rest[:1] == ("terms",) else rest))
         slot = names[3:4]
         axis = (("axis", slot[0]),) if slot and isinstance(slot[0], int) else ()
         rest = names[3 + len(axis) :]
@@ -169,10 +174,13 @@ def _describe(kind: tuple) -> str:  # noqa: PLR0911
         return hidden[kind]
     if kind[0] == "nodes":
         return "the mesh node coordinates (model.mesh.nodes)"
-    if kind[0] in ("material", "law"):
+    if kind[0] in ("material", "law", "mu_law"):
         tail = kind[2:]
         law = ""
-        if kind[0] == "law":
+        if kind[0] == "mu_law":
+            tail = tuple(law_parameter(kind))
+            law = ".mu_r" + (".terms" if len(tail) > 1 else "")
+        elif kind[0] == "law":
             axis = law_axis(kind)
             law = ".eps_r" if axis is None else f".eps_r[{axis}]"
             tail = tuple(law_parameter(kind))

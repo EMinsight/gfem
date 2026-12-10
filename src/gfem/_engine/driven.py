@@ -2986,7 +2986,7 @@ class DrivenRule:
             self._refuse_planes_on_floquet_faces(wanted)
         # the pairs carry the law pieces' dθ/dp only when a law parameter is
         # wanted, so a gradient beside a law computes and factors none of them
-        laws = wanted is None or any(k[0] == "law" for k in wanted)
+        laws = wanted is None or any(k[0] in ("law", "mu_law") for k in wanted)
         if self.adaptive:
             return self._backward_adaptive(
                 model, entry, cotangents, laws=laws, wanted=wanted

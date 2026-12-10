@@ -39,6 +39,7 @@ from gfem import _mpi, _pml
 from gfem._boundaries import PEC, PMC, Absorbing, Periodic, surfaces_of
 from gfem._checks import is_traced
 from gfem._engine import probe
+from gfem._engine.coefficients import refuse_mu_law
 from gfem._engine.domain import em_region
 from gfem._engine.driven import DrivenOperator, driven_operator, operator_terms
 from gfem._engine.power_flow import check_nodes, check_support
@@ -229,6 +230,7 @@ def _check_medium(model: Model, around: np.ndarray) -> None:
             # check again on the host. A gfem.MaterialField is refused here
             # whatever transformation traces it (the host kernel would fail)
             continue
+        refuse_mu_law(material, "The optical force", name)
         why = _not_plain(material)
         if why is not None:
             raise ValueError(

@@ -1612,6 +1612,8 @@ def _medium(
         NonDifferentiableError: A transverse-isotropic medium whose values
             are traced by JAX.
     """
+    from gfem._engine.coefficients import refuse_mu_law
+
     mesh = model.mesh
     volumes = mesh._region_names()  # noqa: SLF001
     regions = list(dict.fromkeys(volumes[int(t)] for t in mesh.tetrahedron_tags[tets]))
@@ -1625,6 +1627,9 @@ def _medium(
         )
     region = regions[0]
     material = model.materials[region]
+    # the order table reads one wave number per frequency, from a permittivity
+    # law at most: a permeability law would be read as its mu_inf
+    refuse_mu_law(material, lead, region)
     if isinstance(material, Material) and _is_law_tuple(material.eps_r):
         # the order table reads one law per frequency; a law per principal axis
         # has no single wave number for an order
@@ -2757,6 +2762,7 @@ def _indices(model: Model, surface: str, f: np.ndarray) -> list[np.ndarray]:
     """
     from gfem._checks import is_traced
     from gfem._engine import dispersion
+    from gfem._engine.coefficients import refuse_mu_law
     from gfem._engine.terms import face_owner
 
     mesh = model.mesh
@@ -2769,6 +2775,7 @@ def _indices(model: Model, surface: str, f: np.ndarray) -> list[np.ndarray]:
         material = model.materials.get(region)
         if material is None or is_traced(material):
             continue
+        refuse_mu_law(material, "the Floquet order table", region)
         if isinstance(material, MaterialField):
             if material.blend_ends is not None:
                 continue

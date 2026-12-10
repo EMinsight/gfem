@@ -166,6 +166,7 @@ class Driven2DRule(DrivenRule):
             raise ValueError(f"Unknown polarization {polarization!r}.")
         if is_traced(problem.frequency):
             raise frequency_unverified("a 2D model")
+        dispersion.refuse_mu_laws(model, "The 2D driven problem")
         self.problem = problem
         self.options = options
         self.comm = comm

@@ -81,7 +81,12 @@ from gfem._beam_coupling import beam_coupling
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import entry_refusal, refuse_entry
 from gfem._far_field import FarField, far_field
-from gfem._materials import Material, _is_law, field_principal_values
+from gfem._materials import (
+    Material,
+    PermeabilityLaw,
+    _is_law,
+    field_principal_values,
+)
 from gfem._multipoles import (
     CurrentMoments,
     Multipoles,
@@ -547,9 +552,14 @@ def _refuse_law_sides(
 
     Raises:
         ValueError: A law region has a tetrahedron on a side of ``surfaces``.
+        NotImplementedError: A region with a permeability law has one.
     """
+    from gfem._engine.coefficients import refuse_mu_law
+
     sides = geometry.sides[geometry.exists]
     for region, material in materials.items():
+        if np.isin(sides, mesh.elements(region)).any():
+            refuse_mu_law(material, "interface_participation", region)
         if not (isinstance(material, Material) and _is_law(material.eps_r)):
             continue
         if np.isin(sides, mesh.elements(region)).any():
@@ -626,7 +636,9 @@ def _media(
         position = np.full(len(mesh.tetrahedra), -1)
         position[members] = np.arange(len(members))
         inside = jnp.asarray((position[tets] >= 0) & exists)
-        if isinstance(material, Material) and _is_law(material.eps_r):
+        if isinstance(material, Material) and (
+            _is_law(material.eps_r) or isinstance(material.mu_r, PermeabilityLaw)
+        ):
             # on no measured side (`_refuse_law_sides`): never read
             continue
         if isinstance(material, Material):
