@@ -19,6 +19,7 @@ from gfem.plot._scene import SCENES, glyphs_at
 
 if TYPE_CHECKING:
     import pyvista
+    from matplotlib.collections import TriMesh
     from matplotlib.image import AxesImage
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
@@ -65,7 +66,9 @@ class _Loop(FuncAnimation):
 
 @overload
 def loop(
-    *artists: AxesImage | Line2D | Quiver, frames: int = 32, interval: float = 62.5
+    *artists: AxesImage | Line2D | Quiver | TriMesh,
+    frames: int = 32,
+    interval: float = 62.5,
 ) -> FuncAnimation: ...
 @overload
 def loop(

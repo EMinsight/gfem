@@ -246,7 +246,8 @@ def test_magnitude_phase_and_log_kinds(mesh):
     assert np.all(np.asarray(mag.get_array()) >= 0)
     ph = gfem.plot.field(field, ax=plt.figure().subplots(), kind="phase")
     # arg((1-2j) q) is arg(1-2j) or arg(1-2j) + pi: inside [-pi, pi]
-    assert np.all(np.abs(np.asarray(ph.get_array())) <= np.pi)
+    # (weak points are NaN, which the mask draws as the bad colour)
+    assert np.nanmax(np.abs(np.asarray(ph.get_array()))) <= np.pi
     # a quadratic spanning under 3 decades: the log scale is refused, as for samples
     with pytest.raises(ValueError, match="3 decades"):
         gfem.plot.field(field, ax=plt.figure().subplots(), kind="magnitude", log=True)
@@ -401,17 +402,30 @@ def test_a_symmetry_plane_doubles_the_triangles(mesh):
 
 
 def test_phase_map_draws_weak_points_as_nan(mesh):
-    field = _field(mesh)
+    _, fes, _ = fe_space(mesh, ("left", "right"), (), "h1", 1)
+    nodal = np.ones(fes.ndof)
+    nodal[0] = 0.0  # one node where the field vanishes: a weak, masked phase
+    field = gfem.Field(
+        coefficients=(1 - 2j) * nodal,
+        mesh=mesh,
+        quantity="Ez",
+        unit="V/m",
+        space="h1",
+        order=1,
+        support=("left", "right"),
+        omega=OMEGA,
+    )
     artist = gfem.plot.field(field, ax=plt.figure().subplots(), kind="phase")
     drawn = np.asarray(artist.get_array(), dtype=float)
-    points = field._sampled(True, 4)[0]
+    points = field._sampled(True, 2)[0]
     full = np.abs(np.asarray(field.at(points[:, :2])))
-    # the quadratic vanishes on a curve: some lattice point is weak, and every
-    # point that is far under the floor (a factor 10, far above round-off) is NaN
-    weak = full < 1e-3 * np.max(full) / 10
+    peak = np.max(full)
+    # the masking floor is 1e-2 of the peak; the node's value is 0 up to round-off
+    # (1e-16 of the peak), far under it, and points over 2e-2 of the peak are far over
+    weak = full < 1e-3 * peak
     assert np.any(weak)
     assert np.all(np.isnan(drawn[weak]))
-    assert np.all(np.isfinite(drawn[full > 1e-2 * np.max(full)]))
+    assert np.all(np.isfinite(drawn[full > 2e-2 * peak]))
 
 
 def test_loop_accepts_a_field_on_its_mesh(mesh, tmp_path):
@@ -423,7 +437,9 @@ def test_loop_accepts_a_field_on_its_mesh(mesh, tmp_path):
 def test_sample_keyword_guard_accepts_array_regions(mesh):
     sample = _sample(_field(mesh))
     with pytest.raises(ValueError, match="already chose its component and points"):
-        gfem.plot.field(sample, ax=plt.figure().subplots(), regions=np.array(["a"]))
+        gfem.plot.field(
+            sample, ax=plt.figure().subplots(), regions=np.array(["left", "right"])
+        )
 
 
 def test_scalar_with_component_z_says_drop_component(mesh):

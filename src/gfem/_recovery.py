@@ -125,7 +125,12 @@ def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int) -> Any:
     parts = [part for part in parts if part is not None]
     points, cells, _, cell_data = parts[0]
     for other in parts[1:]:
-        np.testing.assert_array_equal(other[0], points)
+        if other[0].shape != points.shape or not np.array_equal(other[0], points):
+            msg = (
+                "the components of a recovered field were sampled at different "
+                "points; this is a bug in gfem, please report it"
+            )
+            raise RuntimeError(msg)
     suffixes = ("_real", "_imag") if source.is_complex else ("",)
     point_data = {}
     for suffix in suffixes:

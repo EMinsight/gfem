@@ -35,19 +35,13 @@ if TYPE_CHECKING:
     from matplotlib.collections import TriMesh
 
 AXES = ("x", "y", "z")
-COMPONENTS = ("x", "y", "magnitude")
 
 
-def is_mesh_field(obj: Any) -> bool:
-    """Whether ``obj`` is a field that is drawn on its mesh, not a sample."""
-    return isinstance(obj, (Field, gfem.RecoveredField))
-
-
-def _subdivisions(subdivisions: Any, source: Field, order: int) -> int:
+def _subdivisions(subdivisions: Any, order: int) -> int:
     if subdivisions is None:
-        # two segments per polynomial degree; curved elements at least two
-        n = 2 * max(order, 1)
-        return max(n, 2) if source.mesh.curved else n
+        # two segments per polynomial degree (a curved element is already at
+        # least two: order 1 gives 2)
+        return 2 * max(order, 1)
     if (
         isinstance(subdivisions, (bool, np.bool_))
         or not isinstance(subdivisions, (int, np.integer))
@@ -79,14 +73,14 @@ def _check_component(source: Field, component: str | None) -> None:
     if component is not None and component not in (*AXES, "magnitude"):
         msg = f"component must be 'x', 'y', 'z', 'magnitude' or None, got {component!r}"
         raise ValueError(msg)
+    if component is not None and not vector:
+        msg = f"{source.quantity} is a scalar field; drop component="
+        raise ValueError(msg)
     if component == "z":
         msg = (
             "a 2D mesh's vector field has no z component (it is zero); "
             "pick 'x', 'y' or 'magnitude'"
         )
-        raise ValueError(msg)
-    if component is not None and not vector:
-        msg = f"{source.quantity} is a scalar field; drop component="
         raise ValueError(msg)
     if component is None and vector:
         msg = (
@@ -113,11 +107,17 @@ def _check(
     the drawn scalar is complex.
     """
     if source.mesh.dim != 2:
-        msg = (
-            "gfem.plot.field draws a field of a 2D mesh on its mesh; for a 3D mesh "
-            "sample a plane with gfem.sample and draw that, or use "
-            "gfem.plot.field3d"
-        )
+        if source is obj:
+            msg = (
+                "gfem.plot.field draws a field of a 2D mesh on its mesh; for a 3D "
+                "mesh sample a plane with gfem.sample and draw that, or use "
+                "gfem.plot.field3d"
+            )
+        else:
+            msg = (
+                "gfem.plot.field draws a recovered field of a 2D mesh on its "
+                "mesh; for a 3D mesh sample a plane with gfem.sample and draw that"
+            )
         raise TypeError(msg)
     source._refuse_export()  # noqa: SLF001
     if is_traced(source):
@@ -129,7 +129,7 @@ def _check(
         raise TypeError(msg)
     _check_component(source, component)
     names = _regions(source, regions)
-    n = _subdivisions(subdivisions, source, obj.order)
+    n = _subdivisions(subdivisions, obj.order)
     if "shading" in kwargs:
         msg = (
             "shading= is not a keyword of a field on its mesh (it is Gouraud-shaded "
@@ -194,6 +194,9 @@ def mesh_field(
     if found["norm"] == "log":
         label = _log_label(label)
     shown = _shown(values, drawn_kind, phase)
+    if np.ma.isMaskedArray(shown):
+        # tripcolor drops a mask: weak phases are drawn NaN (the bad colour)
+        shown = np.ma.filled(shown.astype(float), np.nan)
     if found["norm"] == "log":
         shown = np.maximum(shown, found["vmin"])  # below the span: the floor colour
     triangulation = Triangulation(points[:, 0], points[:, 1], cells)

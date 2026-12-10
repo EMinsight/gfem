@@ -6,7 +6,7 @@ import dataclasses
 import math
 import weakref
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
 from matplotlib import ticker
@@ -227,6 +227,10 @@ def _check_field(
     return kind, limits(sample.values, kind, log=log)
 
 
+@overload
+def field(sample: gfem.FieldSample, **kwargs: Any) -> AxesImage | Line2D: ...
+@overload
+def field(sample: Field | gfem.RecoveredField, **kwargs: Any) -> TriMesh: ...
 def field(
     sample: gfem.FieldSample | Field | gfem.RecoveredField,
     *,
@@ -337,7 +341,7 @@ def field(
             subdivisions=subdivisions,
             kwargs=kwargs,
         )
-    if (component, regions, subdivisions) != (None, None, None):
+    if any(v is not None for v in (component, regions, subdivisions)):
         _need_sample(sample, "field")
         msg = (
             "component, regions and subdivisions are for a field on its mesh; a "
