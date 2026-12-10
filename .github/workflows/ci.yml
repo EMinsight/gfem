@@ -465,25 +465,38 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.12", "3.14"]
         extra: [""]
-        include:
-        # CUDA extras exist only on Linux x86_64 and Windows (no-op on macOS).
-        - {os: ubuntu-latest, python: "3.12", extra: cuda12}
-        - {os: ubuntu-latest, python: "3.12", extra: cuda13}
-        - {os: windows-latest, python: "3.12", extra: cuda12}
-        - {os: windows-latest, python: "3.12", extra: cuda13}
-        # On macOS the extra installs nothing and a GPU request says so.
-        - {os: macos-latest, python: "3.12", extra: cuda12}
-        # MKL wheels exist only for Linux x86_64 and Windows (no-op on macOS).
-        - {os: ubuntu-latest, python: "3.12", extra: mkl}
-        - {os: windows-latest, python: "3.12", extra: mkl}
-        - {os: macos-latest, python: "3.12", extra: mkl}
-        # The MPI extra is Linux x86_64 only (no-op on macOS).
-        - {os: ubuntu-latest, python: "3.12", extra: mpi}
-        - {os: macos-latest, python: "3.12", extra: mpi}
-        # klujax, which SAX pulls in, is native on all three.
-        - {os: ubuntu-latest, python: "3.12", extra: sax}
-        - {os: macos-latest, python: "3.12", extra: sax}
-        - {os: windows-latest, python: "3.12", extra: sax}
+        # Hosted arm64 macOS runners are scarce (5 concurrent jobs per account,
+        # and machines that often fail to start), so outside the nightly run
+        # macOS gets only the base install on Python 3.12.
+        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || '[{"os":"macos-latest","python":"3.14"}]') }}
+        # CUDA extras exist only on Linux x86_64 and Windows; on macOS the extra
+        # installs nothing and a GPU request says so. MKL wheels exist only for
+        # Linux x86_64 and Windows, the MPI extra only for Linux x86_64 (both
+        # no-ops on macOS). klujax, which SAX pulls in, is native on all three.
+        # The macOS entries run nightly only (scarce runners, see above).
+        include: ${{ fromJSON(github.event_name == 'schedule' && '[
+          {"os":"ubuntu-latest","python":"3.12","extra":"cuda12"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"cuda13"},
+          {"os":"windows-latest","python":"3.12","extra":"cuda12"},
+          {"os":"windows-latest","python":"3.12","extra":"cuda13"},
+          {"os":"macos-latest","python":"3.12","extra":"cuda12"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"mkl"},
+          {"os":"windows-latest","python":"3.12","extra":"mkl"},
+          {"os":"macos-latest","python":"3.12","extra":"mkl"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"mpi"},
+          {"os":"macos-latest","python":"3.12","extra":"mpi"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"sax"},
+          {"os":"macos-latest","python":"3.12","extra":"sax"},
+          {"os":"windows-latest","python":"3.12","extra":"sax"}]' || '[
+          {"os":"ubuntu-latest","python":"3.12","extra":"cuda12"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"cuda13"},
+          {"os":"windows-latest","python":"3.12","extra":"cuda12"},
+          {"os":"windows-latest","python":"3.12","extra":"cuda13"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"mkl"},
+          {"os":"windows-latest","python":"3.12","extra":"mkl"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"mpi"},
+          {"os":"ubuntu-latest","python":"3.12","extra":"sax"},
+          {"os":"windows-latest","python":"3.12","extra":"sax"}]') }}
     defaults:
       run:
         shell: bash
@@ -542,6 +555,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.12", "3.14"]
+        # scarce arm64 macOS runners: macOS on Python 3.14 runs nightly only
+        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || '[{"os":"macos-latest","python":"3.14"}]') }}
     defaults:
       run:
         shell: bash
