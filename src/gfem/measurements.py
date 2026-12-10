@@ -35,6 +35,8 @@ result reloaded with `gfem.load_result`.
   at points, exact for the solved field.
 - `purcell_factor`: a point dipole's emitted power over its power in the
   unbounded material at its position.
+- `bulk_power`: the power of a point dipole in the unbounded lossless
+  material, the divisor of a dipole array's per-cell emitted power.
 - `far_field`: the far-field amplitude of a port, dipole or incident-field
   column on a grid of directions, with the IEEE 145 radiation outputs
   (`FarField`).
@@ -86,7 +88,7 @@ from gfem._multipoles import (
     current_moments,
     multipoles,
 )
-from gfem._purcell import purcell_factor
+from gfem._purcell import bulk_power, purcell_factor
 from gfem._pytree import register_fields
 from gfem._symmetry import (
     describe,
@@ -119,6 +121,7 @@ __all__ = [
     "Multipoles",
     "OpticalForce",
     "beam_coupling",
+    "bulk_power",
     "characteristic_impedance",
     "cross_sections",
     "current_moments",

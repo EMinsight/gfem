@@ -98,7 +98,9 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
             emitted power, or a dipole of a ``Driven(source_fields=False)``
             solve, whose own field was not solved; or, on a model with
             symmetry planes (`gfem.SymmetryPlane`), a dipole that is off one of
-            them (the message names the planes).
+            them (the message names the planes), or a model with periodic
+            pairs (`gfem.Periodic`): the dipole stands for an array, whose
+            per-cell power is the array factor, not a Purcell factor.
     """
     require_fixed_frequency(result.s.frequency, "purcell_factor")
     sources = result.sources
@@ -127,6 +129,17 @@ def purcell_factor(result: DrivenResult, name: str, *, model: Model) -> jax.Arra
     result._refuse_unsolved_source(  # noqa: SLF001
         name, "so it has no emitted power and no Purcell factor", remedy="them"
     )
+    if model._periodic:  # noqa: SLF001
+        pairs = ", ".join(p.label for p in model._periodic)  # noqa: SLF001
+        raise ValueError(
+            f"The dipole {name!r} sits on a Bloch cell ({pairs}): it stands for "
+            "an array of dipoles, and its emitted power is the array's, per cell. "
+            "The density-of-states reading of the Purcell factor is a single "
+            "emitter's, so there is no Purcell factor here. The array factor is "
+            "emitted_power / gfem.bulk_power(dipole, omega, eps_r=..., mu_r=...); "
+            "its average over the Brillouin zone is the single emitter's Purcell "
+            "factor."
+        )
     off = planes_off(model, source.position)
     if off:
         planes = " and ".join(describe(p, model.mesh) for p in off)

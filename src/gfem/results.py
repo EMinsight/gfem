@@ -2961,7 +2961,11 @@ class DrivenResult:
             mesh that places the same point in one element: the components of
             the load normal to the plane jump across element faces, and that
             element's antisymmetric part radiates too. The difference is a
-            discretization error that vanishes with refinement.
+            discretization error that vanishes with refinement. On a Bloch
+            cell (`gfem.Periodic` pairs) it is the power per cell of the
+            phased array of the source: each Floquet order's
+            :math:`|b|^2` of `port_wave` is that order's share, and a
+            dipole's array factor is ``emitted_power / gfem.bulk_power``.
         modelled_orders: ``(surface, orders)`` of each Floquet surface: the
             diffraction orders that the solve modelled behind it, sorted as
             `gfem.Model.propagating_orders` sorts them. Behind an absorbing
