@@ -25,6 +25,9 @@ import gfem
 from gfem import _mpi
 from gfem._linalg import coarse
 
+# The fake ranks here reach refusals past the MPI-build check, on every platform.
+pytestmark = pytest.mark.usefixtures("ngsolve_with_mpi")
+
 TASK_VARIABLES = ("OMPI_COMM_WORLD_SIZE", "SLURM_STEP_NUM_TASKS", "PMI_SIZE")
 TESTS = Path(__file__).resolve().parents[1]
 
