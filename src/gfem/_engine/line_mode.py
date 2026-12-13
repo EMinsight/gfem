@@ -259,6 +259,20 @@ class LineModeSpace:
                 "Give the region constant ends, or solve the Ez polarization "
                 '(PortMode(..., polarization="Ez")).'
             )
+        if polarization == "Hz":
+            for g, (region, _field) in enumerate(section.grids):
+                ends = section.grid_ends(g)
+                if any(n == "conductivity" and (a or b) for n, a, b in ends.others):
+                    raise NotImplementedError(
+                        f"WavePort {section.port.name!r}: region {region!r} beside "
+                        "the port's line is a layer-grid design with a "
+                        "conductivity, so its permittivity depends on the "
+                        "frequency point by point, which an Hz line port does not "
+                        "take (the Hz mode reads the inverse permittivity, which "
+                        "the conductivity does not make affine). Give the region "
+                        "a gfem.Material, or solve the Ez polarization "
+                        '(PortMode(..., polarization="Ez")).'
+                    )
         self.section = section
         self.order = order
         self.polarization = polarization
@@ -306,6 +320,15 @@ class LineModeSpace:
             self.mesh, order=self.order, complex=True
         )
         self._per_cell = irs.ndof // n_el
+        n_rule = len(
+            ngs.IntegrationRule(ngs.ET.SEGM, quadrature.degree(self.order)).points
+        )
+        if irs.ndof != n_el * n_rule:  # pragma: no cover - guards NGSolve's layout
+            raise RuntimeError(
+                "the rule space does not hold one degree of freedom per point of "
+                f"the pinned rule ({irs.ndof} dofs for {n_el} elements of "
+                f"{n_rule} points)."
+            )
         gf = ngs.GridFunction(irs)
         gf.Set(ngs.x)
         t = np.array(gf.vec.FV().NumPy())

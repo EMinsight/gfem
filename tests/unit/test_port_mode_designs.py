@@ -893,6 +893,22 @@ def test_an_hz_line_port_refuses_a_law_end_layer_grid(slab):
         dc.slab_modes(dc.slab_model(field, slab), dc.SLAB_FREQUENCY, "Hz")
 
 
+def test_an_hz_line_port_refuses_a_conductive_layer_grid_and_ez_reads_it(slab):
+    # sigma = 5e4 S/m on both ends: the Hz mode would drop it silently
+    metal = gfem.Material(eps_r=dc.SLAB_B, conductivity=5e4)
+    field = dc.grid_field(slab, metal, metal, 0.5)
+    model = dc.slab_model(field, slab)
+    with pytest.raises(
+        NotImplementedError, match=r"region 'core'.*conductivity.*Hz line port.*Ez"
+    ):
+        dc.slab_modes(model, dc.SLAB_FREQUENCY, "Hz")
+    # Ez keeps the loss: the grid equals the uniform conductive material
+    got = dc.slab_modes(model, LINE_F)
+    want = dc.slab_modes(dc.slab_model(metal, slab), LINE_F)
+    assert _relative(got.gamma, want.gamma).max() <= LINE_RTOL
+    assert np.all(np.imag(got.gamma) != 0)
+
+
 def test_an_absorbing_end_on_a_layer_grid_raises(slab):
     # the line's ends are in the cladding: put the grid there
     field = dc.grid_field(
