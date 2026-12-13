@@ -222,7 +222,8 @@ def solve(
         DistributedUnsupportedError: On several ranks, this solve has no
             distributed path; ``feature`` names what, the message the remedy.
         SolverUnavailableError: Launched on several ranks without a usable
-            mpi4py and MPI (Open MPI with NGSolve's PyPI wheel).
+            mpi4py and MPI (Open MPI with NGSolve's PyPI wheel), or with an
+            NGSolve built without MPI.
         RuntimeError: On several ranks, the ranks hold different inputs;
             the message names one.
         RegionNotFoundError: The problem names a region the mesh lacks.

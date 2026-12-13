@@ -1,5 +1,6 @@
 """Fixtures shared by the unit tests of one family."""
 
+import importlib
 import os
 
 import docs_pages as dp
@@ -19,6 +20,17 @@ def _documentation_files_from_the_repository():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(data, "_checkout", dp.repo_checkout)
         yield
+
+
+@pytest.fixture
+def ngsolve_with_mpi(monkeypatch):
+    """Make the installed NGSolve report an MPI build.
+
+    Tests that fake several ranks to reach a later refusal pin this, so the
+    macOS and Windows wheels (built without MPI) do not stop them earlier.
+    """
+    config = importlib.import_module("netgen.config")
+    monkeypatch.setattr(config, "USE_MPI", True, raising=False)
 
 
 @pytest.fixture(scope="module", params=("lines", "meshed"))

@@ -637,7 +637,7 @@ def test_error_estimate_refuses_an_order_1_result(coax, estimator, options):
     assert caught.value.feature == "order 1"
 
 
-@pytest.mark.usefixtures("no_solve")
+@pytest.mark.usefixtures("no_solve", "ngsolve_with_mpi")
 def test_more_than_one_rank_raises_before_any_solve(coax, monkeypatch):
     class Stub:
         rank = 0

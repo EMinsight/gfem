@@ -525,8 +525,9 @@ class SolverUnavailableError(RuntimeError):
 
     Also raised when a solve is launched on several ranks and cannot use them:
     mpi4py or an MPI library cannot be loaded, the launcher did not start MPI
-    (``srun --mpi=none``), or the MPI is not Open MPI while NGSolve reaches
-    MPI through the PyPI wheel's run-time wrapper.
+    (``srun --mpi=none``), NGSolve is built without MPI, or the MPI is not
+    Open MPI while NGSolve reaches MPI through the PyPI wheel's run-time
+    wrapper.
     """
 
 

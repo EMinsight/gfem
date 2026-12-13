@@ -281,6 +281,20 @@ def ngsolve_wraps_mpi() -> bool:
     return not definitions or "NG_MPI_WRAPPER" in definitions.split(";")
 
 
+def ngsolve_has_mpi() -> bool:
+    """Whether NGSolve is built with MPI at all.
+
+    The PyPI wheels for macOS and Windows are built with ``USE_MPI=OFF``: they
+    cannot split a mesh over ranks whatever MPI mpi4py runs on. A build that
+    does not report the flag counts as having MPI, so the vendor rule decides.
+    """
+    try:
+        config = importlib.import_module("netgen.config")
+    except ImportError:
+        return True
+    return bool(getattr(config, "USE_MPI", True))
+
+
 def resolve_comm(comm: Any = None) -> Any:
     """The communicator a solve runs on; ``None`` is the one-process path.
 
@@ -289,6 +303,7 @@ def resolve_comm(comm: Any = None) -> Any:
     those are silent copies nobody asked for, and ``COMM_SELF`` asks for them by
     name. With ``None`` the launcher decides: at one task mpi4py is not imported,
     above one the solve is on the world communicator or raises. Above size 1 an
+    NGSolve built without MPI is refused (`ngsolve_has_mpi`); an
     NGSolve on the run-time MPI wrapper passes on Open MPI only, because the
     wrapper gives silently wrong numbers on the MPICH ABI (`ngsolve_wraps_mpi`);
     an NGSolve built against its MPI passes on any vendor. The abort hook is
@@ -300,8 +315,8 @@ def resolve_comm(comm: Any = None) -> Any:
     Raises:
         TypeError: ``comm`` is not a communicator.
         SolverUnavailableError: mpi4py or an MPI library cannot be loaded, the
-            launcher did not start MPI, or NGSolve uses the MPI wrapper and the
-            MPI is not Open MPI.
+            launcher did not start MPI, NGSolve is built without MPI, or
+            NGSolve uses the MPI wrapper and the MPI is not Open MPI.
     """
     if comm is None:
         tasks = launched_tasks()
@@ -323,6 +338,14 @@ def resolve_comm(comm: Any = None) -> Any:
             return None
     mpi = _load_mpi()
     vendor = mpi.get_vendor()[0]
+    if not ngsolve_has_mpi():
+        raise SolverUnavailableError(
+            "A solve above one rank needs an NGSolve built with MPI, but this "
+            "NGSolve is built without MPI (the PyPI wheels for macOS and "
+            "Windows are). Use NGSolve's Linux PyPI wheel with Open MPI as "
+            f"{RECIPE} describes, the gfem conda channel's MPI builds, or pass "
+            "comm=MPI.COMM_SELF for independent one-process copies."
+        )
     if vendor != "Open MPI" and ngsolve_wraps_mpi():
         raise SolverUnavailableError(
             f"A solve above one rank needs Open MPI with this NGSolve, but mpi4py "

@@ -25,6 +25,9 @@ import gfem
 from gfem import _mpi
 from gfem._linalg import coarse
 
+# The fake ranks here reach refusals past the MPI-build check, on every platform.
+pytestmark = pytest.mark.usefixtures("ngsolve_with_mpi")
+
 TASK_VARIABLES = ("OMPI_COMM_WORLD_SIZE", "SLURM_STEP_NUM_TASKS", "PMI_SIZE")
 TESTS = Path(__file__).resolve().parents[1]
 
@@ -176,11 +179,18 @@ WHEEL = "NETGEN_PYTHON;NG_PYTHON;PARALLEL;NG_MPI_WRAPPER"
 DIRECT = "NETGEN_PYTHON;NG_PYTHON;PARALLEL"
 
 
-def netgen_built(monkeypatch, definitions: str | None) -> None:
-    """Make ``netgen.config`` report ngcore's compile definitions; None: no field."""
+def netgen_built(
+    monkeypatch, definitions: str | None, use_mpi: bool | None = None
+) -> None:
+    """Make ``netgen.config`` report ngcore's compile definitions and USE_MPI.
+
+    ``None`` leaves the field out, as a build that does not report it.
+    """
     config = types.ModuleType("netgen.config")
     if definitions is not None:
         config.ngcore_compile_definitions = definitions
+    if use_mpi is not None:
+        config.USE_MPI = use_mpi
     monkeypatch.setitem(sys.modules, "netgen.config", config)
 
 
@@ -213,6 +223,41 @@ def test_an_unknown_ngsolve_build_counts_as_the_wrapper(definitions, monkeypatch
     use_mpi(monkeypatch, fake_mpi("MPICH"))
     with pytest.raises(gfem.SolverUnavailableError, match="MPICH"):
         _mpi.resolve_comm(Stub(2))
+
+
+@pytest.mark.parametrize("vendor", ["MPICH", "Intel MPI", "Open MPI"])
+@pytest.mark.parametrize("definitions", [WHEEL, DIRECT], ids=["wrapper", "direct"])
+def test_an_ngsolve_built_without_mpi_is_refused_above_one_rank(
+    vendor, definitions, monkeypatch
+):
+    netgen_built(monkeypatch, definitions, use_mpi=False)
+    use_mpi(monkeypatch, fake_mpi(vendor))
+    with pytest.raises(
+        gfem.SolverUnavailableError, match=r"built without MPI.*COMM_SELF"
+    ):
+        _mpi.resolve_comm(Stub(2))
+
+
+def test_an_ngsolve_built_without_mpi_is_refused_on_the_launched_world(monkeypatch):
+    netgen_built(monkeypatch, WHEEL, use_mpi=False)
+    use_mpi(monkeypatch, fake_mpi("Open MPI"))
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
+    with pytest.raises(gfem.SolverUnavailableError, match="built without MPI"):
+        _mpi.resolve_comm(None)
+
+
+@pytest.mark.parametrize("vendor", ["MPICH", "Open MPI"])
+def test_an_ngsolve_built_with_mpi_passes_as_before(vendor, monkeypatch):
+    netgen_built(monkeypatch, DIRECT, use_mpi=True)
+    use_mpi(monkeypatch, fake_mpi(vendor))
+    comm = Stub(2)
+    assert _mpi.resolve_comm(comm) is comm
+
+
+def test_an_ngsolve_without_mpi_is_not_refused_on_one_rank(monkeypatch):
+    netgen_built(monkeypatch, WHEEL, use_mpi=False)
+    use_mpi(monkeypatch, fake_mpi("Open MPI"))
+    assert _mpi.resolve_comm(Stub(1)) is None
 
 
 @pytest.mark.skipif(
