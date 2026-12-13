@@ -205,7 +205,7 @@ def test_an_absorbing_edge_beside_a_face_blend_raises():
     field = dc.blend(dc.uniform(mesh, 0.5), dc.LORENTZ_A, dc.LORENTZ_B)
     model = dc.guide_model(field, mesh, boundaries=[gfem.Absorbing("walls")])
     with pytest.raises(
-        NotImplementedError, match=r"Absorbing 'walls'.*region 'air'.*blend"
+        NotImplementedError, match=r"Absorbing surface 'walls'.*region 'air'.*blend"
     ):
         dc.modes(model, F)
 
@@ -231,7 +231,7 @@ def test_a_layer_grid_refuses_the_port_mode(tmp_path):
         boundaries=[gfem.PEC("side")],
         ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
     )
-    with pytest.raises(NotImplementedError, match=r"region 'core1'.*layer-grid"):
+    with pytest.raises(NotImplementedError, match=r"Region 'core1'.*layer-grid"):
         gfem.solve(
             model,
             gfem.PortMode("p1", lp.FREQUENCY, polarization="Ez"),

@@ -79,13 +79,14 @@ def blend(rho, void, solid, scheme: str = "linear") -> gfem.MaterialField:
 
 
 def face_elements(mesh) -> np.ndarray:
-    """``(n_air,)`` whether each ``air`` element touches the plane z = 0 (``port1``)."""
+    """``(n_air,)`` whether each ``air`` element has a face on z = 0 (``port1``)."""
     nodes = np.asarray(mesh.nodes)
     elements = np.asarray(mesh.volume_elements)[mesh.elements("air")]
     z = nodes[elements][:, :, 2]
-    # a tetrahedron on the face has three nodes on the plane; the mesh is
-    # 6 mm deep, so 1e-6 of the depth separates the plane from the interior
-    return z.min(axis=1) <= 1e-6 * np.ptp(nodes[:, 2])
+    # a tetrahedron has a face on the plane when three of its nodes lie on it;
+    # the mesh is 6 mm deep, so 1e-6 of the depth separates the plane from the
+    # interior
+    return (z <= 1e-6 * np.ptp(nodes[:, 2])).sum(axis=1) >= 3
 
 
 def modes(model, frequencies, *, port: str = "p1") -> gfem.PortModeResult:
