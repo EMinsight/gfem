@@ -510,3 +510,112 @@ def test_the_heat_of_a_blend_on_an_adaptive_field_is_the_uniform_one(mesh):
     assert np.linalg.norm(np.asarray(ga) - np.asarray(gu)) <= 1e-7 * np.linalg.norm(
         np.asarray(gu)
     )
+
+
+# --- the closed form the overlaps read ---------------------------------------------
+
+_LOSSY_LORENTZ = gfem.PermittivityLaw(
+    eps_inf=2.5,
+    terms=[gfem.Lorentz(delta_eps=1.5, resonance_frequency=30 * GHZ, damping=2 * GHZ)],
+)
+_PLAIN_LORENTZ = gfem.PermittivityLaw(
+    eps_inf=2.0,
+    terms=[gfem.Lorentz(delta_eps=2.0, resonance_frequency=40 * GHZ, damping=0.0)],
+)
+#: A constant end carries its loss as eps (1 - i tan_delta).
+_LOSSY_CONSTANT = complex(3.0 * (1 - 0.05j))
+_END_PAIRS = {
+    "law/law": (_PLAIN_LORENTZ, _LOSSY_LORENTZ),
+    "law/const": (_PLAIN_LORENTZ, 4.0 + 0j),
+    "const/lossy": (2.0 + 0j, _LOSSY_CONSTANT),
+}
+_FREQUENCIES = np.array([5 * GHZ, 8 * GHZ, 12 * GHZ])
+_DENSITIES = np.array([0.0, 0.1, 0.35, 0.5, 0.8, 1.0])
+
+
+def _ends(pair, scheme):
+    from gfem._materials import Blend
+
+    void, solid = _END_PAIRS[pair]
+    return Blend(void=void, solid=solid, scheme=scheme, penalty=3.0)
+
+
+def _driven_pieces(ends, rho, frequency):
+    r"""The driven operator's split: ``mass + sum_p c_p chi_p`` and its slope in rho."""
+    from gfem._engine import dispersion
+
+    region = dispersion.BlendRegion(
+        "core", ends, np.ones(len(rho), bool), np.asarray(rho, dtype=float)
+    )
+    mass, d_mass = dispersion.blend_mass(region)
+    omega = 2 * np.pi * frequency
+    value = mass.astype(complex)
+    slope = d_mass.astype(complex)
+    for part in dispersion.blend_parts(region):
+        value = value + part.c * part.chi(omega)
+        slope = slope + part.dc * part.chi(omega)
+    return value, slope
+
+
+@pytest.mark.parametrize("scheme", ["linear", "simp", "ramp", "index"])
+@pytest.mark.parametrize("pair", list(_END_PAIRS))
+def test_the_closed_form_blend_permittivity_is_the_driven_pieces_sum(pair, scheme):
+    from gfem._materials import _blend_permittivity
+
+    ends = _ends(pair, scheme)
+    got = np.asarray(_blend_permittivity(ends, jnp.asarray(_DENSITIES), _FREQUENCIES))
+    assert got.shape == (len(_FREQUENCIES), len(_DENSITIES))
+    for k, f in enumerate(_FREQUENCIES):
+        want, _ = _driven_pieces(ends, _DENSITIES, f)
+        # both sum a handful of O(1..10) terms (one sqrt, one division per
+        # term): round-off is a few 1e-16 relative, the gate 1e-12 leaves
+        # three orders of margin
+        np.testing.assert_allclose(got[k], want, rtol=1e-12, atol=1e-13)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "simp", "ramp", "index"])
+def test_the_closed_form_blend_permittivity_of_constant_ends_is_the_numpy_one(scheme):
+    from gfem._engine import points
+    from gfem._materials import _blend_permittivity
+
+    ends = _ends("const/lossy", scheme)
+    got = np.asarray(_blend_permittivity(ends, jnp.asarray(_DENSITIES), _FREQUENCIES))
+    want, _ = points.constant_permittivity(ends, _DENSITIES)
+    # a constant end does not depend on the frequency: every row is the same
+    # NumPy value, up to a few ulp of round-off (gate 1e-12)
+    for row in got:
+        np.testing.assert_allclose(row, want, rtol=1e-12, atol=1e-13)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "simp", "ramp", "index"])
+@pytest.mark.parametrize("pair", list(_END_PAIRS))
+def test_the_closed_form_blend_slope_is_the_driven_pieces_slope(pair, scheme):
+    from gfem._materials import _blend_permittivity
+
+    ends = _ends(pair, scheme)
+    rho = jnp.asarray(_DENSITIES)
+    for f in _FREQUENCIES:
+        _, want = _driven_pieces(ends, _DENSITIES, f)
+
+        def part(rho, f=f, take=jnp.real):
+            return jnp.sum(take(_blend_permittivity(ends, rho, np.array([f]))))
+
+        # the sum over elements has the per-element slope as its gradient
+        # (each eps depends on its own rho only)
+        got = np.asarray(jax.grad(part)(rho)) + 1j * np.asarray(
+            jax.grad(lambda r, f=f: part(r, f, jnp.imag))(rho)
+        )
+        # same operations up to round-off as the value (a few 1e-16 relative)
+        # plus one more product by the weight's slope: gate 1e-11
+        np.testing.assert_allclose(got, want, rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "simp", "ramp", "index"])
+def test_the_jax_blend_weight_is_the_numpy_weight(scheme):
+    from gfem._materials import _blend_weight
+
+    ends = _ends("law/const", scheme)
+    got = np.asarray(_blend_weight(ends, jnp.asarray(_DENSITIES)))
+    # rho for the index scheme; the schemes' powers and quotients differ
+    # between NumPy and XLA by a few ulp only
+    np.testing.assert_allclose(got, ends.weight(_DENSITIES), rtol=1e-13, atol=1e-15)

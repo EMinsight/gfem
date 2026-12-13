@@ -2913,6 +2913,57 @@ class Blend:
         )
 
 
+def _blend_weight(ends: Blend, rho: jax.Array) -> jax.Array:
+    r"""The weight :math:`w(\rho)` of a blend, traceable in the density.
+
+    :math:`\rho` itself under ``"index"``, where the other properties blend
+    linearly in it.
+    """
+    if ends.scheme == "index":
+        return rho
+    return _SCHEMES[ends.scheme](rho, ends.penalty)
+
+
+def _end_permittivity(
+    end: PermittivityLaw | complex, frequency: jax.Array
+) -> jax.Array:
+    """One end of a blend at each frequency: its law, or its constant value."""
+    if isinstance(end, PermittivityLaw):
+        return jnp.asarray(end(frequency))
+    return jnp.full(frequency.shape, complex(end))
+
+
+def _blend_permittivity(ends: Blend, rho: jax.Array, frequency: Any) -> jax.Array:
+    r"""The relative permittivity of a blend at each frequency and density.
+
+    Each end is evaluated once per frequency; then
+    :math:`\varepsilon_a + w(\rho)(\varepsilon_b - \varepsilon_a)`, or
+    :math:`((1-\rho)N_a + \rho N_b)^2` under ``"index"``, with
+    :math:`N = \sqrt{\varepsilon}` on the branch :math:`\mathrm{Im}\,N \le 0`.
+    The density may be traced; the ends are fixed. It is the closed form of
+    what the driven operator assembles from its frequency pieces, which
+    cannot take a traced density.
+
+    Args:
+        ends: The fixed ends and scheme.
+        rho: The density, shape ``(n,)``.
+        frequency: The frequencies in Hz, shape ``(m,)``.
+
+    Returns:
+        Complex, shape ``(m, n)``.
+    """
+    f = jnp.asarray(frequency, dtype=float)
+    rho = jnp.asarray(rho)[None, :]
+    a = _end_permittivity(ends.void, f)[:, None]
+    b = _end_permittivity(ends.solid, f)[:, None]
+    if ends.scheme == "index":
+        na, nb = jnp.sqrt(a), jnp.sqrt(b)
+        na = jnp.where(jnp.imag(na) > 0, -na, na)
+        nb = jnp.where(jnp.imag(nb) > 0, -nb, nb)
+        return ((1 - rho) * na + rho * nb) ** 2
+    return a + _blend_weight(ends, rho) * (b - a)
+
+
 def _blend_end(material: Material, which: str) -> PermittivityLaw | complex:
     """One end of a blend: its law, or its constant lossy permittivity.
 
