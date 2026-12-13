@@ -272,7 +272,7 @@ class LineSection:
         """Poles of the law-end grids' ends, and Re eps <= 0 at their samples."""
         from gfem._port_section import check_blend_frequencies
 
-        grids = tuple(self.grids[g] for g in self.law_grids)
+        grids = tuple((self.grids[g][0], self.grid_ends(g)) for g in self.law_grids)
         index = np.full(len(self.eps), -1, np.int64)
         for k, g in enumerate(self.law_grids):
             index[np.asarray(self.grid_index) == g] = k
