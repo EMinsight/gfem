@@ -60,7 +60,9 @@ def guide_model(
         boundaries=[gfem.PEC("walls")] if boundaries is None else boundaries,
         ports=[
             gfem.WavePort(
-                name, wave_ports[name], voltage_path=voltage_path if name == "p1" else None
+                name,
+                wave_ports[name],
+                voltage_path=voltage_path if name == "p1" else None,
             )
             for name in ports
         ],

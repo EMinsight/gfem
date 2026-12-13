@@ -23,10 +23,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants
+from finite_differences import assert_gradient_matches, unit_directions
 
 import gfem
-from finite_differences import assert_gradient_matches, unit_directions
+from gfem._engine import cache, wave_ports
+from gfem._engine.driven import DrivenRule
 from gfem._port_section import port_section
+from gfem.shape import boundary_morph
 
 C0 = scipy.constants.c
 F = (9 * dc.GHZ, 10.5 * dc.GHZ, 12 * dc.GHZ)
@@ -362,9 +365,13 @@ def test_the_series_of_a_blend_part_is_its_scalar_to_third_order():
 
 # --- the density gradient ---------------------------------------------------------
 
-#: The voltage path of the guide's face: wall to wall across the narrow side,
-#: inside the elements (off a mesh edge, 9.1 mm from the side wall).
-PATH = ((9.1e-3, 0.0, 0.0), (9.1e-3, 10.16e-3, 0.0))
+#: The voltage path of the guide's face: wall to wall across the narrow side at
+#: x = 7 mm. Z_PV is a path integral of the mode's field, smooth in the mesh
+#: only while the path crosses no element corner as the mesh moves: x = 9.1 mm
+#: and 16 mm do (the difference of Z_PV along a wall displacement breaks at the
+#: first step), 7 mm does not (the four differences of a probe along a
+#: direction agree to 1e-3 relative, a smooth function).
+PATH = ((7.0e-3, 0.0, 0.0), (7.0e-3, 10.16e-3, 0.0))
 #: Points on the face (m), inside its elements, where the field is read.
 POINTS = np.array([[9.1e-3, 3.3e-3, 0.0], [14.2e-3, 6.1e-3, 0.0]])
 #: The mode's backward error, tight so the differences see the gradient.
@@ -407,9 +414,9 @@ def test_the_density_gradient_of_a_face_blend_matches_differences(scheme, freque
     rng = np.random.default_rng(3)
     # directions on the face's elements: the others are read by no mode
     directions = []
-    for d in unit_directions(rng, rho.shape, 3):
-        d = d * face
-        directions.append(d / np.linalg.norm(d))
+    for full in unit_directions(rng, rho.shape, 3):
+        on_face = full * face
+        directions.append(on_face / np.linalg.norm(on_face))
     grad = np.asarray(jax.grad(objective)(rho))
     assert np.abs(grad[face]).max() > 0
     # the elements behind the face are not read: an exact zero
@@ -420,6 +427,145 @@ def test_the_density_gradient_of_a_face_blend_matches_differences(scheme, freque
     # ends' permittivities differ by about 2, the guide is far from cutoff),
     # so the truncation h^4 J^(5) / 30 is below 1e-8 J'; the round-off is
     # the mode's backward error 1e-12 times 1.5 / h, 2e-10 relative to J,
-    # and J' along a unit direction is about 1e-1 J, so about 2e-9 relative.
-    # The default gate of 1e-6 bounds both with margin.
-    assert_gradient_matches(objective, rho, directions, step=1e-2, grad=grad)
+    # and J' along a unit direction is about 1e-1 J, so about 2e-9 relative
+    # at most. Measured: 2e-11 to 6e-12 for h from 2.5e-3 to 2e-2, flat in h,
+    # so round-off, not truncation. The gate 1e-8 is that bound with a margin
+    # of 5, and 30 times the measured error.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-8, grad=grad)
+
+
+# --- the node and the bend gradients beside a blend ---------------------------------
+
+#: The guide's width (m): its x = A side wall is the moving one.
+WIDTH = 22.86e-3
+
+
+def test_the_node_gradient_beside_a_face_blend_matches_differences():
+    mesh = dc.guide_mesh()
+    field = dc.blend(dc.random_density(mesh), dc.LORENTZ_A, dc.LORENTZ_B, "index")
+    model = dc.guide_model(field, mesh, voltage_path=PATH, ports=("p1", "p2"))
+    # the side wall moves, the ports' faces slide along it
+    morph = boundary_morph(
+        model,
+        "walls",
+        where=lambda x: x[:, 0] > WIDTH - 1e-9,
+        sliding_ports=("p1", "p2"),
+    )
+    f0 = (10 * dc.GHZ,)
+    problem = gfem.PortMode("p1", f0)
+
+    def objective(t):
+        result = gfem.solve(model.replace(mesh=morph(t)), problem, options=TIGHT)
+        k0 = 2 * math.pi * f0[0] / C0
+        return (result.gamma[0] / k0).imag + result.Z_PV[0].real / 100.0
+
+    t = jnp.zeros(morph.n_params)
+    rng = np.random.default_rng(4)
+    # Fourth-order difference at h = 2e-5 m of the wall's total displacement
+    # (a unit direction over the wall's nodes): 9e-4 of the guide's width, so
+    # the truncation (h/A)^4 J^(5)/J' is below 1e-12 for an objective of the
+    # width's scale, and the round-off is the mode's backward error 1e-12
+    # times 1.5 / (h/A) = 1.7e-9 relative to J, against J' ~ J by a
+    # directional derivative of order one: 2e-9 at most, and the gate 1e-8
+    # keeps a margin of 5 over it.
+    assert_gradient_matches(
+        objective, t, unit_directions(rng, t.shape, 3), step=2e-5, rel=1e-8
+    )
+
+
+def test_the_bend_radius_gradient_beside_a_blend_matches_differences():
+    mesh = dc.guide_mesh()
+    field = dc.blend(dc.random_density(mesh), dc.LORENTZ_A, dc.LORENTZ_B, "linear")
+    model = dc.guide_model(field, mesh)
+    f0 = 10 * dc.GHZ
+    radius = 30e-3
+
+    def objective(r):
+        bend = gfem.Bend(r, outward="+x", at=(WIDTH / 2, 0.0, 0.0))
+        problem = gfem.PortMode("p1", (f0,), bend=bend)
+        return jnp.imag(gfem.solve(model, problem, options=TIGHT).gamma[0])
+
+    # the step is 1e-3 of the distance from the bend's axis to the nearest
+    # wall (30 mm - 11.43 mm): the truncation (h/rho)^4 is 1e-12 and the
+    # round-off 1.5 * eps * |gamma| / (h |f'|), with gamma 4.4e2, f' of order
+    # gamma / rho and the mode's backward error eps = 1e-12, is 1e-7 at most.
+    # Measured 5e-12 to 7e-11 for h from 5e-6 to 5e-5 m: the gate 1e-8 sits
+    # 100 times over it, and the bound above is its worst case.
+    rho = radius - WIDTH / 2
+    assert_gradient_matches(
+        objective, jnp.asarray(radius), [1.0], step=1e-3 * rho, rel=1e-8
+    )
+
+
+# --- the driven problem on the same blend ------------------------------------------
+
+
+def test_a_driven_s_gradient_with_a_blend_on_the_measuring_face_matches_differences():
+    mesh = dc.guide_mesh()
+    problem = gfem.Driven(frequency=np.array([9 * dc.GHZ, 11 * dc.GHZ]))
+
+    def objective(p):
+        field = dc.blend(p, dc.LORENTZ_A, dc.LORENTZ_B, "index")
+        model = dc.guide_model(field, mesh, ports=("p1", "p2"))
+        s = gfem.solve(model, problem, options=TIGHT).s.values
+        return jnp.sum(jnp.abs(s) ** 2) + jnp.sum(jnp.real((0.3 - 0.7j) * s))
+
+    rho = jnp.asarray(dc.random_density(mesh))
+    rng = np.random.default_rng(6)
+    # One direct solve of the 3D system: backward error ~1e-14 times its
+    # condition number (~1e3), so a relative noise of 1e-11 in each sample,
+    # times 1.5 / h = 150 at h = 1e-2, and J' about 1e-1 J along a unit
+    # direction: 2e-8 at most, measured 3e-10 (flat for h from 5e-3 to 5e-2).
+    # The gate 1e-7 is the bound with a margin of 5.
+    assert_gradient_matches(
+        objective, rho, unit_directions(rng, rho.shape, 3), step=1e-2, rel=1e-7
+    )
+
+
+# --- the kept port couplings follow the density -----------------------------------
+
+
+def test_kept_ports_rebuild_when_the_blend_density_changes(monkeypatch):
+    mesh = dc.guide_mesh()
+    face = dc.face_elements(mesh)
+    sweeps = []
+    real = wave_ports.swept_once
+
+    def spy(*args, **kwargs):
+        sweeps.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(wave_ports, "swept_once", spy)
+    cache._DISCRETIZATIONS.clear()
+    base = dc.random_density(mesh)
+    problem = gfem.Driven(frequency=np.array([10 * dc.GHZ]))
+
+    def kept(rho):
+        field = dc.blend(rho, dc.LORENTZ_A, dc.LORENTZ_B, "linear")
+        model = dc.guide_model(field, mesh, ports=("p1", "p2"))
+        rule = DrivenRule(model, problem, dc.OPTIONS)
+        rule.system(model)
+        return cache.cached(rule.operator(model).built).ports
+
+    first = kept(base)
+    n = len(sweeps)
+    assert n == 2  # one port mode sweep per wave port surface
+    assert kept(base) is first
+    assert len(sweeps) == n
+    # a density off both faces is read by no port mode: the couplings stay
+    # (the elements behind port2's face are that port's own: keep the density
+    # of every element with a face on either port plane)
+    nodes = np.asarray(mesh.nodes)
+    tets = np.asarray(mesh.volume_elements)[mesh.elements("air")]
+    z = nodes[tets][:, :, 2]
+    touching = ((z <= 1e-9).sum(axis=1) >= 3) | ((z >= z.max() - 1e-9).sum(axis=1) >= 3)
+    interior = base.copy()
+    interior[~touching] = 0.3
+    assert kept(interior) is first
+    assert len(sweeps) == n
+    # a density on port1's face changes its section: both couplings rebuild
+    moved = base.copy()
+    moved[face] = np.clip(moved[face] + 0.1, 0.0, 1.0)
+    second = kept(moved)
+    assert second is not first
+    assert len(sweeps) == 2 * n

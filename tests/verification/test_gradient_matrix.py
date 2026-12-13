@@ -966,6 +966,8 @@ def _port_mode_cells() -> list[Cell]:
         Cell("port_mode", "mu_law", "direct"),
         Cell("port_mode", "eps_r", "direct", variant="mu_beside"),
         Cell("port_mode", "nodes", "direct", variant="mu"),
+        # a density blend with a permittivity-law end on the face
+        Cell("port_mode", "blend", "direct"),
         # the sheet's fill and the Impedance's R, L, C beside the face
         Cell("port_mode", "fill", "direct", variant="conductor"),
         Cell("port_mode", "fill", "direct", variant="impedance"),
@@ -5241,7 +5243,37 @@ def _port_mode_pml_nodes(
     )
 
 
+def _port_mode_blend(d: Designs, cell: Cell, options, seed: int) -> Case:  # noqa: ARG001
+    """Gamma, Z_PV and the field of p1 in the density of a blend with a law end.
+
+    The lower layer blends a constant dielectric and `COVER_LAW` (the index
+    scheme: its cross part is the one with a square root) by a density in
+    [0.2, 0.8].
+    """
+    options = _port_mode_tight(options)
+    mesh = d.wave_mesh
+    problem = gfem.PortMode("p1", PORT_MODE_FREQUENCIES)
+    rng = np.random.default_rng(seed)
+    rho = jnp.asarray(rng.uniform(0.2, 0.8, len(mesh.elements("lo"))))
+
+    def objective(p):
+        field = gfem.MaterialField.interpolate(
+            p, gfem.Material(eps_r=3.5), gfem.Material(eps_r=COVER_LAW), scheme="index"
+        )
+        result = gfem.solve(port_mode_line(mesh, field), problem, options=options)
+        return port_mode_functional(result, PORT_MODE_FREQUENCIES)
+
+    return Case(
+        objective,
+        rho,
+        rng,
+        step=STEPS["blend"],
+        taylor=PORT_MODE_TAYLOR["eps_r"],
+    )
+
+
 PORT_MODE_BUILDERS = {
+    ("port_mode", "blend"): _port_mode_blend,
     ("port_mode", "nodes"): _port_mode_nodes,
     **{
         ("port_mode", name): _port_mode_lower

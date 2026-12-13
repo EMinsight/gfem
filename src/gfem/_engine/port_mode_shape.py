@@ -255,7 +255,10 @@ class ShapeForm:
                 # eps does
                 stretched = (
                     item.input[0] in ("eps", "sigma", "nu")
-                    or (item.input[0] == "law" and "law_tt" in self.space._coef)  # noqa: SLF001
+                    or (
+                        item.input[0] in ("law", "blend")
+                        and "law_tt" in self.space._coef  # noqa: SLF001
+                    )
                     or (item.input[0] == "mu_law" and "mu_law_tt" in self.space._coef)  # noqa: SLF001
                 )
                 self.add_value(

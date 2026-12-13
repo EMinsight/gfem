@@ -344,7 +344,7 @@ class PortModeRule:
     physics = "em"
     form = "port mode"
     #: Material properties the port mode problem reads.
-    reads = frozenset({"eps_r", "mu_r", "tan_delta", "conductivity"})
+    reads = frozenset({"eps_r", "mu_r", "tan_delta", "conductivity", "blend"})
     #: The outputs a cotangent may reach.
     differentiable_outputs = frozenset({"gamma", "Z_PV", "field"})
     #: An output's refusal reads the wanted inputs (`nondifferentiable_output`).
@@ -761,7 +761,7 @@ class PortModeRule:
                 stretch=p.stretch,
             )
             for p in (*pieces, *latent)
-            if p.name in keep
+            if p.name in keep or (model.mesh.dim == 3 and p.name.startswith("blend "))
         ]
 
     def lumped_terms(self, model: Model) -> list:

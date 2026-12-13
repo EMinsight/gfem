@@ -135,6 +135,10 @@ class SectionCotangents:
             index.
         impedance: By ``(group, name)``: the cotangent of the weight of an
             `Impedance` group's resistance, inductance or capacitance.
+        blend: By ``(blend, part)`` (an entry of ``section.blends`` and a
+            susceptibility part name of it): ``(n_tri,)`` the cotangent of the
+            part's coefficient :math:`c_p` on each triangle, zero off the
+            blend's region.
     """
 
     eps_tt: np.ndarray
@@ -150,6 +154,7 @@ class SectionCotangents:
     absorbing_law: dict[int, complex]
     absorbing_mu_law: dict[int, complex]
     impedance: dict[tuple[int, str], complex]
+    blend: dict[tuple[int, str], np.ndarray]
 
     @classmethod
     def zeros(cls, section: PortSection) -> SectionCotangents:
@@ -170,6 +175,11 @@ class SectionCotangents:
             absorbing_law={},
             absorbing_mu_law={},
             impedance={},
+            blend={
+                (b, part.name): np.zeros(n, complex)
+                for b, parts in enumerate(section.blend_parts)
+                for part in parts
+            },
         )
 
     def add(self, other: SectionCotangents) -> None:
@@ -306,6 +316,10 @@ class SectionKernel:
         theta = self.theta
         inside, absorbing = _law_slots(space)
         mu_edges = _mu_law_slots(space)
+        blends = _blend_slots(space)
+        on = {
+            b: np.asarray(section.blend_index) == b for b in range(len(section.blends))
+        }
         for q, x, lam in pairs:
             left, right = self._fields(q), self._fields(x)
             m = self._material_integrals(left, right)
@@ -315,6 +329,12 @@ class SectionKernel:
             out.eps_nn += -lam * theta[1] * m["value_nn"]
             out.sigma_tt += theta[2] * m["value_tt"]
             out.sigma_nn += -lam * theta[2] * m["value_nn"]
+            for (b, name), slot in blends.items():
+                # the part's coefficient c_p scales eps's blocks like the
+                # pencil's own metric: a scalar times the identity in the
+                # tangential block, so the moment is the trace
+                value = np.trace(m["value_tt"], axis1=1, axis2=2) - lam * m["value_nn"]
+                out.blend[b, name] += theta[slot] * np.where(on[b], value, 0.0)
             slots = scalar_cotangents(space.pencil, lam, q, x)
             for g, slot in inside.items():
                 out.law[g] += slots[slot]
@@ -447,8 +467,9 @@ class BendDerivative:
             side: [[] for _ in range(n)] for side in ("A", "B")
         }
         for item in space.form_items:
-            # a law's susceptibility carries the bend's metric as eps does
-            if item.input[0] not in ("eps", "sigma", "nu", "law", "mu_law"):
+            # a law's or a blend part's susceptibility carries the bend's metric
+            # as eps does
+            if item.input[0] not in ("eps", "sigma", "nu", "law", "mu_law", "blend"):
                 continue
             moved = dataclasses.replace(item, coefficient=item.coefficient.Diff(u))
             forms[item.side][item.slot].append(space._integrand(moved))  # noqa: SLF001
@@ -515,6 +536,15 @@ def _law_slots(space: PortModeSpace) -> tuple[dict[int, int], dict[int, int]]:
         elif item.input[0] == "absorbing_law" and item.side == "A":
             absorbing[item.input[1]] = item.slot
     return inside, absorbing
+
+
+def _blend_slots(space: PortModeSpace) -> dict[tuple[int, str], int]:
+    """The pencil slot of each blend part, by ``(blend, part name)``."""
+    return {
+        (item.input[1], item.input[2]): item.slot
+        for item in space.form_items
+        if item.input[0] == "blend" and item.side == "A"
+    }
 
 
 def _mu_law_slots(space: PortModeSpace) -> dict[int, int]:
@@ -622,6 +652,12 @@ def integrated(
         keep = used & (owners[tri] >= 0)
         np.add.at(absorbing, owners[tri][keep], (cot.y_tau + cot.y_n)[keep])
     values["absorbing"] = absorbing
+    # a blend part's coefficient is a scalar per triangle: its cotangent adds
+    # to the owner as it is, under the term the driven operator names it by
+    for (b, name), c in cot.blend.items():
+        piece = np.zeros(n_tets, complex)
+        np.add.at(piece, owners[on], c[on])
+        values[f"blend {section.blends[b][0]} {name}"] = piece
     return Integrated(values=values, moments=moments)
 
 
