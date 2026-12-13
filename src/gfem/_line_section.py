@@ -17,6 +17,7 @@ import numpy as np
 
 from gfem import _symmetry
 from gfem._boundaries import WavePort, offset_free
+from gfem._checks import is_traced
 from gfem._domain import physics_of
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._temperature_law import refuse_temperature_law
@@ -385,13 +386,71 @@ def _end_kinds(model: Model, port: WavePort, nodes: np.ndarray) -> tuple[str, st
 _PORT_PROPERTIES = ("eps_r", "mu_r", "tan_delta", "conductivity")
 
 
+def _exact(value: object) -> str:
+    """A string that holds ``value`` bit for bit.
+
+    Floats and complex numbers through ``float.hex`` (the repr of a float is
+    shortest-round-trip, but that of an array rounds), arrays through their
+    dtype, shape and bytes, dataclasses and containers through their parts.
+    """
+    if isinstance(value, (bool, int, str, type(None))):
+        return repr(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value).hex()
+    if isinstance(value, (complex, np.complexfloating)):
+        z = complex(value)  # type: ignore[arg-type]
+        return f"{float(z.real).hex()}{float(z.imag).hex()}j"
+    if isinstance(value, (tuple, list)):
+        return "(" + ",".join(map(_exact, value)) + ")"
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        parts = (
+            f"{f.name}={_exact(getattr(value, f.name))}"
+            for f in dataclasses.fields(value)
+        )
+        return f"{type(value).__name__}({','.join(parts)})"
+    array = np.asarray(value)
+    if array.dtype == object:  # pragma: no cover - a type the ends do not hold
+        raise TypeError(f"_exact: no exact key for a {type(value).__name__}.")
+    data = np.ascontiguousarray(array).tobytes().hex()
+    return f"{array.dtype.str}{array.shape}{data}"
+
+
+def blend_key_parts(material: MaterialField, pos: np.ndarray) -> tuple[str, ...]:
+    """What a blend adds to a section key: its ends and the density it reads.
+
+    The ends (both permittivities, the scheme, the penalty, the other
+    properties and a layer grid's geometry) bit for bit, then the density: its
+    values at the section's elements ``pos`` (positions in the region) for a
+    density per element, the whole pixel array for a layer grid (its pixels
+    are sampled at the quadrature points of every element it covers). A
+    density that differs on those elements gives another key; one that differs
+    elsewhere does not. Empty for a field that is not a blend.
+
+    Raises:
+        TypeError: The density is traced: it has no value to key on.
+    """
+    ends = material.blend_ends
+    if ends is None:
+        return ()
+    if is_traced(material.blend):
+        raise TypeError(
+            "port section key: a traced blend density has no key; build the "
+            "section uncached."
+        )
+    rho = np.asarray(material.blend, float)
+    if ends.pixels is None and rho.ndim == 1:
+        rho = rho[pos]
+    return ("blend", _exact(ends), _exact(rho))
+
+
 def line_section_key(model: Model, port: WavePort) -> str:
     """A digest of what `line_section` reads of ``model`` beyond its mesh.
 
     As `gfem._port_section.port_section_key`: the length unit, the solve
     domain, the port, every electromagnetic boundary condition and port (at
     zero offset), and the material values of the solve-domain area elements
-    beside the line.
+    beside the line; of a blend, its ends and its density there (a layer
+    grid's whole pixel array).
     """
     mesh = model.mesh
     topology = mesh._topology  # noqa: SLF001
@@ -424,6 +483,7 @@ def line_section_key(model: Model, port: WavePort) -> str:
             add(*(getattr(material, n) for n in _PORT_PROPERTIES))
             continue
         pos = np.searchsorted(mesh.elements(region), cells[region_of == rtag])
+        add(*blend_key_parts(material, pos))
         for name in _PORT_PROPERTIES:
             value = getattr(material, name)
             if value is None:

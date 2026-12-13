@@ -3,12 +3,13 @@
 import math
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 import gfem
 from gfem._engine.anisotropy import CROSS_N, admittance, edge_admittance
-from gfem._port_section import port_section
+from gfem._port_section import port_section, port_section_key
 
 DATA = Path(__file__).parent / "data"
 
@@ -242,3 +243,77 @@ def _edge_owners(s):
     keys = np.sort(s.triangles[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
     want = np.sort(s.absorbing_edges, axis=1)
     return np.array([np.flatnonzero((keys == e).all(axis=1))[0] // 3 for e in want])
+
+
+# a metal at microwave frequencies: a law end, so the blend keeps its density
+_METAL = gfem.Material(
+    eps_r=gfem.PermittivityLaw(
+        eps_inf=1.0, terms=[gfem.Drude(plasma_frequency=20e9, damping=1e9)]
+    )
+)
+
+_DIELECTRIC = gfem.Material(eps_r=2.0)
+
+
+def _blend_model(mesh, rho, void=_DIELECTRIC, solid=_METAL):
+    field = gfem.MaterialField.interpolate(
+        jnp.asarray(rho), void, solid, scheme="index"
+    )
+    return gfem.Model(
+        mesh,
+        materials={"slab": field, "air": gfem.Material()},
+        boundaries=[gfem.PEC("walls")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+
+
+def _key(model):
+    return port_section_key(model, model.ports[0])
+
+
+def test_the_section_key_changes_with_a_blend_density():
+    mesh = gfem.Mesh.from_gmsh(DATA / "slab_waveguide.msh", length_unit="mm")
+    tets = mesh.elements("slab")
+    # the slab tetrahedra that share a face with the port, and those away from it
+    faces = mesh.elements("port1")
+    beside = np.unique(mesh.triangle_neighbours[faces])
+    on_face = np.isin(tets, beside)
+    z = mesh.nodes[mesh.tetrahedra[tets]][..., 2].mean(axis=1)
+    far = z > 0.5 * z.max()  # the port is the plane z = 0
+    assert on_face.any()
+    assert not (on_face & far).any()
+    rho = np.full(len(tets), 0.4)
+    base = _key(_blend_model(mesh, rho))
+    assert base == _key(_blend_model(mesh, rho.copy()))
+    # a density off the face is not read by the section
+    off = rho.copy()
+    off[far] = 0.9
+    assert _key(_blend_model(mesh, off)) == base
+    # one ulp on the face is another design: the key hashes exact bytes
+    on = rho.copy()
+    on[np.flatnonzero(on_face)[0]] = np.nextafter(0.4, 1.0)
+    assert _key(_blend_model(mesh, on)) != base
+
+
+def test_the_section_key_changes_with_the_blend_ends():
+    mesh = gfem.Mesh.from_gmsh(DATA / "slab_waveguide.msh", length_unit="mm")
+    rho = np.full(len(mesh.elements("slab")), 0.4)
+    base = _key(_blend_model(mesh, rho))
+    assert _key(_blend_model(mesh, rho, void=gfem.Material(eps_r=2.5))) != base
+    other = gfem.Material(
+        eps_r=gfem.PermittivityLaw(
+            eps_inf=1.0, terms=[gfem.Drude(plasma_frequency=21e9, damping=1e9)]
+        )
+    )
+    assert _key(_blend_model(mesh, rho, solid=other)) != base
+    # the scheme is part of the ends
+    field = gfem.MaterialField.interpolate(
+        jnp.asarray(rho), gfem.Material(eps_r=2.0), _METAL, scheme="linear"
+    )
+    linear = gfem.Model(
+        mesh,
+        materials={"slab": field, "air": gfem.Material()},
+        boundaries=[gfem.PEC("walls")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+    assert _key(linear) != base

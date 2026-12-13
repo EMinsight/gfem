@@ -29,7 +29,12 @@ from gfem._boundaries import (
 from gfem._checks import is_traced
 from gfem._domain import physics_of
 from gfem._engine.anisotropy import CROSS_N, edge_admittance
-from gfem._line_section import LineSection, line_section, line_section_key
+from gfem._line_section import (
+    LineSection,
+    blend_key_parts,
+    line_section,
+    line_section_key,
+)
 from gfem._materials import (
     PROPERTIES,
     Material,
@@ -868,7 +873,8 @@ def port_section_key(
     so it is left out), the electromagnetic material values (eps_r, mu_r,
     tan_delta, conductivity, principal axes) of the
     solve-domain tetrahedra beside the port's faces, and the sheet fill of the
-    faces sharing an edge with them, a layer's ``stretch`` (its sides,
+    faces sharing an edge with them, a blend's ends and its density on those
+    tetrahedra (exact bytes), a layer's ``stretch`` (its sides,
     target reflection and reference frequency) and a ``bend``'s radius,
     direction and point. It builds no section: no
     plane fit and no edge classification, so it costs a fraction of
@@ -929,6 +935,8 @@ def port_section_key(
             add(*(getattr(material, n) for n in _PORT_PROPERTIES))
             continue
         pos = np.searchsorted(mesh.elements(region), tets[region_of == rtag])
+        # a blend's permittivity is its ends at its density, not a property
+        add(*blend_key_parts(material, pos))
         for name in _PORT_PROPERTIES:
             value = getattr(material, name)
             if value is None:
