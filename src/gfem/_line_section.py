@@ -188,12 +188,16 @@ class LineSection:
             eps[rows] = _envelope(self.grid_eps_at(g, rows, omega))
         return eps
 
+    def grid_ends(self, g: int) -> Blend:
+        """The blend of layer grid ``g`` (its ends, and where its pixels lie)."""
+        ends = self.grids[g][1].blend_ends
+        assert ends is not None  # noqa: S101 - `_grids` takes blends only
+        return ends
+
     @functools.cached_property
     def law_grids(self) -> tuple[int, ...]:
         """The indices in ``grids`` of the layer grids with a permittivity-law end."""
-        return tuple(
-            g for g, (_, field) in enumerate(self.grids) if _has_law(field.blend_ends)
-        )
+        return tuple(g for g in range(len(self.grids)) if _has_law(self.grid_ends(g)))
 
     def grid_eps_at(self, g: int, rows: np.ndarray, omega: float) -> np.ndarray:
         r"""``(len(rows), n_samples)`` the permittivity of grid ``g`` at ``omega``.
@@ -207,9 +211,10 @@ class LineSection:
             blend_parts,
         )
 
-        region, field = self.grids[g]
+        region = self.grids[g][0]
         rho = np.asarray(self.grid_rho, float)[rows]
-        br = BlendRegion(region, field.blend_ends, np.ones(rho.size, bool), rho.ravel())
+        ends = self.grid_ends(g)
+        br = BlendRegion(region, ends, np.ones(rho.size, bool), rho.ravel())
         eps, _ = blend_mass(br)
         eps = eps.astype(complex)
         for part in blend_parts(br):

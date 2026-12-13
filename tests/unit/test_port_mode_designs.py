@@ -15,6 +15,7 @@ comparisons allow ``1e-10`` for other BLAS and sparse-factorization orders.
 """
 
 import dataclasses
+import itertools
 import math
 
 import designed_section_cases as dc
@@ -28,6 +29,7 @@ from finite_differences import assert_gradient_matches, unit_directions
 import gfem
 from gfem._engine import cache, wave_ports
 from gfem._engine.driven import DrivenRule
+from gfem._line_section import line_section
 from gfem._port_section import port_section
 from gfem.shape import boundary_morph
 
@@ -781,3 +783,125 @@ def test_a_driven_s_gradient_with_a_blend_at_the_line_port_matches_differences(s
     # 1e-14 relative, 1.5e-12 over h. Measured 2e-11 to 4e-11, flat in h from
     # 1e-2 to 5e-3, so round-off. The gate 1e-8 is a margin of 250.
     assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-8)
+
+
+# --- a layer grid at a line port -----------------------------------------------
+
+
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_a_uniform_layer_grid_at_a_line_port_is_its_constant_section(
+    slab, polarization
+):
+    # the bilinear map of a uniform pixel array is that value (weights sum to
+    # one: round-off 1e-16), so the per-point coefficients are the constant
+    # section's and the operators differ by round-off only; LINE_RTOL bounds
+    # the eigensolve's backward error as for the blends above
+    void, solid = gfem.Material(), gfem.Material(eps_r=4.0, tan_delta=0.01)
+    field = dc.grid_field(slab, void, solid, 0.3)
+    got = dc.slab_modes(dc.slab_model(field, slab), LINE_F, polarization)
+    # linear scheme: eps = (1 - rho) eps_void + rho eps_solid
+    same = gfem.Material(eps_r=1.0 + 0.3 * 3.0, tan_delta=0.3 * 4.0 * 0.01 / 1.9)
+    want = dc.slab_modes(dc.slab_model(same, slab), LINE_F, polarization)
+    assert _relative(got.gamma, want.gamma).max() <= LINE_RTOL
+    assert _relative(got.n_g, want.n_g).max() <= LINE_RTOL
+
+
+#: The slab meshes of the convergence check: core cells of at most these
+#: sizes (um), each half the last.
+CONVERGENCE_H = (0.055, 0.0275, 0.01375)
+
+
+def test_a_layer_grid_line_mode_converges_to_the_sampled_coefficient(tmp_path):
+    # Reference: the same order-2 space on the same segments with
+    # eps(rho(y)) integrated exactly (cut at the pixel centres and the core's
+    # edges). The line port samples rho at the 3-point rule, which cannot see
+    # the slope jumps of the bilinear density at the pixel centres: the
+    # integral errs by O(h^2) per jump (a jump of slope times h^2 times the
+    # eigenfunction squared) and there are as many jumps as pixels, whatever h.
+    # The eigenvalue error is then second order: each halving divides it by
+    # 3.1 and 3.4 as measured, and the check asks for 2.5 (a first-order rule
+    # would give 2). The eigensolve's error (1e-12) and the reference's
+    # round-off (1e-15) are far below the errors compared (1e-5 at least).
+    errors = []
+    for h in CONVERGENCE_H:
+        mesh = dc.slab_mesh_at(tmp_path, h)
+        grid = dc.slab_grid(mesh)
+        column = 0.5 + 0.4 * np.sin(2 * np.pi * (grid.y - grid.y[0]) / np.ptp(grid.y))
+        pixels = np.tile(column[:, None], (1, grid.shape[1]))
+        field = dc.grid_field(
+            mesh,
+            gfem.Material(),
+            gfem.Material(eps_r=4.0),
+            lambda _grid, pixels=pixels: pixels,
+        )
+        model = dc.slab_model(field, mesh)
+        got = complex(dc.slab_modes(model, dc.SLAB_FREQUENCY).n_eff[0])
+        section = line_section(model, model.ports[0])
+        half = 0.22e-6 / 2
+
+        def eps_at(y, grid=grid, column=column, half=half):
+            return np.where(np.abs(y) < half, 1 + 3 * np.interp(y, grid.y, column), 1.0)
+
+        knots = np.concatenate([grid.y, [-half, half]])
+        want = dc.analytic_ez_n_eff(section, dc.SLAB_FREQUENCY, eps_at, knots)
+        errors.append(abs(got - want) / want)
+    assert errors[-1] <= 2e-5  # measured 6.5e-6
+    for coarse, fine in itertools.pairwise(errors):
+        assert coarse / fine >= 2.5
+
+
+@pytest.mark.parametrize("scheme", dc.SCHEMES)
+@pytest.mark.parametrize("density", [0.0, 1.0])
+def test_a_law_end_layer_grid_at_an_ez_line_port_is_its_end_material(
+    slab, scheme, density
+):
+    # as the per-element blend: a lossy constant end beside a law end
+    void = gfem.Material(eps_r=2.0, tan_delta=0.01)
+    solid = gfem.Material(eps_r=dc.SLAB_B)
+    field = dc.grid_field(slab, void, solid, density, scheme)
+    got = dc.slab_modes(dc.slab_model(field, slab), LINE_F)
+    end = void if density == 0.0 else solid
+    want = dc.slab_modes(dc.slab_model(end, slab), LINE_F)
+    assert _relative(got.gamma, want.gamma).max() <= LINE_RTOL
+    assert _relative(got.n_g, want.n_g).max() <= LINE_RTOL
+
+
+def test_a_law_end_layer_grid_reads_the_blend_at_a_frequency(slab):
+    # the section's permittivity at a frequency is the envelope of the blend
+    # over the samples: for a uniform density, the blend itself
+    model = dc.slab_model(dc.grid_field(slab, dc.SLAB_A, dc.SLAB_B, 0.3), slab)
+    section = line_section(model, model.ports[0])
+    on = np.asarray(section.grid_index) == 0
+    assert on.any()
+    assert not on.all()
+    f = dc.SLAB_FREQUENCY
+    want = 0.7 * dc.lorentz(dc.SLAB_A, f) + 0.3 * dc.lorentz(dc.SLAB_B, f)
+    np.testing.assert_allclose(section.eps_at(f)[on], want, rtol=1e-12)
+
+
+def test_a_law_end_layer_grid_with_non_positive_real_permittivity_raises(slab):
+    field = dc.grid_field(slab, dc.SLAB_A, dc.SLAB_METAL, 0.5, "linear")
+    with pytest.raises(ValueError, match=r"region 'core'.*Re eps"):
+        dc.slab_modes(dc.slab_model(field, slab), dc.SLAB_FREQUENCY)
+
+
+def test_an_hz_line_port_refuses_a_law_end_layer_grid(slab):
+    field = dc.grid_field(slab, dc.SLAB_A, dc.SLAB_B, 0.5)
+    with pytest.raises(
+        NotImplementedError, match=r"region 'core'.*layer-grid.*Hz line port.*Ez"
+    ):
+        dc.slab_modes(dc.slab_model(field, slab), dc.SLAB_FREQUENCY, "Hz")
+
+
+def test_an_absorbing_end_on_a_layer_grid_raises(slab):
+    # the line's ends are in the cladding: put the grid there
+    field = dc.grid_field(
+        slab, gfem.Material(), gfem.Material(eps_r=2.0), 0.5, region="clad"
+    )
+    model = dc.slab_model(
+        gfem.Material(eps_r=4.0), slab, clad=field, boundaries=[gfem.Absorbing("outer")]
+    )
+    with pytest.raises(
+        NotImplementedError, match=r"absorbing end.*region 'clad'.*layer-grid"
+    ):
+        dc.slab_modes(model, dc.SLAB_FREQUENCY)

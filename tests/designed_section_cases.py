@@ -11,6 +11,8 @@ The builders serve every designed-section test: the section of a face blend,
 the section of a line blend, and the density gradients.
 """
 
+import itertools
+import warnings
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -203,11 +205,14 @@ SLAB_PITCH = 0.02e-6
 
 def slab_grid(mesh, region: str = "core"):
     """The `gfem.design.LayerGrid` of a slab region, at `SLAB_PITCH`."""
-    return gfem.design.LayerGrid(mesh, region, pitch=SLAB_PITCH)
+    # the warning counts the area rule's points, which the line does not read
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.UnsampledPixelsWarning)
+        return gfem.design.LayerGrid(mesh, region, pitch=SLAB_PITCH)
 
 
 def grid_field(
-    mesh, void, solid, density, scheme: str = "linear", region: str = "core"
+    mesh, void, solid, density, scheme: str = "linear", *, region: str = "core"
 ):
     """A layer-grid `MaterialField` of the slab: ``density`` is a number or a
     function of the grid (its pixel array ``(ny, nx)``)."""
@@ -220,3 +225,71 @@ def grid_field(
     return gfem.MaterialField.interpolate(
         grid.to_elements(jnp.asarray(pixels)), *ends, scheme=scheme, penalty=3.0
     )
+
+
+def slab_mesh_at(directory: Path, h_core: float) -> gfem.Mesh:
+    """The slab of `slab_mesh` with cells of at most ``h_core`` in the core (um)."""
+    path = write_slab(
+        directory / f"slab_{h_core}.msh",
+        thick=0.22,
+        clear=1.0,
+        h_core=h_core,
+        h_clad=4 * h_core,
+    )
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def analytic_ez_n_eff(section, frequency: float, eps_at, knots) -> float:
+    r"""The fundamental :math:`n_\mathrm{eff}` of an Ez line with a given coefficient.
+
+    The line port mode's finite-element space (H1 of order 2 on the section's
+    segments, natural ends, :math:`\mu_r = 1`), with :math:`\varepsilon(y)`
+    integrated exactly: ``eps_at`` maps global ``y`` (m) to the permittivity
+    and is piecewise linear between ``knots`` (m), at which each segment is
+    cut, so a 6-point rule per piece (exact to degree 11, the integrand has
+    degree 5) integrates it to round-off. Solves
+    :math:`(M_\varepsilon - K/k_0^2)u = n^2 M u` and returns the largest
+    :math:`n`.
+    """
+    import scipy.linalg
+
+    t = np.asarray(section.points)
+    nodes = len(t)
+    segments = np.asarray(section.segments)
+    k0 = 2 * np.pi * frequency / scipy.constants.c * section.scale
+    gauss, weight = np.polynomial.legendre.leggauss(6)
+    size = nodes + len(segments)
+    k, m, one = (np.zeros((size, size)) for _ in range(3))
+
+    def y(s):
+        return section.to_global(np.atleast_1d(s))[:, 1]
+
+    for e, (a, b) in enumerate(segments):
+        ta, tb = t[a], t[b]
+        dofs = [a, b, nodes + e]
+        ys = y([ta, tb])
+        inside = np.asarray(knots)[
+            (np.asarray(knots) > ys.min()) & (np.asarray(knots) < ys.max())
+        ]
+        cuts = np.sort(
+            [
+                ta,
+                tb,
+                *(ta + (yk - ys[0]) / (ys[1] - ys[0]) * (tb - ta) for yk in inside),
+            ]
+        )
+        h = tb - ta
+        for lo, hi in itertools.pairwise(cuts):
+            tq = 0.5 * (hi + lo) + 0.5 * (hi - lo) * gauss
+            wq = 0.5 * abs(hi - lo) * weight
+            x = (tq - ta) / h  # 0 at a, 1 at b
+            phi = np.array([(1 - x) * (1 - 2 * x), x * (2 * x - 1), 4 * x * (1 - x)])
+            dphi = np.array([-3 + 4 * x, 4 * x - 1, 4 - 8 * x]) / h
+            eps = eps_at(y(tq))
+            for i in range(3):
+                for j in range(3):
+                    m[dofs[i], dofs[j]] += np.sum(wq * eps * phi[i] * phi[j])
+                    k[dofs[i], dofs[j]] += np.sum(wq * dphi[i] * dphi[j])
+                    one[dofs[i], dofs[j]] += np.sum(wq * phi[i] * phi[j])
+    values = scipy.linalg.eigh(m - k / k0**2, one, eigvals_only=True)
+    return float(np.sqrt(values[-1]))

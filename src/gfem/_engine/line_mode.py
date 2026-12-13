@@ -259,13 +259,15 @@ class LineModeSpace:
         t = np.array(gf.vec.FV().NumPy())
         out = []
         for g, (region, field) in enumerate(s.grids):
+            ends = s.grid_ends(g)
+            geometry = ends.pixels
+            assert geometry is not None  # noqa: S101 - a grid holds its geometry
             elements = np.flatnonzero(
                 np.asarray(s.grid_index)[self.element_segment] == g
             )
             dofs = (
                 elements[:, None] * self._per_cell + np.arange(self._per_cell)
             ).ravel()
-            geometry = field.blend_ends.pixels
             index, weight = _bilinear(
                 s.to_global(t[dofs]),
                 np.asarray(geometry.origin),
@@ -275,11 +277,7 @@ class LineModeSpace:
             )
             pixels = np.asarray(field.blend, dtype=float).ravel()
             rho = (pixels[index] * weight).sum(axis=1)
-            out.append(
-                GridPoints(
-                    region, field.blend_ends, dofs, rho, _has_law(field.blend_ends)
-                )
-            )
+            out.append(GridPoints(region, ends, dofs, rho, _has_law(ends)))
         return out
 
     def _grid_values(self, *, ez: bool) -> tuple[dict, dict, dict]:
