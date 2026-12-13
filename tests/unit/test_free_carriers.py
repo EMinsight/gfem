@@ -272,6 +272,43 @@ def test_a_designed_carrier_region_differentiates_in_the_density():
     assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)
 
 
+def test_a_layer_grid_carrier_region_differentiates_in_the_pixels(tmp_path):
+    mesh = dc.slab_mesh(tmp_path)
+    grid = dc.slab_grid(mesh)
+    # both ends absorb: the whole core is a carrier region, whatever the pixels
+    ends = (
+        gfem.Material(eps_r=2.0, nonlinear_index=2.6e-20, two_photon_absorption=TPA),
+        gfem.Material(eps_r=12.0, nonlinear_index=6e-18, two_photon_absorption=TPA),
+    )
+
+    def generation(pixels):
+        field = dc.grid_field(mesh, *ends, lambda _g: pixels, "index")
+        model = dc.slab_model(field, mesh)
+        problem = gfem.PortMode("p1", [dc.SLAB_FREQUENCY], polarization="Ez")
+        mode = gfem.solve(model, problem, options=TIGHT)
+        return gfem.free_carriers(model, mode).generation[0]
+
+    rng = np.random.default_rng(43)
+    pixels = jnp.asarray(rng.uniform(0.2, 0.8, grid.shape))
+    scale = float(generation(pixels))
+    assert scale > 0
+
+    def objective(p):
+        return generation(p) / scale
+
+    grad = np.asarray(jax.grad(objective)(pixels))
+    assert np.abs(grad).max() > 0
+    directions = unit_directions(rng, pixels.shape, 3)
+    # the generation is quadratic in the field over the power: a fourth-order
+    # difference at h = 2.5e-3 has a truncation far below 1e-8 J' (J smooth, of
+    # order one; a unit direction moves each pixel by 1e-1 h at most) and a
+    # round-off of the mode's backward error 1e-12 times 1.5 / h, 6e-10 of J;
+    # the field enters twice, so the gate 1e-7 is a decade over that bound
+    assert_gradient_matches(
+        objective, pixels, directions, step=2.5e-3, rel=1e-7, grad=grad
+    )
+
+
 @pytest.fixture(scope="module")
 def slab(tmp_path_factory):
     path = write_slab(

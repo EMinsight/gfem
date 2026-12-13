@@ -576,6 +576,48 @@ def test_the_kerr_coefficient_of_a_designed_section_differentiates_in_the_densit
     assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)
 
 
+def test_the_kerr_coefficient_of_a_layer_grid_line_section_differentiates_in_the_pixels(
+    tmp_path,
+):
+    mesh = dc.slab_mesh(tmp_path)
+    grid = dc.slab_grid(mesh)
+    # both ends carry a Kerr index and the solid absorbs two photons, so that
+    # both parts of gamma depend on the pixels
+    void = gfem.Material(eps_r=2.0, nonlinear_index=2.6e-20)
+    solid = gfem.Material(eps_r=12.0, nonlinear_index=6e-18, two_photon_absorption=TPA)
+
+    def gamma(pixels):
+        field = dc.grid_field(mesh, void, solid, lambda _g: pixels, "index")
+        model = dc.slab_model(field, mesh)
+        problem = gfem.PortMode("p1", [dc.SLAB_FREQUENCY], polarization="Ez")
+        mode = gfem.solve(model, problem, options=TIGHT)
+        return gfem.kerr_nonlinearity(model, mode).gamma_nl[0]
+
+    rng = np.random.default_rng(41)
+    pixels = jnp.asarray(rng.uniform(0.2, 0.8, grid.shape))
+    base = complex(gamma(pixels))
+    assert base.real > 0
+    assert base.imag > 0
+
+    def objective(p):
+        value = gamma(p)
+        # both parts, each over its value: a sum keeps one real scalar
+        return jnp.real(value) / base.real + jnp.imag(value) / base.imag
+
+    grad = np.asarray(jax.grad(objective)(pixels))
+    assert np.abs(grad).max() > 0
+    directions = unit_directions(rng, pixels.shape, 3)
+    # a fourth-order difference at h = 2.5e-3 along a unit direction over the
+    # grid's pixels: the truncation h^4 J^(5) / 30 is far below 1e-8 J' (J is
+    # smooth, of order one, and a unit direction moves each pixel by 1e-1 h at
+    # most); the round-off is the mode's backward error 1e-12 times 1.5 / h,
+    # 6e-10 of J, and the quartic overlap carries the field error up to four
+    # times: the gate 1e-7 is a decade over that sum
+    assert_gradient_matches(
+        objective, pixels, directions, step=2.5e-3, rel=1e-7, grad=grad
+    )
+
+
 def test_the_coupling_diagonal_of_a_designed_section_is_the_coefficient():
     mesh = dc.guide_mesh()
     model, mode = _designed_solve(mesh, jnp.asarray(dc.random_density(mesh)))
