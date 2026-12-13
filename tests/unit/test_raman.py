@@ -2,11 +2,14 @@
 
 import dataclasses
 
+import jax
 import jax.numpy as jnp
 import numpy as np
+import pml_cases
 import pytest
 import raman_cases as rc
 import scipy.constants as sc
+from finite_differences import assert_gradient_matches, unit_directions
 from slab2d import write_slab
 
 import gfem
@@ -148,3 +151,70 @@ def test_non_results_are_type_errors(guide):
 def test_the_repr_names_the_port_and_waves(guide):
     model, modes = guide
     assert "RamanGain(port 'p1', 2 waves" in repr(gfem.raman_gain(model, modes))
+
+
+# --- a design beside the spectrum region --------------------------------------------
+
+#: The mode's backward error, tight so that the differences see the gradient.
+TIGHT = gfem.SolverOptions(order=2, port_mode_tolerance=1e-12)
+#: Lossy Lorentz ends of the cladding design with their resonances above the
+#: telecom band (500 and 400 THz), so that Re eps stays positive (about 2.1 and
+#: 2.5 at 193 THz) and below the core's 4.
+LAW_A = gfem.PermittivityLaw(
+    eps_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.6, resonance_frequency=500e12, damping=10e12)],
+)
+LAW_B = gfem.PermittivityLaw(
+    eps_inf=2.0,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=400e12, damping=8e12)],
+)
+
+
+def test_a_design_beside_the_spectrum_region_enters_through_the_mode(tmp_path):
+    # the strip's core carries the spectrum, its cladding is the design: the
+    # spectrum region is read as a constant, the density only through the modes
+    path = pml_cases.strip_guide(
+        tmp_path / "strip.msh", 0.4, thickness=0, quarter=False, length=0.15
+    )
+    base = pml_cases.strip_model(path)
+    mesh = base.mesh
+    core = gfem.Material(
+        eps_r=pml_cases.STRIP_CORE**2,
+        raman_spectrum=rc.flat_spectrum(6e-14, symmetry="isotropic"),
+    )
+    ends = (gfem.Material(eps_r=LAW_A), gfem.Material(eps_r=LAW_B))
+    nodes = np.asarray(mesh.nodes)
+    cells = np.asarray(mesh.volume_elements)[mesh.elements("clad")]
+    # a tetrahedron has a face on the port plane z = 0 when three of its nodes
+    # lie on it; the mesh is 0.15 um deep, so 1e-6 of it separates the plane
+    face = (nodes[cells][:, :, 2] <= 1e-6 * np.ptp(nodes[:, 2])).sum(axis=1) >= 3
+    rho = jnp.asarray(np.random.default_rng(5).uniform(0.2, 0.8, len(cells)))
+
+    def gain(p):
+        field = gfem.MaterialField.interpolate(p, *ends, scheme="index")
+        model = base.replace(materials={"core": core, "clad": field})
+        modes = gfem.solve(model, gfem.PortMode("p1", [FP, rc.F_S]), options=TIGHT)
+        return model, modes
+
+    model, modes = gain(rho)
+    scale = float(gfem.raman_gain(model, modes).gain[1, 0])
+    assert scale > 0
+
+    def objective(p):
+        return gfem.raman_gain(*gain(p)).gain[1, 0] / scale
+
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[face]).max() > 0
+    # the elements behind the port's face are read by neither the modes nor the
+    # overlap: an exact zero
+    assert np.abs(grad[~face]).max() == 0
+    directions = []
+    for full in unit_directions(np.random.default_rng(3), rho.shape, 3):
+        on_face = full * face
+        directions.append(on_face / np.linalg.norm(on_face))
+    # a fourth-order difference at h = 1e-2 along a unit direction over the
+    # face's cladding elements: truncation h^4 J^(5) / 30 below 1e-8 J' (J
+    # smooth and of order one in the density), round-off the modes' backward
+    # error 1e-12 times 1.5 / h, about 2e-10 of J, so about 2e-9 of J' (two
+    # modes, four field factors): the gate is 1e-7, a decade over that bound.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)

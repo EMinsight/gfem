@@ -2,12 +2,14 @@
 
 import dataclasses
 
+import designed_section_cases as dc
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
 import scipy.constants as sc
+from finite_differences import assert_gradient_matches, unit_directions
 from scipy.interpolate import RegularGridInterpolator
 from slab2d import write_slab
 
@@ -219,6 +221,55 @@ def test_a_non_member_blend_with_negative_permittivity_stays_finite(strip):
     value, grad = jax.value_and_grad(overlap)(rho0)
     assert np.isfinite(float(value))
     assert np.all(np.isfinite(np.asarray(grad)))
+
+
+# --- a designed carrier region: the density through the traced mode ----------------
+
+#: The mode's backward error, tight so that the differences see the gradient.
+TIGHT = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+
+
+def _designed_figures(mesh, rho):
+    # both ends absorb: the whole region is a carrier region, whatever the density
+    ends = tuple(
+        gfem.Material(eps_r=law, nonlinear_index=2.6e-20, two_photon_absorption=TPA)
+        for law in (dc.LORENTZ_A, dc.LORENTZ_B)
+    )
+    field = gfem.MaterialField.interpolate(rho, *ends, scheme="index")
+    model = dc.guide_model(field, mesh)
+    mode = gfem.solve(model, gfem.PortMode("p1", [10 * dc.GHZ]), options=TIGHT)
+    return gfem.free_carriers(model, mode)
+
+
+def test_a_designed_carrier_region_differentiates_in_the_density():
+    mesh = dc.guide_mesh()
+    rho = jnp.asarray(dc.random_density(mesh))
+    face = dc.face_elements(mesh)
+    base = _designed_figures(mesh, rho)
+    assert base.regions == ("air",)
+    # the carriers spread over the whole region: its area does not depend on
+    # the density, void elements included
+    other = _designed_figures(mesh, jnp.asarray(dc.uniform(mesh, 0.0)))
+    assert other.area == pytest.approx(base.area, rel=1e-12)
+    scale = float(base.generation[0])
+
+    def objective(p):
+        return _designed_figures(mesh, p).generation[0] / scale
+
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[face]).max() > 0
+    # elements behind the port's face are read by neither the mode nor the overlap
+    assert np.abs(grad[~face]).max() == 0
+    directions = []
+    for full in unit_directions(np.random.default_rng(3), rho.shape, 3):
+        on_face = full * face
+        directions.append(on_face / np.linalg.norm(on_face))
+    # the generation is quadratic in the field over the power: a fourth-order
+    # difference at h = 1e-2 over the face's 44 elements has a truncation below
+    # 1e-8 J' (J smooth, of order one) and a round-off of the mode's backward
+    # error 1e-12 times 1.5 / h, about 2e-10 of J, so about 2e-9 of J'; the
+    # field enters twice, so the gate is 1e-7, a decade over that bound.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)
 
 
 @pytest.fixture(scope="module")
