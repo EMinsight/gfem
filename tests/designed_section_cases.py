@@ -44,15 +44,26 @@ def guide_mesh() -> gfem.Mesh:
     return gfem.Mesh.from_gmsh(GUIDE, length_unit="mm")
 
 
-def guide_model(material, mesh=None, *, boundaries=None, ports=("p1",)) -> gfem.Model:
-    """The guide with ``material`` (a `Material` or a field) in its ``air`` region."""
+def guide_model(
+    material, mesh=None, *, boundaries=None, ports=("p1",), voltage_path=None
+) -> gfem.Model:
+    """The guide with ``material`` (a `Material` or a field) in its ``air`` region.
+
+    ``voltage_path`` (two points in m) is the voltage path of ``port1``, which
+    gives its mode a finite power-voltage impedance.
+    """
     mesh = guide_mesh() if mesh is None else mesh
     wave_ports = {"p1": "port1", "p2": "port2"}
     return gfem.Model(
         mesh,
         materials={"air": material},
         boundaries=[gfem.PEC("walls")] if boundaries is None else boundaries,
-        ports=[gfem.WavePort(name, wave_ports[name]) for name in ports],
+        ports=[
+            gfem.WavePort(
+                name, wave_ports[name], voltage_path=voltage_path if name == "p1" else None
+            )
+            for name in ports
+        ],
     )
 
 

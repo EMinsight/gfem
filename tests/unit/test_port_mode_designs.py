@@ -18,11 +18,14 @@ import dataclasses
 import math
 
 import designed_section_cases as dc
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants
 
 import gfem
+from finite_differences import assert_gradient_matches, unit_directions
 from gfem._port_section import port_section
 
 C0 = scipy.constants.c
@@ -355,3 +358,68 @@ def test_the_series_of_a_blend_part_is_its_scalar_to_third_order():
         assert 13 <= errors[0] / errors[1] <= 19
         # and the slope is the series' first coefficient
         np.testing.assert_allclose(scalar.slope(k0), c[1], rtol=1e-12)
+
+
+# --- the density gradient ---------------------------------------------------------
+
+#: The voltage path of the guide's face: wall to wall across the narrow side,
+#: inside the elements (off a mesh edge, 9.1 mm from the side wall).
+PATH = ((9.1e-3, 0.0, 0.0), (9.1e-3, 10.16e-3, 0.0))
+#: Points on the face (m), inside its elements, where the field is read.
+POINTS = np.array([[9.1e-3, 3.3e-3, 0.0], [14.2e-3, 6.1e-3, 0.0]])
+#: The mode's backward error, tight so the differences see the gradient.
+TIGHT = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+
+
+def _functional(result, frequencies, scale):
+    """``Im gamma / k0``, the impedance and the field energy at the points.
+
+    The field term is the squared modulus, which does not depend on the phase
+    of the mode; ``scale`` brings it to order one.
+    """
+    k0 = 2 * math.pi * jnp.asarray(frequencies) / C0
+    value = jnp.sum((result.gamma / k0).imag)
+    value += jnp.sum(result.Z_PV.real / 100.0)
+    value += jnp.sum(jnp.abs(result.e_field.at(POINTS)) ** 2) / scale
+    return value
+
+
+def _blend_objective(mesh, frequencies, scheme):
+    problem = gfem.PortMode("p1", frequencies)
+
+    def solve(p):
+        field = dc.blend(p, dc.LORENTZ_A, dc.LORENTZ_B, scheme)
+        model = dc.guide_model(field, mesh, voltage_path=PATH)
+        return gfem.solve(model, problem, options=TIGHT)
+
+    base = solve(jnp.asarray(dc.uniform(mesh, 0.5)))
+    scale = float(jnp.sum(jnp.abs(base.e_field.at(POINTS)) ** 2))
+    return lambda p: _functional(solve(p), frequencies, scale)
+
+
+@pytest.mark.parametrize("frequencies", [(10 * dc.GHZ,), F], ids=["f1", "f3"])
+@pytest.mark.parametrize("scheme", ["linear", "simp", "index"])
+def test_the_density_gradient_of_a_face_blend_matches_differences(scheme, frequencies):
+    mesh = dc.guide_mesh()
+    objective = _blend_objective(mesh, frequencies, scheme)
+    rho = jnp.asarray(dc.random_density(mesh))
+    face = dc.face_elements(mesh)
+    rng = np.random.default_rng(3)
+    # directions on the face's elements: the others are read by no mode
+    directions = []
+    for d in unit_directions(rng, rho.shape, 3):
+        d = d * face
+        directions.append(d / np.linalg.norm(d))
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[face]).max() > 0
+    # the elements behind the face are not read: an exact zero
+    assert np.abs(grad[~face]).max() == 0
+    # Fourth-order difference at h = 1e-2 along a unit direction over the
+    # face's 44 elements: a unit step moves each density by at most h, and
+    # the objective is a smooth function of the density of scale 1 (the
+    # ends' permittivities differ by about 2, the guide is far from cutoff),
+    # so the truncation h^4 J^(5) / 30 is below 1e-8 J'; the round-off is
+    # the mode's backward error 1e-12 times 1.5 / h, 2e-10 relative to J,
+    # and J' along a unit direction is about 1e-1 J, so about 2e-9 relative.
+    # The default gate of 1e-6 bounds both with margin.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, grad=grad)
