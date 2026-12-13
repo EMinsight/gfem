@@ -14,6 +14,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+import designed_section_cases as dc
 import pml_cases
 import pytest
 import scipy.constants as sc
@@ -509,6 +510,103 @@ def test_the_direct_density_derivative_of_a_law_blend_matches_differences(guide_
     # of the derivative; the gate is the common 1e-6
     directions = unit_directions(np.random.default_rng(12), rho.shape, 3)
     assert_gradient_matches(gamma, rho, directions, step=1e-2)
+
+
+# --- a designed section: the density through the traced mode ---------------------
+
+#: The mode's backward error, tight so that the differences see the gradient.
+TIGHT = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+DESIGN_F = 10 * dc.GHZ
+
+
+def _designed_ends():
+    # both ends carry the Kerr coefficients, so the overlap reads the blend's
+    # permittivity per element and no end drops out
+    return tuple(
+        gfem.Material(eps_r=law, nonlinear_index=N2, two_photon_absorption=TPA)
+        for law in (dc.LORENTZ_A, dc.LORENTZ_B)
+    )
+
+
+def _designed_solve(mesh, rho, scheme="index"):
+    # the mode is solved on the design itself: the density reaches the
+    # coefficient through the mode and through the overlap's permittivity
+    field = gfem.MaterialField.interpolate(
+        rho, *_designed_ends(), scheme=scheme, penalty=3.0
+    )
+    model = dc.guide_model(field, mesh)
+    return model, gfem.solve(model, gfem.PortMode("p1", [DESIGN_F]), options=TIGHT)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "index"])
+def test_the_kerr_coefficient_of_a_designed_section_differentiates_in_the_density(
+    scheme,
+):
+    mesh = dc.guide_mesh()
+    rho = jnp.asarray(dc.random_density(mesh))
+    face = dc.face_elements(mesh)
+    base = complex(
+        gfem.kerr_nonlinearity(*_designed_solve(mesh, rho, scheme)).gamma_nl[0]
+    )
+    assert base.real > 0
+    assert base.imag > 0
+
+    def objective(p):
+        gamma = gfem.kerr_nonlinearity(*_designed_solve(mesh, p, scheme)).gamma_nl[0]
+        # both parts, each over its value: a sum keeps one real scalar for the
+        # differences
+        return jnp.real(gamma) / base.real + jnp.imag(gamma) / base.imag
+
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[face]).max() > 0
+    # the overlap integrates the port's face only: the other elements are read
+    # by neither the mode nor the overlap, an exact zero
+    assert np.abs(grad[~face]).max() == 0
+    directions = []
+    for full in unit_directions(np.random.default_rng(3), rho.shape, 3):
+        on_face = full * face
+        directions.append(on_face / np.linalg.norm(on_face))
+    # as the mode's own density gradient: a fourth-order difference at
+    # h = 1e-2 along a unit direction over the face's 44 elements has a
+    # truncation h^4 J^(5) / 30 below 1e-8 J' (J is smooth, of order one, in
+    # the density) and a round-off of the mode's backward error 1e-12 times
+    # 1.5 / h, about 2e-10 of J, so about 2e-9 of J' (J' is about 1e-1 J). The
+    # overlap adds round-off 1e-15 only, and the quartic carries the field
+    # error up to four times: the gate is 1e-7, a decade over that sum.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)
+
+
+def test_the_coupling_diagonal_of_a_designed_section_is_the_coefficient():
+    mesh = dc.guide_mesh()
+    model, mode = _designed_solve(mesh, jnp.asarray(dc.random_density(mesh)))
+    kn = complex(gfem.kerr_nonlinearity(model, mode).gamma_nl[0])
+    tensor = np.asarray(gfem.kerr_coupling(model, [mode, mode]).gamma_nl)
+    # every entry sums the same per-element terms as the diagonal, in another
+    # order, as for the doubled mode of the homogeneous fill: 1e-13 relative
+    np.testing.assert_allclose(tensor, kn, rtol=1e-13, atol=0)
+
+
+def test_an_ez_line_port_reads_a_law_blend(tmp_path):
+    slab = dc.slab_mesh(tmp_path)
+    ends = tuple(
+        gfem.Material(eps_r=law, nonlinear_index=6e-18)
+        for law in (dc.SLAB_A, dc.SLAB_B)
+    )
+    field = dc.blend(dc.uniform_in(slab, "core", 1.0), *ends, scheme="index")
+    frequency = [dc.SLAB_FREQUENCY]
+    designed = dc.slab_model(field, slab)
+    got = gfem.kerr_nonlinearity(
+        designed, dc.slab_modes(designed, frequency)
+    ).gamma_nl
+    end = dc.slab_model(ends[1], slab)
+    want = gfem.kerr_nonlinearity(end, dc.slab_modes(end, frequency)).gamma_nl
+    assert want.real[0] > 0
+    # the blend at density one is the end: the mode's two assemblies agree to
+    # the eigensolve's backward error (1e-12) times the line mesh's
+    # conditioning (about 1e2), 1e-10 relative in the field; the coefficient is
+    # quartic in the field over the power squared, so it carries up to four
+    # times that: 4e-10. The gate 1e-9 is that with a margin of 2.5.
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=0)
 
 
 # --- refusals ----------------------------------------------------------------------
