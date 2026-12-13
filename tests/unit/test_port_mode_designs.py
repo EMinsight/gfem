@@ -6,11 +6,12 @@ of the material it stands for. The cases are the WR-90 guide of
 `designed_section_cases`: its ``air`` region is a blend of two ends, one at
 least a permittivity law.
 
-Tolerances. The mode comes from a sparse shift-and-invert eigensolve whose
-backward error is 1e-12 or less on this mesh (a few thousand unknowns), so two
-assemblies of one operator (a blend's mass plus its parts, against the law
-itself) agree to a few 1e-12 relative in the propagation constant; the
-comparisons below allow ``1e-10`` and record in a comment what is observed.
+Tolerances. The mode comes from a sparse shift-and-invert eigensolve with a
+backward error of 1e-12 or less on this mesh, so two assemblies of one
+operator (a blend's mass plus its parts, against the law itself) agree to the
+eigensolve's error, not to round-off of one product. Observed on one platform:
+1e-15 relative in the propagation constant and 1e-14 in the dispersion. The
+comparisons allow ``1e-10`` for other BLAS and sparse-factorization orders.
 """
 
 import dataclasses
@@ -27,9 +28,10 @@ from gfem._port_section import port_section
 C0 = scipy.constants.c
 F = (9 * dc.GHZ, 10.5 * dc.GHZ, 12 * dc.GHZ)
 
-#: Relative agreement of the propagation constant of two assemblies of one
-#: operator: eigensolve backward error (~1e-12) times the conditioning of the
-#: guide's mesh (~1e2 at order 2), with a factor 10 of margin.
+#: Relative agreement of two assemblies of one operator: the eigensolve's
+#: backward error (1e-12 at most) times the conditioning of the guide's mesh
+#: seen by the mode (at most ~1e2), over a factor 1e-2 for the sum of two
+#: positive terms: 1e-10 bounds it with a decade of margin.
 ASSEMBLY_RTOL = 1e-10
 
 
@@ -127,13 +129,15 @@ def test_the_frequency_derivative_of_a_face_blend_matches_differences():
     model = dc.guide_model(field, mesh)
     f0 = 10 * dc.GHZ
     # Five-point central difference of order four in f: the truncation is
-    # h^4 gamma^(5)/30 with gamma^(5) ~ gamma / f0^5 scale times a mild factor
-    # (the nearest singularity is the cutoff at 6.6 GHz and the Lorentz poles
-    # at 30 and 40 GHz, all further than 3 f0 h/f0 ...), so at h = f0/100 it is
-    # ~(1/100)^4 / 30 * (f0/(f0 - fc))^4 ~ 3e-9 * 5 ~ 2e-8 relative. Round-off
-    # is gamma's 1e-12 relative error over h/f0 = 1e-2: 1e-10 relative.
-    # Both together stay below 1e-7.
-    h = f0 / 100
+    # h^4 F^(5) / 30 for F = gamma(f). F is analytic away from the guide's cutoff
+    # (6.56 GHz, a square-root branch point of gamma at distance d = 3.4 GHz
+    # from f0) and the Lorentz poles (20 GHz and further), so Cauchy's bound
+    # F^(5)/F' <= 4!/d^4 gives a relative truncation of at most
+    # (4!/30)(h/d)^4 = 0.8 (h/d)^4 = 3.7e-8 at h = f0/200 (measured 2e-10; it
+    # falls by 16 per halving of h, as h^4 does). Round-off is gamma's
+    # eigensolve error (1e-12 at most, 1e-15 observed) over h/f0 = 5e-3:
+    # 2e-10 at most. The tolerance 1e-7 bounds their sum.
+    h = f0 / 200
     g = {k: _gamma(model, f0 + k * h) for k in (-2, -1, 1, 2)}
     dgamma_df = (g[-2] - 8 * g[-1] + 8 * g[1] - g[2]) / (12 * h)
     n_g = (C0 / 1j) * dgamma_df / (2 * math.pi)
@@ -144,9 +148,12 @@ def test_the_frequency_derivative_of_a_face_blend_matches_differences():
     dng_df = (ng[-2] - 8 * ng[-1] + 8 * ng[1] - ng[2]) / (12 * h)
     beta_2 = dng_df / (2 * math.pi * C0)
     exact_2 = complex(dc.modes(model, [f0]).beta_2[0])
-    # one more derivative: truncation and round-off each lose a factor f0/h
-    # ~ 1e2 at most in the round-off, a modest factor in the truncation
-    assert abs(beta_2 - exact_2) / abs(exact_2) <= 1e-5
+    # one more derivative of F: the same bound with n_g' = F''/..., whose
+    # fifth derivative the Cauchy estimate scales by a factor 5 more (the
+    # exponent of d grows by one order of 1/d, times h/d at most): below
+    # 5 * 3.7e-8 = 2e-7 (measured 5e-8); the round-off of n_g (1e-12 at
+    # most) over h/f0 is 2e-10. The tolerance 1e-6 bounds their sum.
+    assert abs(beta_2 - exact_2) / abs(exact_2) <= 1e-6
 
 
 # --- the elements off the face are not read ------------------------------------
@@ -306,3 +313,40 @@ def test_a_driven_solve_with_a_blend_on_a_wave_port_face_is_its_end_material(den
     np.testing.assert_allclose(
         np.asarray(got.s.values), np.asarray(want.s.values), rtol=0, atol=1e-9
     )
+
+
+# --- the pencil's series ---------------------------------------------------------
+
+
+def test_the_series_of_a_blend_part_is_its_scalar_to_third_order():
+    from gfem._engine.port_mode import BlendPartScalar, PortModeSpace
+
+    mesh = dc.guide_mesh()
+    # a lossy constant end beside a law end gives the three parts of the
+    # index scheme: void, solid and cross
+    field = dc.blend(
+        dc.uniform(mesh, 0.4),
+        gfem.Material(eps_r=2.0, tan_delta=0.02),
+        gfem.Material(eps_r=dc.LORENTZ_B),
+        "index",
+    )
+    model = dc.guide_model(field, mesh)
+    space = PortModeSpace(port_section(model, model.ports[0]), 2)
+    scalars = [e for e in space.pencil.extra if isinstance(e, BlendPartScalar)]
+    assert [s.part.name for s in scalars] == ["void", "solid", "cross"]
+    scale = space.section.scale
+    k0 = 2 * math.pi * 10 * dc.GHZ / C0 * scale
+    for scalar in scalars:
+        c = scalar.taylor(k0)
+        np.testing.assert_allclose(c[0], scalar(k0), rtol=1e-14)
+        # The truncation of a series to third order leaves c_4 h^4 + O(h^5):
+        # halving h divides the error by 16 (by 8 or 32 if c_3 or c_4's order
+        # were wrong). h = k0/20 keeps the error (~1e-6 of the value) far above
+        # round-off (1e-16) and the O(h^5) correction below 10 percent.
+        errors = []
+        for h in (k0 / 20, k0 / 40):
+            series = sum(c[n] * h**n for n in range(4))
+            errors.append(abs(scalar(k0 + h) - series))
+        assert 13 <= errors[0] / errors[1] <= 19
+        # and the slope is the series' first coefficient
+        np.testing.assert_allclose(scalar.slope(k0), c[1], rtol=1e-12)
