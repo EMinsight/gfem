@@ -153,7 +153,13 @@ def _line_points(space: Any, raised: int) -> np.ndarray:
     order[np.asarray(space.element_segment)] = np.arange(mesh.ne)
     rule = ngs.IntegrationRule(ngs.ET.SEGM, 2 * (2 * space.order + raised))
     mapped = mesh.MapToAllElements({ngs.ET.SEGM: rule}, ngs.VOL)
-    along = np.asarray(ngs.x(mapped)).reshape(mesh.ne, len(rule.points))[order]
+    values = np.asarray(ngs.x(mapped))
+    if values.size != mesh.ne * len(rule.points):  # pragma: no cover - NGSolve layout
+        raise RuntimeError(
+            f"the mapped rule holds {values.size} points for {mesh.ne} elements "
+            f"of {len(rule.points)}."
+        )
+    along = values.reshape(mesh.ne, len(rule.points))[order]
     return space.section.to_global(along.reshape(-1)).reshape(*along.shape, 2)
 
 

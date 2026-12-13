@@ -900,6 +900,13 @@ def _grid_robin_weight(
         )
     n_facets = len(built.facet_order)
     per_facet = space.ndof // n_facets
+    n_rule = len(ngs.IntegrationRule(ngs.ET.SEGM, quadrature.degree(order)).points)
+    if space.ndof != n_facets * n_rule:  # pragma: no cover - guards NGSolve's layout
+        raise RuntimeError(
+            "the boundary rule space does not hold one degree of freedom per "
+            f"point of the pinned rule ({space.ndof} dofs for {n_facets} facets "
+            f"of {n_rule} points)."
+        )
     position = inverse_order(built.facet_order, len(built.facet_order))
     test = space.TestFunction()
     ds = quadrature.ds(order, definedon=region)
