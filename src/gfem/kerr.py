@@ -39,6 +39,7 @@ from gfem._materials import (
     MaterialField,
     PermittivityLaw,
     _blend_permittivity,
+    _blend_weight,
     _is_law_tuple,
 )
 from gfem._mode_overlap import (
@@ -59,6 +60,7 @@ from gfem.results import PortModeResult
 
 if TYPE_CHECKING:
     from gfem._engine.kerr_columns import Columns as _Columns
+    from gfem._materials import Blend, PixelGeometry
     from gfem.model import Model
 
 __all__ = [
@@ -307,6 +309,13 @@ class _Kerr:
     is then 1 on the elements with an index matrix: each element uses one form.
     ``member`` ``(n_el,)`` marks the elements of the carrier regions of
     `free_carriers`, ``None`` for the Kerr functions.
+
+    On a line section holding a layer-grid design that a Kerr function reads,
+    ``n2``, ``beta`` and ``eps`` hold one value per quadrature point instead,
+    ``(n_el, n_q)`` and ``(n_wave, n_el, n_q)`` (`pointwise`): the design is read
+    where the overlap integrates, not at the element's centre. ``rho``,
+    ``axes``, ``keep`` and ``member`` stay per element and apply to each of its
+    points.
     """
 
     n2: jax.Array
@@ -317,6 +326,21 @@ class _Kerr:
     axes: np.ndarray | None = None
     index: jax.Array | None = None
     member: np.ndarray | None = None
+
+    @property
+    def pointwise(self) -> bool:
+        """Whether the values are per quadrature point (a layer grid was read)."""
+        return self.n2.ndim == 2
+
+
+def _over(kerr: _Kerr, values: jax.Array) -> jax.Array:
+    """``values (n_wave,)`` as a column against ``kerr.eps`` (per element or point)."""
+    return values.reshape(values.shape + (1,) * kerr.n2.ndim)
+
+
+def _reduced(kerr: _Kerr) -> int | tuple[int, int]:
+    """The axes of an integrand's elements and points, to sum over."""
+    return (-2, -1) if kerr.pointwise else -1
 
 
 def _birefringent(material: Material | MaterialField) -> bool:
@@ -440,13 +464,12 @@ def _region_permittivity(
         return jnp.full((len(frequency), len(pos)), float(np.real(eps)))
     if material.eps_r is None:
         ends = material.blend_ends
-        if ends is None or ends.pixels is not None or material.blend is None:
+        if ends is None or material.blend is None:
             raise NotImplementedError(
                 f"{owner}: region {region!r} of wave port {port!r}'s section is a "
-                "layer-grid design and carries a Kerr property: its permittivity "
-                "is not a per-element value in this version. Give the elements "
-                "beside the port a region of their own with a constant "
-                "gfem.Material."
+                "density blend without a per-element permittivity (a "
+                "gfem.MaterialField with neither eps_r nor a blend): give the "
+                "region a gfem.Material or a field with a permittivity."
             )
         # a law end has no per-element permittivity: the closed form at the
         # row's frequency, in the traced density
@@ -496,6 +519,101 @@ def _no_carrier_message(owner: str, port: str, names: Any, tags: np.ndarray) -> 
     )
 
 
+def _layer_grid(
+    material: Material | MaterialField,
+) -> tuple[Blend, PixelGeometry, jax.Array] | None:
+    """The blend, pixel geometry and pixels of a layer-grid design, or ``None``."""
+    ends = getattr(material, "blend_ends", None)
+    if ends is None or ends.pixels is None:
+        return None
+    return ends, ends.pixels, jnp.asarray(getattr(material, "blend"))  # noqa: B009
+
+
+def _grid_values(
+    grid: tuple[Blend, PixelGeometry, jax.Array],
+    points: np.ndarray,
+    frequency: np.ndarray,
+) -> tuple[jax.Array, dict[str, jax.Array]]:
+    r"""A layer-grid design read at the quadrature points of its section.
+
+    The design's pixels are interpolated bilinearly at ``points`` ``(n, 2)`` (metres),
+    with the index and weight pair the design's own sampling fixes, so
+    :math:`\rho_q` is a gather of the pixels and differentiable in them. The
+    permittivity follows the blend's scheme and ends at each frequency, and every
+    other property both ends define blends by the scheme's weight.
+
+    Returns:
+        :math:`\mathrm{Re}\,\varepsilon_r` ``(n_wave, n)`` and the other
+        properties ``(n,)`` by name.
+    """
+    from gfem.design import _bilinear  # lazy: gfem.design imports the materials
+
+    ends, geometry, pixels = grid
+    index, weight = _bilinear(
+        points,
+        np.asarray(geometry.origin),
+        geometry.pitch,
+        geometry.shape,
+        geometry.periodic,
+    )
+    rho = jnp.sum(jnp.asarray(weight) * pixels.reshape(-1)[index], axis=-1)
+    eps = jnp.real(_blend_permittivity(ends, rho, frequency))
+    w = _blend_weight(ends, rho)
+    return eps, {name: a + w * (b - a) for name, a, b in ends.others}
+
+
+def _grid_arrays(
+    model: Model,
+    columns: _Columns,
+    tags: np.ndarray,
+    names: Any,
+    *,
+    frequency: np.ndarray,
+    also: Sequence[str],
+) -> tuple[list[str], jax.Array, jax.Array, jax.Array, np.ndarray]:
+    """The material arrays of a section, set where a layer-grid design is read.
+
+    A layer-grid region is read when it blends a Kerr property or is named in
+    ``also``; its elements then take a value at each point of ``columns`` and the
+    arrays are per point, otherwise per element (zeros: the caller fills the
+    other regions in). A property the design's ends do not both define is zero.
+
+    Returns:
+        The names of the regions read, ``eps`` ``(n_wave, n_el[, n_q])``, ``n2``
+        and ``beta`` ``(n_el[, n_q])`` and ``carries`` ``(n_el,)``, whether the
+        element's design blends a Kerr property.
+    """
+    read = []
+    for t in np.unique(tags):
+        grid = _layer_grid(model.materials[names[int(t)]])
+        if grid is not None:
+            named = any(n in _PROPERTIES for n, _, _ in grid[0].others)
+            if named or names[int(t)] in also:
+                read.append((int(t), grid, named))
+    n_el = len(tags)
+    tail = (columns.measure.shape[1],) if read else ()
+    eps = jnp.zeros((len(frequency), n_el, *tail))
+    n2 = jnp.zeros((n_el, *tail))
+    beta = jnp.zeros((n_el, *tail))
+    carries = np.zeros(n_el, bool)
+    for t, grid, named in read:
+        rows = np.flatnonzero(tags == t)
+        assert columns.line_points is not None  # noqa: S101 - a layer grid is 2D
+        at = columns.line_points[rows]
+        real, others = _grid_values(grid, at.reshape(-1, 2), frequency)
+        shape = at.shape[:2]
+        eps = eps.at[:, rows].set(real.reshape(len(frequency), *shape))
+        for name in ("nonlinear_index", "two_photon_absorption"):
+            if name in others:
+                value = others[name].reshape(shape)
+                if name == "nonlinear_index":
+                    n2 = n2.at[rows].set(value)
+                else:
+                    beta = beta.at[rows].set(value)
+        carries[rows] = named
+    return [names[t] for t, _, _ in read], eps, n2, beta, carries
+
+
 def _kerr_materials(
     model: Model,
     section: Any,
@@ -503,50 +621,51 @@ def _kerr_materials(
     port: str,
     owner: str,
     *,
+    columns: _Columns,
     also: Sequence[str] = (),
 ) -> _Kerr:
     """Read the Kerr properties of the elements of ``section`` by owner element.
 
     The permittivity of the regions named in ``also`` is read whether they
-    carry a Kerr property or not (the free carriers' overlap needs it).
+    carry a Kerr property or not (the free carriers' overlap needs it). A
+    layer-grid design that is read (it blends a Kerr property, or is named in
+    ``also``) is sampled at the points of ``columns``: the values are then per
+    quadrature point.
 
     Raises:
         ValueError: No element outside a perfectly matched layer carries a
             Kerr property.
         NotImplementedError: A region carrying one is an anisotropic
             `gfem.MaterialField` with unequal principal values of a property
-            other than ``eps_r``, a `gfem.Material` with a tensor property
-            other than ``eps_r``, or a layer-grid design blending a Kerr
-            property.
+            other than ``eps_r``, or a `gfem.Material` with a tensor property
+            other than ``eps_r``; a birefringent region lies beside a
+            layer-grid design that is read.
     """
     mesh = model.mesh
     cells, tags = _elements(model, section)
     names = mesh._region_names()  # noqa: SLF001
     n_el = len(cells)
-    n2 = jnp.zeros(n_el)
-    beta = jnp.zeros(n_el)
-    eps = jnp.zeros((len(frequency), n_el))
-    carries = np.zeros(n_el, bool)
+    grids, eps, n2, beta, carries = _grid_arrays(
+        model, columns, tags, names, frequency=frequency, also=also
+    )
+    pointwise = bool(grids)
+
+    def spread(values: jax.Array) -> jax.Array:
+        # a per-element value of a section that is read per point
+        return values[..., None] if pointwise else values
+
     rho = np.ones(n_el)
     frames = np.broadcast_to(np.eye(3), (n_el, 3, 3)).copy()
     anisotropy = False
     principal = jnp.zeros((n_el, 3))
     birefringent = np.zeros(n_el, bool)
+    crystals: list[str] = []
     for tag in np.unique(tags):
         region = names[int(tag)]
         material = model.materials[region]
         given = {n: getattr(material, n) for n in _PROPERTIES}
-        ends = getattr(material, "blend_ends", None)
-        if ends is not None and ends.pixels is not None:
-            named = [n for n, _, _ in ends.others if n in _PROPERTIES]
-            if named:
-                raise NotImplementedError(
-                    f"{owner}: region {region!r} of wave port {port!r}'s section is "
-                    f"a layer-grid design that blends {named[0]!r}: a Kerr "
-                    "property is not a per-element value there in this version. "
-                    "Give the elements beside the port a region of their own with "
-                    "a constant gfem.Material."
-                )
+        if region in grids:
+            continue
         if region not in also and all(v is None for v in given.values()):
             continue
         _refuse_tensor(material, region, port, owner)
@@ -559,9 +678,11 @@ def _kerr_materials(
             anisotropy = True
             rho[rows] = material.nonlinear_anisotropy
         if given["nonlinear_index"] is not None:
-            n2 = n2.at[rows].set(_per_element(given["nonlinear_index"], pos))
+            n2 = n2.at[rows].set(spread(_per_element(given["nonlinear_index"], pos)))
         if given["two_photon_absorption"] is not None:
-            beta = beta.at[rows].set(_per_element(given["two_photon_absorption"], pos))
+            beta = beta.at[rows].set(
+                spread(_per_element(given["two_photon_absorption"], pos))
+            )
         read = _principal_indices(material)
         if read is not None:
             values, real = (
@@ -569,14 +690,25 @@ def _kerr_materials(
                 for v in read
             )
             birefringent[rows] = True
+            crystals.append(region)
             principal = principal.at[rows].set(values)
             # the index matrix replaces this value, which only keeps the array full
-            eps = eps.at[:, rows].set(jnp.mean(real, axis=-1))
+            eps = eps.at[:, rows].set(spread(jnp.mean(real, axis=-1)))
             continue
         eps = eps.at[:, rows].set(
-            _region_permittivity(
-                material, pos, frequency, port=port, region=region, owner=owner
+            spread(
+                _region_permittivity(
+                    material, pos, frequency, port=port, region=region, owner=owner
+                )
             )
+        )
+    if grids and crystals:
+        raise NotImplementedError(
+            f"{owner}: region {crystals[0]!r} of wave port {port!r}'s section is "
+            f"birefringent and lies beside the layer-grid design {grids[0]!r}, "
+            "which is read per quadrature point: the index matrix is per element "
+            "in this version. Give the region a scalar permittivity, or read the "
+            "design alone."
         )
     # from the mesh, as the section of a traced field has no layer to read
     layer = layer_tetrahedra(mesh, model.pml) if len(section.normal) == 3 else None
@@ -685,10 +817,17 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
 
     Returns :math:`\int_e [2|E|^4 + |E\cdot E|^2]\,\mathrm{d}A` (or its
     :math:`\rho` and :math:`N` forms) and the factor :math:`n^2` that goes with it
-    (ones where the index matrix holds it already).
+    (ones where the index matrix holds it already). When the material values are
+    per quadrature point (`_Kerr.pointwise`) the integrand is that of each point,
+    ``(n_wave, n_el, n_q)``, for the caller to weight and sum over both axes.
     """
     weights = waves.weights
     kerr = waves.materials
+    pointwise = kerr.pointwise
+
+    def reduce(integrand: jax.Array) -> jax.Array:
+        return integrand if pointwise else jnp.sum(integrand, axis=-1)
+
     rho = None if kerr.rho is None else kerr.rho[:, None]
     axes = None if kerr.axes is None else jnp.asarray(kerr.axes)
     frames = None if axes is None else axes[:, None]
@@ -717,7 +856,7 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
                 along = jnp.einsum("esi,eij,esj->es", axes, full, axes)
                 cubic = jnp.sum(along[:, None, :] ** 2 * cubic, axis=-1)
                 quartic = rho * quartic + 3 * (1 - rho) * cubic
-            return jnp.sum(weights * quartic, axis=-1)
+            return reduce(weights * quartic)
         e2 = jnp.sum(re * re + im * im, axis=-1)
         ee = jnp.sum(e * e, axis=-1)
         quartic = 2 * e2 * e2 + jnp.real(ee) ** 2 + jnp.imag(ee) ** 2
@@ -726,7 +865,7 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
             p = _crystal_components(e, frames)
             cubic = jnp.sum(jnp.real(p * jnp.conj(p)) ** 2, axis=-1)
             quartic = rho * quartic + 3 * (1 - rho) * cubic
-        return jnp.sum(weights * quartic, axis=-1)
+        return reduce(weights * quartic)
 
     # one row at a time: the point values of a row are (n_el, n_q, 3) complex
     if index is None:
@@ -802,7 +941,8 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
             `gfem.MaterialField` with unequal principal values of a concrete
             ``mu_r``, ``tan_delta`` or ``conductivity``, or a `gfem.Material`
             with a tensor property other than ``eps_r``; an Hz line port; a bent
-            mode (`gfem.Bend`) in a birefringent or anisotropic Kerr material.
+            mode (`gfem.Bend`) in a birefringent or anisotropic Kerr material;
+            a birefringent region beside a layer-grid design on a line port.
             A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field.
@@ -823,15 +963,23 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
             "solve gfem.solve(model, gfem.PortMode(...)) and pass that result "
             "(gfem.kerr_coupling takes several)."
         )
-    waves = _waves(model, mode, owner, _kerr_materials, _kerr_columns, shape=True)
+    waves = _waves(
+        model,
+        mode,
+        owner,
+        _kerr_materials,
+        _kerr_columns,
+        shape=True,
+        with_columns=True,
+    )
     _refuse_bent_anisotropy(waves, owner)
     per_element, eps = _quartic_overlaps(waves)
     kerr = waves.materials
-    k0 = jnp.asarray(2 * np.pi * waves.frequency / _C)[:, None]
+    k0 = jnp.asarray(2 * np.pi * waves.frequency / _C)
     # conjugate of n2 - i beta / (2 k0): the e^{-i omega t} convention
-    n2 = kerr.n2[None] + 1j * kerr.beta[None] / (2 * k0)
-    gamma = (k0[:, 0] * _C**2 * _EPS0**2 / 12) * jnp.sum(
-        eps * n2 * per_element, axis=-1
+    n2 = kerr.n2[None] + 1j * kerr.beta[None] / (2 * _over(kerr, k0))
+    gamma = (k0 * _C**2 * _EPS0**2 / 12) * jnp.sum(
+        eps * n2 * per_element, axis=_reduced(kerr)
     )
     return KerrNonlinearity(
         port=waves.port,
@@ -845,10 +993,12 @@ def _linear_overlaps(waves: Any) -> jax.Array:
     r""":math:`\int_e E^\mathsf{H} N E\,\mathrm{d}A` per element, ``(n_wave, n_el)``.
 
     With the index matrix :math:`N` of a birefringent region; :math:`|E|^2`
-    otherwise, which the caller multiplies by :math:`n`.
+    otherwise, which the caller multiplies by :math:`n`. At each point,
+    ``(n_wave, n_el, n_q)``, when the material values are per point.
     """
     weights = waves.weights
     index = waves.materials.index
+    pointwise = waves.materials.pointwise
 
     @jax.checkpoint
     def integral(vector: jax.Array, matrix: jax.Array | None) -> jax.Array:
@@ -860,7 +1010,8 @@ def _linear_overlaps(waves: Any) -> jax.Array:
                 matrix = matrix[:, 2:, 2:]
             ne = jnp.einsum("eij,eqj->eqi", matrix, e)
             density = jnp.sum(jnp.real(jnp.conj(e) * ne), axis=-1)
-        return jnp.sum(weights * density, axis=-1)
+        weighted = weights * density
+        return weighted if pointwise else jnp.sum(weighted, axis=-1)
 
     if index is None:
         return jax.lax.map(lambda v: integral(v, None), waves.vectors)
@@ -880,9 +1031,11 @@ def _carrier_regions(
     keep = np.ones(len(cells), bool) if layer is None else ~layer[cells]
 
     def tpa(region: str) -> bool:
-        return (
-            getattr(model.materials[region], "two_photon_absorption", None) is not None
-        )
+        material = model.materials[region]
+        grid = _layer_grid(material)
+        if grid is not None:  # a layer grid blends it when both ends define it
+            return any(n == "two_photon_absorption" for n, _, _ in grid[0].others)
+        return getattr(material, "two_photon_absorption", None) is not None
 
     def outside(region: str) -> bool:
         return bool(keep[tags == tag_of[region]].any())
@@ -968,7 +1121,8 @@ def free_carriers(
             with unequal principal values of a concrete ``mu_r``,
             ``tan_delta`` or ``conductivity``, or a `gfem.Material` with a tensor
             property other than ``eps_r``; an Hz line port; a bent mode
-            (`gfem.Bend`).
+            (`gfem.Bend`); a birefringent region beside a layer-grid design on
+            a line port.
             A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field; ``regions`` is not names.
@@ -992,11 +1146,19 @@ def free_carriers(
     chosen: list[tuple[str, ...]] = []
 
     def read(
-        model: Model, section: Any, frequency: np.ndarray, port: str, owner: str
+        model: Model,
+        section: Any,
+        frequency: np.ndarray,
+        port: str,
+        owner: str,
+        *,
+        columns: _Columns,
     ) -> _Kerr:
         names, member = _carrier_regions(model, section, regions, owner, port)
         chosen.append(names)
-        kerr = _kerr_materials(model, section, frequency, port, owner, also=names)
+        kerr = _kerr_materials(
+            model, section, frequency, port, owner, columns=columns, also=names
+        )
         if not is_traced(kerr.beta) and not np.any(np.asarray(kerr.beta)[member]):
             raise ValueError(
                 f"{owner}: the regions {list(names)} of wave port {port!r} have a "
@@ -1004,9 +1166,14 @@ def free_carriers(
             )
         return dataclasses.replace(kerr, member=member)
 
-    waves = _waves(model, mode, owner, read, _kerr_columns, shape=True)
+    waves = _waves(
+        model, mode, owner, read, _kerr_columns, shape=True, with_columns=True
+    )
     kerr = waves.materials
+    # a point takes its element's membership
     member = jnp.asarray(kerr.member)
+    if kerr.pointwise:
+        member = member[:, None]
     quartic, eps = _quartic_overlaps(waves)
     linear = _linear_overlaps(waves)
     # the index matrix holds n already; |E|^2 is weighted by n = sqrt(Re eps)
@@ -1015,14 +1182,14 @@ def free_carriers(
         if kerr.index is None
         else jnp.ones_like(eps)
     )
-    overlap = (_C * _EPS0 / 2) * jnp.sum(member * n * linear, axis=-1)
+    overlap = (_C * _EPS0 / 2) * jnp.sum(member * n * linear, axis=_reduced(kerr))
     if waves.moved is None:
         area = float(np.sum(np.asarray(waves.weights)[kerr.member]))
     else:  # the moving section's area, traced
         area = jnp.sum(waves.weights[jnp.asarray(kerr.member)])
     # Im of gamma_NL's integral over R: k0 c^2 eps0^2/12 * beta/(2 k0)
     absorbed = (_C**2 * _EPS0**2 / 24) * jnp.sum(
-        member * eps * kerr.beta[None] * quartic, axis=-1
+        member * eps * kerr.beta[None] * quartic, axis=_reduced(kerr)
     )
     energy = scipy.constants.hbar * 2 * np.pi * jnp.asarray(waves.frequency) * area
     return FreeCarriers(
@@ -1098,6 +1265,7 @@ def kerr_coupling(
         _kerr_materials,
         _kerr_columns,
         shape=True,
+        with_columns=True,
     )
     _refuse_bent_anisotropy(waves, "gfem.kerr_coupling")
     e = waves.field()
@@ -1113,9 +1281,13 @@ def kerr_coupling(
         * eps
         * _C
         * _EPS0
-        * (kerr.n2[None] - 1j * kerr.beta[None] * _C / (2 * omega[:, None]))
+        * (kerr.n2[None] - 1j * kerr.beta[None] * _C / (2 * _over(kerr, omega)))
     )
-    x = jnp.repeat(chi, n_q, axis=1) * waves.weights.reshape(-1)[None]
+    # per-point values are already one per point; per-element ones span the points
+    per_point = (
+        chi.reshape(n_wave, -1) if kerr.pointwise else jnp.repeat(chi, n_q, axis=1)
+    )
+    x = per_point * waves.weights.reshape(-1)[None]
     if index is not None:
         mixed = None
         if kerr.rho is not None:

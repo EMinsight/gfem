@@ -3,12 +3,16 @@
 import dataclasses
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
 import scipy.constants as sc
+from scipy.interpolate import RegularGridInterpolator
+from slab2d import write_slab
 
 import gfem
+from gfem import kerr
 
 ORDER = gfem.SolverOptions(order=2)
 TPA = 8e-12
@@ -215,3 +219,91 @@ def test_a_non_member_blend_with_negative_permittivity_stays_finite(strip):
     value, grad = jax.value_and_grad(overlap)(rho0)
     assert np.isfinite(float(value))
     assert np.all(np.isfinite(np.asarray(grad)))
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    path = write_slab(
+        tmp_path_factory.mktemp("slab") / "slab.msh",
+        thick=0.22,
+        clear=1.0,
+        h_core=0.055,
+        h_clad=0.2,
+    )
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="um"),
+        materials={
+            "core": gfem.Material(eps_r=3.476**2, nonlinear_index=6e-18),
+            "clad": gfem.Material(eps_r=1.444**2, nonlinear_index=2.6e-20),
+        },
+        ports=[gfem.WavePort("p1", "port1", pec_edges=("outer",))],
+    )
+    mode = gfem.solve(
+        model,
+        gfem.PortMode("p1", sc.c / 1.55e-6, polarization="Ez"),
+        options=gfem.SolverOptions(order=3),
+    )
+    return model, mode
+
+
+def test_a_layer_grid_carrier_region_reads_its_pixels(slab):
+    # the port mode does not read a layer grid: the mode is the plain slab's and
+    # the overlap reads the same mesh with the core as a pixel design
+    model, mode = slab
+    grid = gfem.design.LayerGrid(model.mesh, "core", pitch=0.05e-6)
+    clad = gfem.Material(
+        eps_r=1.444**2, nonlinear_index=2.6e-20, two_photon_absorption=0
+    )
+    solid = gfem.Material(
+        eps_r=3.476**2, nonlinear_index=6e-18, two_photon_absorption=TPA
+    )
+    pixels = np.random.default_rng(31).uniform(0.2, 0.8, grid.shape)
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(jnp.asarray(pixels)), clad, solid, scheme="index"
+    )
+    on_grid = model.replace(materials={**model.materials, "core": field})
+    fc = gfem.free_carriers(on_grid, mode)
+    assert fc.regions == ("core",)
+
+    # the overlap again from the field at the rule's points, the density read by
+    # scipy's bilinear interpolation (edge pixels beyond the outermost centres)
+    space = mode.e_field._space
+    cols = kerr._columns(space)
+    _, tags = kerr._elements(on_grid, space.section)
+    names = model.mesh._region_names()
+    in_core = np.array([names[int(t)] == "core" for t in tags])
+    xy = cols.line_points.reshape(-1, 2)
+    read = RegularGridInterpolator(
+        (grid.y, grid.x), pixels, method="linear", bounds_error=False, fill_value=None
+    )
+    rho = read(
+        np.stack(
+            [
+                np.clip(xy[:, 1], grid.y[0], grid.y[-1]),
+                np.clip(xy[:, 0], grid.x[0], grid.x[-1]),
+            ],
+            axis=1,
+        )
+    ).reshape(cols.measure.shape)
+    e = np.asarray(mode.e_field.at(xy))[0].reshape((*cols.measure.shape, -1))
+    index = (1 - rho) * 1.444 + rho * 3.476
+    reference = (
+        sc.c
+        * sc.epsilon_0
+        / 2
+        * np.sum(
+            in_core[:, None] * cols.measure * index * np.sum(np.abs(e) ** 2, axis=-1)
+        )
+    )
+    # two evaluations of one sum of about 40 terms by different bilinear and
+    # field code: round-off a few 1e-15 relative, the gate 1e-11 leaves margin
+    # for the interpolation of a pixel weight (weights are exact to 1e-16)
+    assert float(fc.overlap[0]) == pytest.approx(reference, rel=1e-11, abs=0)
+
+    # the generation is the loss of the region, as for a constant core (same
+    # integrand, another summation order: 1e-12)
+    hw = sc.hbar * 2 * np.pi * fc.frequency
+    lost = float(fc.generation[0] * hw[0] * fc.area)
+    assert lost == pytest.approx(
+        float(np.imag(gfem.kerr_nonlinearity(on_grid, mode).gamma_nl[0])), rel=1e-12
+    )

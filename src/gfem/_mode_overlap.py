@@ -213,16 +213,19 @@ def _waves(
     model: Model,
     modes: Any,
     owner: str,
-    read_materials: Callable[[Model, Any, np.ndarray, str, str], Any],
+    read_materials: Callable[..., Any],
     cached_columns: Callable[[Model, Any, str, Any], _Columns] | None = None,
     *,
     shape: bool = False,
+    with_columns: bool = False,
 ) -> _Waves:
     """Gather the waves of ``modes`` on one section.
 
     ``read_materials(model, section, frequency, port, owner)`` reads the
     material values of the section's elements the effect needs (and raises the
     effect's own refusals); ``cached_columns`` defaults to `_cached_columns`.
+    With ``with_columns`` it also gets the section's columns as the keyword
+    ``columns``, for a reader that samples a design at the quadrature points.
 
     With ``shape`` the node coordinates may be traced by `jax.grad`: the
     section, the columns and the materials are read at their values and the
@@ -312,8 +315,11 @@ def _waves(
     )
     vectors = jnp.concatenate([_vector(r.e_field) for r in results], axis=0)
     _check_model(host, section, results[0].port, owner)
-    materials = read_materials(host, section, frequency, results[0].port, owner)
     columns = (cached_columns or _cached_columns)(host, section, results[0].port, first)
+    extra = {"columns": columns} if with_columns else {}
+    materials = read_materials(
+        host, section, frequency, results[0].port, owner, **extra
+    )
     moved = None if host is model else _moved(model, section, owner)
     if refusal is not None:  # after the line port's own refusal
         raise NonDifferentiableError(refusal)
