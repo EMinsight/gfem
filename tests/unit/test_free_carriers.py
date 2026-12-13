@@ -113,6 +113,24 @@ def test_the_consistency_holds_with_a_birefringent_cladding(strip):
     assert float(both.overlap[0]) > float(fc.overlap[0])
 
 
+def test_the_consistency_holds_with_a_birefringent_field_cladding(strip):
+    model, mode = strip
+    model = _with(model, core={"two_photon_absorption": TPA, "nonlinear_index": 6e-18})
+    crystal = gfem.Material(
+        eps_r=(2.1, 2.1, 2.3),
+        axes=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        nonlinear_index=2.6e-20,
+    )
+    materials = dict(model.materials)
+    materials["clad"] = gfem.MaterialField.uniform("clad", crystal)
+    model = model.replace(materials=materials)
+    fc = gfem.free_carriers(model, mode)
+    lhs, rhs = _kerr_loss(model, mode, fc)
+    assert lhs == pytest.approx(rhs, rel=1e-12)
+    both = gfem.free_carriers(model, mode, regions=["core", "clad"])
+    assert float(both.overlap[0]) > float(fc.overlap[0])
+
+
 def test_the_overlap_of_a_region_without_absorption_needs_one_beside_it(strip):
     model, mode = strip
     model = _with(model, core={"two_photon_absorption": TPA})
