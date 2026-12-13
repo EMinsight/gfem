@@ -11,10 +11,10 @@ import dataclasses
 import math
 from pathlib import Path
 
+import designed_section_cases as dc
 import jax
 import jax.numpy as jnp
 import numpy as np
-import designed_section_cases as dc
 import pml_cases
 import pytest
 import scipy.constants as sc
@@ -595,9 +595,7 @@ def test_an_ez_line_port_reads_a_law_blend(tmp_path):
     field = dc.blend(dc.uniform_in(slab, "core", 1.0), *ends, scheme="index")
     frequency = [dc.SLAB_FREQUENCY]
     designed = dc.slab_model(field, slab)
-    got = gfem.kerr_nonlinearity(
-        designed, dc.slab_modes(designed, frequency)
-    ).gamma_nl
+    got = gfem.kerr_nonlinearity(designed, dc.slab_modes(designed, frequency)).gamma_nl
     end = dc.slab_model(ends[1], slab)
     want = gfem.kerr_nonlinearity(end, dc.slab_modes(end, frequency)).gamma_nl
     assert want.real[0] > 0
