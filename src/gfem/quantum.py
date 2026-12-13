@@ -1,11 +1,12 @@
-r"""Dressed modes of a junction on the solved linear modes.
+r"""Dressed modes of one or several junctions on the solved linear modes.
 
-One junction of linear inductance :math:`L_J` turns the linear modes of an
-eigenmode solve into the dressed modes of a superconducting circuit. From the
-modes' angular frequencies :math:`\omega_m` and their signed junction
-participation :math:`p_m` (`gfem.EigenmodeResult.participation` of the
-junction's `LumpedPort`), `dressed_modes` returns the dressed frequencies, Lamb
-shifts, anharmonicities and dispersive shifts::
+One or several junctions, each of linear inductance :math:`L_J`, turn the
+linear modes of an eigenmode solve into the dressed modes of a superconducting
+circuit. From the modes' angular frequencies :math:`\omega_m` and their signed
+junction participation :math:`p_m` (`gfem.EigenmodeResult.participation` of the
+junction's `LumpedPort`; one column per junction for several), `dressed_modes`
+returns the dressed frequencies, Lamb shifts, anharmonicities and dispersive
+shifts::
 
     modes = gfem.solve(model, gfem.Eigenmode(target=5e9, n_modes=2))
     dressed = gfem.quantum.dressed_modes(
@@ -61,6 +62,14 @@ _SECOND_ORDER = (
     "method='first_order', which differentiates to any order."
 )
 
+_ZERO_ENTRY = (
+    "gfem.quantum.dressed_modes: the participation of mode {m} at junction {j} is "
+    "exactly zero; the dressed modes have no derivative with respect to it (its "
+    "zero-point flux has an infinite slope there). Differentiate with respect to "
+    "the other inputs only, or leave the junction or mode out where it is "
+    "decoupled."
+)
+
 _OVERLAP = (
     "DressedModes.overlap has no derivative: it is the largest overlap of a dressed "
     "level with a Fock state, read for its value (how close the modes are to "
@@ -71,7 +80,7 @@ _OVERLAP = (
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class DressedModes:
-    """The dressed modes of a junction on the solved linear modes.
+    """The dressed modes of the junctions on the solved linear modes.
 
     Every array is in the input mode order, in rad/s, and is a difference of
     the levels :math:`E` of the junction Hamiltonian (:math:`E(0)` the ground
@@ -115,23 +124,29 @@ def dressed_modes(
     levels: int | Sequence[int] = 12,
     method: Method = "diagonalization",
 ) -> DressedModes:
-    r"""The dressed modes of one junction on the given linear modes.
+    r"""The dressed modes of one or several junctions on the given linear modes.
 
-    The model is the junction's cosine potential, with
-    :math:`E_J = (\hbar / 2e)^2 / L_J`, on top of the solved linear modes; the
-    Hamiltonian, the output definitions and their signs are in
+    The model is one cosine potential per junction, with
+    :math:`E_{J,j} = (\hbar / 2e)^2 / L_{J,j}`, on top of the solved linear
+    modes; the Hamiltonian, the output definitions and their signs are in
     `gfem.conventions`, under "Quantum metrics". It is built on ``levels`` Fock
-    states per mode. The cosine is exact (not a Taylor series). Each level used
-    is labelled by its largest overlap with a bare Fock state. With one
-    junction only the product of the participation signs of two modes enters,
-    and it cancels in every output: the signs are accepted so that
-    ``participation`` can be `gfem.EigenmodeResult.participation` of the
-    junction's port as it is.
+    states per mode, with one exact cosine (not a Taylor series) per junction.
+    Each level used is labelled by its largest overlap with a bare Fock state.
+
+    The participation of mode :math:`m` in junction :math:`j` enters through the
+    zero-point flux
+    :math:`\varphi_{mj} = \mathrm{sign}(p_{mj}) \sqrt{|p_{mj}|}
+    \sqrt{\hbar \omega_m / (2 E_{J,j})}`. Flipping the signs of a whole row (a
+    mode's parity) or of a whole column (the cosine is even) changes no output.
+    The signs of the entries of one row relative to each other are physical:
+    with one junction there is one column and they cancel, with several
+    they do not, so pass `gfem.EigenmodeResult.participation` of each junction's
+    port as it is. ``method="first_order"`` ignores the signs.
 
     ``method="first_order"`` returns the closed forms instead, with
-    :math:`K_{mn} = \hbar \omega_m \omega_n |p_m p_n| / (4 E_J)`:
-    ``dispersive_shift`` :math:`= -K` off the diagonal, ``anharmonicity``
-    :math:`= -K_{mm} / 2`, ``lamb_shift``
+    :math:`K_{mn} = \sum_j \hbar \omega_m \omega_n |p_{mj} p_{nj}| /
+    (4 E_{J,j})`: ``dispersive_shift`` :math:`= -K` off the diagonal,
+    ``anharmonicity`` :math:`= -K_{mm} / 2`, ``lamb_shift``
     :math:`= -\frac{1}{2} \sum_n K_{mn}`, ``omega``
     :math:`= \mathrm{Re}\,\omega +` ``lamb_shift``. It is for
     comparison with published first-order numbers: it overestimates or
@@ -140,9 +155,12 @@ def dressed_modes(
 
     Validity:
 
-    - The model is the junction's cosine on the solved linear modes. It has
+    - The model is the junctions' cosines on the solved linear modes. It has
       no charge dispersion: it is for the transmon regime.
     - It uses :math:`\mathrm{Re}\,\omega` only, so it is meaningful for
+      :math:`Q \gg 1`. For a lossy mode the signs are those of the real part
+      of the port voltages, meaningful while each junction's voltage is close
+      to in phase or in antiphase with the others, which holds for
       :math:`Q \gg 1`.
     - Modes not passed in (not solved, or not selected) contribute no Lamb
       shift and no dispersive shift.
@@ -153,6 +171,12 @@ def dressed_modes(
       value to the `gfem.LumpedPort` to get the derivative through the
       solve. gfem cannot detect two different values passed to the two
       places.
+    - A square ``participation`` passed transposed (one row per junction)
+      cannot be detected: each column is one junction's participation of
+      every mode.
+    - The solve returns modes by distance to `gfem.Eigenmode.target`; order
+      them by what they are, for example by junction participation, before
+      reading an index. The output follows the input mode order.
 
     Differentiation: first derivatives with respect to ``omega``,
     ``participation`` and ``inductance`` are exact, in reverse and forward
@@ -163,18 +187,28 @@ def dressed_modes(
     `gfem.NonDifferentiableError` at trace time (also, by over-refusal,
     when the inner gradient is held with `jax.lax.stop_gradient`: compute it
     outside the differentiated function). ``method="first_order"``
-    differentiates to any order. A reverse-mode gradient through
-    ``overlap`` raises `gfem.NonDifferentiableError`; its forward-mode
-    tangent is NaN.
+    differentiates to any order. A derivative with respect to
+    ``participation`` while it holds an exact zero entry raises
+    `gfem.NonDifferentiableError` in both methods: the zero-point flux has an
+    infinite slope or a kink there (differentiate with respect to the other
+    inputs, which stay finite, or leave the junction out). A reverse-mode
+    gradient through ``overlap`` raises `gfem.NonDifferentiableError`; its
+    forward-mode tangent is NaN.
 
     Args:
         omega: ``(n,)`` angular frequencies of the linear modes, rad/s;
             complex values are accepted and their real part is used.
-        participation: ``(n,)`` signed junction participation of each mode,
-            as ``EigenmodeResult.participation[port]``; none may be zero
-            (leave such a mode out).
-        inductance: The junction's linear inductance ``L_J``, H: the value
-            given to its `gfem.LumpedPort`.
+        participation: ``(n,)`` signed participation of each mode in one
+            junction, as ``EigenmodeResult.participation[port]``; or
+            ``(n, n_junctions)``, row :math:`m` the mode :math:`m`, column
+            :math:`j` the junction :math:`j`, each column such a vector, for
+            example ``jnp.stack([modes.participation[j] for j in ports],
+            axis=1)``. An entry may be zero (a mode that does not touch that
+            junction); a row zero at every junction may not (leave the mode
+            out). Each row's :math:`\sum_j |p_{mj}|` is at most 1.
+        inductance: The junctions' linear inductance, H: the values given to
+            their `gfem.LumpedPort`; a number for a 1-D ``participation``,
+            else ``(n_junctions,)``, one per column.
         levels: Fock levels per mode, one int for all modes or one per
             mode, each at least 3.
         method: ``"diagonalization"`` or ``"first_order"``.
@@ -183,18 +217,23 @@ def dressed_modes(
         The dressed modes, in the input mode order.
 
     Raises:
-        ValueError: ``omega`` and ``participation`` are not 1-D of equal
-            length; ``participation`` is 2-D (several junctions); a
+        ValueError: ``omega`` is not 1-D, or ``participation`` is not
+            ``(n,)`` or ``(n, n_junctions)`` with ``n_junctions >= 1``; their
+            ``n`` differ; ``inductance`` is not one number for a 1-D
+            ``participation`` or ``(n_junctions,)`` for a 2-D one; a
             ``levels`` entry is below 3 or a ``levels`` sequence has the
             wrong length; the product of ``levels`` exceeds
             `MAX_DIMENSION`; ``method`` is unknown. For concrete inputs also:
             a non-finite value, :math:`\mathrm{Re}\,\omega \le 0`,
-            ``inductance <= 0``, a
-            participation of magnitude above 1 or exactly zero (a traced zero
-            participation is refused by the host check below).
+            ``inductance <= 0``, a participation of magnitude above 1 or a
+            row sum of magnitudes above 1 (to 1e-12), a row exactly zero at
+            every junction (traced, it is refused by the host check below).
+        gfem.NonDifferentiableError: A derivative with respect to
+            ``participation`` that holds an exact zero entry (traced, it
+            arrives as ``jax.errors.JaxRuntimeError``).
         gfem.ModeLabelError: A used level's largest overlap with a Fock
             state is 1/2 or less. Under a JAX transformation it arrives, like
-            a traced zero participation's `ValueError`, as
+            a traced zero row's `ValueError`, as
             ``jax.errors.JaxRuntimeError`` with the class name and message.
     """
     if method not in get_args(Method):
@@ -211,11 +250,14 @@ def dressed_modes(
     if not traced:
         _check_values(omega, participation, inductance)
     w = jnp.real(jnp.asarray(omega))
-    p = jnp.asarray(participation)
-    ej = _PHI_0**2 / jnp.asarray(inductance) / const.hbar  # E_J / hbar, rad/s
+    p = jnp.asarray(participation).reshape(n, -1)  # (n_modes, n_junctions)
+    ej = _PHI_0**2 / jnp.asarray(inductance).reshape(-1) / const.hbar  # rad/s
+    # sign(p) sqrt|p|, whose derivative at an exact zero is refused: outside the
+    # jitted levels, so that an eager derivative raises directly.
+    root = _signed_root(p)
     if method == "first_order":
-        return _first_order(w, p, ej, traced)
-    return _diagonalized(w, p, ej, dims, traced)
+        return _first_order(w, root, ej, traced)
+    return _diagonalized(w, root, ej, dims, traced)
 
 
 # --- argument checks ---------------------------------------------------------
@@ -224,20 +266,36 @@ def dressed_modes(
 def _check_shapes(
     omega: ArrayLike, participation: ArrayLike, inductance: ArrayLike
 ) -> int:
-    p_shape, w_shape = np.shape(participation), np.shape(omega)
-    if len(p_shape) == 2:
+    p_shape, w_shape, l_shape = (
+        np.shape(participation),
+        np.shape(omega),
+        np.shape(inductance),
+    )
+    if len(p_shape) not in (1, 2):
         raise ValueError(
-            "dressed_modes takes one junction: participation must be 1-D (one value "
-            f"per mode), got shape {p_shape}. Several junctions are not supported."
+            "participation must be 1-D (one junction) or 2-D (n_modes, "
+            f"n_junctions), got shape {p_shape}."
         )
-    if len(w_shape) != 1 or w_shape != p_shape or w_shape[0] == 0:
+    if len(p_shape) == 2 and p_shape[1] == 0:
         raise ValueError(
-            "omega and participation must be 1-D arrays of the same nonzero length "
-            f"(one value per mode), got shapes {w_shape} and {p_shape}."
+            f"participation has no junction column, got shape {p_shape}; leave the "
+            "call out or give one column per junction."
         )
-    if np.shape(inductance) != ():
+    if len(w_shape) != 1 or w_shape[0] == 0 or w_shape[0] != p_shape[0]:
         raise ValueError(
-            f"inductance must be one number (H), got shape {np.shape(inductance)}."
+            "omega (n,) and participation ((n,) or (n, n_junctions)) must have the "
+            "same nonzero length n (one row per mode), got shapes "
+            f"{w_shape} and {p_shape}."
+        )
+    if l_shape != p_shape[1:]:
+        what = (
+            "one number (H)"
+            if len(p_shape) == 1
+            else "one inductance per junction, the columns of participation"
+        )
+        raise ValueError(
+            f"inductance must be {what}: shape {p_shape[1:]} for participation of "
+            f"shape {p_shape}, got shape {l_shape}."
         )
     return w_shape[0]
 
@@ -271,31 +329,73 @@ def _check_values(
             "participation must be finite real values in [-1, 1] (to 1e-12), "
             f"got {p!r}."
         )
-    if not np.isrealobj(lj) or not np.isfinite(lj) or lj <= 0:
-        raise ValueError(f"inductance must be one finite number > 0 (H), got {lj!r}.")
-    _check_nonzero(p)
+    if not np.isrealobj(lj) or not np.all(np.isfinite(lj)) or np.any(lj <= 0):
+        raise ValueError(
+            f"inductance must be finite numbers > 0 (H), one per junction, got {lj!r}."
+        )
+    rows = np.abs(p.reshape(p.shape[0], -1)).sum(axis=1)
+    if np.any(rows > 1 + 1e-12):
+        raise ValueError(
+            "the sum of |participation| over the junctions of each mode must be "
+            f"at most 1 (to 1e-12), got {rows!r}: a junction's share of a mode's "
+            "inductive energy cannot exceed it in total. Is a port given twice?"
+        )
+    _check_rows(p.reshape(p.shape[0], -1))
 
 
-def _check_nonzero(p: np.ndarray) -> None:
-    zero = np.flatnonzero(p == 0)
+def _check_rows(p: np.ndarray) -> None:
+    """Refuse a mode (row) whose participation is exactly zero at every junction."""
+    zero = np.flatnonzero(~np.any(p != 0, axis=1))
     if zero.size:
         raise ValueError(
-            f"participation of mode {int(zero[0])} is exactly zero: its zero-point "
-            "flux has an infinite slope there, so no derivative exists. Leave the "
-            "mode out (it does not couple to the junction)."
+            f"participation of mode {int(zero[0])} is exactly zero at every "
+            "junction: it contributes nothing. Leave the mode out (it does not "
+            "couple to any junction)."
         )
+
+
+def _check_entries(p: np.ndarray) -> None:
+    """Refuse a derivative while an entry is exactly zero."""
+    zero = np.argwhere(p == 0)
+    if zero.size:
+        m, j = (int(i) for i in zero[0])
+        raise NonDifferentiableError(_ZERO_ENTRY.format(m=m, j=j))
+
+
+# --- the zero-point flux's root ----------------------------------------------
+
+
+@jax.custom_jvp
+def _signed_root(p: jax.Array) -> jax.Array:
+    """``sign(p) sqrt|p|``, the zero-point flux's participation factor."""
+    return jnp.sign(p) * jnp.sqrt(jnp.abs(p))
+
+
+@_signed_root.defjvp
+def _signed_root_jvp(primals, tangents):
+    (p,), (dp,) = primals, tangents
+    # The slope 1 / (2 sqrt|p|) is infinite at an exact zero, where JAX's own
+    # rule gives NaN for the root and a silently one-sided 1 for |p|: refuse. The
+    # guard's zero is added to the slope, so that neither jit nor the transpose
+    # of reverse mode can drop it.
+    if is_traced(p):
+        guard = _host_check(jax.lax.stop_gradient(p), kind="entries")
+    else:
+        _check_entries(np.asarray(p))
+        guard = 0.0
+    return _signed_root(p), dp * (1 / (2 * jnp.sqrt(jnp.abs(p))) + guard)
 
 
 # --- first order -------------------------------------------------------------
 
 
 def _first_order(
-    w: jax.Array, p: jax.Array, ej: jax.Array, traced: bool
+    w: jax.Array, root: jax.Array, ej: jax.Array, traced: bool
 ) -> DressedModes:
-    if traced:  # a traced zero participation is refused on the host
-        w = w + _host_check(jax.lax.stop_gradient(p))
-    a = w * jnp.abs(p)
-    k = jnp.outer(a, a) / (4 * ej)
+    if traced:  # a traced zero row is refused on the host
+        w = w + _host_check(jax.lax.stop_gradient(root), kind="rows")
+    a = w[:, None] * root * root  # omega_m |p_mj|
+    k = (a / (4 * ej)) @ a.T
     alpha = -jnp.diagonal(k) / 2
     chi = -k + jnp.diag(jnp.diagonal(k) + alpha)
     lamb = -jnp.sum(k, axis=1) / 2
@@ -460,14 +560,14 @@ class _LabelCheck(NamedTuple):
     best: jax.Array  # largest overlap of each used level with a Fock state
     rows: jax.Array  # the Fock state each used level is labelled by
     rival: jax.Array  # the other Fock state that level holds most of
-    p: jax.Array  # the participations, for the zero check
+    p: jax.Array  # the zero-point flux roots, for the zero-row check
 
 
 def _diagonalized(
-    w: jax.Array, p: jax.Array, ej: jax.Array, dims: tuple[int, ...], traced: bool
+    w: jax.Array, root: jax.Array, ej: jax.Array, dims: tuple[int, ...], traced: bool
 ) -> DressedModes:
     # One compiled function per (dims, traced): eager calls compile once.
-    modes, check = _levels(w, p, ej, dims=dims, host=traced)
+    modes, check = _levels(w, root, ej, dims=dims, host=traced)
     if not traced:
         _check_labels(*(np.asarray(c) for c in check), dims=dims)
     return modes
@@ -475,11 +575,13 @@ def _diagonalized(
 
 @functools.partial(jax.jit, static_argnames=("dims", "host"))
 def _levels(
-    w: jax.Array, p: jax.Array, ej: jax.Array, *, dims: tuple[int, ...], host: bool
+    w: jax.Array, root: jax.Array, ej: jax.Array, *, dims: tuple[int, ...], host: bool
 ) -> tuple[DressedModes, _LabelCheck]:
     occupation, _, _ = _operators(dims)
-    phi = jnp.sign(p) * jnp.sqrt(jnp.abs(p) * w / (2 * ej))
-    pot = -ej * _cosine(phi, dims)
+    # Zero-point flux of mode m at junction j; the root is split from the square
+    # root of omega / 2 E_J so that a zero entry leaves d/domega and d/dL finite.
+    phi = root * jnp.sqrt(w[:, None] / (2 * ej[None, :]))
+    pot = -sum(ej[j] * _cosine(phi[:, j], dims) for j in range(phi.shape[1]))
     h = jnp.diag(jnp.asarray(occupation) @ w) + pot
     states, where = _labels(dims)
     rows = np.array([np.ravel_multi_index(s, dims) for s in states])
@@ -492,7 +594,9 @@ def _levels(
         v[:, k].T ** 2 - 2.0 * (jnp.arange(v.shape[0]) == rows[:, None]), 1
     )
     bare = jax.lax.stop_gradient(jnp.asarray(occupation) @ w)
-    check = _LabelCheck(bare, best, jnp.asarray(rows), rival, jax.lax.stop_gradient(p))
+    check = _LabelCheck(
+        bare, best, jnp.asarray(rows), rival, jax.lax.stop_gradient(root)
+    )
     # Under a transformation the labels are checked on the host; the check's
     # zero is added to every level so that jit cannot drop it.
     zero = _host_check(*check, dims=dims) if host else jnp.zeros(())
@@ -510,7 +614,7 @@ def _levels(
         pair = d[i] - d0 - shift[m] - shift[q]
         chi = chi.at[m, q].set(pair).at[q, m].set(pair)
     overlap = _no_derivative(
-        jax.lax.stop_gradient(jnp.min(best)), jnp.concatenate([w, p, ej[None]])
+        jax.lax.stop_gradient(jnp.min(best)), jnp.concatenate([w, root.ravel(), ej])
     )
     modes = DressedModes(
         omega=one,
@@ -525,13 +629,18 @@ def _levels(
 # --- the host check ----------------------------------------------------------
 
 
-def _host_check(*arrays: jax.Array, dims: tuple[int, ...] | None = None) -> jax.Array:
+def _host_check(
+    *arrays: jax.Array,
+    dims: tuple[int, ...] | None = None,
+    kind: Literal["rows", "entries"] = "rows",
+) -> jax.Array:
     """A zero computed on the host after the checks, raising there if one fails."""
-    if dims is None:  # first order: the zero-participation check alone
+    if dims is None:  # the zero-row check (first order) or the zero-entry guard
         (p,) = arrays
+        check = _check_rows if kind == "rows" else _check_entries
 
         def host(p_):
-            _check_nonzero(np.asarray(p_))
+            check(np.asarray(p_))
             return np.zeros((), np.float64)
 
         return jax.pure_callback(
@@ -569,7 +678,7 @@ def _check_labels(
     *,
     dims: tuple[int, ...],
 ) -> None:
-    _check_nonzero(p)
+    _check_rows(p)
     bad = np.flatnonzero(best <= 0.5)
     if not bad.size:
         return

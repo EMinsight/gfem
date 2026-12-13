@@ -156,6 +156,7 @@ physics/resonators-and-qubits
 tutorials/transmon
 recipes/eigenmode-gradient
 recipes/quantum-metrics
+recipes/quantum-several-junctions
 recipes/loss-budget
 ```
 

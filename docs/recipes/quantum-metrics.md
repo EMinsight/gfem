@@ -56,8 +56,8 @@ value, grad = jax.value_and_grad(dispersive_shift)(jnp.full(n, 11.7))
 
 - `jax.grad` follows the mode frequencies and the junction participations, at
   one extra linear solve per mode the objective reads.
-- Modes come nearest `target` first; follow one mode by its field as in
-  {doc}`eigenmode-gradient`.
+- Modes come nearest `target` first; for several junctions and for ordering
+  modes by what they are, see {doc}`quantum-several-junctions`.
 - The tutorial {doc}`../tutorials/transmon` differentiates the shift with
   respect to the pad gap.
 
@@ -186,8 +186,8 @@ variable to both.
 - A level whose overlap with its Fock state is 1/2 or less raises
   {py:obj}`gfem.ModeLabelError`: two modes have hybridized. Move them apart,
   or leave one out.
-- A mode with a zero junction participation raises `ValueError`; leave it
-  out.
+- A mode with zero participation at every junction raises `ValueError`; leave
+  it out.
 - Inside `jax.jit`, `jax.grad` or `jax.vmap` both arrive as
   `jax.errors.JaxRuntimeError`, with gfem's message ({ref}`gradient-errors`).
 - A second derivative of the dressed modes raises
@@ -242,14 +242,13 @@ How gfem itself is checked: {doc}`../verification`.
   Quote `dressed.omega`, not the linearized circuit's frequency.
 - Modes you do not solve or pass contribute nothing: check that adding one
   more does not move them.
-- One junction: a 2-D `participation` raises `ValueError`.
-- `Eigenmode.target` is not a gradient input; keep it constant inside the
-  differentiated function.
+- `Eigenmode.target` is not a gradient input; build the problem outside the
+  differentiated function ({doc}`quantum-several-junctions`).
 - The gradient of a participation has the conditions of
   {doc}`eigenmode-gradient`.
 
 ## Next
 
-{doc}`../tutorials/transmon`, {doc}`loss-budget`, {doc}`eigenmode-gradient`,
+{doc}`quantum-several-junctions`, {doc}`../tutorials/transmon`, {doc}`loss-budget`, {doc}`eigenmode-gradient`,
 {doc}`shape-gradient`; {py:obj}`gfem.quantum.dressed_modes`,
 {py:obj}`gfem.conventions`.

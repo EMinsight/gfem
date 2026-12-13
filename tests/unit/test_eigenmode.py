@@ -760,6 +760,56 @@ def test_inductor_participation_matches_the_loaded_line(mesh):
     )
 
 
+def test_inductor_participation_signs_follow_the_parity_of_the_line_modes(mesh):
+    # an inductor L_p across each end: the lowest modes are known exactly. With
+    # x = beta l / 2, the even mode (V(0) = V(l)) has tan x = Z0 / (omega L_p) and
+    # the odd one (V(0) = -V(l)) tan x = -omega L_p / Z0, so the participations of
+    # the two ports have the same sign in the first and opposite signs in the
+    # second. Both ports point along +z, so they read V with one orientation.
+    inductance = 1e-9
+    length = L * 1e-3
+    speed = const.c / math.sqrt(EPS)
+
+    def even(w):
+        x = w / speed * length / 2
+        return w * inductance * math.sin(x) - Z0 * math.cos(x)
+
+    def odd(w):
+        x = w / speed * length / 2
+        return Z0 * math.sin(x) + w * inductance * math.cos(x)
+
+    w_even = brentq(even, 1e6, math.pi * speed / length)
+    w_odd = brentq(odd, math.pi * speed / length, 2 * math.pi * speed / length)
+    # the target between the two keeps them the two nearest modes
+    problem = gfem.Eigenmode(target=(w_even + w_odd) / 4 / math.pi, n_modes=2)
+
+    def solved(sign2):
+        ports = [
+            gfem.LumpedPort("a", "port1", "+z", inductance=inductance),
+            gfem.LumpedPort("b", "port2", sign2, inductance=inductance),
+        ]
+        result = gfem.solve(line(mesh, ports=ports), problem)
+        order = np.argsort(np.asarray(result.omega).real)
+        p = np.stack([result.participation[k] for k in "ab"], axis=1)[order]
+        return np.asarray(result.omega)[order], p
+
+    omega, p = solved("+z")
+    np.testing.assert_allclose(omega, [w_even, w_odd], rtol=1e-5)
+    assert np.sign(p[0, 0] * p[0, 1]) == 1
+    assert np.sign(p[1, 0] * p[1, 1]) == -1
+    # port 2 reversed flips its column: the dressed modes do not change. The two
+    # solves are mirror images, so their participations agree to the eigen
+    # tolerance (1e-10) and the outputs, of order-one sensitivity to them, to
+    # 1e-8 relative with room.
+    omega_f, p_f = solved("-z")
+    np.testing.assert_array_equal(np.sign(p_f), np.sign(p) * [1, -1])
+    lj = np.full(2, inductance)
+    a = gfem.quantum.dressed_modes(omega, p, inductance=lj, levels=6)
+    b = gfem.quantum.dressed_modes(omega_f, p_f, inductance=lj, levels=6)
+    np.testing.assert_allclose(b.anharmonicity, a.anharmonicity, rtol=1e-8)
+    np.testing.assert_allclose(b.dispersive_shift, a.dispersive_shift, rtol=1e-8)
+
+
 def test_port_with_inductance_and_capacitance_matches_the_loaded_line(mesh):
     # L_p || C_p across the x = 0 end, the other end open: resonance at
     # tan(beta L) = Z0 (1 / (omega L_p) - omega C_p); the capacitor's peak

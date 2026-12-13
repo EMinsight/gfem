@@ -1330,7 +1330,7 @@ Sheet participation
   a superconducting film it equals the kinetic inductance fraction. See {doc}`recipes/quantum-metrics`.
 
 Dressed mode
-  A mode of the structure after the junction's cosine potential is added to
+  A mode of the structure after the junctions' cosine potentials are added to
   the solved linear modes: its transition frequency, {term}`Lamb shift`,
   {term}`anharmonicity` and {term}`dispersive shifts <Dispersive shift>`. See {doc}`recipes/quantum-metrics`.
 

@@ -404,7 +404,13 @@ def test_the_dimension_cap_is_refused():
 @pytest.mark.parametrize(
     ("omega", "p", "kwargs", "match"),
     [
-        (_OMEGA, np.stack([_P, _P]), {}, "one junction"),
+        (_OMEGA, np.stack([_P, _P]), {}, "one inductance per junction"),
+        (_OMEGA, np.stack([_P, _P]).reshape(2, 2, 1), {}, "or 2-D"),
+        (_OMEGA, np.ones((2, 0)), {"inductance": np.ones(0)}, "no junction"),
+        (_OMEGA, _P, {"inductance": np.array([L_J, L_J])}, "inductance must be"),
+        (_OMEGA, np.stack([_P, _P], 1), {"inductance": np.ones(3)}, "one inductance"),
+        (_OMEGA, np.array([[0.6, 0.6], [0.1, 0.1]]), {"inductance": np.ones(2)}, "sum"),
+        (_OMEGA, np.zeros((2, 2)), {"inductance": np.ones(2)}, "exactly zero"),
         (_OMEGA, _P[:1], {}, "same nonzero length"),
         (_OMEGA, _P, {"levels": 2}, "at least 3"),
         (_OMEGA, _P, {"levels": (8, 8, 8)}, "one int per mode"),
@@ -427,3 +433,467 @@ def test_mode_label_error_is_public():
     assert "ModeLabelError" in gfem.__all__
     assert "quantum" in gfem.__all__
     assert quantum.MAX_DIMENSION == 2000
+
+
+# --- several junctions -------------------------------------------------------
+#
+# The references are circuits of capacitively coupled nodes, each with its own
+# junction. Their linear modes give a signed participation matrix exactly; a
+# direct diagonalization in each node's own Fock basis (the exact cosine of each
+# junction on its node's flux, coupled by the inverse capacitance matrix) shares
+# no participation, no sign and no mode with `dressed_modes`.
+
+#: Round-off unit of a double.
+EPS = np.finfo(float).eps
+
+
+def _node_circuit(ej_ghz, ec_ghz, cc, readout):
+    """Capacitance matrix and inductances of coupled junction nodes (a readout).
+
+    Node 0 and 1 are junctions of ``E_J / h`` and ``E_C / h`` in GHz joined by
+    ``cc``; the optional third node is a 50 ohm, 7.5 GHz readout on node 0
+    through 5 fF.
+    """
+    ls = [PHI_0**2 / (const.h * e * 1e9) for e in ej_ghz]
+    cs = [const.e**2 / (2 * const.h * e * 1e9) for e in ec_ghz]
+    if not readout:
+        return jnp.array([[cs[0] + cc, -cc], [-cc, cs[1] + cc]]), jnp.array(ls)
+    c_r, l_r = 1 / (TWO_PI * 7.5e9 * 50.0), 50.0 / (TWO_PI * 7.5e9)
+    cg = 5e-15
+    c = jnp.array(
+        [
+            [cs[0] + cc + cg, -cc, -cg],
+            [-cc, cs[1] + cc, 0.0],
+            [-cg, 0.0, c_r + cg],
+        ]
+    )
+    return c, jnp.array([*ls, l_r])
+
+
+def _normal_modes(c, ls):
+    """``omega`` (ascending) and the signed participation of nodes 0 and 1.
+
+    ``p_mj`` is node ``j``'s share of mode ``m``'s inductive energy, signed by
+    its flux. Differentiable (Cholesky and `eigh` of a symmetric matrix).
+    """
+    k = jnp.diag(1 / ls)
+    lc = jnp.linalg.cholesky(c)
+    a = jnp.linalg.solve(lc, jnp.linalg.solve(lc, k).T)
+    w2, y = jnp.linalg.eigh((a + a.T) / 2)
+    v = jnp.linalg.solve(lc.T, y)  # v^T C v = 1, so the mode's energy is w2
+    p = jnp.stack([jnp.sign(v[j]) * (v[j] ** 2 / ls[j]) / w2 for j in (0, 1)], axis=1)
+    return jnp.sqrt(w2), p, ls[:2]
+
+
+def _local_basis(c, ls, dims):
+    """Transition frequencies, anharmonicities and ZZ by direct diagonalization.
+
+    Each node is a Fock oscillator of frequency ``sqrt(Ci_jj / L_j)`` (``Ci`` the
+    inverse capacitance matrix), coupled by ``Ci_jk Q_j Q_k`` (the charges); the
+    junction's cosine is the exact one of the node's flux. Two nodes only.
+    """
+    ci = np.linalg.inv(np.asarray(c))
+    ls = np.asarray(ls)
+    w_loc = np.sqrt(np.diag(ci) / ls)
+    z = np.sqrt(ls * np.diag(ci))
+    qz = np.sqrt(const.hbar / (2 * z))  # zero-point charge
+    fz = np.sqrt(const.hbar * z / 2) / PHI_0  # reduced zero-point flux
+    a = [np.diag(np.sqrt(np.arange(1.0, d)), 1) for d in dims]
+    eye = [np.eye(d) for d in dims]
+
+    def emb(op, i):
+        return np.kron(op, eye[1]) if i == 0 else np.kron(eye[0], op)
+
+    h = sum(w_loc[i] * emb(a[i].T @ a[i], i) for i in range(2))
+    y = [a[i].T - a[i] for i in range(2)]  # Q_i = i qz_i y_i
+    h = h - (ci[0, 1] / const.hbar) * qz[0] * qz[1] * emb(y[0], 0) @ emb(y[1], 1)
+    for j in range(2):
+        xi, u = np.linalg.eigh(a[j] + a[j].T)
+        arg = fz[j] * xi
+        cosine = (u * (np.cos(arg) - 1 + arg**2 / 2)) @ u.T
+        h = h - (PHI_0**2 / ls[j] / const.hbar) * emb(cosine, j)
+    e, v = np.linalg.eigh(h)
+
+    def level(*occ):
+        return e[int(np.argmax(v[np.ravel_multi_index(occ, dims)] ** 2))]
+
+    e0 = level(0, 0)
+    one = [level(1, 0) - e0, level(0, 1) - e0]
+    alpha = [level(2, 0) - e0 - 2 * one[0], level(0, 2) - e0 - 2 * one[1]]
+    return np.array(one), np.array(alpha), level(1, 1) - e0 - one[0] - one[1]
+
+
+def _two_transmons(cc=1e-15):
+    c, ls = _node_circuit((20.0, 16.0), (0.25, 0.25), cc, readout=False)
+    return c, ls
+
+
+def test_two_coupled_transmons_match_the_local_basis():
+    c, ls = _two_transmons()
+    omega, p, lj = _normal_modes(c, ls)
+    dressed = quantum.dressed_modes(omega, p, inductance=lj, levels=(20, 20))
+    one, alpha, zz = _local_basis(c, ls, (20, 20))
+    # Mode m is the node it is nearest to in frequency.
+    perm = [int(np.argmin(np.abs(np.asarray(dressed.omega) - x))) for x in one]
+    assert sorted(perm) == [0, 1]
+    # Truncation dominates: the two routes truncate differently, and each one's
+    # change from 20 to 24 levels is 1.1e-7 in chi, so their difference is below
+    # 2.3e-7 (measured 2.9e-8); rtol 3e-7 holds the bound. The dressed
+    # frequencies converge faster (2e-12 at 20 levels): 2e-11 is ten times that.
+    # Round-off is below 1e-14 (eps * sum(levels * omega) / omega).
+    np.testing.assert_allclose(dressed.dispersive_shift[0, 1], zz, rtol=3e-7)
+    np.testing.assert_allclose(
+        np.asarray(dressed.anharmonicity)[perm], alpha, rtol=3e-7
+    )
+    np.testing.assert_allclose(np.asarray(dressed.omega)[perm], one, rtol=2e-11)
+    # First order is blind to signs: ZZ of the first order is -3.185 MHz against
+    # -3.678 MHz; the diagonalization sees them (below).
+    assert _mhz(zz) == pytest.approx(-3.678, abs=2e-3)
+
+
+def test_one_flipped_entry_misses_the_local_basis():
+    # The reference sees the relative signs: with one entry of the matrix flipped,
+    # ZZ goes from -3.678 MHz to -9.674 MHz, and the comparison fails by more than
+    # half of the reference's value (a margin of 7x over the 50 % asked).
+    c, ls = _two_transmons()
+    omega, p, lj = _normal_modes(c, ls)
+    _, _, zz = _local_basis(c, ls, (20, 20))
+    flipped = quantum.dressed_modes(
+        omega, p.at[0, 0].multiply(-1), inductance=lj, levels=(20, 20)
+    )
+    assert abs(float(flipped.dispersive_shift[0, 1]) - zz) > 0.5 * abs(zz)
+    first = quantum.dressed_modes(omega, p, inductance=lj, method="first_order")
+    other = quantum.dressed_modes(
+        omega, p.at[0, 0].multiply(-1), inductance=lj, method="first_order"
+    )
+    np.testing.assert_array_equal(first.dispersive_shift, other.dispersive_shift)
+
+
+def _reference3():
+    """Two coupled junction nodes and a readout: ``(omega, P, L)``, 3 x 2."""
+    c, ls = _node_circuit((20.0, 16.0), (0.25, 0.25), 1e-15, readout=True)
+    omega, p, lj = _normal_modes(c, ls)
+    return np.asarray(omega), np.asarray(p), np.asarray(lj)
+
+
+_OMEGA3, _P3, _LJ3 = _reference3()
+
+
+def test_the_reference_participation_matrix():
+    assert _P3.shape == (3, 2)
+    assert np.all(np.abs(_P3).sum(axis=1) <= 1 + 1e-12)
+    assert _ghz(_OMEGA3) == pytest.approx([5.618, 6.092, 7.464], abs=2e-3)
+
+
+def test_row_and_column_flips_change_nothing():
+    levels = (8, 8, 5)
+    base = quantum.dressed_modes(_OMEGA3, _P3, inductance=_LJ3, levels=levels)
+    # A flip is a parity of a mode or the evenness of the cosine: exact in the
+    # truncated basis, so only round-off remains. Its size is eps times the
+    # largest energy, sum(levels * omega) = 8e11 rad/s, times a few operations;
+    # 100 eps sum(levels * omega) = 2e-2 rad/s (measured 1.2e-11 relative,
+    # chi >= 2e4 rad/s, so < 3e-7 rad/s).
+    atol = 100 * EPS * float(np.dot(levels, _OMEGA3))
+    for rows, cols in [
+        ([-1, 1, 1], [1, 1]),
+        ([1, -1, 1], [1, 1]),
+        ([1, 1, 1], [1, -1]),
+        ([-1, 1, -1], [-1, 1]),
+    ]:
+        flipped = quantum.dressed_modes(
+            _OMEGA3,
+            _P3 * np.array(rows)[:, None] * np.array(cols),
+            inductance=_LJ3,
+            levels=levels,
+        )
+        for name in ("omega", "lamb_shift", "anharmonicity", "dispersive_shift"):
+            np.testing.assert_allclose(
+                getattr(flipped, name), getattr(base, name), rtol=0, atol=atol
+            )
+    # One entry's sign is physical.
+    one = quantum.dressed_modes(
+        _OMEGA3, _P3.copy() * [[-1, 1], [1, 1], [1, 1]], inductance=_LJ3, levels=levels
+    )
+    assert (
+        abs(float(one.dispersive_shift[0, 1] / base.dispersive_shift[0, 1]) - 1) > 0.1
+    )
+
+
+def _uncoupled():
+    omega = TWO_PI * np.array([6.0e9, 6.001e9])  # distinct: equal ones mix in eigh
+    return omega, np.array([[0.0, 1.0], [1.0, 0.0]]), np.array([10e-9, 11e-9])
+
+
+def test_uncoupled_transmons_have_no_dispersive_shift():
+    omega, p, lj = _uncoupled()
+    levels = 15
+    both = quantum.dressed_modes(omega, p, inductance=lj, levels=levels)
+    # Round-off of a level is a few eps times the largest energy,
+    # sum(levels * omega) = 1.1e12 rad/s: 4 eps of it, 1e-3 rad/s (measured
+    # 5e-5), against chi_12 of order 1e9 were the modes coupled.
+    bound = 4 * EPS * levels * float(np.sum(omega))
+    assert abs(float(both.dispersive_shift[0, 1])) <= bound
+    # Each mode alone, on its own junction: the one-junction call. Round-off of
+    # the 225-level and the 15-level diagonalizations, a few eps of the energy
+    # over the shift (1e8 rad/s): 1.4e-13 at most; 1e-12 allows ten times.
+    for m in range(2):
+        col = int(np.argmax(np.abs(p[m])))
+        alone = quantum.dressed_modes(
+            omega[m : m + 1], p[m : m + 1, col], inductance=lj[col], levels=levels
+        )
+        np.testing.assert_allclose(
+            both.anharmonicity[m], alone.anharmonicity[0], rtol=1e-12
+        )
+        np.testing.assert_allclose(both.lamb_shift[m], alone.lamb_shift[0], rtol=1e-12)
+
+
+def test_one_column_equals_the_one_junction_call():
+    omega, p, lj = _OMEGA3[:2], _P3[:2, :1], _LJ3[:1]
+    one = quantum.dressed_modes(omega, p[:, 0], inductance=lj[0], levels=(8, 8))
+    col = quantum.dressed_modes(omega, p, inductance=lj, levels=(8, 8))
+    # The same operations after the internal reshape; 1e-12 allows a different
+    # reduction order.
+    for name in ("omega", "lamb_shift", "anharmonicity", "dispersive_shift"):
+        np.testing.assert_allclose(getattr(col, name), getattr(one, name), rtol=1e-12)
+
+
+def test_first_order_sums_the_junctions_as_pyepr_does():
+    # pyEPR's CHI_O1 = 1/4 Om PJ EJ^-1 PJ^T Om (GHz, MHz) and f_1 = f - sum(CHI)/2.
+    f_ghz = np.array([5.9, 7.1, 8.3])
+    p = np.array([[0.6, -0.2], [-0.03, 0.04], [0.002, -0.001]])
+    lj = np.array([9e-9, 12e-9])
+    ej_ghz = PHI_0**2 / lj / const.h / 1e9
+    om, pj = np.diag(f_ghz), np.abs(p)
+    chi_o1 = 0.25 * om @ pj @ np.linalg.inv(np.diag(ej_ghz)) @ pj.T @ om * 1000.0
+    f1 = f_ghz - 0.5 * chi_o1.sum(axis=1) / 1000.0
+    half = chi_o1.copy()
+    np.fill_diagonal(half, np.diagonal(half) / 2)
+    out = quantum.dressed_modes(
+        TWO_PI * f_ghz * 1e9, p, inductance=lj, method="first_order"
+    )
+    # A sum of products of the same numbers in another order: a few eps; 1e-12
+    # leaves room (measured 4e-16).
+    np.testing.assert_allclose(-_mhz(out.dispersive_shift), half, rtol=1e-12)
+    np.testing.assert_allclose(_ghz(out.omega), f1, rtol=1e-12)
+
+
+def test_the_diagonalization_tends_to_first_order_with_two_junctions():
+    def gap(s, read):
+        full = quantum.dressed_modes(
+            _OMEGA3, _P3 * s**2, inductance=_LJ3, levels=(8, 8, 5)
+        )
+        first = quantum.dressed_modes(
+            _OMEGA3, _P3 * s**2, inductance=_LJ3, method="first_order"
+        )
+        return abs(float(read(full) / read(first)) - 1)
+
+    # O(phi^2): the gap falls by 4 per halving of the flux scale s, until
+    # round-off takes over (measured 4.08 and 4.02 for chi_01).
+    chi = lambda d: d.dispersive_shift[0, 1]  # noqa: E731
+    alpha = lambda d: d.anharmonicity[0]  # noqa: E731
+    for read, scales in ((chi, (0.25, 0.125)), (alpha, (0.125, 0.0625))):
+        for s in scales:
+            assert gap(s, read) / gap(s / 2, read) == pytest.approx(4, rel=0.1)
+
+
+# --- several junctions: first derivatives ------------------------------------
+
+_X3 = np.ones(3 + 6 + 2)
+
+
+def _from_x3(x):
+    """``(omega, P, L)`` at ``x * (omega, 0.9 P, L)``; 0.9 keeps row sums below 1."""
+    return x[:3] * _OMEGA3, x[3:9].reshape(3, 2) * 0.9 * _P3, x[9:] * _LJ3
+
+
+_OUTPUTS3 = {
+    "dispersive_shift": lambda d: d.dispersive_shift[0, 1],
+    "anharmonicity": lambda d: d.anharmonicity[1],
+    "omega": lambda d: d.omega[2],
+}
+
+
+def _objective3(read, p0=None, method="diagonalization"):
+    def f(x):
+        omega, p, lj = _from_x3(x)
+        p = p if p0 is None else p0
+        out = quantum.dressed_modes(
+            omega, p, inductance=lj, levels=(8, 8, 5), method=method
+        )
+        return read(out) / TWO_PI / 1e6  # MHz
+
+    return f
+
+
+@pytest.mark.parametrize(
+    ("output", "rel"),
+    [("dispersive_shift", 3e-8), ("anharmonicity", 1e-8), ("omega", 1e-9)],
+)
+def test_several_junction_gradient_matches_fourth_order_differences(output, rel):
+    # The tolerances follow the one-junction test (3e-8 for the dispersive shift,
+    # whose measured error is 1.6e-8: 4th-order truncation h^4 f5 / 30 at
+    # h = 3e-4 is negligible, round-off 1.5 eps |H| / (h |chi|) and the
+    # differences' own noise dominate); alpha and omega are smoother, measured
+    # 1.7e-9 and 6.9e-12.
+    f = _objective3(_OUTPUTS3[output])
+    x0 = jnp.asarray(_X3)
+    grad = jax.grad(f)(x0)
+    directions = unit_directions(np.random.default_rng(11), x0.shape, 3)
+    assert_gradient_matches(f, x0, directions, step=3e-4, rel=rel, grad=grad)
+
+
+def test_several_junction_forward_equals_reverse_mode():
+    f = _objective3(_OUTPUTS3["dispersive_shift"])
+    # The same linear map by two sweeps: a few eps times the condition of the
+    # Jacobian (measured 1.4e-13); 1e-10 leaves three orders.
+    np.testing.assert_allclose(
+        jax.jacfwd(f)(jnp.asarray(_X3)), jax.jacrev(f)(jnp.asarray(_X3)), rtol=1e-10
+    )
+
+
+def test_the_circuit_gradient_through_the_signed_matrix():
+    def zz_dressed(log_cc):
+        c, ls = _node_circuit(
+            (20.0, 16.0), (0.25, 0.25), jnp.exp(log_cc), readout=False
+        )
+        omega, p, lj = _normal_modes(c, ls)
+        out = quantum.dressed_modes(omega, p, inductance=lj, levels=(20, 20))
+        return out.dispersive_shift[0, 1] / TWO_PI / 1e3  # kHz
+
+    def zz_local(log_cc):
+        c, ls = _node_circuit(
+            (20.0, 16.0), (0.25, 0.25), float(np.exp(log_cc)), readout=False
+        )
+        return _local_basis(c, ls, (20, 20))[2] / TWO_PI / 1e3
+
+    x = float(np.log(1e-15))
+    grad = float(jax.grad(zz_dressed)(x))
+    # Fourth-order difference of the local-basis reference. Truncation
+    # h^4 f5 / 30 is 3e-10 at h = 1e-2 (f varies on the scale 1 of ln C_c);
+    # round-off 1.5 eps |H| / (h |ZZ|) with |H| = 1.5e12 rad/s and
+    # |ZZ| = 2.3e7 rad/s is 2e-9. The two routes' own truncation of the Fock
+    # basis dominates (3e-8 measured at 20 levels, 7.6e-7 at 16, 2.8e-9 at 24):
+    # 3e-7 is ten times the 20-level value.
+    h = 1e-2
+    f = [zz_local(x + k * h) for k in (-2, -1, 1, 2)]
+    fd = (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
+    assert grad == pytest.approx(fd, rel=3e-7)
+
+
+# --- several junctions: zeros ------------------------------------------------
+
+
+def _with_zero():
+    return _P3.copy() * np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 1.0]])
+
+
+def test_a_zero_entry_gives_a_finite_value():
+    out = quantum.dressed_modes(
+        _OMEGA3, _with_zero(), inductance=_LJ3, levels=(8, 8, 5)
+    )
+    assert np.all(np.isfinite(out.dispersive_shift))
+    first = quantum.dressed_modes(
+        _OMEGA3, _with_zero(), inductance=_LJ3, method="first_order"
+    )
+    assert np.all(np.isfinite(first.dispersive_shift))
+
+
+def test_a_row_of_zeros_is_refused():
+    p = _P3 * np.array([[1.0, 1.0], [0.0, 0.0], [1.0, 1.0]])
+    for method in ("diagonalization", "first_order"):
+        with pytest.raises(ValueError, match=r"mode 1.*exactly zero"):
+            quantum.dressed_modes(_OMEGA3, p, inductance=_LJ3, method=method)
+    run = jax.jit(
+        lambda q: quantum.dressed_modes(_OMEGA3, q, inductance=_LJ3).dispersive_shift
+    )
+    with pytest.raises(jax.errors.JaxRuntimeError, match="exactly zero"):
+        np.asarray(run(p))
+
+
+@pytest.mark.parametrize("method", ["diagonalization", "first_order"])
+def test_a_derivative_at_a_zero_entry_is_refused(method):
+    p0 = _with_zero()
+
+    def f(p):
+        out = quantum.dressed_modes(
+            _OMEGA3, p, inductance=_LJ3, levels=(8, 8, 5), method=method
+        )
+        return out.dispersive_shift[0, 1]
+
+    with pytest.raises(gfem.NonDifferentiableError, match="mode 0 at junction 0"):
+        jax.grad(f)(jnp.asarray(p0))
+    with pytest.raises(gfem.NonDifferentiableError, match="infinite slope"):
+        jax.jacfwd(f)(jnp.asarray(p0))
+    with pytest.raises(jax.errors.JaxRuntimeError, match="NonDifferentiableError"):
+        np.asarray(jax.jit(jax.grad(f))(jnp.asarray(p0)))
+
+
+@pytest.mark.parametrize("method", ["diagonalization", "first_order"])
+def test_the_other_inputs_differentiate_at_a_zero_entry(method):
+    # `participation` held fixed: omega and inductance have finite exact
+    # derivatives there. Directions on those only; fourth-order differences at
+    # the step and tolerance of the nonzero case (truncation h^4 f5 / 30 is
+    # 7e-9 at h = 3e-4, measured scale f5 / f' = 2e7; at h = 1e-3 it is 7e-7).
+    f = _objective3(_OUTPUTS3["dispersive_shift"], p0=_with_zero(), method=method)
+    x0 = jnp.asarray(_X3)
+    grad = jax.grad(f)(x0)
+    assert np.all(np.isfinite(grad[np.r_[:3, 9:11]]))
+    directions = [np.eye(11)[i] for i in (0, 1, 2, 9, 10)]
+    assert_gradient_matches(f, x0, directions, step=3e-4, rel=3e-8, grad=grad)
+
+
+# --- the order of the modes --------------------------------------------------
+
+_C_Q, _C_R, _C_G, _L_R = 100e-15, 400e-15, 4e-15, 1.37e-9
+_TARGET = TWO_PI * 5.5e9
+
+
+def _solve_like(l_j):
+    """Two coupled oscillators' modes, nearest the target first, as a solve."""
+    c = jnp.array([[_C_Q + _C_G, -_C_G], [-_C_G, _C_R + _C_G]])
+    k = jnp.diag(jnp.stack([1 / l_j, jnp.asarray(1 / _L_R)]))
+    lc = jnp.linalg.cholesky(c)
+    a = jnp.linalg.solve(lc, jnp.linalg.solve(lc, k).T)
+    w2, y = jnp.linalg.eigh((a + a.T) / 2)
+    v = jnp.linalg.solve(lc.T, y)
+    omega = jnp.sqrt(w2)
+    p = jnp.sign(v[0]) * (v[0] ** 2 / l_j) / w2
+    order = jnp.argsort(jnp.abs(jax.lax.stop_gradient(omega) - _TARGET))
+    return omega[order], p[order]
+
+
+def _qubit_first(omega, p):
+    """The mode of the largest junction participation first."""
+    order = jnp.argsort(-jnp.abs(jax.lax.stop_gradient(p)))
+    return omega[order], p[order]
+
+
+def test_ordering_by_participation_keeps_the_qubit_first_past_a_crossing():
+    l_j = 4.5e-9  # the qubit has crossed the readout: the solve returns it second
+    omega, p = _solve_like(l_j)
+    by_target = quantum.dressed_modes(omega, p, inductance=l_j)
+    by_what = quantum.dressed_modes(*_qubit_first(omega, p), inductance=l_j)
+    assert abs(_mhz(by_target.anharmonicity[0])) < 1  # the readout's
+    assert abs(_mhz(by_what.anharmonicity[0])) > 100  # the qubit's
+
+
+def test_the_gradient_through_the_reorder_is_exact():
+    def chi(l_j):
+        modes = quantum.dressed_modes(*_qubit_first(*_solve_like(l_j)), inductance=l_j)
+        return modes.dispersive_shift[0, 1] / TWO_PI / 1e6
+
+    for l_j in (8e-9, 4.5e-9):
+        want = float(_fourth_order(chi, l_j, 1e-3 * l_j))
+        # The order is a set of integers constant near l_j, so the gather adds
+        # nothing: grad against a fourth-order difference at h = 1e-3 l_j, whose
+        # truncation (h / scale)^4 / 30 is below 1e-9 for a variation scale of
+        # l_j / 10, and whose round-off 1.5 eps |H| / (h |chi|) is 4e-9. The
+        # measured agreement is 4e-8 (second-order differences at h = 1e-5 l_j);
+        # 1e-6 leaves a margin for the platforms' libm.
+        assert float(jax.grad(chi)(l_j)) == pytest.approx(want, rel=1e-6)
+        assert float(jax.jit(jax.grad(chi))(l_j)) == pytest.approx(want, rel=1e-6)
+
+
+def _fourth_order(f, x, h):
+    s = [float(f(x + k * h)) for k in (-2, -1, 1, 2)]
+    return (8 * (s[2] - s[1]) - (s[3] - s[0])) / (12 * h)
