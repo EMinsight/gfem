@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants as const
-from finite_differences import assert_gradient_matches, unit_directions
+from finite_differences import assert_gradient_matches, derivative, unit_directions
 
 import gfem
 from gfem import quantum
@@ -138,6 +138,20 @@ C_Q = const.e**2 / (2 * const.h * 0.25e9)  # E_C / h = 250 MHz
 C_G = 5e-15
 
 
+# Squared angular frequencies are near 1e21 (rad/s)^2. The derivative of `eigh`
+# in JAX 0.8.3 forms 1 / (1 + w_j - w_i) as ((1 + w_j) - w_i): at that size
+# 1 + w_j rounds to w_j, the diagonal is 1 / 0, and the eigenvectors'
+# derivatives are NaN. The eigenproblem is solved in units of 2^70 (rad/s)^2
+# instead, a power of two so that the rescaling is exact.
+_W2_UNIT = 2.0**70
+
+
+def _eigh_rad2(a):
+    """`jnp.linalg.eigh` of a symmetric ``a`` in (rad/s)^2; eigenvalues in (rad/s)^2."""
+    w2, y = jnp.linalg.eigh((a + a.T) / (2 * _W2_UNIT))
+    return w2 * _W2_UNIT, y
+
+
 def _circuit(lj, f_r, c_q=C_Q):
     """Linear modes of a junction LC capacitively coupled to a 50 ohm LC resonator.
 
@@ -150,7 +164,7 @@ def _circuit(lj, f_r, c_q=C_Q):
     k = jnp.diag(jnp.stack([1 / lj, jnp.asarray(1 / l_r)]))
     lc = jnp.linalg.cholesky(c)
     a = jnp.linalg.solve(lc, jnp.linalg.solve(lc, k).T)
-    w2, y = jnp.linalg.eigh((a + a.T) / 2)
+    w2, y = _eigh_rad2(a)
     v = jnp.linalg.solve(lc.T, y)
     p = jnp.sign(v[0]) * (v[0] ** 2 / lj) / jnp.einsum("im,ij,jm->m", v, k, v)
     return jnp.sqrt(w2), p
@@ -597,7 +611,7 @@ def _normal_modes(c, ls):
     k = jnp.diag(1 / ls)
     lc = jnp.linalg.cholesky(c)
     a = jnp.linalg.solve(lc, jnp.linalg.solve(lc, k).T)
-    w2, y = jnp.linalg.eigh((a + a.T) / 2)
+    w2, y = _eigh_rad2(a)
     v = jnp.linalg.solve(lc.T, y)  # v^T C v = 1, so the mode's energy is w2
     p = jnp.stack([jnp.sign(v[j]) * (v[j] ** 2 / ls[j]) / w2 for j in (0, 1)], axis=1)
     return jnp.sqrt(w2), p, ls[:2]
@@ -949,15 +963,27 @@ def test_a_derivative_at_a_zero_entry_is_refused(method):
 @pytest.mark.parametrize("method", ["diagonalization", "first_order"])
 def test_the_other_inputs_differentiate_at_a_zero_entry(method):
     # `participation` held fixed: omega and inductance have finite exact
-    # derivatives there. Directions on those only; fourth-order differences at
-    # the step and tolerance of the nonzero case (truncation h^4 f5 / 30 is
-    # 7e-9 at h = 3e-4, measured scale f5 / f' = 2e7; at h = 1e-3 it is 7e-7).
+    # derivatives there. Directions on those only, by fourth-order differences
+    # at h = 3e-4, with two errors:
+    # - truncation h^4 f5 / 30, relative: 1.1e-6 and 1.2e-6 on omega_0 and
+    #   omega_1 at h = 1e-3, so 1e-8 at h = 3e-4 (the h^4 law holds between the
+    #   two steps); rel = 3e-8.
+    # - round-off 1.5 delta / h, absolute. Each of the four levels in
+    #   chi_01 = E_11 - E_10 - E_01 + E_00 carries the round-off of the
+    #   junction cosines cos(x) - 1 + x^2 / 2, matrix entries of order one
+    #   cancelling, times E_J: delta = 4 eps sum_j E_J,j (here in MHz), 5
+    #   times the largest noise measured. It is not relative: omega_2 barely
+    #   moves chi_01 (f' = 0.033 MHz against 1 to 50 MHz on the others), so it
+    #   amounts to 5e-6 of that derivative, whose noise alone exceeds 3e-8.
     f = _objective3(_OUTPUTS3["dispersive_shift"], p0=_with_zero(), method=method)
     x0 = jnp.asarray(_X3)
     grad = jax.grad(f)(x0)
     assert np.all(np.isfinite(grad[np.r_[:3, 9:11]]))
-    directions = [np.eye(11)[i] for i in (0, 1, 2, 9, 10)]
-    assert_gradient_matches(f, x0, directions, step=3e-4, rel=3e-8, grad=grad)
+    h = 3e-4
+    delta = 4 * EPS * float(np.sum(PHI_0**2 / _LJ3 / const.hbar)) / TWO_PI / 1e6
+    for i in (0, 1, 2, 9, 10):
+        fd = derivative(f, x0, np.eye(11)[i], h)
+        assert float(grad[i]) == pytest.approx(fd, rel=3e-8, abs=1.5 * delta / h)
 
 
 # --- the order of the modes --------------------------------------------------
@@ -972,7 +998,7 @@ def _solve_like(l_j):
     k = jnp.diag(jnp.stack([1 / l_j, jnp.asarray(1 / _L_R)]))
     lc = jnp.linalg.cholesky(c)
     a = jnp.linalg.solve(lc, jnp.linalg.solve(lc, k).T)
-    w2, y = jnp.linalg.eigh((a + a.T) / 2)
+    w2, y = _eigh_rad2(a)
     v = jnp.linalg.solve(lc.T, y)
     omega = jnp.sqrt(w2)
     p = jnp.sign(v[0]) * (v[0] ** 2 / l_j) / w2
