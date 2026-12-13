@@ -491,14 +491,12 @@ def _check_blends(model: Model, problem: Any) -> None:
     """Raise for a density blend with a law end off the problems that read one.
 
     Such a blend is solved by `gfem.Driven`, on the uniform and the
-    adaptive sweep, and by `gfem.PortMode` for a density per element (a layer
-    grid is the driven problem's only;
-    `gfem._engine.dispersion.refuse_blends`).
+    adaptive sweep, and by `gfem.PortMode` for a density per element and for
+    a layer grid at a line port (`gfem._engine.dispersion.refuse_blends`).
 
     Raises:
         ValueError: An electrostatic problem and a blend with a `Drude` end.
-        NotImplementedError: Any other problem than those, or a layer grid in
-            a port mode problem.
+        NotImplementedError: Any other problem than those.
     """
     if not any(
         isinstance(m, MaterialField) and m.blend_ends is not None

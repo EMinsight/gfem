@@ -469,8 +469,8 @@ def _blend_end(eps):
 
 
 def _blend_model(mesh, rho, scheme="linear"):
-    # the mode is solved on a constant model: the port mode does not read a
-    # blend, so the overlap reads the blend's section with the mode held fixed
+    # the mode is solved on a constant model and held fixed: the overlap reads
+    # the blend's section, which the mode does not see
     field = gfem.MaterialField.interpolate(
         rho, _blend_end(LORENTZ), _blend_end(N**2), scheme=scheme
     )
@@ -768,8 +768,8 @@ def _layer_grid(model):
 
 
 def _on_grid(model, grid, pixels, void, solid, *, scheme="index"):
-    # the port mode does not read a layer grid, so the mode is the plain slab's
-    # and the overlap reads the same mesh with the core as a pixel design
+    # the mode is the plain slab's, held fixed (solved on `model`, not on the
+    # grid), and the overlap reads the same mesh with the core as a pixel design
     field = gfem.MaterialField.interpolate(
         grid.to_elements(pixels), void, solid, scheme=scheme
     )

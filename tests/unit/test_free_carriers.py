@@ -335,8 +335,8 @@ def slab(tmp_path_factory):
 
 
 def test_a_layer_grid_carrier_region_reads_its_pixels(slab):
-    # the port mode does not read a layer grid: the mode is the plain slab's and
-    # the overlap reads the same mesh with the core as a pixel design
+    # the mode is the plain slab's, held fixed (solved on `model`, not on the
+    # grid), and the overlap reads the same mesh with the core as a pixel design
     model, mode = slab
     grid = gfem.design.LayerGrid(model.mesh, "core", pitch=0.05e-6)
     clad = gfem.Material(
