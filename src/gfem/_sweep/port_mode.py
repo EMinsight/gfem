@@ -761,7 +761,7 @@ class PortModeRule:
                 stretch=p.stretch,
             )
             for p in (*pieces, *latent)
-            if p.name in keep or (model.mesh.dim == 3 and p.name.startswith("blend "))
+            if p.name in keep or p.name.startswith("blend ")
         ]
 
     def lumped_terms(self, model: Model) -> list:

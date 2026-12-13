@@ -10,6 +10,7 @@ the lines that meet it there.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import math
 
@@ -19,7 +20,7 @@ from gfem import _symmetry
 from gfem._boundaries import WavePort, offset_free
 from gfem._checks import is_traced
 from gfem._domain import physics_of
-from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._materials import Blend, Material, MaterialField, PermittivityLaw
 from gfem._temperature_law import refuse_temperature_law
 from gfem.errors import PortGeometryError
 from gfem.mesh import LENGTH_UNITS
@@ -49,7 +50,8 @@ class LineSection:
         segments: ``(n_seg, 2)`` node indices of each segment.
         eps: Complex relative permittivity of the area element behind each
             segment, ``(n_seg,)``, without conductivity; a law segment's
-            eps_inf.
+            eps_inf, and a law blend segment's high-frequency limit
+            (`gfem._engine.dispersion.blend_mass`).
         mu: Complex relative permeability, ``(n_seg,)``.
         sigma: Electrical conductivity, S/m, ``(n_seg,)``.
         faces: The mesh segment (a row of `gfem.Mesh.surface_elements`) of
@@ -61,6 +63,17 @@ class LineSection:
             `gfem.PermittivityLaw`; empty without one.
         law_index: ``(n_seg,)`` each segment's index in ``laws``, -1 off
             them; ``None`` without laws.
+        blends: ``(region, ends)`` per region of the section that is a
+            density blend with a permittivity-law end
+            (`gfem.MaterialField.interpolate`), in region-tag order; empty
+            without one. The segments of such a region hold the blend's
+            high-frequency limit in ``eps``, and the line mode problem adds
+            one pencil slot per susceptibility part of the blend
+            (`blend_parts`).
+        blend_index: ``(n_seg,)`` each segment's index in ``blends``, -1 off
+            them; ``None`` without blends.
+        blend_rho: ``(n_seg,)`` the density of each blend segment (0 off
+            them); ``None`` without blends.
         cells: ``(n_seg,)`` the area element (a row of
             `gfem.Mesh.volume_elements`) behind each segment, the owner of its
             material values.
@@ -87,6 +100,9 @@ class LineSection:
     law_index: np.ndarray | None = None
     cells: np.ndarray | None = None
     symmetry_planes: tuple = ()
+    blends: tuple[tuple[str, Blend], ...] = ()
+    blend_index: np.ndarray | None = None
+    blend_rho: np.ndarray | None = None
 
     #: A line port has no impedance edges (the sweep's slow-wave bound).
     impedance_terms = ()
@@ -136,14 +152,43 @@ class LineSection:
         )
 
     def eps_at(self, frequency: float) -> np.ndarray:
-        """``eps`` with each law's permittivity at ``frequency`` (Hz)."""
-        if not self.laws:
+        r"""``eps`` with each law's permittivity at ``frequency`` (Hz).
+
+        A blend segment reads its high-frequency limit plus the susceptibility
+        parts of its density, :math:`\sum_p c_p\,X_p(\omega)`.
+        """
+        if not (self.laws or self.blends):
             return self.eps
         eps = self.eps.copy()
-        index = np.asarray(self.law_index)
-        for g, chi in enumerate(self.susceptibilities(frequency)):
-            eps[index == g] += chi
+        if self.laws:
+            index = np.asarray(self.law_index)
+            for g, chi in enumerate(self.susceptibilities(frequency)):
+                eps[index == g] += chi
+        omega = 2 * math.pi * frequency
+        for parts in self.blend_parts:
+            for part in parts:
+                eps += part.c * part.chi(omega)
         return eps
+
+    @functools.cached_property
+    def blend_parts(self) -> tuple[list, ...]:
+        """The susceptibility parts of each of ``blends`` (`gfem._engine.dispersion`).
+
+        One list per entry, each part with its coefficient per segment (0 off
+        the region). Read once: every frequency of a sweep asks.
+        """
+        from gfem._engine.dispersion import (  # lazy: no engine at import
+            BlendRegion,
+            blend_parts,
+        )
+
+        index = np.asarray(self.blend_index)
+        return tuple(
+            blend_parts(
+                BlendRegion(region, ends, index == b, np.asarray(self.blend_rho, float))
+            )
+            for b, (region, ends) in enumerate(self.blends)
+        )
 
     def susceptibilities(self, frequency: float) -> list[complex]:
         """The susceptibility chi of each of ``laws`` at ``frequency`` (Hz)."""
@@ -156,12 +201,19 @@ class LineSection:
         """Raise where a law of the section cannot be solved (see `PortSection`).
 
         Raises:
-            ValueError: A frequency lies on a lossless pole of a law, or a
-                law region has Re eps <= 0 there.
+            ValueError: A frequency lies on a lossless pole of a law or of an
+                end of a blend, or a law or blend region has Re eps <= 0 there.
         """
-        from gfem._port_section import check_law_frequencies
+        from gfem._port_section import check_blend_frequencies, check_law_frequencies
 
         check_law_frequencies(self.port, self.laws, self.susceptibilities, frequencies)
+        check_blend_frequencies(
+            self.port,
+            self.blends,
+            self.blend_index,
+            lambda f: self.eps_at(f).real,
+            frequencies,
+        )
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Coordinates along ``t`` ``(n,)`` and distances along ``n`` of points (m)."""
@@ -259,6 +311,13 @@ def line_section(
     else:
         eps, mu, sigma = _materials(model, port, cells)
         laws, law_index = _laws(model, cells)
+    blends, blend_index, blend_rho = (
+        ((), np.full(len(cells), -1, np.int64), np.zeros(len(cells)))
+        if geometry
+        else _blends(model, cells)
+    )
+    end_kinds = _end_kinds(model, port, used[ends])
+    _check_blend_ends(port, end_kinds, end_segments, blends, blend_index)
     return LineSection(
         port=port,
         scale=scale,
@@ -271,12 +330,15 @@ def line_section(
         sigma=sigma,
         faces=sel,
         ends=ends,
-        end_kinds=_end_kinds(model, port, used[ends]),
+        end_kinds=end_kinds,
         end_segments=end_segments,
         laws=laws,
         law_index=law_index if laws else None,
         cells=cells,
         symmetry_planes=_symmetry.cutting(model, port.surface),
+        blends=blends,
+        blend_index=blend_index if blends else None,
+        blend_rho=blend_rho if blends else None,
     )
 
 
@@ -312,22 +374,23 @@ def _materials(model: Model, port: WavePort, cells: np.ndarray):
             continue
         if not isinstance(material, MaterialField):  # pragma: no cover
             raise TypeError(f"Unknown material type {type(material).__name__}.")
-        if material.blend_ends is not None:
-            what = (
-                "a layer-grid design"
-                if material.blend_ends.pixels is not None
-                else "a density blend with a permittivity-law end"
-            )
+        if material.blend_ends is not None and material.blend_ends.pixels is not None:
             raise NotImplementedError(
                 f"WavePort {port.name!r}: region {region!r} has elements beside "
-                f"the port's line and is {what} (MaterialField.interpolate), "
-                "which the port mode problem does not read. Keep the design away "
-                "from line ports (give the elements beside the port a region of "
-                "their own with a constant gfem.Material)."
+                "the port's line and is a layer-grid design "
+                "(MaterialField.interpolate), which the port mode problem does "
+                "not read. Keep the design away from line ports (give the "
+                "elements beside the port a region of their own with a constant "
+                "gfem.Material)."
             )
         pos = np.searchsorted(mesh.elements(region), cells[rows])
         tan = _field(material, "tan_delta", 0.0, pos).real
-        eps[rows] = _field(material, "eps_r", 1.0, pos) * (1 - 1j * tan)
+        limit = (
+            _field(material, "eps_r", 1.0, pos)
+            if material.blend_ends is None
+            else _blend_limit(material, region, pos)
+        )
+        eps[rows] = limit * (1 - 1j * tan)
         mu[rows] = _field(material, "mu_r", 1.0, pos)
         sigma[rows] = _field(material, "conductivity", 0.0, pos).real
     return eps, mu, sigma
@@ -348,6 +411,65 @@ def _laws(model: Model, cells: np.ndarray):
             index[region_of == rtag] = len(laws)
             laws.append((region, material.eps_r))
     return tuple(laws), index
+
+
+def _blends(model: Model, cells: np.ndarray):
+    """The section's law blends, ``((region, ends), ...)``, index and densities.
+
+    ``cells`` are the area elements behind the segments. Per segment: the
+    index of its region's entry (-1 off the blend regions) and its element's
+    density (0 off them), in region-tag order. A layer grid is not a blend of
+    a density per element: `_materials` refuses it.
+    """
+    mesh = model.mesh
+    names = _region_names(model)
+    blends: list[tuple[str, Blend]] = []
+    index = np.full(len(cells), -1, np.int64)
+    rho = np.zeros(len(cells))
+    region_of = mesh._topology.volume_tags[cells]  # noqa: SLF001
+    for rtag in np.unique(region_of):
+        region = names[int(rtag)]
+        material = model.materials[region]
+        if not (
+            isinstance(material, MaterialField) and material.blend_ends is not None
+        ):
+            continue
+        rows = region_of == rtag
+        pos = np.searchsorted(mesh.elements(region), cells[rows])
+        index[rows] = len(blends)
+        rho[rows] = np.asarray(material.blend, dtype=float)[pos]
+        blends.append((region, material.blend_ends))
+    return tuple(blends), index, rho
+
+
+def _blend_limit(material: MaterialField, region: str, pos: np.ndarray) -> np.ndarray:
+    """The high-frequency limit of a law blend at its elements ``pos``, complex."""
+    from gfem._engine.dispersion import BlendRegion, blend_mass  # lazy: no engine
+
+    ends = material.blend_ends
+    assert ends is not None  # noqa: S101 - callers check
+    rho = np.asarray(material.blend, dtype=float)[pos]
+    everywhere = np.ones(len(rho), bool)
+    limit, _ = blend_mass(BlendRegion(region, ends, everywhere, rho))
+    return limit.astype(complex)
+
+
+def _check_blend_ends(port, end_kinds, end_segments, blends, blend_index) -> None:
+    """Refuse an absorbing end on a segment of a law blend.
+
+    Raises:
+        NotImplementedError: An end is absorbing and its segment is a blend's:
+            its admittance would follow the density at every frequency.
+    """
+    for kind, seg in zip(end_kinds, end_segments, strict=True):
+        if kind == "absorbing" and blend_index[seg] >= 0:
+            raise NotImplementedError(
+                f"WavePort {port.name!r}: an absorbing end of the line "
+                f"{port.surface!r} lies on region {blends[blend_index[seg]][0]!r}, "
+                "a density blend with a permittivity-law end: an absorbing "
+                "boundary on a blend is not supported. Put a constant layer "
+                "between the design region and the boundary."
+            )
 
 
 def _end_kinds(model: Model, port: WavePort, nodes: np.ndarray) -> tuple[str, str]:

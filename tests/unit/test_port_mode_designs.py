@@ -569,3 +569,215 @@ def test_kept_ports_rebuild_when_the_blend_density_changes(monkeypatch):
     second = kept(moved)
     assert second is not first
     assert len(sweeps) == 2 * n
+
+
+# --- a law blend at an Ez line port -------------------------------------------
+
+#: The slab's line port frequencies (Hz), around 1.55 um.
+LINE_F = (190 * dc.THZ, dc.SLAB_FREQUENCY, 200 * dc.THZ)
+
+#: Relative agreement of two assemblies of one line operator: the 1D
+#: problem's eigensolve backward error (1e-12 at most) times the conditioning
+#: of the slab's line mesh seen by the mode (at most ~1e2), over a factor
+#: 1e-2 for the sum of two positive terms: 1e-10 bounds it with a decade of
+#: margin, as for the face.
+LINE_RTOL = 1e-10
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    return dc.slab_mesh(tmp_path_factory.mktemp("slab"))
+
+
+@pytest.mark.parametrize("scheme", dc.SCHEMES)
+@pytest.mark.parametrize("density", [0.0, 1.0])
+def test_a_line_blend_at_an_end_density_is_its_end_material(slab, scheme, density):
+    # a lossy constant end beside a law end: both kinds of part at once
+    void = gfem.Material(eps_r=2.0, tan_delta=0.01)
+    solid = gfem.Material(eps_r=dc.SLAB_B)
+    field = dc.blend(dc.uniform_in(slab, "core", density), void, solid, scheme)
+    got = dc.slab_modes(dc.slab_model(field, slab), LINE_F)
+    end = void if density == 0.0 else solid
+    want = dc.slab_modes(dc.slab_model(end, slab), LINE_F)
+    assert _relative(got.gamma, want.gamma).max() <= LINE_RTOL
+    assert _relative(got.n_g, want.n_g).max() <= LINE_RTOL
+
+
+def test_a_uniform_line_blend_of_two_lorentz_ends_is_one_law(slab):
+    rho = 0.3
+    # eps = (1 - rho)(a_inf + chi_a) + rho (b_inf + chi_b): one law whose
+    # eps_inf adds the ends' and whose terms are the two scaled ones
+    (inf_a, term_a), (inf_b, term_b) = (
+        _scaled(dc.SLAB_A, 1 - rho),
+        _scaled(dc.SLAB_B, rho),
+    )
+    one = gfem.PermittivityLaw(eps_inf=inf_a + inf_b, terms=[term_a, term_b])
+    field = dc.blend(dc.uniform_in(slab, "core", rho), dc.SLAB_A, dc.SLAB_B, "linear")
+    got = dc.slab_modes(dc.slab_model(field, slab), LINE_F)
+    want = dc.slab_modes(dc.slab_model(gfem.Material(eps_r=one), slab), LINE_F)
+    assert _relative(got.n_eff, want.n_eff).max() <= LINE_RTOL
+    assert _relative(got.n_g, want.n_g).max() <= LINE_RTOL
+    # beta_2 is a second derivative of the same series: one more order of the
+    # series' coefficients costs a decade
+    assert _relative(got.beta_2, want.beta_2).max() <= 10 * LINE_RTOL
+
+
+def test_the_line_section_holds_the_blend_limit_and_reads_the_blend_at_a_frequency(
+    slab,
+):
+    from gfem._line_section import line_section
+
+    rho = dc.random_in(slab, "core")
+    field = dc.blend(rho, dc.SLAB_A, dc.SLAB_B, "linear")
+    model = dc.slab_model(field, slab)
+    section = line_section(model, model.ports[0])
+    assert [r for r, _ in section.blends] == ["core"]
+    on = np.asarray(section.blend_index) == 0
+    assert on.any()
+    assert not on.all()  # the clad is no blend
+    w = np.asarray(section.blend_rho)
+    f = dc.SLAB_FREQUENCY
+    want = (1 - w) * dc.lorentz(dc.SLAB_A, f) + w * dc.lorentz(dc.SLAB_B, f)
+    np.testing.assert_allclose(section.eps_at(f)[on], want[on], rtol=1e-14)
+    np.testing.assert_allclose(
+        section.eps[on].real, ((1 - w) * 2.0 + w * 3.0)[on], rtol=1e-14
+    )
+    # the clad segments keep their constant permittivity
+    np.testing.assert_array_equal(section.eps_at(f)[~on], section.eps[~on])
+
+
+def test_an_hz_line_port_refuses_a_law_blend(slab):
+    field = dc.blend(dc.uniform_in(slab, "core", 0.5), dc.SLAB_A, dc.SLAB_B)
+    model = dc.slab_model(field, slab)
+    with pytest.raises(
+        NotImplementedError, match=r"region 'core'.*Hz line port.*Ez polarization"
+    ):
+        dc.slab_modes(model, dc.SLAB_FREQUENCY, "Hz")
+
+
+def test_an_absorbing_end_beside_a_line_blend_raises(slab):
+    # the line's ends are in the cladding: put the blend there
+    field = dc.blend(dc.uniform_in(slab, "clad", 0.5), dc.SLAB_A, dc.SLAB_B)
+    model = dc.slab_model(
+        gfem.Material(eps_r=4.0), slab, clad=field, boundaries=[gfem.Absorbing("outer")]
+    )
+    with pytest.raises(
+        NotImplementedError, match=r"absorbing end.*region 'clad'.*blend"
+    ):
+        dc.slab_modes(model, dc.SLAB_FREQUENCY)
+
+
+def test_a_line_blend_element_with_non_positive_real_permittivity_raises(slab):
+    field = dc.blend(dc.uniform_in(slab, "core", 0.5), dc.SLAB_A, dc.SLAB_METAL)
+    with pytest.raises(ValueError, match=r"region 'core'.*Re eps"):
+        dc.slab_modes(dc.slab_model(field, slab), dc.SLAB_FREQUENCY)
+
+
+def test_a_line_blend_section_round_trips_through_a_job_file(slab, tmp_path):
+    field = dc.blend(dc.random_in(slab, "core"), dc.SLAB_A, dc.SLAB_B, "index")
+    model = dc.slab_model(field, slab)
+    problem = gfem.PortMode("p1", dc.SLAB_FREQUENCY, polarization="Ez")
+    result = gfem.Job(model, problem, dc.OPTIONS).run(tmp_path / "out")
+    again = gfem.load_result(tmp_path / "out")
+    a, b = result.e_field._space.section, again.e_field._space.section
+    assert [r for r, _ in b.blends] == [r for r, _ in a.blends] == ["core"]
+    assert b.blends[0][1] == a.blends[0][1]
+    # the codec writes and reads the same float bits: equality, not a tolerance
+    np.testing.assert_array_equal(b.blend_index, a.blend_index)
+    np.testing.assert_array_equal(b.blend_rho, a.blend_rho)
+    np.testing.assert_array_equal(b.eps, a.eps)
+    np.testing.assert_array_equal(np.asarray(again.gamma), np.asarray(result.gamma))
+    points = np.array([[0.0, 0.05e-6], [0.0, 0.3e-6]])
+    np.testing.assert_array_equal(
+        np.asarray(again.e_field.at(points)), np.asarray(result.e_field.at(points))
+    )
+
+
+# --- the density gradient of a line blend --------------------------------------
+
+LINE_POINTS = np.array([[0.0, 0.05e-6], [0.0, 0.3e-6]])
+
+
+def _line_functional(result, frequencies, scale):
+    """``gamma / k0`` (real and imaginary parts) and the field energy at points.
+
+    The field term is the squared modulus, which does not depend on the phase
+    of the mode; ``scale`` brings it to order one.
+    """
+    k0 = 2 * math.pi * jnp.asarray(frequencies) / C0
+    value = jnp.sum((result.gamma / k0).imag) + jnp.sum((result.gamma / k0).real)
+    value += jnp.sum(jnp.abs(result.e_field.at(LINE_POINTS)) ** 2) / scale
+    return value
+
+
+@pytest.mark.parametrize(
+    "frequencies", [(dc.SLAB_FREQUENCY,), LINE_F], ids=["f1", "f3"]
+)
+@pytest.mark.parametrize("scheme", ["linear", "simp", "index"])
+def test_the_density_gradient_of_a_line_blend_matches_differences(
+    slab, scheme, frequencies
+):
+    problem = gfem.PortMode("p1", frequencies, polarization="Ez")
+    options = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+
+    def solve(p):
+        field = dc.blend(p, dc.SLAB_A, dc.SLAB_B, scheme)
+        return gfem.solve(dc.slab_model(field, slab), problem, options=options)
+
+    base = solve(jnp.asarray(dc.uniform_in(slab, "core", 0.5)))
+    scale = float(jnp.sum(jnp.abs(base.e_field.at(LINE_POINTS)) ** 2))
+
+    def objective(p):
+        return _line_functional(solve(p), frequencies, scale)
+
+    rho = jnp.asarray(dc.random_in(slab, "core"))
+    beside = dc.line_elements(slab, "core")
+    rng = np.random.default_rng(3)
+    # directions on the elements beside the line: the others are read by no mode
+    directions = []
+    for full in unit_directions(rng, rho.shape, 3):
+        on_line = full * beside
+        directions.append(on_line / np.linalg.norm(on_line))
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[beside]).max() > 0
+    # the elements away from the line are not read: an exact zero
+    assert np.abs(grad[~beside]).max() == 0
+    # Fourth-order difference along a unit direction over the line's
+    # elements: a unit step moves each density by at most h, and the
+    # objective is a smooth function of the density of scale 1. The
+    # truncation h^4 J^(5) / 30 is largest for simp, whose weight rho^3
+    # steepens the objective at the low densities (0.2) of the draw: measured
+    # relative errors of 2e-6, 1e-7, 8e-9, 7e-10 at h = 2e-2, 1e-2, 5e-3,
+    # 2.5e-3, a factor 16 per halving, so truncation; at h = 2.5e-3 it is
+    # below 1e-9 for every scheme. The round-off is the mode's backward error
+    # 1e-12 times 1.5 / h relative to J' (about 1e-1 J along a unit
+    # direction), 6e-9 at most; measured 1e-10 to 6e-11, flat in h from 5e-3
+    # to 1.25e-3. The gate 1e-8 is the larger of the two bounds, at least 15
+    # times the measured error.
+    assert_gradient_matches(
+        objective, rho, directions, step=2.5e-3, rel=1e-8, grad=grad
+    )
+
+
+def test_a_driven_s_gradient_with_a_blend_at_the_line_port_matches_differences(slab):
+    problem = gfem.Driven(frequency=np.array([dc.SLAB_FREQUENCY]), polarization="Ez")
+
+    def objective(p):
+        field = dc.blend(p, dc.SLAB_A, dc.SLAB_B, "linear")
+        model = gfem.Model(
+            slab,
+            materials={"core": field, "clad": gfem.Material()},
+            ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+        )
+        s = gfem.solve(model, problem, options=dc.OPTIONS).s.values
+        return jnp.abs(s[0, 1, 0]) ** 2 + jnp.abs(s[0, 0, 0]) ** 2
+
+    rho = jnp.asarray(dc.random_in(slab, "core"))
+    directions = unit_directions(np.random.default_rng(1), rho.shape, 2)
+    # Fourth-order difference at h = 1e-2 along a unit direction over every
+    # element of the region (both ports read the blend): the objective is a
+    # smooth function of scale 1, so the truncation h^4 J^(5) / 30 is below
+    # 3e-10 J' for J^(5) of the order of J'; the direct solves' round-off is
+    # 1e-14 relative, 1.5e-12 over h. Measured 2e-11 to 4e-11, flat in h from
+    # 1e-2 to 5e-3, so round-off. The gate 1e-8 is a margin of 250.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-8)

@@ -19,7 +19,8 @@ the line is on the 1D mesh of its segments:
   :math:`w`, so in Hz they carry the permittivity.
 - `line_integrated` maps the segment cotangents to the owner triangles of the
   2D operator's ``stiffness``, ``mass``, ``conductivity`` and ``absorbing``
-  terms (`gfem._engine.sensitivity.Integrated`).
+  terms and, for a law blend, its ``blend {region} {part}`` terms
+  (`gfem._engine.sensitivity.Integrated`).
 
 The convention is :math:`\mathrm{d}L = \operatorname{Re}\sum \bar c\,
 \mathrm{d}c`, plain (not conjugated) cotangents.
@@ -88,23 +89,43 @@ class LineCotangents:
             :math:`\eta_0 s\sigma`; zero in Hz.
         admittance: ``(2,)`` of the admittance :math:`Y` of each end (zero off
             an absorbing end).
+        blend: By ``(blend, part)`` (an entry of ``section.blends`` and a
+            susceptibility part name of it): ``(n_seg,)`` the cotangent of the
+            part's coefficient :math:`c_p` on each segment, zero off the
+            blend's region. Ez only.
     """
 
     w: np.ndarray
     mass: np.ndarray
     sigma: np.ndarray
     admittance: np.ndarray
+    blend: dict[tuple[int, str], np.ndarray] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def zeros(cls, space: LineModeSpace) -> LineCotangents:
         """All cotangents zero, in the shapes of the line's section."""
         n = len(space.section.eps)
-        return cls(*(np.zeros(k, complex) for k in (n, n, n, 2)))
+        blend = {
+            (b, part.name): np.zeros(n, complex)
+            for b, parts in enumerate(space.section.blend_parts)
+            for part in parts
+        }
+        return cls(
+            w=np.zeros(n, complex),
+            mass=np.zeros(n, complex),
+            sigma=np.zeros(n, complex),
+            admittance=np.zeros(2, complex),
+            blend=blend,
+        )
 
     def add(self, other: LineCotangents) -> None:
         """Add ``other`` in place."""
-        for f in dataclasses.fields(self):
-            getattr(self, f.name).__iadd__(getattr(other, f.name))
+        self.w += other.w
+        self.mass += other.mass
+        self.sigma += other.sigma
+        self.admittance += other.admittance
+        for key, value in other.blend.items():
+            self.blend[key] += value
 
 
 class LineKernel:
@@ -176,6 +197,8 @@ class LineKernel:
         out = LineCotangents.zeros(space)
         theta = self.theta
         ez = space.polarization == "Ez"
+        slots = _blend_slots(space)
+        index = space.section.blend_index
         for q, x, lam in pairs:
             stiff = self._products(q, x, gradient=True)
             mass = self._products(q, x)
@@ -183,6 +206,9 @@ class LineKernel:
             out.mass += theta[1] * mass
             if ez:
                 out.sigma += theta[2] * mass
+            for (b, name), slot in slots.items():
+                # the part's coefficient is a mass coefficient of its segments
+                out.blend[b, name] += theta[slot] * np.where(index == b, mass, 0.0)
             for e, pos in self._ends:
                 out.admittance[e] += theta[2] * q[pos] * x[pos]
         return out
@@ -209,6 +235,22 @@ def _absorbing_ends(space: LineModeSpace) -> list[tuple[int, int]]:
     return out
 
 
+def _blend_slots(space: LineModeSpace) -> dict[tuple[int, str], int]:
+    """The pencil slot of each blend part, by ``(blend, part name)``.
+
+    The slots follow the law and law-end ones, one per part in the order of
+    ``section.blend_parts`` (`LineModeSpace._assemble`).
+    """
+    first = len(space.pencil.extra) - sum(map(len, space.section.blend_parts))
+    slots = {}
+    slot = 3 + first
+    for b, parts in enumerate(space.section.blend_parts):
+        for part in parts:
+            slots[b, part.name] = slot
+            slot += 1
+    return slots
+
+
 def line_integrated(
     section: LineSection, cot: LineCotangents, n_elements: int
 ) -> Integrated:
@@ -217,7 +259,10 @@ def line_integrated(
     ``stiffness`` takes the weight's, ``mass`` the mass coefficient's (a law
     segment has none: its permittivity goes through the law), ``conductivity``
     the Ez piece's and ``absorbing`` the ends' admittances, each added to the
-    area element behind its segment.
+    area element behind its segment. A law blend's segment keeps its mass
+    coefficient (the high-frequency limit, which the driven operator's mass
+    derivative chains to the density) and adds one ``blend {region} {part}``
+    entry per susceptibility part.
     """
     cells = section.cells
     if cells is None:  # pragma: no cover - built by line_section
@@ -233,6 +278,10 @@ def line_integrated(
     np.add.at(values["mass"], cells, mass)
     np.add.at(values["conductivity"], cells, cot.sigma)
     np.add.at(values["absorbing"], cells[section.end_segments], cot.admittance)
+    for (b, name), c in cot.blend.items():
+        piece = np.zeros(n_elements, complex)
+        np.add.at(piece, cells, c)
+        values[f"blend {section.blends[b][0]} {name}"] = piece
     return Integrated(values=values)
 
 

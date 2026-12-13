@@ -451,47 +451,18 @@ class PortSection:
         self._check_blend_frequencies(frequencies)
 
     def _check_blend_frequencies(self, frequencies) -> None:
-        r"""Raise where a blend triangle of the section cannot be solved.
+        """Raise where a blend triangle of the section cannot be solved.
 
         Raises:
-            ValueError: A frequency lies on a lossless pole of an end of a
-                blend (read from the ends, whatever the density), or a blend
-                triangle has :math:`\mathrm{Re}\,\varepsilon\le0` there.
+            ValueError: See `check_blend_frequencies`.
         """
-        from gfem._engine.dispersion import susceptibility  # lazy: no engine at import
-
-        name = self.port.name
-        for frequency in frequencies:
-            f = float(frequency)
-            for region, ends in self.blends:
-                for which, end in (("void", ends.void), ("solid", ends.solid)):
-                    if isinstance(end, PermittivityLaw) and not np.isfinite(
-                        susceptibility(end, 2 * math.pi * f)
-                    ):
-                        raise ValueError(
-                            f"WavePort {name!r}: frequency {hertz(f)} lies on a "
-                            f"lossless pole of the permittivity law at the {which} "
-                            f"end of the blend in region {region!r} in the port's "
-                            "cross-section: its permittivity is infinite there. "
-                            "Give the term a damping, or leave this frequency out."
-                        )
-            if not self.blends:
-                continue
-            eps = self.eps_at(f)[1].real
-            for b, (region, _) in enumerate(self.blends):
-                rows = np.asarray(self.blend_index) == b
-                bad = rows & (eps <= 0)
-                if bad.any():
-                    raise ValueError(
-                        f"WavePort {name!r}: {int(bad.sum())} element(s) of region "
-                        f"{region!r}, a density blend, have Re eps = "
-                        f"{float(eps[bad].min()):.3g} or less at {hertz(f)} in the "
-                        "port's cross-section; a port mode with a metal (Re eps <= "
-                        "0) in its cross-section is not supported. Keep the "
-                        "design's metal away from the port face (give the elements "
-                        "beside the port a region of their own with a constant "
-                        "gfem.Material), or use a LumpedPort."
-                    )
+        check_blend_frequencies(
+            self.port,
+            self.blends,
+            self.blend_index,
+            lambda f: self.eps_at(f)[1].real,
+            frequencies,
+        )
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Plane coordinates ``(n, 2)`` and normal distances of global points (m)."""
@@ -501,6 +472,63 @@ class PortSection:
     def to_global(self, local: np.ndarray) -> np.ndarray:
         """Global points (m) of plane coordinates ``(n, 2)``."""
         return (self.origin + np.asarray(local, float) @ self.frame[:2]) * self.scale
+
+
+def check_blend_frequencies(
+    port: WavePort, blends, blend_index, eps_real_at, frequencies
+) -> None:
+    r"""Raise where a blend element of a port's section cannot be solved.
+
+    Static: reads the ends and the frequencies, then the permittivity along
+    the port's normal at each frequency.
+
+    Args:
+        port: The wave port, for messages.
+        blends: The section's ``(region, ends)`` pairs.
+        blend_index: Each triangle's or segment's index in ``blends``, -1 off
+            them; ``None`` without blends.
+        eps_real_at: ``frequency -> Re eps`` of each triangle or segment.
+        frequencies: Hz.
+
+    Raises:
+        ValueError: A frequency lies on a lossless pole of an end of a blend
+            (read from the ends, whatever the density), or a blend element has
+            :math:`\mathrm{Re}\,\varepsilon\le0` there.
+    """
+    from gfem._engine.dispersion import susceptibility  # lazy: no engine at import
+
+    name = port.name
+    for frequency in frequencies:
+        f = float(frequency)
+        for region, ends in blends:
+            for which, end in (("void", ends.void), ("solid", ends.solid)):
+                if isinstance(end, PermittivityLaw) and not np.isfinite(
+                    susceptibility(end, 2 * math.pi * f)
+                ):
+                    raise ValueError(
+                        f"WavePort {name!r}: frequency {hertz(f)} lies on a "
+                        f"lossless pole of the permittivity law at the {which} "
+                        f"end of the blend in region {region!r} in the port's "
+                        "cross-section: its permittivity is infinite there. "
+                        "Give the term a damping, or leave this frequency out."
+                    )
+        if not blends:
+            continue
+        eps = eps_real_at(f)
+        for b, (region, _) in enumerate(blends):
+            rows = np.asarray(blend_index) == b
+            bad = rows & (eps <= 0)
+            if bad.any():
+                raise ValueError(
+                    f"WavePort {name!r}: {int(bad.sum())} element(s) of region "
+                    f"{region!r}, a density blend, have Re eps = "
+                    f"{float(eps[bad].min()):.3g} or less at {hertz(f)} in the "
+                    "port's cross-section; a port mode with a metal (Re eps <= "
+                    "0) in its cross-section is not supported. Keep the "
+                    "design's metal away from the port (give the elements "
+                    "beside the port a region of their own with a constant "
+                    "gfem.Material), or use a LumpedPort."
+                )
 
 
 def check_law_frequencies(

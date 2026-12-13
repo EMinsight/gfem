@@ -15,6 +15,8 @@ from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
+import scipy.constants
+from slab2d import write_slab
 
 import gfem
 
@@ -118,3 +120,75 @@ def lorentz(law: gfem.PermittivityLaw, frequency: float) -> complex:
     return law.eps_inf + term.delta_eps * f0**2 / (
         f0**2 - frequency**2 + 1j * g * frequency
     )
+
+
+# --- the 220 nm slab of a 2D mesh, for the line port --------------------------
+
+#: The slab's line port frequency (Hz): 1.55 um.
+SLAB_FREQUENCY = scipy.constants.c / 1.55e-6
+THZ = 1e12
+#: Lossy Lorentz ends with their resonances above the telecom band (500 and
+#: 400 THz), so Re eps stays positive (3.8 and 5.6) at 193 THz.
+SLAB_A = gfem.PermittivityLaw(
+    eps_inf=2.0,
+    terms=[
+        gfem.Lorentz(delta_eps=1.5, resonance_frequency=500 * THZ, damping=10 * THZ)
+    ],
+)
+SLAB_B = gfem.PermittivityLaw(
+    eps_inf=3.0,
+    terms=[gfem.Lorentz(delta_eps=2.0, resonance_frequency=400 * THZ, damping=8 * THZ)],
+)
+
+
+def slab_mesh(directory: Path) -> gfem.Mesh:
+    """The slab of `tests/slab2d.py` (220 nm core in clad, line ports), in um."""
+    path = write_slab(
+        directory / "slab.msh", thick=0.22, clear=1.0, h_core=0.055, h_clad=0.2
+    )
+    return gfem.Mesh.from_gmsh(path, length_unit="um")
+
+
+def slab_model(core, mesh, *, clad=None, boundaries=()) -> gfem.Model:
+    """The slab with materials ``core`` and ``clad`` (vacuum by default)."""
+    return gfem.Model(
+        mesh,
+        materials={"core": core, "clad": gfem.Material() if clad is None else clad},
+        boundaries=list(boundaries),
+        ports=[gfem.WavePort("p1", "port1")],
+    )
+
+
+def uniform_in(mesh, region: str, value: float) -> np.ndarray:
+    """A density of ``value`` on every element of ``region``."""
+    return np.full(len(mesh.elements(region)), float(value))
+
+
+def random_in(mesh, region: str, seed: int = 5) -> np.ndarray:
+    """A density in [0.2, 0.8] per element of ``region``, the same for a seed."""
+    n = len(mesh.elements(region))
+    return np.random.default_rng(seed).uniform(0.2, 0.8, n)
+
+
+def line_elements(mesh, region: str) -> np.ndarray:
+    """``(n,)`` whether each element of ``region`` has an edge on the line x = 0."""
+    nodes = np.asarray(mesh.nodes)
+    elements = np.asarray(mesh.volume_elements)[mesh.elements(region)]
+    x = nodes[elements][:, :, 0]
+    # a triangle has an edge on the line when two of its nodes lie on it; the
+    # slab is 0.2 um long, so 1e-6 of the length separates the line from the
+    # interior
+    return (x <= 1e-6 * np.ptp(nodes[:, 0])).sum(axis=1) >= 2
+
+
+def slab_modes(model, frequencies, polarization: str = "Ez") -> gfem.PortModeResult:
+    """The line port mode at ``frequencies`` (Hz)."""
+    problem = gfem.PortMode("p1", frequencies, polarization=polarization)
+    return gfem.solve(model, problem, options=OPTIONS)
+
+
+#: A metal at 1.55 um: Re eps about -105.
+SLAB_METAL = gfem.PermittivityLaw(
+    eps_inf=1.0,
+    terms=[gfem.Drude(plasma_frequency=2000 * THZ, damping=10 * THZ)],
+)

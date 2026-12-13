@@ -19,7 +19,10 @@ end adds the point term with :math:`Y = \sqrt{\varepsilon_r/\mu_r}` (Ez) or
 The pencil is affine as `gfem._engine.port_mode.Pencil`: matrices times 1,
 :math:`-k_0^2`, :math:`ik_0`, then further scalars. In Ez the conductivity
 :math:`-i\sigma/(\omega\varepsilon_0)` enters the :math:`ik_0` piece and a
-law's susceptibility its own :math:`-k_0^2\chi(\omega)` piece. In Hz the
+law's susceptibility its own :math:`-k_0^2\chi(\omega)` piece, as a law
+blend's high-frequency limit sits in the mass and each susceptibility part of
+its density in a piece of its own, the part's coefficient per segment times
+:math:`-k_0^2X_p(\omega)`. In Hz the
 weight :math:`w` itself depends on the frequency where the permittivity does
 (conductivity or a law): each such group of segments gets the pieces
 :math:`\int u'v'` (in ``A``) and :math:`\int uv` (in ``B``) with the scalar
@@ -43,6 +46,7 @@ import scipy.sparse as sp
 from gfem._engine import quadrature
 from gfem._engine.dispersion import susceptibility
 from gfem._engine.port_mode import (
+    BlendPartScalar,
     LawEdgeScalar,
     LawScalar,
     Pencil,
@@ -150,6 +154,16 @@ class LineModeSpace:
         """Build the mesh and space and assemble the pencil."""
         if polarization not in _POLARIZATION:
             raise ValueError(f"Unknown polarization {polarization!r}.")
+        if polarization == "Hz" and section.blends:
+            raise NotImplementedError(
+                f"WavePort {section.port.name!r}: region {section.blends[0][0]!r} "
+                "beside the port's line is a density blend with a "
+                "permittivity-law end, so its permittivity depends on the "
+                "frequency element by element, which an Hz line port does not "
+                "take (the Hz mode reads the inverse permittivity, which the "
+                "blend does not make affine). Give the region a gfem.Material, "
+                'or solve the Ez polarization (PortMode(..., polarization="Ez")).'
+            )
         self.section = section
         self.order = order
         self.polarization = polarization
@@ -244,9 +258,28 @@ class LineModeSpace:
                 values.append(None)
                 points.append(beside)
                 extra.append(self._law_end_theta(g, ez=ez))
+        self._blend_slots(a, b, values, points, extra)
         mats_a = tuple(self._matrix(f, p) for f, p in zip(a, points, strict=True))
         mats_b = tuple(self._matrix([] if c is None else [c * u * v * dx]) for c in b)
         return Pencil(a=mats_a, b=mats_b, extra=tuple(extra)), b, values
+
+    def _blend_slots(self, a, b, values, points, extra) -> None:
+        """Append one ``A`` piece per susceptibility part of each law blend.
+
+        After every law slot. The part's coefficient per segment multiplies the
+        mass form; the piece has no ``B`` weight.
+        """
+        s = self.section
+        u, v = self.space.TnT()
+        dx = self._dx()
+        for g, parts in enumerate(s.blend_parts):
+            ends = s.blends[g][1]
+            for part in parts:
+                a.append([self._p0(part.c) * u * v * dx])
+                b.append(None)
+                values.append(None)
+                points.append(None)
+                extra.append(BlendPartScalar(ends, part, s.scale))
 
     def _end_points(self, law: int | bool) -> sp.csr_matrix | None:
         """Absorbing ends' point terms: off the laws (``False``) or beside law ``g``.
