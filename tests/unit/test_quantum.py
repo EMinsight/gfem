@@ -6,6 +6,7 @@ mode, turned into what gfem takes (``omega`` in rad/s, the signed junction
 participation ``p = 2 E_J phi^2 / (hbar omega)`` and ``L_J = phi_0^2 / E_J``).
 """
 
+import functools
 import math
 
 import jax
@@ -320,19 +321,136 @@ def test_jit_and_vmap_return_dressed_modes():
 # --- second derivatives ------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "transform",
-    [
-        jax.hessian,
-        lambda f: jax.hessian(jax.jit(f)),
-        lambda f: lambda x: jax.jvp(jax.grad(f), (x,), (jnp.ones_like(x),))[1],
-    ],
-    ids=["hessian", "hessian(jit)", "jvp(grad)"],
-)
-def test_a_second_derivative_raises(transform):
+def _fd_hessian(grad, x, steps):
+    """Central differences of a gradient: ``H[j, i] = d grad_j / d x_i``.
+
+    Fourth-order stencils at ``steps[i]`` and ``2 steps[i]``, combined by
+    Richardson extrapolation into a sixth-order one. The error is the
+    truncation ``u**6`` plus the rounding of the gradient over the step,
+    ``1.65 delta / u``, in units of the step scale ``steps[i] = scale[i] u``
+    (``delta`` the gradient's relative rounding); the caller derives ``u`` from
+    both.
+    """
+
+    def d4(i, s):
+        e = np.zeros(x.size)
+        e[i] = s
+        e = jnp.asarray(e)
+        out = -grad(x + 2 * e) + 8 * grad(x + e) - 8 * grad(x - e) + grad(x - 2 * e)
+        return out / (12 * s)
+
+    cols = [(16 * d4(i, steps[i]) - d4(i, 2 * steps[i])) / 15 for i in range(x.size)]
+    return np.stack([np.asarray(c) for c in cols], axis=-1)
+
+
+#: The relative rounding of a gradient through the diagonalization, an upper
+#: bound on the measured value (1.1e-12 against the differentiated
+#: eigensolver; the eigensolver's error over the smallest gap, eps |H| / gap).
+_GRADIENT_ROUNDING = 1e-10
+
+#: ``u = (1.65 delta / 6)**(1/7)`` minimizes ``u**6 + 1.65 delta / u``, the
+#: error of `_fd_hessian` in units of each coordinate's scale, when the seventh
+#: derivative is of order one in those units.
+_HESSIAN_U = (1.65 * _GRADIENT_ROUNDING / 6) ** (1 / 7)
+
+#: The error that bound allows, as a fraction of the largest scaled entry, times
+#: 10 for the constant of the seventh derivative (measured error 1.2e-8 at this
+#: step, truncation-dominated, against 6.2e-8 here).
+_HESSIAN_REL = 10 * (_HESSIAN_U**6 + 1.65 * _GRADIENT_ROUNDING / _HESSIAN_U)
+
+#: Scale of each coordinate of ``_X0`` over which the objective changes by order
+#: one: the two frequencies sit 0.85 GHz (0.13 of the 6.5 GHz mean) from the
+#: nearest bare level of the same parity, so the second derivative with respect
+#: to them varies over about 0.1; the participations and the inductance are
+#: smooth over 1.
+_SCALE = np.array([0.1, 0.1, 1.0, 1.0, 1.0])
+
+
+@functools.cache
+def _reference_hessian():
     f = _objective(_OUTPUTS["dispersive_shift"])
-    with pytest.raises(gfem.NonDifferentiableError, match="first order only"):
-        transform(f)(jnp.asarray(_X0))
+    return _fd_hessian(jax.jit(jax.grad(f)), jnp.asarray(_X0), _SCALE * _HESSIAN_U)
+
+
+def _assert_hessian(got, want, rel, scale=_SCALE):
+    """Equal to ``rel`` of the largest entry, in each coordinate's scale."""
+    s = scale[:, None] * scale[None, :]
+    got = np.asarray(got) * s
+    want = want * s
+    np.testing.assert_allclose(got, want, rtol=0, atol=rel * np.max(np.abs(want)))
+
+
+_COMPOSITIONS = {
+    "hessian": jax.hessian,
+    "hessian(jit)": lambda f: jax.hessian(jax.jit(f)),
+    "jit(hessian)": lambda f: jax.jit(jax.hessian(f)),
+    "jacrev(jacrev)": lambda f: jax.jacrev(jax.jacrev(f)),
+    "jacrev(jacfwd)": lambda f: jax.jacrev(jax.jacfwd(f)),
+    "jacfwd(jacfwd)": lambda f: jax.jacfwd(jax.jacfwd(f)),
+}
+
+
+@pytest.mark.parametrize("compose", list(_COMPOSITIONS))
+def test_the_hessian_matches_differences_of_the_gradient(compose):
+    f = _objective(_OUTPUTS["dispersive_shift"])
+    hess = _COMPOSITIONS[compose](f)(jnp.asarray(_X0))
+    _assert_hessian(hess, _reference_hessian(), _HESSIAN_REL)
+
+
+#: Two computations of the same second derivative through other operations (the
+#: transposed order, another composition, a product with a direction): each
+#: sums terms divided by the gaps of the used levels, the smallest of which is
+#: 1e-2 of the spectral radius, so the round-off is a few eps over 1e-2, 1e-13
+#: of the largest entry (measured 1e-14); 1e-11 leaves a factor 100.
+_SAME_HESSIAN = 1e-11
+
+
+def test_a_hessian_vector_product_is_the_hessian_times_the_direction():
+    f = _objective(_OUTPUTS["dispersive_shift"])
+    x = jnp.asarray(_X0)
+    direction = jnp.asarray(unit_directions(np.random.default_rng(12), (5,), 1)[0])
+    _, hvp = jax.jvp(jax.grad(f), (x,), (direction,))
+    want = jax.hessian(f)(x) @ direction
+    np.testing.assert_allclose(
+        hvp, want, rtol=0, atol=_SAME_HESSIAN * float(np.max(np.abs(want)))
+    )
+
+
+def test_the_hessian_is_symmetric_and_vmaps():
+    f = _objective(_OUTPUTS["dispersive_shift"])
+    x = jnp.asarray(_X0)
+    hess = np.asarray(jax.hessian(f)(x))
+    largest = np.max(np.abs(hess))
+    np.testing.assert_allclose(hess, hess.T, rtol=0, atol=_SAME_HESSIAN * largest)
+    batch = jax.vmap(jax.hessian(f))(jnp.stack([x, x]))
+    np.testing.assert_allclose(batch[0], hess, rtol=0, atol=_SAME_HESSIAN * largest)
+
+
+def test_a_third_derivative_raises():
+    f = _objective(_OUTPUTS["dispersive_shift"])
+    x = jnp.asarray(_X0)
+    for third in (
+        jax.jacfwd(jax.hessian(f)),
+        jax.jacrev(jax.hessian(f)),
+        jax.jit(jax.jacfwd(jax.hessian(f))),
+        jax.jacfwd(jax.jacfwd(jax.jacfwd(f))),
+    ):
+        with pytest.raises(gfem.NonDifferentiableError, match="second order only"):
+            third(x)
+
+
+def test_a_gradient_held_by_stop_gradient_can_be_differentiated():
+    f = _objective(_OUTPUTS["dispersive_shift"])
+
+    def g(x):
+        return f(x) + jnp.dot(jax.lax.stop_gradient(jax.grad(f)(x)), x)
+
+    x = jnp.asarray(_X0)
+    # The gradient is that of f plus the held gradient: twice the gradient of
+    # f, by two evaluations of the same jitted gradient and one sum, 4 eps.
+    got = jax.grad(g)(x)
+    want = 2 * jax.grad(f)(x)
+    np.testing.assert_allclose(got, want, rtol=4 * EPS, atol=0)
 
 
 def test_first_order_has_a_finite_hessian():
@@ -713,12 +831,12 @@ _OUTPUTS3 = {
 }
 
 
-def _objective3(read, p0=None, method="diagonalization"):
+def _objective3(read, p0=None, method="diagonalization", levels=(8, 8, 5)):
     def f(x):
         omega, p, lj = _from_x3(x)
         p = p if p0 is None else p0
         out = quantum.dressed_modes(
-            omega, p, inductance=lj, levels=(8, 8, 5), method=method
+            omega, p, inductance=lj, levels=levels, method=method
         )
         return read(out) / TWO_PI / 1e6  # MHz
 
@@ -897,3 +1015,83 @@ def test_the_gradient_through_the_reorder_is_exact():
 def _fourth_order(f, x, h):
     s = [float(f(x + k * h)) for k in (-2, -1, 1, 2)]
     return (8 * (s[2] - s[1]) - (s[3] - s[0])) / (12 * h)
+
+
+# --- second derivatives near a degeneracy -------------------------------------
+
+#: The crossing ``E(2_q) = E(1_r)`` of a transmon (6.0769 GHz, zero-point flux
+#: 0.2795) and a readout, found by bisection on the readout frequency (GHz),
+#: opposite parity: no coupling in exact arithmetic, but the rounding of the
+#: zero divides by the gap.
+_CROSSING_GHZ = 11.970079415358
+_EJ_RAD = TWO_PI * 20e9  # E_J / hbar of a 20 GHz junction
+
+
+def _crossing_inputs():
+    phi = np.array([0.2795, 0.0212])
+    omega = TWO_PI * 1e9 * np.array([6.0769, _CROSSING_GHZ])
+    return omega, 2 * _EJ_RAD * phi**2 / omega, PHI_0**2 / (const.hbar * _EJ_RAD)
+
+
+def test_a_second_derivative_at_a_level_crossing_is_refused():
+    omega, p, lj = _crossing_inputs()
+
+    def alpha(w):
+        out = quantum.dressed_modes(w, p, inductance=lj, levels=12)
+        return out.anharmonicity[0]
+
+    w = jnp.asarray(omega)
+    # The gradient is finite (and the label check passes: overlap 0.9995).
+    assert np.all(np.isfinite(jax.grad(alpha)(w)))
+    # The threshold is sqrt(eps) of the largest level, 1.9e4 rad/s; the levels
+    # are within 6e-3 rad/s of each other at 12 digits of the crossing, six
+    # orders below it, and the bisection's last digit moves them by round-off.
+    for hess in (jax.hessian(alpha), jax.jit(jax.hessian(alpha))):
+        with pytest.raises(
+            jax.errors.JaxRuntimeError, match="no second derivative here"
+        ):
+            hess(w)
+    # First order differentiates there to any order.
+    first = lambda w: quantum.dressed_modes(  # noqa: E731
+        w, p, inductance=lj, levels=12, method="first_order"
+    ).anharmonicity[0]
+    assert np.all(np.isfinite(jax.hessian(first)(w)))
+
+
+def test_a_repeat_among_unused_levels_does_not_enter_the_second_derivative():
+    # H(t) = diag(e) + t0 A + t1 B + t0 t1 C, with the eigenvalue 5 twice among
+    # the levels that are not used (the used ones are 0, 1 and 2.5): the second
+    # derivative divides by the gaps of the used levels only, so it is finite,
+    # where differentiating the eigendecomposition gives NaN.
+    rng = np.random.default_rng(5)
+    a, b, c = (jnp.asarray((m + m.T) / 2) for m in rng.standard_normal((3, 12, 12)))
+    e = jnp.array([0, 1, 2.5, 5, 5, 7, 8, 9.5, 11, 12, 13.5, 15.0])
+    k = jnp.arange(3)
+    names = ("level 0", "level 1", "level 2")
+
+    def levels(t):
+        pot = jnp.diag(e) + t[0] * a + t[1] * b + t[0] * t[1] * c
+        vals, vecs = jnp.linalg.eigh(jax.lax.stop_gradient(pot))
+        gap = (vals[k][:, None] - vals[None, :]).at[k, k].set(jnp.inf)
+        return quantum._dressing(
+            names,
+            jnp.zeros(1),
+            pot,
+            vecs[:, k],
+            jnp.zeros((3, 12, 1)),
+            vecs,
+            gap,
+            jnp.max(jnp.abs(vals)),
+        )
+
+    t0 = jnp.zeros(2)
+    assert np.linalg.eigvalsh(np.asarray(jnp.diag(e)))[3] == 5.0  # exactly repeated
+    # The gradient's round-off is a few eps of the level scale 15 over gaps of 1
+    # or more: delta = 1e-15. The truncation falls as u**6 (measured 2e-11 at
+    # u = 3e-3 and 3.6e-9 at 7e-3, a seventh-derivative constant of 3e4), and the
+    # rounding 1.65 delta / u is 5e-13 at u = 3e-3. 1e-9 leaves a factor of 40
+    # over the measured 2.2e-11.
+    u, rel = 3e-3, 1e-9
+    want = _fd_hessian(jax.jit(jax.jacrev(levels)), t0, np.full(2, u))
+    for compose in _COMPOSITIONS.values():
+        _assert_hessian(compose(levels)(t0), want, rel, np.ones(2))

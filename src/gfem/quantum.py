@@ -31,6 +31,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.constants as const
+from jax.custom_derivatives import SymbolicZero
 from jax.extend.core import Primitive
 from jax.interpreters import ad, batching, mlir
 from jax.typing import ArrayLike
@@ -53,13 +54,25 @@ Method = Literal["diagonalization", "first_order"]
 #: The reduced flux quantum ``hbar / (2 e)``, Wb.
 _PHI_0 = const.hbar / (2 * const.e)
 
-_SECOND_ORDER = (
-    "gfem.quantum.dressed_modes is differentiable to first order only: its levels "
-    "are Rayleigh quotients on fixed eigenvectors. Use first derivatives (jax.grad, "
-    "jax.jvp); if you differentiate a function that itself takes a gradient of the "
-    "dressed modes (even one held with jax.lax.stop_gradient), compute that inner "
-    "gradient outside the function being differentiated; or use "
+#: A second derivative is refused when a used level lies within this fraction of
+#: the largest level magnitude of another level: the eigenvector perturbation's
+#: rounding is about ``eps * scale / gap``, so at the threshold the Hessian keeps
+#: about ``sqrt(eps)`` relative accuracy, that of the first derivative.
+_GAP_TOLERANCE = math.sqrt(np.finfo(np.float64).eps)
+
+_THIRD_ORDER = (
+    "gfem.quantum.dressed_modes is differentiable to second order only: its "
+    "second derivative uses first-order eigenvector perturbation. Use "
     "method='first_order', which differentiates to any order."
+)
+
+_NEAR_DEGENERATE = (
+    "gfem.quantum.dressed_modes has no second derivative here: the level "
+    "labelled {state} lies {gap:.3g} rad/s from another level, within "
+    "{tol:.3g} rad/s (the square root of machine precision times the largest "
+    "level), and its second derivative divides by that gap. First derivatives "
+    "are unaffected. Move the levels apart, or use method='first_order', which "
+    "differentiates to any order."
 )
 
 _ZERO_ENTRY = (
@@ -178,17 +191,18 @@ def dressed_modes(
       them by what they are, for example by junction participation, before
       reading an index. The output follows the input mode order.
 
-    Differentiation: first derivatives with respect to ``omega``,
-    ``participation`` and ``inductance`` are exact, in reverse and forward
-    mode (`jax.grad`, `jax.jvp`, `jax.jacfwd`, `jax.jacrev`, under
-    `jax.jit` and `jax.vmap`); ``levels`` and ``method`` are static. Levels
-    are Rayleigh quotients on fixed eigenvectors, so a second
-    differentiation of ``method="diagonalization"`` raises
-    `gfem.NonDifferentiableError` at trace time (also, by over-refusal,
-    when the inner gradient is held with `jax.lax.stop_gradient`: compute it
-    outside the differentiated function). ``method="first_order"``
-    differentiates to any order. A derivative with respect to
-    ``participation`` while it holds an exact zero entry raises
+    Differentiation: first and second derivatives with respect to ``omega``,
+    ``participation`` and ``inductance`` are exact, in every composition of
+    forward and reverse mode (`jax.grad`, `jax.jvp`, `jax.hessian`,
+    `jax.jacfwd`, `jax.jacrev`), under `jax.jit` and `jax.vmap`; ``levels`` and
+    ``method`` are static. A second derivative of ``method="diagonalization"``
+    raises `gfem.NonDifferentiableError` (as ``jax.errors.JaxRuntimeError``
+    under a transformation) when a used level lies within
+    :math:`\sqrt{\epsilon}\,\max_i |E_i|` of another level, :math:`\epsilon`
+    the machine precision: it divides by that gap, and first derivatives are
+    unaffected. A third derivative raises at trace time.
+    ``method="first_order"`` differentiates to any order. A derivative with
+    respect to ``participation`` while it holds an exact zero entry raises
     `gfem.NonDifferentiableError` in both methods: the zero-point flux has an
     infinite slope or a kink there (differentiate with respect to the other
     inputs, which stay finite, or leave the junction out). A reverse-mode
@@ -230,7 +244,9 @@ def dressed_modes(
             every junction (traced, it is refused by the host check below).
         gfem.NonDifferentiableError: A derivative with respect to
             ``participation`` that holds an exact zero entry (traced, it
-            arrives as ``jax.errors.JaxRuntimeError``).
+            arrives as ``jax.errors.JaxRuntimeError``); a second derivative
+            when a used level lies within :math:`\sqrt{\epsilon}\max_i |E_i|`
+            of another level (the same); a third derivative.
         gfem.ModeLabelError: A used level's largest overlap with a Fock
             state is 1/2 or less. Under a JAX transformation it arrives, like
             a traced zero row's `ValueError`, as
@@ -444,19 +460,121 @@ def _cosine(phi: jax.Array, dims: tuple[int, ...]) -> jax.Array:
 
 
 @jax.custom_jvp
-def _first_order_only(h: jax.Array) -> jax.Array:
-    """Zero; its derivative is the refusal of a second differentiation."""
+def _second_order_only(h: jax.Array) -> jax.Array:
+    """Zero; its derivative is the refusal of a third differentiation."""
     return jnp.zeros((), h.dtype)
 
 
-@_first_order_only.defjvp
-def _first_order_only_jvp(primals, tangents):  # noqa: ARG001
-    raise NonDifferentiableError(_SECOND_ORDER)
+@_second_order_only.defjvp
+def _second_order_only_jvp(primals, tangents):  # noqa: ARG001
+    raise NonDifferentiableError(_THIRD_ORDER)
 
 
-@jax.custom_jvp
-def _dressing(
-    w: jax.Array, pot: jax.Array, v: jax.Array, steps: jax.Array
+def _dense(t: Any, like: jax.Array) -> jax.Array:
+    """A tangent as an array: a symbolic zero becomes zeros."""
+    return jnp.zeros_like(like) if isinstance(t, SymbolicZero) else t
+
+
+def _tangent_h_v(
+    steps: jax.Array, dw: jax.Array, dpot: jax.Array, v: jax.Array
+) -> jax.Array:
+    """``(dH) v_r`` for each used column, shape ``(dim, n_used)``.
+
+    ``dH = diag(occupation @ dw) + dpot``, up to a multiple of ``v_r``: the bare
+    part uses ``steps`` so that the bare energy of the level drops out, which
+    first-order perturbation projects away anyway.
+    """
+    return jnp.einsum("rin,n,ir->ir", steps, dw, v) + dpot @ v
+
+
+def _inverse_gaps(
+    names: tuple[str, ...], gap: jax.Array, scale: jax.Array
+) -> jax.Array:
+    """``1 / gap`` for the second derivative, zero at a level's own index.
+
+    The host first refuses a gap within ``sqrt(eps) * scale``.
+
+    The check returns the inverse gaps themselves, not a zero to add: a zero
+    that nothing consumes is removed by ``jit`` in some compositions of reverse
+    and forward mode, which would skip the refusal.
+    """
+
+    def host(g, s):
+        g, s = np.asarray(g), float(np.asarray(s))
+        tol = _GAP_TOLERANCE * s
+        a = np.abs(g)
+        if np.any(a <= tol):
+            r, _ = np.unravel_index(int(np.argmin(a)), a.shape)
+            raise NonDifferentiableError(
+                _NEAR_DEGENERATE.format(
+                    state=names[int(r)], gap=float(np.min(a)), tol=tol
+                )
+            )
+        with np.errstate(divide="ignore"):
+            return np.where(np.isinf(g), 0.0, 1.0 / np.where(a > 0, g, 1.0))
+
+    return jax.pure_callback(
+        host,
+        jax.ShapeDtypeStruct(gap.shape, gap.dtype),
+        gap,
+        scale,
+        vmap_method="sequential",
+    )
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
+def _evec(  # noqa: PLR0917 (a custom_jvp function takes its arrays positionally)
+    names: tuple[str, ...],  # noqa: ARG001
+    w: jax.Array,  # noqa: ARG001
+    pot: jax.Array,  # noqa: ARG001
+    v: jax.Array,
+    steps: jax.Array,  # noqa: ARG001
+    vecs: jax.Array,  # noqa: ARG001
+    gap: jax.Array,  # noqa: ARG001
+    scale: jax.Array,  # noqa: ARG001
+) -> jax.Array:
+    r"""The used eigenvectors ``v``, as a function of ``(w, pot)``.
+
+    It exists for the second derivative only.
+
+    It is the identity, so values and first derivatives never see it. Its own
+    derivative is first-order perturbation theory on the used columns,
+
+    .. math:: \mathrm{d}v_r = \sum_{s \ne r} v_s
+        \frac{v_s^\top\,\mathrm{d}H\,v_r}{E_r - E_s},
+
+    with the gaps of the *used* level ``r`` only, so that degeneracies among
+    unused levels divide nothing. It is read inside the first-derivative rule of
+    `_dressing`, where its inputs are primals: they are known when the rule is
+    linearized, so the rule survives every composition of forward and reverse
+    mode.
+    """
+    return v
+
+
+def _evec_jvp(names, primals, tangents):
+    w, pot, v, steps, vecs, gap, scale = primals
+    dw, dpot = _dense(tangents[0], w), _dense(tangents[1], pot)
+    inv = _inverse_gaps(names, gap, scale)  # (n_used, dim), 0 at the level itself
+    coupling = (vecs.T @ _tangent_h_v(steps, dw, dpot, v)) * inv.T  # (dim, n_used)
+    # Its own primals are differentiated at third order, where it raises.
+    guard = _second_order_only(w) + _second_order_only(pot)
+    return v, vecs @ coupling + guard
+
+
+_evec.defjvp(_evec_jvp, symbolic_zeros=True)
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
+def _dressing(  # noqa: PLR0917 (a custom_jvp function takes its arrays positionally)
+    names: tuple[str, ...],  # noqa: ARG001
+    w: jax.Array,
+    pot: jax.Array,
+    v: jax.Array,
+    steps: jax.Array,
+    vecs: jax.Array,  # noqa: ARG001
+    gap: jax.Array,  # noqa: ARG001
+    scale: jax.Array,  # noqa: ARG001
 ) -> jax.Array:
     """Each used level minus its bare energy: a Rayleigh quotient on fixed ``v``.
 
@@ -464,26 +582,30 @@ def _dressing(
     ``v`` is the level labelled by Fock state ``s_r``, and ``steps[r, i] =
     occupation_i - occupation(s_r)``, so ``v_r^T H v_r / v_r^T v_r`` minus the
     bare energy of ``s_r`` is computed without subtracting large numbers.
+    ``vecs`` (all eigenvectors), ``gap`` (``E_r - E_s``, infinite at a used
+    level's own index) and ``scale`` (the largest level magnitude) only enter a
+    second derivative; ``names`` labels the used levels in its refusal.
     """
     weight = v.T**2  # (n_used, dim)
     bare = jnp.einsum("rin,n,ri->r", steps, w, weight)
     return (bare + jnp.einsum("ir,ij,jr->r", v, pot, v)) / jnp.sum(weight, axis=1)
 
 
-@_dressing.defjvp
-def _dressing_jvp(primals, tangents):
-    w, pot, v, steps = primals
-    dw, dpot, _, _ = tangents
-    weight = v.T**2
-    bare = jnp.einsum("rin,n,ri->r", steps, dw, weight)
-    norm = jnp.sum(weight, axis=1)
+def _dressing_jvp(names, primals, tangents):
+    w, pot, v, steps, vecs, gap, scale = primals
+    dw, dpot = _dense(tangents[0], w), _dense(tangents[1], pot)
     # Hellmann-Feynman: the exact first derivative, with no 1 / (E_i - E_j). The
     # bare energy's own derivative is dw . occupation(s_r), added by the caller.
-    # The guards' zeros are added so that jit cannot drop them: in a second
-    # differentiation their primals are themselves differentiated and they raise.
-    tangent = (bare + jnp.einsum("ir,ij,jr->r", v, dpot, v)) / norm
-    guard = _first_order_only(w) + _first_order_only(pot)
-    return _dressing(w, pot, v, steps), tangent + guard
+    # The eigenvectors are read through `_evec`: constants at first order, and
+    # carrying their first-order change when this rule is itself differentiated.
+    ve = _evec(names, w, pot, v, steps, vecs, gap, scale)
+    weight = ve.T**2
+    bare = jnp.einsum("rin,n,ri->r", steps, dw, weight)
+    tangent = (bare + jnp.einsum("ir,ij,jr->r", ve, dpot, ve)) / jnp.sum(weight, axis=1)
+    return _dressing(names, w, pot, v, steps, vecs, gap, scale), tangent
+
+
+_dressing.defjvp(_dressing_jvp, symbolic_zeros=True)
 
 
 # A linear map that evaluates to NaN and whose transpose raises on a nonzero
@@ -585,7 +707,7 @@ def _levels(
     h = jnp.diag(jnp.asarray(occupation) @ w) + pot
     states, where = _labels(dims)
     rows = np.array([np.ravel_multi_index(s, dims) for s in states])
-    _, v = jnp.linalg.eigh(jax.lax.stop_gradient(h))
+    vals, v = jnp.linalg.eigh(jax.lax.stop_gradient(h))
     weight = v[rows] ** 2  # (n_used, dim): overlap of each eigenvector with each state
     k = jnp.argmax(weight, axis=1)
     best = jnp.take_along_axis(weight, k[:, None], axis=1)[:, 0]
@@ -603,7 +725,25 @@ def _levels(
     steps = occupation[None, :, :] - occupation[rows][:, None, :]
     # Levels minus their bare energies; the bare energies cancel exactly in every
     # output (one_m = w_m + d(1_m) - d(0), and so on).
-    d = _dressing(w, pot, jax.lax.stop_gradient(v[:, k]), jnp.asarray(steps)) + zero
+    # Gaps from each used level to every level, infinite at its own index.
+    gap = vals[k][:, None] - vals[None, :]
+    gap = gap.at[jnp.arange(k.size), k].set(jnp.inf)
+    names = tuple(
+        _state_name(tuple(int(c) for c in np.unravel_index(int(r), dims))) for r in rows
+    )
+    d = (
+        _dressing(
+            names,
+            w,
+            pot,
+            jax.lax.stop_gradient(v[:, k]),
+            jnp.asarray(steps),
+            jax.lax.stop_gradient(v),
+            jax.lax.stop_gradient(gap),
+            jax.lax.stop_gradient(jnp.max(jnp.abs(vals))),
+        )
+        + zero
+    )
 
     d0 = d[0]
     shift = d[jnp.asarray(where["one"])] - d0

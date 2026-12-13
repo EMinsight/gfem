@@ -190,9 +190,10 @@ variable to both.
   it out.
 - Inside `jax.jit`, `jax.grad` or `jax.vmap` both arrive as
   `jax.errors.JaxRuntimeError`, with gfem's message ({ref}`gradient-errors`).
-- A second derivative of the dressed modes raises
-  {py:obj}`gfem.NonDifferentiableError`; use `method="first_order"`, which
-  differentiates to any order.
+- Hessians work. A third derivative raises
+  {py:obj}`gfem.NonDifferentiableError`, as does a second one at a
+  near-crossing of levels (as `jax.errors.JaxRuntimeError` inside a
+  transformation); `method="first_order"` differentiates to any order.
 - `overlap` is read for its value: reverse mode through it raises
   `gfem.NonDifferentiableError`, forward mode gives a NaN tangent. Wrap it in
   `jax.lax.stop_gradient`.
