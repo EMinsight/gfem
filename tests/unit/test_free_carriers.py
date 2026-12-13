@@ -161,3 +161,39 @@ def test_the_figures_differentiate_through_the_absorption(strip):
     # linear in beta: the derivative is the value over beta, to round-off
     g = float(jax.grad(theta)(jax.numpy.asarray(TPA)))
     assert g == pytest.approx(float(theta(jax.numpy.asarray(TPA))) / TPA, rel=1e-12)
+
+
+def test_a_non_member_blend_with_negative_permittivity_stays_finite(strip):
+    # a metal-like law blend beside the carrier region, never a member: its
+    # Re eps < 0 must not reach the square root of the overlap, whose gradient
+    # would be NaN there (0 * NaN)
+    model, mode = strip
+    metal = gfem.PermittivityLaw(
+        eps_inf=1.0,
+        terms=[gfem.Drude(plasma_frequency=1e16, damping=1e13)],
+    )
+    n_el = len(model.mesh.elements("clad"))
+    rho0 = np.full(n_el, 0.5)
+    ends = (
+        gfem.Material(eps_r=metal, nonlinear_index=1e-18),
+        gfem.Material(eps_r=2.0, nonlinear_index=1e-18),
+    )
+    model = _with(model, core={"two_photon_absorption": TPA})
+
+    def overlap(rho):
+        field = gfem.MaterialField.interpolate(rho, *ends)
+        fc = gfem.free_carriers(model.with_material("clad", field), mode)
+        return fc.overlap[0]
+
+    # the blend's Re eps at the evaluation frequency is negative on the region
+    from gfem._materials import _blend_permittivity
+
+    eps = _blend_permittivity(
+        gfem.MaterialField.interpolate(rho0, *ends).blend_ends,
+        rho0,
+        np.asarray(mode.frequency),
+    )
+    assert float(np.min(np.real(np.asarray(eps)))) < 0
+    value, grad = jax.value_and_grad(overlap)(rho0)
+    assert np.isfinite(float(value))
+    assert np.all(np.isfinite(np.asarray(grad)))

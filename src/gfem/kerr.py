@@ -38,6 +38,7 @@ from gfem._materials import (
     Material,
     MaterialField,
     PermittivityLaw,
+    _blend_permittivity,
     _is_law_tuple,
 )
 from gfem._mode_overlap import (
@@ -391,13 +392,19 @@ def _region_permittivity(
             return jnp.real(eps(jnp.asarray(frequency)))[:, None] * jnp.ones(len(pos))
         return jnp.full((len(frequency), len(pos)), float(np.real(eps)))
     if material.eps_r is None:
-        raise NotImplementedError(
-            f"{owner}: region {region!r} of wave port {port!r}'s section is a "
-            "density blend with a permittivity-law end or a layer grid and carries "
-            "a Kerr property: its permittivity is not a per-element value. Give "
-            "the elements beside the port a region of their own with a constant "
-            "gfem.Material."
-        )
+        ends = material.blend_ends
+        if ends is None or ends.pixels is not None or material.blend is None:
+            raise NotImplementedError(
+                f"{owner}: region {region!r} of wave port {port!r}'s section is a "
+                "layer-grid design and carries a Kerr property: its permittivity "
+                "is not a per-element value in this version. Give the elements "
+                "beside the port a region of their own with a constant "
+                "gfem.Material."
+            )
+        # a law end has no per-element permittivity: the closed form at the
+        # row's frequency, in the traced density
+        rho = jnp.asarray(material.blend)[pos]
+        return jnp.real(_blend_permittivity(ends, rho, frequency))
     eps = jnp.real(jnp.asarray(material.eps_r))
     return jnp.broadcast_to(_per_element(eps, pos), (len(frequency), len(pos)))
 
@@ -463,9 +470,8 @@ def _kerr_materials(
             Kerr property.
         NotImplementedError: A region carrying one is an anisotropic
             `gfem.MaterialField`, a `gfem.Material` with a tensor property
-            other than ``eps_r``, a density blend without a per-element
-            permittivity, or a layer-grid design blending a Kerr property;
-            a birefringent region beside a `Material.nonlinear_anisotropy`.
+            other than ``eps_r``, or a layer-grid design blending a Kerr
+            property; a birefringent region beside a `Material.nonlinear_anisotropy`.
     """
     mesh = model.mesh
     cells, tags = _elements(model, section)
@@ -711,8 +717,7 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
             Kerr property.
         NotImplementedError: A region carrying one is an anisotropic
             `gfem.MaterialField`, a `gfem.Material` with a tensor property
-            other than ``eps_r``, or a density blend without a per-element
-            permittivity; a section with both a birefringent region and a
+            other than ``eps_r``; a section with both a birefringent region and a
             `Material.nonlinear_anisotropy`; an Hz line port; a bent mode
             (`gfem.Bend`) in a birefringent or anisotropic Kerr material.
             A model with symmetry planes is refused.
@@ -877,9 +882,8 @@ def free_carriers(
             perfectly matched layer; the regions carry no
             ``two_photon_absorption``; no region does, by default.
         NotImplementedError: A region is an anisotropic `gfem.MaterialField`,
-            a `gfem.Material` with a tensor property other than ``eps_r``, or
-            a density blend without a per-element permittivity; an Hz line
-            port; a bent mode (`gfem.Bend`).
+            a `gfem.Material` with a tensor property other than ``eps_r``; an
+            Hz line port; a bent mode (`gfem.Bend`).
             A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field; ``regions`` is not names.
@@ -921,7 +925,11 @@ def free_carriers(
     quartic, eps = _quartic_overlaps(waves)
     linear = _linear_overlaps(waves)
     # the index matrix holds n already; |E|^2 is weighted by n = sqrt(Re eps)
-    n = jnp.sqrt(eps) if kerr.index is None else jnp.ones_like(eps)
+    n = (
+        jnp.sqrt(jnp.where(member, eps, 1.0))
+        if kerr.index is None
+        else jnp.ones_like(eps)
+    )
     overlap = (_C * _EPS0 / 2) * jnp.sum(member * n * linear, axis=-1)
     if waves.moved is None:
         area = float(np.sum(np.asarray(waves.weights)[kerr.member]))

@@ -17,6 +17,7 @@ import numpy as np
 import pml_cases
 import pytest
 import scipy.constants as sc
+from finite_differences import assert_gradient_matches, unit_directions
 from slab2d import write_slab
 
 import gfem
@@ -434,6 +435,57 @@ def test_an_ez_line_port_gives_its_slab_value_per_watt(slab):
     # the order of magnitude of a 220 nm silicon slab TE0: 1e-4 1/W, and the
     # exact closed form is the verification tier's
     assert 5e-5 < g.real < 2e-4
+
+
+# --- a law-end blend: the permittivity is read in closed form -----------------------
+
+
+def _blend_end(eps):
+    return gfem.Material(eps_r=eps, nonlinear_index=N2, two_photon_absorption=TPA)
+
+
+def _blend_model(mesh, rho, scheme="linear"):
+    # the mode is solved on a constant model: the port mode does not read a
+    # blend, so the overlap reads the blend's section with the mode held fixed
+    field = gfem.MaterialField.interpolate(
+        rho, _blend_end(LORENTZ), _blend_end(N**2), scheme=scheme
+    )
+    assert field.eps_r is None
+    return guide_model(mesh, field)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "index"])
+@pytest.mark.parametrize("end", [0.0, 1.0])
+def test_a_law_blend_at_an_end_density_is_its_end_material(guide_mesh, end, scheme):
+    n_el = len(guide_mesh.elements("air"))
+    model = guide_model(guide_mesh, _blend_end(N**2 if end else LORENTZ))
+    mode = mode_of(model, [F])
+    want = gfem.kerr_nonlinearity(model, mode).gamma_nl
+    blend = _blend_model(guide_mesh, jnp.full(n_el, end), scheme)
+    got = gfem.kerr_nonlinearity(blend, mode).gamma_nl
+    # the same mode and quadrature: only the permittivity differs, by the
+    # blend's arithmetic eps_a + 1 (eps_b - eps_a), a few ulp (1e-15
+    # relative) of eps; gamma is linear in n = sqrt(Re eps) per element, so
+    # the gate 1e-12 leaves three orders of margin
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=0)
+
+
+def test_the_direct_density_derivative_of_a_law_blend_matches_differences(guide_mesh):
+    n_el = len(guide_mesh.elements("air"))
+    mode = mode_of(guide_model(guide_mesh, _blend_end(N**2)), [F])
+    rho = jnp.asarray(np.random.default_rng(11).uniform(0.2, 0.8, n_el))
+
+    def gamma(rho):
+        blend = _blend_model(guide_mesh, rho, "index")
+        return jnp.real(gfem.kerr_nonlinearity(blend, mode).gamma_nl[0])
+
+    # no solve is differenced: round-off of the overlap is about 1e-15
+    # relative, so a step of 1e-2 (unit direction, hence about 1e-2/sqrt(n_el)
+    # per element) puts the fourth-order truncation (h^4 J^(5) / 30, J smooth
+    # in eps of order one) and the round-off (1.5e-15 / h) both below 1e-12
+    # of the derivative; the gate is the common 1e-6
+    directions = unit_directions(np.random.default_rng(12), rho.shape, 3)
+    assert_gradient_matches(gamma, rho, directions, step=1e-2)
 
 
 # --- refusals ----------------------------------------------------------------------
