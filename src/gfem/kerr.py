@@ -107,7 +107,10 @@ class KerrNonlinearity:
     :math:`2 (E^\mathsf{H} N E)^2 + |E^\mathsf{T} N E|^2`, which is
     :math:`n^2` times the isotropic one for :math:`N = n I`. The scalar
     :math:`n_2` is then the index change :math:`n_2 I` of light polarized
-    along each principal axis.
+    along each principal axis. An anisotropic `gfem.MaterialField` (one with
+    ``axes``) reads the same matrix per element from its principal values, which
+    may be traced; a section may hold a :math:`\rho` region beside such a region,
+    each element using its own form.
 
     Attributes:
         port: The wave port's name.
@@ -179,7 +182,9 @@ class KerrCoupling:
     with a birefringent `Material.eps_r` replaces :math:`n_a^2 S` by
     :math:`S_N`, every :math:`u\cdot v` of :math:`S` becoming
     :math:`u^\mathsf{T} N_a v` with :math:`N_a = \sum_k n_k a_k a_k^\mathsf{T}`
-    at wave :math:`a`'s frequency.
+    at wave :math:`a`'s frequency; so does an anisotropic `gfem.MaterialField`,
+    per element. Where a :math:`\rho` region lies beside such a region, each
+    element takes its own form, the sum being over elements.
 
     Attributes:
         port: The wave port's name.
@@ -297,7 +302,9 @@ class _Kerr:
     isotropic path then runs unchanged. ``index`` ``(n_wave, n_el, 3, 3)`` is
     the real symmetric matrix :math:`N = \sum_k n_k a_k a_k^\mathsf{T}` of each
     element at each wave's frequency, ``None`` unless a region has a
-    birefringent ``eps_r``; it replaces ``eps`` (and excludes ``rho``).
+    birefringent ``eps_r`` (a `gfem.Material`'s three values, or an anisotropic
+    `gfem.MaterialField`'s); it replaces ``eps``. It may come with ``rho``, which
+    is then 1 on the elements with an index matrix: each element uses one form.
     ``member`` ``(n_el,)`` marks the elements of the carrier regions of
     `free_carriers`, ``None`` for the Kerr functions.
     """
@@ -314,29 +321,69 @@ class _Kerr:
 
 def _birefringent(material: Material | MaterialField) -> bool:
     # a Material's axes with one permittivity only orient its crystal (the Kerr
-    # anisotropy); three principal values of eps_r make it birefringent. A
-    # field's axes mean a tensor, as everywhere in the engine, and are refused
+    # anisotropy); three principal values of eps_r make it birefringent. This is
+    # the Material-only test that the driven solve shares; a field's axes are read
+    # by `_principal_indices`
     return isinstance(material, Material) and isinstance(material.eps_r, tuple)
+
+
+def _principal_indices(
+    material: Material | MaterialField,
+) -> tuple[jax.Array, jax.Array] | None:
+    r"""The principal indices of a region and its real permittivities, or ``None``.
+
+    :math:`n_k = \sqrt{\mathrm{Re}\,\varepsilon_{r,k}}` along the region's axes:
+    ``(3,)`` for a `gfem.Material` with a three-value ``eps_r`` or a field whose
+    values are uniform, ``(n_el, 3)`` for a field with one triple per element.
+    Traced values stay traced. ``None`` for an isotropic region, and for a blend
+    with a permittivity-law end, whose axes the field refuses.
+    """
+    if _birefringent(material):
+        eps = jnp.real(jnp.asarray(np.asarray(material.eps_r, dtype=complex)))
+    elif isinstance(material, MaterialField) and material.axes is not None:
+        if material.eps_r is None:
+            return None
+        eps = jnp.real(jnp.asarray(material.eps_r))
+    else:
+        return None
+    return jnp.sqrt(eps), eps
 
 
 def _refuse_tensor(
     material: Material | MaterialField, region: str, port: str, owner: str
 ) -> None:
-    """Refuse a tensor the overlap cannot read: only a `Material`'s ``eps_r`` may be.
+    """Refuse a tensor the overlap cannot read: only ``eps_r`` may be one.
+
+    The overlap reads the permittivity only; another property whose principal
+    values differ would change the mode but not the overlap, so it is refused. A
+    traced property of a field is accepted unchecked, as it has no values to
+    compare.
 
     Raises:
-        NotImplementedError: ``material`` is an anisotropic
-            `gfem.MaterialField`, or a `gfem.Material` with a tensor property
-            other than ``eps_r``.
+        NotImplementedError: ``material`` is a `gfem.Material` with a tensor
+            property other than ``eps_r``, or an anisotropic `gfem.MaterialField`
+            whose ``mu_r``, ``tan_delta`` or ``conductivity`` has unequal
+            principal values on some element.
     """
-    if isinstance(material, MaterialField) and material.axes is not None:
-        raise NotImplementedError(
-            f"{owner}: region {region!r} of wave port {port!r}'s section is "
-            "an anisotropic gfem.MaterialField and carries a Kerr property: "
-            "the index matrix is read from a constant gfem.Material only. "
-            "Give the region a gfem.Material with a three-value eps_r and "
-            "axes, or an isotropic eps_r."
-        )
+    if isinstance(material, MaterialField):
+        if material.axes is None:
+            return
+        # a uniform field stores its defaulted properties as three equal values
+        for name in ("mu_r", "tan_delta", "conductivity"):
+            value = getattr(material, name)
+            if value is None or is_traced(value):
+                continue
+            v = np.asarray(value)
+            if v.ndim and np.any(v != v[..., :1]):
+                raise NotImplementedError(
+                    f"{owner}: region {region!r} of wave port {port!r}'s section is "
+                    f"an anisotropic gfem.MaterialField with unequal principal "
+                    f"values of {name} and is read by the overlap: only eps_r may "
+                    f"differ between principal axes there (read through the index "
+                    f"matrix) in this version. Give the region equal values of "
+                    f"{name}."
+                )
+        return
     if not isinstance(material, Material):
         return
     for p in PROPERTIES:
@@ -413,31 +460,29 @@ def _assemble(
     kerr: _Kerr,
     rho: np.ndarray | None,
     frames: np.ndarray,
-    principal: np.ndarray,
+    principal: jax.Array,
     birefringent: np.ndarray,
-    *,
-    owner: str,
-    port: str,
 ) -> _Kerr:
-    """Add the anisotropy (``rho``) or the index matrix of the birefringent elements."""
+    """Add the anisotropy (``rho``) and the index matrix of the birefringent elements.
+
+    An element has one form: ``rho`` is 1 on the birefringent elements (the
+    index-matrix form), and the index matrix is :math:`nI` on the others (the
+    ``rho`` form scaled by :math:`n^2`).
+    """
     if not birefringent.any():
         if rho is None:
             return kerr
         return dataclasses.replace(kerr, rho=jnp.asarray(rho), axes=frames)
-    if rho is not None:
-        raise NotImplementedError(
-            f"{owner}: wave port {port!r}'s section has a region with a "
-            "nonlinear_anisotropy and another with a birefringent eps_r: the "
-            "two forms are not combined in this version. Give the section "
-            "one or the other."
-        )
     # N = n I on an isotropic element, so that n^2 S is the isotropic formula
     n = jnp.where(
         birefringent[None, :, None],
         jnp.asarray(principal)[None],
         jnp.sqrt(kerr.eps)[..., None],
     )
-    return dataclasses.replace(kerr, index=_index_matrix(n, frames))
+    index = _index_matrix(n, frames)
+    if rho is None:
+        return dataclasses.replace(kerr, index=index)
+    return dataclasses.replace(kerr, index=index, rho=jnp.asarray(rho), axes=frames)
 
 
 def _no_carrier_message(owner: str, port: str, names: Any, tags: np.ndarray) -> str:
@@ -469,9 +514,10 @@ def _kerr_materials(
         ValueError: No element outside a perfectly matched layer carries a
             Kerr property.
         NotImplementedError: A region carrying one is an anisotropic
-            `gfem.MaterialField`, a `gfem.Material` with a tensor property
+            `gfem.MaterialField` with unequal principal values of a property
+            other than ``eps_r``, a `gfem.Material` with a tensor property
             other than ``eps_r``, or a layer-grid design blending a Kerr
-            property; a birefringent region beside a `Material.nonlinear_anisotropy`.
+            property.
     """
     mesh = model.mesh
     cells, tags = _elements(model, section)
@@ -484,7 +530,7 @@ def _kerr_materials(
     rho = np.ones(n_el)
     frames = np.broadcast_to(np.eye(3), (n_el, 3, 3)).copy()
     anisotropy = False
-    principal = np.zeros((n_el, 3))
+    principal = jnp.zeros((n_el, 3))
     birefringent = np.zeros(n_el, bool)
     for tag in np.unique(tags):
         region = names[int(tag)]
@@ -507,22 +553,25 @@ def _kerr_materials(
         rows = np.flatnonzero(tags == tag)
         pos = np.searchsorted(mesh.elements(region), cells[rows])
         carries[rows] = any(v is not None for v in given.values())
-        if isinstance(material, Material):
-            if material.axes is not None:
-                frames[rows] = np.asarray(material.axes)
-            if material.nonlinear_anisotropy is not None:
-                anisotropy = True
-                rho[rows] = material.nonlinear_anisotropy
+        if material.axes is not None:
+            frames[rows] = np.asarray(material.axes)
+        if isinstance(material, Material) and material.nonlinear_anisotropy is not None:
+            anisotropy = True
+            rho[rows] = material.nonlinear_anisotropy
         if given["nonlinear_index"] is not None:
             n2 = n2.at[rows].set(_per_element(given["nonlinear_index"], pos))
         if given["two_photon_absorption"] is not None:
             beta = beta.at[rows].set(_per_element(given["two_photon_absorption"], pos))
-        if _birefringent(material):
-            values = np.sqrt(np.real(np.asarray(material.eps_r, dtype=complex)))
+        read = _principal_indices(material)
+        if read is not None:
+            values, real = (
+                jnp.broadcast_to(v, (len(pos), 3)) if v.ndim == 1 else v[pos]
+                for v in read
+            )
             birefringent[rows] = True
-            principal[rows] = values
+            principal = principal.at[rows].set(values)
             # the index matrix replaces this value, which only keeps the array full
-            eps = eps.at[:, rows].set(float(np.mean(values**2)))
+            eps = eps.at[:, rows].set(jnp.mean(real, axis=-1))
             continue
         eps = eps.at[:, rows].set(
             _region_permittivity(
@@ -540,8 +589,6 @@ def _kerr_materials(
         frames,
         principal,
         birefringent,
-        owner=owner,
-        port=port,
     )
 
 
@@ -570,11 +617,17 @@ def _isotropic_tensor(
 
 
 def _birefringent_tensor(
-    points: jax.Array, index: jax.Array, x: jax.Array
+    points: jax.Array,
+    index: jax.Array,
+    x: jax.Array,
+    mixed: tuple[jax.Array, jax.Array] | None = None,
 ) -> jax.Array:
     r""":math:`T_{abcd}` with :math:`S_N`, :math:`u\cdot v` as :math:`u^\mathsf{T}N_av`.
 
     ``index`` ``(n_wave, n, 3, 3)`` is wave :math:`a`'s :math:`N_a` at each point.
+    ``mixed`` is ``(rho, frames)`` at each point, ``(n,)`` and ``(n, 3, 3)``, when
+    some elements have the :math:`\rho` form: the result is then :math:`S_{\rho,N}`,
+    :math:`\rho S_N + 3(1-\rho)\sum_s (a_s^\mathsf{T}N_aa_s)^2 (a_s\cdot u)\cdots`.
     """
     if points.shape[-1] == 1:  # an Ez line port: the zz entry of N
         index = index[..., 2:, 2:]
@@ -584,11 +637,30 @@ def _birefringent_tensor(
     r = jnp.einsum("bnx,acnx->abcn", points, jnp.conj(ne))
     p_aa = jnp.einsum("aadn->adn", p)  # E_a . N_a E_d
     r_a = jnp.einsum("aban->abn", r)  # E_b . N_a conj(E_a)
-    return (
+    x_cubic = None
+    if mixed is not None:
+        rho, frames = mixed
+        x_cubic = 3 * (1 - rho)[None] * x
+        x = rho[None] * x
+    t = (
         jnp.einsum("an,abcn,adn->abcd", x, p, jnp.conj(p_aa))
         + jnp.einsum("an,abn,acdn->abcd", x, r_a, r)
         + jnp.einsum("an,abdn,acn->abcd", x, r, r_a)
     )
+    if x_cubic is not None:
+        c = _crystal_components(points, frames[None])  # (n_wave, n, 3)
+        # (a_s^T N_a a_s)^2 is n_a^2 on an element of the rho form
+        along = jnp.einsum("nsi,anij,nsj->ans", frames, index, frames) ** 2
+        t = t + jnp.einsum(
+            "an,ans,bns,cns,ans,dns->abcd",
+            x_cubic,
+            along,
+            c,
+            c,
+            jnp.conj(c),
+            jnp.conj(c),
+        )
+    return t
 
 
 def _refuse_bent_anisotropy(waves: Any, owner: str) -> None:
@@ -618,7 +690,8 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
     weights = waves.weights
     kerr = waves.materials
     rho = None if kerr.rho is None else kerr.rho[:, None]
-    frames = None if kerr.axes is None else jnp.asarray(kerr.axes)[:, None]
+    axes = None if kerr.axes is None else jnp.asarray(kerr.axes)
+    frames = None if axes is None else axes[:, None]
 
     index = kerr.index
 
@@ -628,12 +701,22 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
         re, im = jnp.real(e), jnp.imag(e)
         if matrix is not None:
             # 2 (E^H N E)^2 + |E^T N E|^2 with N real symmetric, n^2 S for N = n I
+            full = matrix
             if e.shape[-1] == 1:  # an Ez line port: the zz entry of N
                 matrix = matrix[:, 2:, 2:]
             ne = jnp.einsum("eij,eqj->eqi", matrix, e)
             hh = jnp.sum(re * jnp.real(ne) + im * jnp.imag(ne), axis=-1)
             tt = jnp.sum(e * ne, axis=-1)
             quartic = 2 * hh * hh + jnp.real(tt) ** 2 + jnp.imag(tt) ** 2
+            if rho is not None and frames is not None:
+                # an element of the rho form has N = n I: its cubic part is
+                # sum_s (a_s^T N a_s)^2 |a_s . E|^4 = n^2 sum_s |a_s . E|^4, and
+                # rho = 1 on an element with an index matrix of its own
+                p = _crystal_components(e, frames)
+                cubic = jnp.real(p * jnp.conj(p)) ** 2
+                along = jnp.einsum("esi,eij,esj->es", axes, full, axes)
+                cubic = jnp.sum(along[:, None, :] ** 2 * cubic, axis=-1)
+                quartic = rho * quartic + 3 * (1 - rho) * cubic
             return jnp.sum(weights * quartic, axis=-1)
         e2 = jnp.sum(re * re + im * im, axis=-1)
         ee = jnp.sum(e * e, axis=-1)
@@ -716,10 +799,10 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
         ValueError: No element outside a perfectly matched layer carries a
             Kerr property.
         NotImplementedError: A region carrying one is an anisotropic
-            `gfem.MaterialField`, a `gfem.Material` with a tensor property
-            other than ``eps_r``; a section with both a birefringent region and a
-            `Material.nonlinear_anisotropy`; an Hz line port; a bent mode
-            (`gfem.Bend`) in a birefringent or anisotropic Kerr material.
+            `gfem.MaterialField` with unequal principal values of a concrete
+            ``mu_r``, ``tan_delta`` or ``conductivity``, or a `gfem.Material`
+            with a tensor property other than ``eps_r``; an Hz line port; a bent
+            mode (`gfem.Bend`) in a birefringent or anisotropic Kerr material.
             A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field.
@@ -881,9 +964,11 @@ def free_carriers(
         ValueError: A named region is not in the section or lies wholly in a
             perfectly matched layer; the regions carry no
             ``two_photon_absorption``; no region does, by default.
-        NotImplementedError: A region is an anisotropic `gfem.MaterialField`,
-            a `gfem.Material` with a tensor property other than ``eps_r``; an
-            Hz line port; a bent mode (`gfem.Bend`).
+        NotImplementedError: A region is an anisotropic `gfem.MaterialField`
+            with unequal principal values of a concrete ``mu_r``,
+            ``tan_delta`` or ``conductivity``, or a `gfem.Material` with a tensor
+            property other than ``eps_r``; an Hz line port; a bent mode
+            (`gfem.Bend`).
             A model with symmetry planes is refused.
         TypeError: ``mode`` is not a `gfem.PortModeResult`, or has no electric
             field; ``regions`` is not names.
@@ -1032,7 +1117,13 @@ def kerr_coupling(
     )
     x = jnp.repeat(chi, n_q, axis=1) * waves.weights.reshape(-1)[None]
     if index is not None:
-        t = _birefringent_tensor(points, jnp.repeat(index, n_q, axis=1), x)
+        mixed = None
+        if kerr.rho is not None:
+            mixed = (
+                jnp.repeat(kerr.rho, n_q),
+                jnp.repeat(jnp.asarray(kerr.axes), n_q, axis=0),
+            )
+        t = _birefringent_tensor(points, jnp.repeat(index, n_q, axis=1), x, mixed)
     else:
         t = _isotropic_tensor(points, kerr, x, n_q)
     gamma = jnp.conj(omega[:, None, None, None] * _EPS0 / 16 * t)

@@ -497,13 +497,16 @@ def test_a_model_without_a_property_names_the_port(guide_mesh):
         gfem.kerr_nonlinearity(model, mode_of(model))
 
 
-def _ln_field(n_y=NE, axes=None, **changes):
+def _ln_field(n_y, axes=None, **changes):
     material = dataclasses.replace(_ln(n_y, axes), **changes)
     return material, gfem.MaterialField.uniform("air", material)
 
 
 def test_an_anisotropic_field_reads_its_index_matrix(guide_mesh):
-    axes = _random_axes(3)
+    # axes turned about the port normal z: a principal axis stays along the normal,
+    # as the port mode problem needs
+    c, s = math.cos(0.4), math.sin(0.4)
+    axes = _axes([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
     material, field = _ln_field(NE, axes, two_photon_absorption=TPA)
     model = guide_model(guide_mesh, material)
     mode = mode_of(model, [F])
@@ -570,7 +573,7 @@ def test_a_blend_of_air_and_a_birefringent_crystal_at_density_one_is_the_uniform
     # a half density blend reads per-element principal values and is finite
     half = gfem.MaterialField.interpolate(jnp.full(n_el, 0.5), air, material)
     g = gfem.kerr_nonlinearity(guide_model(guide_mesh, half), mode).gamma_nl
-    assert 0 < float(g[0].real)
+    assert float(g[0].real) > 0
 
 
 def test_an_anisotropic_field_with_unequal_loss_tangents_is_refused(guide_mesh):
@@ -1328,7 +1331,10 @@ def test_a_birefringent_region_beside_a_rho_region_adds_up(tmp_path):
     # each region alone, on the same mode: the other region keeps its permittivity
     # and loses its Kerr properties
     core_only = base.replace(
-        materials={"core": core, "clad": dataclasses.replace(clad, nonlinear_index=None)}
+        materials={
+            "core": core,
+            "clad": dataclasses.replace(clad, nonlinear_index=None),
+        }
     )
     bare = dataclasses.replace(core, nonlinear_index=None, nonlinear_anisotropy=None)
     clad_only = base.replace(materials={"core": bare, "clad": clad})

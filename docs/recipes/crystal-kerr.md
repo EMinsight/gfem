@@ -180,9 +180,9 @@ plt.show()
 
 - The scalar index of the axis a mode mostly sees is close to the matrix for
   TM (0.3 % here, the small ordinary share of its field) and 6.5 % low for TE.
-- The index matrix works from `eps_r` and `axes` alone. A `MaterialField`
-  with `axes` carrying a Kerr property is refused: give the region a
-  `gfem.Material`.
+- The index matrix works from `eps_r` and `axes` alone, from a
+  `gfem.Material` or a `MaterialField` with `axes`. A blend between air and a
+  birefringent crystal reads the index matrix per element.
 - The $n_2$ data of lithium niobate scatter (9.1 to $38.6 \times
   10^{-20}$ m²/W at 1064 nm, depending on the cascaded second-order
   correction), and it is measured for light along the optic axis. The value
@@ -206,8 +206,6 @@ splits $n_2$ itself.
 
 - Cubic crystals with Kleinman symmetry only: one $\rho$ for $n_2$ and
   $\beta_\mathrm{TPA}$. No $3m$ tensor.
-- A birefringent region and a `nonlinear_anisotropy` region cannot share one
-  port section.
 - $\gamma$ is affine in $\rho$, so it differentiates with respect to it wherever
   `nonlinear_index` does.
 
