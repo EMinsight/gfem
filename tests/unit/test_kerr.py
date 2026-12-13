@@ -583,7 +583,9 @@ def test_the_kerr_coefficient_of_a_layer_grid_line_section_differentiates_in_the
     grid = dc.slab_grid(mesh)
     # both ends carry a Kerr index and the solid absorbs two photons, so that
     # both parts of gamma depend on the pixels
-    void = gfem.Material(eps_r=2.0, nonlinear_index=2.6e-20)
+    void = gfem.Material(
+        eps_r=2.0, nonlinear_index=2.6e-20, two_photon_absorption=0
+    )
     solid = gfem.Material(eps_r=12.0, nonlinear_index=6e-18, two_photon_absorption=TPA)
 
     def gamma(pixels):
