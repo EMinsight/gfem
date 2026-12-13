@@ -506,7 +506,7 @@ def _check_blends(model: Model, problem: Any) -> None:
     ):
         return
     kind = type(problem).__name__
-    if kind == "Driven":
+    if kind in ("Driven", "PortMode"):
         return
     # imported here: importing gfem does not import the engine
     from gfem._engine.dispersion import refuse_blends
@@ -515,7 +515,6 @@ def _check_blends(model: Model, problem: Any) -> None:
         model,
         f"the {kind} problem",
         static=kind == "Electrostatic",
-        layers_only=kind == "PortMode",
     )
 
 

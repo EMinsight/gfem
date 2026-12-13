@@ -223,33 +223,33 @@ def test_an_absorbing_edge_beside_a_face_blend_raises():
         dc.modes(model, F)
 
 
-def test_a_layer_grid_refuses_the_port_mode(tmp_path):
-    # the line port's layer grid is read by a later change: until then the
-    # solve refuses it up front, beside the per-element blends it admits
+def test_a_layer_grid_away_from_the_line_port_leaves_the_mode(tmp_path):
+    # core2 touches port2 only: p1's line section never reads its pixels
     import line_port_cases as lp
 
     mesh = gfem.Mesh.from_gmsh(lp.write_guide(tmp_path / "guide.msh"), length_unit="mm")
-    grid = gfem.design.LayerGrid(mesh, "core1", pitch=0.5e-3)
-    rho = grid.to_elements(np.full(grid.shape, 0.5))
-    core = gfem.MaterialField.interpolate(
-        rho, gfem.Material(), gfem.Material(eps_r=4.0)
-    )
-    model = gfem.Model(
-        mesh,
-        materials={
-            "clad": gfem.Material(),
-            "core1": core,
-            "core2": gfem.Material(),
-        },
-        boundaries=[gfem.PEC("side")],
-        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
-    )
-    with pytest.raises(NotImplementedError, match=r"Region 'core1'.*layer-grid"):
-        gfem.solve(
-            model,
-            gfem.PortMode("p1", lp.FREQUENCY, polarization="Ez"),
-            options=dc.OPTIONS,
+    grid = gfem.design.LayerGrid(mesh, "core2", pitch=0.5e-3)
+
+    def model(value):
+        rho = grid.to_elements(np.full(grid.shape, value))
+        core2 = gfem.MaterialField.interpolate(
+            rho, gfem.Material(), gfem.Material(eps_r=4.0)
         )
+        return gfem.Model(
+            mesh,
+            materials={
+                "clad": gfem.Material(),
+                "core1": gfem.Material(eps_r=2.0),
+                "core2": core2,
+            },
+            boundaries=[gfem.PEC("side")],
+            ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+        )
+
+    problem = gfem.PortMode("p1", lp.FREQUENCY, polarization="Ez")
+    a, b = (gfem.solve(model(v), problem, options=dc.OPTIONS) for v in (0.2, 0.8))
+    # the same section, hence the same operator: the eigensolve's own error
+    assert _relative(a.gamma, b.gamma).max() <= ASSEMBLY_RTOL
 
 
 # --- the section ---------------------------------------------------------------

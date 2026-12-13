@@ -192,3 +192,31 @@ SLAB_METAL = gfem.PermittivityLaw(
     eps_inf=1.0,
     terms=[gfem.Drude(plasma_frequency=2000 * THZ, damping=10 * THZ)],
 )
+
+
+# --- a layer grid on the slab's core ------------------------------------------
+
+#: Pixel pitch (m) of the slab's core grid: 20 nm, about 11 pixels over the
+#: 220 nm core, so the density varies across the line's segments.
+SLAB_PITCH = 0.02e-6
+
+
+def slab_grid(mesh, region: str = "core"):
+    """The `gfem.design.LayerGrid` of a slab region, at `SLAB_PITCH`."""
+    return gfem.design.LayerGrid(mesh, region, pitch=SLAB_PITCH)
+
+
+def grid_field(
+    mesh, void, solid, density, scheme: str = "linear", region: str = "core"
+):
+    """A layer-grid `MaterialField` of the slab: ``density`` is a number or a
+    function of the grid (its pixel array ``(ny, nx)``)."""
+    grid = slab_grid(mesh, region)
+    pixels = density(grid) if callable(density) else np.full(grid.shape, density)
+    ends = [
+        m if isinstance(m, gfem.Material) else gfem.Material(eps_r=m)
+        for m in (void, solid)
+    ]
+    return gfem.MaterialField.interpolate(
+        grid.to_elements(jnp.asarray(pixels)), *ends, scheme=scheme, penalty=3.0
+    )

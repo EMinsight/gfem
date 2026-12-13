@@ -3613,7 +3613,11 @@ class MaterialField:
         (``grid.to_elements(rho)``): the field keeps the pixels as its leaf
         `blend`, with `blend_ends` holding the ends, the scheme and the grid's
         geometry, and a solve applies the scheme at each of its quadrature
-        points. Its ends are isotropic.
+        points. Its ends are isotropic. The port mode problem reads it beside
+        a line port too, at the line's own quadrature points: both
+        polarizations for constant ends, Ez only for a law end (whose
+        samples need :math:`\mathrm{Re}\,\varepsilon > 0` and no lossless
+        pole, as on a face). An absorbing end of the line on the grid raises.
 
         The `electro_optic_tensor` blends linearly by the scheme's weight
         (:math:`w = \rho` for ``"index"``), an end without one counting as

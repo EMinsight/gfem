@@ -1422,7 +1422,7 @@ _codec.register(
     # straight port's field is written as before
     omitted={"polarization": None, "bend": None},
 )
-# the planes that cut a line port, and its law blends, only when there are some
+# the planes that cut a line port, its blends and its layer grids: only when set
 _codec.register(
     LineSection,
     omitted={
@@ -1430,6 +1430,9 @@ _codec.register(
         "blends": (),
         "blend_index": None,
         "blend_rho": None,
+        "grids": (),
+        "grid_index": None,
+        "grid_rho": None,
     },
 )
 _codec.register(Job, from_args=_job_from_args, names=("model", "problem", "options"))

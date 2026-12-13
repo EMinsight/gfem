@@ -618,9 +618,7 @@ def _blends(model: Model) -> list[tuple[str, Blend]]:
     ]
 
 
-def refuse_blends(
-    model: Model, where: str, *, static: bool = False, layers_only: bool = False
-) -> None:
+def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
     """Raise if the model has a law blend: ``where`` does not support one.
 
     A density blend with a permittivity-law end is solved by
@@ -630,8 +628,7 @@ def refuse_blends(
     eigenmode problem, and the estimators and the energies do not read it.
     ``where`` names the caller in the message (``"the Eigenmode problem"``,
     ``"error_estimate"``); with ``static`` a `Drude` end is named first,
-    since it has no static permittivity at all. With ``layers_only`` the
-    caller reads a density per element, so only a layer grid is refused.
+    since it has no static permittivity at all.
 
     Raises:
         ValueError: With ``static``, an end of the first blend has a
@@ -639,8 +636,6 @@ def refuse_blends(
         NotImplementedError: The model has a law blend.
     """
     blends = _blends(model)
-    if layers_only:
-        blends = [(r, e) for r, e in blends if e.pixels is not None]
     if not blends:
         return
     region, ends = blends[0]
@@ -654,7 +649,8 @@ def refuse_blends(
     if ends.pixels is not None:
         raise NotImplementedError(
             f"Region {region!r} holds a layer-grid design of a 2D model, which "
-            f"{where} does not support: it is solved by gfem.Driven only."
+            f"{where} does not support: it is solved by gfem.Driven and, "
+            "beside a line port, gfem.PortMode only."
         )
     raise NotImplementedError(
         f"Region {region!r} holds a density blend with a permittivity-law end, "

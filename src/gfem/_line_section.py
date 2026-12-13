@@ -74,6 +74,18 @@ class LineSection:
             them; ``None`` without blends.
         blend_rho: ``(n_seg,)`` the density of each blend segment (0 off
             them); ``None`` without blends.
+        grids: ``(region, field)`` per region of the section that is a layer
+            grid (`gfem.design.LayerDensity`), in region-tag order; empty
+            without one. The line mode problem samples the pixels at its own
+            quadrature points, so the segments of such a region hold in
+            ``eps``, ``mu`` and ``sigma`` the envelope of their values at the
+            ``grid_rho`` samples: the largest real part, for the shift and the
+            window.
+        grid_index: ``(n_seg,)`` each segment's index in ``grids``, -1 off
+            them; ``None`` without grids.
+        grid_rho: ``(n_seg, n_samples)`` the density of each grid segment at
+            samples along it, at least twice as dense as the pixels (0 off the
+            grids); ``None`` without grids.
         cells: ``(n_seg,)`` the area element (a row of
             `gfem.Mesh.volume_elements`) behind each segment, the owner of its
             material values.
@@ -103,6 +115,9 @@ class LineSection:
     blends: tuple[tuple[str, Blend], ...] = ()
     blend_index: np.ndarray | None = None
     blend_rho: np.ndarray | None = None
+    grids: tuple[tuple[str, MaterialField], ...] = ()
+    grid_index: np.ndarray | None = None
+    grid_rho: np.ndarray | None = None
 
     #: A line port has no impedance edges (the sweep's slow-wave bound).
     impedance_terms = ()
@@ -157,7 +172,7 @@ class LineSection:
         A blend segment reads its high-frequency limit plus the susceptibility
         parts of its density, :math:`\sum_p c_p\,X_p(\omega)`.
         """
-        if not (self.laws or self.blends):
+        if not (self.laws or self.blends or self.law_grids):
             return self.eps
         eps = self.eps.copy()
         if self.laws:
@@ -168,7 +183,38 @@ class LineSection:
         for parts in self.blend_parts:
             for part in parts:
                 eps += part.c * part.chi(omega)
+        for g in self.law_grids:
+            rows = np.flatnonzero(np.asarray(self.grid_index) == g)
+            eps[rows] = _envelope(self.grid_eps_at(g, rows, omega))
         return eps
+
+    @functools.cached_property
+    def law_grids(self) -> tuple[int, ...]:
+        """The indices in ``grids`` of the layer grids with a permittivity-law end."""
+        return tuple(
+            g for g, (_, field) in enumerate(self.grids) if _has_law(field.blend_ends)
+        )
+
+    def grid_eps_at(self, g: int, rows: np.ndarray, omega: float) -> np.ndarray:
+        r"""``(len(rows), n_samples)`` the permittivity of grid ``g`` at ``omega``.
+
+        The blend's high-frequency limit plus its susceptibility parts, at the
+        densities ``grid_rho`` of the segments ``rows``.
+        """
+        from gfem._engine.dispersion import (  # lazy: no engine at import
+            BlendRegion,
+            blend_mass,
+            blend_parts,
+        )
+
+        region, field = self.grids[g]
+        rho = np.asarray(self.grid_rho, float)[rows]
+        br = BlendRegion(region, field.blend_ends, np.ones(rho.size, bool), rho.ravel())
+        eps, _ = blend_mass(br)
+        eps = eps.astype(complex)
+        for part in blend_parts(br):
+            eps += part.c * part.chi(omega)
+        return eps.reshape(rho.shape)
 
     @functools.cached_property
     def blend_parts(self) -> tuple[list, ...]:
@@ -214,6 +260,26 @@ class LineSection:
             lambda f: self.eps_at(f).real,
             frequencies,
         )
+        if self.law_grids:
+            self._check_grid_frequencies(frequencies)
+
+    def _check_grid_frequencies(self, frequencies) -> None:
+        """Poles of the law-end grids' ends, and Re eps <= 0 at their samples."""
+        from gfem._port_section import check_blend_frequencies
+
+        grids = tuple(self.grids[g] for g in self.law_grids)
+        index = np.full(len(self.eps), -1, np.int64)
+        for k, g in enumerate(self.law_grids):
+            index[np.asarray(self.grid_index) == g] = k
+
+        def lowest(f: float) -> np.ndarray:
+            out = np.zeros(len(self.eps))
+            for g in self.law_grids:
+                rows = np.flatnonzero(np.asarray(self.grid_index) == g)
+                out[rows] = self.grid_eps_at(g, rows, 2 * math.pi * f).real.min(axis=1)
+            return out
+
+        check_blend_frequencies(self.port, grids, index, lowest, frequencies)
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Coordinates along ``t`` ``(n,)`` and distances along ``n`` of points (m)."""
@@ -224,6 +290,17 @@ class LineSection:
         """Global points (m) ``(n, 2)`` of coordinates along ``t``."""
         t = np.asarray(local, float)
         return (self.origin + t[:, None] * self.frame[0]) * self.scale
+
+
+def _has_law(ends: Blend) -> bool:
+    """Whether an end of the blend is a permittivity law."""
+    return any(isinstance(e, PermittivityLaw) for e in (ends.void, ends.solid))
+
+
+def _envelope(values: np.ndarray) -> np.ndarray:
+    """Per row of ``(rows, n_samples)``, the sample with the largest real part."""
+    values = np.asarray(values)
+    return values[np.arange(len(values)), values.real.argmax(axis=1)]
 
 
 def line_elements(model: Model, port: WavePort) -> tuple[np.ndarray, np.ndarray]:
@@ -305,19 +382,25 @@ def line_section(
         )
     ends = ends[np.argsort(points[ends])]
     end_segments = np.array([np.flatnonzero((local == e).any(axis=1))[0] for e in ends])
+    grid_rho = None
     if geometry:
         eps, mu = np.ones(len(cells), complex), np.ones(len(cells), complex)
         sigma, laws, law_index = np.zeros(len(cells)), (), None
     else:
-        eps, mu, sigma = _materials(model, port, cells)
+        grid_rho = _grid_samples(model, cells, (points[local], origin, frame[0], scale))
+        eps, mu, sigma = _materials(model, port, cells, grid_rho)
         laws, law_index = _laws(model, cells)
     blends, blend_index, blend_rho = (
         ((), np.full(len(cells), -1, np.int64), np.zeros(len(cells)))
         if geometry
         else _blends(model, cells)
     )
+    grids, grid_index = (
+        ((), np.full(len(cells), -1, np.int64)) if geometry else _grids(model, cells)
+    )
     end_kinds = _end_kinds(model, port, used[ends])
     _check_blend_ends(port, end_kinds, end_segments, blends, blend_index)
+    _check_grid_ends(port, end_kinds, end_segments, grids, grid_index)
     return LineSection(
         port=port,
         scale=scale,
@@ -339,6 +422,9 @@ def line_section(
         blends=blends,
         blend_index=blend_index if blends else None,
         blend_rho=blend_rho if blends else None,
+        grids=grids,
+        grid_index=grid_index if grids else None,
+        grid_rho=grid_rho if grids else None,
     )
 
 
@@ -347,8 +433,83 @@ def _region_names(model: Model) -> dict[int, str]:
     return mesh._region_names()  # noqa: SLF001
 
 
-def _materials(model: Model, port: WavePort, cells: np.ndarray):
-    """Per-segment ``(eps, mu, sigma)`` from the area elements behind them."""
+def _grid_fields(model: Model, cells: np.ndarray):
+    """``(region, field, rows)`` of each layer-grid region beside the line."""
+    mesh = model.mesh
+    names = _region_names(model)
+    region_of = mesh._topology.volume_tags[cells]  # noqa: SLF001
+    out = []
+    for rtag in np.unique(region_of):
+        region = names[int(rtag)]
+        material = model.materials[region]
+        if (
+            isinstance(material, MaterialField)
+            and material.blend_ends is not None
+            and material.blend_ends.pixels is not None
+        ):
+            out.append((region, material, np.flatnonzero(region_of == rtag)))
+    return out
+
+
+def _grids(model: Model, cells: np.ndarray):
+    """The section's layer grids, ``((region, field), ...)``, each segment's index."""
+    index = np.full(len(cells), -1, np.int64)
+    grids = []
+    for region, field, rows in _grid_fields(model, cells):
+        index[rows] = len(grids)
+        grids.append((region, field))
+    return tuple(grids), index
+
+
+def _grid_samples(model: Model, cells: np.ndarray, line) -> np.ndarray | None:
+    """The density of each grid segment at samples along it, ``(n_seg, n)``.
+
+    ``line`` is ``(t, origin, tangent, scale)``: each segment's end
+    coordinates ``(n_seg, 2)`` along the line and the line's frame. The
+    samples are at least twice as dense as the pixels, so every pixel stencil
+    a point of the segment reads is visited (the density is the bilinear map
+    of the pixels, `gfem.design._bilinear`). ``None`` without a grid.
+    """
+    from gfem.design import _bilinear  # lazy: no design at import
+
+    t, origin, tangent, scale = line
+    fields = _grid_fields(model, cells)
+    if not fields:
+        return None
+    length = np.abs(t[:, 1] - t[:, 0]) * scale
+    n = max(
+        9,
+        *(
+            2 * int(np.ceil(length[rows].max() / field.blend_ends.pixels.pitch)) + 3
+            for _, field, rows in fields
+        ),
+    )
+    frac = np.linspace(0.0, 1.0, n)
+    out = np.zeros((len(cells), n))
+    for _, field, rows in fields:
+        geometry = field.blend_ends.pixels
+        along = t[rows, :1] + (t[rows, 1:] - t[rows, :1]) * frac
+        xy = (origin + along[..., None] * tangent) * scale
+        index, weight = _bilinear(
+            xy.reshape(-1, 2),
+            np.asarray(geometry.origin),
+            geometry.pitch,
+            geometry.shape,
+            geometry.periodic,
+        )
+        pixels = np.asarray(field.blend, dtype=float).ravel()
+        out[rows] = (pixels[index] * weight).sum(axis=1).reshape(len(rows), n)
+    return out
+
+
+def _materials(
+    model: Model, port: WavePort, cells: np.ndarray, grid_rho: np.ndarray | None = None
+):
+    """Per-segment ``(eps, mu, sigma)`` from the area elements behind them.
+
+    A layer grid's segments hold the envelope of their values at the
+    ``grid_rho`` samples (the largest real part of each).
+    """
     from gfem._engine.coefficients import refuse_mu_law
     from gfem._port_section import _field, _permittivity
 
@@ -375,14 +536,10 @@ def _materials(model: Model, port: WavePort, cells: np.ndarray):
         if not isinstance(material, MaterialField):  # pragma: no cover
             raise TypeError(f"Unknown material type {type(material).__name__}.")
         if material.blend_ends is not None and material.blend_ends.pixels is not None:
-            raise NotImplementedError(
-                f"WavePort {port.name!r}: region {region!r} has elements beside "
-                "the port's line and is a layer-grid design "
-                "(MaterialField.interpolate), which the port mode problem does "
-                "not read. Keep the design away from line ports (give the "
-                "elements beside the port a region of their own with a constant "
-                "gfem.Material)."
+            eps[rows], mu[rows], sigma[rows] = _grid_envelope(
+                region, material.blend_ends, np.asarray(grid_rho)[rows]
             )
+            continue
         pos = np.searchsorted(mesh.elements(region), cells[rows])
         tan = _field(material, "tan_delta", 0.0, pos).real
         limit = (
@@ -394,6 +551,30 @@ def _materials(model: Model, port: WavePort, cells: np.ndarray):
         mu[rows] = _field(material, "mu_r", 1.0, pos)
         sigma[rows] = _field(material, "conductivity", 0.0, pos).real
     return eps, mu, sigma
+
+
+def _grid_envelope(region: str, ends: Blend, rho: np.ndarray):
+    """``(eps, mu, sigma)`` of a grid's segments from their ``(rows, n)`` densities.
+
+    Each is the sample with the largest real part (the shift and the window
+    read maxima); a law end's permittivity is its high-frequency limit.
+    """
+    from gfem._engine import points  # lazy: no engine at import
+    from gfem._engine.dispersion import BlendRegion, blend_mass
+
+    flat = rho.ravel()
+    if _has_law(ends):
+        limit, _ = blend_mass(BlendRegion(region, ends, np.ones(flat.size, bool), flat))
+    else:
+        limit, _ = points.constant_permittivity(ends, flat)
+    eps = np.asarray(limit, complex).reshape(rho.shape)
+    mu = np.asarray(points.other(ends, "mu_r", flat, 1.0)[0], complex)
+    sigma = np.asarray(points.other(ends, "conductivity", flat, 0.0)[0], float)
+    return (
+        _envelope(eps),
+        _envelope(mu.reshape(rho.shape)),
+        sigma.reshape(rho.shape).max(axis=1),
+    )
 
 
 def _laws(model: Model, cells: np.ndarray):
@@ -419,7 +600,7 @@ def _blends(model: Model, cells: np.ndarray):
     ``cells`` are the area elements behind the segments. Per segment: the
     index of its region's entry (-1 off the blend regions) and its element's
     density (0 off them), in region-tag order. A layer grid is not a blend of
-    a density per element: `_materials` refuses it.
+    a density per element: `_grids` holds it.
     """
     mesh = model.mesh
     names = _region_names(model)
@@ -430,8 +611,11 @@ def _blends(model: Model, cells: np.ndarray):
     for rtag in np.unique(region_of):
         region = names[int(rtag)]
         material = model.materials[region]
-        if not (
-            isinstance(material, MaterialField) and material.blend_ends is not None
+        if (
+            not (
+                isinstance(material, MaterialField) and material.blend_ends is not None
+            )
+            or material.blend_ends.pixels is not None
         ):
             continue
         rows = region_of == rtag
@@ -469,6 +653,24 @@ def _check_blend_ends(port, end_kinds, end_segments, blends, blend_index) -> Non
                 "a density blend with a permittivity-law end: an absorbing "
                 "boundary on a blend is not supported. Put a constant layer "
                 "between the design region and the boundary."
+            )
+
+
+def _check_grid_ends(port, end_kinds, end_segments, grids, grid_index) -> None:
+    """Refuse an absorbing end on a segment of a layer grid.
+
+    Raises:
+        NotImplementedError: An end is absorbing and its segment is a grid's:
+            its admittance would follow the density sampled at the end.
+    """
+    for kind, seg in zip(end_kinds, end_segments, strict=True):
+        if kind == "absorbing" and grid_index[seg] >= 0:
+            raise NotImplementedError(
+                f"WavePort {port.name!r}: an absorbing end of the line "
+                f"{port.surface!r} lies on region {grids[grid_index[seg]][0]!r}, "
+                "a layer-grid design: an absorbing boundary on a design is not "
+                "supported. Put a constant layer between the design region and "
+                "the boundary."
             )
 
 
