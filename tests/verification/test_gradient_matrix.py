@@ -93,6 +93,7 @@ import warnings
 from collections.abc import Callable
 
 import bloch_port_cases as bp
+import designed_section_cases as dc
 import jax
 import jax.numpy as jnp
 import kerr_driven_cases as kdc
@@ -968,6 +969,8 @@ def _port_mode_cells() -> list[Cell]:
         Cell("port_mode", "nodes", "direct", variant="mu"),
         # a density blend with a permittivity-law end on the face
         Cell("port_mode", "blend", "direct"),
+        # a layer grid's pixels beside a line port (2D)
+        Cell("port_mode", "blend", "direct", variant="line_grid"),
         # the sheet's fill and the Impedance's R, L, C beside the face
         Cell("port_mode", "fill", "direct", variant="conductor"),
         Cell("port_mode", "fill", "direct", variant="impedance"),
@@ -1193,6 +1196,10 @@ class Designs:
     @functools.cached_property
     def bloch_slab(self):
         return bp.slab_mesh(self._dir("bloch_port_slab"))
+
+    @functools.cached_property
+    def line_slab(self):
+        return dc.slab_mesh(self._dir("line_slab"))
 
     @functools.cached_property
     def eigen_cell(self):
@@ -5272,6 +5279,35 @@ def _port_mode_blend(d: Designs, cell: Cell, options, seed: int) -> Case:  # noq
     )
 
 
+def _port_mode_line_grid(d: Designs, cell: Cell, options, seed: int) -> Case:  # noqa: ARG001
+    """Gamma and the field of an Ez line port in the pixels of a layer grid.
+
+    The slab's core is a grid of 20 nm pixels blending two permittivity laws
+    (the linear scheme) in [0.2, 0.8]; the functional is gamma over k0 and the
+    field's squared modulus at two points of the line.
+    """
+    options = _port_mode_tight(options)
+    mesh = d.line_slab
+    frequencies = (190 * dc.THZ, dc.SLAB_FREQUENCY, 200 * dc.THZ)
+    problem = gfem.PortMode("p1", frequencies, polarization="Ez")
+    points = np.array([[0.0, 0.05e-6], [0.0, 0.3e-6]])
+    rng = np.random.default_rng(seed)
+    pixels = jnp.asarray(rng.uniform(0.2, 0.8, dc.slab_grid(mesh).shape))
+    k0 = 2 * math.pi * jnp.asarray(frequencies) / scipy.constants.c
+
+    def objective(p):
+        field = dc.grid_field(mesh, dc.SLAB_A, dc.SLAB_B, lambda _g: p, "linear")
+        result = gfem.solve(dc.slab_model(field, mesh), problem, options=options)
+        g = result.gamma / k0
+        return jnp.sum(g.imag + 0.3 * g.real) + 1e-3 * jnp.sum(
+            jnp.abs(result.e_field.at(points)) ** 2
+        )
+
+    return Case(
+        objective, pixels, rng, step=STEPS["blend"], taylor=PORT_MODE_TAYLOR["eps_r"]
+    )
+
+
 PORT_MODE_BUILDERS = {
     ("port_mode", "blend"): _port_mode_blend,
     ("port_mode", "nodes"): _port_mode_nodes,
@@ -5590,6 +5626,7 @@ VARIANT_BUILDERS = {
 }
 
 
+VARIANT_BUILDERS[("port_mode", "blend", "line_grid")] = _port_mode_line_grid
 VARIANT_BUILDERS |= FACE_BUILDERS
 VARIANT_BUILDERS |= PML_LEAF_BUILDERS
 

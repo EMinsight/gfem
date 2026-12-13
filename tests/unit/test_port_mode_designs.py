@@ -905,3 +905,113 @@ def test_an_absorbing_end_on_a_layer_grid_raises(slab):
         NotImplementedError, match=r"absorbing end.*region 'clad'.*layer-grid"
     ):
         dc.slab_modes(model, dc.SLAB_FREQUENCY)
+
+
+# --- the pixel gradient of a layer grid at a line port --------------------------
+
+_GRID_CASES = {
+    "ez-constant": (
+        "Ez",
+        gfem.Material(),
+        gfem.Material(eps_r=4.0, tan_delta=0.01),
+        "simp",
+    ),
+    "ez-law": ("Ez", dc.SLAB_A, dc.SLAB_B, "linear"),
+    "hz-constant": (
+        "Hz",
+        gfem.Material(),
+        gfem.Material(eps_r=4.0, tan_delta=0.01),
+        "linear",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", _GRID_CASES)
+def test_the_pixel_gradient_of_a_line_port_mode_matches_differences(slab, case):
+    polarization, void, solid, scheme = _GRID_CASES[case]
+    grid = dc.slab_grid(slab)
+    problem = gfem.PortMode("p1", LINE_F, polarization=polarization)
+    options = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+
+    def solve(pixels):
+        field = dc.grid_field(slab, void, solid, lambda _g: pixels, scheme)
+        return gfem.solve(dc.slab_model(field, slab), problem, options=options)
+
+    rng = np.random.default_rng(7)
+    pixels = jnp.asarray(rng.uniform(0.2, 0.8, grid.shape))
+
+    def objective(p):
+        result = solve(p)
+        # the Hz line port's field is the magnetic one
+        field = result.e_field if polarization == "Ez" else result.h_field
+        k0 = 2 * math.pi * jnp.asarray(LINE_F) / C0
+        value = jnp.sum((result.gamma / k0).imag) + jnp.sum((result.gamma / k0).real)
+        return value + jnp.sum(jnp.abs(field.at(LINE_POINTS)) ** 2) / scale
+
+    base = solve(pixels)
+    base_field = base.e_field if polarization == "Ez" else base.h_field
+    scale = float(jnp.sum(jnp.abs(base_field.at(LINE_POINTS)) ** 2))
+    grad = np.asarray(jax.grad(objective)(pixels))
+    assert np.abs(grad).max() > 0
+    directions = unit_directions(rng, pixels.shape, 3)
+    # Fourth-order differences along unit directions over every pixel: the
+    # objective is a smooth function of scale 1 in the pixel densities, as for
+    # the per-element blend (truncation h^4 J^(5) / 30, round-off 1.5 e / h
+    # with e the mode's backward error 1e-12), whose step 2.5e-3 and gate
+    # 1e-8 are kept: a unit direction spreads over the 1e2 pixels, so each
+    # moves by 1e-1 h at most and the truncation is smaller.
+    assert_gradient_matches(
+        objective, pixels, directions, step=2.5e-3, rel=1e-8, grad=grad
+    )
+
+
+def _driven_slab(mesh, core, polarization):
+    problem = gfem.Driven(
+        frequency=np.array([dc.SLAB_FREQUENCY]), polarization=polarization
+    )
+    model = gfem.Model(
+        mesh,
+        materials={"core": core, "clad": gfem.Material()},
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+    return gfem.solve(model, problem, options=dc.OPTIONS).s.values[0]
+
+
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_a_driven_solve_with_a_uniform_layer_grid_at_a_line_port_is_its_constant_one(
+    slab, polarization
+):
+    # a uniform pixel array is that value at every point (the weights sum to
+    # one, round-off 1e-16), so the grid's operators are the constant
+    # section's up to round-off; the direct solves agree to their 1e-12
+    # backward error over the conditioning of the slab (1e2): 1e-9 relative
+    # to the largest entry
+    void, solid = gfem.Material(), gfem.Material(eps_r=4.0, tan_delta=0.01)
+    field = dc.grid_field(slab, void, solid, 0.3)
+    same = gfem.Material(eps_r=1.0 + 0.3 * 3.0, tan_delta=0.3 * 4.0 * 0.01 / 1.9)
+    got = _driven_slab(slab, field, polarization)
+    want = _driven_slab(slab, same, polarization)
+    assert np.abs(got - want).max() <= 1e-9 * np.abs(want).max()
+
+
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_a_driven_s_gradient_with_a_layer_grid_at_a_line_port_matches_differences(
+    slab, polarization
+):
+    grid = dc.slab_grid(slab)
+    void, solid = gfem.Material(), gfem.Material(eps_r=4.0, tan_delta=0.01)
+
+    def objective(pixels):
+        field = dc.grid_field(slab, void, solid, lambda _g: pixels, "simp")
+        s = _driven_slab(slab, field, polarization)
+        return jnp.abs(s[0, 1]) ** 2 + jnp.abs(s[0, 0]) ** 2
+
+    rng = np.random.default_rng(2)
+    pixels = jnp.asarray(rng.uniform(0.2, 0.8, grid.shape))
+    directions = unit_directions(rng, pixels.shape, 2)
+    # Fourth-order differences at h = 5e-3 along unit directions over every
+    # pixel (both ports and the core's area read the grid): the objective is
+    # a smooth function of scale 1; as for the blend, truncation h^4 J^(5)/30
+    # is below 1e-9 J' for simp at h = 2.5e-3 to 5e-3, and the direct solves'
+    # round-off is 1e-14 relative, 3e-12 over h.
+    assert_gradient_matches(objective, pixels, directions, step=5e-3, rel=1e-8)
