@@ -18,8 +18,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from finite_differences import assert_gradient_matches, unit_directions
 import scipy.constants as sc
+from finite_differences import assert_gradient_matches, unit_directions
 from slab2d import write_slab
 
 import gfem
@@ -226,9 +226,7 @@ def _law_ends():
     # which counts zero in the overlap (the overlap reads no permittivity)
     return (
         gfem.Material(eps_r=dc.LORENTZ_A),
-        gfem.Material(
-            eps_r=dc.LORENTZ_B, second_order_nonlinear_tensor=_d_yyy()
-        ),
+        gfem.Material(eps_r=dc.LORENTZ_B, second_order_nonlinear_tensor=_d_yyy()),
     )
 
 
