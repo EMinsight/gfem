@@ -210,8 +210,12 @@ def test_a_law_filled_cavity_matches_the_dispersion_root(meshes, pol):
     # moves the root by tens of percent. The order-2 error of
     # the 16 x 8 mesh is measured 3.3e-5 (Ez) and 8.7e-7 (Hz); bound 1e-4
     np.testing.assert_allclose(f, root, rtol=1e-4)
-    # a lossless law has no loss
-    assert np.all(np.isinf(np.asarray(result.q)))
+    # a lossless law has no loss: Q = Re(omega) / (2 Im(omega)) is infinite when
+    # the solve returns Im(omega) = 0 exactly, and otherwise only round-off
+    # leaves an imaginary part, about eps = 2.2e-16 of |omega|, so Q > 1 / (2 eps)
+    # = 2.3e15 (measured 4.2e22 on one platform). A loss of 1e-12 relative in
+    # eps already gives Q = 1e12, so the bound still catches any real loss.
+    assert np.all(np.asarray(result.q) > 1e12)
     shares = np.asarray(result.bulk_participation["left"])[0]
     shares += np.asarray(result.bulk_participation["right"])[0]
     # the two regions' shares add to the whole energy (round-off)
