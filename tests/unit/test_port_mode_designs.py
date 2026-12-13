@@ -347,6 +347,11 @@ def test_the_series_of_a_blend_part_is_its_scalar_to_third_order():
         for h in (k0 / 20, k0 / 40):
             series = sum(c[n] * h**n for n in range(4))
             errors.append(abs(scalar(k0 + h) - series))
+        if scalar.part.name == "void":
+            # a constant end: -k0^2 times a constant is a polynomial of degree
+            # two, which the series holds exactly up to round-off
+            assert max(errors) <= 1e-14 * abs(scalar(k0))
+            continue
         assert 13 <= errors[0] / errors[1] <= 19
         # and the slope is the series' first coefficient
         np.testing.assert_allclose(scalar.slope(k0), c[1], rtol=1e-12)
