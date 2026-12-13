@@ -895,7 +895,7 @@ def test_an_hz_line_port_refuses_a_law_end_layer_grid(slab):
 
 def test_an_hz_line_port_refuses_a_conductive_layer_grid_and_ez_reads_it(slab):
     # sigma = 5e4 S/m on both ends: the Hz mode would drop it silently
-    metal = gfem.Material(eps_r=dc.SLAB_B, conductivity=5e4)
+    metal = gfem.Material(eps_r=3.0, conductivity=5e4)
     field = dc.grid_field(slab, metal, metal, 0.5)
     model = dc.slab_model(field, slab)
     with pytest.raises(
