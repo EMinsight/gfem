@@ -1331,6 +1331,9 @@ _codec.register(
         "mu_laws": (),
         "mu_law_index": None,
         "absorbing_mu_law": None,
+        "blends": (),
+        "blend_index": None,
+        "blend_rho": None,
     },
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0

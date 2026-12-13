@@ -194,7 +194,8 @@ def _constant_eps_solve(mesh, eps, problem):
 #: The remedy every refusal of a law blend names.
 DRIVEN_ONLY = (
     r"metal-dielectric blend \(MaterialField.interpolate with a permittivity "
-    r"law\) is supported by the driven problem only"
+    r"law\) is supported by the driven problem \(gfem.Driven, uniform or adaptive "
+    r"sweep\) and the port mode problem \(gfem.PortMode\) only"
 )
 
 
@@ -202,16 +203,13 @@ def _blend(mesh, end=METAL, scheme="index"):
     return gfem.MaterialField.interpolate(_rho(mesh), DIELECTRIC, end, scheme=scheme)
 
 
-@pytest.mark.parametrize(
-    ("problem", "match"),
-    [
-        (gfem.Eigenmode(target=10 * GHZ), "Eigenmode problem"),
-        (gfem.PortMode("p1", 5 * GHZ), "PortMode problem"),
-    ],
-    ids=["eigenmode", "port_mode"],
-)
-def test_a_blend_off_the_driven_problem_raises(mesh, problem, match):
-    with pytest.raises(NotImplementedError, match=f"'core'.*{match}.*{DRIVEN_ONLY}"):
+def test_a_blend_off_the_driven_problem_raises(mesh):
+    # the port mode reads a blend on a wave port face; the eigenmode problem
+    # meets the cross part's branch cuts in complex omega
+    problem = gfem.Eigenmode(target=10 * GHZ)
+    with pytest.raises(
+        NotImplementedError, match=f"'core'.*Eigenmode problem.*{DRIVEN_ONLY}"
+    ):
         gfem.solve(_line(mesh, _blend(mesh)), problem, options=OPTIONS)
 
 

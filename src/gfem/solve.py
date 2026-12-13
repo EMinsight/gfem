@@ -488,14 +488,17 @@ def _check_domain(model: Model, problem: Any, rule_class: Any) -> None:
 
 
 def _check_blends(model: Model, problem: Any) -> None:
-    """Raise for a density blend with a law end off the driven problem.
+    """Raise for a density blend with a law end off the problems that read one.
 
     Such a blend is solved by `gfem.Driven`, on the uniform and the
-    adaptive sweep (`gfem._engine.dispersion.refuse_blends`).
+    adaptive sweep, and by `gfem.PortMode` for a density per element (a layer
+    grid is the driven problem's only;
+    `gfem._engine.dispersion.refuse_blends`).
 
     Raises:
         ValueError: An electrostatic problem and a blend with a `Drude` end.
-        NotImplementedError: Any other problem than a driven one.
+        NotImplementedError: Any other problem than those, or a layer grid in
+            a port mode problem.
     """
     if not any(
         isinstance(m, MaterialField) and m.blend_ends is not None
@@ -508,7 +511,12 @@ def _check_blends(model: Model, problem: Any) -> None:
     # imported here: importing gfem does not import the engine
     from gfem._engine.dispersion import refuse_blends
 
-    refuse_blends(model, f"the {kind} problem", static=kind == "Electrostatic")
+    refuse_blends(
+        model,
+        f"the {kind} problem",
+        static=kind == "Electrostatic",
+        layers_only=kind == "PortMode",
+    )
 
 
 def _rule_class(problem: Any, dim: int = 3) -> type:

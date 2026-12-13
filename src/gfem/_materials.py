@@ -3532,10 +3532,13 @@ class MaterialField:
         then holds the density as its leaf `blend` and the two ends as fixed
         data (`blend_ends`); its permittivity follows the scheme at every
         frequency. Such a blend is solved by the driven problem on the
-        uniform and the adaptive sweep; the eigenmode and port mode
-        problems and an `Absorbing` or wave port face on the region raise,
-        and so does the electrostatic problem (a `Drude` end has no static
-        permittivity). The ends' law parameters are not design inputs.
+        uniform and the adaptive sweep, and by the port mode problem, which
+        reads it on a wave port's face (also a driven problem's wave port):
+        there every element needs :math:`\mathrm{Re}\,\varepsilon > 0`, an
+        end's lossless pole is refused, and no `Absorbing` edge may lie
+        beside it. The eigenmode problem, an `Absorbing` face on the region
+        and the electrostatic problem (a `Drude` end has no static
+        permittivity) raise. The ends' law parameters are not design inputs.
 
         Warning:
             Under ``"index"`` an intermediate density between a dielectric

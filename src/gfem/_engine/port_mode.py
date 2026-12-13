@@ -22,6 +22,9 @@ impedance. A region whose eps_r is a permittivity law holds eps_inf in
 ``eps_tt`` and ``eps_nn`` and adds its susceptibility as one more piece,
 ``-k0^2 chi(omega) ((e_t, v_t) + (e_n, v_n))`` on its triangles, and an
 absorbing edge beside it ``i k0 sqrt(Re eps(omega) / Re mu)`` on both blocks.
+A density blend with a permittivity-law end holds its eps_inf limit there and
+adds one piece per susceptibility part, the part's coefficient per triangle
+times ``-k0^2 X_p(omega)`` (`BlendPartScalar`).
 Both matrices are affine: each is a sum of fixed matrices times
 1, -k0^2, i k0, a conductor's own scalar or a law's, assembled once.
 Coordinates are in the mesh file's unit, so ``k0`` is per local unit.
@@ -44,6 +47,7 @@ import scipy.sparse as sp
 from gfem._boundaries import Conductor
 from gfem._engine import quadrature
 from gfem._engine.dispersion import (
+    _end_eps_inf,
     d_susceptibility,
     nu_shift,
     susceptibility,
@@ -54,6 +58,7 @@ from gfem._engine.stretch import stretch_factors
 from gfem._engine.taylor import Taylor
 from gfem._engine.terms import _THICK, surface_impedance, surface_impedance_slope
 from gfem._linalg.base import free_mask
+from gfem._materials import PermittivityLaw
 from gfem._port_section import PortSection
 
 # Points this close to a midline of the phase-reference quadrant (relative to
@@ -83,7 +88,8 @@ class Pencil:
         a: Matrices multiplying 1, -k0^2, i k0, then each of ``extra``.
         b: Likewise for ``B``.
         extra: The further scalars of k0 (one per conductor edge group, then
-            one per law and one per law with absorbing edges), each with its
+            one per law and one per law with absorbing edges, then one per
+            part of each law blend), each with its
             real-axis Taylor series.
         slopes: The k0-derivative of each of ``extra``, analytic in a
             complex k0, or ``None`` for a scalar that is not analytic (an
@@ -193,6 +199,79 @@ class LawScalar:
         r""":math:`\theta^{(n)}(k_0)/n!` for :math:`n \le 3` along real ``k0``."""
         k = Taylor.variable(k0)
         return (-(k * k) * susceptibility_series(self.law, self.scale, k0)).c
+
+
+def _end_series(end: Any, scale: float, k0: float) -> Taylor:
+    r""":math:`\chi(\omega(k_0 + h))` of a blend end.
+
+    A law's series, or a constant end's :math:`i\,\mathrm{Im}\,\varepsilon`.
+    """
+    if isinstance(end, PermittivityLaw):
+        return susceptibility_series(end, scale, k0)
+    return Taylor.constant(1j * complex(end).imag)
+
+
+def _index_series(eps: Taylor) -> Taylor:
+    r""":math:`N = \sqrt{\varepsilon}` on the branch with :math:`\mathrm{Im}\,N \le 0`.
+
+    The branch of `gfem._materials.refractive_index`, held by the series'
+    constant term: a principal root would flip sign across the cut.
+    """
+    n = eps.sqrt()
+    return -n if n.c[0].imag > 0 else n
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class BlendPartScalar:
+    r""":math:`-k_0^2X_p(\omega)` of a law blend's susceptibility part.
+
+    A blend's permittivity is its high-frequency limit plus
+    :math:`\sum_p c_p(\rho)\,X_p(\omega)` over at most three parts
+    (`gfem._engine.dispersion.blend_parts`): an end's susceptibility
+    (``"void"``, ``"solid"``) or, under the index scheme, the cross part
+    :math:`N_aN_b - \sqrt{\varepsilon_{\infty a}\varepsilon_{\infty b}}`.
+    The pencil is read at real :math:`k_0` only, so the cross part's square
+    roots meet no branch cut.
+
+    Attributes:
+        ends: The blend's fixed ends (`gfem.materials.Blend`).
+        part: The part, as `gfem._engine.dispersion.blend_parts` gives it.
+        scale: The local unit in metres.
+    """
+
+    ends: Any
+    part: Any
+    scale: float
+
+    def __call__(self, k0: float) -> complex:
+        """The value at wavenumber ``k0`` (per local unit)."""
+        return -(k0**2) * self.part.chi(omega_of(k0, self.scale))
+
+    def taylor(self, k0: float) -> np.ndarray:
+        r""":math:`\theta^{(n)}(k_0)/n!` for :math:`n \le 3` along real ``k0``."""
+        k = Taylor.variable(k0)
+        return (-(k * k) * self._series(k0)).c
+
+    def _series(self, k0: float) -> Taylor:
+        r""":math:`X_p(\omega(k_0 + h))` as a series in :math:`h`."""
+        ends = self.ends
+        if self.part.name != "cross":
+            end = ends.void if self.part.name == "void" else ends.solid
+            return _end_series(end, self.scale, k0)
+        index = [
+            _index_series(
+                Taylor.constant(_end_eps_inf(end)) + _end_series(end, self.scale, k0)
+            )
+            for end in (ends.void, ends.solid)
+        ]
+        root = math.sqrt(_end_eps_inf(ends.void) * _end_eps_inf(ends.solid))
+        return index[0] * index[1] - root
+
+    def slope(self, k0: complex) -> complex:
+        r"""The :math:`k_0`-derivative, :math:`-2k_0X_p - k_0^2X_p'(\omega)\,c/s`."""
+        rate = scipy.constants.c / self.scale
+        omega = k0 * rate
+        return -2 * k0 * self.part.chi(omega) - k0**2 * rate * self.part.d_chi(omega)
 
 
 def law_slope(law: Any, scale: float) -> Callable[[complex], complex]:
@@ -388,7 +467,9 @@ class FormItem:
             ``("absorbing_law", g)`` (the indicator of law ``g``, times the
             bend's metric on a bent section, and the admittance beside it),
             ``("absorbing_mu_law", g)`` (the stored admittance of the edges
-            beside permeability law ``g``),
+            beside permeability law ``g``), ``("blend", b, part)`` (the
+            coefficient of blend ``b``'s susceptibility part ``"void"``,
+            ``"solid"`` or ``"cross"``, times the same metric as a law),
             ``("fill", g)`` (a conductor group's edge fill) and
             ``("impedance", g, name)`` (the weight of an `Impedance` group's
             ``"resistance"``, ``"inductance"`` or ``"capacitance"``).
@@ -571,6 +652,7 @@ class PortModeSpace:
                 mu = 1 / float(self.section.nu_nn[rows][0].real)
                 extra.append(LawEdgeScalar(law, mu, self.section.scale))
                 slopes.append(None)  # reads Re eps: not analytic
+        self._blend_items(items, extra, slopes)
         # after every eps-law slot: a section without a permeability law keeps
         # its slot numbers
         for g, (_, law) in enumerate(self.section.mu_laws):
@@ -597,6 +679,35 @@ class PortModeSpace:
             slopes.append(mu_law_slope(law, self.section.scale))
         self._mu_edge_items(items, extra, slopes)
         return items, extra, slopes
+
+    def _blend_items(
+        self, items: list[FormItem], extra: list[PencilScalar], slopes: list[Any]
+    ) -> None:
+        """Append one slot per susceptibility part of each law blend.
+
+        After every law slot. The part's coefficient per triangle carries the
+        layer's or the bend's metric as a law's susceptibility does (a blend
+        is isotropic).
+        """
+        c = self._coef
+        for b, parts in enumerate(self.section.blend_parts):
+            ends = self.section.blends[b][1]
+            for part in parts:
+                slot = 3 + len(extra)
+                weight = _p0(self.mesh, part.c)
+                tt, nn = (
+                    (weight * c["law_tt"], weight * c["law_nn"])
+                    if "law_tt" in c
+                    else (weight, weight)
+                )
+                read = ("blend", b, part.name)
+                items += [
+                    FormItem(slot, "A", "value_t", tt, "dx", read),
+                    FormItem(slot, "B", "value_n", nn, "dx", read),
+                ]
+                scalar = BlendPartScalar(ends, part, self.section.scale)
+                extra.append(scalar)
+                slopes.append(scalar.slope)
 
     def _mu_edge_items(
         self, items: list[FormItem], extra: list[PencilScalar], slopes: list[Any]
