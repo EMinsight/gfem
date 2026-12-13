@@ -1266,11 +1266,14 @@ EXPECTED |= {
 
 # A density blend of a constant end and PORT_MODE_LAW on a wave port's face (the
 # index scheme): gamma and the voltage-path impedance differentiate by the
-# density, as by a law's parameters.
+# density and by the mu_r and conductivity the blend interpolates.
 EXPECTED |= {
     ("port_mode_blend", out, kind): _port_mode_outcome(out, kind, path=True)
     for out in PORT_MODE_OUTPUTS
-    for kind in [("nodes",), ("material", "fill", "blend")]
+    for kind in [
+        ("nodes",),
+        *(("material", "fill", p) for p in ("mu_r", "conductivity", "blend")),
+    ]
 }
 
 # The stack with a permittivity law on its nitride: the table's
