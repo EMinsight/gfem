@@ -87,6 +87,7 @@ from gfem._engine.coefficients import surface_p0
 from gfem._engine.domain import boundary_region
 from gfem._engine.line_mode import LineModeSpace, ModeSpace, mode_space
 from gfem._engine.mesh import EngineMesh, inverse_order
+from gfem._engine.runtime import serial_spaces
 from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
 from gfem._line_section import LineSection
@@ -855,10 +856,13 @@ def line_robin_pieces(
     n_faces = len(built.facet_order)
     scalars = modes.weights(omegas)
     out = []
-    for j, w in enumerate(modes.weight_values):
-        values = np.zeros(n_faces, complex)
-        values[section.faces] = w
-        cf = surface_p0(built, values)
+    for j, w in enumerate(modes.segment_weights()):
+        if j == 0 and section.grids:
+            cf = _grid_robin_weight(built, order, modes, region, w)
+        else:
+            values = np.zeros(n_faces, complex)
+            values[section.faces] = w
+            cf = surface_p0(built, values)
         out.append(
             terms.Piece(
                 f"waveport {port}" if j == 0 else f"waveport {port} {j}",
@@ -867,6 +871,68 @@ def line_robin_pieces(
                 kind="port",
             )
         )
+    return out
+
+
+def _grid_robin_weight(
+    built: EngineMesh,
+    order: int,
+    modes: LineModeSpace,
+    region: ngs.Region,
+    w: np.ndarray,
+) -> ngs.GridFunction:
+    r"""The line weight with a layer grid's values at the boundary rule's points.
+
+    ``w`` is the weight per section segment, zero on a grid's segments.
+    A grid's segments take :math:`w(\rho_q)` at each point :math:`q` of the
+    pinned rule: the density is the bilinear map of the pixels at the point
+    (the point's coordinates are the ratio of the integrals of :math:`x q` and
+    :math:`q` for the rule space's test function :math:`q`), the weight the
+    mode problem's own (`LineModeSpace.weight_at`). The line's own forms read
+    the same points of the same segments.
+    """
+    from gfem.design import _bilinear  # lazy: no design at import
+
+    section = modes.section
+    with serial_spaces():
+        space = ngs.comp.IntegrationRuleSpaceSurface(
+            built.mesh, order=order, complex=True
+        )
+    n_facets = len(built.facet_order)
+    per_facet = space.ndof // n_facets
+    position = inverse_order(built.facet_order, len(built.facet_order))
+    test = space.TestFunction()
+    ds = quadrature.ds(order, definedon=region)
+
+    def integrals(cf: Any) -> np.ndarray:
+        form = ngs.LinearForm(space)
+        form += cf * test * ds
+        form.Assemble()
+        return np.array(form.vec.FV().NumPy())
+
+    weight = integrals(ngs.CoefficientFunction(1.0))
+    coords = [integrals(c) for c in (ngs.x, ngs.y)]
+    out = ngs.GridFunction(space)
+    values = out.vec.FV().NumPy()
+    facets = position[section.faces]
+    on = (facets[:, None] * per_facet + np.arange(per_facet)).reshape(-1, per_facet)
+    values[on.ravel()] = np.repeat(np.asarray(w, complex), per_facet)
+    index = np.asarray(section.grid_index)
+    for g in range(len(modes.grid_points)):
+        dofs = on[index == g].ravel()
+        ratio = [(c[dofs] / weight[dofs]).real for c in coords]
+        xy = np.stack(ratio, axis=1) * built.scale
+        geometry = modes.section.grid_ends(g).pixels
+        assert geometry is not None  # noqa: S101 - a grid holds its geometry
+        taps, mix = _bilinear(
+            xy,
+            np.asarray(geometry.origin),
+            geometry.pitch,
+            geometry.shape,
+            geometry.periodic,
+        )
+        pixels = np.asarray(modes.section.grids[g][1].blend, dtype=float).ravel()
+        values[dofs] = modes.weight_at(g, (pixels[taps] * mix).sum(axis=1))
     return out
 
 

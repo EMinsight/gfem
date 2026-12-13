@@ -65,7 +65,7 @@ import scipy.sparse as sp
 
 from gfem import _mpi
 from gfem._engine.line_mode import LineModeSpace
-from gfem._engine.line_mode_sensitivity import line_integrated
+from gfem._engine.line_mode_sensitivity import line_integrated, line_pixels
 from gfem._engine.line_port_pass import LineFaceForms, line_face
 from gfem._engine.port_mode import FullReduction, PortModeSpace
 from gfem._engine.port_mode_adjoint import (
@@ -803,6 +803,8 @@ class PortPass:
                 who=lambda k, line=line: _who(line, k),
             )
             integrated_all.append(line_integrated(line.space.section, cot, n_tets))
+            for k, v in line_pixels(line.space, cot).items():
+                explicit[k] = explicit.get(k, 0.0) + v
         if self.wants_frequency and self.faces:
             # d/df = 2 pi d/domega
             explicit[FREQUENCY_KIND] = 2 * math.pi * omega_bar
