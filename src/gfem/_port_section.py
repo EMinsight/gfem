@@ -1338,9 +1338,11 @@ def _blend_limit(material: MaterialField, region: str, pos: np.ndarray) -> np.nd
     """The high-frequency limit of a law blend at its elements ``pos``, complex."""
     from gfem._engine.dispersion import BlendRegion, blend_mass  # lazy: no engine
 
+    ends = material.blend_ends
+    assert ends is not None  # noqa: S101 - callers check
     rho = np.asarray(material.blend, dtype=float)[pos]
     everywhere = np.ones(len(rho), bool)
-    limit, _ = blend_mass(BlendRegion(region, material.blend_ends, everywhere, rho))
+    limit, _ = blend_mass(BlendRegion(region, ends, everywhere, rho))
     return limit.astype(complex)
 
 
