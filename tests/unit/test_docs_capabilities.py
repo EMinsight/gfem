@@ -243,6 +243,10 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             "(direct solver)"
         ),
         (
+            "Port mode problem with respect to the density of a metal-dielectric "
+            "blend (direct solver)"
+        ),
+        (
             "Driven, plain periodic with respect to the permittivity-law "
             "parameters (direct solver, uniform sweep)"
         ),
