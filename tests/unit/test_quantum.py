@@ -461,10 +461,13 @@ def test_a_gradient_held_by_stop_gradient_can_be_differentiated():
 
     x = jnp.asarray(_X0)
     # The gradient is that of f plus the held gradient: twice the gradient of
-    # f, by two evaluations of the same jitted gradient and one sum, 4 eps.
-    got = jax.grad(g)(x)
-    want = 2 * jax.grad(f)(x)
-    np.testing.assert_allclose(got, want, rtol=4 * EPS, atol=0)
+    # f. The two sides are compiled differently, so each carries the gradient's
+    # own rounding: _GRADIENT_ROUNDING relative to the largest entry.
+    got = np.asarray(jax.grad(g)(x))
+    want = 2 * np.asarray(jax.grad(f)(x))
+    np.testing.assert_allclose(
+        got, want, rtol=0, atol=_GRADIENT_ROUNDING * np.max(np.abs(want))
+    )
 
 
 def test_first_order_has_a_finite_hessian():
@@ -766,8 +769,10 @@ def test_uncoupled_transmons_have_no_dispersive_shift():
     bound = 4 * EPS * levels * float(np.sum(omega))
     assert abs(float(both.dispersive_shift[0, 1])) <= bound
     # Each mode alone, on its own junction: the one-junction call. Round-off of
-    # the 225-level and the 15-level diagonalizations, a few eps of the energy
-    # over the shift (1e8 rad/s): 1.4e-13 at most; 1e-12 allows ten times.
+    # the 225-level and the 15-level diagonalizations: four eps of the energy
+    # 1.1e12 rad/s over the shifts (Lamb shifts 2.0e9 and 1.8e9 rad/s,
+    # anharmonicities 2.2e9 and 2.0e9) is 5e-13; measured 6e-14; 1e-12 is twice
+    # the bound.
     for m in range(2):
         col = int(np.argmax(np.abs(p[m])))
         alone = quantum.dressed_modes(
@@ -912,6 +917,30 @@ def test_the_circuit_gradient_through_the_signed_matrix():
     assert grad == pytest.approx(fd, rel=3e-7)
 
 
+#: Two junctions, three modes: the Hessian of the dispersive shift (11 inputs,
+#: every coordinate varying over a scale of order one in ``_X3``'s units). The
+#: reference is `_fd_hessian` of the gradient at u = 1e-3: the truncation is
+#: 1e-8 of the largest entry (measured; 1e-2 gives 3e-2 and 3e-3 gives 8e-6,
+#: so the error falls faster than u**6 where the frequencies set the scale),
+#: the rounding 1.65 delta / u with delta = 1e-12, the gradient's measured
+#: rounding, is 1.7e-9. The bound is ten times their sum.
+_U3 = 1e-3
+_HESSIAN3_REL = 10 * (1e-8 + 1.65 * 1e-12 / _U3)
+
+
+@functools.cache
+def _reference_hessian3():
+    f = _objective3(_OUTPUTS3["dispersive_shift"])
+    return _fd_hessian(jax.jit(jax.grad(f)), jnp.asarray(_X3), np.full(11, _U3))
+
+
+@pytest.mark.parametrize("compose", list(_COMPOSITIONS))
+def test_the_several_junction_hessian_matches_differences_of_the_gradient(compose):
+    f = _objective3(_OUTPUTS3["dispersive_shift"])
+    hess = _COMPOSITIONS[compose](f)(jnp.asarray(_X3))
+    _assert_hessian(hess, _reference_hessian3(), _HESSIAN3_REL, np.ones(11))
+
+
 # --- several junctions: zeros ------------------------------------------------
 
 
@@ -943,6 +972,70 @@ def test_a_row_of_zeros_is_refused():
 
 
 @pytest.mark.parametrize("method", ["diagonalization", "first_order"])
+def test_a_zero_row_is_refused_as_a_zero_row_under_a_derivative(method):
+    # A mode that couples to no junction is the caller's mistake, not a
+    # derivative at a kink: the row message wins over the entry message, with
+    # one junction (a 1-D participation) and with several.
+    one = np.array([0.3, 0.0])
+    many = _P3 * np.array([[1.0, 1.0], [0.0, 0.0], [1.0, 1.0]])
+    for omega, p, lj in (
+        (_OMEGA3[:2], one, _LJ3[0]),
+        (_OMEGA3, many, _LJ3),
+    ):
+
+        def f(q, omega=omega, lj=lj):
+            out = quantum.dressed_modes(
+                omega, q, inductance=lj, levels=(6, 6, 4)[: len(omega)], method=method
+            )
+            return out.dispersive_shift[0, 1]
+
+        with pytest.raises(ValueError, match="exactly zero at every junction"):
+            jax.grad(f)(jnp.asarray(p))
+        with pytest.raises(ValueError, match="exactly zero at every junction"):
+            jax.jacfwd(f)(jnp.asarray(p))
+
+
+def test_a_traced_zero_row_is_refused_by_first_order_under_jit():
+    p = _P3 * np.array([[1.0, 1.0], [0.0, 0.0], [1.0, 1.0]])
+    run = jax.jit(
+        lambda q: (
+            quantum.dressed_modes(
+                _OMEGA3, q, inductance=_LJ3, method="first_order"
+            ).dispersive_shift
+        )
+    )
+    with pytest.raises(jax.errors.JaxRuntimeError, match="exactly zero"):
+        np.asarray(run(p))
+
+
+@pytest.mark.parametrize("p0", [3e-6, 1e-10])
+def test_the_first_order_third_derivative_of_a_small_entry_is_zero(p0):
+    # The first-order shift is linear in |p_mj| of one entry, so every higher
+    # derivative in it vanishes; they come out as zero up to the product of the
+    # tangents, with no division by the entry (the root of a small entry has
+    # derivatives of order p**(-5/2)).
+    p = _P3.copy()
+    p[0, 0] = p0
+
+    def chi(x):
+        out = quantum.dressed_modes(
+            _OMEGA3,
+            jnp.asarray(p).at[0, 0].set(x),
+            inductance=_LJ3,
+            method="first_order",
+        )
+        return out.dispersive_shift[0, 1] / TWO_PI / 1e6  # MHz
+
+    x = jnp.asarray(p0)
+    first = float(jax.grad(chi)(x))
+    assert first != 0
+    third = jax.jacfwd(jax.jacfwd(jax.grad(chi)))(x)
+    # Exactly zero by construction (|p| is differentiated as sign(p) dp); 1e-12
+    # of the first derivative covers a platform whose product rule leaves a few eps.
+    assert abs(float(third)) <= 1e-12 * abs(first)
+
+
+@pytest.mark.parametrize("method", ["diagonalization", "first_order"])
 def test_a_derivative_at_a_zero_entry_is_refused(method):
     p0 = _with_zero()
 
@@ -954,36 +1047,54 @@ def test_a_derivative_at_a_zero_entry_is_refused(method):
 
     with pytest.raises(gfem.NonDifferentiableError, match="mode 0 at junction 0"):
         jax.grad(f)(jnp.asarray(p0))
-    with pytest.raises(gfem.NonDifferentiableError, match="infinite slope"):
+    with pytest.raises(gfem.NonDifferentiableError, match="infinite slope or a kink"):
         jax.jacfwd(f)(jnp.asarray(p0))
     with pytest.raises(jax.errors.JaxRuntimeError, match="NonDifferentiableError"):
         np.asarray(jax.jit(jax.grad(f))(jnp.asarray(p0)))
 
 
-@pytest.mark.parametrize("method", ["diagonalization", "first_order"])
-def test_the_other_inputs_differentiate_at_a_zero_entry(method):
+@pytest.mark.parametrize(
+    ("method", "directions", "rel"),
+    [
+        # Inputs whose derivative of chi_01 is not zero: omega_0, omega_1,
+        # omega_2 and the two inductances move the diagonalized shift; the
+        # closed form -K_01 does not depend on omega_2, nor on the inductance of
+        # junction 0, where mode 0 has no participation.
+        ("diagonalization", (0, 1, 2, 9, 10), 3e-8),
+        # The closed form is a product of the frequencies over the inductance:
+        # the difference's truncation h^4 f5 / 30 is below 1e-13 at h = 3e-4 and
+        # the rounding 1.5 eps |f| / h (|f| = 3 MHz) is 3e-12 of 3 MHz, 1e-12
+        # of the derivative (measured 5e-13); 1e-10 leaves a factor of 100.
+        ("first_order", (0, 1, 10), 1e-10),
+    ],
+)
+def test_the_other_inputs_differentiate_at_a_zero_entry(method, directions, rel):
     # `participation` held fixed: omega and inductance have finite exact
-    # derivatives there. Directions on those only, by fourth-order differences
-    # at h = 3e-4, with two errors:
-    # - truncation h^4 f5 / 30, relative: 1.1e-6 and 1.2e-6 on omega_0 and
-    #   omega_1 at h = 1e-3, so 1e-8 at h = 3e-4 (the h^4 law holds between the
-    #   two steps); rel = 3e-8.
+    # derivatives there. Fourth-order differences at h = 3e-4, with two errors
+    # that add:
+    # - truncation h^4 f5 / 30, relative to the derivative: measured 9e-9 to
+    #   1.2e-8 on omega_0, omega_1 and omega_2 (1.1e-6 and 1.2e-6 at
+    #   h = 1e-3, the h^4 law holding between the two steps), 2e-10 and 2e-9 on
+    #   the inductances; `rel` is 3e-8, 2.4 times the largest.
     # - round-off 1.5 delta / h, absolute. Each of the four levels in
     #   chi_01 = E_11 - E_10 - E_01 + E_00 carries the round-off of the
     #   junction cosines cos(x) - 1 + x^2 / 2, matrix entries of order one
-    #   cancelling, times E_J: delta = 4 eps sum_j E_J,j (here in MHz), 5
-    #   times the largest noise measured. It is not relative: omega_2 barely
-    #   moves chi_01 (f' = 0.033 MHz against 1 to 50 MHz on the others), so it
-    #   amounts to 5e-6 of that derivative, whose noise alone exceeds 3e-8.
+    #   cancelling, times E_J: delta = 4 eps sum_j E_J,j (here in MHz) = 3.2e-11
+    #   MHz, so 1.6e-7 MHz after the step. That is 3e-9 of the derivatives on
+    #   omega_0 and omega_1 (50 MHz), 2e-8 on the inductance of junction 1
+    #   (6.98 MHz) and 5e-6 on omega_2, which barely moves chi_01
+    #   (0.033 MHz); measured errors are 4e-7 and 4e-7 MHz on the first two,
+    #   1e-9 on the inductances, 4e-10 on omega_2, within the sum.
     f = _objective3(_OUTPUTS3["dispersive_shift"], p0=_with_zero(), method=method)
     x0 = jnp.asarray(_X3)
     grad = jax.grad(f)(x0)
     assert np.all(np.isfinite(grad[np.r_[:3, 9:11]]))
     h = 3e-4
     delta = 4 * EPS * float(np.sum(PHI_0**2 / _LJ3 / const.hbar)) / TWO_PI / 1e6
-    for i in (0, 1, 2, 9, 10):
+    for i in directions:
+        assert float(grad[i]) != 0  # a direction that checks something
         fd = derivative(f, x0, np.eye(11)[i], h)
-        assert float(grad[i]) == pytest.approx(fd, rel=3e-8, abs=1.5 * delta / h)
+        assert abs(float(grad[i]) - fd) <= rel * abs(float(grad[i])) + 1.5 * delta / h
 
 
 # --- the order of the modes --------------------------------------------------
@@ -1032,7 +1143,7 @@ def test_the_gradient_through_the_reorder_is_exact():
         # nothing: grad against a fourth-order difference at h = 1e-3 l_j, whose
         # truncation (h / scale)^4 / 30 is below 1e-9 for a variation scale of
         # l_j / 10, and whose round-off 1.5 eps |H| / (h |chi|) is 4e-9. The
-        # measured agreement is 4e-8 (second-order differences at h = 1e-5 l_j);
+        # measured agreement is 1.1e-8 (second-order differences at h = 1e-5 l_j);
         # 1e-6 leaves a margin for the platforms' libm.
         assert float(jax.grad(chi)(l_j)) == pytest.approx(want, rel=1e-6)
         assert float(jax.jit(jax.grad(chi))(l_j)) == pytest.approx(want, rel=1e-6)
@@ -1047,9 +1158,11 @@ def _fourth_order(f, x, h):
 
 #: The crossing ``E(2_q) = E(1_r)`` of a transmon (6.0769 GHz, zero-point flux
 #: 0.2795) and a readout, found by bisection on the readout frequency (GHz),
-#: opposite parity: no coupling in exact arithmetic, but the rounding of the
-#: zero divides by the gap.
-_CROSSING_GHZ = 11.970079415358
+#: opposite parity: no coupling in exact arithmetic. The readout sits 1e-7 GHz
+#: above the crossing: a gap of 6e2 rad/s (the bisection's own gap, 6.4e-4 rad/s,
+#: is set by rounding, 2.3 eps of the largest level), well inside the refusal
+#: threshold yet 1e6 times above rounding.
+_CROSSING_GHZ = 11.970079415358 + 1e-7
 _EJ_RAD = TWO_PI * 20e9  # E_J / hbar of a 20 GHz junction
 
 
@@ -1067,11 +1180,10 @@ def test_a_second_derivative_at_a_level_crossing_is_refused():
         return out.anharmonicity[0]
 
     w = jnp.asarray(omega)
-    # The gradient is finite (and the label check passes: overlap 0.9995).
+    # The gradient is finite (and the label check passes).
     assert np.all(np.isfinite(jax.grad(alpha)(w)))
-    # The threshold is sqrt(eps) of the largest level, 1.9e4 rad/s; the levels
-    # are within 6e-3 rad/s of each other at 12 digits of the crossing, six
-    # orders below it, and the bisection's last digit moves them by round-off.
+    # The threshold is sqrt(eps) of the largest level, 1.85e4 rad/s; the levels
+    # are 6e2 rad/s apart, a factor 30 inside it.
     for hess in (jax.hessian(alpha), jax.jit(jax.hessian(alpha))):
         with pytest.raises(
             jax.errors.JaxRuntimeError, match="no second derivative here"

@@ -78,9 +78,9 @@ _NEAR_DEGENERATE = (
 _ZERO_ENTRY = (
     "gfem.quantum.dressed_modes: the participation of mode {m} at junction {j} is "
     "exactly zero; the dressed modes have no derivative with respect to it (its "
-    "zero-point flux has an infinite slope there). Differentiate with respect to "
-    "the other inputs only, or leave the junction or mode out where it is "
-    "decoupled."
+    "zero-point flux has an infinite slope or a kink there). Differentiate with "
+    "respect to the other inputs only, or leave the junction or mode out where it "
+    "is decoupled."
 )
 
 _OVERLAP = (
@@ -163,8 +163,11 @@ def dressed_modes(
     :math:`= -\frac{1}{2} \sum_n K_{mn}`, ``omega``
     :math:`= \mathrm{Re}\,\omega +` ``lamb_shift``. It is for
     comparison with published first-order numbers: it overestimates or
-    underestimates the dispersive shift by about :math:`3 \alpha / \Delta` (1.5 to
-    1.9 times at ordinary detunings) and never changes its sign.
+    underestimates the dispersive shift by about :math:`3 \alpha / \Delta` (with
+    one junction, a qubit and a resonator: 1.5 to 1.9 times at ordinary
+    detunings, never changing its sign; two coupled transmons give
+    :math:`-3.185` MHz at first order against :math:`-3.678` MHz
+    diagonalized, a ratio of 0.87).
 
     Validity:
 
@@ -270,10 +273,11 @@ def dressed_modes(
     ej = _PHI_0**2 / jnp.asarray(inductance).reshape(-1) / const.hbar  # rad/s
     # sign(p) sqrt|p|, whose derivative at an exact zero is refused: outside the
     # jitted levels, so that an eager derivative raises directly.
-    root = _signed_root(p)
     if method == "first_order":
-        return _first_order(w, root, ej, traced)
-    return _diagonalized(w, root, ej, dims, traced)
+        # Only |p| enters, a product of it with the frequencies: no root, so
+        # that its higher derivatives stay exact for a small entry.
+        return _first_order(w, jnp.abs(_guarded(p)), ej, traced)
+    return _diagonalized(w, _signed_root(p), ej, dims, traced)
 
 
 # --- argument checks ---------------------------------------------------------
@@ -371,7 +375,12 @@ def _check_rows(p: np.ndarray) -> None:
 
 
 def _check_entries(p: np.ndarray) -> None:
-    """Refuse a derivative while an entry is exactly zero."""
+    """Refuse a derivative while an entry is exactly zero.
+
+    A mode (row) that is zero at every junction is the caller's mistake, not a
+    kink, and is reported as such first.
+    """
+    _check_rows(p)
     zero = np.argwhere(p == 0)
     if zero.size:
         m, j = (int(i) for i in zero[0])
@@ -391,26 +400,44 @@ def _signed_root(p: jax.Array) -> jax.Array:
 def _signed_root_jvp(primals, tangents):
     (p,), (dp,) = primals, tangents
     # The slope 1 / (2 sqrt|p|) is infinite at an exact zero, where JAX's own
-    # rule gives NaN for the root and a silently one-sided 1 for |p|: refuse. The
-    # guard's zero is added to the slope, so that neither jit nor the transpose
-    # of reverse mode can drop it.
-    if is_traced(p):
-        guard = _host_check(jax.lax.stop_gradient(p), kind="entries")
-    else:
-        _check_entries(np.asarray(p))
-        guard = 0.0
+    # rule gives NaN for the root and a silently one-sided 1 for |p|: refuse.
+    guard = _entry_guard(p)
     return _signed_root(p), dp * (1 / (2 * jnp.sqrt(jnp.abs(p))) + guard)
+
+
+def _entry_guard(p: jax.Array) -> jax.Array | float:
+    """A zero that refuses, on the host, a derivative at an exactly zero entry.
+
+    It is added to a slope, so that neither jit nor the transpose of reverse
+    mode can drop it.
+    """
+    if is_traced(p):
+        return _host_check(jax.lax.stop_gradient(p), kind="entries")
+    _check_entries(np.asarray(p))
+    return 0.0
+
+
+@jax.custom_jvp
+def _guarded(p: jax.Array) -> jax.Array:
+    """``p`` itself, whose derivative is refused at an exactly zero entry."""
+    return p
+
+
+@_guarded.defjvp
+def _guarded_jvp(primals, tangents):
+    (p,), (dp,) = primals, tangents
+    return p, dp * (1 + _entry_guard(p))
 
 
 # --- first order -------------------------------------------------------------
 
 
 def _first_order(
-    w: jax.Array, root: jax.Array, ej: jax.Array, traced: bool
+    w: jax.Array, absp: jax.Array, ej: jax.Array, traced: bool
 ) -> DressedModes:
     if traced:  # a traced zero row is refused on the host
-        w = w + _host_check(jax.lax.stop_gradient(root), kind="rows")
-    a = w[:, None] * root * root  # omega_m |p_mj|
+        w = w + _host_check(jax.lax.stop_gradient(absp), kind="rows")
+    a = w[:, None] * absp  # omega_m |p_mj|
     k = (a / (4 * ej)) @ a.T
     alpha = -jnp.diagonal(k) / 2
     chi = -k + jnp.diag(jnp.diagonal(k) + alpha)

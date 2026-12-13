@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Several junctions in `dressed_modes`.** `gfem.quantum.dressed_modes` takes a participation matrix `(n_modes, n_junctions)` and one inductance per junction, with exact first derivatives; the recipe shows how to order modes by junction participation instead of by distance to the target ({doc}`../recipes/quantum-metrics`).
+- **Several junctions in `dressed_modes`.** It takes a participation matrix and one inductance per junction, with exact first and Hessian derivatives (a level crossing or a third derivative is refused); the recipe orders modes by junction participation ({doc}`../recipes/quantum-several-junctions`).
 - **1D gratings on a 2D cell.** A 2D mesh with one `gfem.Periodic` pair of lines and line `gfem.FloquetPort`s of order `(m, 0)` gives a grating's S in Ez or Hz at in-plane incidence ({doc}`../recipes/floquet-ports`).
 - **Field estimates and refinement on periodic cells.** `gfem.FieldEstimator` and `gfem.refine_mesh` now handle the port-driven fields of a driven periodic cell, Floquet and Bloch included. Quantity estimates, eigenmode cells, sources, PML, interior PEC sheets and curved periodic meshes raise ({doc}`../recipes/mesh-refinement`).
 - **No-MPI NGSolve refused.** A solve above one rank now raises `SolverUnavailableError` when NGSolve is built without MPI (the macOS and Windows PyPI wheels), naming the Linux wheel, the conda MPI builds and `comm=MPI.COMM_SELF`.

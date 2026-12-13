@@ -2,7 +2,7 @@
 
 Give {py:obj}`gfem.quantum.dressed_modes` several junctions, and keep the
 right mode at each index when a solve's order changes. It continues
-{doc}`quantum-metrics`, whose `model`, `problem` and `L_J` it uses.
+{doc}`quantum-metrics`, whose `problem` it uses, on a model with two junctions, `jj1` and `jj2`, of inductances `L_J1` and `L_J2`.
 
 ## Several junctions
 
