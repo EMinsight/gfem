@@ -39,8 +39,11 @@ from typing import TYPE_CHECKING, Any
 
 import ngsolve as ngs
 import numpy as np
+import scipy.constants
 
+from gfem._engine.dispersion import susceptibility
 from gfem._engine.line_mode import LineModeSpace, LineReduction
+from gfem._engine.port_mode import omega_of
 from gfem._engine.port_mode_normalization import NormalizationCotangents, Normalized
 from gfem._engine.sensitivity import Integrated
 
@@ -72,11 +75,15 @@ class LinePair:
             (``None`` for a functional).
         right: The trial-side vector on the free DOFs.
         weight: The complex weight, with the slot's scalar included.
+        k0: The wavenumber per local unit the form reads the weight at, which
+            an Hz weight :math:`1/\varepsilon(\omega)` depends on; ``None``
+            for the kernel's own.
     """
 
     left: np.ndarray | None
     right: np.ndarray
     weight: complex
+    k0: float | None = None
 
 
 @dataclasses.dataclass(eq=False)
@@ -90,7 +97,8 @@ class LineCotangents:
         mass: ``(n_seg,)`` of the mass coefficient (:math:`\varepsilon_r` in
             Ez, :math:`\mu_r` in Hz).
         sigma: ``(n_seg,)`` of the Ez conductivity piece's coefficient
-            :math:`\eta_0 s\sigma`; zero in Hz.
+            :math:`\eta_0 s\sigma`; in Hz, of the latent ``stiffness
+            conductivity`` term's (`LineKernel._weight`).
         admittance: ``(2,)`` of the admittance :math:`Y` of each end (zero off
             an absorbing end).
         blend: By ``(blend, part)`` (an entry of ``section.blends`` and a
@@ -166,6 +174,34 @@ class LineKernel:
         out.k0 = float(k0)
         out.theta = self.space.pencil.theta(out.k0)
         return out
+
+    def _weight(self, out: LineCotangents, c: np.ndarray, k0: float | None) -> None:
+        r"""Add ``c``, the cotangent of each segment's weight, to ``out``.
+
+        In Ez the weight :math:`\mu_r^{-1}` holds no frequency: ``c`` is its
+        cotangent. In Hz the weight is :math:`1/\varepsilon(\omega)` with
+        :math:`\varepsilon(\omega) = \varepsilon_\infty -
+        i\sigma/(\omega\varepsilon_0)` (plus a law's susceptibility), which the
+        2D operator's ``stiffness`` term differentiates at
+        :math:`\varepsilon_\infty` alone: by a leaf :math:`p`,
+        :math:`-\varepsilon_\infty^{-2}\,\partial_p\varepsilon_\infty`. So the
+        cotangent goes out times :math:`(\varepsilon_\infty/\varepsilon(\omega))^2`,
+        which makes that chain the exact
+        :math:`-\varepsilon(\omega)^{-2}\,\partial_p\varepsilon_\infty`, and the
+        conductivity's, :math:`\partial_\sigma(1/\varepsilon) =
+        i/(\omega\varepsilon_0\varepsilon(\omega)^2)`, as the latent
+        ``stiffness conductivity`` term's :math:`\theta =
+        i/(\omega\varepsilon_0)` times the same scaled cotangent over
+        :math:`\varepsilon_\infty^2`. ``k0`` is the wavenumber the weight is
+        read at (``None``: this kernel's).
+        """
+        chain = _hz_chain(self.space, self.k0 if k0 is None else k0)
+        if chain is None:
+            out.w += c
+            return
+        ratio, sigma_theta = chain
+        out.w += ratio * c
+        out.sigma += sigma_theta * ratio * c
 
     # --- integrals -------------------------------------------------------------
 
@@ -279,7 +315,7 @@ class LineKernel:
                     self._point_products(q, x),
                     lam,
                 )
-            out.w += theta[0] * (stiff - lam * mass)
+            self._weight(out, theta[0] * (stiff - lam * mass), None)
             out.mass += theta[1] * mass
             if ez:
                 out.sigma += theta[2] * mass
@@ -294,13 +330,40 @@ class LineKernel:
         """The weight's cotangents of the forms beside the pencil (`LinePair`)."""
         out = LineCotangents.zeros(self.space)
         for pair in pairs:
-            out.w += pair.weight * self._products(pair.left, pair.right)
+            at = self._products(pair.left, pair.right)
+            self._weight(out, pair.weight * at, pair.k0)
             if self.space.grid_points:
                 at = self._point_products(pair.left, pair.right)
                 for g, grid in enumerate(self.space.grid_points):
                     slopes = self.space.grid_slopes(g)
                     out.grids[g] += pair.weight * slopes.w * at[grid.dofs]
         return out
+
+
+def _hz_chain(space: LineModeSpace, k0: float) -> tuple[np.ndarray, np.ndarray] | None:
+    r"""The Hz weight's chain factors per segment; ``None`` in Ez.
+
+    :math:`(\varepsilon_\infty/\varepsilon(\omega))^2` and the conductivity's
+    :math:`\theta = i/(\omega\varepsilon_0)` (`LineKernel._weight`). A layer
+    grid's segments read their weight per point (no conductivity, no law):
+    ratio 1, no conductivity term.
+    """
+    if space.polarization == "Ez":
+        return None
+    s = space.section
+    omega = omega_of(k0, s.scale)
+    n = len(s.eps)
+    eps = np.asarray(s.eps, complex) - 1j * np.asarray(s.sigma, float) / (
+        omega * scipy.constants.epsilon_0
+    )
+    if s.law_index is not None:
+        for g, (_, law) in enumerate(s.laws):
+            rows = np.asarray(s.law_index) == g
+            eps[rows] += susceptibility(law, omega)
+    flat = np.ones(n, bool) if not s.grids else np.asarray(s.grid_index) < 0
+    ratio = np.where(flat, (np.asarray(s.eps, complex) / eps) ** 2, 1.0)
+    sigma_theta = np.where(flat, 1j / (omega * scipy.constants.epsilon_0), 0.0)
+    return ratio, sigma_theta
 
 
 def _absorbing_ends(space: LineModeSpace) -> list[tuple[int, int]]:
@@ -318,17 +381,18 @@ def _absorbing_ends(space: LineModeSpace) -> list[tuple[int, int]]:
 
 
 def line_integrated(
-    section: LineSection, cot: LineCotangents, n_elements: int
+    section: LineSection, cot: LineCotangents, n_elements: int, polarization: str
 ) -> Integrated:
-    """The segment cotangents as per-element integrals of the 2D operator's terms.
+    r"""The segment cotangents as per-element integrals of the 2D operator's terms.
 
     ``stiffness`` takes the weight's, ``mass`` the mass coefficient's (a law
     segment has none: its permittivity goes through the law), ``conductivity``
-    the Ez piece's and ``absorbing`` the ends' admittances, each added to the
-    area element behind its segment. A law blend's segment keeps its mass
-    coefficient (the high-frequency limit, which the driven operator's mass
-    derivative chains to the density) and adds one ``blend {region} {part}``
-    entry per susceptibility part.
+    the Ez piece's (``stiffness conductivity`` in Hz, the latent term of the
+    conductivity in :math:`1/\varepsilon(\omega)`) and ``absorbing`` the
+    ends' admittances, each added to the area element behind its segment. A
+    law blend's segment keeps its mass coefficient (the high-frequency limit,
+    which the driven operator's mass derivative chains to the density) and
+    adds one ``blend {region} {part}`` entry per susceptibility part.
     """
     cells = section.cells
     if cells is None:  # pragma: no cover - built by line_section
@@ -347,13 +411,14 @@ def line_integrated(
             sigma=np.where(flat, cot.sigma, 0.0),
             blend={k: np.where(flat, v, 0.0) for k, v in cot.blend.items()},
         )
+    sigma = "conductivity" if polarization == "Ez" else "stiffness conductivity"
     values = {
         name: np.zeros(n_elements, complex)
-        for name in ("stiffness", "mass", "conductivity", "absorbing")
+        for name in ("stiffness", "mass", sigma, "absorbing")
     }
     np.add.at(values["stiffness"], cells, cot.w)
     np.add.at(values["mass"], cells, mass)
-    np.add.at(values["conductivity"], cells, cot.sigma)
+    np.add.at(values[sigma], cells, cot.sigma)
     np.add.at(values["absorbing"], cells[section.end_segments], cot.admittance)
     for (b, name), c in cot.blend.items():
         piece = np.zeros(n_elements, complex)
@@ -422,7 +487,8 @@ def line_normalize_vjp(  # noqa: PLR0915, PLR0917
     for i in reversed(range(n)):
         row = norm.rows[i]
         gam = gamma[i]
-        theta = space._weights(float(space._k0(omega[i])))  # noqa: SLF001
+        k0 = float(space._k0(omega[i]))  # noqa: SLF001
+        theta = space._weights(k0)  # noqa: SLF001
         b = sum(t * m for t, m in zip(theta, fields._b, strict=True))  # noqa: SLF001
         zb = z_bar[i]
         # the phase factor u = |g| / g: z2 = u z1, dphi = Im(dg / g)
@@ -433,7 +499,7 @@ def line_normalize_vjp(  # noqa: PLR0915, PLR0917
         if row.kind == "gauge":
             gauge = sum(t * g for t, g in zip(theta, fields._gauge, strict=True))  # noqa: SLF001
             zb1 = zb1 + g_bar * gauge
-            pairs.append(LinePair(None, row.z1, g_bar * theta[0]))
+            pairs.append(LinePair(None, row.z1, g_bar * theta[0], k0))
         elif row.kind == "largest":
             zb1 = zb1.copy()
             zb1[row.entry] += g_bar
@@ -464,14 +530,14 @@ def line_normalize_vjp(  # noqa: PLR0915, PLR0917
             zb0 = zb0 + p_bar * c * gc * (bc @ zc)
             zb0 = zb0 + np.conj(p_bar * c * gc * (bc @ z0))
             gamma_bar[i] += np.conj(p_bar * c * quad)
-            pairs.append(LinePair(zc, z0, np.conj(p_bar * c * gc) * theta[0]))
+            pairs.append(LinePair(zc, z0, np.conj(p_bar * c * gc) * theta[0], k0))
         else:
             c = -1j / (2 * omega[i] * vacuum)
             quad = z0 @ (b @ zc)
             zb0 = zb0 + p_bar * c * gam * (b @ zc)
             zb0 = zb0 + np.conj(p_bar * c * gam * (b @ z0))
             gamma_bar[i] += p_bar * c * quad
-            pairs.append(LinePair(z0, zc, p_bar * c * gam * theta[0]))
+            pairs.append(LinePair(z0, zc, p_bar * c * gam * theta[0], k0))
         # the coordinates are the pencil vector itself
         y_bar[i] += zb0
     return NormalizationCotangents(y_bar, gamma_bar, reference_bar, pairs)

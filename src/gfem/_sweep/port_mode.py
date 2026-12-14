@@ -696,7 +696,12 @@ class PortModeRule:
         if isinstance(space, LineModeSpace):
             self._explicit = line_pixels(space, done.section)  # ty: ignore[invalid-argument-type]
             return [
-                line_integrated(section, done.section, len(model.mesh.volume_elements))  # ty: ignore[invalid-argument-type]
+                line_integrated(
+                    section,
+                    done.section,  # ty: ignore[invalid-argument-type]
+                    len(model.mesh.volume_elements),
+                    space.polarization,
+                )
             ]
         if done.points is not None:
             self._nodes = chain_to_nodes(
@@ -746,7 +751,13 @@ class PortModeRule:
                 self.options.order,
                 self.problem.polarization,  # ty: ignore[invalid-argument-type]
             )
-            keep = {"stiffness", "mass", "conductivity", "absorbing"}
+            keep = {
+                "stiffness",
+                "mass",
+                "conductivity",
+                "stiffness conductivity",
+                "absorbing",
+            }
         else:
             pieces, latent = driven_terms.pieces(model, built, self.options.order, ())
             keep = {"mass", "conductivity", "curl_curl", "absorbing"}

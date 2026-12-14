@@ -802,7 +802,11 @@ class PortPass:
                 position=position,
                 who=lambda k, line=line: _who(line, k),
             )
-            integrated_all.append(line_integrated(line.space.section, cot, n_tets))
+            integrated_all.append(
+                line_integrated(
+                    line.space.section, cot, n_tets, line.space.polarization
+                )
+            )
             for k, v in line_pixels(line.space, cot).items():
                 explicit[k] = explicit.get(k, 0.0) + v
         if self.wants_frequency and self.faces:
