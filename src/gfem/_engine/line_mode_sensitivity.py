@@ -379,8 +379,18 @@ class LineBendDerivative:
         pencil = space.bend_pencil()
         self.a = pencil.a
         self.b = pencil.b
-        self._gf = ngs.GridFunction(space.space)
-        self._gl = ngs.GridFunction(space.space)
+        # the derivative of the pairing weight's forms, on the quadrature of
+        # the forward forms (`LineModeSpace._dx`): the exact derivative of the
+        # discrete power and gauge
+        factor = space.bend_factor("B", derivative=True)
+        assert factor is not None  # noqa: S101 - a bent line has one
+        u, v = space.space.TnT()
+        dx = space._dx()  # noqa: SLF001
+        self._pair_matrix = space._full_matrix([factor * u * v * dx])  # noqa: SLF001
+        form = ngs.LinearForm(space.space)
+        form += factor * v * dx
+        form.Assemble()
+        self._pair_vector = np.array(form.vec.FV().NumPy())
 
     def pencil(
         self, theta: Sequence[complex], lam: complex, q: np.ndarray, x: np.ndarray
@@ -400,20 +410,12 @@ class LineBendDerivative:
         Of a power or gauge form.
         """
         space = self.space
-        factor = space.bend_factor("B", derivative=True)
-        assert factor is not None  # noqa: S101 - a bent line has one
         right = space.full(pair.right)
-        self._gf.vec.FV().NumPy()[:] = right
-        cf = self._gf
-        if pair.left is not None:
-            left = np.asarray(pair.left)
-            self._gl.vec.FV().NumPy()[:] = (
-                left if len(left) == space.space.ndof else space.full(left)
-            )
-            cf = self._gl * self._gf
-        return complex(
-            pair.weight * ngs.Integrate(factor * cf, space.mesh, order=2 * space.order)
-        )
+        if pair.left is None:
+            return complex(pair.weight * (self._pair_vector @ right))
+        left = np.asarray(pair.left)
+        left = left if len(left) == space.space.ndof else space.full(left)
+        return complex(pair.weight * (left @ (self._pair_matrix @ right)))
 
 
 def _hz_chain(space: LineModeSpace, k0: float) -> tuple[np.ndarray, np.ndarray] | None:
