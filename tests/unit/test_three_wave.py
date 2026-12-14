@@ -13,11 +13,13 @@ import dataclasses
 import math
 from pathlib import Path
 
+import designed_section_cases as dc
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants as sc
+from finite_differences import assert_gradient_matches, unit_directions
 from slab2d import write_slab
 
 import gfem
@@ -214,6 +216,96 @@ def test_the_gradient_in_the_tensor_is_exact_by_linearity(guide_mesh, shg):
     # round-off of one overlap
     assert float(grad) == pytest.approx(float(value), rel=1e-12)
     assert float(value) == pytest.approx(float(sh.kappa[0].real), rel=1e-13)
+
+
+# --- a designed section: law-end blends ---------------------------------------------
+
+
+def _law_ends():
+    # the tensor sits on the solid end only; the void end is a law without one,
+    # which counts zero in the overlap (the overlap reads no permittivity)
+    return (
+        gfem.Material(eps_r=dc.LORENTZ_A),
+        gfem.Material(eps_r=dc.LORENTZ_B, second_order_nonlinear_tensor=_d_yyy()),
+    )
+
+
+@pytest.fixture(scope="module")
+def law_shg(guide_mesh):
+    """The pump and harmonic of the solid law end alone, and its figures."""
+    model = guide_model(guide_mesh, _law_ends()[1])
+    pump = mode_of(model, F)
+    harm = mode_of(model, 2 * F)
+    return pump, harm, gfem.second_harmonic(model, pump, harm)
+
+
+@pytest.mark.parametrize(
+    ("scheme", "weight"),
+    [
+        ("linear", lambda rho: rho),
+        ("simp", lambda rho: rho**3.0),
+        ("ramp", lambda rho: rho / (1 + 3.0 * (1 - rho))),
+    ],
+)
+def test_a_law_blend_is_linear_in_the_weight(guide_mesh, law_shg, scheme, weight):
+    pump, harm, want = law_shg
+    n_el = len(guide_mesh.elements("air"))
+    for rho in (0.0, 0.3, 0.8, 1.0):
+        field = gfem.MaterialField.interpolate(
+            jnp.full(n_el, rho), *_law_ends(), scheme=scheme, penalty=3.0
+        )
+        got = gfem.second_harmonic(guide_model(guide_mesh, field), pump, harm)
+        # the modes are held fixed and the overlap reads no permittivity: the
+        # integrand is the solid end's, times the weight, summed in the same
+        # order, so the two differ by a few rounding errors (1e-15 relative);
+        # the gate 1e-12 leaves three orders of margin. At rho = 0 the end
+        # carries no tensor: an exact zero, hence the absolute floor of 1e-30
+        # (the figures are of order 1e-9 at least).
+        np.testing.assert_allclose(
+            got.kappa, weight(rho) * want.kappa, rtol=1e-12, atol=1e-30
+        )
+
+
+#: The mode's backward error, tight so that the differences see the gradient.
+TIGHT = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+
+
+def test_the_second_harmonic_of_a_designed_section_differentiates_in_the_density(
+    guide_mesh,
+):
+    rho = jnp.asarray(dc.random_density(guide_mesh))
+    face = dc.face_elements(guide_mesh)
+    # pump and harmonic above the guide's cutoff, below the ends' resonances
+    pump_f, harm_f = np.array([8e9]), np.array([16e9])
+
+    def kappa(p):
+        field = gfem.MaterialField.interpolate(p, *_law_ends(), scheme="index")
+        model = guide_model(guide_mesh, field)
+        pump = gfem.solve(model, gfem.PortMode("p1", pump_f), options=TIGHT)
+        harm = gfem.solve(model, gfem.PortMode("p1", harm_f), options=TIGHT)
+        return gfem.second_harmonic(model, pump, harm).kappa[0]
+
+    # the modulus does not depend on the modes' phase gauge
+    scale = float(jnp.abs(kappa(rho)))
+    assert scale > 0
+
+    def objective(p):
+        return jnp.abs(kappa(p)) / scale
+
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[face]).max() > 0
+    # elements behind the port's face are read by no mode and no overlap
+    assert np.abs(grad[~face]).max() == 0
+    directions = []
+    for full in unit_directions(np.random.default_rng(3), rho.shape, 3):
+        on_face = full * face
+        directions.append(on_face / np.linalg.norm(on_face))
+    # a fourth-order difference at h = 1e-2 over the face's 44 elements: the
+    # truncation h^4 J^(5) / 30 is below 1e-8 J' (J smooth, of order one), the
+    # round-off is the modes' backward error 1e-12 times 1.5 / h, about 2e-10
+    # of J, so about 2e-9 of J'; three fields enter, so the gate is 1e-7, a
+    # decade over that bound.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)
 
 
 # --- refusals ----------------------------------------------------------------------

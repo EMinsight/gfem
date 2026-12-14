@@ -600,8 +600,8 @@ def check_static(model: Model) -> None:
 #: The remedy of every refusal of a law blend.
 _DRIVEN_ONLY = (
     "a metal-dielectric blend (MaterialField.interpolate with a permittivity "
-    "law) is supported by the driven problem only (gfem.Driven, uniform or "
-    "adaptive sweep)"
+    "law) is supported by the driven problem (gfem.Driven, uniform or "
+    "adaptive sweep) and the port mode problem (gfem.PortMode) only"
 )
 
 
@@ -622,9 +622,10 @@ def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
     """Raise if the model has a law blend: ``where`` does not support one.
 
     A density blend with a permittivity-law end is solved by
-    `gfem.Driven`, on the uniform and the adaptive sweep, only: its cross
-    piece's square root has branch cuts in complex omega (eigenmode), and the
-    port mode problem, the estimators and the energies do not read it.
+    `gfem.Driven`, on the uniform and the adaptive sweep, and by the port mode
+    problem (at real frequency only: it reads the cross piece's square root
+    along the real axis): its branch cuts in complex omega refuse the
+    eigenmode problem, and the estimators and the energies do not read it.
     ``where`` names the caller in the message (``"the Eigenmode problem"``,
     ``"error_estimate"``); with ``static`` a `Drude` end is named first,
     since it has no static permittivity at all.
@@ -648,7 +649,8 @@ def refuse_blends(model: Model, where: str, *, static: bool = False) -> None:
     if ends.pixels is not None:
         raise NotImplementedError(
             f"Region {region!r} holds a layer-grid design of a 2D model, which "
-            f"{where} does not support: it is solved by gfem.Driven only."
+            f"{where} does not support: it is solved by gfem.Driven and, "
+            "beside a line port, gfem.PortMode only."
         )
     raise NotImplementedError(
         f"Region {region!r} holds a density blend with a permittivity-law end, "

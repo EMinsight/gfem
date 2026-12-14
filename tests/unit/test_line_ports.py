@@ -292,3 +292,64 @@ def test_an_ez_pec_edges_mode_vanishes_where_the_2d_field_stays_free(mesh):
     # passive (the 2D field's other modes take some power) and reciprocal
     assert ((np.abs(s) ** 2).sum(axis=0) <= 1 + 1e-9).all()
     assert s[0, 1] == pytest.approx(s[1, 0], abs=1e-9)
+
+
+def _blend_line(mesh, rho, plasma=20e9):
+    # a law end: a blend of two constants is a plain per-element permittivity
+    solid = gfem.Material(
+        eps_r=gfem.PermittivityLaw(
+            eps_inf=1.0, terms=[gfem.Drude(plasma_frequency=plasma, damping=1e9)]
+        )
+    )
+    field = gfem.MaterialField.interpolate(
+        jnp.asarray(rho), gfem.Material(eps_r=EPS), solid, scheme="linear"
+    )
+    return line(mesh, material=field)
+
+
+def _layer_blend_line(mesh, pixels):
+    from gfem import design
+
+    grid = design.LayerGrid(mesh, "feed", pitch=1e-3)
+    pixels = np.asarray(pixels(grid.shape), float)
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(jnp.asarray(pixels)),
+        gfem.Material(eps_r=EPS),
+        gfem.Material(eps_r=9.0),
+        scheme="linear",
+    )
+    return line(mesh, material=field)
+
+
+@pytest.mark.filterwarnings("ignore:LayerGrid:UserWarning")
+def test_the_line_section_key_changes_with_a_blend_density_or_a_pixel(mesh):
+    def key(model):
+        return port_section_key(model, model.ports[0])
+
+    n = len(mesh.elements("feed"))
+    rho = np.full(n, 0.4)
+    base = key(_blend_line(mesh, rho))
+    assert base == key(_blend_line(mesh, rho.copy()))
+    # the line's neighbours only: a change at one element beside it, then an
+    # element away from it (the last one is not beside the line x = 0)
+    cells = np.asarray(mesh.nodes)[mesh.volume_elements[mesh.elements("feed")]][..., 0]
+    near = int(np.argmin(cells.mean(axis=1)))
+    far = int(np.argmax(cells.mean(axis=1)))
+    moved = rho.copy()
+    moved[near] = np.nextafter(0.4, 1.0)  # one ulp: exact bytes are hashed
+    assert key(_blend_line(mesh, moved)) != base
+    off = rho.copy()
+    off[far] = 0.9
+    assert key(_blend_line(mesh, off)) == base
+    # the ends
+    assert key(_blend_line(mesh, rho, plasma=21e9)) != base
+    # a layer grid: any pixel is another design
+    flat = key(_layer_blend_line(mesh, lambda shape: np.full(shape, 0.5)))
+    assert flat == key(_layer_blend_line(mesh, lambda shape: np.full(shape, 0.5)))
+
+    def one_pixel(shape):
+        pixels = np.full(shape, 0.5)
+        pixels[-1, -1] = 0.6
+        return pixels
+
+    assert key(_layer_blend_line(mesh, one_pixel)) != flat

@@ -19,7 +19,10 @@ end adds the point term with :math:`Y = \sqrt{\varepsilon_r/\mu_r}` (Ez) or
 The pencil is affine as `gfem._engine.port_mode.Pencil`: matrices times 1,
 :math:`-k_0^2`, :math:`ik_0`, then further scalars. In Ez the conductivity
 :math:`-i\sigma/(\omega\varepsilon_0)` enters the :math:`ik_0` piece and a
-law's susceptibility its own :math:`-k_0^2\chi(\omega)` piece. In Hz the
+law's susceptibility its own :math:`-k_0^2\chi(\omega)` piece, as a law
+blend's high-frequency limit sits in the mass and each susceptibility part of
+its density in a piece of its own, the part's coefficient per segment times
+:math:`-k_0^2X_p(\omega)`. In Hz the
 weight :math:`w` itself depends on the frequency where the permittivity does
 (conductivity or a law): each such group of segments gets the pieces
 :math:`\int u'v'` (in ``A``) and :math:`\int uv` (in ``B``) with the scalar
@@ -40,9 +43,11 @@ import numpy as np
 import scipy.constants
 import scipy.sparse as sp
 
+from gfem._engine import points as grid_points
 from gfem._engine import quadrature
-from gfem._engine.dispersion import susceptibility
+from gfem._engine.dispersion import BlendRegion, blend_mass, blend_parts, susceptibility
 from gfem._engine.port_mode import (
+    BlendPartScalar,
     LawEdgeScalar,
     LawScalar,
     Pencil,
@@ -55,7 +60,7 @@ from gfem._engine.port_mode import (
 from gfem._engine.runtime import serial_spaces
 from gfem._engine.taylor import Taylor
 from gfem._linalg.base import free_mask
-from gfem._line_section import LineSection
+from gfem._line_section import LineSection, _has_law
 from gfem._port_section import PortSection
 from gfem.problems import Polarization
 
@@ -87,6 +92,89 @@ def mode_space(
             )
         return LineModeSpace(section, order, polarization)
     return PortModeSpace(section, order)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class GridPoints:
+    r"""A layer grid's quadrature points on the line.
+
+    Attributes:
+        region: The region's name.
+        ends: The blend's ends.
+        dofs: The points as degrees of freedom of the rule space, element by
+            element in rule order.
+        rho: The density :math:`\rho_q` at each point.
+        law: Whether an end is a permittivity law.
+        index: ``(points, 4)`` the pixels the bilinear map reads at each point.
+        weight: ``(points, 4)`` their weights, so that
+            :math:`\rho_q = \sum_k w_{qk}\rho_{i_{qk}}`.
+        n_pixels: The grid's pixel count.
+    """
+
+    region: str
+    ends: Any
+    dofs: np.ndarray
+    rho: np.ndarray
+    law: bool
+    index: np.ndarray
+    weight: np.ndarray
+    n_pixels: int
+
+    def to_pixels(self, per_point: np.ndarray) -> np.ndarray:
+        r"""The pixel cotangents :math:`P^\mathsf{T} c` of per-point ones."""
+        per_point = np.asarray(per_point)
+        out = np.zeros(self.n_pixels, dtype=per_point.dtype)
+        np.add.at(out, self.index.ravel(), (per_point[:, None] * self.weight).ravel())
+        return out
+
+    def permittivity_slope(self) -> np.ndarray:
+        r"""The slope :math:`\mathrm{d}\varepsilon_r/\mathrm{d}\rho` of the limit."""
+        if self.law:
+            br = BlendRegion(
+                self.region, self.ends, np.ones(len(self.rho), bool), self.rho
+            )
+            return blend_mass(br)[1].astype(complex)
+        return grid_points.constant_permittivity(self.ends, self.rho)[1]
+
+    def parts(self) -> list:
+        r"""The law ends' susceptibility parts (:math:`c_p`, :math:`\mathrm{d}c_p`)."""
+        return self.permittivity()[1]
+
+    def other_slope(self, name: str, default: float) -> np.ndarray:
+        r""":math:`\mathrm{d}p/\mathrm{d}\rho` of property ``name`` at the points."""
+        return grid_points.other(self.ends, name, self.rho, default)[1]
+
+    def permittivity(self) -> tuple[np.ndarray, list]:
+        """The permittivity at the points (a law end: its limit) and its parts."""
+        if self.law:
+            br = BlendRegion(
+                self.region, self.ends, np.ones(len(self.rho), bool), self.rho
+            )
+            return blend_mass(br)[0].astype(complex), blend_parts(br)
+        return grid_points.constant_permittivity(self.ends, self.rho)[0], []
+
+    def other(self, name: str, default: float) -> np.ndarray:
+        """Property ``name`` of the blend at the points."""
+        return grid_points.other(self.ends, name, self.rho, default)[0]
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class GridSlopes:
+    r"""The derivatives of a grid's coefficients by its density, at its points.
+
+    Attributes:
+        w: :math:`\mathrm{d}w/\mathrm{d}\rho` of the weight (:math:`\mu_r^{-1}`
+            in Ez, :math:`\varepsilon_r^{-1}` in Hz).
+        mass: The mass coefficient's (:math:`\varepsilon_r` or :math:`\mu_r`).
+        sigma: The Ez conductivity piece's; zero in Hz.
+        parts: By part name, :math:`\mathrm{d}c_p/\mathrm{d}\rho` of a law
+            end's susceptibility parts.
+    """
+
+    w: np.ndarray
+    mass: np.ndarray
+    sigma: np.ndarray
+    parts: dict[str, np.ndarray]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -150,6 +238,41 @@ class LineModeSpace:
         """Build the mesh and space and assemble the pencil."""
         if polarization not in _POLARIZATION:
             raise ValueError(f"Unknown polarization {polarization!r}.")
+        if polarization == "Hz" and section.blends:
+            raise NotImplementedError(
+                f"WavePort {section.port.name!r}: region {section.blends[0][0]!r} "
+                "beside the port's line is a density blend with a "
+                "permittivity-law end, so its permittivity depends on the "
+                "frequency element by element, which an Hz line port does not "
+                "take (the Hz mode reads the inverse permittivity, which the "
+                "blend does not make affine). Give the region a gfem.Material, "
+                'or solve the Ez polarization (PortMode(..., polarization="Ez")).'
+            )
+        if polarization == "Hz" and section.law_grids:
+            region = section.grids[section.law_grids[0]][0]
+            raise NotImplementedError(
+                f"WavePort {section.port.name!r}: region {region!r} beside the "
+                "port's line is a layer-grid design with a permittivity-law end, "
+                "so its permittivity depends on the frequency point by point, "
+                "which an Hz line port does not take (the Hz mode reads the "
+                "inverse permittivity, which the blend does not make affine). "
+                "Give the region constant ends, or solve the Ez polarization "
+                '(PortMode(..., polarization="Ez")).'
+            )
+        if polarization == "Hz":
+            for g, (region, _field) in enumerate(section.grids):
+                ends = section.grid_ends(g)
+                if any(n == "conductivity" and (a or b) for n, a, b in ends.others):
+                    raise NotImplementedError(
+                        f"WavePort {section.port.name!r}: region {region!r} beside "
+                        "the port's line is a layer-grid design with a "
+                        "conductivity, so its permittivity depends on the "
+                        "frequency point by point, which an Hz line port does not "
+                        "take (the Hz mode reads the inverse permittivity, which "
+                        "the conductivity does not make affine). Give the region "
+                        "a gfem.Material, or solve the Ez polarization "
+                        '(PortMode(..., polarization="Ez")).'
+                    )
         self.section = section
         self.order = order
         self.polarization = polarization
@@ -163,6 +286,9 @@ class LineModeSpace:
                 self.mesh, order=order, complex=True, dirichlet="essential"
             )
         self.free = np.flatnonzero(free_mask(self.space.FreeDofs(), self.space.ndof))
+        self._points = self._grid_points()
+        self._blend_slot: dict[tuple[int, str], int] = {}
+        self._grid_slot: dict[tuple[int, str], int] = {}
         self.pencil, self._b_weights, self._b_values = self._assemble()
 
     def __reduce__(
@@ -172,6 +298,149 @@ class LineModeSpace:
         return (LineModeSpace, (self.section, self.order, self.polarization))
 
     # --- assembly -------------------------------------------------------------
+
+    def _grid_points(self) -> list[GridPoints]:
+        r"""The quadrature points of each layer grid, and its density there.
+
+        The rule is the pinned one of degree :math:`2p`, whose points are the
+        degrees of freedom of an ``IntegrationRuleSpace`` of order :math:`p`:
+        a coefficient on it assembles as the analytic one would. The density
+        is the bilinear map of the pixels at the points (metres).
+        """
+        s = self.section
+        self._rule_space = None
+        self._per_cell = 1
+        if not s.grids:
+            return []
+        from gfem.design import _bilinear  # lazy: no design at import
+
+        n_el = len(self.element_segment)
+        irs = ngs.comp.IntegrationRuleSpace(self.mesh, order=self.order, complex=False)
+        self._rule_space = ngs.comp.IntegrationRuleSpace(
+            self.mesh, order=self.order, complex=True
+        )
+        self._per_cell = irs.ndof // n_el
+        n_rule = len(
+            ngs.IntegrationRule(ngs.ET.SEGM, quadrature.degree(self.order)).points
+        )
+        if irs.ndof != n_el * n_rule:  # pragma: no cover - guards NGSolve's layout
+            raise RuntimeError(
+                "the rule space does not hold one degree of freedom per point of "
+                f"the pinned rule ({irs.ndof} dofs for {n_el} elements of "
+                f"{n_rule} points)."
+            )
+        gf = ngs.GridFunction(irs)
+        gf.Set(ngs.x)
+        t = np.array(gf.vec.FV().NumPy())
+        out = []
+        for g, (region, field) in enumerate(s.grids):
+            ends = s.grid_ends(g)
+            geometry = ends.pixels
+            assert geometry is not None  # noqa: S101 - a grid holds its geometry
+            elements = np.flatnonzero(
+                np.asarray(s.grid_index)[self.element_segment] == g
+            )
+            dofs = (
+                elements[:, None] * self._per_cell + np.arange(self._per_cell)
+            ).ravel()
+            index, weight = _bilinear(
+                s.to_global(t[dofs]),
+                np.asarray(geometry.origin),
+                geometry.pitch,
+                geometry.shape,
+                geometry.periodic,
+            )
+            pixels = np.asarray(field.blend, dtype=float).ravel()
+            rho = (pixels[index] * weight).sum(axis=1)
+            out.append(
+                GridPoints(
+                    region,
+                    ends,
+                    dofs,
+                    rho,
+                    _has_law(ends),
+                    index,
+                    weight,
+                    pixels.size,
+                )
+            )
+        return out
+
+    def _coefficients(
+        self, grid: GridPoints, *, ez: bool
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """One grid's weight, mass and conductivity coefficients at its points."""
+        eps_q = grid.permittivity()[0]
+        mu_q = np.asarray(grid.other("mu_r", 1.0), complex)
+        if ez:
+            sigma = np.real(grid.other("conductivity", 0.0))
+            return 1 / mu_q, eps_q, Z0 * self.section.scale * sigma
+        return 1 / eps_q, mu_q, np.zeros(len(eps_q))
+
+    def weight_at(self, g: int, rho: np.ndarray) -> np.ndarray:
+        r"""The weight :math:`w` of grid ``g`` where its density is ``rho``.
+
+        For points other than the line's own rule's: the driven Robin term
+        reads the weight at the points of the 2D mesh's boundary rule.
+        """
+        grid = dataclasses.replace(self._points[g], rho=np.asarray(rho, float))
+        return self._coefficients(grid, ez=self.polarization == "Ez")[0]
+
+    def _grid_values(self, *, ez: bool) -> tuple[dict, dict, dict]:
+        r"""The weight, mass and conductivity coefficients at each grid's points.
+
+        Ez: :math:`\mu_r^{-1}`, :math:`\varepsilon_r` (a law end's limit) and
+        :math:`Z_0\sigma` per local unit; Hz: :math:`\varepsilon_r^{-1}` and
+        :math:`\mu_r` (no conductivity).
+        """
+        w_q: dict[int, np.ndarray] = {}
+        m_q: dict[int, np.ndarray] = {}
+        sigma_q: dict[int, np.ndarray] = {}
+        for g, grid in enumerate(self._points):
+            w_q[g], m_q[g], sigma_q[g] = self._coefficients(grid, ez=ez)
+        return w_q, m_q, sigma_q
+
+    @property
+    def grid_points(self) -> list[GridPoints]:
+        """The layer grids' quadrature points, in the section's grid order."""
+        return self._points
+
+    def grid_slopes(self, g: int) -> GridSlopes:
+        r"""The derivatives of grid ``g``'s coefficients by its density, per point."""
+        grid = self._points[g]
+        eps, d_eps = grid.permittivity()[0], grid.permittivity_slope()
+        mu = np.asarray(grid.other("mu_r", 1.0), complex)
+        d_mu = grid.other_slope("mu_r", 0.0)
+        parts = {part.name: np.asarray(part.dc) for part in grid.parts()}
+        if self.polarization == "Ez":
+            sigma = (
+                Z0 * self.section.scale * np.real(grid.other_slope("conductivity", 0.0))
+            )
+            return GridSlopes(-d_mu / mu**2, d_eps, sigma, parts)
+        return GridSlopes(-d_eps / eps**2, d_mu, np.zeros(len(eps)), parts)
+
+    def blend_slot(self, b: int, name: str) -> int:
+        """The pencil slot of susceptibility part ``name`` of law blend ``b``."""
+        return self._blend_slot[b, name]
+
+    def grid_slot(self, g: int, name: str) -> int:
+        """The pencil slot of susceptibility part ``name`` of grid ``g``."""
+        return self._grid_slot[g, name]
+
+    def _cf(self, values: np.ndarray, at_points: dict[int, np.ndarray] | None = None):
+        """A per-segment coefficient, with per-point values on the layer grids.
+
+        ``at_points`` maps a grid's index to its values at its points; a grid
+        left out keeps the segment's value. Without grids, `_p0`.
+        """
+        if self._rule_space is None:
+            return self._p0(values)
+        v = np.repeat(np.asarray(values, complex)[self.element_segment], self._per_cell)
+        for g, vals in (at_points or {}).items():
+            v[self._points[g].dofs] = vals
+        gf = ngs.GridFunction(self._rule_space)
+        gf.vec.FV().NumPy()[:] = v
+        return gf
 
     def _p0(self, values: np.ndarray) -> ngs.CoefficientFunction:
         """A per-segment coefficient (``values`` in section segment order)."""
@@ -200,7 +469,10 @@ class LineModeSpace:
         # Hz: segments whose permittivity depends on the frequency
         groups: dict[tuple, list[int]] = {}
         if not ez:
-            for k in np.flatnonzero((s.sigma > 0) | (index >= 0)):
+            on_grid = (
+                np.asarray(s.grid_index) >= 0 if s.grids else np.zeros(len(s.eps), bool)
+            )
+            for k in np.flatnonzero(((s.sigma > 0) | (index >= 0)) & ~on_grid):
                 key = (complex(s.eps[k]), float(s.sigma[k]), int(index[k]))
                 groups.setdefault(key, []).append(int(k))
         steady = np.ones(len(s.eps))
@@ -210,12 +482,13 @@ class LineModeSpace:
             w, m = 1 / s.mu, s.eps
         else:
             w, m = steady / s.eps, s.mu
+        w_q, m_q, sigma_q = self._grid_values(ez=ez)
         a = [
-            [self._p0(w) * du * dv * dx],
-            [self._p0(m) * u * v * dx],
-            [self._p0(Z0 * s.scale * s.sigma) * u * v * dx] if ez else zero,
+            [self._cf(w, w_q) * du * dv * dx],
+            [self._cf(m, m_q) * u * v * dx],
+            [self._cf(Z0 * s.scale * s.sigma, sigma_q) * u * v * dx] if ez else zero,
         ]
-        b = [self._p0(w), None, None]
+        b = [self._cf(w, w_q), None, None]
         values: list[np.ndarray | None] = [np.asarray(w, complex), None, None]
         points = [None, None, self._end_points(law=False)]
         extra: list[PencilScalar] = []
@@ -244,9 +517,50 @@ class LineModeSpace:
                 values.append(None)
                 points.append(beside)
                 extra.append(self._law_end_theta(g, ez=ez))
+        for add in (self._blend_slots, self._grid_slots):
+            add(a, b, values, points, extra)
         mats_a = tuple(self._matrix(f, p) for f, p in zip(a, points, strict=True))
         mats_b = tuple(self._matrix([] if c is None else [c * u * v * dx]) for c in b)
         return Pencil(a=mats_a, b=mats_b, extra=tuple(extra)), b, values
+
+    def _blend_slots(self, a, b, values, points, extra) -> None:
+        """Append one ``A`` piece per susceptibility part of each law blend.
+
+        After every law slot. The part's coefficient per segment multiplies the
+        mass form; the piece has no ``B`` weight.
+        """
+        s = self.section
+        u, v = self.space.TnT()
+        dx = self._dx()
+        for g, parts in enumerate(s.blend_parts):
+            ends = s.blends[g][1]
+            for part in parts:
+                self._blend_slot[g, part.name] = len(a)
+                a.append([self._cf(part.c) * u * v * dx])
+                b.append(None)
+                values.append(None)
+                points.append(None)
+                extra.append(BlendPartScalar(ends, part, s.scale))
+
+    def _grid_slots(self, a, b, values, points, extra) -> None:
+        """Append one ``A`` piece per susceptibility part of each law-end grid.
+
+        As `_blend_slots`, with the part's coefficient at the grid's points.
+        """
+        s = self.section
+        u, v = self.space.TnT()
+        dx = self._dx()
+        zero = np.zeros(len(s.eps))
+        for g, grid in enumerate(self._points):
+            if not grid.law:
+                continue
+            for part in grid.permittivity()[1]:
+                self._grid_slot[g, part.name] = len(a)
+                a.append([self._cf(zero, {g: part.c}) * u * v * dx])
+                b.append(None)
+                values.append(None)
+                points.append(None)
+                extra.append(BlendPartScalar(grid.ends, part, s.scale))
 
     def _end_points(self, law: int | bool) -> sp.csr_matrix | None:
         """Absorbing ends' point terms: off the laws (``False``) or beside law ``g``.
@@ -348,8 +662,32 @@ class LineModeSpace:
 
         The line's :math:`w` is :math:`\sum_j \theta_j(\omega) w_j`, the
         scalars `weights` gives.
+
+        Raises:
+            NotImplementedError: The section holds a layer grid, whose weight
+                varies within a segment: a reader of the weight per segment
+                (the cascade's field gauge) cannot take it. The driven Robin
+                term reads `segment_weights` and `weight_at`.
         """
+        if self.section.grids:
+            raise NotImplementedError(
+                f"WavePort {self.section.port.name!r}: the line's weight per "
+                "segment is read by the cascade's field gauge, which does not "
+                "take a layer-grid design beside the line port."
+            )
         return [self._b_values[j] for j in self._b_slots]
+
+    def segment_weights(self) -> list[np.ndarray]:
+        r"""`weight_values` with zero on a layer grid's segments.
+
+        There the first slot's weight is :math:`w(\rho_q)` at points
+        (`weight_at`).
+        """
+        values = [np.array(v) for v in (self._b_values[j] for j in self._b_slots)]
+        for g, _ in enumerate(self.section.grids):
+            for v in values:
+                v[np.asarray(self.section.grid_index) == g] = 0.0
+        return values
 
     def weights(self, omega: np.ndarray) -> np.ndarray:
         """``(n_freq, n_slots)``: each ``B`` slot's scalar at ``omega`` (rad/s)."""

@@ -321,8 +321,7 @@ clearance 1.5 um: gamma 177.04 /(W m)
   simulation adds to $\gamma_\mathrm{NL}$ from here.
 - **Loss.** Lossy and leaky sections run, valid while the attenuation is far
   below the phase constant.
-- **2D.** A line port gives the slab's value in 1/W; the Hz polarization and a
-  `Blend.pixels` density carrying a Kerr property are refused.
+- **2D.** A line port gives the slab's value in 1/W; the Hz polarization is refused.
 - **Gradients.** $\gamma_\mathrm{NL}$ differentiates with respect to the
   materials and to the node coordinates of a planar port (a width, a height).
   Line ports, the three-wave and photon-pair overlaps and `jax.jit` over the

@@ -2913,6 +2913,57 @@ class Blend:
         )
 
 
+def _blend_weight(ends: Blend, rho: jax.Array) -> jax.Array:
+    r"""The weight :math:`w(\rho)` of a blend, traceable in the density.
+
+    :math:`\rho` itself under ``"index"``, where the other properties blend
+    linearly in it.
+    """
+    if ends.scheme == "index":
+        return rho
+    return _SCHEMES[ends.scheme](rho, ends.penalty)
+
+
+def _end_permittivity(
+    end: PermittivityLaw | complex, frequency: jax.Array
+) -> jax.Array:
+    """One end of a blend at each frequency: its law, or its constant value."""
+    if isinstance(end, PermittivityLaw):
+        return jnp.asarray(end(frequency))
+    return jnp.full(frequency.shape, complex(end))
+
+
+def _blend_permittivity(ends: Blend, rho: jax.Array, frequency: Any) -> jax.Array:
+    r"""The relative permittivity of a blend at each frequency and density.
+
+    Each end is evaluated once per frequency; then
+    :math:`\varepsilon_a + w(\rho)(\varepsilon_b - \varepsilon_a)`, or
+    :math:`((1-\rho)N_a + \rho N_b)^2` under ``"index"``, with
+    :math:`N = \sqrt{\varepsilon}` on the branch :math:`\mathrm{Im}\,N \le 0`.
+    The density may be traced; the ends are fixed. It is the closed form of
+    what the driven operator assembles from its frequency pieces, which
+    cannot take a traced density.
+
+    Args:
+        ends: The fixed ends and scheme.
+        rho: The density, shape ``(n,)``.
+        frequency: The frequencies in Hz, shape ``(m,)``.
+
+    Returns:
+        Complex, shape ``(m, n)``.
+    """
+    f = jnp.asarray(frequency, dtype=float)
+    rho = jnp.asarray(rho)[None, :]
+    a = _end_permittivity(ends.void, f)[:, None]
+    b = _end_permittivity(ends.solid, f)[:, None]
+    if ends.scheme == "index":
+        na, nb = jnp.sqrt(a), jnp.sqrt(b)
+        na = jnp.where(jnp.imag(na) > 0, -na, na)
+        nb = jnp.where(jnp.imag(nb) > 0, -nb, nb)
+        return ((1 - rho) * na + rho * nb) ** 2
+    return a + _blend_weight(ends, rho) * (b - a)
+
+
 def _blend_end(material: Material, which: str) -> PermittivityLaw | complex:
     """One end of a blend: its law, or its constant lossy permittivity.
 
@@ -3532,10 +3583,13 @@ class MaterialField:
         then holds the density as its leaf `blend` and the two ends as fixed
         data (`blend_ends`); its permittivity follows the scheme at every
         frequency. Such a blend is solved by the driven problem on the
-        uniform and the adaptive sweep; the eigenmode and port mode
-        problems and an `Absorbing` or wave port face on the region raise,
-        and so does the electrostatic problem (a `Drude` end has no static
-        permittivity). The ends' law parameters are not design inputs.
+        uniform and the adaptive sweep, and by the port mode problem, which
+        reads it on a wave port's face (also a driven problem's wave port):
+        there every element needs :math:`\mathrm{Re}\,\varepsilon > 0`, an
+        end's lossless pole is refused, and no `Absorbing` edge may lie
+        beside it. The eigenmode problem, an `Absorbing` face on the region
+        and the electrostatic problem (a `Drude` end has no static
+        permittivity) raise. The ends' law parameters are not design inputs.
 
         Warning:
             Under ``"index"`` an intermediate density between a dielectric
@@ -3559,7 +3613,11 @@ class MaterialField:
         (``grid.to_elements(rho)``): the field keeps the pixels as its leaf
         `blend`, with `blend_ends` holding the ends, the scheme and the grid's
         geometry, and a solve applies the scheme at each of its quadrature
-        points. Its ends are isotropic.
+        points. Its ends are isotropic. The port mode problem reads it beside
+        a line port too, at the line's own quadrature points: both
+        polarizations for constant ends, Ez only for a law end (whose
+        samples need :math:`\mathrm{Re}\,\varepsilon > 0` and no lossless
+        pole, as on a face). An absorbing end of the line on the grid raises.
 
         The `electro_optic_tensor` blends linearly by the scheme's weight
         (:math:`w = \rho` for ``"index"``), an end without one counting as

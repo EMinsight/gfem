@@ -19,7 +19,11 @@ the line is on the 1D mesh of its segments:
   :math:`w`, so in Hz they carry the permittivity.
 - `line_integrated` maps the segment cotangents to the owner triangles of the
   2D operator's ``stiffness``, ``mass``, ``conductivity`` and ``absorbing``
-  terms (`gfem._engine.sensitivity.Integrated`).
+  terms and, for a law blend, its ``blend {region} {part}`` terms
+  (`gfem._engine.sensitivity.Integrated`).
+- `line_pixels` maps the per-point density cotangents of a layer grid beside
+  the line to its pixels: the explicit input
+  ``("material", region, "blend")``.
 
 The convention is :math:`\mathrm{d}L = \operatorname{Re}\sum \bar c\,
 \mathrm{d}c`, plain (not conjugated) cotangents.
@@ -50,6 +54,7 @@ __all__ = [
     "full_line_reduction",
     "line_integrated",
     "line_normalize_vjp",
+    "line_pixels",
 ]
 
 
@@ -88,23 +93,55 @@ class LineCotangents:
             :math:`\eta_0 s\sigma`; zero in Hz.
         admittance: ``(2,)`` of the admittance :math:`Y` of each end (zero off
             an absorbing end).
+        blend: By ``(blend, part)`` (an entry of ``section.blends`` and a
+            susceptibility part name of it): ``(n_seg,)`` the cotangent of the
+            part's coefficient :math:`c_p` on each segment, zero off the
+            blend's region. Ez only.
+        grids: By grid (an entry of ``section.grids``), the cotangent of the
+            density :math:`\rho_q` at each of the grid's quadrature points
+            (`LineModeSpace.grid_points`), the segments' coefficients read
+            there (the weight, the mass, the conductivity piece and each law
+            end's parts) chained to the density.
     """
 
     w: np.ndarray
     mass: np.ndarray
     sigma: np.ndarray
     admittance: np.ndarray
+    blend: dict[tuple[int, str], np.ndarray] = dataclasses.field(default_factory=dict)
+    grids: dict[int, np.ndarray] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def zeros(cls, space: LineModeSpace) -> LineCotangents:
         """All cotangents zero, in the shapes of the line's section."""
         n = len(space.section.eps)
-        return cls(*(np.zeros(k, complex) for k in (n, n, n, 2)))
+        blend = {
+            (b, part.name): np.zeros(n, complex)
+            for b, parts in enumerate(space.section.blend_parts)
+            for part in parts
+        }
+        return cls(
+            w=np.zeros(n, complex),
+            mass=np.zeros(n, complex),
+            sigma=np.zeros(n, complex),
+            admittance=np.zeros(2, complex),
+            blend=blend,
+            grids={
+                g: np.zeros(len(grid.dofs), complex)
+                for g, grid in enumerate(space.grid_points)
+            },
+        )
 
     def add(self, other: LineCotangents) -> None:
         """Add ``other`` in place."""
-        for f in dataclasses.fields(self):
-            getattr(self, f.name).__iadd__(getattr(other, f.name))
+        self.w += other.w
+        self.mass += other.mass
+        self.sigma += other.sigma
+        self.admittance += other.admittance
+        for key, value in other.blend.items():
+            self.blend[key] += value
+        for g, value in other.grids.items():
+            self.grids[g] += value
 
 
 class LineKernel:
@@ -160,6 +197,56 @@ class LineKernel:
             return self._per_segment(ngs.grad(left_cf) * ngs.grad(r))
         return self._per_segment(left_cf * r)
 
+    def _point_products(
+        self, left: np.ndarray | None, right: np.ndarray, *, gradient: bool = False
+    ) -> np.ndarray:
+        r"""Per rule point, the weighted integrand of `_products`, on every point.
+
+        The rule space's test function gives each point its weight times the
+        integrand there, so a grid's entries (`GridPoints.dofs`) are the
+        :math:`\int` of the product over that point's share of the segment.
+        """
+        space = self.space
+        r = self._load(self._gf, right)
+        if left is None:
+            integrand = r
+        else:
+            left_cf = self._load(self._gl, left)
+            integrand = ngs.grad(left_cf) * ngs.grad(r) if gradient else left_cf * r
+        rule = space._rule_space  # noqa: SLF001
+        assert rule is not None  # noqa: S101 - a grid built it
+        form = ngs.LinearForm(rule)
+        form += integrand * rule.TestFunction() * space._dx()  # noqa: SLF001
+        form.Assemble()
+        return np.array(form.vec.FV().NumPy())
+
+    def _grid_cotangents(
+        self,
+        out: LineCotangents,
+        stiff: np.ndarray,
+        mass: np.ndarray,
+        lam: complex,
+    ) -> None:
+        r"""Add the density cotangents of :math:`q^T(\mathrm{d}A-\lambda\mathrm{d}B)x`.
+
+        ``stiff`` and ``mass`` are the pair's `_point_products` of the
+        derivatives and of the values. Each grid point carries the slopes of
+        its coefficients times the pencil's scalars.
+        """
+        space = self.space
+        theta = self.theta
+        ez = space.polarization == "Ez"
+        for g, grid in enumerate(space.grid_points):
+            slopes = space.grid_slopes(g)
+            at_stiff, at_mass = stiff[grid.dofs], mass[grid.dofs]
+            total = theta[0] * slopes.w * (at_stiff - lam * at_mass)
+            total = total + theta[1] * slopes.mass * at_mass
+            if ez:
+                total = total + theta[2] * slopes.sigma * at_mass
+            for name, dc in slopes.parts.items():
+                total = total + theta[space.grid_slot(g, name)] * dc * at_mass
+            out.grids[g] += total
+
     # --- the pencil's items ------------------------------------------------------
 
     def cotangents(
@@ -176,13 +263,29 @@ class LineKernel:
         out = LineCotangents.zeros(space)
         theta = self.theta
         ez = space.polarization == "Ez"
+        index = space.section.blend_index
+        slots = {
+            (b, part.name): space.blend_slot(b, part.name)
+            for b, parts in enumerate(space.section.blend_parts)
+            for part in parts
+        }
         for q, x, lam in pairs:
             stiff = self._products(q, x, gradient=True)
             mass = self._products(q, x)
+            if space.grid_points:
+                self._grid_cotangents(
+                    out,
+                    self._point_products(q, x, gradient=True),
+                    self._point_products(q, x),
+                    lam,
+                )
             out.w += theta[0] * (stiff - lam * mass)
             out.mass += theta[1] * mass
             if ez:
                 out.sigma += theta[2] * mass
+            for (b, name), slot in slots.items():
+                # the part's coefficient is a mass coefficient of its segments
+                out.blend[b, name] += theta[slot] * np.where(index == b, mass, 0.0)
             for e, pos in self._ends:
                 out.admittance[e] += theta[2] * q[pos] * x[pos]
         return out
@@ -192,6 +295,11 @@ class LineKernel:
         out = LineCotangents.zeros(self.space)
         for pair in pairs:
             out.w += pair.weight * self._products(pair.left, pair.right)
+            if self.space.grid_points:
+                at = self._point_products(pair.left, pair.right)
+                for g, grid in enumerate(self.space.grid_points):
+                    slopes = self.space.grid_slopes(g)
+                    out.grids[g] += pair.weight * slopes.w * at[grid.dofs]
         return out
 
 
@@ -217,7 +325,10 @@ def line_integrated(
     ``stiffness`` takes the weight's, ``mass`` the mass coefficient's (a law
     segment has none: its permittivity goes through the law), ``conductivity``
     the Ez piece's and ``absorbing`` the ends' admittances, each added to the
-    area element behind its segment.
+    area element behind its segment. A law blend's segment keeps its mass
+    coefficient (the high-frequency limit, which the driven operator's mass
+    derivative chains to the density) and adds one ``blend {region} {part}``
+    entry per susceptibility part.
     """
     cells = section.cells
     if cells is None:  # pragma: no cover - built by line_section
@@ -225,6 +336,17 @@ def line_integrated(
     mass = cot.mass
     if section.law_index is not None:
         mass = np.where(np.asarray(section.law_index) >= 0, 0.0, mass)
+    # a layer grid's coefficients are read per point (`line_pixels`): the
+    # segment's envelope is no element's coefficient
+    flat = np.asarray(section.grid_index) < 0 if section.grids else None
+    if flat is not None:
+        mass = np.where(flat, mass, 0.0)
+        cot = dataclasses.replace(
+            cot,
+            w=np.where(flat, cot.w, 0.0),
+            sigma=np.where(flat, cot.sigma, 0.0),
+            blend={k: np.where(flat, v, 0.0) for k, v in cot.blend.items()},
+        )
     values = {
         name: np.zeros(n_elements, complex)
         for name in ("stiffness", "mass", "conductivity", "absorbing")
@@ -233,7 +355,25 @@ def line_integrated(
     np.add.at(values["mass"], cells, mass)
     np.add.at(values["conductivity"], cells, cot.sigma)
     np.add.at(values["absorbing"], cells[section.end_segments], cot.admittance)
+    for (b, name), c in cot.blend.items():
+        piece = np.zeros(n_elements, complex)
+        np.add.at(piece, cells, c)
+        values[f"blend {section.blends[b][0]} {name}"] = piece
     return Integrated(values=values)
+
+
+def line_pixels(space: LineModeSpace, cot: LineCotangents) -> dict[tuple, np.ndarray]:
+    r"""The cotangents of the layer grids' pixels, by input kind.
+
+    Each grid's per-point cotangents of the density go back to its pixels by
+    the transpose of the bilinear map :math:`P^\mathsf{T}`: ``(ny * nx,)`` by
+    ``("material", region, "blend")``, as the 2D driven solve's point pass
+    returns them.
+    """
+    return {
+        ("material", grid.region, "blend"): grid.to_pixels(cot.grids[g])
+        for g, grid in enumerate(space.grid_points)
+    }
 
 
 # --- the normalization -------------------------------------------------------------

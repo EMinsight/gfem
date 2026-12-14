@@ -11,12 +11,14 @@ import dataclasses
 import math
 from pathlib import Path
 
+import designed_section_cases as dc
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
 import scipy.constants as sc
+from finite_differences import assert_gradient_matches, unit_directions
 from slab2d import write_slab
 
 import gfem
@@ -426,6 +428,29 @@ def test_the_line_columns_are_the_field_at_the_rule_points(slab, raised):
     assert cols.measure.sum() == pytest.approx(length, rel=1e-12, abs=0)
 
 
+@pytest.mark.parametrize("raised", [0, 2])
+def test_the_line_columns_have_their_points_in_metres(slab, raised):
+    _, mode = slab
+    space = mode.e_field._space
+    cols = kerr._columns(space, raised)
+    section = space.section
+    assert cols.line_points is not None
+    assert cols.line_points.shape == (*cols.measure.shape, 2)
+    # the same points as the rule mapped by NGSolve itself: both are
+    # (origin + s t) scale of the same s, a few ulp of 1e-6 m, so the gate is 1e-13
+    # of the line's length
+    length = np.ptp(section.points) * section.scale
+    np.testing.assert_allclose(
+        cols.line_points, _rule_points(space, raised), rtol=0, atol=1e-13 * length
+    )
+    # and each point lies on its own segment: the along-line coordinate is
+    # between the segment's ends (the weights sum to its length)
+    along = (cols.line_points / section.scale - section.origin) @ section.frame[0]
+    ends = np.asarray(section.points)[np.asarray(section.segments)]
+    assert (along >= ends.min(axis=1)[:, None] - 1e-12 * length).all()
+    assert (along <= ends.max(axis=1)[:, None] + 1e-12 * length).all()
+
+
 def test_an_ez_line_port_gives_its_slab_value_per_watt(slab):
     model, mode = slab
     kn = gfem.kerr_nonlinearity(model, mode)
@@ -434,6 +459,194 @@ def test_an_ez_line_port_gives_its_slab_value_per_watt(slab):
     # the order of magnitude of a 220 nm silicon slab TE0: 1e-4 1/W, and the
     # exact closed form is the verification tier's
     assert 5e-5 < g.real < 2e-4
+
+
+# --- a law-end blend: the permittivity is read in closed form -----------------------
+
+
+def _blend_end(eps):
+    return gfem.Material(eps_r=eps, nonlinear_index=N2, two_photon_absorption=TPA)
+
+
+def _blend_model(mesh, rho, scheme="linear"):
+    # the mode is solved on a constant model and held fixed: the overlap reads
+    # the blend's section, which the mode does not see
+    field = gfem.MaterialField.interpolate(
+        rho, _blend_end(LORENTZ), _blend_end(N**2), scheme=scheme
+    )
+    assert field.eps_r is None
+    return guide_model(mesh, field)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "index"])
+@pytest.mark.parametrize("end", [0.0, 1.0])
+def test_a_law_blend_at_an_end_density_is_its_end_material(guide_mesh, end, scheme):
+    n_el = len(guide_mesh.elements("air"))
+    model = guide_model(guide_mesh, _blend_end(N**2 if end else LORENTZ))
+    mode = mode_of(model, [F])
+    want = gfem.kerr_nonlinearity(model, mode).gamma_nl
+    blend = _blend_model(guide_mesh, jnp.full(n_el, end), scheme)
+    got = gfem.kerr_nonlinearity(blend, mode).gamma_nl
+    # the same mode and quadrature: only the permittivity differs, by the
+    # blend's arithmetic eps_a + 1 (eps_b - eps_a), a few ulp (1e-15
+    # relative) of eps; gamma is linear in n = sqrt(Re eps) per element, so
+    # the gate 1e-12 leaves three orders of margin
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=0)
+
+
+def test_the_direct_density_derivative_of_a_law_blend_matches_differences(guide_mesh):
+    n_el = len(guide_mesh.elements("air"))
+    mode = mode_of(guide_model(guide_mesh, _blend_end(N**2)), [F])
+    rho = jnp.asarray(np.random.default_rng(11).uniform(0.2, 0.8, n_el))
+
+    def gamma(rho):
+        blend = _blend_model(guide_mesh, rho, "index")
+        return jnp.real(gfem.kerr_nonlinearity(blend, mode).gamma_nl[0])
+
+    # no solve is differenced: round-off of the overlap is about 1e-15
+    # relative, so a step of 1e-2 (unit direction, hence about 1e-2/sqrt(n_el)
+    # per element) puts the fourth-order truncation (h^4 J^(5) / 30, J smooth
+    # in eps of order one) and the round-off (1.5e-15 / h) both below 1e-12
+    # of the derivative; the gate is the common 1e-6
+    directions = unit_directions(np.random.default_rng(12), rho.shape, 3)
+    assert_gradient_matches(gamma, rho, directions, step=1e-2)
+
+
+# --- a designed section: the density through the traced mode ---------------------
+
+#: The mode's backward error, tight so that the differences see the gradient.
+TIGHT = dataclasses.replace(dc.OPTIONS, port_mode_tolerance=1e-12)
+DESIGN_F = 10 * dc.GHZ
+
+
+def _designed_ends():
+    # both ends carry the Kerr coefficients, so the overlap reads the blend's
+    # permittivity per element and no end drops out
+    return tuple(
+        gfem.Material(eps_r=law, nonlinear_index=N2, two_photon_absorption=TPA)
+        for law in (dc.LORENTZ_A, dc.LORENTZ_B)
+    )
+
+
+def _designed_solve(mesh, rho, scheme="index"):
+    # the mode is solved on the design itself: the density reaches the
+    # coefficient through the mode and through the overlap's permittivity
+    field = gfem.MaterialField.interpolate(
+        rho, *_designed_ends(), scheme=scheme, penalty=3.0
+    )
+    model = dc.guide_model(field, mesh)
+    return model, gfem.solve(model, gfem.PortMode("p1", [DESIGN_F]), options=TIGHT)
+
+
+@pytest.mark.parametrize("scheme", ["linear", "index"])
+def test_the_kerr_coefficient_of_a_designed_section_differentiates_in_the_density(
+    scheme,
+):
+    mesh = dc.guide_mesh()
+    rho = jnp.asarray(dc.random_density(mesh))
+    face = dc.face_elements(mesh)
+    base = complex(
+        gfem.kerr_nonlinearity(*_designed_solve(mesh, rho, scheme)).gamma_nl[0]
+    )
+    assert base.real > 0
+    assert base.imag > 0
+
+    def objective(p):
+        gamma = gfem.kerr_nonlinearity(*_designed_solve(mesh, p, scheme)).gamma_nl[0]
+        # both parts, each over its value: a sum keeps one real scalar for the
+        # differences
+        return jnp.real(gamma) / base.real + jnp.imag(gamma) / base.imag
+
+    grad = np.asarray(jax.grad(objective)(rho))
+    assert np.abs(grad[face]).max() > 0
+    # the overlap integrates the port's face only: the other elements are read
+    # by neither the mode nor the overlap, an exact zero
+    assert np.abs(grad[~face]).max() == 0
+    directions = []
+    for full in unit_directions(np.random.default_rng(3), rho.shape, 3):
+        on_face = full * face
+        directions.append(on_face / np.linalg.norm(on_face))
+    # as the mode's own density gradient: a fourth-order difference at
+    # h = 1e-2 along a unit direction over the face's 44 elements has a
+    # truncation h^4 J^(5) / 30 below 1e-8 J' (J is smooth, of order one, in
+    # the density) and a round-off of the mode's backward error 1e-12 times
+    # 1.5 / h, about 2e-10 of J, so about 2e-9 of J' (J' is about 1e-1 J). The
+    # overlap adds round-off 1e-15 only, and the quartic carries the field
+    # error up to four times: the gate is 1e-7, a decade over that sum.
+    assert_gradient_matches(objective, rho, directions, step=1e-2, rel=1e-7, grad=grad)
+
+
+def test_the_kerr_coefficient_of_a_layer_grid_line_section_differentiates_in_the_pixels(
+    tmp_path,
+):
+    mesh = dc.slab_mesh(tmp_path)
+    grid = dc.slab_grid(mesh)
+    # both ends carry a Kerr index and the solid absorbs two photons, so that
+    # both parts of gamma depend on the pixels
+    void = gfem.Material(eps_r=2.0, nonlinear_index=2.6e-20, two_photon_absorption=0)
+    solid = gfem.Material(eps_r=12.0, nonlinear_index=6e-18, two_photon_absorption=TPA)
+
+    def gamma(pixels):
+        field = dc.grid_field(mesh, void, solid, lambda _g: pixels, "index")
+        model = dc.slab_model(field, mesh)
+        problem = gfem.PortMode("p1", [dc.SLAB_FREQUENCY], polarization="Ez")
+        mode = gfem.solve(model, problem, options=TIGHT)
+        return gfem.kerr_nonlinearity(model, mode).gamma_nl[0]
+
+    rng = np.random.default_rng(41)
+    pixels = jnp.asarray(rng.uniform(0.2, 0.8, grid.shape))
+    base = complex(gamma(pixels))
+    assert base.real > 0
+    assert base.imag > 0
+
+    def objective(p):
+        value = gamma(p)
+        # both parts, each over its value: a sum keeps one real scalar
+        return jnp.real(value) / base.real + jnp.imag(value) / base.imag
+
+    grad = np.asarray(jax.grad(objective)(pixels))
+    assert np.abs(grad).max() > 0
+    directions = unit_directions(rng, pixels.shape, 3)
+    # a fourth-order difference at h = 2.5e-3 along a unit direction over the
+    # grid's pixels: the truncation h^4 J^(5) / 30 is far below 1e-8 J' (J is
+    # smooth, of order one, and a unit direction moves each pixel by 1e-1 h at
+    # most); the round-off is the mode's backward error 1e-12 times 1.5 / h,
+    # 6e-10 of J, and the quartic overlap carries the field error up to four
+    # times: the gate 1e-7 is a decade over that sum
+    assert_gradient_matches(
+        objective, pixels, directions, step=2.5e-3, rel=1e-7, grad=grad
+    )
+
+
+def test_the_coupling_diagonal_of_a_designed_section_is_the_coefficient():
+    mesh = dc.guide_mesh()
+    model, mode = _designed_solve(mesh, jnp.asarray(dc.random_density(mesh)))
+    kn = complex(gfem.kerr_nonlinearity(model, mode).gamma_nl[0])
+    tensor = np.asarray(gfem.kerr_coupling(model, [mode, mode]).gamma_nl)
+    # every entry sums the same per-element terms as the diagonal, in another
+    # order, as for the doubled mode of the homogeneous fill: 1e-13 relative
+    np.testing.assert_allclose(tensor, kn, rtol=1e-13, atol=0)
+
+
+def test_an_ez_line_port_reads_a_law_blend(tmp_path):
+    slab = dc.slab_mesh(tmp_path)
+    ends = tuple(
+        gfem.Material(eps_r=law, nonlinear_index=6e-18)
+        for law in (dc.SLAB_A, dc.SLAB_B)
+    )
+    field = dc.blend(dc.uniform_in(slab, "core", 1.0), *ends, scheme="index")
+    frequency = [dc.SLAB_FREQUENCY]
+    designed = dc.slab_model(field, slab)
+    got = gfem.kerr_nonlinearity(designed, dc.slab_modes(designed, frequency)).gamma_nl
+    end = dc.slab_model(ends[1], slab)
+    want = gfem.kerr_nonlinearity(end, dc.slab_modes(end, frequency)).gamma_nl
+    assert want.real[0] > 0
+    # the blend at density one is the end: the mode's two assemblies agree to
+    # the eigensolve's backward error (1e-12) times the line mesh's
+    # conditioning (about 1e2), 1e-10 relative in the field; the coefficient is
+    # quartic in the field over the power squared, so it carries up to four
+    # times that: 4e-10. The gate 1e-9 is that with a margin of 2.5.
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=0)
 
 
 # --- refusals ----------------------------------------------------------------------
@@ -445,26 +658,93 @@ def test_a_model_without_a_property_names_the_port(guide_mesh):
         gfem.kerr_nonlinearity(model, mode_of(model))
 
 
-def test_an_anisotropic_field_with_a_property_is_refused(tmp_path):
-    path = pml_cases.strip_guide(
-        tmp_path / "strip.msh", 0.4, thickness=0, quarter=False, length=0.15
-    )
-    base = pml_cases.strip_model(path)
-    aniso = gfem.Material(eps_r=(2.1, 2.1, 2.3))
-    core = gfem.Material(eps_r=pml_cases.STRIP_CORE**2, nonlinear_index=6e-18)
-    f = pml_cases.STRIP_F
+def _ln_field(n_y, axes=None, **changes):
+    material = dataclasses.replace(_ln(n_y, axes), **changes)
+    return material, gfem.MaterialField.uniform("air", material)
 
-    def materials(clad):
-        return base.replace(materials={"core": core, "clad": clad})
 
-    works = materials(aniso)  # without the property it contributes nothing
-    mode = gfem.solve(works, gfem.PortMode("p1", f), options=ORDER)
-    assert gfem.kerr_nonlinearity(works, mode).gamma_nl[0].real > 0
-    field = gfem.MaterialField.uniform(
-        "clad", dataclasses.replace(aniso, nonlinear_index=2.6e-20)
+def test_an_anisotropic_field_reads_its_index_matrix(guide_mesh):
+    # axes turned about the port normal z: a principal axis stays along the normal,
+    # as the port mode problem needs
+    c, s = math.cos(0.4), math.sin(0.4)
+    axes = _axes([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
+    material, field = _ln_field(NE, axes, two_photon_absorption=TPA)
+    model = guide_model(guide_mesh, material)
+    mode = mode_of(model, [F])
+    # the field's three principal values are the material's: the same index matrix,
+    # the same operations on the same mode, so a few ulp apart (gate 1e-13)
+    on_field = model.replace(materials={"air": field})
+    np.testing.assert_allclose(
+        gfem.kerr_nonlinearity(on_field, mode).gamma_nl,
+        gfem.kerr_nonlinearity(model, mode).gamma_nl,
+        rtol=1e-13,
+        atol=0,
     )
-    with pytest.raises(NotImplementedError, match=r"region 'clad'.*MaterialField"):
-        gfem.kerr_nonlinearity(materials(field), mode)
+    np.testing.assert_allclose(
+        gfem.kerr_coupling(on_field, mode).gamma_nl,
+        gfem.kerr_coupling(model, mode).gamma_nl,
+        rtol=1e-13,
+        atol=0,
+    )
+    # the free-carrier overlap reads the same matrix
+    np.testing.assert_allclose(
+        gfem.free_carriers(on_field, mode).overlap,
+        gfem.free_carriers(model, mode).overlap,
+        rtol=1e-13,
+        atol=0,
+    )
+
+
+def test_the_principal_value_gradient_of_an_anisotropic_field_matches_differences(
+    guide_mesh,
+):
+    _, field = _ln_field(NE)
+    model = guide_model(guide_mesh, field)
+    base = jnp.asarray(field.eps_r)
+
+    def gamma(p):
+        # the dominant principal value: the guide's TE10 field is along y
+        traced = dataclasses.replace(field, eps_r=base.at[1].set(p[0]))
+        m = model.replace(materials={"air": traced})
+        return jnp.real(gfem.kerr_nonlinearity(m, mode_of(m, [F])).gamma_nl[0])
+
+    # fourth-order differences with step 1e-2 on eps of 4.5: truncation about 1e-9
+    # of the derivative, round-off 1.5e-15 / 1e-2 = 1.5e-13, both far below the
+    # 1e-6 gate (the second principal value carries almost all of the response)
+    assert_gradient_matches(gamma, np.array([NE**2]), [np.array([1.0])], step=1e-2)
+
+
+def test_a_blend_of_air_and_a_birefringent_crystal_at_density_one_is_the_uniform_field(
+    guide_mesh,
+):
+    material, field = _ln_field(NE)
+    n_el = len(guide_mesh.elements("air"))
+    air = gfem.Material(eps_r=1.0, nonlinear_index=0.0)
+    blend = gfem.MaterialField.interpolate(jnp.ones(n_el), air, material)
+    assert blend.axes is not None
+    mode = mode_of(guide_model(guide_mesh, material), [F])
+    # density one is the crystal end: eps_a + 1 (eps_b - eps_a) differs from eps_b
+    # by a few ulp, and gamma is linear in each principal index: gate 1e-12
+    np.testing.assert_allclose(
+        gfem.kerr_nonlinearity(guide_model(guide_mesh, blend), mode).gamma_nl,
+        gfem.kerr_nonlinearity(guide_model(guide_mesh, field), mode).gamma_nl,
+        rtol=1e-12,
+        atol=0,
+    )
+    # a half density blend reads per-element principal values and is finite
+    half = gfem.MaterialField.interpolate(jnp.full(n_el, 0.5), air, material)
+    g = gfem.kerr_nonlinearity(guide_model(guide_mesh, half), mode).gamma_nl
+    assert float(g[0].real) > 0
+
+
+def test_an_anisotropic_field_with_unequal_loss_tangents_is_refused(guide_mesh):
+    material = _ln(NE)
+    lossy = dataclasses.replace(material, tan_delta=(0.0, 1e-3, 0.0))
+    field = gfem.MaterialField.uniform("air", lossy)
+    model = guide_model(guide_mesh, material)
+    mode = mode_of(model, [F])
+    with pytest.raises(NotImplementedError, match=r"region 'air'.*anisotropic"):
+        gfem.kerr_nonlinearity(model.replace(materials={"air": field}), mode)
 
 
 def test_a_tensor_property_other_than_eps_r_is_refused(filled):
@@ -477,22 +757,142 @@ def test_a_tensor_property_other_than_eps_r_is_refused(filled):
             gfem.kerr_nonlinearity(model.replace(materials={"air": material}), mode)
 
 
-def test_a_layer_grid_design_blending_a_kerr_property_is_refused(slab):
-    # the solve refuses a layer grid in a port mode problem, so the mode is the
-    # slab's and the model is the same mesh with the core as a pixel design
+# --- a layer-grid design on a line port: the pixels are read at the rule's points ---
+
+#: pixel pitch (m) of the grids on the slab: finer than its 55 nm core cells
+PITCH = 0.05e-6
+
+
+def _layer_grid(model):
+    return gfem.design.LayerGrid(model.mesh, "core", pitch=PITCH)
+
+
+def _on_grid(model, grid, pixels, void, solid, *, scheme="index"):
+    # the mode is the plain slab's, held fixed (solved on `model`, not on the
+    # grid), and the overlap reads the same mesh with the core as a pixel design
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(pixels), void, solid, scheme=scheme
+    )
+    assert field.blend_ends.pixels is not None
+    return model.replace(materials={**model.materials, "core": field})
+
+
+def test_a_uniform_layer_grid_reads_as_its_constant_core(slab):
     model, mode = slab
-    mesh = model.mesh
-    grid = gfem.design.LayerGrid(mesh, "core", pitch=0.05e-6)
-    rho = grid.to_elements(np.ones(grid.shape))
-    clad = model.materials["clad"]
-    core = gfem.MaterialField.interpolate(rho, clad, model.materials["core"])
-    assert core.blend_ends.pixels is not None
-    assert "nonlinear_index" in [n for n, _, _ in core.blend_ends.others]
-    pixels = model.replace(materials={"core": core, "clad": clad})
+    grid = _layer_grid(model)
+    clad, core = model.materials["clad"], model.materials["core"]
+    want = gfem.kerr_nonlinearity(model, mode).gamma_nl
+    one = _on_grid(model, grid, jnp.ones(grid.shape), clad, core)
+    assert "nonlinear_index" in [
+        n for n, _, _ in one.materials["core"].blend_ends.others
+    ]
+    # density one is the core: eps_a + 1 (eps_b - eps_a) and n2 likewise differ
+    # from the end's value by a few ulp (1e-15 relative), and gamma is linear in
+    # n2 and in n^2, so the gate 1e-12 leaves three orders of margin
+    np.testing.assert_allclose(
+        gfem.kerr_nonlinearity(one, mode).gamma_nl, want, rtol=1e-12, atol=0
+    )
+    # a uniform density between the ends is the per-element blend of that density:
+    # the four bilinear weights sum to 1 within 2 ulp, so the pixel value at a
+    # point is rho within 1e-16; gamma is cubic in rho with coefficients of one
+    # sign scale, so the gate 1e-12 again
+    n_el = len(model.mesh.elements("core"))
+    per_element = model.replace(
+        materials={
+            **model.materials,
+            "core": gfem.MaterialField.interpolate(
+                jnp.full(n_el, 0.3), clad, core, scheme="index"
+            ),
+        }
+    )
+    half = _on_grid(model, grid, jnp.full(grid.shape, 0.3), clad, core)
+    np.testing.assert_allclose(
+        gfem.kerr_nonlinearity(half, mode).gamma_nl,
+        gfem.kerr_nonlinearity(per_element, mode).gamma_nl,
+        rtol=1e-12,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("scheme", ["linear", "index"])
+@pytest.mark.parametrize("end", [0.0, 1.0])
+def test_a_law_end_layer_grid_at_an_end_density_is_its_end_material(slab, end, scheme):
+    model, mode = slab
+    grid = _layer_grid(model)
+    void = gfem.Material(eps_r=LORENTZ, nonlinear_index=N2, two_photon_absorption=TPA)
+    solid = model.materials["core"]
+    ends = dataclasses.replace(solid, two_photon_absorption=TPA)
+    plain = model.replace(materials={**model.materials, "core": ends if end else void})
+    want = gfem.kerr_nonlinearity(plain, mode).gamma_nl
+    pixels = _on_grid(model, grid, jnp.full(grid.shape, end), void, ends, scheme=scheme)
+    # the same mode and points: only the permittivity and the two coefficients
+    # differ, by the blend's arithmetic a + 1 (b - a), a few ulp (1e-15
+    # relative); gamma is linear in each, so the gate 1e-12 leaves margin
+    np.testing.assert_allclose(
+        gfem.kerr_nonlinearity(pixels, mode).gamma_nl, want, rtol=1e-12, atol=0
+    )
+
+
+def _random_pixels(grid, seed):
+    return jnp.asarray(np.random.default_rng(seed).uniform(0.2, 0.8, grid.shape))
+
+
+def test_the_direct_pixel_derivative_of_a_layer_grid_matches_differences(slab):
+    model, mode = slab
+    grid = _layer_grid(model)
+    clad, core = model.materials["clad"], model.materials["core"]
+    rho = _random_pixels(grid, 21)
+
+    def gamma(pixels):
+        on_grid = _on_grid(model, grid, pixels, clad, core)
+        return jnp.real(gfem.kerr_nonlinearity(on_grid, mode).gamma_nl[0])
+
+    # the mode is held fixed, so no solve is differenced: round-off of the
+    # overlap is about 1e-15 relative. Under "index" gamma is a cubic polynomial
+    # in the pixels (n^2 n2 with n and n2 linear in rho), for which the
+    # fourth-order difference has no truncation error, so the step is set by
+    # round-off alone: 1.5e-15 / h with h = 1e-2 is 1.5e-13 of the derivative
+    # along a unit direction (about 1e-2 / sqrt(n_pixels) per pixel, smaller
+    # than the sampled pixels' share), below the common 1e-6 gate
+    directions = unit_directions(np.random.default_rng(22), rho.shape, 3)
+    assert_gradient_matches(gamma, rho, directions, step=1e-2)
+
+
+def test_the_coupling_diagonal_on_a_layer_grid_is_the_coefficient(slab):
+    model, mode = slab
+    grid = _layer_grid(model)
+    clad, core = model.materials["clad"], model.materials["core"]
+    on_grid = _on_grid(model, grid, _random_pixels(grid, 23), clad, core)
+    kn = gfem.kerr_nonlinearity(on_grid, mode)
+    tensor = gfem.kerr_coupling(on_grid, mode)
+    # two sums of the same pointwise terms in another order: measured below
+    # 1e-15 on the slab, the gate 1e-13 as for the uniform section
+    assert complex(tensor.gamma_nl[0, 0, 0, 0]) == pytest.approx(
+        complex(kn.gamma_nl[0]), rel=1e-13, abs=0
+    )
+    # the pixels matter: the same grid at density one gives another coefficient
+    one = _on_grid(model, grid, jnp.ones(grid.shape), clad, core)
+    assert abs(
+        complex(gfem.kerr_nonlinearity(one, mode).gamma_nl[0]) - complex(kn.gamma_nl[0])
+    ) > 1e-3 * abs(complex(kn.gamma_nl[0]))
+
+
+def test_a_birefringent_region_beside_a_layer_grid_is_refused(slab):
+    model, mode = slab
+    grid = _layer_grid(model)
+    on_grid = _on_grid(
+        model,
+        grid,
+        jnp.ones(grid.shape),
+        model.materials["clad"],
+        model.materials["core"],
+    )
+    crystal = gfem.Material(eps_r=(2.1, 2.1, 2.3), nonlinear_index=2.6e-20)
+    beside = on_grid.replace(materials={**on_grid.materials, "clad": crystal})
     with pytest.raises(
-        NotImplementedError, match=r"region 'core'.*layer-grid.*'nonlinear_index'"
+        NotImplementedError, match=r"region 'clad'.*birefringent.*layer-grid"
     ):
-        gfem.kerr_nonlinearity(pixels, mode)
+        gfem.kerr_nonlinearity(beside, mode)
 
 
 def test_a_model_of_another_mesh_or_dimension_is_refused(guide_mesh, filled, slab):
@@ -1191,7 +1591,8 @@ def test_a_law_beside_a_rho_is_refused_and_the_constant_route_works(guide_mesh):
     assert b.real[0] / a.real[0] == pytest.approx(factor, rel=2e-5)
 
 
-def test_a_birefringent_region_beside_a_rho_region_is_refused(tmp_path):
+def _mixed_strip(tmp_path):
+    # a silicon-like core (rho) beside a birefringent cladding, one mode
     path = pml_cases.strip_guide(
         tmp_path / "strip.msh", 0.4, thickness=0, quarter=False, length=0.15
     )
@@ -1202,18 +1603,38 @@ def test_a_birefringent_region_beside_a_rho_region_is_refused(tmp_path):
     clad = gfem.Material(eps_r=(2.1, 2.1, 2.3), nonlinear_index=2.6e-20)
     model = base.replace(materials={"core": core, "clad": clad})
     mode = gfem.solve(model, gfem.PortMode("p1", pml_cases.STRIP_F), options=ORDER)
-    with pytest.raises(
-        NotImplementedError, match=r"nonlinear_anisotropy.*birefringent"
-    ):
-        gfem.kerr_nonlinearity(model, mode)
-    # alone, the birefringent cladding is accepted
-    alone = base.replace(
+    return base, model, mode, core, clad
+
+
+def test_a_birefringent_region_beside_a_rho_region_adds_up(tmp_path):
+    base, model, mode, core, clad = _mixed_strip(tmp_path)
+    both = gfem.kerr_nonlinearity(model, mode).gamma_nl[0]
+    # each region alone, on the same mode: the other region keeps its permittivity
+    # and loses its Kerr properties
+    core_only = base.replace(
         materials={
-            "core": dataclasses.replace(core, nonlinear_anisotropy=None),
-            "clad": clad,
+            "core": core,
+            "clad": dataclasses.replace(clad, nonlinear_index=None),
         }
     )
-    assert gfem.kerr_nonlinearity(alone, mode).gamma_nl[0].real > 0
+    bare = dataclasses.replace(core, nonlinear_index=None, nonlinear_anisotropy=None)
+    clad_only = base.replace(materials={"core": bare, "clad": clad})
+    g_core = gfem.kerr_nonlinearity(core_only, mode).gamma_nl[0]
+    g_clad = gfem.kerr_nonlinearity(clad_only, mode).gamma_nl[0]
+    assert g_core.real > 0
+    assert g_clad.real > 0
+    # the same per-element terms summed in another order over ~1e3 elements: a few
+    # eps per partial sum, 1e-14 at worst; the gate 1e-12 leaves two orders
+    assert complex(both) == pytest.approx(complex(g_core + g_clad), rel=1e-12, abs=0)
+
+
+def test_the_coupling_diagonal_of_a_mixed_section_is_the_coefficient(tmp_path):
+    _, model, mode, _, _ = _mixed_strip(tmp_path)
+    kn = gfem.kerr_nonlinearity(model, mode).gamma_nl[0]
+    tensor = np.asarray(gfem.kerr_coupling(model, [mode, mode]).gamma_nl)
+    # every entry sums the same terms as the diagonal in another order, as for the
+    # doubled mode of the homogeneous fill: 1e-13 relative
+    np.testing.assert_allclose(tensor, complex(kn), rtol=1e-13, atol=0)
 
 
 def test_uniform_field_refuses_a_material_with_dropped_properties():

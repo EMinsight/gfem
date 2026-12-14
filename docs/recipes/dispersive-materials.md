@@ -162,9 +162,9 @@ blended = model.with_material("design", field)
   element is a lossless plasmonic resonator; `scheme="index"` blends
   $n - i\kappa$, so a grey element absorbs.
 - **Start from a binary design**: at density 0.5 everywhere the gradient vanishes.
-- **Driven problem only.** A blend with a law end takes the uniform and
-  adaptive sweeps. It raises on other problems, behind an `Absorbing` face and
-  on a wave port's face.
+- **Driven problem and port mode.** A blend with a law end takes the sweeps
+  and {py:obj}`gfem.PortMode` ($\operatorname{Re} \varepsilon > 0$ per
+  element, Ez on a line). Other problems and `Absorbing` faces raise.
 
 {doc}`../tutorials/metal-bend` optimizes a gold bend this way.
 
@@ -174,7 +174,7 @@ blended = model.with_material("design", field)
 | --- | --- | --- |
 | {py:obj}`gfem.Driven` | both sweeps, metals included | `Absorbing` face on a law region where $\operatorname{Re} \varepsilon \le 0$: move it into a dielectric |
 | {py:obj}`gfem.Eigenmode` | modes nearest the target | target in the {term}`unresolved band`: move or refine; a mode with non-positive {term}`energy permittivity`: use `gfem.Conductor`; `Absorbing` face beside a law: add a dielectric layer |
-| {py:obj}`gfem.PortMode`, wave ports | a {term}`dispersive cross-section` with $\operatorname{Re} \varepsilon > 0$ | a metal in the section: use lumped ports |
+| {py:obj}`gfem.PortMode`, wave ports | a {term}`dispersive cross-section` or law blend with $\operatorname{Re} \varepsilon > 0$ | a metal in the section: use lumped ports |
 | {py:obj}`gfem.Electrostatic` | the {term}`static permittivity` `law(0)` | a Drude law has none: use a `PEC` terminal |
 
 {py:obj}`gfem.interface_participation` raises on a side in a law region

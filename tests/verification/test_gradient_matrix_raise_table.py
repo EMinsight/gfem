@@ -183,6 +183,7 @@ PORT_FACE_NAMES = (
     "port_mode_bend",
     "port_mode_law",
     "port_mode_mu_law",
+    "port_mode_blend",
     "port_mode_sheet",
     "port_mode_lumped",
     *PORT_FACE_CASES,
@@ -196,7 +197,7 @@ def _port_mode_outcome(out, kind, *, path, zero=()):
     whose cotangent is an exact zero); ``zero``: the kinds the mode never
     reads (a lumped port's own L and C).
     """
-    if kind[0] == "material" and kind[2] not in EM_PROPERTIES:
+    if kind[0] == "material" and kind[2] not in (*EM_PROPERTIES, "blend"):
         return ZERO
     if out == "residual" or out in PORT_MODE_DISPERSION:
         return RAISES
@@ -1261,6 +1262,18 @@ EXPECTED |= {
     ("port_mode_mu_law", out, kind): _port_mode_outcome(out, kind, path=True)
     for out in PORT_MODE_OUTPUTS
     for kind in [("nodes",), *PORT_MODE_MU_LAW_KINDS]
+}
+
+# A density blend of a constant end and PORT_MODE_LAW on a wave port's face (the
+# index scheme): gamma and the voltage-path impedance differentiate by the
+# density and by the mu_r and conductivity the blend interpolates.
+EXPECTED |= {
+    ("port_mode_blend", out, kind): _port_mode_outcome(out, kind, path=True)
+    for out in PORT_MODE_OUTPUTS
+    for kind in [
+        ("nodes",),
+        *(("material", "fill", p) for p in ("mu_r", "conductivity", "blend")),
+    ]
 }
 
 # The stack with a permittivity law on its nitride: the table's
@@ -2898,6 +2911,18 @@ def _port_model(*, law, mu_law=False):
     return port_model, gfem.PortMode("p1", 10e9)
 
 
+def _port_blend_model():
+    port_model, problem = _port_model(law=False)
+    n = len(port_model.mesh.elements("fill"))
+    blend = gfem.MaterialField.interpolate(
+        jnp.linspace(0.3, 0.7, n),
+        gfem.Material(eps_r=2.5),
+        gfem.Material(eps_r=PORT_MODE_LAW),
+        scheme="index",
+    )
+    return port_model.with_material("fill", blend), problem
+
+
 def _bend_model(request):
     """The bent PML slab (a lossy mode, so that the real part of gamma moves)."""
     path = request.getfixturevalue("tmp_path_factory").mktemp("bend")
@@ -2921,6 +2946,7 @@ SINGLE_CASES = {
     "port_mode": lambda _: _port_model(law=False),
     "port_mode_law": lambda _: _port_model(law=True),
     "port_mode_mu_law": lambda _: _port_model(law=False, mu_law=True),
+    "port_mode_blend": lambda _: _port_blend_model(),
     "port_mode_bend": _bend_model,
     "driven": lambda r: (
         _fixture(r, "driven_model"),
@@ -3045,6 +3071,7 @@ OFFSET_PORTS = {
     "port_mode": (0, 1),
     "port_mode_law": (0, 1),
     "port_mode_mu_law": (0, 1),
+    "port_mode_blend": (0, 1),
     "port_mode_sheet": (0, 1),
     "port_mode_bend": (0,),
     "port_mode_lumped": (0,),

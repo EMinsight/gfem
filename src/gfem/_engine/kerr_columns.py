@@ -36,6 +36,9 @@ class Columns:
     on a line). Elements are in the order of the section's triangles (segments).
     ``points (n_el, n_q, 2)`` are the points' plane coordinates in the section's
     local units, read by a bent mode's metric factor: ``None`` on a line.
+    ``line_points (n_el, n_q, 2)`` are a line's points in metres, in the global
+    frame: where a design sampled on the section's own grid is read. ``None`` on
+    a planar section.
     """
 
     dofs: jax.Array
@@ -44,6 +47,7 @@ class Columns:
     normal_weights: jax.Array | None
     measure: np.ndarray
     points: np.ndarray | None = None
+    line_points: np.ndarray | None = None
 
 
 def _coo(form: Any, shape: tuple[int, int]) -> sp.csr_matrix:
@@ -136,6 +140,29 @@ def _plane_points(space: Any, point_dofs: np.ndarray, raised: int) -> np.ndarray
     return nodal.real[point_dofs]
 
 
+def _line_points(space: Any, raised: int) -> np.ndarray:
+    r"""The rule's points of a line section in metres, ``(n_el, n_q, 2)``.
+
+    NGSolve itself maps the rule to every element (a coordinate set into the rule
+    space would go through its SIMD evaluator); the elements are put in the
+    section's segment order, and the section's own map takes the coordinate along
+    the line, :math:`s`, to :math:`(o + s\,t)\,\mathrm{scale}`.
+    """
+    mesh = space.mesh
+    order = np.empty(mesh.ne, int)
+    order[np.asarray(space.element_segment)] = np.arange(mesh.ne)
+    rule = ngs.IntegrationRule(ngs.ET.SEGM, 2 * (2 * space.order + raised))
+    mapped = mesh.MapToAllElements({ngs.ET.SEGM: rule}, ngs.VOL)
+    values = np.asarray(ngs.x(mapped))
+    if values.size != mesh.ne * len(rule.points):  # pragma: no cover - NGSolve layout
+        raise RuntimeError(
+            f"the mapped rule holds {values.size} points for {mesh.ne} elements "
+            f"of {len(rule.points)}."
+        )
+    along = values.reshape(mesh.ne, len(rule.points))[order]
+    return space.section.to_global(along.reshape(-1)).reshape(*along.shape, 2)
+
+
 def columns(space: Any, raised: int = 0) -> Columns:
     r"""Build the columns of ``space`` (a port mode space), cached on it.
 
@@ -195,6 +222,7 @@ def columns(space: Any, raised: int = 0) -> Columns:
     measure[row_el, row_q] = w
     measure *= section.scale**2 if planar else section.scale
     points = _plane_points(space, point_dofs, raised) if planar else None
+    line_points = None if planar else _line_points(space, raised)
     dofs = np.maximum(dofs, 0)
     if not planar:
         # NGSolve elements to section segments
@@ -219,6 +247,12 @@ def columns(space: Any, raised: int = 0) -> Columns:
                 points,
             )
         else:
-            cols = Columns(jnp.asarray(dofs), jnp.asarray(weights), None, None, measure)
-    cache[raised] = cols
-    return cache[raised]
+            cols = Columns(
+                jnp.asarray(dofs),
+                jnp.asarray(weights),
+                None,
+                None,
+                measure,
+                line_points=line_points,
+            )
+    return cache.setdefault(raised, cols)

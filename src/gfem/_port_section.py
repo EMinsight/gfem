@@ -29,9 +29,15 @@ from gfem._boundaries import (
 from gfem._checks import is_traced
 from gfem._domain import physics_of
 from gfem._engine.anisotropy import CROSS_N, edge_admittance
-from gfem._line_section import LineSection, line_section, line_section_key
+from gfem._line_section import (
+    LineSection,
+    blend_key_parts,
+    line_section,
+    line_section_key,
+)
 from gfem._materials import (
     PROPERTIES,
+    Blend,
     Material,
     MaterialField,
     PermeabilityLaw,
@@ -96,7 +102,8 @@ class PortSection:
         points: Node coordinates ``(n_nodes, 2)`` in the plane.
         triangles: ``(n_tri, 3)`` node indices, counter-clockwise in (u, v).
         eps_tt: Complex relative permittivity in the plane, ``(n_tri, 2, 2)``,
-            without conductivity; a law triangle's eps_inf.
+            without conductivity; a law triangle's eps_inf, and a law blend
+            triangle's high-frequency limit (`gfem._engine.dispersion.blend_mass`).
         eps_nn: Complex relative permittivity along ``n``, ``(n_tri,)``.
         nu_tt: ``R^T mu_tt^-1 R`` with ``R a = a x n``, ``(n_tri, 2, 2)``; a
             permeability-law triangle's :math:`1/\mu_\infty`.
@@ -150,6 +157,17 @@ class PortSection:
             laws. Those edges keep their stored admittance, at
             :math:`\mu_\infty`: the law's own edge piece scales it by
             :math:`\sqrt{\mu_\infty/\operatorname{Re}\mu(\omega)}`.
+        blends: ``(region, ends)`` per region of the section that is a
+            density blend with a permittivity-law end
+            (`gfem.MaterialField.interpolate`), in region-tag order; empty
+            without one. The triangles of such a region hold the blend's
+            high-frequency limit in ``eps_tt`` and ``eps_nn``, and the port
+            mode problem adds one pencil slot per susceptibility part of
+            the blend (`blend_parts`).
+        blend_index: ``(n_tri,)`` each triangle's index in ``blends``, -1 off
+            them; ``None`` without blends.
+        blend_rho: ``(n_tri,)`` the density of each blend triangle (0 off
+            them); ``None`` without blends.
         stretch: The perfectly matched layer's stretch of the solve the
             section serves (`gfem._pml.stretch`), or ``None`` without a
             layer. The material arrays keep the background; the port mode
@@ -201,6 +219,9 @@ class PortSection:
     layer: np.ndarray | None = None
     bend: SectionBend | None = None
     symmetry_planes: tuple = ()
+    blends: tuple[tuple[str, Blend], ...] = ()
+    blend_index: np.ndarray | None = None
+    blend_rho: np.ndarray | None = None
 
     @property
     def images(self) -> int:
@@ -264,7 +285,7 @@ class PortSection:
             bound on the ``|n|^2`` of any propagating mode; spectral norms).
         """
         mu_largest, mu_norm = self._mu_bounds_at(frequency)
-        if frequency is None or not self.laws:
+        if frequency is None or not (self.laws or self.blends):
             eps_largest, eps_norm = self._stored_eps_bounds
         else:
             eps_tt, eps_nn = self.eps_at(frequency)
@@ -321,10 +342,12 @@ class PortSection:
 
         :math:`\varepsilon_\infty + \chi(\omega)` on the law triangles
         (isotropic; $\chi$ along its axis only, for a law per axis), the stored
-        values elsewhere.
+        values elsewhere. A blend triangle reads its high-frequency limit plus
+        the susceptibility parts of its density,
+        :math:`\sum_p c_p\,X_p(\omega)`.
         Non-finite on a lossless pole (`check_frequencies`).
         """
-        if not self.laws:
+        if not (self.laws or self.blends):
             return self.eps_tt, self.eps_nn
         eps_tt, eps_nn = self.eps_tt.copy(), self.eps_nn.copy()
         for g, chi in enumerate(self.susceptibilities(frequency)):
@@ -333,7 +356,38 @@ class PortSection:
             tt, nn = (np.eye(2), 1.0) if block is None else block
             eps_tt[rows] += chi * tt
             eps_nn[rows] += chi * nn
+        omega = 2 * math.pi * frequency
+        for b, parts in enumerate(self.blend_parts):
+            rows = np.asarray(self.blend_index) == b
+            for part in parts:
+                shift = part.c[rows] * part.chi(omega)
+                eps_tt[rows] += shift[:, None, None] * np.eye(2)
+                eps_nn[rows] += shift
         return eps_tt, eps_nn
+
+    @functools.cached_property
+    def blend_parts(self) -> tuple[list, ...]:
+        """The susceptibility parts of each of ``blends`` (`gfem._engine.dispersion`).
+
+        One list per entry, each part with its coefficient per triangle (0
+        off the region). Read once: every frequency of a sweep asks.
+        """
+        from gfem._engine.dispersion import (  # lazy: no engine at import
+            BlendRegion,
+            blend_parts,
+        )
+
+        return tuple(
+            blend_parts(
+                BlendRegion(
+                    region,
+                    ends,
+                    np.asarray(self.blend_index) == b,
+                    np.asarray(self.blend_rho, float),
+                )
+            )
+            for b, (region, ends) in enumerate(self.blends)
+        )
 
     def law_rows(self, g: int) -> np.ndarray:
         """``(n_tri,)`` the triangles of entry ``g`` of ``laws`` (its whole region)."""
@@ -394,6 +448,21 @@ class PortSection:
             axes=self.law_axes or None,
         )
         check_mu_law_frequencies(self.port, self.mu_laws, frequencies)
+        self._check_blend_frequencies(frequencies)
+
+    def _check_blend_frequencies(self, frequencies) -> None:
+        """Raise where a blend triangle of the section cannot be solved.
+
+        Raises:
+            ValueError: See `check_blend_frequencies`.
+        """
+        check_blend_frequencies(
+            self.port,
+            self.blends,
+            self.blend_index,
+            lambda f: self.eps_at(f)[1].real,
+            frequencies,
+        )
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Plane coordinates ``(n, 2)`` and normal distances of global points (m)."""
@@ -403,6 +472,63 @@ class PortSection:
     def to_global(self, local: np.ndarray) -> np.ndarray:
         """Global points (m) of plane coordinates ``(n, 2)``."""
         return (self.origin + np.asarray(local, float) @ self.frame[:2]) * self.scale
+
+
+def check_blend_frequencies(
+    port: WavePort, blends, blend_index, eps_real_at, frequencies
+) -> None:
+    r"""Raise where a blend element of a port's section cannot be solved.
+
+    Static: reads the ends and the frequencies, then the permittivity along
+    the port's normal at each frequency.
+
+    Args:
+        port: The wave port, for messages.
+        blends: The section's ``(region, ends)`` pairs.
+        blend_index: Each triangle's or segment's index in ``blends``, -1 off
+            them; ``None`` without blends.
+        eps_real_at: ``frequency -> Re eps`` of each triangle or segment.
+        frequencies: Hz.
+
+    Raises:
+        ValueError: A frequency lies on a lossless pole of an end of a blend
+            (read from the ends, whatever the density), or a blend element has
+            :math:`\mathrm{Re}\,\varepsilon\le0` there.
+    """
+    from gfem._engine.dispersion import susceptibility  # lazy: no engine at import
+
+    name = port.name
+    for frequency in frequencies:
+        f = float(frequency)
+        for region, ends in blends:
+            for which, end in (("void", ends.void), ("solid", ends.solid)):
+                if isinstance(end, PermittivityLaw) and not np.isfinite(
+                    susceptibility(end, 2 * math.pi * f)
+                ):
+                    raise ValueError(
+                        f"WavePort {name!r}: frequency {hertz(f)} lies on a "
+                        f"lossless pole of the permittivity law at the {which} "
+                        f"end of the blend in region {region!r} in the port's "
+                        "cross-section: its permittivity is infinite there. "
+                        "Give the term a damping, or leave this frequency out."
+                    )
+        if not blends:
+            continue
+        eps = eps_real_at(f)
+        for b, (region, _) in enumerate(blends):
+            rows = np.asarray(blend_index) == b
+            bad = rows & (eps <= 0)
+            if bad.any():
+                raise ValueError(
+                    f"WavePort {name!r}: {int(bad.sum())} element(s) of region "
+                    f"{region!r}, a density blend, have Re eps = "
+                    f"{float(eps[bad].min()):.3g} or less at {hertz(f)} in the "
+                    "port's cross-section; a port mode with a metal (Re eps <= "
+                    "0) in its cross-section is not supported. Keep the "
+                    "design's metal away from the port (give the elements "
+                    "beside the port a region of their own with a constant "
+                    "gfem.Material), or use a LumpedPort."
+                )
 
 
 def check_law_frequencies(
@@ -782,6 +908,7 @@ def port_section(
     )
     laws, law_index, law_axes, law_blocks = _laws(model, tets, frame, port)
     mu_laws, mu_law_index = _mu_laws(model, tets)
+    blends, blend_index, blend_rho = _blends(model, tets)
     crystal = any(axis is not None for axis in law_axes)
     edges = _edges(
         model,
@@ -796,6 +923,8 @@ def port_section(
         law_axes=law_axes,
         mu_law_index=mu_law_index,
         mu_laws=mu_laws,
+        blend_index=blend_index,
+        blends=blends,
     )
     pec, absorbing, admittance, impedance, absorbing_law, absorbing_mu_law = edges
     imp_edges, imp_group, imp_terms, imp_fill = impedance
@@ -839,6 +968,9 @@ def port_section(
         layer=layer,
         bend=None if bend is None else _section_bend(bend, port, plane),
         symmetry_planes=_symmetry.cutting(model, port.surface),
+        blends=blends,
+        blend_index=blend_index if blends else None,
+        blend_rho=blend_rho if blends else None,
     )
     if bend is not None:
         names = mesh._region_names()  # noqa: SLF001
@@ -868,7 +1000,8 @@ def port_section_key(
     so it is left out), the electromagnetic material values (eps_r, mu_r,
     tan_delta, conductivity, principal axes) of the
     solve-domain tetrahedra beside the port's faces, and the sheet fill of the
-    faces sharing an edge with them, a layer's ``stretch`` (its sides,
+    faces sharing an edge with them, a blend's ends and its density on those
+    tetrahedra (exact bytes), a layer's ``stretch`` (its sides,
     target reflection and reference frequency) and a ``bend``'s radius,
     direction and point. It builds no section: no
     plane fit and no edge classification, so it costs a fraction of
@@ -929,6 +1062,8 @@ def port_section_key(
             add(*(getattr(material, n) for n in _PORT_PROPERTIES))
             continue
         pos = np.searchsorted(mesh.elements(region), tets[region_of == rtag])
+        # a blend's permittivity is its ends at its density, not a property
+        add(*blend_key_parts(material, pos))
         for name in _PORT_PROPERTIES:
             value = getattr(material, name)
             if value is None:
@@ -1112,7 +1247,8 @@ def _materials(  # noqa: PLR0915 - one branch per kind of material
     """Per-triangle material values in the port frame.
 
     Also whether each triangle's material is isotropic. A law triangle holds
-    eps_inf.
+    eps_inf, and a law blend triangle the blend's high-frequency limit (the
+    susceptibility parts are the pencil's, `PortSection.blend_parts`).
     """
     mesh = model.mesh
     names = mesh._region_names()  # noqa: SLF001
@@ -1148,15 +1284,6 @@ def _materials(  # noqa: PLR0915 - one branch per kind of material
             nu_tt[rows], nu_nn[rows] = _inverse_permeability(mt, mn)
             sigma_tt[rows], sigma_nn[rows] = st, sn
             isotropic[rows] = material.isotropic
-        elif material.blend_ends is not None:
-            raise NotImplementedError(
-                f"WavePort {port.name!r}: region {region!r} has elements on the "
-                "port face and is a density blend with a permittivity-law end "
-                "(MaterialField.interpolate), which the port mode problem does "
-                "not read. Keep the design away from wave port faces (give the "
-                "elements beside the port a region of their own with a constant "
-                "gfem.Material)."
-            )
         elif material.axes is not None:
             pos = np.searchsorted(mesh.elements(region), tets[rows])
             blocks = _field_blocks(material, frame, port, region, pos)
@@ -1168,6 +1295,8 @@ def _materials(  # noqa: PLR0915 - one branch per kind of material
         else:
             pos = np.searchsorted(mesh.elements(region), tets[rows])
             eps = _field(material, "eps_r", 1.0, pos)
+            if material.blend_ends is not None:
+                eps = _blend_limit(material, region, pos)
             tan = _field(material, "tan_delta", 0.0, pos).real
             mu = _field(material, "mu_r", 1.0, pos)
             eps = eps * (1 - 1j * tan)
@@ -1231,6 +1360,47 @@ def _laws(model: Model, tets: np.ndarray, frame: np.ndarray, port: WavePort):
                 axes.append(k)
                 blocks.append((tt, float(nn)))
     return tuple(laws), index, tuple(axes), tuple(blocks)
+
+
+def _blend_limit(material: MaterialField, region: str, pos: np.ndarray) -> np.ndarray:
+    """The high-frequency limit of a law blend at its elements ``pos``, complex."""
+    from gfem._engine.dispersion import BlendRegion, blend_mass  # lazy: no engine
+
+    ends = material.blend_ends
+    assert ends is not None  # noqa: S101 - callers check
+    rho = np.asarray(material.blend, dtype=float)[pos]
+    everywhere = np.ones(len(rho), bool)
+    limit, _ = blend_mass(BlendRegion(region, ends, everywhere, rho))
+    return limit.astype(complex)
+
+
+def _blends(model: Model, tets: np.ndarray):
+    """The section's law blends, ``((region, ends), ...)``, index and densities.
+
+    ``tets`` are the volume elements behind the triangles. Per triangle: the
+    index of its region's entry (-1 off the blend regions) and its element's
+    density (0 off them), in region-tag order. A layer grid of a 2D mesh is
+    not a 3D blend.
+    """
+    mesh = model.mesh
+    names = mesh._region_names()  # noqa: SLF001
+    blends: list[tuple[str, Blend]] = []
+    index = np.full(len(tets), -1, np.int64)
+    rho = np.zeros(len(tets))
+    region_of = mesh.tetrahedron_tags[tets]
+    for rtag in np.unique(region_of):
+        region = names[int(rtag)]
+        material = model.materials[region]
+        if not (
+            isinstance(material, MaterialField) and material.blend_ends is not None
+        ):
+            continue
+        rows = region_of == rtag
+        pos = np.searchsorted(mesh.elements(region), tets[rows])
+        index[rows] = len(blends)
+        rho[rows] = np.asarray(material.blend, dtype=float)[pos]
+        blends.append((region, material.blend_ends))
+    return tuple(blends), index, rho
 
 
 def _mu_laws(model: Model, tets: np.ndarray):
@@ -1431,6 +1601,8 @@ def _edges(
     law_axes,
     mu_law_index,
     mu_laws,
+    blend_index,
+    blends,
 ):
     """Perfect-conductor, absorbing and impedance edges of the cross-section.
 
@@ -1445,7 +1617,8 @@ def _edges(
         NotImplementedError: A second-order absorbing edge lies beside a law
             triangle (unverified) or beside a permeability-law triangle, or an
             absorbing edge beside a region that holds both a permittivity law
-            and a permeability law.
+            and a permeability law, or beside a law blend triangle (its
+            admittance would follow the density at every frequency).
     """
     port_edges = _edge_keys(tris)
     kinds = _edge_kinds(model, port)
@@ -1492,6 +1665,7 @@ def _edges(
             m = mu_law_index[k // 3]
             g = law_index[k // 3]
             _check_mu_law_edge(port, name, absorbing_types, mu_laws, m=m, g=g)
+            _check_blend_edge(port, name, blends, blend_index[k // 3])
             if g >= 0 and law_axes[g] is not None:
                 raise ValueError(
                     f"WavePort {port.name!r}: the absorbing surface {name!r} "
@@ -1533,6 +1707,22 @@ def _edges(
     fill = np.asarray(fills, float) if sheet_fill else None
     impedance = (pairs[2], np.asarray(imp_group, np.int64), tuple(terms), fill)
     return pairs[0], pairs[1], admittance, impedance, absorbing_law, absorbing_mu_law
+
+
+def _check_blend_edge(port, name, blends, b) -> None:
+    """Refuse an absorbing edge beside a triangle of blend ``b`` (-1: none).
+
+    Raises:
+        NotImplementedError: The triangle is a law blend's.
+    """
+    if b >= 0:
+        raise NotImplementedError(
+            f"WavePort {port.name!r}: the Absorbing surface {name!r} lies on "
+            f"region {blends[b][0]!r}, a density blend with a permittivity-law "
+            "end, along the port's cross-section: an absorbing boundary on a "
+            "blend is not supported. Put a constant layer between the design "
+            "region and the boundary."
+        )
 
 
 def _check_mu_law_edge(port, name, absorbing_types, mu_laws, *, m, g) -> None:

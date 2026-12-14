@@ -70,7 +70,7 @@ from gfem._engine import terms as driven_terms
 from gfem._engine.cache import Entry, discretization
 from gfem._engine.input_kinds import input_role
 from gfem._engine.line_mode import LineModeSpace, ModeSpace, mode_space
-from gfem._engine.line_mode_sensitivity import line_integrated
+from gfem._engine.line_mode_sensitivity import line_integrated, line_pixels
 from gfem._engine.mode_derivative import (
     ModeDerivative,
     gmres_on,
@@ -344,7 +344,7 @@ class PortModeRule:
     physics = "em"
     form = "port mode"
     #: Material properties the port mode problem reads.
-    reads = frozenset({"eps_r", "mu_r", "tan_delta", "conductivity"})
+    reads = frozenset({"eps_r", "mu_r", "tan_delta", "conductivity", "blend"})
     #: The outputs a cotangent may reach.
     differentiable_outputs = frozenset({"gamma", "Z_PV", "field"})
     #: An output's refusal reads the wanted inputs (`nondifferentiable_output`).
@@ -694,7 +694,7 @@ class PortModeRule:
         if radius:
             self._radius = done.radius
         if isinstance(space, LineModeSpace):
-            self._explicit = {}
+            self._explicit = line_pixels(space, done.section)  # ty: ignore[invalid-argument-type]
             return [
                 line_integrated(section, done.section, len(model.mesh.volume_elements))  # ty: ignore[invalid-argument-type]
             ]
@@ -761,7 +761,7 @@ class PortModeRule:
                 stretch=p.stretch,
             )
             for p in (*pieces, *latent)
-            if p.name in keep
+            if p.name in keep or p.name.startswith("blend ")
         ]
 
     def lumped_terms(self, model: Model) -> list:

@@ -300,6 +300,7 @@ PROBLEMS = {
     "port_mode_lumped": Problem("port_mode", "gamma"),
     "port_mode_law": Problem("port_mode", "gamma"),
     "port_mode_mu_law": Problem("port_mode", "gamma"),
+    "port_mode_blend": Problem("port_mode", "gamma"),
     # a permittivity law beside a material field
     "driven_law": Problem("driven", "s.values", "lumped"),
     "driven_law_absorbing": Problem("driven", "s.values", "lumped"),

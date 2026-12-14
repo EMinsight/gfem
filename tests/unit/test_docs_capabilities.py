@@ -161,6 +161,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         ("port_mode", ["lumped values"], 1),
         ("port_mode", ["permittivity-law parameters"], 2),
         ("port_mode", ["permeability-law parameters"], 1),
+        ("port_mode", ["density of a metal-dielectric blend"], 2),
         ("driven_periodic_plain", ["permittivity-law parameters"], 1),
         # eps_r and mu_r of the half-spaces behind the faces of the Floquet cell
         (
@@ -240,6 +241,10 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         (
             "Port mode problem with respect to the permeability-law parameters "
             "(direct solver)"
+        ),
+        (
+            "Port mode problem with respect to the density of a metal-dielectric "
+            "blend (direct solver)"
         ),
         (
             "Driven, plain periodic with respect to the permittivity-law "

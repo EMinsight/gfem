@@ -183,15 +183,15 @@ plt.show()
 
 ## Limits
 
-- Carriers are uniform over the regions you name. Carriers that stay where
+- Carriers are uniform over the regions you name; a designed carrier region
+  spreads them over the whole region, void elements included. Carriers that stay where
   they are made (pulses shorter than the diffusion time across the core) need
   a different overlap, which is not computed.
 - Generation is by degenerate two-photon absorption of one mode. A pump and
   a probe at different frequencies are not combined.
 - On lossy and leaky sections the figures hold while the loss is small
   against the propagation constant.
-- Anisotropic regions, a density blend without a per-element permittivity and
-  the hybrid Hz line port are refused.
+- Anisotropic regions and the hybrid Hz line port are refused.
 - The overlaps differentiate through the materials and the mode field, not
   through the node coordinates.
 

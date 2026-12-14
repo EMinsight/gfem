@@ -1331,6 +1331,9 @@ _codec.register(
         "mu_laws": (),
         "mu_law_index": None,
         "absorbing_mu_law": None,
+        "blends": (),
+        "blend_index": None,
+        "blend_rho": None,
     },
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0
@@ -1419,6 +1422,17 @@ _codec.register(
     # straight port's field is written as before
     omitted={"polarization": None, "bend": None},
 )
-# the planes that cut a line port only when there are some
-_codec.register(LineSection, omitted={"symmetry_planes": ()})
+# the planes that cut a line port, its blends and its layer grids: only when set
+_codec.register(
+    LineSection,
+    omitted={
+        "symmetry_planes": (),
+        "blends": (),
+        "blend_index": None,
+        "blend_rho": None,
+        "grids": (),
+        "grid_index": None,
+        "grid_rho": None,
+    },
+)
 _codec.register(Job, from_args=_job_from_args, names=("model", "problem", "options"))
