@@ -161,6 +161,46 @@ def test_a_wave_solved_on_another_permittivity_is_refused(mesh, line):
         gfem.kerr_nonlinearity(other, hz)
 
 
+def _swapped(mesh, line, region_field):
+    """The overlap's model with ``region_field`` in the core, the wave solved on
+    plain material: the mode solve refuses such a region itself, the overlap
+    read refuses it too when handed a wave of another model."""
+    _, hz, _ = line
+    other = line_model(mesh)
+    materials = other.materials | {"core": region_field}
+    return other.replace(materials=materials), hz
+
+
+@pytest.mark.filterwarnings("ignore:LayerGrid:UserWarning")
+def test_a_conductive_layer_grid_beside_an_hz_line_is_refused(mesh, line):
+    from gfem import design
+
+    grid = design.LayerGrid(mesh, "core", pitch=0.1e-6)
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(np.full(grid.shape, 0.5)),
+        gfem.Material(eps_r=4.0, conductivity=1.0),
+        gfem.Material(eps_r=N**2),
+        scheme="linear",
+    )
+    model, hz = _swapped(mesh, line, field)
+    with pytest.raises(NotImplementedError, match=r"layer-grid design with a conduct"):
+        gfem.kerr_nonlinearity(model, hz)
+
+
+def test_a_law_blend_beside_an_hz_line_is_refused(mesh, line):
+    law = gfem.PermittivityLaw(
+        eps_inf=4.0,
+        terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=5 * F, damping=0.1 * F)],
+    )
+    n = len(mesh.elements("core"))
+    field = gfem.MaterialField.interpolate(
+        np.full(n, 0.5), gfem.Material(eps_r=law), gfem.Material(eps_r=N**2)
+    )
+    model, hz = _swapped(mesh, line, field)
+    with pytest.raises(NotImplementedError, match=r"density blend with a permittivity"):
+        gfem.kerr_nonlinearity(model, hz)
+
+
 def test_an_ez_and_an_hz_wave_of_one_port_couple_symmetrically(line):
     model, hz, ez = line
     t = np.asarray(gfem.kerr_coupling(model, [ez, hz]).gamma_nl)

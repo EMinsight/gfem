@@ -135,6 +135,27 @@ def test_an_ez_mode_with_an_hz_mode_is_refused_by_name(models):
         gfem.junction_coupling(models["Ez"], ez, hz)
 
 
+def test_a_density_blend_beside_an_ez_line_is_refused(models):
+    # the Ez pairing reads 1/mu_r; a blend's permeability is not read here
+    model = models["Ez"]
+    straight = _mode(model, "Ez")
+    bent = _mode(model, "Ez", 30e-3)
+    n = len(model.mesh.elements("left"))
+    # constant ends collapse to a plain field; a law end keeps the blend
+    law = gfem.PermittivityLaw(
+        eps_inf=2.0,
+        terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=3e11, damping=1e10)],
+    )
+    blend = gfem.MaterialField.interpolate(
+        jnp.full(n, 0.5), gfem.Material(eps_r=law), gfem.Material(eps_r=1.0)
+    )
+    blended = model.replace(materials=model.materials | {"left": blend})
+    with pytest.raises(
+        NotImplementedError, match=r"region 'left' beside the Ez line port"
+    ):
+        gfem.junction_coupling(blended, straight, bent)
+
+
 def test_modes_of_two_ports_are_refused(models):
     ez = _mode(models["Ez"], "Ez")
     other = dataclasses.replace(ez, port="p2")
