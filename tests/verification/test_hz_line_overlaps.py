@@ -48,6 +48,7 @@ KK = math.pi / B
 BETA = math.sqrt(N**2 * K0**2 - KK**2)
 N2 = 2.6e-18
 ORDERS = (2, 3, 4)
+JIT_RTOL = 1e-11
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +109,10 @@ def test_the_field_of_tm1_converges_to_its_closed_form(mesh):
         )
         cos, sin = np.cos(KK * s), np.sin(KK * s)
         m = cols.measure
+        # the amplitude is a projection of the discrete u on the exact cosine:
+        # its relative error is the mesh's L2 error of u, O(h^(p+1)) squared in
+        # the normalization; measured 2.0e-7, 2.6e-10, 1.7e-13 at orders 2-4,
+        # so the worst (order 2) sits 50x under the gate 1e-5
         amp = np.vdot(cos, u * m) / np.vdot(cos, cos * m)
         assert abs(amp) == pytest.approx(
             math.sqrt(4 * OMEGA * sc.epsilon_0 * N**2 / (BETA * B)), rel=1e-5
@@ -137,7 +142,10 @@ def test_the_kerr_coefficient_of_tm1_converges_to_its_closed_form(mesh):
     errors = []
     for order in ORDERS:
         gamma = complex(gfem.kerr_nonlinearity(model, tm1(model, order)).gamma_nl[0])
-        assert abs(gamma.imag) <= 1e-12 * gamma.real
+        # a lossless line has a real mode up to the complex eigen-solve's
+        # backward error (port_mode_tolerance 1e-12), carried up to four times
+        # by the quartic and 4e-12 at most; measured exactly 0 at every order
+        assert abs(gamma.imag) <= 1e-11 * gamma.real
         errors.append(abs(gamma.real / closed_kerr(N2) - 1))
     # measured relative errors 6.0e-7, 6.6e-11, 4.0e-13 at orders 2-4. The
     # constants are scipy's on both sides. Order 4 sits at the floor set by the
@@ -199,6 +207,11 @@ def test_the_kerr_coefficient_of_an_hz_slab_differentiates_in_the_core(slab, wha
 
     p0 = jnp.asarray(1.0)
     assert abs(float(jax.grad(gamma)(p0))) > 0
+    # fourth-order difference at step 1e-2: truncation h^4 J^(5)/30 falls as
+    # h^4 (measured relative 8.4e-8 for eps_r at 1e-2, 6.8e-6 at 3e-2: slope
+    # 3.9; the loss tangent is flat at 2e-9, set by the mode's 1e-12 backward
+    # error divided by h); round-off 1.5 * 1e-12 / 1e-2 = 1.5e-10; gate 1e-6,
+    # 12x over the largest
     assert_gradient_matches(gamma, p0, [np.array(1.0)], step=1e-2, rel=1e-6)
 
 
@@ -224,7 +237,64 @@ def test_the_second_harmonic_of_an_hz_line_differentiates_in_the_permittivity(me
 
     s0 = jnp.asarray(1.0)
     assert float(eta(s0)) > 0
-    assert_gradient_matches(eta, s0, [np.array(1.0)], step=1e-2, rel=1e-6)
+    # fourth-order difference: truncation h^4 J^(5)/30 falls as h^4 (measured
+    # relative error of the gradient 9.0e-3, 6.4e-5, 7.9e-7, 4.9e-8 at steps
+    # 1e-1, 3e-2, 1e-2, 5e-3: slope 3.9). The step is 5e-3, where truncation
+    # is 5e-8 and round-off 1.5 * 1e-12 / 5e-3 = 3e-10 (the eta carries the
+    # mode's backward error twice, pump and harmonic); gate 1e-6, 20x over
+    # their sum
+    assert_gradient_matches(eta, s0, [np.array(1.0)], step=5e-3, rel=1e-6)
+
+
+def test_the_second_harmonic_of_an_hz_line_differentiates_in_the_loss_tangent(mesh):
+    d = np.zeros((3, 6))
+    d[0, 0] = 20e-12
+
+    def eta(s):
+        material = gfem.MaterialField(
+            eps_r=N**2, tan_delta=1e-2 * s, second_order_nonlinear_tensor=d
+        )
+        model = line_model(mesh, material)
+        options = gfem.SolverOptions(order=3, port_mode_tolerance=1e-12)
+        pump = gfem.solve(
+            model, gfem.PortMode("p1", [F], polarization="Hz", mode=2), options=options
+        )
+        harm = gfem.solve(
+            model,
+            gfem.PortMode("p1", [2 * F], polarization="Hz", mode=2),
+            options=options,
+        )
+        return gfem.second_harmonic(model, pump, harm).eta_norm[0]
+
+    s0 = jnp.asarray(1.0)
+    assert abs(float(jax.grad(eta)(s0))) > 0
+    # eta is smooth in the loss tangent over a decade: truncation falls as h^4
+    # (measured relative error 2.3e-9 at step 3e-1, 4e-11 at 1e-1, where the
+    # round-off 1.5 * 1e-12 * 2 / 1e-1 = 3e-11 takes over); gate 1e-8, 250x
+    # over the measured value at the step used
+    assert_gradient_matches(eta, s0, [np.array(1.0)], step=1e-1, rel=1e-8)
+
+
+def test_the_jitted_kerr_coefficient_of_an_hz_line_equals_the_eager_one(mesh):
+    # the mode is solved outside jit; the overlap is jitted over the nonlinear
+    # index, which leaves the permittivity (and so the solved mode) alone
+    model = line_model(mesh, gfem.Material(eps_r=N**2, nonlinear_index=N2))
+    mode = tm1(model, 3)
+
+    def gamma(n2):
+        moved = line_model(mesh, gfem.MaterialField(eps_r=N**2, nonlinear_index=n2))
+        return gfem.kerr_nonlinearity(moved, mode).gamma_nl[0]
+
+    n2 = jnp.asarray(1.7 * N2)
+    eager = complex(gamma(n2))
+    jitted = complex(jax.jit(gamma)(n2))
+    assert eager.real > 0
+    # eager and jitted run the same sums in another association (XLA fuses and
+    # reorders): each of the ~N = 1e3 element and quadrature terms carries a
+    # few eps = 2.2e-16 of relative error and the sum is of one sign, so the
+    # difference is at most N * eps ~ 2e-13 of the value; gate 1e-11, a factor
+    # 50 over that bound, still 1e3 below any wrong-term error
+    assert abs(jitted - eager) <= JIT_RTOL * abs(eager)
 
 
 def test_the_kerr_coefficient_of_an_hz_layer_grid_differentiates_in_the_pixels(

@@ -141,6 +141,10 @@ def test_the_closed_form_matches_a_fourth_order_difference(mesh, name):
     shape.add_pencil(-1j * q, x, lam, space.pencil.theta(k0))
     assert abs(fd.imag - shape.result() @ direction) <= 1e-8 * abs(fd)
     # translation of the whole line changes no length
+    # exact in real arithmetic; in floating point each entry is a sum of
+    # products with cancellation up to ~100x its size, over ~30 entries: at
+    # most 100 * 30 * 2.2e-16 = 7e-13 of the largest entry (measured 1.4e-16
+    # at worst over the cases), gate 1e-12
     assert abs(got.sum()) <= 1e-12 * np.abs(got).max()
 
 

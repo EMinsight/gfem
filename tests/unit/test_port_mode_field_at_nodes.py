@@ -317,7 +317,8 @@ def test_a_traced_line_solve_reads_the_field_at_a_point_with_its_node_derivative
 
     A point reading :math:`|E_z|^2` of the line mode over a motion of the
     line's nodes along it, with a fresh solve at each sample. The motion is
-    the smooth profile :math:`\sin(\pi t/L)` of the line's coordinate, at most
+    the smooth profile :math:`s + 0.3\sin(\pi s)` of the line's coordinate
+    :math:`s` scaled to :math:`[0, 1]`, at most
     :math:`10^{-3}` of the shortest segment (truncation :math:`(h/\ell)^4
     \sim10^{-12}`, solve noise over :math:`h/\ell` about :math:`10^{-9}`; the
     gate is :math:`10^{-6}`).
