@@ -494,6 +494,27 @@ HYBRID_STRIP_FREQUENCY = 170e9
 #: `HYBRID_STRIP_GAMMA_BOUND` (relative) of the n = 32 solve.
 HYBRID_STRIP_GAMMA = 5748.3589j
 HYBRID_STRIP_GAMMA_BOUND = 6e-7
+#: The same guide with tan_delta 0.02 in the strip, at
+#: `HYBRID_STRIP_FREQUENCY` (1/m): Richardson (rate h^1.5) of port-only
+#: order-4 2D solves on n = 16, 24, 32, as `HYBRID_STRIP_GAMMA`. Its real part
+#: is the attenuation.
+HYBRID_STRIP_LOSSY_GAMMA = 74.8008 + 5748.5112j
+
+#: The silicon strip guide's frequency, Hz (n_eff 2.89: about 1.5 cells per
+#: wavelength in the silicon at n = 2).
+SILICON_STRIP_FREQUENCY = 120e9
+#: The silicon strip guide's propagation constant (1/m) at
+#: `SILICON_STRIP_FREQUENCY`, in the PEC box: Richardson (fitted rate
+#: h^1.33, the strip's corners) of port-only order-4 2D solves on n = 16, 24,
+#: 32, within `SILICON_GAMMA_BOUND` (absolute, 1/m; the spread against an
+#: order-5 extrapolation on n = 16, 24 is 5e-5).
+SILICON_STRIP_GAMMA = 7274.53257j
+#: The same strip cut in half by a natural (magnetic) wall, y 0-1 mm,
+#: strip at y 0-0.5 mm, both side walls natural: same procedure, same bound.
+#: It lands within 3e-6 1/m of the full strip with natural side walls, as the
+#: symmetry requires.
+SILICON_HALF_STRIP_GAMMA = 7275.01473j
+SILICON_GAMMA_BOUND = 2.5e-3
 
 _EPS_R = 4.0
 _QUARTER = 0.5e-6 / 4  # the coax model's extrusion over the full coax's 4 quarters
@@ -698,6 +719,58 @@ def hybrid_strip_model(
     return gfem.Model(
         mesh,
         materials={"air": gfem.Material(), "strip": gfem.Material(eps_r=4.0)},
+        boundaries=[gfem.PEC("wall")],
+        ports=[
+            gfem.WavePort("p1", "port1", offset=offsets[0]),
+            gfem.WavePort("p2", "port2", offset=offsets[1]),
+        ],
+    )
+
+
+def silicon_strip_model(
+    directory: Path,
+    n: int,
+    offsets: tuple[float, float] = (0.0, 0.0),
+    *,
+    half: bool = False,
+) -> gfem.Model:
+    """The silicon strip guide, in mm, ``n`` cells per mm.
+
+    The hybrid strip guide's geometry (4 mm long, 2 x 0.8 mm section) with an
+    eps_r 11.7 strip at y 0.5-1.5, z 0-0.4 mm, run at
+    `SILICON_STRIP_FREQUENCY`; wave ports "p1" and "p2" at its ends,
+    de-embedded by ``offsets`` (m); PEC walls on all four sides. With
+    ``half`` the box is cut at y = 1 mm and the strip is y 0-0.5 mm: the
+    strip's half, with natural (unassigned, magnetic) walls at y = 0 and
+    y = 1 mm and PEC at z = 0 and z = 0.8 mm. Its propagation constants are
+    `SILICON_STRIP_GAMMA` and `SILICON_HALF_STRIP_GAMMA`.
+    """
+    length, width, height = 4.0, (1.0 if half else 2.0), 0.8
+    edges = (
+        np.linspace(0, length, int(length * n) + 1),
+        np.linspace(0, width, round(width * n) + 1),
+        np.linspace(0, height, 2 * int(np.ceil(0.4 * n)) + 1),
+    )
+    low, high = (0.0, 0.5) if half else (0.5, 1.5)
+
+    def volume(c: np.ndarray) -> str:
+        return "strip" if low < c[1] < high and c[2] < 0.4 else "air"
+
+    def surface(c: np.ndarray) -> str:
+        if abs(c[0]) < 1e-9:
+            return "port1"
+        if abs(c[0] - length) < 1e-9:
+            return "port2"
+        walls = (abs(c[2]) < 1e-9, abs(c[2] - height) < 1e-9)
+        if not half:
+            walls += (abs(c[1]) < 1e-9, abs(c[1] - width) < 1e-9)
+        return "wall" if any(walls) else ""
+
+    cells = sm.structured(edges, volume, surface)
+    mesh = _mesh(directory, f"silicon_strip{'_half' if half else ''}{n}", cells, "mm")
+    return gfem.Model(
+        mesh,
+        materials={"air": gfem.Material(), "strip": gfem.Material(eps_r=11.7)},
         boundaries=[gfem.PEC("wall")],
         ports=[
             gfem.WavePort("p1", "port1", offset=offsets[0]),

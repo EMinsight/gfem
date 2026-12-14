@@ -234,6 +234,7 @@ and a degree-p recovery.
 """
 
 import cmath
+import functools
 import math
 
 import contrast_cases as cc
@@ -245,6 +246,9 @@ import structured_meshes as sm
 
 import gfem
 from gfem import _estimate_kinds
+from gfem._engine.estimate import RecoveryCache
+from gfem._engine.port_mode_estimate import port_mode_error
+from gfem._engine.wave_ports import port_mode_sweeps
 
 OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct")
 
@@ -775,6 +779,88 @@ def test_the_hybrid_strip_port_mode_share_of_the_s_estimate(tmp_path):
     term = abs((d_h - d) * np.exp(-gamma * length))
     share = term / (estimate.value * abs(d_h))
     assert 0 < share < PORT_MODE_SHARE, share
+
+
+# --- a wave port's mode on its own 2D mesh: the propagation constant ---------
+
+#: Asserted effectivity of the port mode estimate, |eta_gamma| over
+#: |gamma_h - gamma| against an extrapolated finer solve of the port, order 2.
+#: Measured 2.8 to 14.3 on these cases at n = 2 to 16, rows where the error
+#: changes sign included (the estimate is a sum of magnitudes, so it rises
+#: there and does not fall); the low end is the claim, the high end the
+#: measured maximum with margin. The docs do not quote it.
+PORT_GAMMA_EFFECTIVITY = (0.9, 20.0)
+
+
+def _lossy_hybrid_strip(directory, n):
+    """The hybrid strip guide with tan_delta 0.02 in the strip."""
+    lossless = rc.hybrid_strip_model(directory, n)
+    materials = {
+        "air": gfem.Material(),
+        "strip": gfem.Material(eps_r=4.0, tan_delta=0.02),
+    }
+    return gfem.Model(
+        lossless.mesh,
+        materials=materials,
+        boundaries=[gfem.PEC("wall")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+
+
+PORT_MODE_CASES = {
+    "eps 4 strip": (
+        rc.hybrid_strip_model,
+        rc.HYBRID_STRIP_FREQUENCY,
+        rc.HYBRID_STRIP_GAMMA,
+        rc.HYBRID_STRIP_GAMMA_BOUND * abs(rc.HYBRID_STRIP_GAMMA),
+    ),
+    "lossy eps 4 strip": (
+        _lossy_hybrid_strip,
+        rc.HYBRID_STRIP_FREQUENCY,
+        rc.HYBRID_STRIP_LOSSY_GAMMA,
+        rc.HYBRID_STRIP_GAMMA_BOUND * abs(rc.HYBRID_STRIP_LOSSY_GAMMA),
+    ),
+    "silicon strip": (
+        rc.silicon_strip_model,
+        rc.SILICON_STRIP_FREQUENCY,
+        rc.SILICON_STRIP_GAMMA,
+        rc.SILICON_GAMMA_BOUND,
+    ),
+    "silicon half strip": (
+        functools.partial(rc.silicon_strip_model, half=True),
+        rc.SILICON_STRIP_FREQUENCY,
+        rc.SILICON_HALF_STRIP_GAMMA,
+        rc.SILICON_GAMMA_BOUND,
+    ),
+}
+
+
+@pytest.mark.parametrize("n", [2, 4, 8])
+@pytest.mark.parametrize("case", list(PORT_MODE_CASES))
+def test_the_port_mode_estimate_on_the_ports_own_mesh(tmp_path, case, n):
+    make, frequency, reference, bound = PORT_MODE_CASES[case]
+    sweep = port_mode_sweeps(
+        make(tmp_path, n), order=2, frequency=(frequency,), tolerance=1e-9
+    )[0].sweeps[0]
+    gamma = complex(np.asarray(sweep.gamma)[0])
+    error = abs(gamma - reference)
+    # The reference's own uncertainty (`bound`) must be small against the
+    # error it measures, or the effectivity is the reference's. The smallest
+    # error of these rows is 0.074 1/m (eps 4 strip, n = 8) against a bound
+    # of 3.5e-3: 5 % of the ratio, a tenth of it at most as asserted, which
+    # the band's margins (4.9 against 0.9, 11.8 against 20) absorb.
+    assert error > 10 * bound, (case, n, error)
+    estimate = port_mode_error(
+        RecoveryCache(),
+        sweep.space,
+        sweep.basis,
+        sweep.coords,
+        gamma=np.asarray(sweep.gamma),
+        frequency=(frequency,),
+    )
+    low, high = PORT_GAMMA_EFFECTIVITY
+    effectivity = estimate.eta[0] / error
+    assert low < effectivity < high, (case, n, effectivity)
 
 
 # --- parallel-plate line: S, smooth ------------------------------------------

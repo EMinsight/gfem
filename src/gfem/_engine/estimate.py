@@ -68,6 +68,7 @@ from gfem._engine.dispersion import (
 from gfem._engine.domain import em_region, pec_surfaces
 from gfem._engine.fields import _build, fe_space, support_region
 from gfem._engine.mesh import EngineMesh, cell_domains
+from gfem._engine.port_mode_estimate import PortRecovery
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.stretch import StretchMetric, stretch_factors, stretch_metric
 from gfem._field import Field, unsplit
@@ -711,6 +712,7 @@ class RecoveryCache:
 
     - one `FluxRecovery` per (model, order, recovery flavour: ``cracks``,
       ``sheets``, ``static``);
+    - one `PortRecovery` per wave port section mesh;
     - one NGSolve view of each field (`_parts`);
     - one eps_eff per (recovery, k) (`_effective_eps`);
     - one projection of each field's mu^-1 curl E and eps_eff E per
@@ -777,6 +779,14 @@ class RecoveryCache:
                 phases=phases,
             )
         return self._recoveries[key]
+
+    def port_recovery(self, space: Any) -> PortRecovery:
+        """The recovery factors of a wave port section's 2D mesh.
+
+        One per `PortModeSpace` (the H1 and H(div) mass factorizations do not
+        depend on frequency or on the mode), shared by every mode row.
+        """
+        return self._memo(("port", id(space)), (space,), lambda: PortRecovery(space))
 
     def _memo(self, key: tuple, held: Sequence[Any], make: Callable[[], Any]) -> Any:
         if key not in self._entries:
