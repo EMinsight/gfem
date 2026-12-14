@@ -176,9 +176,13 @@ class QuantityEstimator:
 
     Where it is pessimistic (an objective at its target, a reflection near a
     reflection zero, several modes at their target) refinement stops late,
-    never early. A wave port's own propagation constant is solved on the
-    port's 2D mesh and its error is not estimated; it enters S through
-    de-embedding offsets, so keep offsets shorter than the leads you model.
+    never early. A wave port's reference-plane offset multiplies S by
+    :math:`e^{\gamma o}` per offset :math:`o`, with :math:`\gamma` solved on
+    the port's 2D mesh. The estimate of S, and of an objective of S, adds the
+    error of :math:`\gamma` estimated on that mesh and carried through the
+    offsets, and `refine_mesh` refines the elements behind the port's faces
+    for it; without an offset it adds nothing. A plane an objective moves with
+    `DrivenResult.with_offsets` adds no such term.
     Below a guide's cutoff a mesh coarser than the field's decay length
     underestimates both S and the field. An S entry whose read port is a wave
     port with a hybrid mode in a lossy cross-section, and an objective of a

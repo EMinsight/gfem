@@ -6,6 +6,8 @@ eta_gamma,k over the entry's ports (a diagonal entry counts its port twice),
 and its weights sit on the tetrahedra behind the port faces.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 import refinement_cases as rc
@@ -131,3 +133,78 @@ def test_the_indicators_differ_only_on_the_tetrahedra_behind_the_port_faces(shif
     assert terms.value > float(
         terms.scale * (abs(terms.curl_sum) + abs(terms.lam) * abs(terms.mass_sum))
     )
+
+
+def _stripped(pair):
+    """``pair`` without its port term (the old pair)."""
+    return dataclasses.replace(pair, port=0.0, port_weights=None, shares=())
+
+
+def _combined_reads(model, result, reads):
+    """The terms of ``reads`` (entry, cotangent), with, then without, the port term."""
+    f = float(result.s.frequency[0])
+    pairs = [(f, _pair(model, result, entry)) for entry, _ in reads]
+    cts = np.array([ct for _, ct in reads], complex)
+    n_tet = len(model.mesh.tetrahedra)
+    curvature = np.zeros((len(reads), len(reads)))
+    old = [(f, _stripped(pair)) for f, pair in pairs]
+    return (
+        est._combined(pairs, cts, curvature, n_tet),
+        est._combined(old, cts, curvature, n_tet),
+    )
+
+
+def test_an_objective_combines_each_ports_term_before_its_magnitude(shifted):
+    model, result = shifted
+    # p1 is crossed once by S21 and twice by S11: these cotangents cancel the
+    # p1 sum, so only p2's term |o| eta |S21| is left
+    s21 = complex(result.s["p2", "p1"][0])
+    s11 = complex(result.s["p1", "p1"][0])
+    reads = [(("p2", "p1"), 1.0 + 0j), (("p1", "p1"), -s21 / (2 * s11))]
+    with_term, without = _combined_reads(model, result, reads)
+    # the 3D linear parts are the same inputs and operations, so the
+    # difference is the term to round-off (1e-13 relative on a sum of 1e3
+    # tetrahedra) and thread reordering, far below 1e-9 of the term's size
+    expected = OFFSET * _eta(result, "p2") * abs(s21)
+    assert with_term.linear - without.linear == pytest.approx(expected, rel=1e-9)
+    assert expected > 0
+
+
+def test_an_objective_adds_the_term_without_cancellation_for_one_entry(shifted):
+    model, result = shifted
+    s21 = abs(complex(result.s["p2", "p1"][0]))
+    with_term, without = _combined_reads(model, result, [(("p2", "p1"), 2.0 + 0j)])
+    x = OFFSET * (_eta(result, "p1") + _eta(result, "p2"))
+    assert with_term.linear - without.linear == pytest.approx(2 * s21 * x, rel=1e-9)
+
+
+def test_an_objectives_weights_gain_the_term_only_behind_the_port_faces(shifted):
+    model, result = shifted
+    with_term, without = _combined_reads(model, result, [(("p2", "p1"), 1.0 + 0j)])
+    extra = with_term.weights - without.weights
+    owners = np.unique(
+        np.concatenate(
+            [
+                owner_tetrahedra(
+                    model, result.port_modes[name].e_field._data()[0].section
+                )
+                for name in ("p1", "p2")
+            ]
+        )
+    )
+    off = np.setdiff1d(np.arange(len(extra)), owners)
+    assert np.all(extra[off] == 0)
+    assert np.all(extra[owners] > 0)
+
+
+def test_an_objective_remainder_uses_the_entry_value_with_the_term(shifted):
+    model, result = shifted
+    f = float(result.s.frequency[0])
+    pair = _pair(model, result, ("p2", "p1"))
+    curvature = np.array([[3.0]])
+    terms = est._combined(
+        [(f, pair)], np.array([1.0 + 0j]), curvature, len(model.mesh.tetrahedra)
+    )
+    # 1/2 H eta^2 with the very eta the entry reports, term included: the
+    # same product of the same floats
+    assert terms.remainder == pytest.approx(0.5 * 3.0 * pair.value**2, rel=1e-12)

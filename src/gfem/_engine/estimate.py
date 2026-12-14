@@ -1450,6 +1450,24 @@ def s_entry(
 
 
 @dataclasses.dataclass(frozen=True)
+class _PortShare:
+    """One wave port's part of an S entry's port term, before any magnitude.
+
+    ``s`` is the entry's de-embedded S, ``multiplicity`` the port's count in
+    the entry (2 on a diagonal entry), ``offset`` its |o| (m), ``eta`` its
+    mode estimate (1/m) and ``weights`` the per-triangle weights (1/m) on the
+    tetrahedra behind its faces.
+    """
+
+    port: str
+    s: complex
+    multiplicity: int
+    offset: float
+    eta: float
+    weights: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
 class _SPair:
     """One S entry's identity terms at one frequency, with its complex factor.
 
@@ -1457,7 +1475,8 @@ class _SPair:
     d_i d_j times the free dual's scale ``-i / (4 k0 eta0)`` (the S
     functional of every excited port, lumped or wave, parallel to its
     excitation), or 1 for a solved adjoint. ``port`` and ``port_weights``
-    are the wave ports' own term (`_port_term`), 0 and ``None`` without one.
+    are the wave ports' own term (`_port_term`), 0 and ``None`` without one;
+    ``shares`` keeps it per port, for the objectives that combine it.
     """
 
     curl: np.ndarray
@@ -1466,6 +1485,7 @@ class _SPair:
     factor: complex
     port: float = 0.0
     port_weights: np.ndarray | None = None
+    shares: tuple[_PortShare, ...] = ()
 
     @property
     def value(self) -> float:
@@ -1517,7 +1537,7 @@ def _s_pair(
         rj = cache.wave_residuals(recovery, fields[f, to], k)
         scale = -1j / (4 * k * eta0) * _free_dual_ratio(model, result, to)[n]
     curl, mass = _pair(recovery, ri, rj, eps_inverse)
-    port, port_weights = _port_term(model, result, n, entry, cache)
+    port, port_weights, shares = _port_term(model, result, n, entry, cache)
     return _SPair(
         curl=curl,
         mass=mass,
@@ -1525,6 +1545,7 @@ def _s_pair(
         factor=complex(scale * d[to][n] * d[source][n]),
         port=port,
         port_weights=port_weights,
+        shares=shares,
     )
 
 
@@ -1534,7 +1555,7 @@ def _port_term(
     n: int,
     entry: tuple[str, str],
     cache: RecoveryCache,
-) -> tuple[float, np.ndarray | None]:
+) -> tuple[float, np.ndarray | None, tuple[_PortShare, ...]]:
     r"""The wave ports' own term of ``s[entry]`` at frequency ``n``, with weights.
 
     A wave port's offset :math:`o` multiplies S by :math:`e^{\gamma o}` and
@@ -1545,7 +1566,8 @@ def _port_term(
     of a diagonal entry). The weights are :math:`|S_{ij}|\sum_k m_k |o_k|
     w_{K,k}` on the tetrahedra behind each port's faces. A lumped port and a
     zero offset add nothing, and the kernel is not called when no port of the
-    entry has an offset: ``(0.0, None)``.
+    entry has an offset: ``(0.0, None, ())``. The per-port shares are
+    returned for the objectives, which combine them across entries.
     """
     offsets = dict(result.offsets)
     ports = [
@@ -1554,15 +1576,21 @@ def _port_term(
         if name in result.port_modes and offsets.get(name, 0.0) != 0.0
     ]
     if not ports:
-        return 0.0, None
+        return 0.0, None, ()
     x = 0.0
     on_owners = np.zeros(len(model.mesh.tetrahedra))
-    for name in ports:
+    s_complex = complex(result.s[entry][n])
+    shares = []
+    for name in dict.fromkeys(ports):
         eta, weights, owners = cache.port_error(model, result, name, n)
-        x += abs(offsets[name]) * eta
-        np.add.at(on_owners, owners, abs(offsets[name]) * weights)
-    s_de = abs(complex(result.s[entry][n]))
-    return float(s_de * np.expm1(x)), s_de * on_owners
+        m = ports.count(name)
+        x += m * abs(offsets[name]) * eta
+        np.add.at(on_owners, owners, m * abs(offsets[name]) * weights)
+        per_tet = np.zeros(len(model.mesh.tetrahedra))
+        np.add.at(per_tet, owners, weights)
+        shares.append(_PortShare(name, s_complex, m, abs(offsets[name]), eta, per_tet))
+    s_de = abs(s_complex)
+    return float(s_de * np.expm1(x)), s_de * on_owners, tuple(shares)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1651,7 +1679,15 @@ def _combined(
     mass: dict[float, np.ndarray] = {}
     lam: dict[float, complex] = {}
     etas, entry_weights = [], []
+    # per frequency and port: sum_e ct_e S_e m_e (complex), |o| eta, |o| w_K
+    ported: dict[tuple[float, str], list[Any]] = {}
     for (f, pair), ct in zip(pairs, cotangents, strict=True):
+        for share in pair.shares:
+            held = ported.setdefault(
+                (f, share.port),
+                [0j, share.offset * share.eta, share.offset * share.weights],
+            )
+            held[0] += ct * share.s * share.multiplicity
         curl[f] = curl.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.curl
         mass[f] = mass.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.mass
         lam[f] = pair.lam
@@ -1659,6 +1695,11 @@ def _combined(
         entry_weights.append(pair.magnitudes)
     linear = sum(abs(curl[f].sum()) + abs(lam[f]) * abs(mass[f].sum()) for f in curl)
     weights = sum((np.abs(curl[f] - lam[f] * mass[f]) for f in curl), np.zeros(n_tet))
+    # a port's error moves every entry through the same delta-gamma, so its
+    # term is combined across the entries before the magnitude
+    for total, offset_eta, offset_weights in ported.values():
+        linear += abs(total) * offset_eta
+        weights = weights + abs(total) * offset_weights
     eta = np.asarray(etas, float)
     remainder = float(0.5 * eta @ curvature @ eta) if len(eta) else 0.0
     share = 0.5 * curvature @ eta

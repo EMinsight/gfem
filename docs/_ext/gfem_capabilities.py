@@ -21,9 +21,7 @@ own. The ``gfem-effectivity`` role renders one end of a range by name
 (``quantity low``, ``field high``, ``lumped port across a loss jump low``),
 and the ``gfem-effectivity-table`` directive every kind's range. Every kind
 of ``gfem.refinement.ESTIMATE_KINDS`` must be emitted (``EMITTED_KINDS``)
-and verified. ``PORT_MODE_SHARE`` (tests/verification/test_quantity_estimate.py)
-bounds a wave port's 2D mode share of the S estimate (``port mode share
-high``).
+and verified.
 
 A cell input with the suffix ``_axes`` (``eps_r_axes``) is the same
 property per principal value of a field with fixed axes: it folds into its
@@ -1661,31 +1659,6 @@ def overestimate(band, quoted: dict, source: str = ESTIMATE_TEST) -> dict:
     return {"low": f"{low:g}", "high": f"{high:g}"}
 
 
-def port_mode_share(share, source: str = ESTIMATE_TEST) -> dict:
-    """The bound on a wave port's 2D mode share of the S estimate.
-
-    Args:
-        share: ``PORT_MODE_SHARE``, the bound the hybrid strip test holds the
-            de-embedding term to, as a fraction of the S estimate.
-        source: The test module it comes from, for the messages.
-
-    Returns:
-        ``high`` as the site writes it; the share has no low end.
-
-    Raises:
-        CapabilitiesError: ``share`` is not a number in (0, 1).
-    """
-    try:
-        value = float(share)
-    except (TypeError, ValueError) as exc:
-        raise CapabilitiesError(f"{source}: unreadable port mode share: {exc}") from exc
-    if not 0 < value < 1:
-        raise CapabilitiesError(
-            f"{source}: port mode share {value:g} is not a fraction in (0, 1)"
-        )
-    return {"high": f"{value:g}"}
-
-
 def effectivity_table(ranges: dict, kinds, emitted, words=None) -> list[dict]:
     """The rows of the ``gfem-effectivity-table`` directive, one per emitted kind.
 
@@ -1808,9 +1781,7 @@ def load_effectivity(repo: Path) -> dict:
     Returns:
         Per emitted kind, as `effectivity_by_kind` returns it; ``quantity``,
         the span of the entry kinds (`entry_span`); and each witness (see
-        `witness`) and overestimate (see `overestimate`) by its name; and
-        ``port mode share``, the bound on a wave port's 2D mode share of the
-        S estimate (see `port_mode_share`).
+        `witness`) and overestimate (see `overestimate`) by its name.
     """
     paths = [str(repo / "tests"), str(repo / "tools")]
     sys.path[:0] = paths
@@ -1867,11 +1838,6 @@ def load_effectivity(repo: Path) -> dict:
                     "quoted range"
                 )
             out[key] = check(band, out[kind], source)
-    try:
-        share = modules[ESTIMATE_TEST].PORT_MODE_SHARE
-    except AttributeError as exc:
-        raise CapabilitiesError(f"the port mode share is gone: {exc}") from exc
-    out["port mode share"] = port_mode_share(share)
     return out
 
 
