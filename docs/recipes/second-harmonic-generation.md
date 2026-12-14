@@ -406,7 +406,9 @@ symmetric in its two amplitudes: True
   `kappa` and `delta_beta` feed.
 - **One real $d$ per material,** constant over the grid, with analytic square
   poling at full depth: no chirp, apodization or domain-width errors.
-- **Refused.** Hz line ports and a `Blend.pixels` density carrying the tensor.
+- **Refused.** A `Blend.pixels` density carrying the tensor. An Ez line port
+  couples through $d_{zzz}$, an Hz one through the in-plane entries, and an Ez
+  wave with an Hz one through the mixed entries.
 - **Gradients** reach materials (including $d$ through `gfem.MaterialField`),
   not node coordinates: remesh and difference.
 

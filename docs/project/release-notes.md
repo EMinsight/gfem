@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Hz line ports in the nonlinear overlaps.** A 2D slab's Hz (TM) mode gives Kerr, Kerr coupling, free-carrier, Raman and three-wave or second-harmonic figures like an Ez one, and Ez and Hz waves of one port mix ({doc}`../recipes/waveguide-nonlinearity`).
 - **Designs through nonlinear overlaps.** Law-end density blends on port faces, and layer grids or blends on Ez line ports, enter the port mode and the Kerr, free-carrier and second-harmonic overlaps, with gradients. Kerr reads anisotropic fields and birefringent regions ({doc}`../recipes/dispersive-materials`).
 - **Several junctions in `dressed_modes`.** It takes a participation matrix and one inductance per junction, with exact first and Hessian derivatives (a level crossing or a third derivative is refused); the recipe orders modes by junction participation ({doc}`../recipes/quantum-several-junctions`).
 - **1D gratings on a 2D cell.** A 2D mesh with one `gfem.Periodic` pair of lines and line `gfem.FloquetPort`s of order `(m, 0)` gives a grating's S in Ez or Hz at in-plane incidence ({doc}`../recipes/floquet-ports`).
