@@ -35,13 +35,17 @@ the estimate keeps the three sums apart so that they never cancel,
 
 .. math::
 
-    \eta_\gamma = \frac{\left|\sum_K t_{1,K}\right| + \left|\sum_K t_{2,K}\right|
-        + |\lambda_h|\left|\sum_K t_{3,K}\right|}{2\,|\gamma_h|\,|b(x_h, x_h)|},
+    |\delta\lambda| = \frac{\left|\sum_K t_{1,K}\right|
+        + \left|\sum_K t_{2,K}\right|
+        + |\lambda_h|\left|\sum_K t_{3,K}\right|}{|b(x_h, x_h)|},
 
-with the triangle weights :math:`w_K = |t_{1,K} + t_{2,K} - \lambda_h
-t_{3,K}| / (2|\gamma_h||b(x_h, x_h)|)`. The :math:`c_n e_n` term converges one
-order faster and is dropped. The :math:`H^1` recovery and the normal traces of
-both :math:`H(\operatorname{div})` recoveries are held at zero on a section's
+and carries it to :math:`\gamma` through the exact root bound
+(`_gamma_bound`), which is :math:`|\delta\lambda| / (2|\gamma_h|)` to leading
+order. The triangle weights are the first-order ones, :math:`w_K =
+|t_{1,K} + t_{2,K} - \lambda_h t_{3,K}| / (2|\gamma_h||b(x_h, x_h)|)`. The
+:math:`c_n e_n` term converges one order faster and is dropped. The
+:math:`H^1` recovery and the normal traces of both
+:math:`H(\operatorname{div})` recoveries are held at zero on a section's
 natural edges (the magnetic walls: no boundary segment), where the mode's own
 :math:`H_n` and normal :math:`D` and :math:`H_t` vanish.
 """
@@ -57,11 +61,11 @@ import scipy.constants
 
 from gfem._engine.runtime import serial_spaces
 
-__all__ = ["PortModeError", "PortRecovery", "port_mode_error"]
+__all__ = ["PortGammaEstimate", "PortRecovery", "port_mode_error"]
 
 
 @dataclasses.dataclass(frozen=True)
-class PortModeError:
+class PortGammaEstimate:
     r"""The port mode estimate at each frequency.
 
     Attributes:
@@ -169,6 +173,10 @@ def _coefficients(space: Any, k0: float) -> dict[tuple[str, str], Any]:
         c = 1.0 if item.coefficient is None else item.coefficient
         if item.weight is not None:
             c = item.weight * c
+        if item.kind in ("value_t", "grad_t") and ngs.CoefficientFunction(c).dim == 1:
+            # a law's tangential piece is a scalar indicator beside the
+            # section's 2x2 tensors: lift it so the items sum
+            c = c * ngs.Id(2)
         term = complex(theta[item.slot]) * c
         key = (item.side, item.kind)
         out[key] = term if key not in out else out[key] + term
@@ -207,8 +215,30 @@ def _mode_error(
     _, b_mat = space.pencil.at(k0)
     b_h = complex(vector @ (b_mat @ vector))
     denominator = 2 * abs(gamma) * abs(b_h)
-    eta = (abs(t1.sum()) + abs(t2.sum()) + abs(lam) * abs(t3.sum())) / denominator
-    return eta, np.abs(t1 + t2 - lam * t3) / denominator
+    delta = (abs(t1.sum()) + abs(t2.sum()) + abs(lam) * abs(t3.sum())) / abs(b_h)
+    return _gamma_bound(delta, abs(gamma)), np.abs(t1 + t2 - lam * t3) / denominator
+
+
+def _gamma_bound(delta: float, gamma: float) -> float:
+    r"""The bound on :math:`|\gamma_h - \gamma|` from :math:`|\delta\lambda|`.
+
+    Exactly :math:`|\gamma_h - \gamma||\gamma_h + \gamma| = |\delta\lambda|`
+    and :math:`|\gamma_h + \gamma| \ge 2|\gamma_h| - |\gamma_h - \gamma|`, so
+    the error is at most the smaller root of
+    :math:`\eta^2 - 2|\gamma_h|\eta + |\delta\lambda| = 0`, written in
+    its rationalized form (no cancellation),
+
+    .. math::
+
+        \eta_\gamma = \frac{|\delta\lambda|}{|\gamma_h|
+            + \sqrt{\max(|\gamma_h|^2 - |\delta\lambda|, 0)}}.
+
+    It equals :math:`|\delta\lambda| / (2|\gamma_h|)` to leading order and
+    stays finite when :math:`|\delta\lambda| > |\gamma_h|^2` (a mode near
+    cutoff), where it is :math:`\sqrt{|\delta\lambda|}`, the largest the
+    root form allows.
+    """
+    return delta / (gamma + np.sqrt(max(gamma * gamma - delta, 0.0)))
 
 
 def port_mode_error(
@@ -219,7 +249,7 @@ def port_mode_error(
     *,
     gamma: np.ndarray,
     frequency: tuple[float, ...] | np.ndarray,
-) -> PortModeError:
+) -> PortGammaEstimate:
     r"""The estimate of :math:`|\gamma_h - \gamma|` of a wave port's mode.
 
     Args:
@@ -249,4 +279,4 @@ def port_mode_error(
         vector[space.free < space.n_t] *= local
         eta, w = _mode_error(recovery, vector, local, k0)
         etas[i], weights[i] = eta / scale, w / scale
-    return PortModeError(etas, weights)
+    return PortGammaEstimate(etas, weights)

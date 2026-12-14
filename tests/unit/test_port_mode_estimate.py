@@ -70,3 +70,30 @@ def test_the_estimate_is_a_positive_length_inverse_per_triangle(half):
     assert error.eta[0] > 0
     assert error.weights.shape == (1, half.space.mesh.ne)
     assert np.all(error.weights >= 0)
+
+
+def test_the_root_bound_is_first_order_for_a_small_error_and_finite_near_cutoff():
+    from gfem._engine.port_mode_estimate import _gamma_bound
+
+    gamma = 3.0
+    # the exact smaller root of eta^2 - 2 gamma eta + delta = 0 (the
+    # cancellation-prone form, fine at this size: 1e-16 relative)
+    delta = 2.0
+    assert _gamma_bound(delta, gamma) == pytest.approx(
+        gamma - np.sqrt(gamma**2 - delta), rel=1e-12
+    )
+    # to leading order delta / (2 gamma): the relative gap is O(delta / gamma^2)
+    small = 1e-8
+    assert _gamma_bound(small, gamma) == pytest.approx(small / (2 * gamma), rel=1e-8)
+    # at and past |delta| = |gamma|^2 the bound stays finite and grows
+    assert _gamma_bound(gamma**2, gamma) == pytest.approx(gamma)
+    past = _gamma_bound(4 * gamma**2, gamma)
+    assert np.isfinite(past)
+    assert past > _gamma_bound(gamma**2, gamma)
+
+
+def test_a_huge_exponent_gives_a_finite_term_and_a_zero_entry_a_zero_term():
+    from gfem._engine.estimate import _expm1
+
+    assert np.isfinite(_expm1(1e5))
+    assert 0.0 * _expm1(1e5) == 0.0

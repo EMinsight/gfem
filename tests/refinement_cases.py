@@ -496,8 +496,9 @@ HYBRID_STRIP_GAMMA = 5748.3589j
 HYBRID_STRIP_GAMMA_BOUND = 6e-7
 #: The same guide with tan_delta 0.02 in the strip, at
 #: `HYBRID_STRIP_FREQUENCY` (1/m): Richardson (rate h^1.5) of port-only
-#: order-4 2D solves on n = 16, 24, 32, as `HYBRID_STRIP_GAMMA`. Its real part
-#: is the attenuation.
+#: order-4 2D solves on n = 16, 24, 32, as `HYBRID_STRIP_GAMMA`, within
+#: 6e-7 relative (3.4e-3 1/m) of the n = 32 solve: the same relative bound
+#: `HYBRID_STRIP_GAMMA_BOUND` holds for it. Its real part is the attenuation.
 HYBRID_STRIP_LOSSY_GAMMA = 74.8008 + 5748.5112j
 
 #: The silicon strip guide's frequency, Hz (n_eff 2.89: about 1.5 cells per

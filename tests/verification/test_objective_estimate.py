@@ -570,6 +570,7 @@ def test_objective_of_s_on_the_silicon_strip_with_offsets(tmp_path):
         rc.SILICON_GAMMA_BOUND * 2e-3,
         lambda r, _m: jnp.real(_s(r, "p2", "p1", 0)),
     )
+    # Measured effectivity 7.13 (the port term in the expm1 form), in the band.
     _assert_rows("objective of s", "silicon strip with offset", [row])
 
 

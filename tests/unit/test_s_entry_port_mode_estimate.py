@@ -1,9 +1,10 @@
-"""The S entry's port mode term: a wave port's gamma error carried through its offset.
+r"""The S entry's port mode term: a wave port's gamma error carried through its offset.
 
 Silicon strip guide at 2 cells per mm, wave ports at both ends de-embedded
-by 1 mm each. The term is |S_ij| (exp(x_ij) - 1), x_ij = sum_k m_k |o_k|
-eta_gamma,k over the entry's ports (a diagonal entry counts its port twice),
-and its weights sit on the tetrahedra behind the port faces.
+by 1 mm each. The term is :math:`|S_{ij}| (e^{x_{ij}} - 1)` with
+:math:`x_{ij} = \sum_k m_k |o_k| \eta_{\gamma,k}` over the entry's ports (a
+diagonal entry counts its port twice), and its weights sit on the
+tetrahedra behind the port faces.
 """
 
 import dataclasses
@@ -129,9 +130,27 @@ def test_the_indicators_differ_only_on_the_tetrahedra_behind_the_port_faces(shif
     off = np.setdiff1d(np.arange(len(base)), owners)
     # off the owners the sum is the old weight itself (nothing is added)
     assert np.all(extra[off] == 0)
-    assert np.all(extra[np.unique(owners)] > 0)
+    # the added weight itself, not its sum with the 3D weight (which rounds
+    # a small addend away)
+    assert np.all(terms.port_weights[np.unique(owners)] > 0)
+    assert np.all(terms.port_weights[off] == 0)
     assert terms.value > float(
         terms.scale * (abs(terms.curl_sum) + abs(terms.lam) * abs(terms.mass_sum))
+    )
+
+
+def test_the_entrys_marking_weights_follow_the_value_by_expm1_of_x_over_x(shifted):
+    model, result = shifted
+    pair = _pair(model, result, ("p2", "p1"))
+    x = sum(sh.multiplicity * sh.offset * sh.eta for sh in pair.shares)
+    first_order = sum(
+        sh.multiplicity * sh.offset * sh.weights.sum() for sh in pair.shares
+    )
+    s_de = abs(complex(result.s["p2", "p1"][0]))
+    # the first-order weights times expm1(x)/x: same floats, a different
+    # summation order (1e-13 relative), far below 1e-9
+    assert pair.port_weights.sum() == pytest.approx(
+        s_de * np.expm1(x) / x * first_order, rel=1e-9
     )
 
 
@@ -157,25 +176,40 @@ def _combined_reads(model, result, reads):
 def test_an_objective_combines_each_ports_term_before_its_magnitude(shifted):
     model, result = shifted
     # p1 is crossed once by S21 and twice by S11: these cotangents cancel the
-    # p1 sum, so only p2's term |o| eta |S21| is left
+    # p1 sum, so only p2's first-order term |o| eta |S21| is left, plus each
+    # entry's own expm1(x) - x slack
     s21 = complex(result.s["p2", "p1"][0])
     s11 = complex(result.s["p1", "p1"][0])
-    reads = [(("p2", "p1"), 1.0 + 0j), (("p1", "p1"), -s21 / (2 * s11))]
+    ct11 = -s21 / (2 * s11)
+    reads = [(("p2", "p1"), 1.0 + 0j), (("p1", "p1"), ct11)]
     with_term, without = _combined_reads(model, result, reads)
+    eta1, eta2 = _eta(result, "p1"), _eta(result, "p2")
+    x21, x11 = OFFSET * (eta1 + eta2), 2 * OFFSET * eta1
+    expected = (
+        OFFSET * eta2 * abs(s21)
+        + abs(s21) * (np.expm1(x21) - x21)
+        + abs(ct11) * abs(s11) * (np.expm1(x11) - x11)
+    )
     # the 3D linear parts are the same inputs and operations, so the
     # difference is the term to round-off (1e-13 relative on a sum of 1e3
     # tetrahedra) and thread reordering, far below 1e-9 of the term's size
-    expected = OFFSET * _eta(result, "p2") * abs(s21)
     assert with_term.linear - without.linear == pytest.approx(expected, rel=1e-9)
     assert expected > 0
 
 
-def test_an_objective_adds_the_term_without_cancellation_for_one_entry(shifted):
+def test_an_objective_of_one_entry_carries_the_entrys_own_port_term(shifted):
     model, result = shifted
     s21 = abs(complex(result.s["p2", "p1"][0]))
+    pair = _pair(model, result, ("p2", "p1"))
     with_term, without = _combined_reads(model, result, [(("p2", "p1"), 2.0 + 0j)])
     x = OFFSET * (_eta(result, "p1") + _eta(result, "p2"))
-    assert with_term.linear - without.linear == pytest.approx(2 * s21 * x, rel=1e-9)
+    # 2 |S21| (first order + expm1(x) - x) is the entry's expm1 term, twice
+    assert with_term.linear - without.linear == pytest.approx(
+        2 * s21 * np.expm1(x), rel=1e-9
+    )
+    # with ct = 1 the objective carries at least the entry's own term
+    one, none = _combined_reads(model, result, [(("p2", "p1"), 1.0 + 0j)])
+    assert one.linear - none.linear >= pair.port * (1 - 1e-9)
 
 
 def test_an_objectives_weights_gain_the_term_only_behind_the_port_faces(shifted):

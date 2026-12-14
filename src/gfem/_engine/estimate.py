@@ -804,7 +804,7 @@ class RecoveryCache:
             from gfem._engine.port_mode_sensitivity import owner_tetrahedra
 
             mode = result.port_modes[name]
-            # `_check_untraced` refused a result without its mode field
+            # a planar wave port of a 3D model always carries its mode field
             field = cast("PortModeField", mode.e_field)
             space, basis, coords = field._data()  # noqa: SLF001
             error = port_mode_error(
@@ -981,11 +981,11 @@ class Terms:
         With a port term, its weights are added.
         """
         weights = self.scale * np.abs(self.curl - self.lam * self.mass)
-        return weights if self.port_weights is None else weights + self.port_weights
+        return _with_port(weights, self.port_weights)
 
     @property
     def value(self) -> float:
-        """The entry's estimate: ``scale (|sum c_K| + |lam| |sum m_K|)``.
+        r"""The entry's estimate: :math:`s(|\sum_K c_K| + |\lambda||\sum_K m_K|)`.
 
         The two sums are never let cancel over the mesh. With
         ``elementwise``, ``sum_K |a_K| scale`` (the sum of `weights`).
@@ -1449,6 +1449,35 @@ def s_entry(
     return out
 
 
+# exp overflows a double near 709.8: a term this large is already beyond any
+# tolerance, and the cap keeps it (and 0 times it) finite
+_EXPONENT_CAP = 700.0
+
+
+def _expm1(x: float) -> float:
+    """``expm1(x)`` with ``x`` capped so that it never overflows."""
+    return float(np.expm1(min(x, _EXPONENT_CAP)))
+
+
+def _with_port(weights: np.ndarray, port_weights: np.ndarray | None) -> np.ndarray:
+    """``weights`` plus the port term's, when there is one."""
+    return weights if port_weights is None else weights + port_weights
+
+
+@dataclasses.dataclass
+class _PortSum:
+    r"""One port's part of an objective at one frequency.
+
+    ``total`` is :math:`\sum_e c_e S_e m_e` over the entries read, ``eta`` the
+    port's :math:`|o|\eta_\gamma` (dimensionless) and ``weights`` its
+    :math:`|o| w_K` on the tetrahedra.
+    """
+
+    total: complex
+    eta: float
+    weights: np.ndarray
+
+
 @dataclasses.dataclass(frozen=True)
 class _PortShare:
     """One wave port's part of an S entry's port term, before any magnitude.
@@ -1489,7 +1518,10 @@ class _SPair:
 
     @property
     def value(self) -> float:
-        """The entry's estimate: |factor| (|sum c_K| + |lam| |sum m_K|) + port."""
+        r"""The entry's estimate, :math:`|F|(|\sum_K c_K| + |\lambda||\sum_K m_K|)`.
+
+        The port term is added.
+        """
         return (
             float(
                 abs(self.factor)
@@ -1500,9 +1532,20 @@ class _SPair:
 
     @property
     def magnitudes(self) -> np.ndarray:
-        """Each tetrahedron's marking weight: |`weights`| plus the port term's."""
-        weights = np.abs(self.weights)
-        return weights if self.port_weights is None else weights + self.port_weights
+        r"""Each tetrahedron's marking weight: :math:`|w_K|` plus the port term's."""
+        return _with_port(np.abs(self.weights), self.port_weights)
+
+    @property
+    def excess(self) -> float:
+        r"""The fraction of the port term beyond its first order in :math:`x`.
+
+        :math:`(\operatorname{expm1}(x) - x) / \operatorname{expm1}(x)`, 0
+        without a port term.
+        """
+        x = sum(share.multiplicity * share.offset * share.eta for share in self.shares)
+        if x <= 0:
+            return 0.0
+        return float(np.clip(1 - x / _expm1(x), 0.0, 1.0))
 
     @property
     def weights(self) -> np.ndarray:
@@ -1563,8 +1606,11 @@ def _port_term(
     :math:`\eta_\gamma` (`port_mode_error`) moves S by at most
     :math:`|S_{ij}|(e^{x_{ij}} - 1)`, :math:`x_{ij} = \sum_k m_k |o_k|
     \eta_{\gamma,k}` over the entry's ports (:math:`m_k = 2` for the port
-    of a diagonal entry). The weights are :math:`|S_{ij}|\sum_k m_k |o_k|
-    w_{K,k}` on the tetrahedra behind each port's faces. A lumped port and a
+    of a diagonal entry); :math:`x` is capped before the exponential so the
+    term stays finite. The weights are :math:`|S_{ij}|
+    \frac{\operatorname{expm1}(x)}{x}\sum_k m_k |o_k| w_{K,k}` on the
+    tetrahedra behind each port's faces: scaled by :math:`\operatorname{expm1}(x)/x`
+    so that their sum follows the value's form. A lumped port and a
     zero offset add nothing, and the kernel is not called when no port of the
     entry has an offset: ``(0.0, None, ())``. The per-port shares are
     returned for the objectives, which combine them across entries.
@@ -1585,12 +1631,14 @@ def _port_term(
         eta, weights, owners = cache.port_error(model, result, name, n)
         m = ports.count(name)
         x += m * abs(offsets[name]) * eta
-        np.add.at(on_owners, owners, m * abs(offsets[name]) * weights)
+        on = owners >= 0
+        np.add.at(on_owners, owners[on], m * abs(offsets[name]) * weights[on])
         per_tet = np.zeros(len(model.mesh.tetrahedra))
-        np.add.at(per_tet, owners, weights)
+        np.add.at(per_tet, owners[on], weights[on])
         shares.append(_PortShare(name, s_complex, m, abs(offsets[name]), eta, per_tet))
     s_de = abs(s_complex)
-    return float(s_de * np.expm1(x)), s_de * on_owners, tuple(shares)
+    grow = _expm1(x) / x if x > 0 else 1.0
+    return float(s_de * _expm1(x)), s_de * grow * on_owners, tuple(shares)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1679,15 +1727,22 @@ def _combined(
     mass: dict[float, np.ndarray] = {}
     lam: dict[float, complex] = {}
     etas, entry_weights = [], []
-    # per frequency and port: sum_e ct_e S_e m_e (complex), |o| eta, |o| w_K
-    ported: dict[tuple[float, str], list[Any]] = {}
+    ported: dict[tuple[float, str], _PortSum] = {}
+    beyond = 0.0
+    beyond_weights = np.zeros(n_tet)
     for (f, pair), ct in zip(pairs, cotangents, strict=True):
         for share in pair.shares:
             held = ported.setdefault(
                 (f, share.port),
-                [0j, share.offset * share.eta, share.offset * share.weights],
+                _PortSum(0j, share.offset * share.eta, share.offset * share.weights),
             )
-            held[0] += ct * share.s * share.multiplicity
+            held.total += ct * share.s * share.multiplicity
+        if pair.port_weights is not None:
+            # what the entry's own term holds beyond its first order in x
+            # (the de-embedding's exponential), which the per-port first-order
+            # combination below does not carry
+            beyond += abs(ct) * pair.port * pair.excess
+            beyond_weights += abs(ct) * pair.port_weights * pair.excess
         curl[f] = curl.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.curl
         mass[f] = mass.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.mass
         lam[f] = pair.lam
@@ -1697,9 +1752,11 @@ def _combined(
     weights = sum((np.abs(curl[f] - lam[f] * mass[f]) for f in curl), np.zeros(n_tet))
     # a port's error moves every entry through the same delta-gamma, so its
     # term is combined across the entries before the magnitude
-    for total, offset_eta, offset_weights in ported.values():
-        linear += abs(total) * offset_eta
-        weights = weights + abs(total) * offset_weights
+    for held in ported.values():
+        linear += abs(held.total) * held.eta
+        weights = weights + abs(held.total) * held.weights
+    linear += beyond
+    weights = weights + beyond_weights
     eta = np.asarray(etas, float)
     remainder = float(0.5 * eta @ curvature @ eta) if len(eta) else 0.0
     share = 0.5 * curvature @ eta

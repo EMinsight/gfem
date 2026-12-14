@@ -35,6 +35,12 @@ Cases and references (none recomputed by the tests but the closed forms):
   the free dual), "slab" and "step" (a hybrid lossy port mode, whose
   functional is parallel to its load like every wave port's: its dual is the
   port's own field);
+- silicon strip guide (`refinement_cases.silicon_strip_model`), wave ports
+  de-embedded by 1 mm each: S21 at 120 GHz on n = 4 against the closed form
+  with `refinement_cases.SILICON_STRIP_GAMMA` (the port mode's own error
+  enters through the offsets), and, on the port's own 2D mesh, the
+  propagation constant of the hybrid strip (lossless and lossy), the
+  silicon strip and its half on n = 2, 4, 8 (`PORT_GAMMA_EFFECTIVITY`);
 - hybrid strip guide (`refinement_cases.hybrid_strip_model`), lossless,
   wave ports de-embedded by half its length in all: S21 and S11 at 170 GHz
   on n = 4 against the closed form in `refinement_cases.HYBRID_STRIP_GAMMA`;
@@ -756,7 +762,8 @@ def test_the_hybrid_strip_port_s_with_offsets(tmp_path):
 
 def test_the_silicon_strip_s21_with_the_port_modes_own_error(tmp_path):
     # De-embedded over half the 4 mm guide: the closed form with the
-    # extrapolated gamma. Measured 6.73 (6.46 without the port term).
+    # extrapolated gamma. Measured 6.73 (6.46 without the port term; the
+    # expm1 form of the term is within 1e-3 of it at this x).
     offsets = (1e-3, 1e-3)
     model = rc.silicon_strip_model(tmp_path, 4, offsets)
     problem = gfem.Driven([rc.SILICON_STRIP_FREQUENCY], keep_fields=True)
@@ -813,10 +820,11 @@ def test_refine_mesh_refines_the_port_faces_for_the_port_mode_term(tmp_path):
 
 #: Asserted effectivity of the port mode estimate, |eta_gamma| over
 #: |gamma_h - gamma| against an extrapolated finer solve of the port, order 2.
-#: Measured 2.8 to 14.3 on these cases at n = 2 to 16, rows where the error
-#: changes sign included (the estimate is a sum of magnitudes, so it rises
-#: there and does not fall); the low end is the claim, the high end the
-#: measured maximum with margin. The docs do not quote it.
+#: Measured 4.9 to 11.7 on these cases at n = 2, 4, 8 (the root bound of
+#: the port error, `_gamma_bound`), rows where the error changes sign
+#: included (the estimate is a sum of magnitudes, so it rises there and does
+#: not fall); the low end is the claim, the high end the measured maximum
+#: with margin. The docs do not quote it.
 PORT_GAMMA_EFFECTIVITY = (0.9, 20.0)
 
 
@@ -876,7 +884,7 @@ def test_the_port_mode_estimate_on_the_ports_own_mesh(tmp_path, case, n):
     # error it measures, or the effectivity is the reference's. The smallest
     # error of these rows is 0.074 1/m (eps 4 strip, n = 8) against a bound
     # of 3.5e-3: 5 % of the ratio, a tenth of it at most as asserted, which
-    # the band's margins (4.9 against 0.9, 11.8 against 20) absorb.
+    # the band's margins (4.9 against 0.9, 11.7 against 20) absorb.
     assert error > 10 * bound, (case, n, error)
     estimate = port_mode_error(
         RecoveryCache(),
