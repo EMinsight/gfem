@@ -193,7 +193,7 @@ plt.show()
   against the propagation constant.
 - Anisotropic regions are refused.
 - The overlaps differentiate through the materials, the mode field and the
-  node coordinates of planar and Ez line ports.
+  node coordinates of planar and line ports (Ez and Hz).
 
 ## Next
 

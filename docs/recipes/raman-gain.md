@@ -205,7 +205,7 @@ at the cost of the integrals only.
   multimode pulse equation is not computed.
 - A layered density behind a spectrum is refused.
 - No gradient with respect to the spectrum itself; the mode fields, the
-  permittivity and the node coordinates of planar and Ez line ports
+  permittivity and the node coordinates of planar and line ports (Ez and Hz)
   differentiate.
 
 ## Next

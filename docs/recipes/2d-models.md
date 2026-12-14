@@ -209,11 +209,11 @@ def material(rho):
   a material edge is not rounded to whole triangles.
 - `grid.to_elements(rho)` is bound to the grid, not one value per triangle:
   `np.asarray` of it raises.
-- `jax.grad` of any S functional goes through the solve to the pixels, in both
-  polarizations. A design at a line port differentiates through the port's
-  mode, `PortMode`'s `n_eff` and field values included. Node coordinates
-  differentiate for ports and `PortMode` ({ref}`shape-gradients-2d`); law parameters
-  and boundary values do not.
+- `jax.grad` of any S functional reaches the pixels, in both polarizations. A
+  line-port design differentiates through its mode, `PortMode` included. Node
+  coordinates differentiate for ports, `PortMode` and a line port's Kerr,
+  free-carrier and Raman overlaps, Ez or Hz ({ref}`shape-gradients-2d`); law
+  parameters and boundary values do not.
 - Hz takes blends of constant permittivities only: a law or a conductivity in
   a blend raises. A {py:obj}`gfem.Material` region with one is accepted.
 

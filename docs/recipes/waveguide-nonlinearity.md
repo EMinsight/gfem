@@ -323,8 +323,8 @@ clearance 1.5 um: gamma 177.04 /(W m)
   below the phase constant.
 - **2D.** A line port gives the slab's value in 1/W, in either polarization; in Hz the in-plane electric field comes from $H_z$ and its derivative.
 - **Gradients.** $\gamma_\mathrm{NL}$ differentiates with respect to the
-  materials and to the node coordinates of a planar port (a width, a height) and of an Ez line
-  port; an Hz line port's overlaps refuse node gradients. The three-wave and photon-pair overlaps and `jax.jit` over the
+  materials and to the node coordinates of a planar port (a width, a height) and of a line
+  port, Ez or Hz. The three-wave and photon-pair overlaps and `jax.jit` over the
   nodes do not. Solve the mode on the same model inside the differentiated
   function; an objective that depends on a mode's phase raises
   `jax.errors.JaxRuntimeError` with gfem's message.
