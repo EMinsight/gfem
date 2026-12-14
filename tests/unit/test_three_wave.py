@@ -390,11 +390,28 @@ def test_an_ez_line_port_couples_through_d_zzz_only(slab):
     assert complex(again.kappa[0]) == pytest.approx(2 * complex(sh.kappa[0]), rel=1e-13)
 
 
-def test_an_hz_line_port_is_refused(slab):
-    model, _, harm, _ = slab
-    hz = mode_of(model, [SLAB_F], SLAB_ORDER, polarization="Hz")
-    with pytest.raises(NotImplementedError, match="Hz line port"):
-        gfem.second_harmonic(model, hz, harm)
+def test_an_hz_line_port_couples_through_the_in_plane_entries_only(slab):
+    model, _, _, build = slab
+    pump = mode_of(model, [SLAB_F], SLAB_ORDER, polarization="Hz")
+    harm = mode_of(model, [2 * SLAB_F], SLAB_ORDER, polarization="Hz")
+    # d_zzz does not act on an in-plane field: exactly zero
+    zero = gfem.second_harmonic(model, pump, harm)
+    assert float(jnp.abs(zero.kappa[0])) == 0.0
+    d = np.zeros((3, 6))
+    d[1, 1] = 25e-12  # d_yyy
+    other = build(d)
+    sh = gfem.second_harmonic(other, pump, harm)
+    assert float(sh.eta_norm[0]) > 0
+    # the pair form sums the same overlap in two orders: round-off, 1e-12
+    pair = gfem.three_wave_coupling(other, [pump, harm])
+    assert complex(pair.kappa[1, 0, 0]) == pytest.approx(
+        complex(sh.kappa[0]), rel=1e-12
+    )
+    # an Ez wave has no in-plane component: d_yyy gives it nothing
+    ez_pump = ez(other, [SLAB_F])
+    ez_harm = ez(other, [2 * SLAB_F])
+    off = gfem.second_harmonic(other, ez_pump, ez_harm)
+    assert float(jnp.abs(off.kappa[0])) == 0.0
 
 
 def test_the_pair_form_of_one_row_is_the_row_of_the_second_harmonic(slab):
