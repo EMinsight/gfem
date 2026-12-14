@@ -283,6 +283,7 @@ EFFECTIVITY_BY_KIND = {
         "lossy permeability line": (0.9, 6.0),
         "lossy anisotropic line": (0.9, 9.0),
         "hybrid port with offset": (0.9, 12.0),
+        "silicon strip with offset": (0.9, 12.0),
     },
     "omega": {
         "L cavity": (0.9, 5.0),
@@ -747,9 +748,9 @@ _HYBRID_STRIP_LENGTH = 4e-3
 
 
 def test_the_hybrid_strip_port_s_with_offsets(tmp_path):
-    # The estimate does not see the port mode's 2D error, which enters S
-    # through the de-embedding factor: S21 against the closed form
-    # with the exact gamma, the offsets applied by the solve with its own.
+    # The port mode's 2D error enters S through the de-embedding factor and
+    # the estimate adds it: S21 against the closed form with the exact gamma,
+    # the offsets applied by the solve with its own.
     model = rc.hybrid_strip_model(tmp_path, 4, HYBRID_STRIP_OFFSETS)
     problem = gfem.Driven([rc.HYBRID_STRIP_FREQUENCY], keep_fields=True)
     result = gfem.solve(model, problem, options=OPTIONS)
@@ -761,6 +762,61 @@ def test_the_hybrid_strip_port_s_with_offsets(tmp_path):
         estimate = gfem.error_estimate(result, estimator, model=model)
         error = complex(result.s[to, source][0]) - reference
         _assert_in("s", "hybrid port with offset", estimate, error)
+
+
+def test_the_silicon_strip_s21_with_the_port_modes_own_error(tmp_path):
+    # De-embedded over half the 4 mm guide: the closed form with the
+    # extrapolated gamma. Measured 6.73 (6.46 without the port term).
+    offsets = (1e-3, 1e-3)
+    model = rc.silicon_strip_model(tmp_path, 4, offsets)
+    problem = gfem.Driven([rc.SILICON_STRIP_FREQUENCY], keep_fields=True)
+    result = gfem.solve(model, problem, options=OPTIONS)
+    estimate = gfem.error_estimate(result, S21, model=model)
+    reference = np.exp(-rc.SILICON_STRIP_GAMMA * (4e-3 - sum(offsets)))
+    # the reference's own uncertainty, |S21| (1, a lossless guide) times the
+    # bound over the left length, is 2e-3 m * 2.5e-3 1/m = 5e-6 against an
+    # error of 0.14: it does not set the ratio
+    error = complex(result.s["p2", "p1"][0]) - reference
+    assert abs(error) > 10 * rc.SILICON_GAMMA_BOUND * 2e-3
+    _assert_in("s", "silicon strip with offset", estimate, error)
+
+
+def _port_triangles_and_eta(result):
+    """Each wave port's triangle count and mode error estimate (1/m)."""
+    cache = RecoveryCache()
+    out = {}
+    for name, mode in result.port_modes.items():
+        space, basis, coords = mode.e_field._data()
+        error = port_mode_error(
+            cache,
+            space,
+            basis,
+            coords,
+            gamma=np.asarray(mode.gamma),
+            frequency=np.asarray(result.s.frequency),
+        )
+        out[name] = (space.mesh.ne, error.eta[0])
+    return out
+
+
+def test_refine_mesh_refines_the_port_faces_for_the_port_mode_term(tmp_path):
+    # Offsets of 2 mm (half the guide each) make the port mode term the
+    # large part of the S21 estimate on the coarse mesh: bisecting the
+    # tetrahedra behind the port faces, within two cycles, adds port
+    # triangles and lowers the port mode's own estimate. Measured: 16 to
+    # 18 and 20 triangles, eta 323 to 312 and 303 1/m (to 97 and 79 at
+    # three cycles).
+    model = rc.silicon_strip_model(tmp_path, 2, (2e-3, 2e-3))
+    problem = gfem.Driven([rc.SILICON_STRIP_FREQUENCY], keep_fields=True)
+    before = _port_triangles_and_eta(gfem.solve(model, problem, options=OPTIONS))
+    with pytest.warns(gfem.MeshRefinementNotConvergedWarning):
+        refined = gfem.refine_mesh(
+            model, problem, estimator=S21, max_cycles=2, options=OPTIONS
+        )
+    after = _port_triangles_and_eta(refined.result)
+    for name in ("p1", "p2"):
+        assert after[name][0] > before[name][0], name
+        assert after[name][1] < before[name][1], name
 
 
 def test_the_hybrid_strip_port_mode_share_of_the_s_estimate(tmp_path):

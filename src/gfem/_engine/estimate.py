@@ -68,7 +68,7 @@ from gfem._engine.dispersion import (
 from gfem._engine.domain import em_region, pec_surfaces
 from gfem._engine.fields import _build, fe_space, support_region
 from gfem._engine.mesh import EngineMesh, cell_domains
-from gfem._engine.port_mode_estimate import PortRecovery
+from gfem._engine.port_mode_estimate import PortRecovery, port_mode_error
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.stretch import StretchMetric, stretch_factors, stretch_metric
 from gfem._field import Field, unsplit
@@ -80,7 +80,9 @@ from gfem.results import DrivenResult, EigenmodeResult, ElectrostaticResult
 
 if TYPE_CHECKING:
     from gfem._eigen.rule import ParticipationDual
+    from gfem._port_section import PortSection
     from gfem.mesh import Mesh
+    from gfem.results import PortModeField
 
 __all__ = [
     "FluxRecovery",
@@ -788,6 +790,39 @@ class RecoveryCache:
         """
         return self._memo(("port", id(space)), (space,), lambda: PortRecovery(space))
 
+    def port_error(
+        self, model: Model, result: DrivenResult, name: str, n: int
+    ) -> tuple[float, np.ndarray, np.ndarray]:
+        r"""Wave port ``name``'s mode error at frequency ``n`` of ``result``.
+
+        The estimate :math:`\eta_\gamma` (1/m), the per-triangle weights
+        (1/m) and the tetrahedron behind each triangle, memoized: every entry
+        of the port, at every frequency read, shares one kernel call.
+        """
+
+        def make() -> tuple[float, np.ndarray, np.ndarray]:
+            from gfem._engine.port_mode_sensitivity import owner_tetrahedra
+
+            mode = result.port_modes[name]
+            # `_check_untraced` refused a result without its mode field
+            field = cast("PortModeField", mode.e_field)
+            space, basis, coords = field._data()  # noqa: SLF001
+            error = port_mode_error(
+                self,
+                space,
+                basis,
+                coords[n : n + 1],
+                gamma=np.asarray(mode.gamma)[n : n + 1],
+                frequency=np.asarray(result.s.frequency)[n : n + 1],
+            )
+            return (
+                float(error.eta[0]),
+                error.weights[0],
+                owner_tetrahedra(model, cast("PortSection", space.section)),
+            )
+
+        return self._memo(("port-error", id(result), name, n), (result,), make)
+
     def _memo(self, key: tuple, held: Sequence[Any], make: Callable[[], Any]) -> Any:
         if key not in self._entries:
             self._held.extend(held)
@@ -915,6 +950,10 @@ class Terms:
         elementwise: Whether `value` sums |a_K| over the tetrahedra (a
             capacitance entry, whose off-diagonal terms have no sign)
             instead of keeping the curl and mass sums whole.
+        port: The wave ports' own term, in the quantity's units, added to
+            `value` (0 without one; see `_port_term`).
+        port_weights: Its weight on each tetrahedron (the ones behind the
+            port faces), added to `weights`; ``None`` without a port term.
     """
 
     curl: np.ndarray
@@ -922,6 +961,8 @@ class Terms:
     lam: complex
     scale: float
     elementwise: bool = False
+    port: float = 0.0
+    port_weights: np.ndarray | None = None
 
     @property
     def curl_sum(self) -> complex:
@@ -935,8 +976,12 @@ class Terms:
 
     @property
     def weights(self) -> np.ndarray:
-        """Each tetrahedron's |a_K| in the quantity's units (the marking indicator)."""
-        return self.scale * np.abs(self.curl - self.lam * self.mass)
+        """Each tetrahedron's |a_K| in the quantity's units (the marking indicator).
+
+        With a port term, its weights are added.
+        """
+        weights = self.scale * np.abs(self.curl - self.lam * self.mass)
+        return weights if self.port_weights is None else weights + self.port_weights
 
     @property
     def value(self) -> float:
@@ -947,8 +992,11 @@ class Terms:
         """
         if self.elementwise:
             return float(self.weights.sum())
-        return float(
-            self.scale * (abs(self.curl_sum) + abs(self.lam) * abs(self.mass_sum))
+        return (
+            float(
+                self.scale * (abs(self.curl_sum) + abs(self.lam) * abs(self.mass_sum))
+            )
+            + self.port
         )
 
 
@@ -1394,6 +1442,8 @@ def s_entry(
                     mass=pair.mass,
                     lam=pair.lam,
                     scale=float(abs(pair.factor)),
+                    port=pair.port,
+                    port_weights=pair.port_weights,
                 )
             )
     return out
@@ -1406,21 +1456,33 @@ class _SPair:
     S_ij,h - S_ij ~= -factor sum_K (curl_K - lam mass_K), factor =
     d_i d_j times the free dual's scale ``-i / (4 k0 eta0)`` (the S
     functional of every excited port, lumped or wave, parallel to its
-    excitation), or 1 for a solved adjoint.
+    excitation), or 1 for a solved adjoint. ``port`` and ``port_weights``
+    are the wave ports' own term (`_port_term`), 0 and ``None`` without one.
     """
 
     curl: np.ndarray
     mass: np.ndarray
     lam: complex
     factor: complex
+    port: float = 0.0
+    port_weights: np.ndarray | None = None
 
     @property
     def value(self) -> float:
-        """The entry's estimate: |factor| (|sum c_K| + |lam| |sum m_K|)."""
-        return float(
-            abs(self.factor)
-            * (abs(self.curl.sum()) + abs(self.lam) * abs(self.mass.sum()))
+        """The entry's estimate: |factor| (|sum c_K| + |lam| |sum m_K|) + port."""
+        return (
+            float(
+                abs(self.factor)
+                * (abs(self.curl.sum()) + abs(self.lam) * abs(self.mass.sum()))
+            )
+            + self.port
         )
+
+    @property
+    def magnitudes(self) -> np.ndarray:
+        """Each tetrahedron's marking weight: |`weights`| plus the port term's."""
+        weights = np.abs(self.weights)
+        return weights if self.port_weights is None else weights + self.port_weights
 
     @property
     def weights(self) -> np.ndarray:
@@ -1455,12 +1517,52 @@ def _s_pair(
         rj = cache.wave_residuals(recovery, fields[f, to], k)
         scale = -1j / (4 * k * eta0) * _free_dual_ratio(model, result, to)[n]
     curl, mass = _pair(recovery, ri, rj, eps_inverse)
+    port, port_weights = _port_term(model, result, n, entry, cache)
     return _SPair(
         curl=curl,
         mass=mass,
         lam=k**2,
         factor=complex(scale * d[to][n] * d[source][n]),
+        port=port,
+        port_weights=port_weights,
     )
+
+
+def _port_term(
+    model: Model,
+    result: DrivenResult,
+    n: int,
+    entry: tuple[str, str],
+    cache: RecoveryCache,
+) -> tuple[float, np.ndarray | None]:
+    r"""The wave ports' own term of ``s[entry]`` at frequency ``n``, with weights.
+
+    A wave port's offset :math:`o` multiplies S by :math:`e^{\gamma o}` and
+    :math:`\gamma` is solved on the port's 2D mesh, so its error
+    :math:`\eta_\gamma` (`port_mode_error`) moves S by at most
+    :math:`|S_{ij}|(e^{x_{ij}} - 1)`, :math:`x_{ij} = \sum_k m_k |o_k|
+    \eta_{\gamma,k}` over the entry's ports (:math:`m_k = 2` for the port
+    of a diagonal entry). The weights are :math:`|S_{ij}|\sum_k m_k |o_k|
+    w_{K,k}` on the tetrahedra behind each port's faces. A lumped port and a
+    zero offset add nothing, and the kernel is not called when no port of the
+    entry has an offset: ``(0.0, None)``.
+    """
+    offsets = dict(result.offsets)
+    ports = [
+        name
+        for name in entry
+        if name in result.port_modes and offsets.get(name, 0.0) != 0.0
+    ]
+    if not ports:
+        return 0.0, None
+    x = 0.0
+    on_owners = np.zeros(len(model.mesh.tetrahedra))
+    for name in ports:
+        eta, weights, owners = cache.port_error(model, result, name, n)
+        x += abs(offsets[name]) * eta
+        np.add.at(on_owners, owners, abs(offsets[name]) * weights)
+    s_de = abs(complex(result.s[entry][n]))
+    return float(s_de * np.expm1(x)), s_de * on_owners
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1554,7 +1656,7 @@ def _combined(
         mass[f] = mass.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.mass
         lam[f] = pair.lam
         etas.append(pair.value)
-        entry_weights.append(np.abs(pair.weights))
+        entry_weights.append(pair.magnitudes)
     linear = sum(abs(curl[f].sum()) + abs(lam[f]) * abs(mass[f].sum()) for f in curl)
     weights = sum((np.abs(curl[f] - lam[f] * mass[f]) for f in curl), np.zeros(n_tet))
     eta = np.asarray(etas, float)
