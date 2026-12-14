@@ -243,8 +243,10 @@ def _wr90_with(meshes, boundaries, materials=None):
 
 def test_a_line_port_can_be_bent(meshes):
     # the bend changes the propagation constant of a 2D line port: the
-    # relative change is first order in the guide width over the radius, far
-    # above the solver round-off
+    # relative change is first order in the guide width over the radius
+    # (measured 1.7e-2 for R = 10 mm); the threshold 1e-3 sits 17 times below
+    # it and 1e10 times above the solver round-off (1e-13 of gamma), so only a
+    # bend that is dropped from the solve fails it
     mesh = gfem.Mesh.from_gmsh(write_guide(meshes / "guide.msh"), length_unit="mm")
     model = guide(mesh, 4.0, 4.0)
     bend = gfem.Bend(1e-2, outward="+y", at=(0.0, 1.5e-3, 0.0))

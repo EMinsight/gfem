@@ -145,6 +145,10 @@ def test_line_port_bend(  # noqa: PLR0917
         )
         errors.append(abs(bc.nu_of(r, radius * 1e-3) / ref - 1))
     assert _ladder(errors) >= DROP
-    # measured at p = 5: 3.8e-11 (Ez, R = 20 mm) and 1.2e-12 (Hz, R = 10 mm);
-    # gates twice that, rounded up to 1-2-5
-    assert errors[-1] <= {"Ez": 1e-10, "Hz": 5e-12}[polarization]
+    # measured at p = 5: 3.8e-11 (Ez, R = 20 mm) and 1.2e-12 (Hz, R = 10 mm).
+    # Ez: twice that, rounded up to 1-2-5; p = 6 still falls to 4.6e-13, so
+    # truncation dominates. Hz: p = 6 reaches 8.8e-15, the eigen-solve's
+    # round-off floor, only 1e2 below the p = 5 error, so twice that would gate
+    # the BLAS. Its gate is Ez's 1e-10: 1e4 above the floor, and still below
+    # the p = 4 error (1.9e-10), so p = 5 must gain on p = 4
+    assert errors[-1] <= 1e-10
