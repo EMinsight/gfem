@@ -514,7 +514,8 @@ class LineModeSpace:
         bend = self.section.bend
         if bend is None:
             return None, None
-        xi = bend.outward[0] * (ngs.x - bend.offset)
+        # the offset is the arc's coordinate along outward (`SectionBend`)
+        xi = bend.outward[0] * ngs.x - bend.offset
         if self.bend_u is None:  # a bent section always carries its parameter
             raise RuntimeError("bent line without a radius parameter")
         h = 1 + self.bend_u * xi

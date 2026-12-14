@@ -73,7 +73,11 @@ def test_the_ez_line_bend_matches_the_wr90_bessel_mode(wr90, radius):
     assert abs(got - nu) <= 1e-6 * nu
     assert abs(complex(result.n_g[0]) - n_g) <= 1e-6 * n_g
     assert abs(complex(result.beta_2[0]) - beta_2) <= 2e-5 * abs(beta_2)
-    # the line has no loss: gamma is imaginary and so is the bend's dB
+    # the line has no loss: the pencil is real, so gamma^2 is real and gamma
+    # imaginary to the round-off of the complex eigen-solve, about 1e-15 of
+    # |gamma| on any BLAS (measured below 1e-23); the gate leaves 1e3 above it.
+    # The bend's dB is -(10 pi / ln 10) R Re gamma, at most 13.6 nu 1e-12 =
+    # 7e-11 dB at these nu (<= 5): gate 1e-9
     assert abs(complex(result.gamma[0]).real) <= 1e-12 * abs(complex(result.gamma[0]))
     assert abs(float(result.bend_loss[0])) <= 1e-9
 
@@ -113,11 +117,15 @@ def test_a_bent_line_sweep_follows_the_exact_modes_between_its_exact_solves(wr90
 # --- derivatives -------------------------------------------------------------------
 
 
-def _gamma_by_radius(model, a, frequency, polarization, order):
+def _gamma_by_radius(  # noqa: PLR0917
+    model, a, frequency, polarization, order, outward="+x", at=None
+):
+    """Im gamma of the bend through ``at`` (mm along x, the centre ``a / 2``)."""
     options = gfem.SolverOptions(order=order, threads=1)
+    x = (a / 2 if at is None else at) * 1e-3
 
     def im_gamma(radius):
-        bend = gfem.Bend(radius, outward="+x", at=(a / 2 * 1e-3, 0.0, 0.0))
+        bend = gfem.Bend(radius, outward=outward, at=(x, 0.0, 0.0))
         return jnp.imag(_solve(model, frequency, bend, polarization, options).gamma[0])
 
     return im_gamma
@@ -330,13 +338,77 @@ def test_the_arc_point_s_z_is_ignored(wr90):
     one = _solve(wr90, bc.WR90_F, bc.line_port_bend(30.0, bc.WR90_A), "Ez")
     bend = gfem.Bend(0.03, outward="+x", at=(bc.WR90_A / 2 * 1e-3, 0.0, 5e-3))
     other = _solve(wr90, bc.WR90_F, bend, "Ez")
-    np.testing.assert_array_equal(one.gamma, other.gamma)
+    # the z is dropped before the section, so both solves build the same
+    # pencil; two separate solves may still differ by a few ulps (threading,
+    # BLAS dispatch), far below a 1e-14 relative change (about 50 ulps)
+    np.testing.assert_allclose(one.gamma, other.gamma, rtol=1e-14)
 
 
 def test_a_bend_that_reaches_its_axis_names_the_minimum_h(wr90):
     # the line extends 11.43 mm inward of the centre: R = 10 mm puts the axis inside
     with pytest.raises(ValueError, match=r"minimum of h = 1 \+ xi/R is -0\.143"):
         _solve(wr90, bc.WR90_F, bc.line_port_bend(10.0, bc.WR90_A), "Ez")
+
+
+# --- an arc off the line's centre --------------------------------------------------
+
+#: The arc's distance from the line's centre, mm: with R = 10 mm the axis falls
+#: inside the line on one side (11.43 + 5 > 10) and outside it on the other.
+OFF = 5.0
+
+
+def _off_centre(sign: float, outward: str = "-x") -> gfem.Bend:
+    return gfem.Bend(
+        0.01, outward=outward, at=((bc.WR90_A / 2 + sign * OFF) * 1e-3, 0.0, 0.0)
+    )
+
+
+def test_an_off_centre_arc_with_outward_minus_t_is_accepted(wr90):
+    # outward -x, arc at x_a = 16.43 mm: xi = -(x - x_a) runs from -6.43 mm (the
+    # +x wall) to 16.43 mm (the -x wall), so h = 1 + xi/R lies in
+    # [0.357, 2.643], the axis 3.57 mm beyond the +x wall
+    section = line_section(wr90, wr90.ports[0], bend=_off_centre(+1.0))
+    lo, hi = section.bend_h_range()
+    # the nodes and the point carry the rounding of their decimal mm values
+    # (1e-16 of 22.86 mm), so h within 1e-14: gate 1e-12
+    a, r = bc.WR90_A, 10.0
+    np.testing.assert_allclose(
+        (lo, hi), (1 - (a / 2 - OFF) / r, 1 + (a / 2 + OFF) / r), rtol=0, atol=1e-12
+    )
+
+
+def test_an_off_centre_arc_that_puts_the_axis_in_the_line_is_refused(wr90):
+    # outward -x, arc at 6.43 mm: the axis, R inward of the arc, is at 16.43 mm
+    # inside the line; the +x wall at 22.86 mm has xi = -16.43 mm, so h falls
+    # to 1 - 16.43/10 there
+    with pytest.raises(ValueError, match=r"minimum of h = 1 \+ xi/R is -0\.643"):
+        _solve(wr90, bc.WR90_F, _off_centre(-1.0), "Ez")
+
+
+def test_an_off_centre_arc_matches_its_mirror_image(wr90):
+    # the line and its uniform mesh are symmetric about the centre: the arc at
+    # centre + OFF with outward -x is the mirror image of the arc at
+    # centre - OFF with outward +x, so the two gammas are equal
+    minus = _solve(wr90, bc.WR90_F, _off_centre(+1.0), "Ez")
+    plus = _solve(wr90, bc.WR90_F, _off_centre(-1.0, "+x"), "Ez")
+    # the mirrored pencils agree to the rounding of the mirrored node
+    # coordinates and of the assembly order, a few ulps of their entries; the
+    # simple, well-separated eigenvalue of the definite pencil moves by about
+    # as much (measured 1.2e-15), so 1e-12 leaves 1e3 for any BLAS
+    np.testing.assert_allclose(minus.gamma, plus.gamma, rtol=1e-12)
+
+
+def test_the_radius_gradient_of_an_off_centre_arc_matches_differences(wr90):
+    at = bc.WR90_A / 2 + OFF
+    f = _gamma_by_radius(wr90, bc.WR90_A, bc.WR90_F, "Ez", ORDER, "-x", at)
+    r0 = 10e-3
+    grad = float(jax.grad(f)(r0))
+    # fourth-order difference, step 3e-3 R: the truncation is measured 3.3e-10
+    # of J' (2.2e-11 at 1.5e-3 R, slope 4 in h); the round-off 1.5 delta |J| / h
+    # is 2e-15 of J' for delta = 1e-15 (|J| / (h J') = 1.1). The samples keep
+    # h_min = 1 - 6.43 / R(1 -+ 0.006) within 1% of 0.357. Gate 1e-8
+    fd = derivative(f, r0, 1.0, 3e-3 * r0)
+    assert abs(grad - fd) <= 1e-8 * abs(grad)
 
 
 def test_a_negative_outward_flips_the_distance(wr90):

@@ -100,7 +100,8 @@ class LineSection:
             line, whose images number ``images``.
         bend: The `gfem.Bend` the section serves, in the line's frame (its
             ``outward`` is ``(+-1, 0)`` along ``t`` and its ``offset`` the
-            reference arc's ``t``), or ``None``.
+            reference arc's coordinate along ``outward``, its ``t`` times the
+            sign of ``outward``), or ``None``.
     """
 
     port: WavePort
@@ -152,7 +153,9 @@ class LineSection:
     def bend_distance(self, points: np.ndarray | None = None) -> np.ndarray:
         r"""The distance :math:`\xi` of ``points`` (default the nodes) from the arc, m.
 
-        Along the bend's ``outward``, which lies along the line; requires a bend.
+        Along the bend's ``outward``, which lies along the line:
+        :math:`\xi = s\,(\pm t - \mathrm{offset})` with ``offset`` the arc's
+        coordinate along ``outward`` (`SectionBend`); requires a bend.
         """
         bend = self.bend
         assert bend is not None  # noqa: S101 - callers check
@@ -541,10 +544,12 @@ def _line_bend(
             "a bend breaks the mirror symmetry about a plane normal to the "
             "line. Model the whole line."
         )
+    # the offset is the arc's coordinate along outward, as on a planar
+    # section: xi = s (sign t - offset) = s sign (t - t_arc)
     section_bend = SectionBend(
         radius=float(bend.radius),
         outward=(sign, 0.0),
-        offset=float(rel @ frame[0]),
+        offset=sign * float(rel @ frame[0]),
     )
     xi = (points * sign - section_bend.offset) * scale
     h_min = 1.0 + float(xi.min()) / bend.radius
