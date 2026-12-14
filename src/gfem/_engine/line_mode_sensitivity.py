@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from gfem._line_section import LineSection
 
 __all__ = [
+    "LineBendDerivative",
     "LineCotangents",
     "LineKernel",
     "LinePair",
@@ -222,16 +223,27 @@ class LineKernel:
         return out
 
     def _products(
-        self, left: np.ndarray | None, right: np.ndarray, *, gradient: bool = False
+        self,
+        left: np.ndarray | None,
+        right: np.ndarray,
+        *,
+        gradient: bool = False,
+        side: str = "A",
     ) -> np.ndarray:
-        r"""Per segment, :math:`\int \ell r` (of the derivatives, or :math:`\int r`)."""
+        r"""Per segment, :math:`\int \ell r` (of the derivatives, or :math:`\int r`).
+
+        On a bent line the integrand carries the metric factor of the pencil's
+        ``side``: :math:`h` for ``"A"`` (the stiffness, the mass and the
+        conductivity and law pieces) and :math:`1/h` for ``"B"`` (the pairing
+        weight, so the power, the gauge and the pencil's ``B`` piece).
+        """
         r = self._load(self._gf, right)
+        factor = self.space.bend_factor(side)
         if left is None:
-            return self._per_segment(r)
+            return self._per_segment(r if factor is None else factor * r)
         left_cf = self._load(self._gl, left)
-        if gradient:
-            return self._per_segment(ngs.grad(left_cf) * ngs.grad(r))
-        return self._per_segment(left_cf * r)
+        cf = ngs.grad(left_cf) * ngs.grad(r) if gradient else left_cf * r
+        return self._per_segment(cf if factor is None else factor * cf)
 
     def _point_products(
         self, left: np.ndarray | None, right: np.ndarray, *, gradient: bool = False
@@ -308,6 +320,10 @@ class LineKernel:
         for q, x, lam in pairs:
             stiff = self._products(q, x, gradient=True)
             mass = self._products(q, x)
+            # the pairing weight's mass: 1/h on a bent line, else the same
+            pairing = (
+                mass if space.section.bend is None else self._products(q, x, side="B")
+            )
             if space.grid_points:
                 self._grid_cotangents(
                     out,
@@ -315,7 +331,7 @@ class LineKernel:
                     self._point_products(q, x),
                     lam,
                 )
-            self._weight(out, theta[0] * (stiff - lam * mass), None)
+            self._weight(out, theta[0] * (stiff - lam * pairing), None)
             out.mass += theta[1] * mass
             if ez:
                 out.sigma += theta[2] * mass
@@ -330,7 +346,7 @@ class LineKernel:
         """The weight's cotangents of the forms beside the pencil (`LinePair`)."""
         out = LineCotangents.zeros(self.space)
         for pair in pairs:
-            at = self._products(pair.left, pair.right)
+            at = self._products(pair.left, pair.right, side="B")
             self._weight(out, pair.weight * at, pair.k0)
             if self.space.grid_points:
                 at = self._point_products(pair.left, pair.right)
@@ -338,6 +354,66 @@ class LineKernel:
                     slopes = self.space.grid_slopes(g)
                     out.grids[g] += pair.weight * slopes.w * at[grid.dofs]
         return out
+
+
+class LineBendDerivative:
+    r"""The derivative of a bent line's forms by :math:`u = s/R`.
+
+    The pencil's pieces and the power and gauge forms are differentiated as
+    forms with the metric: the stiffness-side pieces carry :math:`h`, so their
+    derivative is the piece with :math:`\xi`, the ``B`` pieces and the
+    pairing weight :math:`1/h`, with :math:`-\xi/h^2`
+    (`LineModeSpace.bend_pencil`).
+
+    Args:
+        space: The port mode problem of a bent line.
+    """
+
+    def __init__(self, space: LineModeSpace) -> None:
+        bend = space.section.bend
+        if bend is None:
+            raise ValueError("LineBendDerivative needs the space of a bent line.")
+        self.space = space
+        #: The radius of the bend, m.
+        self.radius = float(bend.radius)
+        pencil = space.bend_pencil()
+        self.a = pencil.a
+        self.b = pencil.b
+        self._gf = ngs.GridFunction(space.space)
+        self._gl = ngs.GridFunction(space.space)
+
+    def pencil(
+        self, theta: Sequence[complex], lam: complex, q: np.ndarray, x: np.ndarray
+    ) -> complex:
+        r"""The complex :math:`q^T(\partial_u A - \lambda\,\partial_u B)\,x`.
+
+        ``theta`` is the pencil's scalar of each slot at the pair's wavenumber.
+        """
+        return sum(
+            th * (q @ (da @ x) - lam * (q @ (db @ x)))
+            for th, da, db in zip(theta, self.a, self.b, strict=True)
+        )
+
+    def pair(self, pair: LinePair) -> complex:
+        r"""The complex :math:`w \int (\partial_u(1/h))\,\ell\,r\,\mathrm{d}t`.
+
+        Of a power or gauge form.
+        """
+        space = self.space
+        factor = space.bend_factor("B", derivative=True)
+        assert factor is not None  # noqa: S101 - a bent line has one
+        right = space.full(pair.right)
+        self._gf.vec.FV().NumPy()[:] = right
+        cf = self._gf
+        if pair.left is not None:
+            left = np.asarray(pair.left)
+            self._gl.vec.FV().NumPy()[:] = (
+                left if len(left) == space.space.ndof else space.full(left)
+            )
+            cf = self._gl * self._gf
+        return complex(
+            pair.weight * ngs.Integrate(factor * cf, space.mesh, order=2 * space.order)
+        )
 
 
 def _hz_chain(space: LineModeSpace, k0: float) -> tuple[np.ndarray, np.ndarray] | None:

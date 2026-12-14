@@ -370,6 +370,8 @@ solve is rounding.
   $\gamma$, `bend_loss` and `junction_coupling`. `n_g`, `beta_k` and `D` on
   a bent mode, and the node coordinates in a bent overlap, raise
   {py:obj}`gfem.NonDifferentiableError`.
+- **Line ports.** PEC or PMC ends, `outward` along the line; node gradients,
+  overlaps and layer grids raise.
 - **No bent port in a driven solve.** A bend is a port-mode problem; a 3D
   model holds the guide as a bent geometry ({doc}`../tutorials/bend3d`).
 

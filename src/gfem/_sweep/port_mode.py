@@ -375,11 +375,6 @@ class PortModeRule:
         if not isinstance(problem, PortMode):
             raise TypeError(f"Expected gfem.PortMode, got {problem!r}.")
         refuse_anisotropic(model)
-        if problem.bend is not None and model.mesh.dim == 2:
-            raise NotImplementedError(
-                f"PortMode({problem.port!r}): a bend is a 3D port mode problem; a "
-                "line port on a 2D mesh has none in this version."
-            )
         self.problem = problem
         self.options = options
         self.comm = comm
@@ -501,15 +496,16 @@ class PortModeRule:
         """Why a read input cannot be differentiated here, or ``None``.
 
         A line port's mode differentiates the material field values and the
-        node coordinates along the line (its segments stretch); its law
+        node coordinates along the line (its segments stretch) and the bend's
+        radius; its law
         parameters and boundary values are refused, and so are nodes beside a
-        layer grid or with a symmetry plane cutting the line. A wave port's
-        face is differentiated by the section's shape kernel.
+        layer grid, with a symmetry plane cutting the line or on a bent line. A wave
+        port's face is differentiated by the section's shape kernel.
         """
         if self._model.mesh.dim == 2:
             from gfem._engine.driven2d import _NO_GRADIENTS
 
-            if kind[0] == "material":
+            if kind[0] == "material" or tuple(kind) == BEND_RADIUS_KIND:
                 return None
             if kind[0] == "nodes":
                 return self._line_nodes_unsupported()
@@ -534,6 +530,12 @@ class PortModeRule:
         from gfem._engine.driven2d import layer_grid_nodes_reason, symmetry_nodes_reason
 
         model = self._model
+        if self.problem.bend is not None:
+            return (
+                "a bent line port has no node derivative in this version: the "
+                "bend's metric varies within each segment and moves with the "
+                "points; wrap the node coordinates in jax.lax.stop_gradient"
+            )
         beside = _section_regions(model, self.port)
         for region in grid_points.point_blends(model):
             if region in beside:
@@ -600,7 +602,7 @@ class PortModeRule:
         if stretch is not None:
             stretch.warn_thin()
         section = port_section(model, lead, stretch, self.problem.bend)
-        if isinstance(section, PortSection) and section.bend is not None:
+        if getattr(section, "bend", None) is not None:
             self._warn_unabsorbed(section)
         with task_manager(self.options.threads, self.comm):
             space = mode_space(section, self.options.order, self.problem.polarization)
@@ -627,8 +629,11 @@ class PortModeRule:
         entry = PortModeEntry("em", sweeps=sweeps) if keep else None
         return outputs, entry
 
-    def _warn_unabsorbed(self, section: PortSection) -> None:
+    def _warn_unabsorbed(self, section: PortSection | LineSection) -> None:
         """Warn `UnabsorbedBendWarning` for a bent section with no absorber."""
+        if isinstance(section, LineSection):
+            self._warn_unabsorbed_line(section)
+            return
         if outer_sides(section) or outer_edges_conduct(section):
             return
         warnings.warn(
@@ -638,6 +643,27 @@ class PortModeRule:
             "reflects from that edge: gamma and bend_loss are those of the "
             "closed cavity, not of the open bend. Add a gfem.PML beyond the "
             "caustic on the outer side.",
+            UnabsorbedBendWarning,
+            stacklevel=_mpi.outside_gfem(),
+        )
+
+    def _warn_unabsorbed_line(self, section: LineSection) -> None:
+        """Warn `UnabsorbedBendWarning` for a bent line whose outer end is not PEC.
+
+        The outer end is the one at the largest distance from the arc along
+        ``outward``; a line has no perfectly matched layer.
+        """
+        assert section.bend is not None  # noqa: S101 - the caller checks
+        outer = 1 if section.bend.outward[0] > 0 else 0
+        if section.end_kinds[outer] == "pec":
+            return
+        warnings.warn(
+            f"WavePort {self.port.name!r}: the bent line port's outer end (along "
+            "outward) is not a perfect conductor, so the field the bend would "
+            "radiate reflects from it: gamma and bend_loss are those of the "
+            "closed line, not of the open bend. A line has no perfectly "
+            "matched layer: solve the 3D section with a gfem.PML for the "
+            "radiation loss.",
             UnabsorbedBendWarning,
             stacklevel=_mpi.outside_gfem(),
         )
@@ -1389,7 +1415,7 @@ class _Greedy:
         self.reduced = _Reduced(space)
         self.bent = getattr(space.section, "bend", None) is not None
         # a bent section's closed straight predictor, built on first use
-        self._closed: PortModeSpace | None = None
+        self._closed: ModeSpace | None = None
         #: Each mode's pencil vectors in the reduced basis, set by `normalized`.
         self.rows: list[np.ndarray] = [np.zeros((n, 0)) for _ in self.modes]
         self.lam = np.zeros((n_modes, n), complex)
@@ -1602,13 +1628,28 @@ class _Greedy:
 
     # --- bent sections: the closed straight mode ------------------------------------
 
-    def _closed_space(self) -> PortModeSpace:
+    def _stepped_space(self, section: PortSection | LineSection) -> ModeSpace:
+        """The discrete problem of ``section``, planar or a line's as the sweep's."""
+        space = self.space
+        if isinstance(space, LineModeSpace):
+            assert isinstance(section, LineSection)  # noqa: S101 - one kind
+            return LineModeSpace(section, space.order, space.polarization)
+        assert isinstance(section, PortSection)  # noqa: S101 - one kind
+        return PortModeSpace(section, space.order)
+
+    def _closed_space(self) -> ModeSpace:
         """The bent section with no bend and no layer: its closed straight guide."""
         if self._closed is None:
             section = self.space.section
-            assert isinstance(section, PortSection)  # noqa: S101 - bent ports only
-            straight = dataclasses.replace(section, stretch=None, layer=None, bend=None)
-            self._closed = PortModeSpace(straight, self.space.order)
+            if isinstance(section, LineSection):
+                straight: PortSection | LineSection = dataclasses.replace(
+                    section, bend=None
+                )
+            else:
+                straight = dataclasses.replace(
+                    section, stretch=None, layer=None, bend=None
+                )
+            self._closed = self._stepped_space(straight)
         return self._closed
 
     def _predicted(self, j: int) -> _Candidates | None:
@@ -1739,7 +1780,6 @@ class _Greedy:
             PortModeError: No step count up to `_BEND_STEPS` is accepted.
         """
         section = self.space.section
-        assert isinstance(section, PortSection)  # noqa: S101 - bent ports only
         assert section.bend is not None  # noqa: S101
         bend = section.bend
         spaces: dict[Fraction, ModeSpace] = {Fraction(1): self.space}
@@ -1754,7 +1794,7 @@ class _Greedy:
                         section,
                         bend=dataclasses.replace(bend, radius=bend.radius / frac),
                     )
-                    spaces[frac] = PortModeSpace(stepped, self.space.order)
+                    spaces[frac] = self._stepped_space(stepped)
                 space = spaces[frac]
                 guess = lams[-1]
                 if len(lams) > 1:
@@ -1794,8 +1834,8 @@ class _Greedy:
 
     def _warn_clearance(self, first: _Candidates) -> None:
         """Warn for each picked mode with a layer energy share above `_CLEARANCE`."""
-        if first.share is None:
-            return
+        if first.share is None or isinstance(self.space.section, LineSection):
+            return  # a line has no layer
         if getattr(self.space.section, "bend", None) is not None:
             self._warn_caustic(first)
             return
@@ -2847,7 +2887,7 @@ def _wavenumbers(
     k_max = math.sqrt(n2_max) * k0
     if len(section.impedance_terms):
         k_max *= _SLOW_WAVE
-    if isinstance(section, PortSection) and section.bend is not None:
+    if getattr(section, "bend", None) is not None:
         # a bent mode's wavenumber per unit length of the reference arc is at
         # most the bulk one times the largest h of the physical section
         k_max *= section.bend_h_range(physical=True)[1]

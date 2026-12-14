@@ -270,7 +270,7 @@ def _check_bends(owner: str, results: Sequence[Any]) -> None:
         )
 
 
-def _waves(
+def _waves(  # noqa: PLR0912
     model: Model,
     modes: Any,
     owner: str,
@@ -298,7 +298,9 @@ def _waves(
     Raises:
         TypeError: An entry is not a `gfem.PortModeResult`, or has neither an
             electric field nor an Hz line port's magnetic one.
-        NotImplementedError: An Hz line port beside a region that is anisotropic,
+        NotImplementedError: A mode of a bent line port (`gfem.Bend` on a 2D
+            model), whose overlaps carry no bend metric; an Hz line port beside
+            a region that is anisotropic,
             a per-element law blend, or a conductive layer grid (the line mode's
             own refusals: its electric field reads ``model``'s permittivity).
         ValueError: The results are of different ports or discretizations, or
@@ -332,6 +334,14 @@ def _waves(
                 f"{owner}: the result of wave port {r.port!r} carries no electric "
                 "field (a driven result's port modes do not): solve "
                 "gfem.solve(model, gfem.PortMode(...)) and pass that result."
+            )
+    for r in results:
+        if r.bend is not None and len(_field_of(r).normal) == 2:
+            raise NotImplementedError(
+                f"{owner}: the mode of wave port {r.port!r} is a bent line port "
+                "(gfem.Bend on a 2D model): the overlaps of a bent line carry no "
+                "bend metric in this version. Solve the guide straight, or the "
+                "3D section."
             )
     if any(r.bend is not None for r in results) and (
         is_traced(model.mesh.nodes) or any(_field_of(r)._traced_nodes for r in results)  # noqa: SLF001

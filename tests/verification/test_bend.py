@@ -6,6 +6,7 @@ Three guides whose bend has a closed-form mode (`bend_cases`):
   $n_g$ and $\beta_2$);
 - a bent parallel-plate line with $E$ in the bend plane ($R$ = 10, 20, 40 mm;
   real $\nu$);
+- the same two lossless guides as 2D line ports (Ez and Hz);
 - the leaky bent dielectric slab, Ey and Hy ($R$ = 3, 5, 8 um; complex $\nu$,
   so the bend loss), with the group index and dispersion at $R = 5$ um.
 
@@ -114,3 +115,36 @@ def test_leaky_slab_dispersion(workdir, pol):
     # the literal's 1e-16 rounding.
     assert abs(got_ng / ng - 1) <= 3e-12
     assert abs(got_b2 / b2 - 1) <= 6e-10
+
+
+@pytest.mark.parametrize(
+    ("polarization", "width", "frequency", "reference", "radius"),
+    [
+        ("Ez", bc.WR90_A, bc.WR90_F, bc.WR90, 20.0),
+        ("Hz", bc.LINE_A, bc.LINE_F, bc.LINE, 10.0),
+    ],
+)
+def test_line_port_bend(  # noqa: PLR0917
+    workdir, polarization, width, frequency, reference, radius
+):
+    # the 2D line port of the same guide: Ez is the WR-90 H-plane bend, Hz the
+    # bent parallel-plate line, both on one row of cells across the width
+    model = bc.line_port_model(workdir / f"lp_{polarization}.msh", width, nx=8)
+    ref = reference[radius]
+    ref = ref[0] if isinstance(ref, tuple) else ref
+    errors = []
+    for order in ORDERS:
+        problem = gfem.PortMode(
+            "p1",
+            (frequency,),
+            polarization=polarization,
+            bend=bc.line_port_bend(radius, width),
+        )
+        r = gfem.solve(
+            model, problem, options=gfem.SolverOptions(order=order, threads=1)
+        )
+        errors.append(abs(bc.nu_of(r, radius * 1e-3) / ref - 1))
+    assert _ladder(errors) >= DROP
+    # measured at p = 5: 3.8e-11 (Ez, R = 20 mm) and 1.2e-12 (Hz, R = 10 mm);
+    # gates twice that, rounded up to 1-2-5
+    assert errors[-1] <= {"Ez": 1e-10, "Hz": 5e-12}[polarization]

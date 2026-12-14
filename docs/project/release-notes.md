@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Bends on 2D line ports.** `gfem.Bend` on a `PortMode` of a 2D line port gives the Ez or Hz mode of the bent guide, with `bend_loss` and gradients in the radius, the materials and the arc point ({doc}`../recipes/waveguide-bends`).
 - **Hz line ports in the nonlinear overlaps.** A 2D slab's Hz (TM) mode gives Kerr, Kerr coupling, free-carrier, Raman and three-wave or second-harmonic figures like an Ez one, and Ez and Hz waves of one port mix ({doc}`../recipes/waveguide-nonlinearity`).
 - **Designs through nonlinear overlaps.** Law-end density blends on port faces, and layer grids or blends on Ez line ports, enter the port mode and the Kerr, free-carrier and second-harmonic overlaps, with gradients. Kerr reads anisotropic fields and birefringent regions ({doc}`../recipes/dispersive-materials`).
 - **Node gradients of line ports.** `jax.grad` of a 2D `PortMode` solve and of the Kerr, free-carrier and Raman overlaps of an Ez line port reaches the node coordinates along the line; Hz overlaps still raise ({doc}`../recipes/mode-shape-gradients`).

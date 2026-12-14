@@ -42,10 +42,15 @@ class LineShape:
 
     Raises:
         NotImplementedError: The section holds a layer grid, whose
-            coefficients are read per quadrature point.
+            coefficients are read per quadrature point, or is bent (its forms
+            carry the metric :math:`h`, which varies within a segment and
+            moves with the points).
     """
 
     def __init__(self, space: LineModeSpace) -> None:
+        if space.section.bend is not None:
+            msg = "A bent line port has no node derivative."
+            raise NotImplementedError(msg)
         if space.grid_points:
             msg = "A layer grid beside a line port has no node derivative."
             raise NotImplementedError(msg)

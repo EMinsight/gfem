@@ -241,12 +241,18 @@ def _wr90_with(meshes, boundaries, materials=None):
     )
 
 
-def test_a_line_port_cannot_be_bent(meshes):
+def test_a_line_port_can_be_bent(meshes):
+    # the bend changes the propagation constant of a 2D line port: the
+    # relative change is first order in the guide width over the radius, far
+    # above the solver round-off
     mesh = gfem.Mesh.from_gmsh(write_guide(meshes / "guide.msh"), length_unit="mm")
     model = guide(mesh, 4.0, 4.0)
     bend = gfem.Bend(1e-2, outward="+y", at=(0.0, 1.5e-3, 0.0))
-    with pytest.raises(NotImplementedError, match="3D port mode problem"):
-        gfem.solve(model, gfem.PortMode("p1", FREQUENCY, polarization="Ez", bend=bend))
+    straight = gfem.solve(model, gfem.PortMode("p1", FREQUENCY, polarization="Ez"))
+    bent = gfem.solve(
+        model, gfem.PortMode("p1", FREQUENCY, polarization="Ez", bend=bend)
+    )
+    assert abs(bent.gamma[0] - straight.gamma[0]) > 1e-3 * abs(straight.gamma[0])
 
 
 def test_a_bend_that_reaches_its_axis_names_the_minimum_h(wr90):

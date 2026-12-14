@@ -1360,7 +1360,9 @@ class Bend:
     along ``outward`` moves the axis with it. The mode depends on the axis
     :math:`\mathbf{at}\cdot\mathbf{outward} - R` alone, so shifting ``at`` and
     ``radius`` together by one distance leaves :math:`\nu` and the field
-    unchanged.
+    unchanged. On a 2D mesh the line port is the section: ``outward`` lies
+    along the line, whose ends are PEC or PMC walls, and the same factors
+    $h$ and $1/h$ weigh its two forms.
 
     Args:
         radius: The radius :math:`R` of the reference arc, m: positive and
@@ -1507,7 +1509,9 @@ class PortMode:
             line port's mode carries: ``"Ez"`` (its field is
             `PortModeResult.e_field`) or ``"Hz"`` (`PortModeResult.h_field`).
             Required there, and ``None`` on a 3D mesh, as for `Driven`.
-        bend: A `Bend` to solve the mode of the bent guide (3D meshes):
+        bend: A `Bend` to solve the mode of the bent guide (3D meshes, and a
+            2D line port whose ``outward`` lies along the line, with PEC or
+            PMC ends and no node gradients):
             ``gamma``, ``n_eff``, ``n_g`` and ``beta_k`` of the result are
             per unit length of the reference arc, and
             `PortModeResult.bend_loss` is the loss per :math:`90^\circ` of

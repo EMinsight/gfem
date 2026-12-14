@@ -29,6 +29,21 @@ weight :math:`w` itself depends on the frequency where the permittivity does
 :math:`1/\varepsilon_r(\omega)`. An absorbing end beside a law gets its own
 point piece with the scalar :math:`ik_0 Y(\omega)`. Coordinates are in the
 mesh file's unit, so :math:`k_0` is per local unit.
+
+A bent line (`gfem.Bend` along the line) is the body of revolution about the
+axis a distance :math:`R` behind the reference arc, with :math:`h = 1 + \xi/R`
+and :math:`\xi` the distance from the arc along the line:
+
+.. math::
+
+    (h w u', v') - k_0^2 (h m u, v) + \ldots = \gamma^2 ((w/h) u, v).
+
+The stiffness, the mass and the conductivity and law pieces carry :math:`h`,
+the ``B`` weight :math:`w/h`, so every reader of the ``B`` coefficients (the
+pairing, the power, the gauge) follows it. The natural end condition
+:math:`h w u' = 0` is :math:`u' = 0`, so PEC and PMC ends are unchanged.
+:math:`h = 1 + u\xi` with :math:`u = s/R` an ``ngs.Parameter``, so the radius
+derivative reuses the assembly (`LineModeSpace.bend_pencil`).
 """
 
 from __future__ import annotations
@@ -307,6 +322,18 @@ class LineModeSpace:
                 self.mesh, order=order, complex=True, dirichlet="essential"
             )
         self.free = np.flatnonzero(free_mask(self.space.FreeDofs(), self.space.ndof))
+        #: ``scale / R`` of a bent section, an ``ngs.Parameter``; ``None`` if straight.
+        self.bend_u: ngs.Parameter | None = None
+        if section.bend is not None:
+            if section.grids:
+                raise NotImplementedError(
+                    f"WavePort {section.port.name!r}: region "
+                    f"{section.grids[0][0]!r} beside the bent line port is a "
+                    "layer-grid design, whose density is read per quadrature "
+                    "point with no bend metric in this version. Give the region "
+                    "a gfem.Material or a per-element field."
+                )
+            self.bend_u = ngs.Parameter(section.scale / section.bend.radius)
         self._points = self._grid_points()
         self._blend_slot: dict[tuple[int, str], int] = {}
         self._grid_slot: dict[tuple[int, str], int] = {}
@@ -475,13 +502,71 @@ class LineModeSpace:
         q = quadrature.degree(self.order)
         return ngs.dx(intrules={ngs.SEGM: ngs.IntegrationRule(ngs.SEGM, q)})
 
-    def _assemble(self) -> tuple[Pencil, list, list]:  # noqa: PLR0912, PLR0915
+    def _metric(
+        self, *, derivative: bool = False
+    ) -> tuple[ngs.CoefficientFunction | None, ngs.CoefficientFunction | None]:
+        r"""The factors of the ``A`` and ``B`` pieces of a bent line, or ``None``.
+
+        :math:`(h, 1/h)`, or with ``derivative`` their derivatives by
+        :math:`u`: :math:`(\xi, -\xi/h^2)`, with :math:`\xi` in local units
+        (:math:`h = 1 + u\xi`, :math:`u = s/R`).
+        """
+        bend = self.section.bend
+        if bend is None:
+            return None, None
+        xi = bend.outward[0] * (ngs.x - bend.offset)
+        if self.bend_u is None:  # a bent section always carries its parameter
+            raise RuntimeError("bent line without a radius parameter")
+        h = 1 + self.bend_u * xi
+        if derivative:
+            return xi, -xi / (h * h)
+        return h, 1 / h
+
+    def bend_factor(
+        self, side: str, *, derivative: bool = False
+    ) -> ngs.CoefficientFunction | None:
+        r"""The metric factor of one side of a bent line; ``None`` if straight.
+
+        :math:`h` for ``"A"`` and :math:`1/h` for ``"B"`` (`_metric`); with
+        ``derivative``, their derivatives by :math:`u`.
+        """
+        ha, hb = self._metric(derivative=derivative)
+        return ha if side == "A" else hb
+
+    def bend_pencil(self) -> Pencil:
+        r"""The pencil's derivative by :math:`u = s/R` of a bent line.
+
+        Each ``A`` piece carries :math:`h`, so its derivative is the piece
+        with :math:`\xi`; each ``B`` piece :math:`1/h`, with :math:`-\xi/h^2`.
+        The scalars are the pencil's own.
+        """
+        if self.section.bend is None:
+            raise ValueError("bend_pencil needs the space of a bent section.")
+        return self._assemble(derivative=True)[0]
+
+    def _assemble(  # noqa: PLR0912, PLR0915
+        self, *, derivative: bool = False
+    ) -> tuple[Pencil, list, list]:
         """The pencil, and each slot's ``B`` weight: a coefficient and its values.
 
         The values are per section segment (``None`` where the slot has no
-        ``B`` piece).
+        ``B`` piece). On a bent line the ``A`` pieces carry the metric factor
+        :math:`h` and the ``B`` pieces :math:`1/h` (`_metric`); with
+        ``derivative`` their derivatives by :math:`u`, and the forms are not
+        recorded.
         """
         s = self.section
+        ha, hb = self._metric(derivative=derivative)
+
+        def ah(cf):
+            return cf if ha is None else cf * ha
+
+        def bh(cf):
+            return cf if hb is None else cf * hb
+
+        saved = self.form_items
+        if derivative:
+            self.form_items = []
         u, v = self.space.TnT()
         dx = self._dx()
         du, dv = ngs.grad(u), ngs.grad(v)
@@ -506,11 +591,13 @@ class LineModeSpace:
             w, m = steady / s.eps, s.mu
         w_q, m_q, sigma_q = self._grid_values(ez=ez)
         a = [
-            [self._cf(w, w_q) * du * dv * dx],
-            [self._cf(m, m_q) * u * v * dx],
-            [self._cf(Z0 * s.scale * s.sigma, sigma_q) * u * v * dx] if ez else zero,
+            [ah(self._cf(w, w_q)) * du * dv * dx],
+            [ah(self._cf(m, m_q)) * u * v * dx],
+            [ah(self._cf(Z0 * s.scale * s.sigma, sigma_q)) * u * v * dx]
+            if ez
+            else zero,
         ]
-        b = [self._cf(w, w_q), None, None]
+        b = [bh(self._cf(w, w_q)), None, None]
         values: list[np.ndarray | None] = [np.asarray(w, complex), None, None]
         # the forms as coefficients times 1D integrals, for the node derivative
         # (`gfem._engine.line_mode_shape`); a layer grid's per-point values are
@@ -530,7 +617,7 @@ class LineModeSpace:
                 items.append(
                     LineItem(len(a), "A", "mass", np.asarray(index == g, complex))
                 )
-                a.append([self._p0(index == g) * u * v * dx])
+                a.append([ah(self._p0(index == g)) * u * v * dx])
                 b.append(None)
                 values.append(None)
                 points.append(None)
@@ -541,8 +628,8 @@ class LineModeSpace:
                 inside[rows] = 1.0
                 items.append(LineItem(len(a), "A", "stiffness", inside.astype(complex)))
                 items.append(LineItem(len(a), "B", "mass", inside.astype(complex)))
-                a.append([self._p0(inside) * du * dv * dx])
-                b.append(self._p0(inside))
+                a.append([ah(self._p0(inside)) * du * dv * dx])
+                b.append(bh(self._p0(inside)))
                 values.append(inside.astype(complex))
                 points.append(None)
                 law = None if g < 0 else s.laws[g][1]
@@ -556,12 +643,18 @@ class LineModeSpace:
                 points.append(beside)
                 extra.append(self._law_end_theta(g, ez=ez))
         for add in (self._blend_slots, self._grid_slots):
-            add(a, b, values, points, extra)
+            add(a, b, values, points, extra, ha)
+        if derivative:
+            # a bent line has no absorbing end: no point term moves with u
+            points = [None] * len(points)
+            self.form_items = saved
         mats_a = tuple(self._matrix(f, p) for f, p in zip(a, points, strict=True))
         mats_b = tuple(self._matrix([] if c is None else [c * u * v * dx]) for c in b)
         return Pencil(a=mats_a, b=mats_b, extra=tuple(extra)), b, values
 
-    def _blend_slots(self, a, b, values, points, extra) -> None:
+    def _blend_slots(  # noqa: PLR0917
+        self, a, b, values, points, extra, ha=None
+    ) -> None:
         """Append one ``A`` piece per susceptibility part of each law blend.
 
         After every law slot. The part's coefficient per segment multiplies the
@@ -577,17 +670,22 @@ class LineModeSpace:
                 self.form_items.append(
                     LineItem(len(a), "A", "mass", np.asarray(part.c, complex))
                 )
-                a.append([self._cf(part.c) * u * v * dx])
+                cf = self._cf(part.c)
+                a.append([(cf if ha is None else cf * ha) * u * v * dx])
                 b.append(None)
                 values.append(None)
                 points.append(None)
                 extra.append(BlendPartScalar(ends, part, s.scale))
 
-    def _grid_slots(self, a, b, values, points, extra) -> None:
+    def _grid_slots(  # noqa: PLR0917
+        self, a, b, values, points, extra, ha=None
+    ) -> None:
         """Append one ``A`` piece per susceptibility part of each law-end grid.
 
-        As `_blend_slots`, with the part's coefficient at the grid's points.
+        As `_blend_slots`, with the part's coefficient at the grid's points
+        (``ha`` is always ``None``: a bent line has no layer grid).
         """
+        del ha
         s = self.section
         u, v = self.space.TnT()
         dx = self._dx()
@@ -705,11 +803,14 @@ class LineModeSpace:
         scalars `weights` gives.
 
         Raises:
-            NotImplementedError: The section holds a layer grid, whose weight
-                varies within a segment: a reader of the weight per segment
-                (the cascade's field gauge) cannot take it. The driven Robin
-                term reads `segment_weights` and `weight_at`.
+            NotImplementedError: The section is bent (the ``B`` weight
+                :math:`w/h` varies within a segment, which a per-segment value
+                cannot carry), or holds a layer grid, whose weight varies
+                within a segment: a reader of the weight per segment (the
+                cascade's field gauge) cannot take it. The driven Robin term
+                reads `segment_weights` and `weight_at`.
         """
+        self._refuse_bent("weight_values")
         if self.section.grids:
             raise NotImplementedError(
                 f"WavePort {self.section.port.name!r}: the line's weight per "
@@ -718,12 +819,27 @@ class LineModeSpace:
             )
         return [self._b_values[j] for j in self._b_slots]
 
+    def _refuse_bent(self, who: str) -> None:
+        """Raise `NotImplementedError` for a reader of per-segment weights on a bend."""
+        if self.section.bend is not None:
+            raise NotImplementedError(
+                f"WavePort {self.section.port.name!r}: {who} reads the line's "
+                "pairing weight per segment, and the bent line's weight w/h "
+                "varies inside a segment; its readers (a driven wave port's "
+                "Robin term and the cascade's field gauge) do not take a "
+                "bent line port."
+            )
+
     def segment_weights(self) -> list[np.ndarray]:
         r"""`weight_values` with zero on a layer grid's segments.
 
         There the first slot's weight is :math:`w(\rho_q)` at points
         (`weight_at`).
+
+        Raises:
+            NotImplementedError: The section is bent (see `weight_values`).
         """
+        self._refuse_bent("segment_weights")
         values = [np.array(v) for v in (self._b_values[j] for j in self._b_slots)]
         for g, _ in enumerate(self.section.grids):
             for v in values:

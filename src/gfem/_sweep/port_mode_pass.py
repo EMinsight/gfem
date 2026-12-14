@@ -27,6 +27,7 @@ import numpy as np
 
 from gfem._engine.line_mode import LineModeSpace
 from gfem._engine.line_mode_sensitivity import (
+    LineBendDerivative,
     LineCotangents,
     LineKernel,
     full_line_reduction,
@@ -261,11 +262,7 @@ def mode_pass(  # noqa: PLR0912, PLR0915
 
     kernel, total = _kernel_and_total(space, float(k0[0]))
     laws: dict[tuple, float] = {}
-    derivative = (
-        BendDerivative(space)
-        if radius and bent is not None and isinstance(space, PortModeSpace)
-        else None
-    )
+    derivative = bend_derivative(space) if radius and bent is not None else None
     d_u = 0.0  # d L / d u, with u = scale / R
     for i in range(n):
         if lam_bar[i] == 0 and not np.any(x_bar[i]):
@@ -316,6 +313,13 @@ def mode_pass(  # noqa: PLR0912, PLR0915
     for pair in pairs_forms:
         shape.add_pair(pair)
     return ModePass(total, laws, shape.result() + shape_points, d_r)
+
+
+def bend_derivative(space: PortModeSpace | LineModeSpace) -> Any:
+    """The derivative of the forms of a bent space by its inverse radius."""
+    if isinstance(space, LineModeSpace):
+        return LineBendDerivative(space)
+    return BendDerivative(space)
 
 
 def _refuse_phase(z: np.ndarray, z_bar: np.ndarray, who: str) -> None:
