@@ -36,7 +36,7 @@ import scipy.sparse as sp
 
 from gfem import _pml
 from gfem._boundaries import lead_port, wave_port_surfaces
-from gfem._checks import is_traced
+from gfem._checks import host_values, is_traced
 from gfem._engine.port_mode import PortModeSpace
 from gfem._engine.runtime import task_manager
 from gfem._port_section import PortSection, port_section
@@ -341,6 +341,7 @@ _tau2.defvjp(_tau2_fwd, _tau2_bwd)
 
 def _check_modes(a: PortModeResult, b: PortModeResult) -> tuple[Any, Any]:
     """The two modes' spaces; raise ``ValueError`` naming what differs."""
+    from gfem._mode_overlap import _field_of
     from gfem.results import PortModeResult
 
     for name, r in (("a", a), ("b", b)):
@@ -350,12 +351,7 @@ def _check_modes(a: PortModeResult, b: PortModeResult) -> tuple[Any, Any]:
                 f"{type(r).__name__} for {name}: solve them with "
                 "gfem.solve(model, gfem.PortMode(...))."
             )
-        if r.h_field is not None:
-            raise NotImplementedError(
-                f"junction_coupling: wave port {r.port!r} is an Hz line port; "
-                "the coupling is for the modes of a planar port."
-            )
-        if r.e_field is None:
+        if r.e_field is None and r.h_field is None:
             raise TypeError(
                 f"junction_coupling: the result of wave port {r.port!r} carries "
                 "no electric field: solve gfem.solve(model, gfem.PortMode(...)) "
@@ -364,14 +360,20 @@ def _check_modes(a: PortModeResult, b: PortModeResult) -> tuple[Any, Any]:
     spaces = []
     for r in (a, b):
         try:
-            spaces.append(r.e_field._space)  # noqa: SLF001  # ty: ignore[unresolved-attribute]
+            spaces.append(_field_of(r)._space)  # noqa: SLF001
         except NonDifferentiableError as err:
             raise NonDifferentiableError(_NODES) from err
     sa, sb = spaces
-    if len(sa.section.normal) != 3:
-        raise NotImplementedError(
-            "junction_coupling: a line port's mode has no junction; the modes "
-            "must be of a planar port."
+    if len(sa.section.normal) != len(sb.section.normal):
+        raise ValueError(
+            "junction_coupling: the modes' sections differ (a planar port and "
+            "a line port); solve them on the same model."
+        )
+    if len(sa.section.normal) == 2 and (a.e_field is None) != (b.e_field is None):
+        raise ValueError(
+            "junction_coupling: one mode is an Ez line port and the other an Hz "
+            "one: the two are orthogonal by symmetry (tau^2 = 0), which is "
+            "likely a mistake. Solve both with one polarization."
         )
     if a.port != b.port:
         raise ValueError(
@@ -383,9 +385,13 @@ def _check_modes(a: PortModeResult, b: PortModeResult) -> tuple[Any, Any]:
             "junction_coupling: the modes must share one element order; got "
             f"{sa.order} and {sb.order}. Solve them with the same SolverOptions."
         )
+    names = (
+        ("points", "triangles")
+        if len(sa.section.normal) == 3
+        else ("points", "segments")
+    )
     if not all(
-        np.array_equal(getattr(sa.section, n), getattr(sb.section, n))
-        for n in ("points", "triangles")
+        np.array_equal(getattr(sa.section, n), getattr(sb.section, n)) for n in names
     ):
         raise ValueError(
             "junction_coupling: the modes' sections differ (points or triangles); "
@@ -420,6 +426,8 @@ def junction_tau2(model: Model, a: PortModeResult, b: PortModeResult) -> jax.Arr
     if any(r.bend is not None and is_traced(r.bend.at) for r in (a, b)):
         raise NonDifferentiableError(_AT)
     _check_model(model, sa.section, a.port, "junction_coupling")
+    if len(sa.section.normal) == 2:
+        return _line_tau2(model, a, b, sa, sb)
     paths, treedef = jax.tree.flatten_with_path(model)
     leaves = [leaf for _, leaf in paths]
     traced = tuple(i for i, leaf in enumerate(leaves) if is_traced(leaf))
@@ -451,6 +459,129 @@ def junction_tau2(model: Model, a: PortModeResult, b: PortModeResult) -> jax.Arr
         jnp.atleast_1d(jnp.asarray(a.gamma)),
         jnp.atleast_1d(jnp.asarray(b.gamma)),
     )
+
+
+def _line_weight(model: Model, section: Any, columns: Any, hz: bool, frequency):
+    r"""The weight :math:`w` of the line's pairing at the points, ``(n_f?, n_el, n_q)``.
+
+    :math:`1/\varepsilon_r(\omega)` of an Hz line (complex, per frequency, as the
+    line mode read it), :math:`1/\mu_r` of an Ez one (per element, a law of
+    :math:`\mu_r` is refused by the line section itself). Built in JAX from the
+    model's leaves, so a traced value differentiates.
+    """
+    from gfem._materials import MaterialField
+    from gfem._mode_overlap import _elements, _line_permittivity
+    from gfem._optical_shift import _values
+    from gfem.materials import Material
+
+    owner = "junction_coupling"
+    if hz:
+        return 1 / _line_permittivity(model, section, frequency, columns, owner)
+    cells, tags = _elements(model, section)
+    names = model.mesh._region_names()  # noqa: SLF001
+    out = jnp.zeros((len(cells), columns.measure.shape[1]), complex)
+    for tag in np.unique(tags):
+        region = names[int(tag)]
+        material = model.materials[region]
+        rows = np.flatnonzero(tags == tag)
+        if isinstance(material, Material):
+            mu = jnp.asarray(1.0 if material.mu_r is None else material.mu_r, complex)
+            mu = jnp.broadcast_to(mu, (len(rows),))
+        elif isinstance(material, MaterialField) and material.blend_ends is None:
+            pos = np.searchsorted(model.mesh.elements(region), cells[rows])
+            mu = 1.0 if material.mu_r is None else _values(material.mu_r, pos)
+            mu = jnp.asarray(mu, complex)
+        else:
+            raise NotImplementedError(
+                f"junction_coupling: region {region!r} beside the Ez line port is "
+                "a density blend or a layer grid, whose permeability the "
+                "coupling does not read in this version. Give the region a "
+                "gfem.Material or a gfem.MaterialField with mu_r values."
+            )
+        out = out.at[rows].set(1 / mu[:, None])
+    return out[None]
+
+
+def _line_values(vector: jax.Array, columns: Any) -> jax.Array:
+    """The scalar wave :math:`u` of a DOF vector at the points, ``(n_f, n_el, n_q)``."""
+    return jnp.einsum("eqk,fek->feq", columns.weights[:, :, 0], vector[:, columns.dofs])
+
+
+def _line_metric(result: Any, columns: Any) -> jax.Array:
+    r""":math:`h = 1 + \xi/R` of the mode's bend at the line's points (1 straight)."""
+    bend = result.bend
+    shape = columns.measure.shape
+    if bend is None:
+        return jnp.ones(shape)
+    points = jnp.asarray(columns.line_points)
+    outward = jnp.asarray(bend.outward)[:2]
+    xi = (points - jnp.asarray(bend.at)[:2]) @ outward
+    return 1 + xi / bend.radius
+
+
+def _line_tau2(model: Model, a: PortModeResult, b: PortModeResult, sa, sb) -> jax.Array:
+    r""":math:`\tau^2` of two line port modes, one JAX quadrature for Ez and Hz.
+
+    With :math:`W_X = w/h_X` the pairing weight of mode :math:`X` (:math:`w` is
+    :math:`1/\mu_r` for :math:`E_z`, :math:`1/\varepsilon_r(\omega)` for
+    :math:`H_z`, :math:`h_X` the bend metric),
+    :math:`I_X = \int W_X u_a u_b\,\mathrm{d}t` and
+    :math:`S_X = \int W_X u_X^2\,\mathrm{d}t`,
+
+    .. math::
+
+        \tau^2 = \frac{(\gamma_a I_a + \gamma_b I_b)^2}
+        {4\gamma_a\gamma_b S_a S_b},
+
+    the factor :math:`-i/(2\omega v)` of the pairing cancels. Everything is
+    read on the line's quadrature columns, so JAX differentiates it in the
+    vectors, the propagation constants, the radii and the model's materials.
+    """
+    from gfem._mode_overlap import _cached_columns, _check_permittivity, _field_of
+
+    hz = a.e_field is None
+    # only the Hz line reads the frequency, in the permittivity's law; read
+    # before any jnp operation, which would stage a constant under jax.jit
+    at = (
+        np.atleast_1d(
+            host_values(
+                a.frequency,
+                "junction_coupling: the permittivity of an Hz line port is read at "
+                "the modes' frequencies, which are staged by jax.jit here; solve "
+                "the modes with a concrete frequency.",
+            )
+        )
+        if hz
+        else np.zeros(1)
+    )
+    section = sa.section
+    columns = _cached_columns(model, section, a.port, sa)
+    cols_b = _cached_columns(model, sb.section, b.port, sb)
+    assert columns.line_points is not None  # noqa: S101 - a line's columns
+    w = _line_weight(model, section, columns, hz, at)
+    if hz:
+        for k, f in enumerate(at):
+            for r in (a, b):
+                _check_permittivity(
+                    model,
+                    r,
+                    k,
+                    w[k] ** -1,
+                    frequency=float(f),
+                    owner="junction_coupling",
+                )
+    ua = _line_values(_vector(_field_of(a)), columns)
+    ub = _line_values(_vector(_field_of(b)), cols_b)
+    ga, gb = (jnp.atleast_1d(jnp.asarray(r.gamma))[:, None] for r in (a, b))
+    measure = jnp.asarray(columns.measure)[None]
+    wa = w * measure / _line_metric(a, columns)[None]
+    wb = w * measure / _line_metric(b, columns)[None]
+    i_a = jnp.sum(wa * ua * ub, axis=(1, 2))
+    i_b = jnp.sum(wb * ua * ub, axis=(1, 2))
+    s_a = jnp.sum(wa * ua * ua, axis=(1, 2))
+    s_b = jnp.sum(wb * ub * ub, axis=(1, 2))
+    g_a, g_b = ga[:, 0], gb[:, 0]
+    return (g_a * i_a + g_b * i_b) ** 2 / (4 * g_a * g_b * s_a * s_b)
 
 
 def _static(bend: Bend | None) -> Bend | None:

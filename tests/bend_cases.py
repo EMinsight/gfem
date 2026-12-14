@@ -63,6 +63,25 @@ LINE = {
 LINE_DGAMMA_DR_EZ = {20.0: 230.13279616769986}
 LINE_DGAMMA_DR_HZ = {10.0: -1409.8065919223304}
 
+#: ($\mathrm{pol}$, $R$ in mm) -> junction $\tau^2$ between the straight mode of the
+#: 2D line port and the bent one, $\tau^2 = (\gamma_a I_a + \gamma_b I_b)^2 /
+#: (4\gamma_a\gamma_b S_a S_b)$ with $I_X = \int W_X u_a u_b\,\mathrm{d}t$ and
+#: $S_X = \int W_X u_X^2\,\mathrm{d}t$, $W = 1/h = R/r$ on the bent mode and 1 on
+#: the straight one. Ez: $a$ = `WR90_A`, $u_a = \sin(\pi x/a)$, $u_b = J_\nu(k_0 r)
+#: Y_\nu(k_0 r_1) - Y_\nu(k_0 r) J_\nu(k_0 r_1)$ with the root $\nu$ of `WR90`;
+#: Hz: $a$ = `LINE_A`, $u_a = 1$, $u_b = J_\nu(k_0 r) Y'_\nu(k_0 r_1) - Y_\nu(k_0 r)
+#: J'_\nu(k_0 r_1)$ with the root of `LINE`; $\gamma_a = \mathrm{i}\beta$, $\gamma_b =
+#: \mathrm{i}\nu/R$, $r_{1,2} = R \mp a/2$. 35-digit `mpmath` quadrature, 16 digits
+#: written, $c = 299792458$ m/s.
+LINE_TAU2 = {
+    ("Ez", 20.0): 1.011313271882663,
+    ("Ez", 30.0): 1.004663835626649,
+    ("Ez", 60.0): 1.001115434118502,
+    ("Hz", 10.0): 1.00721019816897,
+    ("Hz", 20.0): 1.0019904522776,
+    ("Hz", 40.0): 1.000505633371828,
+}
+
 # ---- leaky slab: 2.0 / 1.444, w = 0.6 um, lambda = 1.55 um -----------------------
 SLAB = {"nco": 2.0, "ncl": 1.444, "w": 0.6, "x0": -1.5, "xp": 2.5, "d": 1.0}
 SLAB_F = C0 / 1.55e-6

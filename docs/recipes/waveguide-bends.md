@@ -363,15 +363,15 @@ solve is rounding.
   `free_carriers` refuse a bent mode, and so does Kerr with
   `nonlinear_anisotropy` or a birefringent index; `kerr_coupling` refuses to
   mix a straight and a bent mode.
-- **Junctions.** {py:obj}`gfem.junction_coupling` refuses line ports and a
-  traced `mu_r` or axes. $|\tau^2|$ can exceed 1 slightly where impedances
-  differ.
+- **Junctions.** {py:obj}`gfem.junction_coupling` refuses an Ez with an Hz
+  line mode, and a traced `mu_r` or axes on a planar section; $|\tau^2|$ can
+  exceed 1.
 - **Gradients.** $R$, the materials and the section's shape differentiate
   $\gamma$, `bend_loss` and `junction_coupling`. `n_g`, `beta_k` and `D` on
   a bent mode, and the node coordinates in a bent overlap, raise
   {py:obj}`gfem.NonDifferentiableError`.
-- **Line ports.** PEC or PMC ends, `outward` along the line; node gradients,
-  overlaps and layer grids raise.
+- **Line ports.** PEC or PMC ends; node gradients, overlaps and layer grids
+  raise.
 - **No bent port in a driven solve.** A bend is a port-mode problem; a 3D
   model holds the guide as a bent geometry ({doc}`../tutorials/bend3d`).
 
