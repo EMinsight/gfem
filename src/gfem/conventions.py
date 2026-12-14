@@ -432,23 +432,27 @@ then the largest coefficient real and positive.
 
 Quantum metrics
 ---------------
-`gfem.quantum.dressed_modes` puts one junction's cosine on the solved
+`gfem.quantum.dressed_modes` puts the junctions' cosines on the solved
 linear modes:
 
 .. math::
 
     H / \hbar &= \sum_m \omega_m a_m^\dagger a_m
-        - (E_J / \hbar) \left[\cos\varphi - 1 + \varphi^2 / 2\right] \\
-    \varphi &= \sum_m \varphi_m (a_m + a_m^\dagger) \\
-    \varphi_m &= \mathrm{sign}(p_m) \sqrt{|p_m| \hbar \omega_m / (2 E_J)} \\
-    E_J &= (\hbar / 2e)^2 / L_J
+        - \sum_j (E_{J,j} / \hbar)
+        \left[\cos\varphi_j - 1 + \varphi_j^2 / 2\right] \\
+    \varphi_j &= \sum_m \varphi_{mj} (a_m + a_m^\dagger) \\
+    \varphi_{mj} &= \mathrm{sign}(p_{mj})
+        \sqrt{|p_{mj}| \hbar \omega_m / (2 E_{J,j})} \\
+    E_{J,j} &= (\hbar / 2e)^2 / L_{J,j}
 
 with :math:`\omega_m` the real part of the mode's angular frequency,
-:math:`p_m` its signed junction participation and :math:`L_J` the junction's
-linear inductance. With :math:`E` its levels (:math:`E(0)` the ground
-state, :math:`E(1_m)` one photon in mode :math:`m`), every output is a
-signed angular frequency in rad/s and a difference of transition
-frequencies, so its sign is an observable:
+:math:`p_{mj}` its signed participation in junction :math:`j` and
+:math:`L_{J,j}` that junction's linear inductance. Flipping the signs of a
+whole mode (row) or a whole junction (column) of :math:`p` changes no output;
+the signs within a row relative to each other are physical. With :math:`E`
+its levels (:math:`E(0)` the ground state, :math:`E(1_m)` one photon in mode
+:math:`m`), every output is a signed angular frequency in rad/s and a
+difference of transition frequencies, so its sign is an observable:
 
 - dressed frequency :math:`E(1_m) - E(0)`; the Lamb shift is that minus
   :math:`\omega_m`;

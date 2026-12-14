@@ -7,7 +7,7 @@ docs/verification.md. This checks that the pages name public objects only,
 quote no tolerance of the dispersive-shift verification, keep the default
 ``eigen_tolerance`` (forward polishing makes it sufficient), state the
 contracts a reader must keep (one ``L_J`` for the port and the dressed modes,
-what ``overlap`` does under differentiation, one junction), and that the
+what ``overlap`` does under differentiation, the several-junction layout), and that the
 mesh-free `gfem.quantum.dressed_modes` call on the page runs.
 """
 
@@ -22,6 +22,7 @@ import gfem
 
 RECIPES = dp.DOCS / "recipes"
 QUANTUM = RECIPES / "quantum-metrics.md"
+JUNCTIONS = RECIPES / "quantum-several-junctions.md"
 BUDGET = RECIPES / "loss-budget.md"
 #: The dispersive shift's verification, whose tolerances no page quotes.
 CHI_TESTS = Path(__file__).parents[1] / "verification" / "test_transmon_chi.py"
@@ -30,6 +31,11 @@ CHI_TESTS = Path(__file__).parents[1] / "verification" / "test_transmon_chi.py"
 @pytest.fixture(scope="module")
 def quantum():
     return QUANTUM.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def junctions():
+    return JUNCTIONS.read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
@@ -47,26 +53,26 @@ def _tolerances() -> set[str]:
 # -- Both pages -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", [QUANTUM, BUDGET], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [QUANTUM, JUNCTIONS, BUDGET], ids=lambda p: p.name)
 def test_the_page_quotes_no_verification_tolerance(path):
     page = path.read_text(encoding="utf-8")
     for written in _tolerances():
         assert not re.search(rf"(?<![\d.e-]){re.escape(written)}(?!\d)", page), written
 
 
-@pytest.mark.parametrize("path", [QUANTUM, BUDGET], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [QUANTUM, JUNCTIONS, BUDGET], ids=lambda p: p.name)
 def test_the_page_names_no_test_file(path):
     assert "tests/" not in path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("path", [QUANTUM, BUDGET], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [QUANTUM, JUNCTIONS, BUDGET], ids=lambda p: p.name)
 def test_every_gfem_name_on_the_page_is_public(path):
     names = set(re.findall(r"\bgfem\.([A-Za-z_]\w*)", path.read_text(encoding="utf-8")))
     assert names
     assert names - {"plot", "conventions", "shape", "quantum"} <= set(gfem.__all__)
 
 
-@pytest.mark.parametrize("path", [QUANTUM, BUDGET], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [QUANTUM, JUNCTIONS, BUDGET], ids=lambda p: p.name)
 def test_the_page_keeps_the_default_eigen_tolerance(path):
     """Only the raise above 1e-10 is named; no page asks for a tighter solve."""
     page = path.read_text(encoding="utf-8")
@@ -117,11 +123,35 @@ def test_the_sheet_section_drops_the_target_advice(quantum):
     assert not re.search(r"`target`\s+close", quantum)
 
 
-def test_the_limits_name_one_junction_and_the_target(quantum):
+def test_the_several_junction_layout_is_stated(junctions):
+    section = dp.section(junctions, "Several junctions")
+    prose = dp._prose(section)
+    assert "one column per junction" in prose
+    assert "Row `m` is mode `m`, column `j` is junction `j`" in prose
+    (block,) = dp.blocks(section, "python")
+    assert "axis=1" in block
+    assert re.search(r"inductance=jnp\.array\(\[", block)
+    assert "transposed" in prose
+
+
+def test_the_modes_are_picked_by_what_they_are(junctions):
+    section = dp.section(junctions, "Pick the modes by what they are")
+    (block,) = dp.blocks(section, "python")
+    assert "stop_gradient" in block
+    assert "argsort" in block
+    assert "axis=0" in section
+
+
+def test_the_limits_name_the_target(quantum, junctions):
     limits = dp.section(quantum, "Limits")
-    assert "ValueError" in limits
     assert "Eigenmode.target" in limits
+    assert "not a gradient input" in limits
     assert "{doc}`eigenmode-gradient`" in limits
+    assert "One junction" not in limits
+    assert "quantum-several-junctions" in limits
+    assert "rebuild the problem between optimizer steps" in dp.section(
+        junctions, "Limits"
+    )
 
 
 def test_the_page_links_the_conventions(quantum):
