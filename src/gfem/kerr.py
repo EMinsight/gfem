@@ -47,6 +47,8 @@ from gfem._mode_overlap import (
     _cached_columns,
     _columns,
     _elements,
+    _grid_density,
+    _layer_grid,
     _per_element,
     _vector,  # noqa: F401  (the tests read it from here)
     _Waves,  # noqa: F401  (the tests build one)
@@ -433,7 +435,8 @@ def _crystal_components(e: jax.Array, axes: jax.Array) -> jax.Array:
     r""":math:`a_s\cdot E` of every point: ``(..., n_c)`` fields, ``(..., 3)`` result.
 
     ``axes`` broadcasts against ``e`` as ``(..., 3, 3)`` rows. The field of an
-    Ez line port has one component, along :math:`\hat z`.
+    Ez line port has one component, along :math:`\hat z`; an Hz one is read
+    with three (`gfem._mode_overlap._Waves`).
     """
     if e.shape[-1] == 1:
         return e * axes[..., :, 2]
@@ -519,16 +522,6 @@ def _no_carrier_message(owner: str, port: str, names: Any, tags: np.ndarray) -> 
     )
 
 
-def _layer_grid(
-    material: Material | MaterialField,
-) -> tuple[Blend, PixelGeometry, jax.Array] | None:
-    """The blend, pixel geometry and pixels of a layer-grid design, or ``None``."""
-    ends = getattr(material, "blend_ends", None)
-    if ends is None or ends.pixels is None:
-        return None
-    return ends, ends.pixels, jnp.asarray(getattr(material, "blend"))  # noqa: B009
-
-
 def _grid_values(
     grid: tuple[Blend, PixelGeometry, jax.Array],
     points: np.ndarray,
@@ -546,17 +539,8 @@ def _grid_values(
         :math:`\mathrm{Re}\,\varepsilon_r` ``(n_wave, n)`` and the other
         properties ``(n,)`` by name.
     """
-    from gfem.design import _bilinear  # lazy: gfem.design imports the materials
-
-    ends, geometry, pixels = grid
-    index, weight = _bilinear(
-        points,
-        np.asarray(geometry.origin),
-        geometry.pitch,
-        geometry.shape,
-        geometry.periodic,
-    )
-    rho = jnp.sum(jnp.asarray(weight) * pixels.reshape(-1)[index], axis=-1)
+    ends, _, _ = grid
+    rho = _grid_density(grid, points)
     eps = jnp.real(_blend_permittivity(ends, rho, frequency))
     w = _blend_weight(ends, rho)
     return eps, {name: a + w * (b - a) for name, a, b in ends.others}
@@ -761,7 +745,7 @@ def _birefringent_tensor(
     some elements have the :math:`\rho` form: the result is then :math:`S_{\rho,N}`,
     :math:`\rho S_N + 3(1-\rho)\sum_s (a_s^\mathsf{T}N_aa_s)^2 (a_s\cdot u)\cdots`.
     """
-    if points.shape[-1] == 1:  # an Ez line port: the zz entry of N
+    if points.shape[-1] == 1:  # Ez line ports only: the zz entry of N
         index = index[..., 2:, 2:]
     ne = jnp.einsum("anxy,cny->acnx", index, points)  # N_a E_c
     # P[a, b, c] = E_b . N_a E_c and R[a, b, c] = E_b . N_a conj(E_c), N real
@@ -835,8 +819,8 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
     index = kerr.index
 
     @jax.checkpoint
-    def integral(vector: jax.Array, matrix: jax.Array | None) -> jax.Array:
-        e = waves.row(vector)
+    def integral(k: jax.Array, matrix: jax.Array | None) -> jax.Array:
+        e = waves.row(k)
         re, im = jnp.real(e), jnp.imag(e)
         if matrix is not None:
             # 2 (E^H N E)^2 + |E^T N E|^2 with N real symmetric, n^2 S for N = n I
@@ -868,10 +852,11 @@ def _quartic_overlaps(waves: Any) -> tuple[jax.Array, jax.Array]:
         return reduce(weights * quartic)
 
     # one row at a time: the point values of a row are (n_el, n_q, 3) complex
+    waves_index = jnp.arange(len(waves.vectors))
     if index is None:
-        per_element = jax.lax.map(lambda v: integral(v, None), waves.vectors)
+        per_element = jax.lax.map(lambda k: integral(k, None), waves_index)
     else:
-        per_element = jax.lax.map(lambda a: integral(*a), (waves.vectors, index))
+        per_element = jax.lax.map(lambda a: integral(*a), (waves_index, index))
     # the index matrix holds n^2 already
     eps = kerr.eps if index is None else jnp.ones_like(kerr.eps)
     return per_element, eps
@@ -897,7 +882,10 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
     layer (its triangles are skipped), with a quadrature rule exact for the
     mode's polynomial degree. A lossy or leaky section is computed with the
     mode normalized to 1 W; the formula holds while :math:`\alpha \ll \beta`.
-    An Ez line port of a 2D mesh gives the slab's value, in 1/W. For a
+    A line port of a 2D mesh (Ez or Hz) gives the slab's value, in 1/W; an Hz
+    mode's in-plane electric field comes from :math:`H_z` and its derivative
+    along the line, with the complex permittivity of ``model`` at the mode's
+    frequency (the mode must be solved on ``model``). For a
     single-material core, :math:`A_\mathrm{eff} = k_0 n_2 / \mathrm{Re}\,
     \gamma_\mathrm{NL}`.
 
@@ -940,7 +928,7 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
         NotImplementedError: A region carrying one is an anisotropic
             `gfem.MaterialField` with unequal principal values of a concrete
             ``mu_r``, ``tan_delta`` or ``conductivity``, or a `gfem.Material`
-            with a tensor property other than ``eps_r``; an Hz line port; a bent
+            with a tensor property other than ``eps_r``; a bent
             mode (`gfem.Bend`) in a birefringent or anisotropic Kerr material;
             a birefringent region beside a layer-grid design on a line port.
             A model with symmetry planes is refused.
@@ -1001,8 +989,8 @@ def _linear_overlaps(waves: Any) -> jax.Array:
     pointwise = waves.materials.pointwise
 
     @jax.checkpoint
-    def integral(vector: jax.Array, matrix: jax.Array | None) -> jax.Array:
-        e = waves.row(vector)
+    def integral(k: jax.Array, matrix: jax.Array | None) -> jax.Array:
+        e = waves.row(k)
         if matrix is None:
             density = jnp.sum(jnp.real(e * jnp.conj(e)), axis=-1)
         else:
@@ -1013,9 +1001,10 @@ def _linear_overlaps(waves: Any) -> jax.Array:
         weighted = weights * density
         return weighted if pointwise else jnp.sum(weighted, axis=-1)
 
+    waves_index = jnp.arange(len(waves.vectors))
     if index is None:
-        return jax.lax.map(lambda v: integral(v, None), waves.vectors)
-    return jax.lax.map(lambda a: integral(*a), (waves.vectors, index))
+        return jax.lax.map(lambda k: integral(k, None), waves_index)
+    return jax.lax.map(lambda a: integral(*a), (waves_index, index))
 
 
 def _carrier_regions(
@@ -1120,7 +1109,7 @@ def free_carriers(
         NotImplementedError: A region is an anisotropic `gfem.MaterialField`
             with unequal principal values of a concrete ``mu_r``,
             ``tan_delta`` or ``conductivity``, or a `gfem.Material` with a tensor
-            property other than ``eps_r``; an Hz line port; a bent mode
+            property other than ``eps_r``; a bent mode
             (`gfem.Bend`); a birefringent region beside a layer-grid design on
             a line port.
             A model with symmetry planes is refused.

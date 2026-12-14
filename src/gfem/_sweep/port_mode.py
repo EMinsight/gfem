@@ -854,7 +854,7 @@ class PortModeRule:
             model = model.replace(mesh=model.mesh.with_nodes(values))
         return self._geometry(model)
 
-    def _real_space(self) -> PortModeSpace:
+    def _real_space(self) -> PortModeSpace | LineModeSpace:
         """The solve's own space at the model's values, for a traced field.
 
         The located space (`_locate`) has placeholder material arrays, so the
@@ -914,7 +914,7 @@ class PortModeRule:
         stretch = _pml.stretch(concrete, self.problem.frequency)
         section = port_section(concrete, lead, stretch, bend)
         space = mode_space(section, self.options.order, self.problem.polarization)
-        assert isinstance(space, PortModeSpace)  # noqa: S101 - a planar port
+        assert isinstance(space, PortModeSpace | LineModeSpace)  # noqa: S101
         return space
 
     def _node_motion(self, section: PortSection | LineSection) -> jax.Array | None:

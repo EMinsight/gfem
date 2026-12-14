@@ -11,6 +11,7 @@ Each effect reads its own material values through a reader it passes in.
 from __future__ import annotations
 
 import dataclasses
+import math
 import weakref
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
@@ -18,14 +19,16 @@ from typing import TYPE_CHECKING, Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.constants
 from jax.interpreters import partial_eval
 
-from gfem._checks import is_traced
+from gfem._checks import host_values, is_traced
 from gfem.errors import NonDifferentiableError
 from gfem.results import PortModeResult
 
 if TYPE_CHECKING:
     from gfem._engine.kerr_columns import Columns as _Columns
+    from gfem._materials import Blend, PixelGeometry
     from gfem.model import Model
 
 
@@ -74,10 +77,19 @@ def _per_element(value: Any, pos: np.ndarray) -> jax.Array:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class _Waves:
-    """The waves of the results: DOF vectors, frequencies, columns, materials.
+    r"""The waves of the results: DOF vectors, frequencies, columns, materials.
 
     ``materials`` is what the caller's reader returned; it has ``keep``
     ``(n_el,)``, False on a perfectly matched layer's triangles.
+
+    A line port's wave is a scalar: :math:`E_z` (Ez) or :math:`H_z` (Hz). When
+    any wave is an Hz one, ``hz`` ``(n_wave,)`` marks them, ``gamma``
+    ``(n_wave,)`` holds the waves' propagation constants (1/m) and ``electric``
+    ``(n_wave, n_el, n_q)`` the factor :math:`i/(\omega\varepsilon_0
+    \varepsilon_r)` of the Hz waves' electric field at the points (0 on an Ez
+    wave); every wave's field is then three-component (:math:`E_z` of an Ez
+    wave is ``(0, 0, u)``). Without an Hz wave all three are ``None`` and a line
+    port's field keeps its one component.
     """
 
     port: str
@@ -89,6 +101,9 @@ class _Waves:
     materials: Any
     moved: tuple[jax.Array, jax.Array] | None = None
     bend: Any = None
+    hz: np.ndarray | None = None
+    gamma: jax.Array | None = None
+    electric: jax.Array | None = None
 
     def metric(self) -> jax.Array | None:
         r"""``(n_el, n_q)`` the bend's :math:`h = 1 + \xi/R` at the points, or ``None``.
@@ -121,10 +136,21 @@ class _Waves:
         h = self.metric()
         return w if h is None else w * h
 
-    def row(self, vector: jax.Array) -> jax.Array:
-        """``(n_el, n_q, n_c)`` the mode of one DOF vector, in the global frame."""
+    def row(self, k: Any) -> jax.Array:
+        r"""``(n_el, n_q, n_c)`` the mode of wave ``k``, in the global frame.
+
+        ``k`` is the wave's index, concrete or traced. An Hz wave's electric
+        field is :math:`E = \frac{i}{\omega\varepsilon_0\varepsilon_r}
+        (\gamma u\,\hat t + u'\,\hat n)` from its :math:`H_z = u` and the
+        slope :math:`u'` along the line (:math:`\hat t\times\hat n = \hat z`,
+        :math:`\hat n` into the domain), in the global frame without a
+        :math:`z` component.
+        """
+        vector = self.vectors[k]
         cols = self.columns
         e = jnp.einsum("eqck,ek->eqc", cols.weights, vector[cols.dofs])
+        if self.hz is not None:
+            return self._line_row(k, vector, e[..., 0])
         if self.moved is not None:
             # covariant (Nedelec) transport of the tangential components
             e = jnp.einsum("eij,eqj->eqi", self.moved[0], e)
@@ -137,9 +163,35 @@ class _Waves:
         full = jnp.concatenate([e, e_n[..., None]], axis=-1)
         return full @ jnp.asarray(self.section.frame)
 
+    def _line_row(self, k: Any, vector: jax.Array, u: jax.Array) -> jax.Array:
+        """The three-component field of a line port's wave, Ez or Hz, from ``u``."""
+        cols = self.columns
+        assert self.hz is not None  # noqa: S101 - the caller's branch
+        assert self.gamma is not None  # noqa: S101
+        assert self.electric is not None  # noqa: S101
+        assert cols.slopes is not None  # noqa: S101 - a line's columns
+        # slopes are per local unit of length; the section's scale gives metres
+        du = jnp.einsum("eqk,ek->eq", cols.slopes, vector[cols.dofs]) / (
+            self.section.scale
+        )
+        t, n = (jnp.asarray(v) for v in self.section.frame)
+        factor = self.electric[k]
+        in_plane = (factor * self.gamma[k] * u)[..., None] * t + (factor * du)[
+            ..., None
+        ] * n
+        zero = jnp.zeros_like(u)
+        hz = jnp.concatenate([in_plane, zero[..., None]], axis=-1)
+        ez = jnp.stack([zero, zero, u], axis=-1)
+        return jnp.where(jnp.asarray(self.hz)[k], hz, ez)
+
     def field(self) -> jax.Array:
         """``(n_wave, n_el, n_q, n_c)`` the mode at 1 W in the global frame."""
-        return jax.lax.map(self.row, self.vectors)
+        return jax.lax.map(self.row, jnp.arange(len(self.vectors)))
+
+
+def _field_of(r: Any) -> Any:
+    """The mode field of a result: its ``e_field``, or an Hz line port's ``h_field``."""
+    return r.e_field if r.e_field is not None else r.h_field
 
 
 def _vector(field: Any) -> jax.Array:
@@ -235,11 +287,14 @@ def _waves(
     move with their elements, as the mode's own node derivative holds them.
 
     Raises:
-        TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
-            field.
-        NotImplementedError: An Hz line port.
+        TypeError: An entry is not a `gfem.PortModeResult`, or has neither an
+            electric field nor an Hz line port's magnetic one.
+        NotImplementedError: An Hz line port beside a region that is anisotropic,
+            a per-element law blend, or a conductive layer grid (the line mode's
+            own refusals: its electric field reads ``model``'s permittivity).
         ValueError: The results are of different ports or discretizations, or
-            the model is not the one they were solved on.
+            the model is not the one they were solved on; an Hz wave was solved
+            on another permittivity than ``model``'s.
         NonDifferentiableError: The node coordinates are traced (without
             ``shape``, or on a line port), here or in a mode's solve; or the
             model's are traced and a mode's solve's were not, or the reverse.
@@ -262,19 +317,14 @@ def _waves(
                 f"{owner} needs gfem.PortModeResult entries, got {type(r).__name__}: "
                 "solve the mode with gfem.solve(model, gfem.PortMode(...))."
             )
-        if r.h_field is not None:
-            raise NotImplementedError(
-                f"{owner}: wave port {r.port!r} is an Hz line port, whose electric "
-                "field needs the gradient of Hz; solve it with polarization='Ez'."
-            )
-        if r.e_field is None:
+        if r.e_field is None and r.h_field is None:
             raise TypeError(
                 f"{owner}: the result of wave port {r.port!r} carries no electric "
                 "field (a driven result's port modes do not): solve "
                 "gfem.solve(model, gfem.PortMode(...)) and pass that result."
             )
     if any(r.bend is not None for r in results) and (
-        is_traced(model.mesh.nodes) or any(r.e_field._traced_nodes for r in results)  # noqa: SLF001
+        is_traced(model.mesh.nodes) or any(_field_of(r)._traced_nodes for r in results)  # noqa: SLF001
     ):
         raise NonDifferentiableError(
             f"{owner}: the derivative of an overlap of a bent port mode with "
@@ -288,7 +338,7 @@ def _waves(
     spaces = []
     for r in results:
         try:
-            spaces.append(r.e_field._space)  # noqa: SLF001
+            spaces.append(_field_of(r)._space)  # noqa: SLF001
         except NonDifferentiableError as err:
             raise NonDifferentiableError(_NODES.format(owner=owner)) from err
     first = spaces[0]
@@ -313,7 +363,7 @@ def _waves(
     modes_of = tuple(
         int(r.mode) for r, n in zip(results, counts, strict=True) for _ in range(n)
     )
-    vectors = jnp.concatenate([_vector(r.e_field) for r in results], axis=0)
+    vectors = jnp.concatenate([_vector(_field_of(r)) for r in results], axis=0)
     _check_model(host, section, results[0].port, owner)
     columns = (cached_columns or _cached_columns)(host, section, results[0].port, first)
     extra = {"columns": columns} if with_columns else {}
@@ -323,6 +373,9 @@ def _waves(
     moved = None if host is model else _moved(model, section, owner)
     if refusal is not None:  # after the line port's own refusal
         raise NonDifferentiableError(refusal)
+    hz, gamma, electric = _hz_state(
+        host, section, results, frequency, columns=columns, owner=owner
+    )
     return _Waves(
         results[0].port,
         modes_of,
@@ -333,7 +386,246 @@ def _waves(
         materials,
         moved,
         results[0].bend,
+        hz,
+        gamma,
+        electric,
     )
+
+
+def _layer_grid(
+    material: Any,
+) -> tuple[Blend, PixelGeometry, jax.Array] | None:
+    """The blend, pixel geometry and pixels of a layer-grid design, or ``None``."""
+    ends = getattr(material, "blend_ends", None)
+    if ends is None or ends.pixels is None:
+        return None
+    return ends, ends.pixels, jnp.asarray(getattr(material, "blend"))  # noqa: B009
+
+
+def _grid_density(
+    grid: tuple[Blend, PixelGeometry, jax.Array], points: np.ndarray
+) -> jax.Array:
+    r"""The density :math:`\rho_q` of a layer-grid design at ``points`` ``(n, 2)``, m.
+
+    The pixels are interpolated bilinearly with the index and weight pair the
+    design's own sampling fixes, so :math:`\rho_q` is a gather of the pixels and
+    differentiable in them.
+    """
+    from gfem.design import _bilinear  # lazy: gfem.design imports the materials
+
+    _, geometry, pixels = grid
+    index, weight = _bilinear(
+        points,
+        np.asarray(geometry.origin),
+        geometry.pitch,
+        geometry.shape,
+        geometry.periodic,
+    )
+    return jnp.sum(jnp.asarray(weight) * pixels.reshape(-1)[index], axis=-1)
+
+
+def _line_permittivity(
+    model: Model,
+    section: Any,
+    frequency: np.ndarray,
+    columns: _Columns,
+    owner: str,
+) -> jax.Array:
+    r"""The complex :math:`\varepsilon_r` the line mode read, ``(n_f, n_el, n_q)``.
+
+    Read from ``model`` in JAX at each of ``frequency`` (Hz), so a traced
+    material leaf differentiates through :math:`1/\varepsilon_r`: a
+    `gfem.Material`'s or `gfem.MaterialField`'s value with its loss tangent
+    :math:`\varepsilon_r(1 - i\tan\delta)`, a law at the frequency, the
+    conductivity as :math:`-i\sigma/(\omega\varepsilon_0)` (the line mode's
+    :math:`e^{+i\omega t}`), and a layer grid at the points of ``columns``.
+
+    Raises:
+        NotImplementedError: An anisotropic region, a per-element law blend or
+            a layer grid with a conductivity: what the Hz line mode refuses.
+    """
+    from gfem._dim2 import refuse_anisotropic
+    from gfem._materials import MaterialField, _blend_permittivity
+    from gfem._optical_shift import _complex_principal
+
+    refuse_anisotropic(model)
+    mesh = model.mesh
+    cells, tags = _elements(model, section)
+    names = mesh._region_names()  # noqa: SLF001
+    f = np.asarray(frequency, float)
+    out = jnp.zeros((len(f), len(cells), columns.measure.shape[1]), complex)
+    for tag in np.unique(tags):
+        region = names[int(tag)]
+        material = model.materials[region]
+        rows = np.flatnonzero(tags == tag)
+        grid = _layer_grid(material)
+        if grid is not None:
+            ends = grid[0]
+            if any(n == "conductivity" and (a or b) for n, a, b in ends.others):
+                raise NotImplementedError(
+                    f"{owner}: region {region!r} beside the port's line is a "
+                    "layer-grid design with a conductivity, so its permittivity "
+                    "depends on the frequency point by point, which an Hz line "
+                    "port does not take. Give the region a gfem.Material."
+                )
+            assert columns.line_points is not None  # noqa: S101 - a line's columns
+            at = columns.line_points[rows]
+            rho = _grid_density(grid, at.reshape(-1, 2))
+            eps = _blend_permittivity(ends, rho, f).reshape(len(f), *at.shape[:2])
+        else:
+            if (
+                isinstance(material, MaterialField)
+                and material.eps_r is None
+                and material.blend_ends is not None
+            ):
+                raise NotImplementedError(
+                    f"{owner}: region {region!r} beside the port's line is a "
+                    "density blend with a permittivity-law end, so its "
+                    "permittivity depends on the frequency element by element, "
+                    "which an Hz line port does not take. Give the region a "
+                    "gfem.Material."
+                )
+            pos = np.searchsorted(mesh.elements(region), cells[rows])
+            per = jnp.stack([_complex_principal(material, pos, float(x)) for x in f])
+            if per.ndim == 3:  # equal principal values of an isotropic region
+                per = per[..., 0]
+            eps = jnp.broadcast_to(per[..., None], (*per.shape, out.shape[2]))
+        out = out.at[:, rows].set(eps)
+    return out
+
+
+def _hz_state(
+    model: Model,
+    section: Any,
+    results: Sequence[Any],
+    frequency: np.ndarray,
+    *,
+    columns: _Columns,
+    owner: str,
+) -> tuple[np.ndarray | None, jax.Array | None, jax.Array | None]:
+    r"""``hz``, ``gamma`` and ``electric`` of `_Waves`, all ``None`` without an Hz wave.
+
+    ``electric`` is :math:`i/(\omega\varepsilon_0\varepsilon_r)` of the Hz waves,
+    with :math:`\varepsilon_r` from `_line_permittivity` at each wave's frequency,
+    checked against the one the wave was solved on; zero on an Ez wave.
+    """
+    counts = [len(np.atleast_1d(r.frequency)) for r in results]
+    per_wave = [r for r, n in zip(results, counts, strict=True) for _ in range(n)]
+    hz = np.array([r.e_field is None for r in per_wave])
+    if not hz.any():
+        return None, None, None
+    which = np.flatnonzero(hz)
+    gamma = jnp.concatenate([jnp.atleast_1d(jnp.asarray(r.gamma)) for r in results])
+    eps = _line_permittivity(model, section, frequency[which], columns, owner)
+    for slot, k in enumerate(which.tolist()):
+        _check_permittivity(
+            model,
+            per_wave[k],
+            k,
+            eps[slot],
+            frequency=float(frequency[k]),
+            owner=owner,
+        )
+    omega = jnp.asarray(2 * math.pi * frequency[which])
+    factor = 1j / (omega * scipy.constants.epsilon_0)[:, None, None] / eps
+    electric = jnp.zeros((len(per_wave), *eps.shape[1:]), complex)
+    return hz, gamma, electric.at[which].set(factor)
+
+
+#: Relative tolerance of the permittivity guard: the same numbers read by two
+#: operation orders (measured 0), far below any change a user would make.
+_PERMITTIVITY_RTOL = 1e-12
+
+
+def _host_complex(value: jax.Array) -> np.ndarray:
+    """``value`` as host complex numbers (`gfem._checks.host_values` of each part)."""
+    message = "the permittivity is staged by jax.jit"
+    return host_values(jnp.real(value), message) + 1j * host_values(
+        jnp.imag(value), message
+    )
+
+
+def _solved_section(field: Any) -> Any:
+    """The section of a wave's solve with its material values, or ``None``."""
+    try:
+        if field._real is None:  # noqa: SLF001
+            return field._space.section  # noqa: SLF001
+        return field._real().section  # noqa: SLF001
+    except (TypeError, NonDifferentiableError):
+        return None  # under jit, or a traced permeability: nothing to read
+
+
+def _same_values(a: np.ndarray, b: np.ndarray) -> bool:
+    scale = max(float(np.abs(b).max(initial=0.0)), 1e-300)
+    return a.shape == b.shape and bool(
+        np.all(np.abs(a - b) <= _PERMITTIVITY_RTOL * scale)
+    )
+
+
+def _check_permittivity(
+    model: Model,
+    result: Any,
+    k: int,
+    eps: jax.Array,
+    *,
+    frequency: float,
+    owner: str,
+) -> None:
+    """Raise if Hz wave ``k`` was solved on another permittivity than ``model``'s.
+
+    The wave's electric field reads ``model``'s permittivity ``eps``
+    ``(n_el, n_q)``, the solve its own: they must be one. The solve's section
+    gives its permittivity at the wave's frequency (a law at it, the
+    conductivity as a term); a layer grid gives its pixels and its ends.
+    Nothing is checked where the values are not readable: the solve's section
+    under `jax.jit`, or a traced permeability.
+
+    Raises:
+        ValueError: The permittivity differs.
+    """
+    from gfem._materials import _blend_permittivity
+
+    solved = _solved_section(_field_of(result))
+    if solved is None or len(solved.eps) == 0:
+        return
+    omega = 2 * math.pi * frequency
+    try:
+        read = _host_complex(eps[:, 0])
+        solve = solved.eps_at(frequency) - 1j * solved.sigma / (
+            omega * scipy.constants.epsilon_0
+        )
+        on_grid = (
+            np.zeros(len(solve), bool)
+            if solved.grid_index is None
+            else np.asarray(solved.grid_index) >= 0
+        )
+        same = _same_values(read[~on_grid], solve[~on_grid])
+        for region, theirs in solved.grids:
+            mine = _layer_grid(model.materials.get(region))
+            ours = _layer_grid(theirs)
+            assert ours is not None  # noqa: S101 - the section's grids are layer grids
+            if mine is None:
+                same = False
+                continue
+            ends = jnp.array([0.0, 1.0])
+            at = np.array([frequency])
+            same = (
+                same
+                and _same_values(_host_complex(mine[2]), _host_complex(ours[2]))
+                and _same_values(
+                    _host_complex(_blend_permittivity(mine[0], ends, at)),
+                    _host_complex(_blend_permittivity(ours[0], ends, at)),
+                )
+            )
+    except TypeError:  # staged by jax.jit: no value to compare
+        return
+    if not same:
+        raise ValueError(
+            f"{owner}: wave {k} (Hz) was solved on another permittivity than "
+            f"`model`'s: its in-plane E reads `model`'s permittivity at "
+            f"{frequency:.6g} Hz, which differs from the one the mode was solved "
+            "on; solve it on `model`."
+        )
 
 
 def _node_state(
@@ -352,7 +644,7 @@ def _node_state(
             node coordinates are traced.
     """
     traced = is_traced(model.mesh.nodes)
-    solved = [r.e_field._traced_nodes for r in results]  # noqa: SLF001
+    solved = [_field_of(r)._traced_nodes for r in results]  # noqa: SLF001
     if not shape and (traced or any(solved)):
         raise NonDifferentiableError(_NODES.format(owner=owner))
     if all(s == traced for s in solved):

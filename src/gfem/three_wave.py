@@ -98,7 +98,7 @@ class ThreeWaveCoupling:
         waves: ``(mode, frequency)`` of each wave, in order (Hz).
         kappa: :math:`\kappa_{abc}`, ``(K, K, K)`` complex,
             1/(:math:`\sqrt{\mathrm{W}}` m); W\ :sup:`-1/2` m\ :sup:`-1/2` on
-            an Ez line port of a 2D mesh (fields at 1 W/m).
+            a line port of a 2D mesh (fields at 1 W/m).
     """
 
     port: str
@@ -466,14 +466,16 @@ def three_wave_coupling(
     the global frame; the waves may come from other models of the same mesh
     that differ in permittivity only (a crystal's permittivity is constant at
     one frequency, so the modes at :math:`\omega` and :math:`2\omega` are
-    solved on two models). No permittivity is read: anisotropic and
-    dispersive crystals are accepted. The integral runs over the
+    solved on two models). The permittivity is not read, so anisotropic and
+    dispersive crystals are accepted; an Hz wave's in-plane electric field
+    does read ``model``'s complex permittivity at its frequency, so an Hz
+    wave must be solved on ``model``'s permittivity. The integral runs over the
     cross-section outside any perfectly matched layer, with a quadrature rule
     exact for the modes' polynomial degree. Lossy and leaky sections are
     computed with the modes normalized to 1 W; the formulas hold while
     :math:`\alpha \ll \beta`. An Ez line port of a 2D mesh couples through
-    :math:`d_{zzz}` of the global frame only; an Hz line port is not
-    supported.
+    :math:`d_{zzz}` of the global frame, an Hz one through the in-plane
+    entries, and an Ez wave with an Hz one through the mixed entries.
 
     Exactly linear in the tensor; under `jax.grad` the traced mode fields make
     it differentiable with respect to the section's ``eps_r``, laws, losses
@@ -495,7 +497,7 @@ def three_wave_coupling(
         ValueError: The results are of different ports, element orders or
             section geometries; the model is of another mesh or section; no
             element outside a perfectly matched layer carries the tensor.
-        NotImplementedError: An Hz line port; a bent mode (`gfem.Bend`).
+        NotImplementedError: A bent mode (`gfem.Bend`).
             A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
@@ -563,7 +565,7 @@ def second_harmonic(
         ValueError: The row counts differ or a harmonic's frequency is not
             twice the pump's (relative :math:`10^{-9}`); otherwise as
             `three_wave_coupling`.
-        NotImplementedError: An Hz line port; a bent mode (`gfem.Bend`).
+        NotImplementedError: A bent mode (`gfem.Bend`).
             A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
@@ -611,7 +613,7 @@ def second_harmonic(
         return jnp.sum(weights * jnp.sum(jnp.conj(eh) * p, axis=-1))
 
     # one row at a time: the point values of a row are (n_el, n_q, 3) complex
-    t = jax.lax.map(overlap, (waves.vectors[:n], waves.vectors[n:]))
+    t = jax.lax.map(overlap, (jnp.arange(n), jnp.arange(n, 2 * n)))
     omega = jnp.asarray(2 * np.pi * f_p)
     return SecondHarmonic(
         port=waves.port,
