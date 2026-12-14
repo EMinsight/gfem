@@ -204,8 +204,9 @@ at the cost of the integrals only.
 - The gain is that of a continuous wave. The time-domain tensor of a
   multimode pulse equation is not computed.
 - A layered density behind a spectrum is refused.
-- No gradient with respect to the spectrum itself; the mode fields and the
-  permittivity differentiate.
+- No gradient with respect to the spectrum itself; the mode fields, the
+  permittivity and the node coordinates of planar and Ez line ports
+  differentiate.
 
 ## Next
 

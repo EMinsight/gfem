@@ -192,8 +192,8 @@ plt.show()
 - On lossy and leaky sections the figures hold while the loss is small
   against the propagation constant.
 - Anisotropic regions are refused.
-- The overlaps differentiate through the materials and the mode field, not
-  through the node coordinates.
+- The overlaps differentiate through the materials, the mode field and the
+  node coordinates of planar and Ez line ports.
 
 ## Next
 

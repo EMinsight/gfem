@@ -212,7 +212,7 @@ def material(rho):
 - `jax.grad` of any S functional goes through the solve to the pixels, in both
   polarizations. A design at a line port differentiates through the port's
   mode, `PortMode`'s `n_eff` and field values included. Node coordinates
-  differentiate for port columns ({ref}`shape-gradients-2d`); law parameters
+  differentiate for ports and `PortMode` ({ref}`shape-gradients-2d`); law parameters
   and boundary values do not.
 - Hz takes blends of constant permittivities only: a law or a conductivity in
   a blend raises. A {py:obj}`gfem.Material` region with one is accepted.
@@ -264,7 +264,7 @@ A 2D model raises `NotImplementedError` for these, naming the alternative
   heating coupling to thermal problems (slab only);
 - mesh refinement, error estimates;
 - node gradients of sources, adaptive sweeps, layer grids and symmetry planes,
-  and moved nodes in `Eigenmode`, `Electrostatic` and `PortMode` solves
+  and moved nodes in `Eigenmode` and `Electrostatic` solves
   ({doc}`piezoelectric-gradient` takes node maps).
 
 `sweep="adaptive"` works on a 2D model, with `samples=` for gradients; see
