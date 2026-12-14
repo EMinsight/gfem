@@ -6,6 +6,7 @@ Each message names its remedy: a supported option, or the slab model through
 
 import re
 import types
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -229,6 +230,18 @@ def test_a_driven_solve_on_moved_2d_nodes_runs_and_the_others_refuse_by_name(mes
     _raises(
         remedy, lambda: gfem.solve(model, gfem.Electrostatic(["a"], ground="outer"))
     )
+
+
+def test_a_port_mode_solves_on_moved_2d_nodes():
+    data = Path(__file__).parents[2] / "docs" / "tutorials" / "data" / "line2d.msh"
+    line = gfem.Mesh.from_gmsh(data, length_unit="mm")
+    model = gfem.Model(
+        jax.tree_util.tree_map(lambda x: 1.01 * x, line),
+        materials={"feed": gfem.Material(eps_r=4.0), "design": gfem.Material()},
+        ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+    )
+    result = gfem.solve(model, gfem.PortMode("p1", 50e9, polarization="Ez"))
+    assert np.isfinite(np.asarray(result.gamma)).all()
 
 
 # --- measurements and other entries ----------------------------------------------

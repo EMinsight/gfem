@@ -955,7 +955,7 @@ def test_traced_node_coordinates_differentiate_the_filled_guide(guide_mesh, fill
     assert grad / value == pytest.approx(closed, rel=1e-12)
 
 
-def test_a_line_port_has_no_node_derivative(slab):
+def test_a_line_mode_solved_outside_the_gradient_refuses_moving_nodes(slab):
     model, mode = slab
     nodes = jnp.asarray(model.mesh.nodes)
 
@@ -963,7 +963,12 @@ def test_a_line_port_has_no_node_derivative(slab):
         moved = model.replace(mesh=model.mesh.with_nodes(n))
         return jnp.real(gfem.kerr_nonlinearity(moved, mode).gamma_nl[0])
 
-    with pytest.raises(NonDifferentiableError, match="kerr_nonlinearity"):
+    # the mode's field was solved where the nodes were constants: it carries
+    # no node derivative, and the gradient would miss it
+    with pytest.raises(
+        NonDifferentiableError,
+        match=r"kerr_nonlinearity.*solved where they were constants",
+    ):
         jax.grad(objective)(nodes)
 
 

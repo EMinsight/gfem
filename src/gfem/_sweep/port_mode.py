@@ -71,6 +71,7 @@ from gfem._engine.cache import Entry, discretization
 from gfem._engine.input_kinds import input_role
 from gfem._engine.line_mode import LineModeSpace, ModeSpace, mode_space
 from gfem._engine.line_mode_sensitivity import line_integrated, line_pixels
+from gfem._engine.line_mode_shape import line_chain_to_nodes
 from gfem._engine.mode_derivative import (
     ModeDerivative,
     gmres_on,
@@ -499,21 +500,46 @@ class PortModeRule:
     def unsupported_input(self, kind: tuple) -> str | None:
         """Why a read input cannot be differentiated here, or ``None``.
 
-        A line port's mode differentiates the material field values only
-        (as a 2D driven solve does): its nodes, law parameters and boundary
-        values are refused. A wave port's face is differentiated by the
-        section's shape kernel.
+        A line port's mode differentiates the material field values and the
+        node coordinates along the line (its segments stretch); its law
+        parameters and boundary values are refused, and so are nodes beside a
+        layer grid or with a symmetry plane cutting the line. A wave port's
+        face is differentiated by the section's shape kernel.
         """
         if self._model.mesh.dim == 2:
             from gfem._engine.driven2d import _NO_GRADIENTS
 
-            return None if kind[0] == "material" else _NO_GRADIENTS
+            if kind[0] == "material":
+                return None
+            if kind[0] == "nodes":
+                return self._line_nodes_unsupported()
+            return _NO_GRADIENTS
         if kind[0] == "material":
             return anisotropic_absorbing(
                 self._model, lead_port(self._ports), region=kind[1]
             )
         if kind[0] == "nodes":
             return anisotropic_absorbing(self._model, lead_port(self._ports))
+        return None
+
+    def _line_nodes_unsupported(self) -> str | None:
+        """Why the nodes of the 2D line port have no derivative, or ``None``.
+
+        Read from what the line sees: a layer grid among the regions beside
+        it (its pixels are sampled at quadrature points on the line that move
+        with the nodes), or a symmetry plane cutting it. A grid elsewhere in
+        the model does not matter to the mode.
+        """
+        from gfem._engine import points as grid_points
+        from gfem._engine.driven2d import layer_grid_nodes_reason, symmetry_nodes_reason
+
+        model = self._model
+        beside = _section_regions(model, self.port)
+        for region in grid_points.point_blends(model):
+            if region in beside:
+                return layer_grid_nodes_reason(region)
+        if _symmetry.cutting(model, self.port.surface):
+            return symmetry_nodes_reason()
         return None
 
     def nondifferentiable_output(self, name: str, kinds: Any = ()) -> str | None:
@@ -695,6 +721,13 @@ class PortModeRule:
             self._radius = done.radius
         if isinstance(space, LineModeSpace):
             self._explicit = line_pixels(space, done.section)  # ty: ignore[invalid-argument-type]
+            if done.points is not None:
+                self._nodes = line_chain_to_nodes(
+                    section,
+                    model.mesh.surface_elements,
+                    done.points,
+                    len(model.mesh.imported_nodes),
+                )
             return [
                 line_integrated(
                     section,

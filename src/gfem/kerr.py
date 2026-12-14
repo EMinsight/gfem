@@ -907,8 +907,9 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
     overlap is read on the moved triangles. A `gfem.MaterialField`'s values
     belong to their elements and move with them, in the overlap as in the mode
     solve: the node derivative holds each element's material, not the material
-    at a fixed point. A line port of a 2D model has no node derivative. For a
-    node derivative, solve ``mode`` on ``model`` inside the differentiated
+    at a fixed point. An Ez line port of a 2D model differentiates its node
+    coordinates too: its segments stretch along the line (an Hz one raises).
+    For a node derivative, solve ``mode`` on ``model`` inside the differentiated
     function. A mode's phase is free: under node gradients an objective that
     depends on it raises `gfem.NonDifferentiableError` in the backward pass,
     which reaches the caller as ``jax.errors.JaxRuntimeError`` carrying its

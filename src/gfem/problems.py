@@ -1547,8 +1547,10 @@ class PortMode:
     pass; a field or ``Z_PV`` objective adds one 2D solve per mode and
     frequency. A line port's mode (a 2D mesh) differentiates with respect to
     the material field values of the regions on its line, in Ez and Hz
-    (``Z_PV`` is NaN there: a line port has no voltage path); its node
-    coordinates and law parameters raise `gfem.NonDifferentiableError`. A
+    (``Z_PV`` is NaN there: a line port has no voltage path); its law
+    parameters raise `gfem.NonDifferentiableError`; its node coordinates
+    differentiate along the line (a layer grid beside the line or a symmetry
+    plane cutting it raises). A
     port mode with a ``bend`` differentiates in the same inputs and in
     ``bend.radius`` (the derivative of the 2D forms by the inverse radius, one
     2D solve more for a field or ``Z_PV`` objective); its ``outward`` and
@@ -1565,6 +1567,10 @@ class PortMode:
     polarization: Polarization | None = None
     bend: Bend | None = None
     _rule: ClassVar[str] = "gfem._sweep.port_mode:PortModeRule"
+    #: A 2D port mode solves on moved nodes; its rule refuses the traced
+    #: nodes it cannot differentiate (a layer grid beside the line, a
+    #: symmetry plane cutting it).
+    _moves_nodes_2d: ClassVar[bool] = True
 
     def __init__(
         self,

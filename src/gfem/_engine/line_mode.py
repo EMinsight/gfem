@@ -177,6 +177,27 @@ class GridSlopes:
     parts: dict[str, np.ndarray]
 
 
+@dataclasses.dataclass(frozen=True, eq=False)
+class LineItem:
+    r"""One form of the pencil as a per-segment coefficient times a 1D integral.
+
+    Every line form is :math:`\int_e c_e\,(\cdot)` with a constant :math:`c_e`
+    on each affine segment, so a stiffness form scales as :math:`1/L_e` with
+    the segment's length and a mass form as :math:`L_e`.
+
+    Attributes:
+        slot: The pencil slot whose scalar :math:`\theta_j` multiplies the form.
+        side: ``"A"`` or ``"B"``, the pencil matrix the form belongs to.
+        kind: ``"stiffness"`` (:math:`\int u'v'`) or ``"mass"`` (:math:`\int uv`).
+        values: ``(n_seg,)`` the coefficient :math:`c_e` on each section segment.
+    """
+
+    slot: int
+    side: str
+    kind: str
+    values: np.ndarray
+
+
 @dataclasses.dataclass(frozen=True)
 class InverseEpsScalar:
     r""":math:`1/\varepsilon_r(\omega)` of a group of Hz segments.
@@ -289,6 +310,7 @@ class LineModeSpace:
         self._points = self._grid_points()
         self._blend_slot: dict[tuple[int, str], int] = {}
         self._grid_slot: dict[tuple[int, str], int] = {}
+        self.form_items: list[LineItem] = []
         self.pencil, self._b_weights, self._b_values = self._assemble()
 
     def __reduce__(
@@ -453,7 +475,7 @@ class LineModeSpace:
         q = quadrature.degree(self.order)
         return ngs.dx(intrules={ngs.SEGM: ngs.IntegrationRule(ngs.SEGM, q)})
 
-    def _assemble(self) -> tuple[Pencil, list, list]:
+    def _assemble(self) -> tuple[Pencil, list, list]:  # noqa: PLR0912, PLR0915
         """The pencil, and each slot's ``B`` weight: a coefficient and its values.
 
         The values are per section segment (``None`` where the slot has no
@@ -490,10 +512,24 @@ class LineModeSpace:
         ]
         b = [self._cf(w, w_q), None, None]
         values: list[np.ndarray | None] = [np.asarray(w, complex), None, None]
+        # the forms as coefficients times 1D integrals, for the node derivative
+        # (`gfem._engine.line_mode_shape`); a layer grid's per-point values are
+        # no segment's coefficient, and a node derivative refuses a grid
+        items = self.form_items
+        items.append(LineItem(0, "A", "stiffness", np.asarray(w, complex)))
+        items.append(LineItem(0, "B", "mass", np.asarray(w, complex)))
+        items.append(LineItem(1, "A", "mass", np.asarray(m, complex)))
+        if ez:
+            items.append(
+                LineItem(2, "A", "mass", np.asarray(Z0 * s.scale * s.sigma, complex))
+            )
         points = [None, None, self._end_points(law=False)]
         extra: list[PencilScalar] = []
         if ez:
             for g, (_, law) in enumerate(s.laws):
+                items.append(
+                    LineItem(len(a), "A", "mass", np.asarray(index == g, complex))
+                )
                 a.append([self._p0(index == g) * u * v * dx])
                 b.append(None)
                 values.append(None)
@@ -503,6 +539,8 @@ class LineModeSpace:
             for (eps, sigma, g), rows in groups.items():
                 inside = np.zeros(len(s.eps))
                 inside[rows] = 1.0
+                items.append(LineItem(len(a), "A", "stiffness", inside.astype(complex)))
+                items.append(LineItem(len(a), "B", "mass", inside.astype(complex)))
                 a.append([self._p0(inside) * du * dv * dx])
                 b.append(self._p0(inside))
                 values.append(inside.astype(complex))
@@ -536,6 +574,9 @@ class LineModeSpace:
             ends = s.blends[g][1]
             for part in parts:
                 self._blend_slot[g, part.name] = len(a)
+                self.form_items.append(
+                    LineItem(len(a), "A", "mass", np.asarray(part.c, complex))
+                )
                 a.append([self._cf(part.c) * u * v * dx])
                 b.append(None)
                 values.append(None)

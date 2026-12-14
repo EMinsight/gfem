@@ -32,6 +32,7 @@ from gfem._engine.line_mode_sensitivity import (
     full_line_reduction,
     line_normalize_vjp,
 )
+from gfem._engine.line_mode_shape import LineShape
 from gfem._engine.port_mode import FullReduction, PortModeSpace
 from gfem._engine.port_mode_adjoint import (
     POLISH_RTOL,
@@ -70,7 +71,8 @@ class ModePass:
             normalization's explicit form terms included).
         laws: The gradient by each permittivity-law parameter, by input kind.
         points: The cotangent of the section's points, ``(n_points, 2)`` per
-            local unit, or ``None`` when the node coordinates are not wanted.
+            local unit (``(n_points,)`` along a line), or ``None`` when the
+            node coordinates are not wanted.
         radius: The derivative by the bend's radius, in 1/m (zero without a
             bend, or when it is not wanted).
     """
@@ -173,9 +175,11 @@ def mode_pass(  # noqa: PLR0912, PLR0915
     x_bar = np.zeros_like(x)
     pairs_forms: list[Any] = []
     planar = isinstance(space, PortModeSpace)
-    shape = ShapeForm(space) if nodes and planar else None
+    shape: ShapeForm | LineShape | None = None
+    if nodes:
+        shape = ShapeForm(space) if planar else LineShape(space)
     points = len(space.section.points) if shape is not None else 0
-    shape_points = np.zeros((points, 2))
+    shape_points = np.zeros((points, 2) if planar else points)
     if needs or np.any(cg):
         # polish the reduced rows: the derivative is the exact mode's, also
         # for a gamma cotangent alone (the Hellmann-Feynman term reads the pair)

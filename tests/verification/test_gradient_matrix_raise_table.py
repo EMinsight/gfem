@@ -3771,6 +3771,36 @@ def _out_line_port_mode_law_parameter(request):
     jax.grad(objective)(4.0)
 
 
+def _out_line_port_mode_nodes_beside_a_layer_grid(request):
+    # a pixel grid of a region on the line is sampled at points that move with
+    # the nodes: a silent zero would pass for the true derivative
+    from gfem import design
+
+    path = request.getfixturevalue("tmp_path_factory").mktemp("grid_line_port")
+    mesh = gfem.Mesh.from_gmsh(lpc.write_guide(path / "guide.msh"), length_unit="mm")
+    grid = design.LayerGrid(mesh, "core1", pitch=0.5e-3)
+    field = gfem.MaterialField.interpolate(
+        grid.to_elements(jnp.full(grid.shape, 0.5)),
+        gfem.Material(eps_r=6.0),
+        gfem.Material(eps_r=8.0),
+        scheme="linear",
+    )
+
+    def objective(nodes):
+        base = lpc.guide(mesh.with_nodes(nodes), 6.0, 6.0)
+        model = base.replace(materials=base.materials | {"core1": field})
+        result = gfem.solve(
+            model,
+            gfem.PortMode("p1", lpc.FREQUENCY, polarization="Ez"),
+            options=gfem.SolverOptions(threads=1),
+        )
+        return jnp.imag(result.gamma[0])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        jax.grad(objective)(jnp.asarray(mesh.nodes))
+
+
 def _out_port_mode_residual(_request):
     # the backward error of a mode is a diagnostic: its cotangent raises
     def residual(eps):
@@ -5300,6 +5330,12 @@ OUT_OF_SCOPE = [
         _out_line_port_mode_law_parameter,
         gfem.NonDifferentiableError,
         r"gradients of a 2D model are available in this version with respect to",
+    ),
+    (
+        "2D PortMode x nodes beside a layer grid on the line",
+        _out_line_port_mode_nodes_beside_a_layer_grid,
+        gfem.NonDifferentiableError,
+        r"layer grid of 'core1'",
     ),
     (
         "driven x port mode residual at a port-face design",
