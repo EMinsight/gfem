@@ -53,6 +53,7 @@ from gradient_cases import (
     wave_resonator,
 )
 from second_order_cases import slab_mesh, slab_model
+from slab2d import write_slab
 
 import gfem
 from gfem._adjoint import solve_vjp
@@ -3801,6 +3802,86 @@ def _out_line_port_mode_nodes_beside_a_layer_grid(request):
         jax.grad(objective)(jnp.asarray(mesh.nodes))
 
 
+def _out_line_port_mode_nodes_across_a_symmetry_plane(request):
+    # the half line's mirror image is not verified: the plane refuses the nodes
+    path = request.getfixturevalue("tmp_path_factory").mktemp("half_line_port")
+    path = write_slab(path / "half.msh", 0.4, 0.4, h_core=0.2, h_clad=0.2, half=True)
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+
+    def objective(nodes):
+        model = gfem.Model(
+            mesh.with_nodes(nodes),
+            materials={"core": gfem.Material(eps_r=4.0), "clad": gfem.Material()},
+            boundaries=(gfem.Absorbing("outer"),),
+            ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+            symmetry_planes=gfem.SymmetryPlane("y", "PEC", position=0.0),
+        )
+        result = gfem.solve(
+            model,
+            gfem.PortMode("p1", 3e14, polarization="Ez"),
+            options=gfem.SolverOptions(threads=1),
+        )
+        return jnp.imag(result.gamma[0])
+
+    jax.grad(objective)(jnp.asarray(mesh.nodes))
+
+
+def _line_overlap_guide(request, name, material):
+    """The line guide's mesh, and its model at ``nodes`` with ``material`` cores."""
+    path = request.getfixturevalue("tmp_path_factory").mktemp(name)
+    mesh = gfem.Mesh.from_gmsh(lpc.write_guide(path / "guide.msh"), length_unit="mm")
+
+    def model(nodes):
+        return gfem.Model(
+            mesh.with_nodes(nodes),
+            materials={"clad": gfem.Material(), "core1": material, "core2": material},
+            boundaries=[gfem.PEC("side")],
+            ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+        )
+
+    return mesh, model
+
+
+def _line_overlap_mode(model, frequency, polarization):
+    return gfem.solve(
+        model,
+        gfem.PortMode("p1", frequency, polarization=polarization),
+        options=gfem.SolverOptions(threads=1),
+    )
+
+
+def _out_three_wave_line_nodes(request):
+    # a second-order overlap has no node derivative: on a line it refuses as
+    # on a planar port
+    d = np.zeros((3, 6))
+    d[2, 2] = 25e-12
+    material = gfem.Material(eps_r=6.0, second_order_nonlinear_tensor=d)
+    mesh, model_at = _line_overlap_guide(request, "three_wave_line", material)
+
+    def objective(nodes):
+        model = model_at(nodes)
+        pump = _line_overlap_mode(model, lpc.FREQUENCY, "Ez")
+        harmonic = _line_overlap_mode(model, 2 * lpc.FREQUENCY, "Ez")
+        kappa = gfem.three_wave_coupling(model, [pump, harmonic]).kappa
+        return jnp.real(kappa[0, 0, 0])
+
+    jax.grad(objective)(jnp.asarray(mesh.nodes))
+
+
+def _out_kerr_line_mode_solved_outside(request):
+    # the Hz mode was solved where the nodes were constants: its field carries
+    # no node derivative, so the overlap's would miss the mode's part
+    material = gfem.Material(eps_r=6.0, nonlinear_index=6e-18)
+    mesh, model_at = _line_overlap_guide(request, "kerr_line_outside", material)
+    mode = _line_overlap_mode(model_at(np.asarray(mesh.nodes)), lpc.FREQUENCY, "Hz")
+
+    def objective(nodes):
+        model = model_at(nodes)
+        return jnp.real(gfem.kerr_nonlinearity(model, mode).gamma_nl[0])
+
+    jax.grad(objective)(jnp.asarray(mesh.nodes))
+
+
 def _out_port_mode_residual(_request):
     # the backward error of a mode is a diagnostic: its cotangent raises
     def residual(eps):
@@ -5336,6 +5417,24 @@ OUT_OF_SCOPE = [
         _out_line_port_mode_nodes_beside_a_layer_grid,
         gfem.NonDifferentiableError,
         r"layer grid of 'core1'",
+    ),
+    (
+        "2D PortMode x nodes with a symmetry plane cutting the line",
+        _out_line_port_mode_nodes_across_a_symmetry_plane,
+        gfem.NonDifferentiableError,
+        r"symmetry planes.*symmetry_planes out",
+    ),
+    (
+        "three_wave_coupling x line nodes",
+        _out_three_wave_line_nodes,
+        gfem.NonDifferentiableError,
+        r"three_wave_coupling reads the mode at fixed quadrature points",
+    ),
+    (
+        "kerr x line mode solved outside the gradient",
+        _out_kerr_line_mode_solved_outside,
+        gfem.NonDifferentiableError,
+        r"kerr_nonlinearity.*solved where they were constants",
     ),
     (
         "driven x port mode residual at a port-face design",
