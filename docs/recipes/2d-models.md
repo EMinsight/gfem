@@ -221,8 +221,8 @@ def material(rho):
 
 ## Shape gradients
 
-{py:obj}`gfem.shape.boundary_morph` moves a line of the mesh; line ports stay
-put. `guide` has a core bounded by the line `core_wall`:
+{py:obj}`gfem.shape.boundary_morph` moves a mesh line; `PortMode` line ports follow it, `Driven`
+ones stay put. `guide` has a core bounded by `core_wall`:
 
 ```python
 morph = gfem.shape.boundary_morph(guide, "core_wall", grows="core")

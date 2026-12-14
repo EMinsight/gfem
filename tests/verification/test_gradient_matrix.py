@@ -1082,6 +1082,15 @@ REFERENCE_CELLS = {
     Cell("driven_wave", "nodes", "direct", "adaptive", "shared"),
     Cell("driven_wave", "conductivity", "direct", "adaptive", "shared_lossy"),
     Cell("driven_wave", "nodes", "direct", "adaptive", "shared_lossy"),
+    # the line-port overlap node cells take 76-214 s each locally, in both the
+    # central-difference and the Taylor test; the mode itself (line_ez,
+    # line_hz) and the tilted-axes Hz Kerr cell (the frame turn) stay default
+    *(
+        Cell("port_mode", "nodes", "direct", variant=f"{o}_line_{pol}")
+        for o in LINE_OVERLAPS
+        for pol in ("ez", "hz")
+        if (o, pol) != ("kerr", "hz")
+    ),
 }
 CELL_PARAMS = [
     pytest.param(cell, marks=pytest.mark.reference, id=str(cell))

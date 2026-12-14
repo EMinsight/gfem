@@ -1362,7 +1362,7 @@ class Bend:
     ``radius`` together by one distance leaves :math:`\nu` and the field
     unchanged. On a 2D mesh the line port is the section: ``outward`` lies
     along the line, whose ends are PEC or PMC walls, and the same factors
-    $h$ and $1/h$ weigh its two forms.
+    :math:`h` and :math:`1/h` weigh its two forms.
 
     Args:
         radius: The radius :math:`R` of the reference arc, m: positive and

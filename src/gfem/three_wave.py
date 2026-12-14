@@ -12,7 +12,8 @@ couples the modes of a wave port that `gfem.solve` found with
   undepleted-pump efficiency of a guide of a given length, poled or not.
 
 Both integrate the modes at 1 W (1 W/m on a line port) on the port's
-cross-section, outside any perfectly matched layer, and read no permittivity.
+cross-section, outside any perfectly matched layer; an :math:`H_z` line port reads
+:math:`1/\varepsilon_r(\omega)`, the other sections no permittivity.
 They hold on lossy sections while :math:`\alpha \ll \beta`. Under `jax.grad`
 they read the traced mode fields, so they differentiate with respect to the
 section's materials (not the node coordinates).
