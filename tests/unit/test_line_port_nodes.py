@@ -168,8 +168,8 @@ def _slab(mesh, nodes, *, tensor=None, **extra):
     )
 
 
-def _slab_modes(model, frequencies):
-    problem = gfem.PortMode("p1", frequencies, polarization="Ez")
+def _slab_modes(model, frequencies, polarization="Ez"):
+    problem = gfem.PortMode("p1", frequencies, polarization=polarization)
     return gfem.solve(model, problem, options=OPTIONS)
 
 
@@ -181,11 +181,14 @@ def _slab_motion(mesh):
     return nodes0, v, h
 
 
-def test_the_kerr_and_free_carrier_overlaps_follow_the_moving_line(slab_mesh):
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_the_kerr_and_free_carrier_overlaps_follow_the_moving_line(
+    slab_mesh, polarization
+):
     nodes0, v, h = _slab_motion(slab_mesh)
 
     def figures(model):
-        mode = _slab_modes(model, [F_S])
+        mode = _slab_modes(model, [F_S], polarization)
         g = gfem.kerr_nonlinearity(model, mode).gamma_nl[0]
         fc = gfem.free_carriers(model, mode)
         return jnp.stack(
@@ -196,25 +199,27 @@ def test_the_kerr_and_free_carrier_overlaps_follow_the_moving_line(slab_mesh):
     assert got == pytest.approx(fd, rel=GATE, abs=0)
 
 
-def test_the_raman_gain_follows_the_moving_line(slab_mesh):
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_the_raman_gain_follows_the_moving_line(slab_mesh, polarization):
     nodes0, v, h = _slab_motion(slab_mesh)
 
     def figures(model):
-        mode = _slab_modes(model, [PUMP, rc.F_S])
-        # the Stokes gain of the first wave on the second (nonzero: an Ez
-        # field is parallel to itself, so the isotropic part counts)
+        mode = _slab_modes(model, [PUMP, rc.F_S], polarization)
+        # the Stokes gain of the first wave on the second (nonzero: the two
+        # waves' fields are nearly parallel, so the isotropic part counts)
         return gfem.raman_gain(model, mode).gain[1, 0][None]
 
     got, fd = _directional(figures, lambda n: _slab(slab_mesh, n), nodes0, v, h)
     assert got == pytest.approx(fd, rel=GATE, abs=0)
 
 
-def test_the_coupling_tensor_follows_the_moving_line(slab_mesh):
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_the_coupling_tensor_follows_the_moving_line(slab_mesh, polarization):
     nodes0, v, h = _slab_motion(slab_mesh)
     grid = [F_S, 1.02 * F_S]
 
     def figures(model):
-        mode = _slab_modes(model, grid)
+        mode = _slab_modes(model, grid, polarization)
         g = gfem.kerr_coupling(model, mode).gamma_nl
         # moduli: the rows' phases carry no node derivative
         return jnp.stack([jnp.sum(jnp.abs(g) ** 2), jnp.abs(g[0, 1, 1, 0]) ** 2])
@@ -223,30 +228,106 @@ def test_the_coupling_tensor_follows_the_moving_line(slab_mesh):
     assert got == pytest.approx(fd, rel=GATE, abs=0)
 
 
+# --- a rigid rotation of an Hz line -----------------------------------------------
+
+
+def _turn(phi):
+    """The rotation by ``phi`` about :math:`z`, ``(3, 3)``."""
+    c, s = np.cos(phi), np.sin(phi)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _crystal(mesh, nodes, axes):
+    """The slab with a cubic Kerr and Raman core along ``axes`` (or isotropic)."""
+    kwargs = {} if axes is None else {"nonlinear_anisotropy": 2.5, "axes": axes}
+    symmetry = "isotropic" if axes is None else "cubic"
+    core = gfem.Material(
+        eps_r=3.476**2,
+        nonlinear_index=6e-18,
+        raman_spectrum=rc.flat_spectrum(6e-14, symmetry=symmetry),
+        **kwargs,
+    )
+    return gfem.Model(
+        mesh.with_nodes(nodes),
+        materials={"core": core, "clad": gfem.Material(eps_r=1.444**2)},
+        ports=[gfem.WavePort("p1", "port1", pec_edges=("outer",))],
+    )
+
+
+def _crystal_figures(model, modes):
+    g = gfem.kerr_nonlinearity(model, modes[0]).gamma_nl[0]
+    return jnp.stack([jnp.real(g), gfem.raman_gain(model, modes).gain[1, 0]])
+
+
+def _hz_waves(model):
+    return [
+        _slab_modes(model, [f], "Hz")
+        for f in (PUMP, rc.F_S)  # one result per wave: the gain reads both
+    ]
+
+
+# the crystal's axes turned 20 degrees about z: off the 0 and 45 degree
+# extrema of the cubic terms, where their derivative in the angle vanishes
+AXES = _turn(np.deg2rad(20.0))
+
+
+@pytest.mark.parametrize("axes", [None, AXES], ids=["isotropic", "crystal"])
+def test_a_rigid_rotation_of_an_hz_line_turns_its_field_with_the_crystal(
+    slab_mesh, axes
+):
+    r"""A rotation of the mesh by :math:`\varphi` rotates the mode's field.
+
+    The overlap then reads :math:`R_\varphi E` against the crystal axes
+    :math:`A`, which is :math:`E` against :math:`R_{-\varphi}A`: the node
+    derivative along the rotation is minus the derivative in the angle of the
+    axes, with the mode held. Isotropic terms do not see the turn: their
+    derivative along the rotation vanishes, the stretch being of second order.
+    """
+    # the mesh tilted by 30 degrees: the line's nodes have both components,
+    # so the rotation moves each of them along the line and across it
+    nodes0 = np.asarray(slab_mesh.nodes, float) @ _turn(np.deg2rad(30.0))[:2, :2].T
+    # z x X, m per radian
+    v = np.stack([-nodes0[:, 1], nodes0[:, 0]], axis=1)
+
+    def objective(nodes):
+        model = _crystal(slab_mesh, nodes, axes)
+        return _crystal_figures(model, _hz_waves(model))
+
+    jac = np.asarray(jax.jacrev(objective)(jnp.asarray(nodes0)))
+    got = np.tensordot(jac, v, axes=([-2, -1], [0, 1]))
+    if axes is None:
+        # the per-node terms of the rotation cancel down to the rounding of
+        # the adjoint's sums (1e-16 per term over ~1e2 nodes) and the eigen
+        # backward error (1e-12): gate 1e-10 of the sum of their moduli
+        scale = np.tensordot(np.abs(jac), np.abs(v), axes=([-2, -1], [0, 1]))
+        assert np.all(scale > 0)
+        assert np.all(np.abs(got) <= 1e-10 * scale)
+        return
+    model0 = _crystal(slab_mesh, nodes0, axes)
+    waves = _hz_waves(model0)
+
+    def turned(phi):
+        rows = axes @ _turn(phi).T  # each axis rotated by phi
+        return np.asarray(_crystal_figures(_crystal(slab_mesh, nodes0, rows), waves))
+
+    # FD4 in the angle with the mode held: the figures are quartic in cos and
+    # sin, so f^(5) <= 4^5 |f|; at h = 1e-3 rad the truncation is
+    # 4^5 h^4 / 30 = 3e-11 of |f| and the rounding 1e-16 / h = 1e-13
+    h = 1e-3
+    f = [turned(t * h) for t in (2, 1, -1, -2)]
+    reference = -(-f[0] + 8 * f[1] - 8 * f[2] + f[3]) / (12 * h)
+    assert np.all(np.abs(reference) > 1e-3 * np.abs(f[1]))  # off the extrema
+    # the adjoint holds the eigen backward error of 1e-12 relative, the
+    # reference 3e-11: gate 1e-8
+    assert got == pytest.approx(reference, rel=1e-8, abs=0)
+
+
 # --- what still refuses ------------------------------------------------------------
 
 
 def _traced(mesh, build):
     """``jax.grad`` of ``build(nodes)`` over the mesh's nodes."""
     return jax.grad(build)(jnp.asarray(mesh.nodes))
-
-
-def test_an_hz_overlap_refuses_the_node_coordinates_naming_the_polarization(
-    slab_mesh,
-):
-    def objective(nodes):
-        model = _slab(slab_mesh, nodes)
-        mode = gfem.solve(
-            model,
-            gfem.PortMode("p1", [F_S], polarization="Hz"),
-            options=OPTIONS,
-        )
-        return jnp.real(gfem.kerr_nonlinearity(model, mode).gamma_nl[0])
-
-    with pytest.raises(
-        NonDifferentiableError, match=r'Hz line port.*polarization="Hz"'
-    ):
-        _traced(slab_mesh, objective)
 
 
 def test_the_hz_mode_itself_differentiates_the_nodes(slab_mesh):

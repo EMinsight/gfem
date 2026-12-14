@@ -38,14 +38,6 @@ _NODES = (
     "not available in this version. Differentiate with respect to the materials, "
     "or wrap the node coordinates in jax.lax.stop_gradient."
 )
-_HZ_NODES = (
-    "{owner} differentiates the node coordinates of an Hz line port's wave "
-    '(polarization="Hz"): the derivative of its in-plane electric field, which '
-    "reads the slope along the line and the line's frame, by the moving "
-    "nodes is not available in this version. Solve the Ez polarization, "
-    "differentiate with respect to the materials, or wrap the node coordinates "
-    "in jax.lax.stop_gradient."
-)
 _SOLVED_CONSTANT = (
     "{owner} differentiates the model's node coordinates, but the mode was solved "
     "where they were constants (outside the differentiated function, or on another "
@@ -152,7 +144,8 @@ class _Waves:
         (\gamma u\,\hat t + u'\,\hat n)` from its :math:`H_z = u` and the
         slope :math:`u'` along the line (:math:`\hat t\times\hat n = \hat z`,
         :math:`\hat n` into the domain), in the global frame without a
-        :math:`z` component.
+        :math:`z` component. Under moving nodes :math:`u'` is per moved
+        length and the frame turns with the line (`_moved_line`).
         """
         vector = self.vectors[k]
         cols = self.columns
@@ -183,7 +176,13 @@ class _Waves:
         du = jnp.einsum("eqk,ek->eq", cols.slopes, vector[cols.dofs]) / (
             self.section.scale
         )
-        t, n = (jnp.asarray(v) for v in self.section.frame)
+        frame = jnp.asarray(self.section.frame)
+        if self.moved is not None:
+            # the 1D covariant transport: a slope over a stretched segment
+            # falls as its length grows; E is composed in the turned frame
+            frame, stretch = self.moved
+            du = du / stretch[:, None]
+        t, n = frame[0], frame[1]
         factor = self.electric[k]
         in_plane = (factor * self.gamma[k] * u)[..., None] * t + (factor * du)[
             ..., None
@@ -306,10 +305,9 @@ def _waves(  # noqa: PLR0912
         ValueError: The results are of different ports or discretizations, or
             the model is not the one they were solved on; an Hz wave was solved
             on another permittivity than ``model``'s.
-        NonDifferentiableError: The node coordinates are traced (without
-            ``shape``, or with an Hz line port's wave), here or in a mode's
-            solve; or the model's are traced and a mode's solve's were not,
-            or the reverse.
+        NonDifferentiableError: The node coordinates are traced without
+            ``shape``, here or in a mode's solve; or the model's are traced
+            and a mode's solve's were not, or the reverse.
         TypeError: With ``shape``, the node coordinates are traced by
             `jax.jit`.
     """
@@ -396,8 +394,6 @@ def _waves(  # noqa: PLR0912
     hz, gamma, electric = _hz_state(
         host, section, results, frequency, columns=columns, owner=owner
     )
-    if hz is not None and moved is not None:
-        raise NonDifferentiableError(_HZ_NODES.format(owner=owner))
     return _Waves(
         results[0].port,
         modes_of,
@@ -703,12 +699,12 @@ def _moved(model: Model, section: Any) -> tuple[jax.Array, jax.Array]:
     :math:`(X/s - o)F_2^\mathsf{T}` with the frame, origin and scale held, as
     `chain_to_nodes` holds them.
 
-    A line port's segments only stretch (`_moved_line`).
+    A line port's segments stretch and its frame turns (`_moved_line`).
 
     Returns:
         ``(n_el, 2, 2)`` the matrices :math:`A_e^{-\mathsf{T}}` and ``(n_el,)``
-        the :math:`|\det A_e|`; for a line, the held frame ``(2, 2)`` and the
-        stretch ``(n_seg,)``.
+        the :math:`|\det A_e|`; for a line, the turned frame ``(2, 2)`` and
+        the stretch ``(n_seg,)``.
     """
     if len(section.normal) != 3:
         return _moved_line(model, section)
@@ -729,26 +725,51 @@ def _moved(model: Model, section: Any) -> tuple[jax.Array, jax.Array]:
 
 
 def _moved_line(model: Model, section: Any) -> tuple[jax.Array, jax.Array]:
-    r"""A line section's frame and each segment's stretch to its moved length.
+    r"""A line section's turned frame and each segment's stretch to its moved length.
 
     The segment's coordinates are :math:`t_k = (X_k/s - o)\cdot\hat t` with
     the frame :math:`\hat t`, origin :math:`o` and scale :math:`s` held, as
     `gfem._engine.line_mode_shape.line_chain_to_nodes` holds them, so
     :math:`a_e = |t_b - t_a| / L_e(X_0)` with :math:`L_e(X_0)` the length the
-    columns were read at. The quadrature weights go as :math:`a_e`; the
-    :math:`H^1` values of the mode at the points stay (the DOFs are held).
+    columns were read at. The quadrature weights go as :math:`a_e` and the
+    slopes along the line as :math:`1/a_e`; the :math:`H^1` values of the mode
+    at the points stay (the DOFs are held).
+
+    The frame turns with the line: `gfem._line_section.line_section` fits the
+    tangent to the nodes (the leading singular vector about their mean), whose
+    first variation under a motion :math:`\delta X_k` is a turn by
+
+    .. math::
+
+        \theta = \frac{\sum_k t_k\,\delta n_k}{\sum_k t_k^2},\qquad
+        \delta n_k = \frac{\delta X_k}{s}\cdot\hat n,
+
+    towards :math:`\hat n`, with :math:`t_k` taken from the nodes' mean. The
+    returned frame is :math:`(\hat t, \hat n)` rotated by :math:`\theta`,
+    where :math:`\delta X = X - \operatorname{sg}(X)` (:math:`\operatorname{sg}`
+    the stop-gradient) is zero in value: the frame is the held one and carries
+    the turn's derivative. An in-plane
+    field composed in it follows a rotation of the line; a stretch along the
+    line ignores it, since it moves the nodes along :math:`\hat t` alone.
 
     Returns:
-        The frame ``(2, 2)`` and the stretches ``(n_seg,)``.
+        The frame ``(2, 2)`` (rows :math:`\hat t`, :math:`\hat n`) and the
+        stretches ``(n_seg,)``.
     """
     used = np.unique(np.asarray(model.mesh.surface_elements)[section.faces])
-    frame = jnp.asarray(section.frame)
-    t = (jnp.asarray(model.mesh.nodes)[used] / section.scale - section.origin) @ (
-        frame[0]
-    )
+    held = np.asarray(section.frame)
+    nodes = jnp.asarray(model.mesh.nodes)[used] / section.scale
+    t = (nodes - section.origin) @ jnp.asarray(held[0])
     segments = np.asarray(section.segments)
     read = np.abs(np.diff(np.asarray(section.points)[segments], axis=1))[:, 0]
-    return frame, jnp.abs(t[segments[:, 1]] - t[segments[:, 0]]) / read
+    stretch = jnp.abs(t[segments[:, 1]] - t[segments[:, 0]]) / read
+    # the section's points are the nodes' coordinates from their mean
+    along = np.asarray(section.points, float)
+    normal = (nodes - jax.lax.stop_gradient(nodes)) @ jnp.asarray(held[1])
+    theta = jnp.sum(along * normal) / float(np.sum(along**2))
+    c, s = jnp.cos(theta), jnp.sin(theta)
+    frame = jnp.stack([c * held[0] + s * held[1], c * held[1] - s * held[0]])
+    return frame, stretch
 
 
 def _check_model(model: Model, section: Any, port: str, owner: str) -> None:
