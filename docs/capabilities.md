@@ -31,7 +31,7 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Bent port modes | {py:obj}`gfem.PortMode` with {py:obj}`gfem.Bend`, {py:obj}`gfem.junction_coupling` | No | $R$, materials and shape of $\gamma$, `bend_loss`, `junction_coupling`; $n_g$, $\beta_k$, $D$ raise | {doc}`recipes/waveguide-bends` |
+| Bent port modes | {py:obj}`gfem.PortMode` with {py:obj}`gfem.Bend` (3D sections and 2D line ports), {py:obj}`gfem.junction_coupling` | No | $R$, materials and shape of $\gamma$, `bend_loss`, `junction_coupling`; $n_g$, $\beta_k$, $D$ raise | {doc}`recipes/waveguide-bends` |
 | Several modes on one wave-port surface | {py:obj}`gfem.WavePort` | Yes | Matrix, at port faces too | {doc}`recipes/shared-port-surface` |
 | Circuits | {py:obj}`gfem.SaxComponent`, `to_sdict`, `to_skrf` | No | Yes, not forward mode | {doc}`recipes/sax-circuit` |
 | Mode cascades | {py:obj}`gfem.cascade`, {py:obj}`gfem.WavePort.kept_modes`, `gfem.diffraction.floquet_ports`, `FloquetPort.allow_evanescent` | No | Lengths and blocks | {doc}`recipes/mode-cascade` |
@@ -40,10 +40,10 @@ feature also runs in 2D.
 
 | Feature | Calls | 3D only | Gradient | Page |
 |---|---|---|---|---|
-| Kerr nonlinearity | {py:obj}`gfem.kerr_nonlinearity`, {py:obj}`gfem.kerr_coupling` | No | Partial: materials, planar-port nodes | {doc}`recipes/waveguide-nonlinearity` |
-| Crystal Kerr effect | `nonlinear_anisotropy` of a {py:obj}`gfem.Material` | No | Partial: materials, planar-port nodes | {doc}`recipes/crystal-kerr` |
-| Raman gain | {py:obj}`gfem.raman_gain`, {py:obj}`gfem.RamanSpectrum` | No | Partial: materials, planar-port nodes | {doc}`recipes/raman-gain` |
-| Free carriers | {py:obj}`gfem.free_carriers` | No | Partial: materials, planar-port nodes | {doc}`recipes/free-carriers` |
+| Kerr nonlinearity | {py:obj}`gfem.kerr_nonlinearity`, {py:obj}`gfem.kerr_coupling` | No | Partial: materials, port nodes (planar and line) | {doc}`recipes/waveguide-nonlinearity` |
+| Crystal Kerr effect | `nonlinear_anisotropy` of a {py:obj}`gfem.Material` | No | Partial: materials, port nodes (planar and line) | {doc}`recipes/crystal-kerr` |
+| Raman gain | {py:obj}`gfem.raman_gain`, {py:obj}`gfem.RamanSpectrum` | No | Partial: materials, port nodes (planar and line) | {doc}`recipes/raman-gain` |
+| Free carriers | {py:obj}`gfem.free_carriers` | No | Partial: materials, port nodes (planar and line) | {doc}`recipes/free-carriers` |
 | Second-harmonic and three-wave coupling | {py:obj}`gfem.second_harmonic`, {py:obj}`gfem.three_wave_coupling` | No | Partial: materials, not nodes | {doc}`recipes/second-harmonic-generation` |
 | Second harmonic of a patterned film | {py:obj}`gfem.second_order_polarization`, {py:obj}`gfem.Pump`, {py:obj}`gfem.PolarizationSource` | No | Partial: materials, not nodes | {doc}`recipes/metasurface-second-harmonic` |
 | Photon pairs | {py:obj}`gfem.spdc`, {py:obj}`gfem.sfwm` | No | Partial: materials, not nodes | {doc}`recipes/photon-pair-sources` |
@@ -203,7 +203,7 @@ returning a wrong value:
 | **Lossy port lines** | Give every wave port a `voltage_path`, or none, for a symmetric S | {doc}`recipes/shared-port-surface` |
 | **Mode cascades** | 2D line ports or 3D periodic cells through Floquet sections; one spacer medium; no lateral shift between cells; closed or `Absorbing` sections, no perfectly matched layer; one frequency grid; a traced block needs a `polarity` on every kept mode | {doc}`recipes/mode-cascade` |
 | **Designs at wave ports** | Law blends on port faces, and layer grids and blends on Ez line ports, enter the port mode and its gradient; renormalize S where a port meets a fixed line; eigenmode solves raise {py:obj}`gfem.PortGeometryError` | {doc}`recipes/port-mode-gradient` |
-| **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses line ports and a traced `mu_r`. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
+| **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses a traced `mu_r` on a planar section and an Ez mode paired with an Hz one on a line; a bent line port refuses node gradients, overlaps and layer grids. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
 | **Group index and dispersion** | `PortMode` results only; not differentiable | {doc}`recipes/waveguide-dispersion` |
 | **2D models** | One polarization; driven, eigenmode (no line wave ports), electrostatic, piezo and mechanics only; no participations, characteristic impedance or heating coupling; shape gradients move lines | {doc}`recipes/2d-models` |
 | **Dispersive permeability** | A scalar `mu_r` law in 3D driven, eigenmode and port mode solves, wave ports included. Raises: 2D, Floquet faces, an eigenmode `Absorbing` face on the region, a second-order port absorbing edge beside it, a permittivity and a permeability law beside an absorbing boundary, a pole, $\mu_r=0$ or $\mathrm{Re}\,\mu_r\le0$ in a port section or behind an `Absorbing` face, split-symmetry wave ports on it, traced $Z_{PI}$, $Z_{VI}$ by the law, mode-field gradients by the law or on a periodic model, estimators and refinement, Kerr, first-order shifts, Purcell in the region, background layers, `MaterialField` and blends, a law per axis | {doc}`recipes/dispersive-permeability` |

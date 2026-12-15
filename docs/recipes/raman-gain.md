@@ -203,10 +203,10 @@ at the cost of the integrals only.
   and the overlap is read on the second, as above.
 - The gain is that of a continuous wave. The time-domain tensor of a
   multimode pulse equation is not computed.
-- The hybrid Hz line port of a 2D model is refused, and so is a layered
-  density behind a spectrum.
-- No gradient with respect to the spectrum itself; the mode fields and the
-  permittivity differentiate.
+- A layered density behind a spectrum is refused.
+- No gradient with respect to the spectrum itself; the mode fields, the
+  permittivity and the node coordinates of planar and line ports (Ez and Hz)
+  differentiate.
 
 ## Next
 

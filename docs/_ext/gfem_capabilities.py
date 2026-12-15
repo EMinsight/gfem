@@ -681,6 +681,24 @@ RAISES_LABELS = {
         "permittivity law in a region at the port (the material field values "
         "differentiate)"
     ),
+    "2D PortMode x nodes beside a layer grid on the line": (
+        "A line port's `PortMode`, with respect to node coordinates, when a "
+        "layer grid fills a region on the line (its pixels are read at points "
+        "that move)"
+    ),
+    "2D PortMode x nodes with a symmetry plane cutting the line": (
+        "A line port's `PortMode`, with respect to node coordinates, when a "
+        "symmetry plane cuts the line"
+    ),
+    "three_wave_coupling x line nodes": (
+        "`three_wave_coupling` and `second_harmonic` of line port modes, with "
+        "respect to node coordinates (as on a planar port)"
+    ),
+    "kerr x line mode solved outside the gradient": (
+        "A Kerr overlap of a line port mode solved outside the differentiated "
+        "function, with respect to node coordinates (solve it inside: its "
+        "field then carries the nodes' derivative)"
+    ),
     "port mode residual": (
         "The backward error of a port mode (`PortModeResult.residual`), with "
         "respect to anything (a diagnostic)"

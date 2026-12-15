@@ -25,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import structured_meshes as sm
+from rect2d import write_rect
 
 import gfem
 
@@ -53,6 +54,34 @@ LINE = {
     40.0: 8.399936802955517966746,
 }
 
+#: $R$ (mm) -> exact $\mathrm{d}\gamma/\mathrm{d}R$ in 1/m^2 (purely imaginary: the
+#: values written are $\mathrm{Im}$) of the 2D line ports: the Ez line of `WR90`
+#: (a = 22.86 mm) and the Hz line of `LINE` (a = 10 mm), $\gamma = i\nu/R$ with
+#: the reference arc through the guide's centre and $\nu$ the Bessel root of the
+#: two entries above, by the implicit derivative $-F_R/F_\nu$ of the root of
+#: the matching determinant (`mpmath`, 50 digits; 17 digits written).
+LINE_DGAMMA_DR_EZ = {20.0: 230.13279616769986}
+LINE_DGAMMA_DR_HZ = {10.0: -1409.8065919223304}
+
+#: ($\mathrm{pol}$, $R$ in mm) -> junction $\tau^2$ between the straight mode of the
+#: 2D line port and the bent one, $\tau^2 = (\gamma_a I_a + \gamma_b I_b)^2 /
+#: (4\gamma_a\gamma_b S_a S_b)$ with $I_X = \int W_X u_a u_b\,\mathrm{d}t$ and
+#: $S_X = \int W_X u_X^2\,\mathrm{d}t$, $W = 1/h = R/r$ on the bent mode and 1 on
+#: the straight one. Ez: $a$ = `WR90_A`, $u_a = \sin(\pi x/a)$, $u_b = J_\nu(k_0 r)
+#: Y_\nu(k_0 r_1) - Y_\nu(k_0 r) J_\nu(k_0 r_1)$ with the root $\nu$ of `WR90`;
+#: Hz: $a$ = `LINE_A`, $u_a = 1$, $u_b = J_\nu(k_0 r) Y'_\nu(k_0 r_1) - Y_\nu(k_0 r)
+#: J'_\nu(k_0 r_1)$ with the root of `LINE`; $\gamma_a = \mathrm{i}\beta$, $\gamma_b =
+#: \mathrm{i}\nu/R$, $r_{1,2} = R \mp a/2$. 35-digit `mpmath` quadrature, 16 digits
+#: written, $c = 299792458$ m/s.
+LINE_TAU2 = {
+    ("Ez", 20.0): 1.011313271882663,
+    ("Ez", 30.0): 1.004663835626649,
+    ("Ez", 60.0): 1.001115434118502,
+    ("Hz", 10.0): 1.00721019816897,
+    ("Hz", 20.0): 1.0019904522776,
+    ("Hz", 40.0): 1.000505633371828,
+}
+
 # ---- leaky slab: 2.0 / 1.444, w = 0.6 um, lambda = 1.55 um -----------------------
 SLAB = {"nco": 2.0, "ncl": 1.444, "w": 0.6, "x0": -1.5, "xp": 2.5, "d": 1.0}
 SLAB_F = C0 / 1.55e-6
@@ -67,6 +96,12 @@ SLAB_NU = {
     (8, "Ey"): 59.7149372403172 - 9.18743995062e-5j,
     (8, "Hy"): 57.61370811017967 - 0.00140098463565j,
 }
+#: The closed slab line of `slab_line_model`: the 2.0 / 1.444 slab, PEC at
+#: $x = -1.5$ and $+2.5$ um, $R$ = 5 um, 1.55 um. $\nu$ is the root of the 4x4
+#: determinant of the Bessel solutions in the three layers ($u$ and $u'$
+#: continuous for Ez; $u$ and $u'/\varepsilon_r$ for Hz, with $u = 0$ resp.
+#: $u' = 0$ at the walls), 50 digits (`mpmath`), 17 digits written.
+CLOSED_SLAB_NU = {"Ez": 37.534485964792164, "Hz": 36.222149836215046}
 #: ($R$ = 5 um, polarization) -> ($n_g$, $\beta_2$ in ps^2/m), wall column, from a
 #: 5-point difference of the root in k0 at 50 digits (steps 1e-5 and 1e-6 agree to
 #: 20 digits).
@@ -294,3 +329,87 @@ def solve_mode(model, frequency, bend=None, *, order=3, **kwargs):
 def nu_of(result, radius_m: float) -> complex:
     r"""$\nu = -i\gamma R$ of the first frequency (``gamma`` is in 1/m)."""
     return -1j * complex(np.asarray(result.gamma)[0]) * radius_m
+
+
+def line_port_model(
+    path: Path, a: float, *, nx: int = 8, core=None, wall: str = "pec"
+) -> gfem.Model:
+    """A 2D rectangle ``a`` x ``a / 4`` mm with the line port "bottom" at y = 0.
+
+    Both ends of the port line are walls (``wall``: "pec" or "pmc", the east
+    and west edges); the port's mode is along the line, from x = 0 to ``a``.
+    ``core`` is the relative permittivity of the area, 1 for vacuum.
+    """
+    write_rect(path, a, a / 4, nx, 1)
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="mm")
+    material = gfem.Material() if core is None else gfem.Material(eps_r=core)
+    kind = gfem.PEC if wall == "pec" else gfem.PMC
+    return gfem.Model(
+        mesh,
+        materials={"left": material, "right": material},
+        boundaries=[kind("east"), kind("west")],
+        ports=[gfem.WavePort("p1", "bottom")],
+    )
+
+
+def line_port_bend(radius_mm: float, a: float, outward: str = "+x") -> gfem.Bend:
+    """The bend about the line's centre ``x = a / 2`` (mm), ``outward`` along it."""
+    return gfem.Bend(radius_mm * 1e-3, outward=outward, at=(a / 2 * 1e-3, 0.0, 0.0))
+
+
+def slab_line_model(path: Path, cell: float = 0.1) -> gfem.Model:
+    """The `SLAB` section as a 2D strip (um): the line port "bottom" along x.
+
+    ``x`` runs from the inner wall ``x0`` to the outer wall ``xp + d``; the
+    core is ``|x| < w / 2`` and every cell is at most ``cell`` wide. Both ends
+    of the line are PEC walls, the top edge is a wall too.
+    """
+    x0, x1 = SLAB["x0"], SLAB["xp"]  # the walls: -1.5 and 2.5 um
+    w = SLAB["w"]
+    xs = _seg([(x0, -w / 2, cell), (-w / 2, w / 2, cell), (w / 2, x1, cell)])
+    height = 0.2
+    nx = len(xs) - 1
+    nid = lambda i, j: j * (nx + 1) + i + 1  # noqa: E731
+    nodes = [(x, j * height) for j in range(2) for x in xs]
+    tris = []
+    for i in range(nx):
+        tag = 1 if abs(0.5 * (xs[i] + xs[i + 1])) < w / 2 else 2
+        n00, n10, n11, n01 = nid(i, 0), nid(i + 1, 0), nid(i + 1, 1), nid(i, 1)
+        tris += [(tag, (n00, n10, n11)), (tag, (n00, n11, n01))]
+    lines = [(11, (nid(i, 0), nid(i + 1, 0))) for i in range(nx)]
+    lines += [(12, (nid(nx, 0), nid(nx, 1))), (14, (nid(0, 1), nid(0, 0)))]
+    lines += [(13, (nid(i + 1, 1), nid(i, 1))) for i in range(nx)]
+    names = {
+        (2, 1): "core",
+        (2, 2): "clad",
+        (1, 11): "bottom",
+        (1, 12): "east",
+        (1, 13): "top",
+        (1, 14): "west",
+    }
+    els = [f"2 2 {t} {t} {' '.join(map(str, c))}" for t, c in tris]
+    els += [f"1 2 {t} {t} {' '.join(map(str, c))}" for t, c in lines]
+    text = [
+        "$MeshFormat",
+        "2.2 0 8",
+        "$EndMeshFormat",
+        "$PhysicalNames",
+        str(len(names)),
+    ]
+    text += [f'{d} {t} "{n}"' for (d, t), n in names.items()]
+    text += ["$EndPhysicalNames", "$Nodes", str(len(nodes))]
+    text += [f"{i} {float(x)!r} {float(y)!r} 0" for i, (x, y) in enumerate(nodes, 1)]
+    text += ["$EndNodes", "$Elements", str(len(els))]
+    text += [f"{i} {e}" for i, e in enumerate(els, 1)]
+    text += ["$EndElements", ""]
+    Path(path).write_text("\n".join(text), encoding="utf-8")
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    return gfem.Model(
+        mesh,
+        materials={
+            "core": gfem.Material(eps_r=SLAB["nco"] ** 2),
+            "clad": gfem.Material(eps_r=SLAB["ncl"] ** 2),
+        },
+        boundaries=[gfem.PEC("east"), gfem.PEC("west")],
+        ports=[gfem.WavePort("p1", "bottom")],
+    )

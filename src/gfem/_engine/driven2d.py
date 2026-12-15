@@ -792,6 +792,24 @@ _HZ_FREQUENCY_DEPENDENT = (
 )
 
 
+def layer_grid_nodes_reason(region: str) -> str:
+    """Why the node coordinates have no derivative beside the layer grid ``region``."""
+    return (
+        f"the layer grid of {region!r} samples its pixels at quadrature "
+        "points that move with the nodes, and that resampling has no "
+        "derivative in this version. Design the region with a per-element "
+        "gfem.MaterialField for shape gradients"
+    )
+
+
+def symmetry_nodes_reason() -> str:
+    """Why the node coordinates of a model with symmetry planes have no derivative."""
+    return (
+        "a 2D model with symmetry planes has no node derivative in this "
+        "version: mesh the whole device and leave symmetry_planes out"
+    )
+
+
 def nodes_unsupported_2d(model: Model) -> str | None:
     """Why the node coordinates of a 2D ``model`` have no derivative, or ``None``.
 
@@ -800,17 +818,9 @@ def nodes_unsupported_2d(model: Model) -> str | None:
     then symmetry planes.
     """
     for region in points.point_blends(model):
-        return (
-            f"the layer grid of {region!r} samples its pixels at quadrature "
-            "points that move with the nodes, and that resampling has no "
-            "derivative in this version. Design the region with a per-element "
-            "gfem.MaterialField for shape gradients"
-        )
+        return layer_grid_nodes_reason(region)
     if model.symmetry_planes:
-        return (
-            "a 2D model with symmetry planes has no node derivative in this "
-            "version: mesh the whole device and leave symmetry_planes out"
-        )
+        return symmetry_nodes_reason()
     return None
 
 

@@ -159,7 +159,7 @@ here a few parts in $10^{6}$.
 ## Limits
 
 - The gradient with respect to node coordinates holds for the planar port of a
-  3D mesh. A line port of a 2D mesh refuses node gradients.
+  3D mesh and the line port of a 2D mesh, Ez or Hz.
 - The frequencies of one `PortMode` must be a grid with equal steps; a
   mode that is not solved on a row, or switches branch across the stencil, spoils it.
 - The step suits a guide a few percent above its cutoff or farther. Very

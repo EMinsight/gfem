@@ -700,7 +700,7 @@ Between waves :math:`a, b, c, d` the tensor
 :math:`\gamma_{abcd}` is the coefficient of :math:`A_b A_c \overline{A_d}` in
 the equation of :math:`A_a`, summed over all tuples with no degeneracy
 factor; :math:`\gamma_{aaaa} = \gamma_\mathrm{NL}`. Units: 1/(W m), and 1/W
-on an Ez line port of a 2D model (1 W/m, integral along the line). The
+on a line port of a 2D model, Ez or Hz (1 W/m, integral along the line). The
 isotropic scalar :math:`n_2` is real and constant over the grid, and the
 formula holds while :math:`\alpha \ll \beta`.
 
@@ -743,7 +743,7 @@ integral in gfem's own phasors: :math:`\mathrm{d}A_a/\mathrm{d}z \ni i
 :math:`|A|^2` a power, :math:`\Delta\beta_{abc} = \beta_a - \beta_b -
 \beta_c`, summed over all ordered pairs with no degeneracy factor.
 :math:`\kappa_{abc}` is symmetric in :math:`b, c`; units 1/(:math:`\sqrt{\mathrm{W}}`
-m), and W\ :sup:`-1/2` m\ :sup:`-1/2` on an Ez line port. For the second
+m), and W\ :sup:`-1/2` m\ :sup:`-1/2` on a line port, Ez or Hz. For the second
 harmonic, :math:`\kappa = \kappa_{hpp}`, :math:`\eta_\mathrm{norm} =
 |\kappa|^2` in 1/(W m²) (:math:`10^{-2}` %/(W cm²) per unit), the undepleted
 harmonic power is :math:`\eta_\mathrm{norm} P_\omega^2 L^2

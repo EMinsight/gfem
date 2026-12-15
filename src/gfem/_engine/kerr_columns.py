@@ -23,7 +23,7 @@ __all__ = ["Columns", "columns"]
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class Columns:
-    """The mode field at the points of a degree-4p rule, per element of the section.
+    r"""The mode field at the points of a degree-4p rule, per element of the section.
 
     ``dofs (n_el, k)`` are the DOF numbers of each element's tangential
     (Nedelec) part, ``weights (n_el, n_q, n_c, k)`` real, so that component
@@ -36,6 +36,10 @@ class Columns:
     on a line). Elements are in the order of the section's triangles (segments).
     ``points (n_el, n_q, 2)`` are the points' plane coordinates in the section's
     local units, read by a bent mode's metric factor: ``None`` on a line.
+    ``slopes (n_el, n_q, k)`` is, on a line only (``None`` on a planar section),
+    the derivative of the scalar along the line per local unit of length,
+    :math:`\mathrm{d}u/\mathrm{d}t`, for the same slots as ``weights``: an Hz
+    mode's in-plane electric field reads it beside the values.
     ``line_points (n_el, n_q, 2)`` are a line's points in metres, in the global
     frame: where a design sampled on the section's own grid is read. ``None`` on
     a planar section.
@@ -48,6 +52,7 @@ class Columns:
     measure: np.ndarray
     points: np.ndarray | None = None
     line_points: np.ndarray | None = None
+    slopes: jax.Array | None = None
 
 
 def _coo(form: Any, shape: tuple[int, int]) -> sp.csr_matrix:
@@ -100,7 +105,10 @@ def _point_maps(
         et, en = space.space.TrialFunction()
         comps = (et[0], et[1], en)
     else:
-        comps = (space.space.TrialFunction(),)
+        u = space.space.TrialFunction()
+        # the value, then the derivative along the line (the element's own
+        # tangent, so a segment's orientation does not matter at the rule)
+        comps = (u, ngs.grad(u)[0])
     mats = []
     for comp in comps:
         form = ngs.BilinearForm(space.space, irs)
@@ -249,10 +257,11 @@ def columns(space: Any, raised: int = 0) -> Columns:
         else:
             cols = Columns(
                 jnp.asarray(dofs),
-                jnp.asarray(weights),
+                jnp.asarray(weights[:, :, :1]),
                 None,
                 None,
                 measure,
                 line_points=line_points,
+                slopes=jnp.asarray(weights[:, :, 1]),
             )
     return cache.setdefault(raised, cols)

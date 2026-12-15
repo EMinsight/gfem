@@ -907,11 +907,20 @@ def test_a_model_of_another_mesh_or_dimension_is_refused(guide_mesh, filled, sla
         gfem.kerr_nonlinearity(model, slab[1])
 
 
-def test_an_hz_line_port_is_refused(slab):
-    model, _ = slab
-    hz = mode_of(model, sc.c / 1.55e-6, polarization="Hz")
-    with pytest.raises(NotImplementedError, match="Hz line port"):
-        gfem.kerr_nonlinearity(model, hz)
+def test_an_hz_line_port_gives_its_slab_value_per_watt(slab):
+    model, ez = slab
+    hz = mode_of(
+        model, sc.c / 1.55e-6, polarization="Hz", order=gfem.SolverOptions(order=3)
+    )
+    te = complex(gfem.kerr_nonlinearity(model, ez).gamma_nl[0])
+    tm = complex(gfem.kerr_nonlinearity(model, hz).gamma_nl[0])
+    # a real figure (no loss, no TPA): the imaginary part is the round-off of
+    # a few sums of 1e-16 relative, gate 1e-12
+    assert tm.real > 0
+    assert abs(tm.imag) <= 1e-12 * tm.real
+    # the 220 nm silicon slab's TM0 is less confined in the core than TE0: the
+    # core Kerr integrand ratio is 0.438 (measured), bracketed loosely
+    assert 0.3 < tm.real / te.real < 0.6
 
 
 def test_a_result_without_a_field_or_a_non_result_is_a_type_error(filled):
@@ -946,7 +955,7 @@ def test_traced_node_coordinates_differentiate_the_filled_guide(guide_mesh, fill
     assert grad / value == pytest.approx(closed, rel=1e-12)
 
 
-def test_a_line_port_has_no_node_derivative(slab):
+def test_a_line_mode_solved_outside_the_gradient_refuses_moving_nodes(slab):
     model, mode = slab
     nodes = jnp.asarray(model.mesh.nodes)
 
@@ -954,7 +963,12 @@ def test_a_line_port_has_no_node_derivative(slab):
         moved = model.replace(mesh=model.mesh.with_nodes(n))
         return jnp.real(gfem.kerr_nonlinearity(moved, mode).gamma_nl[0])
 
-    with pytest.raises(NonDifferentiableError, match="kerr_nonlinearity"):
+    # the mode's field was solved where the nodes were constants: it carries
+    # no node derivative, and the gradient would miss it
+    with pytest.raises(
+        NonDifferentiableError,
+        match=r"kerr_nonlinearity.*solved where they were constants",
+    ):
         jax.grad(objective)(nodes)
 
 
@@ -1127,7 +1141,7 @@ def test_waves_of_different_ports_or_orders_are_refused(guide_mesh, filled):
         gfem.kerr_coupling(model, [mode, third])
 
 
-def test_the_coupling_refuses_what_the_coefficient_refuses(filled, slab):
+def test_the_coupling_refuses_what_the_coefficient_refuses(filled):
     model, mode, _ = filled
     with pytest.raises(TypeError, match="PortModeResult"):
         gfem.kerr_coupling(model, "mode")  # ty: ignore[invalid-argument-type]
@@ -1138,10 +1152,17 @@ def test_the_coupling_refuses_what_the_coefficient_refuses(filled, slab):
     bare = guide_model(model.mesh, gfem.Material(eps_r=N**2))
     with pytest.raises(ValueError, match=r"wave port 'p1'"):
         gfem.kerr_coupling(bare, mode)
-    slab_model, _ = slab
-    hz = mode_of(slab_model, sc.c / 1.55e-6, polarization="Hz")
-    with pytest.raises(NotImplementedError, match="Hz line port"):
-        gfem.kerr_coupling(slab_model, hz)
+
+
+def test_an_hz_line_port_has_the_coupling_diagonal_of_the_coefficient(slab):
+    model, _ = slab
+    hz = mode_of(
+        model, sc.c / 1.55e-6, polarization="Hz", order=gfem.SolverOptions(order=3)
+    )
+    single = complex(gfem.kerr_nonlinearity(model, hz).gamma_nl[0])
+    diagonal = complex(gfem.kerr_coupling(model, hz).gamma_nl[0, 0, 0, 0])
+    # the same quartic integrand summed in another order: round-off, gate 1e-12
+    assert diagonal == pytest.approx(single, rel=1e-12)
 
 
 def test_the_coupling_is_linear_in_the_nonlinear_index(guide_mesh):

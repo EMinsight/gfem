@@ -1422,10 +1422,12 @@ _codec.register(
     # straight port's field is written as before
     omitted={"polarization": None, "bend": None},
 )
-# the planes that cut a line port, its blends and its layer grids: only when set
+# the planes that cut a line port, its blends, its layer grids and its bend:
+# only when set, so a straight line port is written and keyed as before
 _codec.register(
     LineSection,
     omitted={
+        "bend": None,
         "symmetry_planes": (),
         "blends": (),
         "blend_index": None,

@@ -44,7 +44,7 @@ of the sum; $\gamma_{aaaa} = \gamma_\mathrm{NL}$ of the same row.
 
 Units: $\gamma_\mathrm{NL}$ is in 1/(W m) on a 3D section. On a line port of
 a 2D model the field is for 1 W/m and the integral runs along the line, so it
-is in 1/W. Only the $E_z$ polarization of a line port has it. The
+is in 1/W. Both polarizations of a line port have it. The
 isotropic scalar $n_2$ is real and does not disperse over the grid; the
 formula holds while the attenuation is small against the phase constant.
 The {py:obj}`gfem.conventions` module, "Kerr nonlinearity", gives the same

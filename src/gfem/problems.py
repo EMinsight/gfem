@@ -1360,7 +1360,9 @@ class Bend:
     along ``outward`` moves the axis with it. The mode depends on the axis
     :math:`\mathbf{at}\cdot\mathbf{outward} - R` alone, so shifting ``at`` and
     ``radius`` together by one distance leaves :math:`\nu` and the field
-    unchanged.
+    unchanged. On a 2D mesh the line port is the section: ``outward`` lies
+    along the line, whose ends are PEC or PMC walls, and the same factors
+    :math:`h` and :math:`1/h` weigh its two forms.
 
     Args:
         radius: The radius :math:`R` of the reference arc, m: positive and
@@ -1507,7 +1509,9 @@ class PortMode:
             line port's mode carries: ``"Ez"`` (its field is
             `PortModeResult.e_field`) or ``"Hz"`` (`PortModeResult.h_field`).
             Required there, and ``None`` on a 3D mesh, as for `Driven`.
-        bend: A `Bend` to solve the mode of the bent guide (3D meshes):
+        bend: A `Bend` to solve the mode of the bent guide (3D meshes, and a
+            2D line port whose ``outward`` lies along the line, with PEC or
+            PMC ends and no node gradients):
             ``gamma``, ``n_eff``, ``n_g`` and ``beta_k`` of the result are
             per unit length of the reference arc, and
             `PortModeResult.bend_loss` is the loss per :math:`90^\circ` of
@@ -1547,8 +1551,10 @@ class PortMode:
     pass; a field or ``Z_PV`` objective adds one 2D solve per mode and
     frequency. A line port's mode (a 2D mesh) differentiates with respect to
     the material field values of the regions on its line, in Ez and Hz
-    (``Z_PV`` is NaN there: a line port has no voltage path); its node
-    coordinates and law parameters raise `gfem.NonDifferentiableError`. A
+    (``Z_PV`` is NaN there: a line port has no voltage path); its law
+    parameters raise `gfem.NonDifferentiableError`; its node coordinates
+    differentiate along the line (a layer grid beside the line or a symmetry
+    plane cutting it raises). A
     port mode with a ``bend`` differentiates in the same inputs and in
     ``bend.radius`` (the derivative of the 2D forms by the inverse radius, one
     2D solve more for a field or ``Z_PV`` objective); its ``outward`` and
@@ -1565,6 +1571,10 @@ class PortMode:
     polarization: Polarization | None = None
     bend: Bend | None = None
     _rule: ClassVar[str] = "gfem._sweep.port_mode:PortModeRule"
+    #: A 2D port mode solves on moved nodes; its rule refuses the traced
+    #: nodes it cannot differentiate (a layer grid beside the line, a
+    #: symmetry plane cutting it).
+    _moves_nodes_2d: ClassVar[bool] = True
 
     def __init__(
         self,

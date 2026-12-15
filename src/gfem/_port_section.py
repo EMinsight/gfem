@@ -878,17 +878,13 @@ def port_section(
             line is not straight and connected).
         ValueError: An anisotropic material beside the port has no principal
             axis along the port normal; or, with a ``bend``, as `check_bend`.
-        NotImplementedError: A ``bend`` on a 2D mesh or beside an absorbing,
-            impedance or conductor edge.
+        NotImplementedError: A ``bend`` beside an absorbing, impedance or
+            conductor edge; on a 2D mesh, beside an absorbing end or a symmetry
+            plane that cuts the line.
     """
     mesh = model.mesh
     if mesh.dim == 2:
-        if bend is not None:
-            raise NotImplementedError(
-                f"WavePort {port.name!r}: a bend is a 3D port mode problem; a "
-                "line port on a 2D mesh has none in this version."
-            )
-        return line_section(model, port)
+        return line_section(model, port, bend=bend)
     plane = _plane(model, port, np.asarray(mesh.nodes, float))
     scale, sel, tets, tris, used = (
         plane.scale,
@@ -1009,7 +1005,7 @@ def port_section_key(
     """
     mesh = model.mesh
     if mesh.dim == 2:
-        return line_section_key(model, port)
+        return line_section_key(model, port, bend)
     domain = model._domain  # noqa: SLF001
     digest = hashlib.blake2b(digest_size=16)
 

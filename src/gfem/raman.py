@@ -258,8 +258,8 @@ def raman_gain(
         ValueError: The results are of different ports, element orders or
             section geometries; no element outside a perfectly matched layer
             carries a ``raman_spectrum``.
-        NotImplementedError: A region carrying a spectrum is anisotropic; an
-            Hz line port; a bent mode (`gfem.Bend`).
+        NotImplementedError: A region carrying a spectrum is anisotropic; a
+            bent mode (`gfem.Bend`).
             A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric
             field.
@@ -283,9 +283,9 @@ def raman_gain(
     perpendicular = jnp.moveaxis(raman.perpendicular[index], 0, -1)
     cubic = jnp.asarray(raman.cubic[raman.index])
     w = waves.weights
-    e = waves.field()  # (K, n_el, n_q, 3), or (..., 1) on a line port
+    e = waves.field()  # (K, n_el, n_q, 3), or (..., 1) on an Ez line port
     if e.shape[-1] == 1:
-        # an Ez line port: the one component is the out-of-plane z
+        # an Ez line port alone: the one component is the out-of-plane z
         e = jnp.concatenate([jnp.zeros_like(e), jnp.zeros_like(e), e], axis=-1)
 
     def integral(value: jax.Array) -> jax.Array:

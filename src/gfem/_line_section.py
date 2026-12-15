@@ -13,6 +13,7 @@ import dataclasses
 import functools
 import hashlib
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -25,6 +26,10 @@ from gfem._temperature_law import refuse_temperature_law
 from gfem.errors import PortGeometryError
 from gfem.mesh import LENGTH_UNITS
 from gfem.model import Model
+
+if TYPE_CHECKING:
+    from gfem._port_section import SectionBend
+    from gfem.problems import Bend
 
 #: The conditions a line port's end takes, by precedence: the first that a
 #: line meeting the end carries wins, and an end that meets none is PMC.
@@ -93,6 +98,10 @@ class LineSection:
             meet it at an end of a segment), each with the side the mesh
             keeps; ``()`` without. The line is the meshed part of the full
             line, whose images number ``images``.
+        bend: The `gfem.Bend` the section serves, in the line's frame (its
+            ``outward`` is ``(+-1, 0)`` along ``t`` and its ``offset`` the
+            reference arc's coordinate along ``outward``, its ``t`` times the
+            sign of ``outward``), or ``None``.
     """
 
     port: WavePort
@@ -118,6 +127,7 @@ class LineSection:
     grids: tuple[tuple[str, MaterialField], ...] = ()
     grid_index: np.ndarray | None = None
     grid_rho: np.ndarray | None = None
+    bend: SectionBend | None = None
 
     #: A line port has no impedance edges (the sweep's slow-wave bound).
     impedance_terms = ()
@@ -139,6 +149,30 @@ class LineSection:
     def diameter(self) -> float:
         """The line's length, local units."""
         return float(np.ptp(self.points))
+
+    def bend_distance(self, points: np.ndarray | None = None) -> np.ndarray:
+        r"""The distance :math:`\xi` of ``points`` (default the nodes) from the arc, m.
+
+        Along the bend's ``outward``, which lies along the line:
+        :math:`\xi = s\,(\pm t - \mathrm{offset})` with ``offset`` the arc's
+        coordinate along ``outward`` (`SectionBend`); requires a bend.
+        """
+        bend = self.bend
+        assert bend is not None  # noqa: S101 - callers check
+        pts = self.points if points is None else points
+        return (np.asarray(pts) * bend.outward[0] - bend.offset) * self.scale
+
+    def bend_h_range(self, *, physical: bool = False) -> tuple[float, float]:
+        r"""The extremes of :math:`h = 1 + \xi/R` over the line.
+
+        ``physical`` is accepted for the planar section's signature: a line
+        has no layer, so every node counts.
+        """
+        del physical
+        bend = self.bend
+        assert bend is not None  # noqa: S101 - callers check
+        xi = self.bend_distance()
+        return 1.0 + float(xi.min()) / bend.radius, 1.0 + float(xi.max()) / bend.radius
 
     @property
     def max_conductivity(self) -> float:
@@ -328,16 +362,20 @@ def line_elements(model: Model, port: WavePort) -> tuple[np.ndarray, np.ndarray]
 
 
 def line_section(
-    model: Model, port: WavePort, *, geometry: bool = False
+    model: Model, port: WavePort, *, geometry: bool = False, bend: Bend | None = None
 ) -> LineSection:
     """Extract the cross-section of the line port ``port`` from a 2D ``model``.
 
     With ``geometry``, the materials are vacuum and no law: the line's mesh and
-    ends alone, which need no material value.
+    ends alone, which need no material value. ``bend`` is the guide's
+    `gfem.Bend`, kept in the line's frame once it passes `_line_bend`.
 
     Raises:
         PortGeometryError: The line is not straight, not one connected line,
             or has the solve domain on both sides.
+        ValueError: With a ``bend``, as `_line_bend`.
+        NotImplementedError: A ``bend`` beside an absorbing end or a symmetry
+            plane that cuts the line.
     """
     mesh = model.mesh
     topology = mesh._topology  # noqa: SLF001 - the role arrays of a 2D mesh
@@ -406,6 +444,12 @@ def line_section(
     end_kinds = _end_kinds(model, port, used[ends])
     _check_blend_ends(port, end_kinds, end_segments, blends, blend_index)
     _check_grid_ends(port, end_kinds, end_segments, grids, grid_index)
+    planes = _symmetry.cutting(model, port.surface)
+    section_bend = (
+        None
+        if bend is None
+        else _line_bend(bend, port, (origin, frame, points, scale), end_kinds, planes)
+    )
     return LineSection(
         port=port,
         scale=scale,
@@ -423,14 +467,102 @@ def line_section(
         laws=laws,
         law_index=law_index if laws else None,
         cells=cells,
-        symmetry_planes=_symmetry.cutting(model, port.surface),
+        symmetry_planes=planes,
         blends=blends,
         blend_index=blend_index if blends else None,
         blend_rho=blend_rho if blends else None,
         grids=grids,
         grid_index=grid_index if grids else None,
         grid_rho=grid_rho if grids else None,
+        bend=section_bend,
     )
+
+
+def _line_bend(
+    bend: Bend,
+    port: WavePort,
+    line: tuple[np.ndarray, np.ndarray, np.ndarray, float],
+    end_kinds: tuple[str, str],
+    planes: tuple,
+) -> SectionBend:
+    r"""The bend in the line's frame, once the line can carry it.
+
+    A 2D model bends in its own plane, so ``outward`` must lie along the line
+    (:math:`\pm\hat t`) and the arc's point on the line (its ``z`` is
+    ignored). The line is closed: an absorbing end is a normal-incidence
+    condition, wrong for the glancing cylindrical wave, and a line has no
+    perfectly matched layer.
+
+    Args:
+        bend: The bend.
+        port: The line's wave port, for messages.
+        line: The line's ``origin``, ``frame``, node coordinates ``points``
+            along ``t`` and ``scale``.
+        end_kinds: The condition of each end.
+        planes: The symmetry planes that cut the line.
+
+    Raises:
+        ValueError: ``outward`` is not along the line, ``at`` is off the line,
+            or :math:`h = 1 + \xi/R` is not positive over the line.
+        NotImplementedError: An absorbing end, or a symmetry plane cutting the
+            line.
+    """
+    from gfem._port_section import _BEND_PLANE_TOL, PLANE_RTOL, SectionBend
+
+    origin, frame, points, scale = line
+    outward = np.asarray(bend.outward, float)
+    along = float(outward[:2] @ frame[0])
+    across = float(outward[:2] @ frame[1])
+    if abs(across) > _BEND_PLANE_TOL or abs(outward[2]) > _BEND_PLANE_TOL:
+        raise ValueError(
+            f"WavePort {port.name!r}: Bend.outward {bend.outward} does not lie "
+            "along the line port: a 2D model bends in its own plane, so outward "
+            "is the direction of the line (plus or minus), from the axis of the "
+            f"bend through the guide. Its components along the line, the port "
+            f"normal and z are {along:.3g}, {across:.3g} and {outward[2]:.3g}."
+        )
+    sign = 1.0 if along > 0 else -1.0
+    rel = np.asarray(bend.at, float)[:2] / scale - origin
+    length = float(np.ptp(points))
+    if abs(rel @ frame[1]) > PLANE_RTOL * length:
+        raise ValueError(
+            f"WavePort {port.name!r}: Bend.at {tuple(float(v) for v in bend.at)} is "
+            f"{abs(rel @ frame[1]) * scale:.3g} m off the line of the port; give "
+            "a point of the reference arc on that line (its z is ignored)."
+        )
+    if "absorbing" in end_kinds:
+        raise NotImplementedError(
+            f"WavePort {port.name!r}: a bent line port has no Absorbing end in "
+            "this version: the straight line's admittance end is a "
+            "normal-incidence condition, wrong for the glancing wave of a "
+            "bend. Close the line with PEC or PMC ends, or solve the 3D "
+            "section with a gfem.PML for the radiation loss."
+        )
+    if planes:
+        raise NotImplementedError(
+            f"WavePort {port.name!r}: a symmetry plane cuts the bent line port; "
+            "a bend breaks the mirror symmetry about a plane normal to the "
+            "line. Model the whole line."
+        )
+    # the offset is the arc's coordinate along outward, as on a planar
+    # section: xi = s (sign t - offset) = s sign (t - t_arc)
+    section_bend = SectionBend(
+        radius=float(bend.radius),
+        outward=(sign, 0.0),
+        offset=sign * float(rel @ frame[0]),
+    )
+    xi = (points * sign - section_bend.offset) * scale
+    h_min = 1.0 + float(xi.min()) / bend.radius
+    if h_min <= 0:
+        raise ValueError(
+            f"WavePort {port.name!r}: the bend of radius {bend.radius:.6g} m "
+            f"reaches its own axis: the section extends {float(xi.min()):.6g} m "
+            f"from the reference arc along outward and the axis lies at "
+            f"{-bend.radius:.6g} m, so the minimum of h = 1 + xi/R is "
+            f"{h_min:.3g} <= 0. Use a radius larger than the section's extent "
+            "on the inner side."
+        )
+    return section_bend
 
 
 def _region_names(model: Model) -> dict[int, str]:
@@ -772,14 +904,18 @@ def blend_key_parts(material: MaterialField, pos: np.ndarray) -> tuple[str, ...]
     return ("blend", _exact(ends), _exact(rho))
 
 
-def line_section_key(model: Model, port: WavePort) -> str:
+def line_section_key(model: Model, port: WavePort, bend: Bend | None = None) -> str:
     """A digest of what `line_section` reads of ``model`` beyond its mesh.
 
     As `gfem._port_section.port_section_key`: the length unit, the solve
     domain, the port, every electromagnetic boundary condition and port (at
     zero offset), and the material values of the solve-domain area elements
     beside the line; of a blend, its ends and its density there (a layer
-    grid's whole pixel array).
+    grid's whole pixel array); and a ``bend``'s radius, direction and point,
+    so a bent line and a straight one never share a cache entry.
+
+    Raises:
+        TypeError: The ``bend``'s radius or point is traced.
     """
     mesh = model.mesh
     topology = mesh._topology  # noqa: SLF001
@@ -800,6 +936,19 @@ def line_section_key(model: Model, port: WavePort) -> str:
     # what the section carries of the planes; nothing, for a model without
     if model.symmetry_planes:
         add("symmetry", _symmetry.sided(model))
+    if bend is not None:
+        # exact: the repr rounds the radius to 6 digits and hides a traced one
+        if is_traced(bend.radius) or is_traced(bend.at):
+            raise TypeError(
+                "line_section_key: a traced bend radius or point has no key; "
+                "build the section uncached."
+            )
+        add(
+            "bend",
+            float(bend.radius).hex(),
+            bend.outward,
+            tuple(float(v) for v in bend.at),
+        )
     nb = topology.surface_neighbours[mesh.elements(port.surface)]
     cells = np.unique(nb[(nb >= 0) & domain.active[np.maximum(nb, 0)]])
     names = _region_names(model)

@@ -715,10 +715,27 @@ def junction_coupling(model: Model, a: PortModeResult, b: PortModeResult) -> jax
 
     Under `jax.grad` it differentiates with respect to the bend radius of
     either mode, and to the permittivity, laws and `gfem.MaterialField`
-    values through the solves that made the modes. The inverse permeability
-    of a mode's section enters the pairing directly: a traced ``mu_r`` (or
-    principal axis) raises `gfem.NonDifferentiableError`, as the node
-    coordinates do.
+    values through the solves that made the modes. On a planar section the
+    inverse permeability of a mode's section enters the pairing directly: a
+    traced ``mu_r`` (or principal axis) raises `gfem.NonDifferentiableError`,
+    as the node coordinates do.
+
+    On a 2D line port, straight or bent, the modes are both :math:`E_z` or
+    both :math:`H_z`. With :math:`W_X = w/h_X`, :math:`w` the :math:`1/\mu_r`
+    of an :math:`E_z` line or the :math:`1/\varepsilon_r(\omega)` of an
+    :math:`H_z` one, :math:`h_X = 1 + \xi/R_X` the bend's metric (1 straight),
+    :math:`I_X = \int W_X u_a u_b\,\mathrm{d}t` and
+    :math:`S_X = \int W_X u_X^2\,\mathrm{d}t`,
+
+    .. math::
+
+        \tau^2 = \frac{(\gamma_a I_a + \gamma_b I_b)^2}
+        {4\gamma_a\gamma_b S_a S_b},
+
+    in JAX on the line's quadrature points: it differentiates in the radii, in
+    the permittivity and in ``mu_r`` (also of a `gfem.MaterialField`), and
+    stages under `jax.jit`. An Hz line reads its permittivity at the modes'
+    frequencies, which must be concrete.
 
     Example:
         The loss of the junction between a straight guide and the same guide
@@ -746,9 +763,13 @@ def junction_coupling(model: Model, a: PortModeResult, b: PortModeResult) -> jax
         ValueError: The modes are of different ports, element orders,
             sections or frequency grids, or ``model`` is not the one they
             were solved on.
-        NotImplementedError: A mode of a line port.
-        NonDifferentiableError: The node coordinates, or a ``mu_r`` or
-            principal axis of the model, are traced.
+        ValueError: An Ez line mode with an Hz one (their coupling is zero by
+            symmetry, most likely a mistake).
+        NotImplementedError: A line port beside a density blend or a layer
+            grid for an Ez mode.
+        NonDifferentiableError: The node coordinates, or ``Bend.at``, are
+            traced; on a planar section, a ``mu_r`` or principal axis of the
+            model.
     """
     from gfem._engine.junction import junction_tau2
 

@@ -8,7 +8,6 @@ import numpy as np
 import pml_cases
 import pytest
 import raman_cases as rc
-import scipy.constants as sc
 from finite_differences import assert_gradient_matches, unit_directions
 from slab2d import write_slab
 
@@ -116,7 +115,7 @@ def test_a_model_without_a_spectrum_names_the_port(tmp_path):
         gfem.raman_gain(model, modes)
 
 
-def test_an_hz_line_port_is_refused(tmp_path):
+def test_an_hz_line_port_gives_a_manley_rowe_gain(tmp_path):
     path = write_slab(
         tmp_path / "s.msh", thick=0.22, clear=1.0, h_core=0.055, h_clad=0.2
     )
@@ -132,10 +131,15 @@ def test_an_hz_line_port_is_refused(tmp_path):
         ports=[gfem.WavePort("p1", "port1", pec_edges=("outer",))],
     )
     hz = gfem.solve(
-        model, gfem.PortMode("p1", sc.c / 1.55e-6, polarization="Hz"), options=ORDER
+        model,
+        gfem.PortMode("p1", [FP, rc.F_S], polarization="Hz"),
+        options=ORDER,
     )
-    with pytest.raises(NotImplementedError, match="Hz line port"):
-        gfem.raman_gain(model, hz)
+    g = np.asarray(gfem.raman_gain(model, hz).gain)
+    assert g[1, 0] > 0 > g[0, 1]
+    # the same products summed in the same order, so round-off only (1e-15),
+    # gate 1e-13
+    assert g[0, 1] == pytest.approx(-FP / rc.F_S * g[1, 0], rel=1e-13)
 
 
 def test_non_results_are_type_errors(guide):

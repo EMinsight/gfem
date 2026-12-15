@@ -203,16 +203,16 @@ LINE_PROBLEM = gfem.PortMode("p1", [LINE_F], polarization="Ez")
 
 
 def line_solve():
-    """The concrete solve of the line port (a 2D solve refuses moved nodes)."""
+    """The concrete solve of the line port, on the imported nodes."""
     return gfem.solve(LINE_MODEL, LINE_PROBLEM, options=LINE_OPTIONS)
 
 
 def line_field(nodes, vector):
     """The field of the fixed ``vector`` on a rule whose node coordinates are ``nodes``.
 
-    A 2D `gfem.solve` does not take moved node coordinates, so the traced
-    field is assembled from the rule that locates and moves it, as the solve
-    of a 3D port does.
+    The fixed vector isolates the read's own node term (the Lie term of the
+    basis), which a full solve's gradient adds to the derivative of the DOFs:
+    the traced field is assembled from the rule that locates and moves it.
     """
     from gfem._sweep.port_mode import PortModeRule
 
@@ -310,3 +310,40 @@ def test_the_line_lie_term_matches_a_central_difference_of_the_point_value(
     )
     ref = np.sum(weight * (np.abs(plus) ** 2 - np.abs(minus) ** 2)) / (2 * h)
     assert float(jnp.sum(got * v)) == pytest.approx(ref, rel=1e-6)
+
+
+def test_a_traced_line_solve_reads_the_field_at_a_point_with_its_node_derivative():
+    r"""The whole solve, end to end: gradient against a central difference.
+
+    A point reading :math:`|E_z|^2` of the line mode over a motion of the
+    line's nodes along it, with a fresh solve at each sample. The motion is
+    the smooth profile :math:`s + 0.3\sin(\pi s)` of the line's coordinate
+    :math:`s` scaled to :math:`[0, 1]`, at most
+    :math:`10^{-3}` of the shortest segment (truncation :math:`(h/\ell)^4
+    \sim10^{-12}`, solve noise over :math:`h/\ell` about :math:`10^{-9}`; the
+    gate is :math:`10^{-6}`).
+    """
+    section = line_solve().e_field._space.section
+    seg = np.asarray(section.segments)
+    point = section.to_global(np.array([section.points[seg[3]] @ [0.4, 0.6]]))
+    used = np.unique(np.asarray(LINE._topology.surface_elements)[section.faces])
+    t = section.points
+    s = (t - t.min()) / np.ptp(t)
+    profile = s + 0.3 * np.sin(np.pi * s)
+    v = np.zeros_like(LINE_NODES)
+    v[used] = profile[:, None] * section.frame[0] * section.scale
+    h = 1e-3 * np.min(np.diff(np.sort(t))) * section.scale
+
+    def objective(nodes):
+        model = LINE_MODEL.replace(mesh=LINE.with_nodes(nodes))
+        mode = gfem.solve(
+            model,
+            gfem.PortMode("p1", [LINE_F], polarization="Ez"),
+            options=gfem.SolverOptions(order=3, port_mode_tolerance=1e-12),
+        )
+        return jnp.sum(jnp.abs(mode.e_field.at(point)) ** 2)
+
+    got = float(jnp.sum(jax.grad(objective)(jnp.asarray(LINE_NODES)) * v))
+    f = [float(objective(jnp.asarray(LINE_NODES + k * h * v))) for k in (2, 1, -1, -2)]
+    fd = (-f[0] + 8 * f[1] - 8 * f[2] + f[3]) / (12 * h)
+    assert got == pytest.approx(fd, rel=1e-6)

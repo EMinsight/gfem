@@ -550,7 +550,7 @@ def _mode_weights(
         # the section's frequency is the request's, a constant of the shift
         result = dataclasses.replace(result, frequency=np.array([float(frequency)]))
     waves = _waves(model, result, owner, functools.partial(_read, pml=pml), shape=True)
-    e = waves.row(waves.vectors[0])
+    e = waves.row(0)
     c_eps0 = scipy.constants.c * scipy.constants.epsilon_0
     if lossy or _unconjugated:
         from gfem._engine.junction import reciprocity_norm

@@ -191,9 +191,9 @@ plt.show()
   a probe at different frequencies are not combined.
 - On lossy and leaky sections the figures hold while the loss is small
   against the propagation constant.
-- Anisotropic regions and the hybrid Hz line port are refused.
-- The overlaps differentiate through the materials and the mode field, not
-  through the node coordinates.
+- Anisotropic regions are refused.
+- The overlaps differentiate through the materials, the mode field and the
+  node coordinates of planar and line ports (Ez and Hz).
 
 ## Next
 

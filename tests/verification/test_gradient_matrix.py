@@ -97,12 +97,14 @@ import designed_section_cases as dc
 import jax
 import jax.numpy as jnp
 import kerr_driven_cases as kdc
+import line_port_cases as lpc
 import numpy as np
 import optical_shift_cases as osc
 import periodic_cases as pc
 import piezo_cases as pz
 import pml_cases
 import pytest
+import raman_cases as rc
 import scipy.constants
 import second_order_cases as so
 import semiconductor_cases as sdc
@@ -947,6 +949,10 @@ PORT_MODE_TAYLOR = {
 }
 
 
+#: The nonlinear overlaps of a line port's mode with a node cell each.
+LINE_OVERLAPS = ("kerr", "raman", "free_carriers")
+
+
 def _port_mode_cells() -> list[Cell]:
     """The `gfem.PortMode` cells: every input a wave port's section reads."""
     cells = [
@@ -971,6 +977,13 @@ def _port_mode_cells() -> list[Cell]:
         Cell("port_mode", "blend", "direct"),
         # a layer grid's pixels beside a line port (2D)
         Cell("port_mode", "blend", "direct", variant="line_grid"),
+        # a line port's nodes (2D), in its mode and in the nonlinear overlaps
+        # of its mode, each polarization
+        *(
+            Cell("port_mode", "nodes", "direct", variant=f"{read}line_{pol}")
+            for read in ("", *(f"{o}_" for o in LINE_OVERLAPS))
+            for pol in ("ez", "hz")
+        ),
         # the sheet's fill and the Impedance's R, L, C beside the face
         Cell("port_mode", "fill", "direct", variant="conductor"),
         Cell("port_mode", "fill", "direct", variant="impedance"),
@@ -1069,6 +1082,15 @@ REFERENCE_CELLS = {
     Cell("driven_wave", "nodes", "direct", "adaptive", "shared"),
     Cell("driven_wave", "conductivity", "direct", "adaptive", "shared_lossy"),
     Cell("driven_wave", "nodes", "direct", "adaptive", "shared_lossy"),
+    # the line-port overlap node cells take 76-214 s each locally, in both the
+    # central-difference and the Taylor test; the mode itself (line_ez,
+    # line_hz) and the tilted-axes Hz Kerr cell (the frame turn) stay default
+    *(
+        Cell("port_mode", "nodes", "direct", variant=f"{o}_line_{pol}")
+        for o in LINE_OVERLAPS
+        for pol in ("ez", "hz")
+        if (o, pol) != ("kerr", "hz")
+    ),
 }
 CELL_PARAMS = [
     pytest.param(cell, marks=pytest.mark.reference, id=str(cell))
@@ -1200,6 +1222,11 @@ class Designs:
     @functools.cached_property
     def line_slab(self):
         return dc.slab_mesh(self._dir("line_slab"))
+
+    @functools.cached_property
+    def line_guide(self):
+        path = lpc.write_guide(self._dir("line_guide") / "guide.msh")
+        return gfem.Mesh.from_gmsh(path, length_unit="mm")
 
     @functools.cached_property
     def eigen_cell(self):
@@ -5308,6 +5335,165 @@ def _port_mode_line_grid(d: Designs, cell: Cell, options, seed: int) -> Case:  #
     )
 
 
+# --- the nodes of a 2D line port --------------------------------------------------
+# A line port's segments stretch with its nodes and, in Hz, the in-plane field
+# turns with the line. The design is the amplitudes (m) of three motions of
+# every node, each of largest displacement 1: a Gaussian widening of the core,
+# a uniform stretch along the line and a rotation about the line's middle (not
+# for the mode alone, whose field is read at points of the unmoved line).
+# The difference step is 1e-3 of the line's shortest segment l: the
+# fourth-order truncation is <= 32 (h/l)^4 = 3e-11 of the objective and the
+# modes' noise (1e-12, exact dense line solves) over h/l is 1e-9, both far
+# under the 1e-6 gate. The Taylor test's largest step is 3e-2 l: its
+# remainder, (h/l)^2 = 1e-3 .. 1e-5 of the objective, sits far above the
+# production modes' noise.
+
+
+def _line_motions(
+    nodes, centre: float, width: float, *, rotate: bool = True
+) -> np.ndarray:
+    """``(3, n, 2)`` the widening about ``centre``, the stretch and the rotation.
+
+    Without ``rotate``, the first two: points read on the line stay on it.
+    """
+    nodes = np.asarray(nodes, float)
+    line = nodes[np.isclose(nodes[:, 0], 0.0)]
+    middle = 0.5 * (line[:, 1].min() + line[:, 1].max())
+    s = nodes[:, 1] - centre
+    widen = np.zeros_like(nodes)
+    widen[:, 1] = s * np.exp(-((s / width) ** 2))
+    stretch = np.zeros_like(nodes)
+    stretch[:, 1] = nodes[:, 1] - middle
+    r = nodes - np.array([0.0, middle])
+    turn = np.stack([-r[:, 1], r[:, 0]], axis=1)
+    motions = np.stack([widen, stretch, turn] if rotate else [widen, stretch])
+    return motions / np.abs(motions).max(axis=(1, 2), keepdims=True)
+
+
+def _line_edge(nodes) -> float:
+    """The shortest segment of the line x = 0, m."""
+    nodes = np.asarray(nodes, float)
+    return float(np.min(np.diff(np.unique(nodes[np.isclose(nodes[:, 0], 0.0), 1]))))
+
+
+def _line_case(objective, nodes0, motions, seed: int) -> Case:
+    edge = _line_edge(nodes0)
+
+    def moved(p):
+        return objective(jnp.asarray(nodes0) + jnp.tensordot(p, motions, axes=1))
+
+    return Case(
+        moved,
+        jnp.zeros(len(motions)),
+        np.random.default_rng(seed),
+        step=1e-3 * edge,
+        taylor=3e-2 * edge,
+    )
+
+
+def _line_options(options):
+    """Exact modes at order 3 (the Taylor test keeps the default tolerance)."""
+    return dataclasses.replace(_port_mode_tight(options), order=3)
+
+
+def _port_mode_line_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """Gamma and the field of a lossy layered guide's line port in its nodes.
+
+    The field's squared modulus at four points of the line is phase-invariant,
+    as the node derivative needs; each term is scaled to one at the design.
+    """
+    options = _line_options(options)
+    polarization = cell.variant.removeprefix("line_").capitalize()
+    mesh = d.line_guide
+    nodes0 = np.asarray(mesh.nodes, float)
+    problem = gfem.PortMode("p1", [lpc.FREQUENCY], polarization=polarization)
+    points = np.array([[0.0, 0.3e-3], [0.0, 1.2e-3], [0.0, 1.7e-3], [0.0, 3.1e-3]])
+
+    def figures(nodes):
+        model = lpc.guide(mesh.with_nodes(nodes), 6.0, 6.0, tan_delta=0.05)
+        mode = gfem.solve(model, problem, options=options)
+        field = mode.e_field if polarization == "Ez" else mode.h_field
+        g = mode.gamma[0]
+        return jnp.stack([g.imag, g.real, jnp.sum(jnp.abs(field.at(points)) ** 2)])
+
+    scale = np.abs(np.asarray(figures(nodes0)))
+
+    def objective(nodes):
+        f = figures(nodes) / scale
+        return f[0] + 0.3 * f[1] + f[2]
+
+    # the core is 1 mm < y < 2 mm
+    motions = _line_motions(nodes0, 1.5e-3, 1.2e-3, rotate=False)
+    return _line_case(objective, nodes0, motions, seed)
+
+
+def _line_crystal(nodes, mesh, polarization: str) -> gfem.Model:
+    """The slab with a silicon-like core: Kerr along tilted cubic axes, TPA, Raman.
+
+    The axes are turned 20 degrees about z, off the extrema of the cubic
+    terms, so a rotation of an Hz line moves the overlaps through its frame.
+    The Raman tensor is cubic for an Hz line; an Ez field lies along the
+    crystal's z axis, where the cubic gain is zero, so there it is isotropic
+    with a perpendicular part.
+    """
+    spectrum = (
+        rc.flat_spectrum(6e-14, symmetry="cubic")
+        if polarization == "Hz"
+        else rc.flat_spectrum(6e-14, symmetry="isotropic", perpendicular=3.6e-15)
+    )
+    c, s = np.cos(np.deg2rad(20.0)), np.sin(np.deg2rad(20.0))
+    core = gfem.Material(
+        eps_r=3.476**2,
+        nonlinear_index=6e-18,
+        nonlinear_anisotropy=2.5,
+        axes=np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]),
+        two_photon_absorption=5e-12,
+        raman_spectrum=spectrum,
+    )
+    return gfem.Model(
+        mesh.with_nodes(nodes),
+        materials={"core": core, "clad": gfem.Material(eps_r=1.444**2)},
+        ports=[gfem.WavePort("p1", "port1", pec_edges=("outer",))],
+    )
+
+
+def _port_mode_line_overlap(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """A nonlinear overlap of the slab's line port mode in the slab's nodes.
+
+    ``kerr``: Re and Im of gamma_NL; ``raman``: the Stokes gain of a pump on
+    the signal; ``free_carriers``: the overlap, area and generation. Each
+    figure is scaled to one at the design.
+    """
+    options = _line_options(options)
+    overlap, _, pol = cell.variant.rpartition("_line_")
+    polarization = pol.capitalize()
+    mesh = d.line_slab
+    nodes0 = np.asarray(mesh.nodes, float)
+    pump = rc.F_S + 13.2e12
+
+    def figures(nodes):
+        model = _line_crystal(nodes, mesh, polarization)
+        frequencies = [pump, rc.F_S] if overlap == "raman" else [dc.SLAB_FREQUENCY]
+        problem = gfem.PortMode("p1", frequencies, polarization=polarization)
+        mode = gfem.solve(model, problem, options=options)
+        if overlap == "kerr":
+            g = gfem.kerr_nonlinearity(model, mode).gamma_nl[0]
+            return jnp.stack([g.real, g.imag])
+        if overlap == "raman":
+            return gfem.raman_gain(model, mode).gain[1, 0][None]
+        fc = gfem.free_carriers(model, mode)
+        return jnp.stack([fc.overlap[0], fc.area, fc.generation[0]])
+
+    scale = np.abs(np.asarray(figures(nodes0)))
+
+    def objective(nodes):
+        f = figures(nodes) / scale
+        return jnp.sum(f * jnp.asarray([1.0, 0.3, 0.7][: len(f)]))
+
+    # the core is 0.22 um thick about y = 0
+    return _line_case(objective, nodes0, _line_motions(nodes0, 0.0, 0.3e-6), seed)
+
+
 PORT_MODE_BUILDERS = {
     ("port_mode", "blend"): _port_mode_blend,
     ("port_mode", "nodes"): _port_mode_nodes,
@@ -5627,6 +5813,12 @@ VARIANT_BUILDERS = {
 
 
 VARIANT_BUILDERS[("port_mode", "blend", "line_grid")] = _port_mode_line_grid
+for _pol in ("ez", "hz"):
+    VARIANT_BUILDERS[("port_mode", "nodes", f"line_{_pol}")] = _port_mode_line_nodes
+    for _overlap in LINE_OVERLAPS:
+        VARIANT_BUILDERS[("port_mode", "nodes", f"{_overlap}_line_{_pol}")] = (
+            _port_mode_line_overlap
+        )
 VARIANT_BUILDERS |= FACE_BUILDERS
 VARIANT_BUILDERS |= PML_LEAF_BUILDERS
 
