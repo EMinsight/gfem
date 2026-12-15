@@ -212,6 +212,7 @@ EFFECTIVITY_BY_KIND = {
         "block guide": (0.9, 50.0),
         "lossy guides": (0.9, 200.0),
         "deep metal": (0.9, 8.0),
+        "silicon strip with offset": (0.9, 12.0),
     },
     "objective of s, lossless rewrite": {
         "step line": (0.9, 12.0),
@@ -541,6 +542,36 @@ def test_objective_of_s_on_the_lossy_guides(tmp_path, kind, tan_delta, offset):
         for objective in _guide_objectives()
     ]
     _assert_rows("objective of s", "lossy guides", rows)
+
+
+# --- silicon strip guide, de-embedded ---------------------------------------------
+
+
+def test_objective_of_s_on_the_silicon_strip_with_offsets(tmp_path):
+    # S21 de-embedded over half the 4 mm guide, read through its real part: the
+    # port mode's own error enters through the offsets, once per port, and the
+    # objective's estimate adds it combined per port. The closed form uses the
+    # extrapolated gamma; its own uncertainty (2.5e-3 1/m over 2 mm) is 5e-6
+    # against an error of 0.1 and is passed as the reference's bound.
+    offsets = (1e-3, 1e-3)
+    model = rc.silicon_strip_model(tmp_path, 4, offsets)
+    problem = gfem.Driven([rc.SILICON_STRIP_FREQUENCY], keep_fields=True)
+    result = gfem.solve(model, problem, options=OPTIONS)
+    exact = np.exp(-rc.SILICON_STRIP_GAMMA * (4e-3 - sum(offsets)))
+    reference = _reference(result, {("p2", "p1"): exact})
+    # the objective moves a single real number: |Re dS21| must carry the
+    # error, or the imaginary part is the one to read
+    shift = complex(result.s["p2", "p1"][0]) - exact
+    assert abs(shift.real) >= 0.3 * abs(shift), shift
+    row = _effectivity(
+        model,
+        result,
+        reference,
+        rc.SILICON_GAMMA_BOUND * 2e-3,
+        lambda r, _m: jnp.real(_s(r, "p2", "p1", 0)),
+    )
+    # Measured effectivity 7.13 (the port term in the expm1 form), in the band.
+    _assert_rows("objective of s", "silicon strip with offset", [row])
 
 
 # --- deep metal ---------------------------------------------------------------------

@@ -435,7 +435,8 @@ def test_frequency_workers_refuse_an_s_estimate_on_a_lossy_wave_port(tmp_path):
 
 def test_the_s_estimate_scales_with_the_lossy_de_embedding(tmp_path):
     # S_ij = (O_ij - delta_ij) d_i d_j, |d| = exp(alpha offset) > 1 on a
-    # lossy port: the fields stay, the estimate grows by |d_i d_j|.
+    # lossy port: the fields stay, the 3D estimate grows by |d_i d_j| and the
+    # offset adds the entry's port mode term on top.
     estimator = gfem.QuantityEstimator(s=("p2", "p1"))
     values, d = [], 1.0
     for offset in (0.0, 1e-3):
@@ -448,8 +449,20 @@ def test_the_s_estimate_scales_with_the_lossy_de_embedding(tmp_path):
         values.append(gfem.error_estimate(result, estimator, model=model).value)
         alpha = [float(np.real(result.port_modes[p].gamma[0])) for p in ("p1", "p2")]
         d = math.exp(sum(alpha) * offset)
+    port = kernels._s_pair(
+        model,
+        result,
+        float(result.s.frequency[0]),
+        ("p2", "p1"),
+        adjoints={},
+        cache=kernels.RecoveryCache(),
+    ).port
     assert d > 1.01
-    assert values[1] == pytest.approx(values[0] * d, rel=1e-10)
+    assert port > 0
+    # d comes from exp of the summed gammas, the estimate from the product of
+    # the two de-embedding factors: same value to a few round-offs, 1e-10
+    # relative leaves room for the reordered sums
+    assert values[1] == pytest.approx(values[0] * d + port, rel=1e-10)
 
 
 @pytest.mark.parametrize(
