@@ -216,9 +216,9 @@ EFFECTIVITY_BY_KIND = {
         "deep metal": (0.9, 8.0),
         "silicon strip with offset": (0.9, 12.0),
         # |S21|^2 peaks at 26.9 (impedance, n = 1), 22.8 (absorbing, n = 4);
-        # Re S11 at 2.1 (order 2, the only order admitted); 40 is 1.5 times
-        # 26.9.
-        "impedance wall": (0.9, 40.0),
+        # Re S11 at 2.1 (order 2, the only order admitted); 41 is 1.5 times
+        # 26.9 (40.35), rounded up.
+        "impedance wall": (0.9, 41.0),
         # 35 is 1.5 times 22.8, the absorbing wall's |S21|^2 at n = 4.
         "absorbing wall": (0.9, 35.0),
     },

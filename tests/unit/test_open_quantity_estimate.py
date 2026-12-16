@@ -4,7 +4,8 @@ The pieces the estimate's verification (`test_open_estimate.py`) does not
 reach by name: the guards of the layer (a `power_flow` side holding layer
 regions; no lossless rewrite), an objective of a result with no excited port,
 the duals of an incident column on the finished and the forward-ridden paths,
-and an S entry read beside an incident column.
+an S entry read beside an incident column, and an incident column that kept
+no field.
 """
 
 import free_space_cases as fs
@@ -135,3 +136,24 @@ def test_an_s_entry_beside_an_incident_column_is_that_of_the_port_alone(ported):
     assert value.value == pytest.approx(
         gfem.error_estimate(alone, estimator, model=ported).value, rel=RTOL
     )
+
+
+def _scatterer_mean(result, _model):
+    return jnp.real(gfem.region_mean(result.e_field(F, "p1"), ["scat"])[2])
+
+
+def test_an_incident_column_without_its_field_is_no_column_of_the_estimate(ported):
+    # An objective of the port's field on a result whose incident column kept
+    # none: the dual is solved on the port's column alone. The port's solution
+    # does not depend on the incident column, so the estimate equals the one
+    # with the field kept up to the order of a direct solve's operations.
+    estimator = gfem.QuantityEstimator(objective=_scatterer_mean)
+    values = []
+    for kept in (True, False):
+        problem = gfem.Driven(
+            F, excite="p1", sources=WAVE, source_fields=kept, keep_fields=True
+        )
+        result = gfem.solve(ported, problem, options=OPTIONS)
+        values.append(gfem.error_estimate(result, estimator, model=ported).value)
+    assert values[1] > 0
+    assert values[1] == pytest.approx(values[0], rel=RTOL)

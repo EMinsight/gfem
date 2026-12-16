@@ -346,7 +346,14 @@ def _field_duals(
     from gfem._engine import field_duals
 
     frequencies = sorted({k[1] for k in keys})
-    columns = result._excitations  # noqa: SLF001
+    # an incident column solved with ``source_fields=False`` keeps no field
+    # and is no column of the rebuilt problem
+    kept_ports = {port for _, port in result.kept}
+    columns = tuple(
+        c
+        for c in result._excitations  # noqa: SLF001
+        if c in kept_ports
+    )
     fields = dict(zip(result.kept, map(unsplit, result.e_fields), strict=True))
     solutions = {
         f: np.stack([np.asarray(fields[f, p].coefficients) for p in columns], axis=1)
@@ -360,7 +367,7 @@ def _field_duals(
         frequencies,
         solutions=solutions,
         threads=threads,
-        sources=tuple(result.sources.values()),
+        sources=tuple(s for name, s in result.sources.items() if name in columns),
     )
 
 

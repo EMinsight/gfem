@@ -843,7 +843,8 @@ def _check_driven_quantity(
     An `Impedance` or `Absorbing` surface is admitted where the identity's
     boundary term has its stand-in (`gfem._engine.estimate._surface_pair`):
     a first-order absorbing face on an isotropic, non-dispersive material,
-    and an impedance on the solve domain's exterior, of a 3D model
+    and a resistive, fill-free impedance on the solve domain's exterior, of a
+    3D model
     (`_unestimated_surface`), at order 2 only.
 
     Raises:
@@ -896,13 +897,13 @@ def _unestimated_surface(model: Model, order: int = 2) -> tuple[str, str] | None
     ``(surface, why)``, or ``None`` where every such surface's boundary term
     is in the estimate: a first-order `Absorbing` face whose tetrahedron is
     isotropic and has neither a permittivity nor a permeability law (its
-    admittance a scalar the estimate reads), and an `Impedance` with no
-    face inside the solve domain, on a 3D model. Structural: it reads
-    which materials are anisotropic or dispersive, never values. The
-    surface term's effectivity is verified at order 2 only: from order 3
-    the margin rests on two errors that offset (the curl recovery under-reads
-    the wall's share, the wall stand-in over-reads it), so every surface is
-    refused there.
+    admittance a scalar the estimate reads), and a resistive,
+    fill-free `Impedance` with no face inside the solve domain, on a 3D
+    model. Structural: it reads which materials are anisotropic or
+    dispersive, never values. The surface term's effectivity is verified at order 2
+    only: from order 3 the margin rests on two errors that offset (the curl recovery
+    under-reads the wall's share, the wall stand-in over-reads it), so every surface
+    is refused there.
     """
     from gfem._engine import dispersion
     from gfem._engine.coefficients import anisotropic_elements
@@ -937,6 +938,17 @@ def _unestimated_surface(model: Model, order: int = 2) -> tuple[str, str] | None
     return None
 
 
+def _impedance_refusal(model: Model, boundary: Impedance) -> str | None:
+    """Why the estimate lacks the wall's term, or ``None`` if it reads it."""
+    if boundary.inductance is not None or boundary.capacitance is not None:
+        return "only a resistive wall's term is measured, not a reactive one"
+    if boundary.fill is not None:
+        return "only a wall without a fill is measured"
+    if model._domain.interior(boundary.surface):  # noqa: SLF001
+        return "it is a sheet inside the solve domain"
+    return None
+
+
 def _surface_refusal(
     model: Model,
     boundary: Impedance | Absorbing,
@@ -946,9 +958,7 @@ def _surface_refusal(
 ) -> str | None:
     """Why the estimate lacks ``boundary``'s term, or ``None`` if it reads it."""
     if isinstance(boundary, Impedance):
-        if model._domain.interior(boundary.surface):  # noqa: SLF001
-            return "it is a sheet inside the solve domain"
-        return None
+        return _impedance_refusal(model, boundary)
     if boundary.order == 2:
         return "its second-order term is not in the estimate"
     if boundary.surface in dispersive:

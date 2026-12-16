@@ -1005,7 +1005,7 @@ class RecoveryCache:
 
 @dataclasses.dataclass(frozen=True)
 class Terms:
-    """One quantity's error identity on one solve, tetrahedron by tetrahedron.
+    r"""One quantity's error identity on one solve, tetrahedron by tetrahedron.
 
     The identity's volume part is sum_K a_K, with
     a_K = c_K - lam m_K of the recovered errors of the quantity's field and
@@ -1033,11 +1033,11 @@ class Terms:
             `value` (0 without one; see `_port_term`).
         port_weights: Its weight on each tetrahedron (the ones behind the
             port faces), added to `weights`; ``None`` without a port term.
-        surface: s_K, the `Absorbing` and `Impedance` surfaces' boundary
-            term of a_K = c_K - lam m_K + s_K per tetrahedron (on the ones
-            owning their faces, `_surface_pair`), complex; ``None``
-            without one. `value` adds ``scale |sum_K s_K|`` and `weights`
-            ``scale |s_K|``: never let cancel against the volume terms.
+        surface: $s_K$, the `Absorbing` and `Impedance` surfaces' boundary
+            term of $a_K = c_K - \lambda m_K + s_K$ per tetrahedron (on the
+            ones owning their faces, `_surface_pair`), complex; ``None``
+            without one. `value` adds ``scale`` $|\sum_K s_K|$ and `weights`
+            ``scale`` $|s_K|$: never let cancel against the volume terms.
     """
 
     curl: np.ndarray
@@ -1509,20 +1509,20 @@ def s_entry(
     adjoints: Mapping[tuple[float, Hashable], Field] | None = None,
     cache: RecoveryCache | None = None,
 ) -> list[Terms]:
-    """The terms of ``s[to, source]``'s absolute error identity, per frequency.
+    r"""The terms of ``s[to, source]``'s absolute error identity, per frequency.
 
     With port i = ``to``, j = ``source``, e = u_h - u, and z_i the adjoint
     of port i's S functional f_i (A z_i = f_i, A complex symmetric):
     O_ij,h - O_ij = f_i(e_j) = -a(e_j, z_i,h - z_i) for the raw outgoing
-    wave O, and S_ij = (O_ij - delta_ij) d_i d_j with the de-embedding d
-    (``exp(gamma offset)``, 1 for a lumped port). a = c - k0^2 m + s with k0
-    in the mesh's length unit (``lam``); m recovers eps_eff E
-    (`_effective_eps`) and s is the `Absorbing` and `Impedance` surfaces'
-    boundary term (`_surface_pair`, absent without one). The terms are those
-    of the recovered errors of x_j and z_i, scaled by |d_i d_j| (and the
-    free dual's |c_i|): the estimate is |d_i d_j| (|sum c_K| + k0^2 |sum
-    m_K| + |sum s_K|), a tetrahedron's |d_i d_j| (|c_K - k0^2 m_K| +
-    |s_K|).
+    wave O, and $S_{ij} = (O_{ij} - \delta_{ij}) d_i d_j$ with the
+    de-embedding d (``exp(gamma offset)``, 1 for a lumped port).
+    $a = c - k_0^2 m + s$ with $k_0$ in the mesh's length unit (``lam``); m
+    recovers $\varepsilon_\mathrm{eff} E$ (`_effective_eps`) and s is the
+    `Absorbing` and `Impedance` surfaces' boundary term (`_surface_pair`,
+    absent without one). The terms are those of the recovered errors of
+    $x_j$ and $z_i$, scaled by $|d_i d_j|$ (and the free dual's $|c_i|$): the
+    estimate is $|d_i d_j| (|\sum c_K| + k_0^2 |\sum m_K| + |\sum s_K|)$, a
+    tetrahedron's $|d_i d_j| (|c_K - k_0^2 m_K| + |s_K|)$.
 
     ``adjoints`` holds z_i per (frequency, port) where port i is not
     excited or its functional is not parallel to its excitation (a guard:
@@ -1607,15 +1607,16 @@ class _PortShare:
 
 @dataclasses.dataclass(frozen=True)
 class _SPair:
-    """One S entry's identity terms at one frequency, with its complex factor.
+    r"""One S entry's identity terms at one frequency, with its complex factor.
 
-    S_ij,h - S_ij ~= -factor sum_K (curl_K - lam mass_K + surface_K), factor =
-    d_i d_j times the free dual's scale ``-i / (4 k0 eta0)`` (the S
+    $S_{ij,h} - S_{ij} \approx -\mathrm{factor} \sum_K (\mathrm{curl}_K -
+    \lambda\,\mathrm{mass}_K + \mathrm{surface}_K)$, factor =
+    $d_i d_j$ times the free dual's scale ``-i / (4 k0 eta0)`` (the S
     functional of every excited port, lumped or wave, parallel to its
     excitation), or 1 for a solved adjoint. ``port`` and ``port_weights``
     are the wave ports' own term (`_port_term`), 0 and ``None`` without one;
     ``shares`` keeps it per port, for the objectives that combine it.
-    ``surface`` is the boundary term s_K (`_surface_pair`), ``None`` without
+    ``surface`` is the boundary term $s_K$ (`_surface_pair`), ``None`` without
     an `Absorbing` or `Impedance` surface.
     """
 
@@ -1795,19 +1796,20 @@ def objective_of_s(
     adjoints: Mapping[tuple[float, Hashable], Field] | None = None,
     cache: RecoveryCache | None = None,
 ) -> ObjectiveTerms:
-    """An objective of S's estimate, in its C form.
+    r"""An objective of S's estimate, in its C form.
 
-    eta_J = sum_f (|sum_K X_c,K| + k_f^2 |sum_K X_m,K| + |sum_K X_s,K|)
-    + 1/2 sum_ab ||H_ab|| eta_a eta_b, with X_.,K = sum_e ct_e factor_e
-    (.)_K,e over the
-    entries e = (f, to, from) read at f: the combined dual of the entries'
-    identities (`_SPair`), whose pair sums are combined before taking
-    magnitudes. eta_a is entry a's own S estimate.
+    $\eta_J = \sum_f (|\sum_K X_{c,K}| + k_f^2 |\sum_K X_{m,K}| +
+    |\sum_K X_{s,K}|) + \tfrac12 \sum_{ab} \|H_{ab}\| \eta_a \eta_b$,
+    with $X_{\cdot,K} = \sum_e ct_e\,\mathrm{factor}_e\,(\cdot)_{K,e}$
+    over the entries $e = (f, \mathrm{to}, \mathrm{from})$ read at f: the
+    combined dual of the entries' identities (`_SPair`), whose pair sums are
+    combined before taking magnitudes. $\eta_a$ is entry a's own S estimate.
 
-    A tetrahedron's weight is sum_f (|sum_e ct_e factor_e (c_K - k^2 m_K)|
-    + |X_s,K|), plus its share of the remainder, 1/2 sum_ab ||H_ab|| eta_b
-    |a_K,a|. X_s is the surfaces' boundary term (`_surface_pair`), absent
-    without an `Absorbing` or `Impedance` surface.
+    A tetrahedron's weight is $\sum_f (|\sum_e ct_e\,\mathrm{factor}_e
+    (c_K - k^2 m_K)| + |X_{s,K}|)$, plus its share of the remainder,
+    $\tfrac12 \sum_{ab} \|H_{ab}\| \eta_b |a_{K,a}|$. $X_s$ is the
+    surfaces' boundary term (`_surface_pair`), absent without an `Absorbing`
+    or `Impedance` surface.
 
     Args:
         reads: Per read entry, (frequency, to, from, cotangent), in the
@@ -1984,30 +1986,34 @@ def objective_of_fields(
     duals: Mapping[Hashable, np.ndarray],
     cache: RecoveryCache | None = None,
 ) -> ObjectiveTerms:
-    """An objective of driven fields' estimate.
+    r"""An objective of driven fields' estimate.
 
     Each read ``a`` is a measurement output (`gfem._engine.field_duals`
-    key), with the objective's cotangent ct_a and its solved dual z_a
+    key), with the objective's cotangent $ct_a$ and its solved dual $z_a$
     (``duals``, per (frequency, key), on the fields' space). At each
-    frequency, the outputs' duals of one excitation combine into z = sum_a
-    ct_a z_a, whose flux is recovered equilibrated with its load: eps_eff z
-    + g / k^2, g = sum_a ct_a g_a (`field_duals.load_parts`). The pairs of
-    the excitations' fields with their combined duals sum per frequency into
-    c_K, m_K (`_pair`) and the boundary term s_K of `Absorbing` and
-    `Impedance` surfaces (`_surface_pair`), and the linear term is sum_f
-    |sum_K c_K| + k^2 |sum_K m_K| + |sum_K s_K|, as for an objective of S.
+    frequency, the outputs' duals of one excitation combine into $z =
+    \sum_a ct_a z_a$, whose flux is recovered equilibrated with its load:
+    $\varepsilon_\mathrm{eff} z + g / k^2$, $g = \sum_a ct_a g_a$
+    (`field_duals.load_parts`). The pairs of the excitations' fields with
+    their combined duals sum per frequency into $c_K$, $m_K$ (`_pair`) and
+    the boundary term $s_K$ of `Absorbing` and
+    `Impedance` surfaces (`_surface_pair`), and the linear term is $\sum_f
+    |\sum_K c_K| + k^2 |\sum_K m_K| + |\sum_K s_K|$, as for an objective of S.
 
     Remainders, never signed:
 
-    - an absorbed power's own, rho_K = w_K int_K |e~|^2
-      (`field_duals.absorbed_weights`), e~ = eps_eff^-1 r the recovered error
-      of E, weighed by |ct_a|;
-    - the objective's, 1/2 sum_ab ||H_ab|| eta_a eta_b, with eta_a an
-      absorbed power's own estimate (its dual's terms plus rho), or a mean
-      component's Cauchy-Schwarz bound (|R|^-1 int_R |e~_c|^2)^(1/2).
+    - an absorbed power's own, $\rho_K = w_K \int_K |\tilde e|^2$
+      (`field_duals.absorbed_weights`), $\tilde e =
+      \varepsilon_\mathrm{eff}^{-1} r$ the recovered error of E, weighed by
+      $|ct_a|$;
+    - the objective's, $\tfrac12 \sum_{ab} \|H_{ab}\| \eta_a \eta_b$,
+      with $\eta_a$ an absorbed power's own estimate (its dual's terms plus
+      $\rho$), or a mean component's Cauchy-Schwarz bound
+      $(|R|^{-1} \int_R |\tilde e_c|^2)^{1/2}$.
 
-    A tetrahedron's weight is its |c_K - k^2 m_K| + |s_K| summed over frequencies,
-    plus |ct_a| rho_K,a, plus its share of the objective's remainder.
+    A tetrahedron's weight is its $|c_K - k^2 m_K| + |s_K|$ summed over
+    frequencies, plus $|ct_a| \rho_{K,a}$, plus its share of the objective's
+    remainder.
     """
     cache = cache or RecoveryCache()
     n_tet = len(model.mesh.tetrahedra)
@@ -2150,9 +2156,9 @@ class _FieldGroup:
     def pair(
         self, reads: Sequence[tuple[tuple[Any, ...], complex]]
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """c_K, m_K and s_K of the field and the reads' combined dual, equilibrated.
+        r"""$c_K$, $m_K$, $s_K$ of the field and the reads' combined dual, equilibrated.
 
-        s_K is the boundary form's term (`_surface_pair`), zeros without one.
+        $s_K$ is the boundary form's term (`_surface_pair`), zeros without one.
         """
         from gfem._engine import field_duals
 

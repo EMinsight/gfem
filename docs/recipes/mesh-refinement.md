@@ -262,8 +262,8 @@ How gfem checks the estimates against known answers:
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an
   adaptive sweep, a port mode, a thermal problem, an eigenmode with a
   {term}`perfectly matched layer` or on a periodic cell, and `order=1`.
-  An S or driven objective estimate beside an `Impedance` or `Absorbing`
-  surface is read at `order=2` only. Periodic cells refine for driven, port-driven fields with the field
+  An S or driven objective estimate beside a resistive `Impedance` or `Absorbing`
+  surface is read at `order=2` only.. Periodic cells refine for driven, port-driven fields with the field
   estimate, on straight-sided meshes. Point dipoles take the
   field estimate only; line, surface and polarization
   sources raise. It runs on one process: solve `ref.model` on ranks ({doc}`distributed-solve`).

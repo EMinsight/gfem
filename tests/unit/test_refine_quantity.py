@@ -1139,10 +1139,9 @@ def _admitted(model, problem, estimator=S21):
     "surface",
     [
         gfem.Impedance("side", resistance=100.0),
-        gfem.Impedance("side", inductance=1e-9),
         gfem.Absorbing("side"),
     ],
-    ids=["resistive-impedance", "inductive-impedance", "absorbing"],
+    ids=["resistive-impedance", "absorbing"],
 )
 @pytest.mark.usefixtures("reaches_solve")
 def test_an_impedance_or_absorbing_wall_admits_the_s_estimate(step, surface):
@@ -1208,6 +1207,22 @@ def test_an_impedance_sheet_inside_the_domain_is_not_read(tmp_path):
         "fin",
         "it is a sheet inside the solve domain",
     )
+
+
+@pytest.mark.parametrize(
+    "wall",
+    [
+        {"resistance": 100.0, "inductance": 1e-12},
+        {"resistance": 100.0, "capacitance": 1e-15},
+    ],
+)
+def test_a_reactive_impedance_wall_is_not_read(step, wall):
+    from gfem._estimate_admission import _unestimated_surface
+
+    model = _with(step, boundaries=[*step.boundaries, gfem.Impedance("side", **wall)])
+    surface, why = _unestimated_surface(model)
+    assert surface == "side"
+    assert "reactive" in why
 
 
 def test_an_estimate_of_s_by_an_absorbing_surface_reads_it(step, monkeypatch):
