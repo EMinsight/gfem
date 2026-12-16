@@ -346,15 +346,21 @@ def _field_duals(
     from gfem._engine import field_duals
 
     frequencies = sorted({k[1] for k in keys})
-    excite = list(result.s.excited)
+    columns = result._excitations  # noqa: SLF001
     fields = dict(zip(result.kept, map(unsplit, result.e_fields), strict=True))
     solutions = {
-        f: np.stack([np.asarray(fields[f, p].coefficients) for p in excite], axis=1)
+        f: np.stack([np.asarray(fields[f, p].coefficients) for p in columns], axis=1)
         for f in frequencies
     }
     loads = field_duals.field_loads(keys)
     return _finished_driven(
-        model, result, loads, frequencies, solutions=solutions, threads=threads
+        model,
+        result,
+        loads,
+        frequencies,
+        solutions=solutions,
+        threads=threads,
+        sources=tuple(result.sources.values()),
     )
 
 
@@ -366,16 +372,18 @@ def _finished_driven(
     *,
     solutions: Mapping[float, np.ndarray] | None,
     threads: int | None,
+    sources: tuple[Any, ...] = (),
 ) -> dict[tuple[float, Hashable], np.ndarray]:
     """The adjoints of ``loads`` at ``frequencies`` on a finished driven result.
 
     With the direct solver at the result's order, its warnings silenced: the
-    solve of ``result`` warned.
+    solve of ``result`` warned. ``sources`` label the columns of
+    ``solutions`` after the excited ports'; they are not solved again.
     """
     from gfem._engine import driven
     from gfem.refinement import _fields
 
-    problem = Driven(frequencies, excite=list(result.s.excited))
+    problem = Driven(frequencies, excite=list(result.s.excited), sources=sources)
     order = _fields(result)[0].order
     options = SolverOptions(order=order, linear_solver="direct", threads=threads)
     with driven.low_frequency_deferred(), warnings.catch_warnings():

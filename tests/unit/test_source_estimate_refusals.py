@@ -2,10 +2,11 @@
 
 The estimators' residuals know nothing of a line or surface current, so they
 would mark its position spuriously: every estimator and `gfem.refine_mesh`
-refuse a problem with one by name. An incident field and a point dipole are
-admitted by the field estimator only (the dipole outside its source ball);
-their quantity estimates have no verified identity. A unit cube of air closed
-by an absorbing face: no layer, whose own refusal would come first.
+refuse a problem with one by name. An incident field is admitted by every
+estimator; without a layer it needs an absorbing face, which refuses the
+quantity estimates by its own rule. A point dipole is admitted by the field
+estimator only (outside its source ball). A unit cube of air closed by an
+absorbing face.
 """
 
 import pml_cases as pc
@@ -103,14 +104,15 @@ def test_the_source_is_named_before_the_layer(tmp_path):
     assert caught.value.feature == "line current"
 
 
-def test_a_quantity_estimate_of_an_incident_column_is_refused(model, results):
+def test_a_quantity_estimate_of_an_incident_column_meets_the_absorbing_face(
+    model, results
+):
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
-        match=r"^gfem.QuantityEstimator has no verified quantity estimate for the "
-        r"incident field 'w'.*Use gfem.FieldEstimator\(\)",
+        match=r"impedance or absorbing surface \('outer'\)",
     ) as caught:
         gfem.error_estimate(results["incident field"], ESTIMATORS[1], model=model)
-    assert caught.value.feature == "incident field"
+    assert caught.value.feature == "impedance or absorbing surface"
 
 
 def test_the_field_estimate_of_an_incident_column_is_admitted(model, results):
@@ -132,8 +134,7 @@ def test_refine_mesh_refuses_a_quantity_of_an_incident_field_before_any_solve(
     monkeypatch.setattr(refinement, "_solve", no_solve)
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
-        match=r"^gfem.refine_mesh has no verified quantity estimate for the "
-        r"incident field 'w'",
+        match=r"impedance or absorbing surface \('outer'\)",
     ) as caught:
         gfem.refine_mesh(
             model,
@@ -141,4 +142,4 @@ def test_refine_mesh_refuses_a_quantity_of_an_incident_field_before_any_solve(
             estimator=ESTIMATORS[1],
             tolerance=1.0,
         )
-    assert caught.value.feature == "incident field"
+    assert caught.value.feature == "impedance or absorbing surface"

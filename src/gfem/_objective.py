@@ -374,6 +374,10 @@ class _Split:
                 label = p.removesuffix(".coefficients")
                 self.field_kinds[label] = _FIELD_KINDS[rtype]
                 self._array(p, leaf)
+            elif entry is not None and np.size(leaf) == 0:
+                # no entry to read (an S of no excited port, under sources
+                # alone): the leaf stays as it is
+                self.slots.append(_Slot(p, "const", leaf))
             elif entry is not None:
                 a = jnp.asarray(leaf)
                 self.slots.append(_Slot(p, "entries", a.shape, entry[0]))

@@ -801,29 +801,23 @@ def test_interface_participation_refuses_a_surface_all_in_the_layer(tmp_path):
         gfem.interface_participation(modes, "mid_pml", 1e-9, 4.0)
 
 
-def _refused(subject):
-    return pytest.raises(
-        gfem.MeshRefinementUnsupportedError,
-        match=rf"^{subject} has no verified quantity estimate for a model with a "
-        r"perfectly matched layer \(regions '.*'\): use gfem.FieldEstimator\(\)"
-        r".*gfem.Absorbing",
-    )
-
-
 @pytest.mark.parametrize(
-    "estimator",
+    ("estimator", "kind"),
     [
-        gfem.QuantityEstimator(s=("p1", "p1")),
-        gfem.QuantityEstimator(objective=lambda r, _: abs(r.s["p1", "p1"][0])),
+        (gfem.QuantityEstimator(s=("p1", "p1")), "s"),
+        (
+            gfem.QuantityEstimator(objective=lambda r, _: abs(r.s["p1", "p1"][0])),
+            "objective of s",
+        ),
     ],
     ids=["s", "objective"],
 )
-def test_driven_error_estimates_refuse_the_layer(tmp_path, estimator):
+def test_driven_quantity_estimates_admit_the_layer(tmp_path, estimator, kind):
     model = _line(tmp_path, gfem.PML("pml"))
     result = _driven(model)
-    with _refused("gfem.QuantityEstimator") as caught:
-        gfem.error_estimate(result, estimator, model=model)
-    assert caught.value.feature == "perfectly matched layer"
+    estimate = gfem.error_estimate(result, estimator, model=model)
+    assert estimate.kind == kind
+    assert estimate.value > 0
 
 
 def test_the_driven_field_estimate_admits_the_layer(tmp_path):
@@ -859,14 +853,6 @@ def test_eigenmode_error_estimates_refuse_the_layer(tmp_path, estimator, subject
     ("problem", "estimator", "match"),
     [
         (
-            gfem.Driven((pml_cases.F0,)),
-            gfem.QuantityEstimator(s=("p1", "p1")),
-            (
-                r"a gfem.Driven problem on a model with a perfectly matched layer "
-                r"\(regions 'pml'\): use gfem.FieldEstimator\(\)"
-            ),
-        ),
-        (
             gfem.Eigenmode(n_modes=1, target=1.0e14),
             gfem.FieldEstimator(),
             (
@@ -875,7 +861,7 @@ def test_eigenmode_error_estimates_refuse_the_layer(tmp_path, estimator, subject
             ),
         ),
     ],
-    ids=["driven quantity", "eigenmode field"],
+    ids=["eigenmode field"],
 )
 def test_refine_mesh_refuses_the_layer_before_any_solve(
     tmp_path, monkeypatch, problem, estimator, match

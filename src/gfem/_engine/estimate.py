@@ -375,6 +375,7 @@ class FluxRecovery:
             self._mu_weights()
         )
         self.value_metric: StretchMetric | None = None
+        self.curl_metric: StretchMetric | None = None
         self._half: ngs.CoefficientFunction | None = None
         self._half_inverse: ngs.CoefficientFunction | None = None
         if stretch is not None:
@@ -474,15 +475,22 @@ class FluxRecovery:
         in the layer's axes $|\nu'| = |\Lambda|^{-1}|\nu|$ entrywise,
         and for a tilted one the congruence
         $|\Lambda|^{-1/2}|\nu||\Lambda|^{-1/2}$ (an equivalent norm).
+
+        The quantity identities pair two recovered errors through the
+        bilinear form itself, so ``mu_parts`` becomes $\mu' = (\nu')^{-1}$,
+        complex: the value metric of $\mu$, since
+        $(w J^{-1} C J^{-1})^{-1} = w^{-1} J C^{-1} J$.
         """
         scale = self.built.scale
-        curl_metric = stretch_metric(stretch, "curl", scale)
-        self.value_metric = stretch_metric(stretch, "value", scale)
+        self.curl_metric = curl_metric = stretch_metric(stretch, "curl", scale)
+        self.value_metric = value_metric = stretch_metric(stretch, "value", scale)
         self._half, self._half_inverse = _modulus_halves(stretch, scale)
         parts = self.mu_inverse_parts
         nu = parts[0] if len(parts) == 1 else parts[0] + 1j * parts[1]
         stretched = curl_metric.compose(nu)
         self.mu_inverse_parts = [stretched.real, stretched.imag]
+        mu = value_metric.compose(self._whole(self.mu_parts))
+        self.mu_parts = [mu.real, mu.imag]
         self.mu = _congruence(self._half, self.mu)
         self.mu_inverse = _congruence(self._half_inverse, self.mu_inverse)
 
@@ -1091,13 +1099,8 @@ def driven(
         for (frequency, label), field in zip(
             result.kept, map(unsplit, result.e_fields), strict=True
         ):
-            stretch = field_stretch(model, field) if model.pml is not None else None
-            # an incident field with a layer: the layer's equations hold the
-            # scattered field, the others the total one, and the two differ
-            # across the layer's inner face
-            scattered = None
-            if stretch is not None and isinstance(result.sources.get(label), INCIDENT):
-                scattered = unsplit(result.e_field(frequency, label, part="scattered"))
+            stretch = _stretch_of(model, field)
+            scattered = _scattered_of(model, result, frequency, label)
             recovery = cache.recovery(
                 model,
                 field.order,
@@ -1112,6 +1115,24 @@ def driven(
                 _wave(recovery, field, cache, scattered, balls.get(label))
             )
     return list(groups.values())
+
+
+def _stretch_of(model: Model, field: Field) -> Stretch | None:
+    """The layer's stretch ``field`` was solved with, ``None`` without a layer."""
+    return field_stretch(model, field) if model.pml is not None else None
+
+
+def _scattered_of(
+    model: Model, result: DrivenResult, frequency: float, label: str
+) -> Field | None:
+    """An incident column's scattered field where a layer reads it, else ``None``.
+
+    With a layer, the layer's equations hold the scattered field and the
+    others the total one; the two differ across the layer's inner face.
+    """
+    if model.pml is None or not isinstance(result.sources.get(label), INCIDENT):
+        return None
+    return unsplit(result.e_field(frequency, label, part="scattered"))
 
 
 def _field_phases(model: Model, field: Field) -> tuple[complex, ...] | None:
@@ -1569,7 +1590,9 @@ def _s_pair(
     d = _deembedding(result)
     eta0 = scipy.constants.mu_0 * scipy.constants.c
     f_source = fields[f, source]
-    recovery = cache.recovery(model, f_source.order, cracks=True)
+    recovery = cache.recovery(
+        model, f_source.order, cracks=True, stretch=_stretch_of(model, f_source)
+    )
     k = 2 * np.pi * f / scipy.constants.c * recovery.built.scale
     _, eps_inverse = cache.effective_eps(recovery, k)
     ri = cache.wave_residuals(recovery, f_source, k)
@@ -1885,7 +1908,14 @@ def objective_of_fields(
     eta_terms: list[np.ndarray] = [np.zeros(n_tet) for _ in reads]
     with task_manager(threads):
         for (f, excitation), members in groups.items():
-            group = _FieldGroup(model, fields[f, excitation], f, duals, cache)
+            group = _FieldGroup(
+                model,
+                fields[f, excitation],
+                f,
+                duals,
+                cache,
+                scattered=_scattered_of(model, result, f, excitation),
+            )
             needed = np.any(curvature[members] != 0, axis=1)
             if all(
                 needs and reads[a][0][0] == "power"
@@ -1928,7 +1958,14 @@ def objective_of_fields(
 
 
 class _FieldGroup:
-    """One excitation's field at one frequency and its recovered errors."""
+    """One excitation's field at one frequency and its recovered errors.
+
+    With a layer the recoveries and the pairs read the stretched tensors.
+    With ``scattered`` (an incident column's, with a layer) the field is read
+    as the scattered one in the layer and the total one elsewhere, on
+    recovery spaces cut along the layer's inner face; the duals carry no
+    incident part and are read whole, on uncut spaces.
+    """
 
     def __init__(
         self,
@@ -1937,13 +1974,27 @@ class _FieldGroup:
         f: float,
         duals: Mapping[Hashable, np.ndarray],
         cache: RecoveryCache,
+        *,
+        scattered: Field | None = None,
     ) -> None:
         self.model, self.field, self.f, self.duals = model, field, f, duals
-        self.recovery = recovery = cache.recovery(model, field.order, cracks=True)
+        stretch = _stretch_of(model, field)
+        self.recovery = recovery = cache.recovery(
+            model,
+            field.order,
+            cracks=True,
+            stretch=stretch,
+            layer_cut=scattered is not None,
+        )
+        self.dual_recovery = recovery
+        if scattered is not None:
+            self.dual_recovery = cache.recovery(
+                model, field.order, cracks=True, stretch=stretch
+            )
         self.built = recovery.built
         self.k = 2 * np.pi * f / scipy.constants.c * self.built.scale
         self.eps, self.eps_inverse = cache.effective_eps(recovery, self.k)
-        self.residuals = cache.wave_residuals(recovery, field, self.k)
+        self.residuals = cache.wave_residuals(recovery, field, self.k, scattered)
         self.primal = cache.parts(field)
         # e~ = eps_eff^-1 r, the recovered error of E
         self.error = _times(self.eps_inverse, self.residuals[1])
@@ -1993,10 +2044,11 @@ class _FieldGroup:
         ]
         g = [functools.reduce(operator.add, [p[i] for p in loads]) for i in (0, 1)]
         parts = _parts(dataclasses.replace(self.field, coefficients=z))
-        curls = recovery.curl_residuals([ngs.curl(gf) for gf in parts])
+        own = self.dual_recovery
+        curls = own.curl_residuals([ngs.curl(gf) for gf in parts])
         flux = _times(self.eps, parts)
         flux = [v + gi / self.k**2 for v, gi in zip(flux, g, strict=True)]
-        dual = (curls, [recovery.flux_residual(v) for v in flux])
+        dual = (curls, [own.flux_residual(v) for v in flux])
         return _pair(recovery, self.residuals, dual, self.eps_inverse)
 
     def absorbed_remainder(self, side: Sequence[str]) -> np.ndarray:
@@ -2697,13 +2749,14 @@ def _effective_eps(
     eps_eff = eps_r (1 - i tan_delta) - i eta0 sigma scale / k per
     tetrahedron, a scalar or a 3x3 tensor; real (``recovery.eps``) on a
     lossless model. With a layer, eps_eff is the stretched
-    $\varepsilon' = w J^{-1} \varepsilon_\mathrm{eff} J^{-1}$ (always as two
-    parts) and its inverse is not given: the quantity kernels, which read
-    it, refuse a layer.
+    $\varepsilon' = w J^{-1} \varepsilon_\mathrm{eff} J^{-1}$ and its
+    inverse $(\varepsilon')^{-1} = w^{-1} J \varepsilon_\mathrm{eff}^{-1} J$
+    (the curl metric of $\varepsilon_\mathrm{eff}^{-1}$), both complex
+    symmetric and always as two parts.
     """
     eps = _lossy_eps_eff(recovery, k)
     if recovery.value_metric is not None:
-        return _stretched_eps(recovery, eps), []
+        return _stretched_eps(recovery, eps), _stretched_eps_inverse(recovery, eps)
     if eps is None:
         return [recovery.eps], [recovery.eps_inverse]
     inverse = 1.0 / eps if eps.ndim == 1 else np.linalg.inv(eps)
@@ -2719,6 +2772,21 @@ def _stretched_eps(
         background = recovery.eps
     else:
         re, im = _split(recovery.built, eps)
+        background = re + 1j * im
+    stretched = metric.compose(background)
+    return [stretched.real, stretched.imag]
+
+
+def _stretched_eps_inverse(
+    recovery: FluxRecovery, eps: np.ndarray | None
+) -> list[ngs.CoefficientFunction]:
+    """The inverse of the layer's stretched eps_eff (`_stretched_eps`), two parts."""
+    metric = cast("StretchMetric", recovery.curl_metric)
+    if eps is None:
+        background = recovery.eps_inverse
+    else:
+        inverse = 1.0 / eps if eps.ndim == 1 else np.linalg.inv(eps)
+        re, im = _split(recovery.built, inverse)
         background = re + 1j * im
     stretched = metric.compose(background)
     return [stretched.real, stretched.imag]

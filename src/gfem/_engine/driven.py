@@ -956,11 +956,13 @@ class AdjointContext:
 
     Attributes:
         frequency: The frequency, Hz.
-        solution: ``(ndof, n_excited)`` complex, the excited ports' solutions
+        solution: ``(ndof, n_columns)`` complex, the forward's solutions
             at ``frequency`` on the fields' (unpaired) space, columns in
-            ``excite`` order; ``None`` where the caller has no forward
-            solution (`DrivenRule.solve_adjoints` without ``solutions``).
-        excite: The excited ports' names.
+            ``excite`` order (more columns may follow); ``None`` where the
+            caller has no forward solution (`DrivenRule.solve_adjoints`
+            without ``solutions``).
+        excite: The solved columns' labels: the excited ports' names, then
+            the sources' whose field is solved.
         model: The model solved.
         layout: The fields' (support, excluded entities, order): with
             ``model.mesh``, their space (`gfem._engine.fields.fe_space`).
@@ -2152,7 +2154,7 @@ class DrivenRule:
         context = AdjointContext(
             frequency=f,
             solution=solution,
-            excite=tuple(self.excite),
+            excite=self.columns,
             model=model,
             layout=(self.regions, tuple(self._excluded), self.options.order),
             _operator=system.operator,

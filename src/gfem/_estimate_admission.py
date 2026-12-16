@@ -357,13 +357,7 @@ def _check_problem(
         )
     if model.pml is not None and isinstance(problem, (Driven, Eigenmode)):
         # the electrostatic estimator reads the background the solve sees
-        _check_layer(
-            "gfem.refine_mesh",
-            model.pml,
-            type(problem).__name__,
-            field=_only_field(estimators),
-            driven=isinstance(problem, Driven),
-        )
+        _check_layer("gfem.refine_mesh", model.pml, driven=isinstance(problem, Driven))
     if isinstance(problem, Driven) and problem.sweep == "adaptive":
         raise MeshRefinementUnsupportedError(
             "adaptive sweep",
@@ -431,13 +425,15 @@ def _check_sources(subject: str, sources: Iterable[Any], *, field: bool) -> None
     The field estimate reads an incident field's total (and scattered)
     field, a source-free field in the solve domain, and admits it; it
     measures a point dipole's field outside the dipole's source ball. A
-    quantity estimate has no verified identity for either. Every other
-    source is refused (`_refuse_source`).
+    quantity estimate admits an incident field too: its column is read as
+    the field estimate reads it, and its dual has no incident part. Without
+    a layer an incident field needs `Absorbing` faces, which the driven
+    quantity estimates refuse (`_check_driven_quantity`). A quantity
+    estimate has no verified identity for a dipole. Every other source is
+    refused (`_refuse_source`).
     """
     for source in sources:
         if isinstance(source, INCIDENT):
-            if not field:
-                raise _refuse_quantity(subject, "incident field", source)
             continue
         if isinstance(source, DIPOLES):
             if not field:
@@ -446,32 +442,17 @@ def _check_sources(subject: str, sources: Iterable[Any], *, field: bool) -> None
         raise _refuse_source(subject, source)
 
 
-def _refuse_quantity(
-    subject: str, feature: str, source: Any
-) -> MeshRefinementUnsupportedError:
-    """The refusal of a quantity estimate on an incident field's column."""
-    return MeshRefinementUnsupportedError(
-        feature,
-        f"{subject} has no verified quantity estimate for the {feature} "
-        f"{source.name!r}: the quantity identities have no term for its load, "
-        "and the field estimate is the one measured there. Use "
-        "gfem.FieldEstimator().",
-    )
-
-
-def _check_layer(
-    subject: str, pml: Any, problem: str | None, *, field: bool, driven: bool
-) -> None:
+def _check_layer(subject: str, pml: Any, *, driven: bool) -> None:
     """Raise for a layer the estimate has no path for.
 
-    The field estimate of a driven result admits the layer (its stretched
-    fluxes and moduli); a quantity estimate and any eigenmode estimate do not.
-    The eigenmode refusal is chosen by the problem, whatever the estimator: its
-    remedy is not the field estimate.
+    A driven result's estimates admit the layer: the field estimate (its
+    stretched fluxes and moduli) and the quantity estimates (their identity's
+    bilinear form with the stretched tensors). Any eigenmode estimate does
+    not: that refusal is chosen by the problem, whatever the estimator.
     """
-    if field and driven:
+    if driven:
         return
-    raise _pml.refuse_estimate(subject, pml, problem, eigenmode=not driven)
+    raise _pml.refuse_estimate(subject, pml)
 
 
 def _refuse_dipole_quantity(
@@ -1049,8 +1030,6 @@ def _check_estimable(result: Any, estimator: Estimator, model: Model) -> None:
         _check_layer(
             f"gfem.{type(estimator).__name__}",
             model.pml,
-            None,
-            field=isinstance(estimator, FieldEstimator),
             driven=isinstance(result, DrivenResult),
         )
     if isinstance(result, DrivenResult):
