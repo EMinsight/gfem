@@ -1589,12 +1589,6 @@ Refinement cycle
   edge (and their neighbours, so no hanging node remains), and carry the
   design to the new tetrahedra. Cycle 0 is the solve on the input mesh. See {doc}`recipes/mesh-refinement`.
 
-Size field
-  The target edge length at each vertex of a solved mesh, derived from an
-  {term}`error estimate`'s indicators (`gfem.size_field`), so your own mesher
-  builds the next mesh with each element carrying an equal share of the
-  tolerance. See {doc}`recipes/mesh-refinement`.
-
 Error estimator
   A rule that computes, from a result's fields, each tetrahedron's share of
   the error and one {term}`error estimate`: the {term}`field estimator` or
@@ -1647,6 +1641,12 @@ Error estimate
   tolerance of {term}`mesh refinement`. It has no sign or phase and is an
   estimate, not a bound; each {term}`estimate kind` has its own effectivity
   range ({doc}`verification`). See {doc}`recipes/mesh-refinement`.
+
+Size field
+  The target edge length at each vertex of a solved mesh, derived from an
+  {term}`error estimate`'s indicators (`gfem.size_field`), so your own mesher
+  builds the next mesh with each element carrying an equal share of the
+  tolerance. See {doc}`recipes/mesh-refinement`.
 
 Scattered field
   The {term}`total field` minus the {term}`incident field`; it is outgoing at

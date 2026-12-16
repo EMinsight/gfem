@@ -17,8 +17,8 @@ from strip2d import write_strip
 import gfem
 from gfem.refinement import _element_sizes
 
-#: A few operations (squares, sums, powers with exponents of at most 5/4 or
-#: 1/7), each correct to 1.1e-16 relative, so the computed sizes of two
+#: A few operations (squares, sums, powers with exponents of at most (2p+3)/(2p) =
+#: 7/4 and 1/(2p+3)), each correct to 1.1e-16 relative, so the computed sizes of two
 #: arrangements of the same formula agree to a few ulps; 1e-12 leaves 4 orders
 #: of margin on every platform (MKL or not changes only sums of 72 terms).
 RTOL = 1e-12
@@ -293,3 +293,13 @@ def test_a_size_field_is_a_frozen_value(model):
     field = gfem.size_field(_estimate(np.full(n, 0.3)), model, tolerance=0.1)
     with pytest.raises(dataclasses.FrozenInstanceError):
         field.sizes = None  # type: ignore[misc]
+
+
+def test_a_size_field_hashes_and_compares_by_identity(model):
+    n = len(_tets(model))
+    est = _estimate(np.full(n, 0.3))
+    one = gfem.size_field(est, model, tolerance=0.1)
+    two = gfem.size_field(est, model, tolerance=0.1)
+    assert hash(one) == hash(one)  # a generated __hash__ would raise on arrays
+    assert {one: 1}[one] == 1  # usable as a dict key
+    assert one != two

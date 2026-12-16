@@ -1,12 +1,12 @@
 # Adaptive mesh refinement
 
-Get a converged capacitance, S-parameter, resonance, Q, or the value of your
-optimization objective without meshing the whole device finely.
+Get a converged capacitance, S-parameter, resonance, Q or objective value
+without meshing the device finely.
 {py:obj}`gfem.refine_mesh` solves, estimates the error in each tetrahedron,
 subdivides the tetrahedra holding most of it, and solves again until the
 {term}`error estimate` meets a tolerance. It returns a new model on the
-refined mesh, its result and the run's history. Imported physical groups and
-walls are kept.
+refined mesh, its result and its history. Imported physical groups and
+walls stay.
 
 ## Refine a capacitance solve
 
@@ -35,13 +35,15 @@ for cycle in ref.cycles:  # cycle 0 is the imported mesh
 - Each {term}`refinement cycle` solves, estimates, and stops at or below
   `tolerance`; otherwise it splits the tetrahedra holding half the squared
   error.
+- `ref.model` is a new model: use it for later solves.
 - The default {py:obj}`gfem.FieldEstimator` is relative to the field's energy
   norm: `tolerance=1e-2` is a field about 1 % off its value on an infinitely
   fine mesh of the same geometry.
 - On a cap with the estimate above `tolerance`, the loop warns with
   {py:obj}`gfem.MeshRefinementNotConvergedWarning`, `ref.converged` is `False`
   and `ref.stop` names the cause.
-- Driven sweeps and eigenmodes refine on the worst frequency or mode.
+- Uniform driven sweeps and eigenmode problems refine on the worst frequency
+  or mode.
 
 ## Read the estimate
 
@@ -199,10 +201,9 @@ for beta in (2, 4, 8, 16):
     rho = run_stage(optimizer, value_and_grad, STEPS_PER_BETA)
 ```
 
-- **Rebuild the jitted objective**: a closure keeps the model it captured,
-  silently. **Reset the optimizer**: the objective jumps at a new mesh.
-- **Carry your parameters.** A `LayerGrid` keeps its pixels; a density per
-  element goes through `ref.transfer(values, "design")`.
+- **Rebuild the jitted objective**: a closure keeps its captured model. **Reset the optimizer**: the objective jumps at a new mesh.
+- **Carry your parameters.** A `LayerGrid` keeps its pixels; an element
+  density goes through `ref.transfer(values, "design")`.
 - **Shape designs.** Rebuild `gfem.shape.boundary_morph(ref.model, surface,
   where=...)` and map parameters relative to the current ones. A helper left
   on the old mesh raises `ValueError`; a mesh from an old morph is not caught.
@@ -211,8 +212,8 @@ for beta in (2, 4, 8, 16):
 
 ## Remesh for a new design
 
-When your own mesher builds the geometry, {py:obj}`gfem.size_field` turns an
-estimate into the sizes it should use:
+{py:obj}`gfem.size_field` turns an estimate into sizes your mesher reads, for
+the same or nearby geometry:
 
 ```python
 estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
@@ -225,16 +226,17 @@ for option in ("ExtendFromBoundary", "FromPoints", "FromCurvature"):
     gmsh.option.setNumber(f"Mesh.MeshSize{option}", 0)
 ```
 
-Remesh two or three times near corners: each remesh makes elements at most 4
-times smaller or 2 times larger.
+Remesh two or three times near corners: an element's target is at most 4 times
+smaller or 2 times larger than itself.
 
 ## Options
 
-- **`max_tetrahedra`**: set it on every run: 10 cycles can grow the mesh 30 times.
+- **`max_tetrahedra`**: set it on every run; 10 cycles can grow the mesh 10 to
+  30 times.
 - **`tolerance`**: at least 10 times the solve's own
   (`SolverOptions.tolerance`, `eigen_tolerance`), or `ValueError`.
-- **Memory.** Cycles keep every port's field at every frequency: refine on a
-  few, then sweep.
+- **Memory.** Cycles keep every port's field at every frequency: refine on few,
+  then sweep on `ref.model`.
 
 ## Check your results
 
@@ -255,7 +257,7 @@ How gfem checks the estimates against known answers:
   configurations that fall outside them (a lumped port across a loss jump, a
   permittivity law with $-20 < \operatorname{Re} \varepsilon < 0$), are on the
   verification page; mesh those regions finer by hand.
-- **Walls stay.** Facets never move onto a curve, and a {term}`curved mesh`
+- **Walls stay.** Facets never move onto a curve; a {term}`curved mesh`
   keeps its own walls: mesh curved surfaces finer yourself.
 - **Refusals.** `refine_mesh` raises
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an

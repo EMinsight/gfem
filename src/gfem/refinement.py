@@ -24,10 +24,10 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
+import os
 import types
 import warnings
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -1780,7 +1780,7 @@ def _fields(result: Any) -> list:
 _RATIO_LOW, _RATIO_HIGH = 0.25, 2.0
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, eq=False)
 class SizeField:
     r"""The target element size of the next mesh, piecewise linear on a solved mesh.
 
@@ -1821,7 +1821,9 @@ class SizeField:
             axis=1,
         )
 
-    def write(self, path: Any, length_unit: str | None = None) -> None:
+    def write(
+        self, path: str | os.PathLike[str], length_unit: str | None = None
+    ) -> None:
         r"""Write the field as a gmsh ASCII ``.pos`` list view.
 
         One scalar tetrahedron ``SS(x1,y1,z1,...,x4,y4,z4){s1,s2,s3,s4};``
@@ -1830,7 +1832,7 @@ class SizeField:
 
             Merge "size.pos";
             Field[1] = PostView;
-            Field[1].ViewTag = 0;
+            Field[1].ViewTag = 0;  // 0 if this view is the first merged
             Background Field = 1;
             Mesh.MeshSizeExtendFromBoundary = 0;
             Mesh.MeshSizeFromPoints = 0;
@@ -1846,16 +1848,17 @@ class SizeField:
             ValueError: ``length_unit`` is not one of the above.
         """
         rows = self._rows(length_unit)
-        lines = [
-            "SS("
-            + ",".join(f"{r[k]:.12g},{r[4 + k]:.12g},{r[8 + k]:.12g}" for k in range(4))
-            + "){"
-            + ",".join(f"{v:.12g}" for v in r[12:])
-            + "};"
-            for r in rows
-        ]
-        Path(path).write_text(
-            'View "size" {\n' + "\n".join(lines) + "\n};\n", encoding="ascii"
+        # columns x1,y1,z1, ..., x4,y4,z4, then the four sizes
+        order = [4 * axis + k for k in range(4) for axis in range(3)] + [12, 13, 14, 15]
+        number = "%.12g"
+        fmt = "SS(" + ",".join([number] * 12) + "){" + ",".join([number] * 4) + "};"
+        np.savetxt(
+            path,
+            rows[:, order],
+            fmt=fmt,
+            header='View "size" {',
+            footer="};",
+            comments="",
         )
 
     def add_to_gmsh(self, length_unit: str | None = None) -> int:
@@ -1954,8 +1957,9 @@ def size_field(
     equal share of ``tolerance`` in every element (equidistribution). Write
     the result with `SizeField.write` or add it to gmsh with
     `SizeField.add_to_gmsh`, and mesh your geometry with it; gfem never
-    meshes from it. Remesh two or three times at a singularity: each remesh
-    changes an element by at most a factor 4 down and 2 up.
+    meshes from it. Remesh two or three times at a singularity: each
+    element's target is at most 4 times smaller or 2 times larger than the
+    element itself (a limit per element, not a promise about the new mesh).
 
     With the indicators :math:`\eta_K`, :math:`e_K = \eta_K^2`, the estimate's
     ``value`` :math:`v`, the field order :math:`p` of the estimated result and
@@ -1977,10 +1981,13 @@ def size_field(
         r_K = \mathrm{clip}\Big(\Big(\frac{T/N}{e_K}\Big)^{\frac{1}{2p+d}},
         \ \tfrac14,\ 2\Big),
 
-    :math:`r_K = 2` where :math:`e_K = 0`, then clipped to ``min_size`` and
-    ``max_size``. A vertex takes the smallest size of the tetrahedra holding
-    it. With several estimates, each tetrahedron takes the smallest of their
-    sizes. With uniform indicators the size is :math:`h\,(\mathrm{tol}/v)^{s/(2p)}`.
+    :math:`r_K = 2` where :math:`e_K = 0`, then clipped per tetrahedron to
+    ``min_size`` and ``max_size``. A vertex takes the smallest size of the
+    tetrahedra holding it. With several estimates, each tetrahedron takes the
+    smallest of their sizes. With uniform indicators, inside the clamp, the
+    size is :math:`h\,(\mathrm{tol}/v)^{s/(2p)}`. A point outside the solved
+    mesh takes the size of the nearest part of it (gmsh's ``UseClosest``,
+    on by default), so use the field for the same or a nearby geometry.
 
     In gmsh, add the field with `SizeField.add_to_gmsh`, pass it to
     ``gmsh.model.mesh.field.setAsBackgroundMesh`` and set
@@ -2007,7 +2014,8 @@ def size_field(
             mesh is 2D, an indicator or value is not finite, a tolerance or
             size is not a positive number, ``min_size`` exceeds ``max_size``,
             or the tolerances do not match the estimates.
-        TypeError: ``estimate`` is not an `ErrorEstimate`.
+        TypeError: ``estimate`` is not an `ErrorEstimate`, ``model`` is not a
+            `Model`, or a tolerance or size is not a number.
         NonDifferentiableError: A model leaf is a JAX tracer, or the call is
             inside `jax.jit`.
     """
