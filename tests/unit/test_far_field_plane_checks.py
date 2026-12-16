@@ -98,7 +98,9 @@ def test_the_planes_alone_carry_the_gradient_at_fixed_nodes_and_coefficients(fre
     model, result = free
 
     def outputs(t):
-        a = _amplitudes(result, model, gfem.Background([GLASS, AIR], [BELOW + t]))
+        a = _amplitudes(
+            result, model, gfem.Background([GLASS, AIR], interfaces=[BELOW + t])
+        )
         return jnp.concatenate(
             [jnp.real(a), jnp.imag(a), jnp.sum(jnp.abs(a.reshape(-1, 2)) ** 2, 1)]
         )
@@ -132,7 +134,7 @@ def test_a_result_of_a_distributed_solve_refuses_the_planes_gradient(free, monke
     monkeypatch.setattr(Field, "_communicator", property(lambda _self: object()))
 
     def objective(t):
-        stack = gfem.Background([GLASS, AIR], [BELOW + t])
+        stack = gfem.Background([GLASS, AIR], interfaces=[BELOW + t])
         return jnp.abs(_amplitudes(result, model, stack, (UP,))[0])
 
     with pytest.raises(
@@ -157,7 +159,7 @@ def test_a_stack_off_the_mesh_under_traced_planes_raises_the_gfem_error(free):
     # the mesh's air lies under the plane at 0.75 um, where the stack says glass
 
     def objective(t):
-        stack = gfem.Background([GLASS, AIR], [0.75 * UM + t])
+        stack = gfem.Background([GLASS, AIR], interfaces=[0.75 * UM + t])
         return jnp.abs(_amplitudes(result, model, stack, (UP,))[0])
 
     with pytest.raises(ValueError, match=r"region 'air'.*layer 0"):
@@ -168,7 +170,7 @@ def test_a_traced_ground_off_the_wall_raises_the_gfem_error(grounded):
     model, result = grounded
 
     def objective(z):
-        stack = gfem.Background([AIR, AIR], [0.5 * UM], ground=-0.1 * UM + z)
+        stack = gfem.Background([AIR, AIR], interfaces=[0.5 * UM], ground=-0.1 * UM + z)
         return jnp.abs(_amplitudes(result, model, stack, (UP,))[0])
 
     # the PEC wall is at z = 0, 0.1 um above the stack's ground plane
@@ -202,7 +204,7 @@ def test_a_vertical_wall_under_a_traced_ground_is_refused_as_a_wall(walled):
     model, result = walled
 
     def objective(z):
-        stack = gfem.Background([AIR, AIR], [0.5 * UM], ground=-5 * UM + z)
+        stack = gfem.Background([AIR, AIR], interfaces=[0.5 * UM], ground=-5 * UM + z)
         # a direction below the wall (into -x): the trace-time half-space
         # check is for the ground plane only, so the host's refusal of a wall
         # that is not the ground plane is the one the user reads
