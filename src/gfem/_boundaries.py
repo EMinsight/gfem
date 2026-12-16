@@ -307,7 +307,7 @@ class Periodic:
 
 
 #: The attribute names of the thermal boundary values (the pytree leaves).
-THERMAL_VALUES = ("temperature", "coefficient", "ambient", "flux")
+THERMAL_VALUES = ("temperature", "coefficient", "ambient", "flux", "emissivity")
 
 
 def _temperature(value: Any, what: str) -> float:
@@ -332,6 +332,18 @@ def _coefficient(value: Any, what: str) -> float:
     return out
 
 
+def _emissivity(value: Any, what: str) -> float:
+    """An emissivity: a finite host float in (0, 1]."""
+    out = static_float(value, what, "")
+    if not 0 < out <= 1:
+        raise ValueError(
+            f"{what} must be in (0, 1], got {out}: a grey surface emits the "
+            "fraction `emissivity` of a black body's radiation (leave the "
+            "surface without a thermal condition for an insulated one)."
+        )
+    return out
+
+
 def _flux(value: Any, what: str) -> float:
     """A heat flux: a finite host float of any sign."""
     return static_float(value, what, "")
@@ -343,6 +355,7 @@ _THERMAL_CHECKS = {
     "ambient": _temperature,
     "coefficient": _coefficient,
     "flux": _flux,
+    "emissivity": _emissivity,
 }
 
 
@@ -371,7 +384,7 @@ def check_thermal_values(item: Any) -> None:
 
     Raises:
         ValueError: A value is not finite, a temperature is not > 0 K, or a
-            heat transfer coefficient is not > 0.
+            heat transfer coefficient is not > 0 or an emissivity is not in (0, 1].
     """
     owner = type(item).__name__
     for name in THERMAL_VALUES:
@@ -438,6 +451,42 @@ class Convection:
     def __post_init__(self) -> None:
         _surface_name(self.surface, "Convection")
         _set_thermal(self, "Convection")
+
+
+@dataclasses.dataclass(frozen=True)
+class Radiation:
+    r"""Grey-body radiation of an exterior surface, for thermal problems.
+
+    The net heat flux out of the domain is
+    $\epsilon\,\sigma\,(T^4 - T_\infty^4)$, with $\sigma$ the Stefan-Boltzmann
+    constant: the surface radiates to a large enclosure at $T_\infty$ (no view
+    factors between the surfaces of the model). The surface must be exterior
+    to the thermal domain: an interior face has no enclosure.
+
+    A model with a radiation surface solves by Newton on the steady
+    temperature, even with constant conductivities; a `gfem.TransientThermal`
+    refuses it (linearise it as a `gfem.Convection` with the coefficient
+    $4\epsilon\sigma T_\infty^3$). A `Radiation` may share its surface with one
+    `Convection` (both terms apply); where it meets a `FixedTemperature`
+    surface, the fixed value wins on the shared nodes.
+
+    Attributes:
+        surface: The surface region's name.
+        emissivity: The emissivity $\epsilon$, in (0, 1].
+        ambient: The enclosure temperature, absolute, in K (> 0). Both
+            ``emissivity`` and ``ambient`` may be traced by JAX; the rise
+            reads only ``emissivity``.
+    """
+
+    surface: str
+    _: dataclasses.KW_ONLY
+    emissivity: float
+    ambient: float
+    _physics: ClassVar[str] = "thermal"
+
+    def __post_init__(self) -> None:
+        _surface_name(self.surface, "Radiation")
+        _set_thermal(self, "Radiation")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -633,6 +682,7 @@ for _cls in (PEC, PMC, Absorbing, Periodic):
     jax.tree_util.register_static(_cls)
 register_fields(FixedTemperature, ("temperature",))
 register_fields(Convection, ("coefficient", "ambient"))
+register_fields(Radiation, ("emissivity", "ambient"))
 register_fields(HeatFlux, ("flux",))
 jax.tree_util.register_static(Ohmic)
 register_fields(Schottky, ("barrier", "velocity"))
@@ -642,7 +692,7 @@ register_fields(Impedance, ("resistance", "inductance", "capacitance", "fill"))
 
 #: A boundary condition of a model: any one of the classes this union names
 #: (electromagnetic conditions and the thermal `FixedTemperature`,
-#: `Convection` and `HeatFlux`, and the semiconductor contacts `Ohmic`,
+#: `Convection`, `Radiation` and `HeatFlux`, and the semiconductor contacts `Ohmic`,
 #: `Schottky` and `Gate`).
 Boundary = (
     PEC
@@ -653,6 +703,7 @@ Boundary = (
     | Periodic
     | FixedTemperature
     | Convection
+    | Radiation
     | HeatFlux
     | Ohmic
     | Schottky

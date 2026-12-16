@@ -77,6 +77,10 @@ MODEL_ITEMS = {
         {"boundaries": (gfem.Convection("outer", coefficient=10.0, ambient=300.0),)},
         rf"Convection.*{SLAB}",
     ),
+    "radiation": (
+        {"boundaries": (gfem.Radiation("outer", emissivity=0.5, ambient=300.0),)},
+        rf"Radiation.*{SLAB}",
+    ),
     "heat flux": (
         {"boundaries": (gfem.HeatFlux("outer", flux=1.0),)},
         rf"HeatFlux.*{SLAB}",

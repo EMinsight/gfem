@@ -394,14 +394,14 @@ def _heat_sources(heat: Any, owner: str) -> tuple[HeatSource, ...]:
 
 @dataclasses.dataclass(frozen=True, init=False)
 class SteadyThermal:
-    """The steady temperature of a model under heat sources.
+    r"""The steady temperature of a model under heat sources.
 
     Solves -div(k grad T) = q on the thermal domain: every volume of the
     mesh minus those excluded from thermal problems
     (``Model(excluded={"thermal": (...)})``), with k the materials'
     ``thermal_conductivity``. The boundary conditions are the model's
-    `gfem.FixedTemperature`, `gfem.Convection` and `gfem.HeatFlux`; every
-    other exterior surface of the thermal domain is insulated
+    `gfem.FixedTemperature`, `gfem.Convection`, `gfem.Radiation` and
+    `gfem.HeatFlux`; every other exterior surface of the thermal domain is insulated
     (`gfem.Model.default_insulated`), and unnamed interior interfaces are in
     perfect thermal contact. Temperatures are absolute, in kelvin.
 
@@ -424,6 +424,14 @@ class SteadyThermal:
     `gfem.heat_flow` refuses its result. `gfem.ThermalConvergenceError` is
     raised when Newton does not converge, and `gfem.TemperatureRangeWarning`
     when a table law is read outside its table.
+
+    A `gfem.Radiation` surface, whose flux
+    $\epsilon\sigma (T^4 - T_\infty^4)$ is nonlinear in the temperature,
+    makes the problem nonlinear in the same way, constant conductivities
+    included: the same Newton iteration, the same direct-solver requirement and
+    the same gradients (by the emissivity and the enclosure temperature). The
+    rise is again the temperature minus the source-free temperature, and
+    `gfem.heat_flow` refuses such a model.
 
     Example:
         A heater dissipating 10 mW over a substrate held at 293.15 K::
@@ -508,9 +516,9 @@ class ElectroThermal:
     `gfem.joule_heating` and `gfem.SteadyThermal` one after the other). The
     boundary conditions are the model's: the potential is fixed on the
     terminals and the ground (every other conductor surface insulated), the
-    temperature by its `gfem.FixedTemperature`, `gfem.Convection` and
-    `gfem.HeatFlux` conditions. Every conductor must lie in the thermal
-    domain: its Joule heat has to go somewhere.
+    temperature by its `gfem.FixedTemperature`, `gfem.Convection`,
+    `gfem.Radiation` and `gfem.HeatFlux` conditions. Every conductor must lie
+    in the thermal domain: its Joule heat has to go somewhere.
 
     One drive is given, with the rules of `gfem.joule_heating`:
 

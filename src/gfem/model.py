@@ -31,6 +31,7 @@ from gfem._boundaries import (
     Periodic,
     Polarity,
     Port,
+    Radiation,
     Schottky,
     WavePort,
     sheet_of,
@@ -124,6 +125,7 @@ __all__ = [
     "PermittivityFit",
     "PermittivityLaw",
     "Port",
+    "Radiation",
     "Schottky",
     "SheetField",
     "SymmetryPlane",
@@ -142,6 +144,7 @@ _BOUNDARY_TYPES = (
     Periodic,
     FixedTemperature,
     Convection,
+    Radiation,
     HeatFlux,
     Ohmic,
     Schottky,
@@ -291,7 +294,7 @@ class Model:
     are PMC (n x H = 0) for electromagnetic problems; `default_pmc` lists
     them. Each physics solves on its own domain (``excluded=``), and each
     boundary condition is checked against its own physics' domain: thermal
-    conditions (`FixedTemperature`, `Convection`, `HeatFlux`) against the
+    conditions (`FixedTemperature`, `Convection`, `Radiation`, `HeatFlux`) against the
     thermal domain. Exterior surfaces of the thermal domain that no thermal
     condition names are insulated; `default_insulated` lists them.
 
@@ -323,10 +326,11 @@ class Model:
         boundaries: Boundary conditions (`PEC`, `PMC`, `Absorbing`,
             `Conductor`, `Impedance`), periodic pairs (`Periodic`, one to
             three), thermal conditions (`FixedTemperature`, `Convection`,
-            `HeatFlux`) and semiconductor contacts (`Ohmic`, `Schottky`,
+            `Radiation`, `HeatFlux`) and semiconductor contacts (`Ohmic`, `Schottky`,
             `Gate`). At most one condition or port per physics and
             surface, except several wave ports (`WavePort`), one mode each (a
-            shared port surface); an electromagnetic and a thermal condition
+            shared port surface), and one `Radiation` beside one `Convection`
+            (both cool the surface); an electromagnetic and a thermal condition
             may share a surface.
         ports: `LumpedPort`, `WavePort` and `FloquetPort` values; their
             order is the order of the network parameters. Several Floquet
@@ -377,8 +381,8 @@ class Model:
         ValueError: The model is physically inconsistent (a volume without a
             material, a symmetry plane that the device does not respect, two
             conditions of one physics on one surface (except
-            several wave ports, one mode each), an absorbing boundary or a
-            `Convection` on an interior surface, two touching
+            several wave ports, one mode each), an absorbing boundary, a
+            `Convection` or a `Radiation` on an interior surface, two touching
             `FixedTemperature` surfaces with different values, ...), an
             unknown physics key in ``excluded=``, or a `Periodic` pair's
             two meshes do not match under a translation, there are more than
@@ -575,11 +579,13 @@ class Model:
                 if not domain.touches(surface):
                     raise ValueError(_off_domain(what, surface, where))
                 taken.setdefault((physics, surface), []).append(item)
-            if isinstance(item, Convection) and domain.interior(item.surface):
+            if isinstance(item, (Convection, Radiation)) and domain.interior(
+                item.surface
+            ):
                 raise ValueError(
-                    f"Convection on {item.surface!r}: this surface is interior (it "
+                    f"{what} on {item.surface!r}: this surface is interior (it "
                     "has the thermal solve domain on both sides), but a "
-                    "convection boundary must be an exterior surface of the "
+                    f"{what.lower()} boundary must be an exterior surface of the "
                     "thermal solve domain: an interior face has no ambient. Use "
                     "a HeatFlux or a FixedTemperature there, or exclude the "
                     'volume on one side with excluded={"thermal": (...)}.'
@@ -1586,12 +1592,15 @@ def _check_one_per_surface(taken: dict[tuple[str, str], list]) -> None:
     """One condition or port per surface, or only wave or only Floquet ports.
 
     Several wave ports share a port surface; several Floquet ports share a
-    Floquet surface. The mixed-kinds error comes first on every surface,
+    Floquet surface; a `Radiation` and a `Convection` share a thermal surface
+    (both cool it). The mixed-kinds error comes first on every surface,
     then each shared surface's rules.
     """
     for (physics, surface), items in taken.items():
-        shared = all(isinstance(i, WavePort) for i in items) or all(
-            isinstance(i, FloquetPort) for i in items
+        shared = (
+            all(isinstance(i, WavePort) for i in items)
+            or all(isinstance(i, FloquetPort) for i in items)
+            or sorted(type(i).__name__ for i in items) == ["Convection", "Radiation"]
         )
         if len(items) > 1 and not shared:
             raise ValueError(
@@ -1602,7 +1611,7 @@ def _check_one_per_surface(taken: dict[tuple[str, str], list]) -> None:
     for (_, surface), items in taken.items():
         if len(items) > 1 and isinstance(items[0], FloquetPort):
             _check_floquet_surface(surface, items)
-        elif len(items) > 1:
+        elif len(items) > 1 and isinstance(items[0], WavePort):
             _check_shared_port_surface(surface, items)
 
 

@@ -51,6 +51,7 @@ from gfem._boundaries import (
     LumpedPort,
     Ohmic,
     Periodic,
+    Radiation,
     Schottky,
     WavePort,
 )
@@ -1079,6 +1080,7 @@ for _cls in (
     PML,
     FixedTemperature,
     Convection,
+    Radiation,
     HeatFlux,
     # the semiconductor contacts and a mobility law
     Ohmic,

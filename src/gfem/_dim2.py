@@ -23,6 +23,7 @@ from gfem._boundaries import (
     Impedance,
     LumpedPort,
     Periodic,
+    Radiation,
     WavePort,
 )
 from gfem._checks import is_traced
@@ -84,7 +85,7 @@ _ITEMS: tuple[tuple[Callable[[Any], bool], Callable[[Any], str], str], ...] = (
     ),
     (lambda i: isinstance(i, (Conductor, Impedance)), _named, _SHEET),
     (
-        lambda i: isinstance(i, (FixedTemperature, Convection, HeatFlux)),
+        lambda i: isinstance(i, (FixedTemperature, Convection, Radiation, HeatFlux)),
         _named,
         _THERMAL,
     ),
