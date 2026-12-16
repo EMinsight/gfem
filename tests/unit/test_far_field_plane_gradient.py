@@ -182,37 +182,49 @@ def _fourth_order(f, h):
     return (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * h)
 
 
-def _assert_matches(case):
-    """The gradient against the fourth-order difference at ``STEP``, over the gate."""
+def _assert_matches(case, record_property):
+    """The gradient against the fourth-order difference at ``STEP``, over the gate.
+
+    One random combination of the outputs, each at its natural scale: a
+    single backward pass reads every direction and output with probability
+    one, and a wrong plane term in any of them shifts the combination.
+    """
+    j0 = np.asarray(case.outputs(jnp.asarray(0.0)))
+    n = len(case.directions)
+    scale = np.r_[
+        np.full(4 * n, np.abs(j0[: 4 * n]).max()), np.full(n, j0[4 * n :].max())
+    ]
+    weights = jnp.asarray(np.random.default_rng(3).standard_normal(len(j0)) / scale)
 
     def objective(t):
-        return case.outputs(t)
+        return jnp.sum(weights * case.outputs(t))
 
-    gradient = np.asarray(_alone(jax.jacrev(objective), jnp.asarray(0.0)))
-    samples = [
-        np.asarray(_alone(objective, jnp.asarray(k * STEP))) for k in (-2, -1, 1, 2)
-    ]
+    gradient = float(_alone(jax.grad(objective), jnp.asarray(0.0)))
+    samples = [float(_alone(objective, jnp.asarray(k * STEP))) for k in (-2, -1, 1, 2)]
     difference = _fourth_order(samples, STEP)
     # truncation: the objective varies as e^{i k t} with k <= k_s = 2 pi n /
     # lambda, n <= 1.5, so the fourth-order error is about (k h)^4 / 30 =
     # 3e-13 of the derivative at STEP (k h = 2.4e-3). Round-off: the
     # amplitudes are sums of about 1e3 quadrature terms evaluated at fixed
     # coefficients, each with relative error 1.1e-16 and little cancellation,
-    # so one evaluation is off by at most delta = 1e-13 of max |J|; the
+    # so one evaluation is off by at most delta = 1e-13 of the combination's
+    # natural size (the sum of |weights|, each output at scale 1); the
     # weights' magnitudes sum to 18/12, so the difference is off by
-    # 1.5 delta max|J| / h (4e-4 |J| per metre, against a derivative of order
-    # k |J| = 1e7 |J|)
-    allowed = RTOL * np.abs(difference) + 1.5 * 1e-13 * np.max(np.abs(samples)) / STEP
-    error = np.abs(gradient - difference)
-    assert (error < allowed).all(), (gradient, difference, error / allowed)
+    # 1.5 delta |w|_1 / h (4e-4 per metre, against a derivative of order k =
+    # 1e7 per metre)
+    allowed = (
+        RTOL * abs(difference) + 1.5 * 1e-13 * float(jnp.sum(jnp.abs(weights))) / STEP
+    )
+    record_property("relative error", str(abs(gradient - difference) / abs(difference)))
+    assert abs(gradient - difference) < allowed, (gradient, difference)
 
 
-def test_far_field_by_the_film_top_plane_over_a_film_on_glass(film):
-    _assert_matches(film)
+def test_far_field_by_the_film_top_plane_over_a_film_on_glass(film, record_property):
+    _assert_matches(film, record_property)
 
 
-def test_far_field_by_the_ground_plane_over_a_grounded_slab(grounded):
-    _assert_matches(grounded)
+def test_far_field_by_the_ground_plane_over_a_grounded_slab(grounded, record_property):
+    _assert_matches(grounded, record_property)
 
 
 def test_a_rigid_translation_of_the_stack_and_the_mesh_is_a_phase(film):
