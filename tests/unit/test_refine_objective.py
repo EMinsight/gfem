@@ -869,11 +869,13 @@ def test_an_objective_needs_its_tolerance(step):
 
 
 @pytest.mark.usefixtures("no_solve")
-def test_an_objective_on_an_impedance_surface_raises_before_any_solve(step):
+def test_an_objective_beside_a_second_order_absorbing_face_raises_before_any_solve(
+    step,
+):
     model = gfem.Model(
         step.mesh,
         materials=step.materials,
-        boundaries=[*step.boundaries[:1], gfem.Impedance("top", resistance=100.0)],
+        boundaries=[*step.boundaries[:1], gfem.Absorbing("top", order=2)],
         ports=step.ports,
     )
     with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:

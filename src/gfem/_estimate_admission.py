@@ -427,8 +427,8 @@ def _check_sources(subject: str, sources: Iterable[Any], *, field: bool) -> None
     measures a point dipole's field outside the dipole's source ball. A
     quantity estimate admits an incident field too: its column is read as
     the field estimate reads it, and its dual has no incident part. Without
-    a layer an incident field needs `Absorbing` faces, which the driven
-    quantity estimates refuse (`_check_driven_quantity`). A quantity
+    a layer an incident field needs `Absorbing` faces, whose boundary term
+    the driven quantity estimates read (`_check_driven_quantity`). A quantity
     estimate has no verified identity for a dipole. Every other source is
     refused (`_refuse_source`).
     """
@@ -832,9 +832,16 @@ def _check_driven_quantity(model: Model, frequencies: list[float], what: str) ->
         what: The estimate, as the message names it (for example
             ``"QuantityEstimator(s=...)"``).
 
+    An `Impedance` or `Absorbing` surface is admitted where the identity's
+    boundary term has its stand-in (`gfem._engine.estimate._surface_pair`):
+    a first-order absorbing face on an isotropic, non-dispersive material,
+    and an impedance on the solve domain's exterior, of a 3D model
+    (`_unestimated_surface`).
+
     Raises:
         MeshRefinementUnsupportedError: ``feature`` is ``"impedance or
-            absorbing surface"`` (any `Impedance` or `Absorbing` surface),
+            absorbing surface"`` (an `Impedance` or `Absorbing` surface
+            whose boundary term the estimate has no stand-in for),
             ``"lumped port spanning a permeability contrast"`` (the
             tetrahedra beside a `LumpedPort`'s surface differ in mu_r,
             tensors compared whole) or ``"plasmonic permittivity"`` (a law
@@ -843,17 +850,15 @@ def _check_driven_quantity(model: Model, frequencies: list[float], what: str) ->
     remedy = (
         "Refine with gfem.FieldEstimator() and check the quantity by a finer solve."
     )
-    surface = next(
-        (b.surface for b in model.boundaries if isinstance(b, (Impedance, Absorbing))),
-        None,
-    )
-    if surface is not None:
+    unestimated = _unestimated_surface(model)
+    if unestimated is not None:
+        surface, why = unestimated
         raise MeshRefinementUnsupportedError(
             "impedance or absorbing surface",
-            f"{what} has no verified estimate on a driven model with an "
-            f"impedance or absorbing surface ({surface!r}): the current on such "
-            "a surface carries a share of the error that the estimate has no "
-            f"term for. {remedy}",
+            f"{what} has no verified estimate on a driven model with this "
+            f"impedance or absorbing surface ({surface!r}): {why}, so the "
+            "current on it carries a share of the error that the estimate has "
+            f"no term for. {remedy}",
         )
     port = _lumped_port_on_mu_contrast(model)
     if port is not None:
@@ -875,6 +880,67 @@ def _check_driven_quantity(model: Model, frequencies: list[float], what: str) ->
             f"{eps:.3g} at {hertz(f)}. There, metal edges and lumped port edges "
             f"on the metal make the solution itself converge poorly. {remedy}",
         )
+
+
+def _unestimated_surface(model: Model) -> tuple[str, str] | None:
+    """The first `Impedance` or `Absorbing` surface without an estimated term.
+
+    ``(surface, why)``, or ``None`` where every such surface's boundary term
+    is in the estimate: a first-order `Absorbing` face whose tetrahedron is
+    isotropic and has neither a permittivity nor a permeability law (its
+    admittance a scalar the estimate reads), and an `Impedance` with no
+    face inside the solve domain, on a 3D model. Structural: it reads
+    which materials are anisotropic or dispersive, never values.
+    """
+    from gfem._engine import dispersion
+    from gfem._engine.coefficients import anisotropic_elements
+    from gfem._engine.terms import face_owner
+
+    surfaces = [b for b in model.boundaries if isinstance(b, (Impedance, Absorbing))]
+    if not surfaces:
+        return None
+    if model.mesh.dim != 3:
+        return surfaces[0].surface, "the estimate reads its term on 3D meshes only"
+    dispersive = set()
+    for found in (
+        dispersion.absorbing_surfaces(model),
+        dispersion.absorbing_surfaces(
+            model,
+            dispersion.mu_law_regions(model),  # ty: ignore[invalid-argument-type]
+        ),
+    ):
+        for names in found.values():
+            dispersive.update(names)
+    owner = face_owner(model)
+    tensor = anisotropic_elements(model)
+    for b in surfaces:
+        why = _surface_refusal(model, b, dispersive, owner, tensor)
+        if why is not None:
+            return b.surface, why
+    return None
+
+
+def _surface_refusal(
+    model: Model,
+    boundary: Impedance | Absorbing,
+    dispersive: set[str],
+    owner: np.ndarray,
+    tensor: np.ndarray,
+) -> str | None:
+    """Why the estimate lacks ``boundary``'s term, or ``None`` if it reads it."""
+    if isinstance(boundary, Impedance):
+        if model._domain.interior(boundary.surface):  # noqa: SLF001
+            return "it is a sheet inside the solve domain"
+        return None
+    if boundary.order == 2:
+        return "its second-order term is not in the estimate"
+    if boundary.surface in dispersive:
+        return "a dispersive material lies behind it"
+    mesh = model.mesh
+    faces = owner[np.asarray(mesh.triangle_tags) == mesh.region(boundary.surface).tag]
+    if tensor[faces[faces >= 0]].any():
+        return "an anisotropic material lies behind it"
+    return None
 
 
 def _lumped_port_on_mu_contrast(model: Model) -> str | None:

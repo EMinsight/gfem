@@ -3,12 +3,14 @@
 The estimators' residuals know nothing of a line or surface current, so they
 would mark its position spuriously: every estimator and `gfem.refine_mesh`
 refuse a problem with one by name. An incident field is admitted by every
-estimator; without a layer it needs an absorbing face, which refuses the
-quantity estimates by its own rule. A point dipole is admitted by the field
+estimator; without a layer it needs an absorbing face, whose first-order
+term the quantity estimate reads and whose second-order term refuses it by
+its own rule. A point dipole is admitted by the field
 estimator only (outside its source ball). A unit cube of air closed by an
 absorbing face.
 """
 
+import jax.numpy as jnp
 import pml_cases as pc
 import pytest
 
@@ -104,15 +106,20 @@ def test_the_source_is_named_before_the_layer(tmp_path):
     assert caught.value.feature == "line current"
 
 
-def test_a_quantity_estimate_of_an_incident_column_meets_the_absorbing_face(
+def _mean_ez(result, _model):
+    return jnp.real(gfem.region_mean(result.e_field(F, "w"), ["air"])[2])
+
+
+def test_a_quantity_estimate_of_an_incident_column_reads_the_absorbing_face(
     model, results
 ):
-    with pytest.raises(
-        gfem.MeshRefinementUnsupportedError,
-        match=r"impedance or absorbing surface \('outer'\)",
-    ) as caught:
-        gfem.error_estimate(results["incident field"], ESTIMATORS[1], model=model)
-    assert caught.value.feature == "impedance or absorbing surface"
+    estimate = gfem.error_estimate(
+        results["incident field"],
+        gfem.QuantityEstimator(objective=_mean_ez),
+        model=model,
+    )
+    assert estimate.kind == "objective of field means"
+    assert estimate.value > 0
 
 
 def test_the_field_estimate_of_an_incident_column_is_admitted(model, results):
@@ -123,10 +130,18 @@ def test_the_field_estimate_of_an_incident_column_is_admitted(model, results):
     assert estimate.value > 0
 
 
-def test_refine_mesh_refuses_a_quantity_of_an_incident_field_before_any_solve(
-    model, monkeypatch
+def test_refine_mesh_refuses_a_quantity_beside_a_second_order_face_before_any_solve(
+    tmp_path, monkeypatch
 ):
     from gfem import refinement
+
+    path = pc.box(tmp_path / "c.msh", (), cells=2)
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={"air": AIR},
+        boundaries=[gfem.Absorbing("outer", order=2)],
+        background=AIR,
+    )
 
     def no_solve(*_, **__):
         raise AssertionError("solved")
@@ -139,7 +154,7 @@ def test_refine_mesh_refuses_a_quantity_of_an_incident_field_before_any_solve(
         gfem.refine_mesh(
             model,
             gfem.Driven(F, sources=WAVE),
-            estimator=ESTIMATORS[1],
+            estimator=gfem.QuantityEstimator(objective=_mean_ez),
             tolerance=1.0,
         )
     assert caught.value.feature == "impedance or absorbing surface"

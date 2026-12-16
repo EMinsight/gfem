@@ -275,7 +275,10 @@ class QuantityEstimator:
     `gfem.MeshRefinementUnsupportedError` for entries with no verified
     estimate. An S entry and every objective of a driven result raise it
     before any solve on a model with an `gfem.Impedance` or `gfem.Absorbing`
-    surface (``feature`` ``"impedance or absorbing surface"``), with a
+    surface whose boundary term the estimate does not read (a second-order
+    absorbing face, an absorbing face on an anisotropic or dispersive
+    material, an impedance sheet inside the solve domain, a 2D model;
+    ``feature`` ``"impedance or absorbing surface"``), with a
     lumped port whose face borders materials of different ``mu_r``
     (``"lumped port spanning a permeability contrast"``), or with a
     permittivity law at :math:`-20 < \mathrm{Re}\,\varepsilon < 0` at a solve
@@ -656,7 +659,8 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
             type, a result solved at order 1, a quantity entry with no
             verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
-            objective beside an impedance or absorbing surface, a lumped port
+            objective beside an impedance or absorbing surface whose term it
+            does not read, a lumped port
             across a permeability contrast or a permittivity law at
             :math:`-20 < \mathrm{Re}\,\varepsilon < 0`; a plasmon-bound
             mode; see `QuantityEstimator`), or an objective reading what it
@@ -832,7 +836,8 @@ def refine_mesh(
             ``options.order=1`` (the ``"fast"`` preset), a quantity entry with
             no verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
-            objective beside an impedance or absorbing surface, a lumped port
+            objective beside an impedance or absorbing surface whose term it
+            does not read, a lumped port
             across a permeability contrast or a permittivity law at
             :math:`-20 < \mathrm{Re}\,\varepsilon < 0`, all before any solve; a
             plasmon-bound mode on the first estimate, after the first solve;

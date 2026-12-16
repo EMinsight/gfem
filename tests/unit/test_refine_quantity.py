@@ -1141,26 +1141,64 @@ def _admitted(model, problem, estimator=S21):
         gfem.Impedance("side", resistance=100.0),
         gfem.Impedance("side", inductance=1e-9),
         gfem.Absorbing("side"),
-        gfem.Absorbing("side", order=2),
     ],
-    ids=["resistive-impedance", "inductive-impedance", "absorbing", "absorbing-2"],
+    ids=["resistive-impedance", "inductive-impedance", "absorbing"],
+)
+@pytest.mark.usefixtures("reaches_solve")
+def test_an_impedance_or_absorbing_wall_admits_the_s_estimate(step, surface):
+    _admitted(_with(step, boundaries=[*step.boundaries, surface]), gfem.Driven([5e9]))
+
+
+#: A dispersive filling: its Lorentz resonance far above the 5 GHz drive.
+LORENTZ_FILL = gfem.Material(
+    eps_r=gfem.PermittivityLaw(
+        eps_inf=2.0,
+        terms=[gfem.Lorentz(delta_eps=2.0, resonance_frequency=40e9, damping=2e9)],
+    )
+)
+
+
+@pytest.mark.parametrize(
+    ("surface", "fill", "why"),
+    [
+        (gfem.Absorbing("side", order=2), None, "second-order term"),
+        (gfem.Absorbing("side"), gfem.Material(eps_r=(2.0, 2.0, 3.0)), "anisotropic"),
+        (gfem.Absorbing("side"), LORENTZ_FILL, "dispersive"),
+    ],
+    ids=["absorbing-2", "anisotropic", "dispersive"],
 )
 @pytest.mark.usefixtures("no_solve")
-def test_an_impedance_or_absorbing_surface_refuses_the_s_estimate(step, surface):
-    model = _with(step, boundaries=[*step.boundaries, surface])
+def test_an_absorbing_face_the_estimate_cannot_read_refuses_it(
+    step, surface, fill, why
+):
+    materials = step.materials if fill is None else {"dielectric": fill}
+    model = _with(step, materials=materials, boundaries=[*step.boundaries, surface])
     error = _refused(model, gfem.Driven([5e9]))
     assert error.feature == "impedance or absorbing surface"
     assert "'side'" in str(error)
+    assert why in str(error)
 
 
-def test_an_estimate_of_s_by_an_impedance_surface_is_refused(step):
+def test_an_impedance_sheet_inside_the_domain_is_not_read(tmp_path):
+    from gfem._estimate_admission import _unestimated_surface
+
+    sheet = rc.sheet_model(tmp_path, 2)
+    model = _with(sheet, boundaries=[gfem.Impedance("fin", resistance=100.0)])
+    assert _unestimated_surface(model) == (
+        "fin",
+        "it is a sheet inside the solve domain",
+    )
+
+
+def test_an_estimate_of_s_by_an_absorbing_surface_reads_it(step, monkeypatch):
     model = _with(step, boundaries=[*step.boundaries, gfem.Absorbing("side")])
     result = gfem.solve(model, gfem.Driven([5e9], keep_fields=True), options=OPTIONS)
-    with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
-        gfem.error_estimate(result, S21, model=model)
-    assert caught.value.feature == "impedance or absorbing surface"
-    field = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
-    assert field.value > 0  # unclaimed there, not refused
+    estimate = gfem.error_estimate(result, S21, model=model)
+    assert estimate.kind == "s"
+    monkeypatch.setattr(kernels, "_surface_pair", lambda *_, **__: None)
+    volume = gfem.error_estimate(result, S21, model=model)
+    # the face's term is a nonnegative magnitude added to the volume terms
+    assert estimate.value > volume.value > 0
 
 
 @pytest.mark.usefixtures("reaches_solve")
@@ -1713,7 +1751,8 @@ def test_each_track_records_its_mode(cavity):
 
 @pytest.mark.usefixtures("no_solve")
 def test_a_tuple_keeps_each_estimators_driven_refusal(step):
-    model = _with(step, boundaries=[*step.boundaries, gfem.Absorbing("side")])
+    face = gfem.Absorbing("side", order=2)
+    model = _with(step, boundaries=[*step.boundaries, face])
     with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
         gfem.refine_mesh(
             model, gfem.Driven([5e9]), estimator=(S11, S21), options=OPTIONS
