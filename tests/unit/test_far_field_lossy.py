@@ -104,20 +104,50 @@ def test_a_dipole_over_a_lossy_grounded_slab_radiates_its_airy_pattern(lossy_sla
 #: quadrature on both). Measured 2026-12-16, order 2, same mesh: -3.7e-3 (z),
 #: -1.3e-2 (x). Gate 4e-2, 3 x the larger.
 POWER_GATE = 4e-2
-#: The share of the radiated power that reaches space. Measured 0.287 (z) and
-#: 0.817 (x); the rest is absorbed by the slab (guided TM0 mode included).
-#: Gate 0.95: the deficit (>= 18 %) is 14 x the integral's error above.
-SPACE_SHARE = 0.95
 
 
-def test_the_intensity_over_a_lossy_slab_leaves_the_absorbed_power(lossy_slab):
+@pytest.fixture(scope="module")
+def lossless_slab(tmp_path_factory):
+    """The same slab without loss, on the same mesh and dipoles."""
+    model = fsc.grounded_slab_model(
+        tmp_path_factory.mktemp("lossless_slab") / "slab.msh", fsc.SLAB
+    )
+    dipoles = [
+        gfem.ElectricDipole(name, position=SLAB_AT, moment=moment)
+        for name, moment in MOMENTS.items()
+    ]
+    problem = gfem.Driven(fsc.F0, sources=dipoles, keep_fields=True)
+    return model, gfem.solve(model, problem, options=ORDER2)
+
+
+def _space_share(model, result, name, *, theta, phi, weights):
+    r""":math:`\oint U\,d\Omega / P_\mathrm{rad}` of the column."""
+    ff = gfem.far_field(result, name, theta, phi, model=model)
+    total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
+    return total / float(ff.radiated_power[0])
+
+
+#: The lossy slab's share of the power that reaches space, relative to the
+#: lossless slab's on the same mesh, dipole and quadrature: lower by at least
+#: this fraction. Measured 2026-12-16 (order 2, 6 cells per um): lossy 0.287
+#: (z) and 0.817 (x), lossless 0.315 and 0.901, so the deficit is 9.1 % and
+#: 9.3 % (the rest of the radiated power is guided or absorbed). The two
+#: shares carry the same discretization, which largely cancels; the intensity
+#: integral alone is off by up to 1.3e-2 against the closed form (above), so
+#: a gate of 4 % is 3 x that error and 2.3 x below the measured deficit.
+SHARE_DEFICIT = 0.04
+
+
+def test_the_intensity_over_a_lossy_slab_leaves_the_absorbed_power(
+    lossy_slab, lossless_slab
+):
     model, result = lossy_slab
     theta, phi, weights = fsc.split_sphere(16, azimuths=4)
     up = theta[:, 0] < math.pi / 2
     theta, weights = theta[up], weights[up]
     rhat = _basis(theta, phi)[0]
     eta0 = fsc.MU0 * fsc.C0
-    errors, share = {}, {}
+    errors, share, lossless = {}, {}, {}
     for name, moment in MOMENTS.items():
         ff = gfem.far_field(result, name, theta, phi, model=model)
         exact = _airy(rhat, moment)
@@ -125,8 +155,12 @@ def test_the_intensity_over_a_lossy_slab_leaves_the_absorbed_power(lossy_slab):
         total = float(np.sum(np.asarray(ff.intensity[0]) * weights))
         errors[name] = total / closed - 1
         share[name] = total / float(ff.radiated_power[0])
+        lossless[name] = _space_share(
+            *lossless_slab, name, theta=theta, phi=phi, weights=weights
+        )
     assert max(abs(e) for e in errors.values()) < POWER_GATE, errors
-    assert max(share.values()) < SPACE_SHARE, share
+    for name in MOMENTS:
+        assert share[name] < (1 - SHARE_DEFICIT) * lossless[name], (share, lossless)
 
 
 # --- (b) a dipole over a lossy film on glass ----------------------------------------

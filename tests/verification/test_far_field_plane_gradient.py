@@ -188,9 +188,14 @@ def _assert_matches(objective, record_property):
         difference = (8 * (samples[2] - samples[1]) - (samples[3] - samples[0])) / (
             12 * h
         )
-        # each sample off by up to DELTA |J|, the weights' magnitudes sum to
-        # 18/12: the difference's round-off is at most 1.5 DELTA |J| / h
-        allowed = RTOL * np.abs(difference) + 1.5 * DELTA * np.max(np.abs(samples)) / h
+        # each sample off by up to DELTA |J| of its own output, and the
+        # stencil's coefficients (8, -8, -1, 1)/12 have magnitudes summing to
+        # 18/12: the round-off of an output's difference is at most
+        # 1.5 DELTA |J| / h, with |J| the largest sample of that output
+        allowed = (
+            RTOL * np.abs(difference)
+            + 1.5 * DELTA * np.max(np.abs(samples), axis=0) / h
+        )
         error = np.abs(gradient - difference)
         record_property(
             f"worst error over the gate at h={h:.3g}",

@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import pml_cases
 import pytest
+import scipy.constants as const
 from finite_differences import _alone
 
 import gfem
@@ -37,7 +38,21 @@ P = 1e-30
 AT = np.array([0.47, 0.53, 0.71]) * UM
 #: The film's thickness: the difference step is :math:`10^{-3}` of it.
 STEP = 1e-3 * (Z1 - Z0)
-RTOL = 1e-6
+#: The fastest phase the film-top plane enters with, rad/m: the round trip in
+#: the film (index 2), :math:`2 \cdot 2\pi \cdot 2/\lambda`.
+K_MAX = 4 * 2 * math.pi / (const.c / fsc.F0)
+#: The relative truncation of the fourth-order difference at ``STEP``,
+#: :math:`(K h)^4/30` = 5e-11 (:math:`K h` = 6.3e-3).
+TRUNCATION = (K_MAX * STEP) ** 4 / 30
+#: The relative round-off bound of the gradient and of a sample: the amplitude
+#: is a sum over the far-field layer's quadrature points, about 1e3 elements
+#: (a one-cell shell of the 4-cell-per-um box) times at most 50 points (the
+#: degree-8 rule has 46 at order 2, 24 at order 1), so N = 5e4 terms each
+#: with relative error 1.1e-16; the bound N u with no cancellation of the
+#: rounding errors is 5.5e-12 (they add as the square root of N in practice).
+SUM_ROUNDOFF = 5e4 * 1.1e-16
+#: The gate's relative part: both errors with a margin of 10 (5.8e-10).
+RTOL = 10 * (TRUNCATION + SUM_ROUNDOFF)
 #: Directions above and below the stack, off the axis and the horizon.
 UP, DOWN = (1.1, 0.4), (math.pi - 0.9, 0.4)
 
@@ -202,19 +217,15 @@ def _assert_matches(case, record_property):
     gradient = float(_alone(jax.grad(objective), jnp.asarray(0.0)))
     samples = [float(_alone(objective, jnp.asarray(k * STEP))) for k in (-2, -1, 1, 2)]
     difference = _fourth_order(samples, STEP)
-    # truncation: the objective varies as e^{i k t} with k <= k_s = 2 pi n /
-    # lambda, n <= 1.5, so the fourth-order error is about (k h)^4 / 30 =
-    # 3e-13 of the derivative at STEP (k h = 2.4e-3). Round-off: the
-    # amplitudes are sums of about 1e3 quadrature terms evaluated at fixed
-    # coefficients, each with relative error 1.1e-16 and little cancellation,
-    # so one evaluation is off by at most delta = 1e-13 of the combination's
-    # natural size (the sum of |weights|, each output at scale 1); the
-    # weights' magnitudes sum to 18/12, so the difference is off by
-    # 1.5 delta |w|_1 / h (4e-4 per metre, against a derivative of order k =
-    # 1e7 per metre)
-    allowed = (
-        RTOL * abs(difference) + 1.5 * 1e-13 * float(jnp.sum(jnp.abs(weights))) / STEP
-    )
+    # truncation and the gradient's round-off are in RTOL (K_MAX, TRUNCATION,
+    # SUM_ROUNDOFF above). Round-off of the difference: the amplitudes are sums
+    # of about 1e3 quadrature terms at fixed coefficients with little
+    # cancellation, so output i of a sample is off by at most 2 SUM_ROUNDOFF
+    # |J_i| (the factor 2 is |F|^2's doubled relative error) and the
+    # combination by 2 SUM_ROUNDOFF sum_i |w_i J_i|; the stencil's
+    # coefficients (8, -8, -1, 1)/12 have magnitudes summing to 18/12
+    natural = float(np.sum(np.abs(np.asarray(weights) * j0)))
+    allowed = RTOL * abs(difference) + 1.5 * 2 * SUM_ROUNDOFF * natural / STEP
     record_property("relative error", str(abs(gradient - difference) / abs(difference)))
     assert abs(gradient - difference) < allowed, (gradient, difference)
 
@@ -245,7 +256,7 @@ def test_a_rigid_translation_of_the_stack_and_the_mesh_is_a_phase(film):
     t0 = jnp.asarray(0.0)
     f0 = np.asarray(amplitudes(t0))
     n_eff = np.repeat([1.0, 1.5], 2)  # air above, glass below
-    k = 2 * math.pi * fsc.F0 / 299792458.0 * n_eff
+    k = 2 * math.pi * fsc.F0 / const.c * n_eff
     cos = np.repeat([math.cos(d[0]) for d in film.directions], 2)
     expected = 1j * k * cos * f0
     gradient = np.asarray(

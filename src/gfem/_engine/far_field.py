@@ -619,10 +619,11 @@ def _stack_medium(
 ) -> tuple[float, float, np.ndarray | None]:
     """The top layer's ``(eps_r, mu_r)`` and the layer of each layer element.
 
-    Checks that the background's half-spaces are lossless and its planes
-    fixed, matches the mesh (`check_stack`) and that every element of the
-    far-field layer is the stack's layer at its height. Finite layers may be
-    lossy.
+    Checks that the background's half-spaces are lossless. With fixed planes
+    it matches the mesh (`check_stack`) and checks that every element of the
+    far-field layer is the stack's layer at its height; with traced planes it
+    returns no layer map and leaves both checks to the host kernel, which
+    runs them on the planes' values. Finite layers may be lossy.
     """
     last = len(background.layers) - 1
     for index, medium in enumerate(background.layers):
@@ -696,6 +697,11 @@ def _unsupported_wall(found: Ground, z_g: float | None) -> NotImplementedError:
     )
 
 
+def is_horizontal(ground: Ground) -> bool:
+    """Whether the wall's normal is along :math:`z`, to the flatness tolerance."""
+    return abs(abs(ground.normal[2]) - 1.0) <= _FLAT
+
+
 def _stack_ground(
     found: Ground | None, background: Background, nodes: np.ndarray
 ) -> Ground | None:
@@ -720,7 +726,7 @@ def _stack_ground(
             kind="PEC",
         )
     up = np.array([0.0, 0.0, 1.0])
-    horizontal = abs(abs(found.normal @ up) - 1.0) <= _FLAT
+    horizontal = is_horizontal(found)
     if z_g is None:
         if found.kind == "PEC" and horizontal and found.normal @ up > 0:
             raise ValueError(
