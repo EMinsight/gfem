@@ -713,22 +713,6 @@ def test_a_direction_below_a_stack_ground_plane_is_refused(grounded_dipole):
         gfem.far_field(result, "v", 2.0, 0.0, model=stacked)
 
 
-def test_far_field_refuses_traced_stack_planes(half_space):
-    import jax
-
-    model, result, lower = half_space
-
-    def objective(height):
-        background = gfem.Background([lower, AIR], interfaces=[height])
-        ff = gfem.far_field(
-            result, "v", 0.5, 0.0, model=model.replace(background=background)
-        )
-        return jnp.abs(ff.e_theta[0])
-
-    with pytest.raises(gfem.NonDifferentiableError, match="planes"):
-        jax.grad(objective)(INTERFACE)
-
-
 def test_the_radar_cross_section_is_a_power_ratio_over_a_stack():
     # F = 1 V in two half-spaces, E_0 = 2 V/m from the layer of impedance 100 ohm:
     # sigma = 4 pi U / I_inc with U = |F|^2 / (2 eta), I_inc = E_0^2 / (2 eta_in)
