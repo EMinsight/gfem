@@ -23,21 +23,137 @@ below the :math:`10^{-6}` gate; the measured errors are in each test.
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pml_cases as pc
 import pytest
 from finite_differences import RTOL, _alone
-from test_stack_plane_gradient import (  # noqa: F401 - fixtures
-    PROBE_ABOVE,
-    STEP,
-    UM,
-    F,
-    _options,
-    _problem,
-    _stack,
-    film,
-    grounded,
-)
 
 import gfem
+
+UM = 1e-6
+SUB, FILM, AIR = gfem.Material(eps_r=2.25), gfem.Material(eps_r=4.0), gfem.Material()
+PARTICLE = gfem.Material(eps_r=6.0)
+#: The substrate/film and film/air planes, m.
+Z0, Z1 = 0.25 * UM, 0.5 * UM
+#: :math:`10^{-3}` of the film's thickness.
+STEP = 1e-3 * (Z1 - Z0)
+F = pc.F0
+#: From the top, off every axis.
+THETA, PHI = np.pi - 0.5, 0.3
+#: In the air above the particle, one element clear of the layer, off the grid.
+ABOVE = np.array([0.41, 0.57, 0.86]) * UM
+ALL = ("-x", "+x", "-y", "+y", "-z", "+z")
+MATERIALS = {
+    "sub": SUB,
+    "film": FILM,
+    "air": AIR,
+    "pml_sub": SUB,
+    "pml_film": FILM,
+    "pml_air": AIR,
+    "particle": PARTICLE,
+}
+
+
+def _layer(z):
+    return "sub" if z < 0.25 else "film" if z < 0.5 else "air"
+
+
+def _volume(c):
+    if 0.25 < c[0] < 0.75 and 0.25 < c[1] < 0.75 and 0.5 < c[2] < 0.75:
+        return "particle"
+    return _layer(c[2]) if ((c > 0) & (c < 1)).all() else f"pml_{_layer(c[2])}"
+
+
+def _grounded_volume(c):
+    if 0.25 < c[0] < 0.75 and 0.25 < c[1] < 0.75 and 0.5 < c[2] < 0.75:
+        return "particle"
+    inside = ((c[:2] > 0) & (c[:2] < 1)).all() and c[2] < 1
+    return _layer(c[2]) if inside else f"pml_{_layer(c[2])}"
+
+
+def _bottom(c):
+    return "ground" if abs(c[2]) < 1e-9 else ""
+
+
+def _stack(t, *, ground=None):
+    """The stack with its film-top plane, or its ground, moved by ``t``."""
+    if ground is None:
+        return gfem.Background([SUB, FILM, AIR], interfaces=[Z0, Z1 + t])
+    return gfem.Background([SUB, FILM, AIR], interfaces=[Z0, Z1], ground=ground + t)
+
+
+def _hat(z):
+    """1 on the film-top plane and the particle, 0 at the film bottom and z = 1 um."""
+    up = np.clip((z - 0.25) / 0.25, 0, 1) * np.clip((1.0 - z) / 0.25, 0, 1)
+    return np.where((z >= 0.5) & (z <= 0.75), 1.0, up)
+
+
+def _ground_hat(z):
+    """1 on the ground plane, 0 at the substrate's top."""
+    return np.clip(1.0 - z / 0.25, 0, 1)
+
+
+class Case:
+    """A model, its node map's velocity, and the stack moved with it."""
+
+    def __init__(self, mesh, model, hat, stack):
+        self.mesh, self.model, self.stack = mesh, model, stack
+        self.x0 = jnp.asarray(mesh.imported_nodes)
+        velocity = np.zeros(self.x0.shape)
+        velocity[:, 2] = hat(np.asarray(mesh.imported_nodes)[:, 2] / UM)
+        self.velocity = jnp.asarray(velocity)
+
+    def moved(self, t):
+        """The model with the nodes and the stack moved by ``t``."""
+        return self.model.replace(
+            mesh=self.mesh.with_nodes(self.x0 + t * self.velocity),
+            background=self.stack(t),
+        )
+
+
+@pytest.fixture(scope="module")
+def film(tmp_path_factory):
+    path = pc.box(
+        tmp_path_factory.mktemp("film") / "film.msh",
+        ALL,
+        thickness=0.25,
+        cells=8,
+        volume=_volume,
+    )
+    mesh = gfem.Mesh.from_gmsh(path)
+    model = gfem.Model(
+        mesh,
+        materials=MATERIALS,
+        pml=gfem.PML(["pml_sub", "pml_film", "pml_air"]),
+        background=_stack(0.0),
+    )
+    return Case(mesh, model, _hat, _stack)
+
+
+@pytest.fixture(scope="module")
+def grounded(tmp_path_factory):
+    path = pc.box(
+        tmp_path_factory.mktemp("ground") / "ground.msh",
+        (*ALL[:-2], "+z"),
+        thickness=0.25,
+        cells=8,
+        volume=_grounded_volume,
+        surface=_bottom,
+    )
+    mesh = gfem.Mesh.from_gmsh(path)
+    materials = {k: v for k, v in MATERIALS.items() if k in mesh.volumes}
+    model = gfem.Model(
+        mesh,
+        materials=materials,
+        boundaries=[gfem.PEC("ground")],
+        pml=gfem.PML([k for k in materials if k.startswith("pml_")]),
+        background=_stack(0.0, ground=0.0),
+    )
+    return Case(mesh, model, _ground_hat, lambda t: _stack(t, ground=0.0))
+
+
+def _options(order):
+    return gfem.SolverOptions(order=order, linear_solver="direct")
+
 
 pytestmark = pytest.mark.verification
 
@@ -88,10 +204,7 @@ def _dipole_case(case, directions, position, record_property):
     problem = gfem.Driven(F, sources=dipole, keep_fields=True)
 
     def objective(t):
-        model = case.model.replace(
-            mesh=case.mesh.with_nodes(case.x0 + t * case.velocity),
-            background=case.stack(t),
-        )
+        model = case.moved(t)
         result = gfem.solve(model, problem, options=_options(2))
         return _outputs(_amplitudes(result, model, "d", directions))
 
@@ -107,7 +220,7 @@ def test_a_dipole_over_a_film_on_glass_by_the_film_top_plane(request, record_pro
 
 def test_a_dipole_over_a_grounded_slab_by_the_ground_height(request, record_property):
     case = request.getfixturevalue("grounded")
-    _dipole_case(case, (UP, (0.5, 2.0)), PROBE_ABOVE[0], record_property)
+    _dipole_case(case, (UP, (0.5, 2.0)), ABOVE, record_property)
 
 
 @pytest.mark.parametrize("polarization", ["TE", "TM"])
@@ -115,13 +228,11 @@ def test_the_scattered_field_of_a_plane_wave_by_the_film_top_plane(
     request, polarization, record_property
 ):
     case = request.getfixturevalue("film")
-    problem = _problem(polarization)
+    wave = gfem.PlaneWave("w", theta=THETA, phi=PHI, polarization=polarization)
+    problem = gfem.Driven(F, sources=wave, keep_fields=True)
 
     def objective(t):
-        model = case.model.replace(
-            mesh=case.mesh.with_nodes(case.x0 + t * case.velocity),
-            background=_stack(t),
-        )
+        model = case.moved(t)
         result = gfem.solve(model, problem, options=_options(1))
         return _outputs(_amplitudes(result, model, "w", (UP, DOWN)))
 
