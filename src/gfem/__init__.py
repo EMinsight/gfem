@@ -213,8 +213,10 @@ from gfem.refinement import (  # noqa: E402
     MeshRefinement,
     QuantityEstimator,
     RefinementCycle,
+    SizeField,
     error_estimate,
     refine_mesh,
+    size_field,
 )
 from gfem.results import (  # noqa: E402
     DCConductionResult,
@@ -396,6 +398,7 @@ __all__ = [
     "Schottky",
     "SecondHarmonic",
     "SheetField",
+    "SizeField",
     "SkippedPortModeWarning",
     "SolveCacheWarning",
     "SolverOptions",
@@ -485,6 +488,7 @@ __all__ = [
     "second_order_polarization",
     "sfwm",
     "shape",
+    "size_field",
     "solve",
     "spdc",
     "strain",

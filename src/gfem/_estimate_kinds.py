@@ -25,6 +25,7 @@ from gfem._estimate_admission import (
     _check_lossy_q,
     _lossy_elements,
     _undefined_rows,
+    _fields,
     _unsupported_result,
 )
 from gfem._field import unsplit
@@ -142,6 +143,7 @@ def estimate(
         kind=kind,
         values=values,
         indicators=readonly(indicators),
+        _order=int(_fields(result)[0].order),
     )
 
 
@@ -207,6 +209,7 @@ def _packed(
         _sensitivity=objective.sensitivity,
         _modes=modes,
         _defect=defect,
+        _order=int(_fields(call.result)[0].order),
     )
 
 

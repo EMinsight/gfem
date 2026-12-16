@@ -39,8 +39,10 @@ _TRIANGLE6 = 9
 _KINDS = {0: "point", 1: "curve", 2: "surface"}
 
 
-def import_gmsh() -> ModuleType:
+def import_gmsh(caller: str = "gfem.shape.cad_morph") -> ModuleType:
     """Import and return gmsh, with an actionable error when it cannot load.
+
+    ``caller`` names the entry the error message blames.
 
     A missing package raises :class:`ImportError` (a test may skip on it); a
     package whose shared library fails to load raises :class:`OSError`, a
@@ -51,7 +53,7 @@ def import_gmsh() -> ModuleType:
         return importlib.import_module("gmsh")
     except ImportError as exc:
         raise ImportError(
-            "gfem.shape.cad_morph needs gmsh, an optional dependency: "
+            f"{caller} needs gmsh, an optional dependency: "
             "pip install 'gfem[gmsh]'"
         ) from exc
     except OSError as exc:
