@@ -527,6 +527,12 @@ Temperature law
   given as a material's `thermal_conductivity` or `conductivity`. A steady solve
   then iterates to the temperature that its own conductivity sets. See {doc}`recipes/temperature-dependent-properties`.
 
+Radiation boundary
+  An exterior surface that loses $\epsilon\sigma(T^4 - T_\infty^4)$ to an enclosure at $T_\infty$: a {py:obj}`gfem.Radiation`. A model with one solves by Newton in steady problems. See {doc}`recipes/temperature-dependent-properties`.
+
+Thermal contact
+  An interior surface where the temperature jumps by $q R_c$ for the heat flux $q$: a {py:obj}`gfem.ThermalContact` of resistance $R_c$ in m$^2$ K/W. See {doc}`recipes/temperature-dependent-properties`.
+
 Temperature rise
   The temperature minus the {term}`source-free temperature`, in kelvin: the
   part of the temperature linear in the heat sources when every conductivity is

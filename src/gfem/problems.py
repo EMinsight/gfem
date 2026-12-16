@@ -427,7 +427,7 @@ class SteadyThermal:
     when a table law is read outside its table.
 
     A `gfem.Radiation` surface, whose flux
-    $\epsilon\sigma (T^4 - T_\infty^4)$ is nonlinear in the temperature,
+    :math:`\epsilon\sigma (T^4 - T_\infty^4)` is nonlinear in the temperature,
     makes the problem nonlinear in the same way, constant conductivities
     included: the same Newton iteration, the same direct-solver requirement and
     the same gradients (by the emissivity and the enclosure temperature). The
@@ -435,7 +435,7 @@ class SteadyThermal:
     `gfem.heat_flow` refuses such a model.
 
     A `gfem.ThermalContact` on an interior surface puts a thermal resistance
-    in the heat's way: the temperature jumps there by $R_c\,q$. The solve is
+    in the heat's way: the temperature jumps there by :math:`R_c\,q`. The solve is
     Newton as well (a linear problem converges in one step), on a copy of the
     mesh split along the contact, and the temperature and rise are
     discontinuous fields in the ``"l2"`` space, of the solve's order, on the
