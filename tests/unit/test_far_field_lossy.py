@@ -163,7 +163,7 @@ def lossy_film(tmp_path_factory):
     model = gfem.Model(
         gfem.Mesh.from_gmsh(path),
         materials=materials | {f"pml_{k}": v for k, v in materials.items()},
-        pml=gfem.PML([f"pml_{k}" for k in materials]),
+        pml=gfem.PML(tuple(f"pml_{k}" for k in materials)),
         background=FILM_STACK,
     )
     dipoles = [

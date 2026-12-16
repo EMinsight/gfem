@@ -438,7 +438,7 @@ def half_space_far_field(
     interface: float,
     eps: complex | None,
     mu: complex = 1.0,
-    slab: tuple[float, float] | None = None,
+    slab: tuple[complex, float] | None = None,
 ) -> np.ndarray:
     r"""An electric dipole's far field over a half-space or a grounded slab.
 
