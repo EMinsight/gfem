@@ -619,17 +619,27 @@ def _stack_medium(
 ) -> tuple[float, float, np.ndarray | None]:
     """The top layer's ``(eps_r, mu_r)`` and the layer of each layer element.
 
-    Checks that the background is lossless and fixed, matches the mesh
-    (`check_stack`) and that every element of the far-field layer is the
-    stack's layer at its height.
+    Checks that the background's half-spaces are lossless and its planes
+    fixed, matches the mesh (`check_stack`) and that every element of the
+    far-field layer is the stack's layer at its height. Finite layers may be
+    lossy.
     """
+    last = len(background.layers) - 1
     for index, medium in enumerate(background.layers):
+        # a finite layer may absorb; a half-space the far field is read in
+        # (the top one, the bottom one unless a ground plane ends it) may not
+        if index == last:
+            where = "the top half-space"
+        elif index == 0 and background.ground is None:
+            where = "the bottom half-space"
+        else:
+            continue
         if not lossless(medium):
             raise NotImplementedError(
-                f"far_field in a lossy exterior medium (layer {index} of the "
-                f"background stack, {medium!r}) is not computed in this gfem "
-                "version: a lossy medium has no far field. Give a lossless "
-                "background."
+                f"far_field in a lossy exterior medium (layer {index}, {where} "
+                f"of the background stack, {medium!r}) is not computed in this "
+                "gfem version: a lossy half-space has no far field. Give a "
+                "lossless half-space (the finite layers between may be lossy)."
             )
     if traced_planes(background):
         # the planes are values only on the host kernel, which resolves them
@@ -662,9 +672,8 @@ def _stack_medium(
             f"The far-field layer just outside this side holds region "
             f"{region!r}, whose material {material!r} is not the background "
             f"stack's layer {j} (z from {low} to {high} m) where it lies: the "
-            "layer must be the exterior stack, constant, isotropic and "
-            "lossless. Put the side's surface in the background, around every "
-            "scatterer."
+            "layer must be the exterior stack, constant and isotropic. Put "
+            "the side's surface in the background, around every scatterer."
         )
     top = background.layers[-1]
     eps_r = complex(np.asarray(top.eps_r)).real

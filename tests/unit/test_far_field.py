@@ -311,8 +311,17 @@ def test_far_field_refuses_a_lossy_exterior_or_layer(split):
             [gfem.Material(tan_delta=0.1), gfem.Material()], interfaces=[0.5 * fsc.UM]
         )
     )
-    with pytest.raises(NotImplementedError, match=r"lossy exterior.*layer 0"):
+    with pytest.raises(NotImplementedError, match=r"lossy exterior.*layer 0.*bottom"):
         gfem.far_field(result, "d", 0.0, 0.0, model=layered)
+    # the top half-space too; a lossy finite layer is not refused (the
+    # lossy-layer tests solve those)
+    top = model.replace(
+        background=gfem.Background(
+            [gfem.Material(), gfem.Material(tan_delta=0.1)], interfaces=[0.5 * fsc.UM]
+        )
+    )
+    with pytest.raises(NotImplementedError, match=r"lossy exterior.*layer 1.*top"):
+        gfem.far_field(result, "d", 0.0, 0.0, model=top)
 
 
 def test_far_field_refuses_a_layer_that_is_not_the_exterior_medium(split):
