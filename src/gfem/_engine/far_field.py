@@ -64,6 +64,7 @@ from gfem._boundaries import (
     WavePort,
     surfaces_of,
 )
+from gfem._checks import is_traced
 from gfem._engine import power_flow as pf
 from gfem._engine import probe
 from gfem._engine.incident import (
@@ -80,7 +81,6 @@ from gfem._materials import MaterialField
 from gfem._symmetry import is_pec
 from gfem._transfer_matrix import PartialWaves, number
 from gfem._truncation import truncation
-from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -616,7 +616,7 @@ def _stack_medium(
     background: Background,
     regions: np.ndarray,
     varies: np.ndarray,
-) -> tuple[float, float, np.ndarray]:
+) -> tuple[float, float, np.ndarray | None]:
     """The top layer's ``(eps_r, mu_r)`` and the layer of each layer element.
 
     Checks that the background is lossless and fixed, matches the mesh
@@ -632,10 +632,13 @@ def _stack_medium(
                 "background."
             )
     if traced_planes(background):
-        raise NonDifferentiableError(
-            "far_field reads the background stack's planes (the interfaces and "
-            "the ground plane) as fixed numbers: they are traced here. Close "
-            "over their values, or differentiate by the node coordinates."
+        # the planes are values only on the host kernel, which resolves them
+        # (the layer of each element) there
+        top = background.layers[-1]
+        return (
+            complex(np.asarray(top.eps_r)).real,
+            complex(np.asarray(top.mu_r)).real,
+            None,
         )
     check_stack(model, background)
     layers = stack_layers(model, background)
@@ -702,7 +705,7 @@ def _stack_ground(
         if z_g is None:
             return None
         return Ground(
-            point=np.array([0.0, 0.0, float(z_g)]),
+            point=np.array([0.0, 0.0, 0.0 if is_traced(z_g) else float(z_g)]),
             normal=np.array([0.0, 0.0, 1.0]),
             sign=-1,
             kind="PEC",
@@ -718,6 +721,8 @@ def _stack_ground(
                 "Background(ground=z), so that its field meets the wall."
             )
         raise _unsupported_wall(found, None)
+    if is_traced(z_g):  # the host kernel matches it with the wall
+        return found
     extent = float(np.ptp(np.asarray(nodes, float), axis=0).max())
     on_ground = abs(found.point[2] - z_g) <= _FLAT * extent
     if found.kind != "PEC" or not horizontal or found.normal @ up < 0 or not on_ground:
@@ -754,7 +759,7 @@ def check_enclosed(
                     "every source, one element clear of the layer. Choose a side "
                     "holding the dipole."
                 )
-    if incident:
+    if incident and not traced_planes(background):
         active = model._domain.active  # noqa: SLF001
         for region in scatterer_regions(model, background):
             elements = np.zeros(len(tets), bool)

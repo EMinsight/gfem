@@ -12,6 +12,8 @@ the critical angle, with a ground plane, and with a magnetic layer.
 import itertools
 import math
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants as const
@@ -215,3 +217,85 @@ def test_partial_waves_in_air_next_to_a_dense_layer_equal_the_stack_wave(side):
         difference = np.linalg.norm(got[0, :, :, col] / decay[:, None] - ref, axis=-1)
         # both are |t| e^{-a|z|} times a unit vector; same gate as above
         assert (difference / np.linalg.norm(ref, axis=-1) < TIR_RTOL).all()
+
+
+# --- the planes' derivative ---------------------------------------------------------
+
+
+def _heights(background):
+    """The interfaces' heights then the ground's, a vector (m)."""
+    ground = [] if background.ground is None else [background.ground]
+    return np.r_[np.asarray(background.interfaces, float), ground]
+
+
+def _field_of_heights(background, theta, phi, points, layers):
+    """The partial waves' field at fixed points and layers as a function of heights."""
+    count = len(background.interfaces)
+
+    def field(heights):
+        moved = gfem.Background(
+            background.layers,
+            interfaces=heights[:count],
+            ground=None if background.ground is None else heights[count],
+        )
+        waves = StackWave.partial_waves(moved, F, theta, phi, xp=jnp)
+        out = jnp.zeros((len(theta), len(points), 3, 2), complex)
+        for w, j in enumerate(waves.layer):
+            on = layers == j
+            phase = jnp.exp(
+                -1j * (waves.k_vector[:, w, :] @ points[on].T)
+                + waves.phase_shift[:, w, None]
+            )
+            out = out.at[:, on].add(
+                phase[:, :, None, None] * waves.amplitude[:, w, None]
+            )
+        return out
+
+    return field
+
+
+@pytest.mark.parametrize("name", list(STACKS))
+def test_partial_waves_plane_derivative_equals_the_stack_wave_s(name):
+    background, above = STACKS[name]
+    theta = THETA[THETA <= 1.5] if above else THETA
+    phi = PHI[: len(theta)] if above else PHI
+    points = _points(background)
+    layers = gfem._transfer_matrix.layer_index(background, points[:, 2])
+    field = _field_of_heights(background, theta, phi, points, layers)
+    got = np.asarray(jax.jacfwd(field)(jnp.asarray(_heights(background))))
+    worst = 0.0
+    for i, (t, p) in enumerate(zip(theta, phi, strict=True)):
+        for col, jones in enumerate(((1.0, 0.0), (0.0, -1.0))):
+            wave = gfem.PlaneWave(
+                "w", theta=math.pi - t, phi=p + math.pi, polarization=jones
+            )
+            ref = StackWave(background, wave, F).plane_derivative(points)
+            worst = max(
+                worst,
+                np.abs(got[i, :, :, col, :] - ref).max() / np.abs(ref).max(),
+            )
+    # both differentiate the same steps by forward-mode autodiff, one through
+    # a batched solve of the 2n x 2n systems and the other through one
+    # solve each: the forward's bound (cond below ~1e2 times 2.2e-16 times
+    # phases below ~15 rad, 3.3e-13) times a further factor of 10 for the
+    # derivative of the phases and of the solve, 3.3e-12; gate 1e-11
+    assert worst < 1e-11, worst
+
+
+@pytest.mark.parametrize("name", ["half-space", "film on ground"])
+def test_the_jax_partial_waves_keep_the_numpy_forward(name):
+    background, above = STACKS[name]
+    theta = THETA[THETA <= 1.5] if above else THETA
+    phi = PHI[: len(theta)] if above else PHI
+    numpy = StackWave.partial_waves(background, F, theta, phi)
+    traced = StackWave.partial_waves(background, F, theta, phi, xp=jnp)
+    np.testing.assert_array_equal(traced.k_vector, numpy.k_vector)
+    scale = np.abs(numpy.amplitude).max()
+    # the same steps in NumPy and in XLA: only the library solve and the
+    # transcendental functions differ, a few condition numbers of round-off
+    # (cond below ~1e2, 2.2e-16, phases below ~15 rad: 3.3e-13), gate 1e-12
+    assert np.abs(np.asarray(traced.amplitude) - numpy.amplitude).max() < 1e-12 * scale
+    shift = np.abs(numpy.phase_shift).max()
+    assert (
+        np.abs(np.asarray(traced.phase_shift) - numpy.phase_shift).max() < 1e-12 * shift
+    )
