@@ -36,7 +36,7 @@ from scipy.special import sph_harm_y, spherical_jn
 
 from gfem import _curved as curved
 from gfem import _incident
-from gfem._background import Background, lossless, traced_planes
+from gfem._background import Background, lossless
 from gfem._boundaries import PMC, WavePort, surfaces_of
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import refuse_entry
@@ -689,12 +689,6 @@ def _expand(
 
 def _build_layer(fields: list[Field], model: Model, incident: bool) -> Layer:
     """The far-field layer on its default side (the layer touching the truncation)."""
-    if traced_planes(model.background):
-        raise NonDifferentiableError(
-            "multipoles reads the background stack's planes (the interfaces and "
-            "the ground plane) as fixed numbers: they are traced here. Close "
-            "over their values, or differentiate by the node coordinates."
-        )
     concrete = concrete_field(fields[0])
     layer = engine("far_field").exterior_layer(
         concrete,

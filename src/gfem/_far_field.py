@@ -61,6 +61,7 @@ from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
 from gfem._sources import CURRENTS, DIPOLES, INCIDENT, POLARIZATION, PlaneWave
 from gfem._transfer_matrix import GRAZING, StackWave, number
+from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -175,7 +176,15 @@ class FarField:
 
     @property
     def radiation_efficiency(self) -> jax.Array:
-        r""":math:`P_\mathrm{rad} / P_\mathrm{acc}`, ``(n_freq,)``."""
+        r""":math:`P_\mathrm{rad} / P_\mathrm{acc}`, ``(n_freq,)``.
+
+        :math:`P_\mathrm{rad}` is the power leaving the side through every
+        channel, so over a lossy stack the power the stack's layers absorb and
+        the power a layer guides count as radiated: the ratio is the
+        fraction of the accepted power that leaves the side, not the fraction
+        that reaches space (that one is :math:`\oint U\,d\Omega /
+        P_\mathrm{acc}`).
+        """
         accepted, _ = self._driven("radiation efficiency")
         return self.radiated_power / accepted
 
@@ -395,7 +404,16 @@ def far_field(
             differentiable in the node coordinates on one process, and in
             the heights of a layered background's planes (the interfaces and
             the ground plane: build the background from the parameter that
-            moves the mesh nodes, as in `gfem.cross_sections`).
+            moves the mesh nodes, as in `gfem.cross_sections`), on one
+            process: a result of a distributed solve raises for them. A
+            traced ground plane of a single-medium background raises (only a
+            layered background's planes are differentiated). While the planes
+            are traced, the checks that read their values (the stack matches
+            the mesh, each layer element lies in one layer, the wall is the
+            ground plane) run on the host: under `jax.grad` their error is
+            raised as it is (`ValueError` or `NotImplementedError`); under
+            `jax.jit` it reaches the caller wrapped by JAX's runtime error,
+            with the same message.
     """
     from gfem.model import Model
     from gfem.results import DrivenResult
@@ -527,6 +545,18 @@ def _exterior(
         )
 
     layer = resolve(concrete, model, background)
+    if traced_planes(background):
+        if layer.stack is None:
+            raise NonDifferentiableError(
+                "far_field reads the ground plane of a single-medium "
+                "background as a fixed number (the image of the wall is "
+                "placed at the mesh's own face): it is traced here. Close "
+                "over its value, or give a layered background (two layers or "
+                "more), whose ground plane gfem differentiates."
+            )
+        # the kernel holds the layer across calls: it keeps the stack's shape,
+        # not the tracers (the host kernel resolves the planes' values itself)
+        layer = dataclasses.replace(layer, stack=_stripped(layer.stack))
     curved.refuse_tets(
         model.mesh,
         "far_field",
@@ -535,10 +565,34 @@ def _exterior(
     )
     pf = importlib.import_module("gfem._engine.power_flow")
     where = pf.surface_of(concrete, layer.inside, model)
-    # a declared plane is no wall of the device: every direction is allowed
-    if layer.ground is not None:
+    # a declared plane is no wall of the device: every direction is allowed.
+    # A traced ground plane is matched with the wall on the host, which raises
+    # for a wall that is not the ground first: only a horizontal wall is the
+    # ground's candidate here
+    if layer.ground is not None and (
+        not traced_planes(background) or engine("far_field").is_horizontal(layer.ground)
+    ):
         _check_half_space(rhat, layer.ground)
     return layer, where, resolve
+
+
+def _stripped(stack: Background) -> Background:
+    """``stack`` with concrete planes (increasing numbers) in place of traced ones."""
+    interfaces = np.arange(len(stack.interfaces), dtype=float)
+    return Background(
+        stack.layers,
+        interfaces=interfaces,
+        ground=None if stack.ground is None else -1.0,
+    )
+
+
+#: Why the planes' gradient is refused on a result of a distributed solve.
+_PLANES_UNDER_RANKS = (
+    "gfem does not differentiate far_field by the background stack's planes "
+    "on a result of a distributed solve (under MPI ranks) in this version. "
+    "Run the gradient on one process, or keep the planes fixed "
+    "(jax.lax.stop_gradient)"
+)
 
 
 def _incidence_impedance(layer: Layer, source: Any, background: Any) -> float | None:
@@ -628,7 +682,11 @@ def _measure(
             return Role("read", None, "the mesh node coordinates (model.mesh.nodes)")
         if stacked and is_background_kind(kind):
             # the test field's partial waves are functions of the planes
-            return Role("read", None, "the heights of the background stack's planes")
+            return Role(
+                "read",
+                None if field._communicator is None else _PLANES_UNDER_RANKS,  # noqa: SLF001
+                "the heights of the background stack's planes",
+            )
         return _model_role(kind, model, where)
 
     model_def, kinds = model_inputs(model, inputs, roles, model_role)
@@ -661,6 +719,8 @@ class _FarFieldKernel(RoleKernel):
 
     name = "gfem.far_field"
     pieces = frozenset({"coefficients"})
+    # the checks that read traced planes run on the host: their error is the user's
+    surface_errors = True
 
     def __init__(
         self,
@@ -907,7 +967,7 @@ class _FarFieldKernel(RoleKernel):
         # others): the gradient goes to the first wanted
         grad = np.zeros(np.shape(values["nodes"]))
         ct_a = cotangents.get("amplitude")
-        if ct_a is not None and ("coefficients" in wanted or nodes):
+        if ct_a is not None and ("coefficients" in wanted or nodes or planes):
             prb = self._probe(positions, field)
             ev = prb.values(e)[0]
             cv = prb.values(e, curl=True)[0]
