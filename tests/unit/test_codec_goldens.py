@@ -234,6 +234,7 @@ spec(
     {"all": {"thickness": 1e-6}},
 )
 spec(gfem.Convection, {"surface": "top", "coefficient": 10.0, "ambient": 300.0})
+spec(gfem.Radiation, {"surface": "top", "emissivity": 0.5, "ambient": 300.0})
 spec(gfem.FixedTemperature, {"surface": "top", "temperature": 300.0})
 spec(gfem.HeatFlux, {"surface": "top", "flux": 5.0})
 spec(
