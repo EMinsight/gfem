@@ -196,6 +196,7 @@ ENTRIES: dict[str, tuple[str, str | None]] = {
     "element_mean": (ACCEPTED, None),
     "enclosed_by": (ACCEPTED, None),
     "error_estimate": (ACCEPTED, None),
+    "size_field": (ACCEPTED, None),
     "far_field": (GATED, "far_field"),
     "fit_permittivity": (ACCEPTED, None),
     "free_carriers": (ACCEPTED, None),
