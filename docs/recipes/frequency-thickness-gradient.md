@@ -207,7 +207,7 @@ slopes = jax.vmap(jax.grad(phase))(jnp.linspace(0.0, 2e-6, 9))
   sweep, a 2D model, a Bloch wave vector or fixed angle, a Floquet port, an
   incident source, port waves read by reciprocity (`source_fields=False`) and
   MPI ranks: close over the frequency instead.
-- A gradient by a stack plane covers `PlaneWave` columns; an
+- A gradient by a stack plane covers `PlaneWave` columns and `far_field`; an
   {py:obj}`gfem.IncidentField` raises, and so do MPI ranks.
 - The PML stretch is held at its reference frequency, not differentiated. A
   wave port's mode follows the frequency: its propagation constant and field

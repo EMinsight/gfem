@@ -424,7 +424,8 @@ to the model origin wherever it lies in the stack. $U$, gain and directivity
 use $\eta_j$. `rcs` is $4\pi U/I$ with $I = |E_0|^2/(2\eta)$ in the layer the
 plane wave comes from. The radiated power includes power guided along the
 layers, so the directivity integrates to $4\pi P_\text{sp}/P_\text{rad}$,
-$P_\text{sp} = \oint U\,d\Omega$.
+$P_\text{sp} = \oint U\,d\Omega$. Over a lossy stack $P_\text{rad}$ also
+counts the power the layers absorb, so $\oint U\,d\Omega \le P_\text{rad}$.
 
 ## Multipoles
 

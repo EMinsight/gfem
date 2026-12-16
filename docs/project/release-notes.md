@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Lossy stacks in far fields.** `gfem.far_field` accepts lossy finite layers between lossless half-spaces, with `radiated_power` holding the stack's absorption, and differentiates by the stack's plane heights ({doc}`../recipes/far-field-over-a-stack`).
 - **Size fields for your mesher.** `gfem.size_field` turns an error estimate into a `gfem.SizeField`, written as a gmsh `.pos` file or added to a gmsh session, so a remesh puts the elements where the error is ({doc}`../recipes/mesh-refinement`).
 - **Wave port modes in S estimates.** S estimates and objectives of S now add the error of each wave port's propagation constant, estimated on the port's 2D mesh, through its offset; `refine_mesh` refines the port faces for it ({py:obj}`gfem.QuantityEstimator`).
 - **Junctions on 2D line ports.** `gfem.junction_coupling` takes the Ez or the Hz modes of a line port, straight or bent, and differentiates in the radius, the materials (`mu_r` included) and under `jax.jit` ({doc}`../recipes/waveguide-bends`).
