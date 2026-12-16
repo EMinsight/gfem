@@ -496,7 +496,7 @@ class Radiation:
         emissivity: The emissivity $\epsilon$, in (0, 1].
         ambient: The enclosure temperature, absolute, in K (> 0). Both
             ``emissivity`` and ``ambient`` may be traced by JAX; the rise
-            reads only ``emissivity``.
+            depends on both (it is nonlinear in the heat sources).
     """
 
     surface: str

@@ -217,7 +217,11 @@ def _crack(  # noqa: PLR0915
             out[:, c] += rank[element, loc]
         return out
 
-    owner = np.where(nb[:, 0] >= 0, nb[:, 0], nb[:, 1])
+    # A surface row takes the node copies of a neighbour in the thermal domain:
+    # at a contact's rim the crack also gives the excluded side its own copy, and
+    # a condition on the interface with the excluded region must not land there.
+    first = (nb[:, 0] >= 0) & active[np.maximum(nb[:, 0], 0)]
+    owner = np.where(first, nb[:, 0], np.where(nb[:, 1] >= 0, nb[:, 1], nb[:, 0]))
     new_tris = offset[tris].copy()
     has = owner >= 0
     new_tris[has] = through(owner[has], tris[has])

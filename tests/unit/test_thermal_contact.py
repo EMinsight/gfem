@@ -820,3 +820,121 @@ def test_a_contact_resistance_is_a_kind_apart_from_an_impedance_resistance(slab)
     ohms = [*path, jax.tree_util.GetAttrKey("resistance")]
     assert input_kind(contact, "model", model) == ("boundary", 0, "contact_resistance")
     assert input_kind(ohms, "model", model) == ("boundary", 1, "resistance")
+
+
+# --- a contact reaching an active-excluded interface ------------------------------
+
+#: A 4 x 4 x 8 cell box: ``air`` (excluded) on x < 0.5, the two layers on x > 0.5,
+#: ``wall`` the interface at x = 0.5 where the contact's rim ends.
+_RIM_EDGES = (np.linspace(0, 1, 5), np.linspace(0, 1, 5), np.linspace(0, 2, 9))
+_EPS = 1e-9
+
+
+def _rim_surface(c):
+    if abs(c[0] - 0.5) < _EPS:
+        return "wall"
+    if c[0] < 0.5:
+        return "outer"
+    for name, z in (("bottom", 0.0), ("top", 2.0), ("lower__upper", 1.0)):
+        if abs(c[2] - z) < _EPS:
+            return name
+    return "side"
+
+
+def _rim_mesh(path, *, carved, flip):
+    def volume(c):
+        if c[0] < 0.5:
+            return None if carved else "air"
+        return "upper" if c[2] > 1 else "lower"
+
+    build = sm.carve if carved else sm.structured
+    nodes, tets, names, tris, tri_names = build(_RIM_EDGES, volume, _rim_surface)
+    if flip:
+        # reverse the winding of the wall triangles: which side the mesh lists
+        # first for them changes, the geometry does not
+        on_wall = np.array([n == "wall" for n in tri_names])
+        tris = tris.copy()
+        tris[on_wall] = tris[on_wall][:, [0, 2, 1]]
+    return _mesh(path, (nodes, tets, names, tris, tri_names))
+
+
+def _rim_model(mesh, wall, *, excluded):
+    materials = {
+        "lower": gfem.Material(eps_r=1.0, thermal_conductivity=K1),
+        "upper": gfem.Material(eps_r=1.0, thermal_conductivity=K2),
+    }
+    if excluded:
+        materials["air"] = gfem.Material(eps_r=1.0)
+    return gfem.Model(
+        mesh,
+        materials=materials,
+        boundaries=[
+            gfem.FixedTemperature("bottom", temperature=T0),
+            wall,
+            gfem.HeatFlux("top", flux=FLUX),
+            gfem.ThermalContact("lower__upper", resistance=RC),
+        ],
+        **({"excluded": {"thermal": ("air",)}} if excluded else {}),
+    )
+
+
+RIM_WALLS = {
+    "fixed": gfem.FixedTemperature("wall", temperature=T0),
+    "convection": gfem.Convection("wall", coefficient=50.0, ambient=T0),
+    "flux": gfem.HeatFlux("wall", flux=300.0),
+}
+
+
+@pytest.mark.parametrize("flip", [False, True], ids=["wound", "reversed"])
+@pytest.mark.parametrize("wall", list(RIM_WALLS))
+def test_a_condition_on_the_active_excluded_interface_at_the_rim_is_the_carved_problem(
+    tmp_path, wall, flip
+):
+    # The excluded mesh and the mesh with ``air`` cut away are the same discrete
+    # problem, so the direct solves differ by kappa eps of the free operator
+    # relative to the field scale. Order 1 on 4 x 4 x 8 cells has kappa well
+    # below 1e4 (the slab's is 5e2), so below 1e4 * 2.2e-16 = 2e-12; the gate is
+    # rtol 1e-10. Both solves ran the same operations in the same order: the
+    # measured difference is 0 K at these points. A condition landing on the
+    # excluded copy of a rim node moves the field by 3 K instead.
+    full = _rim_mesh(tmp_path / "full.msh", carved=False, flip=flip)
+    cut = _rim_mesh(tmp_path / "cut.msh", carved=True, flip=flip)
+    a = gfem.solve(
+        _rim_model(full, RIM_WALLS[wall], excluded=True),
+        gfem.SteadyThermal(),
+        options=DIRECT,
+    )
+    b = gfem.solve(
+        _rim_model(cut, RIM_WALLS[wall], excluded=False),
+        gfem.SteadyThermal(),
+        options=DIRECT,
+    )
+    z = np.array([0.3, 0.999, 1.001, 1.5, 1.9])
+    for x in (0.51, 0.55, 0.75):
+        p = np.stack([np.full_like(z, x), np.full_like(z, 0.5), z], 1)
+        got, want = np.asarray(a.temperature.at(p)), np.asarray(b.temperature.at(p))
+        assert np.abs(got - want).max() <= 1e-10 * np.abs(want).max()
+
+
+# --- a curved mesh has no contact path ---------------------------------------------
+
+
+def test_a_contact_on_a_curved_mesh_is_refused():
+    from pathlib import Path
+
+    curved = gfem.Mesh.from_gmsh(
+        Path(__file__).parent / "data" / "cell_order2.msh", length_unit="m"
+    )
+    assert curved.curved
+    model = gfem.Model(
+        curved,
+        materials={
+            r: gfem.Material(eps_r=1.0, thermal_conductivity=K1) for r in curved.volumes
+        },
+        boundaries=[
+            gfem.FixedTemperature("xlo", temperature=T0),
+            gfem.ThermalContact("wall", resistance=RC),
+        ],
+    )
+    with pytest.raises(gfem.CurvedMeshUnsupportedError, match="ThermalContact"):
+        gfem.solve(model, gfem.SteadyThermal(), options=DIRECT)
