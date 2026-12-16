@@ -142,7 +142,7 @@ def film(tmp_path_factory):
     model = gfem.Model(
         gfem.Mesh.from_gmsh(path),
         materials=materials,
-        pml=gfem.PML(["pml_sub", "pml_film", "pml_air"]),
+        pml=gfem.PML(("pml_sub", "pml_film", "pml_air")),
         background=_film_stack(0.0),
     )
     return Case(model, _hat, _film_stack, (UP, DOWN))
@@ -172,7 +172,7 @@ def grounded(tmp_path_factory):
         mesh,
         materials=materials,
         boundaries=[gfem.PEC("ground")],
-        pml=gfem.PML([k for k in materials if k.startswith("pml_")]),
+        pml=gfem.PML(tuple(k for k in materials if k.startswith("pml_"))),
         background=_ground_stack(0.0),
     )
     return Case(model, _ground_hat, _ground_stack, (UP, (0.5, 2.0)))

@@ -601,7 +601,7 @@ def _measure(
     where: Surface,
     basis: tuple[np.ndarray, ...],
     *,
-    resolve: Callable[..., Layer],
+    resolve: Callable[..., Layer] | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """``(amplitude (n_dir, 2), radiated power)`` of one field."""
     inputs: dict[str, Any] = {}
