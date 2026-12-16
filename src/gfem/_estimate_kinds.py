@@ -23,9 +23,9 @@ from gfem._dual_supply import DualNeed, DualSupply, _adjoint_ports, _needs_adjoi
 from gfem._estimate_admission import (
     _check_lossy_mode,
     _check_lossy_q,
+    _fields,
     _lossy_elements,
     _undefined_rows,
-    _fields,
     _unsupported_result,
 )
 from gfem._field import unsplit

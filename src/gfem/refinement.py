@@ -27,6 +27,7 @@ import logging
 import types
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -1813,7 +1814,10 @@ class SizeField:
         scale = LENGTH_UNITS[unit]
         xyz = self.nodes[self.tetrahedra] / scale
         return np.concatenate(
-            [xyz.transpose(0, 2, 1).reshape(-1, 12), self.sizes[self.tetrahedra] / scale],
+            [
+                xyz.transpose(0, 2, 1).reshape(-1, 12),
+                self.sizes[self.tetrahedra] / scale,
+            ],
             axis=1,
         )
 
@@ -1850,8 +1854,9 @@ class SizeField:
             + "};"
             for r in rows
         ]
-        with open(path, "w", encoding="ascii") as file:
-            file.write('View "size" {\n' + "\n".join(lines) + "\n};\n")
+        Path(path).write_text(
+            'View "size" {\n' + "\n".join(lines) + "\n};\n", encoding="ascii"
+        )
 
     def add_to_gmsh(self, length_unit: str | None = None) -> int:
         r"""Add the field to the current gmsh session and return its field tag.
@@ -1886,7 +1891,9 @@ class SizeField:
         return int(field)
 
 
-def _element_sizes(estimate: ErrorEstimate, tolerance: float, edge: np.ndarray) -> np.ndarray:
+def _element_sizes(
+    estimate: ErrorEstimate, tolerance: float, edge: np.ndarray
+) -> np.ndarray:
     """One estimate's target size per tetrahedron (the rule of `size_field`)."""
     indicators = np.asarray(estimate.indicators, float)
     value = float(estimate.value)
@@ -1910,6 +1917,27 @@ def _element_sizes(estimate: ErrorEstimate, tolerance: float, edge: np.ndarray) 
     ratio = np.full(len(squared), _RATIO_HIGH)
     ratio[positive] = ((target / count) / squared[positive]) ** (1 / (2 * order + dim))
     return edge * np.clip(ratio, _RATIO_LOW, _RATIO_HIGH)
+
+
+def _check_sizes(
+    tolerances: Any, min_size: float | None, max_size: float | None
+) -> None:
+    """Raise on a tolerance or size that is not a positive number, or on min > max."""
+    import math
+
+    named = [("tolerance", t) for t in tolerances]
+    named += [
+        (n, v)
+        for n, v in (("min_size", min_size), ("max_size", max_size))
+        if v is not None
+    ]
+    for name, value in named:
+        if isinstance(value, bool) or not isinstance(value, (int, float, np.floating)):
+            raise TypeError(f"{name} must be a number, got {value!r}.")
+        if not (math.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be a positive number, got {value!r}.")
+    if min_size is not None and max_size is not None and min_size > max_size:
+        raise ValueError(f"min_size {min_size:g} exceeds max_size {max_size:g}.")
 
 
 def size_field(
@@ -1983,8 +2011,6 @@ def size_field(
         NonDifferentiableError: A model leaf is a JAX tracer, or the call is
             inside `jax.jit`.
     """
-    import math
-
     from gfem._estimate_admission import _check_untraced
 
     if not isinstance(model, Model):
@@ -2001,24 +2027,16 @@ def size_field(
             "in this version of gfem."
         )
     _check_untraced("size_field", model)
-    tolerances = tolerance if isinstance(tolerance, (tuple, list)) else None
-    if tolerances is None:
+    if isinstance(tolerance, (tuple, list)):
+        if len(tolerance) != len(estimates) or not isinstance(estimate, (tuple, list)):
+            raise ValueError(
+                f"tolerance has {len(tolerance)} entries for {len(estimates)} "
+                "estimate(s): give one each, or one number for all."
+            )
+        tolerances: tuple[Any, ...] = tuple(tolerance)
+    else:
         tolerances = (tolerance,) * len(estimates)
-    elif len(tolerances) != len(estimates) or not isinstance(estimate, (tuple, list)):
-        raise ValueError(
-            f"tolerance has {len(tolerances)} entries for {len(estimates)} "
-            "estimate(s): give one each, or one number for all."
-        )
-    for name, value in (
-        *[("tolerance", t) for t in tolerances],
-        *[(n, v) for n, v in (("min_size", min_size), ("max_size", max_size)) if v is not None],
-    ):
-        if isinstance(value, bool) or not isinstance(value, (int, float, np.floating)):
-            raise TypeError(f"{name} must be a number, got {value!r}.")
-        if not (math.isfinite(value) and value > 0):
-            raise ValueError(f"{name} must be a positive number, got {value!r}.")
-    if min_size is not None and max_size is not None and min_size > max_size:
-        raise ValueError(f"min_size {min_size:g} exceeds max_size {max_size:g}.")
+    _check_sizes(tolerances, min_size, max_size)
     mesh = model.mesh
     tets = np.asarray(mesh.tetrahedra)[:, :4]
     nodes = np.asarray(mesh.nodes, float)
@@ -2030,16 +2048,22 @@ def size_field(
                 "estimate was taken on."
             )
     corners = nodes[tets]
-    volume = np.abs(
-        np.einsum(
-            "ij,ij->i",
-            np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
-            corners[:, 3] - corners[:, 0],
+    volume = (
+        np.abs(
+            np.einsum(
+                "ij,ij->i",
+                np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+                corners[:, 3] - corners[:, 0],
+            )
         )
-    ) / 6.0
+        / 6.0
+    )
     edge = (6.0 * np.sqrt(2.0) * volume) ** (1.0 / 3.0)
     sizes = np.min(
-        [_element_sizes(e, float(t), edge) for e, t in zip(estimates, tolerances, strict=True)],
+        [
+            _element_sizes(e, float(t), edge)
+            for e, t in zip(estimates, tolerances, strict=True)
+        ],
         axis=0,
     )
     if min_size is not None or max_size is not None:

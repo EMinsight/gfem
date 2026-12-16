@@ -5,8 +5,8 @@ optimization objective without meshing the whole device finely.
 {py:obj}`gfem.refine_mesh` solves, estimates the error in each tetrahedron,
 subdivides the tetrahedra holding most of it, and solves again until the
 {term}`error estimate` meets a tolerance. It returns a new model on the
-refined mesh, its result and the history of the run. Imported physical groups
-and walls are kept: gfem only subdivides them.
+refined mesh, its result and the run's history. Imported physical groups and
+walls are kept.
 
 ## Refine a capacitance solve
 
@@ -34,16 +34,14 @@ for cycle in ref.cycles:  # cycle 0 is the imported mesh
 
 - Each {term}`refinement cycle` solves, estimates, and stops at or below
   `tolerance`; otherwise it splits the tetrahedra holding half the squared
-  error and carries the model's design over.
+  error.
 - The default {py:obj}`gfem.FieldEstimator` is relative to the field's energy
   norm: `tolerance=1e-2` is a field about 1 % off its value on an infinitely
   fine mesh of the same geometry.
-- `ref.model` is a new model: use it for any later solve.
 - On a cap with the estimate above `tolerance`, the loop warns with
   {py:obj}`gfem.MeshRefinementNotConvergedWarning`, `ref.converged` is `False`
   and `ref.stop` names the cause.
-- Uniform driven sweeps and eigenmode problems refine on the worst frequency
-  or mode.
+- Driven sweeps and eigenmodes refine on the worst frequency or mode.
 
 ## Read the estimate
 
@@ -57,8 +55,7 @@ estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
 estimate.value, estimate.indicators  # relative energy error, per tetrahedron
 ```
 
-A driven result needs `keep_fields=True`. `ref.estimate.kind` names what was
-estimated.
+A driven result needs `keep_fields=True`.
 
 ## Refine for one quantity
 
@@ -134,9 +131,9 @@ ref.cycles[-1].value  # loss on the last mesh
   {py:obj}`gfem.region_mean`. Anything else raises
   {py:obj}`gfem.MeshRefinementUnsupportedError`, whose `feature` names it;
   `Field.at` has no estimate ({doc}`measurements`).
-- **Tolerance in your units.** `tolerance=` is required and absolute.
+- **Tolerance.** Required, absolute, in your units.
 - **Modes.** `J` sees the first mesh's mode order; `RefinementCycle.modes`
-  maps it to each mesh's.
+  maps it.
 
 ## Refine for several quantities
 
@@ -212,14 +209,32 @@ for beta in (2, 4, 8, 16):
 - Never call `refine_mesh` inside the objective: it raises
   {py:obj}`gfem.NonDifferentiableError`. Refine once more on the final design.
 
+## Remesh for a new design
+
+When your own mesher builds the geometry, {py:obj}`gfem.size_field` turns an
+estimate into the sizes it should use:
+
+```python
+estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
+sizes = gfem.size_field(estimate, model, tolerance=1e-2)  # or sizes.write("size.pos")
+
+# in the build, before gmsh.model.mesh.generate(3):
+field = sizes.add_to_gmsh()
+gmsh.model.mesh.field.setAsBackgroundMesh(field)
+for option in ("ExtendFromBoundary", "FromPoints", "FromCurvature"):
+    gmsh.option.setNumber(f"Mesh.MeshSize{option}", 0)
+```
+
+Remesh two or three times near corners: each remesh makes elements at most 4
+times smaller or 2 times larger.
+
 ## Options
 
-- **`max_tetrahedra`**: set it on every run; 10 cycles can grow the mesh 10 to
-  30 times.
+- **`max_tetrahedra`**: set it on every run: 10 cycles can grow the mesh 30 times.
 - **`tolerance`**: at least 10 times the solve's own
   (`SolverOptions.tolerance`, `eigen_tolerance`), or `ValueError`.
 - **Memory.** Cycles keep every port's field at every frequency: refine on a
-  few, then sweep on `ref.model`.
+  few, then sweep.
 
 ## Check your results
 
@@ -241,7 +256,7 @@ How gfem checks the estimates against known answers:
   permittivity law with $-20 < \operatorname{Re} \varepsilon < 0$), are on the
   verification page; mesh those regions finer by hand.
 - **Walls stay.** Facets never move onto a curve, and a {term}`curved mesh`
-  keeps its own quadratic walls: mesh curved surfaces finer in your mesher.
+  keeps its own walls: mesh curved surfaces finer yourself.
 - **Refusals.** `refine_mesh` raises
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an
   adaptive sweep, a port mode, a thermal problem, an eigenmode with a
@@ -257,5 +272,5 @@ How gfem checks the estimates against known answers:
 {py:obj}`gfem.refine_mesh`, {py:obj}`gfem.error_estimate`,
 {py:obj}`gfem.FieldEstimator`, {py:obj}`gfem.QuantityEstimator`,
 {py:obj}`gfem.MeshRefinement`, {py:obj}`gfem.RefinementCycle`,
-{py:obj}`gfem.region_mean`, {doc}`measurements`, {doc}`remesh-and-restart`,
+{py:obj}`gfem.size_field`, {py:obj}`gfem.region_mean`, {doc}`measurements`, {doc}`remesh-and-restart`,
 {doc}`robust-optimization`, {doc}`frequency-sweep`.

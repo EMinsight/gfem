@@ -53,8 +53,7 @@ def import_gmsh(caller: str = "gfem.shape.cad_morph") -> ModuleType:
         return importlib.import_module("gmsh")
     except ImportError as exc:
         raise ImportError(
-            f"{caller} needs gmsh, an optional dependency: "
-            "pip install 'gfem[gmsh]'"
+            f"{caller} needs gmsh, an optional dependency: pip install 'gfem[gmsh]'"
         ) from exc
     except OSError as exc:
         raise OSError(

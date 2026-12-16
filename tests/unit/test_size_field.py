@@ -1,4 +1,4 @@
-"""`gfem.size_field`: the equidistributing rule, its clamps, its refusals, the .pos file.
+"""`gfem.size_field`: the equidistributing rule, clamps, refusals and the .pos file.
 
 Every check reads the field of the square coax at n = 2 (72 tetrahedra, built
 without gmsh). The rule is checked on synthetic indicators (a closed form), the
@@ -32,7 +32,7 @@ def model(tmp_path_factory):
     return rc.coax_model(tmp_path_factory.mktemp("coax"), 2)
 
 
-def _estimate(model, indicators, *, kind="field", value=1.0, order=2):
+def _estimate(indicators, *, kind="field", value=1.0, order=2):
     return gfem.ErrorEstimate(
         estimator=FIELD if kind == "field" else CAPACITANCE,
         kind=kind,
@@ -62,7 +62,7 @@ def test_uniform_indicators_give_h_times_tolerance_ratio_to_s_over_2p(
     value, tol = 1.0, 0.5 ** (2 * order / s)  # the ratio is 0.5, inside [1/4, 2]
     ratio = (tol / value) ** (s / (2 * order))
     assert 0.25 < ratio < 2
-    est = _estimate(model, np.full(n, 0.3), kind=kind, value=value, order=order)
+    est = _estimate(np.full(n, 0.3), kind=kind, value=value, order=order)
     sizes = _element_sizes(est, tol, _edges(model))
     np.testing.assert_allclose(sizes, _edges(model) * ratio, rtol=RTOL)
 
@@ -74,11 +74,12 @@ def test_the_predicted_count_is_the_sum_of_inverse_cubed_ratios(model):
     n, p = len(_tets(model)), 2
     rng = np.random.default_rng(3)
     indicators = rng.uniform(1.0, 1.5, n)
-    est = _estimate(model, indicators, kind="capacitance", value=1.0, order=p)
+    est = _estimate(indicators, kind="capacitance", value=1.0, order=p)
     edge = _edges(model)
     sizes = _element_sizes(est, 0.35, edge)
     ratio = sizes / edge
-    assert ratio.min() > 0.25 and ratio.max() < 2  # nothing clamped
+    assert ratio.min() > 0.25  # nothing clamped
+    assert ratio.max() < 2
     e = indicators**2
     target = e.sum() * 0.35
     predicted = np.sum((e / target) ** (3 / (2 * p + 3))) ** ((2 * p + 3) / (2 * p))
@@ -91,7 +92,7 @@ def test_a_tetrahedron_without_error_takes_the_upper_clamp(model):
     indicators = np.full(n, 0.3)
     indicators[::3] = 0.0
     edge = _edges(model)
-    sizes = _element_sizes(_estimate(model, indicators), 0.2, edge)
+    sizes = _element_sizes(_estimate(indicators), 0.2, edge)
     np.testing.assert_allclose(sizes[::3], 2 * edge[::3], rtol=RTOL)
     assert np.all(sizes <= 2 * edge * (1 + RTOL))
 
@@ -100,15 +101,15 @@ def test_no_error_at_all_asks_for_nothing_finer(model):
     edge = _edges(model)
     n = len(edge)
     for est in (
-        _estimate(model, np.zeros(n)),
-        _estimate(model, np.full(n, 0.3), value=0.0),
+        _estimate(np.zeros(n)),
+        _estimate(np.full(n, 0.3), value=0.0),
     ):
         np.testing.assert_allclose(_element_sizes(est, 0.1, edge), 2 * edge, rtol=RTOL)
 
 
 def test_the_ratio_never_goes_below_a_quarter(model):
     n = len(_tets(model))
-    est = _estimate(model, np.full(n, 0.3))
+    est = _estimate(np.full(n, 0.3))
     edge = _edges(model)
     sizes = _element_sizes(est, 1e-9, edge)  # asks for far finer than a quarter
     np.testing.assert_allclose(sizes, edge / 4, rtol=RTOL)
@@ -117,7 +118,7 @@ def test_the_ratio_never_goes_below_a_quarter(model):
 def test_min_and_max_size_clamp_in_metres(model):
     n = len(_tets(model))
     rng = np.random.default_rng(4)
-    est = _estimate(model, rng.uniform(0.1, 1.0, n), kind="capacitance")
+    est = _estimate(rng.uniform(0.1, 1.0, n), kind="capacitance")
     free = gfem.size_field(est, model, tolerance=0.3)
     lo, hi = np.quantile(free.sizes, [0.3, 0.7])
     clamped = gfem.size_field(est, model, tolerance=0.3, min_size=lo, max_size=hi)
@@ -131,8 +132,8 @@ def test_min_and_max_size_clamp_in_metres(model):
 def test_a_tuple_takes_the_elementwise_minimum(model):
     n = len(_tets(model))
     rng = np.random.default_rng(5)
-    a = _estimate(model, rng.uniform(0.1, 1.0, n), kind="capacitance")
-    b = _estimate(model, rng.uniform(0.1, 1.0, n), kind="capacitance", value=2.0)
+    a = _estimate(rng.uniform(0.1, 1.0, n), kind="capacitance")
+    b = _estimate(rng.uniform(0.1, 1.0, n), kind="capacitance", value=2.0)
     both = gfem.size_field((a, b), model, tolerance=(0.3, 0.4))
     one, two = (
         gfem.size_field(a, model, tolerance=0.3),
@@ -142,14 +143,15 @@ def test_a_tuple_takes_the_elementwise_minimum(model):
     np.testing.assert_array_equal(both.sizes, np.minimum(one.sizes, two.sizes))
     same = gfem.size_field((a, b), model, tolerance=0.3)
     np.testing.assert_array_equal(
-        same.sizes, np.minimum(one.sizes, gfem.size_field(b, model, tolerance=0.3).sizes)
+        same.sizes,
+        np.minimum(one.sizes, gfem.size_field(b, model, tolerance=0.3).sizes),
     )
 
 
 def test_a_vertex_takes_the_smallest_size_of_its_tetrahedra(model):
     n = len(_tets(model))
     rng = np.random.default_rng(6)
-    est = _estimate(model, rng.uniform(0.1, 1.0, n), kind="capacitance")
+    est = _estimate(rng.uniform(0.1, 1.0, n), kind="capacitance")
     field = gfem.size_field(est, model, tolerance=0.3)
     element = _element_sizes(est, 0.3, _edges(model))
     # the test's edges come from a determinant, the field's from a cross
@@ -165,15 +167,18 @@ def test_a_vertex_takes_the_smallest_size_of_its_tetrahedra(model):
 
 def _parse_pos(path):
     text = path.read_text()
-    rows = re.findall(rf"SS\(([^)]*)\)\{{([^}}]*)\}};", text)
+    rows = re.findall(r"SS\(([^)]*)\)\{([^}]*)\};", text)
     return np.array(
-        [[float(x) for x in c.split(",")] + [float(x) for x in s.split(",")] for c, s in rows]
+        [
+            [float(x) for x in c.split(",")] + [float(x) for x in s.split(",")]
+            for c, s in rows
+        ]
     )
 
 
 def test_the_pos_file_holds_each_tetrahedron_in_the_chosen_unit(model, tmp_path):
     n = len(_tets(model))
-    est = _estimate(model, np.linspace(0.1, 1.0, n), kind="capacitance")
+    est = _estimate(np.linspace(0.1, 1.0, n), kind="capacitance")
     field = gfem.size_field(est, model, tolerance=0.3)
     for unit, scale in (("um", 1e-6), ("nm", 1e-9)):
         path = tmp_path / f"size_{unit}.pos"
@@ -192,12 +197,14 @@ def test_the_pos_file_holds_each_tetrahedron_in_the_chosen_unit(model, tmp_path)
         )
     default = tmp_path / "default.pos"
     field.write(default)  # the mesh's own unit, um
-    np.testing.assert_array_equal(_parse_pos(default), _parse_pos(tmp_path / "size_um.pos"))
+    np.testing.assert_array_equal(
+        _parse_pos(default), _parse_pos(tmp_path / "size_um.pos")
+    )
 
 
 def test_an_unknown_length_unit_raises(model, tmp_path):
     n = len(_tets(model))
-    field = gfem.size_field(_estimate(model, np.full(n, 0.3)), model, tolerance=0.1)
+    field = gfem.size_field(_estimate(np.full(n, 0.3)), model, tolerance=0.1)
     with pytest.raises(ValueError, match="length_unit"):
         field.write(tmp_path / "x.pos", length_unit="furlong")
     with pytest.raises(ValueError, match="length_unit"):
@@ -222,18 +229,18 @@ def test_a_real_estimate_gives_finite_positive_sizes_below_twice_the_edge(model)
     assert field.sizes.max() <= 2 * _edges(model).max() * (1 + RTOL)
 
 
-def test_size_field_refuses(model, tmp_path):
+def test_size_field_refuses(model):
     n = len(_tets(model))
-    est = _estimate(model, np.full(n, 0.3))
+    est = _estimate(np.full(n, 0.3))
     with pytest.raises(ValueError, match="indicators"):
-        gfem.size_field(_estimate(model, np.full(n - 1, 0.3)), model, tolerance=0.1)
+        gfem.size_field(_estimate(np.full(n - 1, 0.3)), model, tolerance=0.1)
     for bad in (np.nan, np.inf):
         indicators = np.full(n, 0.3)
         indicators[3] = bad
         with pytest.raises(ValueError, match="finite"):
-            gfem.size_field(_estimate(model, indicators), model, tolerance=0.1)
+            gfem.size_field(_estimate(indicators), model, tolerance=0.1)
     with pytest.raises(ValueError, match="finite"):
-        gfem.size_field(_estimate(model, np.full(n, 0.3), value=np.nan), model, tolerance=0.1)
+        gfem.size_field(_estimate(np.full(n, 0.3), value=np.nan), model, tolerance=0.1)
     for tol in (0.0, -1.0, np.nan):
         with pytest.raises(ValueError, match="tolerance"):
             gfem.size_field(est, model, tolerance=tol)
@@ -241,7 +248,11 @@ def test_size_field_refuses(model, tmp_path):
         gfem.size_field(est, model, tolerance=(0.1, 0.1))
     with pytest.raises(ValueError, match="tolerance"):
         gfem.size_field((est, est), model, tolerance=(0.1,))
-    for kwargs in ({"min_size": 0.0}, {"max_size": -1e-6}, {"min_size": 2e-6, "max_size": 1e-6}):
+    for kwargs in (
+        {"min_size": 0.0},
+        {"max_size": -1e-6},
+        {"min_size": 2e-6, "max_size": 1e-6},
+    ):
         with pytest.raises(ValueError, match="size"):
             gfem.size_field(est, model, tolerance=0.1, **kwargs)
     with pytest.raises(TypeError, match="ErrorEstimate"):
@@ -264,7 +275,7 @@ def test_size_field_refuses_a_2d_mesh(tmp_path):
 
 def test_size_field_refuses_a_traced_model(model):
     n = len(_tets(model))
-    est = _estimate(model, np.full(n, 0.3))
+    est = _estimate(np.full(n, 0.3))
 
     def objective(eps):
         traced = model.replace(materials={"dielectric": gfem.MaterialField(eps_r=eps)})
@@ -274,11 +285,11 @@ def test_size_field_refuses_a_traced_model(model):
     with pytest.raises(gfem.NonDifferentiableError, match="size_field"):
         jax.grad(objective)(np.ones(nt))
     with pytest.raises(gfem.NonDifferentiableError, match="size_field"):
-        jax.jit(lambda: gfem.size_field(est, model, tolerance=0.1).sizes.sum())()
+        jax.jit(lambda: gfem.size_field(est, model, tolerance=0.1))()
 
 
 def test_a_size_field_is_a_frozen_value(model):
     n = len(_tets(model))
-    field = gfem.size_field(_estimate(model, np.full(n, 0.3)), model, tolerance=0.1)
+    field = gfem.size_field(_estimate(np.full(n, 0.3)), model, tolerance=0.1)
     with pytest.raises(dataclasses.FrozenInstanceError):
         field.sizes = None  # type: ignore[misc]
