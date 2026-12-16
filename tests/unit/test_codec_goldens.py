@@ -1525,7 +1525,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 99
+    assert len(registered) == 100
 
 
 # Per class, the arguments left out of its encoding at their default.
