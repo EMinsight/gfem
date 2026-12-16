@@ -279,8 +279,8 @@ How gfem itself is checked: {doc}`../verification`.
 
 ## Limits
 
-- **Field error estimates only** ({py:obj}`gfem.FieldEstimator`): quantity
-  and eigenmode estimates raise; electrostatic refinement works.
+- **Driven error estimates only**: eigenmode ones raise, so does a
+  `power_flow` side in the layer.
 - **Box layers only**: faces on the coordinate planes, none inside the interior
   box, no curved layer.
 - **One thickness per side**: a side's regions end on one plane.

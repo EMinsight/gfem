@@ -40,8 +40,7 @@ LINE_FLOOR = 1e-5
 TOLERANCES = (pc.GUIDE_FLOOR, pc.CELL_FLOOR, pc.GUIDE_MOVE)
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
-    "Field error estimates only": (
-        "test_driven_error_estimates_refuse_the_layer",
+    "Driven error estimates only": (
         "test_eigenmode_error_estimates_refuse_the_layer",
         "test_refine_mesh_refuses_the_layer_before_any_solve",
     ),
