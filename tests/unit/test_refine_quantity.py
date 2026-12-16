@@ -1179,6 +1179,26 @@ def test_an_absorbing_face_the_estimate_cannot_read_refuses_it(
     assert why in str(error)
 
 
+@pytest.mark.parametrize(
+    "surface",
+    [gfem.Impedance("side", resistance=100.0), gfem.Absorbing("side")],
+    ids=["impedance", "absorbing"],
+)
+@pytest.mark.usefixtures("no_solve")
+def test_a_surface_at_order_3_refuses_before_any_solve(step, surface):
+    model = _with(step, boundaries=[*step.boundaries, surface])
+    with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
+        gfem.refine_mesh(
+            model,
+            gfem.Driven([5e9]),
+            estimator=S21,
+            options=gfem.SolverOptions(order=3, linear_solver="direct"),
+        )
+    assert caught.value.feature == "impedance or absorbing surface"
+    assert "'side'" in str(caught.value)
+    assert "order 2 only" in str(caught.value)
+
+
 def test_an_impedance_sheet_inside_the_domain_is_not_read(tmp_path):
     from gfem._estimate_admission import _unestimated_surface
 

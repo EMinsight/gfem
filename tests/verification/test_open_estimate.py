@@ -41,6 +41,11 @@ Measured (order 2, direct, ostau, 1 thread; order 4 on the same mesh):
     lumped port, layer, 1296 tets        1.72
     plane wave, Absorbing faces, 384 tets  1.30
 
+The quantity estimates under the same plane wave on `Absorbing` faces (a lossy
+block, 384 tets, order 2; order 3 is refused beside such faces): absorbed power
+in the block 31.2, the mean E squared in the block 45.6, Re mean
+Ez in the air 9.18 and in the block 25.1.
+
 Measured (order 3, direct, ostau, 1 thread; order 5 on the same mesh):
 
     plane wave, layer, 1296 tets         1.98
@@ -138,9 +143,14 @@ EFFECTIVITY_BY_KIND = {
     "objective of s": {"lumped port in a layer": (0.9, 25.0)},  # 6.55 to 16.6
     "objective of absorbed power": {
         "plane wave in a layer": (0.9, 30.0),  # order 3: 14.5
+        # 31.2 at order 2 (order 3, refused: 59.8); 90 is 1.5 times that.
+        "plane wave on absorbing faces": (0.9, 90.0),
     },
     "objective of field means": {
         "plane wave in a layer": (0.9, 60.0),  # 9.39 to 26.3
+        # 9.18 to 45.6 at order 2 (order 3, refused: up to 32.3); 70 is 1.5
+        # times the largest order-2 value, 45.6.
+        "plane wave on absorbing faces": (0.9, 70.0),
     },
 }
 #: Asserted effectivity at order 3 (measured 1.23 on absorbing faces), claimed
@@ -350,6 +360,65 @@ def test_the_field_effectivity_under_an_incident_field_on_absorbing_faces(tmp_pa
     error = _true_error(model, result, ref, "w", incident=True)
     low, high = EFFECTIVITY_BY_KIND["field"]["plane wave on absorbing faces"]
     assert low <= estimate.value / error <= high, estimate.value / error
+
+
+def _lossy_absorbing_model(directory):
+    """`_absorbing_model` with the block lossy (tan delta 0.1)."""
+    model = _absorbing_model(directory)
+    materials = {**model.materials, "scat": LOSSY}
+    return gfem.Model(
+        model.mesh,
+        materials=materials,
+        boundaries=model.boundaries,
+        background=model.background,
+    )
+
+
+@pytest.fixture(scope="module")
+def absorbed(tmp_path_factory):
+    model = _lossy_absorbing_model(tmp_path_factory.mktemp("abs"))
+    problem = gfem.Driven(fs.F0, excite=(), sources=WAVE, keep_fields=True)
+    result = gfem.solve(model, problem, options=ORDER(2))
+    ref = gfem.solve(model, problem, options=ORDER(4))
+    return model, result, ref
+
+
+def _f0_field(result):
+    return result.e_field(fs.F0, "w")
+
+
+@pytest.mark.parametrize(
+    ("kind", "objective"),
+    [
+        # measured (order 2, 384 tets): 31.2, 45.6, 9.18, 25.1
+        (
+            "objective of absorbed power",
+            lambda r, m: -gfem.power_flow(_f0_field(r), ["scat"], model=m),
+        ),
+        (
+            "objective of field means",
+            lambda r, _m: jnp.sum(_a2(gfem.region_mean(_f0_field(r), ["scat"]))),
+        ),
+        (
+            "objective of field means",
+            lambda r, _m: jnp.real(gfem.region_mean(_f0_field(r), ["air"])[2]),
+        ),
+        (
+            "objective of field means",
+            lambda r, _m: jnp.real(gfem.region_mean(_f0_field(r), ["scat"])[2]),
+        ),
+    ],
+    ids=["absorbed power", "|mean E|^2 block", "Re mean Ez air", "Re mean Ez block"],
+)
+def test_the_objective_effectivity_under_a_plane_wave_on_absorbing_faces(
+    absorbed, kind, objective
+):
+    # The faces' current enters through the surface term (the volume terms
+    # alone read 2-6 % lower here). The case is deterministic: one mesh,
+    # direct solves, round-off near 1e-12 relative against errors of 1e-3 of J.
+    model, result, ref = absorbed
+    estimate, error = _objective_error(objective, model, result, ref)
+    _assert_effectivity(kind, "plane wave on absorbing faces", estimate, error)
 
 
 def test_the_field_effectivity_on_absorbing_faces_at_order_3(tmp_path):

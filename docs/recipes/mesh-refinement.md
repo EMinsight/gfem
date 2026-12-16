@@ -35,7 +35,6 @@ for cycle in ref.cycles:  # cycle 0 is the imported mesh
 - Each {term}`refinement cycle` solves, estimates, and stops at or below
   `tolerance`; otherwise it splits the tetrahedra holding half the squared
   error.
-- `ref.model` is a new model: use it for later solves.
 - The default {py:obj}`gfem.FieldEstimator` is relative to the field's energy
   norm: `tolerance=1e-2` is a field about 1 % off its value on an infinitely
   fine mesh of the same geometry.
@@ -263,11 +262,11 @@ How gfem checks the estimates against known answers:
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an
   adaptive sweep, a port mode, a thermal problem, an eigenmode with a
   {term}`perfectly matched layer` or on a periodic cell, and `order=1`.
-  Periodic cells refine for driven, port-driven fields with the field
+  An S or driven objective estimate beside an `Impedance` or `Absorbing`
+  surface is read at `order=2` only. Periodic cells refine for driven, port-driven fields with the field
   estimate, on straight-sided meshes. Point dipoles take the
   field estimate only; line, surface and polarization
-  sources raise. It runs on one process: refine, then solve `ref.model` on
-  ranks ({doc}`distributed-solve`).
+  sources raise. It runs on one process: solve `ref.model` on ranks ({doc}`distributed-solve`).
 
 ## Next
 

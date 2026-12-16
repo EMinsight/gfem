@@ -101,7 +101,7 @@ def admit_refinement(
     _check_untraced("refine_mesh", (model, problem))
     if isinstance(problem, Driven):
         frequencies = [float(f) for f in problem.frequency]
-        _check_driven_estimable(estimators, model, frequencies)
+        _check_driven_estimable(estimators, model, frequencies, options.order)
     return estimators, tolerances
 
 
@@ -803,7 +803,10 @@ _PLASMONIC_WINDOW = (-20.0, 0.0)
 
 
 def _check_driven_estimable(
-    estimators: tuple[Estimator, ...], model: Model, frequencies: list[float]
+    estimators: tuple[Estimator, ...],
+    model: Model,
+    frequencies: list[float],
+    order: int,
 ) -> None:
     """Raise for a driven quantity estimate the identity has no term for.
 
@@ -812,12 +815,16 @@ def _check_driven_estimable(
     """
     for estimator in estimators:
         if isinstance(estimator, QuantityEstimator) and estimator.s is not None:
-            _check_driven_quantity(model, frequencies, "QuantityEstimator(s=...)")
+            _check_driven_quantity(
+                model, frequencies, "QuantityEstimator(s=...)", order
+            )
         elif _is_objective(estimator):
-            _check_driven_quantity(model, frequencies, _describe(estimator))
+            _check_driven_quantity(model, frequencies, _describe(estimator), order)
 
 
-def _check_driven_quantity(model: Model, frequencies: list[float], what: str) -> None:
+def _check_driven_quantity(
+    model: Model, frequencies: list[float], what: str, order: int
+) -> None:
     """Raise where a driven quantity estimate was measured underestimating.
 
     One check for the S estimate, objectives of S and driven field
@@ -831,12 +838,13 @@ def _check_driven_quantity(model: Model, frequencies: list[float], what: str) ->
         frequencies: The solve frequencies, Hz.
         what: The estimate, as the message names it (for example
             ``"QuantityEstimator(s=...)"``).
+        order: The solve's polynomial order.
 
     An `Impedance` or `Absorbing` surface is admitted where the identity's
     boundary term has its stand-in (`gfem._engine.estimate._surface_pair`):
     a first-order absorbing face on an isotropic, non-dispersive material,
     and an impedance on the solve domain's exterior, of a 3D model
-    (`_unestimated_surface`).
+    (`_unestimated_surface`), at order 2 only.
 
     Raises:
         MeshRefinementUnsupportedError: ``feature`` is ``"impedance or
@@ -850,15 +858,15 @@ def _check_driven_quantity(model: Model, frequencies: list[float], what: str) ->
     remedy = (
         "Refine with gfem.FieldEstimator() and check the quantity by a finer solve."
     )
-    unestimated = _unestimated_surface(model)
+    unestimated = _unestimated_surface(model, order)
     if unestimated is not None:
         surface, why = unestimated
         raise MeshRefinementUnsupportedError(
             "impedance or absorbing surface",
             f"{what} has no verified estimate on a driven model with this "
             f"impedance or absorbing surface ({surface!r}): {why}, so the "
-            "current on it carries a share of the error that the estimate has "
-            f"no term for. {remedy}",
+            "current on it carries a share of the error that the estimate does "
+            f"not verify. {remedy}",
         )
     port = _lumped_port_on_mu_contrast(model)
     if port is not None:
@@ -882,7 +890,7 @@ def _check_driven_quantity(model: Model, frequencies: list[float], what: str) ->
         )
 
 
-def _unestimated_surface(model: Model) -> tuple[str, str] | None:
+def _unestimated_surface(model: Model, order: int = 2) -> tuple[str, str] | None:
     """The first `Impedance` or `Absorbing` surface without an estimated term.
 
     ``(surface, why)``, or ``None`` where every such surface's boundary term
@@ -890,7 +898,11 @@ def _unestimated_surface(model: Model) -> tuple[str, str] | None:
     isotropic and has neither a permittivity nor a permeability law (its
     admittance a scalar the estimate reads), and an `Impedance` with no
     face inside the solve domain, on a 3D model. Structural: it reads
-    which materials are anisotropic or dispersive, never values.
+    which materials are anisotropic or dispersive, never values. The
+    surface term's effectivity is verified at order 2 only: from order 3
+    the margin rests on two errors that offset (the curl recovery under-reads
+    the wall's share, the wall stand-in over-reads it), so every surface is
+    refused there.
     """
     from gfem._engine import dispersion
     from gfem._engine.coefficients import anisotropic_elements
@@ -901,6 +913,11 @@ def _unestimated_surface(model: Model) -> tuple[str, str] | None:
         return None
     if model.mesh.dim != 3:
         return surfaces[0].surface, "the estimate reads its term on 3D meshes only"
+    if order != 2:
+        return (
+            surfaces[0].surface,
+            f"its term is verified at order 2 only, and the solve is at order {order}",
+        )
     dispersive = set()
     for found in (
         dispersion.absorbing_surfaces(model),
@@ -1104,7 +1121,9 @@ def _check_estimable(result: Any, estimator: Estimator, model: Model) -> None:
 
         frequencies = [float(f) for f in result.s.frequency]
         dispersion.check_estimator_frequencies(model, frequencies)
-        _check_driven_estimable((estimator,), model, frequencies)
+        _check_driven_estimable(
+            (estimator,), model, frequencies, _fields(result)[0].order
+        )
     _check_order(_fields(result)[0].order, estimator)
     mesh = _fields(result)[0].mesh
     if not _is_model_mesh(mesh, model.mesh):

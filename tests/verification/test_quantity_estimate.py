@@ -193,6 +193,8 @@ Measured (ostau, 1 thread):
     lossy box             7.18 - 10.6   (both fills)
     lossy L cavity        2.87 - 4.08
     lossy walls           4.34 - 9.17
+    side wall, impedance  1.71 - 15.5   (S11 and S21, n = 1, 2, order 2)
+    side wall, absorbing  1.75 - 11.2   (S11 and S21, n = 1, 2, order 2)
     resistive line        1.01 - 7.44
     Q: resistive line     1.01 - 11.7
     Q: lossy walls        1.13 - 4.73
@@ -205,7 +207,7 @@ Measured (ostau, 1 thread):
     wave port, mu beside  1.83 - 8.16
     lumped port, sigma    1.39 - 1.78
     witness, stretched    0.68 - 0.82
-    refused: impedance wall S11 0.37 - 0.39, mu at a lumped port 0.57 - 0.61,
+    refused: mu at a lumped port 0.57 - 0.61,
              wedge at Re eps -1.5 0.62 - 0.64
     dispersive box        7.18 - 8.63
     layered box           6.14 - 21.2   (law 7.50 - 20.5, constant 6.14 - 21.2)
