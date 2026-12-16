@@ -262,7 +262,7 @@ def _field_of_heights(background, theta, phi, points, layers):
 
 
 @pytest.mark.parametrize("name", list(STACKS))
-def test_partial_waves_plane_derivative_equals_the_stack_wave_s(name):
+def test_partial_waves_plane_derivative_equals_the_stack_wave_s(name, record_property):
     background, above = STACKS[name]
     theta = THETA[THETA <= 1.5] if above else THETA
     phi = PHI[: len(theta)] if above else PHI
@@ -287,6 +287,7 @@ def test_partial_waves_plane_derivative_equals_the_stack_wave_s(name):
     # solve each: the forward's bound (cond below ~1e2 times 2.2e-16 times
     # phases below ~15 rad, 3.3e-13) times a further factor of 10 for the
     # derivative of the phases and of the solve, 3.3e-12; gate 1e-11
+    record_property("worst error over k|E|", str(worst))
     assert worst < 1e-11, worst
 
 
