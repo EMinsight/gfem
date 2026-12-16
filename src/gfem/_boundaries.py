@@ -516,8 +516,8 @@ class ThermalContact:
 
     The heat flux across the surface is :math:`q = (T^+ - T^-)/R_c` from the hotter
     side to the cooler one: the temperature jumps by :math:`q R_c` there, with
-    :math:`R_c` in m$^2$ K/W. A perfect contact is no `ThermalContact`. The surface must have the thermal domain on both sides
-    and takes no other thermal condition (`FixedTemperature`, `Convection`,
+    :math:`R_c` in m$^2$ K/W. A perfect contact is no `ThermalContact`. The surface must have the
+    thermal domain on both sides and takes no other thermal condition (`FixedTemperature`, `Convection`,
     `Radiation`, `HeatFlux`) and no sheet heat. It may end inside the domain
     (a crack front: the temperature is continuous along its free edge), meet
     other contact surfaces along an edge, or lie inside one region.
