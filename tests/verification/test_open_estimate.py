@@ -143,13 +143,13 @@ EFFECTIVITY_BY_KIND = {
     "objective of s": {"lumped port in a layer": (0.9, 25.0)},  # 6.55 to 16.6
     "objective of absorbed power": {
         "plane wave in a layer": (0.9, 30.0),  # order 3: 14.5
-        # 31.2 at order 2 (order 3, refused: 59.8); 90 is 1.5 times that.
-        "plane wave on absorbing faces": (0.9, 90.0),
+        # 31.2 at order 2 (order 3 is refused); 47 is 1.5 times that.
+        "plane wave on absorbing faces": (0.9, 47.0),
     },
     "objective of field means": {
         "plane wave in a layer": (0.9, 60.0),  # 9.39 to 26.3
-        # 9.18 to 45.6 at order 2 (order 3, refused: up to 32.3); 70 is 1.5
-        # times the largest order-2 value, 45.6.
+        # 9.18 to 45.6 at order 2 (order 3 is refused); 70 is 1.5 times the
+        # largest, 45.6.
         "plane wave on absorbing faces": (0.9, 70.0),
     },
 }

@@ -293,13 +293,12 @@ EFFECTIVITY_BY_KIND = {
         "lossy anisotropic line": (0.9, 9.0),
         "hybrid port with offset": (0.9, 12.0),
         "silicon strip with offset": (0.9, 12.0),
-        # S21 peaks at 15.5 (n = 2) and 17.2 (n = 4) at order 2, 11.7 at
-        # order 3; 26 is 1.5 times the largest. S11 = S22 sits at 1.2-1.9.
+        # S21 peaks at 15.5 (n = 2) and 17.2 (n = 4) at order 2, the only
+        # order admitted; 26 is 1.5 times the largest. S11 = S22 at 1.7-1.9.
         "impedance wall": (0.9, 26.0),
-        # S21 peaks at 11.8 (n = 4) at order 2, 15.7 (n = 1) at order 3;
-        # 24 is 1.5 times the largest. S11 = S22 at 0.91-1.9, the low end
-        # order 3 on n = 2.
-        "absorbing wall": (0.9, 24.0),
+        # S21 peaks at 11.8 (n = 4) at order 2, the only order admitted; 18
+        # is 1.5 times that. S11 = S22 at 1.75-1.9.
+        "absorbing wall": (0.9, 18.0),
     },
     "omega": {
         "L cavity": (0.9, 5.0),
