@@ -479,15 +479,15 @@ class Radiation:
     r"""Grey-body radiation of an exterior surface, for thermal problems.
 
     The net heat flux out of the domain is
-    $\epsilon\,\sigma\,(T^4 - T_\infty^4)$, with $\sigma$ the Stefan-Boltzmann
-    constant: the surface radiates to a large enclosure at $T_\infty$ (no view
+    :math:`\epsilon\,\sigma\,(T^4 - T_\infty^4)`, with $\sigma$ the Stefan-Boltzmann
+    constant: the surface radiates to a large enclosure at :math:`T_\infty` (no view
     factors between the surfaces of the model). The surface must be exterior
     to the thermal domain: an interior face has no enclosure.
 
     A model with a radiation surface solves by Newton on the steady
     temperature, even with constant conductivities; a `gfem.TransientThermal`
     refuses it (linearise it as a `gfem.Convection` with the coefficient
-    $4\epsilon\sigma T_\infty^3$). A `Radiation` may share its surface with one
+    :math:`4\epsilon\sigma T_\infty^3`). A `Radiation` may share its surface with one
     `Convection` (both terms apply); where it meets a `FixedTemperature`
     surface, the fixed value wins on the shared nodes.
 
@@ -514,8 +514,8 @@ class Radiation:
 class ThermalContact:
     r"""A thermal contact resistance on an interior surface, for `gfem.SteadyThermal`.
 
-    The heat flux across the surface is $q = (T^+ - T^-)/R_c$ from the hotter
-    side to the cooler one: the temperature jumps by $q R_c$ there, with $R_c$
+    The heat flux across the surface is :math:`q = (T^+ - T^-)/R_c` from the hotter
+    side to the cooler one: the temperature jumps by :math:`q R_c` there, with :math:`R_c`
     in m$^2$ K/W. A perfect contact is no
     `ThermalContact`. The surface must have the thermal domain on both sides
     and takes no other thermal condition (`FixedTemperature`, `Convection`,
@@ -524,7 +524,7 @@ class ThermalContact:
     other contact surfaces along an edge, or lie inside one region.
 
     The solve splits the mesh along the surface. With a contact,
-    `gfem.SteadyThermalResult.temperature` and `rise` are ``l2`` fields of the
+    `gfem.SteadyThermalResult.temperature` and ``rise`` are ``l2`` fields of the
     solve order (the solution is discontinuous across the surface and exact per
     element): read each side at a point off the surface, since a point within
     about $10^{-5}$ of it (relative) may be located on either side. The solve
@@ -533,11 +533,11 @@ class ThermalContact:
     `gfem.heat_flow`, curved meshes, ranks and gradients with respect to the
     mesh node coordinates refuse a model with a contact. A very small
     resistance is solved as given, with a round-off that grows like
-    $h/(k R_c)$ ($h$ the element size): omit the contact instead.
+    :math:`h/(k R_c)` ($h$ the element size): omit the contact instead.
 
     Attributes:
         surface: The surface region's name.
-        resistance: The contact resistance $R_c$, m$^2$ K/W, finite and > 0.
+        resistance: The contact resistance :math:`R_c`, m$^2$ K/W, finite and > 0.
             May be traced by JAX (the gradient is exact).
     """
 
