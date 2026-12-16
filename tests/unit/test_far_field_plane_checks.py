@@ -40,10 +40,13 @@ K_MAX = 2.5 * fsc.K0
 #: The fourth-order truncation of the difference, relative to the derivative:
 #: :math:`(K h)^4 / 30` = 8e-12 (K h = 3.9e-3).
 TRUNCATION = (K_MAX * STEP) ** 4 / 30
-#: The relative round-off of a gradient or of a sample: the amplitude is a sum
-#: of about 1e3 quadrature terms, each with relative error 1.1e-16 (bound of
-#: the sum, with little cancellation): 1.1e-13.
-SUM_ROUNDOFF = 1e3 * 1.1e-16
+#: The relative round-off bound of the gradient and of a sample: the amplitude
+#: is a sum over the far-field layer's quadrature points, about 1e3 elements
+#: (a one-cell shell of the 4-cell-per-um box) times at most 50 points (the
+#: degree-8 rule has 46 at order 2, 24 at order 1), so N = 5e4 terms each
+#: with relative error 1.1e-16; the bound N u with no cancellation of the
+#: rounding errors is 5.5e-12 (they add as the square root of N in practice).
+SUM_ROUNDOFF = 5e4 * 1.1e-16
 #: A margin of 10 over the two errors that add in the relative part of the gate.
 RTOL = 10 * (TRUNCATION + SUM_ROUNDOFF)
 
@@ -94,7 +97,9 @@ def _amplitudes(result, model, background, directions=(UP, DOWN)):
     return jnp.stack(out)
 
 
-def test_the_planes_alone_carry_the_gradient_at_fixed_nodes_and_coefficients(free):
+def test_the_planes_alone_carry_the_gradient_at_fixed_nodes_and_coefficients(
+    free, record_property
+):
     model, result = free
 
     def outputs(t):
@@ -127,6 +132,7 @@ def test_the_planes_alone_carry_the_gradient_at_fixed_nodes_and_coefficients(fre
     # the plane's own term is well above the noise: the bug this guards
     # returned a zero gradient
     assert abs(difference) > 1e3 * roundoff, (difference, roundoff)
+    record_property("relative error", str(abs(gradient - difference) / abs(difference)))
     assert abs(gradient - difference) < allowed, (gradient, difference, allowed)
 
 
@@ -202,15 +208,15 @@ def walled(tmp_path_factory):
     return model, gfem.solve(model, problem, options=ORDER1)
 
 
-def test_a_vertical_wall_under_a_traced_ground_is_refused_as_a_wall(walled):
+def test_a_vertical_wall_under_a_traced_ground_is_not_read_as_a_half_space(walled):
     model, result = walled
 
     def objective(z):
         stack = gfem.Background([AIR, AIR], interfaces=[0.5 * UM], ground=-5 * UM + z)
         # a direction below the wall (into -x): the trace-time half-space
-        # check is for the ground plane only, so the host's refusal of a wall
-        # that is not the ground plane is the one the user reads
+        # check is for the ground plane only, so it must not preempt the
+        # host's refusal (no PEC wall on the stack's ground plane)
         return jnp.abs(_amplitudes(result, model, stack, ((1.5, math.pi),))[0])
 
-    with pytest.raises(NotImplementedError, match=r"wall"):
+    with pytest.raises(ValueError, match=r"ground plane.*needs an exterior"):
         jax.grad(objective)(jnp.asarray(0.0))

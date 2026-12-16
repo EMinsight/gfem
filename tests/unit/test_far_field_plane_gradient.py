@@ -44,10 +44,14 @@ K_MAX = 4 * 2 * math.pi / (const.c / fsc.F0)
 #: The relative truncation of the fourth-order difference at ``STEP``,
 #: :math:`(K h)^4/30` = 5e-11 (:math:`K h` = 6.3e-3).
 TRUNCATION = (K_MAX * STEP) ** 4 / 30
-#: The relative round-off of the gradient and of a sample: a sum of about 1e3
-#: quadrature terms, each with relative error 1.1e-16.
-SUM_ROUNDOFF = 1e3 * 1.1e-16
-#: The gate's relative part: both errors with a margin of 10 (5e-10).
+#: The relative round-off bound of the gradient and of a sample: the amplitude
+#: is a sum over the far-field layer's quadrature points, about 1e3 elements
+#: (a one-cell shell of the 4-cell-per-um box) times at most 50 points (the
+#: degree-8 rule has 46 at order 2, 24 at order 1), so N = 5e4 terms each
+#: with relative error 1.1e-16; the bound N u with no cancellation of the
+#: rounding errors is 5.5e-12 (they add as the square root of N in practice).
+SUM_ROUNDOFF = 5e4 * 1.1e-16
+#: The gate's relative part: both errors with a margin of 10 (5.8e-10).
 RTOL = 10 * (TRUNCATION + SUM_ROUNDOFF)
 #: Directions above and below the stack, off the axis and the horizon.
 UP, DOWN = (1.1, 0.4), (math.pi - 0.9, 0.4)
