@@ -228,6 +228,13 @@ def _heights(background):
     return np.r_[np.asarray(background.interfaces, float), ground]
 
 
+def waves_field(background, theta, phi, points):
+    """The partial waves' field at ``points``, ``(n_dir, p, 3, 2)``."""
+    waves = StackWave.partial_waves(background, F, theta, phi)
+    layers = gfem._transfer_matrix.layer_index(background, points[:, 2])
+    return waves.electric(points, layers)
+
+
 def _field_of_heights(background, theta, phi, points, layers):
     """The partial waves' field at fixed points and layers as a function of heights."""
     count = len(background.interfaces)
@@ -263,6 +270,7 @@ def test_partial_waves_plane_derivative_equals_the_stack_wave_s(name):
     layers = gfem._transfer_matrix.layer_index(background, points[:, 2])
     field = _field_of_heights(background, theta, phi, points, layers)
     got = np.asarray(jax.jacfwd(field)(jnp.asarray(_heights(background))))
+    scale = 2 * math.pi / UM * np.abs(waves_field(background, theta, phi, points)).max()
     worst = 0.0
     for i, (t, p) in enumerate(zip(theta, phi, strict=True)):
         for col, jones in enumerate(((1.0, 0.0), (0.0, -1.0))):
@@ -270,11 +278,11 @@ def test_partial_waves_plane_derivative_equals_the_stack_wave_s(name):
                 "w", theta=math.pi - t, phi=p + math.pi, polarization=jones
             )
             ref = StackWave(background, wave, F).plane_derivative(points)
-            worst = max(
-                worst,
-                np.abs(got[i, :, :, col, :] - ref).max() / np.abs(ref).max(),
-            )
-    # both differentiate the same steps by forward-mode autodiff, one through
+            worst = max(worst, np.abs(got[i, :, :, col, :] - ref).max() / scale)
+    # the errors are measured against the natural size of a derivative, k |E|
+    # (a plane's height enters through phases k z): two identical layers have
+    # a derivative that is exactly zero, which a relative error cannot gate.
+    # Both differentiate the same steps by forward-mode autodiff, one through
     # a batched solve of the 2n x 2n systems and the other through one
     # solve each: the forward's bound (cond below ~1e2 times 2.2e-16 times
     # phases below ~15 rad, 3.3e-13) times a further factor of 10 for the
