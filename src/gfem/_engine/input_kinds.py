@@ -18,7 +18,7 @@ ones.
 from collections.abc import Container
 from typing import Literal
 
-from gfem._boundaries import THERMAL_VALUES
+from gfem._boundaries import THERMAL_KINDS
 
 __all__ = [
     "BACKGROUND_GROUND_KIND",
@@ -90,7 +90,7 @@ def is_port_offset(kind: tuple) -> bool:
 
 def is_thermal_value(kind: tuple) -> bool:
     """Whether input ``kind`` is a thermal boundary value (a temperature, an h...)."""
-    return kind[0] == "boundary" and len(kind) == 3 and kind[2] in THERMAL_VALUES
+    return kind[0] == "boundary" and len(kind) == 3 and kind[2] in THERMAL_KINDS
 
 
 def input_family(kind: tuple) -> str:

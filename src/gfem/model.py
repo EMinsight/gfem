@@ -33,6 +33,7 @@ from gfem._boundaries import (
     Port,
     Radiation,
     Schottky,
+    ThermalContact,
     WavePort,
     sheet_of,
     surfaces_of,
@@ -129,6 +130,7 @@ __all__ = [
     "Schottky",
     "SheetField",
     "SymmetryPlane",
+    "ThermalContact",
     "WavePort",
     "enclosed_by",
     "fit_permittivity",
@@ -145,6 +147,7 @@ _BOUNDARY_TYPES = (
     FixedTemperature,
     Convection,
     Radiation,
+    ThermalContact,
     HeatFlux,
     Ohmic,
     Schottky,
@@ -294,8 +297,9 @@ class Model:
     are PMC (n x H = 0) for electromagnetic problems; `default_pmc` lists
     them. Each physics solves on its own domain (``excluded=``), and each
     boundary condition is checked against its own physics' domain: thermal
-    conditions (`FixedTemperature`, `Convection`, `Radiation`, `HeatFlux`) against the
-    thermal domain. Exterior surfaces of the thermal domain that no thermal
+    conditions (`FixedTemperature`, `Convection`, `Radiation`,
+    `ThermalContact`, `HeatFlux`) against the thermal domain. Exterior
+    surfaces of the thermal domain that no thermal
     condition names are insulated; `default_insulated` lists them.
 
     A perfectly matched layer (``pml=``) is refused with a `ValueError` when
@@ -326,12 +330,12 @@ class Model:
         boundaries: Boundary conditions (`PEC`, `PMC`, `Absorbing`,
             `Conductor`, `Impedance`), periodic pairs (`Periodic`, one to
             three), thermal conditions (`FixedTemperature`, `Convection`,
-            `Radiation`, `HeatFlux`) and semiconductor contacts (`Ohmic`, `Schottky`,
-            `Gate`). At most one condition or port per physics and
-            surface, except several wave ports (`WavePort`), one mode each (a
-            shared port surface), and one `Radiation` beside one `Convection`
-            (both cool the surface); an electromagnetic and a thermal condition
-            may share a surface.
+            `Radiation`, `ThermalContact`, `HeatFlux`) and semiconductor
+            contacts (`Ohmic`, `Schottky`, `Gate`). At most one condition or
+            port per physics and surface, except several wave ports
+            (`WavePort`), one mode each (a shared port surface), and one
+            `Radiation` beside one `Convection` (both cool the surface); an
+            electromagnetic and a thermal condition may share a surface.
         ports: `LumpedPort`, `WavePort` and `FloquetPort` values; their
             order is the order of the network parameters. Several Floquet
             ports share a Floquet surface, one (order, polarization) each.
@@ -1597,6 +1601,14 @@ def _check_one_per_surface(taken: dict[tuple[str, str], list]) -> None:
     then each shared surface's rules.
     """
     for (physics, surface), items in taken.items():
+        contacts = [i for i in items if isinstance(i, ThermalContact)]
+        if contacts and len(items) > 1:
+            other = next(i for i in items if i is not contacts[0])
+            raise ValueError(
+                f"Surface {surface!r} has a gfem.ThermalContact and a "
+                f"gfem.{type(other).__name__}: a contact surface takes no other "
+                "thermal condition. Put the condition on a surface of its own."
+            )
         shared = (
             all(isinstance(i, WavePort) for i in items)
             or all(isinstance(i, FloquetPort) for i in items)

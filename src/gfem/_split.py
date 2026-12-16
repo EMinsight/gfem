@@ -754,7 +754,9 @@ def _host_copies(model: Model, problem: Any) -> tuple[Model, Any]:
                 try:
                     value = np.asarray(jax.lax.stop_gradient(leaf))
                 except jax.errors.TracerArrayConversionError:
-                    missing.append(input_kind(path, owner))
+                    missing.append(
+                        input_kind(path, owner, tree if owner == "model" else None)
+                    )
             leaves.append(value)
         return jax.tree_util.tree_unflatten(treedef, leaves)
 

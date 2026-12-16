@@ -53,6 +53,7 @@ from gfem._boundaries import (
     Periodic,
     Radiation,
     Schottky,
+    ThermalContact,
     WavePort,
 )
 from gfem._checks import is_traced
@@ -1081,6 +1082,7 @@ for _cls in (
     FixedTemperature,
     Convection,
     Radiation,
+    ThermalContact,
     HeatFlux,
     # the semiconductor contacts and a mobility law
     Ohmic,

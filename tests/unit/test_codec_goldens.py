@@ -235,6 +235,7 @@ spec(
 )
 spec(gfem.Convection, {"surface": "top", "coefficient": 10.0, "ambient": 300.0})
 spec(gfem.Radiation, {"surface": "top", "emissivity": 0.5, "ambient": 300.0})
+spec(gfem.ThermalContact, {"surface": "top", "resistance": 1e-4})
 spec(gfem.FixedTemperature, {"surface": "top", "temperature": 300.0})
 spec(gfem.HeatFlux, {"surface": "top", "flux": 5.0})
 spec(
@@ -1525,7 +1526,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 100
+    assert len(registered) == 101
 
 
 # Per class, the arguments left out of its encoding at their default.

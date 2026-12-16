@@ -125,8 +125,15 @@ def _name(key: Any) -> Any:
     return str(key)
 
 
-def input_kind(path: Sequence[Any], owner: str) -> tuple:  # noqa: PLR0911
-    """The kind of a model (``owner="model"``) or problem leaf from its path."""
+def input_kind(  # noqa: PLR0911
+    path: Sequence[Any], owner: str, model: Any = None
+) -> tuple:
+    """The kind of a model (``owner="model"``) or problem leaf from its path.
+
+    ``model`` (the model the path is a leaf of) names a `gfem.ThermalContact`'s
+    resistance ``("boundary", i, "contact_resistance")``: an `gfem.Impedance`
+    has a ``resistance`` of its own, an electromagnetic input.
+    """
     names = tuple(_name(k) for k in path)
     if owner == "problem":
         # a hidden leaf's path is its field's name, e.g. ``_wave_vector``
@@ -156,7 +163,13 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:  # noqa: PLR0911
             ("law", names[1], *axis, *law) if law else ("material", names[1], names[2])
         )
     if names[0] == "boundaries":
-        return ("boundary", *names[1:])
+        kind = ("boundary", *names[1:])
+        if model is not None and len(kind) == 3 and kind[2] == "resistance":
+            from gfem._boundaries import ThermalContact
+
+            if isinstance(model.boundaries[kind[1]], ThermalContact):
+                return ("boundary", kind[1], "contact_resistance")
+        return kind
     if names[0] == "ports":
         return ("port", *names[1:])
     return ("model", *names)
@@ -200,7 +213,10 @@ def _describe(kind: tuple) -> str:  # noqa: PLR0911
     if kind[0] == "problem":
         return f"problem{kind[1]}"
     if kind[0] == "boundary":
-        rest = "".join(f".{k}" for k in kind[2:])
+        # a contact's resistance is named apart as a kind, not as an attribute
+        rest = "".join(f".{k}" for k in kind[2:]).replace(
+            ".contact_resistance", ".resistance"
+        )
         return f"model.boundaries[{kind[1]}]{rest}"
     if kind[0] == "port":
         rest = "".join(f".{k}" for k in kind[2:])
@@ -226,7 +242,7 @@ def solve_vjp(  # noqa: PLR0915
     m_paths, m_def = jax.tree_util.tree_flatten_with_path(model)
     p_paths, p_def = jax.tree_util.tree_flatten_with_path(problem)
     n_model = len(m_paths)
-    kinds = [input_kind(path, "model") for path, _ in m_paths] + [
+    kinds = [input_kind(path, "model", model) for path, _ in m_paths] + [
         input_kind(path, "problem") for path, _ in p_paths
     ]
     request = SolveRequest() if request is None else request

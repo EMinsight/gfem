@@ -80,6 +80,16 @@
    },
    "value_key": "f966b9bcc3d633a43cf8b7c508e863d6d89daa5fd32400c8f570079a125e49a1"
   },
+  "ThermalContact": {
+   "tag": "ThermalContact",
+   "file": "{\"$type\": \"ThermalContact\", \"surface\": \"top\", \"resistance\": 0.0001}",
+   "key": "{\"$type\":\"ThermalContact\",\"surface\":\"top\",\"resistance\":0.0001}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "437b183544b9f8af70fdc51289628f320563a76e3cb7dd2d32bc584d8a853f1b"
+  },
   "FixedTemperature": {
    "tag": "FixedTemperature",
    "file": "{\"$type\": \"FixedTemperature\", \"surface\": \"top\", \"temperature\": 300.0}",

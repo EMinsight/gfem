@@ -46,7 +46,7 @@ from gfem._background import (
     plane_inputs,
     planes_from,
 )
-from gfem._boundaries import THERMAL_VALUES, surfaces_of
+from gfem._boundaries import THERMAL_KINDS, surfaces_of
 from gfem._checks import is_traced
 from gfem._field_kernels import (
     Role,
@@ -273,7 +273,7 @@ def _model_role(kind: tuple[Any, ...], model: Model, where: Surface) -> Role:
                 described,
             )
         return Role("unread", None, described)
-    if kind[0] == "boundary" and kind[2] not in THERMAL_VALUES:
+    if kind[0] == "boundary" and kind[2] not in THERMAL_KINDS:
         boundary = model.boundaries[kind[1]]
         described = f"model.boundaries[{kind[1]}]" + "".join(f".{k}" for k in kind[2:])
         for name in surfaces_of(boundary):

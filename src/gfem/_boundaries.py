@@ -309,6 +309,12 @@ class Periodic:
 #: The attribute names of the thermal boundary values (the pytree leaves).
 THERMAL_VALUES = ("temperature", "coefficient", "ambient", "flux", "emissivity")
 
+#: The input-kind names of the thermal boundary values: the attribute names,
+#: and ``"contact_resistance"`` for `ThermalContact.resistance`. An
+#: `Impedance` has a ``resistance`` of its own (an electromagnetic kind), so
+#: the contact's is named apart where the kinds are built.
+THERMAL_KINDS = (*THERMAL_VALUES, "contact_resistance")
+
 
 def _temperature(value: Any, what: str) -> float:
     """An absolute temperature: a finite host float > 0 K."""
@@ -344,6 +350,17 @@ def _emissivity(value: Any, what: str) -> float:
     return out
 
 
+def _contact_resistance(value: Any, what: str) -> float:
+    """A thermal contact resistance: a finite host float > 0."""
+    out = static_float(value, what, "")
+    if out <= 0:
+        raise ValueError(
+            f"{what} must be > 0 m^2 K/W, got {out}; leave the surface without "
+            "a gfem.ThermalContact for a perfect contact."
+        )
+    return out
+
+
 def _flux(value: Any, what: str) -> float:
     """A heat flux: a finite host float of any sign."""
     return static_float(value, what, "")
@@ -356,7 +373,15 @@ _THERMAL_CHECKS = {
     "coefficient": _coefficient,
     "flux": _flux,
     "emissivity": _emissivity,
+    "contact_resistance": _contact_resistance,
 }
+
+
+def _thermal_names(obj: Any) -> tuple[tuple[str, str], ...]:
+    """The ``(attribute, check)`` names of the thermal values of ``obj``."""
+    if isinstance(obj, ThermalContact):
+        return (("resistance", "contact_resistance"),)
+    return tuple((n, n) for n in THERMAL_VALUES if hasattr(obj, n))
 
 
 def _set_thermal(obj: Any, owner: str) -> None:
@@ -366,13 +391,11 @@ def _set_thermal(obj: Any, owner: str) -> None:
     `jax.grad`, `jax.jit` or `jax.vmap`) is kept as it is: its value is checked on
     the host, on every forward (`check_thermal_values`).
     """
-    for name in THERMAL_VALUES:
-        if not hasattr(obj, name):
-            continue
+    for name, check in _thermal_names(obj):
         value = getattr(obj, name)
         if is_traced(value):
             continue
-        object.__setattr__(obj, name, _THERMAL_CHECKS[name](value, f"{owner}.{name}"))
+        object.__setattr__(obj, name, _THERMAL_CHECKS[check](value, f"{owner}.{name}"))
 
 
 def check_thermal_values(item: Any) -> None:
@@ -384,18 +407,16 @@ def check_thermal_values(item: Any) -> None:
 
     Raises:
         ValueError: A value is not finite, a temperature is not > 0 K, or a
-            heat transfer coefficient is not > 0 or an emissivity is not in (0, 1].
+            heat transfer coefficient or a contact resistance is not > 0 or an
+            emissivity is not in (0, 1].
     """
     owner = type(item).__name__
-    for name in THERMAL_VALUES:
-        if hasattr(item, name):
-            value = getattr(item, name)
-            out = np.asarray(value)
-            if out.shape or np.iscomplexobj(out):
-                raise ValueError(
-                    f"{owner}.{name} must be a real number, got {value!r}."
-                )
-            _THERMAL_CHECKS[name](out.item(), f"{owner}.{name}")
+    for name, check in _thermal_names(item):
+        value = getattr(item, name)
+        out = np.asarray(value)
+        if out.shape or np.iscomplexobj(out):
+            raise ValueError(f"{owner}.{name} must be a real number, got {value!r}.")
+        _THERMAL_CHECKS[check](out.item(), f"{owner}.{name}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -487,6 +508,47 @@ class Radiation:
     def __post_init__(self) -> None:
         _surface_name(self.surface, "Radiation")
         _set_thermal(self, "Radiation")
+
+
+@dataclasses.dataclass(frozen=True)
+class ThermalContact:
+    r"""A thermal contact resistance on an interior surface, for `gfem.SteadyThermal`.
+
+    The heat flux across the surface is $q = (T^+ - T^-)/R_c$ from the hotter
+    side to the cooler one: the temperature jumps by $q R_c$ there, with $R_c$
+    in m$^2$ K/W. A perfect contact is no
+    `ThermalContact`. The surface must have the thermal domain on both sides
+    and takes no other thermal condition (`FixedTemperature`, `Convection`,
+    `Radiation`, `HeatFlux`) and no sheet heat. It may end inside the domain
+    (a crack front: the temperature is continuous along its free edge), meet
+    other contact surfaces along an edge, or lie inside one region.
+
+    The solve splits the mesh along the surface. With a contact,
+    `gfem.SteadyThermalResult.temperature` and `rise` are ``l2`` fields of the
+    solve order (the solution is discontinuous across the surface and exact per
+    element): read each side at a point off the surface, since a point within
+    about $10^{-5}$ of it (relative) may be located on either side. The solve
+    is Newton (one step when the problem is linear), so the direct linear
+    solver applies. `gfem.TransientThermal`, `gfem.ElectroThermal`,
+    `gfem.heat_flow`, curved meshes, ranks and gradients with respect to the
+    mesh node coordinates refuse a model with a contact. A very small
+    resistance is solved as given, with a round-off that grows like
+    $h/(k R_c)$ ($h$ the element size): omit the contact instead.
+
+    Attributes:
+        surface: The surface region's name.
+        resistance: The contact resistance $R_c$, m$^2$ K/W, finite and > 0.
+            May be traced by JAX (the gradient is exact).
+    """
+
+    surface: str
+    _: dataclasses.KW_ONLY
+    resistance: float
+    _physics: ClassVar[str] = "thermal"
+
+    def __post_init__(self) -> None:
+        _surface_name(self.surface, "ThermalContact")
+        _set_thermal(self, "ThermalContact")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -683,6 +745,7 @@ for _cls in (PEC, PMC, Absorbing, Periodic):
 register_fields(FixedTemperature, ("temperature",))
 register_fields(Convection, ("coefficient", "ambient"))
 register_fields(Radiation, ("emissivity", "ambient"))
+register_fields(ThermalContact, ("resistance",))
 register_fields(HeatFlux, ("flux",))
 jax.tree_util.register_static(Ohmic)
 register_fields(Schottky, ("barrier", "velocity"))
@@ -692,8 +755,8 @@ register_fields(Impedance, ("resistance", "inductance", "capacitance", "fill"))
 
 #: A boundary condition of a model: any one of the classes this union names
 #: (electromagnetic conditions and the thermal `FixedTemperature`,
-#: `Convection`, `Radiation` and `HeatFlux`, and the semiconductor contacts `Ohmic`,
-#: `Schottky` and `Gate`).
+#: `Convection`, `Radiation`, `ThermalContact` and `HeatFlux`, and the
+#: semiconductor contacts `Ohmic`, `Schottky` and `Gate`).
 Boundary = (
     PEC
     | PMC
@@ -704,6 +767,7 @@ Boundary = (
     | FixedTemperature
     | Convection
     | Radiation
+    | ThermalContact
     | HeatFlux
     | Ohmic
     | Schottky
