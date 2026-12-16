@@ -82,7 +82,8 @@ class FarField:
         e_phi: :math:`F_\phi`, V.
         radiated_power: :math:`P_\mathrm{rad}`, W, ``(n_freq,)``: the power
             flowing out of the side, from the residual of the discrete
-            equations (`gfem.power_flow`).
+            equations (`gfem.power_flow`); over a layered background it also
+            holds the guided power and what the stack's lossy layers absorb.
         accepted_power: :math:`P_\mathrm{acc}`, W, ``(n_freq,)``: a port's
             :math:`1 - |S_{ii}|^2` (1 W incident), a dipole's emitted power;
             ``None`` for an incident field.
@@ -129,7 +130,8 @@ class FarField:
 
         :math:`P_\mathrm{rad}` is the power leaving the side through every
         channel, so over a stack that guides a wave (a slab, a grounded
-        substrate) :math:`\oint D\,d\Omega = 4\pi P_\mathrm{sp}/P_\mathrm{rad}
+        substrate) or absorbs one (a lossy layer)
+        :math:`\oint D\,d\Omega = 4\pi P_\mathrm{sp}/P_\mathrm{rad}
         < 4\pi`, with :math:`P_\mathrm{sp} = \oint U\,d\Omega` the power
         radiated into space; on a homogeneous background, over a ground
         plane or over a lossless dielectric half-space it is :math:`4\pi`.
@@ -290,8 +292,8 @@ def far_field(
     meshed part's flux, so the directivity, gain and efficiency are the full
     device's.
 
-    Over a background with several layers (a lossless half-space, a finite
-    stack, a stack over a PEC ground plane declared as
+    Over a background with several layers (a lossless half-space, a finite,
+    possibly lossy, stack, a stack over a PEC ground plane declared as
     ``Background(ground=...)``) the test field :math:`w` is the stack's own
     total field for the plane wave arriving from :math:`\hat r`, incident,
     reflected and transmitted waves in every layer, and each layer element
@@ -300,7 +302,10 @@ def far_field(
     points into, and is exactly zero on the stack's horizon
     (:math:`|\hat r_z| \le 10^{-12}`), where what remains is guided and
     lateral power. :math:`P_\mathrm{rad}` counts every channel, guided
-    power included (see `FarField.directivity`).
+    power and the power the stack's lossy finite layers absorb included (see
+    `FarField.directivity`). The finite layers may be lossy (``tan_delta``,
+    ``conductivity``); the half-spaces the directions point into may not,
+    as a lossy half-space has no far field.
 
     On a split model (planes declared ``"both"``) the amplitude and the
     radiated power are summed over the parity parts of the result, each read
@@ -367,7 +372,7 @@ def far_field(
             ``Background(ground=...)`` does not declare.
         NotImplementedError: Symmetry planes over a layered background
             (mesh the whole device); a ground plane that is not perpendicular
-            to a declared plane; a lossy background or a lossy layer of a
+            to a declared plane; a lossy background or a lossy half-space of a
             layered one; over a layered background, a flat PMC wall or a flat PEC
             wall that is not the stack's ground plane; ``name`` is a
             `gfem.PolarizationSource`.

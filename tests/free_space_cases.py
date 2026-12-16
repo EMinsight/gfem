@@ -852,8 +852,11 @@ SLAB_THICKNESS = 1 / 6
 SLAB = gfem.Material(eps_r=2.25)
 
 
-def grounded_slab_model(path: str | Path) -> gfem.Model:
-    """A slab on a perfect conductor (the cube's bottom), air above, in a PML."""
+def grounded_slab_model(path: str | Path, slab: gfem.Material = SLAB) -> gfem.Model:
+    """A slab on a perfect conductor (the cube's bottom), air above, in a PML.
+
+    ``slab`` is the slab's material, lossy or not.
+    """
     air = gfem.Material()
 
     def layer(c):
@@ -868,11 +871,11 @@ def grounded_slab_model(path: str | Path) -> gfem.Model:
     )
     return gfem.Model(
         mesh,
-        materials={"slab": SLAB, "air": air, "pml_slab": SLAB, "pml_air": air},
+        materials={"slab": slab, "air": air, "pml_slab": slab, "pml_air": air},
         pml=gfem.PML(["pml_slab", "pml_air"]),
         boundaries=[gfem.PEC("ground")],
         background=gfem.Background(
-            [SLAB, air], interfaces=[SLAB_THICKNESS * UM], ground=0.0
+            [slab, air], interfaces=[SLAB_THICKNESS * UM], ground=0.0
         ),
     )
 
