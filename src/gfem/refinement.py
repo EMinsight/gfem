@@ -147,7 +147,10 @@ class FieldEstimator:
     :math:`\Lambda` the stretch tensor at the solve frequency. Under an
     incident field the tetrahedra of the layer read the scattered field (the
     one the layer's equations hold) and the others the total field. An
-    eigenmode result on a model with a layer has no field estimate.
+    eigenmode result on a model with a layer has no estimate. A quantity
+    estimate of a driven result reads the same stretched forms, and an
+    incident column's recovered error the same scattered and total fields;
+    an objective's `gfem.power_flow` side holding layer regions raises.
 
     `refine_mesh` and `error_estimate` raise
     `gfem.MeshRefinementUnsupportedError` at order 1.
@@ -652,10 +655,9 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
         MeshRefinementUnsupportedError: The estimator or the result has no
             estimate in this version of gfem (``feature`` names what): an
             adaptive sweep, a periodic model, a driven result with a line or
-            surface current or a polarization source, or with an incident
-            field or a point dipole under a `QuantityEstimator`, a driven
-            result on a model with a `gfem.PML` under a `QuantityEstimator`,
-            an eigenmode result on a model with a `gfem.PML`, another result
+            surface current or a polarization source, or with a point dipole
+            under a `QuantityEstimator`, an eigenmode result on a model with
+            a `gfem.PML`, another result
             type, a result solved at order 1, a quantity entry with no
             verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
@@ -829,9 +831,8 @@ def refine_mesh(
             eigenmode problem or a `QuantityEstimator` (a driven problem under
             a `FieldEstimator` refines, on a straight-sided mesh), a driven
             problem with a line or surface current or a polarization source,
-            or with an incident field or a point dipole under a
-            `QuantityEstimator`, a driven problem on a model with a `gfem.PML`
-            under a `QuantityEstimator`, an eigenmode problem on a model with
+            or with a point dipole under a
+            `QuantityEstimator`, an eigenmode problem on a model with
             a `gfem.PML` (all before any solve),
             ``options.order=1`` (the ``"fast"`` preset), a quantity entry with
             no verified estimate (an S entry read at a lumped port with no

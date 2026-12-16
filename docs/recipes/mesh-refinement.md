@@ -264,8 +264,8 @@ How gfem checks the estimates against known answers:
   adaptive sweep, a port mode, a thermal problem, an eigenmode with a
   {term}`perfectly matched layer` or on a periodic cell, and `order=1`.
   Periodic cells refine for driven, port-driven fields with the field
-  estimate, on straight-sided meshes. Layers, incident fields and point
-  dipoles take the field estimate only; line, surface and polarization
+  estimate, on straight-sided meshes. Point dipoles take the
+  field estimate only; line, surface and polarization
   sources raise. It runs on one process: refine, then solve `ref.model` on
   ranks ({doc}`distributed-solve`).
 
