@@ -203,10 +203,10 @@ A larger TCR raises the resistance, so the same current dissipates more and the 
 
 ## Radiation
 
-A {py:obj}`gfem.Radiation` surface loses $\epsilon\sigma(T^4 - T_\infty^4)$ to an enclosure at $T_\infty$. It may share a surface with one `Convection`: both terms cool it. The solve is Newton even for constant conductivities.
+A {py:obj}`gfem.Radiation` surface loses $\epsilon\sigma(T^4 - T_\infty^4)$ to an enclosure at $T_\infty$. Put it in `boundaries`; it may share a surface with one `Convection`: both terms cool it. The solve is Newton even for constant conductivities.
 
 ```python
-boundaries.append(gfem.Radiation("top", emissivity=0.9, ambient=300.0))  # -, K
+radiation = gfem.Radiation("top", emissivity=0.9, ambient=300.0)  # -, K
 ```
 
 {py:obj}`gfem.TransientThermal` refuses it: linearise with `Convection(coefficient=4*emissivity*sigma*ambient**3, ambient=ambient)`.
