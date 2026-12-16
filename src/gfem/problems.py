@@ -400,10 +400,11 @@ class SteadyThermal:
     mesh minus those excluded from thermal problems
     (``Model(excluded={"thermal": (...)})``), with k the materials'
     ``thermal_conductivity``. The boundary conditions are the model's
-    `gfem.FixedTemperature`, `gfem.Convection`, `gfem.Radiation` and
-    `gfem.HeatFlux`; every other exterior surface of the thermal domain is insulated
-    (`gfem.Model.default_insulated`), and unnamed interior interfaces are in
-    perfect thermal contact. Temperatures are absolute, in kelvin.
+    `gfem.FixedTemperature`, `gfem.Convection`, `gfem.Radiation`,
+    `gfem.ThermalContact` and `gfem.HeatFlux`; every other exterior surface of
+    the thermal domain is insulated (`gfem.Model.default_insulated`), and
+    unnamed interior interfaces are in perfect thermal contact. Temperatures
+    are absolute, in kelvin.
 
     The result (`gfem.SteadyThermalResult`) holds the temperature and its
     rise: the part linear in the heat sources given here, which scales
@@ -432,6 +433,15 @@ class SteadyThermal:
     the same gradients (by the emissivity and the enclosure temperature). The
     rise is again the temperature minus the source-free temperature, and
     `gfem.heat_flow` refuses such a model.
+
+    A `gfem.ThermalContact` on an interior surface puts a thermal resistance
+    in the heat's way: the temperature jumps there by $R_c\,q$. The solve is
+    Newton as well (a linear problem converges in one step), on a copy of the
+    mesh split along the contact, and the temperature and rise are
+    discontinuous fields in the ``"l2"`` space, of the solve's order, on the
+    model's mesh (`gfem.Field.at` reads each side of the contact from the
+    element the point lies in). `gfem.heat_flow` refuses such a model, and so
+    do the transient and electro-thermal problems.
 
     Example:
         A heater dissipating 10 mW over a substrate held at 293.15 K::
