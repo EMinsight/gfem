@@ -117,14 +117,16 @@ def test_the_planes_alone_carry_the_gradient_at_fixed_nodes_and_coefficients(fre
     gradient = float(jax.grad(objective)(jnp.asarray(0.0)))
     f = [float(objective(jnp.asarray(k * STEP))) for k in (-2, -1, 1, 2)]
     difference = (8 * (f[2] - f[1]) - (f[3] - f[0])) / (12 * STEP)
-    # a sample is off by at most SUM_ROUNDOFF of the combination's natural size
-    # (the sum of |weights|, each output at scale 1); the stencil's
-    # coefficients (8, -8, -1, 1)/12 have magnitudes summing to 18/12
-    roundoff = 1.5 * SUM_ROUNDOFF * float(jnp.sum(jnp.abs(weights))) / STEP
+    # a sample's output i is off by at most 2 SUM_ROUNDOFF |J_i| (the factor 2
+    # is |F|^2's doubled relative error), so the combination is off by
+    # 2 SUM_ROUNDOFF sum_i |w_i J_i| (about 10, each term of order 1); the
+    # stencil's coefficients (8, -8, -1, 1)/12 have magnitudes summing to 18/12
+    natural = float(np.sum(np.abs(np.asarray(weights) * j0)))
+    roundoff = 1.5 * 2 * SUM_ROUNDOFF * natural / STEP
     allowed = RTOL * abs(difference) + roundoff
     # the plane's own term is well above the noise: the bug this guards
     # returned a zero gradient
-    assert abs(difference) > 100 * roundoff, (difference, roundoff)
+    assert abs(difference) > 1e3 * roundoff, (difference, roundoff)
     assert abs(gradient - difference) < allowed, (gradient, difference, allowed)
 
 
@@ -174,7 +176,7 @@ def test_a_traced_ground_off_the_wall_raises_the_gfem_error(grounded):
         return jnp.abs(_amplitudes(result, model, stack, (UP,))[0])
 
     # the PEC wall is at z = 0, 0.1 um above the stack's ground plane
-    with pytest.raises(NotImplementedError, match=r"ground plane"):
+    with pytest.raises(ValueError, match=r"ground plane.*needs an exterior"):
         jax.grad(objective)(jnp.asarray(0.0))
 
 

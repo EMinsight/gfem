@@ -216,14 +216,12 @@ def _assert_matches(case, record_property):
     # truncation and the gradient's round-off are in RTOL (K_MAX, TRUNCATION,
     # SUM_ROUNDOFF above). Round-off of the difference: the amplitudes are sums
     # of about 1e3 quadrature terms at fixed coefficients with little
-    # cancellation, so one evaluation is off by at most SUM_ROUNDOFF of the
-    # combination's natural size (the sum of |weights|, each output at scale
-    # 1); the stencil's coefficients (8, -8, -1, 1)/12 have magnitudes summing
-    # to 18/12, so the difference is off by 1.5 SUM_ROUNDOFF |w|_1 / h
-    allowed = (
-        RTOL * abs(difference)
-        + 1.5 * SUM_ROUNDOFF * float(jnp.sum(jnp.abs(weights))) / STEP
-    )
+    # cancellation, so output i of a sample is off by at most 2 SUM_ROUNDOFF
+    # |J_i| (the factor 2 is |F|^2's doubled relative error) and the
+    # combination by 2 SUM_ROUNDOFF sum_i |w_i J_i|; the stencil's
+    # coefficients (8, -8, -1, 1)/12 have magnitudes summing to 18/12
+    natural = float(np.sum(np.abs(np.asarray(weights) * j0)))
+    allowed = RTOL * abs(difference) + 1.5 * 2 * SUM_ROUNDOFF * natural / STEP
     record_property("relative error", str(abs(gradient - difference) / abs(difference)))
     assert abs(gradient - difference) < allowed, (gradient, difference)
 
