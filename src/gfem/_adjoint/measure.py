@@ -44,7 +44,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import weakref
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from typing import Any
 
 import jax
@@ -163,7 +163,7 @@ def measure_vjp(kernel: Any, inputs: Mapping[str, Any]) -> dict[str, jax.Array]:
 
 
 @contextlib.contextmanager
-def _kept(kernel: Any, state: dict[str, Any]) -> Iterator[None]:
+def _kept(kernel: Any, state: dict[str, Any]) -> Generator[None]:
     """On the host: keep the exception of a ``surface_errors`` kernel's call."""
     try:
         yield
@@ -174,7 +174,7 @@ def _kept(kernel: Any, state: dict[str, Any]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _surfaced(state: dict[str, Any]) -> Iterator[None]:
+def _surfaced(state: dict[str, Any]) -> Generator[None]:
     """Raise the exception the host kept in place of JAX's wrapper of it."""
     state.pop("error", None)
     try:
