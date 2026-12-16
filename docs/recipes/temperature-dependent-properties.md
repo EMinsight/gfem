@@ -201,6 +201,26 @@ d(rise) / d(alpha) = 5552.8 K per unit of alpha
 
 A larger TCR raises the resistance, so the same current dissipates more and the heater warms: the slope is positive. Drives, law parameters, constant conductivities, `heat=` sources and boundary values are inputs; node coordinates raise.
 
+## Radiation
+
+A {py:obj}`gfem.Radiation` surface loses $\epsilon\sigma(T^4 - T_\infty^4)$ to an enclosure at $T_\infty$. It may share a surface with one `Convection`: both terms cool it. The solve is Newton even for constant conductivities.
+
+```python
+boundaries.append(gfem.Radiation("top", emissivity=0.9, ambient=300.0))  # -, K
+```
+
+{py:obj}`gfem.TransientThermal` refuses it: linearise with `Convection(coefficient=4*emissivity*sigma*ambient**3, ambient=ambient)`.
+
+## Contact resistance
+
+A {py:obj}`gfem.ThermalContact` on an interior surface makes the temperature jump by $q R_c$, with $R_c$ in m$^2$ K/W:
+
+```python
+contact = gfem.ThermalContact("box_core", resistance=1e-8)  # m^2 K/W
+```
+
+`temperature` and `rise` become `l2` fields. Omit it for a perfect contact. Where a problem is unsupported, use a thin layer of conductivity $t/R_c$.
+
 ## Check your results
 
 - **Constant limit.** A law with exponent 0 gives the rise of the constant material.

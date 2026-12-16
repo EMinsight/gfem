@@ -34,6 +34,7 @@ Temperatures are in kelvin.
 | `specific_heat` | J/kg/K |
 | `Convection` `coefficient` | W/m²/K |
 | `HeatFlux` `flux` | W/m² |
+| `ThermalContact` `resistance` | m² K/W |
 | electrical `conductivity` | S/m |
 | `thermo_optic_coefficient` | 1/K |
 | heat (`SteadyThermalResult.heat`), `power_density` | W/m³ |

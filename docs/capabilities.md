@@ -63,6 +63,8 @@ feature also runs in 2D.
 | Heat sources and heat flow | {py:obj}`gfem.joule_heating`, {py:meth}`gfem.HeatSource.uniform`, {py:obj}`gfem.heat_flow` | No | Matrix | {doc}`recipes/heater-temperature` |
 | Electromagnetic heating | {py:obj}`gfem.electromagnetic_heating` | Yes | Matrix | {doc}`recipes/electromagnetic-heating` |
 | Thermo-optic phase | {py:obj}`gfem.thermo_optic_shift`, {py:obj}`gfem.route_phase` | No | Matrix; a lossy section is complex and its node gradients raise | {doc}`recipes/thermo-optic-phase` |
+| Radiation boundary | {py:obj}`gfem.Radiation` on exterior surfaces, steady and electro-thermal solves | No | Emissivity, ambient; node coordinates raise | {doc}`recipes/temperature-dependent-properties` |
+| Thermal contact resistance | {py:obj}`gfem.ThermalContact` on interior surfaces, steady solves, `l2` temperature | No | Resistance; node coordinates raise | {doc}`recipes/temperature-dependent-properties` |
 | Temperature laws | {py:obj}`gfem.TemperatureLaw` on `thermal_conductivity` or `conductivity` | No | Law parameters; node coordinates raise | {doc}`recipes/temperature-dependent-properties` |
 | Rise time, time constant | {py:obj}`gfem.rise_time`, {py:obj}`gfem.time_constant` | No | No | {doc}`recipes/thermal-step-response` |
 
@@ -211,7 +213,7 @@ returning a wrong value:
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process; on periodic models no lumped value or wave-port `q_port` | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One or several junctions, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
 | **Kerr driven problems** | $E_z$ on 2D models or the vector field on 3D ones (ungauged), one excited port and one frequency, direct solver on the CPU, one process; no periodic or Floquet models; a nonlinear region must not touch a wave port; continuous wave, no heating or free carriers | {doc}`recipes/kerr-ring-bistability` |
-| **Thermal problems** | Isotropic properties; temperature laws on thermal and electrical conductivity in steady and electro-thermal solves, direct solver; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
+| **Thermal problems** | Isotropic properties; temperature laws on thermal and electrical conductivity in steady and electro-thermal solves, direct solver; radiation and contact resistance in steady solves only (contact: not electro-thermal); thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
 | **Electro-optic shift** | DC, first order in the field; no 2D model | {doc}`recipes/electro-optic-phase` |
 | **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |
 | **Piezoelectric problems** | 2D sections, one process, direct solver or exact PETSc (MUMPS); no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
