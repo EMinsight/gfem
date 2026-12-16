@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
+import os
 import types
 import warnings
 from collections.abc import Callable
@@ -70,8 +71,10 @@ __all__ = [
     "MeshRefinement",
     "QuantityEstimator",
     "RefinementCycle",
+    "SizeField",
     "error_estimate",
     "refine_mesh",
+    "size_field",
 ]
 
 #: One INFO record per refinement cycle, once its outcome is settled (see
@@ -475,6 +478,8 @@ class ErrorEstimate:
     #: A lossless rewrite's computed defect term lam . D, signed:
     #: ``value - abs(_defect)`` is the rewritten objective's own estimate.
     _defect: float = dataclasses.field(default=0.0, repr=False)
+    #: The estimated result's field order: the rate `size_field` equidistributes at.
+    _order: int = dataclasses.field(default=2, repr=False)
 
     @property
     def value(self) -> float:
@@ -1767,3 +1772,318 @@ def _fields(result: Any) -> list:
     if isinstance(result, ElectrostaticResult):
         return list(result.potential.values())
     return list(result.e_fields)
+
+
+#: The ratio each remesh may change an element's size by: down to a quarter,
+#: up to twice. The clamp bounds coarsening in the bulk and the jump at a
+#: singular corner, and gives an element with no error the upper end.
+_RATIO_LOW, _RATIO_HIGH = 0.25, 2.0
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class SizeField:
+    r"""The target element size of the next mesh, piecewise linear on a solved mesh.
+
+    Made by `size_field` from an error estimate. It holds the solved mesh's
+    tetrahedra with a size at each of their vertices, in metres; write it as
+    a gmsh ``.pos`` file or add it to a gmsh session, and your mesher builds
+    the next mesh with the error spread evenly over its elements. gfem never
+    meshes from it. It is not differentiable and not a pytree.
+
+    Attributes:
+        nodes: Vertex coordinates in metres, shape ``(n, 3)``, the vertices
+            of the solved mesh that hold a tetrahedron.
+        tetrahedra: Vertex indices into ``nodes``, shape ``(m, 4)``.
+        sizes: The target edge length at each vertex in metres, shape
+            ``(n,)``: the smallest target of the tetrahedra holding it.
+        length_unit: The solved mesh's ``length_unit``, the default unit of
+            `write` and `add_to_gmsh`.
+    """
+
+    nodes: np.ndarray
+    tetrahedra: np.ndarray
+    sizes: np.ndarray
+    length_unit: str = "m"
+
+    def _rows(self, length_unit: str | None) -> np.ndarray:
+        """One gmsh ``SS`` row per tetrahedron: x1..x4, y1..y4, z1..z4, s1..s4."""
+        from gfem.mesh import LENGTH_UNITS, _check_unit
+
+        unit = self.length_unit if length_unit is None else length_unit
+        _check_unit(unit)
+        scale = LENGTH_UNITS[unit]
+        xyz = self.nodes[self.tetrahedra] / scale
+        return np.concatenate(
+            [
+                xyz.transpose(0, 2, 1).reshape(-1, 12),
+                self.sizes[self.tetrahedra] / scale,
+            ],
+            axis=1,
+        )
+
+    def write(
+        self, path: str | os.PathLike[str], length_unit: str | None = None
+    ) -> None:
+        r"""Write the field as a gmsh ASCII ``.pos`` list view.
+
+        One scalar tetrahedron ``SS(x1,y1,z1,...,x4,y4,z4){s1,s2,s3,s4};``
+        per tetrahedron, coordinates and sizes in ``length_unit``. gmsh is
+        not imported. In your ``.geo`` script::
+
+            Merge "size.pos";
+            Field[1] = PostView;
+            Field[1].ViewTag = 0;  // 0 if this view is the first merged
+            Background Field = 1;
+            Mesh.MeshSizeExtendFromBoundary = 0;
+            Mesh.MeshSizeFromPoints = 0;
+            Mesh.MeshSizeFromCurvature = 0;
+
+        Args:
+            path: The file to write.
+            length_unit: The unit of the coordinates and sizes your mesher
+                works in (``"m"``, ``"cm"``, ``"mm"``, ``"um"`` or
+                ``"nm"``); the solved mesh's ``length_unit`` by default.
+
+        Raises:
+            ValueError: ``length_unit`` is not one of the above.
+        """
+        rows = self._rows(length_unit)
+        # columns x1,y1,z1, ..., x4,y4,z4, then the four sizes
+        order = [4 * axis + k for k in range(4) for axis in range(3)] + [12, 13, 14, 15]
+        number = "%.12g"
+        fmt = "SS(" + ",".join([number] * 12) + "){" + ",".join([number] * 4) + "};"
+        np.savetxt(
+            path,
+            rows[:, order],
+            fmt=fmt,
+            header='View "size" {',
+            footer="};",
+            comments="",
+        )
+
+    def add_to_gmsh(self, length_unit: str | None = None) -> int:
+        r"""Add the field to the current gmsh session and return its field tag.
+
+        Adds a view of the field and a ``PostView`` field reading it. It sets
+        no option and no mesh size of its own: pass the tag to
+        ``gmsh.model.mesh.field.setAsBackgroundMesh`` and set
+        ``Mesh.MeshSizeExtendFromBoundary``, ``Mesh.MeshSizeFromPoints`` and
+        ``Mesh.MeshSizeFromCurvature`` to 0, or the points' and curvature
+        sizes still apply and the mesh comes out finer than asked.
+
+        Args:
+            length_unit: The unit of your gmsh model (``"m"``, ``"cm"``,
+                ``"mm"``, ``"um"`` or ``"nm"``); the solved mesh's
+                ``length_unit`` by default.
+
+        Returns:
+            The tag of the ``PostView`` field.
+
+        Raises:
+            ValueError: ``length_unit`` is not one of the above.
+            ImportError: gmsh is not installed (``pip install 'gfem[gmsh]'``).
+        """
+        from gfem._cad import import_gmsh
+
+        rows = self._rows(length_unit)
+        gmsh = import_gmsh("gfem.SizeField.add_to_gmsh")
+        view = gmsh.view.add("size")
+        gmsh.view.addListData(view, "SS", len(rows), rows.ravel().tolist())
+        field = gmsh.model.mesh.field.add("PostView")
+        gmsh.model.mesh.field.setNumber(field, "ViewTag", view)
+        return int(field)
+
+
+def _element_sizes(
+    estimate: ErrorEstimate, tolerance: float, edge: np.ndarray
+) -> np.ndarray:
+    """One estimate's target size per tetrahedron (the rule of `size_field`)."""
+    indicators = np.asarray(estimate.indicators, float)
+    value = float(estimate.value)
+    if not (np.isfinite(indicators).all() and np.isfinite(value)):
+        raise ValueError(
+            "size_field needs a finite estimate: its indicators or value are "
+            "not finite."
+        )
+    squared = indicators**2
+    total = float(squared.sum())
+    if total == 0.0 or value == 0.0:
+        return edge * _RATIO_HIGH  # nothing to refine
+    dim, order = 3, int(estimate._order)  # noqa: SLF001
+    exponent = 2.0 if estimate.kind == "field" else 1.0
+    target = total * (tolerance / value) ** exponent
+    positive = squared > 0.0
+    # N^(2p/(2p+d)) = sum_K (e_K / T)^(d/(2p+d)), the predicted element count
+    count = np.sum((squared[positive] / target) ** (dim / (2 * order + dim))) ** (
+        (2 * order + dim) / (2 * order)
+    )
+    ratio = np.full(len(squared), _RATIO_HIGH)
+    ratio[positive] = ((target / count) / squared[positive]) ** (1 / (2 * order + dim))
+    return edge * np.clip(ratio, _RATIO_LOW, _RATIO_HIGH)
+
+
+def _check_sizes(
+    tolerances: Any, min_size: float | None, max_size: float | None
+) -> None:
+    """Raise on a tolerance or size that is not a positive number, or on min > max."""
+    import math
+
+    named = [("tolerance", t) for t in tolerances]
+    named += [
+        (n, v)
+        for n, v in (("min_size", min_size), ("max_size", max_size))
+        if v is not None
+    ]
+    for name, value in named:
+        if isinstance(value, bool) or not isinstance(value, (int, float, np.floating)):
+            raise TypeError(f"{name} must be a number, got {value!r}.")
+        if not (math.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be a positive number, got {value!r}.")
+    if min_size is not None and max_size is not None and min_size > max_size:
+        raise ValueError(f"min_size {min_size:g} exceeds max_size {max_size:g}.")
+
+
+def size_field(
+    estimate: ErrorEstimate | tuple[ErrorEstimate, ...],
+    model: Model,
+    *,
+    tolerance: float | tuple[float, ...],
+    min_size: float | None = None,
+    max_size: float | None = None,
+) -> SizeField:
+    r"""Turn an error estimate into a size field for your mesher.
+
+    Each tetrahedron gets the edge length at which the next mesh carries an
+    equal share of ``tolerance`` in every element (equidistribution). Write
+    the result with `SizeField.write` or add it to gmsh with
+    `SizeField.add_to_gmsh`, and mesh your geometry with it; gfem never
+    meshes from it. Remesh two or three times at a singularity: each
+    element's target is at most 4 times smaller or 2 times larger than the
+    element itself (a limit per element, not a promise about the new mesh).
+
+    With the indicators :math:`\eta_K`, :math:`e_K = \eta_K^2`, the estimate's
+    ``value`` :math:`v`, the field order :math:`p` of the estimated result and
+    :math:`d = 3`, the error budget and the predicted element count are
+
+    .. math::
+
+        T = \Big(\sum_K e_K\Big)\Big(\frac{\mathrm{tol}}{v}\Big)^{s},
+        \qquad
+        N^{\frac{2p}{2p+d}} = \sum_K \Big(\frac{e_K}{T}\Big)^{\frac{d}{2p+d}},
+
+    with :math:`s = 2` for a `FieldEstimator` and :math:`s = 1` for a
+    `QuantityEstimator`. An element of volume :math:`|K|` and edge
+    :math:`h_K = (6\sqrt{2}\,|K|)^{1/3}` (that of a regular tetrahedron of
+    the same volume) takes the size :math:`h_K r_K` with
+
+    .. math::
+
+        r_K = \mathrm{clip}\Big(\Big(\frac{T/N}{e_K}\Big)^{\frac{1}{2p+d}},
+        \ \tfrac14,\ 2\Big),
+
+    :math:`r_K = 2` where :math:`e_K = 0`, then clipped per tetrahedron to
+    ``min_size`` and ``max_size``. A vertex takes the smallest size of the
+    tetrahedra holding it. With several estimates, each tetrahedron takes the
+    smallest of their sizes. With uniform indicators, inside the clamp, the
+    size is :math:`h\,(\mathrm{tol}/v)^{s/(2p)}`. A point outside the solved
+    mesh takes the size of the nearest part of it (gmsh's ``UseClosest``,
+    on by default), so use the field for the same or a nearby geometry.
+
+    In gmsh, add the field with `SizeField.add_to_gmsh`, pass it to
+    ``gmsh.model.mesh.field.setAsBackgroundMesh`` and set
+    ``Mesh.MeshSizeExtendFromBoundary``, ``Mesh.MeshSizeFromPoints`` and
+    ``Mesh.MeshSizeFromCurvature`` to 0. From a ``.geo`` file, write the
+    ``.pos`` file and use ``Merge "size.pos"; Field[1] = PostView;
+    Field[1].ViewTag = ...``.
+
+    Args:
+        estimate: An `ErrorEstimate` of a result solved on ``model``
+            (`error_estimate`, or ``MeshRefinement.estimate``), or a tuple
+            of them (several estimators of `refine_mesh`).
+        model: The model the estimate was taken on.
+        tolerance: The error to reach, in the units of ``estimate.value``;
+            a tuple has one entry per estimate.
+        min_size: The smallest size in metres, if any.
+        max_size: The largest size in metres, if any; not below ``min_size``.
+
+    Returns:
+        The `SizeField`, with NumPy arrays.
+
+    Raises:
+        ValueError: The indicators do not match ``model``'s tetrahedra, the
+            mesh is 2D, an indicator or value is not finite, a tolerance or
+            size is not a positive number, ``min_size`` exceeds ``max_size``,
+            or the tolerances do not match the estimates.
+        TypeError: ``estimate`` is not an `ErrorEstimate`, ``model`` is not a
+            `Model`, or a tolerance or size is not a number.
+        NonDifferentiableError: A model leaf is a JAX tracer, or the call is
+            inside `jax.jit`.
+    """
+    from gfem._estimate_admission import _check_untraced
+
+    if not isinstance(model, Model):
+        raise TypeError(f"model must be a gfem.Model, got {type(model).__name__}.")
+    estimates = tuple(estimate) if isinstance(estimate, (tuple, list)) else (estimate,)
+    if not estimates or not all(isinstance(e, ErrorEstimate) for e in estimates):
+        raise TypeError(
+            "size_field takes a gfem.ErrorEstimate or a tuple of them, got "
+            f"{type(estimate).__name__}."
+        )
+    if model.mesh.dim == 2:
+        raise ValueError(
+            "size_field needs a tetrahedral mesh: a 2D mesh has no size field "
+            "in this version of gfem."
+        )
+    _check_untraced("size_field", model)
+    if isinstance(tolerance, (tuple, list)):
+        if len(tolerance) != len(estimates) or not isinstance(estimate, (tuple, list)):
+            raise ValueError(
+                f"tolerance has {len(tolerance)} entries for {len(estimates)} "
+                "estimate(s): give one each, or one number for all."
+            )
+        tolerances: tuple[Any, ...] = tuple(tolerance)
+    else:
+        tolerances = (tolerance,) * len(estimates)
+    _check_sizes(tolerances, min_size, max_size)
+    mesh = model.mesh
+    tets = np.asarray(mesh.tetrahedra)[:, :4]
+    nodes = np.asarray(mesh.nodes, float)
+    for each in estimates:
+        if len(each.indicators) != len(tets):
+            raise ValueError(
+                f"The estimate holds {len(each.indicators)} indicators but the "
+                f"model's mesh has {len(tets)} tetrahedra: pass the model the "
+                "estimate was taken on."
+            )
+    corners = nodes[tets]
+    volume = (
+        np.abs(
+            np.einsum(
+                "ij,ij->i",
+                np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+                corners[:, 3] - corners[:, 0],
+            )
+        )
+        / 6.0
+    )
+    edge = (6.0 * np.sqrt(2.0) * volume) ** (1.0 / 3.0)
+    sizes = np.min(
+        [
+            _element_sizes(e, float(t), edge)
+            for e, t in zip(estimates, tolerances, strict=True)
+        ],
+        axis=0,
+    )
+    if min_size is not None or max_size is not None:
+        sizes = np.clip(sizes, min_size, max_size)
+    used, inverse = np.unique(tets, return_inverse=True)
+    local = inverse.reshape(tets.shape)
+    vertex = np.full(len(used), np.inf)
+    for k in range(4):
+        np.minimum.at(vertex, local[:, k], sizes)
+    return SizeField(
+        nodes=readonly(nodes[used]),
+        tetrahedra=readonly(local),
+        sizes=readonly(vertex),
+        length_unit=mesh.length_unit,
+    )

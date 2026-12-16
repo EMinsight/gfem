@@ -1642,6 +1642,12 @@ Error estimate
   estimate, not a bound; each {term}`estimate kind` has its own effectivity
   range ({doc}`verification`). See {doc}`recipes/mesh-refinement`.
 
+Size field
+  The target edge length at each vertex of a solved mesh, derived from an
+  {term}`error estimate`'s indicators (`gfem.size_field`), so your own mesher
+  builds the next mesh with each element carrying an equal share of the
+  tolerance. See {doc}`recipes/mesh-refinement`.
+
 Scattered field
   The {term}`total field` minus the {term}`incident field`; it is outgoing at
   the truncation (a {term}`perfectly matched layer` or absorbing faces). See {doc}`recipes/perfectly-matched-layer`.
