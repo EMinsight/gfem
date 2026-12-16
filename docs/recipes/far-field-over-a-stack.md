@@ -46,7 +46,6 @@ half-space's far-field layer must be one of the stack's layers.
   $4\pi P_\text{sp}/P_\text{rad}$ below $4\pi$.
 - **Plane heights**: `far_field` differentiates by the stack's plane heights
   (interfaces and ground) with the node hat of {doc}`frequency-thickness-gradient`.
-  A concrete plane raises `NonDifferentiableError`.
 - **A declared PEC ground only**: a PEC face without
   `Background(ground=...)`, and a wall that is not flat, mixed PEC and PMC, or
   an absorbing face, raise a `ValueError`; a flat PMC wall or a flat PEC wall
