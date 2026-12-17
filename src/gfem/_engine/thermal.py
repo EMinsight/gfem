@@ -7,14 +7,19 @@ excluded from thermal problems). The steady operator is
 .. math::
 
     a(u, v) = \int k \nabla u \cdot \nabla v
-        + \sum_\mathrm{Convection} \int_S h u v,
+        + \sum_\mathrm{Convection} \int_S h u v
+        + \sum_\mathrm{Radiation} \int_S \epsilon\sigma T^3 u v,
 
-the load is :math:`\int q v` for the heat sources' power density :math:`q`
-(one P0 value per tetrahedron) plus :math:`\int_S q_s v` for their face
-density :math:`q_s` (one P0 value per gfem triangle: sheet heat, which the
+the radiation term being a mass that depends on the state (a Newton solve
+only; :math:`\epsilon\sigma T^3 \cdot T` is the radiated flux less its ambient
+load below, and the Jacobian carries :math:`4 \epsilon\sigma T^3` on the same
+boundary rule). The load is :math:`\int q v` for the heat sources' power
+density :math:`q` (one P0 value per tetrahedron) plus :math:`\int_S q_s v` for
+their face density :math:`q_s` (one P0 value per gfem triangle: sheet heat, which the
 face's own condition then takes, splits or sends in),
 :math:`\int_S \mathrm{flux}\, v` per `gfem.HeatFlux` and
-:math:`\int_S h T_\infty v` per `gfem.Convection`, and the
+:math:`\int_S h T_\infty v` per `gfem.Convection`,
+:math:`\int_S \epsilon\sigma T_\infty^4 v` per `gfem.Radiation`, and the
 `gfem.FixedTemperature` surfaces are Dirichlet surfaces, lifted with their
 values (a Dirichlet value wins on nodes shared with another condition).
 Insulated surfaces need no term.
@@ -50,6 +55,7 @@ import jax
 import jax.numpy as jnp
 import ngsolve as ngs
 import numpy as np
+import scipy.constants
 import scipy.sparse
 import scipy.sparse.csgraph
 
@@ -59,10 +65,12 @@ from gfem._boundaries import (
     Convection,
     FixedTemperature,
     HeatFlux,
+    Radiation,
+    ThermalContact,
     check_thermal_values,
 )
 from gfem._checks import is_traced
-from gfem._engine import heat_flow, newton, points, quadrature
+from gfem._engine import contact, heat_flow, newton, points, quadrature
 from gfem._engine.cache import Entry, _alone, retain_budget
 from gfem._engine.coefficients import element_values, p0, surface_p0
 from gfem._engine.domain import boundary_region
@@ -130,6 +138,9 @@ from gfem.thermal import (
 )
 
 __all__ = ["Loads", "SteadyThermalRule", "ThermalRule", "TransientThermalRule"]
+
+#: The Stefan-Boltzmann constant, W/(m^2 K^4).
+SIGMA = scipy.constants.Stefan_Boltzmann
 
 #: The linear solver for ``linear_solver="auto"``.
 DEFAULT_SOLVER: Kind = "direct"
@@ -303,17 +314,19 @@ def _check_heat_inside(
     active: np.ndarray,
     density: np.ndarray,
     face: np.ndarray | None = None,
+    contacts: tuple[str, ...] = (),
 ) -> None:
     """Raise for heat outside the thermal domain, naming where and how much.
 
     Volume heat on a tetrahedron outside the domain raises with its region;
     face heat on a triangle with no tetrahedron of the domain on either side
     raises with its surface. A face with one side in the domain is fine: its
-    heat enters there.
+    heat enters there. Face heat on a ``contacts`` surface raises too: which
+    side of a thermal contact takes it is undetermined.
 
     Raises:
         ValueError: A heat source heats an element excluded from thermal
-            problems, or a face with no thermal side.
+            problems, a face with no thermal side, or a contact surface.
     """
     outside = (np.asarray(density) != 0) & ~active
     if outside.any():
@@ -329,6 +342,15 @@ def _check_heat_inside(
         )
     if face is None:
         return
+    for surface in contacts:
+        rows = mesh.elements(surface)
+        power = float(np.sum(np.asarray(face)[rows] * _triangle_areas(mesh)[rows]))
+        if np.any(np.asarray(face)[rows] != 0):
+            raise ValueError(
+                f"A heat source puts {_watts(mesh, power)} on contact surface "
+                f"{surface!r}, and which side of the contact takes it is "
+                "undetermined. Heat a region on one side of the contact instead."
+            )
     neighbours = mesh._topology.surface_neighbours  # noqa: SLF001
     sides = np.where(neighbours >= 0, active[np.maximum(neighbours, 0)], False)
     loose = (np.asarray(face) != 0) & ~sides.any(axis=1)
@@ -353,6 +375,11 @@ class _Boundaries:
     fixed: tuple[tuple[str, float], ...]
     convection: tuple[tuple[str, float, float], ...]
     flux: tuple[tuple[str, float], ...]
+    #: Per `Radiation`: surface, emissivity, ambient (K).
+    radiation: tuple[tuple[str, float, float], ...] = ()
+    #: Per `ThermalContact`: surface, resistance (m^2 K/W). A contact is no heat
+    #: sink: heat crosses it.
+    contact: tuple[tuple[str, float], ...] = ()
     #: Every `HeatFlux` surface, a zero flux included (it is still a boundary).
     flux_surfaces: tuple[str, ...] = ()
     #: Whether a value is traced: the values are then placeholders and the
@@ -385,6 +412,16 @@ class _Boundaries:
                 for b in items
                 if isinstance(b, Convection)
             ),
+            radiation=tuple(
+                (b.surface, value(b.emissivity), value(b.ambient))
+                for b in items
+                if isinstance(b, Radiation)
+            ),
+            contact=tuple(
+                (b.surface, value(b.resistance))
+                for b in items
+                if isinstance(b, ThermalContact)
+            ),
             flux=tuple(
                 (b.surface, value(b.flux))
                 for b in items
@@ -399,8 +436,16 @@ class _Boundaries:
 
     @property
     def sinks(self) -> tuple[str, ...]:
-        """The surfaces that take heat out: fixed temperatures and convection."""
-        return tuple(sorted({*self.dirichlet, *(s for s, _, _ in self.convection)}))
+        """The surfaces that take heat out: fixed, convective and radiating ones."""
+        return tuple(
+            sorted(
+                {
+                    *self.dirichlet,
+                    *(s for s, _, _ in self.convection),
+                    *(s for s, _, _ in self.radiation),
+                }
+            )
+        )
 
     @property
     def uniform(self) -> float | None:
@@ -411,7 +456,11 @@ class _Boundaries:
         """
         if self.traced:
             return None
-        values = {t for _, t in self.fixed} | {a for _, _, a in self.convection}
+        values = (
+            {t for _, t in self.fixed}
+            | {a for _, _, a in self.convection}
+            | {a for _, _, a in self.radiation}
+        )
         if len(values) != 1 or self.flux:
             return None
         return next(iter(values))
@@ -434,6 +483,8 @@ class ThermalRule:
     reads: ClassVar[tuple[str, ...]] = ("thermal_conductivity",)
     #: The problem name in solver logs and messages.
     problem_name: ClassVar[str] = "thermal"
+    #: The `gfem.ThermalContact` surfaces of the model.
+    _contacts: tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -482,6 +533,9 @@ class ThermalRule:
             r for r in mesh.volumes if self.active[mesh.elements(r)].any()
         )
         self.boundaries = _Boundaries.of(model)
+        self._contacts = tuple(s for s, _ in self.boundaries.contact)
+        if self._contacts:
+            self._check_contacts(model, problem)
         self._mesh = mesh
         if not is_traced(tuple(model.materials.values())):
             check_properties(model, self.active, self.reads)
@@ -490,7 +544,30 @@ class ThermalRule:
             with jax.ensure_compile_time_eval():
                 density = np.asarray(source_density(problem, mesh))
                 face = np.asarray(source_face_density(problem, mesh))
-            _check_heat_inside(mesh, self.active, density, face)
+            _check_heat_inside(mesh, self.active, density, face, self._contacts)
+
+    def _check_contacts(self, model: Model, problem: Any) -> None:
+        """The static refusals of a model with a `gfem.ThermalContact`.
+
+        Raises:
+            NotImplementedError: The problem is not a `gfem.SteadyThermal`, or
+                the mesh is curved.
+            ValueError: A contact surface has the thermal domain on one side only.
+        """
+        surface = self._contacts[0]
+        if type(problem) is not SteadyThermal:
+            raise NotImplementedError(
+                f"{type(problem).__name__} does not support gfem.ThermalContact in "
+                f"this version of gfem (surface {surface!r}). Solve the temperature "
+                "with gfem.SteadyThermal, or model the contact as a thin region of "
+                "thickness t and thermal_conductivity t / R_c."
+            )
+        from gfem import _curved
+
+        _curved.refuse_entry(
+            model.mesh, "thermal_contact", f"ThermalContact on {surface!r}"
+        )
+        contact.check_two_sided(model.mesh, self.active, self._contacts)
 
     def _bind(self, model: Model) -> None:
         """Read the boundary values of the forward's host ``model``.
@@ -506,7 +583,10 @@ class ThermalRule:
                 temperatures with different values share a mesh node.
         """
         for item in model.boundaries:
-            if isinstance(item, FixedTemperature | Convection | HeatFlux):
+            if isinstance(
+                item,
+                FixedTemperature | Convection | Radiation | ThermalContact | HeatFlux,
+            ):
                 check_thermal_values(item)
         model._check_fixed_temperatures()  # noqa: SLF001
         self.boundaries = _Boundaries.of(model)
@@ -523,7 +603,7 @@ class ThermalRule:
         loads = self._loads()
         density = np.asarray(loads.density)
         face = None if loads.face_density is None else np.asarray(loads.face_density)
-        _check_heat_inside(mesh, self.active, density, face)
+        _check_heat_inside(mesh, self.active, density, face, self._contacts)
         return density, face
 
     def _loads(self) -> Loads:
@@ -635,12 +715,17 @@ class ThermalRule:
         return factor * built.scale**2 * rho * c_p * u * v * dx
 
     def _boundary_load(self, built: EngineMesh, space: ngs.FESpace) -> np.ndarray:
-        """The convection-ambient and heat-flux load (file units)."""
+        r"""The ambient and heat-flux load (file units).
+
+        Per convection :math:`h T_\infty`, per radiation
+        :math:`\epsilon\sigma T_\infty^4`, per heat flux its flux.
+        """
         order = self.options.order
         scale = built.scale
         v = space.TestFunction()
         form = ngs.LinearForm(space)
         terms = [(s, h * a) for s, h, a in self.boundaries.convection]
+        terms += [(s, e * SIGMA * a**4) for s, e, a in self.boundaries.radiation]
         for surface, value in (*terms, *self.boundaries.flux):
             region = boundary_region(built, (surface,))
             form += value * scale * v * quadrature.ds(order, definedon=region)
@@ -705,6 +790,24 @@ class ThermalRule:
         form.Assemble()
         return form.vec.FV().NumPy().copy()
 
+    def _fourth_power_load(
+        self, built: EngineMesh, space: ngs.FESpace, surface: str, state: np.ndarray
+    ) -> np.ndarray:
+        r""":math:`\int_S T^4 v` of the state's interpolant (file units).
+
+        Evaluated at the boundary rule the radiation operator uses.
+        """
+        t = ngs.GridFunction(space)
+        t.vec.FV().NumPy()[:] = state
+        v = space.TestFunction()
+        region = boundary_region(built, (surface,))
+        form = ngs.LinearForm(space)
+        form += (
+            built.scale * t**4 * v * quadrature.ds(self.options.order, definedon=region)
+        )
+        form.Assemble()
+        return form.vec.FV().NumPy().copy()
+
     def _unit_lift(
         self, built: EngineMesh, space: ngs.FESpace, surface: str
     ) -> np.ndarray:
@@ -757,7 +860,8 @@ class ThermalRule:
                 self.still_mesh(),
                 self.regions,
                 self._excluded,
-                "h1",
+                # a contact's temperature jumps: its L2 copy on the model mesh
+                "l2" if self.boundaries.contact else "h1",
                 self.options.order,
             )
         return space.ndof
@@ -777,7 +881,7 @@ class ThermalRule:
             mesh=self._mesh,
             quantity=quantity,
             unit="K",
-            space="h1",
+            space="l2" if self.boundaries.contact else "h1",
             order=self.options.order,
             support=self.regions,
             _excluded=self._excluded,
@@ -925,6 +1029,8 @@ class SteadyThermalRule(ThermalRule):
     )
     #: The problem as built.
     spec: SteadyThermal
+    #: The cracked copy of the mesh along the contact surfaces, or ``None``.
+    _crack: contact.Crack | None = None
     problem_name = "steady thermal"
     #: Outputs whose cotangents the backward pass handles.
     differentiable_outputs: frozenset[str] = frozenset({"temperature", "rise"})
@@ -946,17 +1052,63 @@ class SteadyThermalRule(ThermalRule):
             raise TypeError(f"Expected gfem.SteadyThermal, got {problem!r}.")
         #: The thermal-domain regions whose conductivity follows the temperature.
         self._laws = _conductivity_laws(model)
-        if self._laws and options.linear_solver not in ("auto", "direct"):
-            region = next(iter(self._laws))
+        radiating = [b.surface for b in model.boundaries if isinstance(b, Radiation)]
+        touching = [
+            b.surface for b in model.boundaries if isinstance(b, ThermalContact)
+        ]
+        #: Whether the steady solve is Newton: a law, a radiation surface or a
+        #: contact (a linear problem with a contact converges in one step).
+        self._nonlinear = bool(self._laws or radiating or touching)
+        if self._nonlinear and options.linear_solver not in ("auto", "direct"):
+            if self._laws:
+                why = (
+                    f"a temperature-dependent thermal_conductivity (region "
+                    f"{next(iter(self._laws))!r})"
+                )
+            elif radiating:
+                why = f"a Radiation (surface {radiating[0]!r})"
+            else:
+                why = f"a ThermalContact (surface {touching[0]!r})"
             raise NotImplementedError(
-                f"SteadyThermal with a temperature-dependent thermal_conductivity "
-                f"(region {region!r}) solves by Newton on a nonsymmetric Jacobian, "
-                "which only the direct linear solver factors: got "
+                f"SteadyThermal with {why} solves by Newton, which only the "
+                "direct linear solver factors: got "
                 f"linear_solver={options.linear_solver!r}. Use "
                 "SolverOptions(linear_solver='direct') (or 'auto')."
             )
         super().__init__(model, problem, options)
         _check_sinks(model, self.active, self.boundaries.sinks)
+        self._crack = (
+            contact.crack(model.mesh, self._contacts, self.active)
+            if self._contacts
+            else None
+        )
+
+    def unsupported_input(self, kind: tuple) -> str | None:
+        """Why input ``kind`` has no gradient with a contact, or ``None``."""
+        if self._contacts and kind[0] == "nodes":
+            return (
+                "gradients of a SteadyThermal result with a gfem.ThermalContact "
+                "with respect to mesh node coordinates (shape gradients) are not "
+                "available in this version of gfem; they are a follow-up"
+            )
+        return None
+
+    def _inner(self, model: Model) -> Model:
+        """The model on the cracked mesh (the contact's solve), at ``model``'s nodes."""
+        if self._crack is None:
+            raise RuntimeError("contact crack missing")
+        return model.replace(mesh=self._crack.mesh(model.mesh.nodes))
+
+    def _transfer(self, model: Model, inner: Model, space: ngs.FESpace) -> Any:
+        """The copy of a cracked H1 vector to the L2 space of ``model``'s mesh."""
+        return contact.transfer(
+            space,
+            inner.mesh,
+            model.mesh,
+            self.regions,
+            self._excluded,
+            self.options.order,
+        )
 
     def forward(
         self, model: Model, *, keep: bool, request: SolveRequest | None = None
@@ -973,7 +1125,10 @@ class SteadyThermalRule(ThermalRule):
         mesh = model.mesh
         check_properties(model, self.active, self.reads)
         density, face = self._checked_loads(mesh)
-        if self._laws:
+        if self._crack is not None:
+            with task_manager(self.options.threads):
+                return self._forward_contact(model, density, face, keep=keep)
+        if self._nonlinear:
             with task_manager(self.options.threads):
                 return self._forward_newton(model, density, face, keep=keep)
         uniform = self.boundaries.uniform
@@ -1011,6 +1166,31 @@ class SteadyThermalRule(ThermalRule):
             release(handle)
         return {"temperature": temperature, "rise": rise}, entry
 
+    def _forward_contact(
+        self,
+        model: Model,
+        density: np.ndarray,
+        face: np.ndarray | None,
+        *,
+        keep: bool,
+    ) -> tuple[dict[str, np.ndarray], Entry | None]:
+        """The forward of a model with a contact: Newton on the cracked mesh.
+
+        The cracked H1 temperature and rise are the kept fields; the outputs
+        are their exact L2 copy on ``model``'s mesh (`contact.transfer`). The
+        far side of each contact face carries no face heat.
+        """
+        if self._crack is None:
+            raise RuntimeError("contact crack missing")
+        inner = self._inner(model)
+        if face is not None:
+            far = len(self._crack.topology.surface_elements) - len(face)
+            face = np.concatenate([face, np.zeros(far)])
+        outputs, entry = self._forward_newton(inner, density, face, keep=keep)
+        space, _ = self._space(inner)
+        copy = self._transfer(model, inner, space)
+        return {name: copy @ values for name, values in outputs.items()}, entry
+
     def _forward_newton(
         self,
         model: Model,
@@ -1044,7 +1224,7 @@ class SteadyThermalRule(ThermalRule):
             else:
                 mean = self._mean_temperature(built)
                 flat = self._constant(space, mean)
-                boundary_mass = operator.boundary_mass @ flat
+                boundary_mass = operator.boundary_operator(flat) @ flat
 
                 def lift_at(s: float) -> np.ndarray:
                     return flat + s * (lift - flat)
@@ -1092,6 +1272,7 @@ class SteadyThermalRule(ThermalRule):
         total = weight = 0.0
         items = [*self.boundaries.fixed]
         items += [(s, a) for s, _, a in self.boundaries.convection]
+        items += [(s, a) for s, _, a in self.boundaries.radiation]
         for surface, value in items:
             area = ngs.Integrate(
                 ngs.CF(1.0),
@@ -1169,7 +1350,7 @@ class SteadyThermalRule(ThermalRule):
         """
         self._bind(model)
         wanted = wanted or frozenset()
-        if self._laws:
+        if self._nonlinear:
             return self._backward_newton(model, entry, cotangents, wanted)
         conduction = "thermal_conductivity" in {
             k[2] for k in wanted if k[0] == "material"
@@ -1228,6 +1409,7 @@ class SteadyThermalRule(ThermalRule):
         placeholder 0 and no conduction pair reads them.
         """
         if not self._laws:
+            # a radiation-only model reads constant conductivities
             return super().terms(model, nodes=nodes)
         _, built = self._space(model)
         values = element_values(model, "thermal_conductivity", temperature_law=0.0)
@@ -1266,7 +1448,17 @@ class SteadyThermalRule(ThermalRule):
         place of the linear operator; and the law parameters through
         `_Conduction.law_cotangents`. A uniform :math:`T_\mathrm{sf}` has
         :math:`\nabla T_\mathrm{sf} = 0`, so it reads no conductivity.
+
+        With a contact the states are the cracked H1 vectors the forward kept,
+        and the L2 cotangents :math:`c` of the outputs enter as :math:`E^T c`
+        (:math:`E` the copy of `contact.transfer`); the multiplier and the
+        state go back through :math:`E` to the pairs and the load, which live on
+        the model's own mesh.
         """
+        outer = model
+        copy = None
+        if self._crack is not None:
+            model = self._inner(outer)
         order = self.options.order
         conduction = "thermal_conductivity" in {
             k[2] for k in wanted if k[0] == "material"
@@ -1279,8 +1471,25 @@ class SteadyThermalRule(ThermalRule):
             free = free_mask(space.FreeDofs(), space.ndof)
             domain = self._domain(model, built)
             ndof = space.ndof
-            c_t = np.asarray(cotangents.get("temperature", np.zeros(ndof)), float)
-            c_r = np.asarray(cotangents.get("rise", np.zeros(ndof)), float)
+            # the pairs and the load live on the model's own mesh: L2 with a contact
+            pair_space, pair_domain = space, domain
+            if self._crack is not None:
+                copy = self._transfer(outer, model, space)
+                _, pair_space, pair_domain = fe_space(
+                    outer.mesh, self.regions, self._excluded, "l2", order
+                )
+
+            def pulled(name: str) -> np.ndarray:
+                c = cotangents.get(name)
+                if c is None:
+                    return np.zeros(ndof)
+                c = np.asarray(c, float)
+                return c if copy is None else copy.T @ c
+
+            def onto(x: np.ndarray) -> np.ndarray:
+                return x if copy is None else copy @ x
+
+            c_t, c_r = pulled("temperature"), pulled("rise")
             temperature = entry.fields["temperature"]
             rise = entry.fields["rise"]
             # (state, cotangent, whether it carries the sources)
@@ -1300,17 +1509,23 @@ class SteadyThermalRule(ThermalRule):
                     if conduction and reads_k:
                         pairs.append(
                             FieldPair(
-                                space=space,
-                                left=-mu[:, None],
-                                right=state[:, None],
+                                space=pair_space,
+                                left=-onto(mu)[:, None],
+                                right=onto(state)[:, None],
                                 weights={"conduction": 1.0},
                                 order=order,
-                                domain=domain,
+                                domain=pair_domain,
                             )
                         )
                     if sourced and wanted & LOAD_KINDS:
                         pairs.append(
-                            LoadField(space, mu, order, domain, length_power=2)
+                            LoadField(
+                                pair_space,
+                                onto(mu),
+                                order,
+                                pair_domain,
+                                length_power=2,
+                            )
                         )
                     if law_kinds and reads_k:
                         _add(
@@ -1352,14 +1567,28 @@ class SteadyThermalRule(ThermalRule):
             \frac{dL}{dh_S} = -\mu^T M_S (s - T_{\mathrm{amb},S}\mathbf 1),\quad
             \frac{dL}{dT_{\mathrm{amb},S}} = h_S\,\mu^T M_S \mathbf 1,
 
+        and for a radiation surface :math:`S`, with :math:`\ell_S =
+        \int_S \phi_i\,ds` and :math:`q_i = \int_S s^4 \phi_i\,ds`
+        (:math:`s` the state's interpolant at the boundary rule),
+
+        .. math::
+
+            \frac{dL}{d\epsilon_S} = -\sigma\,\mu^T (q - T_{\mathrm{amb},S}^4
+            \ell_S),\quad
+            \frac{dL}{dT_{\mathrm{amb},S}} = 4\epsilon_S\sigma
+            T_{\mathrm{amb},S}^3\,\mu^T \ell_S,
+
         .. math::
 
             \frac{dL}{dq_S} = \mu^T M_S \mathbf 1,\quad
             \frac{dL}{dT_s} = c \cdot \chi_s - \mu^T J \chi_s,
 
         the boundary forms being linear in :math:`T` (the Jacobian changes only
-        the conduction block). `ThermalRule._boundary_terms` is the same with
-        :math:`A` for :math:`J`.
+        the conduction block). A contact :math:`S` of resistance :math:`R_S`,
+        with :math:`C_S` its coupling (`gfem._engine.contact.couplings`),
+        adds :math:`C_S / R_S` to the operator, so :math:`dL/dR_S = \mu^T C_S s
+        / R_S^2`. `ThermalRule._boundary_terms` is the same with :math:`A` for
+        :math:`J`.
         """
         ones = self._constant(space, 1.0)
         out: dict[tuple, np.ndarray] = {}
@@ -1370,11 +1599,23 @@ class SteadyThermalRule(ThermalRule):
                 ambient = float(np.asarray(item.ambient))
                 mass = self._boundary_mass(built, space, item.surface)
                 value = -float(mu @ (mass @ (state - ambient * ones)))
+            elif name == "emissivity":
+                ambient = float(np.asarray(item.ambient))
+                fourth = self._fourth_power_load(built, space, item.surface, state)
+                load = self._surface_load(built, space, item.surface)
+                value = -SIGMA * float(mu @ (fourth - ambient**4 * load))
+            elif name == "ambient" and isinstance(item, Radiation):
+                e = float(np.asarray(item.emissivity))
+                ambient = float(np.asarray(item.ambient))
+                load = self._surface_load(built, space, item.surface)
+                value = 4 * e * SIGMA * ambient**3 * float(mu @ load)
             elif name == "ambient":
                 h = float(np.asarray(item.coefficient))
                 value = h * float(mu @ self._surface_load(built, space, item.surface))
             elif name == "flux":
                 value = float(mu @ self._surface_load(built, space, item.surface))
+            elif name == "contact_resistance":
+                value = operator.contact_cotangent(item.surface, state, mu)
             else:
                 chi = self._unit_lift(built, space, item.surface)
                 value = float(cotangent @ chi) - float(
@@ -1568,8 +1809,24 @@ class _Conduction:
             region = boundary_region(built, (surface,))
             mass += h * built.scale * u * v * quadrature.ds(order, definedon=region)
         mass.Assemble()
-        #: The convection mass (file units), constant.
+        #: The convection mass (file units), constant, plus the contacts' coupling.
         self.boundary_mass = _sparse(mass.mat)
+        #: Per contact surface: its unit coupling ``C_S`` (the operator takes
+        #: ``C_S / R_S``) and its resistance.
+        self.contacts: dict[str, tuple[scipy.sparse.csr_matrix, float]] = {}
+        self._add_contacts(rule, space, built, order)
+        # radiation: epsilon sigma T^3 as a mass (the operator) and 3 times it
+        # (the Jacobian's extra term), both at the state's interpolant on the
+        # boundary rule, so J is the exact derivative of the discrete residual
+        self._radiating = bool(rule.boundaries.radiation)
+        self._radiation = ngs.BilinearForm(space)
+        self._radiation_slope = ngs.BilinearForm(space)
+        for surface, e, _ in rule.boundaries.radiation:
+            region = boundary_region(built, (surface,))
+            weight = e * SIGMA * built.scale * self.t**3
+            ds = quadrature.ds(order, definedon=region)
+            self._radiation += weight * u * v * ds
+            self._radiation_slope += 3.0 * weight * u * v * ds
         self._state: tuple[np.ndarray, Any] | None = None
         self._handle: Any = None
 
@@ -1611,27 +1868,90 @@ class _Conduction:
         """Whether ``full`` is a temperature the laws can evaluate."""
         return bool(self._at(full)["ok"])
 
+    def _radiation_mass(
+        self, full: np.ndarray, form: ngs.BilinearForm
+    ) -> scipy.sparse.csr_matrix:
+        """``form`` (a radiation mass) assembled at the temperature ``full``."""
+        self.t.vec.FV().NumPy()[:] = full
+        form.Assemble()
+        return _sparse(form.mat)
+
+    def boundary_operator(self, full: np.ndarray) -> scipy.sparse.csr_matrix:
+        r"""The boundary operator at ``full``: convection mass plus radiation mass.
+
+        :math:`\sum_S h_S M_S + \sum_S \epsilon_S\sigma\int_S T^3 u v`, so
+        that :math:`K(T) = K^\mathrm{cond}(T) +` this, and the source-free
+        continuation's state at load factor 0 (``full`` uniform) solves it.
+        """
+        if not self._radiating:
+            return self.boundary_mass
+        return scipy.sparse.csr_matrix(
+            self.boundary_mass + self._radiation_mass(full, self._radiation)
+        )
+
     def stiffness(self, full: np.ndarray) -> scipy.sparse.csr_matrix:
-        """:math:`K(T)`, conduction plus convection mass, on every DOF."""
+        """:math:`K(T)`, conduction plus convection and radiation mass, on every DOF."""
         state = self._at(full)
         if "K" not in state:
             self.k_q.vec.FV().NumPy()[:] = state["k"]
             self._conduction.Assemble()
-            state["K"] = scipy.sparse.csr_matrix(
-                _sparse(self._conduction.mat) + self.boundary_mass
-            )
+            if self._radiating:
+                state["K"] = scipy.sparse.csr_matrix(
+                    _sparse(self._conduction.mat) + self.boundary_operator(full)
+                )
+            else:
+                state["K"] = scipy.sparse.csr_matrix(
+                    _sparse(self._conduction.mat) + self.boundary_mass
+                )
         return state["K"]
 
     def jacobian(self, full: np.ndarray) -> scipy.sparse.csr_matrix:
         r""":math:`J(T)` on every DOF (:math:`K` when no law has a slope)."""
         state = self._at(full)
         K = self.stiffness(full)
+        if self._radiating:
+            K = scipy.sparse.csr_matrix(
+                K + self._radiation_mass(full, self._radiation_slope)
+            )
         if not state["dk"].any():
             return K
         self.t.vec.FV().NumPy()[:] = full
         self.dk_q.vec.FV().NumPy()[:] = state["dk"]
         self._slope.Assemble()
         return scipy.sparse.csr_matrix(K + _sparse(self._slope.mat))
+
+    def _add_contacts(
+        self, rule: SteadyThermalRule, space: ngs.FESpace, built: Any, order: int
+    ) -> None:
+        """Add each contact's coupling ``C_S / R_S`` to the boundary mass."""
+        if not rule.boundaries.contact:
+            return
+        crack = rule._crack  # noqa: SLF001
+        if crack is None:
+            raise RuntimeError("contact crack missing")
+        key = h1_key(
+            _PHYSICS,
+            rule.regions,
+            rule._excluded,  # noqa: SLF001
+            order,
+            rule.boundaries.dirichlet,
+        )
+        units = contact.couplings(space, built, crack, order, key)
+        for (surface, resistance), unit in zip(
+            rule.boundaries.contact, units, strict=True
+        ):
+            value = float(np.asarray(resistance))
+            self.contacts[surface] = (unit, value)
+            self.boundary_mass = scipy.sparse.csr_matrix(
+                self.boundary_mass + unit / value
+            )
+
+    def contact_cotangent(
+        self, surface: str, state: np.ndarray, multiplier: np.ndarray
+    ) -> float:
+        r""":math:`\mu^T C_S s / R_S^2` of the contact on ``surface``."""
+        unit, resistance = self.contacts[surface]
+        return float(multiplier @ (unit @ state)) / resistance**2
 
     def read_ranges(
         self, full: np.ndarray
@@ -2206,8 +2526,8 @@ class TransientThermalRule(ThermalRule):
         """Check that the problem fits the model (see `gfem.TransientThermal`).
 
         Raises:
-            NotImplementedError: The model has a periodic pair, or the
-                device is a GPU.
+            NotImplementedError: The model has a periodic pair or a
+                `gfem.Radiation`, or the device is a GPU.
             MissingMaterialPropertyError: A region of the thermal domain
                 lacks ``thermal_conductivity``, ``mass_density`` or
                 ``specific_heat``.
@@ -2218,6 +2538,17 @@ class TransientThermalRule(ThermalRule):
         """
         if not isinstance(problem, TransientThermal):
             raise TypeError(f"Expected gfem.TransientThermal, got {problem!r}.")
+        for item in model.boundaries:
+            if isinstance(item, Radiation):
+                raise NotImplementedError(
+                    f"TransientThermal does not solve a gfem.Radiation in this "
+                    f"version of gfem (surface {item.surface!r}): the radiated "
+                    "flux is nonlinear in the temperature. Solve the steady state "
+                    "with gfem.SteadyThermal, or linearise the radiation as "
+                    "gfem.Convection(surface, coefficient=4 * emissivity * "
+                    "scipy.constants.Stefan_Boltzmann * ambient**3, "
+                    "ambient=ambient)."
+                )
         super().__init__(model, problem, options)
         self.differentiable_outputs = frozenset(
             {*(f"trace:{name}" for name in problem.traces), "kept_rise", "source_free"}

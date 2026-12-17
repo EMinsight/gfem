@@ -198,7 +198,7 @@ def model_inputs(
     kinds: dict[str, tuple] = {}
     for path, leaf in paths:
         name = "model" + jax.tree_util.keystr(tuple(path))
-        kind = input_kind(path, "model")
+        kind = input_kind(path, "model", model)
         inputs[name] = leaf
         roles[name] = role_of(kind)
         kinds[name] = kind

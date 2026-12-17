@@ -81,7 +81,7 @@ _KEEP = "keep the elements it reads off curved surfaces"
 
 #: The gated features by key: a feature runs when the elements it reads are
 #: straight and refuses with `gfem.CurvedMeshUnsupportedError(feature=key)`
-#: otherwise. `optical_force` refuses any curved mesh.
+#: otherwise. `optical_force` and `thermal_contact` refuse any curved mesh.
 FEATURES: dict[str, Feature] = {
     "wave_port": Feature(
         "wave ports",
@@ -165,6 +165,12 @@ FEATURES: dict[str, Feature] = {
         "The beam interpolant reads straight elements.",
         "Choose a side whose layer lies off curved surfaces",
     ),
+    "thermal_contact": Feature(
+        "thermal contacts",
+        "The contact surface is cut by copying the corner nodes of its "
+        "triangles, which leaves the mid-edge nodes of a curved mesh shared.",
+        "Solve on a straight mesh",
+    ),
 }
 
 # --- the entries -----------------------------------------------------------------
@@ -247,6 +253,7 @@ ITEMS: dict[str, str] = {
     "Impedance": "sheet_frame",
     "Absorbing": "sheet_frame",
     "HeatSource": "heat_input",
+    "ThermalContact": "thermal_contact",
 }
 
 # --- the predicate ---------------------------------------------------------------

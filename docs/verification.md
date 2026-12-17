@@ -332,6 +332,10 @@ Thermal and DC conduction, electromagnetic heat and heat flow
 | Steady thermal solves and their balance | Closed forms of the discrete problem | {gfem-test}`tests/unit/test_steady_thermal.py` | Every change |
 | Thermo-optic shift, optical window, 3D route | Mode re-solved on the heated permittivity; phase per length times length | {gfem-test}`tests/verification/test_thermo_optic.py` | Every change |
 | Conductivity $k_0 (T/T_0)^{-1.3}$ in a bar, with and without a source; a manufactured solution with a linear law | Kirchhoff transform of the bar; the manufactured solution; error rate on three meshes | {gfem-test}`tests/verification/test_thermal_nonlinear.py` | Every change |
+| Slab radiating from its end, alone and beside convection; uniform state; a heated slab | The root of the end balance $k(T_b - T_L)/L = \epsilon\sigma(T_L^4 - T_\infty^4)$ | {gfem-test}`tests/unit/test_thermal_radiation.py` | Every change |
+| Radiating slab with $k_0 (T/T_0)^a$ at orders 1 and 2 | Kirchhoff closed form; error rates 2 and 3 | {gfem-test}`tests/verification/test_thermal_radiation.py` | Every change |
+| Two-layer slab with a contact resistance, in 2D and 3D, at orders 1 and 2 | Series closed form with the jump $qR_c$; a compound-space reference for heated and meeting contacts | {gfem-test}`tests/unit/test_thermal_contact.py` | Every change |
+| Radiation and contact gradients: emissivity, ambient, resistance, laws, `jit`, `vmap` | Central finite differences | {gfem-test}`tests/unit/test_thermal_radiation.py`, {gfem-test}`tests/unit/test_thermal_contact.py` | Every change |
 | Electro-thermal bar with a resistivity that grows linearly, under current and voltage drive | Closed-form temperature and $R = V/I$; the resistance rate on three meshes | {gfem-test}`tests/verification/test_electro_thermal.py` | Every change |
 | Phase of a route through a 3D rise | Section's phase per length times its length | {gfem-test}`tests/verification/test_route_phase.py` | Every change |
 | Heater section extruded in 3D layers | Slab's resistance per length and core rise per watt per metre | {gfem-test}`tests/verification/test_thermal_extrusion.py` | Every change |

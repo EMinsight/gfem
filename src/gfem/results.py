@@ -467,13 +467,16 @@ class SteadyThermalResult:
 
     Attributes:
         temperature: The absolute temperature, a `Field` (quantity ``"T"``,
-            in K) on H1 of the solve order over the thermal domain.
+            in K) over the thermal domain: on H1 of the solve order, or, with
+            a `gfem.ThermalContact`, on the l2 space of the solve order over
+            `gfem.Model.mesh` (the temperature jumps across the contact).
         rise: The temperature rise, a `Field` (quantity ``"dT"``, in K):
             `temperature` minus the source-free temperature (the solve with
             the problem's heat sources off and the model's boundary data
             kept). It is linear in the heat sources and scales with their
-            power when every conductivity is constant (a
-            `gfem.TemperatureLaw` conductivity makes it nonlinear in them);
+            power when every conductivity is constant and no
+            `gfem.Radiation` is given (a `gfem.TemperatureLaw` conductivity
+            or a radiation makes it nonlinear in them);
             when every fixed temperature and ambient share one value and no
             `gfem.HeatFlux` is given, it is the temperature minus that value.
         heat: The summed power density of the problem's heat sources as

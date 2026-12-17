@@ -77,6 +77,27 @@ def heat_flow(
 
     ``result`` was checked to be solved on ``model`` (``gfem.measurements._heat_side``).
     """
+    from gfem._boundaries import Radiation, ThermalContact
+
+    for item in model.boundaries:
+        if isinstance(item, Radiation):
+            raise NotImplementedError(
+                f"gfem.{who} does not read a model with a gfem.Radiation in this "
+                f"version of gfem (surface {item.surface!r}): its heat balance is "
+                "linear in the temperature. The power radiated through the "
+                "surface is the integral of epsilon * sigma * (T**4 - ambient**4) "
+                "over it, sigma = scipy.constants.Stefan_Boltzmann: integrate the "
+                "result's temperature on the surface, or read the result's `power` "
+                "for the total heat."
+            )
+    for item in model.boundaries:
+        if isinstance(item, ThermalContact):
+            raise NotImplementedError(
+                f"gfem.{who} does not support a model with gfem.ThermalContact "
+                f"in this version (surface {item.surface!r}). Read the result's "
+                "power and the boundary data instead, or model the contact as a "
+                "thin region of conductivity t / R_c."
+            )
     for region in temperature_law_regions(model, "thermal_conductivity"):
         # the balance is linear in the conductivity matrix: with k(T) it would
         # be wrong, not only unsupported

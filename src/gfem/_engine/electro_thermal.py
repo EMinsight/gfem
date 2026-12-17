@@ -861,7 +861,11 @@ class _Adjoint:
         _add(
             self.explicit, thermal.law_cotangents(domain, temperature, lam_t, law_kinds)
         )
-        plain = {k for k in thermal_kinds if k[2] in ("coefficient", "ambient", "flux")}
+        plain = {
+            k
+            for k in thermal_kinds
+            if k[2] in ("coefficient", "ambient", "flux", "emissivity")
+        }
         fixed = thermal_kinds - plain
         if plain:
             _add(
@@ -1251,7 +1255,7 @@ class ElectroThermalRule(SteadyThermalRule):
         if uniform is not None:
             return self._constant(space, uniform)
         flat = self._constant(space, self._mean_temperature(built))
-        boundary_mass = thermal.boundary_mass @ flat
+        boundary_mass = thermal.boundary_operator(flat) @ flat
 
         def lift_at(s: float) -> np.ndarray:
             return flat + s * (lift - flat)
