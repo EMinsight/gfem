@@ -5,6 +5,7 @@
 - **Heat: radiation and contact resistance.** `gfem.Radiation` radiates an exterior surface to an enclosure, beside a `Convection` if you like; `gfem.ThermalContact` puts a resistance on an interior surface and gives `l2` temperatures. Steady solves, with gradients ({doc}`../recipes/temperature-dependent-properties`).
 - **Lossy stacks in far fields.** `gfem.far_field` accepts lossy finite layers between lossless half-spaces, with `radiated_power` holding the stack's absorption, and differentiates by the stack's plane heights ({doc}`../recipes/far-field-over-a-stack`).
 - **Size fields for your mesher.** `gfem.size_field` turns an error estimate into a `gfem.SizeField`, written as a gmsh `.pos` file or added to a gmsh session, so a remesh puts the elements where the error is ({doc}`../recipes/mesh-refinement`).
+- **Quantity estimates on open models.** Quantity estimates now handle a perfectly matched layer and an incident field (not yet a dipole, nor an eigenmode with a layer), and estimates read `Absorbing` faces and resistive `Impedance` walls at order 2 ({doc}`../recipes/mesh-refinement`).
 - **Wave port modes in S estimates.** S estimates and objectives of S now add the error of each wave port's propagation constant, estimated on the port's 2D mesh, through its offset; `refine_mesh` refines the port faces for it ({py:obj}`gfem.QuantityEstimator`).
 - **Junctions on 2D line ports.** `gfem.junction_coupling` takes the Ez or the Hz modes of a line port, straight or bent, and differentiates in the radius, the materials (`mu_r` included) and under `jax.jit` ({doc}`../recipes/waveguide-bends`).
 - **Bends on 2D line ports.** `gfem.Bend` on a `PortMode` of a 2D line port gives the Ez or Hz mode of the bent guide, with `bend_loss` and gradients in the radius, the materials and the arc point ({doc}`../recipes/waveguide-bends`).
@@ -37,7 +38,7 @@ Direct solves:
 
 Error estimates:
 
-- **Open and sourced models.** `gfem.FieldEstimator` and `gfem.refine_mesh` handle a perfectly matched layer, an incident field and a point dipole; quantity estimates too, bar dipoles and eigenmodes with a layer, and read `Absorbing` faces, resistive `Impedance` walls at order 2 ({doc}`../recipes/mesh-refinement`).
+- **Open and sourced models.** `gfem.FieldEstimator` and `gfem.refine_mesh` now handle a perfectly matched layer, an incident field and a point dipole; quantity estimates, and field estimates of an eigenmode with a layer, still raise ({doc}`../recipes/mesh-refinement`).
 
 Iterative and PETSc solves:
 
