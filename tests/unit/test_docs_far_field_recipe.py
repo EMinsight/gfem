@@ -19,7 +19,11 @@ import gfem
 
 PAGE = dp.DOCS / "recipes" / "far-field.md"
 STACK_PAGE = dp.DOCS / "recipes" / "far-field-over-a-stack.md"
-REFUSALS = dp.ROOT / "tests" / "unit" / "test_far_field.py"
+#: The files holding the far-field refusal tests.
+REFUSALS = (
+    dp.ROOT / "tests" / "unit" / "test_far_field.py",
+    dp.ROOT / "tests" / "unit" / "test_far_field_plane_checks.py",
+)
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
     "A radiating truncation": ("test_far_field_refuses_a_closed_model",),
@@ -44,7 +48,11 @@ STACK_LIMITS = {
     "Each layer inside its stack layer": (
         "test_far_field_refuses_a_layer_off_the_stack",
     ),
-    "Concrete planes": ("test_far_field_refuses_traced_stack_planes",),
+    "Lossy layers": ("test_far_field_refuses_a_lossy_exterior_or_layer",),
+    "Plane heights": (
+        "test_a_result_of_a_distributed_solve_refuses_the_planes_gradient",
+        "test_a_traced_ground_of_a_single_medium_background_is_refused",
+    ),
     "A declared PEC ground only": (
         "test_far_field_refuses_a_pmc_wall_over_a_stack",
         "test_far_field_refuses_an_undeclared_ground_under_a_stack",
@@ -160,7 +168,7 @@ def test_the_stack_page_limits_are_the_ones_listed_here():
 
 
 def test_every_refusal_test_has_a_limit_and_every_limit_its_tests():
-    text = REFUSALS.read_text(encoding="utf-8")
+    text = "\n".join(path.read_text(encoding="utf-8") for path in REFUSALS)
     pattern = r"^def (test_\w*(?:refuse|needs)\w*)"
     tests = set(re.findall(pattern, text, re.MULTILINE))
     tied = {t for names in (*LIMITS.values(), *STACK_LIMITS.values()) for t in names}

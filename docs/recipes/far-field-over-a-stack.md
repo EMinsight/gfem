@@ -41,11 +41,14 @@ half-space's far-field layer must be one of the stack's layers.
 - **Each layer inside its stack layer**: a layer region that does not sit
   inside its stack layer raises a `ValueError` naming the region and the layer.
 - **Lossy layers**: the finite layers may absorb; the outer half-spaces must be
-  lossless, as a lossy half-space has no far field. `radiated_power` then holds the stack's absorption too, so
-  $\oint U\,d\Omega \le P_\text{rad}$ and the directivity integrates to
-  $4\pi P_\text{sp}/P_\text{rad}$ below $4\pi$.
+  lossless, as a lossy half-space has no far field: a lossy one raises a
+  `NotImplementedError` naming it. `radiated_power` then holds the stack's
+  absorption too, so $\oint U\,d\Omega \le P_\text{rad}$ and the directivity
+  integrates to $4\pi P_\text{sp}/P_\text{rad}$ below $4\pi$.
 - **Plane heights**: `far_field` differentiates by the stack's plane heights
-  (interfaces and ground) with the node hat of {doc}`frequency-thickness-gradient`.
+  (interfaces and ground) with the node hat of {doc}`frequency-thickness-gradient`,
+  on one process: on a result of a distributed solve, and for the ground of a
+  single-medium background, it raises a `NonDifferentiableError`.
 - **A declared PEC ground only**: a PEC face without
   `Background(ground=...)`, and a wall that is not flat, mixed PEC and PMC, or
   an absorbing face, raise a `ValueError`; a flat PMC wall or a flat PEC wall
