@@ -26,6 +26,14 @@ A kernel whose input is differentiable for some outputs only may add
 ``check_backward(wanted, live)``, which raises at trace time, from the
 inputs to differentiate and the outputs with a cotangent.
 
+A kernel whose host call raises a gfem error that the user must read as it is
+(a check on values that are traced until the host call) sets ``surface_errors =
+True``: JAX wraps an exception of a host callback in its runtime error, so the
+wrapper keeps the original and raises it in place of the runtime error, where
+the callback runs while the caller's frame is live (`jax.grad` and `jax.vjp`
+without `jax.jit`; under `jax.jit` the runtime error reaches the caller with
+the original message).
+
 A kernel may name a ``comm``, the communicator of a field it reads; it is then a
 collective host call, and ``pieces`` names its inputs that are a rank's own.
 Each such input has one shape on all ranks, so that every rank runs each callback.
@@ -33,9 +41,10 @@ Each such input has one shape on all ranks, so that every rank runs each callbac
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import weakref
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from typing import Any
 
 import jax
@@ -76,18 +85,20 @@ def measure_vjp(kernel: Any, inputs: Mapping[str, Any]) -> dict[str, jax.Array]:
     state: dict[str, Any] = {}
 
     def host_forward(*values: Any) -> tuple:
-        outputs = _forward(
-            kernel, {n: np.asarray(v) for n, v in zip(names, values, strict=True)}
-        )
+        with _kept(kernel, state):
+            outputs = _forward(
+                kernel, {n: np.asarray(v) for n, v in zip(names, values, strict=True)}
+            )
         return tuple(
             np.asarray(outputs[n], dtype=s.dtype).reshape(s.shape)
             for n, s in zip(out_names, out_specs, strict=True)
         )
 
     def call_forward(values: list) -> tuple:
-        return jax.pure_callback(
-            host_forward, out_specs, *values, vmap_method="sequential"
-        )
+        with _surfaced(state):
+            return jax.pure_callback(
+                host_forward, out_specs, *values, vmap_method="sequential"
+            )
 
     @jax.custom_vjp
     def primal(leaves: list) -> tuple:
@@ -124,22 +135,24 @@ def measure_vjp(kernel: Any, inputs: Mapping[str, Any]) -> dict[str, jax.Array]:
         if check is not None and live and wanted:
             check(tuple(names[i] for i in wanted), tuple(n for n, _ in live))
         if live and wanted:
-            computed = jax.pure_callback(
-                functools.partial(
-                    _host_backward,
-                    kernel=kernel,
-                    names=names,
-                    wanted=wanted,
-                    live=tuple(n for n, _ in live),
-                ),
-                tuple(
-                    jax.ShapeDtypeStruct(values[i].shape, values[i].dtype)
-                    for i in wanted
-                ),
-                *values,
-                *(ct for _, ct in live),
-                vmap_method="sequential",
-            )
+            with _surfaced(state):
+                computed = jax.pure_callback(
+                    functools.partial(
+                        _host_backward,
+                        kernel=kernel,
+                        names=names,
+                        wanted=wanted,
+                        live=tuple(n for n, _ in live),
+                        state=state,
+                    ),
+                    tuple(
+                        jax.ShapeDtypeStruct(values[i].shape, values[i].dtype)
+                        for i in wanted
+                    ),
+                    *values,
+                    *(ct for _, ct in live),
+                    vmap_method="sequential",
+                )
             for i, g in zip(wanted, computed, strict=True):
                 grads[i] = g
         return (grads,)
@@ -147,6 +160,30 @@ def measure_vjp(kernel: Any, inputs: Mapping[str, Any]) -> dict[str, jax.Array]:
     primal.defvjp(fwd, bwd, symbolic_zeros=True)
     outputs = primal([jnp.asarray(inputs[n]) for n in names])
     return dict(zip(out_names, outputs, strict=True))
+
+
+@contextlib.contextmanager
+def _kept(kernel: Any, state: dict[str, Any]) -> Generator[None]:
+    """On the host: keep the exception of a ``surface_errors`` kernel's call."""
+    try:
+        yield
+    except Exception as error:
+        if getattr(kernel, "surface_errors", False):
+            state["error"] = error
+        raise
+
+
+@contextlib.contextmanager
+def _surfaced(state: dict[str, Any]) -> Generator[None]:
+    """Raise the exception the host kept in place of JAX's wrapper of it."""
+    state.pop("error", None)
+    try:
+        yield
+    except Exception:
+        error = state.pop("error", None)
+        if error is None:
+            raise
+        raise error from None
 
 
 def _forward(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -211,6 +248,26 @@ def _replicated(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndar
 
 def _host_backward(
     *args: Any,
+    kernel: Any,
+    names: tuple[str, ...],
+    wanted: tuple[int, ...],
+    live: tuple[str, ...],
+    state: dict[str, Any] | None = None,
+) -> tuple:
+    """The kernel's pullback on the host.
+
+    ``state`` is the forward's shared dict, where a ``surface_errors`` kernel's
+    exception is kept for `_surfaced`; a direct call, outside a JAX callback,
+    passes none and gets the exception as it is.
+    """
+    if state is None:
+        return _backward(args, kernel, names, wanted, live)
+    with _kept(kernel, state):
+        return _backward(args, kernel, names, wanted, live)
+
+
+def _backward(
+    args: tuple,
     kernel: Any,
     names: tuple[str, ...],
     wanted: tuple[int, ...],

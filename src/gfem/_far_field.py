@@ -12,6 +12,12 @@ wrapper (`gfem._adjoint.measure`):
   carrier for a field of an adaptive sweep);
 - the field's node coordinates: differentiable (both outputs; the radiated
   power through `power_flow`'s node pass);
+- the heights of a layered background's planes (interfaces and ground):
+  differentiable in the amplitude, through the test field's partial waves
+  (`gfem._transfer_matrix.PartialWaves`), which the host kernel rebuilds on
+  `jax.numpy` for the pullback; the radiated power does not read them. The
+  checks that read their values (they match the mesh, and each layer element
+  lies in one stack layer) run on the host kernel;
 - ``omega``: read, not differentiable;
 - the model's leaves: as `gfem.power_flow` reads them (a design in its
   layer raises; the far-field layer refuses a design before that).
@@ -33,8 +39,14 @@ import scipy.constants as const
 from gfem import _curved as curved
 from gfem import _incident, _pml, _split
 from gfem._adjoint.measure import measure
+from gfem._background import Background, traced_planes
 from gfem._checks import check_fixed, require_fixed_frequency
 from gfem._dim2 import refuse_entry
+from gfem._engine.input_kinds import (
+    BACKGROUND_GROUND_KIND,
+    BACKGROUND_INTERFACES_KIND,
+    is_background_kind,
+)
 from gfem._field_kernels import (
     Role,
     RoleKernel,
@@ -49,6 +61,7 @@ from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
 from gfem._sources import CURRENTS, DIPOLES, INCIDENT, POLARIZATION, PlaneWave
 from gfem._transfer_matrix import GRAZING, StackWave, number
+from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -82,7 +95,8 @@ class FarField:
         e_phi: :math:`F_\phi`, V.
         radiated_power: :math:`P_\mathrm{rad}`, W, ``(n_freq,)``: the power
             flowing out of the side, from the residual of the discrete
-            equations (`gfem.power_flow`).
+            equations (`gfem.power_flow`); over a layered background it also
+            holds the guided power and what the stack's lossy layers absorb.
         accepted_power: :math:`P_\mathrm{acc}`, W, ``(n_freq,)``: a port's
             :math:`1 - |S_{ii}|^2` (1 W incident), a dipole's emitted power;
             ``None`` for an incident field.
@@ -129,7 +143,8 @@ class FarField:
 
         :math:`P_\mathrm{rad}` is the power leaving the side through every
         channel, so over a stack that guides a wave (a slab, a grounded
-        substrate) :math:`\oint D\,d\Omega = 4\pi P_\mathrm{sp}/P_\mathrm{rad}
+        substrate) or absorbs one (a lossy layer)
+        :math:`\oint D\,d\Omega = 4\pi P_\mathrm{sp}/P_\mathrm{rad}
         < 4\pi`, with :math:`P_\mathrm{sp} = \oint U\,d\Omega` the power
         radiated into space; on a homogeneous background, over a ground
         plane or over a lossless dielectric half-space it is :math:`4\pi`.
@@ -161,7 +176,15 @@ class FarField:
 
     @property
     def radiation_efficiency(self) -> jax.Array:
-        r""":math:`P_\mathrm{rad} / P_\mathrm{acc}`, ``(n_freq,)``."""
+        r""":math:`P_\mathrm{rad} / P_\mathrm{acc}`, ``(n_freq,)``.
+
+        :math:`P_\mathrm{rad}` is the power leaving the side through every
+        channel, so over a lossy stack the power the stack's layers absorb and
+        the power a layer guides count as radiated: the ratio is the
+        fraction of the accepted power that leaves the side, not the fraction
+        that reaches space (that one is :math:`\oint U\,d\Omega /
+        P_\mathrm{acc}`).
+        """
         accepted, _ = self._driven("radiation efficiency")
         return self.radiated_power / accepted
 
@@ -290,8 +313,8 @@ def far_field(
     meshed part's flux, so the directivity, gain and efficiency are the full
     device's.
 
-    Over a background with several layers (a lossless half-space, a finite
-    stack, a stack over a PEC ground plane declared as
+    Over a background with several layers (a lossless half-space, a finite,
+    possibly lossy, stack, a stack over a PEC ground plane declared as
     ``Background(ground=...)``) the test field :math:`w` is the stack's own
     total field for the plane wave arriving from :math:`\hat r`, incident,
     reflected and transmitted waves in every layer, and each layer element
@@ -300,7 +323,10 @@ def far_field(
     points into, and is exactly zero on the stack's horizon
     (:math:`|\hat r_z| \le 10^{-12}`), where what remains is guided and
     lateral power. :math:`P_\mathrm{rad}` counts every channel, guided
-    power included (see `FarField.directivity`).
+    power and the power the stack's lossy finite layers absorb included (see
+    `FarField.directivity`). The finite layers may be lossy (``tan_delta``,
+    ``conductivity``); the half-spaces the directions point into may not,
+    as a lossy half-space has no far field.
 
     On a split model (planes declared ``"both"``) the amplitude and the
     radiated power are summed over the parity parts of the result, each read
@@ -367,17 +393,27 @@ def far_field(
             ``Background(ground=...)`` does not declare.
         NotImplementedError: Symmetry planes over a layered background
             (mesh the whole device); a ground plane that is not perpendicular
-            to a declared plane; a lossy background or a lossy layer of a
+            to a declared plane; a lossy background or a lossy half-space of a
             layered one; over a layered background, a flat PMC wall or a flat PEC
             wall that is not the stack's ground plane; ``name`` is a
             `gfem.PolarizationSource`.
-        NonDifferentiableError: ``theta`` or ``phi`` is traced; the planes of
-            a layered background (the interfaces and the ground) are traced;
-            and, while
+        NonDifferentiableError: ``theta`` or ``phi`` is traced; and, while
             `jax.grad` traces it, the field's ``omega`` or a design in
             `power_flow`'s layer; and the node coordinates of an incident
             column on a result of a distributed solve. Every output is
-            differentiable in the node coordinates on one process.
+            differentiable in the node coordinates on one process, and in
+            the heights of a layered background's planes (the interfaces and
+            the ground plane: build the background from the parameter that
+            moves the mesh nodes, as in `gfem.cross_sections`), on one
+            process: a result of a distributed solve raises for them. A
+            traced ground plane of a single-medium background raises (only a
+            layered background's planes are differentiated). While the planes
+            are traced, the checks that read their values (the stack matches
+            the mesh, each layer element lies in one layer, the wall is the
+            ground plane) run on the host: under `jax.grad` their error is
+            raised as it is (`ValueError` or `NotImplementedError`); under
+            `jax.jit` it reaches the caller wrapped by JAX's runtime error,
+            with the same message.
     """
     from gfem.model import Model
     from gfem.results import DrivenResult
@@ -432,7 +468,7 @@ def far_field(
         theta_b.reshape(-1), phi_b.reshape(-1)
     )
     basis = (rhat, that, phat, theta_b.reshape(-1), phi_b.reshape(-1))
-    layers: dict[int, tuple[Layer, Surface]] = {}
+    layers: dict[int, tuple[Layer, Surface, Callable[..., Layer]]] = {}
 
     def read(part: Field, *, model: Model) -> tuple[jax.Array, jax.Array]:
         # the layer and its surface depend on the sector's model only: a part
@@ -441,8 +477,8 @@ def far_field(
             layers[id(model)] = _exterior(
                 part, model, names, background, incident=incident, rhat=rhat
             )
-        layer, where = layers[id(model)]
-        return _measure(part, model, layer, where, basis)
+        layer, where, resolve = layers[id(model)]
+        return _measure(part, model, layer, where, basis, resolve=resolve)
 
     amplitude = []
     power = []
@@ -484,21 +520,43 @@ def _exterior(
     *,
     incident: bool,
     rhat: np.ndarray,
-) -> tuple[Layer, Surface]:
-    """The far-field layer of ``part`` on ``model`` and the surface it is read on."""
+) -> tuple[Layer, Surface, Callable[..., Layer]]:
+    """The far-field layer of ``part`` on ``model``, its surface and its resolver.
+
+    With traced stack planes the layer is the one the planes do not touch
+    (its elements, medium and surface): the resolver ``(field, model,
+    background) -> Layer`` is what the host kernel calls on the concrete
+    planes, to match them with the mesh and to read each element's layer.
+    """
     concrete = concrete_field(part)
     # the kernel rebuilds field and model from one node input: compare them here
     importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
         part, model
     )
-    layer = engine("far_field").exterior_layer(
-        concrete,
-        model,
-        names,
-        background,
-        nodes=np.asarray(concrete.mesh.nodes),
-        incident=incident,
-    )
+
+    def resolve(field: Field, model: Model, background: Any) -> Layer:
+        return engine("far_field").exterior_layer(
+            field,
+            model,
+            names,
+            background,
+            nodes=np.asarray(field.mesh.nodes),
+            incident=incident,
+        )
+
+    layer = resolve(concrete, model, background)
+    if traced_planes(background):
+        if layer.stack is None:
+            raise NonDifferentiableError(
+                "far_field reads the ground plane of a single-medium "
+                "background as a fixed number (the image of the wall is "
+                "placed at the mesh's own face): it is traced here. Close "
+                "over its value, or give a layered background (two layers or "
+                "more), whose ground plane gfem differentiates."
+            )
+        # the kernel holds the layer across calls: it keeps the stack's shape,
+        # not the tracers (the host kernel resolves the planes' values itself)
+        layer = dataclasses.replace(layer, stack=_stripped(layer.stack))
     curved.refuse_tets(
         model.mesh,
         "far_field",
@@ -507,10 +565,34 @@ def _exterior(
     )
     pf = importlib.import_module("gfem._engine.power_flow")
     where = pf.surface_of(concrete, layer.inside, model)
-    # a declared plane is no wall of the device: every direction is allowed
-    if layer.ground is not None:
+    # a declared plane is no wall of the device: every direction is allowed.
+    # A traced ground plane is matched with the wall on the host, which raises
+    # for a wall that is not the ground first: only a horizontal wall is the
+    # ground's candidate here
+    if layer.ground is not None and (
+        not traced_planes(background) or engine("far_field").is_horizontal(layer.ground)
+    ):
         _check_half_space(rhat, layer.ground)
-    return layer, where
+    return layer, where, resolve
+
+
+def _stripped(stack: Background) -> Background:
+    """``stack`` with concrete planes (increasing numbers) in place of traced ones."""
+    interfaces = np.arange(len(stack.interfaces), dtype=float)
+    return Background(
+        stack.layers,
+        interfaces=interfaces,
+        ground=None if stack.ground is None else -1.0,
+    )
+
+
+#: Why the planes' gradient is refused on a result of a distributed solve.
+_PLANES_UNDER_RANKS = (
+    "gfem does not differentiate far_field by the background stack's planes "
+    "on a result of a distributed solve (under MPI ranks) in this version. "
+    "Run the gradient on one process, or keep the planes fixed "
+    "(jax.lax.stop_gradient)"
+)
 
 
 def _incidence_impedance(layer: Layer, source: Any, background: Any) -> float | None:
@@ -577,6 +659,8 @@ def _measure(
     layer: Layer,
     where: Surface,
     basis: tuple[np.ndarray, ...],
+    *,
+    resolve: Callable[..., Layer] | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """``(amplitude (n_dir, 2), radiated power)`` of one field."""
     inputs: dict[str, Any] = {}
@@ -591,16 +675,21 @@ def _measure(
             nodes=None,
         ),
     )
-    model_def, _ = model_inputs(
-        model,
-        inputs,
-        roles,
-        lambda kind: (
-            Role("read", None, "the mesh node coordinates (model.mesh.nodes)")
-            if kind[0] == "nodes"
-            else _model_role(kind, model, where)
-        ),
-    )
+    stacked = layer.stack is not None
+
+    def model_role(kind: tuple) -> Role:
+        if kind[0] == "nodes":
+            return Role("read", None, "the mesh node coordinates (model.mesh.nodes)")
+        if stacked and is_background_kind(kind):
+            # the test field's partial waves are functions of the planes
+            return Role(
+                "read",
+                None if field._communicator is None else _PLANES_UNDER_RANKS,  # noqa: SLF001
+                "the heights of the background stack's planes",
+            )
+        return _model_role(kind, model, where)
+
+    model_def, kinds = model_inputs(model, inputs, roles, model_role)
     kernel = _FarFieldKernel(
         comm=field._communicator,  # noqa: SLF001
         roles=roles,
@@ -611,6 +700,8 @@ def _measure(
         where=where,
         order=field.order,
         basis=basis,
+        resolve=resolve if traced_planes(model.background) else None,
+        planes={name: kind for name, kind in kinds.items() if is_background_kind(kind)},
     )
     out = measure(kernel, inputs)
     return out["amplitude"], out["power"]
@@ -628,6 +719,8 @@ class _FarFieldKernel(RoleKernel):
 
     name = "gfem.far_field"
     pieces = frozenset({"coefficients"})
+    # the checks that read traced planes run on the host: their error is the user's
+    surface_errors = True
 
     def __init__(
         self,
@@ -641,6 +734,8 @@ class _FarFieldKernel(RoleKernel):
         where: Surface,
         order: int,
         basis: tuple[np.ndarray, ...],
+        resolve: Callable[..., Layer] | None = None,
+        planes: dict[str, tuple] | None = None,
     ) -> None:
         self.comm = comm
         self.roles = roles
@@ -651,6 +746,11 @@ class _FarFieldKernel(RoleKernel):
         self.where = where
         self.order = order
         self.basis = basis
+        # the model's stack planes among the inputs, by kind; with ``resolve``
+        # (traced planes) the layer is rebuilt on the host from their values
+        self.resolve = resolve
+        self.planes = planes or {}
+        self._resolved: tuple[bytes, Layer] | None = None
         self.output_specs = {
             "amplitude": jax.ShapeDtypeStruct((len(basis[0]), 2), jnp.complex128),
             "power": jax.ShapeDtypeStruct((), jnp.float64),
@@ -682,20 +782,40 @@ class _FarFieldKernel(RoleKernel):
             self._flux = (key, flux)
         return self._flux[1]
 
+    def _layer_at(
+        self, values: dict[str, np.ndarray], field: Field, model: Model
+    ) -> Layer:
+        """The layer at the values: with traced planes, matched with the mesh here."""
+        if self.resolve is None:
+            return self.layer
+        key = b"".join(
+            np.ascontiguousarray(values[n]).tobytes() for n in ("nodes", *self.planes)
+        )
+        if self._resolved is None or self._resolved[0] != key:
+            layer = self.resolve(field, model, model.background)
+            if layer.ground is not None:
+                _check_half_space(self.basis[0], layer.ground)
+            self._resolved = (key, layer)
+        return self._resolved[1]
+
     def _function(
-        self, nodes: np.ndarray, omega: float
+        self, nodes: np.ndarray, omega: float, layer: Layer
     ) -> tuple[Callable[..., Any], np.ndarray]:
-        """``(F(corners, E, curl E) -> (n_dir, 2), corners at the nodes)``."""
+        """``(F(corners, E, curl E[, planes]) -> (n_dir, 2), corners at the nodes)``.
+
+        Over a stack ``planes`` is the vector of the interfaces' heights then
+        the ground plane's, which the amplitude is differentiable in; the
+        default is the layer's own.
+        """
         ff = engine("far_field")
         mesh = Mesh(nodes, self.topology)
         corners0 = ff.corners(mesh, self.layer, nodes)
         chi = ff.chi_corners(mesh, self.layer)
         bary, weights = ff.rule(self.order)
         rhat, that, phat = self.basis[:3]
-        k = omega / const.c * self.layer.index
-        layer = self.layer
+        k = omega / const.c * layer.index
         if layer.stack is not None:
-            return self._stack_function(ff, omega, corners0, chi), corners0
+            return self._stack_function(ff, omega, corners0, chi, layer), corners0
 
         def function(corners: Any, e: Any, curl: Any) -> Any:
             e_ref, c_ref = ff.reference_values(corners0, e, curl)
@@ -724,13 +844,17 @@ class _FarFieldKernel(RoleKernel):
         omega: float,
         corners0: np.ndarray,
         chi: np.ndarray,
+        layer: Layer,
     ) -> Callable[..., Any]:
-        r"""``F(corners, E, curl E) -> (n_dir, 2)`` over the layered background.
+        r"""``F(corners, E, curl E[, planes]) -> (n_dir, 2)`` over the stack.
 
         A direction at grazing (:math:`|\hat r_z| \le 10^{-12}`) is the
-        zero its limit is: assigned, not solved.
+        zero its limit is: assigned, not solved. Given ``planes`` (the
+        interfaces' heights, then the ground's), the partial waves are
+        rebuilt from them on `jax.numpy`, so that the amplitude is
+        differentiable in the heights; without, they are the stack's own, in
+        NumPy.
         """
-        layer = self.layer
         stack = layer.stack
         assert stack is not None  # noqa: S101 - the caller's branch
         theta, phi = self.basis[3:]
@@ -746,7 +870,19 @@ class _FarFieldKernel(RoleKernel):
         )
         mu = np.array([number(m.mu_r) for m in stack.layers])
 
-        def function(corners: Any, e: Any, curl: Any) -> Any:
+        count = len(stack.interfaces)
+
+        def waves_at(planes: Any) -> Any:
+            moved = Background(
+                stack.layers,
+                interfaces=planes[:count],
+                ground=None if stack.ground is None else planes[count],
+            )
+            return StackWave.partial_waves(
+                moved, omega / (2 * math.pi), theta[keep], phi[keep], xp=jnp
+            )
+
+        def function(corners: Any, e: Any, curl: Any, planes: Any = None) -> Any:
             out = jnp.zeros((n_dir, 2), complex)
             if waves is None:
                 return out
@@ -758,7 +894,7 @@ class _FarFieldKernel(RoleKernel):
                 chi=chi,
                 bary=bary,
                 weights=weights,
-                waves=waves,
+                waves=waves if planes is None else waves_at(planes),
                 layer_of=layer.layer_of,
                 mu=mu,
             )
@@ -782,9 +918,32 @@ class _FarFieldKernel(RoleKernel):
         prb = self._probe(nodes, field)
         ev = prb.values(e)[0]
         cv = prb.values(e, curl=True)[0]
-        function, corners = self._function(nodes, omega)
+        function, corners = self._function(
+            nodes, omega, self._layer_at(values, field, model)
+        )
         amplitude = np.asarray(function(corners, ev, cv))
         return {"amplitude": amplitude, "power": np.asarray(flux.power(local, omega))}
+
+    def _heights(self, values: dict[str, np.ndarray]) -> np.ndarray:
+        """The interfaces' heights then the ground's, the stack function's planes."""
+        parts = []
+        for name, kind in self.planes.items():
+            if kind == BACKGROUND_INTERFACES_KIND:
+                parts.insert(0, np.asarray(values[name], float).reshape(-1))
+            else:
+                parts.append(np.asarray(values[name], float).reshape(-1))
+        return np.concatenate(parts)
+
+    def _plane_cotangents(
+        self, out: dict[str, np.ndarray], wanted: list[str], grad: np.ndarray
+    ) -> None:
+        """Split the planes' cotangent (`_heights` order) into the wanted inputs."""
+        count = grad.size - (BACKGROUND_GROUND_KIND in self.planes.values())
+        for name in wanted:
+            if self.planes[name] == BACKGROUND_INTERFACES_KIND:
+                out[name] = out[name] + grad[:count].reshape(np.shape(out[name]))
+            else:
+                out[name] = out[name] + grad[count:].reshape(np.shape(out[name]))
 
     def backward(
         self,
@@ -803,17 +962,27 @@ class _FarFieldKernel(RoleKernel):
         for name in wanted:
             out[name] = np.zeros_like(values[name])
         nodes = [n for n in wanted if n == "nodes" or n.startswith("model.mesh")]
+        planes = [n for n in wanted if n in self.planes]
         # the field's and the model's nodes are one position (the host refuses
         # others): the gradient goes to the first wanted
         grad = np.zeros(np.shape(values["nodes"]))
         ct_a = cotangents.get("amplitude")
-        if ct_a is not None and ("coefficients" in wanted or nodes):
+        if ct_a is not None and ("coefficients" in wanted or nodes or planes):
             prb = self._probe(positions, field)
             ev = prb.values(e)[0]
             cv = prb.values(e, curl=True)[0]
-            function, corners = self._function(positions, omega)
-            _, pull = jax.vjp(function, corners, ev, cv)
-            g_corners, g_e, g_c = (np.asarray(g) for g in pull(jnp.asarray(ct_a)))
+            layer = self._layer_at(values, field, model)
+            function, corners = self._function(positions, omega, layer)
+            if planes and layer.stack is not None:
+                heights = self._heights(values)
+                _, pull = jax.vjp(function, corners, ev, cv, jnp.asarray(heights))
+                g_corners, g_e, g_c, g_planes = (
+                    np.asarray(g) for g in pull(jnp.asarray(ct_a))
+                )
+                self._plane_cotangents(out, planes, np.real(g_planes))
+            else:
+                _, pull = jax.vjp(function, corners, ev, cv)
+                g_corners, g_e, g_c = (np.asarray(g) for g in pull(jnp.asarray(ct_a)))
             if "coefficients" in wanted:
                 g = prb.transpose(g_e[None]) + prb.transpose(g_c[None], curl=True)
                 out["coefficients"] = out["coefficients"] + g[0]
@@ -844,7 +1013,8 @@ class _FarFieldKernel(RoleKernel):
         unknown = [
             n
             for n in wanted
-            if n not in ("coefficients", "nodes") and not n.startswith("model.mesh")
+            if n not in ("coefficients", "nodes", *self.planes)
+            and not n.startswith("model.mesh")
         ]
         if unknown:  # the measure wrapper raised for the others
             raise NotImplementedError(f"no far-field gradient for {unknown}")

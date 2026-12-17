@@ -64,6 +64,7 @@ from gfem._boundaries import (
     WavePort,
     surfaces_of,
 )
+from gfem._checks import is_traced
 from gfem._engine import power_flow as pf
 from gfem._engine import probe
 from gfem._engine.incident import (
@@ -80,7 +81,6 @@ from gfem._materials import MaterialField
 from gfem._symmetry import is_pec
 from gfem._transfer_matrix import PartialWaves, number
 from gfem._truncation import truncation
-from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -616,26 +616,40 @@ def _stack_medium(
     background: Background,
     regions: np.ndarray,
     varies: np.ndarray,
-) -> tuple[float, float, np.ndarray]:
+) -> tuple[float, float, np.ndarray | None]:
     """The top layer's ``(eps_r, mu_r)`` and the layer of each layer element.
 
-    Checks that the background is lossless and fixed, matches the mesh
-    (`check_stack`) and that every element of the far-field layer is the
-    stack's layer at its height.
+    Checks that the background's half-spaces are lossless. With fixed planes
+    it matches the mesh (`check_stack`) and checks that every element of the
+    far-field layer is the stack's layer at its height; with traced planes it
+    returns no layer map and leaves both checks to the host kernel, which
+    runs them on the planes' values. Finite layers may be lossy.
     """
+    last = len(background.layers) - 1
     for index, medium in enumerate(background.layers):
+        # a finite layer may absorb; a half-space the far field is read in
+        # (the top one, the bottom one unless a ground plane ends it) may not
+        if index == last:
+            where = "the top half-space"
+        elif index == 0 and background.ground is None:
+            where = "the bottom half-space"
+        else:
+            continue
         if not lossless(medium):
             raise NotImplementedError(
-                f"far_field in a lossy exterior medium (layer {index} of the "
-                f"background stack, {medium!r}) is not computed in this gfem "
-                "version: a lossy medium has no far field. Give a lossless "
-                "background."
+                f"far_field in a lossy exterior medium (layer {index}, {where} "
+                f"of the background stack, {medium!r}) is not computed in this "
+                "gfem version: a lossy half-space has no far field. Give a "
+                "lossless half-space (the finite layers between may be lossy)."
             )
     if traced_planes(background):
-        raise NonDifferentiableError(
-            "far_field reads the background stack's planes (the interfaces and "
-            "the ground plane) as fixed numbers: they are traced here. Close "
-            "over their values, or differentiate by the node coordinates."
+        # the planes are values only on the host kernel, which resolves them
+        # (the layer of each element) there
+        top = background.layers[-1]
+        return (
+            complex(np.asarray(top.eps_r)).real,
+            complex(np.asarray(top.mu_r)).real,
+            None,
         )
     check_stack(model, background)
     layers = stack_layers(model, background)
@@ -659,9 +673,8 @@ def _stack_medium(
             f"The far-field layer just outside this side holds region "
             f"{region!r}, whose material {material!r} is not the background "
             f"stack's layer {j} (z from {low} to {high} m) where it lies: the "
-            "layer must be the exterior stack, constant, isotropic and "
-            "lossless. Put the side's surface in the background, around every "
-            "scatterer."
+            "layer must be the exterior stack, constant and isotropic. Put "
+            "the side's surface in the background, around every scatterer."
         )
     top = background.layers[-1]
     eps_r = complex(np.asarray(top.eps_r)).real
@@ -684,6 +697,11 @@ def _unsupported_wall(found: Ground, z_g: float | None) -> NotImplementedError:
     )
 
 
+def is_horizontal(ground: Ground) -> bool:
+    """Whether the wall's normal is along :math:`z`, to the flatness tolerance."""
+    return abs(abs(ground.normal[2]) - 1.0) <= _FLAT
+
+
 def _stack_ground(
     found: Ground | None, background: Background, nodes: np.ndarray
 ) -> Ground | None:
@@ -702,13 +720,13 @@ def _stack_ground(
         if z_g is None:
             return None
         return Ground(
-            point=np.array([0.0, 0.0, float(z_g)]),
+            point=np.array([0.0, 0.0, 0.0 if is_traced(z_g) else float(z_g)]),
             normal=np.array([0.0, 0.0, 1.0]),
             sign=-1,
             kind="PEC",
         )
     up = np.array([0.0, 0.0, 1.0])
-    horizontal = abs(abs(found.normal @ up) - 1.0) <= _FLAT
+    horizontal = is_horizontal(found)
     if z_g is None:
         if found.kind == "PEC" and horizontal and found.normal @ up > 0:
             raise ValueError(
@@ -718,6 +736,8 @@ def _stack_ground(
                 "Background(ground=z), so that its field meets the wall."
             )
         raise _unsupported_wall(found, None)
+    if is_traced(z_g):  # the host kernel matches it with the wall
+        return found
     extent = float(np.ptp(np.asarray(nodes, float), axis=0).max())
     on_ground = abs(found.point[2] - z_g) <= _FLAT * extent
     if found.kind != "PEC" or not horizontal or found.normal @ up < 0 or not on_ground:
@@ -754,7 +774,7 @@ def check_enclosed(
                     "every source, one element clear of the layer. Choose a side "
                     "holding the dipole."
                 )
-    if incident:
+    if incident and not traced_planes(background):
         active = model._domain.active  # noqa: SLF001
         for region in scatterer_regions(model, background):
             elements = np.zeros(len(tets), bool)
