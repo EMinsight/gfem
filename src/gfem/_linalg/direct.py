@@ -6,7 +6,9 @@ about a third less than NGSolve's sparse Cholesky (minimum degree) and
 factors several times faster. Without it, rslab's :math:`\mathrm{LDL}^T` when
 the ``rslab`` extra is installed (`gfem._linalg.rslab`), NGSolve's sparse Cholesky
 otherwise. All give the same answers to the direct solve's accuracy. A handle
-asked for sparse Cholesky (``cholesky=True``) always gets it.
+asked for sparse Cholesky (``cholesky=True``) always gets it. Falling back to
+NGSolve's factorization on a large model logs one hint, once per process, on
+``gfem.solver`` (`gfem._linalg.report.direct_fallback`).
 
 A general operator (a Bloch phase, A^T != A) or a complex Hermitian one is
 factored by LU: PARDISO's unsymmetric matrix type with the ``mkl`` extra,
@@ -70,7 +72,7 @@ import numpy as np
 import pyngcore
 import scipy.sparse as sp
 
-from gfem._linalg import Symmetry
+from gfem._linalg import Symmetry, report
 from gfem._linalg.base import (
     PlannedHandle,
     equals_its_transpose,
@@ -498,6 +500,13 @@ class DirectHandle(PlannedHandle):
             inverse = INVERSE
         else:
             inverse = GENERAL_INVERSE
+        if (
+            pardiso is None
+            and rslab is None
+            and not self._prefers_cholesky()
+            and free > report.FAST_DIRECT_HINT_UNKNOWNS
+        ):
+            report.direct_fallback(unknowns=free, inverse=inverse)
         if freedofs is None or free == matrix.height:
             # every DOF free: NGSolve factors the matrix itself instead of
             # projecting it on the free DOFs first

@@ -34,6 +34,12 @@ A frequency worker logs in its own process: `collected` keeps its records,
 on this logger and on ``gfem.timing`` (`gfem._timing`), and the parent logs
 them with `replay`, each on its own logger.
 
+A direct solve that falls back to NGSolve's sparse Cholesky or UMFPACK on a
+large model logs one WARNING, once per process (`direct_fallback`): a fast
+direct backend (the ``mkl`` or ``rslab`` extra) would factor it faster with
+less memory. Its record attributes are ``unknowns``, ``inverse`` and
+``extras`` (the extras that fit the platform).
+
 `_linalg` owns the logger so that it imports nothing from `_engine`.
 """
 
@@ -41,10 +47,59 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import platform
 from collections.abc import Generator, Sequence
 from typing import Any
 
 LOGGER = logging.getLogger("gfem.solver")
+
+#: Free unknowns above which a direct solve without a fast backend is hinted.
+#: Around 200 k unknowns, minimum-degree ordering (NGSolve's sparse Cholesky)
+#: fills well past nested dissection's (PARDISO, rslab), so the factorization
+#: costs several times the time and memory.
+FAST_DIRECT_HINT_UNKNOWNS = 200_000
+
+# whether the fallback hint was already logged in this process
+_FALLBACK_HINTED = False
+
+
+def fast_direct_extras(
+    system: str | None = None, machine: str | None = None
+) -> tuple[str, ...]:
+    """The extras that install a fast direct backend on a platform.
+
+    ``mkl`` and ``rslab`` on Linux x86_64 and Windows AMD64, ``rslab`` alone
+    elsewhere. ``system`` and ``machine`` default to this platform's
+    (``platform.system()``, ``platform.machine()``), compared case-insensitively.
+    """
+    system = (platform.system() if system is None else system).lower()
+    machine = (platform.machine() if machine is None else machine).lower()
+    if (system, machine) in {("linux", "x86_64"), ("windows", "amd64")}:
+        return ("mkl", "rslab")
+    return ("rslab",)
+
+
+def direct_fallback(*, unknowns: int, inverse: str) -> None:
+    """Log once per process that a large direct solve has no fast backend.
+
+    ``inverse`` is the NGSolve factorization used instead (``sparsecholesky``
+    or ``umfpack``).
+    """
+    global _FALLBACK_HINTED  # noqa: PLW0603 (once per process)
+    if _FALLBACK_HINTED:
+        return
+    _FALLBACK_HINTED = True
+    extras = fast_direct_extras()
+    names = " or ".join(f"gfem[{e}]" for e in extras)
+    LOGGER.warning(
+        "Direct solve of %s unknowns factors with NGSolve's %s: no fast direct "
+        "backend is installed; install %s for a faster factorization with less "
+        "memory (logged once)",
+        f"{unknowns:,}",
+        inverse,
+        names,
+        extra={"unknowns": unknowns, "inverse": inverse, "extras": extras},
+    )
 
 
 def solve_step(

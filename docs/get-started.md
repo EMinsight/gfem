@@ -144,6 +144,12 @@ An extra goes in brackets after `gfem` in the same install line:
 | `skrf` | scikit-rf, to export S as a scikit-rf network (`.to_skrf()`). | all |
 | `gmsh` | gmsh, to mesh and differentiate a parametric model you draw ({doc}`recipes/cad-parameter-gradient`). On Linux the gmsh wheel needs system OpenGL and X11 libraries. | all |
 
+Large 3D models (above about 200 k unknowns) want a fast direct backend. Without one,
+`linear_solver="direct"` factors with NGSolve's sparse Cholesky (minimum degree), which
+fills more and factors several times slower. Install `gfem[mkl]` (Linux x86_64, Windows
+x86_64) or `gfem[rslab]` (every supported platform). gfem logs a warning on `gfem.solver`
+when it falls back to NGSolve's factorization.
+
 On a platform outside its list, an extra installs nothing and gfem solves with
 the plain install's CPU solvers. `viz` is an older name for `plot` and installs the same.
 
