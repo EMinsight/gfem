@@ -147,6 +147,12 @@ An extra goes in brackets after `gfem` in the same install line:
 On a platform outside its list, an extra installs nothing and gfem solves with
 the plain install's CPU solvers. `viz` is an older name for `plot` and installs the same.
 
+Large 3D models (above about 200 k unknowns) want a fast direct backend. Without one,
+`linear_solver="direct"` factors with NGSolve's sparse Cholesky (minimum degree), which
+fills more and factors several times slower. Install `gfem[mkl]` (Linux x86_64, Windows
+x86_64) or `gfem[rslab]` (every supported platform). Above that size, a direct solve
+without either logs one warning on the `"gfem.solver"` logger that names the extra.
+
 PETSc and SLEPc solvers are not an extra: they need a source build, which
 {doc}`one script <recipes/petsc-slepc>` does.
 

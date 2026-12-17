@@ -278,6 +278,9 @@ class SolverOptions:
             logged on the ``gfem.solver`` logger. ``"direct"`` suits small
             and medium models on one machine: one factorization per frequency serves
             every port, and the ``mkl`` extra makes it faster (MKL PARDISO);
+            above about 200 k unknowns it wants the ``mkl`` or ``rslab``
+            extra, and logs a warning on ``gfem.solver`` when it falls back
+            to NGSolve's slower sparse Cholesky;
             for two-port lumped-port lines without the ``mkl`` extra,
             ``"bddc_gmres"`` can be faster. Pick ``"bddc_gmres"`` for large
             models or limited memory: an iterative solve to ``tolerance``,
