@@ -41,6 +41,11 @@ Measured (order 2, direct, ostau, 1 thread; order 4 on the same mesh):
     lumped port, layer, 1296 tets        1.72
     plane wave, Absorbing faces, 384 tets  1.30
 
+The quantity estimates under the same plane wave on `Absorbing` faces (a lossy
+block, 384 tets, order 2; order 3 is refused beside such faces): absorbed power
+in the block 31.2, the mean E squared in the block 45.6, Re mean
+Ez in the air 9.18 and in the block 25.1.
+
 Measured (order 3, direct, ostau, 1 thread; order 5 on the same mesh):
 
     plane wave, layer, 1296 tets         1.98
@@ -63,6 +68,31 @@ tetrahedra). Measured (order 2, order 4 reference, ostau, 1 thread):
     dipole, layer, 750 tets, F0 / 2      1.41
     dipole, scatterer box, layer, 1296 tets, F0 / 2   1.47
 
+The quantity estimates on the same models (`QuantityEstimator`): the effectivity
+is the estimate over :math:`|J_p - J_{p+2}|`, the quantity read on the order-p
+and on the order p + 2 solve of the same mesh. S entries and objectives of S
+use the lumped port of `free_space_cases.scatterer_model` (the layer is
+the only truncation); the field objectives use the same box with a lossy
+block (:math:`\varepsilon_r = 3`, :math:`\tan\delta = 0.1`) and no port,
+under `WAVE`. Measured (direct, ostau, 1 thread, 1296 tets), order 2 then 3:
+
+    S11, lumped port                    5.65   7.59
+    |S11|^2                             11.8   16.6
+    Re S11                              6.55   7.94
+    absorbed power in the block         89.0   14.5
+    Re mean Ez over the block           9.39   125
+    |mean E|^2 over the block           10.9   26.3
+    Re mean Ez over the air             17.5   13.1
+    refine_mesh on |S11|^2, tolerance 0.5   converges at cycle 4, 3704 tets
+
+The absorbed power's order-2 error is 1.7e-19 W, 0.17 % of J: a cancellation
+in the true error (the signed identity is 26 times the error), not a defect of
+the estimate; it is asserted on its own in `OVERESTIMATES`. The real part of
+the block's mean Ez has an error of 1.1e-4 against 2.4e-3 for the complex
+one at order 3, so only its order-2 value is asserted. An incident
+column is estimated beside a port column, and the `"s"` entry stays that of
+the port alone.
+
 A plane wave and the dipole in one solve: each column is estimated alone,
 outside its own ball for the dipole, everywhere for the plane wave; each
 column's estimate equals that of the same source solved alone (measured to
@@ -72,6 +102,7 @@ column's estimate equals that of the same source solved alone (measured to
 import math
 
 import free_space_cases as fs
+import jax.numpy as jnp
 import numpy as np
 import pml_cases as pc
 import pytest
@@ -103,6 +134,30 @@ EFFECTIVITY_BY_KIND = {
         "plane wave on absorbing faces": (0.9, 1.8),
         "dipole in a layer": (0.9, 1.8),
     },
+    # Quantity kinds, at orders 2 and 3: each band is 1.5 times the largest
+    # measured value (the module docstring), inside the kind's existing
+    # ceiling where there is one. The cases are deterministic (one mesh, a
+    # direct solve, round-off near 1e-12 relative of J against errors of 1e-3
+    # of J or more), so the margin covers the platforms' libraries only.
+    "s": {"lumped port in a layer": (0.9, 12.0)},  # 5.65, 7.59
+    "objective of s": {"lumped port in a layer": (0.9, 25.0)},  # 6.55 to 16.6
+    "objective of absorbed power": {
+        "plane wave in a layer": (
+            0.9,
+            22.0,
+        ),  # order 3: 14.5; 22.0 is 1.5 times it, rounded up
+        # 31.2 at order 2 (order 3 is refused); 47 is 1.5 times that.
+        "plane wave on absorbing faces": (0.9, 47.0),
+    },
+    "objective of field means": {
+        "plane wave in a layer": (
+            0.9,
+            40.0,
+        ),  # 9.39 to 26.3; 40 is 1.5 times the largest, rounded up
+        # 9.18 to 45.6 at order 2 (order 3 is refused); 70 is 1.5 times the
+        # largest, 45.6.
+        "plane wave on absorbing faces": (0.9, 70.0),
+    },
 }
 #: Asserted effectivity at order 3 (measured 1.23 on absorbing faces), claimed
 #: with order 2 as "<case>, order 3".
@@ -111,7 +166,15 @@ ORDER_3_EFFECTIVITY_BY_KIND = {
 }
 #: The order-3 layer case measured 1.98, above the (0.9, 2.0) the order-3 lines
 #: of `test_field_estimate` reach: asserted to 2.1 and quoted on its own.
-OVERESTIMATES = {"plane wave in a layer at order 3": ("field", (0.9, 2.1))}
+OVERESTIMATES = {
+    "plane wave in a layer at order 3": ("field", (0.9, 2.1)),
+    # Measured 89.0: the order-2 error of the absorbed power is accidentally
+    # small (0.17 % of J), see the module docstring. 1.5 x 89 = 133.5.
+    "absorbed power under a plane wave at order 2": (
+        "objective of absorbed power",
+        (0.9, 135.0),
+    ),
+}
 #: No configuration here is unclaimed.
 WITNESSES: dict[str, tuple[str, tuple[float, float]]] = {}
 #: The measured band of the estimate's rate under a uniform split (1296 to
@@ -305,6 +368,65 @@ def test_the_field_effectivity_under_an_incident_field_on_absorbing_faces(tmp_pa
     assert low <= estimate.value / error <= high, estimate.value / error
 
 
+def _lossy_absorbing_model(directory):
+    """`_absorbing_model` with the block lossy (tan delta 0.1)."""
+    model = _absorbing_model(directory)
+    materials = {**model.materials, "scat": LOSSY}
+    return gfem.Model(
+        model.mesh,
+        materials=materials,
+        boundaries=model.boundaries,
+        background=model.background,
+    )
+
+
+@pytest.fixture(scope="module")
+def absorbed(tmp_path_factory):
+    model = _lossy_absorbing_model(tmp_path_factory.mktemp("abs"))
+    problem = gfem.Driven(fs.F0, excite=(), sources=WAVE, keep_fields=True)
+    result = gfem.solve(model, problem, options=ORDER(2))
+    ref = gfem.solve(model, problem, options=ORDER(4))
+    return model, result, ref
+
+
+def _f0_field(result):
+    return result.e_field(fs.F0, "w")
+
+
+@pytest.mark.parametrize(
+    ("kind", "objective"),
+    [
+        # measured (order 2, 384 tets): 31.2, 45.6, 9.18, 25.1
+        (
+            "objective of absorbed power",
+            lambda r, m: -gfem.power_flow(_f0_field(r), ["scat"], model=m),
+        ),
+        (
+            "objective of field means",
+            lambda r, _m: jnp.sum(_a2(gfem.region_mean(_f0_field(r), ["scat"]))),
+        ),
+        (
+            "objective of field means",
+            lambda r, _m: jnp.real(gfem.region_mean(_f0_field(r), ["air"])[2]),
+        ),
+        (
+            "objective of field means",
+            lambda r, _m: jnp.real(gfem.region_mean(_f0_field(r), ["scat"])[2]),
+        ),
+    ],
+    ids=["absorbed power", "|mean E|^2 block", "Re mean Ez air", "Re mean Ez block"],
+)
+def test_the_objective_effectivity_under_a_plane_wave_on_absorbing_faces(
+    absorbed, kind, objective
+):
+    # The faces' current enters through the surface term (the volume terms
+    # alone read 2-6 % lower here). The case is deterministic: one mesh,
+    # direct solves, round-off near 1e-12 relative against errors of 1e-3 of J.
+    model, result, ref = absorbed
+    estimate, error = _objective_error(objective, model, result, ref)
+    _assert_effectivity(kind, "plane wave on absorbing faces", estimate, error)
+
+
 def test_the_field_effectivity_on_absorbing_faces_at_order_3(tmp_path):
     model = _absorbing_model(tmp_path)
     problem = gfem.Driven(fs.F0, excite=(), sources=WAVE, keep_fields=True)
@@ -393,3 +515,162 @@ def test_an_incident_field_and_a_dipole_are_estimated_column_by_column(tmp_path)
         assert value > 0
         alone = gfem.error_estimate(solve(source), gfem.FieldEstimator(), model=model)
         assert value == pytest.approx(alone.value, rel=ALONE_RTOL), source.name
+
+
+# --- quantity estimates -------------------------------------------------------
+
+LOSSY = gfem.Material(eps_r=fs.SCATTERER_EPS, tan_delta=0.1)
+slow = pytest.mark.slow
+
+
+def _lossy_model(directory):
+    """`_layer_model`'s box with a lossy block and no port."""
+    path = fs.scatterer_box(directory / "s.msh", cells=4, thickness=THICKNESS)
+    air = gfem.Material()
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={"air": air, "pml": air, "scat": LOSSY},
+        pml=gfem.PML("pml"),
+        background=air,
+    )
+
+
+def _a2(s):
+    return jnp.real(s) ** 2 + jnp.imag(s) ** 2
+
+
+def _assert_effectivity(kind, case, estimate, error):
+    assert estimate.kind == kind, (case, estimate.kind)
+    low, high = EFFECTIVITY_BY_KIND[kind][case]
+    assert low <= estimate.value / abs(error) <= high, (
+        case,
+        estimate.value / abs(error),
+    )
+
+
+@pytest.fixture(scope="module", params=[2, pytest.param(3, marks=slow)])
+def ported(request, tmp_path_factory):
+    order = request.param
+    model = _layer_model(tmp_path_factory.mktemp(f"q{order}"))
+    problem = gfem.Driven(FREQUENCY, excite="p1", keep_fields=True)
+    result = gfem.solve(model, problem, options=ORDER(order))
+    ref = gfem.solve(model, problem, options=ORDER(order + 2))
+    return model, result, ref
+
+
+def test_the_s_effectivity_with_a_lumped_port_in_a_layer(ported):
+    model, result, ref = ported
+    estimate = gfem.error_estimate(
+        result, gfem.QuantityEstimator(s=("p1", "p1")), model=model
+    )
+    error = complex(result.s["p1", "p1"][0] - ref.s["p1", "p1"][0])
+    _assert_effectivity("s", "lumped port in a layer", estimate, abs(error))
+
+
+@pytest.mark.parametrize(
+    "objective",
+    [
+        lambda r, _m: _a2(r.s["p1", "p1"][0]),
+        lambda r, _m: jnp.real(r.s["p1", "p1"][0]),
+    ],
+    ids=["|S11|^2", "Re S11"],
+)
+def test_the_objective_of_s_effectivity_with_a_lumped_port_in_a_layer(
+    ported, objective
+):
+    model, result, ref = ported
+    estimate = gfem.error_estimate(
+        result, gfem.QuantityEstimator(objective=objective), model=model
+    )
+    error = float(objective(result, model)) - float(objective(ref, model))
+    _assert_effectivity("objective of s", "lumped port in a layer", estimate, error)
+
+
+def _field(result):
+    return result.e_field(FREQUENCY, "w")
+
+
+def _absorbed(result, model):
+    return -gfem.power_flow(_field(result), ["scat"], model=model)
+
+
+def _mean_squared_block(result, _model):
+    return jnp.sum(_a2(gfem.region_mean(_field(result), ["scat"])))
+
+
+def _mean_z(region):
+    return lambda result, _model: jnp.real(
+        gfem.region_mean(_field(result), [region])[2]
+    )
+
+
+@pytest.fixture(scope="module", params=[2, pytest.param(3, marks=slow)])
+def lossy(request, tmp_path_factory):
+    order = request.param
+    model = _lossy_model(tmp_path_factory.mktemp(f"f{order}"))
+    problem = gfem.Driven(FREQUENCY, excite=(), sources=WAVE, keep_fields=True)
+    result = gfem.solve(model, problem, options=ORDER(order))
+    ref = gfem.solve(model, problem, options=ORDER(order + 2))
+    return order, model, result, ref
+
+
+def _objective_error(objective, model, result, ref):
+    estimate = gfem.error_estimate(
+        result, gfem.QuantityEstimator(objective=objective), model=model
+    )
+    return estimate, float(objective(result, model)) - float(objective(ref, model))
+
+
+def test_the_absorbed_power_effectivity_under_a_plane_wave_in_a_layer(lossy):
+    order, model, result, ref = lossy
+    estimate, error = _objective_error(_absorbed, model, result, ref)
+    if order == 2:
+        low, high = OVERESTIMATES["absorbed power under a plane wave at order 2"][1]
+        assert estimate.kind == "objective of absorbed power"
+        assert low <= estimate.value / abs(error) <= high, estimate.value / abs(error)
+    else:
+        _assert_effectivity(
+            "objective of absorbed power", "plane wave in a layer", estimate, error
+        )
+
+
+@pytest.mark.parametrize(
+    "objective",
+    [_mean_squared_block, _mean_z("air")],
+    ids=["|mean E|^2 block", "Re mean Ez air"],
+)
+def test_the_field_mean_effectivity_under_a_plane_wave_in_a_layer(lossy, objective):
+    _order, model, result, ref = lossy
+    estimate, error = _objective_error(objective, model, result, ref)
+    _assert_effectivity(
+        "objective of field means", "plane wave in a layer", estimate, error
+    )
+
+
+def test_the_real_mean_over_the_block_effectivity_at_order_2(lossy):
+    order, model, result, ref = lossy
+    if order != 2:
+        pytest.skip("the real part of the error cancels at order 3: not asserted")
+    estimate, error = _objective_error(_mean_z("scat"), model, result, ref)
+    _assert_effectivity(
+        "objective of field means", "plane wave in a layer", estimate, error
+    )
+
+
+@slow
+def test_refine_mesh_on_an_objective_of_s_converges_in_a_layer(tmp_path):
+    model = _layer_model(tmp_path)
+    tolerance = 0.5
+    refined = gfem.refine_mesh(
+        model,
+        gfem.Driven(FREQUENCY, excite="p1", keep_fields=True),
+        estimator=gfem.QuantityEstimator(
+            objective=lambda r, _m: _a2(r.s["p1", "p1"][0])
+        ),
+        tolerance=tolerance,
+        max_cycles=5,
+        options=ORDER(2),
+    )
+    assert refined.converged
+    assert refined.estimate.value < tolerance
+    assert len(refined.model.mesh.tetrahedra) > len(model.mesh.tetrahedra)

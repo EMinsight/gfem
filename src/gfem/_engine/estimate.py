@@ -38,7 +38,10 @@ Every kernel takes an optional `RecoveryCache`: the recoveries and recovered
 errors of one mesh's solves, shared by every estimate on that mesh (one
 `FluxRecovery` per mesh, one projection per field). The quantity kernels
 return their identity's complex `Terms`, from which an estimate kind builds
-its value and its weights.
+its value and its weights. On a driven model with `Absorbing` or `Impedance`
+surfaces the identity's form holds their boundary term too, paired from the
+tangential traces of the two fields' recovered errors of E
+(`_surface_pair`).
 """
 
 from __future__ import annotations
@@ -375,11 +378,13 @@ class FluxRecovery:
             self._mu_weights()
         )
         self.value_metric: StretchMetric | None = None
+        self.curl_metric: StretchMetric | None = None
         self._half: ngs.CoefficientFunction | None = None
         self._half_inverse: ngs.CoefficientFunction | None = None
         if stretch is not None:
             self._stretch_mu(stretch)
         self._p0 = ngs.L2(self.built.mesh, order=0)
+        self._facets: np.ndarray | None = None
 
     def _projection(
         self, kind: Callable[..., ngs.FESpace], **flags: Any
@@ -474,15 +479,22 @@ class FluxRecovery:
         in the layer's axes $|\nu'| = |\Lambda|^{-1}|\nu|$ entrywise,
         and for a tilted one the congruence
         $|\Lambda|^{-1/2}|\nu||\Lambda|^{-1/2}$ (an equivalent norm).
+
+        The quantity identities pair two recovered errors through the
+        bilinear form itself, so ``mu_parts`` becomes $\mu' = (\nu')^{-1}$,
+        complex: the value metric of $\mu$, since
+        $(w J^{-1} C J^{-1})^{-1} = w^{-1} J C^{-1} J$.
         """
         scale = self.built.scale
-        curl_metric = stretch_metric(stretch, "curl", scale)
-        self.value_metric = stretch_metric(stretch, "value", scale)
+        self.curl_metric = curl_metric = stretch_metric(stretch, "curl", scale)
+        self.value_metric = value_metric = stretch_metric(stretch, "value", scale)
         self._half, self._half_inverse = _modulus_halves(stretch, scale)
         parts = self.mu_inverse_parts
         nu = parts[0] if len(parts) == 1 else parts[0] + 1j * parts[1]
         stretched = curl_metric.compose(nu)
         self.mu_inverse_parts = [stretched.real, stretched.imag]
+        mu = value_metric.compose(self._whole(self.mu_parts))
+        self.mu_parts = [mu.real, mu.imag]
         self.mu = _congruence(self._half, self.mu)
         self.mu_inverse = _congruence(self._half_inverse, self.mu_inverse)
 
@@ -590,6 +602,73 @@ class FluxRecovery:
             ),
             np.zeros(len(self.model.mesh.tetrahedra)),
         )
+
+    def _facet_numbers(self) -> np.ndarray:
+        """The NGSolve face number of each gfem triangle, -1 off the mesh's surfaces."""
+        if self._facets is None:
+            out = np.full(len(self.model.mesh.triangles), -1, dtype=np.int64)
+            for i, el in enumerate(self.built.mesh.Elements(ngs.BND)):
+                out[self.built.facet_order[i]] = el.faces[0].nr
+            self._facets = out
+        return self._facets
+
+    def surface_integrals(
+        self,
+        beta: np.ndarray,
+        x: Sequence[ngs.CoefficientFunction],
+        y: Sequence[ngs.CoefficientFunction],
+    ) -> np.ndarray:
+        r"""$\sum_{F \subset \partial K} \beta_F \int_F x_t \cdot y_t$ per tetrahedron.
+
+        ``beta`` is one complex coefficient per gfem triangle (0 off the
+        surfaces wanted), already shared out between the faces' solve-domain
+        sides; ``x`` and ``y`` are vector fields as their real (and
+        imaginary) parts, read from inside each tetrahedron, and
+        $x_t = x - (x \cdot n) n$. Complex bilinear, as `_bilinear`. Each
+        face is integrated from every tetrahedron it bounds, with the
+        face-wise constant ``beta`` on a facet space, so a tetrahedron's
+        value is its own faces' share.
+        """
+        n_tet = len(self.model.mesh.tetrahedra)
+        on = np.flatnonzero(beta != 0)
+        if not len(on):
+            return np.zeros(n_tet, complex)
+        space = ngs.FacetFESpace(self.built.mesh, order=0)
+        weights = []
+        for values in (beta.real, beta.imag):
+            gf = ngs.GridFunction(space)
+            gf.vec.FV().NumPy()[self._facet_numbers()[on]] = values[on]
+            weights.append(gf)
+        sides = np.asarray(
+            self.model.mesh._topology.surface_neighbours  # noqa: SLF001
+        )[on].ravel()
+        sides = sides[sides >= 0]
+        owners = np.zeros(n_tet, bool)
+        owners[sides[self.model._domain.active[sides]]] = True  # noqa: SLF001
+        bits = ngs.BitArray(owners[self.built.cell_order].tolist())
+        # a P0 test function leaves NGSolve's rule at degree 0: the bonus
+        # brings it to the volume rule's degree, 2 order, exact for the
+        # products of two recovered errors on a straight face
+        boundary = ngs.dx(
+            element_boundary=True,
+            definedonelements=bits,
+            bonus_intorder=quadrature.degree(self.order),
+        )
+        normal = ngs.specialcf.normal(3)
+
+        def integrals(weight: ngs.GridFunction, u: Any, v: Any) -> np.ndarray:
+            density = u * v - (u * normal) * (v * normal)
+            form = ngs.LinearForm(self._p0)
+            form += weight * density * self._p0.TestFunction() * boundary
+            form.Assemble()
+            out = np.zeros(n_tet)
+            out[self.built.cell_order] = form.vec.FV().NumPy()
+            return out
+
+        real, imag = (
+            _complex([[integrals(w, u, v) for v in y] for u in x]) for w in weights
+        )
+        return real + 1j * imag
 
 
 def _natural_surfaces(
@@ -926,7 +1005,7 @@ class RecoveryCache:
 
 @dataclasses.dataclass(frozen=True)
 class Terms:
-    """One quantity's error identity on one solve, tetrahedron by tetrahedron.
+    r"""One quantity's error identity on one solve, tetrahedron by tetrahedron.
 
     The identity's volume part is sum_K a_K, with
     a_K = c_K - lam m_K of the recovered errors of the quantity's field and
@@ -954,6 +1033,11 @@ class Terms:
             `value` (0 without one; see `_port_term`).
         port_weights: Its weight on each tetrahedron (the ones behind the
             port faces), added to `weights`; ``None`` without a port term.
+        surface: $s_K$, the `Absorbing` and `Impedance` surfaces' boundary
+            term of $a_K = c_K - \lambda m_K + s_K$ per tetrahedron (on the
+            ones owning their faces, `_surface_pair`), complex; ``None``
+            without one. `value` adds ``scale`` $|\sum_K s_K|$ and `weights`
+            ``scale`` $|s_K|$: never let cancel against the volume terms.
     """
 
     curl: np.ndarray
@@ -963,6 +1047,7 @@ class Terms:
     elementwise: bool = False
     port: float = 0.0
     port_weights: np.ndarray | None = None
+    surface: np.ndarray | None = None
 
     @property
     def curl_sum(self) -> complex:
@@ -980,7 +1065,10 @@ class Terms:
 
         With a port term, its weights are added.
         """
-        weights = self.scale * np.abs(self.curl - self.lam * self.mass)
+        weights = self.scale * (
+            np.abs(self.curl - self.lam * self.mass)
+            + _surface_weights(self.surface, len(self.curl))
+        )
         return _with_port(weights, self.port_weights)
 
     @property
@@ -994,7 +1082,12 @@ class Terms:
             return float(self.weights.sum())
         return (
             float(
-                self.scale * (abs(self.curl_sum) + abs(self.lam) * abs(self.mass_sum))
+                self.scale
+                * (
+                    abs(self.curl_sum)
+                    + abs(self.lam) * abs(self.mass_sum)
+                    + _surface_sum(self.surface)
+                )
             )
             + self.port
         )
@@ -1091,13 +1184,8 @@ def driven(
         for (frequency, label), field in zip(
             result.kept, map(unsplit, result.e_fields), strict=True
         ):
-            stretch = field_stretch(model, field) if model.pml is not None else None
-            # an incident field with a layer: the layer's equations hold the
-            # scattered field, the others the total one, and the two differ
-            # across the layer's inner face
-            scattered = None
-            if stretch is not None and isinstance(result.sources.get(label), INCIDENT):
-                scattered = unsplit(result.e_field(frequency, label, part="scattered"))
+            stretch = _stretch_of(model, field)
+            scattered = _scattered_of(model, result, frequency, label)
             recovery = cache.recovery(
                 model,
                 field.order,
@@ -1112,6 +1200,24 @@ def driven(
                 _wave(recovery, field, cache, scattered, balls.get(label))
             )
     return list(groups.values())
+
+
+def _stretch_of(model: Model, field: Field) -> Stretch | None:
+    """The layer's stretch ``field`` was solved with, ``None`` without a layer."""
+    return field_stretch(model, field) if model.pml is not None else None
+
+
+def _scattered_of(
+    model: Model, result: DrivenResult, frequency: float, label: str
+) -> Field | None:
+    """An incident column's scattered field where a layer reads it, else ``None``.
+
+    With a layer, the layer's equations hold the scattered field and the
+    others the total one; the two differ across the layer's inner face.
+    """
+    if model.pml is None or not isinstance(result.sources.get(label), INCIDENT):
+        return None
+    return unsplit(result.e_field(frequency, label, part="scattered"))
 
 
 def _field_phases(model: Model, field: Field) -> tuple[complex, ...] | None:
@@ -1403,18 +1509,20 @@ def s_entry(
     adjoints: Mapping[tuple[float, Hashable], Field] | None = None,
     cache: RecoveryCache | None = None,
 ) -> list[Terms]:
-    """The terms of ``s[to, source]``'s absolute error identity, per frequency.
+    r"""The terms of ``s[to, source]``'s absolute error identity, per frequency.
 
     With port i = ``to``, j = ``source``, e = u_h - u, and z_i the adjoint
     of port i's S functional f_i (A z_i = f_i, A complex symmetric):
     O_ij,h - O_ij = f_i(e_j) = -a(e_j, z_i,h - z_i) for the raw outgoing
-    wave O, and S_ij = (O_ij - delta_ij) d_i d_j with the de-embedding d
-    (``exp(gamma offset)``, 1 for a lumped port). a = c - k0^2 m with k0 in
-    the mesh's length unit (``lam``); m recovers eps_eff E
-    (`_effective_eps`). The terms are those of the recovered errors of x_j
-    and z_i, scaled by |d_i d_j| (and the free dual's |c_i|): the estimate
-    is |d_i d_j| (|sum c_K| + k0^2 |sum m_K|), a tetrahedron's
-    |d_i d_j| |c_K - k0^2 m_K|.
+    wave O, and $S_{ij} = (O_{ij} - \delta_{ij}) d_i d_j$ with the
+    de-embedding d (``exp(gamma offset)``, 1 for a lumped port).
+    $a = c - k_0^2 m + s$ with $k_0$ in the mesh's length unit (``lam``); m
+    recovers $\varepsilon_\mathrm{eff} E$ (`_effective_eps`) and s is the
+    `Absorbing` and `Impedance` surfaces' boundary term (`_surface_pair`,
+    absent without one). The terms are those of the recovered errors of
+    $x_j$ and $z_i$, scaled by $|d_i d_j|$ (and the free dual's $|c_i|$): the
+    estimate is $|d_i d_j| (|\sum c_K| + k_0^2 |\sum m_K| + |\sum s_K|)$, a
+    tetrahedron's $|d_i d_j| (|c_K - k_0^2 m_K| + |s_K|)$.
 
     ``adjoints`` holds z_i per (frequency, port) where port i is not
     excited or its functional is not parallel to its excitation (a guard:
@@ -1444,6 +1552,7 @@ def s_entry(
                     scale=float(abs(pair.factor)),
                     port=pair.port,
                     port_weights=pair.port_weights,
+                    surface=pair.surface,
                 )
             )
     return out
@@ -1498,14 +1607,17 @@ class _PortShare:
 
 @dataclasses.dataclass(frozen=True)
 class _SPair:
-    """One S entry's identity terms at one frequency, with its complex factor.
+    r"""One S entry's identity terms at one frequency, with its complex factor.
 
-    S_ij,h - S_ij ~= -factor sum_K (curl_K - lam mass_K), factor =
-    d_i d_j times the free dual's scale ``-i / (4 k0 eta0)`` (the S
+    $S_{ij,h} - S_{ij} \approx -\mathrm{factor} \sum_K (\mathrm{curl}_K -
+    \lambda\,\mathrm{mass}_K + \mathrm{surface}_K)$, factor =
+    $d_i d_j$ times the free dual's scale ``-i / (4 k0 eta0)`` (the S
     functional of every excited port, lumped or wave, parallel to its
     excitation), or 1 for a solved adjoint. ``port`` and ``port_weights``
     are the wave ports' own term (`_port_term`), 0 and ``None`` without one;
     ``shares`` keeps it per port, for the objectives that combine it.
+    ``surface`` is the boundary term $s_K$ (`_surface_pair`), ``None`` without
+    an `Absorbing` or `Impedance` surface.
     """
 
     curl: np.ndarray
@@ -1515,25 +1627,33 @@ class _SPair:
     port: float = 0.0
     port_weights: np.ndarray | None = None
     shares: tuple[_PortShare, ...] = ()
+    surface: np.ndarray | None = None
 
     @property
     def value(self) -> float:
-        r"""The entry's estimate, :math:`|F|(|\sum_K c_K| + |\lambda||\sum_K m_K|)`.
+        r"""The entry's estimate with the port term added.
 
-        The port term is added.
+        :math:`|F|(|\sum_K c_K| + |\lambda||\sum_K m_K| + |\sum_K s_K|)`.
         """
         return (
             float(
                 abs(self.factor)
-                * (abs(self.curl.sum()) + abs(self.lam) * abs(self.mass.sum()))
+                * (
+                    abs(self.curl.sum())
+                    + abs(self.lam) * abs(self.mass.sum())
+                    + _surface_sum(self.surface)
+                )
             )
             + self.port
         )
 
     @property
     def magnitudes(self) -> np.ndarray:
-        r"""Each tetrahedron's marking weight: :math:`|w_K|` plus the port term's."""
-        return _with_port(np.abs(self.weights), self.port_weights)
+        r"""Each tetrahedron's weight :math:`|w_K| + |F s_K|`, plus the port's."""
+        weights = np.abs(self.weights) + abs(self.factor) * _surface_weights(
+            self.surface, len(self.curl)
+        )
+        return _with_port(weights, self.port_weights)
 
     @property
     def excess(self) -> float:
@@ -1569,7 +1689,9 @@ def _s_pair(
     d = _deembedding(result)
     eta0 = scipy.constants.mu_0 * scipy.constants.c
     f_source = fields[f, source]
-    recovery = cache.recovery(model, f_source.order, cracks=True)
+    recovery = cache.recovery(
+        model, f_source.order, cracks=True, stretch=_stretch_of(model, f_source)
+    )
     k = 2 * np.pi * f / scipy.constants.c * recovery.built.scale
     _, eps_inverse = cache.effective_eps(recovery, k)
     ri = cache.wave_residuals(recovery, f_source, k)
@@ -1580,6 +1702,7 @@ def _s_pair(
         rj = cache.wave_residuals(recovery, fields[f, to], k)
         scale = -1j / (4 * k * eta0) * _free_dual_ratio(model, result, to)[n]
     curl, mass = _pair(recovery, ri, rj, eps_inverse)
+    surface = _surface_pair(recovery, k, ri, rj, eps_inverse)
     port, port_weights, shares = _port_term(model, result, n, entry, cache)
     return _SPair(
         curl=curl,
@@ -1589,6 +1712,7 @@ def _s_pair(
         port=port,
         port_weights=port_weights,
         shares=shares,
+        surface=surface,
     )
 
 
@@ -1672,16 +1796,20 @@ def objective_of_s(
     adjoints: Mapping[tuple[float, Hashable], Field] | None = None,
     cache: RecoveryCache | None = None,
 ) -> ObjectiveTerms:
-    """An objective of S's estimate, in its C form.
+    r"""An objective of S's estimate, in its C form.
 
-    eta_J = sum_f (|sum_K X_c,K| + k_f^2 |sum_K X_m,K|) + 1/2 sum_ab
-    ||H_ab|| eta_a eta_b, with X_.,K = sum_e ct_e factor_e (.)_K,e over the
-    entries e = (f, to, from) read at f: the combined dual of the entries'
-    identities (`_SPair`), whose pair sums are combined before taking
-    magnitudes. eta_a is entry a's own S estimate.
+    $\eta_J = \sum_f (|\sum_K X_{c,K}| + k_f^2 |\sum_K X_{m,K}| +
+    |\sum_K X_{s,K}|) + \tfrac12 \sum_{ab} \|H_{ab}\| \eta_a \eta_b$,
+    with $X_{\cdot,K} = \sum_e ct_e\,\mathrm{factor}_e\,(\cdot)_{K,e}$
+    over the entries $e = (f, \mathrm{to}, \mathrm{from})$ read at f: the
+    combined dual of the entries' identities (`_SPair`), whose pair sums are
+    combined before taking magnitudes. $\eta_a$ is entry a's own S estimate.
 
-    A tetrahedron's weight is sum_f |sum_e ct_e factor_e (c_K - k^2 m_K)|,
-    plus its share of the remainder, 1/2 sum_ab ||H_ab|| eta_b |a_K,a|.
+    A tetrahedron's weight is $\sum_f (|\sum_e ct_e\,\mathrm{factor}_e
+    (c_K - k^2 m_K)| + |X_{s,K}|)$, plus its share of the remainder,
+    $\tfrac12 \sum_{ab} \|H_{ab}\| \eta_b |a_{K,a}|$. $X_s$ is the
+    surfaces' boundary term (`_surface_pair`), absent without an `Absorbing`
+    or `Impedance` surface.
 
     Args:
         reads: Per read entry, (frequency, to, from, cotangent), in the
@@ -1725,6 +1853,7 @@ def _combined(
     """The C form's terms of ``cotangents`` over the entries ``pairs``."""
     curl: dict[float, np.ndarray] = {}
     mass: dict[float, np.ndarray] = {}
+    surface: dict[float, np.ndarray] = {}
     lam: dict[float, complex] = {}
     etas, entry_weights = [], []
     ported: dict[tuple[float, str], _PortSum] = {}
@@ -1745,11 +1874,19 @@ def _combined(
             beyond_weights += abs(ct) * pair.port_weights * pair.excess
         curl[f] = curl.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.curl
         mass[f] = mass.get(f, np.zeros(n_tet, complex)) + ct * pair.factor * pair.mass
+        if pair.surface is not None:
+            surface[f] = (
+                surface.get(f, np.zeros(n_tet, complex))
+                + ct * pair.factor * pair.surface
+            )
         lam[f] = pair.lam
         etas.append(pair.value)
         entry_weights.append(pair.magnitudes)
     linear = sum(abs(curl[f].sum()) + abs(lam[f]) * abs(mass[f].sum()) for f in curl)
     weights = sum((np.abs(curl[f] - lam[f] * mass[f]) for f in curl), np.zeros(n_tet))
+    for s_f in surface.values():
+        linear += abs(s_f.sum())
+        weights = weights + np.abs(s_f)
     # a port's error moves every entry through the same delta-gamma, so its
     # term is combined across the entries before the magnitude
     for held in ported.values():
@@ -1849,29 +1986,34 @@ def objective_of_fields(
     duals: Mapping[Hashable, np.ndarray],
     cache: RecoveryCache | None = None,
 ) -> ObjectiveTerms:
-    """An objective of driven fields' estimate.
+    r"""An objective of driven fields' estimate.
 
     Each read ``a`` is a measurement output (`gfem._engine.field_duals`
-    key), with the objective's cotangent ct_a and its solved dual z_a
+    key), with the objective's cotangent $ct_a$ and its solved dual $z_a$
     (``duals``, per (frequency, key), on the fields' space). At each
-    frequency, the outputs' duals of one excitation combine into z = sum_a
-    ct_a z_a, whose flux is recovered equilibrated with its load: eps_eff z
-    + g / k^2, g = sum_a ct_a g_a (`field_duals.load_parts`). The pairs of
-    the excitations' fields with their combined duals sum per frequency into
-    c_K, m_K (`_pair`), and the linear term is sum_f |sum_K c_K| + k^2
-    |sum_K m_K|, as for an objective of S.
+    frequency, the outputs' duals of one excitation combine into $z =
+    \sum_a ct_a z_a$, whose flux is recovered equilibrated with its load:
+    $\varepsilon_\mathrm{eff} z + g / k^2$, $g = \sum_a ct_a g_a$
+    (`field_duals.load_parts`). The pairs of the excitations' fields with
+    their combined duals sum per frequency into $c_K$, $m_K$ (`_pair`) and
+    the boundary term $s_K$ of `Absorbing` and
+    `Impedance` surfaces (`_surface_pair`), and the linear term is $\sum_f
+    |\sum_K c_K| + k^2 |\sum_K m_K| + |\sum_K s_K|$, as for an objective of S.
 
     Remainders, never signed:
 
-    - an absorbed power's own, rho_K = w_K int_K |e~|^2
-      (`field_duals.absorbed_weights`), e~ = eps_eff^-1 r the recovered error
-      of E, weighed by |ct_a|;
-    - the objective's, 1/2 sum_ab ||H_ab|| eta_a eta_b, with eta_a an
-      absorbed power's own estimate (its dual's terms plus rho), or a mean
-      component's Cauchy-Schwarz bound (|R|^-1 int_R |e~_c|^2)^(1/2).
+    - an absorbed power's own, $\rho_K = w_K \int_K |\tilde e|^2$
+      (`field_duals.absorbed_weights`), $\tilde e =
+      \varepsilon_\mathrm{eff}^{-1} r$ the recovered error of E, weighed by
+      $|ct_a|$;
+    - the objective's, $\tfrac12 \sum_{ab} \|H_{ab}\| \eta_a \eta_b$,
+      with $\eta_a$ an absorbed power's own estimate (its dual's terms plus
+      $\rho$), or a mean component's Cauchy-Schwarz bound
+      $(|R|^{-1} \int_R |\tilde e_c|^2)^{1/2}$.
 
-    A tetrahedron's weight is its |c_K - k^2 m_K| summed over frequencies,
-    plus |ct_a| rho_K,a, plus its share of the objective's remainder.
+    A tetrahedron's weight is its $|c_K - k^2 m_K| + |s_K|$ summed over
+    frequencies, plus $|ct_a| \rho_{K,a}$, plus its share of the objective's
+    remainder.
     """
     cache = cache or RecoveryCache()
     n_tet = len(model.mesh.tetrahedra)
@@ -1879,13 +2021,20 @@ def objective_of_fields(
     groups: dict[tuple[float, str], list[int]] = {}
     for a, (key, _) in enumerate(reads):
         groups.setdefault((key[1], key[2]), []).append(a)
-    linear: dict[float, tuple[np.ndarray, np.ndarray, float]] = {}
+    linear: dict[float, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
     owned = np.zeros(n_tet)
     etas = np.zeros(len(reads))
     eta_terms: list[np.ndarray] = [np.zeros(n_tet) for _ in reads]
     with task_manager(threads):
         for (f, excitation), members in groups.items():
-            group = _FieldGroup(model, fields[f, excitation], f, duals, cache)
+            group = _FieldGroup(
+                model,
+                fields[f, excitation],
+                f,
+                duals,
+                cache,
+                scattered=_scattered_of(model, result, f, excitation),
+            )
             needed = np.any(curvature[members] != 0, axis=1)
             if all(
                 needs and reads[a][0][0] == "power"
@@ -1893,30 +2042,41 @@ def objective_of_fields(
             ):
                 # every read needs its own pair: the combined one is their
                 # sum (bilinear), not one more recovery
-                c = m = np.zeros(n_tet, complex)
+                c = m = s = np.zeros(n_tet, complex)
                 for a in members:
                     key, ct = reads[a]
-                    ca, ma = group.unit_pair(key)
-                    c, m = c + ct * ca, m + ct * ma
+                    ca, ma, sa = group.unit_pair(key)
+                    c, m, s = c + ct * ca, m + ct * ma, s + ct * sa
             else:
-                c, m = group.pair([reads[a] for a in members])
-            curl, mass, _ = linear.get(f, (np.zeros(n_tet, complex),) * 2 + (0.0,))
-            linear[f] = (curl + c, mass + m, group.k**2)
+                c, m, s = group.pair([reads[a] for a in members])
+            curl, mass, surface, _ = linear.get(
+                f, (np.zeros(n_tet, complex),) * 3 + (0.0,)
+            )
+            linear[f] = (curl + c, mass + m, surface + s, group.k**2)
             for a, needs in zip(members, needed, strict=True):
                 key, ct = reads[a]
                 if key[0] == "power":
                     rho = group.absorbed_remainder(key[3])
                     owned += abs(ct) * rho
                     if needs:
-                        ca, ma = group.unit_pair(key)
-                        t = np.abs(ca - group.k**2 * ma)
-                        etas[a] = abs(ca.sum()) + group.k**2 * abs(ma.sum()) + rho.sum()
+                        ca, ma, sa = group.unit_pair(key)
+                        t = np.abs(ca - group.k**2 * ma) + np.abs(sa)
+                        etas[a] = (
+                            abs(ca.sum())
+                            + group.k**2 * abs(ma.sum())
+                            + abs(sa.sum())
+                            + rho.sum()
+                        )
                         eta_terms[a] = t + rho
                 elif needs:
                     etas[a], eta_terms[a] = group.mean_bound(key[3], key[4])
-    total = sum(abs(c.sum()) + lam * abs(m.sum()) for c, m, lam in linear.values())
+    total = sum(
+        abs(c.sum()) + lam * abs(m.sum()) + abs(s.sum())
+        for c, m, s, lam in linear.values()
+    )
     weights = owned + sum(
-        (np.abs(c - lam * m) for c, m, lam in linear.values()), np.zeros(n_tet)
+        (np.abs(c - lam * m) + np.abs(s) for c, m, s, lam in linear.values()),
+        np.zeros(n_tet),
     )
     remainder = float(0.5 * etas @ curvature @ etas)
     share = 0.5 * curvature @ etas
@@ -1928,7 +2088,14 @@ def objective_of_fields(
 
 
 class _FieldGroup:
-    """One excitation's field at one frequency and its recovered errors."""
+    """One excitation's field at one frequency and its recovered errors.
+
+    With a layer the recoveries and the pairs read the stretched tensors.
+    With ``scattered`` (an incident column's, with a layer) the field is read
+    as the scattered one in the layer and the total one elsewhere, on
+    recovery spaces cut along the layer's inner face; the duals carry no
+    incident part and are read whole, on uncut spaces.
+    """
 
     def __init__(
         self,
@@ -1937,19 +2104,35 @@ class _FieldGroup:
         f: float,
         duals: Mapping[Hashable, np.ndarray],
         cache: RecoveryCache,
+        *,
+        scattered: Field | None = None,
     ) -> None:
         self.model, self.field, self.f, self.duals = model, field, f, duals
-        self.recovery = recovery = cache.recovery(model, field.order, cracks=True)
+        stretch = _stretch_of(model, field)
+        self.recovery = recovery = cache.recovery(
+            model,
+            field.order,
+            cracks=True,
+            stretch=stretch,
+            layer_cut=scattered is not None,
+        )
+        self.dual_recovery = recovery
+        if scattered is not None:
+            self.dual_recovery = cache.recovery(
+                model, field.order, cracks=True, stretch=stretch
+            )
         self.built = recovery.built
         self.k = 2 * np.pi * f / scipy.constants.c * self.built.scale
         self.eps, self.eps_inverse = cache.effective_eps(recovery, self.k)
-        self.residuals = cache.wave_residuals(recovery, field, self.k)
+        self.residuals = cache.wave_residuals(recovery, field, self.k, scattered)
         self.primal = cache.parts(field)
         # e~ = eps_eff^-1 r, the recovered error of E
         self.error = _times(self.eps_inverse, self.residuals[1])
         self._density: np.ndarray | None = None
         self._weights: dict[tuple[str, ...], np.ndarray] = {}
-        self._units: dict[tuple[Any, ...], tuple[np.ndarray, np.ndarray]] = {}
+        self._units: dict[
+            tuple[Any, ...], tuple[np.ndarray, np.ndarray, np.ndarray]
+        ] = {}
 
     def absorbed_weights(self, side: Sequence[str]) -> np.ndarray:
         """`field_duals.absorbed_weights` of ``side`` at this group's frequency."""
@@ -1962,7 +2145,9 @@ class _FieldGroup:
             )
         return self._weights[key]
 
-    def unit_pair(self, key: tuple[Any, ...]) -> tuple[np.ndarray, np.ndarray]:
+    def unit_pair(
+        self, key: tuple[Any, ...]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """`pair` of the read ``key`` alone, at a unit cotangent; made once."""
         if key not in self._units:
             self._units[key] = self.pair([(key, 1.0 + 0j)])
@@ -1970,8 +2155,11 @@ class _FieldGroup:
 
     def pair(
         self, reads: Sequence[tuple[tuple[Any, ...], complex]]
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """c_K, m_K of the field and the reads' combined dual, equilibrated."""
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        r"""$c_K$, $m_K$, $s_K$ of the field and the reads' combined dual, equilibrated.
+
+        $s_K$ is the boundary form's term (`_surface_pair`), zeros without one.
+        """
         from gfem._engine import field_duals
 
         recovery = self.recovery
@@ -1993,11 +2181,18 @@ class _FieldGroup:
         ]
         g = [functools.reduce(operator.add, [p[i] for p in loads]) for i in (0, 1)]
         parts = _parts(dataclasses.replace(self.field, coefficients=z))
-        curls = recovery.curl_residuals([ngs.curl(gf) for gf in parts])
+        own = self.dual_recovery
+        curls = own.curl_residuals([ngs.curl(gf) for gf in parts])
         flux = _times(self.eps, parts)
         flux = [v + gi / self.k**2 for v, gi in zip(flux, g, strict=True)]
-        dual = (curls, [recovery.flux_residual(v) for v in flux])
-        return _pair(recovery, self.residuals, dual, self.eps_inverse)
+        dual = (curls, [own.flux_residual(v) for v in flux])
+        curl, mass = _pair(recovery, self.residuals, dual, self.eps_inverse)
+        surface = _surface_pair(
+            recovery, self.k, self.residuals, dual, self.eps_inverse
+        )
+        if surface is None:
+            surface = np.zeros(len(curl), complex)
+        return curl, mass, surface
 
     def absorbed_remainder(self, side: Sequence[str]) -> np.ndarray:
         """rho_K = w_K int_K |e~|^2 of the power absorbed in ``side``."""
@@ -2697,13 +2892,14 @@ def _effective_eps(
     eps_eff = eps_r (1 - i tan_delta) - i eta0 sigma scale / k per
     tetrahedron, a scalar or a 3x3 tensor; real (``recovery.eps``) on a
     lossless model. With a layer, eps_eff is the stretched
-    $\varepsilon' = w J^{-1} \varepsilon_\mathrm{eff} J^{-1}$ (always as two
-    parts) and its inverse is not given: the quantity kernels, which read
-    it, refuse a layer.
+    $\varepsilon' = w J^{-1} \varepsilon_\mathrm{eff} J^{-1}$ and its
+    inverse $(\varepsilon')^{-1} = w^{-1} J \varepsilon_\mathrm{eff}^{-1} J$
+    (the curl metric of $\varepsilon_\mathrm{eff}^{-1}$), both complex
+    symmetric and always as two parts.
     """
     eps = _lossy_eps_eff(recovery, k)
     if recovery.value_metric is not None:
-        return _stretched_eps(recovery, eps), []
+        return _stretched_eps(recovery, eps), _stretched_eps_inverse(recovery, eps)
     if eps is None:
         return [recovery.eps], [recovery.eps_inverse]
     inverse = 1.0 / eps if eps.ndim == 1 else np.linalg.inv(eps)
@@ -2719,6 +2915,21 @@ def _stretched_eps(
         background = recovery.eps
     else:
         re, im = _split(recovery.built, eps)
+        background = re + 1j * im
+    stretched = metric.compose(background)
+    return [stretched.real, stretched.imag]
+
+
+def _stretched_eps_inverse(
+    recovery: FluxRecovery, eps: np.ndarray | None
+) -> list[ngs.CoefficientFunction]:
+    """The inverse of the layer's stretched eps_eff (`_stretched_eps`), two parts."""
+    metric = cast("StretchMetric", recovery.curl_metric)
+    if eps is None:
+        background = recovery.eps_inverse
+    else:
+        inverse = 1.0 / eps if eps.ndim == 1 else np.linalg.inv(eps)
+        re, im = _split(recovery.built, inverse)
         background = re + 1j * im
     stretched = metric.compose(background)
     return [stretched.real, stretched.imag]
@@ -2878,6 +3089,93 @@ def _pair(
     curl = _bilinear(recovery, ri[0], _times(recovery.mu_parts, rj[0]))
     mass = _bilinear(recovery, ri[1], _times(eps_inverse, rj[1]))
     return curl, mass
+
+
+def _surface_pair(
+    recovery: FluxRecovery,
+    k: complex,
+    ri: tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]],
+    rj: tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]],
+    eps_inverse: Sequence[ngs.CoefficientFunction],
+) -> np.ndarray | None:
+    r"""$s_K$ of two fields' recovered errors on the boundary form's faces.
+
+    $s_K = \sum_{F \subset \partial K} \beta_F \int_F \tilde e_{t,i}
+    \cdot \tilde e_{t,j}$ (`_surface_admittance`), with $\tilde e =
+    \varepsilon_\mathrm{eff}^{-1}(R(\varepsilon_\mathrm{eff} E) -
+    \varepsilon_\mathrm{eff} E)$ the recovered error of E. ``None``
+    without an `Absorbing` or `Impedance` surface.
+    """
+    beta = _surface_admittance(recovery.model, recovery.built.scale, k)
+    if beta is None:
+        return None
+    return recovery.surface_integrals(
+        beta, _times(eps_inverse, ri[1]), _times(eps_inverse, rj[1])
+    )
+
+
+def _surface_sum(surface: np.ndarray | None) -> float:
+    r"""$|\sum_K s_K|$, 0 without a surface term."""
+    return 0.0 if surface is None else float(abs(surface.sum()))
+
+
+def _surface_weights(surface: np.ndarray | None, n_tet: int) -> np.ndarray:
+    """``|s_K|`` per tetrahedron, zeros without a surface term."""
+    return np.zeros(n_tet) if surface is None else np.abs(surface)
+
+
+def _surface_admittance(model: Model, scale: float, k: complex) -> np.ndarray | None:
+    r"""The boundary form's coefficient on each gfem triangle at ``k``.
+
+    The driven form (in the equation's units, lengths in the mesh's unit of
+    ``scale`` metres, ``k`` per that unit) holds
+    $\sum_F \beta_F \int_F E_t \cdot v_t$ over the faces of the `Absorbing`
+    and `Impedance` surfaces: $\beta = i k \sqrt{\varepsilon_r / \mu_r}$
+    on a first-order absorbing face (real parts of the tetrahedron behind
+    it), and $\beta = (i k \eta_0 / R_s + \mu_0 s / L_s - k^2 C_s /
+    (\varepsilon_0 s))\,\phi$ on an impedance face, $s$ = ``scale`` and
+    $\phi$ its fill (1 without one). Each value is divided by the number of
+    solve-domain tetrahedra the face bounds, which each read it once.
+    ``None`` without such a surface. The quantity estimates refuse the
+    surfaces whose term this leaves out (`gfem._estimate_admission`): a
+    second-order absorbing term, an absorbing face on an anisotropic or
+    dispersive material, an impedance sheet inside the solve domain.
+    """
+    from gfem._engine.terms import (
+        ETA0,
+        absorbing_coefficients,
+        absorbing_faces,
+        sheet_fill,
+    )
+    from gfem.model import Absorbing, Impedance
+
+    if not any(isinstance(b, (Absorbing, Impedance)) for b in model.boundaries):
+        return None
+    mesh = model.mesh
+    tags = np.asarray(mesh.triangle_tags)
+    beta = np.zeros(len(mesh.triangles), complex)
+    surfaces, owner = absorbing_faces(model)
+    if surfaces:
+        y, _ = absorbing_coefficients(model, surfaces, owner)
+        on = np.isin(tags, [mesh.region(name).tag for name in surfaces])
+        beta[on] += 1j * k * y[on]
+    for b in model.boundaries:
+        if not isinstance(b, Impedance):
+            continue
+        value = 0j
+        if b.resistance is not None:
+            value += 1j * k * ETA0 / float(b.resistance)
+        if b.inductance is not None:
+            value += scipy.constants.mu_0 * scale / float(b.inductance)
+        if b.capacitance is not None:
+            value -= k**2 * float(b.capacitance) / (scipy.constants.epsilon_0 * scale)
+        on = tags == mesh.region(b.surface).tag
+        fill = sheet_fill(model, b)
+        beta[on] += value * (1.0 if fill is None else fill[on])
+    active = model._domain.active  # noqa: SLF001
+    sides = np.asarray(mesh._topology.surface_neighbours)  # noqa: SLF001
+    count = ((sides >= 0) & active[np.maximum(sides, 0)]).sum(axis=1)
+    return np.where(count > 0, beta / np.maximum(count, 1), 0.0)
 
 
 def _complex(table: list[list[Any]]) -> Any:

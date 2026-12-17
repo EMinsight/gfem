@@ -100,8 +100,12 @@ Cases and references (none recomputed by the tests but the closed forms):
   beside a permeability contrast and a lumped port beside a conductivity
   contrast (k = 1) against `contrast_cases.CONTRAST_LINE_S`. Witness:
   stretched cells at a lumped port across a permittivity contrast. The
-  refused impedance wall, permeability contrast at a lumped port and metal
-  wedge at Re eps -1.5 are measured past the refusal (`REFUSED_S`).
+  refused permeability contrast at a lumped port and metal wedge at
+  Re eps -1.5 are measured past the refusal (`REFUSED_S`).
+- side walls of the plate line (`contrast_cases.plate_line_model`, n = 1, 2):
+  a resistive `Impedance` of 100 ohm/sq and a first-order `Absorbing` face,
+  against order 4 on the same mesh; the walls' current enters through the
+  estimate's surface term.
 
 Q (kind ``q``), relative to Q, on the solves of the omega cases:
 the resistive line; the lossy walls, plus an impedance wall of 50 ohm/sq
@@ -189,6 +193,8 @@ Measured (ostau, 1 thread):
     lossy box             7.18 - 10.6   (both fills)
     lossy L cavity        2.87 - 4.08
     lossy walls           4.34 - 9.17
+    side wall, impedance  1.71 - 15.5   (S11 and S21, n = 1, 2, order 2)
+    side wall, absorbing  1.75 - 11.2   (S11 and S21, n = 1, 2, order 2)
     resistive line        1.01 - 7.44
     Q: resistive line     1.01 - 11.7
     Q: lossy walls        1.13 - 4.73
@@ -201,7 +207,7 @@ Measured (ostau, 1 thread):
     wave port, mu beside  1.83 - 8.16
     lumped port, sigma    1.39 - 1.78
     witness, stretched    0.68 - 0.82
-    refused: impedance wall S11 0.37 - 0.39, mu at a lumped port 0.57 - 0.61,
+    refused: mu at a lumped port 0.57 - 0.61,
              wedge at Re eps -1.5 0.62 - 0.64
     dispersive box        7.18 - 8.63
     layered box           6.14 - 21.2   (law 7.50 - 20.5, constant 6.14 - 21.2)
@@ -287,6 +293,12 @@ EFFECTIVITY_BY_KIND = {
         "lossy anisotropic line": (0.9, 9.0),
         "hybrid port with offset": (0.9, 12.0),
         "silicon strip with offset": (0.9, 12.0),
+        # S21 peaks at 15.5 (n = 2) and 17.2 (n = 4) at order 2, the only
+        # order admitted; 26 is 1.5 times the largest. S11 = S22 at 1.7-1.9.
+        "impedance wall": (0.9, 26.0),
+        # S21 peaks at 11.8 (n = 4) at order 2, the only order admitted; 18
+        # is 1.5 times that. S11 = S22 at 1.75-1.9.
+        "absorbing wall": (0.9, 18.0),
     },
     "omega": {
         "L cavity": (0.9, 5.0),
@@ -336,7 +348,6 @@ WITNESSES: dict[str, tuple[str, tuple[float, float]]] = {
 #: Refused configurations, measured past the refusal through the private
 #: kernel (not quoted: the docs only say these raise): name -> (low, high).
 REFUSED_S = {
-    "impedance surface": (0.3, 0.6),
     "lumped port spanning a permeability contrast": (0.5, 0.7),
     "plasmonic permittivity": (0.55, 0.7),
 }
@@ -1243,16 +1254,21 @@ def _refused_band(name, ratios):
 
 
 @pytest.mark.parametrize("n", [1, 2])
-def test_the_s_estimate_misses_the_current_on_an_impedance_surface(tmp_path, n):
-    # Why the S estimate refuses it: S11's error share on the
-    # resistive walls is not in the volume identity.
-    side = gfem.Impedance("side", resistance=100.0)
+@pytest.mark.parametrize(
+    ("case", "side"),
+    [
+        ("impedance wall", gfem.Impedance("side", resistance=100.0)),
+        ("absorbing wall", gfem.Absorbing("side")),
+    ],
+    ids=["impedance", "absorbing"],
+)
+def test_the_s_estimate_reads_the_current_on_a_side_wall(tmp_path, case, side, n):
+    # Without the walls' surface term S11 measured 0.33-0.70: their share
+    # of the error is about half of it.
     model = cc.plate_line_model(tmp_path, n, side=side)
     f = (cc.PLATE_LINE_FREQUENCY,)
-    ratios = _entry_ratios(
-        model, _driven(model, f), _same_mesh_order_4(model, f), refused=True
-    )
-    _refused_band("impedance surface", ratios[:1])  # S11
+    ratios = _entry_ratios(model, _driven(model, f), _same_mesh_order_4(model, f))
+    _assert_ratios("s", case, ratios)
 
 
 def test_the_s_estimate_misses_the_edge_of_a_permeability_contrast_at_a_port(

@@ -827,14 +827,26 @@ def test_each_emitted_kind_is_quoted_as_its_cases_span(
         }
 
 
-def test_the_quoted_quantity_effectivity_spans_the_entry_kinds(derived, estimate_test):
+def test_the_quoted_quantity_effectivity_spans_the_entry_kinds(
+    derived, estimate_test, open_estimate_tests
+):
     entries = ("capacitance", "s", "omega")
-    spans = [_span(estimate_test, kind) for kind in entries]
+    # The layer test adds its own S case beside the quantity test's.
+    modules = (estimate_test, *open_estimate_tests)
+    spans = [
+        _span(m, kind)
+        for kind in entries
+        for m in modules
+        if kind in m.EFFECTIVITY_BY_KIND
+    ]
     quoted = derived["effectivity"]["quantity"]
     assert quoted["low"] == f"{min(s[0] for s in spans):g}"
     assert quoted["high"] == f"{max(s[1] for s in spans):g}"
     assert quoted["cases"] == [
-        case for kind in entries for case in estimate_test.EFFECTIVITY_BY_KIND[kind]
+        case
+        for kind in entries
+        for m in modules
+        for case in m.EFFECTIVITY_BY_KIND.get(kind, {})
     ]
 
 

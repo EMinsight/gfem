@@ -147,7 +147,10 @@ class FieldEstimator:
     :math:`\Lambda` the stretch tensor at the solve frequency. Under an
     incident field the tetrahedra of the layer read the scattered field (the
     one the layer's equations hold) and the others the total field. An
-    eigenmode result on a model with a layer has no field estimate.
+    eigenmode result on a model with a layer has no estimate. A quantity
+    estimate of a driven result reads the same stretched forms, and an
+    incident column's recovered error the same scattered and total fields;
+    an objective's `gfem.power_flow` side holding layer regions raises.
 
     `refine_mesh` and `error_estimate` raise
     `gfem.MeshRefinementUnsupportedError` at order 1.
@@ -275,7 +278,11 @@ class QuantityEstimator:
     `gfem.MeshRefinementUnsupportedError` for entries with no verified
     estimate. An S entry and every objective of a driven result raise it
     before any solve on a model with an `gfem.Impedance` or `gfem.Absorbing`
-    surface (``feature`` ``"impedance or absorbing surface"``), with a
+    surface whose boundary term the estimate does not read (a second-order
+    absorbing face, an absorbing face on an anisotropic or dispersive
+    material, an impedance sheet inside the solve domain, a 2D model, or
+    any such surface at order 3 or more, where the term is verified at
+    order 2 only; ``feature`` ``"impedance or absorbing surface"``), with a
     lumped port whose face borders materials of different ``mu_r``
     (``"lumped port spanning a permeability contrast"``), or with a
     permittivity law at :math:`-20 < \mathrm{Re}\,\varepsilon < 0` at a solve
@@ -649,14 +656,14 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
         MeshRefinementUnsupportedError: The estimator or the result has no
             estimate in this version of gfem (``feature`` names what): an
             adaptive sweep, a periodic model, a driven result with a line or
-            surface current or a polarization source, or with an incident
-            field or a point dipole under a `QuantityEstimator`, a driven
-            result on a model with a `gfem.PML` under a `QuantityEstimator`,
-            an eigenmode result on a model with a `gfem.PML`, another result
+            surface current or a polarization source, or with a point dipole
+            under a `QuantityEstimator`, an eigenmode result on a model with
+            a `gfem.PML`, another result
             type, a result solved at order 1, a quantity entry with no
             verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
-            objective beside an impedance or absorbing surface, a lumped port
+            objective beside an impedance or absorbing surface whose term it
+            does not read, or any at order 3 or more, a lumped port
             across a permeability contrast or a permittivity law at
             :math:`-20 < \mathrm{Re}\,\varepsilon < 0`; a plasmon-bound
             mode; see `QuantityEstimator`), or an objective reading what it
@@ -825,14 +832,14 @@ def refine_mesh(
             eigenmode problem or a `QuantityEstimator` (a driven problem under
             a `FieldEstimator` refines, on a straight-sided mesh), a driven
             problem with a line or surface current or a polarization source,
-            or with an incident field or a point dipole under a
-            `QuantityEstimator`, a driven problem on a model with a `gfem.PML`
-            under a `QuantityEstimator`, an eigenmode problem on a model with
+            or with a point dipole under a
+            `QuantityEstimator`, an eigenmode problem on a model with
             a `gfem.PML` (all before any solve),
             ``options.order=1`` (the ``"fast"`` preset), a quantity entry with
             no verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
-            objective beside an impedance or absorbing surface, a lumped port
+            objective beside an impedance or absorbing surface whose term it
+            does not read, or any at order 3 or more, a lumped port
             across a permeability contrast or a permittivity law at
             :math:`-20 < \mathrm{Re}\,\varepsilon < 0`, all before any solve; a
             plasmon-bound mode on the first estimate, after the first solve;

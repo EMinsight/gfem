@@ -746,42 +746,26 @@ def physical_regions(regions: Iterable[str], pml: PML | None) -> tuple[str, ...]
     return tuple(r for r in regions if r not in layer)
 
 
-def refuse_estimate(
-    subject: str, pml: PML, problem: str | None = None, *, eigenmode: bool = False
-) -> MeshRefinementUnsupportedError:
-    """The refusal of a wave estimator or refinement on a model with a layer.
+def refuse_estimate(subject: str, pml: PML) -> MeshRefinementUnsupportedError:
+    """The refusal of any estimate of an eigenmode problem on a model with a layer.
 
-    The field estimate of a driven problem is the one admitted; this is the
-    refusal of a driven quantity estimate (``eigenmode`` false, whose remedy is
-    the field estimate) and of any estimate of an eigenmode problem
-    (``eigenmode`` true, which the field estimate does not rescue).
+    A driven problem's estimates (field and quantity) admit the layer; an
+    eigenmode's do not, and the field estimate does not rescue them.
 
     Args:
         subject: What refuses, e.g. ``"gfem.QuantityEstimator"``.
         pml: The model's layer.
-        problem: The problem type refined, e.g. ``"Driven"``, or ``None``.
-        eigenmode: Whether the problem is an eigenmode problem.
     """
-    what = "a model" if problem is None else f"a gfem.{problem} problem on a model"
     regions = ", ".join(map(repr, pml.regions))
-    if eigenmode:
-        return MeshRefinementUnsupportedError(
-            "perfectly matched layer",
-            f"{subject} has no path for an eigenmode problem on a model with a "
-            f"perfectly matched layer (regions {regions}): the layer's stretch "
-            "of a mode is the one at the problem's target, which the result "
-            "does not carry, so its indicators cannot read the stretched "
-            "fluxes. Refine the mesh in your mesher, or refine the same device "
-            "closed by gfem.Absorbing and solve the refined mesh with the "
-            "layer.",
-        )
     return MeshRefinementUnsupportedError(
         "perfectly matched layer",
-        f"{subject} has no verified quantity estimate for {what} with a "
-        f"perfectly matched layer (regions {regions}): use "
-        "gfem.FieldEstimator(), which weighs the layer by its stretch, or "
-        "refine the same device closed by gfem.Absorbing and solve the refined "
-        "mesh with the layer.",
+        f"{subject} has no path for an eigenmode problem on a model with a "
+        f"perfectly matched layer (regions {regions}): the layer's stretch "
+        "of a mode is the one at the problem's target, which the result "
+        "does not carry, so its indicators cannot read the stretched "
+        "fluxes. Refine the mesh in your mesher, or refine the same device "
+        "closed by gfem.Absorbing and solve the refined mesh with the "
+        "layer.",
     )
 
 

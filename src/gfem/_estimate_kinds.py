@@ -301,10 +301,12 @@ def _conserves_power(model: Model) -> bool:
     PEC or PMC, and every port lumped, whose resistance is the reference.
     A wave port is left out: its kept modes need not carry all the power;
     so is a lumped port with no resistance, whose row of S is undefined
-    (NaN): the rewrite sums every row.
+    (NaN): the rewrite sums every row. So is a perfectly matched layer, which
+    absorbs the power radiated out of the ports.
     """
     return (
-        all(isinstance(p, LumpedPort) for p in model.ports)
+        model.pml is None
+        and all(isinstance(p, LumpedPort) for p in model.ports)
         and not _undefined_rows(model)
         and all(
             isinstance(b, PEC | PMC) for b in model.boundaries if physics_of(b) == "em"

@@ -103,6 +103,8 @@ Measured (ostau, 2 threads):
     lossy guides          2.08 - 175    (uniform 0.05: 175, 0.3: 2.45 - 26.8;
                                          slab 2.21 - 49.4; step 2.08 - 120)
     deep metal            2.53 - 4.77
+    plate line, impedance wall   1.93 - 26.9   (n = 1, 2, order 2)
+    plate line, absorbing wall   1.76 - 21.7   (n = 1, 2, order 2)
     at its target         3.56 - 53.7   (lossy line n = 4, block guide; on
                                          the finer lines the error is under
                                          1e-12)
@@ -213,6 +215,12 @@ EFFECTIVITY_BY_KIND = {
         "lossy guides": (0.9, 200.0),
         "deep metal": (0.9, 8.0),
         "silicon strip with offset": (0.9, 12.0),
+        # |S21|^2 peaks at 26.9 (impedance, n = 1), 22.8 (absorbing, n = 4);
+        # Re S11 at 2.1 (order 2, the only order admitted); 41 is 1.5 times
+        # 26.9 (40.35), rounded up.
+        "impedance wall": (0.9, 41.0),
+        # 35 is 1.5 times 22.8, the absorbing wall's |S21|^2 at n = 4.
+        "absorbing wall": (0.9, 35.0),
     },
     "objective of s, lossless rewrite": {
         "step line": (0.9, 12.0),
@@ -326,6 +334,47 @@ def _assert_overestimate(name, rows):
         assert estimate.kind == kind
         if ratio is not None:
             assert low <= ratio <= high, (name, ratio)
+
+
+@pytest.mark.parametrize("n", [1, 2])
+@pytest.mark.parametrize(
+    ("case", "side"),
+    [
+        ("impedance wall", gfem.Impedance("side", resistance=100.0)),
+        ("absorbing wall", gfem.Absorbing("side")),
+    ],
+    ids=["impedance", "absorbing"],
+)
+@pytest.mark.parametrize(
+    "objective",
+    [
+        lambda r, _m: _a2(r.s["p2", "p1"][0]),
+        lambda r, _m: jnp.real(r.s["p1", "p1"][0]),
+    ],
+    ids=["|S21|^2", "Re S11"],
+)
+def test_objective_of_s_on_a_side_wall_of_the_plate_line(
+    tmp_path, case, side, n, objective
+):
+    # The wall's current enters through the estimate's surface term. Against
+    # order 4 on the same mesh, order 2 (measured at n = 1, 2; |S21|^2 then
+    # Re S11): impedance 26.9, 21.1 and 1.98, 1.93; absorbing 19.9, 21.7
+    # and 1.76, 1.92. Both solves are direct, so the effectivity is stable
+    # to round-off times the condition number (below 1e-8 relative of J)
+    # against errors of 1e-4 of J or more: the bands' margin is far larger.
+    model = cc.plate_line_model(tmp_path, n, side=side)
+    problem = gfem.Driven([cc.PLATE_LINE_FREQUENCY], keep_fields=True)
+    result = gfem.solve(model, problem, options=OPTIONS)
+    reference = gfem.solve(
+        model, problem, options=gfem.SolverOptions(order=4, linear_solver="direct")
+    )
+    estimate = gfem.error_estimate(
+        result, gfem.QuantityEstimator(objective=objective), model=model
+    )
+    error = float(objective(result, model)) - float(objective(reference, model))
+    low, high = EFFECTIVITY_BY_KIND["objective of s"][case]
+    assert estimate.kind == "objective of s"
+    assert low <= estimate.value / abs(error) <= high, estimate.value / abs(error)
 
 
 def _s(result, to, source, f=None):

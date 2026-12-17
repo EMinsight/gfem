@@ -36,7 +36,7 @@ Direct solves:
 
 Error estimates:
 
-- **Open and sourced models.** `gfem.FieldEstimator` and `gfem.refine_mesh` now handle a perfectly matched layer, an incident field and a point dipole; quantity estimates, and field estimates of an eigenmode with a layer, still raise ({doc}`../recipes/mesh-refinement`).
+- **Open and sourced models.** `gfem.FieldEstimator` and `gfem.refine_mesh` handle a perfectly matched layer, an incident field and a point dipole; quantity estimates too, bar dipoles and eigenmodes with a layer, and read `Absorbing` faces, resistive `Impedance` walls at order 2 ({doc}`../recipes/mesh-refinement`).
 
 Iterative and PETSc solves:
 

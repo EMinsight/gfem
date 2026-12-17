@@ -1283,6 +1283,15 @@ def _check_estimated_side(names: tuple[str, ...], model: Model) -> None:
                 f"{boundary.surface!r}, whose absorbed power has no estimate: "
                 "use gfem.FieldEstimator().",
             )
+    layer = set() if model.pml is None else set(model.pml.regions)
+    stretched = [n for n in names if n in layer]
+    if stretched:
+        raise MeshRefinementUnsupportedError(
+            "power absorbed in a perfectly matched layer",
+            "The objective's power_flow side holds the perfectly matched layer "
+            f"region {stretched[0]!r}, whose stretched absorption has no "
+            "estimate: use gfem.FieldEstimator().",
+        )
     laws = {lr.region for lr in dispersion.law_regions(model)}
     odd = [n for n in names if n in laws] + list(anisotropic_regions(model, names))
     if odd:
