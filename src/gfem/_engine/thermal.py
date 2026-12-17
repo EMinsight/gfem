@@ -118,7 +118,6 @@ from gfem._linalg.base import free_mask
 from gfem._pytree import register_fields
 from gfem._temperature_law import TemperatureLaw, law_leaves, temperature_law_regions
 from gfem.errors import (
-    CurvedMeshUnsupportedError,
     MeshRefinementUnsupportedError,
     MissingMaterialPropertyError,
     RegionNotFoundError,
@@ -563,12 +562,11 @@ class ThermalRule:
                 "with gfem.SteadyThermal, or model the contact as a thin region of "
                 "thickness t and thermal_conductivity t / R_c."
             )
-        if model.mesh.curved:
-            raise CurvedMeshUnsupportedError(
-                "thermal_contact",
-                "gfem.ThermalContact has no curved-mesh path in this version: "
-                "mesh with gmsh Mesh.ElementOrder 1.",
-            )
+        from gfem import _curved
+
+        _curved.refuse_entry(
+            model.mesh, "thermal_contact", f"ThermalContact on {surface!r}"
+        )
         contact.check_two_sided(model.mesh, self.active, self._contacts)
 
     def _bind(self, model: Model) -> None:
