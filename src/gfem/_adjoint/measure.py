@@ -252,8 +252,16 @@ def _host_backward(
     names: tuple[str, ...],
     wanted: tuple[int, ...],
     live: tuple[str, ...],
-    state: dict[str, Any],
+    state: dict[str, Any] | None = None,
 ) -> tuple:
+    """The kernel's pullback on the host.
+
+    ``state`` is the forward's shared dict, where a ``surface_errors`` kernel's
+    exception is kept for `_surfaced`; a direct call, outside a JAX callback,
+    passes none and gets the exception as it is.
+    """
+    if state is None:
+        return _backward(args, kernel, names, wanted, live)
     with _kept(kernel, state):
         return _backward(args, kernel, names, wanted, live)
 
