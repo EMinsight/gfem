@@ -10,8 +10,8 @@ authors:
 repository-code: https://github.com/benvial/gfem
 url: https://bvial.info/gfem/
 license: MIT
-version: "0.4.0"
-date-released: 2026-12-11
+version: "0.5.0"
+date-released: 2026-12-17
 keywords:
   - finite element method
   - electromagnetics

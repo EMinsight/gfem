@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.5.0 (2026-12-17)
 
 - **Heat: radiation and contact resistance.** `gfem.Radiation` radiates an exterior surface to an enclosure, beside a `Convection` if you like; `gfem.ThermalContact` puts a resistance on an interior surface and gives `l2` temperatures. Steady solves, with gradients ({doc}`../recipes/temperature-dependent-properties`).
 - **Lossy stacks in far fields.** `gfem.far_field` accepts lossy finite layers between lossless half-spaces, with `radiated_power` holding the stack's absorption, and differentiates by the stack's plane heights ({doc}`../recipes/far-field-over-a-stack`).
